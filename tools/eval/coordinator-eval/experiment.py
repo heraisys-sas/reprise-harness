@@ -136,12 +136,7 @@ def delegate(cases, catalog, advisory):
     from expert_mcp import Bridge
     bridge = Bridge(REPO, {}, REPO/'reprise/state')
     try:
-        # Use existing scope/day counter, never a new ledger to evade its call cap.
-        day = int(time.time()//86400)
-        used = bridge.db.execute('SELECT count FROM expert_calls WHERE scope=? AND day=?', (bridge.scope, day)).fetchone()
-        if (used[0] if used else 0)+2 > bridge.limit:
-            return {'status': 'budget_blocked', 'reason': 'Two existing daily call slots required; no calls submitted.',
-                    'manifest': provenance(cases, catalog) | {'coordinator_contract_sha256': sha(CONTRACT)}}
+        # Plus de plafond quotidien local (#276, #298) : les refus fournisseur remontent tels quels.
         results = {}
         for arm, supplied in (('without', None), ('with', hints)):
             prompt = question(cases, catalog, supplied)

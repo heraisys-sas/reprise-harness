@@ -356,7 +356,6 @@ class BridgeTests(RequestCalls, unittest.TestCase):
     def test_levels_route_and_followup_preserves_model(self):
         for kind,level,model in [('expertise','standard','gpt-6.1-sol'),('review','deep','gpt-6-astra'),('batch','standard','gpt-6-luna')]:
             with patch('expert_mcp.review', return_value={'status':'finished','resumable':True,'thread_id':ID}) as review:
-                self.bridge.limit=20
                 self.call('reprise_delegate',{'kind':kind,'level':level,'question':'Check this contract'})
                 self.assertEqual(review.call_args.kwargs['model'],model)
                 self.assertEqual(review.call_args.kwargs['effort'], 'high' if level == 'deep' else 'medium')
