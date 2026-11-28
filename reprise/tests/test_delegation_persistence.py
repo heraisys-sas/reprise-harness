@@ -15,7 +15,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).parents[1]))
 from expert_mcp import BACKEND_MODELS, Bridge
 from claude_desktop_quick import Endpoint, serve, _serve_owned
-from delegation_store import Store
+from delegation_store import ContinuationRequiresSha256, Store
 from support_clock import FakeClock
 from ux_review_probe import Probe
 
@@ -783,6 +783,21 @@ class ReceiptPaginationTests(unittest.TestCase):
         for view in ('receipt', 'page'):
             self.assertEqual(other.lookup({'request_key': 'key', 'view': view})['status'], 'not_found')
         self.assertFalse(self.db.in_transaction)
+
+    def test_next_call_and_continuation_error(self):
+        self.store.finish('key', {'status': 'finished', 'response': 'abc'})
+        manifest = self.lookup(view='receipt')
+        sha, total = manifest['result_sha256'], manifest['total_length']
+        first = self.lookup(view='page', offset=0, max_chars=1)
+        self.assertEqual(first['next_call'], {'request_key': 'key', 'view': 'page', 'offset': 1,
+                                              'result_sha256': sha})
+        last = self.lookup(view='page', offset=total - 1, max_chars=1, result_sha256=sha)
+        self.assertFalse(last['has_more'])
+        self.assertIsNone(last['next_call'])
+        with self.assertRaises(ContinuationRequiresSha256) as caught:
+            self.lookup(view='page', offset=1)
+        self.assertIsInstance(caught.exception, ValueError)
+        self.assertIn('result_sha256', str(caught.exception))
 
     def test_invalid_arguments(self):
         invalid = [None, [], {'unknown': 1}, {'view': 'other'}, {'view': None},

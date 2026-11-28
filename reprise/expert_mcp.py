@@ -14,7 +14,7 @@ import threading
 import time
 import weakref
 from desktop_task_store import TaskStore
-from delegation_store import LOOKUP_SCHEMA, Store, file_evidence, validate_key, validate_lookup, receipt_view
+from delegation_store import LOOKUP_SCHEMA, Store, file_evidence, validate_key, validate_lookup, receipt_view, ContinuationRequiresSha256
 import delegation_notifications
 from delegation_reconcile import reconcile as reconcile_turn
 from codex_expert import STOP_REASONS, positive, review, review_config
@@ -90,6 +90,10 @@ def error_payload(exc):
     if isinstance(exc, RequestNotFound):
         return {'code': -32004, 'message': 'Request key not found in this bridge scope; no automatic retry.',
                 'data': {'kind': 'not_found', 'error': detail}}
+    if isinstance(exc, ContinuationRequiresSha256):
+        return {'code': -32602, 'message': str(exc),
+                'data': {'kind': 'continuation_requires_sha256',
+                         'reason_code': 'continuation_requires_sha256', 'error': detail}}
     if isinstance(exc, ThreadNotOwned):
         # Issue #100: name the reason and the resume path instead of the generic refusal.
         return {'code': code,
@@ -252,7 +256,7 @@ RECONCILE_SCHEMA = {'type': 'object', 'properties': {
 SCHEMA = {'type': 'object', 'properties': {'return_mode': RETURN_MODES, 'question': {'type': 'string', 'maxLength': 12000}, 'request_key': {'type': 'string', 'maxLength': 128}, 'parent_request_key': {'type': 'string', 'maxLength': 128}},
           'required': ['question', 'request_key'], 'additionalProperties': False}
 TOOLS = [
-    {'name': 'wait_result', 'description': 'Observe an existing Claude Desktop response without dispatch. Blocking call for a background job; timeout requires same-key Desktop reconciliation, not native Codex reconciliation.',
+    {'name': 'wait_result', 'description': 'Observe an existing delegated response (claude-desktop, chatgpt, metaai) without dispatch. Blocking call for a background job; timeout requires same-key reconciliation, not native Codex reconciliation.',
      'inputSchema': {'type': 'object', 'properties': {
          'request_key': {'type': 'string', 'minLength': 1, 'maxLength': 128, 'pattern': r'\S'},
          'wait_seconds': {'type': 'number', 'exclusiveMinimum': 0, 'maximum': 600, 'default': 600}},
@@ -1494,7 +1498,7 @@ class Bridge:
                  'dispatch': 'enqueue + dispatch_write_inbox (pont fichiers, inbox JSON, outbox clé/valeur)',
                  'return_channel': 'TaskStore Meta AI partagé ; answered via record_result du watcher metaaid',
                  'availability': 'unverified',
-                 'context': 'Tâche asynchrone par pont fichiers (dossier partagé, plus de WebDAV depuis le 24/11 — issue #277) ; pas de session suiveuse (reprise_followup refusé). Réponse finale lue via reprise_wait_result.'}],
+                 'context': 'Tâche asynchrone par pont fichiers (dossier partagé, plus de WebDAV depuis le 24/11 — issue #277) ; pas de session suiveuse (reprise_followup refusé). Réponse finale lue via wait_result.'}],
                 'automatic_fallback': False}
         if name == 'reprise_experts_list':
             if args:
@@ -1774,7 +1778,7 @@ class Bridge:
             # #258 lot 3 + #277 : admission asynchrone — enqueue + matérialisation
             # inbox (pont fichiers : dossier partagé, plus de serveur WebDAV depuis
             # le 24/11), réponse consommée par le watcher metaaid puis lue via
-            # reprise_wait_result. Pas de repli. L'injection du prompt
+            # wait_result. Pas de repli. L'injection du prompt
             # d'instruction dans la session ReMetaAI reste la responsabilité du
             # pont metaaid (dispatcher UI + markers .ui-state idempotents) : il
             # est aussi le seul consommateur de l'outbox, donc le détenteur du
@@ -1798,7 +1802,7 @@ class Bridge:
                       'task_type': 'expert_delegate', 'inbox_file': inbox_file,
                       'dispatch': 'files_inbox',
                       'circuit': metaai_taskstore.CIRCUIT_DEMANDEUR,
-                      'wait': 'reprise_wait_result jusqu a answered/failed (watcher metaaid)'}
+                      'wait': 'wait_result jusqu a answered/failed (watcher metaaid)'}
             routing_events.finalize(self.db, event_id, 'dispatched')
             return result | {'backend': backend, 'automatic_fallback': False}
         if backend == 'claude-code':

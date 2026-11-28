@@ -9,6 +9,10 @@ import uuid
 from pathlib import Path
 
 
+class ContinuationRequiresSha256(ValueError):
+    """A page offset beyond 0 was requested without the result_sha256 of the first page."""
+
+
 def file_evidence(root, paths=None, file_paths=None):
     evidence = []
     root = Path(root).resolve(strict=True)
@@ -175,7 +179,7 @@ def validate_lookup(args):
             or any(c not in '0123456789abcdefABCDEF' for c in expected)):
         raise ValueError('SHA-256 must contain 64 hexadecimal characters')
     if offset and expected is None:
-        raise ValueError('Continuation requires result_sha256')
+        raise ContinuationRequiresSha256('Continuation requires result_sha256: repeat the call with the result_sha256 returned by the first page or receipt')
     return view
 
 
@@ -255,7 +259,9 @@ class Store:
         fragment = text[offset:offset + int(args.get('max_chars', 6000))]
         end = offset + len(fragment)
         return dict(manifest, offset=offset, text=fragment, returned_length=len(fragment),
-                    has_more=end < len(text), next_offset=end if end < len(text) else None)
+                    has_more=end < len(text), next_offset=end if end < len(text) else None,
+                    next_call={'request_key': args['request_key'], 'view': 'page', 'offset': end,
+                               'result_sha256': manifest['result_sha256']} if end < len(text) else None)
 
     def _lookup(self, args):
         if not isinstance(args, dict) or args.keys() - {'request_key', 'acknowledge'}:
