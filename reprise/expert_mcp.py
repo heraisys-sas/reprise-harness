@@ -413,13 +413,9 @@ def wait_arguments(args):
     return args['request_key'], float(seconds)
 
 
-def _ledger_backend(db_path, scope, key):
-    """Backend enregistré d'un reçu, lu depuis une connexion read-only dédiée
-    (revue MAJEUR 6) : le worker de wait_result tourne hors du thread
-    principal et la connexion partagée du Bridge (check_same_thread=True)
-    refuserait sqlite3.ProgrammingError. Même motif que TaskStore.open_reader :
-    connexion mode=ro courte, fermée avant retour. Retourne None si absent ou
-    illisible (routage par défaut claude-desktop conservé)."""
+def _ledger_result(db_path, scope, key):
+    """Résultat enregistré d'un reçu (dict) ou None, via une connexion
+    read-only dédiée (même contrat que _ledger_backend ci-dessous)."""
     validate_key(key)
     try:
         db = sqlite3.connect(Path(db_path).as_uri() + '?mode=ro', timeout=0,
@@ -436,10 +432,51 @@ def _ledger_backend(db_path, scope, key):
     if not row or not row[0]:
         return None
     try:
-        backend = (json.loads(row[0]) or {}).get('backend')
+        result = json.loads(row[0])
     except ValueError:
         return None
+    return result if isinstance(result, dict) else None
+
+
+def _ledger_backend(db_path, scope, key):
+    """Backend enregistré d'un reçu, lu depuis une connexion read-only dédiée
+    (revue MAJEUR 6) : le worker de wait_result tourne hors du thread
+    principal et la connexion partagée du Bridge (check_same_thread=True)
+    refuserait sqlite3.ProgrammingError. Même motif que TaskStore.open_reader :
+    connexion mode=ro courte, fermée avant retour. Retourne None si absent ou
+    illisible (routage par défaut claude-desktop conservé)."""
+    backend = (_ledger_result(db_path, scope, key) or {}).get('backend')
     return backend if isinstance(backend, str) else None
+
+
+def _ledger_review(ledger, key):
+    """Issue #288.2 : ChatGPT n'a aucun écrivain de desktop_tasks.answer ; un
+    résultat de registre déjà en needs_review (capture incomplète, ancre
+    perdue, envoi sans texte) est terminal pour wait_result, comme une
+    délégation capturée et terminée (admission_only False, réponse présente).
+    Lecture seule ; la réponse n'est jamais exposée, seul le manifeste
+    (total_length, result_sha256) l'est. Retourne (status, champs) ou None."""
+    if ledger is None:
+        return None
+    result = _ledger_result(ledger[0], ledger[1], key)
+    if not result:
+        return None
+    if result.get('status') == 'needs_review':
+        reason = result.get('reason')
+        return 'needs_review', {
+            'state': 'needs_review', 'next_action': 'reprise_requests',
+            'reason': reason if isinstance(reason, str) else 'needs_review',
+            'output_complete': result.get('output_complete') is True}
+    response = result.get('response')
+    if (result.get('status') == 'finished' and result.get('admission_only') is False
+            and isinstance(response, str) and response):
+        manifest, _ = receipt_view({'result': result})
+        return 'finished', {
+            'state': 'recorded', 'next_action': 'reprise_requests',
+            'total_length': manifest['total_length'],
+            'result_sha256': manifest['result_sha256'],
+            'output_complete': result.get('output_complete') is True}
+    return None
 
 
 def wait_status(key, status, backend='claude-desktop', **fields):
@@ -449,8 +486,11 @@ def wait_status(key, status, backend='claude-desktop', **fields):
             **fields}
 
 
-def wait_for_result(state, root, args, cancel=None, backend='claude-desktop'):
+def wait_for_result(state, root, args, cancel=None, backend='claude-desktop', ledger=None):
     key, seconds = wait_arguments(args)
+    # ledger : (db_path, scope) du registre de délégation, lu seulement pour
+    # chatgpt (issue #288.2) ; None conserve le comportement historique.
+    ledger = ledger if backend == 'chatgpt' else None
     cancel = cancel if cancel is not None else threading.Event()
     started = time.monotonic()
     deadline = started + seconds
@@ -459,8 +499,14 @@ def wait_for_result(state, root, args, cancel=None, backend='claude-desktop'):
     try:
         if cancel.is_set():
             return None
+        review = _ledger_review(ledger, key)
+        if review is not None:
+            return wait_status(key, review[0], backend=backend, **review[1])
         reader = TaskStore.open_reader(state, root)
         while not cancel.is_set():
+            review = _ledger_review(ledger, key)
+            if review is not None:
+                return wait_status(key, review[0], backend=backend, **review[1])
             snapshot = reader.observe_result(key)
             if snapshot is None:
                 return wait_status(key, 'not_found', backend=backend)
@@ -1241,7 +1287,8 @@ class Bridge:
                 return self._metaai_wait_result(args, cancel)
             backend = 'chatgpt' if previous == 'chatgpt' else 'claude-desktop'
         state = self.chatgpt_state if backend == 'chatgpt' else self.desktop_state
-        return wait_for_result(state, self.root, args, cancel, backend=backend or 'claude-desktop')
+        return wait_for_result(state, self.root, args, cancel, backend=backend or 'claude-desktop',
+                               ledger=(self.db_path, str(self.root)))
 
     def _metaai_wait_result(self, args, cancel=None):
         """Attente d'une réponse Meta AI (#258 lot 3) : sondage du TaskStore

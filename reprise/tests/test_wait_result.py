@@ -5,6 +5,7 @@ import queue
 import sqlite3
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch, Mock
 import sys
@@ -448,6 +449,69 @@ class TransportTests(unittest.TestCase):
                 source.items.put(b'')
                 server.join(2)
                 self.assertFalse(server.is_alive())
+
+
+class ChatgptLedgerWaitTests(unittest.TestCase):
+    """Issue #288.2: ChatGPT has no answer writer in its TaskStore; a ledger
+    result already marked needs_review is terminal for wait_result."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.state = self.root / 'chatgpt-state'
+        self.store = TaskStore(self.state, self.root)
+        self.addCleanup(self.store.close)
+        self.bridge = mcp.Bridge(self.root, {}, self.root / 'expert',
+                                 desktop_state=self.root / 'desktop',
+                                 chatgpt_state=str(self.state))
+        self.addCleanup(self.bridge.close)
+
+    def test_chatgpt_needs_review_is_terminal(self):
+        self.bridge.requests.begin('k', {'backend': 'chatgpt'})
+        self.bridge.requests.finish('k', {
+            'status': 'needs_review', 'backend': 'chatgpt', 'admission_only': False,
+            'response': 'Revue critique.', 'output_complete': False,
+            'capture_anchor_lost': True, 'next_action': 'reconcile',
+            'reason': 'ChatGPT capture lost its prompt anchor; stored output is incomplete.'})
+        self.store.admit('k', 'one prompt')
+        before = list(self.store.db.iterdump())
+        started = time.monotonic()
+        waited = self.bridge.call('wait_result', {'request_key': 'k', 'wait_seconds': 5})
+        self.assertLess(time.monotonic() - started, 2)
+        self.assertEqual(waited['status'], 'needs_review')
+        self.assertEqual(waited['backend'], 'chatgpt')
+        self.assertEqual(waited['next_action'], 'reprise_requests')
+        self.assertFalse(waited['completed'])
+        self.assertNotEqual(waited.get('state'), 'pending')
+        self.assertIn('anchor', waited['reason'])
+        self.assertEqual(before, list(self.store.db.iterdump()))
+
+    def test_chatgpt_captured_finished_is_terminal_without_response(self):
+        response = 'Réponse capturée ChatGPT. ' * 40
+        self.bridge.requests.begin('k', {'backend': 'chatgpt'})
+        self.bridge.requests.finish('k', {'status': 'finished', 'backend': 'chatgpt',
+                                          'admission_only': False, 'delivery': 'captured',
+                                          'response': response, 'output_complete': True})
+        self.store.admit('k', 'one prompt')
+        started = time.monotonic()
+        waited = self.bridge.call('wait_result', {'request_key': 'k', 'wait_seconds': 5})
+        self.assertLess(time.monotonic() - started, 2)
+        self.assertEqual((waited['status'], waited['state'], waited['next_action']),
+                         ('finished', 'recorded', 'reprise_requests'))
+        self.assertTrue(waited['completed'])
+        self.assertNotIn('Réponse capturée', json.dumps(waited, ensure_ascii=False))
+        receipt = self.bridge.call('reprise_requests', {'request_key': 'k', 'view': 'receipt'})
+        self.assertEqual(waited['result_sha256'], receipt['result_sha256'])
+        self.assertEqual(waited['total_length'], receipt['total_length'])
+
+    def test_chatgpt_admission_only_still_waits(self):
+        self.bridge.requests.begin('k', {'backend': 'chatgpt'})
+        self.bridge.requests.finish('k', {'status': 'finished', 'backend': 'chatgpt',
+                                          'admission_only': True, 'response': None})
+        self.store.admit('k', 'one prompt')
+        waited = self.bridge.call('wait_result', {'request_key': 'k', 'wait_seconds': 0.3})
+        self.assertEqual((waited['status'], waited['state']), ('timeout', 'pending'))
 
 
 if __name__ == '__main__':

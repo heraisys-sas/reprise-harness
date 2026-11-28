@@ -90,3 +90,95 @@ class AnchorLossTests(unittest.TestCase):
                 self.assertEqual(result['status'], 'needs_review')
                 self.assertTrue(result['capture_anchor_lost'])
                 self.assertFalse(result['work_completed'])
+
+    # Issue #288.2: the echo is not found verbatim on the DOM-anchored path
+    # (markdown re-render, mid-prompt sentinel cut). The reply must start
+    # after the LAST role label whose preceding text is the prompt echo.
+    REAL_REPLY = ('Revue critique — le plan est correct sur le fond, mais la '
+                  'garde anti-écho doit juger le préfixe écarté et pas seulement '
+                  'la fin conservée ; deux tests manquent pour le cas réel.')
+
+    def test_echo_with_internal_sentinel_is_cut_after_role_label(self):
+        sentinel = adapter.REPLY_SENTINEL
+        plan = ' '.join('Etape %d verifier le module numero %d du lot.' % (i, i) for i in range(40))
+        prompt = ('Termine ta reponse par ' + sentinel + '. Question: Review for correctness '
+                  'the following plan. --- PLAN --- ' + plan)
+        dom = ('Vous avez dit : ' + prompt + ' ChatGPT a dit : ' + self.REAL_REPLY + ' ' + sentinel)
+        reply, anchor, total = adapter.extract_reply(None, prompt, assistant_text=dom)
+        self.assertEqual(anchor, 'sentinel')
+        self.assertEqual(reply, self.REAL_REPLY)
+        self.assertEqual(total, len(self.REAL_REPLY))
+
+    def test_rendered_echo_of_2000_chars_is_cut_after_role_label(self):
+        body = ' '.join('**Point %d** : contrôler la branche %d.' % (i, i) for i in range(60))
+        prompt = 'Question longue. ' + body
+        self.assertGreater(len(prompt), 2000)
+        rendered = prompt.replace('**', '')  # markdown re-render breaks rfind
+        dom = (rendered + '\nChatGPT a dit :\n' + self.REAL_REPLY
+               + '\nChatGPT peut faire des erreurs. Vérifiez les informations importantes.')
+        reply, anchor, _ = adapter.extract_reply(None, prompt, assistant_text=dom)
+        self.assertEqual(anchor, 'role_label')
+        self.assertEqual(reply, self.REAL_REPLY)
+        self.assertTrue(adapter._usable_reply(reply, anchor, prompt)[0])
+
+    def test_reply_quoting_role_label_without_echo_is_unchanged(self):
+        prompt = 'Explique le libellé affiché par le client de bureau.'
+        dom = ('Le client affiche plusieurs libellés de rôle dans la conversation rendue. '
+               'Par exemple « ChatGPT a dit » précède chaque réponse de l’assistant, '
+               'ce qui sert d’ancre à la capture locale.')
+        reply, anchor, _ = adapter.extract_reply(None, prompt, assistant_text=dom)
+        self.assertEqual(anchor, 'assistant_container')
+        self.assertEqual(reply, dom)
+
+    def test_anchor_loss_with_echo_delivers_reply_only_for_review(self):
+        # Real case of 29/11: anchor lost on a later poll; the earlier capture
+        # carried the rendered echo before the role label.
+        sentinel = adapter.REPLY_SENTINEL
+        plan = ' '.join('Etape %d verifier le module numero %d du lot.' % (i, i) for i in range(40))
+        prompt = ('Termine ta reponse par ' + sentinel + '. Question: Review for correctness '
+                  'the following plan. --- PLAN --- ' + plan)
+        first = 'Vous avez dit : ' + prompt + ' ChatGPT a dit : ' + self.REAL_REPLY + ' ' + sentinel
+        transport = fixtures.TestGuardedSend().fake(body=[first, ''], quiet_ms=lambda _: None)
+        with mock.patch.object(adapter, 'time', fixtures.AcceleratedTime()), \
+             mock.patch.object(adapter, '_persist_receipt'), \
+             mock.patch.object(adapter, 'drain_lifecycle',
+                               side_effect=[(False, None, None), (True, None, None),
+                                            (False, None, None)]):
+            receipt = adapter._dispatch(transport, prompt, Path('/unused'),
+                                        'anchor-echo', adapter._send_receipt())
+        self.assertEqual(receipt['reason'], 'capture_anchor_lost')
+        self.assertEqual(receipt['response_text'], self.REAL_REPLY)
+        self.assertTrue(receipt['response_excerpt'].startswith('Revue critique'))
+        self.assertFalse(receipt['output_complete'])
+        with mock.patch.object(chatgpt_quick, 'dispatch_to_holder', return_value=receipt):
+            result = chatgpt_quick.finish_with_holder_dispatch(
+                '/unused', '/unused', {'status': 'finished', 'request_key': 'anchor-echo'})
+        self.assertEqual(result['status'], 'needs_review')
+        self.assertEqual(result['response'], self.REAL_REPLY)
+        self.assertFalse(result['output_complete'])
+
+    def test_captured_incomplete_without_truncation_needs_review(self):
+        # Issue #288.2: reread budget exhausted (no output_truncated) used to
+        # fall through every branch and stay admission_only without text.
+        receipt = {'status': 'captured_incomplete', 'reason': 'capture_reread_budget_exhausted',
+                   'click_observed': True, 'capture_reread_exhausted': True,
+                   'response_text': self.REAL_REPLY, 'response_sha256': 'd' * 64}
+        with mock.patch.object(chatgpt_quick, 'dispatch_to_holder', return_value=receipt):
+            result = chatgpt_quick.finish_with_holder_dispatch(
+                '/unused', '/unused', {'status': 'finished', 'request_key': 'reread',
+                                       'admission_only': True})
+        self.assertEqual(result['status'], 'needs_review')
+        self.assertFalse(result['admission_only'])
+        self.assertEqual(result['response'], self.REAL_REPLY)
+        self.assertFalse(result['output_complete'])
+        self.assertEqual(result['next_action'], 'reconcile')
+        self.assertIn('capture_reread_budget_exhausted', result['reason'])
+        for cause in ('capture_is_prompt_echo', 'ui_chrome_capture'):
+            with self.subTest(cause=cause), \
+                 mock.patch.object(chatgpt_quick, 'dispatch_to_holder',
+                                   return_value=dict(receipt, reason=cause)):
+                result = chatgpt_quick.finish_with_holder_dispatch(
+                    '/unused', '/unused', {'status': 'finished', 'request_key': 'echo'})
+                self.assertEqual(result['status'], 'needs_review')
+                self.assertNotIn('response', result)
+                self.assertIn(cause, result['reason'])

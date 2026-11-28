@@ -824,6 +824,14 @@ def _normalize(text):
     return ' '.join((text or '').split())
 
 
+def _occurrences(text, needle):
+    """Every start index of needle in text (non-overlapping scan)."""
+    index = text.find(needle)
+    while index >= 0:
+        yield index
+        index = text.find(needle, index + len(needle))
+
+
 # Tune (26 nov. 2026): the re-read digest must ignore glyphs the client
 # animates while painting the reply (braille spinner frames, block cursors,
 # zero-width joiners, variation selectors); otherwise a finished reply never
@@ -988,11 +996,31 @@ def extract_reply(text, prompt, assistant_text=None):
     rest = rest[:cut]
     if chrome_cut and anchor in ('end', 'assistant_container'):
         anchor = 'chrome_line'
+    labelled = False
     for label in REPLY_LABELS:
         head = rest.lower().find(label)
         if 0 <= head <= 40:
             rest = rest[head + len(label):]
+            labelled = True
             break
+    if position < 0 and not labelled:
+        # Issue #288.2: on the DOM-anchored path the echo may not match the
+        # prompt verbatim (markdown re-render, «Afficher plus» fold, segment
+        # cut after the prompt's own internal sentinel), so the echo stayed at
+        # the head of the capture. Cut after the LAST role label (footer
+        # already removed) whose discarded prefix is itself the prompt echo:
+        # a reply merely quoting «ChatGPT a dit» keeps its beginning, since
+        # its prefix is not covered by the prompt. The #280 gate then judges
+        # the kept tail like any other capture.
+        lower = rest.lower()
+        found = sorted(((index, len(label)) for label in REPLY_LABELS
+                        for index in _occurrences(lower, label)), reverse=True)
+        for index, size in found:
+            if is_prompt_echo(rest[:index], prompt):
+                rest = rest[index + size:]
+                if anchor not in ('sentinel', 'cut_before_sentinel'):
+                    anchor = 'role_label'
+                break
     reply = rest.strip(' :\u00a0-\n\u00a0')
     if not reply:
         return None, anchor, len(rest)

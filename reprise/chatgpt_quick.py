@@ -304,6 +304,30 @@ def finish_with_holder_dispatch(root, state, admission):
         result['captured_answer_sha256'] = receipt.get('response_sha256')
         if receipt.get('output_complete'):
             result['output_complete'] = True
+    elif receipt.get('status') == 'captured_incomplete':
+        # Issue #288.2: an incomplete capture without truncation (re-read
+        # budget exhausted, too short, cut before the sentinel, echo, chrome)
+        # used to fall through every branch and stay admission_only without
+        # text. The prompt was sent: needs_review with the cause, never a
+        # re-dispatch. The text is kept as review material except when the
+        # cause says it is the prompt echo or UI chrome, which must never be
+        # delivered as the answer.
+        cause = receipt.get('reason') or 'capture_incomplete'
+        text = receipt.get('response_text')
+        if text and cause not in ('capture_is_prompt_echo', 'ui_chrome_capture'):
+            result['response'] = text
+            result['delivery'] = 'captured_incomplete'
+            result['captured_answer_sha256'] = receipt.get('response_sha256')
+        else:
+            result['delivery'] = 'sent_uncaptured'
+        result['admission_only'] = False
+        result['output_complete'] = False
+        result['status'] = 'needs_review'
+        result['work_completed'] = False
+        result['next_action'] = 'reconcile'
+        result['reason'] = (f'ChatGPT capture is incomplete ({cause}); review the '
+                            'stored output or reconcile it manually in ChatGPT. '
+                            'Do not automatically retry.')
     elif receipt.get('status') in ('sent', 'confirmed'):
         # Revue MAJEUR 2 : un envoi réel sans texte capturé ne doit ni rester
         # « admission_only » (le prompt est déjà parti côté ChatGPT), ni taire
