@@ -96,7 +96,11 @@ def substitute_for_target(bridge, requested_backend, exclude=None, task_class=No
     est passée telle quelle à route_choice ; branchement automatique hors
     périmètre de ce lot."""
     import external_rankings
+    import routing_events
     candidates = _exclude(bridge, requested_backend, _configured_backends(bridge), exclude)
+    # Vetos refus-recent / quota-perime, comme chain_candidates (#298) :
+    # route_choice ne les applique pas quand task_class est None.
+    candidates = [backend for backend in candidates if not routing_events.vetos(bridge.db, backend)]
     if not candidates:
         return None
     return external_rankings.route_choice(bridge.db, candidates, automatic=True,

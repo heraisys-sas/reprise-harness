@@ -349,6 +349,22 @@ class ExpertRouterTests(unittest.TestCase):
         self.assertEqual(event['channel'], 'claude-code')
         self.assertIn('automatic fallback', event['reason'])
 
+    def test_explicit_target_substitution_skips_vetoed_route_issue_298(self):
+        """Cible explicite : un candidat avec refus récent n'est pas élu, même le moins cher."""
+        import expert_router
+        bridge = self.bridge(FULL_MANIFEST)
+        routing_events.declare(bridge.db, 'claude-code', 'included')
+        self.codex_admissible(bridge)
+        bridge.claude_program = 'claude'
+        seed_ranking(bridge.db, 'codex', 'openai_gpt-6.1-sol-pro', 5.0)
+        seed_ranking(bridge.db, 'claude-code', 'claude-opus-5', 1.0)
+        external_rankings.populate_model_map(bridge.db)
+        self.assertEqual(expert_router.substitute_for_target(bridge, 'foundation-models'), 'claude-code')
+        routing_events.record_refusal(bridge.db, 'claude-code', 'quota_blocked')
+        self.assertEqual(expert_router.substitute_for_target(bridge, 'foundation-models'), 'codex')
+        routing_events.record_refusal(bridge.db, 'codex', 'quota_blocked')
+        self.assertIsNone(expert_router.substitute_for_target(bridge, 'foundation-models'))
+
     def test_substitution_to_desktop_finished_without_response_is_admission_only(self):
         bridge = self.bridge(FULL_MANIFEST)
         # claude-desktop élu seul : déclaré included et configuré (socket +
