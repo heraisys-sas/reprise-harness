@@ -50,6 +50,18 @@ class DurableTests(unittest.TestCase):
     def args(self, key='one', question='Inspect contract', **extra):
         return {'request_key': key, 'question': question, 'kind': 'review', **extra}
 
+    def test_same_key_after_file_change_refused_but_receipt_readable_issue_298(self):
+        (self.root / 'a.txt').write_text('v1')
+        args = self.args(key='files', paths=['a.txt'])
+        with patch('expert_mcp.review', return_value={'status': 'finished', 'response': 'answer'}) as run:
+            bridge = self.bridge()
+            original = bridge.call('reprise_delegate', dict(args))
+            (self.root / 'a.txt').write_text('v2')
+            with self.assertRaisesRegex(ValueError, 'already bound'):
+                bridge.call('reprise_delegate', dict(args))
+            self.assertEqual(bridge.call('reprise_requests', {'request_key': 'files'})['result'], original)
+            self.assertEqual(run.call_count, 1)
+
     def test_lost_ack_restart_recovers_result_without_dispatch(self):
         with patch('expert_mcp.review', return_value={'status': 'finished', 'response': 'answer'}) as run:
             original = self.bridge().call('reprise_delegate', self.args())
