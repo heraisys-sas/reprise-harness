@@ -11,6 +11,7 @@ import sys
 import tempfile
 import uuid
 
+import gh_integration
 import memory_integration
 from app_paths import state_location
 from harness_integration import (atomic, bundle_info, digest, encoded, file_hash,
@@ -77,6 +78,7 @@ def inspect(root, home=None):
             'managed': bool(old and entry is not None and old.get('entry_sha256') == entry_hash(entry)),
             'project': old.get('project') if old else None,
             'memory': memory_integration.selected(old),
+            'gh': gh_integration.selected(old),
             'retired_options': retired_options(entry),
             'client_loaded': 'unknown', 'message': 'Inspection locale ; aucun client chargé ni redémarré.'}
 
@@ -93,7 +95,10 @@ def retired_options(entry):
     return [arg for arg in RETIRED_OPTIONS if isinstance(args, list) and arg in args]
 
 
-def desired(root, home, project, replace_probe, action='install', memory_access=None, memory_project_id=None, memory_scope_id=None):
+GH_ACTOR = 'claude-desktop'
+
+
+def desired(root, home, project, replace_probe, action='install', memory_access=None, memory_project_id=None, memory_scope_id=None, gh_access=None):
     home, config, managed = paths(home)
     project = Path(project).expanduser().resolve(strict=True)
     if not project.is_dir() or type(replace_probe) is not bool:
@@ -104,7 +109,12 @@ def desired(root, home, project, replace_probe, action='install', memory_access=
         old = {key: value for key, value in old.items() if key not in RETIRED_MANIFEST_KEYS}
     memory = memory_integration.selected(old, memory_access, memory_project_id, memory_scope_id, action=action)
     memory_managed = memory['access'] != 'off' or 'memory' in (old or {}) or memory_project_id is not None or memory_scope_id is not None
+    gh_managed = gh_integration.managed(old, gh_access)
+    gh = gh_integration.selected(old, gh_access, action=action, actor=GH_ACTOR)
     servers = dict(original.get('mcpServers', {}))
+    gh_existing = servers.get(gh_integration.CONNECTOR)
+    if gh_integration.CONNECTOR in servers and (not old or not old.get('gh_entry_sha256') or entry_hash(gh_existing) != old['gh_entry_sha256']):
+        raise ValueError('Entrée reprise-gh personnalisée ou non gérée ; aucun écrasement.')
     memory_existing = servers.get(memory_integration.CONNECTOR)
     if memory_integration.CONNECTOR in servers and (not old or not old.get('memory_entry_sha256') or entry_hash(memory_existing) != old['memory_entry_sha256']):
         raise ValueError('Entrée reprise-memory personnalisée ou non gérée ; aucun écrasement.')
@@ -120,9 +130,12 @@ def desired(root, home, project, replace_probe, action='install', memory_access=
             raise ValueError('Projet sélectionné différent du connecteur géré.')
         servers.pop(CONNECTOR_NAME, None)
         servers.pop(memory_integration.CONNECTOR, None)
+        servers.pop(gh_integration.CONNECTOR, None)
         manifest = dict(old, status='removed', entry_sha256=None)
         if memory_managed:
             manifest.update(memory=memory, memory_entry_sha256=None)
+        if gh_managed:
+            manifest.update(gh=gh, gh_entry_sha256=None)
         return home, config, managed, dict(original, mcpServers=servers), manifest, None, None
     replaced_probe = (old or {}).get('replaced_probe')
     probe = servers.get('reprise_quick_probe')
@@ -145,6 +158,11 @@ def desired(root, home, project, replace_probe, action='install', memory_access=
     memory_integration.validate_binding(main_state, memory, project, 'claude')
     if memory['access'] != 'off' and not (helpers / 'reprise_memory_mcp.py').is_file():
         raise ValueError('Reconstruire le bundle avec le connecteur mémoire.')
+    gh, _ = gh_integration.fallback(_gh_dir(main_state, gh), gh, gh_access, GH_ACTOR)
+    if gh['access'] != 'off':
+        gh_integration.state_dir(main_state)
+        if not (helpers / 'reprise_gh_mcp.py').is_file():
+            raise ValueError('Reconstruire le bundle avec le connecteur gh.')
     quick_state = state_location(root, 'quick-state').absolute()
     chatgpt_state = state_location(root, 'chatgpt-state').absolute()
     release = main_state.parent / 'integration-releases' / identity
@@ -160,19 +178,36 @@ def desired(root, home, project, replace_probe, action='install', memory_access=
         servers.pop(memory_integration.CONNECTOR, None)
     else:
         servers[memory_integration.CONNECTOR] = memory_entry
+    gh_entry = gh_integration.entry(release, main_state.parent, gh, GH_ACTOR)
+    if gh_entry is None:
+        servers.pop(gh_integration.CONNECTOR, None)
+    else:
+        servers[gh_integration.CONNECTOR] = gh_entry
     configured = dict(original, mcpServers=servers)
     manifest = {'format': 1, 'status': 'installed', 'connector_name': CONNECTOR_NAME, 'project': str(project),
                 'state': str(main_state), 'quick_state': str(quick_state),
                 'entry_sha256': entry_hash(entry), 'release': str(release), 'release_identity': identity}
     if memory_managed:
         manifest.update(memory=memory, memory_entry_sha256=entry_hash(memory_entry) if memory_entry else None)
+    if gh_managed:
+        manifest.update(gh=gh, gh_entry_sha256=entry_hash(gh_entry) if gh_entry else None)
     if replaced_probe is not None:
         manifest['replaced_probe'] = replaced_probe
     return home, config, managed, configured, manifest, helpers, runtime
 
 
-def plan(root, home, project, replace_probe=False, action='install', memory_access=None, memory_project_id=None, memory_scope_id=None):
-    home, config, managed, configured, manifest, _, _ = desired(root, home, project, replace_probe, action, memory_access, memory_project_id, memory_scope_id)
+def _gh_dir(state, gh):
+    if gh['access'] != 'off':
+        return gh_integration.state_dir(state)
+    try:
+        return gh_integration.state_dir(state)
+    except ValueError:
+        return None  # Aucun jeton n'a pu être émis hors de l'emplacement standard.
+
+
+def plan(root, home, project, replace_probe=False, action='install', memory_access=None, memory_project_id=None, memory_scope_id=None, gh_access=None):
+    old = metadata(paths(home)[2])
+    home, config, managed, configured, manifest, _, _ = desired(root, home, project, replace_probe, action, memory_access, memory_project_id, memory_scope_id, gh_access)
     changes = []
     for target, value in ((config, configured), (managed / 'managed.json', manifest)):
         before, after = file_hash(target), digest(encoded(value).encode())
@@ -183,6 +218,13 @@ def plan(root, home, project, replace_probe=False, action='install', memory_acce
               'release': manifest['release'], 'release_identity': manifest['release_identity'], 'changes': changes}
     if 'memory' in manifest:
         public['memory'] = manifest['memory']
+    if 'gh' in manifest:
+        # Hors de `changes`, couvert par l'empreinte ; chemin et token_id seulement.
+        public['gh'] = {'access': manifest['gh']['access'], 'actor': GH_ACTOR, 'requested': gh_access}
+        previous = gh_integration.selected(old)
+        if action == 'install' and gh_access is None and previous['access'] == 'write' and manifest['gh']['access'] == 'read':
+            public['gh']['reason'] = 'token_' + gh_integration.observe(_gh_dir(manifest['state'], manifest['gh']), GH_ACTOR)['auth']
+        public['gh_token'] = gh_integration.token_plan(_gh_dir(manifest['state'], manifest['gh']), manifest['gh'], gh_access, GH_ACTOR)
     public['fingerprint'] = digest(encoded(public).encode())
     return public
 
@@ -208,11 +250,21 @@ def apply(root, public):
         raise ValueError('Plan modifié ; refaire la prévisualisation.')
     home, config, managed = paths(public['home'])
     with locked(managed, home):
-        if plan(root, home, public['project'], public['replace_probe'], public['action'], public.get('memory', {}).get('access'), public.get('memory', {}).get('project_id'), public.get('memory', {}).get('scope_id')) != public:
+        gh_requested = (public.get('gh') or {}).get('requested')
+        if plan(root, home, public['project'], public['replace_probe'], public['action'], public.get('memory', {}).get('access'), public.get('memory', {}).get('project_id'), public.get('memory', {}).get('scope_id'), gh_requested) != public:
             raise ValueError('Configuration ou bundle modifié ; refaire le plan.')
+        token = public.get('gh_token')
+        token_action = (token or {}).get('action')
+        gh_dir = gh_integration.state_dir(state_location(root).absolute()) if token_action in ('issue', 'revoke') else None
+        if gh_dir is not None and token['path'] != str(gh_integration.token_path(gh_dir, GH_ACTOR)):
+            raise ValueError('Chemin de jeton gh inattendu.')
         if not public['changes']:
-            return {'status': 'completed', 'changed': False, 'client_loaded': 'unknown'}
-        _, _, _, configured, manifest, helpers, runtime = desired(root, home, public['project'], public['replace_probe'], public['action'], public.get('memory', {}).get('access'), public.get('memory', {}).get('project_id'), public.get('memory', {}).get('scope_id'))
+            if token_action not in ('issue', 'revoke'):
+                return {'status': 'completed', 'changed': False, 'client_loaded': 'unknown'}
+            gh_integration.before_publication(token, gh_dir, GH_ACTOR)
+            gh_integration.after_publication(token, gh_dir, GH_ACTOR)
+            return {'status': 'completed', 'changed': True, 'client_loaded': 'unknown', 'message': 'Jeton gh traité ; configuration identique.'}
+        _, _, _, configured, manifest, helpers, runtime = desired(root, home, public['project'], public['replace_probe'], public['action'], public.get('memory', {}).get('access'), public.get('memory', {}).get('project_id'), public.get('memory', {}).get('scope_id'), gh_requested)
         if public['action'] == 'install':
             stage_release(helpers, runtime, Path(public['release']))
             release_check(Path(public['release']))
@@ -237,6 +289,9 @@ def apply(root, public):
             # Recheck both files after release staging and backup I/O.
             if file_hash(config) != public['config_sha256'] or file_hash(managed / 'managed.json') != public['manifest_sha256']:
                 raise ValueError('Modification concurrente avant publication ; aucune réécriture.')
+            # Révocation avant tout retrait ou réécriture de l'entrée gh.
+            if gh_dir is not None:
+                gh_integration.before_publication(token, gh_dir, GH_ACTOR)
             wrote_config = True
             atomic(config, encoded(configured))
             if file_hash(config) != after_config or file_hash(managed / 'managed.json') != public['manifest_sha256']:
@@ -259,6 +314,9 @@ def apply(root, public):
                 else:
                     atomic(config, old_config.decode('utf-8'))
             raise
+        # Hors du rollback : un échec d'émission laisse la configuration publiée en lecture seule.
+        if gh_dir is not None:
+            gh_integration.after_publication(token, gh_dir, GH_ACTOR)
     return {'status': 'completed', 'changed': True, 'backup': str(backup), 'client_loaded': 'unknown',
             'authorization_notice': AUTHORIZATION_NOTICE,
             'message': 'Connecteur reprise-harness configuré. ' + AUTHORIZATION_NOTICE}
@@ -286,6 +344,12 @@ def verify(root, home=None, project=None):
     configured_memory = servers.get(memory_integration.CONNECTOR)
     if configured_memory != expected_memory or (configured_memory is not None and entry_hash(configured_memory) != old.get('memory_entry_sha256')):
         raise ValueError('Connecteur mémoire absent, personnalisé ou hors périmètre.')
+    gh = gh_integration.selected(old)
+    gh_dir = Path(old['state']).absolute().parent
+    expected_gh = gh_integration.entry(old['release'], gh_dir, gh, GH_ACTOR)
+    configured_gh = servers.get(gh_integration.CONNECTOR)
+    if configured_gh != expected_gh or (configured_gh is not None and entry_hash(configured_gh) != old.get('gh_entry_sha256')):
+        raise ValueError('Connecteur gh absent, personnalisé ou hors périmètre.')
     selected_state = state_location(root).resolve()
     release = Path(old['release'])
     if (old.get('state') != str(selected_state) or release.parent.resolve() != (selected_state.parent / 'integration-releases').resolve()
@@ -330,7 +394,8 @@ def verify(root, home=None, project=None):
         if client:
             client.close()
     memory_probe = memory_integration.probe(expected_memory, memory)
-    return {'status': 'verified', 'memory': memory_probe, 'daemon': daemon, 'bridge_tools': names, 'bridge_version': info['version'],
+    extra = {'gh': gh_integration.probe(expected_gh, gh, gh_dir, GH_ACTOR)} if 'gh' in old else {}
+    return {'status': 'verified', 'memory': memory_probe, **extra, 'daemon': daemon, 'bridge_tools': names, 'bridge_version': info['version'],
             'client_loaded': 'unknown', 'inference_executed': False,
             'next_step': 'Recharger Claude lorsque son travail le permet et démarrer le claude-desktopd de cette release ; vérifier le rattachement projet/état.',
             'message': 'Release vérifié par initialize/tools/list ; chargement par Claude Desktop non observé.'}
@@ -351,6 +416,8 @@ def main(root, argv=None):
             command.add_argument('--memory-access', choices=('off', 'read', 'write'), default=None)
             command.add_argument('--memory-project-id')
             command.add_argument('--memory-scope-id', help='Scope v2 préexistant explicitement sélectionné')
+            command.add_argument('--gh-access', choices=gh_integration.ACCESS, default=None,
+                                 help='Service gh : off (défaut), read, write (jeton émis à l’apply)')
     sub.add_parser('claude-integration-apply')
     args = parser.parse_args(argv)
     os.umask(0o077)
@@ -358,7 +425,7 @@ def main(root, argv=None):
         if args.command.endswith('-inspect'):
             result = inspect(root, args.home)
         elif args.command.endswith('-plan'):
-            result = {'status': 'planned', 'plan': plan(root, args.home, args.project, args.replace_probe, args.action, args.memory_access, args.memory_project_id, args.memory_scope_id)}
+            result = {'status': 'planned', 'plan': plan(root, args.home, args.project, args.replace_probe, args.action, args.memory_access, args.memory_project_id, args.memory_scope_id, args.gh_access)}
         elif args.command.endswith('-apply'):
             result = apply(root, json.loads(sys.stdin.read(1024 * 1024))['plan'])
         else:
