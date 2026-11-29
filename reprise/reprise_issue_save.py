@@ -22,10 +22,14 @@ Choix documentes :
   par appel (une cle derivee du message resterait collee a un refus corrige).
   Echecs transitoires git/reseau -> op 'unknown' (rejouable avec la meme cle) ;
   refus deterministes -> op 'failed'.
-- Perimetre : tout sauf les interdits implicites (perimetre_guard + .git,
-  .gitmodules a toute profondeur). TODO(#299) : lire le bloc « reprise-perimetre »
-  du corps de l'issue ; en attendant, perimetre restreignable par le parametre
-  interne perimeter={'allowed': [...], 'prohibited': [...]} (jamais par l'outil MCP).
+- Perimetre : interdits implicites toujours appliques (perimetre_guard + .git,
+  .gitmodules a toute profondeur). S'y ajoute le perimetre du bloc
+  « reprise-perimetre » du corps de l'issue, lu et valide a la prise
+  (reprise_issue_take.parse_perimeter) puis fige dans work_issues.perimeter_json :
+  une modification ulterieure du corps est sans effet pour cette reservation.
+  Bloc absent -> tout sauf les interdits implicites. Le parametre interne
+  perimeter={'allowed': [...], 'prohibited': [...]} (jamais expose par l'outil MCP)
+  s'applique en plus : chaque perimetre doit etre respecte.
 - Jeton GitHub vers git (remote https uniquement) : GIT_ASKPASS pointe un script
   temporaire 0700 sans secret qui renvoie la variable REPRISE_GIT_TOKEN de son
   environnement ; credential.helper vide (GIT_CONFIG_COUNT) pour que le trousseau
@@ -42,6 +46,7 @@ Refus = phrases fixes (WorkError) ; le detail ne va que dans l'audit JSONL.
 Convention du depot : compatible Python 3.9, zero dependance.
 """
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -136,6 +141,10 @@ class CredentialsMissing(work.WorkError):
 
 class SaveGitFailed(work.WorkError):
     message = 'Enregistrement git interrompu : relance reprise_issue_save.'
+
+
+class PerimeterUnreadable(work.WorkError):
+    message = "Perimetre enregistre de l'issue illisible : signale-le a l'operateur."
 
 
 class WorktreeMissing(work.WorkError):
@@ -333,8 +342,27 @@ def _pending_paths(worktree, known):
     return tracked, untracked
 
 
+def stored_perimeter(row):
+    """Perimetre fige a la prise (None = bloc absent) ; illisible -> refus (fail-closed)."""
+    raw = row.get('perimeter_json')
+    if raw is None:
+        return None
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError):
+        raise PerimeterUnreadable() from None
+    if (not isinstance(value, dict)
+            or not all(isinstance(value.get(k), list) and all(isinstance(x, str) and x for x in value[k])
+                       for k in ('allowed', 'prohibited'))):
+        raise PerimeterUnreadable()
+    return value
+
+
 def check_tree(worktree, known, perimeter=None):
-    """Controles avant indexation (arbre de travail vs known). Retour : chemins a enregistrer."""
+    """Controles avant indexation (arbre de travail vs known). Retour : chemins a enregistrer.
+
+    perimeter : dict ou liste de dicts {'allowed', 'prohibited'} ; chacun doit etre respecte,
+    toujours en plus des interdits implicites (jamais a leur place)."""
     tracked, untracked = _pending_paths(worktree, known)
     for path in untracked:
         if path.endswith('/'):
@@ -358,7 +386,13 @@ def check_tree(worktree, known, perimeter=None):
             raise PathRefused(path, 'fichier trop gros (1 Mio maximum)')
     if not tracked and not untracked:
         return []
-    perimeter = perimeter or {}
+    perimeters = [p for p in (perimeter if isinstance(perimeter, list) else [perimeter]) if p] or [{}]
+    for item in perimeters:
+        _check_perimeter(worktree, known, item)
+    return sorted(set(tracked + untracked))
+
+
+def _check_perimeter(worktree, known, perimeter):
     allowed = list(perimeter.get('allowed') or ['**'])
     prohibited = list(perimeter.get('prohibited') or []) + list(EXTRA_PROHIBITED)
     verdict = perimetre_guard.verifier_perimetre_diff(worktree, known, allowed, prohibited=prohibited,
@@ -378,7 +412,6 @@ def check_tree(worktree, known, perimeter=None):
             exc = PerimeterRefused(first)
         exc.detail = '%s %s' % (code, verdict['message'])
         raise exc
-    return sorted(set(tracked + untracked))
 
 
 def check_index(worktree, known, expected, secrets=()):
@@ -564,7 +597,7 @@ def _commit_and_push(worktree, row, message, actor, harness, token_id, repo, rem
     if not _is_ancestor(worktree, known, head):
         raise BranchMoved()
     _check_local_commits(worktree, known, head, actor)
-    expected = check_tree(worktree, known, perimeter)
+    expected = check_tree(worktree, known, [stored_perimeter(row), perimeter])
     if not expected and head == known:
         return {'commit': None, 'pushed': False, 'files': [], 'status': STATUS_NOTHING,
                 'message': NOTHING_MESSAGE}, known

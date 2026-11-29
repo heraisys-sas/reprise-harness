@@ -18,8 +18,9 @@ sys.path.insert(0, str(Path(__file__).parent))
 import reprise_gh
 import reprise_gh_mcp
 import reprise_issue_save as save_mod
+import reprise_issue_take as take_mod
 import reprise_issue_work as work
-from test_reprise_gh_claim import TOKEN
+from test_reprise_gh_claim import TOKEN, _Resp
 from test_reprise_issue_take import N, REPO, Crash, LinkedFake, TakeBase, git
 from test_reprise_gh_mcp import _frame
 
@@ -368,6 +369,145 @@ class SaveMcpTest(SaveBase):
         reply = self.frames(self.server(), _frame(5, 'tools/call', {
             'name': 'reprise_issue_save', 'arguments': {'message': 'm2'}}))[0]
         self.assertEqual(reply['result']['content'][0]['text'], 'Erreur : secret probable dans .env')
+
+
+class BodyFake(LinkedFake):
+    """Issue avec un corps (bloc reprise-perimetre) ; le corps peut changer apres la prise."""
+
+    def __init__(self, bare, body=None, **kw):
+        LinkedFake.__init__(self, bare, **kw)
+        self.body = body
+
+    def __call__(self, req, timeout=None):
+        response = LinkedFake.__call__(self, req, timeout)
+        if req.get_method() == 'GET' and req.full_url.endswith('/repos/o/r/issues/299'):
+            payload = json.loads(response.read().decode('utf-8'))
+            payload['body'] = self.body
+            return _Resp(payload)
+        return response
+
+
+def _block(*lines):
+    return 'Contexte.\n\n```reprise-perimetre\n%s\n```\nFin.\n' % '\n'.join(lines)
+
+
+class PerimeterBlockTest(SaveBase):
+    """Bloc reprise-perimetre lu a la prise, fige dans work_issues, applique par save."""
+
+    def setUp(self):
+        TakeBase.setUp(self)
+        self.branch = 'claude/299-travail'
+
+    def take_with(self, body):
+        self.fake = BodyFake(self.bare, body=body)
+        self.wt = self.take(self.fake)['workdir']
+        self.start = git(self.wt, 'rev-parse', 'HEAD')
+
+    def test_bloc_absent_perimetre_actuel(self):
+        self.take_with('Pas de bloc ; mention reprise-perimetre hors code.')
+        self.assertIsNone(self.store.issue(REPO, N)['perimeter_json'])
+        self.write('doc.txt', 'x\n')
+        self.assertEqual(self.save()['status'], 'saved')
+
+    def test_bloc_applique_et_fige(self):
+        self.take_with(_block('# code seulement', 'src/**', '!src/secret/**'))
+        self.assertEqual(json.loads(self.store.issue(REPO, N)['perimeter_json']),
+                         {'allowed': ['src/**'], 'prohibited': ['src/secret/**']})
+        self.write('doc.txt', 'x\n')
+        self.assertEqual(str(self.assert_refused(save_mod.PerimeterRefused)),
+                         'fichier hors périmètre ou interdit : doc.txt')
+        os.remove(os.path.join(self.wt, 'doc.txt'))
+        self.write('src/secret/k.py', 'x\n')
+        self.assert_refused(save_mod.PerimeterRefused)
+        os.remove(os.path.join(self.wt, 'src/secret/k.py'))
+        # Corps modifie apres la prise : sans effet (perimetre fige).
+        self.fake.body = _block('**')
+        self.write('doc.txt', 'x\n')
+        self.assert_refused(save_mod.PerimeterRefused)
+        os.remove(os.path.join(self.wt, 'doc.txt'))
+        self.write('src/a.py', 'print(1)\n')
+        self.assertEqual(self.save()['files'], ['src/a.py'])
+        self.assertEqual(self.fake.count('comment'), 1)  # aucune relecture n'ecrit
+
+    def test_interdits_implicites_toujours_appliques(self):
+        self.take_with(_block('**', 'CHANGELOG.md', '.github/**', '.gitmodules'))
+        for name in ('CHANGELOG.md', '.github/workflows/ci.yml', 'VERSION'):
+            self.write(name, 'x\n')
+            self.assert_refused(save_mod.PerimeterRefused)
+            os.remove(os.path.join(self.wt, name))
+
+    def test_seulement_interdits(self):
+        self.take_with(_block('!docs/**'))
+        self.write('docs/a.md', 'x\n')
+        self.assert_refused(save_mod.PerimeterRefused)
+        os.remove(os.path.join(self.wt, 'docs/a.md'))
+        self.write('src/a.py', 'x\n')
+        self.assertEqual(self.save()['status'], 'saved')
+
+    def test_parametre_interne_en_plus_du_bloc(self):
+        self.take_with(_block('src/**', 'doc.txt'))
+        self.write('doc.txt', 'x\n')
+        with self.assertRaises(save_mod.PerimeterRefused):
+            self.save(perimeter={'allowed': ['src/**']})
+        self.assertEqual(self.remote(), self.start)
+
+    def test_bloc_invalide_refus_a_la_prise(self):
+        fake = BodyFake(self.bare, body=_block('src/**', '../hors'))
+        with self.assertRaises(take_mod.PerimeterBlockRefused) as caught:
+            self.take(fake)
+        self.assertEqual(str(caught.exception), take_mod.PerimeterBlockRefused.message)
+        self.assertEqual(fake.count('labels'), 0)
+        self.assertEqual(fake.count('comment'), 0)
+        self.assertEqual(self.store.issue(REPO, N)['state'], work.RELEASED)
+        self.assertIn('perimetre', self.audit_text())
+        # Corps corrige : la prise suivante reussit.
+        fake.body = _block('src/**')
+        self.assertEqual(self.take(fake)['status'], 'taken')
+        self.assertIsNotNone(self.store.issue(REPO, N)['perimeter_json'])
+
+    def test_rejeu_apres_crash_corps_ignore(self):
+        fake = BodyFake(self.bare, body=_block('src/**'))
+        real = work.WorkStore.finish_op
+
+        def crash_on_success(store, actor, key, state, *args, **kw):
+            if state == 'succeeded':
+                raise Crash()
+            return real(store, actor, key, state, *args, **kw)
+        with mock.patch.object(work.WorkStore, 'finish_op', crash_on_success):
+            with self.assertRaises(Crash):
+                self.take(fake)
+        frozen = self.store.issue(REPO, N)['perimeter_json']
+        self.assertEqual(self.store.issue(REPO, N)['state'], work.TAKEN)
+        fake.body = _block('../invalide')
+        self.assertEqual(self.take(fake)['status'], 'taken')
+        self.assertEqual(self.store.issue(REPO, N)['perimeter_json'], frozen)
+
+    def test_perimetre_stocke_illisible(self):
+        self.take_with(_block('src/**'))
+        self.store.db.execute('UPDATE work_issues SET perimeter_json=? WHERE repo=? AND number=?',
+                              ('{pas du json', REPO, N))
+        self.write('src/a.py', 'x\n')
+        self.assert_refused(save_mod.PerimeterUnreadable)
+
+
+class ParsePerimeterTest(unittest.TestCase):
+    def test_absent(self):
+        for body in (None, '', 'texte', 'reprise-perimetre cite', '```python\nx\n```'):
+            self.assertIsNone(take_mod.parse_perimeter(body))
+
+    def test_valide(self):
+        body = 'a\r\n~~~reprise-perimetre\r\n  src/**  \r\n\r\n# note\r\n! tests/*.py\r\n~~~\r\n'
+        self.assertEqual(take_mod.parse_perimeter(body), {'allowed': ['src/**'], 'prohibited': ['tests/*.py']})
+        self.assertEqual(take_mod.parse_perimeter(_block(*['f%d' % i for i in range(50)]))['allowed'][-1], 'f49')
+
+    def test_invalide(self):
+        cases = [_block('/etc/passwd'), _block('src/../x'), _block('..'), _block('!/abs'), _block('~/x'),
+                 _block('C:/x'), _block('\\\\srv\\x'), _block('!!x'), _block('!'), _block(''), _block('# rien'),
+                 _block(*['f%d' % i for i in range(51)]), '```reprise-perimetre\nsrc/**\n',
+                 _block('a') + _block('b'), _block('a\tb'), _block('x' * 201)]
+        for body in cases:
+            with self.assertRaises(take_mod.PerimeterBlockRefused, msg=repr(body)):
+                take_mod.parse_perimeter(body)
 
 
 if __name__ == '__main__':

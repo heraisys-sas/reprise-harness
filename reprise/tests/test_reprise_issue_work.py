@@ -369,5 +369,42 @@ class FileModeTest(unittest.TestCase):
             w.WorkStore(os.path.join(self.tmp.name, 's', 'db'), lease_seconds=0)
 
 
+class MigrationTest(unittest.TestCase):
+    """Registre anterieur sans perimeter_json : colonne ajoutee a l'ouverture, idempotent."""
+
+    def test_ajout_colonne_idempotent(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = os.path.join(tmp, 'state')
+            os.mkdir(directory, 0o700)
+            path = os.path.join(directory, 'gh-work.sqlite')
+            old = sqlite3.connect(path)
+            old.execute(w.SCHEMA[0].replace(' perimeter_json TEXT,', ''))
+            old.execute("INSERT INTO work_issues (repo, number, actor, harness, state, lease_until, created_at, "
+                        "updated_at) VALUES (?, 7, 'codex', 'codex', ?, 2000, 1000, 1000)", (REPO, w.TAKEN))
+            old.commit()
+            old.close()
+            os.chmod(path, 0o600)
+            for _ in range(2):
+                store = w.WorkStore(path)
+                try:
+                    cols = [r[1] for r in store.db.execute('PRAGMA table_info(work_issues)')]
+                    self.assertEqual(cols.count('perimeter_json'), 1)
+                    self.assertIsNone(store.issue(REPO, 7)['perimeter_json'])
+                finally:
+                    store.close()
+
+    def test_reprise_par_un_autre_acteur_efface_le_perimetre(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = w.WorkStore(os.path.join(tmp, 'state', 'gh-work.sqlite'), lease_seconds=100)
+            try:
+                store.claim(REPO, 7, 'codex', 'codex', now=1000.0)
+                store.advance(REPO, 7, 'codex', w.TAKEN, now=1000.0, perimeter_json='{"allowed": [], "prohibited": []}')
+                row = store.claim(REPO, 7, 'claude', 'claude', now=5000.0)  # bail expire
+                self.assertIsNone(row['perimeter_json'])
+            finally:
+                store.close()
+
+
 if __name__ == '__main__':
     unittest.main()

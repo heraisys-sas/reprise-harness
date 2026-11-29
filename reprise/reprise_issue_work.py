@@ -75,7 +75,7 @@ SCHEMA = (
         repo TEXT NOT NULL, number INTEGER NOT NULL, actor TEXT NOT NULL, harness TEXT NOT NULL,
         token_id TEXT, branch TEXT, worktree TEXT, base_sha TEXT, head_sha TEXT,
         state TEXT NOT NULL, pull INTEGER, lease_until REAL NOT NULL,
-        created_at REAL NOT NULL, updated_at REAL NOT NULL,
+        created_at REAL NOT NULL, updated_at REAL NOT NULL, perimeter_json TEXT,
         PRIMARY KEY (repo, number))""",
     """CREATE TABLE IF NOT EXISTS work_ops (
         key TEXT NOT NULL, actor TEXT NOT NULL, repo TEXT, number INTEGER, op TEXT NOT NULL,
@@ -84,8 +84,10 @@ SCHEMA = (
         PRIMARY KEY (actor, key))""",
 )
 _ISSUE_COLUMNS = ('repo', 'number', 'actor', 'harness', 'token_id', 'branch', 'worktree', 'base_sha',
-                  'head_sha', 'state', 'pull', 'lease_until', 'created_at', 'updated_at')
-_UPDATABLE = frozenset({'token_id', 'branch', 'worktree', 'base_sha', 'head_sha', 'pull'})
+                  'head_sha', 'state', 'pull', 'lease_until', 'created_at', 'updated_at', 'perimeter_json')
+_UPDATABLE = frozenset({'token_id', 'branch', 'worktree', 'base_sha', 'head_sha', 'pull', 'perimeter_json'})
+# Colonnes ajoutees apres la creation du schema : migration idempotente a l'ouverture.
+_ISSUE_MIGRATIONS = (('perimeter_json', 'TEXT'),)
 
 
 class WorkError(Exception):
@@ -186,6 +188,20 @@ class WorkStore(object):
         self.db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
         for statement in SCHEMA:
             self.db.execute(statement)
+        self._migrate()
+
+    def _migrate(self):
+        """Ajoute les colonnes manquantes d'un registre anterieur (idempotent, concurrent-safe)."""
+        for name, kind in _ISSUE_MIGRATIONS:
+            present = [r[1] for r in self.db.execute('PRAGMA table_info(work_issues)')]
+            if name in present:
+                continue
+            try:
+                self.db.execute('ALTER TABLE work_issues ADD COLUMN %s %s' % (name, kind))
+            except sqlite3.OperationalError:
+                # Ajout concurrent par une autre ouverture : verifier plutot que masquer.
+                if name not in [r[1] for r in self.db.execute('PRAGMA table_info(work_issues)')]:
+                    raise StoreError() from None
 
     def close(self):
         self.db.close()
@@ -273,7 +289,7 @@ class WorkStore(object):
             _check_transition(row['state'], CLAIM_PENDING)
             cursor = self.db.execute(
                 'UPDATE work_issues SET actor=?, harness=?, token_id=?, branch=NULL, worktree=NULL, '
-                'base_sha=NULL, head_sha=NULL, pull=NULL, state=?, lease_until=?, created_at=?, updated_at=? '
+                'base_sha=NULL, head_sha=NULL, pull=NULL, perimeter_json=NULL, state=?, lease_until=?, created_at=?, updated_at=? '
                 'WHERE repo=? AND number=? AND state=?',
                 (actor, harness, token_id, CLAIM_PENDING, lease_until, now, now, repo, number, row['state']))
             if cursor.rowcount != 1:

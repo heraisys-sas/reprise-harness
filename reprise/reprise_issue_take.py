@@ -16,16 +16,27 @@ take() enchaine, de facon idempotente et recuperable :
   la meme cle (pending) et rejoue chaque etape, chacune etant idempotente.
 - Refus = phrases fixes (WorkError) ; le detail brut git/GitHub ne va que dans
   l'audit JSONL.
+- Perimetre (#299 L4) : le corps de l'issue (lu par get_issue) peut porter un bloc
+  de code ```reprise-perimetre : une glob relative par ligne (autorisee), « !glob »
+  pour interdire, lignes vides et « # commentaire » ignorees, 50 lignes au plus.
+  Etiquette sensible a la casse ; « src/ » designe le seul chemin src (ecrire src/**).
+  Bloc absent -> perimetre par defaut (tout sauf les interdits implicites). Bloc
+  invalide (glob absolue, '..', vide, plusieurs blocs, bloc non ferme, trop long)
+  -> refus fixe avant toute ecriture GitHub. Le perimetre valide est stocke dans
+  work_issues.perimeter_json a la transition taken et FIGE pour la reservation :
+  une modification ulterieure du corps est sans effet (nouvelle prise requise).
 
 Convention du depot : compatible Python 3.9, zero dependance.
 """
 import calendar
+import json
 import os
 import re
 import stat
 import subprocess
 import time
 
+import perimetre_guard
 import reprise_gh
 import reprise_gh_actors
 import reprise_issue_work as work
@@ -43,6 +54,12 @@ STALE_CLAIM_SECONDS = 24 * 3600
 _MARKER_RE = re.compile(r'<!-- agent-claim: (?P<harness>[A-Za-z0-9._-]+) (?P<stamp>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z) '
                         r'branch=\S+ -->')
 _OWNER_ACTIVE = (work.CLAIM_PENDING, work.TAKEN, work.SAVE_PENDING, work.FINISH_PENDING)
+PERIMETER_INFO = 'reprise-perimetre'
+MAX_PERIMETER_LINES = 50
+MAX_PERIMETER_GLOB_CHARS = 200
+_FENCE_RE = re.compile(r'^ {0,3}(`{3,}|~{3,})[ \t]*([^`\s]*)[^`]*$')
+_DRIVE_RE = re.compile(r'^[A-Za-z]:')
+_GLOB_CONTROL_RE = re.compile(r'[\x00-\x1f\x7f]')
 
 
 class AuthRefused(work.WorkError):
@@ -76,6 +93,79 @@ class BranchBusy(work.WorkError):
 
 class FinishedRefused(work.WorkError):
     message = "Issue deja terminee par toi : rien a reprendre."
+
+
+class PerimeterBlockRefused(work.WorkError):
+    message = ("Bloc reprise-perimetre invalide dans le corps de l'issue : une glob relative par ligne "
+               "(sans '..' ni chemin absolu, '!glob' pour interdire), 50 lignes au plus, un seul bloc ferme.")
+
+    def __init__(self, detail):
+        super(PerimeterBlockRefused, self).__init__()
+        self.detail = detail
+
+
+# ------------------------------------------------------------------ perimetre
+
+def _check_glob(glob):
+    if not glob or len(glob) > MAX_PERIMETER_GLOB_CHARS or _GLOB_CONTROL_RE.search(glob):
+        raise PerimeterBlockRefused('glob vide, trop longue ou avec caractere de controle')
+    if glob.startswith(('/', '\\', '~')) or _DRIVE_RE.match(glob):
+        raise PerimeterBlockRefused('glob absolue : %r' % glob)
+    if '..' in glob.replace('\\', '/').split('/'):
+        raise PerimeterBlockRefused("glob avec '..' : %r" % glob)
+    if glob.startswith('!'):
+        raise PerimeterBlockRefused('double negation : %r' % glob)
+    try:
+        perimetre_guard.normaliser_chemin(glob)
+    except ValueError as exc:
+        raise PerimeterBlockRefused('%s : %r' % (exc, glob)) from None
+    return glob
+
+
+def parse_perimeter(body):
+    """Bloc ```reprise-perimetre du corps -> {'allowed': [...], 'prohibited': [...]}, None si absent.
+
+    allowed vide (seulement des « !glob ») = tout autorise sauf les interdits. Invalide -> refus."""
+    if not isinstance(body, str) or PERIMETER_INFO not in body:
+        return None
+    lines = body.replace('\r\n', '\n').replace('\r', '\n').split('\n')
+    blocks, i = [], 0
+    while i < len(lines):
+        match = _FENCE_RE.match(lines[i])
+        if not match:
+            i += 1
+            continue
+        fence, info = match.group(1), match.group(2)
+        end = i + 1
+        while end < len(lines):
+            close = lines[end].strip()
+            if close.startswith(fence[0] * len(fence)) and not close.strip(fence[0]):
+                break
+            end += 1
+        if info == PERIMETER_INFO:
+            if end >= len(lines):
+                raise PerimeterBlockRefused('bloc non ferme')
+            blocks.append(lines[i + 1:end])
+        i = end + 1
+    if not blocks:
+        return None  # mention hors bloc de code : bloc absent
+    if len(blocks) > 1:
+        raise PerimeterBlockRefused('plusieurs blocs reprise-perimetre')
+    content = blocks[0]
+    if len(content) > MAX_PERIMETER_LINES:
+        raise PerimeterBlockRefused('bloc de plus de %d lignes' % MAX_PERIMETER_LINES)
+    allowed, prohibited = [], []
+    for raw in content:
+        line = raw.strip()
+        if not line or line.startswith('#'):
+            continue
+        if line.startswith('!'):
+            prohibited.append(_check_glob(line[1:].strip()))
+        else:
+            allowed.append(_check_glob(line))
+    if not allowed and not prohibited:
+        raise PerimeterBlockRefused('bloc vide')
+    return {'allowed': allowed, 'prohibited': prohibited}
 
 
 # ------------------------------------------------------------------ git
@@ -361,6 +451,14 @@ def _take(store, actor, harness, token_id, repo, number, workspace, common_dir, 
         raise work.OperationBusy()
     try:
         issue = reprise_gh.get_issue(actor, repo, number, **gh_kwargs)
+        perimeter = None
+        try:
+            if row['state'] == work.CLAIM_PENDING:  # deja taken (rejeu) : perimetre fige, corps ignore
+                perimeter = parse_perimeter(issue.get('body'))
+        except PerimeterBlockRefused as exc:
+            _audit(gh_kwargs, actor, path, 'error', error=exc.detail, step='perimetre')
+            _fail(store, actor, key, repo, number, now, 'perimeter_block')
+            raise
         # Label agent:<harness de l'appelant> sans ligne au registre = adoption (pas d'autre label).
         others = [x for x in _agent_labels(issue) if x != harness]
         stale_from = None
@@ -389,8 +487,10 @@ def _take(store, actor, harness, token_id, repo, number, workspace, common_dir, 
                                  gh_kwargs)
     if store.issue(repo, number)['state'] == work.CLAIM_PENDING:
         # head_sha = tete de la branche a la prise : reference de revalidation de L4 (save).
+        # perimeter_json : fige a la prise (le corps relu plus tard n'a aucun effet).
         store.advance(repo, number, actor, work.TAKEN, now=now, branch=branch, worktree=workdir,
-                      base_sha=base_sha, head_sha=_git(workdir, 'rev-parse', 'HEAD'))
+                      base_sha=base_sha, head_sha=_git(workdir, 'rev-parse', 'HEAD'),
+                      perimeter_json=None if perimeter is None else json.dumps(perimeter, sort_keys=True))
     result = {'workdir': workdir, 'branch': branch, 'status': STATUS_TAKEN}
     store.finish_op(actor, key, 'succeeded', result, now=now)
     _audit(gh_kwargs, actor, path, 'ok', take=STATUS_TAKEN, branch=branch, base_sha=base_sha,
