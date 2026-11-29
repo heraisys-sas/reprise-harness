@@ -586,8 +586,9 @@ class TestGuardedSend(unittest.TestCase):
 
     def fake(self, *, first=None, staged=None, click=None, body=None, after=None,
              sse=None, observer=True, quiet_ms=None, enter=None, mode=None,
-             menu=None):
+             menu=None, clear=None):
         transport = mock.MagicMock()
+        clear = clear if clear is not None else {'status': 'cleared'}
         transport.drain_notifications.return_value = sse if sse is not None else []
         first = first if first is not None else {'status': 'ready'}
         staged = staged if staged is not None else {'status': 'ready'}
@@ -681,6 +682,8 @@ class TestGuardedSend(unittest.TestCase):
             return text
 
         def respond(expression):
+            if 'return clearOwnDraft(' in expression:
+                return clear
             if 'document.title' in expression:
                 return adapter.WINDOW_TITLE
             if 'return composerStatus(null);' in expression:
@@ -793,7 +796,79 @@ class TestGuardedSend(unittest.TestCase):
                 self.assertFalse(result['click_observed'])
                 self.assertFalse(any('return clickUniqueSend(' in c.args[0]
                                      for c in transport.evaluate.call_args_list))
+                # Issue #308: a draft present before insertion is foreign.
+                self.assertFalse(any('return clearOwnDraft(' in c.args[0]
+                                     for c in transport.evaluate.call_args_list))
+                self.assertNotIn('draft_cleared', result)
                 transport.insert_text.assert_not_called()
+
+    def clear_calls(self, transport):
+        return [c.args[0] for c in transport.evaluate.call_args_list
+                if 'return clearOwnDraft(' in c.args[0]]
+
+    def test_own_mismatched_draft_is_cleared_before_returning(self):
+        # Issue #308: the staged text starts with the holder's own prompt.
+        transport = self.fake(staged={'status': 'draft_mismatch',
+                                      'staged_text': 'synthetic  request\n| col |',
+                                      'staged_chars': 30})
+        result = self.invoke(transport)
+        self.assertEqual(result['status'], 'refused')
+        self.assertEqual(result['reason'], 'draft_mismatch')
+        self.assertFalse(result['attempted'])
+        self.assertTrue(result['draft_cleared'])
+        self.assertEqual(result['draft_clear_status'], 'cleared')
+        calls = self.clear_calls(transport)
+        self.assertEqual(len(calls), 1)
+        self.assertIn('return clearOwnDraft("synthetic request");', calls[0])
+        self.assertFalse(any('return clickUniqueSend(' in c.args[0]
+                             for c in transport.evaluate.call_args_list))
+
+    def test_foreign_mismatched_draft_is_never_cleared(self):
+        transport = self.fake(staged={'status': 'draft_mismatch',
+                                      'staged_text': 'brouillon opérateur',
+                                      'staged_chars': 19})
+        result = self.invoke(transport)
+        self.assertEqual(result['reason'], 'draft_mismatch')
+        self.assertFalse(result['draft_cleared'])
+        self.assertEqual(result['draft_clear_status'], 'ownership_unproven')
+        self.assertEqual(self.clear_calls(transport), [])
+
+    def test_clear_refused_by_composer_recheck_is_reported(self):
+        transport = self.fake(staged={'status': 'send_disabled'},
+                              clear={'status': 'foreign_draft'})
+        result = self.invoke(transport)
+        self.assertEqual(result['reason'], 'send_disabled')
+        self.assertFalse(result['draft_cleared'])
+        self.assertEqual(result['draft_clear_status'], 'foreign_draft')
+
+    def test_clear_then_composer_still_busy_is_draft_remaining(self):
+        transport = self.fake(staged={'status': 'send_disabled'})
+        transport.evaluate.side_effect = self._sequenced_first(transport.evaluate.side_effect)
+        result = self.invoke(transport)
+        self.assertFalse(result['draft_cleared'])
+        self.assertEqual(result['draft_clear_status'], 'draft_remaining')
+
+    def _sequenced_first(self, respond):
+        answers = [{'status': 'ready'}, {'status': 'draft_conflict'}]
+
+        def wrapped(expression):
+            if 'return composerStatus(null);' in expression:
+                return answers.pop(0) if len(answers) > 1 else answers[0]
+            return respond(expression)
+        return wrapped
+
+    def test_owned_draft_prefix_rules(self):
+        prompt = 'Reprise consultative question (request_key="k"). ' + 'x' * 200
+        head = adapter._owned_draft_prefix(prompt, {'status': 'send_disabled'})
+        self.assertEqual(len(head), adapter.DRAFT_OWNERSHIP_PREFIX_CHARS)
+        self.assertEqual(adapter._owned_draft_prefix(
+            prompt, {'status': 'draft_mismatch', 'staged_text': prompt[:120]}), head)
+        self.assertIsNone(adapter._owned_draft_prefix(
+            prompt, {'status': 'draft_mismatch', 'staged_text': prompt[:40]}))
+        self.assertIsNone(adapter._owned_draft_prefix(
+            prompt, {'status': 'draft_mismatch', 'staged_text': 'autre ' + prompt}))
+        self.assertIsNone(adapter._owned_draft_prefix(prompt, {'status': 'selectors_stale'}))
+        self.assertIsNone(adapter._owned_draft_prefix(prompt, None))
 
     def test_disabled_draft_never_clicks(self):
         transport = self.fake(staged={'status': 'send_disabled'})
@@ -802,6 +877,7 @@ class TestGuardedSend(unittest.TestCase):
         self.assertEqual(result['reason'], 'send_disabled')
         self.assertFalse(result['attempted'])
         self.assertEqual(transport.insert_text.call_count, 1)
+        self.assertTrue(result['draft_cleared'])
 
     def test_confirmed_requires_click_echo_and_emptied_composer(self):
         transport = self.fake()

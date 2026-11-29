@@ -33,6 +33,7 @@ CHATGPT_TASK_INSTRUCTION = ('Reprise consultative question (request_key={key}). 
                             + chatgpt_desktop_pipe.REPLY_SENTINEL + '. '
                             'Question:\n\n')
 
+MAX_QUESTION_CHARS = 12000
 ALLOWED_SUBMISSION_KEYS = {'question', 'kind', 'level', 'paths', 'request_key', 'before_evidence'}
 
 
@@ -119,7 +120,7 @@ class Endpoint:
         if not isinstance(args, dict) or args.keys() - ALLOWED_SUBMISSION_KEYS:
             raise ValueError('Invalid ChatGPT submission arguments')
         question = args.get('question')
-        if not isinstance(question, str) or not question.strip() or len(question) > 12000:
+        if not isinstance(question, str) or not question.strip() or len(question) > MAX_QUESTION_CHARS:
             raise ValueError('Invalid question')
         request_key = args.get('request_key')
         bounded(request_key, 'request_key', 128)
@@ -328,6 +329,22 @@ def finish_with_holder_dispatch(root, state, admission):
         result['reason'] = (f'ChatGPT capture is incomplete ({cause}); review the '
                             'stored output or reconcile it manually in ChatGPT. '
                             'Do not automatically retry.')
+    elif receipt.get('status') == 'refused' and receipt.get('attempted') is False:
+        # Issue #308: a holder refusal proves nothing was sent; it is not a
+        # finished delegation to collect. Named status, explicit next step.
+        # The ledger row stays 'attempted' (replayable admission); the same
+        # request_key replays this recorded refusal, hence a new key.
+        cause = receipt.get('reason') or 'refused'
+        result['status'] = 'dispatch_refused'
+        result['dispatch_reason'] = cause
+        result['delivery'] = 'not_sent'
+        result['work_completed'] = False
+        result['next_action'] = 'redelegate'
+        result['reason'] = (f'ChatGPT holder refused the dispatch before any send ({cause}); '
+                            'nothing was sent to ChatGPT. Fix the cause, then delegate '
+                            'again with a new request_key.')
+        if 'draft_cleared' in receipt:
+            result['draft_cleared'] = receipt['draft_cleared']
     elif receipt.get('status') in ('sent', 'confirmed'):
         # Revue MAJEUR 2 : un envoi réel sans texte capturé ne doit ni rester
         # « admission_only » (le prompt est déjà parti côté ChatGPT), ni taire

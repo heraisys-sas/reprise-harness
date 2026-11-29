@@ -613,6 +613,25 @@ function selectComposerContent() {
   selection.addRange(range);
   return document.getSelection().rangeCount === 1;
 }
+// Issue #308: erase ONLY the draft this holder inserted. The caller passes
+// the normalized head of its own prompt; the composer is re-read here and a
+// draft that does not start with that head is foreign and left untouched.
+function clearOwnDraft(prefix) {
+  const found = editors();
+  if (found.length !== 1) return {status: 'selectors_stale'};
+  const editor = found[0];
+  const draftText = () => editor.tagName === 'TEXTAREA' ? editor.value : editor.innerText;
+  const squash = (value) => value.replace(/\s+/g, ' ').trim();
+  const current = squash(draftText());
+  if (!current.length) return {status: 'already_empty'};
+  if (!prefix.length || !current.startsWith(prefix)) return {status: 'foreign_draft'};
+  if (!selectComposerContent()) return {status: 'select_failed'};
+  // No synthetic DOM input event (renderer invariant): the editing command
+  // goes through the editor's own input pipeline, textarea or ProseMirror.
+  document.execCommand('delete');
+  const remaining = squash(draftText()).length;
+  return remaining ? {status: 'clear_failed', remaining_chars: remaining} : {status: 'cleared'};
+}
 function clickUniqueSend(expected) {
   const status = composerStatus(expected);
   if (status.status !== 'ready') return {clicked: false, status: status.status};
@@ -622,6 +641,60 @@ function clickUniqueSend(expected) {
   return {clicked: true, status: 'clicked'};
 }
 """
+
+
+# Issue #308: ownership of a staged draft is decided in Python (testable on
+# the fake CDP) and re-checked by clearOwnDraft before any deletion.
+DRAFT_OWNERSHIP_PREFIX_CHARS = 80
+
+
+def _squash(text):
+    return ' '.join(text.split())
+
+
+def _owned_draft_prefix(prompt, staged):
+    """Normalized head of prompt when the staged draft is provably ours, else None.
+
+    send_disabled: composerStatus already matched the full expected text.
+    draft_mismatch: the 120 first staged characters must start with the
+    normalized head of the prompt (Reprise instruction + request_key).
+    """
+    if not isinstance(staged, dict):
+        return None
+    head = _squash(prompt)[:DRAFT_OWNERSHIP_PREFIX_CHARS]
+    if not head:
+        return None
+    if staged.get('status') == 'send_disabled':
+        return head
+    if staged.get('status') == 'draft_mismatch':
+        seen = staged.get('staged_text')
+        if isinstance(seen, str) and _squash(seen).startswith(head):
+            return head
+    return None
+
+
+def _clear_own_draft(transport, prompt, staged, receipt):
+    """Pre-boundary only: erase the draft this holder inserted (issue #308).
+
+    A foreign or unproven draft is never touched; the verdict is recorded in
+    the receipt (draft_cleared, draft_clear_status). Never raises.
+    """
+    head = _owned_draft_prefix(prompt, staged)
+    if head is None:
+        receipt.update(draft_cleared=False, draft_clear_status='ownership_unproven')
+        return
+    try:
+        verdict = _evaluate_send(transport, 'clearOwnDraft', head)
+        status = verdict.get('status') if isinstance(verdict, dict) else None
+        if status not in ('cleared', 'already_empty'):
+            receipt.update(draft_cleared=False, draft_clear_status=status or 'clear_unconfirmed')
+            return
+        after = _evaluate_send(transport, 'composerStatus', None)
+        emptied = isinstance(after, dict) and after.get('status') == 'ready'
+        receipt.update(draft_cleared=emptied,
+                       draft_clear_status=status if emptied else 'draft_remaining')
+    except (TimeoutError, EOFError, RuntimeError, OSError, ValueError):
+        receipt.update(draft_cleared=False, draft_clear_status='clear_exception')
 
 
 def _evaluate_send(transport, function, *args):
@@ -1214,6 +1287,10 @@ def _dispatch(transport, prompt, profile, request_key, receipt):
         receipt['reason'] = staged.get('status', 'selectors_stale') if isinstance(staged, dict) else 'selectors_stale'
         if isinstance(staged, dict) and 'staged_text' in staged:
             receipt['staged_text'] = staged['staged_text']
+        # Issue #308: a draft left behind blocked every later request in
+        # draft_conflict. Still before the irreversible marker: erase it
+        # only when it is provably the text this holder just inserted.
+        _clear_own_draft(transport, prompt, staged, receipt)
         return receipt
     time.sleep(0.5)
 

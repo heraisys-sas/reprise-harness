@@ -249,10 +249,24 @@ class ChatgptHolderDispatchTests(unittest.TestCase):
         self.assertTrue(result['admission_only'])
         self.assertEqual(result['dispatch_receipt']['reason'], 'holder_unavailable')
         self.assertNotIn('response', result)
+        # Issue #308: never 'finished'/'collect' when nothing was sent.
+        self.assertEqual(result['status'], 'dispatch_refused')
+        self.assertEqual(result['dispatch_reason'], 'holder_unavailable')
+        self.assertEqual(result['next_action'], 'redelegate')
+        self.assertEqual(result['delivery'], 'not_sent')
+        self.assertFalse(result['work_completed'])
         row = self.endpoint.db.execute(
             'SELECT delivery FROM chatgpt_submissions WHERE request_key=?',
             ('req-chain',)).fetchone()
         self.assertEqual(row[0], 'attempted')
+
+    def test_draft_mismatch_refusal_carries_draft_verdict(self):
+        receipt = {'status': 'refused', 'attempted': False, 'reason': 'draft_mismatch',
+                   'draft_cleared': True, 'draft_clear_status': 'cleared'}
+        _, _, result = self.invoke(receipt)
+        self.assertEqual(result['status'], 'dispatch_refused')
+        self.assertEqual(result['dispatch_reason'], 'draft_mismatch')
+        self.assertTrue(result['draft_cleared'])
 
     def test_terminal_stored_receipt_short_circuits_redispatch(self):
         self.endpoint.submit({'question': 'Revue du module', 'request_key': 'req-chain'})

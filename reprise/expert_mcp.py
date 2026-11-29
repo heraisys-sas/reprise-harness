@@ -1567,6 +1567,13 @@ class Bridge:
                   'kinds': ['expertise', 'review'], 'levels': ['standard', 'deep'],
                   'writes': workspace_writes('chatgpt'), 'transport_verified': False, 'availability': 'unverified',
                   'dispatch': 'holder_capture_sync', 'task_return_supported': False,
+                  # Issue #308 : bornes documentées par le code ; la borne
+                  # d'insertion fiable n'est pas mesurée (draft_mismatch observé
+                  # à 7211 caractères, sous les deux plafonds). TODO : mesurer.
+                  'transport_limit': {'question_max_chars': chatgpt_quick.MAX_QUESTION_CHARS,
+                                      'holder_prompt_max_chars': chatgpt_quick.chatgpt_desktop_pipe.MAX_PROMPT_CHARS,
+                                      'reliable_insert_max_chars': None, 'measured': False,
+                                      'todo': '#308 : borne d’insertion fiable non mesurée ; contenu markdown (tableaux, backticks) suspecté'},
                   'context': 'Admission SQLite durable ; dispatch holder CDP profil dédié, retour = capture de réponse (WS fin de tour + lecture rendue ancrée)'},
                 {'id': 'metaai', 'configured': self.metaai_tasks is not None, 'models': [],
                  'billing': 'Meta AI session; quota not reported',

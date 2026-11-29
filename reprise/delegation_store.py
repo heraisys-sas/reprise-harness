@@ -102,9 +102,12 @@ def validate_key(key):
 # avant tout envoi (#296) ; un refus prouvé avant envoi n'est jamais incertain.
 # admitted (#288) : admission asynchrone prouvée (tâche enfilée, inbox écrite) ;
 # la réponse se lit par wait_result, jamais par un re-dispatch.
+# dispatch_refused (#308) : refus du holder ChatGPT avant la frontière
+# irréversible (attempted false) ; rien n'est parti, next_action 'redelegate'.
 RECORDED_STATUSES = ('finished', 'interrupted', 'quota_blocked', 'blocked_auth', 'billing_unverified',
                      'engine_unavailable', 'busy', 'blocked_owner', 'blocked_session',
-                     'return_channel_unavailable', 'admissibility_refused', 'admitted')
+                     'return_channel_unavailable', 'admissibility_refused', 'admitted',
+                     'dispatch_refused')
 # A submitted native turn whose outcome is not captured yet. Not recorded: no acknowledgement,
 # no collection, and no equivalent redispatch before reconciliation.
 RUNNING_STATUSES = ('running', 'awaiting_approval')
@@ -327,6 +330,12 @@ class Store:
                            next_action=next_action(receipt['state'], native['phase']))
         else:
             receipt['next_action'] = next_action(receipt['state'], None)
+        result = receipt.get('result')
+        # Issue #308: a recorded pre-send refusal is not something to collect.
+        if (receipt['state'] == 'recorded' and isinstance(result, dict)
+                and result.get('status') == 'dispatch_refused'
+                and isinstance(result.get('next_action'), str)):
+            receipt['next_action'] = result['next_action']
         return receipt
 
     def _events(self, key):

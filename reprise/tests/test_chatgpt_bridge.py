@@ -104,6 +104,25 @@ class ChatgptProjectionTests(unittest.TestCase):
                                                       'backend': 'chatgpt', 'request_key': 'dr'})
         self.assertTrue(result['admission_only'])
         self.assertEqual(result['dispatch_receipt']['reason'], 'holder_unavailable')
+        # Issue #308: recorded refusal, explicit next action in every view.
+        self.assertEqual(result['status'], 'dispatch_refused')
+        self.assertEqual(result['next_action'], 'redelegate')
+        receipt = bridge.call('reprise_requests', {'request_key': 'dr', 'view': 'receipt'})
+        self.assertEqual(receipt['state'], 'recorded')
+        self.assertEqual(receipt['next_action'], 'redelegate')
+        self.assertNotEqual(receipt['next_action'], 'collect')
+
+    def test_chatgpt_backend_exposes_transport_limit(self):
+        bridge = Bridge(self.root, {}, self.root / 'expert',
+                        desktop_state=self.root / 'desktop', chatgpt_state=str(self.state))
+        self.addCleanup(bridge.close)
+        entry = next(b for b in bridge.call('reprise_backends', {})['backends']
+                     if b['id'] == 'chatgpt')
+        limit = entry['transport_limit']
+        self.assertEqual(limit['question_max_chars'], 12000)
+        self.assertEqual(limit['holder_prompt_max_chars'], 20000)
+        self.assertIsNone(limit['reliable_insert_max_chars'])
+        self.assertFalse(limit['measured'])
 
     def test_chatgpt_dispatch_requires_explicit_grant(self):
         with self.assertRaises(ValueError):
