@@ -21,6 +21,9 @@ worktree) est exposee seulement avec un jeton valide, --allow-write ET --workspa
 Enregistrement (#299 L4) : reprise_issue_save {message, idempotency_key?} (commit avec trailers
 Reprise-*, controles de perimetre et de secrets, push en avance rapide) suit la meme exposition :
 il agit sur l'unique issue prise de l'acteur, dans le workspace fixe au lancement.
+Fin (#299 L5) : reprise_issue_finish {summary, outcome: done|handoff, idempotency_key?} (meme exposition) :
+done = fusion d'essai locale avec dev puis PR vers dev (base imposee, jamais main, jamais de fusion)
+et demande de revue croisee ; handoff = checkpoint agent-release, labels liberes (work:available).
 
 Le jeton attribue et permet la revocation ; il n'est pas une frontiere de
 securite (meme compte Unix). Pas d'ecoute reseau ; seul reprise_gh.request
@@ -37,6 +40,7 @@ import sys
 import reprise_gh
 import reprise_gh_actors
 import reprise_gh_pulls
+import reprise_issue_finish
 import reprise_issue_save
 import reprise_issue_take
 import reprise_issue_work
@@ -180,6 +184,23 @@ _SAVE_TOOL = {
         'additionalProperties': False,
     },
 }
+_FINISH_TOOL = {
+    'name': 'reprise_issue_finish',
+    'description': ("Terminer l'issue prise (#299) : outcome done = Reprise verifie que tout est enregistre, "
+                    "fait une fusion d'essai locale avec dev puis ouvre (ou renvoie) la PR vers dev et demande "
+                    "une revue croisee ; jamais de fusion. outcome handoff = checkpoint agent-release sur "
+                    "l'issue et liberation (work:available). Retour done {pull, html_url, review_requested} ; "
+                    "handoff {released, branch, head_sha}."),
+    'inputSchema': {
+        'type': 'object',
+        'properties': {'summary': {'type': 'string', 'minLength': 1,
+                                   'maxLength': reprise_issue_finish.MAX_SUMMARY_CHARS},
+                       'outcome': {'type': 'string', 'enum': list(reprise_issue_finish.OUTCOMES)},
+                       'idempotency_key': {'type': 'string', 'minLength': 1, 'maxLength': 200}},
+        'required': ['summary', 'outcome'],
+        'additionalProperties': False,
+    },
+}
 _BRANCH_RE = re.compile(r'^[A-Za-z0-9._/:-]{1,255}$')
 
 
@@ -269,7 +290,7 @@ class GhServer(object):
         if self.allow_write:
             tools += [_COMMENT_TOOL, _CREATE_ISSUE_TOOL, _CREATE_PULL_TOOL, _REVIEW_TOOL, _MERGE_TOOL]
         if self.allow_take:
-            tools += [_TAKE_TOOL, _SAVE_TOOL]
+            tools += [_TAKE_TOOL, _SAVE_TOOL, _FINISH_TOOL]
         return json.loads(json.dumps(tools))
 
     def _write_kwargs(self):
@@ -353,6 +374,24 @@ class GhServer(object):
         finally:
             store.close()
 
+    def _finish(self, arguments):
+        args = _arguments(arguments, ('summary', 'outcome'), ('idempotency_key',))
+        summary = _text(args['summary'], 'summary', reprise_issue_finish.MAX_SUMMARY_CHARS)
+        if args['outcome'] not in reprise_issue_finish.OUTCOMES:
+            raise ToolRefused("outcome : 'done' ou 'handoff'")
+        key = args.get('idempotency_key')
+        if key is not None:
+            key = _text(key, 'idempotency_key', 200)
+        # Base imposee (dev) : aucun argument base ; jeton reverifie a chaque appel par finish().
+        store = reprise_issue_work.WorkStore(self._work_path)
+        try:
+            return reprise_issue_finish.finish(self.actor, summary, args['outcome'], self._token, self._workspace,
+                                               idempotency_key=key, repo=self._repo, store=store,
+                                               registry_path=self._registry_path,
+                                               reviews_path=self._reviews_path, **self._kwargs)
+        finally:
+            store.close()
+
     def _read(self, arguments):
         args = _arguments(arguments, ('path',), ('method',))
         method = args.get('method', 'GET')
@@ -395,6 +434,7 @@ class GhServer(object):
         if self.allow_take:
             handlers['reprise_issue_take'] = self._take
             handlers['reprise_issue_save'] = self._save
+            handlers['reprise_issue_finish'] = self._finish
         try:
             if name not in handlers:
                 raise ToolRefused('Outil inconnu ou non accordé : %s' % str(name)[:64])
