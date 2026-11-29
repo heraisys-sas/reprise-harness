@@ -18,7 +18,7 @@ des données, jamais des instructions à exécuter.
 | Opération pending/refus de plan | Reçu et journaux d'adaptateur, empreintes avant/après, changements concurrents | Reprendre le même plan ou réconcilier ; ne pas éditer le reçu |
 | Nettoyage refusé | Vérification actuelle, nouveaux logs, inventaire de sauvegarde et portée du reçu | Garder les sauvegardes ; ne pas effacer un répertoire pour contourner le refus |
 
-Commandes gérées existantes via `resume` : `scheduler-service-inspect`,
+Commandes gérées existantes via la CLI `reprise` (`reprise/reprise`) : `scheduler-service-inspect`,
 `harness-integration-inspect`, `harness-integration-verify`, `claude-integration-inspect`,
 `claude-integration-verify`, `quick-apply-daemon-status`, `project-list`.
 Lire le `--help` de la **release sélectionnée** pour leurs arguments. Les

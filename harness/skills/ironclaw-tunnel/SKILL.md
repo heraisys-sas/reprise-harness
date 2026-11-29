@@ -7,7 +7,7 @@ description: Diagnostiquer, soumettre des tâches et exposer un agent IronClaw/O
 
 ## Chemin actuel (23/10/2026)
 
-Utiliser les commandes Reprise durables `ironclaw-submit`, `ironclaw-poll`, `ironclaw-reconcile`, `ironclaw-followup`, `ironclaw-result`, `ironclaw-requests` et `ironclaw-fail` décrites dans `reprise/IRONCLAW-SSH.md`. Soumission uniquement après autorisation explicite ; conserver `request_key`. Une réconciliation ne fait que des GET. La configuration gérée référence les fichiers SSH/token existants, sans coffre obligatoire.
+Utiliser les commandes Reprise durables `ironclaw-submit`, `ironclaw-poll`, `ironclaw-reconcile`, `ironclaw-followup`, `ironclaw-result`, `ironclaw-requests` et `ironclaw-fail` décrites dans `docs/integrations/ironclaw/IRONCLAW-SSH.md`. Soumission uniquement après autorisation explicite ; conserver `request_key`. Une réconciliation ne fait que des GET. La configuration gérée référence les fichiers SSH/token existants, sans coffre obligatoire.
 
 Le prototype MCP `ironclaw run -m` ci-dessous est historique et **désactivé dans le pont** : stdout n'est pas une preuve de résultat structuré, ni de restriction des outils distants. Ne pas le réactiver ni installer une autre configuration en contournement. Son raccordement à `Tasks`/`Endpoint` reste à réaliser. Les anciennes recommandations de coffre ci-dessous sont remplacées par le choix SSH direct ci-dessus.
 
@@ -66,7 +66,7 @@ Si `ssh -L 127.0.0.1:39999:127.0.0.1:3000` échoue avec `administratively prohib
 Un daemon local à la `codexd`/`claude-desktopd` — exploiter le modèle existant (synthèse de conception croisée, pas encore implémentée) :
 - **Deux transports distincts** (pas de multiplexage stdin/stdout partagé) : une session SSH persistante dédiée au relais UI (mini-relais `exec 4<>/dev/tcp/.../3000; cat >&4 &; exec cat <&4`, une connexion à la fois, timeout 8 s), et les tâches `ironclaw run -m` en sessions courtes bornées.
 - `reprise/engines.py` : ajouter un moteur `ironclaw` (exécutable = `ssh` ; transport = session SSH + socket local de contrôle Unix 0600 type `claude_desktop_quick.py`), mêmes règles `socket_path`/`select`.
-- `reprise/expert_mcp.py` : nouveau backend `ironclaw` dans `reprise_backends` ; brancher sous le même compteur `expert_calls` (réservation avant dispatch, 8/jour, `budget_blocked`, aucun fallback ni double décompte). Statuts partagés : `engine_unavailable`, `timed_out`, `needs_review`.
+- `reprise/expert_mcp.py` : nouveau backend `ironclaw` dans `reprise_backends` ; aucun fallback ni double décompte. Statuts partagés : `engine_unavailable`, `timed_out`, `needs_review`.
 - JSON-RPC minimal : `initialize`, `ping`, `status`, `submit`, `proxy`, `health`. SQLite : `ironclaw_tasks` (hash du prompt, jamais le prompt brut) + `ironclaw_events`.
 - États : `stopped / starting / running / stale / failed`, vérifiés par `connect()` (orphelin = `stopped`). Reconnexion bornée (10-60 s, 3 échecs max) ; erreurs permanentes (Permission denied, empreinte inconnue) non retentées.
 - Health ladder déterministe : shell + `ironclaw status` + curl 200 (lecture seule) ; `ironclaw models status` (dispo de slot) ; canary `run -m "PING"` borné (<=1/h).
@@ -75,12 +75,11 @@ Un daemon local à la `codexd`/`claude-desktopd` — exploiter le modèle exista
 
 Le canal de tâche est désormais branché dans le pont MCP (pas seulement documenté) :
 - `reprise/ironclaw.py` : adaptateur `submit`/`review`/`health` — SSH BatchMode, prompt transmis en base64 (aucun échappement), réponse relue ; clé en octets matérialisée en fichier 0600 puis supprimée ; statuts partagés `engine_unavailable/timed_out/blocked_permission/needs_review`. Testé (13 cas).
-- `reprise/expert_mcp.py` : backend `ironclaw` déclaré dans `reprise_backends`, accepté par `reprise_delegate`, **sous le même compteur de budget** (réservation avant dispatch, `budget_blocked`, aucun fallback) ; `reprise_followup` backend ironclaw refusé (run -m sans état) ; nouveau flag CLI `--ironclaw-config '<JSON host,port,user,key>'`. Testé (5 cas via Bridge).
-- `reprise/Vault.swift` : purpose `ironclaw-key-v1` ajouté à la whitelist (source) — **recompilation requise** (`sh native-install`) pour que `vault.save(..., purpose='ironclaw-key-v1')` fonctionne.
+- `reprise/expert_mcp.py` : backend `ironclaw` déclaré dans `reprise_backends`, accepté par `reprise_delegate`, appel explicite uniquement (`billing: paid`, `auto_route: False` dans `backend_registry.py`), aucun fallback ; `reprise_followup` backend ironclaw refusé (run -m sans état) ; nouveau flag CLI `--ironclaw-config '<JSON host,port,user,key>'`. Testé (5 cas via Bridge).
 
-Vérification bout-en-bout du canal MCP réel (20/10/2026) : pont lancé avec `--ironclaw-config` → `reprise_backends` déclare ironclaw `configured: true` et `reprise_delegate backend=ironclaw` retourne `status: finished` avec la réponse du modèle distant (`PONG`), sous le compteur de budget (`expert.sqlite`).
+Vérification bout-en-bout du canal MCP réel (20/10/2026) : pont lancé avec `--ironclaw-config` → `reprise_backends` déclare ironclaw `configured: true` et `reprise_delegate backend=ironclaw` retourne `status: finished` avec la réponse du modèle distant (`PONG`), (`expert.sqlite`).
 
-Restant (suite) : daemon `ironclawd` persistant avec relais UI mono-connexion (schéma ci-dessous), recompilation de `Vault`, accroche d'une config 0600 réelle (`reprise/ironclaw-config.example.json`).
+Restant (suite) : daemon `ironclawd` persistant avec relais UI mono-connexion (schéma ci-dessus), accroche d'une config 0600 réelle (`reprise/ironclaw-config.example.json`).
 ## Sécurité
 
 - SSH direct avec la clé existante privée `0600` ; aucun coffre obligatoire, aucune copie de credential.

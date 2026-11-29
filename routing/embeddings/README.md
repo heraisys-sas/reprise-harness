@@ -35,7 +35,7 @@ Prérequis : macOS, compilateur Swift, Python 3.13 pour Reprise, Node et pnpm. L
 ./routing/embeddings/test
 node routing/embeddings/evaluate.mjs sentence
 node routing/embeddings/evaluate.mjs contextual
-python3 routing/smoke.py
+python3 routing/embeddings/smoke.py
 ```
 
 Le Node signé de Harness refuse certains modules natifs tiers de Vitest ; le binding WebAssembly de Rolldown permet le test sans changer les protections macOS. Le test smoke crée et supprime un profil temporaire, installe le paquet local hors ligne et démarre un faux fournisseur sur `127.0.0.1`. Le runtime Harness peut demander ses autres dépendances déjà en cache. Aucun compte ou identifiant réel n’est utilisé. Le moteur contextuel ne reçoit aucune instruction de génération ; c’est seulement une extraction de vecteurs.
@@ -107,10 +107,10 @@ Rust n’est pas installé sur le poste et aucun portage n’a été réalisé. 
 Reproduction après `./routing/embeddings/build` :
 
 ```sh
-node routing/embeddings/benchmark-hybrid.mjs upstream routing/dataset-holdout.json
-node routing/embeddings/benchmark-hybrid.mjs local routing/dataset-holdout.json
-node routing/embeddings/benchmark-hybrid.mjs hybrid routing/dataset-holdout.json
-python3 routing/test_prototypes.py -q
+node routing/embeddings/benchmark-hybrid.mjs upstream routing/embeddings/dataset-holdout.json
+node routing/embeddings/benchmark-hybrid.mjs local routing/embeddings/dataset-holdout.json
+node routing/embeddings/benchmark-hybrid.mjs hybrid routing/embeddings/dataset-holdout.json
+python3 routing/embeddings/test_prototypes.py -q
 ```
 
 `benchmark-*.json` et `latency-repetitions.json` conservent les décisions, durées et contre-exemples. Le test de prototypes vérifie l’équivalence, l’absence du texte utilisateur dans le cache, ainsi que les révisions, empreintes et données corrompues. Aucun nouveau fournisseur, LLM de décision, serveur ou agent résident.

@@ -1,6 +1,6 @@
 # Configuration DeepSeek Harness — 11 octobre 2026
 
-Configuration de référence pour Harness desktop 0.2.0-rc.2. Installation locale sous `~/.dsh` (ou `DSH_HOME`) ; sauvegardes sous `backups/`. Ce document décrit les vérifications initiales, pas un inventaire garanti du profil actuel. Six compétences sont désormais fournies ; les vérifications historiques ci-dessous portaient sur quatre compétences.
+Configuration de référence pour Harness desktop 0.2.0-rc.2. Installation locale sous `~/.dsh` (ou `DSH_HOME`) ; sauvegardes sous `backups/`. Ce document décrit les vérifications initiales, pas un inventaire garanti du profil actuel. Neuf compétences sont désormais fournies (`harness/skills/`) ; les vérifications historiques ci-dessous portaient sur quatre compétences.
 
 Plugins officiels retenus dans le preset Standard : shell, fichiers et recherche, jobs, compétences, recherche web/lecture, compaction, planification, objectifs et délégation. L'adaptateur multi-fournisseurs `dsh-llm-pi-ai` est maintenant configuré pour `openai-codex`. Aucune nouvelle bibliothèque téléchargée. Quatre compétences locales : code, DevOps, preuves scientifiques et orchestration. L'outil Crossref utilise uniquement Python standard et les certificats système.
 
@@ -32,13 +32,13 @@ La sauvegarde contient le patch desktop original et un manifeste des fichiers cr
 
 ## État du routage — 14 octobre 2026
 
-La sélection de modèle reste pilotée par les instructions tant que le plugin n’est pas activé. Le test isolé de `dsh-subagent-router` 0.6.0 a réussi sur le plan logiciel, mais a reproduit un classement insuffisant de certaines demandes françaises. Voir `../routing/README.md`. Le helper Apple de routage est désormais implémenté dans `../routing/`, avec deux moteurs et un test de délégation local ; il reste expérimental et non activé dans le profil quotidien.
+La sélection de modèle reste pilotée par les instructions tant que le plugin n’est pas activé. Le test isolé de `dsh-subagent-router` 0.6.0 a réussi sur le plan logiciel, mais a reproduit un classement insuffisant de certaines demandes françaises. Voir [routing/embeddings/README.md](../../routing/embeddings/README.md). Le helper Apple de routage est désormais implémenté dans `routing/embeddings/`, avec deux moteurs et un test de délégation local ; il reste expérimental et non activé dans le profil quotidien.
 
 ## Mode `asi1-orchestrator` — effort bas (25 octobre 2026)
 
 La documentation ASI:One consultée le 26 octobre indique désormais un défaut équilibré pour `asi1`, qui raisonne toujours ; l'ancienne affirmation « maximale » n'est pas retenue. Cela n'atteste pas le défaut du endpoint CUDOS. Sans déclaration `reasoningEfforts` ni capacité de catalogue, `dsh-llm-pi-ai` matérialise le modèle comme non-raisonneur et n'envoie pas ce paramètre. Voir le [contrat ASI1](../../docs/contracts/ASI1-ORCHESTRATION-CONTRACT.md) pour mini, la route directe et les preuves requises.
 
-Le patch déclare `reasoningEfforts` sur `asi1` pour la route directe `asi-cloud`, avec `supportsReasoningEffort: true` et `supportsDeveloperRole: false`. Le plugin [`reprise/asi1-orchestrator-effort.cjs`](../reprise/asi1-orchestrator-effort.cjs), monté dans le preset `asi1-orchestrator`, force `low` sur toute requête `asi1` de ce mode, y compris si la session avait sélectionné une autre profondeur. Les autres presets, les modèles Flash et les workers ne sont pas modifiés. La route proxy planner n'est pas proposée : son implémentation n'est pas disponible selon la confirmation de CUDOS.
+Le patch déclare `reasoningEfforts` sur `asi1` pour la route directe `asi-cloud`, avec `supportsReasoningEffort: true` et `supportsDeveloperRole: false`. Le plugin [`reprise/asi1-orchestrator-effort.cjs`](../../reprise/asi1-orchestrator-effort.cjs), monté dans le preset `asi1-orchestrator`, force `low` sur toute requête `asi1` de ce mode, y compris si la session avait sélectionné une autre profondeur. Les autres presets, les modèles Flash et les workers ne sont pas modifiés. La route proxy planner n'est pas proposée : son implémentation n'est pas disponible selon la confirmation de CUDOS.
 
 Un preset DSH ne choisit pas le modèle : `agent-default-model` est global et son `reasoningEffort` s'appliquerait à toutes les nouvelles sessions et à leurs sous-agents. Le mode doit donc être ouvert avec `asi-cloud/asi1` sélectionné ; le preset garantit alors l'effort `low` pour ce mode.
 

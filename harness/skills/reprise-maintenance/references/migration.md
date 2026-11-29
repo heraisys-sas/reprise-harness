@@ -103,6 +103,6 @@ avec travail publié vérifié et fichiers nécessaires sauvegardés, dans le ca
 du nettoyage autorisé. Pour un worktree géré par le client, préférer son
 archivage/récupération natif ; ne pas contourner sa protection par `rm -rf`.
 
-Contrats du checkout : `reprise/PROJECT-REGISTRY-CONTRACT.md`,
-`HARNESS-INTEGRATION.md`, `CLAUDE-CONNECTOR.md`, `DELEGATION-PERSISTENCE.md`,
-`HANDOFF-CONTRACT.md`.
+Contrats du checkout : `docs/contracts/PROJECT-REGISTRY-CONTRACT.md`,
+`docs/integrations/harness/HARNESS-INTEGRATION.md`, `docs/integrations/claude/CLAUDE-CONNECTOR.md`,
+`docs/contracts/DELEGATION-PERSISTENCE.md`, `docs/contracts/HANDOFF-CONTRACT.md`.
