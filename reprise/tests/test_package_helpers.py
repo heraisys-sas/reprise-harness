@@ -55,7 +55,7 @@ class PackageHelpersTests(unittest.TestCase):
             self.assertIn(name, ASSETS)
 
     def test_gh_service_and_mcp_bridge_are_packaged_issue_270(self):
-        for name in ('reprise_gh.py', 'reprise_gh_mcp.py'):
+        for name in ('reprise_gh.py', 'reprise_gh_mcp.py', 'gh_integration.py'):  # lot 4a : entrée gérée
             self.assertIn(name, ASSETS)
 
     def test_bundle_ships_every_local_import(self):
