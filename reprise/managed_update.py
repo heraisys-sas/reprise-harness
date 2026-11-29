@@ -128,13 +128,14 @@ def codex_client(home):
         client.close()
 
 
-def codex_plan(root, home, state, names, ident=None):
+def codex_plan(root, home, state, names, ident=None, gh_access=None, adopt_existing=False):
     root, home, state = map(safe, (root, home, state))
     helpers, _, identity = harness.bundle_info(root)
     base = state.parent / 'integration-releases'
     with codex_client(home) as client:
         return codex_config.plan(client, home / '.codex/config.toml', base, base / identity,
-                                 names, source=helpers, ident=ident)
+                                 names, source=helpers, ident=ident, gh_access=gh_access,
+                                 adopt_existing=adopt_existing)
 
 
 def codex_scope(value, root, home, state, *, check_source=True):
@@ -167,7 +168,15 @@ def codex_apply(value, root, home, state):
 def codex_verify(value, root, home, state, *, check_source=True):
     codex_scope(value, root, home, state, check_source=check_source)
     with codex_client(home) as client:
-        return codex_config.verify(client, value)
+        return codex_config.verify(client, value, probe=True)
+
+
+def codex_gh_status(servers, state):
+    """Inspection en lecture seule : un défaut gh n'empêche jamais l'inspection."""
+    try:
+        return codex_config.gh_status(servers, safe(state).parent / 'integration-releases')
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        return {'error': str(error) if isinstance(error, ValueError) else 'État gh illisible.'}
 
 
 def codex_operation(state, ident):
@@ -206,6 +215,22 @@ def codex_operation_read(state, ident):
         except OSError:
             # A visible receipt is not a durable receipt until both syncs succeed.
             return value, 'indeterminate'
+        # #270 lot 4b : émission du jeton et manifeste après le reçu natif ; une
+        # intention sans token_id ou sans reçu de manifeste reste indéterminée.
+        if (value.get('gh_token') or {}).get('action') == 'issue':
+            try:
+                token = json.loads((folder / 'gh-token.json').read_text())
+            except (OSError, ValueError):
+                return value, 'indeterminate'
+            if not isinstance(token, dict) or not token.get('token_id') or token.get('plan_fingerprint') != fingerprint:
+                return value, 'indeterminate'
+        if 'manifest_after' in value:
+            try:
+                manifest = json.loads((folder / 'manifest-receipt.json').read_text())
+            except (OSError, ValueError):
+                return value, 'indeterminate'
+            if not isinstance(manifest, dict) or manifest.get('plan_fingerprint') != fingerprint:
+                return value, 'indeterminate'
         status = 'recorded'
     return value, status
 
@@ -243,6 +268,10 @@ def codex_cli(root, argv):
     sub.add_parser('codex-integration-inspect')
     p = sub.add_parser('codex-integration-plan')
     p.add_argument('--entry', action='append', required=True, choices=tuple(codex_config.ENTRIES))
+    p.add_argument('--gh-access', choices=codex_config.gh_integration.ACCESS, default=None,
+                   help='reprise-gh : off, read, write (jeton émis à l’apply) ; omis = choix conservé')
+    p.add_argument('--adopt-existing', action='store_true',
+                   help='Consentement explicite : remplacer une entrée reprise-gh non gérée reconnue')
     sub.add_parser('codex-integration-apply')
     sub.add_parser('codex-integration-verify')
     p = sub.add_parser('codex-integration-verify-operation')
@@ -258,9 +287,11 @@ def codex_cli(root, argv):
             config = home / '.codex/config.toml'
             servers = tomllib.loads(config.read_text()).get('mcp_servers', {}) if config.is_file() else {}
             result = {'entries': [{'name': name, 'configured': name in servers} for name in codex_config.ENTRIES],
+                      'gh': codex_gh_status(servers, state),
                       'operations': codex_operations(state), 'client_loaded': 'unknown'}
         elif args.action == 'codex-integration-plan':
-            result = {'plan': codex_plan(root, home, state, args.entry), 'client_loaded': 'unknown'}
+            result = {'plan': codex_plan(root, home, state, args.entry, gh_access=args.gh_access,
+                                         adopt_existing=args.adopt_existing), 'client_loaded': 'unknown'}
         elif args.action == 'codex-integration-verify-operation':
             result = codex_verify_operation(root, home, state, args.id)
         else:
@@ -286,11 +317,16 @@ def codex_cli(root, argv):
 
 
 def plan(source, destination, home, state, components=('app',), profiles=(), activate=False,
-         relaunch=False, ident=None, codex_entries=(), no_app_backup=False):
+         relaunch=False, ident=None, codex_entries=(), no_app_backup=False, gh_access=None):
     ident = ident or str(uuid.uuid4())
     source, destination, home, state = map(safe, (source, destination, home, state))
     selected = list(components)
-    if type(no_app_backup) is not bool or (no_app_backup and (selected != ['app'] or profiles or activate or codex_entries)):
+    if gh_access is not None and gh_access not in codex_config.gh_integration.ACCESS:
+        raise ValueError('Droit gh invalide.')
+    if gh_access is not None and not (('codex' in selected and codex_config.GH in codex_entries) or 'claude-code' in selected):
+        # Sélection explicite : --gh-access s'applique à reprise-gh (codex) et/ou claude-code.
+        raise ValueError('--gh-access exige --codex-entry reprise-gh (composant codex) ou le composant claude-code.')
+    if type(no_app_backup) is not bool or (no_app_backup and (selected != ['app'] or profiles or activate or codex_entries or gh_access)):
         raise ValueError('Sans sauvegarde : seul le composant app est permis, sans activation ni intégration.')
     if not selected or len(selected) != len(set(selected)) or set(selected) - set(COMPONENTS):
         raise ValueError('Composants explicites et uniques requis.')
@@ -304,7 +340,14 @@ def plan(source, destination, home, state, components=('app',), profiles=(), act
     nested = {}
     with settings(state):
         if 'codex' in selected:
-            nested['codex'] = codex_plan(helpers, home, state, list(codex_entries), ident=ident)
+            gh_option = {'gh_access': gh_access} if gh_access is not None and codex_config.GH in codex_entries else {}
+            names = list(codex_entries)
+            managed_gh = codex_config.read_manifest(codex_config.manifest_path(state.parent / 'integration-releases'))
+            if (codex_config.GH not in names and managed_gh
+                    and (managed_gh['entries'].get(codex_config.GH) or {}).get('access', 'off') != 'off'):
+                # Entrée reprise-gh gérée : suit la release (choix conservé), visible dans le plan.
+                names.append(codex_config.GH)
+            nested['codex'] = codex_plan(helpers, home, state, names, ident=ident, **gh_option)
         if 'scheduler' in selected:
             _, plist, _ = scheduler.paths(home)
             current = plistlib.loads(plist.read_bytes()) if plist.exists() else {}
@@ -342,10 +385,13 @@ def plan(source, destination, home, state, components=('app',), profiles=(), act
             old = claude_code.metadata(claude_code.paths(home)[1])
             if not old or old.get('status') != 'installed':
                 raise ValueError('Entrée Claude Code gérée existante requise.')
-            nested['claude-code'] = claude_code.plan(helpers, home, old['workspace'], old['project_root'], old['program'])
+            nested['claude-code'] = claude_code.plan(helpers, home, old['workspace'], old['project_root'], old['program'],
+                                                     gh_access=gh_access)
     value = {'format': 1, 'id': ident or str(uuid.uuid4()), 'source': str(source),
              'destination': str(destination), 'home': str(home), 'state': str(state),
              'components': selected, 'profiles': list(profiles), 'activate': activate, 'relaunch': relaunch, 'codex_entries': list(codex_entries),
+             # Option demandée (pas l'effective) : rejouée telle quelle par apply.
+             'gh_access': gh_access,
              'bundle': identity, 'before_app': fingerprint(inventory(destination)), 'nested': nested,
              'log_offsets': logs(state),
              'manual_actions': ['Codex : aucun client ouvert n’est rechargé.',
@@ -668,7 +714,7 @@ def apply(value):
                 raise ValueError('Opération nettoyée ; préparer un nouveau plan.')
         else:
             current = plan(value['source'], value['destination'], value['home'], value['state'],
-                           value['components'], value['profiles'], value['activate'], value['relaunch'], value['id'], value.get('codex_entries', ()), no_app_backup=value.get('app_backup_policy') == 'none')
+                           value['components'], value['profiles'], value['activate'], value['relaunch'], value['id'], value.get('codex_entries', ()), no_app_backup=value.get('app_backup_policy') == 'none', gh_access=value.get('gh_access'))
             if current != value:
                 raise ValueError('Plan périmé ; refaire la prévisualisation.')
             receipt = {'format': 1, 'plan': value, 'status': 'applying', 'steps': [], 'backups': [], 'started_at': time.time()}
@@ -893,6 +939,7 @@ def inspect(destination, home, state):
     if config.exists():
         servers = tomllib.loads(config.read_text()).get('mcp_servers', {})
         result['codex'] = {'entries': [{'name': name, 'configured': name in servers} for name in codex_config.ENTRIES],
+                           'gh': codex_gh_status(servers, state),
                            'update_supported': True, 'client_loaded': 'unknown'}
     with settings(state):
         result['claude'] = claude.inspect(destination / 'Contents/Resources/helpers', home)
@@ -918,6 +965,8 @@ def main(argv=None):
             p.add_argument('--components', default='app', help=','.join(COMPONENTS))
             p.add_argument('--profile', action='append', default=[])
             p.add_argument('--codex-entry', action='append', default=[], choices=tuple(codex_config.ENTRIES))
+            p.add_argument('--gh-access', choices=codex_config.gh_integration.ACCESS, default=None,
+                           help='reprise-gh (codex avec --codex-entry reprise-gh, claude-code) : off, read, write ; omis = choix conservé')
             p.add_argument('--activate-scheduler', action='store_true')
             p.add_argument('--relaunch-app', action='store_true')
             p.add_argument('--no-app-backup', action='store_true', help='App seule : suppression irréversible de l’ancien bundle, aucun rollback ; état absent/partiel possible après interruption')
@@ -930,7 +979,7 @@ def main(argv=None):
         if args.command in ('inspect','plan'):
             state = args.state or str(Path(args.home) / 'Library/Application Support/Reprise/state')
             result = inspect(args.app,args.home,state) if args.command == 'inspect' else {'plan': plan(
-                args.bundle,args.app,args.home,state,args.components.split(','),args.profile,args.activate_scheduler,args.relaunch_app, codex_entries=args.codex_entry, no_app_backup=args.no_app_backup)}
+                args.bundle,args.app,args.home,state,args.components.split(','),args.profile,args.activate_scheduler,args.relaunch_app, codex_entries=args.codex_entry, no_app_backup=args.no_app_backup, gh_access=args.gh_access)}
         elif args.command == 'apply':
             result = apply(json.loads(Path(args.plan).read_text())['plan'])
         else:

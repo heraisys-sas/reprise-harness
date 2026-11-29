@@ -21,6 +21,7 @@ import time
 import uuid
 
 from app_paths import state_location
+import gh_integration
 from harness_integration import (atomic, bundle_info, digest, encoded, file_hash,
                                  release_check, stage_release)
 
@@ -30,6 +31,9 @@ SCOPE = 'local'
 LOCAL_SCOPE_LABEL = 'Local config (private to you in this project)'
 # 'claude mcp get' for an absent name (Claude Code 2.1.332, W7s): 'No MCP server named "<name>". ...'.
 NOT_FOUND = 'No MCP server named "%s"' % CONNECTOR_NAME
+# #270 lot 4c : entrée reprise-gh gérée, même scope local, même médiation CLI.
+GH = gh_integration.CONNECTOR
+GH_ACTOR = 'claude-code'
 REQUIRED_TOOLS = ('wait_result', 'reprise_delegate', 'reprise_followup', 'reprise_backends', 'reprise_requests')
 CLI_TIMEOUT = 60
 REFUSED = 'Intégration Claude Code refusée ; inspecter les préconditions (aucune écriture effectuée par Reprise).'
@@ -111,11 +115,11 @@ def _cli(program, home, workspace, *args):
                           capture_output=True, text=True, timeout=CLI_TIMEOUT)
 
 
-def observe(program, home, workspace):
+def observe(program, home, workspace, name=CONNECTOR_NAME):
     """Parse 'claude mcp get <name>' (no -s option exists on get)."""
-    result = _cli(program, home, workspace, 'get', CONNECTOR_NAME)
+    result = _cli(program, home, workspace, 'get', name)
     text = (result.stdout or '') + (result.stderr or '')
-    if NOT_FOUND in text and '  Scope:' not in (result.stdout or ''):
+    if 'No MCP server named "%s"' % name in text and '  Scope:' not in (result.stdout or ''):
         return {'present': False}
     if result.returncode != 0:
         raise ValueError('claude mcp get a échoué (code %s) ; aucune décision.' % result.returncode)
@@ -216,9 +220,62 @@ def _decide(action, observed, old, entry, workspace, adopt_existing):
     return ['remove', 'add-json']
 
 
-def desired(root, home, workspace, project_root=None, program=None, action='install', adopt_existing=False):
+def _gh_dir(home, access):
+    state = home / 'Library/Application Support/Reprise/state'
+    if access != 'off':
+        return gh_integration.state_dir(state)
+    try:
+        return gh_integration.state_dir(state)
+    except ValueError:
+        return None  # Aucun jeton n'a pu être émis hors de l'emplacement standard.
+
+
+def gh_cli_entry(release, gh_dir, gh):
+    entry = gh_integration.entry(release, gh_dir, gh, GH_ACTOR)
+    return None if entry is None else {'type': 'stdio', 'command': entry['command'], 'args': entry['args'], 'env': {}}
+
+
+def _decide_gh(action, observed, old, entry, workspace, adopt_existing):
+    previous = (old or {}).get('gh_entry') if (old or {}).get('workspace') == str(workspace) else None
+    if not observed['present']:
+        return ['add-json'] if entry else []
+    if not observed['local']:
+        raise ValueError('Entrée reprise-gh dans un autre scope ; aucun ajout local qui la masquerait.')
+    same = entry is not None and observed['normalized'] == rendered(entry)
+    owned = previous is not None and observed['normalized'] == rendered(previous)
+    if not owned and not same:
+        if action == 'remove' or not adopt_existing:
+            raise ValueError('Entrée reprise-gh locale non gérée ou personnalisée ; préservée (--adopt-existing requis pour la remplacer).')
+    if entry is None:
+        return ['remove']
+    return [] if same else ['remove', 'add-json']
+
+
+def _gh_desired(action, old, gh_access, home, program, workspace, release, adopt_existing):
+    """Sélection gh, jeton (sans secret), entrée et opérations ; None si gh non géré."""
+    if not gh_integration.managed(old, gh_access):
+        return None
+    gh = gh_integration.selected(old, gh_access, action=action, actor=GH_ACTOR)
+    gh_dir = _gh_dir(home, gh['access'])
+    gh, reason = gh_integration.fallback(gh_dir, gh, gh_access, GH_ACTOR) if action == 'install' else (gh, None)
+    token = gh_integration.token_plan(gh_dir, gh, gh_access, GH_ACTOR)
+    entry = gh_cli_entry(release, gh_dir, gh) if release is not None else None
+    observed = observe(program, home, workspace, GH)
+    operations = _decide_gh(action, observed, old, entry, workspace, adopt_existing)
+    public = {'access': gh['access'], 'actor': GH_ACTOR, 'harness': gh_integration.harness_of(GH_ACTOR),
+              'requested': gh_access}
+    if reason:
+        public['reason'] = reason
+    return {'gh': gh, 'public': public, 'token': token, 'entry': entry, 'observed': observed,
+            'operations': operations}
+
+
+def desired(root, home, workspace, project_root=None, program=None, action='install', adopt_existing=False,
+            gh_access=None):
     if action not in ('install', 'remove') or type(adopt_existing) is not bool:
         raise ValueError('Action ou option invalide.')
+    if gh_access is not None and gh_access not in gh_integration.ACCESS:
+        raise ValueError('Droit gh invalide.')
     home, managed = paths(home)
     workspace = _workspace(workspace)
     old = metadata(managed)
@@ -229,7 +286,10 @@ def desired(root, home, workspace, project_root=None, program=None, action='inst
         observed = observe(program, home, workspace)
         operations = _decide(action, observed, old, None, workspace, False)
         manifest = dict(_durable(old), status='removed', program=program)
-        return home, managed, workspace, program, observed, operations, manifest, None
+        gh = _gh_desired(action, old, gh_access, home, program, workspace, None, False)
+        if gh:
+            manifest.update(gh=gh['gh'], gh_entry=None, gh_token_id=None)
+        return home, managed, workspace, program, observed, operations, manifest, None, gh
     if program is None and old and old.get('workspace') == str(workspace):
         program = old.get('program')
     program = resolve_program(program, home)
@@ -247,13 +307,22 @@ def desired(root, home, workspace, project_root=None, program=None, action='inst
         manifest['adopted'] = {'observed_sha256': observed['sha256']}
     elif old and old.get('adopted') and old.get('workspace') == str(workspace):
         manifest['adopted'] = old['adopted']
-    return home, managed, workspace, program, observed, operations, manifest, (helpers, runtime, release)
+    gh = _gh_desired(action, old if old and old.get('workspace') == str(workspace) else None,
+                     gh_access, home, program, workspace, release, adopt_existing)
+    if gh:
+        if gh['gh']['access'] != 'off' and not (helpers / 'reprise_gh_mcp.py').is_file():
+            raise ValueError('Reconstruire le bundle avec le connecteur gh.')
+        manifest.update(gh=gh['gh'], gh_entry=gh['entry'],
+                        # Connu au plan si réutilisé ; renseigné après émission.
+                        gh_token_id=gh['token']['token_id'] if gh['token']['action'] == 'reuse' else None)
+    return home, managed, workspace, program, observed, operations, manifest, (helpers, runtime, release), gh
 
 
-def plan(root, home, workspace, project_root=None, program=None, action='install', adopt_existing=False):
+def plan(root, home, workspace, project_root=None, program=None, action='install', adopt_existing=False,
+         gh_access=None):
     """Side-effect free: only 'claude mcp get' (health check) and local reads."""
-    home, managed, workspace, program, observed, operations, manifest, staged = desired(
-        root, home, workspace, project_root, program, action, adopt_existing)
+    home, managed, workspace, program, observed, operations, manifest, staged, gh = desired(
+        root, home, workspace, project_root, program, action, adopt_existing, gh_access)
     release_present = staged is None or (staged[2] / 'release.json').is_file()
     manifest_change = _durable(metadata(managed)) != _durable(manifest)
     public = {'format': 1, 'action': action, 'home': str(home), 'workspace': str(workspace),
@@ -267,6 +336,12 @@ def plan(root, home, workspace, project_root=None, program=None, action='install
               'manifest_sha256': file_hash(managed / 'managed.json'),
               'operations': operations, 'manifest_change': manifest_change,
               'changed': bool(operations) or manifest_change or (action == 'install' and not release_present)}
+    if gh:
+        public.update(gh=gh['public'], gh_token=gh['token'], gh_operations=gh['operations'],
+                      gh_observed={'present': gh['observed']['present'], 'local': gh['observed'].get('local'),
+                                   'sha256': gh['observed'].get('sha256')})
+        public['changed'] = (public['changed'] or bool(gh['operations'])
+                             or gh['token']['action'] in ('issue', 'revoke'))
     public['fingerprint'] = digest(encoded(public).encode())
     return public
 
@@ -275,7 +350,7 @@ def completed(root, public):
     """Resume support: the plan's target is already in place (no further change)."""
     current = plan(root, public['home'], public['workspace'],
                    public['project_root'] if public['action'] == 'install' else None,
-                   public['program'], public['action'], False)
+                   public['program'], public['action'], False, _gh_replay(public))
     if current['changed']:
         return False
     old = metadata(paths(public['home'])[1]) or {}
@@ -299,6 +374,11 @@ def _write_manifest(managed, manifest):
     atomic(managed / 'managed.json', encoded(dict(manifest, updated_at=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()))))
 
 
+def _gh_replay(public):
+    # Option demandée (pas l'effective) : le plan recalculé doit être identique.
+    return (public.get('gh') or {}).get('requested')
+
+
 def _run(program, home, workspace, *args):
     result = _cli(program, home, workspace, *args)
     if result.returncode != 0:
@@ -314,12 +394,18 @@ def apply(root, public):
     home, managed = paths(public['home'])
     with locked(managed, home):
         args = (root, home, public['workspace'], public['project_root'] if public['action'] == 'install' else None,
-                public['program'], public['action'], public['adopt_existing'])
+                public['program'], public['action'], public['adopt_existing'], _gh_replay(public))
         if plan(*args) != public:
             raise ValueError('Entrée, manifeste ou bundle modifié ; refaire le plan.')
         if not public['changed']:
             return {'status': 'completed', 'changed': False, 'client_loaded': 'unknown'}
-        _, _, workspace, program, observed, operations, manifest, staged = desired(*args)
+        _, _, workspace, program, observed, operations, manifest, staged, gh = desired(*args)
+        token = (gh or {}).get('token')
+        gh_dir = None
+        if token and token['action'] in ('issue', 'revoke'):
+            gh_dir = _gh_dir(home, 'read')
+            if token['path'] != str(gh_integration.token_path(gh_dir, GH_ACTOR)):
+                raise ValueError('Chemin de jeton gh inattendu.')
         old = metadata(managed)
         previous_bytes = (managed / 'managed.json').read_bytes() if (managed / 'managed.json').exists() else None
         backup = None
@@ -337,6 +423,9 @@ def apply(root, public):
             _write_manifest(managed, dict(manifest, status='applying'))
         previous_managed = (old or {}).get('entry') if observed['present'] and not public['adopt_existing'] else None
         done = []
+        if gh_dir is not None:
+            # write→read/off : révocation AVANT tout retrait ou réécriture de l'entrée gh.
+            gh_integration.before_publication(token, gh_dir, GH_ACTOR)
         try:
             for operation in operations:
                 if operation == 'remove':
@@ -351,6 +440,8 @@ def apply(root, public):
                     raise ValueError('Entrée publiée différente de la valeur souhaitée.')
             elif after['present'] and after['local']:
                 raise ValueError('Entrée toujours présente après retrait.')
+            if gh:
+                _publish_gh(program, home, workspace, gh, token, gh_dir, manifest)
             _write_manifest(managed, manifest)
         except BaseException:
             if public['action'] == 'install' and done == ['remove'] and previous_managed is not None:
@@ -373,6 +464,51 @@ def apply(root, public):
                          if install else 'Entrée Claude Code reprise-harness retirée via claude mcp.'}
     if backup:
         result['backup'] = str(backup)
+    return result
+
+
+def _publish_gh(program, home, workspace, gh, token, gh_dir, manifest):
+    """Entrée reprise-gh via claude mcp, puis jeton (émission ou suppression du fichier)."""
+    for operation in gh['operations']:
+        if operation == 'remove':
+            _run(program, home, workspace, 'remove', GH, '-s', SCOPE)
+        else:
+            _run(program, home, workspace, 'add-json', GH,
+                 json.dumps(gh['entry'], separators=(',', ':')), '-s', SCOPE)
+    after = observe(program, home, workspace, GH)
+    if gh['entry'] is not None:
+        if not after['present'] or not after['local'] or after['normalized'] != rendered(gh['entry']):
+            raise ValueError('Entrée reprise-gh publiée différente de la valeur souhaitée.')
+    elif after['present'] and after['local']:
+        raise ValueError('Entrée reprise-gh toujours présente après retrait.')
+    if gh_dir is None:
+        return
+    if token['action'] == 'issue':
+        # Après publication ; un échec laisse le manifeste en « applying », jamais de réémission implicite.
+        manifest['gh_token_id'] = gh_integration.issue(gh_dir, GH_ACTOR)
+    else:
+        gh_integration.after_publication(token, gh_dir, GH_ACTOR)
+
+
+def gh_status(old, home, program=None, workspace=None, probe=False):
+    """État gh géré sans secret : access, token_id, managed (et sonde si demandée)."""
+    if not old or 'gh' not in old:
+        return None
+    gh = gh_integration.selected(old)
+    result = {'gh_access': gh['access'], 'token_id': old.get('gh_token_id'), 'actor': GH_ACTOR}
+    if program is not None and workspace is not None:
+        observed = observe(program, home, workspace, GH)
+        expected = old.get('gh_entry')
+        result['managed'] = (observed['present'] and expected is not None and observed.get('local')
+                             and observed['normalized'] == rendered(expected)) or (not observed['present'] and expected is None)
+        result['present'] = observed['present']
+    if probe and old.get('gh_entry') is not None:
+        gh_dir = _gh_dir(home, gh['access'])
+        entry = {k: old['gh_entry'][k] for k in ('command', 'args')}
+        result['probe'] = gh_integration.probe(entry, gh, gh_dir, GH_ACTOR)
+    elif gh['access'] == 'off':
+        gh_dir = _gh_dir(home, 'off')
+        result['residual_token_file'] = gh_dir is not None and gh_integration.token_path(gh_dir, GH_ACTOR).exists()
     return result
 
 
@@ -467,6 +603,24 @@ def verify(root, home=None, workspace=None, program=None):
         result['release_identity'] = old['release_identity']
         result['project_root'] = old['project_root']
         result['freshness'] = freshness(old['project_root'])
+        if 'gh' in old:
+            try:
+                status = gh_status(old, home, program, workspace, probe=True)
+            except (OSError, ValueError, KeyError, StopIteration, subprocess.SubprocessError):
+                status = {'gh_access': gh_integration.selected(old)['access'], 'token_id': old.get('gh_token_id'),
+                          'actor': GH_ACTOR, 'unverified': True}
+                findings.append('gh_unverified')
+            else:
+                if not status['managed']:
+                    findings.append('gh_modified')
+                probe = status.get('probe') or {}
+                if probe.get('update_required'):
+                    findings.append('gh_update_required')
+                if probe.get('residual_token_file') or status.get('residual_token_file'):
+                    findings.append('gh_residual_token')
+                if old['gh']['access'] == 'write' and probe.get('token_id') != old.get('gh_token_id'):
+                    findings.append('gh_token_mismatch')
+            result['gh'] = status
     result['ok'] = managed_here and not findings
     if not result['ok']:
         adopt = observed['present'] and not managed_here or 'modified' in findings
@@ -501,6 +655,9 @@ def inspect(root, home=None, workspace=None, program=None):
                       health=observed.get('health'),
                       managed=bool(old and observed['present'] and old.get('workspace') == str(workspace)
                                    and observed['normalized'] == rendered(old['entry'])))
+    if old and 'gh' in old:
+        program = resolve_program(program or old.get('program'), home)
+        result['gh'] = gh_status(old, home, program, _workspace(workspace or old['workspace']))
     return result
 
 
@@ -518,6 +675,8 @@ def main(root, argv=None):
             command.add_argument('--action', choices=('install', 'remove'), default='install')
             command.add_argument('--adopt-existing', action='store_true',
                                  help='Consentement explicite : remplacer une entrée locale non gérée')
+            command.add_argument('--gh-access', choices=gh_integration.ACCESS, default=None,
+                                 help='Entrée reprise-gh : off (défaut), read, write (jeton émis à l’apply) ; omis = choix conservé')
     sub.add_parser('claude-code-integration-apply')
     args = parser.parse_args(argv)
     os.umask(0o077)
@@ -526,7 +685,8 @@ def main(root, argv=None):
             result = inspect(root, args.home, args.workspace, args.claude_program)
         elif args.command.endswith('-plan'):
             result = {'status': 'planned', 'plan': plan(root, args.home, args.workspace, args.project_root,
-                                                        args.claude_program, args.action, args.adopt_existing)}
+                                                        args.claude_program, args.action, args.adopt_existing,
+                                                        args.gh_access)}
         elif args.command.endswith('-apply'):
             result = apply(root, json.loads(sys.stdin.read(1024 * 1024))['plan'])
         else:

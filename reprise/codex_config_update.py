@@ -14,6 +14,7 @@ import time
 import tomllib
 import uuid
 
+import gh_integration
 import harness_integration as integration
 
 class NativeClient:
@@ -95,7 +96,10 @@ class NativeClient:
                 pipe.close()
 
 
-ENTRIES = {'reprise-harness': 'expert_mcp.py'}
+ENTRIES = {'reprise-harness': 'expert_mcp.py', 'reprise-gh': 'reprise_gh_mcp.py'}
+GH = gh_integration.CONNECTOR
+GH_ACTOR = 'codex'
+MANIFEST_FORMAT = 1
 
 
 def _digest(value):
@@ -166,7 +170,22 @@ def _runtime_executable(command, runtime):
 RETIRED_SWITCHES = frozenset(('--codex-workspace-write', '--chatgpt-dispatch'))
 
 
-def _rewrite(entry, script, release_base, target):
+# The helper flags and their values, including scopes, remain byte-for-byte
+# equal as JSON values. Reject a second script/executable or malformed flags.
+OPTIONS = {
+    'expert_mcp.py': ({'--project-root', '--socket', '--state', '--tools',
+                       '--claude-program', '--desktop-socket', '--ironclaw-config'},
+                      {'--claude-included-quota-confirmed', '--no-chatgpt-dispatch'},
+                      {'--project-root', '--state'}),
+    # #270 lot 4b : classification seulement (adoption) ; la valeur souhaitée
+    # vient toujours de gh_integration.entry, jamais d'une réécriture d'arguments.
+    'reprise_gh_mcp.py': ({'--actor', '--token-file', '--registry', '--reviews', '--policy', '--audit'},
+                          {'--allow-write'}, {'--actor'}),
+}
+
+
+def _parse(entry, script, release_base):
+    """Recognized entry of a Reprise release: (old release, options kept)."""
     if not isinstance(entry, dict) or not isinstance(entry.get('command'), str) or not isinstance(entry.get('args'), list):
         raise ValueError('Entrée MCP non reconnue.')
     args = entry['args']
@@ -185,15 +204,7 @@ def _rewrite(entry, script, release_base, target):
     if command != runtime / 'bin/python3':
         raise ValueError('Runtime MCP étranger.')
     _runtime_executable(command, runtime)
-    # The helper flags and their values, including scopes, remain byte-for-byte
-    # equal as JSON values. Reject a second script/executable or malformed flags.
-    options = {
-        'expert_mcp.py': ({'--project-root', '--socket', '--state', '--tools',
-                                  '--claude-program', '--desktop-socket', '--ironclaw-config'},
-                                 {'--claude-included-quota-confirmed', '--no-chatgpt-dispatch'},
-                                 {'--project-root', '--state'}),
-    }
-    valued, switches, required = options[script]
+    valued, switches, required = OPTIONS[script]
     # #252 : drapeaux retirés (écriture et dispatch actifs par défaut) ; la mise
     # à jour les supprime au lieu de produire une commande que le pont refuserait.
     kept = [arg for arg in args[4:] if arg not in RETIRED_SWITCHES]
@@ -209,10 +220,130 @@ def _rewrite(entry, script, release_base, target):
                 raise ValueError('Valeur MCP absente ou ambiguë.')
     if not required <= seen:
         raise ValueError('Périmètre MCP insuffisamment explicite.')
+    return old, kept
+
+
+def _complete_tools(kept):
+    """#288 point 3 : compléter --tools avec les seuls outils d'observation manquants.
+
+    --tools absent = défaut historique (tout exposé) : inchangé. Un outil de
+    délégation ou d'écriture absent n'est jamais ajouté."""
+    if '--tools' not in kept:
+        return kept, []
+    index = kept.index('--tools') + 1
+    tools = kept[index].split(',')
+    added = [name for name in integration.OBSERVE if name not in tools]
+    if not added:
+        return kept, []
+    return kept[:index] + [','.join(tools + added)] + kept[index + 1:], added
+
+
+def _rewrite(entry, script, release_base, target):
+    """Repoint a recognized entry to the target release (observation tools completed)."""
+    return _rewrite_tools(entry, script, release_base, target)[0]
+
+
+def _rewrite_tools(entry, script, release_base, target):
+    """Repoint a recognized entry to the target release; (entry, observation tools added)."""
+    _, kept = _parse(entry, script, release_base)
+    kept, added = _complete_tools(kept) if script == 'expert_mcp.py' else (kept, [])
+    suffix = Path('Contents/Resources/helpers') / script
     updated = dict(entry)
     updated['command'] = str(target / 'Contents/Resources/runtime/bin/python3')
-    updated['args'] = args[:3] + [str(target / suffix)] + kept
-    return updated
+    updated['args'] = entry['args'][:3] + [str(target / suffix)] + kept
+    return updated, added
+
+
+def manifest_path(release_base):
+    """Manifeste Codex privé, à côté des releases (dossier d'état Reprise)."""
+    return _safe(release_base).parent / 'codex-integration' / 'managed.json'
+
+
+def read_manifest(path):
+    path = _safe(path)
+    integration.file_hash(path)
+    if not path.exists():
+        return None
+    value = json.loads(path.read_text())
+    if (not isinstance(value, dict) or value.get('format') != MANIFEST_FORMAT
+            or not isinstance(value.get('entries'), dict)):
+        raise ValueError('Manifeste Codex incompatible.')
+    row = value['entries'].get(GH)
+    if row is not None and (not isinstance(row, dict) or row.get('access') not in gh_integration.ACCESS
+                            or row.get('actor') != GH_ACTOR):
+        raise ValueError('Manifeste Codex reprise-gh invalide.')
+    return value
+
+
+def _selection(old):
+    """Adaptateur vers gh_integration.selected : {'status', 'gh': {'access'}}."""
+    row = ((old or {}).get('entries') or {}).get(GH)
+    if row is None:
+        return None
+    return {'status': old.get('status'), 'gh': {'access': row['access']}}
+
+
+def _gh_dir(base, access):
+    state = _safe(base).parent / 'state'
+    if access != 'off':
+        return gh_integration.state_dir(state)
+    try:
+        return gh_integration.state_dir(state)
+    except ValueError:
+        return None  # Aucun jeton n'a pu être émis hors de l'emplacement standard.
+
+
+def _recognized_gh(entry, base):
+    try:
+        _, kept = _parse(entry, ENTRIES[GH], base)
+    except ValueError:
+        return False
+    return kept[kept.index('--actor') + 1] == GH_ACTOR
+
+
+def _gh_target(servers, base, target, requested, adopt_existing):
+    """Entrée reprise-gh souhaitée (installation, réécriture ou retrait) et jeton, sans secret."""
+    if requested is not None and requested not in gh_integration.ACCESS:
+        raise ValueError('Droit gh invalide.')
+    if type(adopt_existing) is not bool:
+        raise ValueError('Option d’adoption invalide.')
+    path = manifest_path(base)
+    old = read_manifest(path)
+    selection = _selection(old)
+    if requested is None and selection is None:
+        raise ValueError('Entrée reprise-gh non gérée : --gh-access explicite requis.')
+    gh = gh_integration.selected(selection, requested, actor=GH_ACTOR)
+    gh_dir = _gh_dir(base, gh['access'])
+    gh, reason = gh_integration.fallback(gh_dir, gh, requested, GH_ACTOR)
+    token = gh_integration.token_plan(gh_dir, gh, requested, GH_ACTOR)
+    desired = gh_integration.entry(target, gh_dir, gh, GH_ACTOR)
+    existing = servers.get(GH)
+    expected = None
+    if selection and selection['gh']['access'] != 'off' and old.get('release_identity') and gh_dir is not None:
+        expected = gh_integration.entry(base / old['release_identity'], gh_dir, selection['gh'], GH_ACTOR)
+    adopted = False
+    if existing is not None and existing != expected and existing != desired:
+        if not adopt_existing:
+            raise ValueError('Entrée reprise-gh existante non gérée ou personnalisée ; --adopt-existing requis.')
+        if not _recognized_gh(existing, base):
+            raise ValueError('Entrée reprise-gh étrangère (release, runtime ou acteur) ; aucun remplacement.')
+        adopted = True
+    public = {'access': gh['access'], 'actor': GH_ACTOR, 'harness': gh_integration.harness_of(GH_ACTOR),
+              'requested': requested, 'adopt_existing': adopt_existing, 'adopted': adopted}
+    if reason:
+        public['reason'] = reason
+    after_manifest = {'format': MANIFEST_FORMAT, 'status': 'installed', 'release_identity': _safe(target).name,
+                      'entries': {GH: {'access': gh['access'], 'actor': GH_ACTOR,
+                                       'harness': gh_integration.harness_of(GH_ACTOR),
+                                       # Connu au plan si réutilisé ; renseigné à l'apply après émission.
+                                       'token_id': token['token_id'] if token['action'] == 'reuse' else None}}}
+    if existing is None and desired is None:
+        # Rien à publier : ne pas lier le manifeste à une release.
+        after_manifest['release_identity'] = (old or {}).get('release_identity')
+    return existing, desired, {'gh': public, 'gh_token': token, 'manifest': str(path),
+                               'manifest_before_sha256': integration.file_hash(path),
+                               'manifest_after': after_manifest,
+                               'manifest_change': old != after_manifest or token['action'] == 'issue'}
 
 
 def _layer(client, config):
@@ -224,18 +355,24 @@ def _layer(client, config):
     return candidates[0]
 
 
-def plan(client, config, release_base, target, names, *, source=None, ident=None):
-    config, base = _safe(config), _safe(release_base)
-    target = _safe(target)
+def _bundle_target(base, target, source):
     if source is None:
-        target = _release(target, base)
-    else:
-        source = _safe(source)
-        helpers, _, identity = integration.bundle_info(source)
-        if helpers != source or target != base / identity:
-            raise ValueError('Identité du bundle incompatible avec la cible.')
+        return _release(target, base), None
+    source = _safe(source)
+    helpers, _, identity = integration.bundle_info(source)
+    if helpers != source or target != base / identity:
+        raise ValueError('Identité du bundle incompatible avec la cible.')
+    return target, source
+
+
+def plan(client, config, release_base, target, names, *, source=None, ident=None, gh_access=None,
+         adopt_existing=False):
+    config, base = _safe(config), _safe(release_base)
+    target, source = _bundle_target(base, _safe(target), source)
     if not names or len(set(names)) != len(names) or set(names) - ENTRIES.keys():
         raise ValueError('Sélection explicite et unique des entrées Reprise requise.')
+    if GH not in names and (gh_access is not None or adopt_existing):
+        raise ValueError('--gh-access/--adopt-existing exigent la sélection explicite de reprise-gh.')
     raw, data = _read(config)
     layer = _layer(client, config)
     if layer.get('config') != data:
@@ -243,15 +380,30 @@ def plan(client, config, release_base, target, names, *, source=None, ident=None
     servers = data.get('mcp_servers', {})
     if not isinstance(servers, dict):
         raise ValueError('Serveurs MCP invalides.')
-    before, after = {}, {}
+    before, after, tools_added, extra = {}, {}, {}, {}
     for name in names:
+        if name == GH:
+            before[name], after[name], extra = _gh_target(servers, base, target, gh_access, adopt_existing)
+            continue
         if name not in servers:
             raise ValueError('Entrée MCP sélectionnée absente.')
         before[name] = servers[name]
-        after[name] = _rewrite(servers[name], ENTRIES[name], base, target)
+        after[name], added = _rewrite_tools(servers[name], ENTRIES[name], base, target)
+        if added:
+            tools_added[name] = added
     value = {'format': 1, 'id': str(uuid.UUID(ident)) if ident else str(uuid.uuid4()), 'config': str(config), 'release_base': str(base),
              'target': str(target), 'source': str(source) if source is not None else None, 'names': list(names), 'version': layer['version'],
              'before_sha256': _digest(raw), 'before': before, 'after': after}
+    if tools_added:
+        # Visible : outils d'observation ajoutés à --tools (jamais de délégation).
+        value['tools_added'] = tools_added
+    if extra:
+        manifest_change = extra.pop('manifest_change')
+        value.update(extra)
+    else:
+        manifest_change = False
+    value['changed'] = (before != after or manifest_change
+                        or (value.get('gh_token') or {}).get('action') in ('issue', 'revoke'))
     value['fingerprint'] = _digest(_json(value))
     return value
 
@@ -308,6 +460,47 @@ def _sync_release(release):
     _sync_dir(release.parent)
 
 
+def _edits(value):
+    edits = []
+    for name in value['names']:
+        before, after = value['before'][name], value['after'][name]
+        if before == after:
+            continue
+        if name == GH:
+            # Table entière : null la supprime (sémantique native établie, test natif).
+            edits.append({'keyPath': f'mcp_servers.{name}', 'value': after, 'mergeStrategy': 'replace'})
+            continue
+        # Only the two paths are edited, preserving all other values.
+        for key in ('command', 'args'):
+            edits.append({'keyPath': f'mcp_servers.{name}.{key}', 'value': after[key], 'mergeStrategy': 'replace'})
+    return edits
+
+
+def _gh_folder(value):
+    token = value.get('gh_token') or {}
+    if token.get('action') not in ('issue', 'revoke'):
+        return None
+    gh_dir = _gh_dir(value['release_base'], 'read')
+    if token['path'] != str(gh_integration.token_path(gh_dir, GH_ACTOR)):
+        raise ValueError('Chemin de jeton gh inattendu.')
+    return gh_dir
+
+
+def _write_manifest(value, token_id):
+    path = _safe(value['manifest'])
+    if path != manifest_path(value['release_base']):
+        raise ValueError('Manifeste Codex hors périmètre.')
+    if integration.file_hash(path) != value['manifest_before_sha256']:
+        raise ValueError('Manifeste Codex modifié pendant l’opération ; à réconcilier.')
+    manifest = json.loads(_json(value['manifest_after']))
+    if value['gh_token']['action'] == 'issue':
+        manifest['entries'][GH]['token_id'] = token_id
+    text = json.dumps(manifest, sort_keys=True, ensure_ascii=False, indent=2) + '\n'
+    integration.atomic(path, text)
+    path.chmod(0o600)
+    return _digest(text.encode())
+
+
 def apply(client, value, operations):
     value = dict(value)
     fingerprint = value.pop('fingerprint', None)
@@ -333,11 +526,16 @@ def apply(client, value, operations):
     names = value['names']
     if not names or len(set(names)) != len(names) or set(names) - ENTRIES.keys():
         raise ValueError('Sélection invalide.')
-    servers = data.get('mcp_servers', {})
-    before = {name: servers[name] for name in names}
-    after = {name: _rewrite(before[name], ENTRIES[name], base, target) for name in names}
-    if before != value['before'] or after != value['after']:
+    if 'manifest_before_sha256' in value and integration.file_hash(_safe(value['manifest'])) != value['manifest_before_sha256']:
+        raise ValueError('Manifeste Codex modifié depuis le plan.')
+    gh = value.get('gh') or {}
+    current = plan(client, config, base, target, names, source=source, ident=ident,
+                   gh_access=gh.get('requested'), adopt_existing=gh.get('adopt_existing', False))
+    if current != dict(value, fingerprint=fingerprint):
         raise ValueError('Plan non conforme aux entrées existantes.')
+    if not value['changed']:
+        return {'status': 'unchanged', 'changed': False, 'client_loaded': 'unknown'}
+    gh_dir = _gh_folder(value)
     operations = _safe(operations)
     _mkdir_durable(operations)
     folder = operations / ident
@@ -359,27 +557,91 @@ def apply(client, value, operations):
         _release(target, base)
         _sync_release(target)
         _release(target, base)
-    edits = []
-    for name in names:
-        # Only the two paths are edited, preserving all other values.
-        for key in ('command', 'args'):
-            edits.append({'keyPath': f'mcp_servers.{name}.{key}', 'value': after[name][key], 'mergeStrategy': 'replace'})
-    result = client.call('config/batchWrite', {'filePath': str(config), 'expectedVersion': value['version'],
-                                              'reloadUserConfig': False, 'edits': edits})
-    if not isinstance(result, dict) or result.get('status') != 'ok' or Path(result.get('filePath', '')).resolve() != config.resolve():
-        raise ValueError('Résultat natif non confirmé ; état indéterminé.')
-    receipt = {'status': 'written', 'version': result['version'], 'plan_fingerprint': fingerprint,
-               'backup_sha256': value['before_sha256'], 'client_loaded': 'unknown'}
+    token = value.get('gh_token')
+    if gh_dir is not None:
+        # write→read/off : révocation AVANT toute réécriture ou suppression de l'entrée.
+        gh_integration.before_publication(token, gh_dir, GH_ACTOR)
+    edits = _edits(value)
+    if edits:
+        result = client.call('config/batchWrite', {'filePath': str(config), 'expectedVersion': value['version'],
+                                                  'reloadUserConfig': False, 'edits': edits})
+        if not isinstance(result, dict) or result.get('status') != 'ok' or Path(result.get('filePath', '')).resolve() != config.resolve():
+            raise ValueError('Résultat natif non confirmé ; état indéterminé.')
+        version = result['version']
+    else:
+        version = value['version']  # Jeton ou manifeste seuls : aucune écriture native.
+    receipt = {'status': 'written', 'version': version, 'plan_fingerprint': fingerprint,
+               'backup_sha256': value['before_sha256'], 'native_write': bool(edits), 'client_loaded': 'unknown'}
     _write_new(folder / 'receipt.json', _json(receipt))
     _sync_dir(folder)
-    return dict(receipt, operation=str(folder))
+    token_id = None
+    if token and token['action'] == 'issue':
+        # Intention durable avant émission : sans gh-token.json, l'opération reste
+        # indéterminée et n'est jamais réémise automatiquement.
+        _write_new(folder / 'gh-token-intent.json', _json({'status': 'indeterminate', 'actor': GH_ACTOR}))
+        _sync_dir(folder)
+        token_id = gh_integration.issue(gh_dir, GH_ACTOR)
+        _write_new(folder / 'gh-token.json', _json({'token_id': token_id, 'plan_fingerprint': fingerprint}))
+        _sync_dir(folder)
+    elif gh_dir is not None:
+        gh_integration.after_publication(token, gh_dir, GH_ACTOR)
+    if 'manifest_after' in value:
+        digest = _write_manifest(value, token_id)
+        _write_new(folder / 'manifest-receipt.json', _json({'manifest_sha256': digest, 'plan_fingerprint': fingerprint}))
+        _sync_dir(folder)
+    result = dict(receipt, operation=str(folder))
+    if token_id:
+        result['gh_token_id'] = token_id
+    return result
 
 
-def verify(client, value):
+def gh_status(servers, release_base):
+    """État gh géré sans secret ni écriture : access, token_id, managed."""
+    old = read_manifest(manifest_path(release_base))
+    selection = _selection(old)
+    if selection is None:
+        return {'gh_access': None, 'token_id': None, 'managed': False,
+                'configured': GH in servers}
+    row = old['entries'][GH]
+    gh_dir = _gh_dir(release_base, row['access'])
+    expected = None
+    if row['access'] != 'off' and old.get('release_identity'):
+        expected = gh_integration.entry(_safe(release_base) / old['release_identity'], gh_dir, selection['gh'], GH_ACTOR)
+    result = {'gh_access': row['access'], 'token_id': row.get('token_id'), 'actor': GH_ACTOR,
+              'managed': servers.get(GH) == expected, 'configured': GH in servers}
+    if gh_dir is not None:
+        state = gh_integration.observe(gh_dir, GH_ACTOR)
+        result.update(auth=state['auth'],
+                      residual_token_file=row['access'] != 'write' and (state['file'] or bool(state['active'])))
+        if row['access'] == 'write' and (state['auth'] != 'ok' or state['token_id'] != row.get('token_id')):
+            result['update_required'] = True
+    return result
+
+
+def verify(client, value, probe=False):
     config = _safe(value['config'])
     _, data = _read(config)
     layer = _layer(client, config)
     servers = data.get('mcp_servers', {})
     ok = layer.get('config') == data and all(servers.get(n) == value['after'][n] for n in value['names'])
+    result = {'configuration_written': ok, 'client_loaded': 'unknown'}
+    if GH in value['names']:
+        gh = gh_status(servers, value['release_base'])
+        expected = value['manifest_after']['entries'][GH]
+        gh['matches_plan'] = (gh['gh_access'] == expected['access']
+                              and (expected['token_id'] is None or gh['token_id'] == expected['token_id']))
+        ok = ok and gh['managed'] and gh['matches_plan'] and not gh.get('update_required') and not gh.get('residual_token_file')
+        configured = value['after'][GH]
+        if probe and configured is not None:
+            # Sonde initialize/tools/list de la release, audit temporaire (comme DSH/Desktop/Claude Code).
+            try:
+                gh['probe'] = gh_integration.probe(configured, {'access': gh['gh_access']},
+                                                   _gh_dir(value['release_base'], gh['gh_access']), GH_ACTOR)
+            except (OSError, ValueError, KeyError, StopIteration, subprocess.SubprocessError):
+                gh['probe'] = {'error': 'Sonde gh indisponible ou catalogue différent.'}
+                ok = False
+            else:
+                ok = ok and not gh['probe']['update_required']
+        result['gh'] = gh
     _release(value['target'], value['release_base'])
-    return {'ok': ok, 'configuration_written': ok, 'client_loaded': 'unknown'}
+    return dict(result, ok=ok)
