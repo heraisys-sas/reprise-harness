@@ -22,7 +22,8 @@ acteur ; ce n'est pas une frontiere de securite : tous les agents tournent sous
 le meme compte Unix et peuvent lire jetons, registre et politique.
 
 Politique v2 : regles par operation (`read`, `issue.comment`, `issue.create`,
-`pull.review`, `pull.merge`, `api.raw`), filtre `actors` facultatif, veto
+`issue.claim`, `issue.label`, `issue.branch` (#299 L2), `pull.review`,
+`pull.merge`, `api.raw`), filtre `actors` facultatif, veto
 nominatif `deny_actors`, priorite deny > review_required > allow ; operation
 inconnue ou `default` absent = deny. Une politique v1 (`write_actors`) est
 traduite en memoire en v2 par defaut, sans reecriture du fichier ; write_actors
@@ -66,7 +67,14 @@ API_VERSION = '2022-11-28'
 
 
 class GhError(Exception):
-    """Erreur attendue du service (politique, credentials, HTTP explicite)."""
+    """Erreur attendue du service (politique, credentials, HTTP explicite).
+
+    status : code HTTP quand l'erreur vient d'une reponse GitHub (sinon None).
+    """
+
+    def __init__(self, message='', status=None):
+        Exception.__init__(self, message)
+        self.status = status
 
 
 def resolve_token(host=CREDENTIAL_HOST, runner=None):
@@ -104,8 +112,8 @@ def _run_credential_fill(host):
 
 
 OPERATOR = reprise_gh_actors.OPERATOR
-OPERATIONS = ('read', 'issue.comment', 'issue.create', 'pull.create', 'pull.review', 'pull.merge',
-              'ci.sweep', 'api.raw')
+OPERATIONS = ('read', 'issue.comment', 'issue.create', 'issue.claim', 'issue.label', 'issue.branch',
+              'pull.create', 'pull.review', 'pull.merge', 'ci.sweep', 'api.raw')
 DECISIONS = ('allow', 'review_required', 'deny')
 _OP_PATTERNS = set(OPERATIONS) | {'issue.*', 'pull.*', 'ci.*', 'api.*', '*'}
 _RULE_KEYS = {'id', 'op', 'decision', 'actors', 'review'}
@@ -319,6 +327,41 @@ def audit(audit_path, actor, method, path, status, error=None, extra=None):
 _MERGE_PATH_RE = re.compile(r'^/repos/[^/]+/[^/]+/pulls/\d+/merge/?(\?.*)?$', re.IGNORECASE)
 # Autres voies d'integration de code (contre-revue #270) : refusees en ecriture api.raw.
 _MERGE_LIKE_RE = re.compile(r'^/(graphql|repos/[^/]+/[^/]+/(merges|git/refs))(/|\?|$)', re.IGNORECASE)
+_GRAPHQL_PATH_RE = re.compile(r'^/+graphql(/|\?|$)', re.IGNORECASE)
+
+# Liste blanche GraphQL (#299 L2) : seuls ces documents, construits ici, passent
+# /graphql, et seulement sous l'operation issue.branch. Aucun texte d'appelant.
+# Schema verifie le 29/11/2026 sur docs.github.com/en/graphql/reference/issues :
+# createLinkedBranch(input: CreateLinkedBranchInput!) ; CreateLinkedBranchInput =
+# {issueId: ID!, oid: GitObjectID!, name: String, repositoryId: ID, clientMutationId} ;
+# retour linkedBranch {id, ref} ; Issue.linkedBranches : LinkedBranchConnection!.
+GRAPHQL_CREATE_LINKED_BRANCH = (
+    'mutation($issueId: ID!, $oid: GitObjectID!, $name: String!) {'
+    ' createLinkedBranch(input: {issueId: $issueId, oid: $oid, name: $name})'
+    ' { linkedBranch { id ref { name } } } }'
+)
+GRAPHQL_LINKED_BRANCHES = (
+    'query($issueId: ID!) { node(id: $issueId) { ... on Issue {'
+    ' linkedBranches(first: 50) { nodes { id ref { name } } } } } }'
+)
+GRAPHQL_DOCUMENTS = (GRAPHQL_CREATE_LINKED_BRANCH, GRAPHQL_LINKED_BRANCHES)
+GRAPHQL_OP = 'issue.branch'
+
+
+def _graphql_refusal(op, method, path, body):
+    """Motif de refus d'un appel /graphql, ou None s'il est dans la liste blanche."""
+    if not isinstance(path, str) or not _GRAPHQL_PATH_RE.match(path):
+        return None
+    if method in READ_METHODS and op != 'api.raw':
+        return 'graphql_not_allowlisted'
+    if op == 'api.raw':
+        return None  # porte historique _MERGE_LIKE_RE (merge_via_api_raw), inchangee
+    if (op != GRAPHQL_OP or path != '/graphql' or not isinstance(body, dict)
+            or set(body) - {'query', 'variables'}
+            or not any(body.get('query') is doc or body.get('query') == doc for doc in GRAPHQL_DOCUMENTS)
+            or not isinstance(body.get('variables', {}), dict)):
+        return 'graphql_not_allowlisted'
+    return None
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -379,6 +422,18 @@ def request(
                 or method not in READ_METHODS and ('%' in path or _MERGE_LIKE_RE.match(path))):
             extra.update({'decision': 'deny', 'reason': 'merge_via_api_raw', 'rule': None})
             raise GhError('Fusion par api.raw refusee : utiliser `reprise gh merge` (regle de revue)')
+        if (method not in READ_METHODS and op != 'api.raw' and isinstance(path, str)
+                and ('%' in path or any(seg in ('.', '..') for seg in path.split('?', 1)[0].split('/')))):
+            extra.update({'decision': 'deny', 'reason': 'encoded_path', 'rule': None})
+            raise GhError('Chemin d\'ecriture encode ou relatif refuse')
+        label_reason = _label_refusal(op, path, body)
+        if label_reason:
+            extra.update({'decision': 'deny', 'reason': label_reason, 'rule': None})
+            raise GhError('Labels refuses : seuls agent:* et work:* sur /issues/N/labels')
+        graphql_reason = _graphql_refusal(op, method, path, body)
+        if graphql_reason:
+            extra.update({'decision': 'deny', 'reason': graphql_reason, 'rule': None})
+            raise GhError('GraphQL refuse : seule la liste blanche (createLinkedBranch) est admise')
         decision, reason, rule = decide(load_policy(policy_path), actor, op, repo, auth)
         extra.update({'decision': decision, 'reason': reason, 'rule': rule})
         if decision == 'review_required' and review_grant in REVIEW_GRANTS:
@@ -429,7 +484,7 @@ def request(
                           % (exc.code, method, path, hint))
         detail = (exc.read() or b'').decode('utf-8', 'replace')[:200] if exc.fp else ''
         audit(audit_path, actor, method, path, exc.code, error=detail, extra=extra)
-        raise GhError('HTTP %s sur %s %s : %s' % (exc.code, method, path, detail))
+        raise GhError('HTTP %s sur %s %s : %s' % (exc.code, method, path, detail), status=exc.code)
     except urllib.error.URLError as exc:
         audit(audit_path, actor, method, path, 0, error=str(exc.reason), extra=extra)
         raise GhError('Reseau indisponible pour %s %s : %s' % (method, path, exc.reason))
@@ -458,6 +513,234 @@ def create_issue(actor, repo, title, body_text, labels=None, **kwargs):
         payload['labels'] = list(labels)
     return request(actor, 'POST', '/repos/%s/issues' % repo, payload, op='issue.create',
                    repo=repo, **kwargs)
+
+
+# ---------------------------------------------------------------- reservation d'issue (#299 L2)
+
+CLAIM_LABEL_RE = re.compile(r'^(agent|work):[A-Za-z0-9._-]+$')
+_LABELS_PATH_RE = re.compile(r'^/repos/[^/]+/[^/]+/issues/\d+/labels(/(?P<name>[^/?]+))?$')
+_BRANCH_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$')
+ALREADY = 'already'
+WORK_ACTIVE = 'work:active'
+
+
+def _label_refusal(op, path, body):
+    """Operation issue.label : chemin /issues/N/labels et labels agent:/work: seulement."""
+    if op != 'issue.label':
+        return None
+    match = _LABELS_PATH_RE.match(path) if isinstance(path, str) else None
+    if not match:
+        return 'label_path'
+    names = [match.group('name')] if match.group('name') else []
+    if isinstance(body, dict) and set(body) == {'labels'} and isinstance(body['labels'], list):
+        names += body['labels']
+    elif body is not None:
+        return 'label_body'
+    if not names or not all(isinstance(x, str) and CLAIM_LABEL_RE.match(x) for x in names):
+        return 'label_prefix'
+    return None
+
+
+def _refuse(actor, method, path, op, reason, message, kwargs):
+    """Refus hors request() : audite comme un refus de politique, puis leve."""
+    extra = dict(kwargs.get('audit_extra') or {})
+    extra.update({'op': op, 'auth': kwargs.get('auth'), 'token_id': kwargs.get('token_id'),
+                  'decision': 'deny', 'reason': reason, 'rule': None})
+    audit(kwargs.get('audit_path') or DEFAULT_AUDIT_PATH, actor, method, str(path)[:200], 'refused',
+          error=message, extra=extra)
+    raise GhError(message)
+
+
+def _check_labels(actor, repo, number, labels, kwargs):
+    path = '/repos/%s/issues/%d/labels' % (repo, number)
+    bad = [x for x in labels if not isinstance(x, str) or not CLAIM_LABEL_RE.match(x)]
+    if bad or not labels:
+        _refuse(actor, 'POST', path, 'issue.label', 'label_prefix',
+                'Labels refuses : seuls agent:* et work:* (%s)' % ', '.join(map(str, bad)), kwargs)
+    return path
+
+
+def get_issue(actor, repo, number, **kwargs):
+    """Lecture de l'issue (node_id, labels) — operation read."""
+    repo = repo_slug(repo)
+    status, payload = request(actor, 'GET', '/repos/%s/issues/%d' % (repo, int(number)),
+                              op='read', repo=repo, **kwargs)
+    if not isinstance(payload, dict) or not payload.get('node_id'):
+        raise GhError('Issue #%s illisible (node_id absent)' % number)
+    return payload
+
+
+def _label_names(issue):
+    return [x.get('name') if isinstance(x, dict) else x for x in issue.get('labels') or []]
+
+
+def add_labels(actor, repo, number, labels, current=None, **kwargs):
+    """Ajoute des labels agent:/work: ; un label deja present = « already », sans ecriture."""
+    repo, number, labels = repo_slug(repo), int(number), list(labels)
+    path = _check_labels(actor, repo, number, labels, kwargs)
+    if current is None:
+        current = _label_names(get_issue(actor, repo, number, **kwargs))
+    todo = [x for x in labels if x not in current]
+    if todo:
+        request(actor, 'POST', path, {'labels': todo}, op='issue.label', repo=repo, **kwargs)
+    return {'added': todo, ALREADY: [x for x in labels if x in current]}
+
+
+def remove_label(actor, repo, number, label, **kwargs):
+    """Retire un label agent:/work: ; absent (HTTP 404) = « already »."""
+    repo, number = repo_slug(repo), int(number)
+    path = _check_labels(actor, repo, number, [label], kwargs) + '/' + label
+    try:
+        request(actor, 'DELETE', path, op='issue.label', repo=repo, **kwargs)
+    except GhError as exc:
+        if exc.status == 404:
+            return ALREADY
+        raise
+    return 'removed'
+
+
+def _graphql(actor, document, variables, repo, kwargs):
+    status, payload = request(actor, 'POST', '/graphql', {'query': document, 'variables': variables},
+                              op=GRAPHQL_OP, repo=repo, **kwargs)
+    errors = payload.get('errors') if isinstance(payload, dict) else 'reponse non JSON'
+    if errors or not isinstance(payload.get('data'), dict):
+        detail = '; '.join(str(e.get('message', e)) if isinstance(e, dict) else str(e)
+                           for e in (errors if isinstance(errors, list) else [errors]))[:200]
+        _refuse(actor, 'POST', '/graphql', GRAPHQL_OP, 'graphql_error',
+                'GraphQL en erreur (HTTP %s) : %s' % (status, detail or 'data absent'), kwargs)
+    return payload['data']
+
+
+def linked_branches(actor, repo, issue_node_id, **kwargs):
+    """Noms des branches liees a l'issue (requete GraphQL de la liste blanche)."""
+    data = _graphql(actor, GRAPHQL_LINKED_BRANCHES, {'issueId': issue_node_id}, repo, kwargs)
+    nodes = ((data.get('node') or {}).get('linkedBranches') or {}).get('nodes') or []
+    return [((n or {}).get('ref') or {}).get('name') for n in nodes if (n or {}).get('ref')]
+
+
+def _check_branch(actor, name, kwargs):
+    if not isinstance(name, str) or not _BRANCH_RE.match(name) or '..' in name or name.endswith('/'):
+        _refuse(actor, 'POST', '/graphql', GRAPHQL_OP, 'invalid_branch',
+                'Nom de branche invalide : %r' % (name,), kwargs)
+
+
+def _ref_sha(actor, repo, name, kwargs, missing_ok=False):
+    try:
+        _, ref = request(actor, 'GET', '/repos/%s/git/ref/heads/%s' % (repo, name), op='read',
+                         repo=repo, **kwargs)
+    except GhError as exc:
+        if missing_ok and exc.status == 404:
+            return None
+        raise
+    oid = ((ref or {}).get('object') or {}).get('sha') if isinstance(ref, dict) else None
+    if not oid:
+        raise GhError('Branche %s sans SHA lisible' % name)
+    return oid
+
+
+def plan_branch(actor, repo, issue, branch, base='dev', **kwargs):
+    """Lectures seules : already (deja liee) | exists_unlinked (branche homonyme non
+    liee, a nommer dans le commentaire) | create (avec oid de la base)."""
+    repo = repo_slug(repo)
+    for name in (branch, base):
+        _check_branch(actor, name, kwargs)
+    if branch in linked_branches(actor, repo, issue['node_id'], **kwargs):
+        return {'branch': branch, 'status': ALREADY}
+    if _ref_sha(actor, repo, branch, kwargs, missing_ok=True):
+        return {'branch': branch, 'status': 'exists_unlinked'}
+    return {'branch': branch, 'status': 'create', 'oid': _ref_sha(actor, repo, base, kwargs)}
+
+
+def _create_branch(actor, repo, issue, plan, kwargs):
+    data = _graphql(actor, GRAPHQL_CREATE_LINKED_BRANCH,
+                    {'issueId': issue['node_id'], 'oid': plan['oid'], 'name': plan['branch']}, repo, kwargs)
+    linked = (data.get('createLinkedBranch') or {}).get('linkedBranch') or {}
+    created = (linked.get('ref') or {}).get('name')
+    if created != plan['branch']:
+        raise GhError('createLinkedBranch : branche %r attendue, %r recue' % (plan['branch'], created))
+    return {'branch': plan['branch'], 'status': 'created', 'oid': plan['oid']}
+
+
+def link_branch(actor, repo, number, branch, base='dev', issue=None, **kwargs):
+    """Cree la branche liee via createLinkedBranch ; deja liee = « already » ;
+    homonyme non liee = « exists_unlinked » (aucune ecriture)."""
+    repo, number = repo_slug(repo), int(number)
+    for name in (branch, base):
+        _check_branch(actor, name, kwargs)
+    issue = issue or get_issue(actor, repo, number, **kwargs)
+    plan = plan_branch(actor, repo, issue, branch, base, **kwargs)
+    if plan['status'] != 'create':
+        return plan
+    return _create_branch(actor, repo, issue, plan, kwargs)
+
+
+def claim_marker(harness, branch, now=None):
+    stamp = time.strftime('%Y-%m-%dT%H:%MZ', time.gmtime(now))
+    return '<!-- agent-claim: %s %s branch=%s -->' % (harness, stamp, branch)
+
+
+def _has_marker(actor, repo, number, harness, branch, kwargs):
+    """Marqueur agent-claim de ce harness et de cette branche deja publie ?
+    Limite : 100 premiers commentaires de l'issue (une page)."""
+    _, comments = request(actor, 'GET', '/repos/%s/issues/%d/comments?per_page=100' % (repo, number),
+                          op='read', repo=repo, **kwargs)
+    pattern = re.compile(r'<!-- agent-claim: %s \S+ branch=%s -->' % (re.escape(harness), re.escape(branch)))
+    return any(isinstance(c, dict) and pattern.search(c.get('body') or '') for c in comments or [])
+
+
+def claim_issue(actor, repo, number, harness, branch, base='dev', body_text=None,
+                takeover=False, force_comment=False, **kwargs):
+    """Operation typee issue.claim : labels agent:<harness> + work:active, retrait des
+    autres work:*, branche liee, commentaire de reservation (marqueur en 1re ligne).
+
+    Toutes les verifications et lectures precedent la premiere ecriture (pas de
+    reservation a moitie posee) ; chaque appel passe par decide() et l'audit.
+    Idempotente : etapes deja faites = « already » ; commentaire publie seulement si
+    aucun marqueur de ce harness/branche n'existe (ou force_comment). Une autre
+    reservation agent:* est refusee sauf takeover=True (la peremption est decidee
+    par l'appelant)."""
+    repo, number = repo_slug(repo), int(number)
+    path = '/repos/%s/issues/%d' % (repo, number)
+    decision, reason, _rule = decide(load_policy(kwargs.get('policy_path')), actor, 'issue.claim',
+                                     repo, kwargs.get('auth'))
+    if decision != 'allow':
+        _refuse(actor, 'CLAIM', path, 'issue.claim', reason,
+                "Operation issue.claim refusee pour l'acteur « %s » (%s)" % (actor, reason), kwargs)
+    agent_label = 'agent:%s' % harness
+    _check_labels(actor, repo, number, [agent_label], kwargs)
+    for name in (branch, base):
+        _check_branch(actor, name, kwargs)
+    # Lectures.
+    issue = get_issue(actor, repo, number, **kwargs)
+    current = _label_names(issue)
+    others = [x for x in current if isinstance(x, str) and x.startswith('agent:') and x != agent_label]
+    if others and not takeover:
+        _refuse(actor, 'CLAIM', path, 'issue.claim', 'claimed_by_other',
+                'Issue #%d deja reservee (%s)' % (number, ', '.join(others)), kwargs)
+    plan = plan_branch(actor, repo, issue, branch, base, **kwargs)
+    marker_present = _has_marker(actor, repo, number, harness, branch, kwargs)
+    # Ecritures : branche, labels, commentaire.
+    linked = _create_branch(actor, repo, issue, plan, kwargs) if plan['status'] == 'create' else plan
+    labels = add_labels(actor, repo, number, [agent_label, WORK_ACTIVE], current=current, **kwargs)
+    stale = others + [x for x in current if isinstance(x, str) and x.startswith('work:') and x != WORK_ACTIVE]
+    removed = {x: remove_label(actor, repo, number, x, **kwargs) for x in stale}
+    comment_url = ALREADY
+    if force_comment or not marker_present:
+        note = '%s\nRéservation par %s : branche `%s` (base `%s`)%s.' % (
+            claim_marker(harness, branch), harness, branch, base,
+            ' — branche existante non liée' if linked['status'] == 'exists_unlinked' else '')
+        text = note if body_text is None else '%s\n%s' % (claim_marker(harness, branch), body_text)
+        _, posted = comment(actor, number, repo, text, **kwargs)
+        comment_url = posted.get('html_url') if isinstance(posted, dict) else None
+    changed = (bool(labels['added']) or linked['status'] == 'created' or comment_url != ALREADY
+               or any(v != ALREADY for v in removed.values()))
+    result = {'issue': number, 'labels': labels, 'removed': removed, 'branch': linked,
+              'comment': comment_url, 'status': 'claimed' if changed else ALREADY}
+    extra = dict(kwargs.get('audit_extra') or {})
+    extra.update({'op': 'issue.claim', 'auth': kwargs.get('auth'), 'token_id': kwargs.get('token_id'),
+                  'decision': 'allow', 'reason': reason, 'branch': branch, 'claim': result['status']})
+    audit(kwargs.get('audit_path') or DEFAULT_AUDIT_PATH, actor, 'CLAIM', path, 'ok', extra=extra)
+    return result
 
 
 # ---------------------------------------------------------------- CLI
