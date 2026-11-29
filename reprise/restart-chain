@@ -69,7 +69,11 @@ echo "5/6 · Daemon Codex conservé : aucune interruption des chats propriétair
 
 if [ "$gui" = "1" ]; then
     echo "6/6 · Relance de l'application Reprise"
-    open -n -a "$APP" --args "$ROOT" "$PYTHON"
+    if /usr/bin/lsappinfo find bundlepath="$(cd "$APP" && pwd -P)" | grep -q 'ASN:'; then
+        open -a "$APP"
+    else
+        open -n -a "$APP" --args "$ROOT" "$PYTHON"
+    fi
 else
     echo "6/6 · Application non relancée (--server)"
 fi

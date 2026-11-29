@@ -184,12 +184,22 @@ def build(archive, root=ROOT):
     return app
 
 
+def running_at(path):
+    """True when LaunchServices already runs the bundle at this exact path."""
+    found = subprocess.run(['/usr/bin/lsappinfo', 'find', f'bundlepath={path}'], capture_output=True, text=True, check=True)
+    return 'ASN:' in found.stdout
+
+
 def launch(app, root=ROOT):
     check(app, root)
     env = dict(os.environ)
     env.pop('AGENT_RESUME_STATE', None)
+    path = str(Path(app).resolve())
+    # #19: activate this very bundle when it runs; otherwise start it, and its
+    # launch closes any other build with the same bundle id (Native.swift).
+    new = [] if running_at(path) else ['-n']
     # No development arguments: bundled runtime and Application Support state.
-    subprocess.run(['/usr/bin/open', '-n', '-a', str(Path(app).resolve())], env=env, check=True)
+    subprocess.run(['/usr/bin/open', *new, '-a', path], env=env, check=True)
 
 
 def main():

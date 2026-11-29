@@ -141,14 +141,25 @@ class ReleaseBuildTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Lien sortant'):
                 b.check(app, root)
 
-    def test_open_uses_no_development_args_and_no_state_override(self):
+    def launched(self, lsappinfo_stdout):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td);app = self.fixture(root)
             with patch.dict(os.environ, {'AGENT_RESUME_STATE': '/wrong/clone/state'}), patch.object(b.subprocess, 'run') as run:
+                run.return_value.stdout = lsappinfo_stdout
                 b.launch(app, root)
-            argv = run.call_args.args[0]
-            self.assertEqual(argv, ['/usr/bin/open', '-n', '-a', str(app.resolve())])
+            path = str(app.resolve())
+            self.assertEqual(run.call_args_list[0].args[0], ['/usr/bin/lsappinfo', 'find', 'bundlepath=' + path])
             self.assertNotIn('AGENT_RESUME_STATE', run.call_args.kwargs['env'])
+            return run.call_args.args[0], path
+
+    def test_open_starts_new_bundle_when_this_path_is_not_running(self):
+        # Rien ne tourne, ou un autre build du même bundle id : nouvelle instance (#19).
+        argv, path = self.launched('')
+        self.assertEqual(argv, ['/usr/bin/open', '-n', '-a', path])
+
+    def test_open_activates_instance_already_running_at_same_path(self):
+        argv, path = self.launched('ASN:0x0-0x2e02e-"Reprise":\n')
+        self.assertEqual(argv, ['/usr/bin/open', '-a', path])
 
     def test_invalid_build_never_launches(self):
         with tempfile.TemporaryDirectory() as td:
@@ -174,6 +185,12 @@ class RelaunchScriptTests(unittest.TestCase):
             self.assertIn('release_build.py open', log.read_text())
             self.assertNotIn('daemon', log.read_text())
             self.assertNotIn('--args', log.read_text())
+
+    def test_launch_scripts_activate_same_path_before_new_instance(self):
+        folder = Path(__file__).parents[1]
+        for name in ('restart-chain', 'native-install'):
+            text = (folder / name).read_text()
+            self.assertLess(text.index('lsappinfo find bundlepath='), text.index('open -n -a'), name)
 
 
 class DiffInventoriesTests(unittest.TestCase):
