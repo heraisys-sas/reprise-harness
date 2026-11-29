@@ -156,7 +156,11 @@ def _non_suivis(repo):
             continue
         chemin = brut.decode("utf-8", errors="replace")
         complet = os.path.join(str(repo), chemin)
-        contenu = b"" if os.path.islink(complet) else open(complet, "rb").read()
+        if os.path.islink(complet):
+            contenu = b""
+        else:
+            with open(complet, "rb") as f:
+                contenu = f.read()
         empreinte += b"untracked\x00" + brut + b"\x00" + hashlib.sha256(contenu).hexdigest().encode() + b"\x00"
         if b"\x00" in contenu[:8000]:
             binaire.append(chemin)

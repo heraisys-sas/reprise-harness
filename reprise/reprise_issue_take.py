@@ -388,8 +388,9 @@ def _take(store, actor, harness, token_id, repo, number, workspace, common_dir, 
     workdir, base_sha = _prepare(actor, number, workspace, common_dir, branch, base, remote, path,
                                  gh_kwargs)
     if store.issue(repo, number)['state'] == work.CLAIM_PENDING:
+        # head_sha = tete de la branche a la prise : reference de revalidation de L4 (save).
         store.advance(repo, number, actor, work.TAKEN, now=now, branch=branch, worktree=workdir,
-                      base_sha=base_sha)
+                      base_sha=base_sha, head_sha=_git(workdir, 'rev-parse', 'HEAD'))
     result = {'workdir': workdir, 'branch': branch, 'status': STATUS_TAKEN}
     store.finish_op(actor, key, 'succeeded', result, now=now)
     _audit(gh_kwargs, actor, path, 'ok', take=STATUS_TAKEN, branch=branch, base_sha=base_sha,
