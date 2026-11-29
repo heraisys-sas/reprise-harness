@@ -14,6 +14,7 @@ from pathlib import Path
 import sqlite3
 import uuid
 
+import identifiers
 import orchestrator_memory
 import registry_marker
 
@@ -41,14 +42,7 @@ FIELDS = {
 
 
 def _uuid(value):
-    if not isinstance(value, str):
-        raise ValueError('invalid UUID')
-    try:
-        if str(uuid.UUID(value)) != value:
-            raise ValueError('invalid UUID')
-    except (ValueError, AttributeError):
-        raise ValueError('invalid UUID') from None
-    return value
+    return identifiers.canonical_uuid(value, 'invalid UUID')
 
 
 def _size(value):

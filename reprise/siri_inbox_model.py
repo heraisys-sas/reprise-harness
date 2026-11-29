@@ -10,7 +10,8 @@ import hashlib
 import json
 import math
 import re
-import uuid
+
+import identifiers
 
 VERSION = 2
 VERSIONS = (1, 2)
@@ -46,15 +47,7 @@ def empty():
 
 
 def _uuid(value):
-    if not isinstance(value, str):
-        raise ValueError('Canonical identity required')
-    try:
-        parsed = str(uuid.UUID(value))
-    except (ValueError, AttributeError) as exc:
-        raise ValueError('Canonical identity required') from exc
-    if parsed != value:
-        raise ValueError('Canonical identity required')
-    return value
+    return identifiers.canonical_uuid(value, 'Canonical identity required')
 
 
 def _text(value):

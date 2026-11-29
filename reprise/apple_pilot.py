@@ -3,7 +3,8 @@ import copy
 import json
 import threading
 import time
-import uuid
+
+import identifiers
 
 # Built-in, inspectable instructions. Skills never add permissions or executable code.
 SKILLS = {
@@ -51,15 +52,7 @@ class BackendError(RuntimeError):
 
 
 def _uuid(value):
-    if not isinstance(value, str):
-        raise ValueError('Expected a canonical UUID')
-    try:
-        normalized = str(uuid.UUID(value))
-    except ValueError as exc:
-        raise ValueError('Expected a canonical UUID') from exc
-    if normalized != value:
-        raise ValueError('Expected a canonical UUID')
-    return value
+    return identifiers.canonical_uuid(value, 'Expected a canonical UUID')
 
 
 def _encoded(value):

@@ -16,6 +16,7 @@ import sys
 import time
 import uuid
 
+import identifiers
 import vault
 import registry_marker
 
@@ -94,15 +95,7 @@ except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
 
 
 def _uuid(value):
-    if not isinstance(value, str):
-        raise ValueError('Expected a canonical UUID')
-    try:
-        parsed = str(uuid.UUID(value))
-    except ValueError as exc:
-        raise ValueError('Expected a canonical UUID') from exc
-    if value != parsed:
-        raise ValueError('Expected a canonical UUID')
-    return value
+    return identifiers.canonical_uuid(value, 'Expected a canonical UUID')
 
 
 def _text(value, *, limit=MAX_TEXT_BYTES, empty=False):

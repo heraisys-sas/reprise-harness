@@ -12,6 +12,7 @@ import sys
 import time
 import uuid
 
+import identifiers
 import backend_registry
 import orchestrator_memory
 import vault
@@ -31,15 +32,7 @@ class WriteUncertainError(OSError):
 
 
 def _uuid(value):
-    if not isinstance(value, str):
-        raise ValueError('Canonical UUID required')
-    try:
-        parsed = str(uuid.UUID(value))
-    except ValueError as exc:
-        raise ValueError('Canonical UUID required') from exc
-    if value != parsed:
-        raise ValueError('Canonical UUID required')
-    return value
+    return identifiers.canonical_uuid(value, 'Canonical UUID required')
 
 
 def _json(value):
