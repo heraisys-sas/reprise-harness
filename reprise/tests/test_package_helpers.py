@@ -58,6 +58,9 @@ class PackageHelpersTests(unittest.TestCase):
         for name in ('reprise_gh.py', 'reprise_gh_mcp.py', 'gh_integration.py'):  # lot 4a : entrée gérée
             self.assertIn(name, ASSETS)
 
+    def test_issue_work_store_is_packaged_issue_299(self):
+        self.assertIn('reprise_issue_work.py', ASSETS)
+
     def test_bundle_ships_every_local_import(self):
         """#255, #271 : un import local absent d'ASSETS ne casse qu'en release."""
         local = {path.stem for path in SOURCE.glob('*.py')}
