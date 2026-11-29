@@ -143,8 +143,8 @@ _REVIEW_TOOL = {
 _MERGE_TOOL = {
     'name': 'reprise_gh_merge',
     'description': ("Fusionner une PR (op pull.merge) si la regle de revue croisee est satisfaite "
-                    "sur le head actuel ; CI lue apres fusion (issue si rouge). Aucun contournement "
-                    "par ce canal."),
+                    "sur le head actuel, base admise par la politique (dev par defaut) et CI du head verte ; "
+                    "CI relue apres fusion (issue si rouge). Aucun contournement par ce canal."),
     'inputSchema': {
         'type': 'object',
         'properties': {

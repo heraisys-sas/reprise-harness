@@ -58,6 +58,11 @@ class FakeGitHub(object):
         self.merged = False
         self.case_insensitive = False
         self.fail_override_comment = False
+        # #309 : base de la PR et CI du head (avant fusion), distinctes de la CI du commit fusionne.
+        self.base = 'dev'
+        self.head_statuses = [{'context': 'ci/build', 'state': 'success'}]
+        self.head_check_runs = []
+        self.head_status_error = None
 
     def __call__(self, req, timeout):
         parts = urllib.parse.urlsplit(req.full_url)
@@ -72,7 +77,7 @@ class FakeGitHub(object):
         if method == 'GET' and path.startswith('/repos/o/r/pulls/'):
             return _Response({'number': int(path.rsplit('/', 1)[-1]), 'state': 'closed' if self.merged else 'open',
                               'merged': self.merged, 'head': {'sha': self.head},
-                              'base': {'repo': {'full_name': 'O/R'}}})
+                              'base': {'ref': self.base, 'repo': {'full_name': 'O/R'}}})
         if method == 'POST' and path.endswith('/comments'):
             if self.fail_override_comment and 'reprise-override' in body['body']:
                 raise urllib.error.HTTPError(req.full_url, 500, 'Err', {}, io.BytesIO(b'{}'))
@@ -82,6 +87,13 @@ class FakeGitHub(object):
                 raise urllib.error.HTTPError(req.full_url, 409, 'Conflict', {}, io.BytesIO(b'{}'))
             self.merged = True
             return _Response({'sha': MERGED, 'merged': True, 'message': 'Pull Request successfully merged'})
+        on_head = '/commits/%s/' % self.head in path and not self.merged
+        if method == 'GET' and path.endswith('/status') and on_head:
+            if self.head_status_error:
+                raise urllib.error.HTTPError(req.full_url, self.head_status_error, 'Err', {}, io.BytesIO(b'{}'))
+            return _Response({'state': 'x', 'statuses': self.head_statuses})
+        if method == 'GET' and path.endswith('/check-runs') and on_head:
+            return _Response({'total_count': len(self.head_check_runs), 'check_runs': self.head_check_runs})
         if method == 'GET' and path.endswith('/status'):
             if self.status_error:
                 raise urllib.error.HTTPError(req.full_url, self.status_error, 'Err', {}, io.BytesIO(b'{}'))
@@ -363,7 +375,7 @@ class CiTest(MergeTestBase):
         self.assertEqual(self.sweep(), [])
         self.assertEqual(self.sweep(), [])
         self.assertEqual(len(self.github.issues), 1)
-        status_calls = [c[1] for c in self.github.calls if c[1].endswith('/status')]
+        status_calls = [c[1] for c in self.github.calls if c[1].endswith('/status') and MERGED in c[1]]
         self.assertEqual(status_calls, ['/repos/o/r/commits/%s/status' % MERGED])
 
     def test_pending_puis_sweep_vers_failure_sans_label_absent(self):
@@ -537,6 +549,104 @@ class ReviewFindingsTest(MergeTestBase):
         note = self.store().db.execute('SELECT override_note FROM gh_merges').fetchone()[0]
         self.assertTrue(note.startswith('failed: HTTP 500'))
         self.assertTrue([x for x in self.audit_lines() if x['status'] == 'override_comment_failed'])
+
+
+class BaseAndCiGateTest(MergeTestBase):
+    """#309 : base autorisee par politique et CI verte du head_sha avant tout PUT."""
+
+    def reviewed(self):
+        self.create_pull()
+        self.review('claude')
+
+    def refused(self, reason):
+        error, text = self.merge()
+        self.assertTrue(error)
+        self.assertIn(reason, text)
+        self.assertEqual(self.github.puts(), [])
+        lines = [x for x in self.audit_lines() if x.get('reason') == reason]
+        self.assertEqual((lines[-1]['status'], lines[-1]['head_sha']), ('refused', SHA_A))
+        return text, lines[-1]
+
+    def test_base_main_refusee_sans_lecture_ci_ni_put(self):
+        self.github.base = 'main'
+        self.reviewed()
+        text, line = self.refused('base_not_allowed')
+        self.assertIn('main', text)
+        self.assertEqual((line['base'], line['allowed_bases']), ('main', ['dev']))
+        self.assertFalse([c for c in self.github.calls if '/commits/' in c[1]])
+
+    def test_base_dev_ok_et_sha_fusionne_reste_le_head_revu(self):
+        self.reviewed()
+        error, result = self.merge()
+        self.assertFalse(error, result)
+        self.assertEqual((result['base'], result['ci_before'], result['head_sha']), ('dev', 'success', SHA_A))
+        self.assertEqual(self.github.puts()[0][2]['sha'], SHA_A)
+        reads = [c[1] for c in self.github.calls if c[1].endswith('/status')]
+        self.assertEqual(reads[0], '/repos/o/r/commits/%s/status' % SHA_A)
+        put = [x for x in self.audit_lines() if x['method'] == 'PUT' and x['status'] == 200][0]
+        self.assertEqual((put['base'], put['ci_before']), ('dev', 'success'))
+
+    def test_bases_de_la_politique(self):
+        policy = reprise_gh.default_policy()
+        for rule in policy['rules']:
+            if rule['op'] == 'pull.merge':
+                rule['bases'] = ['dev', 'release']
+        reprise_gh.save_policy(policy, self.policy)
+        self.github.base = 'release'
+        self.reviewed()
+        error, result = self.merge()
+        self.assertFalse(error, result)
+        with self.assertRaises(reprise_gh.GhError):
+            reprise_gh.validate_policy({'version': 2, 'rules': [
+                {'op': 'pull.merge', 'decision': 'review_required', 'bases': 'dev'}]})
+
+    def test_ci_pending_echec_absente_illisible_refusees_sans_put(self):
+        cases = [
+            ({'head_statuses': [{'context': 'ci/build', 'state': 'pending'}]}, 'CI en cours', 'pending'),
+            ({'head_statuses': [], 'head_check_runs': [{'name': 't', 'status': 'in_progress'}]},
+             'CI en cours', 'pending'),
+            ({'head_check_runs': [{'name': 'tests', 'status': 'completed', 'conclusion': 'failure'}]},
+             'CI en echec (tests)', 'failure'),
+            ({'head_statuses': []}, 'aucune CI', 'none'),
+            ({'head_status_error': 500}, 'CI illisible', 'unknown'),
+        ]
+        self.reviewed()
+        for setting, message, state in cases:
+            with self.subTest(state=state, message=message):
+                saved = {k: getattr(self.github, k) for k in setting}
+                for key, value in setting.items():
+                    setattr(self.github, key, value)
+                text, line = self.refused('ci_not_green')
+                self.assertIn(message, text)
+                self.assertEqual(line['ci_state'], state)
+                for key, value in saved.items():
+                    setattr(self.github, key, value)
+        self.assertFalse(self.github.merged)
+
+    def test_contournement_operateur_leve_base_et_ci_absente_pas_ci_en_cours(self):
+        self.github.base = 'main'
+        self.github.head_statuses = [{'context': 'ci/build', 'state': 'pending'}]
+        self.create_pull()
+        argv = ['merge', '--repo', 'o/r', '--number', '5', '--override-review', '--reason', 'Publication main operateur']
+        code, _, err = OverrideTest.cli(self, argv)
+        self.assertEqual(code, 1)
+        self.assertIn('CI en cours', err)
+        self.assertEqual(self.github.puts(), [])
+        self.github.head_statuses = []
+        code, out, err = OverrideTest.cli(self, argv)
+        self.assertEqual((code, err), (0, ''))
+        self.assertIn('[contournement]', out)
+        self.assertEqual(self.github.puts(), [('PUT', '/repos/o/r/pulls/5/merge', {'sha': SHA_A, 'merge_method': 'merge'})])
+        put = [x for x in self.audit_lines() if x['method'] == 'PUT' and x['status'] == 200][0]
+        self.assertEqual((put['reason'], put['base'], put['ci_before']), ('operator_override', 'main', 'none'))
+
+    def test_mcp_sans_contournement_meme_operateur(self):
+        self.github.base = 'main'
+        self.reviewed()
+        error, text = self.merge('codex')
+        self.assertTrue(error)
+        self.assertIn('base_not_allowed', text)
+        self.assertEqual(self.github.puts(), [])
 
 
 class NormalizeTest(unittest.TestCase):

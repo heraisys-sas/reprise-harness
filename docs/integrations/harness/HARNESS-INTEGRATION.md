@@ -279,7 +279,8 @@ Politique v2 (`gh-policy.json`, écrite directement par l'opérateur) :
            {"id": "default-pull-create", "op": "pull.create", "decision": "allow"},
            {"id": "default-pull-merge", "op": "pull.merge", "decision": "review_required",
             "review": {"min_reviewers": 1, "min_reviewers_unknown_author": 2,
-                       "distinct_from_author": true}},
+                       "distinct_from_author": true},
+            "bases": ["dev"]},
            {"id": "default-ci-sweep", "op": "ci.sweep", "decision": "allow"},
            {"id": "default-api-raw", "op": "api.raw", "decision": "allow", "actors": ["operator"]}]}
 ```
@@ -325,6 +326,11 @@ Règle de fusion :
 - tout `request_changes` sur ce head bloque ;
 - minimum : `min_reviewers` si l'auteur est connu, `min_reviewers_unknown_author`
   (2) sinon ;
+- la base de la PR (`base.ref`) doit figurer dans `bases` de la règle retenue
+  (défaut `["dev"]`) ; sinon refus audité `base_not_allowed` (#309) ;
+- avant le PUT, la CI du head revu doit être `success` ; `pending` refuse
+  (« CI en cours ») ; absente, rouge ou illisible refuse ; refus audité
+  `ci_not_green` (#309) ;
 - la fusion envoie `sha=<head revu>` à GitHub, qui refuse si le head a bougé ;
 - le refus indique les revues manquantes, les harness exclus et la marche à suivre
   (`reprise_gh_review` depuis une autre route, ou `reprise_delegate` en revue).
@@ -335,11 +341,13 @@ Il est réservé à `operator`, exige un terminal et un motif de 10 caractères 
 moins. Le commentaire `<!-- reprise-override: … -->` est posté après la fusion
 réussie. S'il échoue, la fusion reste acquise ; l'échec est tracé dans l'audit
 (`override_comment_failed`) et dans `gh_merges.override_note`. L'audit porte
-`reason: operator_override` et `override_reason`, et `gh_merges` le motif. Sans
+`reason: operator_override` et `override_reason`, et `gh_merges` le motif.
+Le contournement lève aussi une base hors politique (`main`) et une CI absente,
+rouge ou illisible, jamais une CI en cours ; l'audit du PUT porte `base` et `ci_before`. Sans
 `--override-review`, l'opérateur suit la même règle. `reprise gh api PUT …/pulls/N/merge`
 (api.raw) est refusé (`merge_via_api_raw`) et renvoie vers `reprise gh merge`.
 
-CI après fusion, non bloquante. Reprise lit les statuts et les check-runs du commit
+CI après fusion, non bloquante (en plus de la porte avant fusion). Reprise lit les statuts et les check-runs du commit
 de fusion. Un statut ou un check-run `failure`, `error`, `cancelled` ou `timed_out`
 ouvre une issue « CI rouge après fusion de #N (sha) », avec le label `ci:red`
 seulement s'il existe. Il n'y a qu'une issue par SHA :

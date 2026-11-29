@@ -2,8 +2,13 @@
 
 Decisions operateur du 28/11 : chaque route est un harness distinct ; une PR
 d'auteur inconnu exige 2 revues ; le contournement se demande depuis Reprise
-(CLI operateur, terminal, motif) et se trace ; la CI ne bloque pas, mais une CI
-rouge apres fusion ouvre une issue (une seule par SHA).
+(CLI operateur, terminal, motif) et se trace ; une CI rouge apres fusion ouvre
+une issue (une seule par SHA).
+
+#309 : avant le PUT, la base de la PR doit figurer dans `bases` de la regle
+pull.merge (defaut `dev`) et la CI du head_sha revu doit etre verte ; refus
+audites `base_not_allowed` / `ci_not_green`. Le contournement operateur
+(terminal, motif) leve base et CI absente/rouge, jamais une CI en cours.
 
 Le harness d'un acteur vient toujours du registre des jetons (reprise_gh_actors),
 jamais d'un argument. Les registres `gh_pulls`, `gh_reviews` et `gh_merges`
@@ -289,7 +294,9 @@ def _refusal_message(number, head_sha, verdict):
 def merge(who, store, repo, number, method='merge', override_reason=None, **kwargs):
     """Fusion sous regle de revue ; contournement operateur seulement (CLI, terminal, motif).
 
-    Apres fusion, lecture CI non bloquante (ci_check) ; son echec est audite.
+    Ordre (#309) : base autorisee, revues, CI du head_sha (success exigee ; pending
+    toujours refusee ; absente, rouge ou illisible levee par le seul contournement),
+    puis PUT avec ce head_sha. Apres fusion, lecture CI non bloquante (ci_check).
     """
     repo = reprise_gh.repo_slug(repo)
     number = _number(number)
@@ -311,6 +318,14 @@ def merge(who, store, repo, number, method='merge', override_reason=None, **kwar
         override_reason = reason_text
     head_sha, pull = _open_pull(who, repo, number, **kwargs)
     key = canonical_repo(repo, pull)
+    base = (pull.get('base') or {}).get('ref')
+    allowed = reprise_gh.merge_bases(policy, rule)
+    if base not in allowed and override_reason is None:
+        _audit(who, 'PUT', path, 'refused', kwargs=kwargs, op='pull.merge', decision=decision,
+               reason='base_not_allowed', rule=rule, head_sha=head_sha, base=base, allowed_bases=allowed)
+        raise reprise_gh.GhError(
+            'Fusion de #%d refusee (base_not_allowed) : base « %s » hors de %s ; une autre base '
+            'reste a l\'operateur (reprise gh merge --override-review --reason).' % (number, base, ', '.join(allowed)))
     grant, verdict = None, None
     if decision == 'review_required' and override_reason is None:
         verdict = evaluate(reprise_gh.review_params(policy, rule), store.pull_author(key, number),
@@ -323,9 +338,12 @@ def merge(who, store, repo, number, method='merge', override_reason=None, **kwar
         grant = 'review_satisfied'
     elif decision == 'review_required':
         grant = 'operator_override'
+    ci_before = _ci_gate(who, path, repo, number, head_sha, decision, rule, override_reason, **kwargs)
     merge_kwargs = dict(kwargs)
+    extra = dict(kwargs.get('audit_extra') or {}, base=base, ci_before=ci_before)
     if override_reason is not None:
-        merge_kwargs['audit_extra'] = dict(kwargs.get('audit_extra') or {}, override_reason=override_reason[:500])
+        extra['override_reason'] = override_reason[:500]
+    merge_kwargs['audit_extra'] = extra
     status, payload = _request(who, 'PUT', path, {'sha': head_sha, 'merge_method': method},
                                op='pull.merge', repo=repo, review_grant=grant, **merge_kwargs)
     merge_sha = payload.get('sha') if isinstance(payload, dict) else None
@@ -336,8 +354,8 @@ def merge(who, store, repo, number, method='merge', override_reason=None, **kwar
     if override_reason is not None:
         # Commentaire poste apres la fusion reussie : jamais de faux contournement si le PUT echoue.
         note = ('<!-- reprise-override: %s %s %s -->\n\n**Fusion sans revue requise** par l\'operateur '
-                '(contournement trace par Reprise) sur `%s`.\n\nMotif : %s'
-                % (who['actor'], head_sha, method, head_sha[:12], override_reason))
+                '(contournement trace par Reprise) sur `%s` (base `%s`, CI `%s`).\n\nMotif : %s'
+                % (who['actor'], head_sha, method, head_sha[:12], base, ci_before, override_reason))
         try:
             _request(who, 'POST', '/repos/%s/issues/%d/comments' % (repo, number), {'body': note},
                      op='pull.merge', repo=repo, review_grant=grant, **merge_kwargs)
@@ -348,9 +366,39 @@ def merge(who, store, repo, number, method='merge', override_reason=None, **kwar
             _audit(who, 'POST', '/repos/%s/issues/%d/comments' % (repo, number), 'override_comment_failed',
                    error=message, kwargs=kwargs, op='pull.merge', merge_sha=merge_sha)
     result = {'status': status, 'merged': True, 'merge_sha': merge_sha, 'head_sha': head_sha,
-              'override': override_reason is not None, 'reviewed_by': (verdict or {}).get('approved_harnesses')}
+              'override': override_reason is not None, 'reviewed_by': (verdict or {}).get('approved_harnesses'),
+              'base': base, 'ci_before': ci_before}
     result.update(_safe_ci(who, store, key, number, merge_sha, **kwargs))
     return result
+
+
+def _ci_gate(who, path, repo, number, head_sha, decision, rule, override_reason, **kwargs):
+    """CI du head_sha avant le PUT (#309) ; renvoie l'etat lu ou leve GhError (refus audite).
+
+    success passe ; pending refuse toujours (CI en cours) ; none, failure ou
+    lecture impossible refusent sauf contournement operateur deja valide.
+    """
+    failed, error = [], None
+    try:
+        state, failed = ci_state(who, repo, head_sha, **kwargs)
+    except Exception as exc:
+        state = 'unknown'
+        error = (str(exc) if isinstance(exc, reprise_gh.GhError) else type(exc).__name__)[:200]
+    if state == 'success' or (override_reason is not None and state != 'pending'):
+        return state
+    _audit(who, 'PUT', path, 'refused', error=error, kwargs=kwargs, op='pull.merge', decision=decision,
+           reason='ci_not_green', rule=rule, head_sha=head_sha, ci_state=state,
+           ci_failed=[f['name'] for f in failed])
+    if state == 'pending':
+        detail = 'CI en cours sur ce head ; relancer la fusion une fois la CI terminee'
+    elif state == 'failure':
+        detail = 'CI en echec (%s)' % ', '.join(str(f['name']) for f in failed)
+    elif state == 'none':
+        detail = 'aucune CI sur ce head'
+    else:
+        detail = 'CI illisible (%s)' % error
+    raise reprise_gh.GhError('Fusion de #%d refusee (ci_not_green) sur le head %s : %s.'
+                             % (number, head_sha[:12], detail))
 
 
 def _safe_ci(who, store, repo, number, merge_sha, **kwargs):

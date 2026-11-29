@@ -116,9 +116,11 @@ OPERATIONS = ('read', 'issue.comment', 'issue.create', 'issue.claim', 'issue.lab
               'pull.create', 'pull.review', 'pull.merge', 'ci.sweep', 'api.raw')
 DECISIONS = ('allow', 'review_required', 'deny')
 _OP_PATTERNS = set(OPERATIONS) | {'issue.*', 'pull.*', 'ci.*', 'api.*', '*'}
-_RULE_KEYS = {'id', 'op', 'decision', 'actors', 'review'}
+_RULE_KEYS = {'id', 'op', 'decision', 'actors', 'review', 'bases'}
 # Regle de fusion (#270 lot 3) : revues croisees par harness distincts.
 DEFAULT_REVIEW = {'min_reviewers': 1, 'min_reviewers_unknown_author': 2, 'distinct_from_author': True}
+# Branches cibles admises par pull.merge (#309) : `main` reste a l'operateur (contournement trace).
+DEFAULT_MERGE_BASES = ('dev',)
 _POLICY_KEYS = {'version', 'enabled', 'default', 'deny_actors', 'rules'}
 DEFAULT_RULES = (
     {'id': 'default-read', 'op': 'read', 'decision': 'allow'},
@@ -126,7 +128,7 @@ DEFAULT_RULES = (
     {'id': 'default-pull-review', 'op': 'pull.review', 'decision': 'allow'},
     {'id': 'default-pull-create', 'op': 'pull.create', 'decision': 'allow'},
     {'id': 'default-pull-merge', 'op': 'pull.merge', 'decision': 'review_required',
-     'review': dict(DEFAULT_REVIEW)},
+     'review': dict(DEFAULT_REVIEW), 'bases': list(DEFAULT_MERGE_BASES)},
     {'id': 'default-ci-sweep', 'op': 'ci.sweep', 'decision': 'allow'},
     {'id': 'default-api-raw', 'op': 'api.raw', 'decision': 'allow', 'actors': [OPERATOR]},
 )
@@ -183,6 +185,14 @@ def review_params(policy, rule_id):
     return dict(DEFAULT_REVIEW)
 
 
+def merge_bases(policy, rule_id):
+    """Branches cibles admises par la regle pull.merge retenue (#309 ; defaut DEFAULT_MERGE_BASES)."""
+    for rule in policy.get('rules', []):
+        if rule_id is not None and rule.get('id') == rule_id and 'bases' in rule:
+            return list(rule['bases'])
+    return list(DEFAULT_MERGE_BASES)
+
+
 def validate_policy(policy):
     """Politique v2 normalisee ; GhError si la structure est invalide (fail-closed)."""
     if not isinstance(policy, dict):
@@ -211,6 +221,8 @@ def validate_policy(policy):
             entry['actors'] = _names(rule['actors'], 'actors')
         if 'review' in rule:
             entry['review'] = _review(rule['review'], index)
+        if 'bases' in rule:
+            entry['bases'] = _names(rule['bases'], 'bases')
         normalized.append(entry)
     return {'version': 2, 'enabled': policy.get('enabled', True),
             'default': policy.get('default'),
