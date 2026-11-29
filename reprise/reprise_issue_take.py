@@ -53,6 +53,8 @@ _GITHUB_URL_RE = re.compile(r'^(?:https://github\.com/|git@github\.com:|ssh://gi
 STALE_CLAIM_SECONDS = 24 * 3600
 _MARKER_RE = re.compile(r'<!-- agent-claim: (?P<harness>[A-Za-z0-9._-]+) (?P<stamp>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z) '
                         r'branch=\S+ -->')
+_CITED_SHA_RE = re.compile(r'`([0-9a-f]{7,40})`')
+MAX_CITED_SHAS = 5
 _OWNER_ACTIVE = (work.CLAIM_PENDING, work.TAKEN, work.SAVE_PENDING, work.FINISH_PENDING)
 PERIMETER_INFO = 'reprise-perimetre'
 MAX_PERIMETER_LINES = 50
@@ -64,6 +66,16 @@ _GLOB_CONTROL_RE = re.compile(r'[\x00-\x1f\x7f]')
 
 class AuthRefused(work.WorkError):
     message = "Jeton d'acteur absent, invalide ou revoque : prise d'issue refusee."
+
+
+class ClaimUnproven(work.IssueTaken):
+    """Reservation recente dont un commit annonce est introuvable sur le remote."""
+
+    def __init__(self, harness, missing):
+        super(ClaimUnproven, self).__init__(harness)
+        self.missing = missing
+        self.args = ('%s ; réservation non prouvée : commit %s introuvable sur le remote (non poussé ?)'
+                     % (self.args[0], ', '.join(missing)),)
 
 
 class PolicyRefused(work.WorkError):
@@ -334,8 +346,9 @@ def _agent_labels(issue):
     return [x[len('agent:'):] for x in names if isinstance(x, str) and x.startswith('agent:')]
 
 
-def last_claim_time(actor, repo, number, harness, gh_kwargs):
-    """Horodatage (epoch) du dernier marqueur agent-claim de harness, None si absent/illisible.
+def last_claim(actor, repo, number, harness, gh_kwargs):
+    """(epoch, SHAs cites) du dernier marqueur agent-claim de harness, None si absent/illisible.
+    SHAs cites = hexadecimaux entre accents graves du commentaire du marqueur (5 au plus).
     Limite (comme L2) : 100 premiers commentaires de l'issue."""
     _, comments = reprise_gh.request(actor, 'GET', '/repos/%s/issues/%d/comments?per_page=100' % (repo, number),
                                      op='read', repo=repo, **gh_kwargs)
@@ -349,8 +362,22 @@ def last_claim_time(actor, repo, number, harness, gh_kwargs):
                 stamp = calendar.timegm(time.strptime(match.group('stamp'), '%Y-%m-%dT%H:%MZ'))
             except ValueError:
                 continue
-            latest = stamp if latest is None else max(latest, stamp)
+            if latest is None or stamp >= latest[0]:
+                shas = list(dict.fromkeys(_CITED_SHA_RE.findall(body)))[:MAX_CITED_SHAS]
+                latest = (stamp, shas)
     return latest
+
+
+def commit_on_remote(actor, repo, sha, gh_kwargs):
+    """Le commit existe-t-il sur GitHub ? 404/422 = non ; autre erreur -> GhError."""
+    try:
+        reprise_gh.request(actor, 'GET', '/repos/%s/commits/%s' % (repo, sha), op='read', repo=repo,
+                           **gh_kwargs)
+    except reprise_gh.GhError as exc:
+        if exc.status in (404, 422):
+            return False
+        raise
+    return True
 
 
 # ------------------------------------------------------------------ prise
@@ -465,9 +492,14 @@ def _take(store, actor, harness, token_id, repo, number, workspace, common_dir, 
         if others and not takeover:
             name = others[0]
             readable = len(others) == 1 and bool(reprise_gh_actors.NAME_RE.match(name))
-            stamp = last_claim_time(actor, repo, number, name, gh_kwargs) if readable else None
+            stamp, shas = (last_claim(actor, repo, number, name, gh_kwargs) if readable else None) or (None, ())
+            missing = [x for x in shas if not commit_on_remote(actor, repo, x, gh_kwargs)]
+            if missing:
+                _audit(gh_kwargs, actor, path, 'ok', step='claim_check', previous=name, unproven_sha=missing)
             if stamp is None or now - stamp <= STALE_CLAIM_SECONDS:
                 _fail(store, actor, key, repo, number, now, 'claimed_by_other')
+                if missing:
+                    raise ClaimUnproven(name, missing)
                 raise work.IssueTaken(name if readable else 'un autre agent')
             takeover, stale_from = True, name  # reservation GitHub perimee (> 24 h)
         linked = reprise_gh.linked_branches(actor, repo, issue['node_id'], **gh_kwargs)
@@ -476,6 +508,9 @@ def _take(store, actor, harness, token_id, repo, number, workspace, common_dir, 
         if stale_from:
             note = ("Réservation par %s : branche `%s` (base `%s`) — reprise de la réservation périmée "
                     "de %s (dernier marqueur agent-claim de plus de 24 h)." % (harness, branch, base, stale_from))
+            if missing:
+                note += (" Commit annoncé introuvable sur le remote (travail non poussé) : %s."
+                         % ', '.join('`%s`' % x for x in missing))
             _audit(gh_kwargs, actor, path, 'ok', take='stale_takeover', previous=stale_from)
         reprise_gh.claim_issue(actor, repo, number, harness, branch, base=base, takeover=takeover,
                                body_text=note, **gh_kwargs)

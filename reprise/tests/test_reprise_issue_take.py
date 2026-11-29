@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest import mock
 
@@ -20,7 +21,7 @@ import reprise_gh_actors
 import reprise_gh_mcp
 import reprise_issue_take as take_mod
 import reprise_issue_work as work
-from test_reprise_gh_claim import TOKEN, FakeGitHub
+from test_reprise_gh_claim import TOKEN, FakeGitHub, _Resp
 
 REPO = 'o/r'
 N = 299
@@ -42,11 +43,19 @@ def git(cwd, *args):
 class LinkedFake(FakeGitHub):
     """createLinkedBranch cree aussi la branche dans le faux origin (comme GitHub)."""
 
-    def __init__(self, bare, **kw):
+    def __init__(self, bare, commits=(), **kw):
         FakeGitHub.__init__(self, **kw)
         self.bare = bare
+        self.commits = set(commits)
 
     def __call__(self, req, timeout=None):
+        prefix = 'https://api.github.com/repos/o/r/commits/'
+        if req.get_method() == 'GET' and req.full_url.startswith(prefix):
+            self.calls.append(('GET', req.full_url.split('api.github.com', 1)[1], None))
+            if req.full_url[len(prefix):] not in self.commits:
+                raise urllib.error.HTTPError(req.full_url, 422, 'Unprocessable', {},
+                                             io.BytesIO(b'{"message":"No commit found for SHA"}'))
+            return _Resp({'sha': req.full_url[len(prefix):]})
         response = FakeGitHub.__call__(self, req, timeout)
         body = json.loads(req.data.decode('utf-8')) if req.data else None
         if body and body.get('query') == reprise_gh.GRAPHQL_CREATE_LINKED_BRANCH:
@@ -195,6 +204,42 @@ class TakeTest(TakeBase):
             self.take(fake)
         self.assertEqual(str(caught.exception), 'issue déjà prise par codex')
         self.assertEqual(fake.writes(), [])
+
+    def commit_checks(self, fake):
+        return [c[1] for c in fake.calls if '/commits/' in c[1]]
+
+    def test_marqueur_recent_commit_absent_refus_non_prouve(self):
+        recent = reprise_gh.claim_marker('codex', 'codex/299-x', now=time.time() - 3600)
+        fake = LinkedFake(self.bare, labels=['agent:codex'], comments=[recent + '\nCommité : `88853a7`.'])
+        with self.assertRaises(take_mod.ClaimUnproven) as caught:
+            self.take(fake)
+        self.assertIsInstance(caught.exception, work.IssueTaken)
+        self.assertIn('réservation non prouvée : commit 88853a7 introuvable', str(caught.exception))
+        self.assertEqual(fake.writes(), [])
+        self.assertIn('unproven_sha', self.audit_text())
+
+    def test_marqueur_recent_commit_present_refus_classique(self):
+        recent = reprise_gh.claim_marker('codex', 'codex/299-x', now=time.time() - 3600)
+        fake = LinkedFake(self.bare, labels=['agent:codex'], commits=['88853a7'],
+                          comments=[recent + '\nCommité : `88853a7`.'])
+        with self.assertRaises(work.IssueTaken) as caught:
+            self.take(fake)
+        self.assertEqual(str(caught.exception), 'issue déjà prise par codex')
+        self.assertEqual(self.commit_checks(fake), ['/repos/o/r/commits/88853a7'])
+
+    def test_marqueur_perime_commit_absent_signale_dans_la_reprise(self):
+        old = reprise_gh.claim_marker('codex', 'codex/299-x', now=time.time() - 25 * 3600)
+        fake = LinkedFake(self.bare, labels=['agent:codex'], comments=[old + '\nCommité : `88853a7`.'])
+        self.assertEqual(self.take(fake)['status'], 'taken')
+        self.assertIn('Commit annoncé introuvable sur le remote (travail non poussé) : `88853a7`',
+                      fake.comments[-1])
+
+    def test_marqueur_sans_sha_aucune_verification(self):
+        recent = reprise_gh.claim_marker('codex', 'codex/299-x', now=time.time() - 3600)
+        fake = LinkedFake(self.bare, labels=['agent:codex'], comments=[recent + '\nbase dev 617f161'])
+        with self.assertRaises(work.IssueTaken):
+            self.take(fake)
+        self.assertEqual(self.commit_checks(fake), [])
 
     def test_label_d_un_autre_sans_registre_refuse(self):
         fake = LinkedFake(self.bare, labels=['agent:codex', 'work:active'])
