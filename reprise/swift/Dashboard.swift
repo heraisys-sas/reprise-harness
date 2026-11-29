@@ -1014,7 +1014,7 @@ struct Dashboard: View {
             if app.searchResults.isEmpty && !app.searching {
                 empty(app.searchHasRun ? "Aucun résultat pour cette recherche" : "Retrouvez le fil d’une session", icon: "doc.text.magnifyingglass", detail: app.searchHasRun ? "Essayez un terme plus court ou un code d’erreur exact." : "Recherchez dans les états récents et comptes rendus analysés, toutes applications confondues.")
             }
-            ForEach(Array(app.searchResults.enumerated()), id: \.offset) { _, value in Surface { VStack(alignment: .leading, spacing: 8) { Button { app.openSession(value) } label: { Text(value["title"] as? String ?? "Session").font(.headline) }.buttonStyle(.plain).help("Afficher l’application de cette session"); Text((value["provider"] as? String ?? "") + " · " + String((value["id"] as? String ?? "").suffix(8))).font(.caption).foregroundStyle(.secondary); Text(value["text"] as? String ?? "").textSelection(.enabled) } } }
+            ForEach(Array(app.searchResults.enumerated()), id: \.offset) { _, value in Surface { VStack(alignment: .leading, spacing: 8) { Button { app.openSession(value) } label: { Text(value["title"] as? String ?? "Session").font(.headline) }.buttonStyle(.plain).help("Afficher l’application de cette session"); Text(([value["provider"] as? String ?? "", String((value["id"] as? String ?? "").suffix(8)), value["tier"] as? String ?? ""].filter { !$0.isEmpty }).joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).help(value["reason"] as? String ?? ""); Text(value["text"] as? String ?? "").textSelection(.enabled) } } }
         }
     }
     // Single "Connexions" tab: an internal picker switches between the three

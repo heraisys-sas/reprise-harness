@@ -893,9 +893,9 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
             if result["semantic_available"] as? Bool != true {
                 self.searchNote = "Mots-clés · modèle sémantique indisponible"
             } else if result["semantic_partial"] as? Bool == true {
-                self.searchNote = "Mots-clés et recherche sémantique Apple partielle · certains éléments non comparables (langue, révision ou dimensions)"
+                self.searchNote = "Mots-clés et recherche sémantique Apple partielle · certains éléments pas encore indexés avec le modèle actuel"
             } else {
-                self.searchNote = "Mots-clés et recherche sémantique Apple · index chiffré"
+                self.searchNote = "Mots-clés et sens voisin (Apple, sur ce Mac) · index chiffré"
             }
         }
     }

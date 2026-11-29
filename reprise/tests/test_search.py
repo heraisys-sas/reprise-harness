@@ -30,7 +30,7 @@ class SearchTests(unittest.TestCase):
         self.assertEqual([len(batch) for batch, _ in calls], [100, 100])
         self.assertEqual([timeout for _, timeout in calls], [20, 15])
         self.assertEqual(len(results), len(texts))
-        self.assertEqual(results[200:], [{'language': None, 'vector': None}] * 5)
+        self.assertEqual(results[200:], [{'chunks': None}] * 5)
 
     def test_search_marks_partial_semantic_coverage(self):
         from contextlib import contextmanager
@@ -55,13 +55,13 @@ class SearchTests(unittest.TestCase):
             {'provider': 'codex', 'id': 'different-dimensions', 'title': 'Different dimensions', 'label': 'third topic', 'updated': now},
         ]}
 
-        def fake_embeddings(_root, texts):
+        def fake_embeddings(_root, texts, _binary=None):
             if texts == ['shared topic']:
-                return [{'language': 'en', 'revision': 1, 'vector': [1.0, 0.0]}]
+                return [{'model': 'm', 'revision': 1, 'dimension': 2, 'chunks': [[1.0, 0.0]]}]
             return [
-                {'language': 'en', 'revision': 1, 'vector': [1.0, 0.0]},
-                {'language': None, 'vector': None},
-                {'language': 'en', 'revision': 1, 'vector': [1.0, 0.0, 0.0]},
+                {'model': 'm', 'revision': 1, 'dimension': 2, 'chunks': [[1.0, 0.0]]},
+                {'chunks': None},
+                {'model': 'm', 'revision': 1, 'dimension': 2, 'chunks': [[1.0, 0.0, 0.0]]},
             ]
 
         with tempfile.TemporaryDirectory() as folder, \
@@ -115,7 +115,7 @@ class SearchTests(unittest.TestCase):
         self.assertEqual([len(batch) for batch in calls], [100, 100, 5])
         self.assertEqual(len(results), len(texts))
         self.assertEqual([item['vector'] for item in results[:100]], [[i] for i in range(100)])
-        self.assertEqual(results[100:200], [{'language': None, 'vector': None}] * 100)
+        self.assertEqual(results[100:200], [{'chunks': None}] * 100)
         self.assertEqual([item['vector'] for item in results[200:]], [[i] for i in range(200, 205)])
 
     def test_cosine_handles_absent_zero_and_different_dimensions(self):
@@ -128,6 +128,115 @@ class SearchTests(unittest.TestCase):
         self.assertIn('src/parser.rs', module.words('Échec src/parser.rs E0308'))
         self.assertIn('e0308', module.words('Échec src/parser.rs E0308'))
         self.assertEqual(module.words('ÉCHEC'), module.words('echec'))
+
+def vec(model='m', revision=1, *chunks):
+    return {'model': model, 'revision': revision, 'dimension': len(chunks[0]), 'chunks': [list(c) for c in chunks]}
+
+
+class HybridTests(unittest.TestCase):
+    def corpus(self):
+        # Cinq documents orthogonaux plus un document « voisin » de la requête sans mot commun.
+        basis = [[1.0 if j == i else 0.0 for j in range(6)] for i in range(6)]
+        texts = ['quota Codex fenêtre', 'pont Claude Desktop', 'fusion branche', 'tests cassés', 'release immuable', 'dictée vocale']
+        return [dict(id=str(i), text=text, embedding=vec('m', 1, basis[i])) for i, text in enumerate(texts)]
+
+    def test_terms_fold_accents_drop_stopwords_and_truncate(self):
+        self.assertEqual(module.terms("L'échec des fenêtres du quota"), ['echec', 'fenetr', 'quota'])
+
+    def test_bm25_prefers_rare_matching_terms(self):
+        docs = [module.terms(t) for t in ('quota codex', 'quota claude', 'codex release')]
+        scores = module.bm25(module.terms('quota codex'), docs)
+        self.assertGreater(scores[0], scores[1])
+        self.assertEqual(module.bm25(module.terms('inconnu'), docs), [0, 0, 0])
+
+    def test_rank_tiers_and_reasons(self):
+        docs = self.corpus()
+        query = vec('m', 1, [0.1, 0, 0, 0, 0, 1.0])  # proche de « dictée vocale »
+        ranked = module.rank('quota parler', docs, query)
+        tiers = {docs[r['index']]['id']: (r['tier'], r['reason']) for r in ranked}
+        self.assertEqual(tiers['5'][0], 'Proche')
+        self.assertEqual(tiers['0'][0], 'Mot-clé')
+        self.assertIn('quota', tiers['0'][1])
+        both = module.rank('dictée', docs, query)
+        self.assertEqual((both[0]['index'], both[0]['tier']), (5, 'Très proche'))
+        self.assertEqual(both[0]['score'], 1.0)
+
+    def test_rank_ignores_other_vector_space_and_small_corpus(self):
+        docs = self.corpus()
+        other = vec('autre', 1, [0, 0, 0, 0, 0, 1.0])
+        self.assertEqual(module.rank('parler', docs, other), [])
+        query = vec('m', 1, [0, 0, 0, 0, 0, 1.0])
+        self.assertEqual(module.rank('parler', docs[4:], query), [])  # moins de SEMANTIC_MIN_CORPUS : lexical seul
+
+    def test_embed_documents_rejects_bad_dimensions(self):
+        from unittest.mock import patch
+        raw = [{'model': 'm', 'revision': 1, 'dimension': 2, 'chunks': [[0.123456789, 1], [1, 0]]},
+               {'model': 'm', 'revision': 1, 'dimension': 2, 'chunks': [[1, 0, 0]]}, {'chunks': None}]
+        with patch.object(module, 'embeddings', return_value=raw):
+            out = module.embed_documents(Path('/'), ['a', 'b', 'c'])
+        self.assertEqual(out[0]['chunks'], [[0.12346, 1], [1, 0]])
+        self.assertEqual(out[1:], [{}, {}])
+
+    def test_search_reembeds_legacy_language_vectors(self):
+        from contextlib import contextmanager
+        from unittest.mock import patch
+        import sqlite3
+        db = sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        module.schema(db)
+        now = module.time.time()
+        full = 'Titre\nlabel'
+        db.execute('INSERT INTO documents VALUES (?,?,?,?,?,?,?)', ('codex:1', module.hashlib.sha256(full.encode()).hexdigest(), 'Titre', 'codex', 'label', json.dumps({'language': 'fr', 'vector': [1.0]}), now))
+
+        @contextmanager
+        def index(_state):
+            yield db
+        calls = []
+
+        def fake(_root, texts, _binary=None):
+            calls.append(texts)
+            return [{'model': 'm', 'revision': 2, 'dimension': 1, 'chunks': [[1.0]]} for _ in texts]
+        snapshot = {'sessions': [{'provider': 'codex', 'id': '1', 'title': 'Titre', 'label': 'label', 'updated': now}]}
+        with patch.dict(sys.modules, {'detect': SimpleNamespace(scan_all=lambda: snapshot)}), \
+             patch.object(module, 'encrypted_index', side_effect=index), patch.object(module, 'embeddings', side_effect=fake):
+            result = module.search(Path('/'), Path('/'), 'titre')
+        self.assertEqual(calls, [['titre'], [full]])
+        self.assertFalse(result['semantic_partial'])
+        self.assertEqual(result['results'][0]['tier'], 'Mot-clé')
+        self.assertEqual(json.loads(db.execute('SELECT embedding FROM documents').fetchone()[0])['revision'], 2)
+
+    def test_near_caches_vectors_and_bounds_k(self):
+        from contextlib import contextmanager
+        from unittest.mock import patch
+        import sqlite3
+        db = sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+
+        @contextmanager
+        def index(_state):
+            yield db
+        calls = []
+
+        def fake(_root, texts, _binary=None):
+            calls.append(len(texts))
+            return [{'model': 'm', 'revision': 1, 'dimension': 2, 'chunks': [[1.0, float(len(t) % 3)]]} for t in texts]
+        candidates = [{'id': n, 'title': f'quota numéro {n}', 'state': 'OPEN'} for n in range(30)] + [{'title': 'sans id'}]
+        with patch.object(module, 'encrypted_index', side_effect=index), patch.object(module, 'embeddings', side_effect=fake):
+            first = module.near(Path('/'), Path('/'), 'quota', candidates, k=99)
+            second = module.near(Path('/'), Path('/'), 'quota', candidates, k=2)
+        self.assertEqual(calls, [1, 30, 1])  # second appel : vecteurs des candidats lus dans le cache chiffré
+        self.assertEqual(len(first['results']), 20)
+        self.assertEqual(len(second['results']), 2)
+        self.assertEqual(set(second['results'][0]), {'id', 'title', 'state', 'score', 'tier', 'reason'})
+        self.assertEqual(second['wording'], 'proche de')
+
+    def test_near_without_cache_or_model_is_lexical(self):
+        from unittest.mock import patch
+        with patch.object(module, 'embeddings', side_effect=lambda _r, texts, _b=None: [{'chunks': None}] * len(texts)):
+            result = module.near(None, Path('/'), 'fusion sans CI', [{'id': 309, 'title': 'Fusion gh sans CI'}, {'id': 1, 'title': 'Autre'}])
+        self.assertFalse(result['semantic_available'])
+        self.assertEqual([(r['id'], r['tier']) for r in result['results']], [('309', 'Mot-clé')])
+
 
 class CleanupTests(unittest.TestCase):
     def setUp(self):
@@ -153,6 +262,18 @@ class CleanupTests(unittest.TestCase):
             self.assertEqual(module.cleanup(state, now=1000010),0)
             self.assertEqual(module.cleanup(state, clear=True, now=1000020),1)
             self.assertEqual(module.cleanup(state, clear=True, now=1000030),0)
+
+    def test_clear_also_drops_vector_cache(self):
+        import tempfile,sqlite3
+        with tempfile.TemporaryDirectory() as folder:
+            state = Path(folder)
+            (state/'search.noindex').mkdir()
+            with closing(sqlite3.connect(state/'search.noindex'/'index.sqlite')) as db, db:
+                module.schema(db)
+                db.execute('INSERT INTO vectors VALUES (?,?,?)', ('h', '{}', 1))
+            module.cleanup(state, clear=True)
+            with module.encrypted_index(state) as db:
+                self.assertEqual(db.execute('SELECT COUNT(*) FROM vectors').fetchone()[0], 0)
 
     def test_cleanup_absent_does_not_create_index(self):
         import tempfile

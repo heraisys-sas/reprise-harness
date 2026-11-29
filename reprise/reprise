@@ -280,6 +280,8 @@ def main():
     parser = argparse.ArgumentParser(description='Reprise explicite par moteur, sans LLM pour le scheduler.')
     sub = parser.add_subparsers(dest='action', required=True)
     sub.add_parser('search').add_argument('query')
+    near = sub.add_parser('near', help='« proche de » : JSON {text, candidates:[{id,title,text?,state?}], k?} sur stdin')
+    near.add_argument('--no-cache', action='store_true', help='ne pas lire ni écrire le cache chiffré des vecteurs')
     add = sub.add_parser('add')
     add.add_argument('--session', required=True)
     add.add_argument('--engine', choices=engines.ENGINES, default='codex')
@@ -577,6 +579,12 @@ def main():
     elif args.action == 'search':
         from private_search import search
         print(json.dumps(search(STATE, ROOT, args.query[:500]), ensure_ascii=False))
+    elif args.action == 'near':
+        from private_search import near
+        request = json.load(sys.stdin)
+        if not isinstance(request, dict) or not isinstance(request.get('text'), str) or not isinstance(request.get('candidates'), list):
+            parser.error('near attend {"text": str, "candidates": [...]} sur stdin')
+        print(json.dumps(near(None if args.no_cache else STATE, ROOT, request['text'], request['candidates'], request.get('k', 3)), ensure_ascii=False))
     elif args.action == 'analyze':
         from local_analysis import analyze
         analyze(STATE)
