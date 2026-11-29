@@ -11,6 +11,7 @@ Historique des versions, consolidé depuis les notes de release et les notes pro
 - **ChatGPT (#288)** : capture sans écho du prompt, `captured_incomplete` → `needs_review`, `wait_result` terminal ; holder relancé depuis la release (`reprise chatgpt-holder-start`), dérive signalée par `verify` (#305).
 - **Meta AI** : admission `admitted` + `next_call: wait_result` ; nom réel de l'outil dans les reçus.
 - **Codex** : `wait_result` et `approval_list` ajoutés à l'entrée gérée, jamais un outil de délégation.
+- **Issues prises par Reprise (#299)** : outils MCP `reprise_issue_take`, `reprise_issue_save`, `reprise_issue_finish` (jeton valide + `--allow-write` + `--workspace`) ; registre `gh-work.sqlite`, worktree `issues/<n>/`, détecteur de secrets, PR vers `dev` uniquement ; `reprise work gc` (dry-run par défaut). Non encore éprouvé contre le vrai GitHub.
 - **Sécurité du service gh (#306)** : chaque opération d'écriture est liée à son chemin d'API (`OP_PATHS`, fail-closed) ; un véto par opération ne peut plus être contourné par un autre chemin.
 - Suite complète sur dev : **2715 tests OK / skipped=5**.
 
