@@ -321,6 +321,55 @@ _MERGE_PATH_RE = re.compile(r'^/repos/[^/]+/[^/]+/pulls/\d+/merge/?(\?.*)?$', re
 _MERGE_LIKE_RE = re.compile(r'^/(graphql|repos/[^/]+/[^/]+/(merges|git/refs))(/|\?|$)', re.IGNORECASE)
 
 
+# Liaison operation -> (methode, chemin) des ecritures (#306) : table fermee.
+# Une ecriture declaree sous une operation ne peut viser que les chemins de
+# cette operation ; operation d'ecriture absente de la table = refus.
+# {repo} = OWNER/REPO (segments sans '/', '%' ni '..', verifies par repo_slug).
+_SEG = r'[A-Za-z0-9_.-]+'
+_REPO_GROUP = r'(?P<repo>%s/%s)' % (_SEG, _SEG)
+_ISSUE_COMMENTS = re.compile(r'^/repos/%s/issues/[1-9]\d*/comments$' % _REPO_GROUP)
+OP_PATHS = {
+    'issue.comment': (('POST', _ISSUE_COMMENTS),),
+    'issue.create': (('POST', re.compile(r'^/repos/%s/issues$' % _REPO_GROUP)),),
+    'pull.create': (('POST', re.compile(r'^/repos/%s/pulls$' % _REPO_GROUP)),),
+    # La revue Reprise est un commentaire balise sur la PR (reprise_gh_pulls.review).
+    'pull.review': (('POST', _ISSUE_COMMENTS),),
+    # Fusion, puis note de contournement operateur sur la PR.
+    'pull.merge': (('PUT', re.compile(r'^/repos/%s/pulls/[1-9]\d*/merge$' % _REPO_GROUP)),
+                   ('POST', _ISSUE_COMMENTS)),
+    # ci.sweep ne fait aucun appel REST sous son nom (decide seul ; l'issue
+    # CI passe par issue.create) : aucun chemin autorise.
+    'ci.sweep': (),
+}
+# api.raw (operateur seul par politique) reste une voie generique, deja
+# bornee par les refus de fusion ci-dessus : hors table, par conception.
+_OP_PATHS_EXEMPT = ('read', 'api.raw')
+
+
+def op_path_matches(op, method, path, repo=None):
+    """(ok, reason) : (methode, chemin) correspond-il a l'operation d'ecriture ?"""
+    if op in _OP_PATHS_EXEMPT:
+        return True, None
+    entries = OP_PATHS.get(op)
+    if entries is None:
+        return False, 'path_op_unmapped'
+    if not isinstance(path, str):
+        return False, 'path_op_mismatch'
+    for allowed_method, pattern in entries:
+        found = pattern.match(path) if method == allowed_method else None
+        if not found:
+            continue
+        slug = found.group('repo')
+        try:
+            repo_slug(slug)
+        except GhError:
+            return False, 'path_op_mismatch'
+        if repo is not None and (not isinstance(repo, str) or slug.lower() != repo.lower()):
+            return False, 'path_repo_mismatch'
+        return True, None
+    return False, 'path_op_mismatch'
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     """Refuse toute redirection : le jeton ne suit jamais une 30x (logs, tarballs, assets)."""
 
@@ -379,6 +428,12 @@ def request(
                 or method not in READ_METHODS and ('%' in path or _MERGE_LIKE_RE.match(path))):
             extra.update({'decision': 'deny', 'reason': 'merge_via_api_raw', 'rule': None})
             raise GhError('Fusion par api.raw refusee : utiliser `reprise gh merge` (regle de revue)')
+        if op in OPERATIONS:
+            bound, why = op_path_matches(op, method, path, repo)
+            if not bound:
+                extra.update({'decision': 'deny', 'reason': why, 'rule': None})
+                raise GhError('Operation %s : %s %s hors des chemins de cette operation (%s)'
+                              % (op, method, str(path)[:200], why))
         decision, reason, rule = decide(load_policy(policy_path), actor, op, repo, auth)
         extra.update({'decision': decision, 'reason': reason, 'rule': rule})
         if decision == 'review_required' and review_grant in REVIEW_GRANTS:
