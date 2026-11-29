@@ -172,18 +172,27 @@ def quota_state(db, executable, now=None, probe=None, deadline=None, force=False
         from quota import read_limits, next_retry
         probe = probe or read_limits
         deadline = deadline or next_retry
+    # #14 : une permission absente ou non booléenne (champ renommé, format changé)
+    # n'autorise rien mais devient un état dégradé explicite, pas une attente muette.
+    degraded = None
     try:
         result = probe(executable)
-        allowed = isinstance(result, dict) and result.get('ordinaryUsageAllowed') is True
+        permission = result.get('ordinaryUsageAllowed') if isinstance(result, dict) else None
+        allowed = permission is True
+        if not isinstance(result, dict):
+            degraded = 'Lecture du quota Codex indisponible'
+        elif not isinstance(permission, bool):
+            degraded = 'Permission ordinaryUsageAllowed absente ou illisible · format Codex à vérifier'
         retry = deadline(result, now) if isinstance(result, dict) else None
         if not number(retry):
             retry = None
     except Exception:
-        allowed, retry = False, None
+        allowed, retry, degraded = False, None, 'Lecture du quota Codex indisponible'
     with db:
         put(db, 'quota_checked_at', now)
         put(db, 'quota_allowed', allowed)
         put(db, 'quota_retry_at', retry)
+        put(db, 'quota_degraded', degraded)
     return allowed, retry
 
 
@@ -258,11 +267,14 @@ def status(db, state_dir=None):
     tasks = decorate(db, rows(db, state_dir or Path(".")))
     active_worker = worker_active(state_dir or Path("."))
     automatic = enabled(db)
+    degraded = get(db, 'quota_degraded')
     for task in tasks:
         if task['status'] in ('running', 'launching') and not active_worker:
             task.update(status='needs_review', label='Exécution non confirmée · worker absent', reason='Le processus de reprise n’est plus détecté ; aucun succès déduit.')
         elif task['status'] in ('ready', 'waiting_quota') and not automatic:
             task['label'] = 'Automatisation en pause · aucune relance prévue'
+        elif task['status'] == 'waiting_quota' and degraded:
+            task['label'] = f'Quota non vérifiable · {degraded}'
     import claude_quota
     claude_events = claude_quota.status(db)
     counts = Counter(task['status'] for task in tasks)
@@ -273,4 +285,5 @@ def status(db, state_dir=None):
             'running': counts['running'], 'needs_review': sum(t['status'] in ('needs_review', 'blocked_trust', 'blocked_auth', 'quota_blocked', 'failed', 'timed_out', 'blocked_owner', 'blocked_parent', 'blocked_session', 'blocked_permission', 'needs_input', 'engine_unavailable', 'stopped', 'queued_parent', 'delegated_parent') for t in tasks),
             'next_due': next_due, 'last_tick': get(db, 'last_tick'), 'last_error': get(db, 'last_error'),
             'quota_checked_at': get(db, 'quota_checked_at'), 'quota_allowed': get(db, 'quota_allowed'), 'quota_retry_at': get(db, 'quota_retry_at'),
+            'quota_degraded': degraded,
             'claude_quota_state': get(db, 'claude_quota_state')}

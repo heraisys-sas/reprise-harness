@@ -487,6 +487,21 @@ class AutomaticSchedulerTests(unittest.TestCase):
         self.assertEqual(self.task()['status'], 'ready')
         self.assertEqual(self.task()['due'], self.now + 120)
 
+    def test_missing_permission_field_is_explicit_degraded_state(self):
+        self.enqueue(self.row | {'retry_at': None})
+        with patch('quota.read_limits', return_value={'rateLimits': {}}):
+            scheduler.refresh_waiting(self.db, str(self.fake), self.now)
+        self.assertEqual(self.task()['status'], 'waiting_quota')
+        payload = scheduler.status(self.db)
+        self.assertIn('ordinaryUsageAllowed', payload['quota_degraded'])
+        self.assertTrue(payload['tasks'][0]['label'].startswith('Quota non vérifiable'))
+        with self.db:
+            scheduler.put(self.db, 'quota_checked_at', None)
+        with patch('quota.read_limits', return_value={'ordinaryUsageAllowed': False}):
+            scheduler.refresh_waiting(self.db, str(self.fake), self.now)
+        self.assertIsNone(scheduler.status(self.db)['quota_degraded'])
+        self.assertEqual(self.task()['status'], 'waiting_quota')
+
     def test_quota_probe_is_cached_but_new_event_invalidates_it(self):
         self.enqueue(self.row | {'retry_at': None})
         with patch('quota.read_limits', return_value={'ordinaryUsageAllowed': True}) as probe:

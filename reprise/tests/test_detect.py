@@ -101,6 +101,19 @@ class HarnessDetectionTests(unittest.TestCase):
         self.assertIsNone(module.harness_status({}, {'kind': 'stop'}))
         self.assertEqual(module.harness_status({}, {'kind': 'aborted'})['state'], 'stopped')
 
+    def test_rate_limit_gets_bounded_local_deadline_from_interruption(self):
+        last = {'kind': 'error', 'code': 'RATE_LIMIT', 'time': 1792784525000}
+        first, later = (module.harness_status({}, last, now=now) for now in (1792784526, 1792790000))
+        self.assertEqual(first, later)
+        self.assertEqual(first['retry_at'], 1792784525 + module.RATE_LIMIT_BACKOFF)
+        self.assertEqual(first['retry_source'], 'local_backoff')
+        self.assertIn('local', first['label'])
+        fallback = module.harness_status({}, {'kind': 'error', 'code': 'RATE_LIMIT'}, modified=1000)
+        self.assertEqual(fallback['retry_at'], 1000 + module.RATE_LIMIT_BACKOFF)
+        unknown = module.harness_status({}, {'kind': 'error', 'code': 'RATE_LIMIT'})
+        self.assertIsNone(unknown['retry_at'])
+        self.assertNotIn('retry_source', unknown)
+
     def test_waiting_user_and_open_turn(self):
         record = {'rows': {'userQuestions': {'val': {'questions': {'active': [{}]}}}}}
         self.assertEqual(module.harness_status(record)['state'], 'needs_user')
@@ -151,6 +164,19 @@ class ClaudeTests(unittest.TestCase):
         value = self.inspect([event])
         self.assertFalse(value['active'])
         self.assertEqual(value['session']['state'], 'rate_limited')
+
+    def test_transient_claude_errors_get_local_deadline(self):
+        for code in ('rate_limit_error', 'overloaded_error'):
+            event = {'type': 'system', 'subtype': 'api_error', 'error': {'type': code},
+                     'timestamp': '2026-10-14T08:00:00Z'}
+            session = self.inspect([event])['session']
+            self.assertEqual(session['state'], 'rate_limited')
+            self.assertEqual(session['interrupted_at'], 1791964800)
+            self.assertEqual(session['retry_at'], 1791964800 + module.RATE_LIMIT_BACKOFF)
+            self.assertEqual(session['retry_source'], 'local_backoff')
+        untimed = self.inspect([{'type': 'system', 'subtype': 'api_error', 'error': {'type': 'rate_limit_error'}}], age=50)['session']
+        self.assertAlmostEqual(untimed['retry_at'], untimed['updated'] + module.RATE_LIMIT_BACKOFF)
+        self.assertEqual(self.inspect([{'type': 'system', 'subtype': 'api_error', 'error': {'type': 'api_error'}}])['session']['state'], 'failed')
 
 class CoworkTests(unittest.TestCase):
     def test_recent_activity_not_archived_or_completed(self):

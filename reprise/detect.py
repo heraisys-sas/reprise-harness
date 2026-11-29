@@ -6,6 +6,21 @@ from pathlib import Path
 import sqlite3
 import time
 
+# Ni Harness ni Claude Code ne journalisent d'échéance (Retry-After) pour une
+# limite temporaire du fournisseur. Reprise retient donc une temporisation locale
+# bornée, comptée depuis l'interruption pour rester identique d'un scan à l'autre :
+# 300 s, soit un cycle du scheduler (POLL) et le milieu de la plage 60 s–10 min de
+# l'issue #9. retry_source='local_backoff' la distingue d'une échéance fournisseur.
+RATE_LIMIT_BACKOFF = 300
+
+
+def rate_limited(label, interrupted_at):
+    if not isinstance(interrupted_at, (int, float)):
+        return {'state': 'rate_limited', 'label': label, 'retry_at': None}
+    return {'state': 'rate_limited', 'label': f'{label} · nouvel essai local après {RATE_LIMIT_BACKOFF // 60} min',
+            'retry_at': interrupted_at + RATE_LIMIT_BACKOFF, 'retry_source': 'local_backoff',
+            'interrupted_at': interrupted_at}
+
 
 def inspect(path, now=None, details=None):
     now = now or time.time()
@@ -155,7 +170,9 @@ def harness_status(record, last=None, modified=None, now=None):
         if code in ('QUOTA', 'ACCOUNT_QUOTA'):
             return {'state': 'quota_candidate', 'label': 'Quota atteint · échéance indisponible', 'retry_at': None}
         if code == 'RATE_LIMIT':
-            return {'state': 'rate_limited', 'label': 'Limite temporaire du fournisseur', 'retry_at': None}
+            stamp = last.get('time')
+            return rate_limited('Limite temporaire du fournisseur',
+                                stamp / 1000 if isinstance(stamp, (int, float)) else modified)
         return {'state': 'failed', 'label': 'Exécution interrompue par une erreur', 'retry_at': None}
     rows = record.get('rows', {})
     boundary = rows.get('turnBoundary', {}).get('val', {})
@@ -275,7 +292,15 @@ def inspect_claude(path, now=None):
     error = last.get('error') or {}
     code = error.get('type') if isinstance(error, dict) else None
     if last.get('type') == 'system' or last.get('isApiErrorMessage'):
-        status = {'state': 'rate_limited' if code == 'rate_limit_error' else 'failed', 'label': 'Limite fournisseur détectée' if code == 'rate_limit_error' else 'Erreur enregistrée · à vérifier', 'retry_at': None}
+        # rate_limit_error (429) et overloaded_error (529) : erreurs temporaires de l'API Anthropic.
+        if code in ('rate_limit_error', 'overloaded_error'):
+            try:
+                stamp = dt.datetime.fromisoformat(last['timestamp'].replace('Z', '+00:00')).timestamp()
+            except (KeyError, AttributeError, ValueError):
+                stamp = modified
+            status = rate_limited('Limite fournisseur détectée', stamp)
+        else:
+            status = {'state': 'failed', 'label': 'Erreur enregistrée · à vérifier', 'retry_at': None}
     stop = last.get('message', {}).get('stop_reason')
     pending = last.get('type') == 'user' or (last.get('type') == 'assistant' and stop not in ('end_turn', 'stop_sequence', 'max_tokens'))
     active = pending and status is None and now - modified < 120
