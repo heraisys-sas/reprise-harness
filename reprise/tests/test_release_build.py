@@ -27,6 +27,28 @@ class ReleaseBuildTests(unittest.TestCase):
             self.assertIn('swift/Native.swift', b.inputs(root))
             self.assertNotIn('swift/ignored.txt', b.inputs(root))
 
+    def test_inputs_include_swift_subfolders_without_following_links_issue_314(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / 'swift/Composer').mkdir(parents=True)
+            (root / 'swift/Composer/ComposerCore.swift').write_text('swift source')
+            outside = root / 'outside'
+            outside.mkdir()
+            (outside / 'Leak.swift').write_text('not ours')
+            (root / 'swift/Linked').symlink_to(outside, target_is_directory=True)
+            files = b.inputs(root)
+            self.assertIn('swift/Composer/ComposerCore.swift', files)
+            self.assertFalse(any('Leak' in name for name in files))
+
+    def test_every_swift_file_compiled_by_native_install_is_a_build_input(self):
+        import re
+        root = Path(SPEC.origin).parent
+        script = (root / 'native-install').read_text()
+        named = set(re.findall(r'"\$ROOT/(swift/[^"]+\.swift)"', script))
+        named |= {'swift/' + n for n in re.search(r'^SWIFT_SOURCES="([^"]+)"$', script, re.M)[1].split()}
+        self.assertIn('swift/Composer/ComposerPanel.swift', named)
+        self.assertLessEqual(named, set(b.inputs(root)))
+
     def test_docs_inputs_resolve_from_repository_sibling(self):
         with tempfile.TemporaryDirectory() as td:
             repository = Path(td)

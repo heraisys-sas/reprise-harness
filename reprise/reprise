@@ -190,6 +190,8 @@ def share_files():
     build = ('package_helpers.py', 'native_contract.py', 'package_runtime.py', 'StateSetup.swift',
              'Integrations.swift', 'SchedulerService.swift', 'IronClawConnection.swift',
              'ApplePilotUI.swift', 'ApplePilotView.swift', 'EcosystemStatus.swift', 'Intents.swift', 'app_intents_build.py',
+             'Composer/ComposerCore.swift', 'Composer/ComposerModel.swift', 'Composer/ComposerPanel.swift',
+             'Composer/ComposerView.swift', 'Composer/DictationEngine.swift', 'Composer/RequestStructurer.swift',
              'release_build.py', 'relaunch',
              'python-runtime.lock.json', 'PYTHON-THIRD-PARTY-NOTICES.txt')
     yaml = tuple('vendor/yaml/' + name for name in YAML_FILES)

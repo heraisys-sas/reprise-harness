@@ -32,9 +32,12 @@ def inputs(root):
              and (p.suffix in suffixes or p.name in ('VERSION', 'native-install', 'reprise'))}
     swift = root / 'swift'
     if swift.is_dir() and not swift.is_symlink():
-        for path in sorted(swift.glob('*.swift')):
-            if path.is_file() and not path.is_symlink():
-                files[f'swift/{path.name}'] = sha(path)
+        # Sous-dossiers inclus (#314 L1 : swift/Composer/) ; aucun lien suivi.
+        for path in sorted(swift.rglob('*.swift')):
+            relative = path.relative_to(swift)
+            linked = any((swift / Path(*relative.parts[:depth])).is_symlink() for depth in range(1, len(relative.parts)))
+            if path.is_file() and not path.is_symlink() and not linked:
+                files[f'swift/{relative.as_posix()}'] = sha(path)
     vendor = root / 'vendor'
     yaml = vendor / 'yaml'
     if not vendor.is_symlink() and not yaml.is_symlink():

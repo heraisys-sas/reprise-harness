@@ -250,6 +250,9 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
         }
         let menu = NSMenu()
         let appMenu = NSMenu()
+        // #314 L1 (D8) : ⇧⌘D dans l’app ; le raccourci global reste celui que l’utilisateur attribue dans Raccourcis.
+        let talk = appMenu.addItem(withTitle: "Parler à Reprise…", action: #selector(talkToReprise), keyEquivalent: "d")
+        talk.keyEquivalentModifierMask = [.command, .shift]; talk.target = self
         appMenu.addItem(withTitle: "Quitter Reprise", action: #selector(quit), keyEquivalent: "q").target = self
         let editMenu = NSMenu(title: "Édition")
         editMenu.addItem(withTitle: "Copier", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
@@ -264,6 +267,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
         // de l’interface et l’arrêt propre (le daemon codexd et le scheduler restent en place).
         let statusMenu = NSMenu()
         statusMenu.addItem(withTitle: "Ouvrir Reprise", action: #selector(show), keyEquivalent: "").target = self
+        statusMenu.addItem(withTitle: "Parler à Reprise…", action: #selector(talkToReprise), keyEquivalent: "").target = self
         statusMenu.addItem(.separator())
         statusMenu.addItem(withTitle: "Quitter Reprise", action: #selector(quit), keyEquivalent: "").target = self
         item.menu = statusMenu
@@ -284,9 +288,14 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
         // The generative synthesis is a slow-changing recap: run it far less
         // often than the lightweight refresh (and it is digest-cached anyway).
         Timer.scheduledTimer(withTimeInterval: 1800, repeats: true) { _ in self.analyzeLocal() }
+        // App Intent « Parler à Reprise » (#314) : ouvre le panneau, jamais de bascule fermeture.
+        NotificationCenter.default.addObserver(forName: .repriseTalkRequested, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { ComposerController.shared(for: self).show() }
+        }
     }
     @objc func show() { window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true) }
     @objc func quit() { stopAndQuit() }
+    @objc func talkToReprise() { MainActor.assumeIsolated { ComposerController.shared(for: self).toggle() } }
     /// Chantier ① (issue #263) : arrêt propre depuis l’interface — le daemon
     /// codexd et le scheduler restent en place, seule l’interface se ferme.
     /// NSApp.terminate seul : toute note affichée ici ne serait jamais rendue
