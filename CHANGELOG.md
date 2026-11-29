@@ -2,6 +2,17 @@
 
 Historique des versions, consolidé depuis les notes de release et les notes produit datées (détails complets dans l'historique Git, commits et balises).
 
+## 0.1.27 — service gh dans chaque harness, registre unique des backends, retours ChatGPT/Meta AI fiables
+
+- **Service gh branché partout (#270 lots 4a-4c)** : entrée gérée `reprise-gh` pour DSH, Claude Desktop, Codex (`config/batchWrite`, suppression native) et Claude Code (`claude mcp` uniquement) ; accès `off|read|write` (défaut `off`, option omise = choix installé), jeton 0600 émis seulement sur `write` explicite, révocation avant retrait, véto opérateur → repli `read` sans réémission ; acteur par harness, harness `dsh` commun aux profils ; Meta AI réservé en lecture.
+- **Intégration gérée de Claude Code (#295)** : inspect/plan/apply/verify/remove par `claude mcp add-json/remove -s local`, jamais `~/.claude.json` ; entrée vers la release immuable ; adoption d'une entrée manuelle sur `--adopt-existing` ; `verify` signale entrée morte et `project_root` obsolète.
+- **Registre unique des backends (#292)** : champs obligatoires (handler, session, auto_route, write_capable, async_result, safety), tables dérivées, migration versionnée ; ironclaw `paid` + `safety: abliterated`, jamais automatique ; claude-desktop `included`, metaai `free`.
+- **Refus utiles (#288, #301)** : un refus quota/facturation/moteur liste les `eligible_backends` sans rien dispatcher ; pagination avec `next_call` et erreur `continuation_requires_sha256` explicite.
+- **ChatGPT (#288)** : capture sans écho du prompt, `captured_incomplete` → `needs_review`, `wait_result` terminal ; holder relancé depuis la release (`reprise chatgpt-holder-start`), dérive signalée par `verify` (#305).
+- **Meta AI** : admission `admitted` + `next_call: wait_result` ; nom réel de l'outil dans les reçus.
+- **Codex** : `wait_result` et `approval_list` ajoutés à l'entrée gérée, jamais un outil de délégation.
+- Suite complète sur dev : **2715 tests OK / skipped=5**.
+
 ## 0.1.26 — routeur : routes gratuites chatgpt/asi1/asi1-mini ; garde-fou VERSION vs CHANGELOG
 
 - **Routeur de délégation — extension `LOCAL_BILLING` (déclaration opérateur 25/11)** : `chatgpt` gratuit et ouvert même quand la jauge Codex est épuisée ; `asi1` et `asi1-mini` (route ASI:Cloud CUDOS) gratuites. Le routeur `rapide` automatique peut élire `chatgpt` en substitution sur jauge codex épuisée ; le chemin historique `task_class=None` reste inchangé (chatgpt jamais élu sans prix corroboré). Tests `RoutesGratuitesTests` (`test_route_vetos.py`) : admission sans veto + bascule automatique rapide sur chatgpt.
