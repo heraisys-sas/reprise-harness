@@ -809,6 +809,30 @@ def observe_logs(value):
     return result
 
 
+def chatgpt_holder_drift(home, release_identity):
+    """Issue #305: non-blocking drift of the live ChatGPT holder.
+
+    Returns (observed, connector_update or None). An absent record is
+    'unknown' (not a gap); a record whose socket is mute is stale and ignored.
+    """
+    import chatgpt_desktop_pipe as pipe
+    root = Path(home) / 'Library/Application Support/Reprise/chatgpt-cdp-profiles'
+    state, record = pipe.live_holder_record(root)
+    if state != 'live':
+        return {'state': 'unknown' if state == 'absent' else 'stale'}, None
+    observed = {'state': 'live', 'pid': record.get('pid'), 'script': record.get('script'),
+                'managed': record.get('managed') is True,
+                'release_identity': record.get('release_identity')}
+    if not observed['managed']:
+        reason = 'holder_unmanaged_path'
+    elif observed['release_identity'] != release_identity:
+        reason = 'holder_release_outdated'
+    else:
+        return observed | {'current': True}, None
+    return observed | {'current': False}, {'component': 'chatgpt-holder', 'reason': reason,
+                                           'pid': observed['pid'], 'script': observed['script']}
+
+
 def verify(file, _already_locked=False):
     file = safe(file)
     receipt = json.loads(file.read_text());value = receipt['plan'];validate(value)
@@ -882,6 +906,11 @@ def verify(file, _already_locked=False):
                             if expected['activate'] else not observed['loaded']))
         observed_logs = observe_logs(value)
         ok &= not connector_updates
+        # Informative only (outside ok): relaunch with `reprise chatgpt-holder-start`.
+        results['chatgpt-holder'], holder_update = chatgpt_holder_drift(
+            value['home'], value['bundle']['release_identity'])
+        if holder_update is not None:
+            connector_updates.append(holder_update)
         ok &= all(r['bounded'] and not r.get('errors', 0) for r in observed_logs)
         receipt['verification'] = {'ok': bool(ok), 'checked_at': time.time(), 'results': results,
                                    'connector_update_required': bool(connector_updates),

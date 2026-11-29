@@ -350,5 +350,56 @@ class ManagedUpdateTests(unittest.TestCase):
             self.assertFalse(update.component_complete('scheduler',nested))
 
 
+    def test_verify_reports_chatgpt_holder_drift_without_blocking_issue_305(self):
+        import chatgpt_desktop_pipe as pipe
+        value = self.plan()
+        current = value['bundle']['release_identity']
+        cases = (
+            ('absent', None, {'state': 'unknown'}, None),
+            ('stale', {'pid': 7, 'managed': False}, {'state': 'stale'}, None),
+            ('live', {'pid': 7, 'managed': True, 'release_identity': current,
+                      'script': '/r/integration-releases/x/Contents/Resources/helpers/p.py'},
+             {'state': 'live', 'current': True}, None),
+            ('live', {'pid': 7, 'managed': False, 'release_identity': None,
+                      'script': '/src/reprise/chatgpt_desktop_pipe.py'},
+             {'state': 'live', 'current': False}, 'holder_unmanaged_path'),
+            ('live', {'pid': 7, 'managed': True, 'release_identity': 'b' * 64,
+                      'script': '/r/p.py'},
+             {'state': 'live', 'current': False}, 'holder_release_outdated'),
+        )
+        for state, record, expected, reason in cases:
+            with self.subTest(state=state, reason=reason), \
+                 patch.object(pipe, 'live_holder_record', return_value=(state, record)) as live:
+                observed, entry = update.chatgpt_holder_drift(self.home, current)
+                live.assert_called_once_with(
+                    self.home / 'Library/Application Support/Reprise/chatgpt-cdp-profiles')
+                for key, item in expected.items():
+                    self.assertEqual(observed[key], item)
+                if reason is None:
+                    self.assertIsNone(entry)
+                else:
+                    self.assertEqual(entry['component'], 'chatgpt-holder')
+                    self.assertEqual(entry['reason'], reason)
+                    self.assertEqual(entry['pid'], 7)
+
+    def test_verify_holder_drift_is_outside_ok_issue_305(self):
+        value = self.plan()
+        update.apply(value)
+        drift = ({'state': 'live', 'current': False},
+                 {'component': 'chatgpt-holder', 'reason': 'holder_unmanaged_path'})
+        with patch.object(update, 'chatgpt_holder_drift', return_value=drift) as helper:
+            receipt = update.verify(self.receipt(value))
+        helper.assert_called_once_with(value['home'], value['bundle']['release_identity'])
+        self.assertEqual(receipt['results']['chatgpt-holder'], drift[0])
+        self.assertIn(drift[1], receipt['connector_updates'])
+        others = [u for u in receipt['connector_updates'] if u['component'] != 'chatgpt-holder']
+        with patch.object(update, 'chatgpt_holder_drift', return_value=({'state': 'unknown'}, None)):
+            baseline = update.verify(self.receipt(value))
+        self.assertTrue(baseline['ok'])
+        self.assertTrue(receipt['ok'])
+        self.assertEqual(receipt['status'], 'verified')
+        self.assertEqual(others, baseline['connector_updates'])
+
+
 if __name__ == '__main__':
     unittest.main()

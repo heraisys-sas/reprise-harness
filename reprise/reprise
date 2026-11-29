@@ -26,6 +26,12 @@ if len(sys.argv) > 1 and sys.argv[1] in ('memory-inspect', 'memory-migration-pla
     import memory_admin
     sys.exit(memory_admin.main(Path(__file__).resolve().parent, sys.argv[1:]))
 
+if len(sys.argv) > 1 and sys.argv[1] == 'chatgpt-holder-start':
+    # Issue #305: managed holder relaunch from the installed helpers (never
+    # source/); no state database needed.
+    import chatgpt_desktop_pipe
+    sys.exit(chatgpt_desktop_pipe.holder_start_main(sys.argv[2:]))
+
 if len(sys.argv) > 1 and sys.argv[1] in ('approval-delegation-grant', 'approval-delegation-list', 'approval-delegation-revoke'):
     import approval_delegation
     operation = sys.argv[1].removeprefix('approval-delegation-')

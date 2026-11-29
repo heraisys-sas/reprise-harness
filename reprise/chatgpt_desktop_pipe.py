@@ -1678,6 +1678,123 @@ def _client_replay(profile, prompt, request_key):
     return existing | {'replayed': True}
 
 
+# Issue #305: a holder records which helpers it runs from, so that a managed
+# verify can tell a release holder from a source/ one or an outdated release.
+_RELEASE_HELPERS = re.compile(
+    r'/integration-releases/([0-9a-f]{64})/Contents/Resources/helpers/[^/]+\Z')
+
+
+def _holder_record_path(profile_root):
+    return Path(profile_root) / 'dedicated.holder.json'
+
+
+def holder_identity(script=None):
+    """Where this holder code runs from: managed only under a release's helpers."""
+    script = Path(script if script is not None else __file__).resolve()
+    match = _RELEASE_HELPERS.search(str(script))
+    return {'script': str(script), 'python': sys.executable,
+            'managed': match is not None,
+            'release_identity': match.group(1) if match else None}
+
+
+def _write_holder_record(profile_root):
+    """Best effort, private (0600), atomic (tmp + rename); None on failure."""
+    path = _holder_record_path(profile_root)
+    record = holder_identity() | {'pid': os.getpid(), 'started_at': time.time()}
+    tmp = path.with_name(f'.{path.name}.{os.getpid()}.tmp')
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    if hasattr(os, 'O_NOFOLLOW'):
+        flags |= os.O_NOFOLLOW
+    try:
+        fd = os.open(tmp, flags, 0o600)
+        try:
+            os.write(fd, json.dumps(record, sort_keys=True).encode('utf-8'))
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        return None
+    return record
+
+
+def _remove_holder_record(profile_root):
+    """Remove the record only when this process wrote it."""
+    path = _holder_record_path(profile_root)
+    try:
+        if path.is_symlink():
+            return
+        record = json.loads(path.read_text())
+        if isinstance(record, dict) and record.get('pid') == os.getpid():
+            path.unlink()
+    except (OSError, ValueError):
+        pass
+
+
+def live_holder_record(profile_root=DEFAULT_PROFILE_ROOT):
+    """('absent'|'stale'|'live', record): live only when the socket answers."""
+    path = _holder_record_path(profile_root)
+    try:
+        if path.is_symlink():
+            return 'stale', None
+        record = json.loads(path.read_text())
+    except FileNotFoundError:
+        return 'absent', None
+    except (OSError, ValueError):
+        return 'stale', None
+    if not isinstance(record, dict):
+        return 'stale', None
+    sock = _holder_connect(_holder_socket_path(profile_root), timeout=0.5)
+    if sock is None:
+        return 'stale', record
+    sock.close()
+    return 'live', record
+
+
+def start_managed_holder(profile_root=DEFAULT_PROFILE_ROOT, name='dedicated'):
+    """Managed relaunch (#305): spawn serve from these helpers, never source/.
+
+    Refuses when a holder already answers; otherwise waits for the socket the
+    same way send() does.
+    """
+    socket_path = _holder_socket_path(profile_root)
+    sock = _holder_connect(socket_path, timeout=2.0)
+    if sock is not None:
+        sock.close()
+        return {'status': 'refused', 'reason': 'holder_already_running'}
+    holder = _start_holder_daemon(resolve_binary(None, name), profile_root, name)
+    if holder is None:
+        return {'status': 'refused', 'reason': 'holder_spawn_failed'}
+    for attempt in range(_HOLDER_START_ATTEMPTS):
+        sock = _holder_connect(socket_path, timeout=0.5)
+        if sock is not None:
+            sock.close()
+            return {'status': 'started', 'pid': holder.pid} | holder_identity()
+        if holder.poll() is not None:
+            return {'status': 'refused', 'reason': 'holder_exited', 'pid': holder.pid}
+        if attempt != _HOLDER_START_ATTEMPTS - 1:
+            time.sleep(0.5)
+    return {'status': 'refused', 'reason': 'holder_unavailable', 'pid': holder.pid}
+
+
+def holder_start_main(argv):
+    """`reprise chatgpt-holder-start [--profile-root DIR]` entrypoint."""
+    parser = argparse.ArgumentParser(prog='reprise chatgpt-holder-start')
+    parser.add_argument('--profile-root', type=Path, default=DEFAULT_PROFILE_ROOT)
+    args = parser.parse_args(argv)
+    os.umask(0o077)
+    try:
+        outcome = start_managed_holder(args.profile_root)
+    except (ValueError, OSError) as exc:
+        outcome = {'status': 'refused', 'reason': type(exc).__name__}
+    print(json.dumps(outcome, sort_keys=True, ensure_ascii=False))
+    return 0 if outcome.get('status') == 'started' else 2
+
+
 def _start_holder_daemon(binary, profile_root, name):
     """Spawn a detached holder process; it owns Chrome and the pipe for good.
 
@@ -1951,6 +2068,10 @@ def serve(binary=None, profile_root=DEFAULT_PROFILE_ROOT,
         server = socket_module.socket(socket_module.AF_UNIX, socket_module.SOCK_STREAM)
         server.bind(str(socket_path))
         os.chmod(socket_path, 0o600)
+        # Written once the socket is ours and before listen(): a holder that
+        # answers always has its record, and the holder_already_running path
+        # never overwrites a live holder's record (#305).
+        _write_holder_record(profile.parent)
         server.listen(8)
         server.settimeout(0.5)
         if threading.current_thread() is threading.main_thread():
@@ -1979,6 +2100,8 @@ def serve(binary=None, profile_root=DEFAULT_PROFILE_ROOT,
                 server.close()
             except OSError:
                 pass
+        if server is not None:
+            _remove_holder_record(profile.parent)
         try:
             socket_path.unlink()
         except OSError:
