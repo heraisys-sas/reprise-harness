@@ -32,13 +32,13 @@ Les appels `fm` ont un délai de 35 s, un contrôle de volume de 16 Kio par flux
 ## Exécution et résultats
 
 ```sh
-python3 tools/local-routing-eval/evaluate.py
-python3 tools/local-routing-eval/evaluate.py --fm
-"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/primary-runtime/dependencies/node/bin/node" tools/local-routing-eval/contracts.mjs
+python3 tools/eval/local-routing-eval/evaluate.py
+python3 tools/eval/local-routing-eval/evaluate.py --fm
+"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/primary-runtime/dependencies/node/bin/node" tools/eval/local-routing-eval/contracts.mjs
 python3 -W error::ResourceWarning -m unittest discover -s tools/tests
 ```
 
-`--fm` génère uniquement sur appareil, sur le corpus synthétique figé, sans outils actifs. Sans ce flag, seules les règles/embeddings existants sont évalués. Les artefacts existants de `routing/plugin/lib` et `routing/plugin/native` sont nécessaires ; aucun build ou téléchargement automatique. Un ancien chemin d'import JS a été corrigé avant le tableau final ; ses échecs d'infrastructure n'ont pas été comptés comme qualité du routeur.
+`--fm` génère uniquement sur appareil, sur le corpus synthétique figé, sans outils actifs. Sans ce flag, seules les règles/embeddings existants sont évalués. Les artefacts existants de `routing/embeddings/plugin/lib` et `routing/embeddings/plugin/native` sont nécessaires ; aucun build ou téléchargement automatique. Un ancien chemin d'import JS a été corrigé avant le tableau final ; ses échecs d'infrastructure n'ont pas été comptés comme qualité du routeur.
 
 `results.json` conserve les deux types de verdict et toutes les erreurs de validation, la latence, les empreintes du corpus/prompt et les paires de reprise. `initial-fm-validation.json` conserve le passage initial ; il ne comportait pas encore les niveaux rejetés. Seuls des résultats synthétiques sont versionnés. **36 tests outils passent**, dont validation JSON non objet/citations, distinction proposition/preuve, invariance erronée, délai et volume.
 

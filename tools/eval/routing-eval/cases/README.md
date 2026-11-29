@@ -5,7 +5,7 @@ Eight small, public development cases; no external API or model is required by t
 Run from the repository root:
 
 ```sh
-python3 tools/routing-eval/cases/check.py --case py-window --work /absolute/task-copy
+python3 tools/eval/routing-eval/cases/check.py --case py-window --work /absolute/task-copy
 ```
 
 The work directory contains the files *inside* the selected case directory. Only the named implementation file may change; compare its diff separately. Exit 0 means all assertions passed, 1 means failed and 2 means unavailable/invalid invocation. Missing Node or Rust is unavailable, never a pass. Each subprocess has a 20-second deadline. These checks execute candidate code with the current process's permissions; use synthetic fixtures and ordinary tool permissions. This checker is not a sandbox.

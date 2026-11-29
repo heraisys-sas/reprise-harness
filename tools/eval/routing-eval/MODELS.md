@@ -1,6 +1,6 @@
 # Modèles de l'évaluation
 
-Inventaire vérifié le 16 octobre 2026. Sources locales : `harness/cordis.patch.yml`, `CONFIGURATION.md`, `AGENTS.md`. Il s'agit de la configuration de référence du dépôt, pas d'une preuve de configuration quotidienne, d'authentification ou de crédit disponible. Aucun identifiant, jeton interne, session ni coffre n'a été lu. Aucun appel modèle externe exécuté.
+Inventaire vérifié le 16 octobre 2026. Sources locales : `harness/profile/cordis.patch.yml`, `harness/profile/CONFIGURATION.md`, `AGENTS.md`. Il s'agit de la configuration de référence du dépôt, pas d'une preuve de configuration quotidienne, d'authentification ou de crédit disponible. Aucun identifiant, jeton interne, session ni coffre n'a été lu. Aucun appel modèle externe exécuté.
 
 ## Matrice priorisée
 

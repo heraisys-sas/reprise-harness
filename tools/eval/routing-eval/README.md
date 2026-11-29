@@ -13,8 +13,8 @@ Plafond utilisateur confirmé : **2 € au total**. Aucun appel modèle n'est la
 Bras principaux : A `deepseek-official/deepseek-flash` low ; B même route high ; C Flash low avec lot ciblé sur `openai-codex/gpt-6-astra`, seulement si accès confirmé. Pro est un challenger distinct, sans remplacement silencieux. Sol/Luna et ASI restent secondaires pour ne pas diluer ce petit pilote. Voir [MODELS.md](MODELS.md) et [PROTOCOL.md](PROTOCOL.md) pour IDs, sources et limites.
 
 ```sh
-python3 tools/routing-eval/run.py
-PATH="/Applications/DeepSeek Harness.app/Contents/Resources/runtime/primary-runtime/dependencies/node/bin:$PATH" python3 tools/routing-eval/run.py --check-fixtures
+python3 tools/eval/routing-eval/run.py
+PATH="/Applications/DeepSeek Harness.app/Contents/Resources/runtime/primary-runtime/dependencies/node/bin:$PATH" python3 tools/eval/routing-eval/run.py --check-fixtures
 python3 -W error::ResourceWarning -m unittest discover -s tools/tests
 ```
 

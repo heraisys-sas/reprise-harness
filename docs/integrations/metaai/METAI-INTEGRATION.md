@@ -1,6 +1,6 @@
 # Intégration Meta AI — pont fichiers (dossier partagé), TaskStore partagé, daemon metaaid
 
-Validée live le **23 novembre 2026** (`tache-20261123-124609-84bf` : 17 × 23 = 391, `confiance=1`, `source=metaai`). Répondre en français ; identifiants techniques en anglais (convention [AGENTS.md](../../AGENTS.md)).
+Validée live le **23 novembre 2026** (`tache-20261123-124609-84bf` : 17 × 23 = 391, `confiance=1`, `source=metaai`). Répondre en français ; identifiants techniques en anglais (convention [AGENTS.md](../../../AGENTS.md)).
 
 > **Bascule du 24/11/2026 — transport direct par dossier.** Meta AI partage désormais le dossier du pont **directement** (TCC connecteur fichiers) : le serveur WebDAV embarqué (wsgidav/cheroot, port 9770) et le mount webdavfs ont été **retirés** de metaaid — le seul client réel du serveur était le volume monté, et le partage direct du dossier rend les deux inutiles (plus de webdavfs : zombies de mount, creds d'URL, AppleDouble). Le watcher scrute le dossier en poll local, latence inchangée. L'historique WebDAV est conservé ci-dessous (leçons § webdavfs) pour référence.
 

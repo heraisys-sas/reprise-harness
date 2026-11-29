@@ -12,13 +12,13 @@ Le profil doit déjà posséder `profiles/PROFIL/cordis.patch.yml` ; Reprise n�
 
 Les commandes `reprise harness-integration-inspect`, `harness-integration-plan`, `harness-integration-apply` et `harness-integration-verify` réutilisent le même adaptateur que l’interface. Les trois premières préparent une configuration ; `harness-integration-verify` sonde seulement le pont lui-même avec `initialize` et `tools/list`. Aucune commande ne démarre Harness ni un daemon. `harness-integration-apply` reçoit le plan JSON sur stdin ; le plan ne réserve pas les destinations et est revalidé.
 
-Depuis #160, les anciens noms nus `integration-inspect`, `integration-plan`, `integration-reconcile-plan`, `integration-apply` et `integration-verify` restent acceptés comme alias dépréciés (avertissement sur stderr, comportement identique) ; `harness-integration-reconcile-plan` n’a jamais eu de nom nu et n’a donc pas d’alias.
+Depuis #160, les anciens noms nus `integration-inspect`, `integration-plan`, `integration-reconcile-plan`, `integration-apply` et `integration-verify` restent acceptés comme alias dépréciés (avertissement sur stderr, comportement identique) ; `harness-integration-release-diagnose` n’a pas d’alias.
 
 ## Éléments gérés et portées
 
 - Un bloc délimité dans le patch du profil insère les plugins `@deepseek-ai/dsh-mcp-client` et `@deepseek-ai/dsh-skill-filesystem`.
 - Le provider de skills est propre au profil : `includeDefaultRoots:false`, `customSkillDirs:[PROFIL/.reprise/skills]`, nom de provider distinct. Le provider déjà configuré et les skills globales ne sont pas modifiés.
-- Le skill et ses quatre documents de référence vivent sous `PROFIL/.reprise/skills/reprise-delegation`. Leur contenu est versionné et suivi par empreinte.
+- Le skill et ses documents de référence (liste `DOCS` de `reprise/harness_integration.py`) vivent sous `PROFIL/.reprise/skills/reprise-delegation`. Leur contenu est versionné et suivi par empreinte.
 - Une copie versionnée des helpers, du runtime et des binaires natifs est publiée sous `Application Support/Reprise/integration-releases/EMPREINTE` (ou au voisinage de l’état explicitement sélectionné). Les chemins MCP pointent vers cette copie, sans référence au code du clone ni au bundle mobile. Le chemin du projet reste intentionnellement explicite.
 - Le pont reçoit le chemin d’état Reprise **déjà préparé**. Il conserve ainsi le registre existant, ses identités, résultats non réclamés et barrières incertaines. Aucun état par profil neuf n’est substitué au registre courant. Les scopes par projet restent ceux du pont existant.
 
@@ -304,6 +304,11 @@ authentifié avec `--allow-write` et passent par la politique v2 :
   commentaire balisé `<!-- reprise-review: … -->` et enregistre la revue ;
 - `reprise_gh_merge` {repo, number, method}.
 
+Issues prises par Reprise (#299), même pont (jeton valide, `--allow-write`,
+`--workspace`) : `reprise_issue_take` {number}, `reprise_issue_save` {message},
+`reprise_issue_finish` {summary, outcome} (PR vers `dev`, jamais de fusion) ;
+ménage par `reprise work gc` (dry-run par défaut). Détail : [CHANGELOG](../../../CHANGELOG.md).
+
 Le harness vient toujours du registre des jetons. Aucun outil n'accepte d'acteur,
 d'auteur, de harness ni de sha. Les registres `gh_pulls`, `gh_reviews` et
 `gh_merges` vivent dans `gh-reviews.sqlite` (0600, dossier 0700), à côté de
@@ -359,8 +364,8 @@ le jeton d'acteur sert à l'attribution, à la révocation et à la politique pa
 acteur, ce n'est pas une frontière de sécurité. Tout agent qui dispose de Bash
 tourne sous le même compte Unix et peut lire jetons, registre et politique. La
 garde par terminal est un frein contre l'usage involontaire. La lecture couvre tout
-ce que voit le jeton GitHub. Le branchement de ce serveur dans les intégrations
-harness gérées reste à venir.
+ce que voit le jeton GitHub. Branchement dans l’intégration harness gérée : opt-in par
+`harness-integration-plan --gh-access read|write` (défaut `off`).
 
 
 ## Réconciliation explicite d’un bloc divergent, sans sauvegarde

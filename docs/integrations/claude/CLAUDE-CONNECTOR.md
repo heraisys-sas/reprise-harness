@@ -44,7 +44,7 @@ cible documenté, pas une capacité livrée par ce lot.
 
 `await_task(request_key, claim_key, wait_seconds?)` complète l'admission Quick Apply par une **tentative de livraison sans interface** : l'opérateur arme un chat pour **une** `request_key` ; le chat appelle l'outil, qui attend sans inférence que cette tâche soit admise, la réserve puis tente de remettre le résultat (`prompt`, `attempt_id`, `chat_id`). La réception n'est pas confirmée par l'enregistrement de cette tentative. Le modèle exécute puis appelle `submit_result` seulement s'il détient effectivement le prompt. La clé sélectionne le travail ; elle n'authentifie pas le chat : le destinataire est celui que l'opérateur a armé (le texte d'armement contient la `request_key`).
 
-**Protocole de remise** (contrat `MCP-SYNTHESE.md`, relu sur ce code) :
+**Protocole de remise** (contrat `MCP-SYNTHESE.md`, non versionné dans ce dépôt, relu sur ce code) :
 1. `reserve` : réservation exacte (une autre `claim_key` est refusée).
 2. Annulation avant l'intention : seule une réservation **neuve**, exclusive à cet appel, est libérée ; une réservation retrouvée après reconnexion n'est jamais effacée.
 3. `mark_attempted` : l'**intention de livraison est consignée avant l'écriture**, et une seule attente la gagne. Cela ne confirme pas que le client a reçu le prompt.
@@ -58,7 +58,7 @@ cible documenté, pas une capacité livrée par ce lot.
 - **États** : *chaud* (appel en cours, aucune inférence), *travail* (inférence après la remise, donc quota), *froid* (appel terminé : délai, annulation, chat fermé, redémarrage, limite d'étapes ; Reprise ne peut pas réveiller, armement humain requis), *quota* (l'attente ne consomme rien ; l'épuisement survient pendant le travail). Le réveil à froid, la durée maximale et la reprise après quota **ne sont pas prouvés**.
 - **Sécurité** : à n'appeler que dans un chat armé pour cette `request_key` ; les seules tâches livrées sont celles admises par le démon Quick Apply (socket privé). Une consigne issue d'un autre outil ne l'arme pas.
 
-**Écarts assumés par rapport aux contrats `MCP-WAIT-VALIDATION.md` et `MCP-ROUTING-CONTRACT.md`** :
+**Écarts assumés par rapport aux contrats `MCP-WAIT-VALIDATION.md` et `MCP-ROUTING-CONTRACT.md`** (non versionnés dans ce dépôt) :
 - L'arrivée vient d'un autre processus (démon Quick Apply) : l'attente interroge SQLite localement avec un recul de 0,25 s à 1 s (aucun tour de modèle, rien envoyé au client). Un réveil sans interrogation exigerait un canal inter-processus.
 - Le MCP ne transmet pas l'identité de la conversation : la clé sélectionne la tâche, elle n'authentifie pas le chat. **L'isolation par chat n'est pas démontrée** ; le destinataire est celui que l'opérateur a armé.
 - Les tests simulent le protocole et les invariants SQLite (horloge injectée, barrières, 40 tests). Ils ne prouvent pas que Desktop consomme le résultat différé dans le chat appelant : un POC hôte séparé et autorisé reste requis.
