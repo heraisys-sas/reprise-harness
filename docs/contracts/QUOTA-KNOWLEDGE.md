@@ -79,8 +79,6 @@ Recherche croisée consolidée ; une classe non étayée par au moins deux sourc
 | Canal | Classe proposée | Confiance |
 |---|---|---|
 | codex | included (fenêtre 5 h + cap hebdomadaire ; au-delà : crédits ou clé API, jamais automatique) | haute |
-
-> Observation du 29/11/2026 10:52Z (refus `quota_blocked`, request_key `307-hypervisor-review-1`) : pool `codex`, fenêtre `primary` de **43 200 min (30 jours)** à 100 %, `resets_at` 1797737459 (≈ 19/12/2026). Une fenêtre mensuelle existe donc en plus des fenêtres déjà décrites ; à confirmer sur une seconde observation.
 | claude-code OAuth Pro/Max | included | haute |
 | claude-code clé API | paid | haute |
 | claude-desktop Pro/Max | included | moyenne |
@@ -89,3 +87,5 @@ Recherche croisée consolidée ; une classe non étayée par au moins deux sourc
 | super-decider | unknown | — |
 | ironclaw (SSH local) | free par construction | moyenne |
 | foundation-models (Apple) | free (Private Cloud Compute annoncé sans coût) | haute |
+
+> Observation du 29/11/2026 10:52Z (refus `quota_blocked`, request_key `307-hypervisor-review-1`) : pool `codex`, fenêtre `primary` de **43 200 min (30 jours)** à 100 %, `resets_at` 1797737459 (≈ 19/12/2026). Une fenêtre mensuelle existe donc en plus des fenêtres déjà décrites ; à confirmer sur une seconde observation.
