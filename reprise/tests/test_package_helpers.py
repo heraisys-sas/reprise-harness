@@ -60,6 +60,7 @@ class PackageHelpersTests(unittest.TestCase):
 
     def test_issue_work_store_is_packaged_issue_299(self):
         self.assertIn('reprise_issue_work.py', ASSETS)
+        self.assertIn('reprise_issue_take.py', ASSETS)
 
     def test_bundle_ships_every_local_import(self):
         """#255, #271 : un import local absent d'ASSETS ne casse qu'en release."""

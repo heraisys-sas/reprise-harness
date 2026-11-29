@@ -16,6 +16,9 @@ fichier de jeton mal protege fait en revanche refuser le demarrage (stderr sans
 secret). Aucun verbe d'ecriture generique, aucun init, aucune ecriture de
 politique.
 
+Prise d'issue (#299 L3) : reprise_issue_take (labels, branche liee, commentaire,
+worktree) est exposee seulement avec un jeton valide, --allow-write ET --workspace ; le jeton est reverifie a chaque appel.
+
 Le jeton attribue et permet la revocation ; il n'est pas une frontiere de
 securite (meme compte Unix). Pas d'ecoute reseau ; seul reprise_gh.request
 parle a l'API.
@@ -31,6 +34,8 @@ import sys
 import reprise_gh
 import reprise_gh_actors
 import reprise_gh_pulls
+import reprise_issue_take
+import reprise_issue_work
 from mcp_transport import PROTOCOL_VERSION
 
 # Une trame porte au plus un corps de 60 000 caracteres echappe en JSON
@@ -143,6 +148,19 @@ _MERGE_TOOL = {
         'additionalProperties': False,
     },
 }
+_TAKE_TOOL = {
+    'name': 'reprise_issue_take',
+    'description': ("Prendre une issue (#299) : Reprise la reserve (registre + labels agent:/work:active, "
+                    "branche liee, commentaire agent-claim) puis prepare un worktree sous "
+                    "<workspace>/issues/<n>/. Harness lu dans le registre des jetons ; workspace et depot "
+                    "fixes par l'integration. Retour {workdir, branch, status} ; rappel = already_yours."),
+    'inputSchema': {
+        'type': 'object',
+        'properties': {'number': {'type': 'integer', 'minimum': 1}},
+        'required': ['number'],
+        'additionalProperties': False,
+    },
+}
 _BRANCH_RE = re.compile(r'^[A-Za-z0-9._/:-]{1,255}$')
 
 
@@ -190,7 +208,8 @@ class GhServer(object):
     """Outils MCP du service gh pour un acteur fixe."""
 
     def __init__(self, actor, allow_write=False, policy_path=None, audit_path=None,
-                 token_provider=None, token=None, registry_path=None, reviews_path=None):
+                 token_provider=None, token=None, registry_path=None, reviews_path=None,
+                 workspace=None, repo=None, work_path=None):
         if not isinstance(actor, str) or not ACTOR_RE.match(actor):
             raise ValueError('Acteur invalide')
         if actor == reprise_gh.OPERATOR:
@@ -199,10 +218,15 @@ class GhServer(object):
         self._token = token
         self._registry_path = registry_path
         self._reviews_path = reprise_gh_pulls.default_reviews_path(registry_path, reviews_path)
+        # Prise d'issue (#299 L3) : workspace et depot fixes au lancement, jamais par l'appelant.
+        self._workspace = workspace
+        self._repo = repo
+        self._work_path = work_path
         self._kwargs = {'policy_path': policy_path, 'audit_path': audit_path,
                         'token_provider': token_provider, 'audit_extra': dict(AUDIT_EXTRA)}
         self.auth, self.token_id, self.harness = self._verify()
         self.allow_write = bool(allow_write) and self.auth == 'ok'
+        self.allow_take = self.allow_write and bool(workspace)
         extra = dict(AUDIT_EXTRA, auth=self.auth, token_id=self.token_id,
                      writes=self.allow_write, allow_write_flag=bool(allow_write))
         reprise_gh.audit(audit_path or reprise_gh.DEFAULT_AUDIT_PATH, actor, 'START', 'mcp',
@@ -225,6 +249,8 @@ class GhServer(object):
         tools = [_READ_TOOL]
         if self.allow_write:
             tools += [_COMMENT_TOOL, _CREATE_ISSUE_TOOL, _CREATE_PULL_TOOL, _REVIEW_TOOL, _MERGE_TOOL]
+        if self.allow_take:
+            tools.append(_TAKE_TOOL)
         return json.loads(json.dumps(tools))
 
     def _write_kwargs(self):
@@ -279,6 +305,20 @@ class GhServer(object):
         return self._with_store(lambda store: reprise_gh_pulls.merge(
             who, store, args['repo'], args['number'], method, **self._kwargs))
 
+    def _take(self, arguments):
+        args = _arguments(arguments, ('number',))
+        if type(args['number']) is not int or args['number'] < 1:
+            raise ToolRefused('number : entier positif attendu')
+        # Jeton reverifie a chaque appel par take() (revocation sans redemarrage) ;
+        # harness lu dans le registre des jetons.
+        store = reprise_issue_work.WorkStore(self._work_path)
+        try:
+            return reprise_issue_take.take(self.actor, args['number'], self._token, self._workspace,
+                                           repo=self._repo, store=store, registry_path=self._registry_path,
+                                           **self._kwargs)
+        finally:
+            store.close()
+
     def _read(self, arguments):
         args = _arguments(arguments, ('path',), ('method',))
         method = args.get('method', 'GET')
@@ -318,13 +358,15 @@ class GhServer(object):
                              'reprise_gh_create_pull': self._create_pull,
                              'reprise_gh_review': self._review,
                              'reprise_gh_merge': self._merge})
+        if self.allow_take:
+            handlers['reprise_issue_take'] = self._take
         try:
             if name not in handlers:
                 raise ToolRefused('Outil inconnu ou non accordé : %s' % str(name)[:64])
             result = handlers[name](arguments)
             text = json.dumps(result, ensure_ascii=False, allow_nan=False, indent=2)
             is_error = False
-        except (ToolRefused, reprise_gh.GhError) as exc:
+        except (ToolRefused, reprise_gh.GhError, reprise_issue_work.WorkError) as exc:
             text, is_error = 'Erreur : %s' % exc, True
         except Exception:
             # Aucune trace ni detail interne vers le client.
@@ -412,6 +454,9 @@ def build_parser():
                         help="expose les outils d'ecriture si le jeton est valide")
     parser.add_argument('--policy', help='chemin de gh-policy.json (defaut : reprise_gh)')
     parser.add_argument('--audit', help='chemin du journal gh-audit.jsonl (defaut : reprise_gh)')
+    parser.add_argument('--workspace', help="workspace git absolu de l'entree (expose reprise_issue_take)")
+    parser.add_argument('--repo', help='OWNER/REPO des issues prises (defaut : remote origin du workspace)')
+    parser.add_argument('--work-db', help='registre gh-work.sqlite (defaut : reprise_issue_work)')
     return parser
 
 
@@ -431,7 +476,8 @@ def main(argv=None):
             return 2
     server = GhServer(args.actor, allow_write=args.allow_write, policy_path=args.policy,
                       audit_path=args.audit, token=token, registry_path=args.registry,
-                      reviews_path=args.reviews)
+                      reviews_path=args.reviews, workspace=args.workspace, repo=args.repo,
+                      work_path=args.work_db)
     serve(server, sys.stdin.buffer, sys.stdout.buffer)
     return 0
 
