@@ -292,7 +292,11 @@ Décision opérateur du 27/11/2026 (#282) : le dispatch holder est actif par
 défaut sur `expert_mcp.py` et `claude_mcp.py` ; `--no-chatgpt-dispatch` est la
 seule désactivation (l'ancien `--chatgpt-dispatch` est retiré par #252).
 Le holder est démarré à la demande par `chatgpt_desktop_pipe.send` et reste
-vivant ensuite. Le pont enchaîne après
+vivant ensuite (même copie que le pont, via `Path(__file__)`). Relance
+manuelle : uniquement `reprise chatgpt-holder-start` depuis les helpers de la
+release installée, jamais `serve` depuis `source/` (#305) ; `verify` signale
+un holder hors release ou d'une release antérieure (non bloquant, voir
+APP-CLONES-CONTRACT). Le pont enchaîne après
 chaque admission fraîche ou rejouée : `chatgpt_quick.dispatch_to_holder`
 lit le prompt admis (jamais dupliqué), pousse via le client holder
 (`chatgpt_desktop_pipe.send`, at-most-once par receipts durables), puis

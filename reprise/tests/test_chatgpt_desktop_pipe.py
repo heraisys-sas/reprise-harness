@@ -2053,5 +2053,112 @@ class TestCapturePromptEcho280(unittest.TestCase):
                          (False, 'capture_is_prompt_echo'))
 
 
+class TestManagedHolderIdentity305(unittest.TestCase):
+    """Issue #305: holder record, release identity and managed relaunch."""
+
+    RELEASE = 'a' * 64
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.base = Path(folder.name)
+        self.root = self.base / 'profiles'
+        self.binary = self.base / 'ChatGPT'
+        self.binary.write_text('#!/bin/sh\nexit 0\n')
+        self.binary.chmod(0o700)
+
+    def test_identity_is_managed_only_under_release_helpers(self):
+        release = (self.base / 'integration-releases' / self.RELEASE
+                   / 'Contents/Resources/helpers/chatgpt_desktop_pipe.py')
+        managed = adapter.holder_identity(release)
+        self.assertTrue(managed['managed'])
+        self.assertEqual(managed['release_identity'], self.RELEASE)
+        self.assertEqual(managed['python'], sys.executable)
+        for script in (self.base / 'source/reprise/chatgpt_desktop_pipe.py',
+                       self.base / 'integration-releases/short/Contents/Resources/helpers/x.py',
+                       self.base / 'integration-releases' / self.RELEASE / 'other/x.py'):
+            with self.subTest(script=script):
+                observed = adapter.holder_identity(script)
+                self.assertFalse(observed['managed'])
+                self.assertIsNone(observed['release_identity'])
+
+    def test_serve_writes_private_record_and_removes_it_on_stop(self):
+        record_path = adapter._holder_record_path(self.root)
+        with HolderHarness(mock.MagicMock(), self.binary, self.root):
+            record = json.loads(record_path.read_text())
+            self.assertEqual(stat.S_IMODE(record_path.stat().st_mode), 0o600)
+            self.assertEqual(record['pid'], os.getpid())
+            self.assertEqual(record['script'], str(Path(adapter.__file__).resolve()))
+            self.assertEqual(record['python'], sys.executable)
+            self.assertFalse(record['managed'])
+            self.assertIsNone(record['release_identity'])
+            self.assertIsInstance(record['started_at'], float)
+            state, live = adapter.live_holder_record(self.root)
+            self.assertEqual((state, live['pid']), ('live', os.getpid()))
+            self.assertEqual([p.name for p in self.root.iterdir() if p.name.endswith('.tmp')], [])
+        self.assertFalse(record_path.exists())
+        self.assertEqual(adapter.live_holder_record(self.root), ('absent', None))
+
+    def test_record_with_mute_socket_is_stale(self):
+        self.root.mkdir(mode=0o700)
+        adapter._holder_record_path(self.root).write_text(json.dumps({'pid': 1, 'managed': True}))
+        state, record = adapter.live_holder_record(self.root)
+        self.assertEqual(state, 'stale')
+        self.assertEqual(record['pid'], 1)
+
+    def test_foreign_record_is_not_removed(self):
+        self.root.mkdir(mode=0o700)
+        path = adapter._holder_record_path(self.root)
+        path.write_text(json.dumps({'pid': os.getpid() + 1}))
+        adapter._remove_holder_record(self.root)
+        self.assertTrue(path.exists())
+
+    def test_spawn_argv_comes_from_module_file_not_source_cwd(self):
+        with mock.patch.object(adapter.subprocess, 'Popen') as popen:
+            adapter._start_holder_daemon(self.binary, self.root, 'dedicated')
+        argv = popen.call_args.args[0]
+        self.assertEqual(argv[:3], [sys.executable, str(Path(adapter.__file__).resolve()), 'serve'])
+        self.assertTrue(Path(argv[1]).is_absolute())
+        self.assertEqual(argv[3:], ['--binary', str(self.binary), '--profile', 'dedicated',
+                                    '--profile-root', str(self.root)])
+        self.assertTrue(popen.call_args.kwargs['start_new_session'])
+
+    def test_managed_start_waits_for_socket_like_send(self):
+        process = mock.Mock(pid=4242)
+        process.poll.return_value = None
+        sock = mock.MagicMock()
+        with mock.patch.object(adapter, '_holder_connect', side_effect=[None, None, sock]), \
+             mock.patch.object(adapter, '_start_holder_daemon', return_value=process) as start, \
+             mock.patch.object(adapter, 'resolve_binary', return_value=self.binary), \
+             mock.patch.object(adapter.time, 'sleep'):
+            result = adapter.start_managed_holder(self.root)
+        start.assert_called_once_with(self.binary, self.root, 'dedicated')
+        self.assertEqual(result['status'], 'started')
+        self.assertEqual(result['pid'], 4242)
+        sock.close.assert_called_once()
+
+    def test_managed_start_refuses_when_holder_answers(self):
+        with HolderHarness(mock.MagicMock(), self.binary, self.root), \
+             mock.patch.object(adapter, '_start_holder_daemon') as start:
+            result = adapter.start_managed_holder(self.root)
+        start.assert_not_called()
+        self.assertEqual(result, {'status': 'refused', 'reason': 'holder_already_running'})
+
+    def test_cli_action_refuses_live_holder_without_spawning(self):
+        cli = Path(adapter.__file__).resolve().parent / 'reprise'
+        self.root.mkdir(mode=0o700)
+        import socket
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.addCleanup(server.close)
+        server.bind(str(adapter._holder_socket_path(self.root)))
+        server.listen(1)
+        result = subprocess.run([sys.executable, str(cli), 'chatgpt-holder-start',
+                                 '--profile-root', str(self.root)],
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(json.loads(result.stdout),
+                         {'reason': 'holder_already_running', 'status': 'refused'})
+
+
 if __name__ == '__main__':
     unittest.main()
