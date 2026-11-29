@@ -143,10 +143,15 @@ fusionnée tant que `dev` ne l'atteste.**
 - `detect.scan()` ne lit que 100 threads non archivés et
   modifiés durant les 30 derniers jours, puis ne retourne que les
   interruptions présentant un état.
-- `scheduler.confirmed()` exige actuellement une source de
-  reprise admise, exclut certains sous-agents et les nouvelles interruptions
-  de plus de 24 h : cela doit devenir une **restriction d'action**, pas
-  une raison de ne pas conserver le travail.
+- `scheduler.confirmed()` exige une source de reprise admise et exclut
+  certains sous-agents : cela doit devenir une **restriction d'action**, pas
+  une raison de ne pas conserver le travail. **Corrigé (branche
+  `claude/quota-due-24h`)** : l'admission n'écarte plus les interruptions de
+  plus de 24 h ; sa borne d'âge suit la fenêtre de `detect.scan()`
+  (30 jours). Une échéance dépassée reste due pour **une seule tentative** :
+  `event_key` (session + `interrupted_at`) interdit toute relance d'un
+  événement déjà enregistré ou tenté, une session reprise ou modifiée
+  annule la tâche, un conflit manuel bloque l'admission.
 - Claude Desktop possède des lecteurs de journaux de quota et une route
   native expérimentale ; le retour bout-en-bout sur le même chat est
   suivi par #132. Harness et Claude Code ne disposent pas encore tous

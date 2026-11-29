@@ -6,7 +6,11 @@ from pathlib import Path
 import time
 import uuid
 
-RECENT = 86400
+# Une échéance dépassée reste due (contrat QUOTA-CONTINUATION §3) : l'âge n'écarte
+# plus une interruption après 24 h. La borne suit la fenêtre de detect.scan()
+# (30 jours) ; l'unicité par event_key empêche toute relance d'un événement
+# déjà enregistré ou tenté, et detect ne signale plus une session reprise.
+RECENT = 30 * 86400
 POLL = 300
 PROMPT = ('Ton travail a été interrompu par une limite d’usage. Vérifie où tu en étais dans les derniers échanges. '
           'Vérifie aussi l’état de tes sous-agents et récupère leurs résultats disponibles ; '
@@ -89,7 +93,7 @@ def confirmed(row, now, max_age=RECENT):
 
 
 def same(event, row, now):
-    return (row is not None and confirmed(row, now, max_age=30 * 86400)
+    return (row is not None and confirmed(row, now)
             and row['interrupted_at'] == event['interrupted_at']
             and row['updated'] == event['source_updated'] and row['cwd'] == event['source_cwd'])
 

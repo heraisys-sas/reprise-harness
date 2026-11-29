@@ -433,9 +433,38 @@ class AutomaticSchedulerTests(unittest.TestCase):
         self.assertEqual(self.task()['attempts'], 0)
         probe.assert_not_called()
 
+    def test_overdue_interruption_older_than_a_day_stays_due_once(self):
+        old = self.row | {'interrupted_at': self.now - 30 * 3600, 'updated': self.now - 30 * 3600,
+                          'retry_at': self.now - 29 * 3600}
+        self.enqueue(old)
+        self.assertEqual(self.task()['status'], 'ready')
+        self.assertLessEqual(self.task()['due'], self.now)
+        with patch.object(scheduler, 'snapshot', return_value=self.data(old)), \
+                patch('quota.read_limits') as probe:
+            module.run_due(self.db, str(self.fake))
+        probe.assert_not_called()
+        self.assertEqual(self.task()['attempts'], 1)
+        self.enqueue(old)
+        scheduler.reconcile(self.db, self.data(old), self.now + 86400)
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM tasks').fetchone()[0], 1)
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM automation_events').fetchone()[0], 1)
+        self.assertEqual(self.task()['attempts'], 1)
+
+    def test_overdue_interruption_cancelled_when_session_changed(self):
+        old = self.row | {'interrupted_at': self.now - 30 * 3600, 'updated': self.now - 30 * 3600,
+                          'retry_at': self.now - 29 * 3600}
+        self.enqueue(old)
+        moved = old | {'updated': self.now - 60}
+        with patch.object(scheduler, 'snapshot', return_value=self.data(moved)), \
+                patch.object(module.subprocess, 'run') as run:
+            module.run_due(self.db, str(self.fake))
+        run.assert_not_called()
+        self.assertEqual(self.task()['status'], 'cancelled')
+        self.assertEqual(self.task()['attempts'], 0)
+
     def test_only_recent_explicit_quota_is_admitted_once(self):
         for changes in ({'state': 'quota_candidate'}, {'state': 'stopped'}, {'active': True},
-                        {'interrupted_at': self.now - 86401}, {'interrupted_at': self.now + 2},
+                        {'interrupted_at': self.now - 31 * 86400}, {'interrupted_at': self.now + 2},
                         {'retry_at': float('nan')}, {'id': 'not-a-uuid'}):
             self.enqueue(self.row | changes)
             self.assertIsNone(self.task())
