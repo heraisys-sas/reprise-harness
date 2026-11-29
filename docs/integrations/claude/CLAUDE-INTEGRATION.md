@@ -33,7 +33,16 @@ Hardening after the independent audit (round 3):
 
 ## Activation after account checks
 
-Installed binary verified without inference: `/Users/olivierhz/.vscode/extensions/anthropic.claude-code-2.1.299-darwin-arm64/resources/native-binary/claude`, version 2.1.299. Its native authentication check currently reports no logged-in account. No login, credential change or inference was performed.
+**Activated on 30 November 2026** (operator go, DSH profile `desktop`, bundle built from `dev` 36aaf0a, release `5b7269c6…`):
+- the plan was run with `--claude-program /Users/olivierhz/.local/bin/claude` (2.1.332, `auth status`: `claude.ai`, `firstParty`, Pro), `--claude-included-quota-confirmed` and `--claude-code-workspace-write`;
+- `harness-integration-verify` reports `verified`, and the direct probe of `reprise_backends` shows `claude-code` with `configured: true`, `writes: true` and modes `expertise`/`implementation`;
+- the quota confirmation stays declarative: Reprise cannot read the extra-usage setting.
+
+Remaining operator steps:
+- issue the worker token, which requires a terminal (`operator_requires_tty`);
+- reload the DSH client so that it loads the new bridge.
+
+Until the token exists, implementation mode is refused.
 
 1. Sign in to Claude Code using its native subscription login (`claude auth login`, without `--console`) if desired. Do not copy credentials into Reprise.
 2. In Claude Settings → Usage, disable paid usage credits/extra usage. Subscription authentication alone does **not** prove that paid overage is off. Reprise cannot verify this setting through the documented CLI.
