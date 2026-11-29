@@ -766,11 +766,12 @@ struct Dashboard: View {
     var quotaGauges: some View {
         let codexFresh = app.quotaKnowledge["freshness"] as? String ?? "unobserved"
         let codexPools = (app.quotaKnowledge["pools"] as? [[String: Any]] ?? []).flatMap { pool in
-            (pool["windows"] as? [[String: Any]] ?? []).compactMap { window -> (Double, String)? in
+            (pool["windows"] as? [[String: Any]] ?? []).compactMap { window -> (Double, String, String)? in
                 guard let used = window["used_percent"] as? Double, used.isFinite, (0...100).contains(used) else { return nil }
                 let minutes = (window["window_minutes"] ?? window["duration_minutes"]) as? Int ?? 0
-                let label = minutes == 300 ? "Codex CLI · fenêtre de 5 heures" : minutes == 10080 ? "Codex CLI · fenêtre hebdomadaire" : "Codex CLI · fenêtre rapportée"
-                return (100 - used, label)
+                let label = minutes > 0 ? "Codex CLI · fenêtre de " + quotaWindowLabel(minutes) : "Codex CLI · fenêtre rapportée"
+                let reset = (window["resets_at"] as? Double).flatMap { $0.isFinite && $0 > 0 ? " · reset " + localDateTime(Date(timeIntervalSince1970: $0)) : nil } ?? ""
+                return (100 - used, label, "Lu récemment" + reset)
             }
         }
         let claudeState = (app.scheduler["claude_quota_state"] as? [String: Any])?["status"] as? String ?? ""
@@ -785,7 +786,7 @@ struct Dashboard: View {
                     quotaGaugeRow("Codex CLI", symbol: "terminal", percent: nil, note: "Pas de jauge fiable")
                 } else if codexFresh == "recent_read" {
                     ForEach(Array(codexPools.enumerated()), id: \.offset) { _, gauge in
-                        quotaGaugeRow(gauge.1, symbol: "terminal", percent: gauge.0, note: "Lu récemment")
+                        quotaGaugeRow(gauge.1, symbol: "terminal", percent: gauge.0, note: gauge.2)
                     }
                 } else {
                     quotaGaugeRow("Codex CLI", symbol: "terminal", percent: nil,
@@ -810,14 +811,11 @@ struct Dashboard: View {
                 let validUsed = used.flatMap { $0.isFinite && (0...100).contains($0) ? $0 : nil }
                 let remaining = validUsed.map { 100 - $0 }
                 let minutes = (value["duration_minutes"] ?? value["window_minutes"]) as? Int
-                let title = minutes == 300 ? "Fenêtre de 5 heures" : minutes == 10080 ? "Fenêtre hebdomadaire" : name
+                let title = minutes.flatMap { $0 > 0 ? "Fenêtre de " + quotaWindowLabel($0) : nil } ?? name
                 let reset = value["resets_at"] as? Double
                 let date = reset.flatMap { $0.isFinite && $0 > 0 ? Date(timeIntervalSince1970: $0) : nil }
                 let expired = date.map { $0 <= Date() } ?? false
                 Text(title).font(.callout.weight(.semibold))
-                if let minutes, minutes > 0 {
-                    Text(minutes == 43200 ? "Valable 30 jours" : minutes == 10080 ? "Valable 7 jours" : "Fenêtre observée : \(minutes) min").font(.caption).foregroundStyle(.secondary)
-                }
                 if expired {
                     Text("Mesure périmée").font(.title.weight(.semibold)).fontDesign(.rounded).foregroundStyle(.secondary)
                         .accessibilityLabel(title + " : reset dépassé, quota actuel inconnu")
@@ -1497,6 +1495,10 @@ struct Dashboard: View {
     }()
     func localTime(_ date: Date) -> String { Self.localTime.string(from: date) }
     func localDateTime(_ date: Date) -> String { Self.localDateTime.string(from: date) }
+    /// Durée d'une fenêtre quota : 300 → « 5 h », 10080 → « 7 j », 43200 → « 30 j », sinon en minutes.
+    func quotaWindowLabel(_ minutes: Int) -> String {
+        minutes % 1440 == 0 ? "\(minutes / 1440) j" : minutes % 60 == 0 ? "\(minutes / 60) h" : "\(minutes) min"
+    }
     func quotaStatusLabel(_ status: String) -> String {
         switch status {
         case "waiting": return "En attente de quota"
