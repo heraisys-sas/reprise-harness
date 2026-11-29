@@ -24,6 +24,7 @@ import claude_desktop
 import chatgpt_quick
 import metaai_taskstore
 import apple_expert
+import backend_registry
 import ironclaw
 import reprise_logs
 import reprise_health
@@ -151,7 +152,8 @@ BACKEND_MODELS = {
 # constante unique par backend — jamais un grant CLI. Les grants CLI gardent
 # leur rôle propre (déblocage du mode implementation codex, dispatch ChatGPT)
 # et restent annoncés par enable_with ; ils ne nourrissent plus ce champ.
-WORKSPACE_WRITE_BACKENDS = frozenset(('codex', 'chatgpt', 'claude-desktop', 'metaai'))
+# #292 : dérivé du registre unique (backend_registry, champ write_capable).
+WORKSPACE_WRITE_BACKENDS = backend_registry.WRITE_CAPABLE_BACKENDS
 
 
 def workspace_writes(backend):
@@ -186,8 +188,9 @@ INFERENCE_TOOLS = ('reprise_delegate', 'reprise_followup', 'codex_review', 'code
 EXPERTS_MANIFEST_VERSION = 1
 EXPERTS_MANIFEST_PATH = Path(__file__).resolve().parent / 'experts-manifest.json'
 EXPERTS_SESSION_MODES = ('stdio_thread', 'durable_taskstore', 'push_only', 'window_continuation')
-EXPERTS_HANDLED_BACKENDS = ('codex', 'ironclaw', 'claude-code', 'claude-desktop',
-                            'foundation-models', 'chatgpt', 'metaai')
+# #292 : dérivé du registre unique (champ handler) ; global de module
+# conservé (les tests le patchent pour simuler un backend sans handler).
+EXPERTS_HANDLED_BACKENDS = backend_registry.HANDLER_BACKENDS
 
 
 def _read_manifest(path=None):
@@ -215,6 +218,10 @@ def load_experts_manifest(path=None):
     for backend, entry in backends.items():
         if not isinstance(backend, str) or not backend or not isinstance(entry, dict):
             raise ValueError(f'invalid manifest entry for backend {backend!r}')
+        if not backend_registry.known(backend):
+            # #292 : le manifeste décrit des backends du registre unique ; un
+            # backend inconnu du registre est une erreur de construction.
+            raise ValueError(f'backend {backend!r} unknown to backend_registry')
         unknown = entry.keys() - {'enabled', 'capacity', 'resumable', 'session'}
         if unknown:
             raise ValueError(f'unknown manifest fields for {backend}: {sorted(unknown)}')
@@ -1074,6 +1081,17 @@ class Bridge:
         except Exception:
             pass
 
+    def _annotate_eligible(self, result, failed, explicit):
+        """Ajoute eligible_backends à un refus déclencheur (#288 point 1).
+        Lecture seule (expert_router.eligible_backends) ; une erreur de
+        lecture n'altère jamais le refus d'origine."""
+        try:
+            import expert_router
+            listed = expert_router.eligible_backends(self, failed, explicit=explicit)
+        except Exception:
+            return result
+        return dict(result, eligible_backends=listed)
+
     def attempt_substitution(self, name, args, mode, attach, result, key=None):
         """Substitution automatique de délégation, pilotée par le manifeste
         (automatic_fallback: true dans experts-manifest.json, confirmé par
@@ -1091,13 +1109,18 @@ class Bridge:
         served_route non nuls) et porte automatic_fallback/requested_route/
         served_route sur le résultat. Une seule substitution par délégation :
         un échec du backend servi n'est jamais re-substitué ici."""
-        if not self.automatic_fallback_enabled or not isinstance(result, dict):
+        if not isinstance(result, dict):
             return result
         import expert_router
         if not expert_router.is_trigger(result):
             return result
         explicit = args.get('backend') is not None
         failed = args.get('backend') or result.get('backend') or 'codex'
+        # #288 point 1 : backends éligibles calculés AVANT le retour anticipé
+        # (présents drapeau off), sans dispatch ; le refus d'origine les porte.
+        result = self._annotate_eligible(result, failed, explicit)
+        if not self.automatic_fallback_enabled:
+            return result
         # L'implémentation est réservée à codex (execution_mode) : la cible
         # défaillante étant exclue, aucun candidat ne peut la servir.
         if mode == 'implementation':
@@ -1198,6 +1221,10 @@ class Bridge:
                     # Lot 3 #258 : ce refus ne passe jamais par le tour réel
                     # (court-circuit preflight) — observation ici, avant retour.
                     self._record_observed_refusal(clean.get('backend'), preflight_result)
+                    import expert_router
+                    if expert_router.is_trigger(preflight_result):
+                        preflight_result = self._annotate_eligible(
+                            preflight_result, 'foundation-models', True)
                     return preflight_result
             key = args.get('request_key')
             payload = {'tool': name, **clean}
@@ -1259,7 +1286,7 @@ class Bridge:
                               original_reason=result.get('reason'),
                               reason='Input files changed during delegation; result requires reconciliation.', input_changed=True)
             if (result.get('backend') or clean.get('backend')) in ('claude-desktop', 'chatgpt', 'metaai') \
-                    and result.get('status') == 'finished' \
+                    and result.get('status') in ('finished', 'admitted') \
                     and result.get('response') is None:
                 # A desktop submission is only admitted: the MCP round-trip (submit_result) completes it.
                 # Backend SERVI (posé par le handler) : une admission d'un
@@ -1528,6 +1555,10 @@ class Bridge:
                  'reason': None if self._ironclaw_configured() else
                  'Configuration IronClaw requise (--ironclaw-config : host, port, user, key).',
                  'billing': 'Remote IronClaw runtime (paid) — moteur lu via ironclaw.engine()',
+                 # Opérateur 29/11 : LLM abliteré (sans refus d'alignement) ;
+                 # appel explicite uniquement, jamais auto (registre).
+                 'safety': backend_registry.safety('ironclaw'),
+                 'auto_route': False,
                  'kinds': list(MODES), 'levels': ['standard', 'deep'],
                  'writes': workspace_writes('ironclaw'),
                  'context': 'Experimental CLI retained for audit; use explicit durable ironclaw-submit/poll/result commands.'},
@@ -1560,6 +1591,7 @@ class Bridge:
             listed = [{'id': backend, 'enabled': entry['enabled'], 'capacity': entry['capacity'],
                        'resumable': entry['resumable'], 'session': entry['session'],
                        'handler': backend in EXPERTS_HANDLED_BACKENDS,
+                       'safety': backend_registry.safety(backend),
                        'measured_available': measured.get(backend, False),
                        'availability': 'available' if measured.get(backend, False) else 'unavailable'}
                       for backend, entry in self.experts.items()]
@@ -1578,7 +1610,10 @@ class Bridge:
         mode = self.execution_mode(name, args)
         routing = {}
         backend = args.get('backend', 'codex')
-        if backend not in ('codex', 'ironclaw', 'claude-code', 'claude-desktop', 'foundation-models', 'chatgpt', 'metaai'):
+        # #292 : enum dérivé du registre unique (handler déclaré), lu
+        # directement — pas via EXPERTS_HANDLED_BACKENDS, que la porte
+        # « sans handler » ci-dessous consulte.
+        if not backend_registry.handler(backend):
             raise ValueError('Unknown expertise backend')
         if 'model' in args:
             if backend == 'codex':
@@ -1725,8 +1760,8 @@ class Bridge:
             return {'status': 'engine_unavailable', 'backend': backend,
                     'reason': 'Apple fm executable unavailable.', 'automatic_fallback': False}
         if backend == 'chatgpt' and not self.chatgpt_configured:
-            return {'status': 'engine_unavailable',
-                    'reason': '--chatgpt-state non configuré'}
+            return {'status': 'engine_unavailable', 'backend': backend,
+                    'reason': '--chatgpt-state non configuré', 'automatic_fallback': False}
         if backend == 'chatgpt' and self.chatgpt_tasks is None and not self._retry_task_store('chatgpt'):
             return {'status': 'return_channel_unavailable', 'backend': backend,
                     'reason': 'Canal de retour MCP indisponible (TaskStore non initialisé) ; aucun aller-retour garanti.',
@@ -1845,7 +1880,10 @@ class Bridge:
                 routing_events.finalize(self.db, event_id, 'dispatch_refused')
                 raise ValueError("Répertoire inbox Meta AI non résolu (bridge_root) ; corrigez la connexion Reprise metaai.json avant de redéléguer.")
             inbox_file = self.metaai_tasks.dispatch_write_inbox(task, self.metaai_inbox)
-            result = {'status': 'finished', 'response': None, 'task_id': task_id,
+            # #288 : une admission asynchrone n'est pas un tour terminé —
+            # status 'admitted' + next_call explicite vers wait_result.
+            result = {'status': 'admitted', 'response': None, 'task_id': task_id,
+                      'next_call': {'tool': 'wait_result', 'request_key': self.requests.active_key},
                       'task_type': 'expert_delegate', 'inbox_file': inbox_file,
                       'dispatch': 'files_inbox',
                       'circuit': metaai_taskstore.CIRCUIT_DEMANDEUR,

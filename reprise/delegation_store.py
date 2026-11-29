@@ -100,9 +100,11 @@ def validate_key(key):
 # `interrupted` is terminal but the work was not achieved: recorded, never finished.
 # return_channel_unavailable / admissibility_refused : portes de expert_mcp._call, toujours
 # avant tout envoi (#296) ; un refus prouvé avant envoi n'est jamais incertain.
+# admitted (#288) : admission asynchrone prouvée (tâche enfilée, inbox écrite) ;
+# la réponse se lit par wait_result, jamais par un re-dispatch.
 RECORDED_STATUSES = ('finished', 'interrupted', 'quota_blocked', 'blocked_auth', 'billing_unverified',
                      'engine_unavailable', 'busy', 'blocked_owner', 'blocked_session',
-                     'return_channel_unavailable', 'admissibility_refused')
+                     'return_channel_unavailable', 'admissibility_refused', 'admitted')
 # A submitted native turn whose outcome is not captured yet. Not recorded: no acknowledgement,
 # no collection, and no equivalent redispatch before reconciliation.
 RUNNING_STATUSES = ('running', 'awaiting_approval')
@@ -803,7 +805,9 @@ class Store:
         still deserve attention without claiming a termination."""
         if state == 'recorded':
             kinds = ['turn_terminal']
-            if result.get('status') != 'finished':
+            # Une admission (#288) se signale comme l'ancienne admission
+            # « finished » : pas d'attention requise, wait_result suit.
+            if result.get('status') not in ('finished', 'admitted'):
                 kinds.append('attention_required')
             return kinds
         if state in ('indeterminate', 'awaiting_human'):

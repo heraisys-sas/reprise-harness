@@ -281,7 +281,7 @@ class RoutingEventsTests(unittest.TestCase):
         routing_events.seed_local(db)
         routing_events.seed_local(db)
         rows = db.execute("SELECT channel,billing_class FROM route_admissibility WHERE channel IN ('foundation-models','ironclaw')").fetchall()
-        self.assertEqual(sorted(rows), [('foundation-models', 'free'), ('ironclaw', 'free')])
+        self.assertEqual(sorted(rows), [('foundation-models', 'free'), ('ironclaw', 'paid')])  # #292
         routing_events.declare(db, 'ironclaw', 'unknown')
         routing_events.seed_local(db)
         row = db.execute("SELECT billing_class FROM route_admissibility WHERE channel='ironclaw'").fetchone()

@@ -259,11 +259,17 @@ class ExpertRouterTests(unittest.TestCase):
         # Porte socket chatgpt (refus déclencheur, backend résolu de la
         # requête) : journalisée, mais l'enveloppe finale reste identique au
         # contrat — l'observation n'ajoute aucune clé au résultat.
+        # #292 : la porte porte désormais backend et automatic_fallback ;
+        # #288 : eligible_backends vient du refus déclencheur, pas de
+        # l'observation (qui n'ajoute toujours aucune clé).
         bridge = self.bridge(FULL_MANIFEST)
         result = self.delegate(bridge, backend='chatgpt', request_key='probe-chatgpt')
-        self.assertEqual(result, {'status': 'engine_unavailable',
-                                  'reason': '--chatgpt-state non configuré',
-                                  'request_key': 'probe-chatgpt'})
+        self.assertEqual({k: v for k, v in result.items() if k != 'eligible_backends'},
+                         {'status': 'engine_unavailable', 'backend': 'chatgpt',
+                          'reason': '--chatgpt-state non configuré',
+                          'automatic_fallback': False,
+                          'request_key': 'probe-chatgpt'})
+        self.assertIsInstance(result['eligible_backends'], list)
         self.assertEqual(bridge.db.execute(
             'SELECT channel, reason FROM route_refusals').fetchone(),
             ('chatgpt', 'engine_unavailable'))
@@ -365,34 +371,31 @@ class ExpertRouterTests(unittest.TestCase):
         routing_events.record_refusal(bridge.db, 'codex', 'quota_blocked')
         self.assertIsNone(expert_router.substitute_for_target(bridge, 'foundation-models'))
 
-    def test_substitution_to_desktop_finished_without_response_is_admission_only(self):
+    def test_async_desktop_never_substituted_but_listed_issue_288(self):
+        # #292/#288 : claude-desktop (included, configuré, même avec un prix
+        # corroboré injecté) est un canal asynchrone : jamais dispatché
+        # automatiquement, signalé dans eligible_backends (async_channel).
         bridge = self.bridge(FULL_MANIFEST)
-        # claude-desktop élu seul : déclaré included et configuré (socket +
-        # canal de retour) ; codex reste non déclaré (unknown) pour ne jamais
-        # être élu par route_choice.
         routing_events.declare(bridge.db, 'claude-desktop', 'included')
         bridge.desktop_values = {'socket': 'test'}
         seed_ranking(bridge.db, 'claude-desktop', 'claude-opus-5', 1.0)
-        external_rankings.populate_model_map(bridge.db)
+        bridge.db.execute("INSERT OR IGNORE INTO external_model_map VALUES ('claude-opus-5','claude-desktop')")
         with patch.object(apple_expert, 'configured', return_value=True), \
              patch.object(apple_expert, 'review',
                           return_value={'status': 'engine_unavailable',
                                         'reason': 'fm unavailable for test'}), \
-             patch.object(expert_mcp.claude_desktop, 'review',
-                          return_value={'status': 'finished', 'response': None}):
+             patch.object(expert_mcp.claude_desktop, 'review') as desktop:
             result = self.delegate(bridge, backend='foundation-models')
-        # Backend SERVI (posé par le handler) : une admission d'un backend
-        # atteint par substitution doit aussi porter admission_only.
-        self.assertEqual(result['status'], 'finished')
-        self.assertIs(result['admission_only'], True)
-        self.assertIs(result['automatic_fallback'], True)
-        self.assertEqual(result['backend'], 'claude-desktop')
-        self.assertEqual(result['served_route'], 'claude-desktop')
-        events = [e for e in routing_events.recent(bridge.db)
-                  if e['type'] == 'routing_substituted']
-        self.assertEqual(len(events), 1)
-        self.assertEqual(json.loads(events[0]['served_route']),
-                         {'backend': 'claude-desktop'})
+        desktop.assert_not_called()
+        self.assertEqual(result['status'], 'engine_unavailable')
+        self.assertNotIn('served_route', result)
+        listed = {row['backend']: row for row in result['eligible_backends']}
+        self.assertEqual(listed['claude-desktop'],
+                         {'backend': 'claude-desktop', 'billing': 'included',
+                          'explicit_ok': True, 'auto_excluded_reason': 'async_channel',
+                          'safety': 'standard'})
+        self.assertEqual([e for e in routing_events.recent(bridge.db)
+                          if e['type'] == 'routing_substituted'], [])
 
     def test_substitution_drops_foreign_model_instead_of_catalog_error(self):
         bridge = self.bridge(FULL_MANIFEST)
@@ -444,8 +447,9 @@ class ExpertRouterTests(unittest.TestCase):
         bridge = self.bridge(FULL_MANIFEST)
         bridge.claude_program = 'claude'
         bridge.claude_subscription_only = True
-        # claude-code : aucune déclaration → unknown ; ironclaw : LOCAL_BILLING
-        # 'free' mais contractuellement NEVER_AUTO. Aucun candidat mesurable.
+        # claude-code : aucune déclaration → unknown ; ironclaw : déclaré
+        # 'paid' au registre (#292) et contractuellement NEVER_AUTO. Aucun
+        # candidat mesurable.
         with patch.object(apple_expert, 'configured', return_value=False):
             result = self.delegate(bridge, backend='foundation-models')
         self.assertEqual(result['status'], 'engine_unavailable')
@@ -458,8 +462,8 @@ class ExpertRouterTests(unittest.TestCase):
     def test_ironclaw_never_served_despite_local_free_billing(self):
         import expert_router
         bridge = self.bridge(FULL_MANIFEST)
-        # ironclaw est marqué 'free' par seed_local (LOCAL_BILLING) mais reste
-        # exclus : NEVER_AUTO_BACKENDS + aucune branche de configuration.
+        # ironclaw est déclaré 'paid' (#292) et reste exclu : NEVER_AUTO_BACKENDS
+        # (registre, auto_route) + aucune branche de configuration.
         self.assertNotIn('ironclaw', expert_router._configured_backends(bridge))
         candidates = expert_router._exclude(
             bridge, 'codex', expert_router._configured_backends(bridge))
@@ -610,14 +614,17 @@ class ExpertRouterTests(unittest.TestCase):
 
     def test_chatgpt_state_gate_payload_unchanged_without_candidate(self):
         bridge = self.bridge(FULL_MANIFEST)
-        # La gate socket (expert_mcp 1559-1561) se déclenche sur le socket par
-        # défaut (falsy) — chatgpt_quick n'est jamais touché, et cette gate ne
-        # porte pas de clé backend ; finish ajoute request_key.
+        # La gate socket se déclenche sur le socket par défaut (falsy) —
+        # chatgpt_quick n'est jamais touché ; #292 : la gate porte backend et
+        # automatic_fallback=False ; finish ajoute request_key ; #288 : la
+        # liste eligible_backends accompagne le refus, sans substitution.
         result = self.delegate(bridge, backend='chatgpt', request_key='probe-chatgpt')
-        self.assertEqual(result, {'status': 'engine_unavailable',
-                                  'reason': '--chatgpt-state non configuré',
-                                  'request_key': 'probe-chatgpt'})
-        self.assertNotIn('automatic_fallback', result)
+        self.assertEqual({k: v for k, v in result.items() if k != 'eligible_backends'},
+                         {'status': 'engine_unavailable', 'backend': 'chatgpt',
+                          'reason': '--chatgpt-state non configuré',
+                          'automatic_fallback': False,
+                          'request_key': 'probe-chatgpt'})
+        self.assertIs(result['automatic_fallback'], False)
         self.assertNotIn('requested_route', result)
         self.assertNotIn('served_route', result)
 

@@ -20,53 +20,142 @@ Règles (revue Meta AI + Claude Desktop, dossier plan 7 lots) :
 - jalon 1 du pilote Apple : expertise seule (décision Q2) ; l'implémentation
   reste déclarée pour codex mais reste bloquée faute de grant installé.
 """
-VERSION = 1
+VERSION = 2
 
 # Mêmes classes que routing_events.BILLING_CLASSES ; tuple local pour éviter
 # tout import inverse (routing_events importe ce module).
 BILLING_CLASSES = ('free', 'included', 'paid', 'unknown')
 
+# Champs obligatoires de chaque entrée, sans valeur par défaut (#292) :
+# - billing : classe de facturation DÉCLARÉE (opérateur) ; free/included sont
+#   les seules classes éligibles au routage automatique, et seulement si elles
+#   sont déclarées ici — un prix absent ne vaut jamais zéro, rien n'est déduit ;
+# - modes : modes de délégation admis ;
+# - workspace_write_default : défaut fermé de l'autorisation d'écriture (le
+#   grant opérateur reste capability_entry(workspace_write_authorized=...)) ;
+# - write_capable : capacité DÉCLARÉE d'écrire dans un espace de travail
+#   (champ « writes » de reprise_backends) — jamais une autorisation ;
+# - consent / memory_snapshot : éligibilité au consentement et au snapshot ;
+# - handler : un handler de dispatch existe dans expert_mcp._call ;
+# - session : sémantique de session attendue dans experts-manifest.json
+#   (None pour un canal sans handler) ;
+# - auto_route : False = jamais élu automatiquement (contractuel), même si sa
+#   facturation le permettrait ;
+# - async_result : le retour est asynchrone (admission puis wait_result) ;
+#   un tel canal est signalé, jamais dispatché automatiquement ;
+# - safety : profil d'alignement déclaré du modèle servi ('standard' ou
+#   'abliterated' = LLM sans refus d'alignement) ; exposé par reprise_backends,
+#   reprise_experts_list et eligible_backends pour qu'un appel explicite soit
+#   conscient (décision opérateur 29/11 pour ironclaw).
+SAFETY_PROFILES = ('standard', 'abliterated')
+FIELDS = ('billing', 'modes', 'workspace_write_default', 'write_capable', 'consent',
+          'memory_snapshot', 'handler', 'session', 'auto_route', 'async_result', 'safety')
+
 BACKENDS = {
     # Modèle local Apple (AFM) : gratuit par construction, expertise seule au
     # jalon 1, seul backend admettant une sélection mémoire (consentement local).
     'foundation-models': {
-        'billing': 'free', 'modes': ('expertise',), 'workspace_write': False,
-        'consent': True, 'memory_snapshot': True,
+        'billing': 'free', 'modes': ('expertise',), 'workspace_write_default': False,
+        'write_capable': False, 'consent': True, 'memory_snapshot': True,
+        'handler': True, 'session': 'push_only', 'auto_route': True, 'async_result': False,
+        'safety': 'standard',
     },
     # codex : facturation unknown par défaut (jamais free par défaut) ;
     # implementation reste déclarée car le mode est prévu par le contrat,
-    # mais workspace_write reste False tant que le grant #104 n'est pas installé.
+    # mais workspace_write_default reste False : le grant #104 est explicite.
     'codex': {
         'billing': 'unknown', 'modes': ('expertise', 'implementation'),
-        'workspace_write': False, 'consent': True, 'memory_snapshot': False,
+        'workspace_write_default': False, 'write_capable': True, 'consent': True,
+        'memory_snapshot': False, 'handler': True, 'session': 'stdio_thread',
+        'auto_route': True, 'async_result': False,
+        'safety': 'standard',
+    },
+    # ironclaw : runtime distant PAYANT (#292 : corrige l'ancienne déclaration
+    # « free » qui contredisait expert_router et reprise_backends « Remote
+    # IronClaw runtime (paid) ») ; LLM abliteré (sans refus d'alignement,
+    # opérateur 29/11) ; appel explicite uniquement, jamais auto ni chaîne.
+    'ironclaw': {
+        'billing': 'paid', 'modes': ('expertise',), 'workspace_write_default': False,
+        'write_capable': False, 'consent': False, 'memory_snapshot': False,
+        'handler': True, 'session': 'push_only', 'auto_route': False, 'async_result': False,
+        'safety': 'abliterated',
     },
     # Canaux de chat connus du routage local (commentaire du 25/11/2026,
     # Olivier : chatgpt reste ouvert et gratuit même quand la jauge codex est
     # épuisée ; asi1/asi1-mini, route CUDOS, toujours gratuites). Hors
     # périmètre consentement pilote pour l'instant : fail-closed.
-    'ironclaw': {
-        'billing': 'free', 'modes': ('expertise',), 'workspace_write': False,
-        'consent': False, 'memory_snapshot': False,
-    },
     'chatgpt': {
-        'billing': 'free', 'modes': ('expertise',), 'workspace_write': False,
-        'consent': False, 'memory_snapshot': False,
+        'billing': 'free', 'modes': ('expertise',), 'workspace_write_default': False,
+        'write_capable': True, 'consent': False, 'memory_snapshot': False,
+        'handler': True, 'session': 'window_continuation', 'auto_route': True,
+        'async_result': False,
+        'safety': 'standard',
     },
     'asi1': {
-        'billing': 'free', 'modes': ('expertise',), 'workspace_write': False,
-        'consent': False, 'memory_snapshot': False,
+        'billing': 'free', 'modes': ('expertise',), 'workspace_write_default': False,
+        'write_capable': False, 'consent': False, 'memory_snapshot': False,
+        'handler': False, 'session': None, 'auto_route': True, 'async_result': False,
+        'safety': 'standard',
     },
     'asi1-mini': {
-        'billing': 'free', 'modes': ('expertise',), 'workspace_write': False,
-        'consent': False, 'memory_snapshot': False,
+        'billing': 'free', 'modes': ('expertise',), 'workspace_write_default': False,
+        'write_capable': False, 'consent': False, 'memory_snapshot': False,
+        'handler': False, 'session': None, 'auto_route': True, 'async_result': False,
+        'safety': 'standard',
+    },
+    # claude-code : abonnement Claude, crédits payants à désactiver par
+    # l'opérateur (porte billing_unverified) : facturation non déclarée.
+    'claude-code': {
+        'billing': 'unknown', 'modes': ('expertise',), 'workspace_write_default': False,
+        'write_capable': False, 'consent': False, 'memory_snapshot': False,
+        'handler': True, 'session': 'stdio_thread', 'auto_route': True, 'async_result': False,
+        'safety': 'standard',
+    },
+    # claude-desktop : inclus dans l'abonnement Claude (déclaration opérateur
+    # #292) ; retour asynchrone (admission Quick Apply puis submit_result).
+    'claude-desktop': {
+        'billing': 'included', 'modes': ('expertise',), 'workspace_write_default': False,
+        'write_capable': True, 'consent': False, 'memory_snapshot': False,
+        'handler': True, 'session': 'durable_taskstore', 'auto_route': True,
+        'async_result': True,
+        'safety': 'standard',
+    },
+    # metaai : session Meta AI gratuite (déclaration opérateur #292) ; retour
+    # asynchrone par pont fichiers (admission puis wait_result).
+    'metaai': {
+        'billing': 'free', 'modes': ('expertise',), 'workspace_write_default': False,
+        'write_capable': True, 'consent': False, 'memory_snapshot': False,
+        'handler': True, 'session': 'durable_taskstore', 'auto_route': True,
+        'async_result': True,
+        'safety': 'standard',
     },
 }
 
-# Routes locales certaines : les entrées déclarées « free » du registre.
-# Consommé par routing_events (seed_local) — contenu identique à l'ancien
-# dictionnaire codé en dur, désormais dérivé d'une seule source.
-LOCAL_BILLING = {name: item['billing'] for name, item in BACKENDS.items()
-                 if item['billing'] == 'free'}
+# Dérivations (#292) : aucune de ces tables n'est plus codée ailleurs.
+# Facturations déclarées (toutes classes sauf unknown) : seedées dans
+# route_admissibility par routing_events.seed_local. codex n'y figure pas :
+# facturation unknown tant que populate_from_quota n'a pas observé d'inclusion.
+DECLARED_BILLING = {name: item['billing'] for name, item in BACKENDS.items()
+                    if item['billing'] != 'unknown'}
+# Nom historique conservé (consommé par routing_events).
+LOCAL_BILLING = DECLARED_BILLING
+# Backends avec handler de dispatch (expert_mcp.EXPERTS_HANDLED_BACKENDS).
+HANDLER_BACKENDS = tuple(name for name, item in BACKENDS.items() if item['handler'])
+# Capacité d'écriture déclarée (expert_mcp.WORKSPACE_WRITE_BACKENDS).
+WRITE_CAPABLE_BACKENDS = frozenset(name for name, item in BACKENDS.items()
+                                   if item['write_capable'])
+# Jamais élus automatiquement (expert_router.NEVER_AUTO_BACKENDS).
+NEVER_AUTO_BACKENDS = tuple(name for name, item in BACKENDS.items() if not item['auto_route'])
+# Retour asynchrone : signalés dans eligible_backends, jamais dispatchés en auto.
+ASYNC_RESULT_BACKENDS = tuple(name for name, item in BACKENDS.items() if item['async_result'])
+
+# Migrations de facturation versionnées (#292), appliquées une seule fois par
+# routing_events.migrate_declared_billing : (version, canal, ancienne, nouvelle).
+# Non destructives : seule une ligne portant exactement l'ancienne valeur
+# seedée est modifiée ; une déclaration ou observation différente est conservée.
+BILLING_MIGRATIONS = (
+    (1, 'ironclaw', 'free', 'paid'),
+)
 
 
 def entry(backend):
@@ -85,6 +174,27 @@ def billing(backend):
 def known(backend):
     """True seulement si le backend est déclaré dans le registre."""
     return entry(backend) is not None
+
+
+def safety(backend):
+    """Profil d'alignement déclaré ; None pour un backend inconnu du registre."""
+    item = entry(backend)
+    return item['safety'] if item else None
+
+
+def handler(backend):
+    """True seulement si le backend déclaré possède un handler de dispatch."""
+    item = entry(backend)
+    return bool(item and item['handler'])
+
+
+def auto_declared(backend):
+    """Éligibilité DÉCLARÉE au routage automatique : facturation free/included
+    déclarée, auto_route et retour synchrone. Ne remplace pas l'admissibilité
+    mesurée (routing_events) : c'est une condition nécessaire, jamais suffisante."""
+    item = entry(backend)
+    return bool(item and item['auto_route'] and not item['async_result']
+                and item['billing'] in ('free', 'included'))
 
 
 def consent_backends():

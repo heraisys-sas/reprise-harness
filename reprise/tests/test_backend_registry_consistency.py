@@ -1,0 +1,318 @@
+"""#292 registre unique des backends + #288 point 1 (refus avec backends éligibles).
+
+Cohérence : toutes les tables historiques sont DÉRIVÉES du registre ; le
+manifeste livré est un sous-ensemble du registre ; chaque entrée déclare tous
+les champs. Migration de facturation versionnée, idempotente, non destructive.
+eligible_backends est pure (aucun _call, aucune écriture). Aucune substitution
+payante après quota_blocked. write_capable n'accorde aucune écriture.
+"""
+import json
+import sqlite3
+import sys
+import tempfile
+import time
+import unittest
+from contextlib import contextmanager
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).parents[1]))
+import apple_expert
+import backend_registry as registry
+import expert_mcp
+import expert_router
+import external_rankings
+import routing_events
+from expert_mcp import BACKEND_MODELS, Bridge, load_experts_manifest
+
+# Littéraux d'origine (avant #292), pour prouver que la dérivation est exacte.
+LEGACY_HANDLED = {'codex', 'ironclaw', 'claude-code', 'claude-desktop',
+                  'foundation-models', 'chatgpt', 'metaai'}
+LEGACY_WRITES = {'codex', 'chatgpt', 'claude-desktop', 'metaai'}
+
+
+class Derivations(unittest.TestCase):
+    def test_every_entry_declares_every_field_without_default(self):
+        for name, item in registry.BACKENDS.items():
+            self.assertEqual(tuple(sorted(item)), tuple(sorted(registry.FIELDS)), name)
+            for field in registry.FIELDS:
+                if field != 'session':
+                    self.assertIsNotNone(item[field], (name, field))
+            if item['handler']:
+                self.assertIn(item['session'], expert_mcp.EXPERTS_SESSION_MODES, name)
+            else:
+                self.assertIsNone(item['session'], name)
+
+    def test_tables_derived_from_registry(self):
+        self.assertEqual(set(expert_mcp.EXPERTS_HANDLED_BACKENDS), LEGACY_HANDLED)
+        self.assertEqual(expert_mcp.EXPERTS_HANDLED_BACKENDS, registry.HANDLER_BACKENDS)
+        self.assertEqual(set(expert_mcp.WORKSPACE_WRITE_BACKENDS), LEGACY_WRITES)
+        self.assertIs(expert_mcp.WORKSPACE_WRITE_BACKENDS, registry.WRITE_CAPABLE_BACKENDS)
+        self.assertEqual(expert_router.NEVER_AUTO_BACKENDS, ('ironclaw',))
+        self.assertIs(expert_router.NEVER_AUTO_BACKENDS, registry.NEVER_AUTO_BACKENDS)
+        self.assertEqual(set(expert_router.ASYNC_RESULT_BACKENDS), {'claude-desktop', 'metaai'})
+        self.assertEqual(routing_events.LOCAL_BILLING, registry.DECLARED_BILLING)
+        self.assertEqual(registry.LOCAL_BILLING, {name: item['billing'] for name, item
+                                                  in registry.BACKENDS.items()
+                                                  if item['billing'] != 'unknown'})
+
+    def test_operator_billing_decisions(self):
+        expected = {'chatgpt': 'free', 'metaai': 'free', 'claude-desktop': 'included',
+                    'ironclaw': 'paid', 'codex': 'unknown', 'claude-code': 'unknown',
+                    'foundation-models': 'free'}
+        for name, billing in expected.items():
+            self.assertEqual(registry.billing(name), billing, name)
+        # Un prix absent ne vaut jamais zéro : claude-desktop n'a plus de prix API.
+        self.assertEqual(external_rankings.CHANNEL_MODEL_MAP['claude-desktop'], ())
+
+    def test_shipped_manifest_is_subset_of_registry(self):
+        manifest = load_experts_manifest()
+        self.assertLessEqual(set(manifest), set(registry.BACKENDS))
+        for name, entry in manifest.items():
+            self.assertTrue(registry.handler(name), name)
+            self.assertEqual(entry['session'], registry.entry(name)['session'], name)
+
+    def test_manifest_with_backend_unknown_to_registry_refused(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'experts-manifest.json'
+            path.write_text(json.dumps({'schema_version': 1, 'backends': {
+                'codex': {'session': 'stdio_thread'},
+                'autoclaw': {'session': 'push_only'}}}), encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'unknown to backend_registry'):
+                load_experts_manifest(path)
+
+    def test_write_capable_grants_no_write(self):
+        for name in registry.BACKENDS:
+            snapshot = registry.capability_entry(name)
+            self.assertIs(snapshot['workspace_write_authorized'], False, name)
+            self.assertIs(registry.entry(name)['workspace_write_default'], False, name)
+        # Capacité déclarée sans mode implementation : aucun grant possible.
+        for name in ('chatgpt', 'claude-desktop', 'metaai'):
+            self.assertTrue(registry.entry(name)['write_capable'])
+            with self.assertRaises(ValueError):
+                registry.capability_entry(name, workspace_write_authorized=True)
+
+
+class BillingMigration(unittest.TestCase):
+    def legacy_db(self):
+        # Base « ancienne » : schéma courant mais lignes seedées par l'ancien
+        # registre (ironclaw free, pas de claude-desktop ni metaai) plus une
+        # déclaration opérateur à préserver.
+        db = sqlite3.connect(':memory:')
+        routing_events.setup(db)
+        for channel in ('foundation-models', 'ironclaw', 'chatgpt', 'asi1', 'asi1-mini'):
+            routing_events.declare(db, channel, 'free')
+        routing_events.declare(db, 'codex', 'included')
+        self.addCleanup(db.close)
+        return db
+
+    def rows(self, db):
+        return dict(db.execute('SELECT channel, billing_class FROM route_admissibility'))
+
+    def test_migration_reaches_existing_database(self):
+        db = self.legacy_db()
+        routing_events.seed_local(db)
+        rows = self.rows(db)
+        self.assertEqual(rows['ironclaw'], 'paid')
+        self.assertEqual(rows['claude-desktop'], 'included')
+        self.assertEqual(rows['metaai'], 'free')
+        self.assertEqual(rows['codex'], 'included')  # observation conservée
+        marker = db.execute("SELECT value FROM routing_meta WHERE key='registry_billing_migration_v1'").fetchone()
+        self.assertEqual(json.loads(marker[0]), {'inserted': 0, 'kept': 0, 'updated': 1})
+        self.assertFalse(routing_events.admissible(db, 'ironclaw', True)[0])
+
+    def test_migration_is_idempotent_and_never_replayed(self):
+        db = self.legacy_db()
+        routing_events.seed_local(db)
+        # Déclaration opérateur postérieure : jamais écrasée par un rejeu.
+        routing_events.declare(db, 'ironclaw', 'free')
+        self.assertEqual(routing_events.migrate_declared_billing(db), {})
+        routing_events.seed_local(db)
+        self.assertEqual(self.rows(db)['ironclaw'], 'free')
+
+    def test_migration_keeps_non_seeded_value(self):
+        db = sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        routing_events.setup(db)
+        routing_events.declare(db, 'ironclaw', 'unknown')
+        applied = routing_events.migrate_declared_billing(db)
+        self.assertEqual(applied, {1: {'inserted': 0, 'kept': 1, 'updated': 0}})
+        self.assertEqual(self.rows(db)['ironclaw'], 'unknown')
+
+    def test_fresh_database_seeds_registry_values(self):
+        db = sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        routing_events.setup(db)
+        routing_events.seed_local(db)
+        self.assertEqual(self.rows(db), dict(registry.DECLARED_BILLING))
+
+
+def seed_catalog(bridge):
+    bridge._codex_catalog_cache = {
+        'models': [{'model': model, 'displayName': model,
+                    'supportedReasoningEfforts': ['low', 'medium', 'high']}
+                   for model in BACKEND_MODELS['codex']],
+        'source': 'live', 'updated_at': '2026-11-20T15:00:00+00:00', 'error': None}
+    bridge._codex_catalog_time = time.monotonic()
+
+
+def seed_price(db, channel, model, price):
+    for source in ('artificial-analysis', 'openrouter'):
+        external_rankings.ingest(db, source, [{'model': model, 'metric': 'price_per_mtok',
+                                               'value': price}], url='')
+    db.execute('INSERT OR IGNORE INTO external_model_map VALUES (?,?)', (model, channel))
+    db.commit()
+
+
+MANIFEST = {'schema_version': 1, 'default_chain': ['codex', 'foundation-models'], 'backends': {
+    'codex': {'session': 'stdio_thread', 'capacity': 2, 'resumable': True},
+    'claude-code': {'session': 'stdio_thread', 'capacity': 2, 'resumable': True},
+    'claude-desktop': {'session': 'durable_taskstore'},
+    'chatgpt': {'session': 'window_continuation', 'resumable': True},
+    'foundation-models': {'session': 'push_only'},
+    'ironclaw': {'session': 'push_only'},
+    'metaai': {'session': 'durable_taskstore'}}}
+
+
+class EligibleBackends(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name) / 'project'
+        self.root.mkdir()
+        self.state = Path(self.temp.name) / 'state'
+        self.manifest = Path(self.temp.name) / 'experts-manifest.json'
+        self.manifest.write_text(json.dumps(MANIFEST), encoding='utf-8')
+
+    def bridge(self, fallback):
+        with patch.object(expert_mcp, 'EXPERTS_MANIFEST_PATH', self.manifest):
+            bridge = Bridge(self.root, {}, self.state, automatic_fallback_enabled=fallback)
+        bridge.program = 'codex'
+        seed_catalog(bridge)
+        self.addCleanup(bridge.close)
+        return bridge
+
+    def delegate(self, bridge, **extra):
+        args = {'question': 'Q', 'kind': 'expertise', 'request_key': 'probe-288'}
+        args.update(extra)
+        return bridge.call('reprise_delegate', args)
+
+    def test_no_backend_quota_blocked_lists_eligible_with_flag_off(self):
+        # #288.1 : délégation sans backend → codex (chaîne) quota_blocked ;
+        # drapeau off : aucun dispatch, refus d'origine + eligible_backends.
+        bridge = self.bridge(False)
+        with patch.object(expert_mcp, 'review',
+                          return_value={'status': 'quota_blocked', 'reason': 'quota exhausted'}), \
+             patch.object(apple_expert, 'configured', return_value=True), \
+             patch.object(apple_expert, 'review') as served:
+            result = self.delegate(bridge)
+        served.assert_not_called()
+        self.assertEqual(result['status'], 'quota_blocked')
+        self.assertNotIn('served_route', result)
+        listed = {row['backend']: row for row in result['eligible_backends']}
+        self.assertNotIn('codex', listed)  # cible défaillante exclue
+        self.assertEqual(listed['foundation-models'],
+                         {'backend': 'foundation-models', 'billing': 'free',
+                          'explicit_ok': True, 'auto_excluded_reason': None,
+                          'safety': 'standard'})
+
+    def test_explicit_target_requires_external_price(self):
+        bridge = self.bridge(False)
+        bridge.claude_program = 'claude'
+        with patch.object(apple_expert, 'configured', return_value=False):
+            listed = expert_router.eligible_backends(bridge, 'foundation-models', explicit=True)
+        reasons = {row['backend']: row['auto_excluded_reason'] for row in listed}
+        self.assertEqual(reasons['claude-code'], 'billing_unknown')
+        routing_events.declare(bridge.db, 'codex', 'included')
+        listed = expert_router.eligible_backends(bridge, 'foundation-models', explicit=True)
+        self.assertEqual({row['backend']: row['auto_excluded_reason'] for row in listed}['codex'],
+                         'no_external_price')
+
+    def test_eligible_backends_is_pure(self):
+        bridge = self.bridge(True)
+        bridge.claude_program = 'claude'
+        bridge.desktop_values = {'socket': 'x'}
+        before = bridge.db.total_changes
+        with patch.object(Bridge, '_call', side_effect=AssertionError('dispatch')) as call, \
+             patch.object(apple_expert, 'review', side_effect=AssertionError('dispatch')), \
+             patch.object(apple_expert, 'configured', return_value=True):
+            listed = expert_router.eligible_backends(bridge, 'codex', explicit=False)
+        call.assert_not_called()
+        self.assertEqual(bridge.db.total_changes, before)
+        self.assertEqual({row['backend'] for row in listed},
+                         {'claude-code', 'claude-desktop', 'foundation-models'})
+        self.assertEqual({row['backend']: row['auto_excluded_reason'] for row in listed}['claude-desktop'],
+                         'async_channel')
+
+    def test_no_paid_substitution_after_quota_blocked(self):
+        # codex quota_blocked ; seuls candidats configurés : claude-code et
+        # ironclaw déclarés PAYANTS (prix corroborés les plus bas) — jamais servis.
+        bridge = self.bridge(True)
+        bridge.claude_program = 'claude'
+        bridge.claude_subscription_only = True
+        routing_events.declare(bridge.db, 'codex', 'included')
+        routing_events.declare(bridge.db, 'claude-code', 'paid')
+        seed_price(bridge.db, 'claude-code', 'claude-opus-5', 0.01)
+        seed_price(bridge.db, 'ironclaw', 'ironclaw-model', 0.01)
+        with patch.object(expert_mcp, 'review',
+                          return_value={'status': 'quota_blocked', 'reason': 'quota exhausted'}), \
+             patch.object(expert_mcp, 'claude_review') as claude, \
+             patch.object(expert_mcp.ironclaw, 'review') as iron, \
+             patch.object(apple_expert, 'configured', return_value=False):
+            explicit = self.delegate(bridge, backend='codex', request_key='probe-paid-1')
+            chained = self.delegate(bridge, request_key='probe-paid-2')
+        claude.assert_not_called()
+        iron.assert_not_called()
+        for result in (explicit, chained):
+            self.assertEqual(result['status'], 'quota_blocked')
+            self.assertNotIn('served_route', result)
+            reasons = {row['backend']: row['auto_excluded_reason'] for row in result['eligible_backends']}
+            self.assertEqual(reasons['claude-code'], 'veto:paid')
+        self.assertEqual([e for e in routing_events.recent(bridge.db)
+                          if e['type'] == 'routing_substituted'], [])
+
+    def test_ironclaw_abliterated_never_substituted_and_always_flagged(self):
+        # Opérateur 29/11 : ironclaw payant, LLM abliteré, auto_route False.
+        entry = registry.entry('ironclaw')
+        self.assertEqual((entry['billing'], entry['auto_route'], entry['safety']),
+                         ('paid', False, 'abliterated'))
+        self.assertTrue(all(item['safety'] == 'standard'
+                            for name, item in registry.BACKENDS.items() if name != 'ironclaw'))
+        bridge = self.bridge(True)
+        routing_events.declare(bridge.db, 'codex', 'included')
+        # Même déclaré free et le moins cher, et même forcé « configuré »,
+        # ironclaw n'est jamais élu (ni ciblé, ni via la chaîne).
+        routing_events.declare(bridge.db, 'ironclaw', 'free')
+        seed_price(bridge.db, 'ironclaw', 'ironclaw-model', 0.001)
+        forced = lambda b: ['codex', 'ironclaw', 'foundation-models']
+        with patch.object(expert_router, '_configured_backends', side_effect=forced):
+            self.assertIsNone(expert_router.substitute_for_target(bridge, 'foundation-models'))
+            self.assertIsNone(expert_router.chain_candidates(bridge, ['ironclaw'], exclude='codex'))
+            listed = expert_router.eligible_backends(bridge, 'codex', explicit=False)
+        iron = next(row for row in listed if row['backend'] == 'ironclaw')
+        self.assertTrue(iron['explicit_ok'])
+        self.assertEqual(iron['safety'], 'abliterated')
+        self.assertEqual(iron['auto_excluded_reason'], 'veto:never_auto')
+        # Toute ligne explicit_ok d'ironclaw porte la mention, sans exception.
+        for row in listed:
+            if row['backend'] == 'ironclaw' and row['explicit_ok']:
+                self.assertEqual(row['safety'], 'abliterated')
+        backends = {row['id']: row for row in bridge.call('reprise_backends', {})['backends']}
+        self.assertEqual(backends['ironclaw']['safety'], 'abliterated')
+        self.assertIs(backends['ironclaw']['auto_route'], False)
+        experts = {row['id']: row for row in bridge.call('reprise_experts_list', {})['backends']}
+        self.assertEqual(experts['ironclaw']['safety'], 'abliterated')
+        self.assertEqual(experts['codex']['safety'], 'standard')
+
+    def test_manifest_gate_refusal_has_no_eligible_list(self):
+        document = json.loads(json.dumps(MANIFEST))
+        document['backends']['metaai']['enabled'] = False
+        self.manifest.write_text(json.dumps(document), encoding='utf-8')
+        bridge = self.bridge(True)
+        result = self.delegate(bridge, backend='metaai')
+        self.assertIn('désactivé', result['reason'])
+        self.assertNotIn('eligible_backends', result)
+
+
+if __name__ == '__main__':
+    unittest.main()
