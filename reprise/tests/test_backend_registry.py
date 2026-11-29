@@ -11,14 +11,15 @@ import routing_events
 
 
 class RegistryInvariants(unittest.TestCase):
-    def test_every_backend_declares_the_five_fields(self):
+    def test_every_backend_declares_every_field(self):
+        # #292 : chaque entrée déclare tous les champs du registre, sans défaut.
         for name, item in registry.BACKENDS.items():
-            self.assertEqual(set(item), {'billing', 'modes', 'workspace_write',
-                                         'consent', 'memory_snapshot'}, name)
+            self.assertEqual(set(item), set(registry.FIELDS), name)
             self.assertIn(item['billing'], registry.BILLING_CLASSES, name)
             self.assertIsInstance(item['modes'], tuple, name)
             self.assertTrue(all(mode in ('expertise', 'implementation') for mode in item['modes']), name)
-            for flag in ('workspace_write', 'consent', 'memory_snapshot'):
+            for flag in ('workspace_write_default', 'write_capable', 'consent', 'memory_snapshot',
+                         'handler', 'auto_route', 'async_result'):
                 self.assertIsInstance(item[flag], bool, name)
 
     def test_codex_is_never_free_by_default(self):
@@ -34,14 +35,15 @@ class RegistryInvariants(unittest.TestCase):
         self.assertIsNone(registry.entry(None))
         self.assertEqual(registry.billing(None), 'unknown')
 
-    def test_local_billing_matches_legacy_content(self):
-        # Contenu identique à l'ancien dictionnaire codé en dur : dérivation
-        # sans changement de comportement.
+    def test_declared_billing_content_issue_292(self):
+        # #292 : toutes les facturations déclarées (hors unknown) ; ironclaw
+        # corrigé en paid, claude-desktop included, metaai free.
         self.assertEqual(registry.LOCAL_BILLING,
-                         {'foundation-models': 'free', 'ironclaw': 'free',
-                          'chatgpt': 'free', 'asi1': 'free', 'asi1-mini': 'free'})
+                         {'foundation-models': 'free', 'ironclaw': 'paid',
+                          'chatgpt': 'free', 'asi1': 'free', 'asi1-mini': 'free',
+                          'claude-desktop': 'included', 'metaai': 'free'})
         self.assertEqual({name for name, item in registry.BACKENDS.items()
-                          if item['billing'] == 'free'}, set(registry.LOCAL_BILLING))
+                          if item['billing'] != 'unknown'}, set(registry.LOCAL_BILLING))
 
     def test_jalon_one_is_expertise_only(self):
         # Décision Q2 : expertise seule au jalon 1 du pilote Apple.
@@ -50,7 +52,7 @@ class RegistryInvariants(unittest.TestCase):
     def test_workspace_write_denied_by_default_everywhere(self):
         # Défaut fermé : le grant #104 sera posé au lot A, jamais déduit.
         for name, item in registry.BACKENDS.items():
-            self.assertFalse(item['workspace_write'], name)
+            self.assertFalse(item['workspace_write_default'], name)
 
 
 class ConsentGuard(unittest.TestCase):
@@ -116,12 +118,12 @@ class RoutingDerivation(unittest.TestCase):
     def test_routing_events_derives_local_billing_from_registry(self):
         self.assertEqual(routing_events.LOCAL_BILLING, registry.LOCAL_BILLING)
 
-    def test_seed_local_declares_free_channels_only(self):
+    def test_seed_local_declares_registry_billing(self):
         db = sqlite3.connect(':memory:')
         routing_events.setup(db)
         routing_events.seed_local(db)
         rows = dict(db.execute('SELECT channel, billing_class FROM route_admissibility'))
-        self.assertEqual(rows, {name: 'free' for name in registry.LOCAL_BILLING})
+        self.assertEqual(rows, dict(registry.DECLARED_BILLING))
         self.assertNotIn('codex', rows)
         db.close()
 

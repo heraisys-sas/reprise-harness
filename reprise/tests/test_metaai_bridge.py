@@ -86,7 +86,12 @@ class MetaaiBridgeTests(RequestCalls, unittest.TestCase):
         self.wire(self.values())
         result = self.call('reprise_delegate', {'question': 'Revue du module X', 'kind': 'review',
                                                 'backend': 'metaai'})
-        self.assertEqual(result['status'], 'finished')
+        # #288 : admission asynchrone → status 'admitted' + next_call explicite.
+        self.assertEqual(result['status'], 'admitted')
+        self.assertEqual(result['next_call'], {'tool': 'wait_result',
+                                               'request_key': result['request_key']})
+        receipt = self.bridge.requests.lookup({'request_key': result['request_key']})
+        self.assertEqual(receipt['state'], 'recorded')
         self.assertIsNone(result['response'])
         self.assertTrue(result['admission_only'])
         self.assertEqual(result['dispatch'], 'files_inbox')
@@ -220,7 +225,7 @@ class MetaaiBridgeTests(RequestCalls, unittest.TestCase):
         self.rebuild(self.bridge_values())
         result = self.call('reprise_delegate', {'question': 'Revue du lot A', 'kind': 'review',
                                                 'backend': 'metaai'})
-        self.assertEqual(result['status'], 'finished')
+        self.assertEqual(result['status'], 'admitted')
         self.assertEqual(result['dispatch'], 'files_inbox')
         inbox_file = Path(result['inbox_file'])
         self.assertTrue(inbox_file.is_file())
@@ -238,7 +243,7 @@ class MetaaiBridgeTests(RequestCalls, unittest.TestCase):
         self.rebuild(self.bridge_values())
         result = self.call('reprise_delegate', {'question': 'Revue', 'kind': 'review',
                                                 'backend': 'metaai', 'wait_seconds': 30})
-        self.assertEqual(result['status'], 'finished')
+        self.assertEqual(result['status'], 'admitted')
         for extra in ({'execution_seconds': 10}, {'inactivity_seconds': 10}):
             with self.subTest(extra=extra), self.assertRaisesRegex(ValueError, r'Only wait_seconds applies to the metaai backend|Budget not supported for backend metaai'):
                 self.call('reprise_delegate', {'question': 'Revue', 'kind': 'review', 'backend': 'metaai',

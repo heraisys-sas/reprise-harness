@@ -201,7 +201,12 @@ CHANNEL_MODEL_MAP = {
               'openai_gpt-6.1-terra', 'gpt-6-1-terra'),
     'claude-code': ('anthropic_claude-opus-5', 'claude-opus-5',
                     'anthropic_claude-opus-4.8'),
-    'claude-desktop': ('anthropic_claude-opus-5', 'claude-opus-5'),
+    # claude-desktop (#292) : AUCUN prix externe. Il est inclus dans
+    # l'abonnement Claude (facturation déclarée « included » au registre) ; le
+    # prix API d'Opus ne reflète pas son coût et le présentait comme une route
+    # tarifée à l'API. Retiré : un prix absent ne vaut jamais zéro, la route
+    # n'est simplement pas classée par prix.
+    'claude-desktop': (),
     'foundation-models': (),  # local : aucune donnée externe pertinente
     'ironclaw': (),
     'super-decider': (),      # classifieur interne : pas de classement public
@@ -492,11 +497,12 @@ def route_choice(db, channels, automatic=True, task_class=None):
     if task_class is not None and task_class not in TASK_CLASSES:
         raise ValueError(f'Classe de tâche inconnue : {task_class!r}')
     import routing_events
+    import backend_registry
     admissible = [ch for ch in channels if routing_events.admissible(db, ch, automatic)[0]]
     if automatic:
-        # Défense en profondeur : ironclaw jamais élu en auto (les portes du
-        # manifeste restent l'application primaire du contrat).
-        admissible = [ch for ch in admissible if ch != 'ironclaw']
+        # Défense en profondeur : jamais élu en auto (registre, auto_route —
+        # ironclaw) ; les portes du manifeste restent l'application primaire.
+        admissible = [ch for ch in admissible if ch not in backend_registry.NEVER_AUTO_BACKENDS]
         if task_class is not None:
             # Un canal vetôé (disponibilité) disparaît des candidats d'une
             # classe explicite — filtré avant route_metrics (économie de calcul).
@@ -508,7 +514,8 @@ def route_choice(db, channels, automatic=True, task_class=None):
         # rendrait la priorité morte). Hors ironclaw (contractuel) ; en auto,
         # les vetos ont déjà retiré les canaux indisponibles de admissible.
         for ch in admissible:
-            if ch != 'ironclaw' and routing_events.admissible(db, ch, True)[1] == 'free':
+            if (ch not in backend_registry.NEVER_AUTO_BACKENDS
+                    and routing_events.admissible(db, ch, True)[1] == 'free'):
                 return ch
     scored = []
     for ch, m in measured:

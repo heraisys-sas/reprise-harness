@@ -19,10 +19,15 @@ manifeste) restent des refus définitifs — jamais substitués.
 
 Zéro dépendance : stdlib uniquement.
 """
+import backend_registry
+
 TRIGGER_STATUSES = ('quota_blocked', 'billing_unverified', 'engine_unavailable')
-# Exclusion contractuelle : ironclaw = payant/never auto, même si
-# routing_events.LOCAL_BILLING le marque 'free'.
-NEVER_AUTO_BACKENDS = ('ironclaw',)
+# Exclusion contractuelle (#292 : dérivée du registre, champ auto_route) :
+# ironclaw = payant, jamais élu automatiquement.
+NEVER_AUTO_BACKENDS = backend_registry.NEVER_AUTO_BACKENDS
+# Canaux à retour asynchrone (admission puis wait_result) : signalés dans
+# eligible_backends, jamais dispatchés automatiquement (#288).
+ASYNC_RESULT_BACKENDS = backend_registry.ASYNC_RESULT_BACKENDS
 
 
 def _manifest_gate_refusal(result):
@@ -77,10 +82,12 @@ def _manifest_admits(bridge, backend):
 
 def _exclude(bridge, requested_backend, configured, exclude=None):
     """Filtre les candidats : cible défaillante, ironclaw (contractuel),
-    backend désactivé dans le manifeste courant."""
+    canal asynchrone, backend désactivé dans le manifeste courant."""
     candidates = []
     for backend in configured:
         if backend in (requested_backend, exclude) or backend in NEVER_AUTO_BACKENDS:
+            continue
+        if backend in ASYNC_RESULT_BACKENDS:
             continue
         if not _manifest_admits(bridge, backend):
             continue
@@ -115,7 +122,7 @@ def chain_candidates(bridge, chain, exclude=None):
     import routing_events
     configured = set(_configured_backends(bridge))
     for backend in chain or []:
-        if backend in NEVER_AUTO_BACKENDS or backend == exclude:
+        if backend in NEVER_AUTO_BACKENDS or backend in ASYNC_RESULT_BACKENDS or backend == exclude:
             continue
         if backend not in configured or not _manifest_admits(bridge, backend):
             continue
@@ -126,6 +133,52 @@ def chain_candidates(bridge, chain, exclude=None):
             continue  # refus-recent / quota-perime : même filtre que route_choice
         return backend
     return None
+
+
+def eligible_backends(bridge, failed, explicit=True):
+    """Backends éligibles signalés dans un refus déclencheur (#288 point 1).
+
+    Fonction pure : lectures seules (admissibilité, vetos, métriques), aucun
+    dispatch, aucun _call, aucune écriture. Par backend configuré sur ce pont
+    (hors cible défaillante et hors backend désactivé dans le manifeste — les
+    portes manifeste ne sont jamais proposées) :
+    - billing : classe mesurée par admissible(automatic=False) ;
+    - explicit_ok : un appel explicite nommant ce backend serait admis ;
+    - auto_excluded_reason : None si le backend serait élu par le même
+      chemin automatique, sinon la première raison, dans l'ordre déterministe
+      async_channel → veto:never_auto → billing_unknown → veto:<raison> →
+      no_external_price (cible explicite : route_choice exige un prix) /
+      not_in_default_chain (sans cible : chain_candidates suit la chaîne).
+    Un prix absent ne vaut jamais zéro."""
+    import external_rankings
+    import routing_events
+    chain = list(getattr(bridge, 'default_chain', None) or [])
+    listed = []
+    for backend in _configured_backends(bridge):
+        if backend == failed or not _manifest_admits(bridge, backend):
+            continue
+        allowed, billing = routing_events.admissible(bridge.db, backend, False)
+        reason = None
+        if backend in ASYNC_RESULT_BACKENDS:
+            reason = 'async_channel'
+        elif backend in NEVER_AUTO_BACKENDS:
+            reason = 'veto:never_auto'
+        elif billing == 'unknown':
+            reason = 'billing_unknown'
+        else:
+            vetoed = [item for item in routing_events.vetos(bridge.db, backend) if item != 'unknown']
+            if vetoed:
+                reason = 'veto:' + vetoed[0]
+            elif explicit and external_rankings.route_metrics(bridge.db, backend)['price_per_mtok'] is None:
+                reason = 'no_external_price'
+            elif not explicit and backend not in chain:
+                reason = 'not_in_default_chain'
+        listed.append({'backend': backend, 'billing': billing, 'explicit_ok': bool(allowed),
+                       'auto_excluded_reason': reason,
+                       # Profil déclaré (registre) : un appel explicite d'un
+                       # backend abliteré (ironclaw) en est toujours averti.
+                       'safety': backend_registry.safety(backend)})
+    return listed
 
 
 def is_trigger(result):

@@ -29,8 +29,8 @@ BILLING_CLASSES = ('free', 'included', 'paid', 'unknown')
 # Valeurs codées pour les routes certaines déclarées par l'opérateur
 # (édition directe ou lot dédié) ; tout le reste = unknown.
 # Pré-lot A0 : dérivé du registre unique des backends (backend_registry) —
-# une seule source de vérité ; contenu identique à l'ancien dictionnaire
-# codé en dur. « codex » n'y figure pas : facturation unknown tant que
+# une seule source de vérité. #292 : toutes les facturations déclarées
+# (free, included, paid), plus seulement free. « codex » n'y figure pas : facturation unknown tant que
 # populate_from_quota n'a pas observé d'inclusion (jamais free par défaut).
 # 25/11/2026 (Olivier) : chatgpt reste ouvert et gratuit même quand la jauge
 # codex est épuisée (limites propres au free tier à affiner plus tard) ;
@@ -250,11 +250,62 @@ def populate_from_quota(db, quota_status):
 
 
 def seed_local(db):
-    """Valeurs codées des routes locales certaines (appelé par le pont à l'init)."""
+    """Facturations déclarées par le registre (appelé par le pont à l'init).
+
+    N'insère que les lignes absentes (une observation ou déclaration existante
+    n'est jamais écrasée), puis applique les migrations versionnées du
+    registre pour que les bases existantes reçoivent les corrections (#292)."""
     for channel, billing in LOCAL_BILLING.items():
         row = db.execute('SELECT 1 FROM route_admissibility WHERE channel=?', (channel,)).fetchone()
         if not row:
             declare(db, channel, billing, identity_status='known')
+    migrate_declared_billing(db)
+
+
+def _billing_migration_key(version):
+    return f'registry_billing_migration_v{int(version)}'
+
+
+def migrate_declared_billing(db):
+    """Migrations de facturation du registre (backend_registry.BILLING_MIGRATIONS).
+
+    Versionnée (marqueur routing_meta par version, user_version intact car
+    partagé avec external_rankings), idempotente (une version marquée n'est
+    jamais rejouée) et non destructive : seule une ligne portant exactement
+    l'ancienne valeur seedée change ; une ligne absente reçoit la nouvelle
+    valeur ; toute autre valeur (déclaration opérateur, observation) est
+    conservée. Mise à jour et marqueur sont commités ensemble. Retourne les
+    compteurs des versions appliquées par cet appel."""
+    applied = {}
+    versions = sorted({item[0] for item in backend_registry.BILLING_MIGRATIONS})
+    for version in versions:
+        key = _billing_migration_key(version)
+        if _meta_value(db, key) is not None:
+            continue
+        counts = {'updated': 0, 'inserted': 0, 'kept': 0}
+        with db:
+            for item_version, channel, old, new in backend_registry.BILLING_MIGRATIONS:
+                if item_version != version:
+                    continue
+                if old not in BILLING_CLASSES or new not in BILLING_CLASSES:
+                    raise ValueError('Invalid registry billing migration')
+                row = db.execute('SELECT billing_class FROM route_admissibility WHERE channel=?',
+                                 (channel,)).fetchone()
+                if row is None:
+                    db.execute('INSERT INTO route_admissibility VALUES (?,?,?,?,?,?)',
+                               (channel, None, None, new, 'known', time.time()))
+                    counts['inserted'] += 1
+                elif row[0] == old:
+                    db.execute('UPDATE route_admissibility SET billing_class=?, updated_at=? '
+                               'WHERE channel=? AND billing_class=?',
+                               (new, time.time(), channel, old))
+                    counts['updated'] += 1
+                else:
+                    counts['kept'] += 1
+            db.execute('INSERT OR IGNORE INTO routing_meta(key,value) VALUES (?,?)',
+                       (key, json.dumps(counts, sort_keys=True, separators=(',', ':'))))
+        applied[version] = counts
+    return applied
 
 
 def retention_days(db):
