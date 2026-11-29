@@ -20,16 +20,23 @@ réelles ou simulées avec preuve), **partiel** (une partie livrée, le reste tr
 | [ORCHESTRATOR-MEMORY-CONTRACT](ORCHESTRATOR-MEMORY-CONTRACT.md) | Mémoire et checkpoints orchestrateur, scoping par work | Livré (scoping récent) ; migration en cours |
 | [CODEX-EXECUTION-CONTRACT](CODEX-EXECUTION-CONTRACT.md) | Mode implementation Codex (grant par projet) | Livré (canal) ; validation réelle restante |
 | [COORDINATOR-JOBS-CONTRACT](COORDINATOR-JOBS-CONTRACT.md) | Jobs du coordinateur | Livré |
-| [HANDOFF-CONTRACT](HANDOFF-CONTRACT.md) | Passation inter-harness | Convention livrée ; réservation atomique à venir |
+| [HANDOFF-CONTRACT](HANDOFF-CONTRACT.md) | Passation inter-harness | Convention livrée ; socle de réservation #299, passation automatique à venir (#48) |
 | [CLARIFICATION-CONTRACT](CLARIFICATION-CONTRACT.md) | Clarifications de mission | Partiel (pilot local ; inter-harness à venir) |
 | [APPLE-PILOT-CONTRACT](APPLE-PILOT-CONTRACT.md) | Pilote conversationnel Apple | Prototype expérimental |
 | [ASI1-ORCHESTRATION-CONTRACT](ASI1-ORCHESTRATION-CONTRACT.md) | Effort raisonnement asi1 orchestré | Livré |
 | [LOCAL-EXECUTION-CONTRACT](LOCAL-EXECUTION-CONTRACT.md) | Courtier Git/GitHub | Cible (évaluateur prototype) |
 | [PROCESS-SUPERVISION-DESIGN](PROCESS-SUPERVISION-DESIGN.md) | Supervision des processus (registre PID, relance) | Cible non implémentée (issues #25-#28) |
 | [QUICK-ENTRY-CONTRACT](QUICK-ENTRY-CONTRACT.md) | Contrat Quick Entry natif (QTi) — déclenchement Desktop patché | Livré (patch #124) |
+| [DELEGATION-CHANNELS](DELEGATION-CHANNELS.md) | Canaux de délégation et faits établis (détail de la table d'AGENTS.md) | Référence courante |
+| [APP-CLONES-CONTRACT](APP-CLONES-CONTRACT.md) | Clones d'app à identité propre (ReChatGPT, ReClaude) | Référence courante |
+| [APPROVALS-CONTRACT](APPROVALS-CONTRACT.md) | Approbations Codex déléguées (#117) | Référence courante |
+| [CODEX-SESSION-OWNERSHIP](CODEX-SESSION-OWNERSHIP.md) | Propriétaires des sessions Codex (#170) | Partiel (inventaire livré) |
+| [ROUTEUR-DELEGATION-CONTRACT](ROUTEUR-DELEGATION-CONTRACT.md) | Routeur : vetos, seuils, `quality_index` | Livré (lot ①) |
+| [E4-TASK-CONTRACT](E4-TASK-CONTRACT.md) | Contrat de tâche E4 et gardes | Cible (spécification) |
+| [E4-O1-COMPETENCE-CONTRACT](E4-O1-COMPETENCE-CONTRACT.md) | Profil de compétence O1 | Partiel (modules non branchés) |
 
 Procédure pour les agents disposant de droits locaux : [QUOTA-LOCAL-ACCEPTANCE](../runbooks/QUOTA-LOCAL-ACCEPTANCE.md) (tests, preuves, commits et passation).
 
 Autres familles de documentation : [intégrations par canal](../integrations/),
-[runbooks d'opération](../runbooks/), [gabarits](../templates/),
+[runbooks d'opération](../runbooks/), [gabarits](../templates/), [conception](../design/),
 [maquette interface : suivi #118](https://github.com/heraisys-sas/reprise-harness/issues/118).

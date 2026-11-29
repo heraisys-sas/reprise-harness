@@ -24,8 +24,8 @@ Un **seul connecteur actif côté Claude** depuis #124 : le dispatch natif QTi p
 
 ## Faits techniques établis
 
-- Le serveur Quick Apply **démarre SANS Claude Desktop** (il bind son socket seul) → pas de blocage d'ordre ; les soumissions sont livrées quand Desktop est prêt.
+- Le daemon Quick Apply (`claude-desktopd`) **démarre SANS Claude Desktop** (il bind son socket seul) → pas de blocage d'ordre ; les soumissions sont livrées quand Desktop est prêt.
 - Un **socket orphelin** (fichier présent, connexion refusée) = `stopped`, pas `running`. Vérifier par `connect()`.
-- `native-install` ne relance l'app **qu'avec `--open`** (compiler ne perturbe pas la session).
-- Les timestamps de l'UI sont en **heure locale 24h** (helpers `localTime`/`localDateTime` dans `Dashboard.swift`).
+- `reprise/native-install` ne relance l'app **qu'avec `--open`** (compiler ne perturbe pas la session).
+- Les timestamps de l'UI sont en **heure locale 24h** (helpers `localTime`/`localDateTime` dans `reprise/swift/Dashboard.swift`).
 - `runtime.terminate()` doit être résilient (un `killpg` refusé ne doit pas écraser le retour de l'appelant) — corrigé, source du bug des quotas manquants.

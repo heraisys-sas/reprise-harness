@@ -1,6 +1,6 @@
 # Architecture de Reprise — état actuel
 
-Référence de l'architecture **livrée**, établie depuis le code de `dev` (`017a7f8`, 28/11/2026) pour #289. La cible multi-harness et ses réserves restent dans [HARNESS-SUPERVISION-ARCHITECTURE](HARNESS-SUPERVISION-ARCHITECTURE.md) ; ce document décrit ce qui existe, ses frontières et ses écarts connus. Il remplace l'ancienne critique d'architecture Astra (retirée de l'arbre le 04/11 ; recommandation A+B conservée ci-dessous).
+Référence de l'architecture **livrée**, établie depuis le code de `dev` (`017a7f8`, 28/11/2026) pour #289, recalée sur `fbf0460` (29/11 : #292, #299). La cible multi-harness et ses réserves restent dans [HARNESS-SUPERVISION-ARCHITECTURE](HARNESS-SUPERVISION-ARCHITECTURE.md) ; ce document décrit ce qui existe, ses frontières et ses écarts connus. Il remplace l'ancienne critique d'architecture Astra (retirée de l'arbre le 04/11 ; recommandation A+B conservée ci-dessous).
 
 ## En une phrase
 
@@ -21,6 +21,7 @@ Reprise est une application macOS qui **observe** les sessions d'agents (Codex, 
 | `metaaid` | Pont fichiers Meta AI (inbox/outbox JSON) et injection UI | `metaaid.py`, `metaai_taskstore.py`, `metaai_ui_dispatch.py`, `metaai_mcp_server.py` | LaunchAgent `app.reprise.metaaid`, `connections/metaai.json` |
 | Experts locaux et distants | Foundation Models (local), Claude Code (CLI), IronClaw (SSH, payant, jamais automatique) | `apple_expert.py`, `claude_expert.py`, `ironclaw*.py` | appel explicite |
 | Mémoire projet | Mémoire locale chiffrée, opt-in, sans inférence | `orchestrator_memory*.py`, `reprise_memory_mcp.py` | stdio `reprise-memory` |
+| Service gh et travail sur issue | Accès GitHub audité par acteur (`OP_PATHS`, #306) ; `reprise_issue_take`/`save`/`finish` (#299) | `reprise_gh*.py`, `reprise_issue_*.py`, `perimetre_guard.py` | stdio `reprise_gh_mcp.py` ; CLI `reprise gh`, `reprise work gc` |
 | Registre projets | UUID de projet ↔ workspaces de harness | `project_registry.py` | CLI `reprise project-list` / `project-create` / `project-associate` |
 | Mises à jour gérées | Bundle relocalisable, releases d'intégration, plan/apply/verify | `managed_update.py`, `package_helpers.py`, `harness_integration.py`, `claude_integration.py`, `codex_config_update.py` | `~/Library/Application Support/Reprise/integration-releases/<sha256>` |
 
@@ -48,10 +49,10 @@ Invariants (détail : [DELEGATION-PERSISTENCE](DELEGATION-PERSISTENCE.md)) :
 | Source | Ce qu'elle déclare |
 |---|---|
 | `reprise/experts-manifest.json` (obligatoire depuis #276) | backends activés, capacité, reprise de session, `default_chain`, `automatic_fallback` |
-| `backend_registry.py` | facturation déclarée, modes, consentement, snapshot mémoire (coordinateur) |
-| `expert_mcp.py` | handlers (`EXPERTS_HANDLED_BACKENDS`), budgets admis (`BACKEND_BUDGETS`, #279), capacité d'écriture |
+| `backend_registry.py` (source unique depuis #292) | facturation déclarée, modes, handler, session, écriture, consentement, snapshot mémoire |
+| `expert_mcp.py` | `EXPERTS_HANDLED_BACKENDS` et `WORKSPACE_WRITE_BACKENDS` dérivés du registre ; budgets admis (`BACKEND_BUDGETS`, #279) |
 
-Ces sources divergent (metaai et claude-desktop sans facturation déclarée ; asi1 sans handler) : unification proposée dans #292.
+Registre unifié par #292 (`31b6d58`) : metaai `free`, claude-desktop `included`, ironclaw `paid` (jamais automatique) ; cohérence vérifiée par `test_backend_registry_consistency.py`.
 
 ## État durable
 
@@ -67,14 +68,13 @@ Tout l'état vit sous `~/Library/Application Support/Reprise/` (jamais dans le d
 
 ## Modules livrés mais non branchés
 
-`reprise_gh.py` (#270, correctif #291), `perimetre_guard.py` et `evidence_citations.py` (#268), `competence_{types,stats,rank}.py` (O1) existent avec leurs tests mais ne sont ni appelés, ni empaquetés, ni exposés (revue #290).
+`evidence_citations.py` (#268) et `competence_{types,stats,rank}.py` (O1) existent avec leurs tests mais ne sont ni appelés, ni empaquetés, ni exposés (revue #290). `reprise_gh.py` (#270) et `perimetre_guard.py` sont désormais empaquetés et branchés (service gh, #299).
 
 ## Écarts connus
 
 | Écart | Suivi |
 |---|---|
 | Substitution automatique sans candidat (prix externe exigé, facturation metaai inconnue) | #288 |
-| Capture ChatGPT incomplète (écho du prompt) | #288, #280 |
-| Registres de backends multiples | #292 |
+| Capture ChatGPT incomplète (écho du prompt) | #288 (#280 fermé) |
 | Identifiants hérités `local.agent-resume` | ROADMAP, #289 (lot séparé) |
 | Matrice multi-harness et service unifié de réception | [HARNESS-SUPERVISION-ARCHITECTURE](HARNESS-SUPERVISION-ARCHITECTURE.md) |

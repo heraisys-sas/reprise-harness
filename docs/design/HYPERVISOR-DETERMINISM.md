@@ -18,7 +18,7 @@ Machine d'états de continuation multi-harness (#10) ; report sur erreur tempora
 1. `scheduler.confirmed` écarte les interruptions de plus de 24 h ; le contrat quota exige qu'une échéance dépassée reste due.
 2. Failover par nouvelle clé `retry_of` absent du code (la substitution sert le même appel).
 3. Budgets de tentatives incohérents : 8 essais, « deux échecs comparables », `max_cycles` 3.
-4. `ARCHITECTURE.md` périmé (modules « non branchés » désormais branchés ; #292 fermé).
+4. `ARCHITECTURE.md` périmé (modules « non branchés » désormais branchés ; #292 fermé) — recalé le 29/11 (revue documentaire).
 
 ## 4. Cibles souhaitées (proposition)
 | # | Fonction déterministe | Décide / fait | Rôle servi | Reste au modèle |
