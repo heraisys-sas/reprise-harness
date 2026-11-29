@@ -1,0 +1,91 @@
+"""Verification des patchs rendus par un expert sans acces au depot (#303).
+
+Verdict seul, jamais d'application : le diff extrait de la reponse passe par
+`git apply --check --cached` contre un index temporaire charge a la baseline
+(copie propre hors du workspace : ni fichier de travail, ni index du depot,
+ni worktree enregistre). Git passe par reprise_issue_take.run_git, avec
+fsmonitor et hooks desactives et sans configuration systeme.
+"""
+import os
+import re
+import tempfile
+
+MAX_PATCH_CHARS = 1_000_000
+_START = re.compile(r'^(?:diff --git |--- (?:a/|/dev/null))', re.M)
+_FENCE = re.compile(r'^```[ \t]*(?:diff|patch|udiff)?[ \t]*\n(.*?)^```', re.M | re.S)
+_MALFORMED = ('no valid patches in input', 'corrupt patch', 'patch fragment without header',
+              'unrecognized input', 'patch with only garbage')
+
+
+def response_text(value, depth=0):
+    """Texte d'une reponse (chaine, ou chaines d'un dict/liste de resultat), borne."""
+    if isinstance(value, str):
+        return value
+    if depth > 3:
+        return ''
+    if isinstance(value, dict):
+        value = list(value.values())
+    if isinstance(value, (list, tuple)):
+        return '\n'.join(filter(None, (response_text(item, depth + 1) for item in value)))[:MAX_PATCH_CHARS]
+    return ''
+
+
+def extract_diff(text):
+    """Diff unifie d'une reponse (bloc ```diff ou texte a partir de l'en-tete) ; None sans en-tete."""
+    if not isinstance(text, str) or not _START.search(text):
+        return None
+    for block in _FENCE.findall(text):
+        if _START.search(block):
+            return block
+    return text[_START.search(text).start():]
+
+
+def _git(root, args, env=None, input_text=None):
+    import reprise_issue_take as take  # import tardif : module lourd (gh, perimetre)
+    return take.run_git(root, take.GIT_SAFE + tuple(args),
+                        env=dict(env or {}, GIT_CONFIG_NOSYSTEM='1', GIT_OPTIONAL_LOCKS='0'),
+                        input_text=input_text)
+
+
+def head(root):
+    """SHA de HEAD du projet (baseline d'admission) ; None hors depot git ou en cas d'echec."""
+    try:
+        code, out, _ = _git(str(root), ('rev-parse', '--verify', '--quiet', 'HEAD^{commit}'))
+    except Exception:
+        return None
+    sha = out.strip()
+    return sha if code == 0 and re.fullmatch(r'[0-9a-f]{40,64}', sha) else None
+
+
+def check(root, text, baseline=None):
+    """{'patch_check': applies|conflicts|not_a_patch|unavailable, 'baseline', 'applied': False, 'error'?}
+    ou None si la reponse ne contient aucun en-tete de diff."""
+    diff = extract_diff(text)
+    if diff is None:
+        return None
+    verdict = {'baseline': baseline, 'baseline_source': 'admission' if baseline else 'head_at_check',
+               'applied': False}
+    if len(diff) > MAX_PATCH_CHARS:
+        return dict(verdict, patch_check='unavailable', error='patch exceeds size limit')
+    if not diff.endswith('\n'):
+        diff += '\n'
+    try:
+        code, out, _ = _git(str(root), ('rev-parse', '--show-toplevel'))
+        top = out.strip()
+        commit = baseline or head(root)
+        if code != 0 or not top or not commit:
+            return dict(verdict, patch_check='unavailable', error='project is not a git repository')
+        verdict['baseline'] = commit
+        with tempfile.TemporaryDirectory(prefix='reprise-patch-check-') as scratch:
+            env = {'GIT_INDEX_FILE': os.path.join(scratch, 'index')}
+            code, _, _ = _git(top, ('read-tree', commit + '^{tree}'), env=env)
+            if code != 0:
+                return dict(verdict, patch_check='unavailable', error='baseline not found in repository')
+            code, _, err = _git(top, ('apply', '--check', '--cached', '-'), env=env, input_text=diff)
+    except Exception as exc:  # WorktreeTampered, TimeoutExpired, git absent : verdict, pas de crash
+        return dict(verdict, patch_check='unavailable', error=type(exc).__name__)
+    if code == 0:
+        return dict(verdict, patch_check='applies')
+    message = ' '.join((err or '').split())[:300]
+    status = 'not_a_patch' if any(mark in message.lower() for mark in _MALFORMED) else 'conflicts'
+    return dict(verdict, patch_check=status, error=message)

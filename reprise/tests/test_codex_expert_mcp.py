@@ -244,7 +244,9 @@ class BridgeTests(RequestCalls, unittest.TestCase):
         payload = error_payload(ValueError('chatId and filePaths are only valid with backend claude-desktop'))
         self.assertEqual(payload['code'], -32602)
         self.assertEqual(payload['data']['kind'], 'refused')
-        self.assertEqual(payload['message'], 'Request refused or unavailable; no automatic retry.')
+        # Issue #301 : la cause typée figure dans le message de premier niveau.
+        self.assertEqual(payload['message'], 'Request refused or invalid; no automatic retry. '
+                         'Cause: chatId and filePaths are only valid with backend claude-desktop')
         self.assertTrue(payload['data']['error'].startswith('ValueError: '))
         self.assertIn('claude-desktop', payload['data']['error'])
         self.assertLessEqual(len(error_payload(OSError('x' * 500))['data']['error']), 200)

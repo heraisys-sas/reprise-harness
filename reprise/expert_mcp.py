@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import sqlite3
 import sys
@@ -29,6 +30,7 @@ import backend_registry
 import ironclaw
 import reprise_logs
 import reprise_health
+import patch_check
 import shutil
 import mcp_transport
 from mcp_transport import StdioHandler
@@ -56,6 +58,28 @@ class BudgetNotSupported(ValueError):
         super().__init__(
             f'Budget not supported for backend {backend}: {", ".join(self.budgets)}. '
             f'Accepted budgets: {accepted}. Resubmit without them; nothing was admitted.')
+
+
+class ToolNotEnabled(ValueError):
+    """Tool absent from this integration's --tools selection (issue #301)."""
+
+    def __init__(self, tool):
+        self.tool = tool
+        super().__init__(
+            f'Tool {tool} is not exposed by this integration; add it to the integration tool list '
+            '(--tools, integration plan) and reconnect the bridge. Nothing was dispatched.')
+
+
+_PRIVATE_PATH = re.compile(r'(?:~|(?<![\w.])/)[^\s\'"]*')
+
+
+def refusal_cause(exc):
+    """Cause lisible d'un refus pour le message de premier niveau (#301) : texte des seuls
+    ValueError (rédigés par le bridge), chemins masqués, une ligne bornée ; sinon None."""
+    if not isinstance(exc, ValueError):
+        return None
+    cause = _PRIVATE_PATH.sub('<path>', ' '.join(str(exc).split()))[:200]
+    return cause or None
 
 
 class ThreadNotOwned(ValueError):
@@ -96,6 +120,10 @@ def error_payload(exc):
         return {'code': -32602, 'message': str(exc),
                 'data': {'kind': 'continuation_requires_sha256',
                          'reason_code': 'continuation_requires_sha256', 'error': detail}}
+    if isinstance(exc, ToolNotEnabled):
+        return {'code': code, 'message': str(exc),
+                'data': {'kind': 'tool_not_enabled', 'reason_code': 'tool_not_enabled', 'tool': exc.tool,
+                         'action': 'add the tool to the integration tool list (--tools)', 'error': detail}}
     if isinstance(exc, ThreadNotOwned):
         # Issue #100: name the reason and the resume path instead of the generic refusal.
         return {'code': code,
@@ -128,9 +156,10 @@ def error_payload(exc):
         'refused': 'Request refused or invalid; no automatic retry.',
         'storage_error': 'Bridge storage unavailable; no automatic retry.',
     }
-    # Preserve the original top-level message for existing MCP clients; structured
-    # consumers use data.kind / reason_code, humans may inspect human_reason.
-    return {'code': code, 'message': 'Request refused or unavailable; no automatic retry.',
+    # Issue #301 : le message de premier niveau porte la cause (les clients MCP
+    # n'affichent pas toujours data) ; data.kind / reason_code restent inchangés.
+    cause = refusal_cause(exc)
+    return {'code': code, 'message': f'{messages[kind]} Cause: {cause}' if cause else messages[kind],
             'data': {'kind': kind, 'reason_code': 'bridge_busy' if kind == 'busy' else kind,
                      'human_reason': messages[kind], 'error': detail}}
 
@@ -1171,7 +1200,7 @@ class Bridge:
 
     def call(self, name, args):
         if name not in self.allowed_tools:
-            raise ValueError('Tool not enabled for this integration')
+            raise ToolNotEnabled(name)
         if name == 'reprise_quotas':
             if not isinstance(args, dict) or args.keys() - {'engine', 'refresh'} or not isinstance(args.get('refresh', False), bool):
                 raise ValueError('Invalid quota observation arguments')
@@ -1274,6 +1303,7 @@ class Bridge:
                 context = {'scope': self.scope, 'backend': clean.get('backend', 'codex'),
                            'mode': mode, 'file_evidence': before_evidence}
                 self.requests.attach(key, dict(event, owner=self.owner, context=context))
+            baseline = patch_check.head(self.root)  # #303 : baseline d'admission des patchs rendus
             try:
                 result = self._call(name, clean, on_turn=attach)
             finally:
@@ -1302,6 +1332,11 @@ class Bridge:
                 # Backend SERVI (posé par le handler) : une admission d'un
                 # backend atteint par substitution doit aussi être marquée.
                 result = dict(result, admission_only=True)
+            if result.get('admission_only'):
+                # Réponse différée (wait_result / reprise_requests) : la vérification la relira.
+                result = dict(result, patch_baseline=baseline) if baseline else result
+            else:
+                result = self._with_patch_check(result, result.get('response'), baseline)
             result = self.requests.finish(key, result)
             if return_mode == 'receipt':
                 return self._tag(self.requests.lookup({'request_key': key, 'view': 'receipt'}), result)
@@ -1309,9 +1344,16 @@ class Bridge:
         finally:
             self._release_slot(slot)
 
+    def _with_patch_check(self, payload, response, baseline):
+        """#303 : verdict git apply --check d'un diff de la réponse (jamais appliqué) ; sans diff, inchangé."""
+        text = patch_check.response_text(response)
+        if patch_check.extract_diff(text) is None:
+            return payload
+        return dict(payload, patch_check=patch_check.check(self.root, text, baseline))
+
     def wait_result(self, args, cancel=None):
         if 'wait_result' not in self.allowed_tools:
-            raise ValueError('Tool not enabled for this integration')
+            raise ToolNotEnabled('wait_result')
         key = args.get('request_key')
         backend = None
         if key is not None:
@@ -1338,7 +1380,7 @@ class Bridge:
         cancel = cancel if cancel is not None else threading.Event()
         # Lecture hors thread principal : même motif que _ledger_backend,
         # connexion mode=ro courte au lieu du db partagé (check_same_thread).
-        task_id = None
+        task_id = baseline = None
         try:
             db = sqlite3.connect(Path(self.db_path).as_uri() + '?mode=ro', timeout=0,
                                  isolation_level=None, uri=True)
@@ -1350,8 +1392,9 @@ class Bridge:
                                  (str(self.root), key)).fetchone()
                 if row and row[0]:
                     try:
-                        task_id = (json.loads(row[0]) or {}).get('task_id')
-                    except ValueError:
+                        admission = json.loads(row[0]) or {}
+                        task_id, baseline = admission.get('task_id'), admission.get('patch_baseline')
+                    except (ValueError, AttributeError):
                         task_id = None
             except sqlite3.Error:
                 task_id = None
@@ -1377,9 +1420,10 @@ class Bridge:
                 except ValueError:
                     result = {'raw': task.get('result')}
                 digest = hashlib.sha256(json.dumps(result, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-                return wait_status(key, 'finished', backend='metaai', state='recorded',
-                                   result_sha256=digest, task_id=task_id,
-                                   task_status=task['status'], result=result)
+                return self._with_patch_check(
+                    wait_status(key, 'finished', backend='metaai', state='recorded',
+                                result_sha256=digest, task_id=task_id,
+                                task_status=task['status'], result=result), result, baseline)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return wait_status(key, 'timeout', backend='metaai', state='pending',
@@ -1421,6 +1465,8 @@ class Bridge:
         extra = {'backend': backend, 'source': source,
                  'delegation_receipt': provenance, 'completed': True,
                  'next_action': 'get_result'}
+        if view in ('full', 'receipt'):
+            extra = self._with_patch_check(extra, snapshot['result'].get('answer'), previous.get('patch_baseline'))
         if view == 'full':
             return dict(snapshot, **extra, response=snapshot['result']['answer'],
                         delegation_admission=historic)
@@ -2220,7 +2266,7 @@ class ExpertStdioHandler(StdioHandler):
             raise ValueError('Object params required')
         if message.get('method') == 'tools/call' and params.get('name') == 'wait_result':
             if 'wait_result' not in self.bridge.allowed_tools:
-                raise ValueError('Tool not enabled for this integration')
+                raise ToolNotEnabled('wait_result')
             arguments = params.get('arguments', {})
             request_key, _ = wait_arguments(arguments)
             if len(json.dumps(ident, ensure_ascii=False)) > 256:

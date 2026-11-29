@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
-from expert_mcp import error_payload
+from expert_mcp import ToolNotEnabled, error_payload
 from delegation_store import Store
 
 
@@ -28,9 +28,50 @@ class RefusalKindTests(unittest.TestCase):
         self.assertEqual(error_payload(sqlite3.DatabaseError('malformed'))['data']['kind'], 'storage_error')
         self.assertEqual(error_payload(OSError('disk full'))['data']['kind'], 'storage_error')
 
-    def test_message_unchanged(self):
-        for exc in (ValueError('x'), sqlite3.OperationalError('database is locked'), OSError('y')):
-            self.assertEqual(error_payload(exc)['message'], 'Request refused or unavailable; no automatic retry.')
+    def test_message_names_cause_issue_301(self):
+        # Remplace l'ancien message constant : la cause typée est au premier niveau.
+        payload = error_payload(ValueError('Persist a nonempty consumer_id'))
+        self.assertEqual(payload['message'], 'Request refused or invalid; no automatic retry. '
+                                             'Cause: Persist a nonempty consumer_id')
+        self.assertEqual((payload['code'], payload['data']['kind'], payload['data']['reason_code']),
+                         (-32602, 'refused', 'refused'))
+
+    def test_kinds_and_codes_unchanged_issue_301(self):
+        cases = {sqlite3.OperationalError('database is locked'): ('busy', 'bridge_busy', -32000),
+                 sqlite3.DatabaseError('malformed'): ('storage_error', 'storage_error', -32602),
+                 OSError('disk full'): ('storage_error', 'storage_error', -32602),
+                 ValueError('x'): ('refused', 'refused', -32602)}
+        for exc, expected in cases.items():
+            payload = error_payload(exc)
+            self.assertEqual((payload['data']['kind'], payload['data']['reason_code'], payload['code']), expected)
+
+    def test_tool_not_enabled_names_tool_and_action_issue_301(self):
+        payload = error_payload(ToolNotEnabled('wait_result'))
+        self.assertIn('wait_result', payload['message'])
+        self.assertIn('--tools', payload['message'])
+        self.assertEqual(payload['data']['kind'], 'tool_not_enabled')
+        self.assertEqual(payload['data']['tool'], 'wait_result')
+        self.assertIsInstance(ToolNotEnabled('x'), ValueError)
+
+    def test_no_private_path_in_message_issue_301(self):
+        for exc in (ValueError('experts-manifest.json absent (/Users/someone/secret/x.json) : bundle'),
+                    ValueError('bad ~/Library/Reprise/state'),
+                    OSError(2, 'No such file or directory', '/Users/someone/private.db'),
+                    sqlite3.OperationalError('unable to open /Users/someone/db')):
+            message = error_payload(exc)['message']
+            self.assertNotIn('/Users', message)
+            self.assertNotIn('~/', message)
+            self.assertNotIn('\n', message)
+        self.assertIn('<path>', error_payload(ValueError('absent (/Users/a/b)'))['message'])
+        self.assertLessEqual(len(error_payload(ValueError('y' * 900))['message']), 300)
+
+    def test_bridge_refuses_unexposed_wait_result_issue_301(self):
+        import expert_mcp
+        bridge = expert_mcp.Bridge.__new__(expert_mcp.Bridge)
+        bridge.allowed_tools = {'reprise_delegate'}
+        with self.assertRaises(ToolNotEnabled) as caught:
+            bridge.wait_result({'request_key': 'k'})
+        self.assertEqual(caught.exception.tool, 'wait_result')
 
 
 class AwaitingHumanTests(unittest.TestCase):
