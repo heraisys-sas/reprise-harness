@@ -7,8 +7,8 @@ foi pour les règles ; ce document en garde le détail et les exemples.
 ## Branches et issues
 
 - **Branche de travail : `dev`** — pas de commit direct sur `main`.
-- **MR `dev` → `main`** (une MR ouverte : #1). Chaque lot de travail = commit sur `dev`, puis fusion via MR.
-- **Prise en charge d’une issue par un agent** : ajouter le label `agent:<nom>` (ex. `agent:codex`, `agent:claude`) et utiliser `gh issue develop` pour créer une branche liée à l’issue, basée sur `dev` et nommée `codex/<numero>-<sujet>` ; exemple : `gh issue develop <numero> --base dev --name codex/<numero>-<sujet>`. Vérifier le lien avec `gh issue develop <numero> --list`. Cette branche temporaire doit être intégrée à `dev` avant le parcours habituel vers `main`. Préserver le travail concurrent ; ne pas changer la branche d’un workspace utilisé par un autre agent. Le label désigne l’agent responsable ; le lien GitHub désigne la branche, sans déclencher automatiquement un chat.
+- **PR d'issue → `dev`** (`reprise_issue_finish`, #299), puis **MR `dev` → `main`** après le go de l'opérateur (la première, #1, est fusionnée).
+- **Prise en charge d’une issue par un agent** : outil MCP `reprise_issue_take` (#299 : labels, branche liée, commentaire, worktree `<workspace>/issues/<n>/`) ou, à défaut, ajouter le label `agent:<nom>` (ex. `agent:codex`, `agent:claude`) et utiliser `gh issue develop` pour créer une branche liée à l’issue, basée sur `dev` et nommée `<agent>/<numero>-<sujet>` ; exemple : `gh issue develop <numero> --base dev --name codex/<numero>-<sujet>`. Vérifier le lien avec `gh issue develop <numero> --list`. Cette branche temporaire doit être intégrée à `dev` avant le parcours habituel vers `main`. Préserver le travail concurrent ; ne pas changer la branche d’un workspace utilisé par un autre agent. Le label désigne l’agent responsable ; le lien GitHub désigne la branche, sans déclencher automatiquement un chat.
 
 ## Clones et worktrees
 
@@ -30,11 +30,11 @@ Le clone `source/` racine est le seul qui alimente le déploiement opérateur ; 
 
 ## Commandes
 
-- Tests : `python3 -m unittest discover -s reprise/tests -q` ; ne pas figer le nombre de tests, documenter les résultats exacts de la branche.
-- CLI : l'entrée utilisateur est `reprise/reprise` ; `reprise/resume` n'est qu'un wrapper déprécié qui l'exécute (#99).
-- Compile Swift (sans relancer l'app) : `sh native-install` ; `--open` pour lancer l'app.
-- Check syntaxe Swift : `swiftc -parse -module-cache-path /private/tmp/agent-resume-swift-cache Native.swift Dashboard.swift` (dans `reprise/`).
-- Relancer Reprise : `./restart-chain --runtime-archive FILE` construit un bundle autonome vérifié puis lance l'application ; `./restart-chain --no-build` lance seulement le dernier build vérifié. `--server` (service Quick Apply) et `--development` sont des chemins historiques explicites. Le script ne redémarre jamais `codexd` (chats propriétaires préservés) ; voir `reprise/BUILD-AND-CI.md`.
+- Tests : `python3 -m unittest discover -s reprise/tests -q`, puis `python3 -m unittest discover -s tools/tests -q` ; ne pas figer le nombre de tests, documenter les résultats exacts de la branche.
+- CLI : l'entrée utilisateur est `reprise/reprise` (l'ancien wrapper `reprise/resume` est retiré, #99).
+- Compile Swift (sans relancer l'app) : `sh reprise/native-install` ; `--open` pour lancer l'app.
+- Check syntaxe Swift : `swiftc -parse -module-cache-path /private/tmp/agent-resume-swift-cache swift/*.swift` (dans `reprise/`).
+- Relancer Reprise : `reprise/restart-chain --runtime-archive FILE` construit un bundle autonome vérifié puis lance l'application ; `reprise/restart-chain --no-build` lance seulement le dernier build vérifié. `--server` (service Quick Apply) et `--development` sont des chemins historiques explicites. Le script ne redémarre jamais `codexd` (chats propriétaires préservés) ; voir [BUILD-AND-CI](BUILD-AND-CI.md).
 
 ## Modèles & escalade
 
@@ -56,7 +56,7 @@ ASI1 coordonne les tâches techniques ; il confie leur analyse et leur résoluti
 1. Découvrir les capacités Reprise et déléguer au niveau approprié ; poursuivre le même chat distant pour le même sujet et niveau. Ne pas multiplier les avis équivalents.
 2. Si aucune route Reprise appropriée n’est disponible, utiliser un sous-agent Harness avec un modèle léger réellement disponible (skill [`dsh-subagents`](../../harness/skills/dsh-subagents/SKILL.md)) ; revérifier le catalogue et l’accès au moment du choix. « Configuré localement » ne signifie pas inférence exécutée sur le Mac.
 3. Réserver la route gratuite aux lots bornés ; autoriser une session de remplacement avec checkpoint après une limite par session, sans extrapoler cette propriété à tous les quotas.
-4. Après refus, conserver la cause et l’échéance puis tenter la reprise à l’échéance sans mesure préalable obligatoire. Une nouvelle session avec checkpoint est permise lorsque pertinente ; suspendre les rotations qui répètent les mêmes échecs sans progrès. Aucun repli payant implicite. Voir le contrat docs/contracts/HARNESS-ROLES-CONTRACT.md (rôles, reprise et archivage proposé dans l’interface).
+4. Après refus, conserver la cause et l’échéance puis tenter la reprise à l’échéance sans mesure préalable obligatoire. Une nouvelle session avec checkpoint est permise lorsque pertinente ; suspendre les rotations qui répètent les mêmes échecs sans progrès. Aucun repli payant implicite. Voir le contrat [HARNESS-ROLES-CONTRACT](../contracts/HARNESS-ROLES-CONTRACT.md) (rôles, reprise et archivage proposé dans l’interface).
 
 Le succès se mesure au lot validé et au coût total, pas au nombre de délégations. Après deux échecs sur le même volet, changer de méthode ou d’expert ; ne pas ramener à ASI1 un problème complexe qu’il ne sait pas résoudre.
 
@@ -104,12 +104,11 @@ Si un plugin mémoire est disponible, y enregistrer ce checkpoint et vérifier s
 - Contrat de référence : `docs/contracts/HARNESS-SUPERVISION-ARCHITECTURE.md`. Même service logique Reprise pour réception, retour et délégation inter-harness ; prototypes encore séparés.
 - Priorité : question/réponse Claude Desktop récupérable, compte gratuit compris, sans repli payant. Work/Cowork réel reste une capacité distincte à démontrer.
 - Registre durable des résultats non réclamés ; contrôle des dépendances, budgets et cycles ; aucun verrou de retour conservé pendant une inférence.
-
-- Décision quota actualisée : Après refus, conserver la cause et l’échéance puis tenter la reprise à l’échéance sans mesure préalable obligatoire. Une nouvelle session avec checkpoint est permise lorsque pertinente ; suspendre les rotations qui répètent les mêmes échecs sans progrès. Aucun repli payant implicite. Voir le contrat docs/contracts/HARNESS-ROLES-CONTRACT.md (rôles, reprise et archivage proposé dans l’interface).
+- Décision quota actualisée : voir le point 4 de la délégation ASI1 ci-dessus.
 
 ## Contraintes d'environnement
 
-- **Sandbox** : écriture limitée au workspace. Bloqué : `~/.claude-desktop` (socket orphinel impossible à `rm`), `~/.dsh`, `Documents/ChatGPT/productivité`. Un agent qui l'ignore boucle — c'est arrivé.
+- **Sandbox** : écriture limitée au workspace. Bloqué : `~/.claude-desktop` (socket orphelin impossible à `rm`), `~/.dsh`, `Documents/ChatGPT/productivité`. Un agent qui l'ignore boucle — c'est arrivé.
 - **`ps` / `osascript` bloqués** — pas d'inspection de processus fine. Vérifier l'état par **connexion au socket** (`connect()`), pas par existence du fichier socket.
 - **Clone projet ChatGPT** (`Documents/ChatGPT/productivité` = même dossier que `~/Library/Mobile Documents/…/productivité`, inode `.git` identique) = `project_root` du pont `reprise_delegate`. Son état de synchronisation se lit dans l'historique Git et les issues, pas dans ce fichier : avant tout `merge` dans ce clone, revérifier le chevauchement entre les changements entrants et les fichiers modifiés non committés (préservés), puis vérifier que `reprise_delegate` avec `paths` résout (`resolve(strict=True)`).
 

@@ -77,7 +77,7 @@ python3 -E -s -B <release>/Contents/Resources/helpers/claude_desktop_quick.py --
 Le daemon ne remplace jamais un fichier socket existant : au démarrage il ne
 bind que si le fichier est absent, sinon il refuse de démarrer
 (« Socket déjà présent ; remplacement interdit sans réconciliation explicite »,
-code `claude_desktop_quick.py:743-750`). Le socket n’est donc recréé que
+code `claude_desktop_quick.py`). Le socket n’est donc recréé que
 lorsque le fichier est absent. Un socket dont `connect()` est refusé est
 orphelin — daemon arrêté ; c’est le diagnostic normal, jamais par existence
 du fichier. Preuve d’orphelinat obligatoire avant toute action : `lsof` sans
@@ -119,9 +119,9 @@ Une réponse perdue laisse l’opération indéterminée ; la conformité actuel
 prouve pas que cette opération a écrit. Les commandes `reprise
 codex-integration-inspect` et `reprise codex-integration-verify-operation --id UUID`
 permettent de retrouver et vérifier l’état courant sans réémettre d’écriture. Le remplacement authentifié de
-l’app Claude (ReClaude, canal dispatch natif QTi depuis #124) demeure séparé (#25/#27). Le reformatage YAML d’un bloc DSH
-peut encore exiger une réconciliation (#76) : cet updater ne contourne pas
-les contrôles de propriété des adaptateurs. Aucun téléchargement, credential
+l’app Claude (ReClaude, canal dispatch natif QTi depuis #124) demeure séparé (#25/#27). Un reformatage YAML sans changement
+sémantique d’un bloc DSH ne bloque plus la mise à jour (#76, fermée) ; cet updater
+ne contourne pas les contrôles de propriété des adaptateurs. Aucun téléchargement, credential
 transféré, nouvelle permission de modèle ou appel payant n’est ajouté.
 
 Les sauvegardes personnalisées après création, chemins symboliques et chemins

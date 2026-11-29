@@ -95,6 +95,6 @@ v2 perdrait ces écritures. Les scopes et reçus v2 ne sont pas rétroconvertis 
 frontend. Il n'existe ni commande de purge physique ni garantie d'effacement des
 snapshots, sauvegardes ou contenus déjà remis à un client.
 
-Le module `memory_admin.py` et ce runbook doivent être ajoutés au payload vérifié
-avant usage depuis une application empaquetée. Leur présence dans le checkout ne
-prouve pas leur distribution dans une release installée.
+Le module `memory_admin.py` et ce runbook figurent dans le payload vérifié
+(`package_helpers.py`). Leur présence dans le checkout ne prouve pas leur
+distribution dans une release installée : vérifier le manifeste de la release.

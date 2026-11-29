@@ -57,5 +57,5 @@ dans `issues` (`identity`, `sign`, `update-off`, `refresh`,
 La vue **Intégrations → Clones d'app** lit le manifeste
 `~/Library/Application Support/Reprise/app-clones.json` (lecture seule) :
 identité, versions, dérives. Les actions restent CLI gérées dans cette
-vague ; le branchement natif `managed_update` (composant `app-clones`) est
-planifié avec la release v0.1.20.
+vague ; le branchement natif `managed_update` (composant `app-clones`) n'est
+pas encore livré (aucun composant `app-clones` dans `managed_update.py`).

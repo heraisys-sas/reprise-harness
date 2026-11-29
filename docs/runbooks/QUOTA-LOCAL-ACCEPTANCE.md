@@ -60,15 +60,15 @@ Noter HEAD, date/heure, macOS, versions des applications concernées
 et commandes réellement exécutées. Vérifier `AGENTS.md` et
 `USAGE.md`. Prendre une issue **non déjà réservée**
 (label `agent:<nom>`, marqueur `agent-claim`, branche
-`codex/<numero>-<sujet>` avec `gh issue develop`) avant
+`<agent>/<numero>-<sujet>` avec `gh issue develop` ou `reprise_issue_take`) avant
 d'écrire. Une réservation récente d'un autre agent est bloquante.
 
 Pour lire/tester une branche qui ne vous appartient pas, utiliser un
 worktree temporaire du **clone personnel** sous
 `<workspace>/tmp/<sujet>/`, **sans commit dans cette branche**.
-Le supprimer après revue. Les branches #161, #170 et #172 sont
-des travaux distincts : vérifier le HEAD distant, ne pas supposer
-leur fusion sur `dev`.
+Le supprimer après revue. Vérifier le HEAD distant de toute branche
+testée ; ne pas supposer sa fusion sur `dev` (#161, #170 et #172 sont
+fermées).
 
 ## B. Vérification passive : ne produit aucun tour modèle
 
@@ -76,7 +76,7 @@ leur fusion sur `dev`.
    installation/instance, processus, mode de transport (stdio/socket/CDP)
    **seulement si observable**. Un PID ou un socket accessible ne prouve
    ni le propriétaire d'un thread ni la route de l'application.
-2. Pour la branche #170, le scanner passif peut être lancé sur une racine
+2. Le scanner passif de #170 peut être lancé sur une racine
    **réellement constatée**, sans divulguer son JSON brut :
 
 ```sh
@@ -119,8 +119,8 @@ par des assertions inventées ; consigner le code de retour et
 le diagnostic. Les tests de fixtures prouvent les algorithmes,
 **pas** la reprise réelle d'une session Desktop.
 
-La branche #172 retire **à titre conservateur** le mode socket
-Desktop→`codexd` : sur cette branche seulement,
+#172 (intégrée à `dev`) retire **à titre conservateur** le mode socket
+Desktop→`codexd` :
 `shared_mode.prepare|launch|check|stop` doivent refuser
 avec `status=unsupported` **sans lancer ni arrêter
 aucun processus**. Vérification ciblée :
@@ -130,8 +130,7 @@ python3 -m unittest discover -s reprise/tests \
   -p 'test_shared_mode.py' -q
 ```
 
-Ne jamais annoncer que ce comportement existe sur `dev`
-avant fusion effective. Les autres moteurs Codex explicitement
+Les autres moteurs Codex explicitement
 configurés restent indépendants du mode partagé Desktop.
 
 ## D. Essai natif de continuation : uniquement avec un go distinct
@@ -201,7 +200,7 @@ git push origin HEAD
 
 Ne pas exécuter les lignes d'exemple sans remplacer les marqueurs ;
 ne pas utiliser `git add -A` dans un workspace partagé.
-Attendre les quatre shards CI et le build lorsqu'ils s'appliquent,
+Attendre les jobs CI qui s'appliquent ([BUILD-AND-CI](BUILD-AND-CI.md) : Linux à chaque push, macOS sur `dev`, quatre shards vers `main`),
 consigner exactement leurs statuts, **ne pas annoncer « vert » pendant
 `queued` / `in_progress`. Poster un checkpoint sur
 l'issue : `<!-- agent-checkpoint: ... -->` + SHA,

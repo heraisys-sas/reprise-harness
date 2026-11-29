@@ -85,7 +85,7 @@ indéterminée peut en revanche empêcher un envoi sûr.
    Respecter `<workspace>/source/`, worktrees temporaires
    `<workspace>/tmp/<sujet>/`, et la coordination via `origin`.
 2. Pour un correctif autorisé, créer la branche liée
-   `codex/<numéro>-<sujet>`, label unique `agent:<nom>`,
+   `<agent>/<numéro>-<sujet>` (ou `reprise_issue_take`), label unique `agent:<nom>`,
    commentaire `<!-- agent-claim: ... -->`. Pas de travail dans la
    branche détenue par un autre agent et pas de merge automatique.
 3. Modifier uniquement les fichiers autorisés. Tests ciblés, puis

@@ -19,16 +19,17 @@ Ce fichier garde les règles ; le détail est lié par sujet :
 Une application macOS de **supervision** (SwiftUI/AppKit + helpers Python) qui suit les sessions d'agents, détecte les anomalies post-update, lit les journaux locaux de Claude Desktop et sert de canal de délégation vers des experts externes (Codex, Claude, ChatGPT, Meta AI). `reprise/` = l'app native + les modules Python ; `harness/` = config Harness ; `routing/`, `tools/` = routage et outils.
 
 ## Workflow Git
-- **Branche de travail : `dev`** — pas de commit direct sur `main`. Les MR vont uniquement de `dev` vers `main`, après le go de l'utilisateur.
-- **Une issue = une branche liée** : `gh issue develop <n> --base dev --name <agent>/<n>-<sujet>`, vérifiée par `gh issue develop <n> --list`, intégrée à `dev` avant le parcours vers `main`.
-- **Un clone par agent** dans `<workspace>/source/`, coordonné uniquement via `origin` ; worktrees temporaires sous `<workspace>/tmp/<sujet>/`, supprimés après usage. Préserver le travail concurrent ; ne jamais changer la branche d'un workspace utilisé par un autre agent.
-- Tests : `python3 -m unittest discover -s reprise/tests -q` ; documenter les résultats exacts de la branche, sans figer leur nombre. CLI : `reprise/reprise`. Build, Swift et relance : voir le workflow des agents ; `restart-chain` ne redémarre jamais `codexd`.
+- **Branche d'intégration : `dev`**. Les PR d'issue visent `dev` ; vers `main`, uniquement depuis `dev`, après le go de l'utilisateur.
+- **Une issue = une branche liée** : `gh issue develop <n> --base dev --name <agent>/<n>-<sujet>`, vérifiée par `--list`, intégrée à `dev`.
+- **Un clone par agent** dans `<workspace>/source/`, coordonné uniquement via `origin` ; worktrees temporaires sous `<workspace>/tmp/<sujet>/` (issue : `<workspace>/issues/<n>/`), supprimés après usage. Préserver le travail concurrent ; ne jamais changer la branche d'un workspace utilisé par un autre agent.
+- Tests : `python3 -m unittest discover -s reprise/tests -q`, puis `-s tools/tests` ; résultats exacts, sans figer leur nombre. CLI : `reprise/reprise`. Build, Swift et relance : voir le workflow des agents ; `restart-chain` ne redémarre jamais `codexd`.
 
 ## Prise en charge des issues (agents)
 Tous les agents partagent le compte GitHub `heraisys-sas` : l'assigné ne distingue personne. Le propriétaire d'une issue se lit dans trois signaux, du plus important au moins important.
 1. **Label `agent:<nom>`** (un seul par issue). Créer le label s'il n'existe pas (couleur `1D76DB`, description « Travail réservé à <nom> ; ne déclenche pas automatiquement une session »). `label:agent:<nom>` donne la file de travail de l'agent.
 2. **Branche liée** créée par `gh issue develop` avant de commiter ; si elle existe déjà, la nommer dans le commentaire de réservation.
 3. **Commentaire de réservation**, premier commentaire du travail : `<!-- agent-claim: <nom> <AAAA-MM-JJTHH:MMZ> branch=<branche> -->` suivi d'une phrase (branche, commit, état des tests).
+- Outils MCP `reprise_issue_take`/`_save`/`_finish` (#299) : signaux, commit, PR vers `dev` ; `reprise work gc` nettoie.
 - Avant de prendre une issue, lire son dernier marqueur `agent-claim` : une réservation de moins de 24 h, ou dont la branche a reçu un commit depuis, appartient à son auteur ; sinon elle est périmée et peut être reprise.
 - Abandon : retirer le label et poster `<!-- agent-release: <nom> <date> -->` avec le motif et l'état. La fermeture de l'issue vaut libération.
 - Ne jamais fermer ni retirer le label d'une issue réservée par un autre agent sans son marqueur de libération ou une réservation périmée.

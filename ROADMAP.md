@@ -2,7 +2,7 @@
 
 Le reste à faire vit ici, en quatre sections ; chaque item pointe vers son issue ou son contrat.
 L'historique détaillé des lots datés (21/10 → 04/11) reste consultable dans Git et le [CHANGELOG](CHANGELOG.md).
-L'audit d'écart courant : [#119](https://github.com/heraisys-sas/reprise-harness/issues/119).
+L'audit d'écart de référence : [#119](https://github.com/heraisys-sas/reprise-harness/issues/119) (fermée).
 
 ## Livré
 
@@ -13,20 +13,17 @@ L'audit d'écart courant : [#119](https://github.com/heraisys-sas/reprise-harnes
 - **Installation/maintenance** `inspect/plan/apply/verify/remove` des composants Reprise (app, scheduler, profils Harness, connecteur), déploiements réels 0.1.13→0.1.18 — [contrat](docs/contracts/INSTALLATION-CONTRACT.md).
 - Registre projets (UUID ↔ workspaces), mémoire scoping par projet/work, checkpoints chiffrés.
 - Connecteur Claude Desktop unifié, Quick Apply CDP direct (applyd supprimé), barrières de dispatch séparées.
-- Restructuration du dépôt (`reprise/`, `docs/`, `tools/`, `harness/`, `routing/`) + charte [USAGE](USAGE.md).
+- Restructuration du dépôt (`reprise/`, `docs/`, `tools/`, `harness/`, `routing/`) + charte [USAGE](USAGE.md) ; révision de spec (audit d'écart, index des contrats, #119).
 - Suppression des plafonds quotidiens locaux, tous backends — [CACHE-POLICY](docs/contracts/CACHE-POLICY.md).
-- **Route ChatGPT Desktop fermée de bout en bout** : dispatch CDP pipe par un holder à profil dédié (Entrée primaire, receipts durables at-most-once) et chaînon admission → dispatch (opt-in `--chatgpt-dispatch` en #226, par défaut depuis #252) ; capture de réponse v1.1 par le holder (complétude WS `conversation-turn-complete`, fenêtre calme MutationObserver, marqueur rendu, sentinel) ; validée live le 17/11/2026 (`t1-live-1794938260` : PONG capturé, `delivery=captured`) — [intégration](docs/integrations/codex/CODEX-INTEGRATION.md).
-
 ## En cours
 
 - **Reprise après quota de tout travail interrompu** : reconnaître le signal sur le bon Desktop, conserver la session, tenter la continuation native à l'échéance sans imposer de nouvelle mesure de quota ; #10, [contrat](docs/contracts/QUOTA-CONTINUATION-CONTRACT.md), [tests locaux](docs/runbooks/QUOTA-LOCAL-ACCEPTANCE.md). La généralisation reste **non livrée**.
 - **Codex stdio** : index passif #170 intégré (un seul CODEX_HOME sur le Mac testé), écriture par propriétaire non prouvée ; mode partagé socket retiré sur dev par #172 (CLI/RPC Codex indépendant préservé), `codexd` inchangé. `chatgptd` reste une cible, pas un service déjà livré.
 - **Pont ChatGPT Desktop** : release et redéploiement des connecteurs gérés (DeepSeek, Claude, ChatGPT) après fermeture de la route ; preuve de coexistence avec l'application opérateur — `operator_isolation_verified` reste `false`.
 
-- Unification des surfaces MCP : mémoire partagée par projet livrée ; attente bornée des résultats Claude (#111, branche) ; réunion des délégations restante.
-- Session goal « Siri 27.2 » : pilot Apple Intelligence, clarification locale, guided generation (#111 et voisins).
-- Révision de spec : audit d'écart, index des contrats, ROADMAP restructurée (#119, cette branche).
-- Interface : contrat #118 (défauts appliqués + mode avancé) — maquette en itération.
+- Unification des surfaces MCP : mémoire partagée par projet et attente bornée des résultats Claude (#111) livrées ; réunion des délégations restante.
+- **Hyperviseur déterministe** ([inventaire](docs/design/HYPERVISOR-DETERMINISM.md)) : service gh #270 (`OP_PATHS` #306 livré), travail sur issue #299 (take/save/finish et `reprise work gc` livrés), rôles par dépôt #307, pipeline à rôles #268.
+- Session goal « Siri 27.2 » : pilot Apple Intelligence, clarification locale, guided generation (#111 et voisins).- Interface : contrat #118 (défauts appliqués + mode avancé) — maquette en itération.
 
 ## À faire
 
