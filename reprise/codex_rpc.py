@@ -1,4 +1,5 @@
 """Join an existing Codex owner through its private proxy; never create a daemon."""
+from app_paths import VERSION
 from collections import deque
 import json
 import os
@@ -115,7 +116,7 @@ def execute(db, task, program, values, log, automatic=False, timeout=7200):
     run_status.save(db, ident, 'launching', 'Connexion au serveur propriétaire', started_at=time.time())
     try:
         client = Client(program, values)
-        client.call('initialize', {'clientInfo': {'name': 'reprise', 'version': '0.1.0'}, 'capabilities': None})
+        client.call('initialize', {'clientInfo': {'name': 'reprise', 'version': VERSION}, 'capabilities': None})
         client.send({'method': 'initialized'})
         thread = checked_thread(client, task, before_resume=True)
         if automatic:

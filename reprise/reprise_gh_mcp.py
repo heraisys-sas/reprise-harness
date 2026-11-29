@@ -31,6 +31,7 @@ parle a l'API.
 
 Convention du depot : compatible Python 3.9, zero dependance.
 """
+from app_paths import VERSION
 import argparse
 import json
 import os
@@ -461,7 +462,7 @@ def _unique(pairs):
 def dispatch(server, message):
     if message.get('method') == 'initialize':
         return {'protocolVersion': PROTOCOL_VERSION, 'capabilities': {'tools': {}},
-                'serverInfo': {'name': 'reprise-gh', 'version': '1'},
+                'serverInfo': {'name': 'reprise-gh', 'version': VERSION},
                 'instructions': server.instructions()}
     if message.get('method') == 'ping':
         return {}

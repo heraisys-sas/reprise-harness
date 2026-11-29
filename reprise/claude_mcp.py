@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """One project-scoped Claude MCP client: receive tasks, return results, ask experts."""
+from app_paths import VERSION
 import argparse
 import copy
 import hashlib
@@ -129,7 +130,7 @@ class ClaudeMCP:
         params = message.get('params') or {}
         if method == 'initialize':
             return {'protocolVersion': '2024-11-05', 'capabilities': {'tools': {}}, 'serverInfo': {
-                'name': 'reprise-harness', 'version': Path(__file__).with_name('VERSION').read_text().strip(),
+                'name': 'reprise-harness', 'version': VERSION,
                 'source_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest()},
                 'instructions': 'Project-scoped bidirectional service. Quick Apply admission is not dispatch proof. Persist request_key and claim_key. Claim an incoming task only when its request_key is explicitly supplied, or by calling await_task for an explicit request_key in a chat the operator armed for that purpose. Only submit_result completes incoming tasks. Self-delegation is permitted with a distinct request_key; no automatic retry.'}
         if method == 'ping':

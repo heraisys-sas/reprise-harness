@@ -7,6 +7,7 @@ process or a daemon; it only validates a payload and probes an already-running
 local endpoint. UI automation that would open or submit Quick Entry is out of
 scope here and requires separate operator-granted macOS permissions.
 """
+from app_paths import VERSION
 from pathlib import Path
 import hashlib
 import json
@@ -229,7 +230,7 @@ def probe(program, path, session=None):
         if not program:
             raise engines.Unavailable('engine_unavailable', 'Exécutable de supervision introuvable.')
         client = Client(program, values, timeout=5)
-        client.call('initialize', {'clientInfo': {'name': 'reprise-connection', 'version': '0.1.0'}})
+        client.call('initialize', {'clientInfo': {'name': 'reprise-connection', 'version': VERSION}})
         client.send({'method': 'initialized'})
         result = {'connected': True, 'model_called': False,
                   'reason': 'Connexion confirmée. La propriété des sessions Desktop reste à vérifier.'}
@@ -366,7 +367,7 @@ def review(root, question, *, kind='expertise', level='standard', paths=None,
         values = values or {}
         values.setdefault('socket', str(DEFAULT_SOCKET))
         client = Client(program, values, timeout=timeout)
-        client.call('initialize', {'clientInfo': {'name': 'reprise-delegation', 'version': '0.1.0'}})
+        client.call('initialize', {'clientInfo': {'name': 'reprise-delegation', 'version': VERSION}})
         if orchestrated:
             # A separate durable barrier protects the outbound submission. MCP
             # delivery state is reserved exclusively for get_task/await_task.

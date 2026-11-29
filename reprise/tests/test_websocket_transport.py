@@ -121,6 +121,21 @@ class WebSocketFrames(unittest.TestCase):
         self.assertIn(b'GET /rpc HTTP/1.1', fixture.sent[0])
         self.assertEqual(fixture.receive(), {'id': 1})
 
+    def test_connection_header_is_a_case_insensitive_token_list(self):
+        nonce = b'0' * 16
+        key = base64.b64encode(nonce).decode()
+        for connection, valid in (('keep-alive,Upgrade', True), ('keep-alive ,  UPGRADE', True),
+                                  ('Upgrade', True), ('keep-alive', False), ('Upgraded', False)):
+            header = ('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n'
+                      f'Connection: {connection}\r\nSec-WebSocket-Accept: {accept(key)}\r\n\r\n').encode()
+            with self.subTest(connection=connection), \
+                    patch('websocket_transport.os.urandom', return_value=nonce):
+                if valid:
+                    Fixture([header])._handshake('localhost', '/rpc', 1)
+                else:
+                    with self.assertRaises(ValueError):
+                        Fixture([header])._handshake('localhost', '/rpc', 1)
+
     def test_wrong_accept_and_oversized_header_rejected(self):
         headers = [b'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n'
                    b'Connection: Upgrade\r\nSec-WebSocket-Accept: wrong\r\n\r\n', b'x' * 16385, b'HTTP/1.1\r\n\r\n']

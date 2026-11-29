@@ -116,6 +116,15 @@ class InstalledVersionGuardTest(unittest.TestCase):
             f'reprise/VERSION {".".join(map(str, version))} est en retard sur '
             f'la dernière entrée CHANGELOG {".".join(map(str, entry))}.\n{GUARD_REMINDER}')
 
+    def test_protocol_versions_come_from_version_file(self):
+        """clientInfo/serverInfo des modules livrés lisent app_paths.VERSION (#18)."""
+        from app_paths import VERSION
+        from package_helpers import ASSETS
+        self.assertEqual(VERSION, VERSION_PATH.read_text(encoding='utf-8').strip())
+        hardcoded = [name for name in ASSETS if name.endswith('.py')
+                     and re.search(r"'version':\s*'\d", (VERSION_PATH.parent / name).read_text(encoding='utf-8'))]
+        self.assertEqual(hardcoded, [])
+
 
 if __name__ == '__main__':
     unittest.main()

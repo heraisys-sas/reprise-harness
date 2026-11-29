@@ -1,4 +1,5 @@
 """Bounded, read-only Codex expertise over an explicitly selected local server."""
+from app_paths import VERSION
 from pathlib import Path
 import math
 import time
@@ -174,7 +175,7 @@ def review(program, values, project_root, question, paths=None, timeout=None, th
     client, created, submitted = None, False, False
     try:
         client = Client(program, values)
-        client.call('initialize', {'clientInfo': {'name': 'reprise-expert', 'version': '0.1.0'},
+        client.call('initialize', {'clientInfo': {'name': 'reprise-expert', 'version': VERSION},
                                    'capabilities': {'experimentalApi': True}})
         client.send({'method': 'initialized'})
         account = client.call('account/read', {'refreshToken': False}).get('account') or {}

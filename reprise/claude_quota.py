@@ -1,4 +1,5 @@
 """Observed Claude Desktop free-plan pauses; one durable native admission per pause."""
+from app_paths import VERSION
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -387,7 +388,7 @@ def run_quick(db, now, client_factory=None):
     client = None
     try:
         client = (client_factory or Client)(None, {'socket': str(REPRISE_DISPATCH_SOCKET)}, timeout=5)
-        client.call('initialize', {'clientInfo': {'name': 'reprise-scheduler', 'version': '1'}})
+        client.call('initialize', {'clientInfo': {'name': 'reprise-scheduler', 'version': VERSION}})
         capabilities = client.call('quick_entry/capabilities', {})
         if capabilities.get('dispatch_supported') is not True or capabilities.get('resume_validation_supported') is not True:
             return {'status': 'dispatch_driver_unavailable', 'submitted': 0, 'transport': 'quick-apply'}
@@ -457,7 +458,7 @@ def _run_cdp(db, state, now=None):
             return {'status': 'busy', 'submitted': 0}
         client = Client(str(DEFAULT_SOCKET))
         try:
-            client.call('initialize', {'clientInfo': {'name': 'reprise-scheduler', 'version': '1'}})
+            client.call('initialize', {'clientInfo': {'name': 'reprise-scheduler', 'version': VERSION}})
             status_resp = client.call('cdp/status', {})
             if not isinstance(status_resp, dict) or not status_resp.get('ok'):
                 # A non-dict reply (protocol violation) must not crash into the

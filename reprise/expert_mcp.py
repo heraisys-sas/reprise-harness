@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Project-bound MCP expertise tools; explicit backends, no background inference."""
-from app_paths import state_directory, state_location
+from app_paths import VERSION, state_directory, state_location
 import argparse
 import fcntl
 import hashlib
@@ -763,7 +763,7 @@ class Bridge:
         client = None
         try:
             client = Client(self.program, self.values)
-            client.call('initialize', {'clientInfo': {'name': 'reprise-expert', 'version': '0.1.0'},
+            client.call('initialize', {'clientInfo': {'name': 'reprise-expert', 'version': VERSION},
                                        'capabilities': {'experimentalApi': True}})
             client.send({'method': 'initialized'})
             raw = client.call('model/list', {}).get('data') or []
@@ -2051,7 +2051,7 @@ class Bridge:
         method, params = message.get('method'), message.get('params') or {}
         if method == 'initialize':
             return {'protocolVersion': '2024-11-05', 'capabilities': {'tools': {}},
-                    'serverInfo': {'name': 'reprise-codex-expert', 'version': Path(__file__).with_name('VERSION').read_text().strip(),
+                    'serverInfo': {'name': 'reprise-codex-expert', 'version': VERSION,
                                    'source_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}}
         if method == 'ping':
             return {}

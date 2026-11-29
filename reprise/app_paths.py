@@ -1,6 +1,8 @@
 import os
 from pathlib import Path
 
+VERSION = Path(__file__).with_name('VERSION').read_text().strip()
+
 
 def bundled(root):
     root = Path(root).resolve()

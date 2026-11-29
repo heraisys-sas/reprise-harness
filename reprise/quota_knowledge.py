@@ -1,4 +1,5 @@
 """Quota observations only: never admit, resume or route an inference."""
+from app_paths import VERSION
 import hashlib
 import hmac
 import json
@@ -267,7 +268,7 @@ def collect(engine, settings, program):
     client = None
     try:
         client = Client(program, settings)
-        client.call('initialize', {'clientInfo': {'name': 'reprise-quota-observer', 'version': '0.1.0'}})
+        client.call('initialize', {'clientInfo': {'name': 'reprise-quota-observer', 'version': VERSION}})
         client.send({'method': 'initialized'})
         return client.call('account/rateLimits/read', {})
     finally:

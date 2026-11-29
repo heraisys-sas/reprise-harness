@@ -10,7 +10,7 @@ response read. This server owns payload validation, target routing and the
 bounded admission contract so the harness can treat it as an external-expert
 channel.
 """
-from app_paths import state_location
+from app_paths import VERSION, state_location
 import argparse
 import fcntl
 import hashlib
@@ -33,7 +33,6 @@ from claude_desktop import build_payload, validate_chat_id
 from delegation_store import Store, file_evidence
 
 SERVER_NAME = 'reprise-claude-desktop-quick'
-VERSION = Path(__file__).with_name('VERSION').read_text().strip()
 RELAY_PROTOCOL = 'reprise-relay-1'
 
 

@@ -3,6 +3,7 @@
 
 Experimental diagnostic only: no project files, model API, sampling or job loop.
 """
+from app_paths import VERSION
 import argparse
 import json
 import os
@@ -83,7 +84,7 @@ class Probe:
         method, params = message.get('method'), message.get('params') or {}
         if method == 'initialize':
             return {'protocolVersion': params.get('protocolVersion', '2024-11-05'),
-                    'capabilities': {'tools': {}}, 'serverInfo': {'name': 'reprise-job-probe', 'version': '0.1.0'}}
+                    'capabilities': {'tools': {}}, 'serverInfo': {'name': 'reprise-job-probe', 'version': VERSION}}
         if method == 'ping':
             return {}
         if method == 'tools/list':

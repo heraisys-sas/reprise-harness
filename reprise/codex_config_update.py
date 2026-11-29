@@ -3,6 +3,7 @@
 This module does not reload clients or dispatch inference. It only accepts a
 verified, already staged Reprise release and existing recognized entries.
 """
+from app_paths import VERSION
 import hashlib
 import json
 import os
@@ -34,7 +35,7 @@ class NativeClient:
         self.buffer = bytearray()
         self.counter, self.timeout = 0, timeout
         try:
-            self.call('initialize', {'clientInfo': {'name': 'reprise-config-update', 'version': '1'},
+            self.call('initialize', {'clientInfo': {'name': 'reprise-config-update', 'version': VERSION},
                                      'capabilities': {}})
             self._send({'method': 'initialized'})
         except BaseException:

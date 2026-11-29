@@ -1,4 +1,5 @@
 """Explicit delegation to a verified parent through Codex's native queue."""
+from app_paths import VERSION
 import json
 import os
 from pathlib import Path
@@ -65,7 +66,7 @@ def execute(db, task, program, values, log, automatic=False, timeout=15):
     run_status.save(db, ident, 'launching', 'Vérification du propriétaire et de la session parente', started_at=time.time())
     try:
         client = Client(program, values, timeout=timeout)
-        client.call('initialize', {'clientInfo': {'name': 'reprise', 'version': '0.1.0'},
+        client.call('initialize', {'clientInfo': {'name': 'reprise', 'version': VERSION},
                                   'capabilities': {'experimentalApi': True}})
         client.send({'method': 'initialized'})
         owner = parent_thread(client, task, parent)
