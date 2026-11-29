@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reprise · Rôles par dépôt (maquette #307)</title>
+<style>
+:root{
+  color-scheme: light dark;
+  --bg:#f5f5f7; --panel:#ffffff; --panel2:#fafafa; --line:rgba(0,0,0,.09); --text:#1d1d1f; --muted:#6e6e73;
+  --accent:#0a66d9; --ok:#1a8f3c; --warn:#b25e00; --bad:#c62828; --neutral:#6e6e73;
+  --chip:rgba(0,0,0,.05); --radius:16px; --inset:12px;
+  font: 13px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme=light]){ --bg:#1c1c1e; --panel:#2a2a2d; --panel2:#242427; --line:rgba(255,255,255,.10); --text:#f5f5f7; --muted:#a1a1a6;
+    --accent:#4c9bff; --ok:#3fc463; --warn:#ffad47; --bad:#ff6b63; --neutral:#a1a1a6; --chip:rgba(255,255,255,.07); }
+}
+:root[data-theme=dark]{ --bg:#1c1c1e; --panel:#2a2a2d; --panel2:#242427; --line:rgba(255,255,255,.10); --text:#f5f5f7; --muted:#a1a1a6;
+  --accent:#4c9bff; --ok:#3fc463; --warn:#ffad47; --bad:#ff6b63; --neutral:#a1a1a6; --chip:rgba(255,255,255,.07); }
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text)}
+.window{max-width:1180px;margin:24px auto;display:grid;grid-template-columns:210px 1fr;border:1px solid var(--line);border-radius:14px;overflow:hidden;background:var(--panel2);box-shadow:0 20px 60px rgba(0,0,0,.18)}
+aside{padding:18px 12px;border-right:1px solid var(--line);background:var(--panel2)}
+aside h1{font-size:17px;margin:2px 8px 18px}
+aside .sec{font-size:11px;font-weight:600;color:var(--muted);margin:14px 8px 4px}
+aside a{display:flex;justify-content:space-between;padding:5px 8px;border-radius:7px;color:inherit;text-decoration:none}
+aside a.on{background:var(--accent);color:#fff}
+main{padding:28px;background:var(--bg);min-width:0}
+.head{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;margin-bottom:20px}
+.head h2{font-size:26px;margin:0}
+.sub{color:var(--muted);margin:4px 0 0}
+.toolbar{display:flex;gap:8px;align-items:center}
+button,select{font:inherit;color:inherit}
+.btn{border:1px solid var(--line);background:var(--panel);border-radius:7px;padding:5px 12px;cursor:pointer}
+.btn.primary{background:var(--accent);border-color:transparent;color:#fff}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.btn:focus-visible,select:focus-visible,input:focus-visible,[role=tab]:focus-visible{outline:3px solid color-mix(in srgb,var(--accent) 55%,transparent);outline-offset:1px}
+.seg{display:inline-flex;background:var(--chip);border-radius:8px;padding:2px}
+.seg [role=tab]{border:0;background:transparent;padding:4px 14px;border-radius:6px;cursor:pointer}
+.seg [aria-selected=true]{background:var(--panel);box-shadow:0 1px 2px rgba(0,0,0,.15)}
+.banner{display:flex;gap:12px;align-items:center;padding:14px 16px;border-radius:var(--inset);margin-bottom:18px}
+.banner.ok{background:color-mix(in srgb,var(--ok) 12%,transparent)} .banner.warn{background:color-mix(in srgb,var(--warn) 13%,transparent)}
+.banner b{display:block}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:20px;margin-bottom:18px}
+.card h3{font-size:14px;margin:0 0 4px;display:flex;justify-content:space-between;align-items:baseline;gap:12px}
+.hint{color:var(--muted);font-size:12px}
+.tablewrap{overflow-x:auto}
+table{width:100%;min-width:880px;border-collapse:collapse;margin-top:12px;table-layout:fixed}
+col.c1{width:14%}col.c2{width:19%}col.c3{width:23%}col.c4{width:14%}col.c5{width:16%}col.c6{width:14%}
+th{font-size:11px;font-weight:600;color:var(--muted);text-align:left;padding:6px 10px;border-bottom:1px solid var(--line)}
+td{padding:10px;border-bottom:1px solid var(--line);vertical-align:top}
+tr:last-child td{border-bottom:0}
+tr.changed td{background:color-mix(in srgb,var(--accent) 7%,transparent)}
+.who b{display:block} .who span{color:var(--muted);font-size:12px}
+select{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:3px 6px;width:100%}
+label.opt{display:flex;gap:6px;align-items:center;margin-top:6px;font-size:12px;color:var(--muted)}
+.chips{display:flex;flex-wrap:wrap;gap:4px}
+.chip{background:var(--chip);border-radius:6px;padding:1px 7px;font-size:12px;overflow-wrap:break-word}
+.chip.strong{background:color-mix(in srgb,var(--accent) 14%,transparent);color:var(--accent);font-weight:600}
+.chip.none{background:transparent;color:var(--muted);padding-left:0}
+.badge{display:inline-flex;gap:4px;align-items:center;font-size:12px;font-weight:500;padding:2px 8px;border-radius:999px;white-space:nowrap}
+.badge.ok{color:var(--ok);background:color-mix(in srgb,var(--ok) 13%,transparent)}
+.badge.warn{color:var(--warn);background:color-mix(in srgb,var(--warn) 14%,transparent)}
+.badge.bad{color:var(--bad);background:color-mix(in srgb,var(--bad) 13%,transparent)}
+.badge.neutral{color:var(--neutral);background:var(--chip)}
+.cap{display:flex;flex-direction:column;gap:4px}
+.cap small{color:var(--muted)}
+.conflict{color:var(--bad);font-size:12px;margin-top:6px;display:flex;gap:4px}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.diff{font:12px/1.5 ui-monospace,"SF Mono",Menlo,monospace;background:var(--panel2);border:1px solid var(--line);border-radius:var(--inset);padding:12px;white-space:pre-wrap;min-height:72px}
+.diff .del{color:var(--bad)} .diff .add{color:var(--ok)}
+.footer{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:14px;flex-wrap:wrap}
+.receipt{display:none}
+.receipt.show{display:block}
+.legend{color:var(--muted);font-size:12px;margin-top:8px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+@media (max-width:860px){.window{grid-template-columns:1fr}aside{display:none}.split{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="window">
+  <aside aria-label="Navigation">
+    <h1>⟳ Reprise</h1>
+    <div class="sec">Suivre</div>
+    <a href="#">Vue d’ensemble</a><a href="#">Sessions <span>3</span></a>
+    <div class="sec">Piloter</div>
+    <a href="#">Pilote Apple</a><a href="#">Intégrations</a><a href="#" class="on" aria-current="page">Rôles par dépôt</a>
+  </aside>
+  <main>
+    <div class="head">
+      <div>
+        <h2>Rôles par dépôt</h2>
+        <p class="sub">Le rôle fixe les droits. Capacité et disponibilité sont affichées à part.</p>
+      </div>
+      <div class="toolbar">
+        <div class="seg" role="tablist" aria-label="Dépôt">
+          <button role="tab" aria-selected="true" data-repo="reprise">reprise-harness</button>
+          <button role="tab" aria-selected="false" data-repo="site">site-vitrine</button>
+        </div>
+        <button class="btn" id="theme" aria-label="Basculer clair ou sombre">◐</button>
+      </div>
+    </div>
+
+    <div class="banner ok" id="banner" role="status" aria-live="polite">
+      <span aria-hidden="true">✔︎</span>
+      <div><b id="bannerTitle">Table appliquée · version 12</b><span class="hint" id="bannerDetail">sha256 7c41…e09a · relue à chaque appel MCP et gh</span></div>
+    </div>
+
+    <section class="card" aria-labelledby="tblTitle">
+      <h3 id="tblTitle">Harness de ce dépôt <span class="hint">Un orchestrateur et un intégrateur au plus</span></h3>
+      <p class="hint">Modifier ≠ appliquer : chaque changement devient une proposition à confirmer.</p>
+      <div class="tablewrap"><table>
+        <colgroup><col class="c1"><col class="c2"><col class="c3"><col class="c4"><col class="c5"><col class="c6"></colgroup>
+        <thead><tr><th scope="col">Harness</th><th scope="col">Rôle</th><th scope="col">Opérations gh</th><th scope="col">Périmètre d’écriture</th><th scope="col">Actions locales</th><th scope="col">Capacité · disponibilité</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table></div>
+      <p class="legend">Les droits sont dérivés du rôle et ne se modifient pas ligne par ligne. « main » reste réservé à l’opérateur. Jamais de revue de son propre travail. Maquette : données et empreintes fictives.</p>
+    </section>
+
+    <section class="card" aria-labelledby="propTitle">
+      <h3 id="propTitle">Proposition <span id="propBadge" class="badge neutral">Aucun changement</span></h3>
+      <div class="split">
+        <div><div class="hint">Avant</div><div class="diff" id="before" aria-label="Rôles avant"></div></div>
+        <div><div class="hint">Après</div><div class="diff" id="after" aria-label="Rôles après"></div></div>
+      </div>
+      <div class="footer">
+        <span class="hint" id="propHash">Le consentement porte sur le contenu exact (sha256 de la table résultante).</span>
+        <div class="toolbar">
+          <button class="btn" id="reset">Annuler</button>
+          <button class="btn primary" id="apply" disabled>Confirmer et appliquer…</button>
+        </div>
+      </div>
+      <div class="receipt card" id="receipt" role="status" aria-live="polite" style="margin:14px 0 0">
+        <h3>Appliqué <span class="badge ok">✔︎ Vérifié par relecture</span></h3>
+        <p class="hint" id="receiptText"></p>
+      </div>
+    </section>
+  </main>
+</div>
+
+<dialog id="confirm" aria-labelledby="dlgTitle" style="border:1px solid var(--line);border-radius:14px;background:var(--panel);color:var(--text);max-width:520px">
+  <form method="dialog">
+    <h3 id="dlgTitle" style="margin-top:0">Appliquer cette table de rôles ?</h3>
+    <p class="hint" id="dlgSummary"></p>
+    <div class="diff" id="dlgDiff"></div>
+    <p class="hint">Effets : règles gh-policy, outils MCP exposés et consignes gérées régénérés. Aucun service n’est relancé.</p>
+    <div class="footer" style="justify-content:flex-end"><button class="btn" value="cancel">Annuler</button><button class="btn primary" value="ok" id="dlgOk">Appliquer</button></div>
+  </form>
+</dialog>
+
+<script>
+const ROLES = {
+  orchestrateur:{label:"Orchestrateur", gh:["issues : créer · étiqueter · attribuer · commenter","relire PR","fusionner vers dev*"], scope:[], local:[], unique:true, note:"* revue croisée et CI verte"},
+  architecte:{label:"Architecte", gh:["take · save · finish","revue de conformité","créer issues"], scope:["docs/contracts/**","ADR","specs"], local:[]},
+  worker:{label:"Worker", gh:["take · save · finish","commenter"], scope:["dépôt hors interdits","restreignable par l’issue"], local:[]},
+  relecteur:{label:"Relecteur", gh:["relire PR","commenter"], scope:[], local:[]},
+  redteam:{label:"Red team", gh:["issues de constat (preuves)","commenter"], scope:[], local:[]},
+  chercheur:{label:"Chercheur", gh:["issues · commentaires « recherche »"], scope:[], scopeOpt:"docs/research/**", local:["recherche web"]},
+  integrateur:{label:"Intégrateur", gh:["commenter","issue sur recette échouée"], scope:[], local:["build","managed_update : plan · apply · verify","relance des services","recette · retour arrière"], unique:true, note:"sur sa machine uniquement"},
+  aucun:{label:"Aucun rôle", gh:[], scope:[], local:[]}
+};
+const REPOS = {
+  reprise:[
+    {id:"asi1", name:"DeepSeek Harness", host:"ASI1 · local", role:"orchestrateur", review:false, cap:["ok","Disponible"], capNote:"vu à 10:52"},
+    {id:"codex", name:"Codex", host:"codexd · Sol", role:"worker", review:true, cap:["warn","Quota bloqué"], capNote:"rétabli à 14:30"},
+    {id:"claude", name:"Claude Code", host:"workspace claude", role:"architecte", review:true, cap:["ok","Disponible"], capNote:"vu à 10:57"},
+    {id:"autoclaw", name:"AutoClaw", host:"couple autoclaw", role:"worker", review:false, cap:["neutral","Non vérifié"], capNote:"aucun échange observé"},
+    {id:"ironclaw", name:"IronClaw", host:"SSH · distant", role:"redteam", review:false, cap:["neutral","Non vérifié"], capNote:"distant non confirmé"},
+    {id:"mac", name:"Reprise (ce Mac)", host:"hyperviseur local", role:"integrateur", review:false, cap:["ok","Disponible"], capNote:"recette 09:40 verte"}
+  ],
+  site:[
+    {id:"claude", name:"Claude Code", host:"workspace claude", role:"orchestrateur", review:false, cap:["ok","Disponible"], capNote:"vu à 10:57"},
+    {id:"codex", name:"Codex", host:"codexd · Sol", role:"worker", review:false, cap:["warn","Quota bloqué"], capNote:"rétabli à 14:30"}
+  ]
+};
+let repo = "reprise";
+let applied = JSON.parse(JSON.stringify(REPOS));
+let draft = JSON.parse(JSON.stringify(REPOS));
+let version = 12;
+const $ = s => document.querySelector(s);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const chips = (list, strong) => list.length ? '<div class="chips">'+list.map(c=>'<span class="chip'+(strong?' strong':'')+'">'+esc(c)+'</span>').join("")+'</div>' : '<span class="chip none">aucun</span>';
+const TONE = {ok:"✔︎", warn:"!", bad:"✕", neutral:"–"};
+function conflicts(rows){
+  const out = {};
+  for (const key of ["orchestrateur","integrateur"]) {
+    const holders = rows.filter(r => r.role === key);
+    if (holders.length > 1) holders.forEach(h => out[h.id] = ROLES[key].label + " déjà attribué à " + holders.filter(o=>o!==h).map(o=>o.name).join(", "));
+  }
+  return out;
+}
+function render(){
+  const rows = draft[repo], before = applied[repo], bad = conflicts(rows);
+  $("#rows").innerHTML = rows.map((r,i) => {
+    const R = ROLES[r.role], changed = before[i].role !== r.role || before[i].review !== r.review;
+    const gh = R.gh.concat(r.review && r.role !== "relecteur" && r.role !== "orchestrateur" ? ["relire PR (sauf son travail)"] : []);
+    const scope = R.scope.length ? R.scope : [];
+    return '<tr class="'+(changed?'changed':'')+'">'
+      +'<td class="who"><b>'+esc(r.name)+'</b><span>'+esc(r.host)+'</span></td>'
+      +'<td><label class="sr" for="role-'+r.id+'">Rôle de '+esc(r.name)+'</label><select id="role-'+r.id+'" data-i="'+i+'">'
+      + Object.entries(ROLES).map(([k,v])=>'<option value="'+k+'"'+(k===r.role?' selected':'')+'>'+v.label+'</option>').join("")
+      +'</select>'
+      +'<label class="opt"><input type="checkbox" data-review="'+i+'"'+(r.review?' checked':'')+(r.role==="relecteur"||r.role==="orchestrateur"||r.role==="aucun"?' disabled':'')+'> peut aussi relire</label>'
+      +(bad[r.id]?'<div class="conflict" role="alert"><span aria-hidden="true">✕</span>'+esc(bad[r.id])+'</div>':'')
+      +'</td>'
+      +'<td>'+chips(gh, r.role==="orchestrateur")+(R.note?'<div class="hint" style="margin-top:4px">'+esc(R.note)+'</div>':'')+'</td>'
+      +'<td>'+chips(scope)+(R.scopeOpt?'<div class="hint" style="margin-top:4px">option : '+esc(R.scopeOpt)+'</div>':'')+'</td>'
+      +'<td>'+chips(R.local)+'</td>'
+      +'<td><div class="cap"><span class="badge '+r.cap[0]+'" aria-label="Disponibilité de '+esc(r.name)+' : '+esc(r.cap[1])+'"><span aria-hidden="true">'+TONE[r.cap[0]]+'</span>'+esc(r.cap[1])+'</span><small>'+esc(r.capNote)+'</small></div></td>'
+      +'</tr>';
+  }).join("");
+  document.querySelectorAll("select[data-i]").forEach(s => s.onchange = e => { const r = rows[+s.dataset.i]; r.role = s.value; if (["relecteur","orchestrateur","aucun"].includes(r.role)) r.review = false; render(); document.getElementById("role-"+r.id).focus(); });
+  document.querySelectorAll("input[data-review]").forEach(c => c.onchange = () => { rows[+c.dataset.review].review = c.checked; render(); });
+  const fmt = r => r.name + " → " + ROLES[r.role].label + (r.review ? " + relit" : "");
+  const diffs = rows.map((r,i)=>[before[i], r]).filter(([a,b]) => a.role!==b.role || a.review!==b.review);
+  $("#before").innerHTML = diffs.length ? diffs.map(([a])=>'<span class="del">− '+esc(fmt(a))+'</span>').join("\n") : '<span class="hint">—</span>';
+  $("#after").innerHTML = diffs.length ? diffs.map(([,b])=>'<span class="add">+ '+esc(fmt(b))+'</span>').join("\n") : '<span class="hint">—</span>';
+  const n = Object.keys(bad).length, noOrch = !rows.some(r=>r.role==="orchestrateur"), noWorker = !rows.some(r=>r.role==="worker");
+  const badge = $("#propBadge");
+  if (n) { badge.className = "badge bad"; badge.textContent = "✕ Conflit d’unicité"; }
+  else if (diffs.length) { badge.className = "badge warn"; badge.textContent = "! "+diffs.length+" changement"+(diffs.length>1?"s":"")+" à confirmer"; }
+  else { badge.className = "badge neutral"; badge.textContent = "Aucun changement"; }
+  $("#apply").disabled = !diffs.length || n > 0;
+  $("#propHash").textContent = diffs.length ? "sha256 proposé "+hash(JSON.stringify(rows.map(r=>[r.id,r.role,r.review])))+" · le consentement porte sur ce contenu exact." : "Le consentement porte sur le contenu exact (sha256 de la table résultante).";
+  const banner = $("#banner");
+  if (noOrch || noWorker) { banner.className = "banner warn"; $("#bannerTitle").textContent = noOrch ? "Aucun orchestrateur" : "Aucun worker : l’orchestrateur attendra"; $("#bannerDetail").textContent = "Proposition encore non appliquée · version "+version+" en vigueur."; }
+  else { banner.className = "banner ok"; $("#bannerTitle").textContent = "Table appliquée · version "+version; $("#bannerDetail").textContent = "sha256 "+hash(JSON.stringify(applied[repo].map(r=>[r.id,r.role,r.review])))+" · relue à chaque appel MCP et gh"; }
+}
+function hash(s){ let h1=0x811c9dc5, h2=0x1505; for (const c of s){ h1 = Math.imul(h1 ^ c.charCodeAt(0), 16777619)>>>0; h2 = (h2*33 + c.charCodeAt(0))>>>0; } return (h1.toString(16).padStart(8,"0")).slice(0,4)+"…"+(h2.toString(16).padStart(8,"0")).slice(-4); }
+function now(){ const d = new Date(); return String(d.getHours()).padStart(2,"0")+":"+String(d.getMinutes()).padStart(2,"0"); }
+$("#reset").onclick = () => { draft[repo] = JSON.parse(JSON.stringify(applied[repo])); $("#receipt").classList.remove("show"); render(); };
+$("#apply").onclick = () => { $("#dlgSummary").textContent = "Dépôt "+document.querySelector('[aria-selected=true]').textContent+" · version "+version+" → "+(version+1); $("#dlgDiff").innerHTML = $("#before").innerHTML+"\n"+$("#after").innerHTML; $("#confirm").showModal(); };
+$("#confirm").addEventListener("close", () => {
+  if ($("#confirm").returnValue !== "ok") return;
+  applied[repo] = JSON.parse(JSON.stringify(draft[repo])); version += 1;
+  $("#receiptText").textContent = "Version "+version+" appliquée à "+now()+" · gh-policy, outils MCP et consignes régénérés · relecture conforme (sha identique). Retour à la version "+(version-1)+" possible par nouvelle proposition.";
+  $("#receipt").classList.add("show"); render();
+});
+document.querySelectorAll("[role=tab]").forEach(t => t.onclick = () => { document.querySelectorAll("[role=tab]").forEach(o=>o.setAttribute("aria-selected", o===t)); repo = t.dataset.repo; $("#receipt").classList.remove("show"); render(); });
+$("#theme").onclick = () => { const r = document.documentElement; const dark = r.dataset.theme ? r.dataset.theme==="dark" : matchMedia("(prefers-color-scheme: dark)").matches; r.dataset.theme = dark ? "light" : "dark"; };
+render();
+</script>
+</body>
+</html>

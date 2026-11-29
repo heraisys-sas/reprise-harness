@@ -2,16 +2,9 @@ import Cocoa
 import SwiftUI
 
 private enum IntegrationDateTime {
-    private static let formatter: DateFormatter = {
-        let value = DateFormatter()
-        value.locale = Locale(identifier: "fr_FR")
-        value.timeZone = .current
-        value.dateFormat = "dd/MM HH:mm"
-        return value
-    }()
-
+    // Same 24-hour local formatter as the rest of the app (Dashboard.localDateTime).
     static func string(from date: Date) -> String {
-        formatter.string(from: date)
+        Dashboard.localDateTime.string(from: date)
     }
 }
 
@@ -78,6 +71,7 @@ struct CodexThreadsSection: View {
                                 if let threadID = row["thread_id"] as? String {
                                     Button("Demander") { app.loadCodexThreads(summaryThreadID: threadID) }
                                         .controlSize(.small).disabled(app.codexThreadsBusy)
+                                        .accessibilityLabel("Demander le résumé : " + (row["subject"] as? String ?? "fil Codex"))
                                 }
                             }
                         }

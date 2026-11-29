@@ -5,10 +5,63 @@ struct Surface<Content: View>: View {
     @ViewBuilder var content: Content
     var body: some View {
         content
-            .padding(22)
+            .padding(Layout.cardPadding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .glassEffect(.regular, in: .rect(cornerRadius: 18))
-            .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(.primary.opacity(0.07)))
+            .glassEffect(.regular, in: .rect(cornerRadius: Layout.cardRadius))
+            .overlay(RoundedRectangle(cornerRadius: Layout.cardRadius).strokeBorder(.primary.opacity(0.07)))
+    }
+}
+
+// Shared metrics: one card padding, one corner radius per level, one section gap.
+enum Layout {
+    static let pagePadding: CGFloat = 28
+    static let cardPadding: CGFloat = 20
+    static let cardRadius: CGFloat = 16
+    static let insetRadius: CGFloat = 12
+    static let sectionSpacing: CGFloat = 32
+}
+
+// One tone per observed state. Colour is never the only signal: every tone
+// carries a symbol and the badge always shows its text.
+enum StatusTone {
+    case ok, attention, problem, neutral
+    var color: Color {
+        switch self {
+        case .ok: Color.green
+        case .attention: Color.orange
+        case .problem: Color.red
+        case .neutral: Color.secondary
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .ok: "checkmark.circle.fill"
+        case .attention: "exclamationmark.circle.fill"
+        case .problem: "xmark.octagon.fill"
+        case .neutral: "minus.circle"
+        }
+    }
+}
+
+// The single status badge of the app (cards, routes, sessions). The context
+// prefixes the spoken label so VoiceOver says what the state belongs to.
+struct StatusBadge: View {
+    var label: String
+    var tone: StatusTone
+    var context: String? = nil
+    var showsSymbol: Bool = true
+    var body: some View {
+        HStack(spacing: 4) {
+            if showsSymbol { Image(systemName: tone.symbol).imageScale(.small) }
+            Text(label)
+        }
+        .font(.caption.weight(.medium))
+        .foregroundStyle(tone.color)
+        .padding(.horizontal, 8).padding(.vertical, 3)
+        .background(tone.color.opacity(0.12), in: Capsule())
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel((context.map { $0 + " : " } ?? "") + label)
     }
 }
 
@@ -27,12 +80,7 @@ struct SettingsCard<Content: View>: View {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     Text(title).font(.headline)
                     Spacer(minLength: 8)
-                    if let status {
-                        Label(status, systemImage: ok ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(ok ? Color.green : Color.orange)
-                            .accessibilityLabel(title + " : " + status)
-                    }
+                    if let status { StatusBadge(label: status, tone: ok ? .ok : .attention, context: title) }
                 }
                 if let summary { Text(summary).font(.callout).foregroundStyle(.secondary) }
                 content
@@ -78,16 +126,16 @@ struct RouteLine: View {
 
     // Badge derived from the daemon-reported state; no static title ever
     // claims a route is ready (#229).
-    private var badge: (label: String, color: Color) {
+    private var badge: (label: String, tone: StatusTone) {
         let state = route["state"] as? String ?? ""
         if route["enabled"] as? Bool == true {
             switch state {
-            case "prête", "disponible": return ("Prête", Color.green)
-            case "détectée": return ("Détectée · non vérifiée", Color.orange)
-            default: return ("Indisponible", Color.orange)
+            case "prête", "disponible": return ("Prête", .ok)
+            case "détectée": return ("Détectée · non vérifiée", .attention)
+            default: return ("Indisponible", .attention)
             }
         }
-        return ("Désactivée", Color.secondary)
+        return ("Désactivée", .neutral)
     }
 
     var body: some View {
@@ -95,12 +143,7 @@ struct RouteLine: View {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Text(title).font(.callout.weight(.semibold))
                 Spacer(minLength: 8)
-                Text(badge.label)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(badge.color)
-                    .padding(.horizontal, 8).padding(.vertical, 3)
-                    .background(badge.color.opacity(0.12), in: Capsule())
-                    .accessibilityLabel(title + " : " + badge.label)
+                StatusBadge(label: badge.label, tone: badge.tone, context: title)
             }
             Text((route["reason"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? fallbackDetail)
                 .font(.caption).foregroundStyle(.secondary)
@@ -128,7 +171,7 @@ struct SettingsBanner: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background((ok ? Color.green : Color.orange).opacity(0.10), in: RoundedRectangle(cornerRadius: 14))
+        .background((ok ? Color.green : Color.orange).opacity(0.10), in: RoundedRectangle(cornerRadius: Layout.insetRadius))
         .accessibilityElement(children: .combine)
         .accessibilityLabel(title + ". " + detail)
     }
@@ -276,12 +319,12 @@ struct Dashboard: View {
         } detail: {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
-                    VStack(alignment: .leading, spacing: 6) { Text(app.page == "overview" ? "Votre activité" : title).font(.system(size: 28, weight: .bold)); Text(subtitle).foregroundStyle(.secondary) }
+                    VStack(alignment: .leading, spacing: 6) { Text(title).font(.largeTitle.weight(.bold)); Text(subtitle).foregroundStyle(.secondary) }
                     if let error = app.snapshot["error"] as? String { Label(error, systemImage: "info.circle").font(.callout).foregroundStyle(.secondary) }
                     if !app.navigationNote.isEmpty { Label(app.navigationNote, systemImage: "info.circle").font(.callout).foregroundStyle(.secondary) }
                     switch app.page {
                     case "sessions":
-                        VStack(alignment: .leading, spacing: 32) {
+                        VStack(alignment: .leading, spacing: Layout.sectionSpacing) {
                             sessions
                             Divider()
                             sectionIntro("Reprises", "Les tentatives sont regroupées par cause ; les détails restent accessibles à la demande.")
@@ -298,7 +341,7 @@ struct Dashboard: View {
                         loadPilotStartupProjects()
                     })
                     case "integrations":
-                        VStack(alignment: .leading, spacing: 32) {
+                        VStack(alignment: .leading, spacing: Layout.sectionSpacing) {
                             HStack {
                                 Button { app.verifyEverything() } label: { Label("Vérifier tout", systemImage: "checkmark.seal") }
                                     .disabled(app.busy || app.verifyEverythingBusy).help("Relancer toutes les vérifications de cette page")
@@ -311,6 +354,7 @@ struct Dashboard: View {
                             sectionIntro("Liaisons entre applications", "Comprenez les liaisons et ouvrez leur diagnostic.")
                             ecosystem
                             Divider()
+                            sectionIntro("Quotas", "Jauges par fournisseur et reprises après quota.")
                             quotaGauges
                 Surface {
                     VStack(alignment: .leading, spacing: 18) {
@@ -407,7 +451,7 @@ struct Dashboard: View {
                         }
                     default: overview
                     }
-                }.padding(28).frame(maxWidth: 1100, alignment: .leading)
+                }.padding(Layout.pagePadding).frame(maxWidth: 1100, alignment: .leading)
             }.background(Color(nsColor: .windowBackgroundColor)).navigationTitle(title)
             .toolbar {
                 ToolbarItemGroup {
@@ -428,9 +472,9 @@ struct Dashboard: View {
     }
     var subtitle: String {
         switch app.page {
-        case "sessions": return "Voyez les interruptions récentes, les arrêts et l’historique."
-        case "apple-pilot": return "Un assistant local expérimental pour examiner un contexte choisi."
-        case "integrations": return "Préparez les outils et les consignes de votre profil Harness. Rien n’est activé sans votre accord."
+        case "sessions": return "Interruptions, arrêts et historique."
+        case "apple-pilot": return "Assistant local expérimental, sur un contexte choisi."
+        case "integrations": return "Outils et consignes Harness. Rien n’est activé sans votre accord."
         default: return "L’essentiel de vos sessions, sans les interrompre."
         }
     }
@@ -446,7 +490,7 @@ struct Dashboard: View {
         let color = ecosystemColor(value.level)
         return HStack(alignment: .center, spacing: 0) {
             Rectangle().fill(color).frame(width: 24, height: 2).accessibilityHidden(true)
-            Image(systemName: symbol).font(.system(size: 15, weight: .medium))
+            Image(systemName: symbol).font(.body.weight(.medium))
                 .foregroundStyle(color).frame(width: 32, height: 32)
                 .background(color.opacity(0.1), in: Circle()).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
@@ -494,15 +538,13 @@ struct Dashboard: View {
         return VStack(alignment: .leading, spacing: 18) {
             Surface {
                 VStack(alignment: .leading, spacing: 16) {
-                    Text("Les couleurs disent ce que Reprise a vu. Elles ne prouvent pas que l’outil est chargé ni que la tâche a réussi.")
-                        .font(.caption).foregroundStyle(.secondary)
                     HStack(alignment: .center, spacing: 0) {
                         VStack(spacing: 8) {
                             Image(systemName: "arrow.clockwise.circle.fill").font(.title)
                             Text("Reprise").font(.headline)
                         }
                         .frame(width: 84).padding(.vertical, 14)
-                        .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                        .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: Layout.insetRadius))
                         .accessibilityElement(children: .combine)
                         Rectangle().fill(Color.secondary.opacity(0.35)).frame(width: 24, height: 2).accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 18) {
@@ -541,7 +583,7 @@ struct Dashboard: View {
                     }
                 }
             }
-            Text("Vert : vu et confirmé · Orange : en attente ou preuve manquante · Rouge : erreur vue. Les tests ne lancent pas de modèle.")
+            Text("Vert : vu et confirmé · Orange : preuve manquante · Rouge : erreur vue. Une couleur ne prouve ni le chargement d’un outil ni la réussite d’une tâche ; les tests ne lancent aucun modèle.")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -626,11 +668,11 @@ struct Dashboard: View {
                 if app.scheduler.isEmpty {
                     Text("État du service indisponible").foregroundStyle(.secondary)
                 } else if app.scheduler["installed"] as? Bool != true || app.scheduler["executable_available"] as? Bool != true {
-                    Label("⚠ Service de reprise indisponible", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                    Label("Service de reprise indisponible", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                 } else if (app.scheduler["running"] as? Int ?? 0) + (app.scheduler["launching"] as? Int ?? 0) == 0 && Date().timeIntervalSince1970 - (app.scheduler["last_tick"] as? Double ?? 0) > 180 {
-                    Label("⚠ Dernière vérification du service trop ancienne", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                    Label("Dernière vérification du service trop ancienne", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                 } else if let error = app.scheduler["last_error"] as? String, !error.isEmpty {
-                    Label("⚠ " + error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                    Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                 } else {
                     let running = app.scheduler["running"] as? Int ?? 0
                     let launching = app.scheduler["launching"] as? Int ?? 0
@@ -737,7 +779,7 @@ struct Dashboard: View {
                 HStack {
                     Text("Jauges de quota").font(.headline)
                     Spacer()
-                    Button(app.quotaBusy ? "Lecture…" : "Actualiser les jauges") { app.refreshQuotas() }.disabled(app.quotaBusy)
+                    Button(app.quotaBusy ? "Lecture…" : "Lire les quotas") { app.refreshQuotas() }.disabled(app.quotaBusy)
                 }
                 if codexPools.isEmpty {
                     quotaGaugeRow("Codex CLI", symbol: "terminal", percent: nil, note: "Pas de jauge fiable")
@@ -777,11 +819,12 @@ struct Dashboard: View {
                     Text(minutes == 43200 ? "Valable 30 jours" : minutes == 10080 ? "Valable 7 jours" : "Fenêtre observée : \(minutes) min").font(.caption).foregroundStyle(.secondary)
                 }
                 if expired {
-                    Text("Mesure périmée").font(.system(size: 27, weight: .semibold, design: .rounded)).foregroundStyle(.secondary)
+                    Text("Mesure périmée").font(.title.weight(.semibold)).fontDesign(.rounded).foregroundStyle(.secondary)
                         .accessibilityLabel(title + " : reset dépassé, quota actuel inconnu")
                 } else if let remaining, remaining > 0 {
-                    Text("\(Int(remaining)) % restants" + (remaining < 15 ? " ⚠" : "")).font(.system(size: 27, weight: .semibold, design: .rounded)).monospacedDigit()
-                        .accessibilityLabel(title + " : " + String(Int(remaining)) + " % restants")
+                    Text("\(Int(remaining)) % restants" + (remaining < 15 ? " · bas" : "")).font(.title.weight(.semibold)).fontDesign(.rounded).monospacedDigit()
+                        .foregroundStyle(remaining < 15 ? Color.orange : Color.primary)
+                        .accessibilityLabel(title + " : " + String(Int(remaining)) + " % restants" + (remaining < 15 ? ", niveau bas" : ""))
                     ProgressView(value: remaining, total: 100).tint(remaining < 15 ? .orange : .accentColor)
                 } else {
                     Text("Reprise n’a pas pu mesurer le quota restant").font(.callout).foregroundStyle(.secondary)
@@ -934,7 +977,7 @@ struct Dashboard: View {
                         HStack(spacing: 12) {
                             SessionStateMark(stopped: row["state"] as? String == "stopped")
                             VStack(alignment: .leading, spacing: 4) { Text(sessionTitle(row)).font(.headline); Text((row["provider"] as? String ?? "") + " · " + ((row["updated"] as? Double).map { localDateTime(Date(timeIntervalSince1970: $0)) } ?? "Date inconnue")).font(.caption).foregroundStyle(.secondary) }
-                            Spacer(); Text(row["state"] as? String == "stopped" ? "⏸ Arrêtée" : "⚠ À vérifier").font(.callout.weight(.medium)).accessibilityLabel(row["state"] as? String == "stopped" ? "Arrêtée" : "À vérifier")
+                            Spacer(); StatusBadge(label: row["state"] as? String == "stopped" ? "Arrêtée" : "À vérifier", tone: row["state"] as? String == "stopped" ? .neutral : .attention, showsSymbol: false)
                         }
                         }.buttonStyle(.plain).help("Afficher l’application de cette session")
                     }
@@ -966,7 +1009,7 @@ struct Dashboard: View {
     }
     var search: some View {
         VStack(alignment: .leading, spacing: 18) {
-            HStack(spacing: 12) { Image(systemName: "magnifyingglass").foregroundStyle(.secondary); TextField("Tests Rust, quota, nom de fichier…", text: $app.query).textFieldStyle(.plain).onSubmit { app.search() }; if app.searching { InlineStatus(busy: true, message: app.searchNote) }; Button("Rechercher") { app.search() }.disabled(app.searching || app.query.trimmingCharacters(in: .whitespaces).isEmpty).buttonStyle(.borderedProminent).accessibilityLabel("Lancer la recherche") }.padding(14).background(.background, in: RoundedRectangle(cornerRadius: 14))
+            HStack(spacing: 12) { Image(systemName: "magnifyingglass").foregroundStyle(.secondary); TextField("Tests Rust, quota, nom de fichier…", text: $app.query).textFieldStyle(.plain).onSubmit { app.search() }; if app.searching { InlineStatus(busy: true, message: app.searchNote) }; Button("Rechercher") { app.search() }.disabled(app.searching || app.query.trimmingCharacters(in: .whitespaces).isEmpty).buttonStyle(.borderedProminent).accessibilityLabel("Lancer la recherche") }.padding(14).background(.background, in: RoundedRectangle(cornerRadius: Layout.insetRadius))
             Text(app.searchNote).font(.callout).foregroundStyle(.secondary)
             if app.searchResults.isEmpty && !app.searching {
                 empty(app.searchHasRun ? "Aucun résultat pour cette recherche" : "Retrouvez le fil d’une session", icon: "doc.text.magnifyingglass", detail: app.searchHasRun ? "Essayez un terme plus court ou un code d’erreur exact." : "Recherchez dans les états récents et comptes rendus analysés, toutes applications confondues.")
@@ -1015,7 +1058,7 @@ struct Dashboard: View {
             SettingsCard(title: "Partage des sessions avec Codex Desktop",
                          status: shared["startup_eligible"] as? Bool == true ? "Validé" : "À valider",
                          ok: shared["startup_eligible"] as? Bool == true) {
-                Text("Ce parcours vérifie un chat dans le service partagé. Le transport utilisé par Desktop et la propriété de ses chats ne sont pas déduits de ce seul test.")
+                Text("Vérifie un chat dans le service partagé. Le transport de Desktop et la propriété de ses chats n’en sont pas déduits.")
                     .font(.caption).foregroundStyle(.secondary)
                 HStack(spacing: 10) {
                     Button("1. Préparer codexd") { app.sharedAction("prepare") }.disabled(app.sharedBusy)
