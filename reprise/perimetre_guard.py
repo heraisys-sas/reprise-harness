@@ -146,10 +146,19 @@ def _parse_numstat(texte_brut):
         entrees.append({"ajoutees": ajoutees, "supprimees": supprimees, "chemin": chemin})
     return {"entrees": entrees, "binaire": binaire, "entrees_ignorees": entrees_ignorees}
 
+def _git(repo, *args):
+    # #315 : appel git unique epingle (worktree d'issue : GIT_DIR/GIT_WORK_TREE, sans fsmonitor).
+    import reprise_issue_take  # import tardif : reprise_issue_take importe ce module
+    code, sortie, erreur = reprise_issue_take.run_git(str(repo), args, binary=True)
+    if code != 0:
+        raise subprocess.CalledProcessError(code, ("git",) + args, sortie, erreur)
+    return sortie
+
+
 def _non_suivis(repo):
     # Fichiers non suivis (#293) : git diff ne les voit pas ; ils entrent dans
     # le diff comme des ajouts, binaire detecte comme git (octet nul en tete).
-    sortie = subprocess.run(["git", "ls-files", "--others", "--exclude-standard", "-z"], cwd=str(repo), stdout=subprocess.PIPE, check=True, timeout=30).stdout
+    sortie = _git(repo, "ls-files", "--others", "--exclude-standard", "-z")
     entrees, binaire, empreinte = [], [], b""
     for brut in sortie.split(b"\x00"):
         if not brut:
@@ -173,12 +182,12 @@ def _non_suivis(repo):
 
 def calculer_diff(repo, base_sha):
     # Calcule le diff avec git (numstat -z), fichiers non suivis compris.
-    resultat = subprocess.run(["git", "diff", "--no-renames", "--numstat", "-z", base_sha], cwd=str(repo), stdout=subprocess.PIPE, check=True, timeout=30)
-    parse = _parse_numstat(resultat.stdout)
+    sortie = _git(repo, "diff", "--no-renames", "--numstat", "-z", base_sha)
+    parse = _parse_numstat(sortie)
     entrees, binaire, empreinte = _non_suivis(repo)
     parse["entrees"] += entrees
     parse["binaire"] += binaire
-    parse["texte_brut"] = resultat.stdout + empreinte
+    parse["texte_brut"] = sortie + empreinte
     return parse
 def verifier_perimetre_diff(repo, base_sha, allowed_paths, prohibited=None, fichier_regles_sensibles=None, acteur=None, acteurs_locaux=("ironclaw",), max_diff_files=None, max_diff_lines=None):
     # Verifie le diff entier, refus net, aucune troncature.

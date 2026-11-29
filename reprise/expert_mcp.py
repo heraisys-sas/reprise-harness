@@ -12,6 +12,7 @@ import sqlite3
 import sys
 import threading
 import time
+import uuid
 import weakref
 from desktop_task_store import TaskStore
 from delegation_store import LOOKUP_SCHEMA, Store, file_evidence, validate_key, validate_lookup, receipt_view, ContinuationRequiresSha256
@@ -274,7 +275,7 @@ TOOLS = [
      'inputSchema': LOOKUP_SCHEMA},
     {'name': 'reprise_reconcile', 'description': 'Reconcile a persisted request with its native turn: observe active, finished, interrupted, awaiting approval or unavailable owner, and capture a late result. Never starts a new turn. action="stop" is the only interruption path and requires an explicit authorized reason.',
      'inputSchema': RECONCILE_SCHEMA},
-    {'name': 'reprise_delegate', 'description': 'Delegate expertise, review or a bounded batch. Codex mode implementation applies project edits only when the integration grants workspace writes. Default Codex: standard Sol, deep Astra, standard batch Luna. Explicit claude-code when configured: Sonnet/medium or Opus/high, no tools, only question and supplied project file snapshots. Returns text/patches to verify. Never silently switches backend or billing. Continue via reprise_followup.',
+    {'name': 'reprise_delegate', 'description': 'Delegate expertise, review or a bounded batch. Codex mode implementation applies project edits only when the integration grants workspace writes. Default Codex: standard Sol, deep Astra, standard batch Luna. Explicit claude-code when configured: Sonnet/medium or Opus/high (deep); expertise has no tools, only question and supplied project file snapshots; implementation (operator grant, issue required) works in the issue worktree taken by Reprise and records through reprise_issue_save. Returns text/patches to verify. Never silently switches backend or billing. Continue via reprise_followup.',
      'inputSchema': SCHEMA | {'properties': SCHEMA['properties'] | POLICY_PROPERTIES | {
          'return_mode': {'type': 'string', 'enum': ['full', 'receipt'], 'default': 'full'},
          'mode': MODE_SCHEMA,
@@ -284,6 +285,7 @@ TOOLS = [
          'backend': {'type': 'string', 'enum': ['codex', 'ironclaw', 'claude-code', 'claude-desktop', 'foundation-models', 'chatgpt', 'metaai']},
          'paths': {'type': 'array', 'maxItems': 30, 'items': {'type': 'string'}},
          'chatId': {'type': 'string'},
+         'issue': {'type': 'integer', 'minimum': 1, 'description': 'claude-code implementation: issue taken by Reprise for the worker.'},
          'filePaths': {'type': 'array', 'maxItems': 10, 'items': {'type': 'string'},
                        'description': 'claude-desktop attachments: project files only (relative to the project root, or absolute under it).'}},
          'required': ['question', 'kind', 'request_key']}},
@@ -602,7 +604,7 @@ def project_file_paths(root, names):
 
 
 class Bridge:
-    def __init__(self, root, values, state, *, claude_program=None, claude_subscription_only=False, desktop_socket=None, desktop_state=None, allowed_tools=None, ironclaw_values=None, chatgpt_state=None, chatgpt_dispatch=False, metaai_values=None, automatic_fallback_enabled=None):
+    def __init__(self, root, values, state, *, claude_program=None, claude_subscription_only=False, claude_workspace_write=False, claude_worker_token_file=None, desktop_socket=None, desktop_state=None, allowed_tools=None, ironclaw_values=None, chatgpt_state=None, chatgpt_dispatch=False, metaai_values=None, automatic_fallback_enabled=None):
         if automatic_fallback_enabled is not None and type(automatic_fallback_enabled) is not bool:
             raise ValueError('Explicit automatic-fallback grant required')
         if type(chatgpt_dispatch) is not bool:
@@ -632,6 +634,9 @@ class Bridge:
             else:
                 self.claude_program = str(Path(claude_program).resolve())
         self.claude_subscription_only = claude_subscription_only
+        # #315 : grant opérateur du worker agentique et jeton de son acteur gh dédié.
+        self.claude_workspace_write = claude_workspace_write is True
+        self.claude_worker_token_file = claude_worker_token_file
         self.desktop_values = {'socket': desktop_socket} if desktop_socket else {}
         self.desktop_program = executable('claude-desktop')
         self.ironclaw_program = shutil.which('ssh') or 'ssh'
@@ -647,6 +652,7 @@ class Bridge:
         self.db.execute('CREATE TABLE IF NOT EXISTS expert_calls(scope TEXT,day INTEGER,count INTEGER,PRIMARY KEY(scope,day))')
         self.db.execute('CREATE TABLE IF NOT EXISTS expert_routes(scope TEXT,id TEXT,model TEXT,effort TEXT,PRIMARY KEY(scope,id))')
         self.db.execute('CREATE TABLE IF NOT EXISTS claude_expert_routes(scope TEXT,id TEXT,program TEXT,model TEXT,effort TEXT,PRIMARY KEY(scope,id))')
+        self.db.execute('CREATE TABLE IF NOT EXISTS claude_worker_routes(scope TEXT,id TEXT,program TEXT,model TEXT,effort TEXT,issue INTEGER,level TEXT,worktree TEXT,effective_model TEXT,PRIMARY KEY(scope,id))')
         self.db.execute('CREATE TABLE IF NOT EXISTS expert_thread_modes(scope TEXT,id TEXT,mode TEXT NOT NULL,PRIMARY KEY(scope,id))')
         # Lot C / issue #238 : une ligne par tour d'inférence actif, autant de slots
         # que la capacité déclarée par experts-manifest.json.
@@ -996,8 +1002,12 @@ class Bridge:
         if mode == 'implementation':
             if name in ('reprise_delegate', 'reprise_followup') and args.get('backend') == 'chatgpt':
                 raise ValueError('Backend chatgpt refused in v1: consultative expertise/review only, no implementation mode.')
-            if name not in ('reprise_delegate', 'reprise_followup') or args.get('backend', 'codex') != 'codex':
-                raise ValueError('Implementation requires generic Codex delegation tools')
+            backend = args.get('backend', 'codex')
+            if name not in ('reprise_delegate', 'reprise_followup') or 'implementation' not in (
+                    backend_registry.entry(backend) or {}).get('modes', ()):
+                raise ValueError('Implementation requires generic Codex or claude-code delegation tools')
+            if backend == 'claude-code' and not self.claude_workspace_write:
+                raise ValueError('claude-code implementation needs the operator grant --claude-code-workspace-write.')
         return mode
 
     def _acquire_slot(self, name, args):
@@ -1121,8 +1131,8 @@ class Bridge:
         result = self._annotate_eligible(result, failed, explicit)
         if not self.automatic_fallback_enabled:
             return result
-        # L'implémentation est réservée à codex (execution_mode) : la cible
-        # défaillante étant exclue, aucun candidat ne peut la servir.
+        # L'implémentation (codex, ou worker claude-code #315) n'est jamais
+        # substituée : un écrivain ne se remplace pas par un autre en silence.
         if mode == 'implementation':
             return result
         if explicit:
@@ -1541,7 +1551,11 @@ class Bridge:
                  'executable_configured': bool(self.claude_program), 'auth_verified': False,
                  'billing': 'Claude subscription; paid credits must be disabled by operator',
                  'quota_remaining': None, 'kinds': list(MODES), 'levels': ['standard', 'deep'],
-                 'writes': workspace_writes('claude-code'), 'context': 'Explicit question and file snapshots only; no tools'}
+                 # Grant effectif (#315), pas la seule capacité déclarée du registre.
+                 'writes': bool(self.claude_program and self.claude_subscription_only and self.claude_workspace_write),
+                 'modes': ['expertise'] + (['implementation'] if self.claude_workspace_write else []),
+                 'context': 'Expertise: question and file snapshots, no tools. Implementation (issue required): '
+                            'file tools in the issue worktree, reprise-gh save, no shell; Reprise runs targeted tests.'}
                 | ({'reason': self.claude_program_error} if self.claude_program_error else {}),
                 {'id': 'claude-desktop', 'configured': bool(self.desktop_values), 'models': [],
                  'billing': 'Claude Desktop session; quota not reported',
@@ -1609,7 +1623,7 @@ class Bridge:
         if name == 'reprise_followup':
             allowed |= {'backend', 'model', 'mode'}
         if name == 'reprise_delegate':
-            allowed |= {'kind', 'level', 'backend', 'model', 'chatId', 'filePaths', 'mode'}
+            allowed |= {'kind', 'level', 'backend', 'model', 'chatId', 'filePaths', 'mode', 'issue'}
         allowed |= set(POLICY_PROPERTIES)
         if (args.keys()-allowed or not isinstance(args.get('question'), str)
                 or not args['question'].strip() or len(args['question']) > 12000):
@@ -1617,6 +1631,10 @@ class Bridge:
         mode = self.execution_mode(name, args)
         routing = {}
         backend = args.get('backend', 'codex')
+        worker = backend == 'claude-code' and mode == 'implementation'
+        if ('issue' in args) != (worker and name == 'reprise_delegate') or (
+                'issue' in args and (type(args['issue']) is not int or args['issue'] < 1)):
+            raise ValueError('issue (positive integer) is required for, and only valid with, claude-code implementation')
         # #292 : enum dérivé du registre unique (handler déclaré), lu
         # directement — pas via EXPERTS_HANDLED_BACKENDS, que la porte
         # « sans handler » ci-dessous consulte.
@@ -1648,8 +1666,9 @@ class Bridge:
                 routing = self._codex_route(self._codex_catalog(), preference)
             elif backend == 'foundation-models':
                 routing = {'model': 'system'}
-            question = (('Implement the bounded task; apply project changes and run appropriate local checks.'
-                         if mode == 'implementation' else MODES[kind]) + '\n\n' + question)
+            if not worker:  # #315 : le brief du worker porte son propre contrat (pas de shell).
+                question = (('Implement the bounded task; apply project changes and run appropriate local checks.'
+                             if mode == 'implementation' else MODES[kind]) + '\n\n' + question)
             if backend == 'metaai':
                 # Contrat de retour v2 par ancres (#194) : jamais de diff unifié
                 # sur le canal clé/valeur Meta AI (compteurs de hunk faux 2/2).
@@ -1676,7 +1695,8 @@ class Bridge:
         if name == 'reprise_followup' and backend == 'claude-code':
             if not isinstance(ident, str):
                 raise ValueError('Owned Claude session required')
-            route = self.db.execute('SELECT program,model,effort FROM claude_expert_routes WHERE scope=? AND id=?', (self.scope, ident)).fetchone()
+            route = self.db.execute('SELECT program,model,effort FROM %s WHERE scope=? AND id=?' % (
+                'claude_worker_routes' if worker else 'claude_expert_routes'), (self.scope, ident)).fetchone()
             if not route or route[0] != self.claude_program:
                 raise ThreadNotOwned('claude-code', ident)
             routing = dict(zip(('model', 'effort'), route[1:]))
@@ -1897,6 +1917,10 @@ class Bridge:
                       'wait': 'wait_result jusqu a answered/failed (watcher metaaid)'}
             routing_events.finalize(self.db, event_id, 'dispatched')
             return result | {'backend': backend, 'automatic_fallback': False}
+        if worker:
+            result = self._claude_work(name, args, question, ident, routing, on_turn)
+            routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
+            return result | {'backend': backend, 'automatic_fallback': False}
         if backend == 'claude-code':
             result = claude_review(self.claude_program, self.root, question, paths=args.get('paths'),
                                    thread_id=ident, subscription_only=self.claude_subscription_only, **routing)
@@ -1949,6 +1973,78 @@ class Bridge:
                                     (self.scope, result['thread_id'], routing['model'], routing['effort']))
         routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
         return result
+
+    def _claude_work(self, name, args, question, ident, routing, on_turn):
+        """#315 : worker agentique dans le worktree de l'issue, prise par Reprise pour l'acteur dédié."""
+        import claude_expert
+        import claude_worker
+        import reprise_gh_actors
+        import reprise_issue_take
+        import reprise_issue_work
+        if name == 'reprise_followup':
+            issue, level, worktree, previous_model = self.db.execute(
+                'SELECT issue,level,worktree,effective_model FROM claude_worker_routes WHERE scope=? AND id=?',
+                (self.scope, ident)).fetchone()
+        else:
+            issue, level, worktree, previous_model = args['issue'], args.get('level', 'standard'), None, None
+            ident = str(uuid.uuid4())
+        if level not in claude_worker.BUDGETS:
+            raise ValueError('Invalid claude-code implementation level')
+        if routing['model'] == 'opus' and level != 'deep':
+            raise ValueError('Opus is reserved to level deep for claude-code implementation.')
+        refused = {'mode': 'implementation', 'issue': issue, 'automatic_fallback': False}
+        if not self.claude_subscription_only:  # #315 : facturation vérifiée avant toute prise d'issue
+            return refused | {'status': 'billing_unverified',
+                              'reason': 'claude-code subscription-only billing not confirmed by the operator; no issue taken.'}
+        try:
+            token = reprise_gh_actors.read_token_file(self.claude_worker_token_file or '')
+        except reprise_gh_actors.ActorError:
+            token = None
+        if not token:
+            return refused | {'status': 'blocked_auth', 'reason': "Jeton de l'acteur claude-code-worker absent ou invalide : "
+                              "l'opérateur l'émet (reprise gh actors issue --actor claude-code-worker)."}
+        try:  # Vérification gratuite (drapeaux, login natif) avant toute écriture GitHub de la prise.
+            blocked = claude_expert.preflight(self.claude_program, self.root, claude_expert.child_environment(),
+                                              time.monotonic() + 60, claude_worker.REQUIRED)
+        except (OSError, TimeoutError, OverflowError, ValueError, AttributeError):
+            blocked = {'status': 'engine_unavailable', 'reason': 'Claude CLI preflight failed; no issue taken.'}
+        if blocked:
+            return refused | blocked
+        try:
+            taken = reprise_issue_take.take(claude_worker.ACTOR, issue, token, str(self.root))
+        except reprise_issue_work.WorkError as error:
+            return refused | {'status': 'refused', 'reason': str(error)}
+        if worktree and taken['workdir'] != worktree:
+            raise ThreadNotOwned('claude-code', ident)
+        # Verrou dans le git-dir du worktree : il tient entre deux ponts (profils DSH distincts).
+        try:  # Dossier d'administration prouvé (jamais lu dans un .git réécrit par le worker).
+            git_dir = reprise_issue_take.safe_git_env(taken['workdir'], require_pin=True)['GIT_DIR']
+        except reprise_issue_work.WorkError as error:
+            return refused | {'status': 'blocked_worktree', 'reason': str(error)}
+        with open(Path(git_dir) / 'reprise-worker.lock', 'a') as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return refused | {'status': 'busy', 'reason': 'Un worker claude-code travaille déjà dans ce worktree.'}
+
+            def admitted(session, effective):
+                with self.db:
+                    self.db.execute('INSERT OR REPLACE INTO claude_worker_routes VALUES (?,?,?,?,?,?,?,?,?)',
+                                    (self.scope, session, self.claude_program, routing['model'], routing['effort'],
+                                     issue, level, taken['workdir'], effective))
+                    self.db.execute('INSERT OR IGNORE INTO expert_thread_modes VALUES (?,?,?)',
+                                    (self.scope, session, 'implementation'))
+                if on_turn:
+                    on_turn({'phase': 'active', 'thread_id': session})
+            gh = ['-E', '-s', '-B', str(Path(__file__).resolve().parent / 'reprise_gh_mcp.py'),
+                  '--actor', claude_worker.ACTOR, '--token-file', self.claude_worker_token_file,
+                  '--allow-write', '--workspace', str(self.root), '--tools', ','.join(claude_worker.GH_NAMES)]
+            if on_turn:
+                on_turn({'phase': 'starting', 'thread_id': ident})
+            return claude_worker.work(self.claude_program, taken['workdir'], question, issue=issue, level=level,
+                                      mcp_args=gh, thread_id=ident, resume=name == 'reprise_followup', preflighted=True,
+                                      previous_model=previous_model, subscription_only=self.claude_subscription_only,
+                                      on_init=admitted, **routing)
 
     class ApprovalReattachFailed(Unavailable):
         """Reattach to the owning Codex thread failed; the approval stays pending."""
@@ -2212,6 +2308,8 @@ def main():
     parser.add_argument('--tools', help='Explicit comma-separated exposed tool allowlist; legacy default exposes all')
     parser.add_argument('--claude-program', help='Explicit absolute Claude CLI path; disabled by default')
     parser.add_argument('--claude-included-quota-confirmed', action='store_true', help='Operator confirms paid usage credits disabled; CLI cannot verify this')
+    parser.add_argument('--claude-code-workspace-write', action='store_true', help='Operator grant: claude-code implementation in issue worktrees (#315)')
+    parser.add_argument('--claude-worker-token-file', help='Absolute gh token file of the claude-code-worker actor')
     parser.add_argument('--desktop-socket', help='Explicit absolute Quick Entry socket path; disabled by default')
     parser.add_argument('--chatgpt-state',
                         help='ChatGPT state directory, ledger and TaskStore (not a network socket)')
@@ -2253,6 +2351,7 @@ def main():
     chatgpt_state = args.chatgpt_state or str(state_location(Path(__file__).parent, 'chatgpt-state').absolute())
     bridge = Bridge(args.project_root, {'socket': args.socket} if args.socket else {}, args.state or str(state_directory(Path(__file__).parent)),
                     claude_program=args.claude_program, claude_subscription_only=args.claude_included_quota_confirmed,
+                    claude_workspace_write=args.claude_code_workspace_write, claude_worker_token_file=args.claude_worker_token_file,
                     desktop_socket=args.desktop_socket, allowed_tools=args.tools.split(',') if args.tools is not None else None,
                     ironclaw_values=ironclaw_values,
                     chatgpt_state=chatgpt_state,

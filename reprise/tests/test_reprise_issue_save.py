@@ -301,7 +301,10 @@ class TokenTransportTest(SaveBase):
             for name, value in env.items():
                 if name != save_mod.TOKEN_ENV:
                     self.assertFalse(any(s in value for s in secrets), name)
-        remote_calls = [env for args, env in calls if args[1] in ('fetch', 'push')]
+        safe = len(save_mod.take_mod.GIT_SAFE)  # worktree epingle (#315) : -c ... avant la sous-commande
+        remote_calls = [env for args, env in calls
+                        if (args[1 + safe] if args[1:1 + safe] == list(save_mod.take_mod.GIT_SAFE) else args[1])
+                        in ('fetch', 'push')]
         self.assertEqual(len(remote_calls), 2)
         for env in remote_calls:
             self.assertEqual(env[save_mod.TOKEN_ENV], TOKEN)

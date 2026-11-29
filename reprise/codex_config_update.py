@@ -175,8 +175,8 @@ RETIRED_SWITCHES = frozenset(('--codex-workspace-write', '--chatgpt-dispatch'))
 # equal as JSON values. Reject a second script/executable or malformed flags.
 OPTIONS = {
     'expert_mcp.py': ({'--project-root', '--socket', '--state', '--tools',
-                       '--claude-program', '--desktop-socket', '--ironclaw-config'},
-                      {'--claude-included-quota-confirmed', '--no-chatgpt-dispatch'},
+                       '--claude-program', '--desktop-socket', '--ironclaw-config', '--claude-worker-token-file'},
+                      {'--claude-included-quota-confirmed', '--no-chatgpt-dispatch', '--claude-code-workspace-write'},
                       {'--project-root', '--state'}),
     # #270 lot 4b : classification seulement (adoption) ; la valeur souhaitée
     # vient toujours de gh_integration.entry, jamais d'une réécriture d'arguments.

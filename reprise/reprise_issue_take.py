@@ -103,6 +103,11 @@ class BranchBusy(work.WorkError):
                "(git worktree remove) avant la prise.")
 
 
+class WorktreeTampered(work.WorkError):
+    message = ("Fichier .git du dossier de travail modifie ou invalide : operations git refusees ; "
+               "l'operateur doit inspecter le worktree.")
+
+
 class FinishedRefused(work.WorkError):
     message = "Issue deja terminee par toi : rien a reprendre."
 
@@ -190,12 +195,10 @@ def _git_env():
 
 def _git(cwd, *args):
     """git sans prompt ; sortie standard (strip). Echec -> CalledProcessError."""
-    done = subprocess.run(('git',) + args, cwd=cwd, env=_git_env(), stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=GIT_TIMEOUT,
-                          universal_newlines=True)
-    if done.returncode != 0:
-        raise subprocess.CalledProcessError(done.returncode, ('git',) + args, done.stdout, done.stderr)
-    return done.stdout.strip()
+    code, out, err = run_git(cwd, args)
+    if code != 0:
+        raise subprocess.CalledProcessError(code, ('git',) + args, out, err)
+    return out.strip()
 
 
 def _git_ok(cwd, *args):
@@ -204,6 +207,194 @@ def _git_ok(cwd, *args):
         return True
     except subprocess.CalledProcessError:
         return False
+
+
+# ------------------------------------------------------------------ worktree epingle (#315)
+# Le contenu d'un worktree est controle par son harness : git ne doit jamais y
+# relire un fichier .git reecrit (gitdir: ./x, x/config avec core.fsmonitor).
+# Le dossier d'administration est prouve par sa reference retour (hors worktree),
+# l'empreinte du fichier .git est figee a la prise, et git recoit GIT_DIR et
+# GIT_WORK_TREE explicites, sans fsmonitor, hooks ni configuration systeme.
+# run_git est le SEUL point d'appel git des modules d'issue (test statique).
+GIT_SAFE = ('-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null')
+PIN_NAME = 'reprise-pin.json'
+_PINNED = set()  # racines epinglees dans ce processus : un .git devenu dossier reste refuse
+
+
+def _resolve(base, value):
+    return os.path.realpath(value if os.path.isabs(value) else os.path.join(base, value))
+
+
+def worktree_git_dir(worktree):
+    """(admin dir, contenu, inode) du fichier .git d'un worktree lie ; toute anomalie -> WorktreeTampered.
+
+    gitdir absolu ou relatif au worktree (worktree.useRelativePaths), memes controles :
+    dossier d'administration hors du worktree, reference retour vers ce .git."""
+    root = os.path.realpath(worktree)
+    dot = os.path.join(root, '.git')
+    try:
+        info = os.lstat(dot)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 4096:
+            raise WorktreeTampered()
+        with open(dot, 'rb') as handle:
+            content = handle.read(4097).decode('utf-8')
+        match = re.fullmatch(r'gitdir: ([^\n\x00]+)\n?', content)
+        git_dir = _resolve(root, match.group(1)) if match else None
+        if not git_dir or git_dir == root or git_dir.startswith(root + os.sep):
+            raise WorktreeTampered()
+        with open(os.path.join(git_dir, 'gitdir'), encoding='utf-8') as handle:
+            back = handle.read(4097).strip()
+    except (OSError, UnicodeError):
+        raise WorktreeTampered() from None
+    if not back or '\x00' in back or _resolve(git_dir, back) != dot:
+        raise WorktreeTampered()
+    return git_dir, content, info.st_ino
+
+
+def read_pin(git_dir):
+    try:
+        with open(os.path.join(git_dir, PIN_NAME), encoding='utf-8') as handle:
+            return json.load(handle)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        raise WorktreeTampered() from None
+
+
+def safe_git_env(worktree, require_pin=False):
+    """Environnement git epingle ; .git change depuis la prise (contenu ou inode) -> refus."""
+    git_dir, content, inode = worktree_git_dir(worktree)
+    pin = read_pin(git_dir)
+    if (pin is None and require_pin) or (pin is not None and (pin.get('git_file') != content
+                                                               or pin.get('inode') != inode)):
+        raise WorktreeTampered()
+    _PINNED.add(os.path.realpath(worktree))
+    return {'GIT_DIR': git_dir, 'GIT_WORK_TREE': os.path.realpath(worktree), 'GIT_CONFIG_NOSYSTEM': '1'}
+
+
+def _pinned_env(cwd):
+    """Env epingle si cwd est un worktree lie (.git fichier) ou deja epingle ; sinon None (depot principal)."""
+    root = os.path.realpath(cwd)
+    dot = os.path.join(root, '.git')
+    if root in _PINNED or (os.path.lexists(dot) and not os.path.isdir(dot)) or os.path.islink(dot):
+        return safe_git_env(root)
+    return None
+
+
+def run_git(cwd, args, env=None, input_text=None, binary=False):
+    """Unique appel git : (code, stdout, stderr). Worktree lie -> empreinte reverifiee a chaque appel,
+    GIT_DIR/GIT_WORK_TREE explicites, GIT_SAFE ; WorktreeTampered avant tout lancement sinon."""
+    base = _git_env()
+    pinned = _pinned_env(cwd)
+    if pinned:
+        base.update(pinned)
+        args = GIT_SAFE + tuple(args)
+    base.update(env or {})
+    data = input_text.encode('utf-8') if binary and isinstance(input_text, str) else input_text
+    done = subprocess.run(('git',) + tuple(args), cwd=cwd, env=base,
+                          stdin=subprocess.DEVNULL if input_text is None else None,
+                          input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          timeout=GIT_TIMEOUT, universal_newlines=not binary)
+    return done.returncode, done.stdout, done.stderr
+
+
+def pinned_git(worktree, env, *args):
+    """Sortie brute (texte) d'une commande git epinglee ; echec -> CalledProcessError."""
+    code, out, err = run_git(worktree, args, env=env)
+    if code != 0:
+        raise subprocess.CalledProcessError(code, ('git',) + args, out, err)
+    return out
+
+
+_SETTINGS_RE = re.compile(r'settings.*\.json')
+SETTINGS_MAX_BYTES, DENY_MAX_RULES, DENY_MAX_CHARS = 65536, 500, 512
+
+
+def _strict_object(pairs):
+    keys = [key for key, _ in pairs]
+    if len(keys) != len(set(keys)):
+        raise ValueError('duplicate key')
+    return dict(pairs)
+
+
+def _reject_constant(name):
+    raise ValueError('non-standard constant %s' % name)
+
+
+def restrictive_settings(path):
+    """True si le fichier, lu sans suivre de lien, est exactement {"permissions": {"deny": [chaines]}}."""
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, 'O_NONBLOCK', 0))
+    except OSError:
+        return False
+    try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > SETTINGS_MAX_BYTES:
+            return False
+        with os.fdopen(descriptor, 'rb') as handle:
+            descriptor = None
+            raw = handle.read(SETTINGS_MAX_BYTES + 1)
+        if len(raw) > SETTINGS_MAX_BYTES:
+            return False
+        data = json.loads(raw.decode('utf-8'), object_pairs_hook=_strict_object, parse_constant=_reject_constant)
+    except (OSError, ValueError, UnicodeError, RecursionError):
+        return False
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
+    if not (isinstance(data, dict) and set(data) == {'permissions'}):
+        return False
+    permissions = data['permissions']
+    if not (isinstance(permissions, dict) and set(permissions) == {'deny'}):
+        return False
+    deny = permissions['deny']
+    return (isinstance(deny, list) and len(deny) <= DENY_MAX_RULES
+            and all(isinstance(rule, str) and 0 < len(rule) <= DENY_MAX_CHARS for rule in deny))
+
+
+def exposures(worktree, env):
+    """Ce qu'un CLI pourrait suivre ou charger, sans aucune tolerance (claude-code-worker) :
+    .claude/settings*.json a la racine, tout .claude/ imbrique, tout lien suivi (120000),
+    tout lien sur disque dont la cible sort du worktree. Seule exception : a la racine,
+    un .claude/settings*.json purement restrictif (permissions.deny seul, voir
+    restrictive_settings) ; tout autre contenu de .claude/ est refuse."""
+    root = os.path.realpath(worktree)
+    found = []
+    for entry in pinned_git(root, env, 'ls-files', '-s', '-z').split('\0'):
+        if entry.startswith('120000 '):
+            found.append(entry.split('\t', 1)[1] + ' (tracked symlink)')
+    for folder, dirs, names in os.walk(root):
+        relative = os.path.relpath(folder, root)
+        if relative == '.':
+            dirs[:] = [d for d in dirs if d != '.git']
+        for name in dirs + names:
+            path = os.path.join(folder, name)
+            shown = os.path.normpath(os.path.join(relative, name))
+            if name == '.claude' and (relative != '.' or os.path.islink(path) or name not in dirs):
+                found.append(shown + (' (nested .claude)' if relative != '.' else ' (not a plain directory)'))
+            elif os.path.islink(path):
+                target = os.path.realpath(path)
+                if target != root and not target.startswith(root + os.sep):
+                    found.append(shown + ' (symlink leaving the worktree)')
+            elif name == '.claude':
+                for entry in sorted(os.listdir(path)):
+                    if not (_SETTINGS_RE.fullmatch(entry) and restrictive_settings(os.path.join(path, entry))):
+                        found.append('.claude/' + entry + ' (claude settings or file not purely restrictive)')
+    return sorted(set(found))
+
+
+def pin_worktree(worktree):
+    """Fige a la prise l'empreinte du .git (contenu, inode) ; jamais reecrit."""
+    git_dir, content, inode = worktree_git_dir(worktree)
+    if read_pin(git_dir) is not None:
+        return safe_git_env(worktree, require_pin=True)
+    try:
+        descriptor = os.open(os.path.join(git_dir, PIN_NAME), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    except FileExistsError:
+        return safe_git_env(worktree, require_pin=True)
+    with os.fdopen(descriptor, 'w', encoding='utf-8') as handle:
+        json.dump({'git_file': content, 'inode': inode}, handle, sort_keys=True)
+    return safe_git_env(worktree, require_pin=True)
 
 
 def repo_from_workspace(workspace, remote='origin'):
@@ -454,6 +645,7 @@ def _take(store, actor, harness, token_id, repo, number, workspace, common_dir, 
             # Dossier supprime a la main : reconstruit sur la meme branche.
             result['workdir'] = _prepare(actor, number, workspace, common_dir, row['branch'], base,
                                          remote, path, gh_kwargs)[0]
+        pin_worktree(result['workdir'])  # #315 : empreinte verifiee (ou figee si anterieure)
         _audit(gh_kwargs, actor, path, 'ok', take=STATUS_ALREADY, branch=result.get('branch'))
         return result
     if recorded['status'] in ('succeeded', 'failed'):
@@ -520,6 +712,12 @@ def _take(store, actor, harness, token_id, repo, number, workspace, common_dir, 
         raise GitHubFailed() from None
     workdir, base_sha = _prepare(actor, number, workspace, common_dir, branch, base, remote, path,
                                  gh_kwargs)
+    try:  # #315 : empreinte figee AVANT de passer taken ; sinon prise annulee proprement.
+        pin_worktree(workdir)
+    except (work.WorkError, OSError) as exc:
+        _audit(gh_kwargs, actor, path, 'error', error=type(exc).__name__, step='pin')
+        _fail(store, actor, key, repo, number, now, 'pin')
+        raise WorktreeTampered() from None
     if store.issue(repo, number)['state'] == work.CLAIM_PENDING:
         # head_sha = tete de la branche a la prise : reference de revalidation de L4 (save).
         # perimeter_json : fige a la prise (le corps relu plus tard n'a aucun effet).

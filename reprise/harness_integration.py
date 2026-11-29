@@ -241,7 +241,7 @@ def block_entries(block_text):
     return entries
 
 
-def _bridge_entries(release, state, tools, project, profile, managed, output_resume=False, output_resume_project=None, desktop_socket=None, bash_sandbox_disabled=False, memory=None, chatgpt_state=None, claude_program=None, gh=None):
+def _bridge_entries(release, state, tools, project, profile, managed, output_resume=False, output_resume_project=None, desktop_socket=None, bash_sandbox_disabled=False, memory=None, chatgpt_state=None, claude_program=None, gh=None, claude_worker=False):
     program = release / 'Contents/Resources/runtime/bin/python3'
     args = ['-E', '-s', '-B', str(release / 'Contents/Resources/helpers/expert_mcp.py'),
             '--project-root', project]
@@ -253,6 +253,10 @@ def _bridge_entries(release, state, tools, project, profile, managed, output_res
         # #266 : chemin tel que choisi par l'opérateur (pas sa résolution) ; la
         # confirmation de quota est indissociable du chemin.
         args.extend(['--claude-program', claude_program, '--claude-included-quota-confirmed'])
+        if claude_worker:
+            # #315 : grant du worker agentique ; le jeton de son acteur dédié est émis par l'opérateur.
+            args.extend(['--claude-code-workspace-write', '--claude-worker-token-file',
+                         str(gh_integration.token_path(Path(state).absolute().parent, CLAUDE_WORKER_ACTOR))])
     args.extend(['--state', state, '--tools', ','.join(tools)])
     entries = [
         {'id': 'reprise-codex-expert', 'name': '@deepseek-ai/dsh-mcp-client', 'config': {
@@ -286,8 +290,22 @@ def _bridge_entries(release, state, tools, project, profile, managed, output_res
 # installations existantes au prochain plan.
 RETIRED_SWITCHES = ('--codex-workspace-write', '--chatgpt-dispatch')
 RETIRED_MANIFEST_KEYS = ('codex_workspace_write', 'chatgpt_dispatch')
+CLAUDE_WORKER_ACTOR = 'claude-code-worker'
 CLAUDE_QUOTA_MESSAGE = ('Confirmation de quota inclus déclarative : le CLI Claude ne permet pas de vérifier '
                         'que les crédits payants sont désactivés ; elle reste sous la responsabilité de l’opérateur.')
+
+
+def _claude_worker_selection(old, claude_program, requested):
+    # #315 : tri-état ; None conserve le grant installé tant que claude-code reste sélectionné.
+    if requested is not None and type(requested) is not bool:
+        raise ValueError('Action ou capacité invalide.')
+    if not claude_program:
+        if requested:
+            raise ValueError('Claude Code : --claude-code-workspace-write exige le backend claude-code.')
+        return False
+    if requested is None:
+        return bool(old and old.get('status') == 'installed' and old.get('claude_workspace_write'))
+    return requested
 
 
 def _claude_selection(old, project, claude_program, confirmed):
@@ -779,6 +797,7 @@ def inspect(home, profile=None):
         result['bash_sandbox_disabled'] = (old or {}).get('bash_sandbox_disabled', False)
         result['desktop_socket'] = (old or {}).get('desktop_socket')
         result['claude_program'] = (old or {}).get('claude_program')
+        result['claude_workspace_write'] = (old or {}).get('claude_workspace_write', False)
         result['retired_options'] = sorted(set(RETIRED_MANIFEST_KEYS) & set(old or {}))
         reconciliation = managed / 'reconciliation.json'
         if reconciliation.exists() or reconciliation.is_symlink():
@@ -1047,7 +1066,7 @@ def apply_asi1_preset(text, old, enable, plugin_path):
     return ''.join(lines), [digest(''.join(block).encode())], False
 
 
-def desired(root, home, profile, project, action, agent_role='standard', output_resume=False, output_resume_project=None, asi1_effort=False, bash_sandbox_disabled=None, memory_access=None, memory_project_id=None, memory_scope_id=None, claude_program=None, claude_included_quota_confirmed=False, gh_access=None):
+def desired(root, home, profile, project, action, agent_role='standard', output_resume=False, output_resume_project=None, asi1_effort=False, bash_sandbox_disabled=None, memory_access=None, memory_project_id=None, memory_scope_id=None, claude_program=None, claude_included_quota_confirmed=False, gh_access=None, claude_workspace_write=None):
     home, folder, managed = context(home, profile)
     old = manifest(managed)
     if old:
@@ -1063,6 +1082,7 @@ def desired(root, home, profile, project, action, agent_role='standard', output_
             raise ValueError('Projet différent : sélectionner explicitement le droit bash-sandbox.')
         bash_sandbox_disabled = previous.get('bash_sandbox_disabled', False)
     claude_program = _claude_selection(old, project, claude_program, claude_included_quota_confirmed) if action == 'install' else None
+    claude_worker = _claude_worker_selection(old, claude_program, claude_workspace_write) if action == 'install' else False
     project = str(Path(project).expanduser().resolve(strict=True))
     if not Path(project).is_dir():
         raise ValueError('Projet autorisé : dossier existant requis.')
@@ -1137,7 +1157,8 @@ def desired(root, home, profile, project, action, agent_role='standard', output_
         entries = _bridge_entries(release, state, tools, project, profile, managed,
                                   output_resume, resume_project,
                                   desktop_socket, bash_sandbox_disabled, memory,
-                                  chatgpt_state=chatgpt_state, claude_program=claude_program, gh=gh)
+                                  chatgpt_state=chatgpt_state, claude_program=claude_program, gh=gh,
+                                  claude_worker=claude_worker)
         if mismatched_block:
             try:
                 parsed = block_entries(block)
@@ -1154,7 +1175,7 @@ def desired(root, home, profile, project, action, agent_role='standard', output_
                     profile, managed, old.get('output_resume', False),
                     old.get('output_resume_project'),
                     old.get('desktop_socket'), old.get('bash_sandbox_disabled', False), previous_memory,
-                    old.get('chatgpt_state'), old.get('claude_program'), gh_integration.selected(old))
+                    old.get('chatgpt_state'), old.get('claude_program'), gh_integration.selected(old), old.get('claude_workspace_write', False))
             else:
                 expected = entries
             if parsed != expected:
@@ -1212,6 +1233,8 @@ def desired(root, home, profile, project, action, agent_role='standard', output_
             next_manifest['bash_sandbox_disabled'] = True
         if claude_program:
             next_manifest['claude_program'] = claude_program
+        if claude_worker:
+            next_manifest['claude_workspace_write'] = True
         if reconciled_from:
             next_manifest['reconciled_from_sha256'] = reconciled_from
         elif old and 'reconciled_from_sha256' in old:
@@ -1262,10 +1285,12 @@ def desired(root, home, profile, project, action, agent_role='standard', output_
         # Couvert par l'empreinte du plan : `resolved` suit la cible actuelle du lien.
         extra['claude_code'] = {'program': claude_program, 'resolved': claude_resolved,
                                 'included_quota_confirmed': True, 'message': CLAUDE_QUOTA_MESSAGE}
+        if claude_worker:
+            extra['claude_code']['workspace_write'] = True
     return files, extra, next_manifest
 
 
-def plan(root, home, profile, project, action='install', agent_role='standard', output_resume=False, output_resume_project=None, asi1_effort=False, bash_sandbox_disabled=None, memory_access=None, memory_project_id=None, memory_scope_id=None, claude_program=None, claude_included_quota_confirmed=False, gh_access=None):
+def plan(root, home, profile, project, action='install', agent_role='standard', output_resume=False, output_resume_project=None, asi1_effort=False, bash_sandbox_disabled=None, memory_access=None, memory_project_id=None, memory_scope_id=None, claude_program=None, claude_included_quota_confirmed=False, gh_access=None, claude_workspace_write=None):
     if bash_sandbox_disabled is None:
         old = manifest(context(home, profile)[2])
         previous = old if old and old.get('status') == 'installed' else {}
@@ -1276,7 +1301,7 @@ def plan(root, home, profile, project, action='install', agent_role='standard', 
         raise ValueError('Action ou capacité invalide.')
     if inspect(home, profile).get('pending_plan'):
         raise ValueError('Reprendre l’opération partielle conservée avant de créer un autre plan.')
-    files, extra, _ = desired(root, home, profile, project, action, agent_role, output_resume, output_resume_project, asi1_effort, bash_sandbox_disabled, memory_access, memory_project_id, memory_scope_id, claude_program, claude_included_quota_confirmed, gh_access)
+    files, extra, _ = desired(root, home, profile, project, action, agent_role, output_resume, output_resume_project, asi1_effort, bash_sandbox_disabled, memory_access, memory_project_id, memory_scope_id, claude_program, claude_included_quota_confirmed, gh_access, claude_workspace_write)
     changes = []
     for path, text in files.items():
         before, after = file_hash(path), digest(text.encode()) if text is not None else None
@@ -1362,7 +1387,7 @@ def apply(root, public):
             if journal['plan'] != public:
                 raise ValueError('Un autre plan est en attente ; reprendre ce plan sans écrasement.')
         else:
-            current = plan(root, public['home'], public['profile'], public['project'], public['action'], public.get('agent_role', 'standard'), public.get('output_resume', False), public.get('output_resume_project'), public.get('asi1_effort', False), public.get('bash_sandbox_disabled', False), public.get('memory', {}).get('access'), public.get('memory', {}).get('project_id'), public.get('memory', {}).get('scope_id'), *_claude_replay(public), gh_access=_gh_replay(public))
+            current = plan(root, public['home'], public['profile'], public['project'], public['action'], public.get('agent_role', 'standard'), public.get('output_resume', False), public.get('output_resume_project'), public.get('asi1_effort', False), public.get('bash_sandbox_disabled', False), public.get('memory', {}).get('access'), public.get('memory', {}).get('project_id'), public.get('memory', {}).get('scope_id'), *_claude_replay(public), gh_access=_gh_replay(public), claude_workspace_write=bool((public.get('claude_code') or {}).get('workspace_write')))
             if current != public:
                 raise ValueError('Entrées modifiées depuis la prévisualisation. Refaire le plan.')
             if not public['changes']:
@@ -1371,7 +1396,7 @@ def apply(root, public):
                 _gh_step(public, 'before')
                 _gh_step(public, 'after')
                 return {'status': 'completed', 'changed': True, 'message': 'Jeton gh traité ; configuration identique.'}
-            files, _, _ = desired(root, public['home'], public['profile'], public['project'], public['action'], public.get('agent_role', 'standard'), public.get('output_resume', False), public.get('output_resume_project'), public.get('asi1_effort', False), public.get('bash_sandbox_disabled', False), public.get('memory', {}).get('access'), public.get('memory', {}).get('project_id'), public.get('memory', {}).get('scope_id'), *_claude_replay(public), gh_access=_gh_replay(public))
+            files, _, _ = desired(root, public['home'], public['profile'], public['project'], public['action'], public.get('agent_role', 'standard'), public.get('output_resume', False), public.get('output_resume_project'), public.get('asi1_effort', False), public.get('bash_sandbox_disabled', False), public.get('memory', {}).get('access'), public.get('memory', {}).get('project_id'), public.get('memory', {}).get('scope_id'), *_claude_replay(public), gh_access=_gh_replay(public), claude_workspace_write=bool((public.get('claude_code') or {}).get('workspace_write')))
             if public['action'] == 'install':
                 helpers, runtime, identity = bundle_info(root)
                 if identity != Path(public['release']).name:
@@ -1486,7 +1511,7 @@ def _reconcile_inputs(root, home, profile, project, resume_project, accepted_blo
     expected = _bridge_entries(Path(old['release']), old['state'], old['tools'], project, profile, managed,
         resume, old.get('output_resume_project'),
         old.get('desktop_socket'), old.get('bash_sandbox_disabled', False), memory,
-        old.get('chatgpt_state'), old.get('claude_program'), gh_integration.selected(old))
+        old.get('chatgpt_state'), old.get('claude_program'), gh_integration.selected(old), old.get('claude_workspace_write', False))
     actual = block_entries(block.replace('\r\n', '\n'))
     # Normalize only fields explicitly replaced by this operation. All remaining
     # arguments, tools, permissions and plugin settings must match the old owner.
@@ -1527,7 +1552,7 @@ def _reconcile_inputs(root, home, profile, project, resume_project, accepted_blo
     memory_integration.validate_binding(old['state'], memory, project, 'harness')
     entries = _bridge_entries(release, old['state'], old['tools'], project, profile, managed,
         resume, resume_project, old.get('desktop_socket'), old.get('bash_sandbox_disabled', False), memory,
-        old.get('chatgpt_state'), old.get('claude_program'), gh_integration.selected(old))
+        old.get('chatgpt_state'), old.get('claude_program'), gh_integration.selected(old), old.get('claude_workspace_write', False))
     _validate_target_entries(entries)
     if not _canonical_paths(entries):
         raise ValueError('Bloc non canonique : une seule ligne entre les délimiteurs, sans continuation.')
@@ -1718,7 +1743,7 @@ def verify(home, profile, root=None, project=None):
                                    old['profile'], managed, old.get('output_resume', False),
                                    old.get('output_resume_project'),
                                    old.get('desktop_socket'), old.get('bash_sandbox_disabled', False), memory_integration.selected(old),
-                                   old.get('chatgpt_state'), old.get('claude_program'), gh_integration.selected(old))
+                                   old.get('chatgpt_state'), old.get('claude_program'), gh_integration.selected(old), old.get('claude_workspace_write', False))
         if block is None or _strip_legacy_args(block_entries(block))[0] != expected:
             raise ValueError('Configuration Reprise absente ou modifiée.')
         # Bloc reformatté équivalent : accepté sans réécriture ici.
@@ -1860,6 +1885,10 @@ def main(root, argv=None):
             command.add_argument('--claude-included-quota-confirmed', action='store_true', default=False,
                                  help='Déclaration opérateur : crédits payants désactivés (non vérifiable par le CLI)')
             command.add_argument('--no-claude-code', action='store_true', default=False, help='Révoquer le backend claude-code')
+            toggle = command.add_mutually_exclusive_group()
+            toggle.add_argument('--claude-code-workspace-write', dest='claude_workspace_write', action='store_true', default=None,
+                                help='Grant opérateur : worker claude-code dans les worktrees d’issue (#315)')
+            toggle.add_argument('--no-claude-code-workspace-write', dest='claude_workspace_write', action='store_false', default=None)
             command.add_argument('--agent-role', choices=('standard', 'coordinator'), default=None)
             command.add_argument('--memory-access', choices=('off', 'read', 'write'), default=None)
             command.add_argument('--memory-project-id')
@@ -1909,7 +1938,7 @@ def main(root, argv=None):
             claude_program = False if args.no_claude_code else args.claude_program
             if changed_project and args.action == 'install' and claude_program is None and installed.get('claude_program'):
                 raise ValueError('Projet différent : choix explicite requis pour claude_program')
-            proposed = plan(root, args.home, args.profile, args.project, args.action, args.agent_role, args.output_resume, args.output_resume_project, args.asi1_effort, args.disable_bash_sandbox, args.memory_access, args.memory_project_id, args.memory_scope_id, claude_program, args.claude_included_quota_confirmed, args.gh_access)
+            proposed = plan(root, args.home, args.profile, args.project, args.action, args.agent_role, args.output_resume, args.output_resume_project, args.asi1_effort, args.disable_bash_sandbox, args.memory_access, args.memory_project_id, args.memory_scope_id, claude_program, args.claude_included_quota_confirmed, args.gh_access, args.claude_workspace_write)
             message = 'Plan sans écriture. L’installation n’autorise ni inférence ni activation automatique.'
             if 'claude_code' in proposed:
                 message += ' ' + CLAUDE_QUOTA_MESSAGE

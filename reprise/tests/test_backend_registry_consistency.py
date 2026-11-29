@@ -28,7 +28,8 @@ from expert_mcp import BACKEND_MODELS, Bridge, load_experts_manifest
 # Littéraux d'origine (avant #292), pour prouver que la dérivation est exacte.
 LEGACY_HANDLED = {'codex', 'ironclaw', 'claude-code', 'claude-desktop',
                   'foundation-models', 'chatgpt', 'metaai'}
-LEGACY_WRITES = {'codex', 'chatgpt', 'claude-desktop', 'metaai'}
+# #315 : claude-code déclaré capable d'écrire (worker agentique, grant explicite).
+LEGACY_WRITES = {'codex', 'chatgpt', 'claude-desktop', 'metaai', 'claude-code'}
 
 
 class Derivations(unittest.TestCase):

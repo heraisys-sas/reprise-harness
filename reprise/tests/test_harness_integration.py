@@ -1406,6 +1406,26 @@ class HarnessIntegrationTests(unittest.TestCase):
         self.assertNotIn('claude_program', json.loads((self.managed / 'managed.json').read_text()))
         self.assertEqual(integration.plan(self.root, self.home, 'desktop', self.project)['changes'], [])
 
+    def test_claude_worker_grant_generated_kept_and_revocable_issue_315(self):
+        program = self.fake_claude()
+        with self.assertRaises(ValueError):
+            integration.plan(self.root, self.home, 'desktop', self.project, claude_workspace_write=True)
+        proposed = self.install(claude_program=str(program), claude_included_quota_confirmed=True,
+                                claude_workspace_write=True)
+        self.assertIs(proposed['claude_code']['workspace_write'], True)
+        args = self.claude_args()
+        self.assertIn('--claude-code-workspace-write', args)
+        self.assertTrue(args[args.index('--claude-worker-token-file') + 1].endswith('gh-tokens/claude-code-worker.token'))
+        self.assertIs(json.loads((self.managed / 'managed.json').read_text())['claude_workspace_write'], True)
+        self.assertIs(integration.inspect(self.home, 'desktop')['claude_workspace_write'], True)
+        with patch.object(integration.subprocess, 'run', return_value=self._claude_probe()):
+            self.assertEqual(integration.verify(self.home, 'desktop', root=self.root, project=self.project)['status'], 'verified')
+        self.assertEqual(integration.plan(self.root, self.home, 'desktop', self.project)['changes'], [])
+        integration.apply(self.root, integration.plan(self.root, self.home, 'desktop', self.project,
+                                                      claude_workspace_write=False))
+        self.assertNotIn('--claude-code-workspace-write', self.claude_args())
+        self.assertIn('--claude-program', self.claude_args())
+
     def _claude_probe(self):
         tools = [{'name': name, 'inputSchema': {'properties': (
             {'view': {'enum': ['receipt', 'page']}} if name == 'reprise_requests' else

@@ -156,15 +156,16 @@ _TRANSIENT = (SaveGitFailed, CredentialsMissing, TreeChanged, work.OperationBusy
 
 # ------------------------------------------------------------------ git
 
+# #315 : tout git passe par take_mod.run_git (worktree d'issue epingle : GIT_DIR et
+# GIT_WORK_TREE explicites, empreinte du .git reverifiee a chaque appel).
+def pin(worktree, require_pin=False):
+    """Verifie l'empreinte de la prise et epingle ce worktree pour le processus ; retour : env."""
+    return take_mod.safe_git_env(worktree, require_pin)
+
+
 def _run(cwd, args, env=None, input_text=None):
     """git sans prompt ; (code, stdout, stderr)."""
-    base = take_mod._git_env()
-    base.update(env or {})
-    done = subprocess.run(('git',) + tuple(args), cwd=cwd, env=base,
-                          stdin=subprocess.DEVNULL if input_text is None else None,
-                          input=input_text, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          timeout=take_mod.GIT_TIMEOUT, universal_newlines=True)
-    return done.returncode, done.stdout, done.stderr
+    return take_mod.run_git(cwd, args, env=env, input_text=input_text)
 
 
 def _git(cwd, *args, **kw):
@@ -288,16 +289,14 @@ def scan_added_lines(worktree, known, extra_values=()):
     --text (un .gitattributes « -diff » ne masque rien), prefixes explicites
     (diff.noprefix ignore), octets decoupes sur LF seul (CR, FF, U+2028 ne
     coupent pas une ligne) ; en-tetes ---/+++ lus seulement avant le premier @@."""
-    done = subprocess.run(('git', '-c', 'core.quotePath=false', 'diff', '--cached', '-U0', '--text',
-                           '--no-color', '--no-ext-diff', '--no-renames', '--no-textconv',
-                           '--src-prefix=a/', '--dst-prefix=b/', known),
-                          cwd=worktree, env=take_mod._git_env(), stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=take_mod.GIT_TIMEOUT)
-    if done.returncode != 0:
-        raise subprocess.CalledProcessError(done.returncode, ('git', 'diff'), '', done.stderr.decode('utf-8', 'replace'))
+    code, out, err = take_mod.run_git(worktree, ('-c', 'core.quotePath=false', 'diff', '--cached', '-U0', '--text',
+                                                 '--no-color', '--no-ext-diff', '--no-renames', '--no-textconv',
+                                                 '--src-prefix=a/', '--dst-prefix=b/', known), binary=True)
+    if code != 0:
+        raise subprocess.CalledProcessError(code, ('git', 'diff'), '', err.decode('utf-8', 'replace'))
     found, path, line, in_header = [], None, 0, False
     values = [v for v in extra_values if isinstance(v, str) and len(v) >= 8]
-    for raw in done.stdout.decode('utf-8', 'replace').split('\n'):
+    for raw in out.decode('utf-8', 'replace').split('\n'):
         if raw.startswith('diff --git '):
             path, in_header = None, True
             continue
@@ -559,6 +558,7 @@ def _check_worktree(workspace, row):
         raise WorktreeMissing() from None
     if row.get('worktree') != expected or not os.path.isdir(expected) or os.path.islink(expected):
         raise WorktreeMissing()
+    pin(expected)  # WorktreeTampered (WorkError) avant toute commande git dans le worktree
     code, out, _ = _run(expected, ('symbolic-ref', '-q', 'HEAD'))
     if code != 0 or out.strip() != 'refs/heads/%s' % row['branch']:
         raise WorktreeMissing()

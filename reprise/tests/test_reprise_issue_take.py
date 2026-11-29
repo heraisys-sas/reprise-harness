@@ -350,6 +350,32 @@ class TakeTest(TakeBase):
         self.assertEqual(self.store.issue(REPO, N)['harness'], 'claude')
 
 
+class TakePinTest(TakeBase):
+    """#315 : empreinte du .git figee avant le passage taken ; echec -> prise annulee."""
+
+    def test_pin_ecrit_avant_advance(self):
+        seen = []
+        real = work.WorkStore.advance
+
+        def advance(store, *args, **kwargs):
+            git_dir = take_mod.worktree_git_dir(kwargs['worktree'])[0]
+            seen.append(take_mod.read_pin(git_dir))
+            return real(store, *args, **kwargs)
+
+        with mock.patch.object(work.WorkStore, 'advance', advance):
+            result = self.take(LinkedFake(self.bare))
+        self.assertEqual(result['status'], 'taken')
+        self.assertEqual(sorted(seen[0]), ['git_file', 'inode'])
+
+    def test_echec_d_epinglage_annule_la_prise(self):
+        with mock.patch.object(take_mod, 'pin_worktree', side_effect=take_mod.WorktreeTampered()), \
+                mock.patch.object(work.WorkStore, 'advance') as advance:
+            with self.assertRaises(take_mod.WorktreeTampered):
+                self.take(LinkedFake(self.bare))
+        advance.assert_not_called()
+        self.assertNotEqual(self.store.issue(REPO, N)['state'], work.TAKEN)
+
+
 class LinkedWorkspaceTest(TakeBase):
     """Topologie reelle : workspaces = worktrees lies partageant un common dir."""
 

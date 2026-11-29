@@ -105,9 +105,11 @@ BACKENDS = {
     },
     # claude-code : abonnement Claude, crédits payants à désactiver par
     # l'opérateur (porte billing_unverified) : facturation non déclarée.
+    # #315 : worker agentique (implementation) dans le worktree d'issue, sous
+    # grant opérateur explicite (--claude-code-workspace-write), jamais par défaut.
     'claude-code': {
-        'billing': 'unknown', 'modes': ('expertise',), 'workspace_write_default': False,
-        'write_capable': False, 'consent': False, 'memory_snapshot': False,
+        'billing': 'unknown', 'modes': ('expertise', 'implementation'), 'workspace_write_default': False,
+        'write_capable': True, 'consent': False, 'memory_snapshot': False,
         'handler': True, 'session': 'stdio_thread', 'auto_route': True, 'async_result': False,
         'safety': 'standard',
     },

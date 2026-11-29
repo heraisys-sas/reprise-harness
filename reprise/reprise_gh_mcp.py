@@ -35,8 +35,10 @@ from app_paths import VERSION
 import argparse
 import json
 import os
+import posixpath
 import re
 import sys
+import urllib.parse
 
 import reprise_gh
 import reprise_gh_actors
@@ -57,6 +59,9 @@ MAX_LABELS = 20
 MAX_OUTPUT_CHARS = 32000
 AUDIT_EXTRA = {'channel': 'mcp'}
 ACTOR_RE = re.compile(r'^[A-Za-z0-9._-]+$')
+# #315 : acteurs confines a leur issue prise (lecture sous /repos/<depot>/, commentaire
+# sur l'issue prise seulement), quelle que soit l'entree qui les lance.
+CONFINED_ACTORS = ('claude-code-worker',)
 
 _READ_TOOL = {
     'name': 'reprise_gh_read',
@@ -250,7 +255,7 @@ class GhServer(object):
 
     def __init__(self, actor, allow_write=False, policy_path=None, audit_path=None,
                  token_provider=None, token=None, registry_path=None, reviews_path=None,
-                 workspace=None, repo=None, work_path=None):
+                 workspace=None, repo=None, work_path=None, tools=None):
         if not isinstance(actor, str) or not ACTOR_RE.match(actor):
             raise ValueError('Acteur invalide')
         if actor == reprise_gh.OPERATOR:
@@ -268,6 +273,9 @@ class GhServer(object):
         self.auth, self.token_id, self.harness = self._verify()
         self.allow_write = bool(allow_write) and self.auth == 'ok'
         self.allow_take = self.allow_write and bool(workspace)
+        # Allowlist d'outils fixee au lancement (#315) ; None = tous les outils accordes.
+        self._allowed = None if tools is None else frozenset(tools)
+        self.confined = actor in CONFINED_ACTORS
         extra = dict(AUDIT_EXTRA, auth=self.auth, token_id=self.token_id,
                      writes=self.allow_write, allow_write_flag=bool(allow_write))
         reprise_gh.audit(audit_path or reprise_gh.DEFAULT_AUDIT_PATH, actor, 'START', 'mcp',
@@ -292,7 +300,36 @@ class GhServer(object):
             tools += [_COMMENT_TOOL, _CREATE_ISSUE_TOOL, _CREATE_PULL_TOOL, _REVIEW_TOOL, _MERGE_TOOL]
         if self.allow_take:
             tools += [_TAKE_TOOL, _SAVE_TOOL, _FINISH_TOOL]
+        if self._allowed is not None:
+            tools = [tool for tool in tools if tool['name'] in self._allowed]
         return json.loads(json.dumps(tools))
+
+    def _confined_repo(self):
+        repo = self._repo or (reprise_issue_take.repo_from_workspace(self._workspace) if self._workspace else None)
+        if not repo:
+            raise ToolRefused('Acteur confiné sans dépôt fixé au lancement : refus.')
+        return repo.lower()
+
+    def _confine_read(self, path):
+        if not self.confined:
+            return
+        prefix = '/repos/%s' % self._confined_repo()
+        plain = urllib.parse.unquote(path.split('?', 1)[0])
+        normal = posixpath.normpath(plain).lower()
+        if not isinstance(path, str) or '..' in plain.split('/') or not (
+                normal == prefix or normal.startswith(prefix + '/')) or not path.lower().startswith(prefix):
+            raise ToolRefused('Lecture limitée au dépôt de l’issue prise (%s/…).' % prefix)
+
+    def _confine_comment(self, repo, number):
+        if not self.confined:
+            return
+        store = reprise_issue_work.WorkStore(self._work_path)
+        try:
+            row = reprise_issue_save.active_issue(store, self.actor, self._confined_repo())
+        finally:
+            store.close()
+        if not isinstance(repo, str) or repo.lower() != self._confined_repo() or number != row['number']:
+            raise ToolRefused('Commentaire limité à l’issue prise (#%d).' % row['number'])
 
     def _write_kwargs(self):
         # Revocation sans redemarrage : le registre est relu a chaque ecriture.
@@ -398,6 +435,9 @@ class GhServer(object):
         method = args.get('method', 'GET')
         if method not in reprise_gh.READ_METHODS:
             raise ToolRefused('Méthode refusée : GET ou HEAD uniquement')
+        if not isinstance(args['path'], str):
+            raise ToolRefused('path : texte attendu')
+        self._confine_read(args['path'])
         status, payload = reprise_gh.request(self.actor, method, args['path'], op='read',
                                              auth=self.auth, token_id=self.token_id, **self._kwargs)
         return {'status': status, 'data': payload}
@@ -408,6 +448,7 @@ class GhServer(object):
         if type(number) is not int or number < 1:
             raise ToolRefused('number : entier positif attendu')
         body = _text(args['body'], 'body', MAX_BODY_CHARS)
+        self._confine_comment(args['repo'], number)
         status, payload = reprise_gh.comment(self.actor, number, args['repo'], body,
                                              **self._write_kwargs())
         return _written(status, payload)
@@ -436,6 +477,8 @@ class GhServer(object):
             handlers['reprise_issue_take'] = self._take
             handlers['reprise_issue_save'] = self._save
             handlers['reprise_issue_finish'] = self._finish
+        if self._allowed is not None:
+            handlers = {key: value for key, value in handlers.items() if key in self._allowed}
         try:
             if name not in handlers:
                 raise ToolRefused('Outil inconnu ou non accordé : %s' % str(name)[:64])
@@ -533,6 +576,7 @@ def build_parser():
     parser.add_argument('--workspace', help="workspace git absolu de l'entree (expose reprise_issue_take)")
     parser.add_argument('--repo', help='OWNER/REPO des issues prises (defaut : remote origin du workspace)')
     parser.add_argument('--work-db', help='registre gh-work.sqlite (defaut : reprise_issue_work)')
+    parser.add_argument('--tools', help='allowlist des outils exposes, separes par des virgules (#315)')
     return parser
 
 
@@ -553,7 +597,8 @@ def main(argv=None):
     server = GhServer(args.actor, allow_write=args.allow_write, policy_path=args.policy,
                       audit_path=args.audit, token=token, registry_path=args.registry,
                       reviews_path=args.reviews, workspace=args.workspace, repo=args.repo,
-                      work_path=args.work_db)
+                      work_path=args.work_db,
+                      tools=args.tools.split(',') if args.tools is not None else None)
     serve(server, sys.stdin.buffer, sys.stdout.buffer)
     return 0
 
