@@ -49,7 +49,7 @@ Le chemin dispatch QTi → MCP ne garantit pas une exécution de bout en bout, e
 
 ## Construire et lancer
 
-Sur macOS 26+ ARM64 avec les outils Swift/SDK 26+ et Python de build, construire puis lancer le bundle autonome avec une archive Python épinglée :
+Sur macOS 26+ ARM64 avec les outils Swift/SDK 26+ et Python de build ([prérequis complets](docs/runbooks/PREREQUISITES.md)), construire puis lancer le bundle autonome avec une archive Python épinglée :
 
 ```sh
 python3 reprise/release_build.py build --runtime-archive /chemin/archive-python-epinglee.tar.gz
@@ -85,6 +85,7 @@ L'historique des versions est consolidé dans le [CHANGELOG](CHANGELOG.md) ; les
 - [Route opérateur DSH → Reprise → Codex](docs/integrations/harness/DSH-REPRISE-CODEX-ROUTE.md) — distingue le MCP Reprise du fournisseur Codex direct de DSH, avec étapes, permissions et preuves ; [intégration Codex](docs/integrations/codex/CODEX-INTEGRATION.md) (historique/variantes) et [intégration Harness](docs/integrations/harness/HARNESS-INTEGRATION.md).
 - [Registre de projets](docs/contracts/PROJECT-REGISTRY-CONTRACT.md) et [mémoire/checkpoints](docs/contracts/ORCHESTRATOR-MEMORY-CONTRACT.md) — prototypes et frontières d'accès.
 - [Pilote Apple](docs/integrations/apple/APPLE-PILOT-SERVICE.md) et [route Apple Intelligence](docs/integrations/apple/APPLE-INTELLIGENCE-INTEGRATION.md) — deux fonctions expérimentales distinctes.
+- [Prérequis](docs/runbooks/PREREQUISITES.md) — obligatoires, recommandés et facultatifs (Apple Intelligence, `container`, GitHub, harness), avec vérification et comportement si absent.
 - [Planificateur](docs/runbooks/SCHEDULER-SERVICE.md) et [mise à jour gérée](docs/runbooks/MANAGED-UPDATE.md).
 
 ## Configuration, confidentialité et contribution

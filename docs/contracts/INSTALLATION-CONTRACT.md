@@ -128,6 +128,8 @@ Preuves du troisième incrément : **330 tests OK, 2 ignorés** avec CPython emb
 
 ### Prérequis Apple — Foundation Models
 
+Recensement complet des prérequis (système, build, Apple Intelligence, isolation, GitHub, harness) : [PREREQUISITES.md](../runbooks/PREREQUISITES.md).
+
 Le prototype fixe désormais **macOS 26.0 minimum** dans les quatre binaires Swift et `LSMinimumSystemVersion`, au lieu d’hériter du minimum du poste de compilation (27.0 auparavant). Le build exige un **SDK macOS 26+** comprenant `FoundationModels`. `native-manifest.json` enregistre pour chaque binaire minimum effectif Mach-O, SDK observé et empreinte ; une incohérence bloque la construction. Ce minimum déclaré ne remplace pas une validation sur machine macOS 26.
 
 Reprise utilise directement le framework Swift `FoundationModels` via `FoundationExplain`, **pas le SDK Python `apple_fm_sdk`**. Le Python embarqué ne fournit ni ce framework ni le modèle Apple. Le modèle demeure une ressource système : disponibilité conditionnée par l’appareil, l’activation d’Apple Intelligence et un modèle prêt. La synthèse générative est facultative ; supervision, registres et diagnostics déterministes ne dépendent pas de sa disponibilité. `Embedding` utilise séparément `NaturalLanguage` ; aucun modèle Apple n’est copié dans le bundle.

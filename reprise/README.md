@@ -117,7 +117,7 @@ Vérification : `python3 -W error::ResourceWarning -m unittest discover -s repri
 
 ### Prérequis du prototype macOS
 
-Reprise cible macOS **26.0+** ; construction avec SDK macOS **26+**, Swift et Python développeur. Le bundle ARM64 peut embarquer son propre CPython (voir [RUNTIME-PACKAGING.md](../docs/runbooks/RUNTIME-PACKAGING.md)). La synthèse locale utilise le framework Swift Foundation Models, sans dépendance au SDK Python Apple FM. Apple Intelligence doit être disponible sur l’appareil pour cette fonction facultative ; son absence conserve les vérifications déterministes. Diagnostic sans génération : `Reprise.app/Contents/MacOS/FoundationExplain --status`. Les versions minimales effectivement produites figurent dans `Contents/Resources/native-manifest.json`.
+macOS 26.0+ sur Apple silicon, SDK macOS 26+ et Python ≥ 3.11 pour le build, archive CPython épinglée pour le runtime embarqué. Apple Intelligence, `container`, GitHub et les harness sont facultatifs et indépendants. Liste complète, vérifications et comportement en cas d'absence : [PREREQUISITES.md](../docs/runbooks/PREREQUISITES.md). Diagnostic sans génération : `Reprise.app/Contents/MacOS/FoundationExplain --status` ; minimums produits dans `Contents/Resources/native-manifest.json`.
 
 ### Préparer les états depuis le bundle
 
