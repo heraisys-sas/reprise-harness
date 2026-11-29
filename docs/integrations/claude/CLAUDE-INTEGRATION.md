@@ -136,3 +136,55 @@ raccord prévus pour l’interface Reprise, avec le même plan/application gér�
 ## Entrées du manifeste : ambiguïté refusée
 
 Si la configuration réelle contient une entrée dont l'empreinte diverge du manifeste géré, l'installateur refuse d'installer ou de retirer sans écrire. Une migration gérée vers l'entrée gérée n'est possible que si l'empreinte de l'entrée historique correspond exactement au manifeste ; sauvegardes, contrôles de concurrence et plans existants sont conservés. Une entrée tierce distincte reste préservée tant que le connecteur géré est présent ; l'inspection expose les noms configuré et déclaré ainsi que leur concordance.
+
+## Claude Code (CLI) : entrée MCP `reprise-harness` gérée (#295)
+
+Module `claude_code_integration.py`, commandes `reprise claude-code-integration-inspect|plan|apply|verify`
+et composant `claude-code` de `managed_update`. Distinct de l'intégration Desktop ci-dessus.
+
+**Contrainte opérateur (28/11/2026)** : le fichier de configuration utilisateur de Claude Code
+n'est jamais lu, parsé ni réécrit par Reprise. Lecture : `claude mcp get reprise-harness` ;
+écriture : `claude mcp add-json reprise-harness '<json>' -s local` et
+`claude mcp remove reprise-harness -s local`, une entrée à la fois. `claude mcp get` n'accepte
+pas d'option `-s` (Claude Code 2.1.332 ; entrée absente : `No MCP server named "reprise-harness"`) : le module exige la ligne
+`Scope: Local config (private to you in this project)` et refuse tout autre scope
+(aucune entrée locale qui masquerait une entrée user/project).
+
+- **Scope local** : les commandes s'exécutent avec `cwd = --workspace` et `HOME = --home` ;
+  la clé projet du scope local est celle que le CLI dérive de ce cwd (à confirmer en conditions réelles
+  pour un worktree).
+- **Binaire** : `--claude-program` absolu ou résolution `PATH`, puis contrôle (fichier existant,
+  exécutable, propriétaire, non modifiable par tous). Le chemin donné est conservé
+  (`~/.local/bin/claude` suit les mises à jour du CLI).
+- **Valeur souhaitée** : `<App Support>/Reprise/integration-releases/<identity>` (release immuable,
+  pas un build purgeable), `expert_mcp.py --project-root --socket --desktop-socket`, plus
+  `--metaai-config` seulement si `connections/metaai.json` existe (un chemin explicite absent
+  arrêterait le serveur). Sans `--state`/`--chatgpt-state` (résolution App Support via
+  `app_paths.bundled()` ; le plan refuse un état non standard), sans `--chatgpt-dispatch` (#282),
+  sans `--tools` (tous les outils, `wait_result` compris).
+- **Manifeste** : `~/Library/Application Support/Reprise/claude-code-integration/managed.json`
+  (valeur souhaitée, origin `reprise-managed`, `updated_at`, release, programme, workspace).
+- **Plan** : sans effet de bord hors `claude mcp get` (qui lance le contrôle de santé du CLI) ;
+  empreinte sur la valeur observée normalisée (statut de santé exclu, variables d'environnement
+  réduites à un condensat), le manifeste et la présence de la release. `apply` refuse un plan périmé.
+- **Propriété** : une entrée locale non gérée ou modifiée n'est remplacée qu'avec `--adopt-existing`
+  (consentement explicite ; la sortie `get` précédente est sauvegardée en 0600 pour restauration
+  manuelle). Le retrait (`--action remove`) n'agit que sur la valeur gérée intacte ; une valeur
+  modifiée par l'utilisateur est préservée (arbitrage #295). Si `add-json` échoue après `remove`,
+  seule une valeur précédemment écrite par Reprise est ré-inscrite.
+- **verify** : présence, scope, commande exécutable (ENOENT d'un build purgé → `command_missing`),
+  statut `Connected`, concordance avec le manifeste, release intègre, sonde `tools/list` directe
+  (`wait_result`, `reprise_delegate`…). En cas d'écart, renvoie `findings` et `next_step` ; `repair_plan`
+  n'est prêt à appliquer que sans adoption (entrée gérée morte, release purgée, entrée absente) —
+  sinon `repair_plan: null` et `requires_consent: adopt_existing`. `apply` renvoie `ok: false`
+  (code 1) si `claude mcp get` ne confirme pas `Connected` après inscription. Contrôle consultatif du `project_root` (#288 point 4) : arbre propre et HEAD contenu
+  dans `refs/remotes/origin` — relatif au dernier fetch, jamais de fetch ni de correction.
+
+```sh
+reprise claude-code-integration-verify --workspace CLAUDE_WORKSPACE
+reprise claude-code-integration-plan --workspace CLAUDE_WORKSPACE [--project-root CLONE] [--adopt-existing] > plan.json
+reprise claude-code-integration-apply < plan.json
+```
+
+À chaque déploiement, `managed_update plan --components app,claude-code` ré-inscrit l'entrée gérée
+vers la release du nouveau bundle (jamais d'adoption implicite) ; `verify` du reçu exige `ok` du module.

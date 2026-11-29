@@ -18,12 +18,13 @@ import tomllib
 import uuid
 
 import claude_integration as claude
+import claude_code_integration as claude_code
 import codex_config_update as codex_config
 import engines
 import harness_integration as harness
 import scheduler_service as scheduler
 
-COMPONENTS = ('app', 'scheduler', 'harness', 'claude', 'codex')
+COMPONENTS = ('app', 'scheduler', 'harness', 'claude', 'codex', 'claude-code')
 
 
 def safe(value):
@@ -335,6 +336,13 @@ def plan(source, destination, home, state, components=('app',), profiles=(), act
             if (safe(old['state']) != state or safe(old['quick_state']) != safe(state_location(helpers, 'quick-state'))):
                 raise ValueError('Le plan changerait un registre Claude existant ; réconciliation explicite requise.')
             nested['claude'] = claude.plan(helpers, home, old['project'])
+        if 'claude-code' in selected:
+            # #295 : ré-inscription idempotente de l'entrée Claude Code gérée,
+            # uniquement via le CLI claude ; jamais d'adoption implicite.
+            old = claude_code.metadata(claude_code.paths(home)[1])
+            if not old or old.get('status') != 'installed':
+                raise ValueError('Entrée Claude Code gérée existante requise.')
+            nested['claude-code'] = claude_code.plan(helpers, home, old['workspace'], old['project_root'], old['program'])
     value = {'format': 1, 'id': ident or str(uuid.uuid4()), 'source': str(source),
              'destination': str(destination), 'home': str(home), 'state': str(state),
              'components': selected, 'profiles': list(profiles), 'activate': activate, 'relaunch': relaunch, 'codex_entries': list(codex_entries),
@@ -693,6 +701,11 @@ def apply(value):
                         install_app_without_backup(value, folder, receipt)
                     else:
                         install_app(value, folder, receipt)
+                elif name == 'claude-code':
+                    nested = value['nested'][name]
+                    if not claude_code.completed(helpers, nested):
+                        remember_backup(receipt, claude_code.apply(helpers, nested).get('backup'))
+                        save(folder, receipt)
                 elif name == 'codex':
                     result = codex_apply(value['nested']['codex'], helpers, value['home'], value['state'])
                     receipt['codex_operation'] = result.get('operation')
@@ -806,6 +819,13 @@ def verify(file, _already_locked=False):
                 ok &= (configured['release_identity'] == value['bundle']['release_identity']
                        and results[name].get('daemon', {}).get('binding') != 'mismatch'
                        and results[name]['delegation']['advertised'])
+            elif name == 'claude-code':
+                results[name] = claude_code.verify(helpers, value['home'])
+                configured = claude_code.metadata(claude_code.paths(value['home'])[1]) or {}
+                if results[name].get('missing_tools'):
+                    connector_updates.append({'component': 'claude-code', 'missing_tools': results[name]['missing_tools'],
+                                              'reason': 'tools_missing'})
+                ok &= (results[name]['ok'] and configured.get('release_identity') == value['bundle']['release_identity'])
             elif name == 'scheduler':
                 results[name] = scheduler.inspect(helpers, value['home'])
                 results[name].pop('loaded_evidence', None)
@@ -844,7 +864,8 @@ def cleanup(file):
         allowed = [folder / 'app-before.app']
         value = receipt['plan'];home = Path(value['home'])
         roots = [home / 'Library/Application Support/Reprise/claude-integration/backups',
-                 home / 'Library/Application Support/Reprise/scheduler-service']
+                 home / 'Library/Application Support/Reprise/scheduler-service',
+                 home / 'Library/Application Support/Reprise/claude-code-integration/backups']
         roots += [Path(p['home']) / 'profiles' / p['profile'] / '.reprise/backups' for p in value['nested'].get('harness', [])]
         for entry in receipt['backups']:
             path = safe(entry['path'])
@@ -876,6 +897,10 @@ def inspect(destination, home, state):
     with settings(state):
         result['claude'] = claude.inspect(destination / 'Contents/Resources/helpers', home)
         result['scheduler'] = scheduler.inspect(destination / 'Contents/Resources/helpers', home)
+        # Manifest only: no 'claude mcp get' health check spawned by inspect.
+        code = claude_code.metadata(claude_code.paths(home)[1])
+        result['claude_code'] = {'managed_manifest': code is not None, 'status': (code or {}).get('status'),
+                                 'release_identity': (code or {}).get('release_identity'), 'client_loaded': 'unknown'}
         result['scheduler'].pop('loaded_evidence', None)
     return result
 
