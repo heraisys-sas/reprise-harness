@@ -1,0 +1,67 @@
+apiVersion: ssu/v1
+nlu:
+  shortcuts:
+    bundleIdentifier: local.agent-resume.native
+    intents:
+    - metadata:
+        name: TalkToRepriseIntent_0
+        title: Ouvrir Parler à Reprise
+      corpuses:
+        training:
+        - locale: fr
+          utterances:
+          - '{${+prefix} }Parler à ${+applicationName}'
+          - '{${+prefix} }Dicter une demande à ${+applicationName}'
+    - metadata:
+        name: DepositRequestIntent_1
+        title: Déposer une demande
+      corpuses:
+        training:
+        - locale: fr
+          utterances:
+          - '{${+prefix} }Déposer une demande dans ${+applicationName}'
+          - '{${+prefix} }Nouvelle demande ${+applicationName}'
+    - metadata:
+        name: RepriseStatusIntent_2
+        title: État de Reprise
+      corpuses:
+        training:
+        - locale: fr
+          utterances:
+          - '{${+prefix} }État de ${+applicationName}'
+          - '{${+prefix} }Quel est l’état de ${+applicationName}'
+    - metadata:
+        name: LastDelegationIntent_3
+        title: Dernier résultat de délégation
+      corpuses:
+        training:
+        - locale: fr
+          utterances:
+          - '{${+prefix} }Dernier résultat de ${+applicationName}'
+          - '{${+prefix} }Dernière délégation de ${+applicationName}'
+    - metadata:
+        name: +negative
+      corpuses:
+        training:
+        - locale: fr
+          utterances:
+          - '{${+prefix} }${+standardAppShortcutNegatives}'
+variables:
+- name: +applicationName
+  type: ssu/expansion
+  definitions:
+  - locale: fr
+    synomyms:
+    - Reprise
+- name: +prefix
+  type: ssu/expansion
+  definitions:
+  - locale: fr
+    synomyms:
+      $ref: ssu://Resources/prefix/fr.yaml
+- name: +standardAppShortcutNegatives
+  type: ssu/expansion
+  definitions:
+  - locale: fr
+    synomyms:
+      $ref: ssu://Resources/standardAppShortcutNegatives/fr.yaml

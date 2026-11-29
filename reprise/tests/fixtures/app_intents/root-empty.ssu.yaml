@@ -1,0 +1,19 @@
+apiVersion: ssu/v1
+nlu:
+  shortcuts:
+    bundleIdentifier: local.agent-resume.native
+    intents:
+    - metadata:
+        name: DeposerDemandeIntent_0
+        title: Déposer une demande dans Reprise
+      corpuses:
+        training: []
+    - metadata:
+        name: OuvrirIssueIntent_1
+        title: Ouvrir une issue
+      corpuses:
+        training: []
+    - metadata:
+        name: +negative
+      corpuses:
+        training: []

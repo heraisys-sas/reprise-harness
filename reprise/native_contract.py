@@ -9,6 +9,8 @@ import sys
 
 MINIMUM = '26.0'
 BINARIES = ('Reprise', 'Embedding', 'FoundationExplain', 'Vault')
+# #314 D6 : actions attendues dans Metadata.appintents, chacune avec un App Shortcut entraîné.
+APP_INTENTS = ('RepriseStatusIntent', 'LastDelegationIntent', 'DepositRequestIntent', 'TalkToRepriseIntent')
 
 
 def check_sdk(version):
@@ -25,6 +27,52 @@ def build_version(output):
         raise ValueError('Minimum macOS du binaire incompatible avec le contrat.')
     check_sdk(values['sdk'])
     return values
+
+
+def _training(text):
+    """Intent name -> number of training phrases, from root.ssu.yaml (fixed processor layout)."""
+    result = {}
+    for block in re.split(r'^\s*- metadata:\s*$', text, flags=re.M)[1:]:
+        name = re.search(r'^\s*name:\s*(\S+)', block, re.M)
+        if name is None or name[1] == '+negative':
+            continue
+        count, depth = 0, None
+        for line in block.splitlines():
+            indent = len(line) - len(line.lstrip())
+            if line.strip() == 'utterances:':
+                depth = indent
+            elif depth is not None and line.strip():
+                item = line.strip().startswith('- ')
+                if item and indent >= depth:  # YAML sequences may sit at their key's indent.
+                    count += 1
+                elif indent <= depth:
+                    depth = None
+        result[name[1]] = count
+    return result
+
+
+def check_app_intents(app, expected=APP_INTENTS):
+    """Fail on the silent outcomes of both processors: no metadata, missing action, empty training."""
+    folder = Path(app) / 'Contents/Resources/Metadata.appintents'
+    try:
+        data = json.loads((folder / 'extract.actionsdata').read_text(encoding='utf-8'))
+        training = _training((folder / 'root.ssu.yaml').read_text(encoding='utf-8'))
+    except (OSError, ValueError) as exc:
+        raise ValueError('Métadonnées App Intents absentes ou illisibles.') from exc
+    actions = set(data.get('actions') or {})
+    if missing := [name for name in expected if name not in actions]:
+        raise ValueError('Actions App Intents absentes : ' + ', '.join(missing))
+    if data.get('entities'):
+        raise ValueError('Entités App Intents inattendues (D7 : aucune entité indexée).')
+    shortcuts = {s.get('actionIdentifier'): s.get('phraseTemplates') or [] for s in data.get('autoShortcuts') or []}
+    for name in expected:
+        if not any('${applicationName}' in p.get('key', '') for p in shortcuts.get(name, [])):
+            raise ValueError(f'App Shortcut sans phrase pour {name}.')
+        trained = [count for intent, count in training.items() if intent.rsplit('_', 1)[0] == name]
+        if not trained or not all(trained):
+            raise ValueError(f'Entraînement Siri vide pour {name}.')
+    return {'actions': sorted(expected), 'auto_shortcuts': len(shortcuts),
+            'training_phrases': sum(training.values())}
 
 
 def record(app):
@@ -48,5 +96,7 @@ def record(app):
 if __name__ == '__main__':
     if sys.argv[1] == '--check-sdk':
         check_sdk(sys.argv[2])
+    elif sys.argv[1] == '--check-app-intents':
+        print(json.dumps(check_app_intents(sys.argv[2])))
     else:
         record(sys.argv[1])

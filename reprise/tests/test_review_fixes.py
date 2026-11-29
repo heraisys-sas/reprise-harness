@@ -105,8 +105,9 @@ class SourceExportTests(unittest.TestCase):
                          'Integrations.swift', 'SchedulerService.swift', 'IronClawConnection.swift',
                          'state_setup.py', 'state_install.py', 'ux_review_setup.py',
                          'install-ux-review.py'} <= names)
-        required = {n.rsplit('/', 1)[-1] for n in re.findall(r'\$ROOT/((?:swift/)?[A-Za-z0-9_.-]+\.(?:py|swift))',
-                                                             (ROOT / 'native-install').read_text())}
+        script = (ROOT / 'native-install').read_text()
+        required = {n.rsplit('/', 1)[-1] for n in re.findall(r'\$ROOT/((?:swift/)?[A-Za-z0-9_.-]+\.(?:py|swift))', script)}
+        required |= set(re.search(r'^SWIFT_SOURCES="([^"]+)"$', script, re.M)[1].split())
         self.assertTrue(required <= names, required - names)
         for name in names:
             self.assertTrue(namespace['share_source'](name).is_file(), name)

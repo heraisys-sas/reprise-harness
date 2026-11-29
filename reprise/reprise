@@ -98,6 +98,25 @@ if len(sys.argv) > 1 and sys.argv[1].startswith('claude-integration-'):
     sys.exit(claude_integration.main(Path(__file__).resolve().parent, sys.argv[1:]))
 
 
+if len(sys.argv) > 1 and sys.argv[1] in ('intent-status', 'intent-last-delegation', 'intent-deposit'):
+    # #314 L2 : App Intents (Siri, Raccourcis). Lecture seule, ou dépôt de texte brut
+    # dans l'inbox ; jamais database(), aucun service, modèle ni délégation.
+    from app_paths import state_directory
+    try:
+        intent_state = state_directory(Path(__file__).resolve().parent)
+    except RuntimeError:
+        print(json.dumps({'status': 'state_unavailable', 'dialog': 'État local Reprise non initialisé : ouvrez l’app.'}))
+        sys.exit(0)
+    if sys.argv[1] == 'intent-deposit':
+        import siri_inbox_cli
+        if len(sys.argv) != 2:
+            print(json.dumps({'status': 'invalid_request'}))
+        else:
+            siri_inbox_cli.main([str(intent_state)])
+        sys.exit(0)  # Le statut JSON porte l'issue, write_uncertain compris.
+    import intent_status
+    sys.exit(intent_status.main(intent_state, sys.argv[1:]))
+
 if len(sys.argv) > 1 and sys.argv[1] in ('claude-inbox-list', 'claude-inbox-read', 'claude-inbox-ack'):
     import claude_inbox
     operation = {'claude-inbox-list': 'list', 'claude-inbox-read': 'read',
@@ -170,7 +189,8 @@ def share_files():
              'native-install', 'restart-chain')
     build = ('package_helpers.py', 'native_contract.py', 'package_runtime.py', 'StateSetup.swift',
              'Integrations.swift', 'SchedulerService.swift', 'IronClawConnection.swift',
-             'ApplePilotUI.swift', 'ApplePilotView.swift', 'EcosystemStatus.swift', 'release_build.py', 'relaunch',
+             'ApplePilotUI.swift', 'ApplePilotView.swift', 'EcosystemStatus.swift', 'Intents.swift', 'app_intents_build.py',
+             'release_build.py', 'relaunch',
              'python-runtime.lock.json', 'PYTHON-THIRD-PARTY-NOTICES.txt')
     yaml = tuple('vendor/yaml/' + name for name in YAML_FILES)
     docs = tuple(DOCS) + ('ROADMAP.md',)

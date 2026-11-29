@@ -1,0 +1,63 @@
+{
+ "actions": {
+  "DepositRequestIntent": {
+   "identifier": "DepositRequestIntent"
+  },
+  "LastDelegationIntent": {
+   "identifier": "LastDelegationIntent"
+  },
+  "RepriseStatusIntent": {
+   "identifier": "RepriseStatusIntent"
+  },
+  "TalkToRepriseIntent": {
+   "identifier": "TalkToRepriseIntent"
+  }
+ },
+ "autoShortcuts": [
+  {
+   "actionIdentifier": "TalkToRepriseIntent",
+   "phraseTemplates": [
+    {
+     "key": "Parler à ${applicationName}"
+    },
+    {
+     "key": "Dicter une demande à ${applicationName}"
+    }
+   ]
+  },
+  {
+   "actionIdentifier": "DepositRequestIntent",
+   "phraseTemplates": [
+    {
+     "key": "Déposer une demande dans ${applicationName}"
+    },
+    {
+     "key": "Nouvelle demande ${applicationName}"
+    }
+   ]
+  },
+  {
+   "actionIdentifier": "RepriseStatusIntent",
+   "phraseTemplates": [
+    {
+     "key": "État de ${applicationName}"
+    },
+    {
+     "key": "Quel est l’état de ${applicationName}"
+    }
+   ]
+  },
+  {
+   "actionIdentifier": "LastDelegationIntent",
+   "phraseTemplates": [
+    {
+     "key": "Dernier résultat de ${applicationName}"
+    },
+    {
+     "key": "Dernière délégation de ${applicationName}"
+    }
+   ]
+  }
+ ],
+ "entities": {}
+}
