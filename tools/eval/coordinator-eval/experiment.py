@@ -9,7 +9,7 @@ import sys
 import time
 
 ROOT = Path(__file__).resolve().parent
-REPO = ROOT.parents[1]
+REPO = ROOT.parents[2]
 spec = importlib.util.spec_from_file_location('local_eval_runner', ROOT.parent/'local-routing-eval/evaluate.py')
 local = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(local)
@@ -184,7 +184,7 @@ def main():
     else:
         result = {'status': 'plan', 'cases': len(cases), 'catalog_sha256': sha(catalog), 'dataset_sha256': sha(cases),
                   'contract_sha256': sha(CONTRACT), 'model_calls': 0,
-                  'note': 'Explicit --advice for on-device inference; --delegate uses two existing Reprise/ChatGPT calls and enforces its daily cap.'}
+                  'note': 'Explicit --advice for on-device inference; --delegate uses two existing Reprise/ChatGPT calls.'}
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 
