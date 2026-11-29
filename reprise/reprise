@@ -142,6 +142,11 @@ if len(sys.argv) > 1 and sys.argv[1] == 'gh':
         argv = ['--actor', 'operator', *argv]
     sys.exit(reprise_gh.main(argv))
 
+if len(sys.argv) > 1 and sys.argv[1] == 'work':
+    # Nettoyage du travail sur issue (#299 L6) : commande operateur, dry-run par defaut.
+    import reprise_issue_gc
+    sys.exit(reprise_issue_gc.main(sys.argv[2:]))
+
 if len(sys.argv) > 1 and sys.argv[1] == 'ux-review-config':
     import ux_review_setup
     sys.exit(ux_review_setup.main(Path(__file__).resolve().parent, sys.argv[1:]))

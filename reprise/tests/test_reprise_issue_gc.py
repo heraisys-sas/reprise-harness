@@ -1,0 +1,272 @@
+# -*- coding: utf-8 -*-
+"""Tests du nettoyage (#299 L6) : depot git temporaire, faux origin bare, GitHub
+simule ; aucun reseau, aucun gh reel."""
+
+import io
+import os
+import re
+import shutil
+import sys
+import time
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).parents[1]))
+sys.path.insert(0, str(Path(__file__).parent))
+import reprise_gh
+import reprise_issue_gc as gc_mod
+import reprise_issue_work as work
+from test_reprise_gh_claim import TOKEN
+from test_reprise_issue_finish import FinishBase, FinishFake
+from test_reprise_gh_claim import _Resp
+from test_reprise_issue_take import N, REPO, git
+
+RELEASE_RE = re.compile(r'^<!-- agent-release: reprise \d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z -->\n')
+LATER = 3 * 24 * 3600
+
+
+class GcFake(FinishFake):
+    """FinishFake + lecture d'une PR (merged, head, base)."""
+
+    def __init__(self, bare, **kw):
+        FinishFake.__init__(self, bare, **kw)
+        self.merged = set()
+        self.closed = set()
+
+    def __call__(self, req, timeout=None):
+        path = req.full_url.split('api.github.com', 1)[1]
+        match = re.match(r'^/repos/o/r/pulls/(\d+)$', path)
+        if req.get_method() == 'GET' and match:
+            number = int(match.group(1))
+            self.calls.append(('GET', path, None))
+            (pull,) = [p for p in self.pulls if p['number'] == number]
+            sha = git(self.bare, 'rev-parse', 'refs/heads/' + pull['head']['ref'])
+            state = 'closed' if number in self.merged | self.closed else 'open'
+            return _Resp({'number': number, 'merged': number in self.merged, 'state': state,
+                          'head': {'ref': pull['head']['ref'], 'sha': sha}, 'base': pull['base']})
+        return FinishFake.__call__(self, req, timeout)
+
+
+class GcBase(FinishBase):
+    def setUp(self):
+        FinishBase.setUp(self)
+        self.fake = GcFake(self.bare, linked=list(self.fake.linked), labels=list(self.fake.labels),
+                           comments=list(self.fake.comments))
+        self.work_path = os.path.join(self.state, 'gh-work.sqlite')
+
+    def done(self):
+        self.saved()
+        self.finish()
+        self.assertEqual(self.state_of(), work.FINISHED)
+
+    def gc(self, apply_changes=False, now=None, **extra):
+        kwargs = dict(repo=REPO, apply_changes=apply_changes, work_path=self.work_path, now=now,
+                      policy_path=self.policy, audit_path=self.audit, token_provider=lambda: TOKEN,
+                      auth='tty')
+        kwargs.update(extra)
+        with mock.patch.object(reprise_gh.urllib.request, 'urlopen', self.fake):
+            return gc_mod.run(self.ws, **kwargs)
+
+    def local_branch(self):
+        return git(self.ws, 'branch', '--list', self.branch)
+
+    def snapshot(self):
+        rows = self.store.rows()
+        return (len(self.fake.writes()), rows, git(self.ws, 'worktree', 'list', '--porcelain'),
+                sorted(self.fake.labels), os.path.isdir(self.wt), self.local_branch(),
+                os.path.exists(os.path.join(git(self.ws, 'rev-parse', '--path-format=absolute',
+                                                '--git-common-dir'), work.LOCK_NAME)))
+
+
+class MergedTest(GcBase):
+    def test_pr_fusionnee_nettoyage_complet(self):
+        self.done()
+        self.fake.merged.add(400)
+        remote = self.remote()
+        dry = self.gc()
+        (item,) = dry['merged']
+        self.assertEqual((item['number'], item['pull'], item['problems']), (N, 400, []))
+        self.assertTrue(os.path.isdir(self.wt))
+        result = self.gc(apply_changes=True)
+        self.assertEqual(result['merged'][0]['outcome'], 'nettoyee')
+        self.assertFalse(os.path.exists(self.wt))
+        self.assertEqual(self.local_branch(), '')
+        self.assertEqual(self.remote(), remote)  # branche distante conservee
+        self.assertEqual(self.fake.labels, [])
+        self.assertEqual(self.state_of(), work.RELEASED)
+        self.assertNotIn(self.wt, git(self.ws, 'worktree', 'list', '--porcelain'))
+        self.assertFalse(any(c[0] == 'DELETE' and '/git/refs' in c[1] for c in self.fake.calls))
+        again = self.gc(apply_changes=True)  # rejeu : plus rien
+        self.assertEqual((again['merged'], again['expired']), ([], []))
+        self.assertNotIn(TOKEN, self.audit_text())
+
+    def test_reprise_apres_interruption_etat_merged(self):
+        self.done()
+        self.fake.merged.add(400)
+        self.store.mark_merged(REPO, N, pull=400)
+        result = self.gc(apply_changes=True)
+        self.assertEqual(result['merged'][0]['outcome'], 'nettoyee')
+        self.assertEqual(self.state_of(), work.RELEASED)
+
+    def test_changements_non_enregistres_rien_supprime(self):
+        self.done()
+        self.fake.merged.add(400)
+        self.write('brouillon.txt', 'non suivi\n')
+        before = self.snapshot()
+        result = self.gc(apply_changes=True)
+        (item,) = result['merged']
+        self.assertEqual(item['outcome'], 'bloquee')
+        self.assertIn('changements_non_enregistres', item['problems'])
+        self.assertEqual(self.snapshot()[:6], before[:6])
+        self.assertEqual(self.state_of(), work.FINISHED)
+        self.assertIn('bloquée', gc_mod.render(dict(result, mode='dry-run')))
+
+    def test_commit_non_pousse_rien_supprime(self):
+        self.done()
+        self.fake.merged.add(400)
+        self.write('src/g.py', 'print(2)\n')
+        git(self.wt, 'add', '-A')
+        git(self.wt, 'commit', '-q', '-m', 'local seulement')
+        result = self.gc(apply_changes=True)
+        self.assertEqual(result['merged'][0]['problems'], ['commits_non_enregistres'])
+        self.assertTrue(os.path.isdir(self.wt))
+        self.assertNotEqual(self.local_branch(), '')
+        self.assertEqual(sorted(self.fake.labels), ['agent:claude', 'work:active'])
+
+    def test_pr_ouverte_conservee_meme_bail_expire(self):
+        self.done()
+        result = self.gc(apply_changes=True, now=time.time() + LATER)
+        self.assertEqual([x['number'] for x in result['waiting']], [N])
+        self.assertEqual(result['expired'], [])
+        self.assertEqual(self.state_of(), work.FINISHED)
+        self.assertEqual(sorted(self.fake.labels), ['agent:claude', 'work:active'])
+
+
+class ExpiredTest(GcBase):
+    def test_bail_expire_libere_et_commente(self):
+        later = time.time() + LATER
+        result = self.gc(apply_changes=True, now=later)
+        (item,) = result['expired']
+        self.assertEqual((item['number'], item['cause'], item['outcome']), (N, 'bail', 'liberee'))
+        bodies = [c[2]['body'] for c in self.fake.posts('/issues/%d/comments' % N)]
+        released = [b for b in bodies if b.startswith('<!-- agent-release: reprise ')]
+        self.assertEqual(len(released), 1)
+        self.assertTrue(RELEASE_RE.match(released[0]))
+        self.assertIn('motif : bail expiré', released[0])
+        self.assertEqual(self.fake.labels, ['work:available'])
+        self.assertEqual(self.state_of(), work.RELEASED)
+        self.assertTrue(os.path.isdir(self.wt))  # worktree conserve, seulement liste
+        again = self.gc(apply_changes=True, now=later)
+        self.assertEqual(again['expired'], [])
+
+    def test_commentaire_pas_double_apres_interruption(self):
+        later = time.time() + LATER
+        with mock.patch.object(work.WorkStore, 'release_expired', side_effect=OSError('crash')):
+            first = self.gc(apply_changes=True, now=later)
+        self.assertTrue(first['expired'][0]['outcome'].startswith('erreur'))
+        self.fake.comments = [c[2]['body'] for c in self.fake.posts('/issues/%d/comments' % N)]
+        self.gc(apply_changes=True, now=later)
+        bodies = [c[2]['body'] for c in self.fake.posts('/issues/%d/comments' % N)]
+        self.assertEqual(sum(1 for b in bodies if b.startswith('<!-- agent-release: reprise ')), 1)
+        self.assertEqual(self.state_of(), work.RELEASED)
+
+    def test_bail_courant_non_libere(self):
+        result = self.gc(apply_changes=True)
+        self.assertEqual(result['expired'], [])
+        self.assertEqual(self.state_of(), work.TAKEN)
+
+    def test_store_rows_et_release_expired(self):
+        row = self.store.issue(REPO, N)
+        self.assertEqual([r['number'] for r in self.store.rows([work.TAKEN])], [N])
+        self.assertEqual(self.store.rows([work.FINISHED]), [])
+        self.assertIsNone(self.store.release_expired(REPO, N, now=row['lease_until'] - 1))
+        self.assertEqual(self.store.release_expired(REPO, N, now=row['lease_until'] + 1)['state'], work.RELEASED)
+        self.assertIsNone(self.store.release_expired(REPO, N, now=row['lease_until'] + 1))
+
+
+class DryRunTest(GcBase):
+    def test_dry_run_n_ecrit_rien(self):
+        self.done()
+        self.fake.merged.add(400)
+        missing = os.path.join(self.root, 'disparu')
+        git(self.ws, 'worktree', 'add', '-q', '-b', 'x/disparu', missing, 'origin/dev')
+        shutil.rmtree(missing)
+        before, ncalls = self.snapshot(), len(self.fake.calls)
+        result = self.gc(now=time.time() + LATER)
+        self.assertEqual(result['mode'], 'dry-run')
+        self.assertEqual(len(result['merged']), 1)
+        self.assertEqual([o['kind'] for o in result['orphans']], ['absent'])
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual({c[0] for c in self.fake.calls[ncalls:]}, {'GET'})  # lectures seules
+        text = gc_mod.render(result)
+        self.assertIn('à nettoyer', text)
+        self.assertIn('prune proposé', text)
+        self.assertIn("Dry-run : rien n'a été modifié", text)
+
+    def test_dry_run_sans_registre_ne_cree_rien(self):
+        absent = os.path.join(self.state, 'autre', 'gh-work.sqlite')
+        result = self.gc(work_path=absent)
+        self.assertEqual((result['merged'], result['expired']), ([], []))
+        self.assertFalse(os.path.exists(os.path.dirname(absent)))
+
+    def test_apply_sans_terminal_refuse(self):
+        before = self.snapshot()
+        with self.assertRaises(gc_mod.GcRefused):
+            self.gc(apply_changes=True, auth='no_tty', now=time.time() + LATER)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_cli(self):
+        argv = ['gc', '--workspace', self.ws, '--repo', REPO, '--work-db', self.work_path,
+                '--policy', self.policy, '--audit', self.audit]
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(reprise_gh.urllib.request, 'urlopen', self.fake), \
+                mock.patch.object(reprise_gh, '_isatty', return_value=False), \
+                mock.patch.object(reprise_gh, 'resolve_token', return_value=TOKEN), \
+                redirect_stdout(out), redirect_stderr(err):
+            self.assertEqual(gc_mod.main(argv), 0)
+            self.assertEqual(gc_mod.main(argv + ['--apply']), 1)
+            self.assertEqual(gc_mod.main(['gc', '--workspace', 'relatif']), 2)
+        self.assertIn('reprise work gc (dry-run)', out.getvalue())
+        self.assertIn('terminal interactif', err.getvalue())
+        self.assertEqual(self.state_of(), work.TAKEN)
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            gc_mod.main(['gc', '--dry-run', '--apply'])
+
+
+class OrphanTest(GcBase):
+    def test_orphelins_listes_prune_et_sessions(self):
+        session = os.path.join(self.root, 'claude-501', 'sess', 'scratchpad', 'wtX')
+        git(self.ws, 'worktree', 'add', '-q', '-b', 'x/session', session, 'origin/dev')
+        missing = os.path.join(self.root, 'disparu')
+        git(self.ws, 'worktree', 'add', '-q', '-b', 'x/disparu', missing, 'origin/dev')
+        shutil.rmtree(missing)
+        stray = os.path.join(self.ws, 'issues', '77')
+        git(self.ws, 'worktree', 'add', '-q', '-b', 'x/stray', stray, 'origin/dev')
+        kinds = {o['path']: o['kind'] for o in self.gc()['orphans']}
+        self.assertEqual(kinds, {session: 'session', missing: 'absent', stray: 'non_enregistre'})
+        self.assertNotIn(self.wt, kinds)  # worktree de l'issue active : enregistre
+        result = self.gc(apply_changes=True)
+        self.assertEqual(result['prune'], 'applique')
+        listed = git(self.ws, 'worktree', 'list', '--porcelain')
+        self.assertNotIn(missing, listed)
+        self.assertIn(session, listed)
+        self.assertIn(stray, listed)
+        self.assertTrue(os.path.isdir(session) and os.path.isdir(stray))
+        # Worktree de session absent : prune global saute, rien retire.
+        shutil.rmtree(session)
+        result = self.gc(apply_changes=True)
+        self.assertTrue(result['prune'].startswith('saute'))
+        self.assertIn(session, git(self.ws, 'worktree', 'list', '--porcelain'))
+
+
+class DispatchTest(unittest.TestCase):
+    def test_reprise_work_route_vers_gc(self):
+        text = Path(__file__).parents[1].joinpath('reprise').read_text(encoding='utf-8')
+        self.assertIn("sys.argv[1] == 'work'", text)
+        self.assertIn('reprise_issue_gc.main(sys.argv[2:])', text)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -342,6 +342,27 @@ class WorkStore(object):
                 raise UnknownIssue()
             return self._update(row, RELEASED, now)
 
+    def rows(self, states=None):
+        """Lignes du registre (dicts), filtrees par etat si demande (lecture seule, #299 L6)."""
+        query = 'SELECT %s FROM work_issues' % ', '.join(_ISSUE_COLUMNS)
+        params = ()
+        if states:
+            query += ' WHERE state IN (%s)' % ', '.join('?' for _ in states)
+            params = tuple(states)
+        return [_row_dict(row) for row in self.db.execute(query + ' ORDER BY repo, number', params).fetchall()]
+
+    def release_expired(self, repo, number, now=None):
+        """Libere une seule issue si son bail est TOUJOURS expire (relu dans la transaction).
+
+        Retour : la ligne liberee, ou None (bail renouvele entre-temps, deja liberee, inconnue).
+        """
+        now = _now(now)
+        with self._immediate():
+            row = self._get(repo, number)
+            if row is None or row['state'] == RELEASED or not row['lease_until'] < now:
+                return None
+            return self._update(row, RELEASED, now)
+
     def gc(self, now=None):
         """Libere les issues dont le bail est expire (aucun appel depuis la duree du bail).
 
