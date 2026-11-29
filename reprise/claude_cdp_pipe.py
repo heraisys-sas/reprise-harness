@@ -268,6 +268,84 @@ def sweep_dead_lock(lock_path):
         return True
 
 
+SINGLETON_LOCK = 'SingletonLock'
+SINGLETON_COMPANIONS = ('SingletonSocket', 'SingletonCookie')
+
+
+def _is_dedicated_profile(profile):
+    """True only for Reprise's own Chrome profiles (default, env override or
+    ~/.local/share/claude-cdp/...); never a user's regular Chrome profile."""
+    candidate = os.path.normpath(os.path.abspath(os.path.expanduser(str(profile))))
+    default = os.path.normpath(os.path.abspath(str(_profile_dir())))
+    root = os.path.normpath(os.path.expanduser('~/.local/share/claude-cdp'))
+    return candidate == default or candidate.startswith(root + os.sep)
+
+
+def _log_stage(stage, **fields):
+    """One JSON line on stderr; the Quick Apply daemon redirects it to quick-apply.log."""
+    try:
+        sys.stderr.write(json.dumps({'stage': stage, **fields}, ensure_ascii=False) + '\n')
+        sys.stderr.flush()
+    except (OSError, ValueError):
+        pass
+
+
+def sweep_orphan_singleton_lock(profile):
+    """Remove Chrome's SingletonLock only when proven orphan (#105).
+
+    The lock is a symlink to '<hostname>-<pid>'. It is removed only for a
+    dedicated Reprise profile, a symlink on this host whose PID is > 1 and for
+    which os.kill(pid, 0) raises ProcessLookupError. A live PID (including
+    PermissionError), another host or any unparsable value keeps the lock.
+    Returns {'decision': ..., ...}.
+    """
+    profile = Path(profile)
+    lock = profile / SINGLETON_LOCK
+    if not os.path.lexists(lock):
+        return {'decision': 'absent'}
+    if not _is_dedicated_profile(profile):
+        return {'decision': 'not_dedicated'}
+    if not lock.is_symlink():
+        return {'decision': 'not_symlink'}
+    try:
+        target = os.readlink(lock)
+    except OSError:
+        return {'decision': 'unparsable'}
+    host, sep, pid_text = target.rpartition('-')
+    if not sep or not host or not pid_text.isdigit():
+        return {'decision': 'unparsable', 'target': target}
+    if host != socket.gethostname():
+        return {'decision': 'foreign_host', 'target': target}
+    pid = int(pid_text)
+    if pid <= 1:
+        return {'decision': 'invalid_pid', 'target': target}
+    try:
+        os.kill(pid, 0)
+        return {'decision': 'alive', 'pid': pid}
+    except ProcessLookupError:
+        pass
+    except PermissionError:
+        return {'decision': 'alive', 'pid': pid}
+    except OSError:
+        return {'decision': 'uncertain', 'pid': pid}
+    try:
+        lock.unlink()
+    except OSError as exc:
+        return {'decision': 'unlink_failed', 'pid': pid, 'error': type(exc).__name__}
+    removed = [SINGLETON_LOCK]
+    for name in SINGLETON_COMPANIONS:
+        companion = profile / name
+        if companion.is_symlink():
+            try:
+                companion.unlink()
+                removed.append(name)
+            except OSError:
+                pass
+    result = {'decision': 'removed', 'pid': pid, 'removed': removed}
+    _log_stage('singleton_lock_orphan_removed', profile=str(profile), **result)
+    return result
+
+
 def check_profile_busy(lock_path):
     """Return {'ok': False, 'status': 'profile_busy', ...} or None if free."""
     try:
@@ -406,6 +484,11 @@ def launch_chrome(profile=None, origin=None):
         profile = _profile_dir()
     lock_path, _ = _hostname_pid_lock(profile)
     sweep_dead_lock(lock_path)
+    singleton = sweep_orphan_singleton_lock(profile)
+    if singleton['decision'] in ('alive', 'foreign_host', 'invalid_pid',
+                                 'unparsable', 'not_symlink', 'uncertain',
+                                 'unlink_failed'):
+        _log_stage('singleton_lock_kept', profile=str(profile), **singleton)
     transport, proc = launch_cdp_process(
         _chrome_bin(), build_chrome_args(profile, origin or 'https://claude.ai'),
         label='Chrome')

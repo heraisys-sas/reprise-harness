@@ -188,6 +188,133 @@ class TestLaunchChromeBlocked(unittest.TestCase):
                     launch_chrome(profile)
 
 
+class TestSingletonLockSweep(unittest.TestCase):
+    """#105 : SingletonLock supprimé seulement s'il est prouvé orphelin."""
+
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory()
+        self.profile = Path(self.td.name) / 'chrome'
+        self.profile.mkdir()
+        self.env = mock.patch.dict(os.environ, {'CLAUDE_CDP_PROFILE': str(self.profile)})
+        self.env.start()
+        self.host = mock.patch('claude_cdp_pipe.socket.gethostname', return_value='mac.home')
+        self.host.start()
+        self.stderr = mock.patch('claude_cdp_pipe.sys.stderr')
+        self.stderr.start()
+
+    def tearDown(self):
+        self.stderr.stop()
+        self.host.stop()
+        self.env.stop()
+        self.td.cleanup()
+
+    def _lock(self, target, profile=None):
+        lock = (profile or self.profile) / 'SingletonLock'
+        os.symlink(target, lock)
+        return lock
+
+    def _sweep(self, kill_effect=None, profile=None):
+        from claude_cdp_pipe import sweep_orphan_singleton_lock
+        with mock.patch('claude_cdp_pipe.os.kill', side_effect=kill_effect) as kill:
+            return sweep_orphan_singleton_lock(profile or self.profile), kill
+
+    def test_absent(self):
+        result, kill = self._sweep()
+        self.assertEqual(result['decision'], 'absent')
+        kill.assert_not_called()
+
+    def test_dead_pid_same_host_removed_with_companions(self):
+        lock = self._lock('mac.home-91060')
+        os.symlink('/nonexistent/socket', self.profile / 'SingletonSocket')
+        os.symlink('123456', self.profile / 'SingletonCookie')
+        result, kill = self._sweep(ProcessLookupError)
+        kill.assert_called_once_with(91060, 0)
+        self.assertEqual(result['decision'], 'removed')
+        self.assertFalse(os.path.lexists(lock))
+        self.assertFalse(os.path.lexists(self.profile / 'SingletonSocket'))
+        self.assertFalse(os.path.lexists(self.profile / 'SingletonCookie'))
+
+    def test_hyphenated_hostname_parsed(self):
+        lock = self._lock('mac-pro.local-4242')
+        with mock.patch('claude_cdp_pipe.socket.gethostname', return_value='mac-pro.local'):
+            result, kill = self._sweep(ProcessLookupError)
+        kill.assert_called_once_with(4242, 0)
+        self.assertEqual(result['decision'], 'removed')
+        self.assertFalse(os.path.lexists(lock))
+
+    def test_alive_pid_kept(self):
+        lock = self._lock('mac.home-4769')
+        os.symlink('123456', self.profile / 'SingletonCookie')
+        result, _ = self._sweep(None)
+        self.assertEqual(result['decision'], 'alive')
+        self.assertTrue(lock.is_symlink())
+        self.assertTrue((self.profile / 'SingletonCookie').is_symlink())
+
+    def test_permission_error_means_alive(self):
+        lock = self._lock('mac.home-4769')
+        result, _ = self._sweep(PermissionError)
+        self.assertEqual(result['decision'], 'alive')
+        self.assertTrue(lock.is_symlink())
+
+    def test_foreign_host_kept_without_probe(self):
+        lock = self._lock('other.host-91060')
+        result, kill = self._sweep(ProcessLookupError)
+        self.assertEqual(result['decision'], 'foreign_host')
+        kill.assert_not_called()
+        self.assertTrue(lock.is_symlink())
+
+    def test_invalid_or_unparsable_kept_without_probe(self):
+        for target, decision in (('mac.home-1', 'invalid_pid'), ('mac.home-0', 'invalid_pid'),
+                                 ('garbage', 'unparsable'), ('mac.home-12a', 'unparsable'),
+                                 ('-123', 'unparsable')):
+            lock = self._lock(target)
+            result, kill = self._sweep(ProcessLookupError)
+            self.assertEqual(result['decision'], decision, target)
+            kill.assert_not_called()
+            self.assertTrue(lock.is_symlink())
+            lock.unlink()
+
+    def test_regular_file_kept(self):
+        lock = self.profile / 'SingletonLock'
+        lock.write_text('mac.home-91060')
+        result, kill = self._sweep(ProcessLookupError)
+        self.assertEqual(result['decision'], 'not_symlink')
+        kill.assert_not_called()
+        self.assertTrue(lock.exists())
+
+    def test_non_dedicated_profile_kept_even_if_dead(self):
+        other = Path(self.td.name) / 'user-chrome'
+        other.mkdir()
+        lock = self._lock('mac.home-91060', profile=other)
+        result, kill = self._sweep(ProcessLookupError, profile=other)
+        self.assertEqual(result['decision'], 'not_dedicated')
+        kill.assert_not_called()
+        self.assertTrue(lock.is_symlink())
+
+    def test_launch_chrome_sweeps_before_launch(self):
+        import claude_cdp_pipe
+        lock = self._lock('mac.home-91060')
+        seen = {}
+
+        def fake_launch(program, arguments, *, label='CDP'):
+            seen['lock_present'] = os.path.lexists(lock)
+            proc = mock.Mock(pid=4769)
+            return mock.Mock(), proc
+
+        real_kill = os.kill
+        def kill(pid, sig):
+            if pid == 91060:
+                raise ProcessLookupError
+            return real_kill(pid, sig)
+
+        with mock.patch.object(claude_cdp_pipe, 'launch_cdp_process', side_effect=fake_launch) as launch, \
+                mock.patch('claude_cdp_pipe.os.kill', side_effect=kill):
+            transport, proc = claude_cdp_pipe.launch_chrome(self.profile)
+        launch.assert_called_once()
+        self.assertFalse(seen['lock_present'])
+        self.assertEqual(proc.pid, 4769)
+
+
 class TestBuildChromeArgs(unittest.TestCase):
     """Vérifier les arguments Chrome générés."""
 
