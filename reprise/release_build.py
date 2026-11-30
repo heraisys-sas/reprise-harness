@@ -38,6 +38,15 @@ def inputs(root):
             linked = any((swift / Path(*relative.parts[:depth])).is_symlink() for depth in range(1, len(relative.parts)))
             if path.is_file() and not path.is_symlink() and not linked:
                 files[f'swift/{relative.as_posix()}'] = sha(path)
+    policy = root / 'policy'
+    if policy.is_dir() and not policy.is_symlink():
+        # #325 : policy/routing.dl est un ASSET de package_helpers ; sans cet
+        # inventaire, le staging du build échoue et l'évidence ignore le fichier.
+        for path in sorted(policy.rglob('*')):
+            relative = path.relative_to(policy)
+            linked = any((policy / Path(*relative.parts[:depth])).is_symlink() for depth in range(1, len(relative.parts)))
+            if path.is_file() and not path.is_symlink() and not linked:
+                files[f'policy/{relative.as_posix()}'] = sha(path)
     vendor = root / 'vendor'
     yaml = vendor / 'yaml'
     if not vendor.is_symlink() and not yaml.is_symlink():
