@@ -22,7 +22,7 @@ L'audit d'écart de référence : [#119](https://github.com/heraisys-sas/reprise
 - **Pont ChatGPT Desktop** : release et redéploiement des connecteurs gérés (DeepSeek, Claude, ChatGPT) après fermeture de la route ; preuve de coexistence avec l'application opérateur — `operator_isolation_verified` reste `false`.
 
 - Unification des surfaces MCP : attente bornée des résultats Claude (#111) livrée ; réunion des délégations restante. La mémoire partagée par projet entre harness est **retirée** par #324 (30/11).
-- **Mémoire recentrée sur Reprise (#324)** : trois mémoires (état opérationnel, connaissance reconstructible #314, faits privés approuvés). La mémoire privée n'est traitée que par le modèle local, jamais par Siri en ligne. Le lot L1 retire le connecteur `reprise-memory`, le serveur MCP et les brouillons du volet Apple Pilot, sans perte de données. Lots suivants :
+- **Mémoire recentrée sur Reprise (#324)** : trois mémoires (état opérationnel, connaissance reconstructible #314, faits privés approuvés). La mémoire privée n'est traitée que par le modèle local, jamais par un traitement distant (Siri AI ou Private Cloud Compute compris ; correction 30/11 : Siri AI repose sur AFM 3, pas sur Gemini). Le lot L1 retire le connecteur `reprise-memory`, le serveur MCP et les brouillons du volet Apple Pilot, sans perte de données. Lots suivants :
   - L2 : fiche projet (faits proposés, approuvés, purge ; expiration des propositions à 14 jours) ;
   - L3 : résumé d'état opérationnel envoyé à AFM (≤ 2000 tokens sur 8192).
 - **Hyperviseur déterministe** ([inventaire](docs/design/HYPERVISOR-DETERMINISM.md)) : service gh #270 (`OP_PATHS` #306 livré), travail sur issue #299 (take/save/finish et `reprise work gc` livrés), rôles par dépôt #307, pipeline à rôles #268.

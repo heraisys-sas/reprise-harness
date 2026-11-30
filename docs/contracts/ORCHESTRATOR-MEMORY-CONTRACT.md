@@ -10,7 +10,7 @@ La mémoire de Reprise sert **Reprise lui-même**. Elle n'est plus une mémoire 
 2. **Connaissance pour le modèle local** : un index reconstructible (recherche hybride, #314) construit à partir des issues, checkpoints, docs et registres. Ce n'est pas une seconde source de vérité.
 3. **Faits privés approuvés par l'opérateur** : ils restent dans ce registre chiffré (`memory.enc`), réduit à cet usage. Les propositions, y compris vocales, sont approuvées par empreinte dans la future fiche projet (L2). Une proposition expire au bout de **14 jours** (valeur validée le 30/11, à implémenter en L2).
 
-**Règle de confidentialité** : la mémoire privée n'est traitée que par le modèle local (AFM). Elle n'est **jamais** transmise à Siri en ligne, qui repose sur Gemini. Siri ne sert qu'à déclencher et ne relit jamais un fait.
+**Règle de confidentialité** (corrigée le 30/11/2026 : Siri AI repose sur AFM 3, pas sur Gemini) : la mémoire privée n'est traitée que par le modèle local (AFM on-device). Elle n'est **jamais** transmise à un traitement distant — Siri AI ou autre, Private Cloud Compute compris (traitement serveur, même attesté). Siri ne sert qu'à déclencher et ne relit jamais un fait.
 
 **Lot L1 (retrait)** :
 - Le connecteur `reprise-memory` n'est plus proposé ni installé par `harness_integration` et `claude_integration`. Les options `--memory-access`, `--memory-project-id` et `--memory-scope-id` sont supprimées.

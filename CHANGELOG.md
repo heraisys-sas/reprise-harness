@@ -30,7 +30,7 @@ Historique des versions, consolidé depuis les notes de release et les notes pro
 
 - Docs : politique de facturation plan/usage (#310, 30/11).
 
-- **Décision opérateur du 30/11/2026** : trois mémoires (état opérationnel, connaissance reconstructible, faits privés approuvés), fin du partage inter-harness. La mémoire privée n'est jamais transmise à Siri en ligne.
+- **Décision opérateur du 30/11/2026** : trois mémoires (état opérationnel, connaissance reconstructible, faits privés approuvés), fin du partage inter-harness. La mémoire privée n'est jamais transmise à un traitement distant (Siri AI ou Private Cloud Compute compris).
 - **Connecteur `reprise-memory` retiré** des installations gérées DSH et Claude Desktop : les options `--memory-access`, `--memory-project-id` et `--memory-scope-id` sont supprimées. Une installation existante apparaît comme dérive (`memory_connector_legacy` à l'inspection, refus de `verify`), et le plan suivant retire l'entrée gérée (`retired_memory_connector`). Une entrée personnalisée reste refusée sans écrasement. Aucune donnée n'est supprimée.
 - **Serveur MCP mémoire retiré** : `reprise_memory_mcp.py` et `reprise_memory_adapter.py` sont supprimés du dépôt et du bundle (aucun appelant interne). `memory_integration.py` ne fait plus que reconnaître l'existant.
 - **Apple Pilot** : le champ UUID du travail et les brouillons de faits et de checkpoints sont retirés (l'identifiant de travail est alloué automatiquement). La vérification d'une opération reste disponible en lecture seule.
