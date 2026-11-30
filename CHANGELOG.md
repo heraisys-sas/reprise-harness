@@ -98,6 +98,11 @@ Historique des versions, consolidé depuis les notes de release et les notes pro
 
 ## Non publié (dev) — `reprise_verify` : vérification par Reprise à la place des harness (#327)
 
+## Non publié (dev) — limites connues de reprise_verify (#327)
+
+- La sandbox de reprise_verify (isolation sandbox-exec) n'a été vérifiée qu'en local, pas sur les runners de la CI.
+- Pendant les tests, un test de metaaid lit encore le vrai metaai.json au lieu d'une copie de test ; il n'y écrit pas (dernière modification le 24/11), mais le défaut reste à corriger.
+
 - **Outil MCP `reprise_verify`** (façade Reprise, à côté de `reprise_delegate`) : exécute la commande de test **déclarée du projet** (registre, colonne `verify_command`, CLI `reprise project-verify-set`), jamais une commande du modèle ; niveaux `targeted` (sélection par fichiers modifiés, escalade documentée vers `full`) et `full`. Job durable, lanceur détaché, verdict lu par `wait_result` (clés `verify-…`), délai par niveau (600/1800 s) et groupe tué.
 - **Isolation sandbox-exec obligatoire** : réseau externe refusé, écriture limitée au worktree et à un TMPDIR dédié, lectures sensibles (`~/.dsh`, `~/.claude*`, `~/.codex`, trousseau, état Reprise, autres workspaces) refusées ; indisponible → `error`/`isolation_unavailable`, jamais d'exécution non isolée.
 - **Cache** par (projet, `tree_hash` réel de l'état testé, niveau, commande résolue, interpréteur) ; verdict compact borné ; flaky (une relance) ; imputation des seules régressions par rapport à la base ; observations `verify_observations` (harness appelant, `notify`) pour #325 ; rétention 90 j / journaux 7 j, 5 par worktree, masqués.
