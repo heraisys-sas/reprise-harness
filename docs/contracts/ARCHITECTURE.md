@@ -4,7 +4,7 @@ Référence de l'architecture **livrée**, établie depuis le code de `dev` (`01
 
 ## En une phrase
 
-Reprise est une application macOS qui **observe** les sessions d'agents (Codex, Harness, Claude, ChatGPT, Meta AI…), **reprend** les travaux interrompus par quota et sert de **service de délégation durable** entre harness, sans inférence propre en arrière-plan ni repli payant implicite.
+Reprise est une application macOS qui **observe** les sessions d'agents (Codex, Harness, Claude, ChatGPT, Meta AI…), **reprend** les travaux interrompus par quota et sert de **service de délégation durable** entre harness, sans inférence propre en arrière-plan ni repli payant à l'usage implicite (les plans à coût fixe, `included`, peuvent être utilisés automatiquement).
 
 ## Composants
 

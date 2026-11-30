@@ -26,7 +26,7 @@ INTERDIT : toucher `reprise/expert_mcp.py` (logique de substitution — 4 consta
 4. **claude-desktop ≠ claude-code** : test de non-fusion exigé (les deux canaux distincts passent chacun la porte avec leurs propres classes).
 
 ## Contrats intangibles (à faire respecter par les tests)
-- Jamais de repli payant implicite ; unknown fail-closed en auto ; jamais de moyenne sur données divergentes ; ironclaw jamais en auto ; dsh (#320, route Reprise → DeepSeek Harness, sens inverse de harness_integration) jamais en auto, jamais cible ni source d'une substitution (provider/model nommés à chaque appel) ; refus jamais re-substitués ; aucune écriture hors des tables de routage ; libellés sans pluriels « (s) » ; commentaires en français (accents tolérés dans le code, commits FR sans accents).
+- Jamais de repli payant à l'usage implicite (plans `included` utilisables automatiquement, #310) ; unknown fail-closed en auto ; jamais de moyenne sur données divergentes ; ironclaw jamais en auto ; dsh (#320, route Reprise → DeepSeek Harness, sens inverse de harness_integration) hors choix automatique dans le code actuel (`auto_route=False`) ; politique 30/11 (#310) : choix automatique route par route selon la facturation déclarée (`included` oui, `paid` non), application : lot routeur à venir ; jamais cible ni source d'une substitution sans provider/model nommés à chaque appel ; refus jamais re-substitués ; aucune écriture hors des tables de routage ; libellés sans pluriels « (s) » ; commentaires en français (accents tolérés dans le code, commits FR sans accents).
 
 ## Livrables par codeur
 - Un patch unifié (diff git) applicable depuis la racine du dépôt, + la liste exacte des tests ajoutés.
@@ -44,11 +44,37 @@ INTERDIT : toucher `reprise/expert_mcp.py` (logique de substitution — 4 consta
 - Les refus observés ne changent rien au tour courant : refus d'origine inchangé, aucune re-substitution, aucune clé ajoutée au résultat (contrat intangible conservé) ; le veto ne protège que les résolutions suivantes.
 
 ## Route Reprise → DeepSeek Harness (#320, 30 nov. 2026)
-- Backend `dsh` du registre : `billing='unknown'`, `modes=('expertise',)`, `auto_route=False` (donc dans `NEVER_AUTO_BACKENDS`), `write_capable=False`, session `stdio_thread`. Listé par `eligible_backends` (`veto:never_auto`) quand le pont est configuré (`--dsh-program`), jamais élu par `substitute_for_target` ni `chain_candidates`.
+- Backend `dsh` du registre : `billing='unknown'`, `modes=('expertise',)`, `auto_route=False` (donc dans `NEVER_AUTO_BACKENDS`), `write_capable=False`, session `stdio_thread`. Listé par `eligible_backends` (`veto:never_auto`) quand le pont est configuré (`--dsh-program`), jamais élu par `substitute_for_target` ni `chain_candidates`. Note d'état (30/11, #310) : politique de choix automatique route par route décidée ; code inchangé (`auto_route=False`), application par le lot routeur à venir.
 - `attempt_substitution` ne remplace jamais une cible `dsh` défaillante : la route provider/model est nommée par l'appelant ; la changer serait un changement de route implicite.
 - Sens : Reprise → DSH (CLI headless `dsh_expert.py`), l'inverse de `harness_integration` (DSH → Reprise via le pont MCP). Contrat du canal : [DELEGATION-CHANNELS](DELEGATION-CHANNELS.md).
 
 ## Route Reprise → AutoClaw v2 (#321, 30 nov. 2026)
-- Backend `autoclaw` du registre : `billing='unknown'`, `modes=('expertise',)`, `auto_route=False` (donc dans `NEVER_AUTO_BACKENDS`), `write_capable=False`, session `stdio_thread`. Listé par `eligible_backends` (`veto:never_auto`) quand le pont est configuré (`--autoclaw-program`), jamais élu par `substitute_for_target` ni `chain_candidates`, hors `default_chain`.
+- Backend `autoclaw` du registre : `billing='unknown'`, `modes=('expertise',)`, `auto_route=False` (donc dans `NEVER_AUTO_BACKENDS`), `write_capable=False`, session `stdio_thread`. Listé par `eligible_backends` (`veto:never_auto`) quand le pont est configuré (`--autoclaw-program`), jamais élu par `substitute_for_target` ni `chain_candidates`, hors `default_chain`. Note d'état (30/11, #310) : politique de choix automatique route par route décidée ; code inchangé (`auto_route=False`), application par le lot routeur à venir.
 - `attempt_substitution` ne remplace jamais une cible `autoclaw` défaillante : la route provider/model est nommée par l'appelant ; la changer serait un changement de route implicite. Contrat intangible ajouté : autoclaw jamais en auto, jamais cible ni source d'une substitution.
 - Voie retenue : zcode headless d'`AutoClaw2.app` (`node zcode.cjs --prompt=…`), utilisable application fermée, tour borné et vérifiable. Voies écartées : **AutoClaw v1** (OpenClaw) — jeton de gateway régénéré à chaque lancement et lisible seulement via un secret, repli silencieux de la CLI en exécution embarquée si la gateway échoue (aucune preuve du chemin servi) ; **gateway** v1 pour la même raison ; **`zcode app-server`** — protocole stdio interactif (sessions, permissions, événements) qui exigerait un client de protocole complet pour un seul tour, sans gain sur le contrôle strict de la ligne `result` du mode `--prompt`. Aucun lien avec `ironclaw`. Contrat du canal : [DELEGATION-CHANNELS](DELEGATION-CHANNELS.md).
+
+## Classes de facturation et choix automatique (décision 30/11, #310)
+
+Décision opérateur du 30/11/2026 : « payé à l'usage » (`paid`) ne se confond pas avec « plan à coût fixe avec quotas » (`included`). Un plan payé doit être utilisé au maximum.
+
+| Classe | Choix ou repli automatique | Nommée explicitement par un harness |
+|---|---|---|
+| `free` | oui | oui |
+| `included` (plan à coût fixe) | oui | oui |
+| `paid` (à l'usage) | **non** | oui |
+| `unknown` | **non** (fail-closed) | oui |
+
+Interdit : tout choix ou repli automatique vers une route `paid`. `ironclaw` n'est jamais choisi automatiquement (pas de relais automatique vers IronClaw).
+
+Routes déclarées (facturation déclarée par l'opérateur, 30/11) :
+
+| Route | Facturation déclarée | Choix automatique (politique) |
+|---|---|---|
+| dsh · Morph (`morph/*`) | `included` (plan) | oui, route par route |
+| dsh · Mimo | `included` | oui, route par route |
+| dsh · DeepSeek officiel | `paid` (à l'usage) | non |
+| autoclaw · Z.ai (Coding Plan) | `included` | oui, route par route |
+| `asi1` / `asi1-mini` | `free` (inchangé) | oui |
+| autres routes | `unknown` | non |
+
+**État du code** : cette politique est décidée (#310) ; son application dans le code relève du lot routeur à venir. Aujourd'hui `auto_route=False` pour `dsh` et `autoclaw`, et la facturation est déclarée au niveau du backend (`unknown` pour dsh et autoclaw), pas par route.

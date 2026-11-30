@@ -104,7 +104,7 @@ Après application, recharger manuellement Harness et confirmer dans le
 client `reprise_delegate`, `reprise_followup`, `reprise_reconcile`.
 Le probe des outils ne prouve pas que le profil ouvert les a chargés ;
 seul un aller-retour métier `get_task/submit_result` accepté le prouve.
-Pas d'installation silencieuse ni de repli payant.
+Pas d'installation silencieuse ni de repli payant à l'usage.
 
 Limites explicites : pas de redémarrage de Codex, DSH ou Claude Desktop,
 pas d’arrêt implicite de Reprise, pas d’arrêt d’un daemon à partir d’un simple

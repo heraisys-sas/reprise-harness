@@ -110,7 +110,7 @@ Action explicite de l’utilisateur, pas de nettoyage automatique. Utiliser l’
 Issues d'une revue à trois modèles puis d'une contre-revue indépendante (détail dans l'historique Git) :
 
 - Le contenu d'une tâche et une confiance générée **n'accordent aucun droit** : contraindre la forme d'une sortie ne garantit pas le choix. En l'absence de destination admissible, la route se refuse explicitement ou attend — jamais un choix inventé par un score.
-- Substituer une route = consommer un quota que l'appelant n'a pas accepté ; incompatible avec le principe d'aucun repli payant implicite.
+- Substituer une route = consommer un quota que l'appelant n'a pas accepté ; incompatible avec le principe d'aucun repli payant à l'usage implicite (un plan `included` peut être utilisé automatiquement, #310).
 - Le routage est un module distinct, jamais un moteur d'exécution ; aucune dépendance externe en chemin critique (disjoncteur, option de désactivation locale totale).
 - Anonymisation obligatoire avant tout envoi externe (chemins, identifiants, code).
 - Le repli en cas d'incertitude est déterministe : niveau `standard` / modèle par défaut. Le routage sémantique local n'est pas un filet de sécurité fiable.

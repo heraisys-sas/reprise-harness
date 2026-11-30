@@ -53,7 +53,7 @@ hors périmètre. Un essai réel exige sa propre autorisation et un tour borné.
 Après refus quota, conserver cause et échéance puis tenter une continuation à
 l'échéance si elle est autorisée, sans pré-mesure obligatoire de quota. Conserver
 les gardes de propriété, session active, permissions, arrêt/pause et incertitude.
-Une échéance passée ou une admission ne prouve aucun succès. Aucun repli payant.
+Une échéance passée ou une admission ne prouve aucun succès. Aucun repli payant à l'usage.
 
 ## Compte rendu et passation
 

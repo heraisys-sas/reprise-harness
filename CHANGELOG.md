@@ -4,6 +4,8 @@ Historique des versions, consolidé depuis les notes de release et les notes pro
 
 ## Non publié (dev) — mémoire recentrée sur Reprise, lot L1 (#324)
 
+- Docs : politique de facturation plan/usage (#310, 30/11).
+
 - **Décision opérateur du 30/11/2026** : trois mémoires (état opérationnel, connaissance reconstructible, faits privés approuvés), fin du partage inter-harness. La mémoire privée n'est jamais transmise à Siri en ligne.
 - **Connecteur `reprise-memory` retiré** des installations gérées DSH et Claude Desktop : les options `--memory-access`, `--memory-project-id` et `--memory-scope-id` sont supprimées. Une installation existante apparaît comme dérive (`memory_connector_legacy` à l'inspection, refus de `verify`), et le plan suivant retire l'entrée gérée (`retired_memory_connector`). Une entrée personnalisée reste refusée sans écrasement. Aucune donnée n'est supprimée.
 - **Serveur MCP mémoire retiré** : `reprise_memory_mcp.py` et `reprise_memory_adapter.py` sont supprimés du dépôt et du bundle (aucun appelant interne). `memory_integration.py` ne fait plus que reconnaître l'existant.

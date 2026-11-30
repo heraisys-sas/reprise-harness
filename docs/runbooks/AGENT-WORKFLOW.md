@@ -56,7 +56,7 @@ ASI1 coordonne les tâches techniques ; il confie leur analyse et leur résoluti
 1. Découvrir les capacités Reprise et déléguer au niveau approprié ; poursuivre le même chat distant pour le même sujet et niveau. Ne pas multiplier les avis équivalents.
 2. Si aucune route Reprise appropriée n’est disponible, utiliser un sous-agent Harness avec un modèle léger réellement disponible (skill [`dsh-subagents`](../../harness/skills/dsh-subagents/SKILL.md)) ; revérifier le catalogue et l’accès au moment du choix. « Configuré localement » ne signifie pas inférence exécutée sur le Mac.
 3. Réserver la route gratuite aux lots bornés ; autoriser une session de remplacement avec checkpoint après une limite par session, sans extrapoler cette propriété à tous les quotas.
-4. Après refus, conserver la cause et l’échéance puis tenter la reprise à l’échéance sans mesure préalable obligatoire. Une nouvelle session avec checkpoint est permise lorsque pertinente ; suspendre les rotations qui répètent les mêmes échecs sans progrès. Aucun repli payant implicite. Voir le contrat [HARNESS-ROLES-CONTRACT](../contracts/HARNESS-ROLES-CONTRACT.md) (rôles, reprise et archivage proposé dans l’interface).
+4. Après refus, conserver la cause et l’échéance puis tenter la reprise à l’échéance sans mesure préalable obligatoire. Une nouvelle session avec checkpoint est permise lorsque pertinente ; suspendre les rotations qui répètent les mêmes échecs sans progrès. Aucun repli payant à l'usage implicite (les plans `included` peuvent être utilisés automatiquement, #310). Voir le contrat [HARNESS-ROLES-CONTRACT](../contracts/HARNESS-ROLES-CONTRACT.md) (rôles, reprise et archivage proposé dans l’interface).
 
 Le succès se mesure au lot validé et au coût total, pas au nombre de délégations. Après deux échecs sur le même volet, changer de méthode ou d’expert ; ne pas ramener à ASI1 un problème complexe qu’il ne sait pas résoudre.
 
@@ -102,7 +102,7 @@ Si un plugin mémoire est disponible, y enregistrer ce checkpoint et vérifier s
 ## Orientation — service bidirectionnel
 
 - Contrat de référence : `docs/contracts/HARNESS-SUPERVISION-ARCHITECTURE.md`. Même service logique Reprise pour réception, retour et délégation inter-harness ; prototypes encore séparés.
-- Priorité : question/réponse Claude Desktop récupérable, compte gratuit compris, sans repli payant. Work/Cowork réel reste une capacité distincte à démontrer.
+- Priorité : question/réponse Claude Desktop récupérable, compte gratuit compris, sans repli payant à l'usage. Work/Cowork réel reste une capacité distincte à démontrer.
 - Registre durable des résultats non réclamés ; contrôle des dépendances, budgets et cycles ; aucun verrou de retour conservé pendant une inférence.
 - Décision quota actualisée : voir le point 4 de la délégation ASI1 ci-dessus.
 

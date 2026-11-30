@@ -84,7 +84,7 @@ Restant (suite) : daemon `ironclawd` persistant avec relais UI mono-connexion (s
 
 - SSH direct avec la clé existante privée `0600` ; aucun coffre obligatoire, aucune copie de credential.
 - Utiliser `ironclaw_ssh.py` : hôte déjà approuvé requis, agent et forwarding désactivés, configuration SSH utilisateur non héritée.
-- Aucun changement de fournisseur ni repli payant ; disponibilité fournisseur distincte de ses crédits restants.
+- Aucun changement de fournisseur ni repli payant à l'usage ; disponibilité fournisseur distincte de ses crédits restants.
 - Les anciennes commandes `ironclaw run -m` sont du diagnostic historique, pas le contrat d'exécution Reprise.
 
 ## Enrichir cette page

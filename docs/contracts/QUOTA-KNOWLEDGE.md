@@ -150,7 +150,7 @@ Aucun texte de ces replis n'est présenté comme réel.
 
 ## Classes de facturation proposées (à confirmer par l'opérateur)
 
-Recherche croisée consolidée ; une classe non étayée par au moins deux sources cohérentes reste `unknown`. Aucun repli payant automatique n'en découle.
+Recherche croisée consolidée ; une classe non étayée par au moins deux sources cohérentes reste `unknown`. Aucun repli payant automatique à l'usage n'en découle.
 
 | Canal | Classe proposée | Confiance |
 |---|---|---|

@@ -63,7 +63,7 @@ Ordre fixe : (1) contraintes stables et références déjà établies ; (2) obje
 
 ## 5. Bornes et budgets
 
-Trois sous-agents actifs, deux niveaux de délégation, deux cycles de correction, aucune boucle de relance automatique sans demande et budget explicites. Quotas : ne pas inventer de plafond ni supposer qu'un nouveau chat le renouvelle ; `reprise_quotas` fournit des observations pour préparer une attente ou une escalade, jamais une décision de routage en soi ; un refus est conservé avec son diagnostic. Aucun repli payant implicite. Publication seulement dans le périmètre autorisé (branche liée, MR vers `main`, contrôles requis) ; une CI verte ne remplace pas la revue des conflits.
+Trois sous-agents actifs, deux niveaux de délégation, deux cycles de correction, aucune boucle de relance automatique sans demande et budget explicites. Quotas : ne pas inventer de plafond ni supposer qu'un nouveau chat le renouvelle ; `reprise_quotas` fournit des observations pour préparer une attente ou une escalade, jamais une décision de routage en soi ; un refus est conservé avec son diagnostic. Aucun repli payant à l'usage implicite (plans `included` utilisables automatiquement, #310). Publication seulement dans le périmètre autorisé (branche liée, MR vers `main`, contrôles requis) ; une CI verte ne remplace pas la revue des conflits.
 
 ## 6. Preuves et garde-fous
 
