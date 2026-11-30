@@ -13,6 +13,11 @@ struct Surface<Content: View>: View {
 }
 
 // Shared metrics: one card padding, one corner radius per level, one section gap.
+/// Chemins d’exécution des démons Reprise (#323) ; miroir de reprise/runtime_paths.py (test de cohérence).
+enum RuntimePaths {
+    static let quickApplySocket = "~/.reprise/run/quick-entry.sock"
+}
+
 enum Layout {
     static let pagePadding: CGFloat = 28
     static let cardPadding: CGFloat = 20
@@ -1298,7 +1303,7 @@ struct Dashboard: View {
                          ok: true) {
                 SettingsHint(
                     text: "Aucune autorisation macOS n’est requise pour Reprise.",
-                    detail: "Un seul socket Quick Apply : ~/.claude-desktop/quick-entry.sock, tenu par l’app ReClaude patchée (fusion 10/11/2026). Un socket présent + greeting vérifié = ReClaude lancée ; socket orphelin ou absent = ReClaude arrêtée.")
+                    detail: "Un seul socket Quick Apply : \(RuntimePaths.quickApplySocket), tenu par le daemon claude-desktopd ; l’app ReClaude patchée s’y connecte comme relais (#130, emplacement #323). Un greeting vérifié = daemon actif ; socket orphelin ou absent = daemon arrêté.")
             }
         }
     }

@@ -4,7 +4,7 @@
 Construit et déploie la copie patchée de Meta AI Desktop qui porte le pont UI
 (invocation rapide) : dylib injectée par remplacement du binaire Sparkle
 (ré-export du vrai Sparkle) + shim de Security.framework (émulation trousseau
-pour les tokens de session) + socket de contrôle ~/.reprise/.
+pour les tokens de session) + socket de contrôle ~/.reprise/run/ (#323).
 
 Sequence (chaque étape est idempotente) :
   1. copie sans xattrs de /Applications/Meta AI.app vers ~/Applications/ReMetaAI.app
@@ -33,6 +33,8 @@ import sys
 import time
 import uuid
 from pathlib import Path
+
+from runtime_paths import METAAI_TRIGGER_SOCKET, METAAI_TRIGGER_SOCKET_REL
 
 REPRISE = Path(__file__).resolve().parent
 HOME = Path.home()
@@ -122,6 +124,8 @@ def compile_dylibs() -> dict:
     shim = BUILD_DIR / 'sec-shim.dylib'
     sh('clang', '-dynamiclib', '-framework', 'AppKit', '-framework', 'Foundation', '-fobjc-arc',
        '-Wno-arc-performSelector-leaks', f'-Wl,-reexport_library,{SPARKLE_REAL}',
+       # Chemin du socket injecté depuis runtime_paths (source unique, #323).
+       f'-DREPRISE_METAAI_SOCKET_REL=@"{METAAI_TRIGGER_SOCKET_REL}"',
        '-install_name', FAKE_INSTALL_NAME, '-o', str(fake), str(REPRISE / 'metaai_reprise.m'))
     sh('clang', '-dynamiclib', '-framework', 'Foundation', '-framework', 'Security', '-fobjc-arc',
        '-Wl,-reexport_framework,Security', '-install_name', SHIM_LOAD_PATH,
@@ -230,7 +234,7 @@ def refresh_app() -> dict:
 
 def socket_ping(timeout: float = 2.0):
     """Ping de la socket de contrôle : True (répond), False (muette), None (absente)."""
-    path = RUNTIME / 'metaai-reprise-trigger.sock'
+    path = METAAI_TRIGGER_SOCKET
     if not path.exists():
         return None
     try:
@@ -284,6 +288,11 @@ def patched_state(app: Path) -> dict:
         except OSError:
             checks[key] = False
     try:
+        # Dylib compilée avec le chemin de socket courant (#323) : sinon copie périmée.
+        checks['socket_current'] = METAAI_TRIGGER_SOCKET_REL.encode() in (app / SPARKLE_REL).read_bytes()
+    except OSError:
+        checks['socket_current'] = False
+    try:
         with (app / 'Contents/Info.plist').open('rb') as handle:
             plist = plistlib.load(handle)
         checks['plist_executable'] = bool(plist.get('CFBundleExecutable'))
@@ -332,6 +341,7 @@ def inspect_payload() -> dict:
     state = load_state()
     up_to_date = bool(src_digest and copy.get('present') and state.get('original_tree_digest') == src_digest
                       and copy.get('sparkle_patched') and copy.get('binary_patched')
+                      and copy.get('socket_current')
                       and copy.get('plist_executable') and copy.get('plist_identity')
                       and copy.get('signature_ok'))
     tools = missing_tools()
@@ -424,6 +434,7 @@ def verify_payload(plan) -> dict:
     checks = {'copy_present': copy.get('present') is True,
               'sparkle_patched': copy.get('sparkle_patched') is True,
               'binary_patched': copy.get('binary_patched') is True,
+              'socket_current': copy.get('socket_current') is True,
               'plist_executable': copy.get('plist_executable') is True,
               'plist_identity': copy.get('plist_identity') is True,
               'signature_ok': copy.get('signature_ok') is True,
@@ -480,7 +491,7 @@ def main():
     ]
     result = {
         'app': str(DST_APP),
-        'socket': str(RUNTIME / 'metaai-reprise-trigger.sock'),
+        'socket': str(METAAI_TRIGGER_SOCKET),
         'log': str(LOG),
         'steps': steps,
         'next_step': (

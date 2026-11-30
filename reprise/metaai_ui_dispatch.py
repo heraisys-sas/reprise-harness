@@ -3,7 +3,7 @@
 #
 # Après dispatch_task (inbox/<id>.json écrit dans le dossier partagé du pont),
 # ce module pilote la copie patchée « ReMetaAI » par sa socket de contrôle
-# (~/.reprise/metaai-reprise-trigger.sock, cf. metaai_reprise.m) :
+# (~/.reprise/run/metaai-reprise-trigger.sock, runtime_paths, cf. metaai_reprise.m) :
 #   insert(prompt) puis send() — zéro Accessibilité, zéro CDP.
 #
 # Idempotence : chaque inbox injectée est marquée par un fichier

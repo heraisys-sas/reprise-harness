@@ -25,6 +25,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import metaai_bridge_watch as bridge  # noqa: E402
+import runtime_paths  # noqa: E402  (#323 : chemins des sockets, source unique)
 
 # Configuration de la connexion « metaai » — convention Reprise (JSON plat, cf.
 # metaai-config.example.json) ; l'installeur/l'UI de Reprise écrit ce fichier,
@@ -36,7 +37,7 @@ CONFIG_DEFAULTS = {
     "poll_s": 2.0,
     "taskstore": "~/Library/Application Support/Reprise/metaai-tasks.sqlite",
     "ui_bridge": False,
-    "ui_socket": "~/.reprise/metaai-reprise-trigger.sock",
+    "ui_socket": "~/" + runtime_paths.METAAI_TRIGGER_SOCKET_REL,
     "ui_app": "~/Applications/ReMetaAI.app/Contents/MacOS/Meta AI",
 }
 # Clés de l'ère WebDAV : ignorées, avec un mot dans le log pour la migration.
@@ -63,6 +64,12 @@ def load_config() -> dict:
     except Exception as e:
         log(f"⚠ config illisible ({e}) — défauts")
     cfg["bridge_root"] = str(Path(cfg["bridge_root"]).expanduser())
+    if runtime_paths.is_legacy_socket(cfg.get("ui_socket")):
+        # #323 : la dylib ReMetaAI n'écoute plus l'ancien chemin ; aucune valeur
+        # périmée n'est utilisée. Corriger ui_socket dans la connexion metaai.
+        log(f"⚠ ui_socket périmé ({cfg['ui_socket']}) dans {CONFIG_PATH} — "
+            f"remplacé par {CONFIG_DEFAULTS['ui_socket']} (#323)")
+        cfg["ui_socket"] = CONFIG_DEFAULTS["ui_socket"]
     return cfg
 
 

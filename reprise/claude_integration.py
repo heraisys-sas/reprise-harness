@@ -14,6 +14,7 @@ import uuid
 import gh_integration
 import memory_integration
 from app_paths import state_location
+import runtime_paths
 from harness_integration import (atomic, bundle_info, digest, encoded, file_hash,
                                  release_check, stage_release)
 
@@ -379,7 +380,7 @@ def verify(root, home=None, project=None):
     client = None
     try:
         from claude_desktop_rpc import Client
-        client = Client(None, {'socket': str(home / '.claude-desktop/quick-entry.sock')}, timeout=2)
+        client = Client(None, {'socket': str(home / runtime_paths.QUICK_APPLY_SOCKET_REL)}, timeout=2)
         initialized = client.call('initialize', {})
         daemon['version'] = initialized.get('serverInfo', {}).get('version', 'unknown')
         observed = client.call('quick_entry/capabilities', {})

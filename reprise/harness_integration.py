@@ -21,6 +21,7 @@ import memory_integration
 from app_paths import bundled, state_location
 from state_install import initialized, _sync_directory
 from yaml_contract import validate_yaml, yaml_hashes
+import runtime_paths
 
 START = '# BEGIN REPRISE MANAGED INTEGRATION'
 END = '# END REPRISE MANAGED INTEGRATION'
@@ -31,7 +32,7 @@ DELEGATE = ('reprise_delegate', 'reprise_followup', 'reprise_reconcile')
 # en T2b derrière un approval_delegate explicite (ne pas préimplémenter ici).
 APPROVAL_RESPOND = 'approval_respond'
 # Socket Quick Apply local par nature ; généré seulement s'il existe sur cette machine.
-DESKTOP_SOCKET = Path.home() / '.claude-desktop' / 'quick-entry.sock'
+DESKTOP_SOCKET = runtime_paths.QUICK_APPLY_SOCKET  # ~/.reprise/run/quick-entry.sock (#323)
 # #320 : lanceur dsh de l'app installée ; transmis au pont seulement s'il est
 # présent et exécutable, puis persisté dans le manifeste (comme DESKTOP_SOCKET).
 DSH_PROGRAM = Path('/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh')
@@ -807,6 +808,11 @@ def stage_release(helpers, runtime, release):
     release_check(release)
 
 
+def _current_desktop_socket(value):
+    """Socket Quick Apply à écrire dans une nouvelle entrée : l'ancien emplacement (#323) est remplacé."""
+    return str(DESKTOP_SOCKET) if runtime_paths.is_legacy_socket(value) else value
+
+
 def inspect(home, profile=None):
     home = Path(home).expanduser().absolute()
     profiles = sorted(p.name for p in (home / 'profiles').glob('*')
@@ -826,6 +832,8 @@ def inspect(home, profile=None):
             result['agent_role'] = old.get('agent_role', 'standard')
         result['bash_sandbox_disabled'] = (old or {}).get('bash_sandbox_disabled', False)
         result['desktop_socket'] = (old or {}).get('desktop_socket')
+        # #323 : manifeste pointant l'ancien socket Quick Apply = dérive à réappliquer.
+        result['desktop_socket_legacy'] = runtime_paths.is_legacy_socket(result['desktop_socket'])
         result['dsh_program'] = (old or {}).get('dsh_program')
         result['autoclaw_program'] = (old or {}).get('autoclaw_program')
         result['claude_program'] = (old or {}).get('claude_program')
@@ -1598,7 +1606,7 @@ def _reconcile_inputs(root, home, profile, project, resume_project, accepted_blo
     release = Path(old['state']).parent / 'integration-releases' / identity
     memory_integration.validate_binding(old['state'], memory, project, 'harness')
     entries = _bridge_entries(release, old['state'], old['tools'], project, profile, managed,
-        resume, resume_project, old.get('desktop_socket'), old.get('bash_sandbox_disabled', False), memory,
+        resume, resume_project, _current_desktop_socket(old.get('desktop_socket')), old.get('bash_sandbox_disabled', False), memory,
         old.get('chatgpt_state'), old.get('claude_program'), gh_integration.selected(old), old.get('claude_workspace_write', False),
                     dsh_program=old.get('dsh_program'),
                     autoclaw_program=old.get('autoclaw_program'))

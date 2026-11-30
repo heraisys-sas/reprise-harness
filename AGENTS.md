@@ -36,12 +36,13 @@ Tous les agents partagent le compte GitHub `heraisys-sas` : l'assigné ne distin
 - Passation : pousser, vérifier le SHA distant, publier un checkpoint, libérer le label ; état `work:active|available|blocked`. Les labels ne sont pas un verrou atomique.
 
 ## Contraintes d'environnement (à connaître avant de coder)
-- **Sandbox** : écriture limitée au workspace. Bloqué : `~/.claude-desktop`, `~/.dsh`, `Documents/ChatGPT/productivité`. Un agent qui l'ignore boucle — c'est arrivé.
+- **Sandbox** : écriture limitée au workspace. Bloqué : `~/.claude-desktop` (n'héberge plus aucun socket Reprise depuis #323), `~/.dsh`, `Documents/ChatGPT/productivité`. Un agent qui l'ignore boucle — c'est arrivé.
 - **`ps` / `osascript` bloqués** : vérifier l'état d'un service par `connect()` sur son socket, jamais par l'existence du fichier (socket orphelin = `stopped`).
 - **Clone projet ChatGPT** (`Documents/ChatGPT/productivité`) = `project_root` du pont `reprise_delegate` : avant tout `merge`, revérifier le chevauchement avec ses fichiers modifiés non committés (préservés).
 
 ## Nomenclature (Unix) — respecter
-- **Services/daemons** : `codexd` (daemon Codex / `app-server daemon`), `claude-desktopd` (daemon Quick Apply, détenteur du socket unique `quick-entry.sock`).
+- **Services/daemons** : `codexd` (daemon Codex / `app-server daemon`), `claude-desktopd` (daemon Quick Apply, détenteur du socket unique `~/.reprise/run/quick-entry.sock`).
+- **Sockets des démons Reprise** (#323) : `~/.reprise/run/` (0700, sockets 0600) — `quick-entry.sock` (claude-desktopd), `metaai-reprise-trigger.sock` (ReMetaAI, client metaaid), `chatgpt-cdp.sock` (holder ChatGPT). Source unique : `reprise/runtime_paths.py`. Hors de ce dossier : `codexd` (`~/.codex/…`, appartient à Codex). L'accès sandbox des agents à `~/.reprise/run` reste à confirmer par l'opérateur.
 - **Chemins** : « socket » (jamais « serveur » — trois sens, risque d'arrêter le mauvais service).
 - **Marque** : « Quick Apply » (pas « Quick Entry ») dans l'UI et les messages.
 

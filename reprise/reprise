@@ -464,7 +464,8 @@ def main():
         print(json.dumps(configure(db, executable, args.socket), ensure_ascii=False))
     elif args.action == 'desktop-server-check':
         from claude_desktop import probe
-        print(json.dumps(probe(executable, args.socket or str(Path.home()/'.claude-desktop/quick-entry.sock'), args.session), ensure_ascii=False))
+        from runtime_paths import QUICK_APPLY_SOCKET
+        print(json.dumps(probe(executable, args.socket or str(QUICK_APPLY_SOCKET), args.session), ensure_ascii=False))
     elif args.action == 'desktop-status':
         import desktop_mode
         print(json.dumps(desktop_mode.status(), ensure_ascii=False))

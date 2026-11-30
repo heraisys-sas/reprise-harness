@@ -1,9 +1,9 @@
-;/*repriseQE-v1*/(function(){
+;/*repriseQE-v2*/(function(){
 try{
 var rq=require("node:net"),rp=require("node:path"),rf=require("node:fs"),rho=require("node:os");
 var MAXP=1024*1024;
 var MIN=3;
-var RS=rp.join(rf.realpathSync(rho.homedir()),".claude-desktop","quick-entry.sock");
+var RS=rp.join(rf.realpathSync(rho.homedir()),".reprise/run/quick-entry.sock");
 var conn=null,buf="",backoff=1000;
 function send(o){if(!conn)return;try{conn.write(JSON.stringify(o)+String.fromCharCode(10))}catch(e){}}
 function dispatch(id,pr){

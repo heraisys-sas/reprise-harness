@@ -8,7 +8,7 @@ attente du socket.
 """
 from ansible.module_utils.basic import AnsibleModule
 
-SOCKET = "~/.claude-desktop/quick-entry.sock"
+SOCKET = "~/.reprise/run/quick-entry.sock"  # miroir de reprise/runtime_paths.py (#323)
 
 
 def socket_alive(path):

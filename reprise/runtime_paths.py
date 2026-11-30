@@ -1,0 +1,120 @@
+"""Chemins d'exécution des démons Reprise (#323) : source unique de vérité.
+
+Les sockets des démons tenus par Reprise sont regroupés dans `~/.reprise/run/`
+(dossier 0700, propriétaire = utilisateur courant, pas de lien symbolique ;
+sockets 0600 créés sous umask 0o077). Migration directe décidée par l'opérateur
+le 30/11/2026 : aucun lien de compatibilité ni repli sur les anciens chemins,
+qui ne servent plus qu'à la détection (`reprise setup check`) et au nettoyage.
+
+Hors périmètre : le socket de `codexd` (appartient à Codex, `~/.codex/...`) et
+le socket `fm` d'apple_pilot_transport (dossier privé éphémère).
+
+Aucune écriture à l'import : `ensure_run_dir()` est appelé par le démon qui
+`bind()`, juste avant le bind.
+"""
+import os
+from pathlib import Path
+import stat
+
+RUN_DIR_REL = '.reprise/run'
+QUICK_APPLY_SOCKET_NAME = 'quick-entry.sock'            # claude-desktopd (Quick Apply)
+METAAI_TRIGGER_SOCKET_NAME = 'metaai-reprise-trigger.sock'  # dylib ReMetaAI (metaaid client)
+CHATGPT_PIPE_SOCKET_NAME = 'chatgpt-cdp.sock'           # holder CDP pipe ChatGPT
+QUICK_APPLY_SOCKET_REL = RUN_DIR_REL + '/' + QUICK_APPLY_SOCKET_NAME
+METAAI_TRIGGER_SOCKET_REL = RUN_DIR_REL + '/' + METAAI_TRIGGER_SOCKET_NAME
+CHATGPT_PIPE_SOCKET_REL = RUN_DIR_REL + '/' + CHATGPT_PIPE_SOCKET_NAME
+# Journal de diagnostic du relais injecté dans ReClaude (autrefois dans ~/.claude-desktop).
+LOG_DIR_REL = 'Library/Logs/reprise'
+RELAY_DIAG_LOG_REL = LOG_DIR_REL + '/claude-relay-diag.log'
+
+# Taille de sockaddr_un.sun_path sous macOS (octet NUL final compris).
+SUN_PATH_MAX = 104
+
+
+def run_dir(home=None):
+    return (Path(home).expanduser() if home else Path.home()) / RUN_DIR_REL
+
+
+RUN_DIR = run_dir()
+QUICK_APPLY_SOCKET = RUN_DIR / QUICK_APPLY_SOCKET_NAME
+METAAI_TRIGGER_SOCKET = RUN_DIR / METAAI_TRIGGER_SOCKET_NAME
+CHATGPT_PIPE_SOCKET = RUN_DIR / CHATGPT_PIPE_SOCKET_NAME
+RELAY_DIAG_LOG = Path.home() / RELAY_DIAG_LOG_REL
+
+
+def legacy_paths(home=None):
+    """Anciens emplacements (avant #323) : détection et nettoyage uniquement, jamais utilisés."""
+    home = Path(home).expanduser() if home else Path.home()
+    return {
+        'quick_apply': home / '.claude-desktop' / 'quick-entry.sock',
+        'quick_apply_lock': home / '.claude-desktop' / 'quick-entry.sock.lock',
+        'relay_diag': home / '.claude-desktop' / 'relay-diag.log',
+        'metaai_trigger': home / '.reprise' / 'metaai-reprise-trigger.sock',
+        'chatgpt_pipe': home / 'Library/Application Support/Reprise/chatgpt-cdp-profiles' / 'dedicated.pipe.sock',
+    }
+
+
+LEGACY_SOCKET_KEYS = ('quick_apply', 'metaai_trigger', 'chatgpt_pipe')
+
+
+def is_legacy_socket(path, home=None):
+    """Vrai si `path` désigne un ancien emplacement de socket (après expansion de ~)."""
+    if not path:
+        return False
+    text = str(path)
+    candidate = (Path(home).expanduser() / text[2:]) if home and text.startswith('~/') else Path(text).expanduser()
+    legacy = legacy_paths(home)
+    return any(candidate == legacy[key] for key in LEGACY_SOCKET_KEYS)
+
+
+class RunDirError(RuntimeError):
+    """Dossier d'exécution refusé (lien, propriétaire, permissions) ou chemin trop long."""
+
+
+def check_socket_path(path):
+    """Refus explicite si le chemin ne tient pas dans sun_path (104 octets, NUL compris)."""
+    size = len(os.fsencode(str(path)))
+    if size >= SUN_PATH_MAX:
+        raise RunDirError(f'Chemin de socket trop long ({size} octets, maximum {SUN_PATH_MAX - 1}) : {path}')
+    return Path(path)
+
+
+def ensure_run_dir(path=None):
+    """Crée le dossier d'exécution en 0700 s'il manque, puis le vérifie (lstat).
+
+    Refus explicite : lien symbolique, non-dossier, propriétaire différent de
+    l'utilisateur courant, ou permissions ouvertes au groupe/aux autres.
+    Les permissions existantes ne sont jamais corrigées en silence.
+    """
+    path = Path(path) if path is not None else RUN_DIR
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        os.mkdir(path, 0o700)
+    except FileExistsError:
+        pass
+    info = os.lstat(path)
+    if stat.S_ISLNK(info.st_mode):
+        raise RunDirError(f'{path} est un lien symbolique ; refusé.')
+    if not stat.S_ISDIR(info.st_mode):
+        raise RunDirError(f'{path} existe sans être un dossier ; refusé.')
+    if info.st_uid != os.getuid():
+        raise RunDirError(f'{path} appartient à l’uid {info.st_uid}, pas à l’utilisateur courant ; refusé.')
+    if info.st_mode & 0o077:
+        raise RunDirError(f'{path} a les permissions {oct(info.st_mode & 0o777)} ; 0700 requis '
+                          f'(corriger : chmod 700 {path}).')
+    return path
+
+
+def prepare_socket(path):
+    """Prépare le dossier parent d'un socket avant bind().
+
+    Parent = dossier d'exécution Reprise : contrôle strict `ensure_run_dir`.
+    Autre parent (chemin explicite, tests) : création 0700 comme auparavant.
+    Dans les deux cas, la limite sun_path est vérifiée.
+    """
+    path = Path(path)
+    if path.parent == RUN_DIR:
+        ensure_run_dir(path.parent)
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return check_socket_path(path)

@@ -9,7 +9,7 @@
 		<string>python3</string>
 		<string>__DEPOT__/reprise/claude_desktop_quick.py</string>
 		<string>--socket</string>
-		<string>__HOME__/.claude-desktop/quick-entry.sock</string>
+		<string>__HOME__/.reprise/run/quick-entry.sock</string>
 		<string>--state</string>
 		<string>__DEPOT__/reprise/quick-state</string>
 	</array>

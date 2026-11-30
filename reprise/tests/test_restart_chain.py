@@ -20,8 +20,8 @@ class RestartChain(unittest.TestCase):
                 path = commands/name
                 path.write_text('#!/bin/sh\nprintf "FORBIDDEN %s\\n" "$0 $*" >> "$TEST_CALLS"\nexit 91\n')
                 path.chmod(0o700)
-            endpoint = root/'.claude-desktop/quick-entry.sock'
-            endpoint.parent.mkdir()
+            endpoint = root/'.reprise/run/quick-entry.sock'
+            endpoint.parent.mkdir(parents=True)
             endpoint.write_text('existing endpoint must stay')
             env = dict(os.environ, HOME=str(root), PATH=str(commands)+':/usr/bin:/bin', TEST_CALLS=str(log))
             result = subprocess.run(['/bin/sh',str(script),'--no-build','--server'],env=env,capture_output=True,text=True)

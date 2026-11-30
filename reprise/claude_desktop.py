@@ -18,13 +18,14 @@ import time
 import uuid
 
 import engines
+import runtime_paths
 
 # Quick Entry bundle constants (CLAUDE-QUICK-ENTRY-INTERNALS.md).
 MAX_FILE_BYTES = 31457280  # PCr: 30 MB per attached file
 MIN_TEXT_CHARS = 2          # text.trim().length > 2
 IMAGE_MIME = 'image/jpeg'
 
-DEFAULT_SOCKET = Path.home() / '.claude-desktop/quick-entry.sock'
+DEFAULT_SOCKET = runtime_paths.QUICK_APPLY_SOCKET  # ~/.reprise/run/quick-entry.sock (#323)
 
 # Issue #277 — circuit du harness DEMANDEUR Claude Desktop : le reçu Quick Apply
 # est une admission (admission_only=True, response=None), pas une réponse. Les
@@ -142,8 +143,7 @@ def open_state(state):
 
 def status(db, state):
     """Read-only connection discovery, mirroring connection.status()."""
-    row = db.execute("SELECT options FROM engine_settings WHERE engine='claude-desktop'").fetchone()
-    configured = json.loads(row[0]).get('socket') if row else None
+    configured = _configured_socket(db)
     paths = [(str(DEFAULT_SOCKET), 'Socket par défaut du démon claude-desktopd')]
     if configured and configured not in {p for p, _ in paths}:
         paths.insert(0, (configured, 'Chemin enregistré'))
@@ -161,7 +161,9 @@ def status(db, state):
 
 def _configured_socket(db):
     row = db.execute("SELECT options FROM engine_settings WHERE engine='claude-desktop'").fetchone()
-    return json.loads(row[0]).get('socket') if row else None
+    configured = json.loads(row[0]).get('socket') if row else None
+    # #323 : un chemin enregistré à l'ancien emplacement est obsolète, jamais utilisé.
+    return None if runtime_paths.is_legacy_socket(configured) else configured
 
 
 def _routes(db, state):

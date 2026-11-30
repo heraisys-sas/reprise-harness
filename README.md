@@ -32,7 +32,7 @@ Le schéma résume les chemins possibles. La portée de lecture, le contrôle d'
 
 ### Claude Desktop : admission, dispatch et retour
 
-Ce schéma décrit un chemin supervisé et conditionnel. Le dispatch natif QTi (socket `~/.claude-desktop/quick-entry.sock` tenu par claude-desktopd ; l'injection ReClaude est client relais, #130) transmet le prompt ; son reçu ne contient pas la réponse du modèle. La configuration écrite, le connecteur effectivement chargé, la livraison de la tâche et le résultat sont des preuves distinctes.
+Ce schéma décrit un chemin supervisé et conditionnel. Le dispatch natif QTi (socket `~/.reprise/run/quick-entry.sock` (#323) tenu par claude-desktopd ; l'injection ReClaude est client relais, #130) transmet le prompt ; son reçu ne contient pas la réponse du modèle. La configuration écrite, le connecteur effectivement chargé, la livraison de la tâche et le résultat sont des preuves distinctes.
 
 ```mermaid
 flowchart LR

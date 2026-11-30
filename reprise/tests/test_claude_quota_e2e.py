@@ -115,7 +115,7 @@ class ClaudeQuotaEndToEndTests(unittest.TestCase):
         self.assertEqual(quota.status(self.db)[0]['status'], 'waiting')
         self.assertFalse(list(Path(self.state.name).glob('claude-quota.lock')))
 
-    # Règle permanente : aucun test ne doit atteindre ~/.claude-desktop/quick-entry.sock.
+    # Règle permanente : aucun test ne doit atteindre le socket Quick Apply réel (~/.reprise/run/quick-entry.sock, #323).
     DEAD_SOCKET = '/nonexistent/reprise-test-dead.sock'
 
     def _guard_real_socket(self):

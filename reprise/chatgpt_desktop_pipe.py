@@ -31,6 +31,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 from claude_cdp_pipe import launch_cdp_process, terminate_chrome
+import runtime_paths
 
 DEFAULT_BINARY = Path('/Applications/ChatGPT.app/Contents/MacOS/ChatGPT')
 # Clone gelé à identité propre (contrat APP-CLONES) : préféré pour le profil
@@ -1679,10 +1680,15 @@ def launch_rechatgpt(*, timeout=30.0, profile_root=DEFAULT_PROFILE_ROOT):
 
 
 def _holder_socket_path(profile_root):
-    return Path(profile_root) / 'dedicated.pipe.sock'
+    # #323 : the default holder socket lives in ~/.reprise/run (runtime_paths);
+    # an explicit profile root (tests, isolated runs) keeps its socket beside it.
+    if Path(profile_root) == DEFAULT_PROFILE_ROOT:
+        return runtime_paths.CHATGPT_PIPE_SOCKET
+    return Path(profile_root) / runtime_paths.CHATGPT_PIPE_SOCKET_NAME
 
 
-# Default holder socket, under the same private folder as the profile lock.
+# Default holder socket: ~/.reprise/run/chatgpt-cdp.sock. The profile lock and
+# holder record stay in the profile root.
 HOLDER_SOCKET_PATH = _holder_socket_path(DEFAULT_PROFILE_ROOT)
 
 _HOLDER_START_ATTEMPTS = 30
@@ -2142,8 +2148,16 @@ def serve(binary=None, profile_root=DEFAULT_PROFILE_ROOT,
                 return {'status': 'refused', 'reason': 'holder_already_running'}
             # Nobody answers: orphaned socket file, no live holder holds it.
             socket_path.unlink()
-        server = socket_module.socket(socket_module.AF_UNIX, socket_module.SOCK_STREAM)
-        server.bind(str(socket_path))
+        try:
+            runtime_paths.prepare_socket(socket_path)
+        except (runtime_paths.RunDirError, OSError):
+            return {'status': 'refused', 'reason': 'run_dir_unsafe'}
+        previous_mask = os.umask(0o077)
+        try:
+            server = socket_module.socket(socket_module.AF_UNIX, socket_module.SOCK_STREAM)
+            server.bind(str(socket_path))
+        finally:
+            os.umask(previous_mask)
         os.chmod(socket_path, 0o600)
         # Written once the socket is ours and before listen(): a holder that
         # answers always has its record, and the holder_already_running path

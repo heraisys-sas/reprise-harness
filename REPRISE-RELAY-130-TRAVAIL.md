@@ -1,7 +1,7 @@
 # Lot #130 — Architecture relais : tout passe par claude-desktopd
 
 ## Arbitrage final opérateur (10/11/2026 18h)
-`claude_desktopd` (claude_desktop_quick.py) = **unique détenteur** de `~/.claude-desktop/quick-entry.sock`.
+`claude_desktopd` (claude_desktop_quick.py) = **unique détenteur** de `~/.reprise/run/quick-entry.sock` (emplacement déplacé par #323 ; avant : `~/.claude-desktop/`).
 L'injection ReClaude (desktop_patch.py) devient **client/relais** du daemon : connect au socket, annonce
 relais, applique `QTI` natif quand le daemon pousse un payload. L'option `reclaude.sock` (2 sockets) et la
 « fusion » détenue par l'injection (net.createServer + unlinkSync, protocol reprise-dispatch-1) sont
@@ -27,7 +27,7 @@ Claude.app hardcodé (desktop_mode.py:22) posé sur #125 (issuecomment-677323248
 ## Lot B — protocole relais (spécification, écrite avant implémentation)
 
 Le daemon `claude-desktopd` (`claude_desktop_quick.py`) est l'unique détenteur du socket
-`~/.claude-desktop/quick-entry.sock`. L'injection ReClaude (`desktop_patch.py::INJECTION`,
+`~/.reprise/run/quick-entry.sock` (emplacement déplacé par #323 ; avant : `~/.claude-desktop/`). L'injection ReClaude (`desktop_patch.py::INJECTION`,
 miroir `reprise/tools/reprise_qe_inject.js`) devient un **client relais** : une connexion
 UNIX tenue ouverte sur ce socket, sur laquelle le daemon pousse les payloads Quick Apply.
 Les clients JSON-RPC existants (`claude_desktop_rpc.py`, bridge MCP, `claude_quota.py`)

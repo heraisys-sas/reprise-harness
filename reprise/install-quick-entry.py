@@ -14,11 +14,13 @@ from pathlib import Path
 import plistlib
 import sys
 
+from runtime_paths import QUICK_APPLY_SOCKET
+
 LABEL = 'com.example.reprise.quick-entry'
 PLIST_NAME = LABEL + '.plist'
 SOURCE = Path(__file__).resolve().parent
 SERVER = SOURCE / 'claude_desktop_quick.py'
-DEFAULT_SOCKET = Path.home() / '.claude-desktop' / 'quick-entry.sock'
+DEFAULT_SOCKET = QUICK_APPLY_SOCKET  # ~/.reprise/run/quick-entry.sock (#323)
 DEFAULT_STATE = SOURCE / 'quick-state'
 
 

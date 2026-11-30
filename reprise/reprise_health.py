@@ -31,8 +31,6 @@ DEFAULT_LOG_DIR = reprise_logs.DEFAULT_LOG_DIR
 # marked historical rather than shown as current.
 _EXPLANATION_CACHE = {}
 
-STATE_DIR = Path.home() / '.claude-desktop'
-
 # Log signatures Reprise relies on. If one disappears after an update, the
 # parser for it is stale and must be flagged (not silently ignored).
 LOG_SIGNATURES = {
@@ -147,7 +145,8 @@ def health_socket(db=None, state=None):
 
 def process_liveness(db=None, state=None):
     """Sonde les sockets effectivement sélectionnés, sans lancer de service."""
-    return {'quick-entry-server': socket_liveness(Path.home() / '.claude-desktop/quick-entry.sock'),
+    import runtime_paths
+    return {'quick-entry-server': socket_liveness(runtime_paths.QUICK_APPLY_SOCKET),
             'codex-server': socket_liveness(health_socket(db, state))}
 
 

@@ -2,6 +2,14 @@
 
 Historique des versions, consolidé depuis les notes de release et les notes produit datées (détails complets dans l'historique Git, commits et balises).
 
+## Non publié (dev) — sockets des démons regroupés dans `~/.reprise/run/` (#323)
+
+- **Migration directe, sans lien ni repli** (décision opérateur du 30/11/2026). Le socket Quick Apply passe de `~/.claude-desktop/quick-entry.sock` à `~/.reprise/run/quick-entry.sock`. Le socket ReMetaAI passe de `~/.reprise/metaai-reprise-trigger.sock` à `~/.reprise/run/metaai-reprise-trigger.sock`. Le socket du holder ChatGPT passe de `chatgpt-cdp-profiles/dedicated.pipe.sock` à `~/.reprise/run/chatgpt-cdp.sock`. Le journal du relais ReClaude va dans `~/Library/Logs/reprise/claude-relay-diag.log`. `codexd` et `fm` ne bougent pas.
+- **Source unique** : `reprise/runtime_paths.py` fournit les constantes et `ensure_run_dir()`. Le dossier est créé en 0700 puis contrôlé par `lstat` (propriétaire, pas de lien, pas de permissions ouvertes) ; les sockets sont créés sous umask 0o077 en 0600, avec une limite `sun_path` explicite. Le JS injecté dans ReClaude est généré depuis la constante, la dylib ReMetaAI reçoit le chemin à la compilation, et Swift utilise `RuntimePaths`.
+- **Patch ReClaude `REPRISE-TRIGGER v2 (#323)`** : un asar portant le marqueur v1 est signalé périmé et `patch()` refuse de l'empiler (restore puis patch). L'outil `tools/claude_quickentry_patch.py` passe à `repriseQE-v2`.
+- **Dérive signalée** : `reprise setup check` signale l'ancien socket (orphelin ou encore tenu), le patch ReClaude périmé, la copie ReMetaAI compilée avec l'ancien chemin, `metaai.json` avec un `ui_socket` périmé et les manifestes DSH/Claude Code qui pointent l'ancien socket. `metaai-integration-inspect` ajoute le contrôle `socket_current`.
+- Procédure opérateur : [RUN-SOCKETS-MIGRATION](docs/runbooks/RUN-SOCKETS-MIGRATION.md). Les entrées ci-dessous gardent les chemins de leur époque.
+
 ## 0.1.27 — service gh dans chaque harness, registre unique des backends, retours ChatGPT/Meta AI fiables
 
 - **Service gh branché partout (#270 lots 4a-4c)** : entrée gérée `reprise-gh` pour DSH, Claude Desktop, Codex (`config/batchWrite`, suppression native) et Claude Code (`claude mcp` uniquement) ; accès `off|read|write` (défaut `off`, option omise = choix installé), jeton 0600 émis seulement sur `write` explicite, révocation avant retrait, véto opérateur → repli `read` sans réémission ; acteur par harness, harness `dsh` commun aux profils ; Meta AI réservé en lecture.

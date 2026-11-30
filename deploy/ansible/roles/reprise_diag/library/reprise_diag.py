@@ -56,7 +56,7 @@ def probe_quick_daemon():
     rc, out, _ = run(["/usr/bin/pgrep", "-f", "claude_desktop_quick"])
     pids = out.split()
     section["pids"] = pids
-    sock = os.path.expanduser("~/.claude-desktop/quick-entry.sock")
+    sock = os.path.expanduser("~/.reprise/run/quick-entry.sock")  # runtime_paths (#323)
     section["socket"] = sock
     alive = False
     try:

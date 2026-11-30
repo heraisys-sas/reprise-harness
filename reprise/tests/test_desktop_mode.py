@@ -338,8 +338,8 @@ class QuickApplyShutdownTests(unittest.TestCase):
 
         home = self.state / 'home'
         home.mkdir()
-        socket_dir = home / '.claude-desktop'
-        socket_dir.mkdir(mode=0o700)
+        socket_dir = home / '.reprise/run'  # runtime_paths.RUN_DIR_REL (#323)
+        socket_dir.mkdir(mode=0o700, parents=True)
         state = self.state / 'cli-state'
         (state / 'quick-state').mkdir(parents=True)
         (state / 'quick-state' / 'quick-apply-shutdown.token').write_text(self.token)

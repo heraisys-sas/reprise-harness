@@ -15,10 +15,10 @@ Reprise est une application macOS qui **observe** les sessions d'agents (Codex, 
 | Scheduler | Relance des interruptions quota Codex confirmées, une fois par événement | `scheduler.py`, `scheduler_service.py` | LaunchAgent `local.agent-resume` (`reprise tick`) |
 | Pont MCP de délégation | Outils `reprise_*` pour les harness clients | `expert_mcp.py`, `expert_router.py`, `delegation_*.py` | stdio, entrée gérée `reprise-harness` |
 | Connecteur Claude Desktop | Réception (`get_task`/`await_task`/`submit_result`) + délégation sortante | `claude_mcp.py`, `desktop_task_store.py` | stdio, entrée gérée de `~/Library/Application Support/Claude/claude_desktop_config.json` |
-| `claude-desktopd` | Daemon Quick Apply : déclenche un tour Claude Desktop | `claude_desktop_quick.py`, `desktop_mode.py` | socket `~/.claude-desktop/quick-entry.sock` |
+| `claude-desktopd` | Daemon Quick Apply : déclenche un tour Claude Desktop | `claude_desktop_quick.py`, `desktop_mode.py` | socket `~/.reprise/run/quick-entry.sock` (dossier 0700, #323) |
 | `codexd` | Daemon Codex (`app-server daemon`) — **externe**, jamais redémarré par Reprise | `codex_rpc.py`, `codex_expert.py` (clients) | socket `~/.codex/app-server-control/app-server-control.sock` |
-| Pont ChatGPT | Admission durable + holder CDP qui dispatch et capture la réponse | `chatgpt_quick.py`, `chatgpt_desktop_pipe.py` | état `chatgpt-state` |
-| `metaaid` | Pont fichiers Meta AI (inbox/outbox JSON) et injection UI | `metaaid.py`, `metaai_taskstore.py`, `metaai_ui_dispatch.py`, `metaai_mcp_server.py` | LaunchAgent `app.reprise.metaaid`, `connections/metaai.json` |
+| Pont ChatGPT | Admission durable + holder CDP qui dispatch et capture la réponse | `chatgpt_quick.py`, `chatgpt_desktop_pipe.py` | état `chatgpt-state`, socket du holder `~/.reprise/run/chatgpt-cdp.sock` (#323) |
+| `metaaid` | Pont fichiers Meta AI (inbox/outbox JSON) et injection UI | `metaaid.py`, `metaai_taskstore.py`, `metaai_ui_dispatch.py`, `metaai_mcp_server.py` | LaunchAgent `app.reprise.metaaid`, `connections/metaai.json`, socket ReMetaAI `~/.reprise/run/metaai-reprise-trigger.sock` (#323) |
 | Experts locaux et distants | Foundation Models (local), Claude Code (CLI), IronClaw (SSH, payant, jamais automatique) | `apple_expert.py`, `claude_expert.py`, `ironclaw*.py` | appel explicite |
 | Mémoire projet | Mémoire locale chiffrée, opt-in, sans inférence | `orchestrator_memory*.py`, `reprise_memory_mcp.py` | stdio `reprise-memory` |
 | Service gh et travail sur issue | Accès GitHub audité par acteur (`OP_PATHS`, #306) ; `reprise_issue_take`/`save`/`finish` (#299) | `reprise_gh*.py`, `reprise_issue_*.py`, `perimetre_guard.py` | stdio `reprise_gh_mcp.py` ; CLI `reprise gh`, `reprise work gc` |

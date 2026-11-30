@@ -1314,7 +1314,7 @@ class HarnessIntegrationTests(unittest.TestCase):
     def _fixture_block(self):
         return self.HARNESS_REFORMATTED_BLOCK.replace('<REPRISE>', str(self.base / 'Reprise')) \
             .replace('<PROJECT>', str(self.project)).replace('<PROFILE>', str(self.folder)) \
-            .replace('<DESKTOP>', str(self.base / '.claude-desktop')) \
+            .replace('<DESKTOP>', str(self.base / '.reprise/run')) \
             .replace('<RESUME>', str(self.base / 'resume'))
 
     def _expected_fixture_entries(self):
@@ -1325,7 +1325,7 @@ class HarnessIntegrationTests(unittest.TestCase):
              'reprise_delegate', 'reprise_followup', 'reprise_reconcile'),
             str(self.project), 'desktop', self.managed,
             output_resume=True, output_resume_project=str(self.base / 'resume'),
-            desktop_socket=str(self.base / '.claude-desktop' / 'quick-entry.sock'),
+            desktop_socket=str(self.base / '.reprise/run' / 'quick-entry.sock'),
             bash_sandbox_disabled=True)
 
     def test_block_entries_parses_harness_reformatted_yaml_fixture(self):

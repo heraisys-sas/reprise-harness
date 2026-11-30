@@ -5,7 +5,8 @@
 // Chargée via DYLD_INSERT_LIBRARIES dans la copie ré-signée ad-hoc (sans
 // hardened runtime). L'original /Applications/Meta AI.app n'est jamais modifié.
 //
-// Socket : ~/.metaai-reprise-trigger.sock (0600), requêtes JSON newline :
+// Socket : ~/.reprise/run/metaai-reprise-trigger.sock (0600, dossier 0700, #323),
+// chemin fourni à la compilation par metaai_reprise_build (runtime_paths), requêtes JSON newline :
 //   {"cmd":"dump"}                       → arbre des fenêtres/vues dans le log
 //   {"cmd":"insert","text":"..."}        → écrit le texte dans le NSTextView du composer
 // Réponse JSON sur la même connexion, puis fermeture.
@@ -22,8 +23,24 @@ static NSString *LogPath(void) {
     return [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Logs/reprise/metaai-reprise-dylib.log"];
 }
 
+#ifndef REPRISE_METAAI_SOCKET_REL
+#define REPRISE_METAAI_SOCKET_REL @".reprise/run/metaai-reprise-trigger.sock"  // miroir de runtime_paths
+#endif
+
 static NSString *SockPath(void) {
-    return [NSHomeDirectory() stringByAppendingPathComponent:@".reprise/metaai-reprise-trigger.sock"];
+    return [NSHomeDirectory() stringByAppendingPathComponent:REPRISE_METAAI_SOCKET_REL];
+}
+
+// Dossier d'exécution Reprise (#323) : créé en 0700 s'il manque, puis refusé
+// s'il est un lien, n'appartient pas à l'utilisateur ou s'ouvre au groupe/autres.
+static BOOL ensureRunDir(NSString *dir) {
+    mkdir([dir stringByDeletingLastPathComponent].fileSystemRepresentation, 0700);
+    if (mkdir(dir.fileSystemRepresentation, 0700) != 0 && errno != EEXIST) return NO;
+    struct stat st;
+    if (lstat(dir.fileSystemRepresentation, &st) != 0) return NO;
+    if (S_ISLNK(st.st_mode) || !S_ISDIR(st.st_mode)) return NO;
+    if (st.st_uid != getuid() || (st.st_mode & 0077) != 0) return NO;
+    return YES;
 }
 
 // Ne démarrer le listener que dans le process principal de l'app
@@ -180,6 +197,14 @@ static void handlePayload(NSDictionary *payload, NSFileHandle *client) {
 static void startListener(void) {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         NSString *sockPath = SockPath();
+        if (!ensureRunDir([sockPath stringByDeletingLastPathComponent])) {
+            mlog(@"dossier d'exécution refusé (lien, propriétaire ou mode ≠ 0700) : %@", [sockPath stringByDeletingLastPathComponent]);
+            return;
+        }
+        if (strlen(sockPath.fileSystemRepresentation) >= sizeof(((struct sockaddr_un *)0)->sun_path)) {
+            mlog(@"chemin de socket trop long pour sun_path : %@", sockPath);
+            return;
+        }
         unlink(sockPath.fileSystemRepresentation);
         int fd = socket(AF_UNIX, SOCK_STREAM, 0);
         if (fd < 0) { mlog(@"socket: errno=%d", errno); return; }
@@ -187,7 +212,10 @@ static void startListener(void) {
         memset(&addr, 0, sizeof(addr));
         addr.sun_family = AF_UNIX;
         strncpy(addr.sun_path, sockPath.fileSystemRepresentation, sizeof(addr.sun_path) - 1);
-        if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) { mlog(@"bind: errno=%d", errno); return; }
+        mode_t previousMask = umask(0077);
+        int bound = bind(fd, (struct sockaddr *)&addr, sizeof(addr));
+        umask(previousMask);
+        if (bound != 0) { mlog(@"bind: errno=%d", errno); return; }
         chmod(sockPath.fileSystemRepresentation, 0600);
         listen(fd, 4);
         mlog(@"listener prêt sur %@", sockPath);

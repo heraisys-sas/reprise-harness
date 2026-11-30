@@ -108,7 +108,7 @@ Si un plugin mémoire est disponible, y enregistrer ce checkpoint et vérifier s
 
 ## Contraintes d'environnement
 
-- **Sandbox** : écriture limitée au workspace. Bloqué : `~/.claude-desktop` (socket orphelin impossible à `rm`), `~/.dsh`, `Documents/ChatGPT/productivité`. Un agent qui l'ignore boucle — c'est arrivé.
+- **Sandbox** : écriture limitée au workspace. Bloqué : `~/.claude-desktop` (ancien emplacement du socket Quick Apply ; socket orphelin impossible à `rm` ; sockets Reprise déplacés dans `~/.reprise/run/` par #323, accès sandbox à confirmer par l'opérateur), `~/.dsh`, `Documents/ChatGPT/productivité`. Un agent qui l'ignore boucle — c'est arrivé.
 - **`ps` / `osascript` bloqués** — pas d'inspection de processus fine. Vérifier l'état par **connexion au socket** (`connect()`), pas par existence du fichier socket.
 - **Clone projet ChatGPT** (`Documents/ChatGPT/productivité` = même dossier que `~/Library/Mobile Documents/…/productivité`, inode `.git` identique) = `project_root` du pont `reprise_delegate`. Son état de synchronisation se lit dans l'historique Git et les issues, pas dans ce fichier : avant tout `merge` dans ce clone, revérifier le chevauchement entre les changements entrants et les fichiers modifiés non committés (préservés), puis vérifier que `reprise_delegate` avec `paths` résout (`resolve(strict=True)`).
 

@@ -64,9 +64,9 @@ Aucun contenu de journal n’est imprimé dans le résultat public.
 ### Redémarrage du daemon Claude après apply
 
 `apply --components scheduler,claude` redémarre le scheduler launchd mais pas le
-daemon `claude-desktopd`, détenteur du socket `~/.claude-desktop/quick-entry.sock` :
+daemon `claude-desktopd`, détenteur du socket `~/.reprise/run/quick-entry.sock` :
 il continue de charger l’ancienne release jusqu’à redémarrage manuel. Preuve de
-chargement : `lsof ~/.claude-desktop/quick-entry.sock` donne le PID du daemon ;
+chargement : `lsof ~/.reprise/run/quick-entry.sock` donne le PID du daemon ;
 `lsof -p <pid> | grep bin/python3` doit citer la nouvelle `integration-releases/<identité>`.
 Relance : SIGTERM de l’ancien PID, puis démarrage avec le runtime de la nouvelle release :
 

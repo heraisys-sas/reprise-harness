@@ -26,7 +26,7 @@ PLIST_NAME = LABEL + '.plist'
 SOURCE = Path(__file__).resolve().parent
 DAEMON = SOURCE / 'metaaid.py'
 MODULES = ('metaaid.py', 'metaai_taskstore.py', 'metaai_mcp_server.py', 'metaai_bridge_watch.py',
-           'metaai_ui_dispatch.py')
+           'metaai_ui_dispatch.py', 'runtime_paths.py')  # runtime_paths : chemins des sockets (#323)
 DEFAULT_SERVICE_DIR = Path.home() / 'Library/Application Support/Reprise/metaaid'
 DEFAULT_CONFIG = Path.home() / 'Library/Application Support/Reprise/connections/metaai.json'
 LOG_DIR = Path.home() / 'Library/Logs/reprise'
@@ -38,7 +38,7 @@ def connection_example() -> dict:
 
 
 def deploy_modules(service_dir: Path, force: bool) -> dict:
-    """Copier les quatre modules du pont vers le répertoire service."""
+    """Copier les modules du pont vers le répertoire service."""
     service_dir.mkdir(parents=True, exist_ok=True)
     copied = []
     for name in MODULES:

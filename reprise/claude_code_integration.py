@@ -21,6 +21,7 @@ import time
 import uuid
 
 from app_paths import state_location
+import runtime_paths
 import gh_integration
 from harness_integration import (atomic, bundle_info, digest, encoded, file_hash,
                                  release_check, stage_release)
@@ -174,7 +175,7 @@ def desired_entry(release, home, project_root):
     # --tools: every tool, wait_result included, stays exposed.
     args = ['-E', '-s', '-B', str(helpers / 'expert_mcp.py'), '--project-root', str(project_root),
             '--socket', str(home / '.codex/app-server-control/app-server-control.sock'),
-            '--desktop-socket', str(home / '.claude-desktop/quick-entry.sock')]
+            '--desktop-socket', str(home / runtime_paths.QUICK_APPLY_SOCKET_REL)]
     metaai = home / 'Library/Application Support/Reprise/connections/metaai.json'
     # An explicit but missing --metaai-config stops expert_mcp at startup.
     if metaai.is_file():

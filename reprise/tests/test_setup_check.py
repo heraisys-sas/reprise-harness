@@ -43,7 +43,9 @@ class SetupCheckTests(unittest.TestCase):
                     'chatgpt_binary': self.root / 'none/ChatGPT',
                     'metaai_app': self.root / 'none/Meta AI.app', 'metaai_copy': self.root / 'none/ReMetaAI.app',
                     'metaai_plist': self.root / 'none/metaaid.plist', 'metaai_connection': self.root / 'none/metaai.json',
-                    'fm_configured': lambda: False}
+                    'fm_configured': lambda: False,
+                    'run_dir': self.home / '.reprise/run', 'legacy': setup_check.runtime_paths.legacy_paths(self.home),
+                    'reclaude_app': self.root / 'none/ReClaude.app'}
 
     def rows(self):
         return {(row['id'], row['role']): row for row in setup_check.check(self.ctx)['items']}
@@ -73,6 +75,31 @@ class SetupCheckTests(unittest.TestCase):
         for row in result['items']:
             self.assertEqual(set(row), {'id', 'role', 'state', 'reason', 'next_action'})
             self.assertIn(row['role'], ('route', 'client', 'base'))
+
+    def test_323_legacy_locations_are_reported_with_commands(self):
+        legacy = self.ctx['legacy']['quick_apply']
+        legacy.parent.mkdir(parents=True)
+        legacy.write_text('')  # orphelin : connect() refusé
+        connection = self.root / 'none/metaai.json'
+        connection.parent.mkdir(parents=True, exist_ok=True)
+        connection.write_text(json.dumps({'ui_socket': '~/.reprise/metaai-reprise-trigger.sock'}))
+        self.dsh_client(desktop_socket=str(legacy))
+        items = setup_check.check(self.ctx)['items']
+        orphan = [r for r in items if r['id'] == 'legacy-socket']
+        self.assertEqual([r['next_action'] for r in orphan], ['rm %s' % legacy])
+        meta = [r for r in items if r['id'] == 'metaai-connection']
+        self.assertEqual(meta[0]['state'], 'todo')
+        client = [r for r in items if r['id'] == 'dsh:desktop'][0]
+        self.assertEqual(client['state'], 'todo')
+        self.assertIn('harness-integration-plan', client['next_action'])
+
+    def test_323_open_run_dir_is_blocked_not_fixed(self):
+        run = self.ctx['run_dir']
+        run.mkdir(parents=True)
+        os.chmod(run, 0o755)
+        rows = [r for r in setup_check.check(self.ctx)['items'] if r['id'] == 'run-dir']
+        self.assertEqual(rows[0]['state'], 'blocked')
+        self.assertEqual(os.stat(run).st_mode & 0o777, 0o755)
 
     def test_dsh_route_steps_profile_then_llm_pi_ai_then_client_plan(self):
         self.ctx['dsh_program'] = self.executable(self.root / 'app/dsh')

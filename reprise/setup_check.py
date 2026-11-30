@@ -29,11 +29,13 @@ import chatgpt_desktop_pipe
 import claude_code_integration
 import claude_integration
 import codex_config_update
+import desktop_patch
 import dsh_expert
 import engines
 import gh_integration
 import harness_integration
 import metaai_reprise_build
+import runtime_paths
 from app_paths import state_location
 from state_install import initialized
 
@@ -62,7 +64,9 @@ def context(root, state=None, home=None):
             'autoclaw_home': home / '.reprise' / 'autoclaw-zcode',
             'codex_program': engines.executable('codex-cli'), 'codex_socket': engines.SOCKET,
             'claude_program': engines.executable('claude'), 'claude_app': Path(CLAUDE_APP),
-            'quick_socket': home / '.claude-desktop' / 'quick-entry.sock',
+            'quick_socket': home / runtime_paths.QUICK_APPLY_SOCKET_REL,
+            'run_dir': home / runtime_paths.RUN_DIR_REL, 'legacy': runtime_paths.legacy_paths(home),
+            'reclaude_app': home / 'Applications' / 'ReClaude.app',  # desktop_patch.COPY_APP sous ce home
             'chatgpt_profiles': chatgpt_desktop_pipe.DEFAULT_PROFILE_ROOT, 'chatgpt_binary': None,
             'metaai_app': metaai_reprise_build.SRC_APP, 'metaai_copy': metaai_reprise_build.DST_APP,
             'metaai_plist': home / METAAI_PLIST, 'metaai_connection': home / METAAI_CONNECTION,
@@ -107,6 +111,69 @@ def _installed(clients, key):
 def _plan(ctx, extra=''):
     return ('reprise harness-integration-plan --home %s --profile desktop --project <workspace> --action install%s'
             ' > plan.json && reprise harness-integration-apply < plan.json' % (ctx['dsh_home'], extra))
+
+
+MIGRATION_RUNBOOK = 'docs/runbooks/RUN-SOCKETS-MIGRATION.md'
+
+
+def _legacy_manifest_socket(entry, home):
+    """Vrai si une entrée gérée passe encore l'ancien socket Quick Apply (#323)."""
+    args = (entry or {}).get('args') or []
+    return any(runtime_paths.is_legacy_socket(arg, home) for arg in args if isinstance(arg, str))
+
+
+def _base_run_sockets(ctx):
+    """#323 : dossier ~/.reprise/run, anciens sockets, patch ReClaude et copie ReMetaAI périmés."""
+    rows = []
+    run_dir = Path(ctx['run_dir'])
+    if os.path.lexists(run_dir):
+        try:
+            info = os.lstat(run_dir)
+            unsafe = (not os.path.isdir(run_dir) or os.path.islink(run_dir) or info.st_uid != os.getuid()
+                      or info.st_mode & 0o077)
+        except OSError:
+            unsafe = True
+        if unsafe:
+            rows.append(item('run-dir', 'base', 'blocked', '%s refusé (lien, propriétaire ou mode ≠ 0700) : '
+                             'aucun démon n’y créera son socket.' % run_dir, 'chmod 700 %s  (voir %s)' % (run_dir, MIGRATION_RUNBOOK)))
+    legacy = ctx['legacy']
+    for key in runtime_paths.LEGACY_SOCKET_KEYS:
+        path = Path(legacy[key])
+        if not os.path.lexists(path):
+            continue
+        if alive(path):
+            rows.append(item('legacy-socket', 'base', 'todo', 'Un ancien démon tient encore %s (avant #323).' % path,
+                             'Arrêter le démon, installer le nouveau bundle, puis relancer (voir %s)' % MIGRATION_RUNBOOK))
+        else:
+            rows.append(item('legacy-socket', 'base', 'todo', 'Socket orphelin à l’ancien emplacement : %s.' % path,
+                             'rm %s' % path))
+    app = Path(ctx['reclaude_app'])
+    asar = app / 'Contents' / 'Resources' / 'app.asar'
+    if asar.is_file():
+        raw, tree, header_size, _ = desktop_patch.read_asar_raw(asar.read_bytes())
+        chunk = desktop_patch._chunk_text(raw, header_size, desktop_patch._chunk_entry(tree))
+        if desktop_patch.stale_marker(chunk):
+            rows.append(item('reclaude-patch', 'base', 'todo', 'Patch ReClaude périmé (ancien chemin de socket) : '
+                             'le relais ne joindra pas claude-desktopd.',
+                             'Quitter ReClaude, puis desktop_patch.restore() et desktop_patch.patch() (voir %s)'
+                             % MIGRATION_RUNBOOK))
+    sparkle = Path(ctx['metaai_copy']) / metaai_reprise_build.SPARKLE_REL
+    if sparkle.is_file():
+        data = sparkle.read_bytes()
+        if b'.reprise/Sparkle-real' in data and runtime_paths.METAAI_TRIGGER_SOCKET_REL.encode() not in data:
+            rows.append(item('remetaai-copy', 'base', 'todo', 'Copie ReMetaAI compilée avec l’ancien socket.',
+                             'reprise metaai-integration-plan > plan.json && reprise metaai-integration-apply < plan.json'))
+    connection = Path(ctx['metaai_connection'])
+    if connection.is_file():
+        try:
+            ui_socket = json.loads(connection.read_text(encoding='utf-8')).get('ui_socket')
+        except (OSError, ValueError, AttributeError):
+            ui_socket = None
+        if runtime_paths.is_legacy_socket(ui_socket, ctx['home']):
+            rows.append(item('metaai-connection', 'base', 'todo', 'ui_socket périmé dans %s (metaaid le remplace '
+                             'au démarrage).' % connection,
+                             'Remplacer ui_socket par "~/%s" dans %s' % (runtime_paths.METAAI_TRIGGER_SOCKET_REL, connection)))
+    return rows
 
 
 def _route_codex(ctx, clients):
@@ -284,6 +351,10 @@ def _client_dsh(ctx, clients):
         elif pending:
             rows.append(item(ident, 'client', 'blocked', 'Opération partielle conservée ; la reprendre avant toute autre.',
                              'reprise harness-integration-inspect --home %s --profile %s' % (ctx['dsh_home'], profile)))
+        elif managed.get('status') == 'installed' and runtime_paths.is_legacy_socket(managed.get('desktop_socket'),
+                                                                                 ctx['home']):
+            rows.append(item(ident, 'client', 'todo', 'Intégration gérée sur l’ancien socket Quick Apply (#323) : '
+                             'dérive à réappliquer.', _plan(ctx).replace('--profile desktop', '--profile ' + profile)))
         elif managed.get('status') == 'installed':
             rows.append(item(ident, 'client', 'ok', 'Intégration gérée installée (projet %s).' % managed.get('project'),
                              'reprise harness-integration-verify --home %s --profile %s' % (ctx['dsh_home'], profile)))
@@ -300,6 +371,12 @@ def _client_claude_code(ctx, clients):
     else:
         managed = claude_code_integration.metadata(claude_code_integration.paths(ctx['home'])[1]) or {}
         installed = managed.get('status') == 'installed'  # un retrait conserve workspace
+        if installed and _legacy_manifest_socket(managed.get('entry'), ctx['home']):
+            rows.append(item('claude-code', 'client', 'todo',
+                             'Entrée MCP gérée sur l’ancien socket Quick Apply (#323) : dérive à réappliquer.',
+                             'reprise claude-code-integration-plan --workspace %s > plan.json && '
+                             'reprise claude-code-integration-apply < plan.json' % managed.get('workspace')))
+            return rows
         rows.append(item('claude-code', 'client', 'ok' if installed else 'todo',
                          'Entrée MCP gérée (workspace %s) ; état claude mcp non lu ici.' % managed.get('workspace')
                          if installed else 'Aucune entrée MCP reprise-harness gérée.',
@@ -371,6 +448,7 @@ def check(ctx):
         rows += guarded(ident, 'route', lambda probe=probe: probe(ctx, clients))
     for ident, probe in CLIENTS:
         rows += guarded(ident, 'client', lambda probe=probe: probe(ctx, clients))
+    rows += guarded('run-sockets', 'base', lambda: _base_run_sockets(ctx))
     return {'status': 'checked', 'state': str(state), 'side_effects': 'none (connect() on sockets only)',
             'inference_executed': False, 'items': rows,
             'summary': {name: sum(1 for row in rows if row['state'] == name) for name in STATES}}

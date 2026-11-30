@@ -28,6 +28,7 @@ import uuid
 
 import claude_desktop
 import claude_desktop_apply
+import runtime_paths
 import cdp_targets
 from claude_desktop import build_payload, validate_chat_id
 from delegation_store import Store, file_evidence
@@ -739,7 +740,10 @@ def _serve(conn, endpoint):
 
 def serve(path, endpoint):
     path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        runtime_paths.prepare_socket(path)  # #323 : ~/.reprise/run en 0700 vérifié, limite sun_path
+    except (runtime_paths.RunDirError, OSError) as error:
+        raise SystemExit(f'Dossier de socket refusé : {error}')
     with Path(str(path) + '.lock').open('a') as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -757,9 +761,9 @@ def _serve_owned(path, endpoint):
         # absent (the owner may still be binding). Startup never replaces a socket.
         raise SystemExit('Socket déjà présent ; remplacement interdit sans réconciliation explicite.')
     try:
-        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    except OSError as error:
-        raise SystemExit(f'Impossible de créer le dossier de socket {path.parent} : {error}')
+        runtime_paths.prepare_socket(path)
+    except (runtime_paths.RunDirError, OSError) as error:
+        raise SystemExit(f'Impossible de préparer le dossier de socket {path.parent} : {error}')
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     os.umask(0o077)
     sock.bind(str(path))

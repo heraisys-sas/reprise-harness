@@ -32,8 +32,10 @@ from pathlib import Path
 
 try:
     from .claude_desktop_rpc import probe_dispatch_socket
+    from .runtime_paths import QUICK_APPLY_SOCKET, QUICK_APPLY_SOCKET_REL, RELAY_DIAG_LOG_REL
 except ImportError:  # import top-level (tests)
     from claude_desktop_rpc import probe_dispatch_socket
+    from runtime_paths import QUICK_APPLY_SOCKET, QUICK_APPLY_SOCKET_REL, RELAY_DIAG_LOG_REL
 
 APP = Path('/Applications/Claude.app')
 COPY_APP = Path.home() / 'Applications' / 'ReClaude.app'  # copie patchée, app par défaut de patch()
@@ -45,11 +47,14 @@ PATCH_DIR = Path.home() / 'Library' / 'Application Support' / 'Reprise' / 'patch
 BACKUP = PATCH_DIR / 'app.asar.reprise-backup'
 PLIST_BACKUP = PATCH_DIR / 'Info.plist.reprise-backup'
 SIDECAR = PATCH_DIR / 'patch.json'
-MARKER = '/* REPRISE-TRIGGER v1 (#124) */'
+# v2 (#323) : socket déplacé dans ~/.reprise/run. Un chunk portant un marqueur
+# antérieur vise l'ancien chemin : patch périmé, restore() puis patch() requis.
+MARKER = '/* REPRISE-TRIGGER v2 (#323) */'
+LEGACY_MARKERS = ('/* REPRISE-TRIGGER v1 (#124) */',)
 CHUNK = '.vite/build/index.chunk-BBUaTQ8d.js'
 ANCHORS = ('requestQuickWindowDismissWithPayload', 'dispatchOnQuickEntrySubmit',
            'stampSubmission', 'activateQuickEntryWindow')
-SOCKET = Path.home() / '.claude-desktop' / 'quick-entry.sock'
+SOCKET = QUICK_APPLY_SOCKET
 TRIGGER_MIN_CHARS = 3  # garde QTi : text.trim().length > 2 (strict)
 BLOCK_SIZE = 4194304
 FRAMEWORK = APP / 'Contents' / 'Frameworks' / 'Electron Framework.framework' / 'Versions' / 'A' / 'Electron Framework'
@@ -59,18 +64,19 @@ SLOT_VERSION_OFFSET = 33
 SLOT_DIGEST_OFFSET = 34
 SLOT_DIGEST_SIZE = 32
 
-INJECTION = """
+_INJECTION_TEMPLATE = """
 ;
 ;(function(){
   try {
     process.umask(0o077);
     var __net = require('net'), __os = require('os');
-    var __p = __os.homedir() + '/.claude-desktop/quick-entry.sock';
+    var __p = __os.homedir() + '/__SOCKET_REL__';
     var __MIN = 3; // garde QTi : text.trim().length > 2 (strict)
     var __backoff = 1000, __buf = '', __conn = null;
-    var __diag = __os.homedir() + '/.claude-desktop/relay-diag.log';
+    var __diag = __os.homedir() + '/__DIAG_REL__';
     function __log(tag, detail) {
       try {
+        require('fs').mkdirSync(require('path').dirname(__diag), {recursive: true, mode: 0o700});
         require('fs').appendFileSync(__diag, new Date().toISOString() + ' ' + tag + ' ' + (detail === undefined ? '' : String(detail)) + '\\n');
       } catch (e) {}
     }
@@ -165,6 +171,9 @@ INJECTION = """
   } catch (e) {}
 })();
 """
+# Chemins injectés depuis runtime_paths (source unique, relatifs au home de l'app).
+INJECTION = (_INJECTION_TEMPLATE.replace('__SOCKET_REL__', QUICK_APPLY_SOCKET_REL)
+             .replace('__DIAG_REL__', RELAY_DIAG_LOG_REL))
 
 
 class PatchError(ValueError):
@@ -261,6 +270,11 @@ def desktop_running(app=COPY_APP):
     return probe.returncode == 0
 
 
+def stale_marker(chunk_text):
+    """Marqueur d'un patch antérieur (ancien chemin de socket), ou None."""
+    return next((marker for marker in LEGACY_MARKERS if marker in chunk_text), None)
+
+
 def verify_anchors(chunk_text):
     missing = [anchor for anchor in ANCHORS if anchor not in chunk_text]
     if missing:
@@ -268,6 +282,9 @@ def verify_anchors(chunk_text):
                          ') — version Desktop incompatible ; patch refusé.')
     if MARKER in chunk_text:
         raise PatchError('Le patch REPRISE-TRIGGER est déjà appliqué.')
+    if stale_marker(chunk_text):
+        raise PatchError('Patch REPRISE-TRIGGER périmé (ancien chemin de socket, #323) ; '
+                         'restore() puis patch() requis.')
 
 
 def resolve_qti_identifier(body):
@@ -432,6 +449,9 @@ def patch(app=COPY_APP):
             raise PatchError('Patch marqué présent mais état incohérent (' + str(error) +
                              ') ; restore() requis.') from error
         return {'status': 'already_patched', 'verified': True}
+    if stale_marker(chunk):
+        raise PatchError('Patch REPRISE-TRIGGER périmé (' + stale_marker(chunk) + ', ancien chemin de socket) ; '
+                         'restore() puis patch() requis (docs/runbooks/RUN-SOCKETS-MIGRATION.md).')
     verify_anchors(chunk)
     pristine = asar.read_bytes()
     original_sha = hashlib.sha256(pristine).hexdigest()
@@ -635,6 +655,7 @@ def status(app=COPY_APP):
     else:
         socket_state = 'stopped' if SOCKET.exists() else 'absent'
     return {'version': _version() if Path(app) == APP else None, 'patched': MARKER in chunk,
+            'stale_patch': stale_marker(chunk) is not None,
             'backup': _paths(app)['backup'].exists(), 'socket': socket_state,
             'socket_path': str(SOCKET), 'desktop_running': desktop_running(app)}
 

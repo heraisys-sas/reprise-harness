@@ -76,9 +76,8 @@ La carte Claude peut lire explicitement une observation bornée du journal rende
 Depuis le lot #124, le canal de dispatch actif est le **dispatch natif QTi** :
 l'app ReClaude (Claude Desktop re-signé, JS injecté dans l'asar) se connecte
 comme client relais (#130) au **socket Quick Apply**
-`~/.claude-desktop/quick-entry.sock`, bindé par le daemon `claude-desktopd`,
-détenteur unique du socket (fusion du 10/11/2026 : un seul socket, l'ancien nom
-`quick-entry-reprise.sock` n'est plus créé) et expose `initialize`,
+`~/.reprise/run/quick-entry.sock` (dossier 0700, #323), bindé par le daemon `claude-desktopd`,
+détenteur unique du socket (fusion du 10/11/2026 : un seul socket) et expose `initialize`,
 `quick_entry/capabilities` et `quick_entry/submit`. Socket absent ou refusé =
 daemon `claude-desktopd` arrêté : le démarrer est la réparation normale.
 

@@ -58,7 +58,7 @@ class MetaaiCliTestCase(unittest.TestCase):
         binary = self.dst / 'Contents/MacOS/Meta AI'
         plist = self.dst / 'Contents/Info.plist'
         if patched:
-            sparkle.write_bytes(b'MACHO .reprise/Sparkle-real')
+            sparkle.write_bytes(b'MACHO .reprise/Sparkle-real .reprise/run/metaai-reprise-trigger.sock')  # dylib #323
             binary.write_bytes(b'MACHO .reprise/sec-shim.dylib')
             plist.write_text(
                 '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0">'
@@ -77,7 +77,7 @@ class MetaaiCliTestCase(unittest.TestCase):
 
     def stub_signature(self, ok=True):
         patcher = mock.patch.object(build, 'patched_state', mock.Mock(return_value={
-            'present': True, 'sparkle_patched': True, 'binary_patched': True,
+            'present': True, 'sparkle_patched': True, 'binary_patched': True, 'socket_current': True,
             'plist_executable': True, 'plist_identity': True,
             'signature_ok': ok, 'version': '14.0'}))
         patcher.start()

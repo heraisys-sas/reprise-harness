@@ -22,7 +22,7 @@ class InstallTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.home = Path(self.temp.name)
-        self.socket = self.home / '.claude-desktop' / 'quick-entry.sock'
+        self.socket = self.home / '.reprise/run' / 'quick-entry.sock'
         self.state = self.home / 'quick-state'
 
     def install(self, **kw):

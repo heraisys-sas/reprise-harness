@@ -1,11 +1,12 @@
 import json
-import pathlib
 import socket
 import sys
 
+from runtime_paths import METAAI_TRIGGER_SOCKET  # #323 : ~/.reprise/run/
+
 payload = json.loads(sys.argv[1])
 sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-sock.connect(str(pathlib.Path.home() / ".reprise/metaai-reprise-trigger.sock"))
+sock.connect(str(METAAI_TRIGGER_SOCKET))
 sock.sendall((json.dumps(payload) + "\n").encode())
 buf = b""
 while b"\n" not in buf:
