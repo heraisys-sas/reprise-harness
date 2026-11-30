@@ -1,0 +1,53 @@
+{
+ "title": "TurnClass",
+ "type": "object",
+ "additionalProperties": false,
+ "required": [
+  "interdit",
+  "decision",
+  "consigne",
+  "correction",
+  "question_ouverte",
+  "incertain",
+  "negated"
+ ],
+ "x-order": [
+  "interdit",
+  "decision",
+  "consigne",
+  "correction",
+  "question_ouverte",
+  "incertain",
+  "negated"
+ ],
+ "properties": {
+  "interdit": {
+   "type": "boolean",
+   "description": "Le tour interdit quelque chose."
+  },
+  "decision": {
+   "type": "boolean",
+   "description": "L'opérateur arrête un choix."
+  },
+  "consigne": {
+   "type": "boolean",
+   "description": "L'opérateur demande une manière de travailler durable."
+  },
+  "correction": {
+   "type": "boolean",
+   "description": "L'opérateur corrige l'agent ou une information."
+  },
+  "question_ouverte": {
+   "type": "boolean",
+   "description": "Une question reste posée sans réponse dans ce tour."
+  },
+  "incertain": {
+   "type": "boolean",
+   "description": "Un effet ou un reçu est signalé comme non confirmé."
+  },
+  "negated": {
+   "type": "boolean",
+   "description": "Le tour contient une interdiction ou une négation importante."
+  }
+ }
+}
