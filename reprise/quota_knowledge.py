@@ -15,7 +15,11 @@ import engines
 DEFAULT_MAX_AGE = 300
 # Engines for which Reprise has a native quota reader (#54). Elsewhere the
 # answer is 'not_exposed', never 'unknown' that invites useless re-reads.
-QUOTA_SOURCES = {'codex-cli', 'codex-server', 'codex-parent', 'claude-desktop'}
+QUOTA_SOURCES = {'codex-cli', 'codex-server', 'codex-parent', 'claude-desktop', 'claude-code'}
+CLAUDE_CODE_MAX_AGE = 600  # #15 : fraîcheur du cache local Claude Code (10 min)
+# #15 : seules ces clés d'une observation Claude Code entrent dans SQLite.
+CLAUDE_CODE_FIELDS = ('source_status', 'auth', 'plan', 'plan_verified', 'account_key', 'organization_key',
+                      'account_status', 'desktop_correspondence', 'fetched_at', 'issues')
 
 
 def number(value, minimum=0, maximum=float('inf')):
@@ -258,6 +262,94 @@ class Registry:
         return dict(data, observation_id=row[0], freshness=freshness, age_seconds=age,
                     max_age_seconds=max_age, historical_reset=history)
 
+    # --- #15 : cache local Claude Code (~/.claude.json), lecture seule ---------------
+    def claude_code_route(self):
+        return self.route('claude-code', {'source': 'claude_code.local_cache'})
+
+    def record_claude_code(self, observation, *, observed_at):
+        """Persiste une observation normalisée par liste blanche ; dédoublonne un cache inchangé."""
+        if not number(observed_at):
+            raise ValueError('Finite observation time required')
+        raw = observation if isinstance(observation, dict) else {}
+        data = {key: raw.get(key) for key in CLAUDE_CODE_FIELDS}
+        for key in ('account_key', 'organization_key'):
+            if not (isinstance(data[key], str) and re.fullmatch('[0-9a-f]{64}', data[key])):
+                data[key] = None
+        data['fetched_at'] = data['fetched_at'] if number(data['fetched_at'], minimum=1) else None
+        data['issues'] = sorted({i for i in (data['issues'] or []) if token(i)})
+        windows = []
+        for window in (raw.get('raw_windows') or [])[:4]:
+            if not isinstance(window, dict) or window.get('name') not in ('five_hour', 'seven_day'):
+                continue
+            used, reset, duration = window.get('utilization'), window.get('resets_at'), window.get('duration_minutes')
+            windows.append({'name': window['name'],
+                            'duration_minutes': duration if number(duration, minimum=1) else None,
+                            'utilization': used if number(used, maximum=100) else None,
+                            'resets_at': reset if number(reset, minimum=1) else None})
+        route = self.claude_code_route()
+        data.update(schema_version=1, engine='claude-code', provider='anthropic', route_key=route,
+                    identity_status='known' if data['account_key'] else 'unknown',
+                    account_identity_source='claude_json.oauthAccount.accountUuid' if data['account_key'] else None,
+                    source='claude_code.local_cache', source_observed_at=data['fetched_at'],
+                    observed_at=observed_at, windows=windows,
+                    observation_status='observed' if windows else 'unavailable')
+        previous = self.db.execute('SELECT id,data FROM quota_observations WHERE route_key=? ORDER BY id DESC LIMIT 1',
+                                   (route,)).fetchone()
+        if previous:
+            old = json.loads(previous[1])
+            if all(old.get(k) == data.get(k) for k in CLAUDE_CODE_FIELDS + ('windows',)):
+                return previous[0]  # Cache inchangé : pas de nouvelle ligne à chaque tick.
+        with self.db:
+            cursor = self.db.execute('INSERT INTO quota_observations(route_key,observed_at,data) VALUES (?,?,?)',
+                                     (route, observed_at, json.dumps(data, allow_nan=False)))
+        return cursor.lastrowid
+
+    def latest_claude_code(self, *, now, max_age=CLAUDE_CODE_MAX_AGE):
+        """États recalculés à la consultation, sur fetchedAtMs (jamais sur l'heure de lecture)."""
+        import claude_code_quota
+        if not number(now) or not number(max_age, minimum=1):
+            raise ValueError('Finite clock and positive max_age required')
+        route = self.claude_code_route()
+        row = self.db.execute('SELECT id,data FROM quota_observations WHERE route_key=? ORDER BY id DESC LIMIT 1',
+                              (route,)).fetchone()
+        if row is None:
+            return {'engine': 'claude-code', 'provider': 'anthropic', 'route_key': route, 'knowledge': 'unknown',
+                    'freshness': 'unobserved', 'quota_source': 'claude_code.local_cache',
+                    'source_label': claude_code_quota.SOURCE_LABEL, 'plan': 'unknown', 'auth': None,
+                    'account_key': None, 'windows': [], 'pools': [], 'observed_at': None,
+                    'source_observed_at': None, 'max_age_seconds': max_age}
+        data = json.loads(row[1])
+        fetched = data.get('source_observed_at')
+        windows = [claude_code_quota.window_state(w['name'], w['duration_minutes'], w['utilization'],
+                                                  w['resets_at'], fetched, now, max_age)
+                   for w in data.get('windows', [])] if data.get('account_status') == 'matched' else []
+        states = {w['state'] for w in windows}
+        age = now - fetched if fetched is not None else None
+        freshness = ('unobserved' if age is None else 'clock_skew' if age < -claude_code_quota.CLOCK_SKEW
+                     else 'recent_read' if age <= max_age else 'stale')
+        knowledge = 'observed' if 'fresh' in states else 'lower_bound' if 'stale_lower_bound' in states else 'unknown'
+        pools = [{'limit_id': 'claude-subscription', 'scope': 'account_pool' if data.get('account_key') else 'route_observation',
+                  'quota_pool_key': self.opaque('pool', ['anthropic', data['account_key'], 'subscription']) if data.get('account_key') else None,
+                  'windows': windows}] if windows else []
+        return dict(data, observation_id=row[0], windows=windows, pools=pools, freshness=freshness,
+                    age_seconds=age, max_age_seconds=max_age, knowledge=knowledge,
+                    quota_source='claude_code.local_cache', source_label=claude_code_quota.SOURCE_LABEL,
+                    effective_remaining_percent=None,
+                    note='Relevé local de Claude Code ; âge calculé sur fetchedAtMs. Ne prouve pas l\'état côté fournisseur.')
+
+
+def claude_code_status(db, *, refresh=False, now=None, path=None, desktop_plan_usage=None, max_age=CLAUDE_CODE_MAX_AGE):
+    """#15 : lit (refresh) puis consulte le cache local Claude Code. Jamais de CLI ni de réseau."""
+    import claude_code_quota
+    now = time.time() if now is None else now
+    registry = Registry(db)
+    if refresh:
+        desktop = claude_code_quota.desktop_organization(desktop_plan_usage or claude_code_quota.DESKTOP_PLAN_USAGE)
+        observation = claude_code_quota.observe(path or claude_code_quota.CLAUDE_JSON, now=now,
+                                                opaque=registry.opaque, desktop_org=desktop, max_age=max_age)
+        registry.record_claude_code(observation, observed_at=now)
+    return registry.latest_claude_code(now=now, max_age=max_age)
+
 
 def collect(engine, settings, program):
     """Read native quota metadata without starting a model turn or persistent daemon."""
@@ -281,6 +373,8 @@ def status(db, engine='codex-server', settings=None, *, refresh=False, now=None,
         raise ValueError('Choose an explicit engine/transport; no automatic route selection')
     if not isinstance(refresh, bool):
         raise ValueError('Boolean refresh required')
+    if engine == 'claude-code':
+        return claude_code_status(db, refresh=refresh, now=now)
     settings = engines.options(engine, settings or {})
     registry = Registry(db)
     if engine not in QUOTA_SOURCES:

@@ -291,6 +291,12 @@ def inspect_claude(path, now=None):
     status = None
     error = last.get('error') or {}
     code = error.get('type') if isinstance(error, dict) else None
+    # Format réel (Claude Code 2.1.x, #15) : error est une chaîne ('rate_limit')
+    # et le type d'API est porté par apiErrorType ('rate_limit_error').
+    if code is None and isinstance(last.get('apiErrorType'), str):
+        code = last['apiErrorType']
+    if code is None and isinstance(error, str):
+        code = {'rate_limit': 'rate_limit_error', 'overloaded': 'overloaded_error'}.get(error, error)
     if last.get('type') == 'system' or last.get('isApiErrorMessage'):
         # rate_limit_error (429) et overloaded_error (529) : erreurs temporaires de l'API Anthropic.
         if code in ('rate_limit_error', 'overloaded_error'):
@@ -299,6 +305,15 @@ def inspect_claude(path, now=None):
             except (KeyError, AttributeError, ValueError):
                 stamp = modified
             status = rate_limited('Limite fournisseur détectée', stamp)
+            # #9/#15 : un 429 d'abonnement porte quotaLimits.resetsAt (epoch en
+            # secondes) : c'est l'échéance du fournisseur, pas un backoff local.
+            from claude_code_quota import refusal_from_record
+            refusal = refusal_from_record(last)
+            if refusal and isinstance(stamp, (int, float)) and refusal['resets_at'] > stamp:
+                when = dt.datetime.fromtimestamp(refusal['resets_at']).strftime('%H:%M')
+                status = {'state': 'rate_limited', 'label': f'Limite d’usage Claude atteinte · réinitialisation annoncée à {when}',
+                          'retry_at': refusal['resets_at'], 'retry_source': 'provider', 'interrupted_at': stamp,
+                          'rate_limit_type': refusal['rate_limit_type']}
         else:
             status = {'state': 'failed', 'label': 'Erreur enregistrée · à vérifier', 'retry_at': None}
     stop = last.get('message', {}).get('stop_reason')

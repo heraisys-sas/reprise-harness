@@ -8,7 +8,7 @@ Ce lot observe des métadonnées et conserve leur provenance. Il ne décide d’
 - `--engine codex-cli --refresh` utilise le lecteur stdio existant, sans lancer de tour. C’est un contexte distinct du socket propriétaire ; `CODEX_HOME` entre dans son identité de route, sans lecture de fichier d’authentification.
 - MCP : `reprise_quotas({"engine":"codex-server","refresh":true})`. Sans `refresh`, lecture du registre uniquement. La route du pont est utilisée ; ce point d’entrée ne donne pas de choix libre de socket/profil. Aucune clé de demande d’inférence n’est requise pour cette lecture.
 - Reprise native : bouton **Lire les quotas**, lecture explicite du socket configuré. Les actualisations ordinaires relisent seulement le registre pour recalculer sa fraîcheur. Aucun polling fournisseur supplémentaire n’est activé.
-- Claude Code/Desktop et Harness ont une route consultable, mais une actualisation retourne `quota_source_not_implemented` et un quota inconnu. `--profile` identifie le profil Harness explicitement choisi ; ni son fournisseur ni son compte ne sont déduits de ce nom. L’alias Codex automatique est refusé : choisir le transport à observer.
+- Claude Desktop et Harness ont une route consultable, mais une actualisation retourne `quota_source_not_implemented` et un quota inconnu. Claude Code a un lecteur local depuis #15 (section « Claude Code : cache local » ci-dessous). `--profile` identifie le profil Harness explicitement choisi ; ni son fournisseur ni son compte ne sont déduits de ce nom. L’alias Codex automatique est refusé : choisir le transport à observer.
 
 Les observations sont privées dans `tasks.sqlite` pour le CLI/l’app et `expert.sqlite` pour le pont MCP. Ces deux installations ne partagent pas implicitement leur état. Aucun enregistrement brut de réponse, identifiant de compte, email, token ou contenu de conversation n’est persisté dans ce nouveau registre. La clé locale de pseudonymisation et les observations ne sont pas exportées par `share`.
 
@@ -30,7 +30,7 @@ La carte `rateLimitsByLimitId` est prioritaire, y compris lorsqu’elle est vide
 
 `observed_at` date la fin de la lecture locale, pas la dernière mesure du fournisseur. `source_observed_at` est inconnu pour cette API. La consultation calcule `recent_read`, `stale`, `clock_skew`, `reset_elapsed` ou `unobserved`, avec un âge maximal local de 300 secondes exposé dans la réponse. Cette durée est une convention d’observation, **pas un quota ni une garantie de fraîcheur du cache fournisseur**.
 
-**Moteur sans lecteur natif (#54)** : pour `harness-cli` et `claude-code`, Reprise ne sait lire aucun compteur. `reprise_quotas` répond `knowledge: "not_exposed"` et `quota_source: null`, et `refresh` ne lit ni n'enregistre rien. `unknown` reste réservé aux routes lisibles pas encore observées ou mal attribuées. La connaissance de ces routes vient seulement des refus observés à l'usage (#59) ; aucun plafond n'est imposé.
+**Moteur sans lecteur natif (#54)** : pour `harness-cli`, Reprise ne sait lire aucun compteur. `reprise_quotas` répond `knowledge: "not_exposed"` et `quota_source: null`, et `refresh` ne lit ni n'enregistre rien. `unknown` reste réservé aux routes lisibles pas encore observées ou mal attribuées. La connaissance de ces routes vient seulement des refus observés à l'usage (#59) ; aucun plafond n'est imposé.
 
 **Connaissance au moment du refus (#20)** : un refus `quota_blocked` de la route Codex porte `quota_at_refusal`, tiré de la lecture `account/rateLimits/read` qui a motivé le refus (aucun appel supplémentaire, aucun identifiant de compte). Il contient `knowledge: "at_refusal"`, `observed_at`, `ordinary_usage_allowed`, les `pools` avec leurs fenêtres (`used_percent`, `resets_at`, `duration_minutes`) et `retry_not_before`. `retry_not_before` est la dernière échéance parmi les fenêtres du pool `codex` qui bloquent (au-delà de la réserve de 5 %). Il vaut `null` si une fenêtre bloquante n'a pas d'échéance ou si le refus ne s'explique par aucune fenêtre (`ordinaryUsageAllowed` faux). C'est une indication pour programmer la reprise, pas une garantie de disponibilité.
 
@@ -71,6 +71,82 @@ Validation finale : **297 tests, OK, 1 skipped**, suite complète hors sandbox (
 L'échéance lue dans un journal est une donnée d'événement, pas la preuve d'un état courant : l'interface affiche sa provenance, l'heure de lecture et l'incertitude de fraîcheur. La lecture du journal ne déclenche ni reprise, ni inférence, ni modification du registre.
 
 **Distinction normative (#10, #173)** : `current_quota_status: unknown` signifie que la disponibilité **actuelle** n'est pas établie ; ce n'est pas une contre-preuve d'une interruption explicitement classée `rate_limit` / `exceeded_limit` dans un journal natif. La preuve doit être rattachée au bon Desktop, chat et compte/pool lorsqu'ils sont identifiés. L'interruption admissible peut être conservée puis tentée à l'échéance annoncée sans lecture supplémentaire du quota. Voir [QUOTA-CONTINUATION-CONTRACT](QUOTA-CONTINUATION-CONTRACT.md). Une mesure d'une autre instance Desktop ne doit jamais autoriser ou interdire silencieusement la reprise de ce chat.
+
+## Claude Code : cache local et quotas sans abonnement Pro (#15, 30/11/2026)
+
+**Source.** La source retenue est `~/.claude.json`, écrit par Claude Code et lisible même quand aucune application n'est lancée. Le module `reprise/claude_code_quota.py` le lit en lecture seule, de façon bornée et tolérante. Un JSON tronqué (fichier en cours de réécriture) est relu brièvement, puis devient `source_status: truncated`, donc un quota inconnu. Champs lus :
+- `cachedUsageUtilization.fetchedAtMs` : epoch en millisecondes ;
+- `cachedUsageUtilization.accountUuid` ;
+- `utilization.five_hour` et `utilization.seven_day` : `utilization` entière de 0 à 100 et `resets_at` en ISO 8601 avec décalage ;
+- `oauthAccount.accountUuid`, `organizationUuid`, `organizationType` et `billingType`.
+
+Ce format a été constaté le 30/11 sur Claude Code 2.1.x (structure seulement, valeurs non recopiées). Les autres sous-clés (`extra_usage`, `limits`, `spend`…) ne sont pas utilisées.
+
+**Ce qui n'est jamais fait.**
+- Aucune écriture de `~/.claude.json` ni de `settings.json`.
+- Aucune lecture du Keychain, de `.credentials.json` ou d'un token.
+- Aucun lancement du CLI `claude`, aucune statusline, aucun appel réseau.
+- Le `config.json` de Claude Desktop n'est **pas** lu : il contient un cache de tokens OAuth.
+
+**Persistance.** `quota_knowledge.Registry.record_claude_code` enregistre une liste blanche :
+- pour chaque fenêtre, `utilization`, `resets_at` et la durée ;
+- `fetched_at` ;
+- `account_key` et `organization_key`, des HMAC locaux de `Registry.opaque`, le même mécanisme que pour Codex ;
+- le plan, le mode d'authentification, la source, l'état du compte et des codes d'anomalie.
+
+Aucun UUID, email, nom ni nom d'organisation n'entre dans SQLite. Un cache inchangé n'ajoute pas de ligne.
+
+**Fraîcheur : 10 minutes, calculées sur `fetchedAtMs` et jamais sur le mtime.** Les états sont recalculés à chaque consultation :
+| État | Condition | Affichage |
+|---|---|---|
+| `fresh` | relevé de moins de 10 min et échéance future | pourcentage et échéance |
+| `stale_lower_bound` | relevé périmé, échéance future | « ≥ X %, relevé il y a N » (l'usage ne fait que croître dans une fenêtre) |
+| `reset_elapsed` | échéance passée | « fenêtre réinitialisée à HH:MM, usage depuis inconnu » : jamais l'ancienne valeur |
+| `unknown` | valeur invalide, échéance absente sur un relevé périmé, horloge incohérente | pas de jauge |
+
+**Plusieurs comptes.** Chaque relevé est indexé par le HMAC de `accountUuid`.
+- Si `cachedUsageUtilization.accountUuid` diffère de `oauthAccount.accountUuid`, on obtient `account_status: mismatch` et aucune fenêtre n'est présentée.
+- Après un changement de compte, le dernier relevé est celui du nouveau compte ; l'ancien n'est jamais présenté comme courant.
+
+**Correspondance avec Desktop.** Le compte Desktop n'est pas prouvable sans credentials. La seule source sans credentials est `~/Library/Application Support/Claude/plan-usage-history.json`, dont les échantillons ont la forme `{t, org, u}`. Le HMAC de l'organisation de l'échantillon le plus récent est comparé à celui de `oauthAccount.organizationUuid`. Libellés possibles :
+- « même organisation que Claude Desktop (compte non prouvé) » ;
+- « organisation différente » ;
+- « correspondance avec Desktop non prouvée ».
+
+Les valeurs `u.fh`/`u.sd` de ce fichier n'ont pas d'échéance. Leur unité (supposée en pourcentage) n'est **pas vérifiée** et elles ne sont pas affichées.
+
+**Plan.** `organizationType` passe par une liste blanche :
+- `claude_pro` a été observé ;
+- `claude_max`, `claude_team` et `claude_enterprise` sont **non vérifiés** (`plan_verified: false`) ;
+- toute autre valeur donne « plan inconnu », ou « abonnement » si `billingType` est un abonnement connu.
+
+Une connexion par clé API ou Console se détecte par la seule présence des noms de clés `primaryApiKey` / `customApiKeyResponses`, sans lecture des valeurs. C'est un pool payant distinct, jamais affiché comme quota Desktop.
+
+**Ordre d'affichage** (`claude_quota.quota_summary`, écrit à chaque tick dans `scheduler_meta.claude_quota_state`) :
+1. un refus réel récent : échéance enregistrée, journal Desktop `exceeded_limit` futur ou 429 de transcript ;
+2. le cache Claude Code d'un abonnement claude.ai ;
+3. le journal Desktop ;
+4. « inconnu » explicite, avec le plan s'il est connu.
+
+Un refus l'emporte sur un pourcentage plus ancien. Un relevé frais postérieur au refus reste affiché. `status`, `reason` et `resume_at` gardent la sémantique de `quota_state` (#132) ; un refus futur les met à `blocked`.
+
+**429 de transcript.** Format constaté le 30/11 :
+- `type: assistant`, `isApiErrorMessage: true` ;
+- `error: "rate_limit"` est une **chaîne**, avec `apiErrorType: "rate_limit_error"` et `apiErrorStatus: 429` ;
+- `quotaLimits = {status: "rejected", resetsAt: <epoch en secondes, 10 chiffres>, rateLimitType: "five_hour", …}`.
+
+`detect.inspect_claude` reconnaît maintenant cette forme ; auparavant, la chaîne `error` la classait `failed`. Il retient `retry_at = resetsAt` avec `retry_source: 'provider'`. Le backoff local de 300 s reste le repli quand l'échéance est absente, passée ou en millisecondes.
+
+**Compte gratuit (Desktop seul).** Claude Code n'est pas disponible, donc Desktop est la seule source. Sur ce poste, aucune ligne structurée de limite n'a été trouvée dans `~/Library/Logs/Claude` :
+- `claude.ai-web*.log` couvre seulement du 26 au 30/11, sans aucun `[COMPLETION]` `exceeded_limit` ;
+- `main*.log` ne contient qu'un message `[LimitAutoResumeEngine]` sans date ni epoch ;
+- `QUOTA_EXCEEDED_ERR` est un code de stockage DOM, hors sujet.
+
+Le lecteur `exceeded_limit` + `resetsAt` du journal renderer (#133) reste donc la source structurée. Les motifs de bandeau sont classés par locale dans `claude_quota_banner.MARKERS_BY_LOCALE`, avec la garde « au moins deux marqueurs d'une même locale » :
+- `fr_free` est **vérifié** (DOM réel du 11/11) ;
+- `fr_paid_unverified`, `en_free_unverified` et `en_paid_unverified` sont des replis **non vérifiés** (aucun bandeau réel fourni), tout comme les ajouts Pro/Max FR/EN de `claude_session_observer.REFUSAL_PATTERN`.
+
+Aucun texte de ces replis n'est présenté comme réel.
 
 ## Classes de facturation proposées (à confirmer par l'opérateur)
 

@@ -189,7 +189,7 @@ private struct ClaudeQuotaRendererObservation: View {
 
     var body: some View {
         Group {
-            Text("Source de réinitialisation : journal renderer Claude Desktop")
+            Text("Source de réinitialisation : Claude Desktop · journal (renderer)")
                 .font(.caption).foregroundStyle(.secondary)
             Text("Lecture : \(sourceStatusLabel) · \(eventStatusLabel)")
                 .font(.caption).foregroundStyle(.secondary)
@@ -197,7 +197,7 @@ private struct ClaudeQuotaRendererObservation: View {
             readAtView
             Text("Fraîcheur de l’événement : \(freshnessLabel)")
                 .font(.caption).foregroundStyle(.secondary)
-            Text("Jauge Claude Desktop indisponible ici : lisez la jauge sur la page Sessions.")
+            Text("Jauge chiffrée (Claude Code · cache local, plan, fraîcheur) : page Sessions.")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }

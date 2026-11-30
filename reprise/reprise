@@ -677,7 +677,8 @@ def main():
                 scheduler.put(db, 'banner_cdp_last_error', type(error).__name__)
         try:
             with db:
-                scheduler.put(db, 'claude_quota_state', dict(claude_quota.quota_state(db, now=dt.datetime.now().timestamp()), checked_at=dt.datetime.now().timestamp()))
+                # #15 : état enrichi (cache local Claude Code, journal Desktop, refus 429) ; lecture seule, jamais de CLI.
+                scheduler.put(db, 'claude_quota_state', dict(claude_quota.quota_summary(db, now=dt.datetime.now().timestamp()), checked_at=dt.datetime.now().timestamp()))
         except Exception as error:
             with db:
                 scheduler.put(db, 'claude_quota_state', {'status': 'unavailable', 'reason': None, 'resume_at': None, 'checked_at': dt.datetime.now().timestamp(), 'error': type(error).__name__})

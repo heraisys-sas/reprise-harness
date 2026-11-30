@@ -792,10 +792,7 @@ struct Dashboard: View {
                     quotaGaugeRow("Codex CLI", symbol: "terminal", percent: nil,
                                   note: "Pas de jauge fiable · lecture à rafraîchir")
                 }
-                quotaGaugeRow("Claude Desktop", symbol: "bubble.left.and.bubble.right", percent: nil,
-                              note: claudeState == "ok" ? "Aucun blocage de quota observé"
-                                : claudeState == "blocked" ? "Quota bloqué · rétablissement annoncé"
-                                : "Pas de jauge fiable")
+                claudeQuotaRows(claudeState)
                 quotaGaugeRow("ChatGPT Desktop", symbol: "globe", percent: nil, note: "Pas de jauge fiable")
                 quotaGaugeRow("DeepSeek et autres fournisseurs", symbol: "shippingbox", percent: nil, note: "Pas de jauge fiable")
                 quotaGaugeRow("Pilote Apple", symbol: "sparkles", percent: nil, note: "Sans quota · exécution sur l’appareil")
@@ -803,6 +800,87 @@ struct Dashboard: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
+    }
+    /// #15 : âge d’un relevé (calculé sur fetchedAtMs côté Python).
+    func claudeQuotaAge(_ seconds: Double?) -> String {
+        guard let seconds, seconds.isFinite, seconds >= 0 else { return "âge inconnu" }
+        if seconds < 60 { return "moins d’une minute" }
+        if seconds < 3600 { return "\(Int(seconds / 60)) min" }
+        if seconds < 86400 { return "\(Int(seconds / 3600)) h" }
+        return "\(Int(seconds / 86400)) j"
+    }
+    func claudePlanLabel(_ plan: String?) -> String {
+        switch plan {
+        case "pro": return "Plan Pro"
+        case "max": return "Plan Max"
+        case "team": return "Plan Team"
+        case "enterprise": return "Plan Enterprise"
+        case "subscription": return "Abonnement claude.ai"
+        default: return "Plan inconnu"
+        }
+    }
+    /// #15 : jauges Claude — cache local Claude Code (frais / périmé / réinitialisé),
+    /// puis Claude Desktop (journal). Un refus réel récent l’emporte sur un pourcentage.
+    @ViewBuilder
+    func claudeQuotaRows(_ claudeState: String) -> some View {
+        let summary = app.scheduler["claude_quota_state"] as? [String: Any] ?? [:]
+        let code = summary["claude_code"] as? [String: Any] ?? [:]
+        let windows = code["windows"] as? [[String: Any]] ?? []
+        let display = summary["display"] as? String ?? "unknown"
+        let plan = claudePlanLabel(summary["plan"] as? String)
+        // L’état est calculé au tick (toutes les 5 min) : il est revalidé ici à
+        // l’heure d’affichage pour ne jamais montrer une valeur périmée ou d’avant reset.
+        let now = Date().timeIntervalSince1970
+        let fetched = (code["fetched_at"] as? Double).flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+        let maxAge = code["max_age_seconds"] as? Double ?? 600
+        let age = claudeQuotaAge(fetched.map { now - $0 })
+        let refusal = summary["refusal"] as? [String: Any]
+        if display != "refusal" {
+            ForEach(Array(windows.enumerated()), id: \.offset) { _, window in
+                let minutes = window["duration_minutes"] as? Int ?? 0
+                let title = "Claude Code · cache local · " + (minutes > 0 ? quotaWindowLabel(minutes) : "fenêtre")
+                let resetEpoch = (window["resets_at"] as? Double).flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+                let reset = resetEpoch.map { Date(timeIntervalSince1970: $0) }
+                let tickState = window["state"] as? String ?? "unknown"
+                let lowerBound = (window["used_percent_min"] as? Double) ?? (window["used_percent"] as? Double)
+                let state: String = {
+                    if let resetEpoch, resetEpoch <= now { return "reset_elapsed" }
+                    if tickState == "fresh", fetched.map({ now - $0 > maxAge }) ?? true {
+                        return resetEpoch == nil ? "unknown" : "stale_lower_bound"
+                    }
+                    return tickState
+                }()
+                switch state {
+                case "fresh":
+                    quotaGaugeRow(title, symbol: "terminal", percent: window["remaining_percent"] as? Double,
+                                  note: plan + " · relevé il y a " + age + (reset.map { " · reset " + localDateTime($0) } ?? ""))
+                case "stale_lower_bound":
+                    quotaGaugeRow(title, symbol: "terminal", percent: nil,
+                                  note: "≥ \(Int(lowerBound ?? 0)) % utilisés, relevé il y a " + age
+                                    + (reset.map { " · reset " + localDateTime($0) } ?? ""))
+                case "reset_elapsed":
+                    quotaGaugeRow(title, symbol: "terminal", percent: nil,
+                                  note: "Fenêtre réinitialisée à " + (reset.map { localTime($0) } ?? "?") + ", usage depuis inconnu")
+                default:
+                    quotaGaugeRow(title, symbol: "terminal", percent: nil, note: "Pas de jauge fiable")
+                }
+            }
+        }
+        if code["paid_pool"] as? Bool == true {
+            Text("Claude Code est connecté par clé API : pool payant distinct, non affiché comme quota Claude Desktop.")
+                .font(.caption).foregroundStyle(.secondary)
+        } else if !windows.isEmpty, let correspondence = code["correspondence_label"] as? String {
+            Text(correspondence.prefix(1).uppercased() + correspondence.dropFirst()).font(.caption).foregroundStyle(.secondary)
+        }
+        if let refusal, let resets = refusal["resets_at"] as? Double, resets.isFinite, resets > 0 {
+            quotaGaugeRow("Claude · refus de quota", symbol: "bubble.left.and.bubble.right", percent: nil,
+                          note: (refusal["source_label"] as? String ?? "Source inconnue") + " · réinitialisation annoncée à "
+                            + localDateTime(Date(timeIntervalSince1970: resets)))
+        }
+        quotaGaugeRow("Claude Desktop · journal", symbol: "bubble.left.and.bubble.right", percent: nil,
+                      note: claudeState == "blocked" ? "Quota bloqué · rétablissement annoncé"
+                        : display == "desktop" || claudeState == "ok" ? "Aucun blocage de quota observé · " + plan
+                        : "Pas de jauge fiable · " + plan)
     }
     func quotaRow(_ name: String, value: [String: Any]?, attributed: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 7) {
