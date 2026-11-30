@@ -26,7 +26,7 @@ INTERDIT : toucher `reprise/expert_mcp.py` (logique de substitution — 4 consta
 4. **claude-desktop ≠ claude-code** : test de non-fusion exigé (les deux canaux distincts passent chacun la porte avec leurs propres classes).
 
 ## Contrats intangibles (à faire respecter par les tests)
-- Jamais de repli payant implicite ; unknown fail-closed en auto ; jamais de moyenne sur données divergentes ; ironclaw jamais en auto ; refus jamais re-substitués ; aucune écriture hors des tables de routage ; libellés sans pluriels « (s) » ; commentaires en français (accents tolérés dans le code, commits FR sans accents).
+- Jamais de repli payant implicite ; unknown fail-closed en auto ; jamais de moyenne sur données divergentes ; ironclaw jamais en auto ; dsh (#320, route Reprise → DeepSeek Harness, sens inverse de harness_integration) jamais en auto, jamais cible ni source d'une substitution (provider/model nommés à chaque appel) ; refus jamais re-substitués ; aucune écriture hors des tables de routage ; libellés sans pluriels « (s) » ; commentaires en français (accents tolérés dans le code, commits FR sans accents).
 
 ## Livrables par codeur
 - Un patch unifié (diff git) applicable depuis la racine du dépôt, + la liste exacte des tests ajoutés.
@@ -42,3 +42,8 @@ INTERDIT : toucher `reprise/expert_mcp.py` (logique de substitution — 4 consta
 - Observation branchée dans `expert_mcp` : tout refus déclencheur final (`quota_blocked`, `billing_unverified`, `engine_unavailable`, hors portes manifeste définitives) est journalisé via `routing_events.record_refusal` — flag opt-in ou non (l'observation est un fait, pas un choix de routage), borné try/except (ne lève jamais). Trois points d'observation : court-circuit preflight foundation-models (retour anticipé sans tour réel), tour réel dans `call`, refus du backend servi en substitution (attribué au servi, jamais à la cible d'origine). Backend résolu : demandé, sinon `result.backend`, sinon `codex`.
 - `chain_candidates` applique désormais le même filtre `vetos()` que `route_choice` : un backend vetôé (refus-recent = cooldown 1800 s, quota-perime = TTL) est sauté au profit du suivant — filtre supplémentaire, jamais un passe-droit.
 - Les refus observés ne changent rien au tour courant : refus d'origine inchangé, aucune re-substitution, aucune clé ajoutée au résultat (contrat intangible conservé) ; le veto ne protège que les résolutions suivantes.
+
+## Route Reprise → DeepSeek Harness (#320, 30 nov. 2026)
+- Backend `dsh` du registre : `billing='unknown'`, `modes=('expertise',)`, `auto_route=False` (donc dans `NEVER_AUTO_BACKENDS`), `write_capable=False`, session `stdio_thread`. Listé par `eligible_backends` (`veto:never_auto`) quand le pont est configuré (`--dsh-program`), jamais élu par `substitute_for_target` ni `chain_candidates`.
+- `attempt_substitution` ne remplace jamais une cible `dsh` défaillante : la route provider/model est nommée par l'appelant ; la changer serait un changement de route implicite.
+- Sens : Reprise → DSH (CLI headless `dsh_expert.py`), l'inverse de `harness_integration` (DSH → Reprise via le pont MCP). Contrat du canal : [DELEGATION-CHANNELS](DELEGATION-CHANNELS.md).

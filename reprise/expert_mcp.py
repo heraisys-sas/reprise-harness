@@ -22,6 +22,7 @@ from delegation_reconcile import reconcile as reconcile_turn
 from codex_expert import STOP_REASONS, positive, review, review_config
 from codex_rpc import Client
 from claude_expert import review as claude_review
+import dsh_expert
 import claude_desktop
 import chatgpt_quick
 import metaai_taskstore
@@ -192,6 +193,12 @@ def workspace_writes(backend):
 
 
 RETURN_MODES = {'type': 'string', 'enum': ['full', 'receipt'], 'default': 'full'}
+DSH_ROUTE_SCHEMA = {'type': 'object', 'additionalProperties': False, 'required': ['provider', 'model'],
+                    'description': 'backend dsh only (#320): explicit DeepSeek Harness route; no default route, no fallback. '
+                                   'effort only when the route declares it (Morph Flash refuses it).',
+                    'properties': {'provider': {'type': 'string', 'minLength': 1, 'maxLength': 128},
+                                   'model': {'type': 'string', 'minLength': 1, 'maxLength': 128},
+                                   'effort': {'type': 'string', 'enum': list(dsh_expert.EFFORTS)}}}
 # Catalogue de modèles Codex dynamique (#242, #253) : préférences ordonnées
 # résolues contre le catalogue (live ou last-known) — ce sont des préférences
 # de routage, PAS un catalogue de modèles ; aucune substitution silencieuse
@@ -312,7 +319,8 @@ TOOLS = [
          'kind': {'type': 'string', 'enum': ['expertise', 'review', 'batch']},
          'level': {'type': 'string', 'enum': ['standard', 'deep']},
          'model': MODEL_SCHEMA,
-         'backend': {'type': 'string', 'enum': ['codex', 'ironclaw', 'claude-code', 'claude-desktop', 'foundation-models', 'chatgpt', 'metaai']},
+         'backend': {'type': 'string', 'enum': ['codex', 'ironclaw', 'claude-code', 'claude-desktop', 'foundation-models', 'chatgpt', 'metaai', 'dsh']},
+         'dsh_route': DSH_ROUTE_SCHEMA,
          'paths': {'type': 'array', 'maxItems': 30, 'items': {'type': 'string'}},
          'chatId': {'type': 'string'},
          'issue': {'type': 'integer', 'minimum': 1, 'description': 'claude-code implementation: issue taken by Reprise for the worker.'},
@@ -344,7 +352,8 @@ TOOLS = [
     {'name': 'reprise_followup', 'description': 'Continue an owned project session and inherit its execution mode. Omitted model preserves the thread route; explicit model overrides it, preserving effort. No fallback.',
      'inputSchema': SCHEMA | {'properties': SCHEMA['properties'] | POLICY_PROPERTIES | {
          'model': MODEL_SCHEMA, 'mode': MODE_SCHEMA,
-         'thread_id': {'type': 'string'}, 'backend': {'type': 'string', 'enum': ['codex', 'ironclaw', 'claude-code', 'claude-desktop', 'foundation-models', 'chatgpt', 'metaai']}},
+         'thread_id': {'type': 'string'}, 'backend': {'type': 'string', 'enum': ['codex', 'ironclaw', 'claude-code', 'claude-desktop', 'foundation-models', 'chatgpt', 'metaai', 'dsh']},
+         'dsh_route': DSH_ROUTE_SCHEMA},
          'required': ['question', 'thread_id', 'backend', 'request_key']}},
     {'name': 'reprise_resume', 'description': 'List interrupted tasks reconstructed from local logs that can be retried (quota, guard or missing dispatch). Read-only; no automatic retry.',
      'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False}},
@@ -639,7 +648,7 @@ def project_file_paths(root, names):
 
 
 class Bridge:
-    def __init__(self, root, values, state, *, claude_program=None, claude_subscription_only=False, claude_workspace_write=False, claude_worker_token_file=None, desktop_socket=None, desktop_state=None, allowed_tools=None, ironclaw_values=None, chatgpt_state=None, chatgpt_dispatch=False, metaai_values=None, automatic_fallback_enabled=None):
+    def __init__(self, root, values, state, *, claude_program=None, claude_subscription_only=False, claude_workspace_write=False, claude_worker_token_file=None, desktop_socket=None, desktop_state=None, allowed_tools=None, ironclaw_values=None, chatgpt_state=None, chatgpt_dispatch=False, metaai_values=None, automatic_fallback_enabled=None, dsh_program=None, dsh_profile=None):
         if automatic_fallback_enabled is not None and type(automatic_fallback_enabled) is not bool:
             raise ValueError('Explicit automatic-fallback grant required')
         if type(chatgpt_dispatch) is not bool:
@@ -669,6 +678,21 @@ class Bridge:
             else:
                 self.claude_program = str(Path(claude_program).resolve())
         self.claude_subscription_only = claude_subscription_only
+        # #320 : route Reprise → DSH (CLI headless). Même règle que #266 : un
+        # chemin ou un profil invalide désactive seulement dsh, raison exposée.
+        self.dsh_program = None
+        self.dsh_profile = dsh_profile or dsh_expert.DEFAULT_PROFILE
+        self.dsh_program_error = None
+        if dsh_program:
+            try:
+                dsh_expert.validate_profile(self.dsh_profile)
+                if (not Path(dsh_program).is_absolute() or not Path(dsh_program).is_file()
+                        or not os.access(dsh_program, os.X_OK)):
+                    raise ValueError('Chemin dsh absolu et exécutable requis : ' + str(dsh_program))
+                self.dsh_program = str(dsh_program)
+            except ValueError as error:
+                self.dsh_program_error = str(error)
+                print('Warning: ' + self.dsh_program_error + ' ; backend dsh non configuré', file=sys.stderr)
         # #315 : grant opérateur du worker agentique et jeton de son acteur gh dédié.
         self.claude_workspace_write = claude_workspace_write is True
         self.claude_worker_token_file = claude_worker_token_file
@@ -687,6 +711,9 @@ class Bridge:
         self.db.execute('CREATE TABLE IF NOT EXISTS expert_calls(scope TEXT,day INTEGER,count INTEGER,PRIMARY KEY(scope,day))')
         self.db.execute('CREATE TABLE IF NOT EXISTS expert_routes(scope TEXT,id TEXT,model TEXT,effort TEXT,PRIMARY KEY(scope,id))')
         self.db.execute('CREATE TABLE IF NOT EXISTS claude_expert_routes(scope TEXT,id TEXT,program TEXT,model TEXT,effort TEXT,PRIMARY KEY(scope,id))')
+        # #320 : propriété et route des sessions DSH (reprise_followup : même
+        # lanceur, même profil, même route ; route différente = nouvelle session).
+        self.db.execute('CREATE TABLE IF NOT EXISTS dsh_expert_routes(scope TEXT,id TEXT,program TEXT,profile TEXT,provider TEXT,model TEXT,effort TEXT,overlay_digest TEXT,PRIMARY KEY(scope,id))')
         self.db.execute('CREATE TABLE IF NOT EXISTS claude_worker_routes(scope TEXT,id TEXT,program TEXT,model TEXT,effort TEXT,issue INTEGER,level TEXT,worktree TEXT,effective_model TEXT,PRIMARY KEY(scope,id))')
         self.db.execute('CREATE TABLE IF NOT EXISTS expert_thread_modes(scope TEXT,id TEXT,mode TEXT NOT NULL,PRIMARY KEY(scope,id))')
         # Lot C / issue #238 : une ligne par tour d'inférence actif, autant de slots
@@ -1170,6 +1197,10 @@ class Bridge:
         # substituée : un écrivain ne se remplace pas par un autre en silence.
         if mode == 'implementation':
             return result
+        # #320 : une route DSH est nommée (provider/model) ; la remplacer par un
+        # autre backend serait un changement de route implicite — jamais.
+        if failed == 'dsh':
+            return result
         if explicit:
             served = expert_router.substitute_for_target(self, failed)
         else:
@@ -1649,7 +1680,20 @@ class Bridge:
                  'dispatch': 'enqueue + dispatch_write_inbox (pont fichiers, inbox JSON, outbox clé/valeur)',
                  'return_channel': 'TaskStore Meta AI partagé ; answered via record_result du watcher metaaid',
                  'availability': 'unverified',
-                 'context': 'Tâche asynchrone par pont fichiers (dossier partagé, plus de WebDAV depuis le 24/11 — issue #277) ; pas de session suiveuse (reprise_followup refusé). Réponse finale lue via wait_result.'}],
+                 'context': 'Tâche asynchrone par pont fichiers (dossier partagé, plus de WebDAV depuis le 24/11 — issue #277) ; pas de session suiveuse (reprise_followup refusé). Réponse finale lue via wait_result.'},
+                {'id': 'dsh', 'configured': bool(self.dsh_program), 'models': [],
+                 'profile': self.dsh_profile,
+                 'route_required': 'dsh_route {provider, model[, effort]} named on every call; no default route',
+                 'declared_effort_routes': sorted('%s/%s' % key for key, value in dsh_expert.DSH_ROUTES.items()
+                                                  if value['efforts']),
+                 'billing': 'unknown (route billing class unknown; admitted only when named)',
+                 'quota_remaining': None, 'auto_route': False, 'safety': backend_registry.safety('dsh'),
+                 'kinds': list(MODES), 'levels': ['standard', 'deep'], 'modes': ['expertise'],
+                 'writes': workspace_writes('dsh'),
+                 'context': 'DeepSeek Harness headless CLI, read-only permission preset and approval never; '
+                            'profile web tools stay enabled; keys stay in the DSH store (never read by Reprise).'}
+                | ({'reason': self.dsh_program_error} if self.dsh_program_error else
+                   {} if self.dsh_program else {'reason': 'Lanceur dsh non configuré (--dsh-program).'})],
                 'automatic_fallback': False}
         if name == 'reprise_experts_list':
             if args:
@@ -1660,7 +1704,8 @@ class Bridge:
                         'claude-desktop': bool(self.desktop_values),
                         'foundation-models': apple_expert.configured(),
                         'chatgpt': self.chatgpt_tasks is not None,
-                        'metaai': self.metaai_tasks is not None}
+                        'metaai': self.metaai_tasks is not None,
+                        'dsh': bool(self.dsh_program)}
             listed = [{'id': backend, 'enabled': entry['enabled'], 'capacity': entry['capacity'],
                        'resumable': entry['resumable'], 'session': entry['session'],
                        'handler': backend in EXPERTS_HANDLED_BACKENDS,
@@ -1673,9 +1718,9 @@ class Bridge:
                     'manifest_loaded': bool(self.experts), 'backends': listed}
         allowed = {'question', 'thread_id'} if name in ('codex_followup', 'reprise_followup') else {'question', 'paths'}
         if name == 'reprise_followup':
-            allowed |= {'backend', 'model', 'mode'}
+            allowed |= {'backend', 'model', 'mode', 'dsh_route'}
         if name == 'reprise_delegate':
-            allowed |= {'kind', 'level', 'backend', 'model', 'chatId', 'filePaths', 'mode', 'issue', 'bundle'}
+            allowed |= {'kind', 'level', 'backend', 'model', 'chatId', 'filePaths', 'mode', 'issue', 'bundle', 'dsh_route'}
         allowed |= set(POLICY_PROPERTIES)
         if (args.keys()-allowed or not isinstance(args.get('question'), str)
                 or not args['question'].strip() or len(args['question']) > 12000):
@@ -1703,6 +1748,15 @@ class Bridge:
                 raise ValueError(f'Unknown or unsupported model for backend {backend}')
         if name == 'reprise_delegate' and backend != 'claude-desktop' and args.keys() & {'chatId', 'filePaths'}:
             raise ValueError('chatId and filePaths are only valid with backend claude-desktop')
+        if 'dsh_route' in args and backend != 'dsh':
+            raise ValueError('dsh_route is only valid with backend dsh')
+        if backend == 'dsh':
+            # #320 : route nommée à chaque délégation, aucune route par défaut ;
+            # en followup, une route fournie doit être celle de la session.
+            if name == 'reprise_delegate' and 'dsh_route' not in args:
+                raise ValueError('dsh_route {provider, model} is required for backend dsh (no default route)')
+            if 'dsh_route' in args:
+                dsh_expert.validate_route(args['dsh_route'])
         if 'bundle' in args:
             # #318 : paquet de revue réservé au pont fichiers Meta AI ; forme
             # validée ici, contenu (git archive, secrets) au dispatch.
@@ -1724,6 +1778,9 @@ class Bridge:
                 routing = self._codex_route(self._codex_catalog(), preference)
             elif backend == 'foundation-models':
                 routing = {'model': 'system'}
+            elif backend == 'dsh':
+                provider, model, effort = dsh_expert.validate_route(args['dsh_route'])
+                routing = {'provider': provider, 'model': model} | ({'effort': effort} if effort else {})
             if not worker:  # #315 : le brief du worker porte son propre contrat (pas de shell).
                 question = (('Implement the bounded task; apply project changes and run appropriate local checks.'
                              if mode == 'implementation' else MODES[kind]) + '\n\n' + question)
@@ -1758,6 +1815,18 @@ class Bridge:
             if not route or route[0] != self.claude_program:
                 raise ThreadNotOwned('claude-code', ident)
             routing = dict(zip(('model', 'effort'), route[1:]))
+        elif name == 'reprise_followup' and backend == 'dsh':
+            if not isinstance(ident, str):
+                raise ValueError('Owned DSH session required')
+            route = self.db.execute('SELECT program,profile,provider,model,effort FROM dsh_expert_routes WHERE scope=? AND id=?',
+                                    (self.scope, ident)).fetchone()
+            if not route or route[0] != self.dsh_program or route[1] != self.dsh_profile:
+                raise ThreadNotOwned('dsh', ident)
+            routing = {'provider': route[2], 'model': route[3]} | ({'effort': route[4]} if route[4] else {})
+            if 'dsh_route' in args:
+                provider, model, effort = dsh_expert.validate_route(args['dsh_route'])
+                if {'provider': provider, 'model': model} | ({'effort': effort} if effort else {}) != routing:
+                    raise ValueError('dsh_route differs from the session route; open a new session with reprise_delegate.')
         elif name == 'reprise_followup' and backend != 'chatgpt':
             # Issue #260 : un followup chatgpt gardé sous son propre nom — le
             # rename codex_followup entraînerait le contrôle expert_threads
@@ -1873,6 +1942,7 @@ class Bridge:
         if preflight:
             return
         if backend not in ('claude-desktop', 'foundation-models', 'chatgpt', 'metaai') and not (self.ironclaw_program if backend == 'ironclaw'
+                                                else self.dsh_program if backend == 'dsh'
                                                 else (self.program if backend == 'codex' else self.claude_program)):
             return {'status': 'engine_unavailable', 'backend': backend, 'reason': 'Requested executable not configured', 'automatic_fallback': False}
         if backend == 'claude-code' and not self.claude_subscription_only:
@@ -1896,6 +1966,8 @@ class Bridge:
         if isinstance(args.get('model'), str):
             requested['model'] = args['model']
         elif name == 'reprise_followup' and backend == 'claude-code' and routing:
+            requested = dict(routing)
+        elif backend == 'dsh' and routing:
             requested = dict(routing)
         elif ident and backend == 'codex' and self.db.execute(
                 'SELECT model,effort FROM expert_routes WHERE scope=? AND id=?', (self.scope, ident)).fetchone():
@@ -1995,6 +2067,19 @@ class Bridge:
                 result['bundle_sha256'] = bundle['sha256']
                 result['bundle'] = payload['bundle']
             routing_events.finalize(self.db, event_id, 'dispatched')
+            return result | {'backend': backend, 'automatic_fallback': False}
+        if backend == 'dsh':
+            result = dsh_expert.review(self.dsh_program, self.root, question, route=routing,
+                                       profile=self.dsh_profile, state=self.db_path.parent,
+                                       thread_id=ident if name == 'reprise_followup' else None,
+                                       paths=args.get('paths'))
+            if result.get('status') == 'finished' and result.get('resumable') is True and result.get('thread_id'):
+                with self.db:
+                    self.db.execute('INSERT OR REPLACE INTO dsh_expert_routes VALUES (?,?,?,?,?,?,?,?)',
+                                    (self.scope, result['thread_id'], self.dsh_program, self.dsh_profile,
+                                     routing['provider'], routing['model'], routing.get('effort'),
+                                     result.get('overlay_digest')))
+            routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
             return result | {'backend': backend, 'automatic_fallback': False}
         if worker:
             result = self._claude_work(name, args, question, ident, routing, on_turn)
@@ -2397,6 +2482,9 @@ def main():
                         help='Admission only: never push admitted ChatGPT tasks to the holder')
     parser.add_argument('--metaai-config',
                         help='JSON de connexion Meta AI (taskstore, bridge_root) ; défaut : connexion Reprise standard si présente')
+    parser.add_argument('--dsh-program', help='Explicit absolute DeepSeek Harness dsh launcher (#320); disabled by default')
+    parser.add_argument('--dsh-profile', default=dsh_expert.DEFAULT_PROFILE,
+                        help='Dedicated headless DSH profile prepared by the operator (never desktop)')
     parser.add_argument('--ironclaw-config', help='JSON 0600: {host,port,user,key} du point d’acceptation IronClaw')
     args = parser.parse_args()
     ironclaw_values = {}
@@ -2434,7 +2522,8 @@ def main():
                     desktop_socket=args.desktop_socket, allowed_tools=args.tools.split(',') if args.tools is not None else None,
                     ironclaw_values=ironclaw_values,
                     chatgpt_state=chatgpt_state,
-                    chatgpt_dispatch=args.chatgpt_dispatch, metaai_values=metaai_values)
+                    chatgpt_dispatch=args.chatgpt_dispatch, metaai_values=metaai_values,
+                    dsh_program=args.dsh_program, dsh_profile=args.dsh_profile)
     def terminate(signum, frame):
         # Unwind active CLI cleanup before closing the DB and releasing the lock.
         raise SystemExit(128 + signum)

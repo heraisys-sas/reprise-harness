@@ -62,6 +62,10 @@ def _configured_backends(bridge):
             configured.append(backend)
         elif backend == 'claude-code' and bridge.claude_program:
             configured.append(backend)
+        elif backend == 'dsh' and getattr(bridge, 'dsh_program', None):
+            # #320 : listé (eligible_backends, explicit_ok) mais jamais élu :
+            # auto_route=False le place dans NEVER_AUTO_BACKENDS.
+            configured.append(backend)
         elif backend == 'claude-desktop' and bridge.desktop_tasks is not None:
             configured.append(backend)
         elif backend == 'chatgpt' and bridge.chatgpt_configured and bridge.chatgpt_tasks is not None:

@@ -44,6 +44,12 @@
       "resumable": false,
       "session": "durable_taskstore",
       "enabled": true
+    },
+    "dsh": {
+      "capacity": 1,
+      "resumable": true,
+      "session": "stdio_thread",
+      "enabled": true
     }
   }
 }

@@ -32,6 +32,19 @@ DELEGATE = ('reprise_delegate', 'reprise_followup', 'reprise_reconcile')
 APPROVAL_RESPOND = 'approval_respond'
 # Socket Quick Apply local par nature ; généré seulement s'il existe sur cette machine.
 DESKTOP_SOCKET = Path.home() / '.claude-desktop' / 'quick-entry.sock'
+# #320 : lanceur dsh de l'app installée ; transmis au pont seulement s'il est
+# présent et exécutable, puis persisté dans le manifeste (comme DESKTOP_SOCKET).
+DSH_PROGRAM = Path('/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh')
+# #320 : profil DSH cible de la route Reprise → DSH (--dsh-profile du pont,
+# défaut dsh_expert.DEFAULT_PROFILE). Y installer l'intégration Reprise
+# créerait le cycle DSH → Reprise → DSH : refusé à l'installation et à l'adoption.
+DSH_ROUTE_PROFILE = 'reprise-dsh'
+
+
+def _refuse_dsh_route_profile(profile):
+    if isinstance(profile, str) and profile.lower() == DSH_ROUTE_PROFILE.lower():
+        raise ValueError('Profil %s réservé à la route Reprise → DSH (#320) : y installer l’intégration Reprise '
+                         'créerait un cycle DSH → Reprise → DSH. Choisir un autre profil.' % profile)
 BASH_SANDBOX_PLUGIN = {'id': 'bash-sandbox', 'name': '@deepseek-ai/dsh-bash-sandbox',
                        'config': {'timeoutMs': 90000, 'maxOutputBytes': 32000}}
 
@@ -241,7 +254,7 @@ def block_entries(block_text):
     return entries
 
 
-def _bridge_entries(release, state, tools, project, profile, managed, output_resume=False, output_resume_project=None, desktop_socket=None, bash_sandbox_disabled=False, memory=None, chatgpt_state=None, claude_program=None, gh=None, claude_worker=False):
+def _bridge_entries(release, state, tools, project, profile, managed, output_resume=False, output_resume_project=None, desktop_socket=None, bash_sandbox_disabled=False, memory=None, chatgpt_state=None, claude_program=None, gh=None, claude_worker=False, dsh_program=None):
     program = release / 'Contents/Resources/runtime/bin/python3'
     args = ['-E', '-s', '-B', str(release / 'Contents/Resources/helpers/expert_mcp.py'),
             '--project-root', project]
@@ -257,6 +270,10 @@ def _bridge_entries(release, state, tools, project, profile, managed, output_res
             # #315 : grant du worker agentique ; le jeton de son acteur dédié est émis par l'opérateur.
             args.extend(['--claude-code-workspace-write', '--claude-worker-token-file',
                          str(gh_integration.token_path(Path(state).absolute().parent, CLAUDE_WORKER_ACTOR))])
+    if dsh_program:
+        # #320 : route Reprise → DSH (sens inverse de cette intégration) ;
+        # appel explicite uniquement, profil headless dédié préparé par l'opérateur.
+        args.extend(['--dsh-program', str(dsh_program)])
     args.extend(['--state', state, '--tools', ','.join(tools)])
     entries = [
         {'id': 'reprise-codex-expert', 'name': '@deepseek-ai/dsh-mcp-client', 'config': {
@@ -796,6 +813,7 @@ def inspect(home, profile=None):
             result['agent_role'] = old.get('agent_role', 'standard')
         result['bash_sandbox_disabled'] = (old or {}).get('bash_sandbox_disabled', False)
         result['desktop_socket'] = (old or {}).get('desktop_socket')
+        result['dsh_program'] = (old or {}).get('dsh_program')
         result['claude_program'] = (old or {}).get('claude_program')
         result['claude_workspace_write'] = (old or {}).get('claude_workspace_write', False)
         result['retired_options'] = sorted(set(RETIRED_MANIFEST_KEYS) & set(old or {}))
@@ -1067,6 +1085,8 @@ def apply_asi1_preset(text, old, enable, plugin_path):
 
 
 def desired(root, home, profile, project, action, agent_role='standard', output_resume=False, output_resume_project=None, asi1_effort=False, bash_sandbox_disabled=None, memory_access=None, memory_project_id=None, memory_scope_id=None, claude_program=None, claude_included_quota_confirmed=False, gh_access=None, claude_workspace_write=None):
+    if action == 'install':
+        _refuse_dsh_route_profile(profile)
     home, folder, managed = context(home, profile)
     old = manifest(managed)
     if old:
@@ -1151,6 +1171,7 @@ def desired(root, home, profile, project, action, agent_role='standard', output_
         desktop_socket = None
         if DESKTOP_SOCKET.exists():
             desktop_socket = str(DESKTOP_SOCKET)
+        dsh_program = str(DSH_PROGRAM) if DSH_PROGRAM.is_file() and os.access(DSH_PROGRAM, os.X_OK) else None
         claude_resolved = None
         if claude_program:
             claude_resolved = _validate_claude_program(claude_program, (Path(state).parent / 'integration-releases', folder))
@@ -1158,7 +1179,7 @@ def desired(root, home, profile, project, action, agent_role='standard', output_
                                   output_resume, resume_project,
                                   desktop_socket, bash_sandbox_disabled, memory,
                                   chatgpt_state=chatgpt_state, claude_program=claude_program, gh=gh,
-                                  claude_worker=claude_worker)
+                                  claude_worker=claude_worker, dsh_program=dsh_program)
         if mismatched_block:
             try:
                 parsed = block_entries(block)
@@ -1175,7 +1196,8 @@ def desired(root, home, profile, project, action, agent_role='standard', output_
                     profile, managed, old.get('output_resume', False),
                     old.get('output_resume_project'),
                     old.get('desktop_socket'), old.get('bash_sandbox_disabled', False), previous_memory,
-                    old.get('chatgpt_state'), old.get('claude_program'), gh_integration.selected(old), old.get('claude_workspace_write', False))
+                    old.get('chatgpt_state'), old.get('claude_program'), gh_integration.selected(old), old.get('claude_workspace_write', False),
+                    dsh_program=old.get('dsh_program'))
             else:
                 expected = entries
             if parsed != expected:
@@ -1228,6 +1250,8 @@ def desired(root, home, profile, project, action, agent_role='standard', output_
             next_manifest['asi1_preset_preexisting'] = asi1_preset_preexisting
         if desktop_socket:
             next_manifest['desktop_socket'] = desktop_socket
+        if dsh_program:
+            next_manifest['dsh_program'] = dsh_program
         next_manifest['chatgpt_state'] = chatgpt_state
         if bash_sandbox_disabled:
             next_manifest['bash_sandbox_disabled'] = True
@@ -1291,6 +1315,8 @@ def desired(root, home, profile, project, action, agent_role='standard', output_
 
 
 def plan(root, home, profile, project, action='install', agent_role='standard', output_resume=False, output_resume_project=None, asi1_effort=False, bash_sandbox_disabled=None, memory_access=None, memory_project_id=None, memory_scope_id=None, claude_program=None, claude_included_quota_confirmed=False, gh_access=None, claude_workspace_write=None):
+    if action == 'install':
+        _refuse_dsh_route_profile(profile)
     if bash_sandbox_disabled is None:
         old = manifest(context(home, profile)[2])
         previous = old if old and old.get('status') == 'installed' else {}
@@ -1474,6 +1500,7 @@ def _reconcile_span(text):
 def _reconcile_inputs(root, home, profile, project, resume_project, accepted_block):
     if not isinstance(accepted_block, str) or not re.fullmatch('[0-9a-f]{64}', accepted_block):
         raise ValueError('Empreinte du bloc requise.')
+    _refuse_dsh_route_profile(profile)
     home, folder, managed = context(home, profile)
     for name in ('managed.json', 'operation.json', 'reconciliation.json'):
         safe_profile_path(managed / name, folder)
@@ -1511,7 +1538,8 @@ def _reconcile_inputs(root, home, profile, project, resume_project, accepted_blo
     expected = _bridge_entries(Path(old['release']), old['state'], old['tools'], project, profile, managed,
         resume, old.get('output_resume_project'),
         old.get('desktop_socket'), old.get('bash_sandbox_disabled', False), memory,
-        old.get('chatgpt_state'), old.get('claude_program'), gh_integration.selected(old), old.get('claude_workspace_write', False))
+        old.get('chatgpt_state'), old.get('claude_program'), gh_integration.selected(old), old.get('claude_workspace_write', False),
+                    dsh_program=old.get('dsh_program'))
     actual = block_entries(block.replace('\r\n', '\n'))
     # Normalize only fields explicitly replaced by this operation. All remaining
     # arguments, tools, permissions and plugin settings must match the old owner.
@@ -1552,7 +1580,8 @@ def _reconcile_inputs(root, home, profile, project, resume_project, accepted_blo
     memory_integration.validate_binding(old['state'], memory, project, 'harness')
     entries = _bridge_entries(release, old['state'], old['tools'], project, profile, managed,
         resume, resume_project, old.get('desktop_socket'), old.get('bash_sandbox_disabled', False), memory,
-        old.get('chatgpt_state'), old.get('claude_program'), gh_integration.selected(old), old.get('claude_workspace_write', False))
+        old.get('chatgpt_state'), old.get('claude_program'), gh_integration.selected(old), old.get('claude_workspace_write', False),
+                    dsh_program=old.get('dsh_program'))
     _validate_target_entries(entries)
     if not _canonical_paths(entries):
         raise ValueError('Bloc non canonique : une seule ligne entre les délimiteurs, sans continuation.')
@@ -1587,6 +1616,7 @@ def _without_retired(value):
 
 
 def reconcile_plan(root, home, profile, project, output_resume_project, accepted_block_sha256):
+    _refuse_dsh_route_profile(profile)
     _, _, managed = context(home, profile)
     pending = managed / 'reconciliation.json'
     if file_hash(pending) is not None and read_journal(pending).get('status') == 'pending':
@@ -1743,7 +1773,8 @@ def verify(home, profile, root=None, project=None):
                                    old['profile'], managed, old.get('output_resume', False),
                                    old.get('output_resume_project'),
                                    old.get('desktop_socket'), old.get('bash_sandbox_disabled', False), memory_integration.selected(old),
-                                   old.get('chatgpt_state'), old.get('claude_program'), gh_integration.selected(old), old.get('claude_workspace_write', False))
+                                   old.get('chatgpt_state'), old.get('claude_program'), gh_integration.selected(old), old.get('claude_workspace_write', False),
+                    dsh_program=old.get('dsh_program'))
         if block is None or _strip_legacy_args(block_entries(block))[0] != expected:
             raise ValueError('Configuration Reprise absente ou modifiée.')
         # Bloc reformatté équivalent : accepté sans réécriture ici.

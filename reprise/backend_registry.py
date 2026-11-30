@@ -131,6 +131,16 @@ BACKENDS = {
         'async_result': True,
         'safety': 'standard',
     },
+    # dsh : DeepSeek Harness en destination (#320, sens Reprise → DSH, CLI
+    # headless). Route provider/model nommée à chaque appel ; facturation de la
+    # route inconnue (traitée comme payante, admise seulement nommée) ; appel
+    # explicite uniquement, jamais élu ni substitué ; lecture seule à ce lot.
+    'dsh': {
+        'billing': 'unknown', 'modes': ('expertise',), 'workspace_write_default': False,
+        'write_capable': False, 'consent': False, 'memory_snapshot': False,
+        'handler': True, 'session': 'stdio_thread', 'auto_route': False, 'async_result': False,
+        'safety': 'standard',
+    },
 }
 
 # Dérivations (#292) : aucune de ces tables n'est plus codée ailleurs.
