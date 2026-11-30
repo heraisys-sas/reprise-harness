@@ -2,12 +2,12 @@
 
 Historique des versions, consolidé depuis les notes de release et les notes produit datées (détails complets dans l'historique Git, commits et balises).
 
-## Non publié (dev) — `reprise_verify` : vérification par Reprise à la place des harness (#327)
+## 0.1.28 — vérification par Reprise, migration des sockets vers `~/.reprise/run/`, rangement du dépôt
 
-## Non publié (dev) — limites connues de reprise_verify (#327)
+- **Limites connues de `reprise_verify` (#327)** :
 
-- La sandbox de reprise_verify (isolation sandbox-exec) n'a été vérifiée qu'en local, pas sur les runners de la CI.
-- Pendant les tests, un test de metaaid lit encore le vrai metaai.json au lieu d'une copie de test ; il n'y écrit pas (dernière modification le 24/11), mais le défaut reste à corriger.
+  - La sandbox de reprise_verify (isolation sandbox-exec) n'a été vérifiée qu'en local, pas sur les runners de la CI.
+  - Pendant les tests, un test de metaaid lit encore le vrai metaai.json au lieu d'une copie de test ; il n'y écrit pas (dernière modification le 24/11), mais le défaut reste à corriger.
 
 - **Outil MCP `reprise_verify`** (façade Reprise, à côté de `reprise_delegate`) : exécute la commande de test **déclarée du projet** (registre, colonne `verify_command`, CLI `reprise project-verify-set`), jamais une commande du modèle ; niveaux `targeted` (sélection par fichiers modifiés, escalade documentée vers `full`) et `full`. Job durable, lanceur détaché, verdict lu par `wait_result` (clés `verify-…`), délai par niveau (600/1800 s) et groupe tué.
 - **Isolation sandbox-exec obligatoire** : réseau externe refusé, écriture limitée au worktree et à un TMPDIR dédié, lectures sensibles (`~/.dsh`, `~/.claude*`, `~/.codex`, trousseau, état Reprise, autres workspaces) refusées ; indisponible → `error`/`isolation_unavailable`, jamais d'exécution non isolée.
@@ -16,13 +16,14 @@ Historique des versions, consolidé depuis les notes de release et les notes pro
 - Voie opérateur `reprise verify --project-root … [--worktree …] [--level full]` (même service).
 - **Exposition** : sélection gérée DSH, complément `--tools` Codex, `OUTBOUND` Claude Desktop. Les installations existantes dérivent (`update_required`, `missing_verify_tools`) jusqu'au plan/apply. L'entrée gh DSH et Claude Desktop reçoit `--verify-state`, égal à l'état du pont.
 - Contrat : [VERIFY-CONTRACT](docs/contracts/VERIFY-CONTRACT.md).
-## Non publié (dev) — rangement du dépôt (#326)
+
+## Rangement du dépôt (#326)
 
 - **`routing/` archivé** vers `archive/routing-plugins/` (`git mv`, historique conservé) : plugins DSH RouteEmbedding et rôles planner/executor, inutilisés par les profils au 30/11, jamais embarqués ; README d'archive ajouté. Imports de `tools/eval/local-routing-eval/{classify,contracts}.mjs` réparés vers l'archive ; références mises à jour (`.gitignore`, `.ignore`, `.claude/settings.json`, README, USAGE, PREREQUISITES, `tools/evaluate_context.py`).
 - **Fichiers racine retirés** : `issue-body.md` (#256) et `REPRISE-RELAY-130-TRAVAIL.md` (règles du relais reportées dans `QUICK-ENTRY-CONTRACT.md`).
 - **Résultats d'évaluation retirés du suivi** (régénérables, ignorés) : JSON de `archive/routing-plugins/embeddings`, `tools/eval/local-routing-eval/results.json`, `experiments/neurosymbolic/results/` (schéma conservé). Charte `USAGE.md` : `experiments/` ajouté.
 
-## Non publié (dev) — moteur de politique en mode ombre (#325)
+## Moteur de politique en mode ombre (#325)
 
 - **Datalog stdlib intégré, sans décision** : `policy_engine.py` (durci : stratification, arité et sûreté vérifiées au chargement, bornes faits/itérations/temps, preuve JSON) et `policy/routing.dl` (R01–R14, sources dans la preuve). Parité testée avec le spike : banc v2 et cas adverses, buts gold et AFM en cache, décisions et règles identiques.
 - **Mode ombre** aux points `chain_candidates`, `substitute_for_target` et admission explicite : verdict comparé à la décision réelle, divergences journalisées avec l'arbre de preuve (`policy-shadow.jsonl`, 0600, borné, rotation). Une erreur du moteur ne change jamais la décision. `REPRISE_POLICY_SHADOW=0` le désactive.
@@ -31,7 +32,7 @@ Historique des versions, consolidé depuis les notes de release et les notes pro
 - **Propositions de règles** (`rule_proposals.py`) : candidates évaluées en ombre dès leur création, approbation, refus mémorisé, expiration à 14 jours, plafond 20, invariants R02/R03/R05/R13 verrouillés. CLI `reprise policy shadow-report | proposals list|generate|approve|reject`, contrat JSON figé pour la future UI.
 - `reprise setup check` : ligne « moteur de politique (ombre) ». Hyperon reste hors de l'application (pas de wheel CPython 3.13) ; contrat [POLICY-ENGINE-CONTRACT](docs/contracts/POLICY-ENGINE-CONTRACT.md).
 
-## Non publié (dev) — mémoire recentrée sur Reprise, lot L1 (#324)
+## Mémoire recentrée sur Reprise, lot L1 (#324)
 
 - Docs : politique de facturation plan/usage (#310, 30/11).
 
@@ -41,7 +42,7 @@ Historique des versions, consolidé depuis les notes de release et les notes pro
 - **Apple Pilot** : le champ UUID du travail et les brouillons de faits et de checkpoints sont retirés (l'identifiant de travail est alloué automatiquement). La vérification d'une opération reste disponible en lecture seule.
 - **Contrats** : ORCHESTRATOR-MEMORY-CONTRACT (décision, migration, rappel v2 désormais documenté comme raccordé), MEMORY-ADMIN, intégrations, ROADMAP. Paramètres consignés pour L2/L3 : expiration des propositions à 14 jours, résumé AFM ≤ 2000 tokens.
 
-## Non publié (dev) — sockets des démons regroupés dans `~/.reprise/run/` (#323)
+## Sockets des démons regroupés dans `~/.reprise/run/` (#323)
 
 - **Migration directe, sans lien ni repli** (décision opérateur du 30/11/2026). Le socket Quick Apply passe de `~/.claude-desktop/quick-entry.sock` à `~/.reprise/run/quick-entry.sock`. Le socket ReMetaAI passe de `~/.reprise/metaai-reprise-trigger.sock` à `~/.reprise/run/metaai-reprise-trigger.sock`. Le socket du holder ChatGPT passe de `chatgpt-cdp-profiles/dedicated.pipe.sock` à `~/.reprise/run/chatgpt-cdp.sock`. Le journal du relais ReClaude va dans `~/Library/Logs/reprise/claude-relay-diag.log`. `codexd` et `fm` ne bougent pas.
 - **Source unique** : `reprise/runtime_paths.py` fournit les constantes et `ensure_run_dir()`. Le dossier est créé en 0700 puis contrôlé par `lstat` (propriétaire, pas de lien, pas de permissions ouvertes) ; les sockets sont créés sous umask 0o077 en 0600, avec une limite `sun_path` explicite. Le JS injecté dans ReClaude est généré depuis la constante, la dylib ReMetaAI reçoit le chemin à la compilation, et Swift utilise `RuntimePaths`.
