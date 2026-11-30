@@ -1,7 +1,7 @@
 import fs from 'node:fs'
-import { classifyTier } from '../../routing/plugin/lib/upstream-heuristic.js'
-import { classifyLocal } from '../../routing/plugin/lib/apple-routing.js'
-import { classifyHybrid } from '../../routing/plugin/lib/hybrid-routing.js'
+import { classifyTier } from '../../../archive/routing-plugins/embeddings/plugin/lib/upstream-heuristic.js'
+import { classifyLocal } from '../../../archive/routing-plugins/embeddings/plugin/lib/apple-routing.js'
+import { classifyHybrid } from '../../../archive/routing-plugins/embeddings/plugin/lib/hybrid-routing.js'
 
 const [mode, file] = process.argv.slice(2)
 const cases = JSON.parse(fs.readFileSync(file, 'utf8'))

@@ -4,7 +4,7 @@
 
 ## Ce qui est testé
 
-Reprise utilise `/usr/bin/fm respond --model system` pour ses analyses consultatives et NLEmbedding pour sa recherche. Le banc réutilise cette commande et les classificateurs existants de `routing/` ; il n'ajoute pas de nouveau moteur à l'interface Reprise. Le routage de tâches vers Codex/Harness/Claude dans le fichier `engines.py` en cours de développement est une autre fonction : ces modifications sont préservées.
+Reprise utilise `/usr/bin/fm respond --model system` pour ses analyses consultatives et NLEmbedding pour sa recherche. Le banc réutilise cette commande et les classificateurs existants des plugins archivés (`archive/routing-plugins/`) ; il n'ajoute pas de nouveau moteur à l'interface Reprise. Le routage de tâches vers Codex/Harness/Claude dans le fichier `engines.py` en cours de développement est une autre fonction : ces modifications sont préservées.
 
 24 demandes FR/EN nouvelles, 6 par niveau. Les labels et huit annotations critiques ont été fixés avant exécution par un sous-agent. Un autre a audité les interfaces et recherché les fournisseurs. Les données sont publiques et synthétiques : jeu de développement distinct des précédents, pas benchmark indépendant, ni garantie sur les tâches réelles. Les niveaux sont des jugements éditoriaux et peuvent être discutés ; aucune calibration après résultat.
 
@@ -38,9 +38,9 @@ python3 tools/eval/local-routing-eval/evaluate.py --fm
 python3 -W error::ResourceWarning -m unittest discover -s tools/tests
 ```
 
-`--fm` génère uniquement sur appareil, sur le corpus synthétique figé, sans outils actifs. Sans ce flag, seules les règles/embeddings existants sont évalués. Les artefacts existants de `routing/embeddings/plugin/lib` et `routing/embeddings/plugin/native` sont nécessaires ; aucun build ou téléchargement automatique. Un ancien chemin d'import JS a été corrigé avant le tableau final ; ses échecs d'infrastructure n'ont pas été comptés comme qualité du routeur.
+`--fm` génère uniquement sur appareil, sur le corpus synthétique figé, sans outils actifs. Sans ce flag, seules les règles/embeddings existants sont évalués. Les artefacts compilés de `archive/routing-plugins/embeddings/plugin/lib` et `archive/routing-plugins/embeddings/plugin/native` (à construire par `build`) sont nécessaires ; aucun build ou téléchargement automatique. Un ancien chemin d'import JS a été corrigé avant le tableau final ; ses échecs d'infrastructure n'ont pas été comptés comme qualité du routeur.
 
-`results.json` conserve les deux types de verdict et toutes les erreurs de validation, la latence, les empreintes du corpus/prompt et les paires de reprise. `initial-fm-validation.json` conserve le passage initial ; il ne comportait pas encore les niveaux rejetés. Seuls des résultats synthétiques sont versionnés. **36 tests outils passent**, dont validation JSON non objet/citations, distinction proposition/preuve, invariance erronée, délai et volume.
+`results.json` (régénérable par `evaluate.py`, non versionné depuis #326 ; les chiffres du tableau ci-dessus restent ceux du 16/10/2026) conserve les deux types de verdict et toutes les erreurs de validation, la latence, les empreintes du corpus/prompt et les paires de reprise. `initial-fm-validation.json` conserve le passage initial ; il ne comportait pas encore les niveaux rejetés. Seul le passage initial `initial-fm-validation.json` reste versionné. **36 tests outils passent**, dont validation JSON non objet/citations, distinction proposition/preuve, invariance erronée, délai et volume.
 
 ## Nouveaux moteurs et décision
 

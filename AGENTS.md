@@ -16,7 +16,7 @@ Ce fichier garde les règles ; le détail est lié par sujet :
 - [Passation entre harness](docs/contracts/HANDOFF-CONTRACT.md).
 
 ## Ce projet est
-Une application macOS de **supervision** (SwiftUI/AppKit + helpers Python) qui suit les sessions d'agents, détecte les anomalies post-update, lit les journaux locaux de Claude Desktop et sert de canal de délégation vers des experts externes (Codex, Claude, ChatGPT, Meta AI). `reprise/` = l'app native + les modules Python ; `harness/` = config Harness ; `routing/`, `tools/` = routage et outils.
+Une application macOS de **supervision** (SwiftUI/AppKit + helpers Python) qui suit les sessions d'agents, détecte les anomalies post-update, lit les journaux locaux de Claude Desktop et sert de canal de délégation vers des experts externes (Codex, Claude, ChatGPT, Meta AI). `reprise/` = l'app native + les modules Python ; `harness/` = config Harness ; `tools/` = outils ; `archive/routing-plugins/` = plugins de routage DSH archivés (#326).
 
 ## Workflow Git
 - **Branche d'intégration : `dev`**. Les PR d'issue visent `dev` ; vers `main`, uniquement depuis `dev`, après le go de l'utilisateur.

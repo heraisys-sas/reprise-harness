@@ -59,7 +59,7 @@ sh reprise/relaunch
 | IronClaw | Tâches distantes par SSH (`/usr/bin/ssh`, clé dédiée 0600, `known_hosts` strict) ([IRONCLAW-SSH](../integrations/ironclaw/IRONCLAW-SSH.md)) | Conteneur distant + `state/ironclaw-endpoint.json` | Inspection locale sans réseau | Aucun appel ; route uniquement explicite, coût fournisseur possible |
 | Google Chrome (CDP) | Transport historique `claude_desktop_apply` vers claude.ai (port `CLAUDE_CDP_PORT`, défaut 9333) | `/Applications/Google Chrome.app` (`CHROME_BIN`) | `test -x "$CHROME_BIN"` | Transport CDP Chrome indisponible |
 
-Node et pnpm ne servent qu'au routeur expérimental [`routing/embeddings`](../../routing/embeddings/README.md) (le Node de DSH convient).
+Node et pnpm ne servent qu'au routeur expérimental [`archive/routing-plugins/embeddings`](../../archive/routing-plugins/embeddings/README.md) (archivé ; le Node de DSH convient).
 
 ## Exemple de vérification
 

@@ -81,6 +81,7 @@ let r = !!e.text && e.text.trim().length > 2 || e.images.length > 0
     un nouveau chat est créé), `purpose` ; un `request_key` déjà vu renvoie
     `{duplicate: true}` (déduplication mémoire, perdue au redémarrage de l'app —
     elle ne justifie jamais un renvoi sans opérateur).
+- Relais (#130, `reprise-relay-1`) : le relais s'annonce par `{"hello":true,"role":"relay","protocol":"reprise-relay-1","version":1}` ; sans `role:"relay"`, la connexion reste une requête RPC ordinaire, et un second relais remplace le précédent (le dernier connecté gagne). Le daemon pousse `relay/dispatch` sur la connexion tenue ouverte ; le relais répond avec le même `id`, envoie un `ping` toutes les 30 s et se reconnecte avec backoff (1 s, ×2, plafond 15 s) ; un protocole inconnu est refusé explicitement (`refused:true`), jamais par silence. `resume_validation_supported` vaut `true` si et seulement si un relais est enregistré ; sinon l'admission durable reste le seul résultat. Limite : 1 Mio par ligne.
 - Fragilité QTi : `QTi` est un identifiant minifié du bundle Claude Desktop ;
   l'extraction côté patch dépend de la forme du bundle et peut casser à une mise
   à jour. L'abort reste propre : en cas d'échec, le patch se retire sans laisser

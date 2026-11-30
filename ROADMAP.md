@@ -13,7 +13,7 @@ L'audit d'écart de référence : [#119](https://github.com/heraisys-sas/reprise
 - **Installation/maintenance** `inspect/plan/apply/verify/remove` des composants Reprise (app, scheduler, profils Harness, connecteur), déploiements réels 0.1.13→0.1.18 — [contrat](docs/contracts/INSTALLATION-CONTRACT.md).
 - Registre projets (UUID ↔ workspaces), mémoire scoping par projet/work, checkpoints chiffrés.
 - Connecteur Claude Desktop unifié, Quick Apply CDP direct (applyd supprimé), barrières de dispatch séparées.
-- Restructuration du dépôt (`reprise/`, `docs/`, `tools/`, `harness/`, `routing/`) + charte [USAGE](USAGE.md) ; révision de spec (audit d'écart, index des contrats, #119).
+- Restructuration du dépôt (`reprise/`, `docs/`, `tools/`, `harness/`, `routing/` — archivé dans `archive/routing-plugins/`, #326) + charte [USAGE](USAGE.md) ; révision de spec (audit d'écart, index des contrats, #119).
 - Suppression des plafonds quotidiens locaux, tous backends — [CACHE-POLICY](docs/contracts/CACHE-POLICY.md).
 ## En cours
 

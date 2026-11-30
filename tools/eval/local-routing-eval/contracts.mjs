@@ -1,5 +1,5 @@
-import { classifyTier } from '../../routing/plugin/lib/upstream-heuristic.js'
-import { classifyHybrid } from '../../routing/plugin/lib/hybrid-routing.js'
+import { classifyTier } from '../../../archive/routing-plugins/embeddings/plugin/lib/upstream-heuristic.js'
+import { classifyHybrid } from '../../../archive/routing-plugins/embeddings/plugin/lib/hybrid-routing.js'
 const prompt = 'Assess whether the chosen approach meets the stated goal.'
 const expected = classifyTier('', prompt)
 const unavailable = await classifyHybrid('', prompt, '/private/tmp/reprise-no-such-helper')

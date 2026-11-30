@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-PROFILE=${1:?Usage: routing/embeddings/install PROFILE (existing Harness profile)}
+PROFILE=${1:?Usage: archive/routing-plugins/embeddings/install PROFILE (existing Harness profile)}
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 DSH=${DSH_CLI:-/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh}
 test -x "$ROOT/plugin/native/RouteEmbedding"

@@ -71,8 +71,7 @@ python3 -m unittest discover -s reprise/tests -q
 | [`reprise/`](reprise/README.md) | Application SwiftUI/AppKit, helpers Python, supervision, planification, recherche, connecteurs et intégrations gérées. |
 | [`docs/`](docs/) | Documentation durable : contrats, intégrations par canal, runbooks, gabarits. |
 | [`harness/`](harness/profile/CONFIGURATION.md) | Configuration et compétences de référence pour DeepSeek Harness ; les modèles déclarés ne garantissent ni disponibilité ni authentification. |
-| [`routing/embeddings/`](routing/embeddings/README.md) | Routeur local par embeddings Apple, expérimental et opt-in. |
-| [`routing/roles/`](routing/roles/README.md) | Routage optionnel par rôles planner/executor. |
+| [`archive/routing-plugins/`](archive/routing-plugins/README.md) | Plugins DSH de routage (embeddings Apple, rôles planner/executor), archivés : inutilisés par les profils, réinstallables. |
 | [`tools/`](tools/README.md) | Outils de vérification, d'analyse locale et pilotes d'évaluation. |
 | [`archive/`](archive/) | Composants retirés conservés pour référence (y compris les documents de travail en attente de transfert vers leurs issues). |
 

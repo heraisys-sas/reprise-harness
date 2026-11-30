@@ -9,7 +9,7 @@
   "repository": {
     "type": "git",
     "url": "git+https://github.com/heraisys-sas/reprise-harness.git",
-    "directory": "routing/roles/plugin"
+    "directory": "archive/routing-plugins/roles/plugin"
   },
   "homepage": "https://github.com/heraisys-sas/reprise-harness",
   "bugs": {

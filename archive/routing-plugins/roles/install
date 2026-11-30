@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-PROFILE=${1:?Usage: routing/roles/install PROFILE}
+PROFILE=${1:?Usage: archive/routing-plugins/roles/install PROFILE}
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 DSH=${DSH_CLI:-/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh}
 test -f "$ROOT/plugin/lib/index.js"

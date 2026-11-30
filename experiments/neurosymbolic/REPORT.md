@@ -40,6 +40,8 @@ Cas adverses (adversarial.json) : 8 cas, verdicts et règles attendues fixés av
 
 ## Scores (results/)
 
+Les fichiers de `results/` sont régénérables (commandes en fin de rapport) et ne sont plus versionnés (#326) ; seul `goal.schema.v1.json` l'est. Les chiffres ci-dessous sont ceux de la mesure d'origine.
+
 | Configuration | Banc v2 | Adverses | Déterminisme (3 exéc.) | Latence |
 |---|---|---|---|---|
 | AFM seul (fm serve loopback, oracle inchangé) | 0/8 ×3 | — | identiques | 0,7–2,1 s/scénario |

@@ -3,10 +3,10 @@
     "deny": [
       "Read(./**/pnpm-lock.yaml)",
       "Read(./**/*.tar.gz)",
-      "Read(./routing/embeddings/benchmark-*.json)",
-      "Read(./routing/embeddings/comparison-*.json)",
-      "Read(./routing/embeddings/evaluation*.json)",
-      "Read(./routing/embeddings/latency-*.json)"
+      "Read(./archive/routing-plugins/embeddings/benchmark-*.json)",
+      "Read(./archive/routing-plugins/embeddings/comparison-*.json)",
+      "Read(./archive/routing-plugins/embeddings/evaluation*.json)",
+      "Read(./archive/routing-plugins/embeddings/latency-*.json)"
     ]
   }
 }

@@ -2,6 +2,12 @@
 
 Historique des versions, consolidé depuis les notes de release et les notes produit datées (détails complets dans l'historique Git, commits et balises).
 
+## Non publié (dev) — rangement du dépôt (#326)
+
+- **`routing/` archivé** vers `archive/routing-plugins/` (`git mv`, historique conservé) : plugins DSH RouteEmbedding et rôles planner/executor, inutilisés par les profils au 30/11, jamais embarqués ; README d'archive ajouté. Imports de `tools/eval/local-routing-eval/{classify,contracts}.mjs` réparés vers l'archive ; références mises à jour (`.gitignore`, `.ignore`, `.claude/settings.json`, README, USAGE, PREREQUISITES, `tools/evaluate_context.py`).
+- **Fichiers racine retirés** : `issue-body.md` (#256) et `REPRISE-RELAY-130-TRAVAIL.md` (règles du relais reportées dans `QUICK-ENTRY-CONTRACT.md`).
+- **Résultats d'évaluation retirés du suivi** (régénérables, ignorés) : JSON de `archive/routing-plugins/embeddings`, `tools/eval/local-routing-eval/results.json`, `experiments/neurosymbolic/results/` (schéma conservé). Charte `USAGE.md` : `experiments/` ajouté.
+
 ## Non publié (dev) — mémoire recentrée sur Reprise, lot L1 (#324)
 
 - Docs : politique de facturation plan/usage (#310, 30/11).

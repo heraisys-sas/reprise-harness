@@ -8,7 +8,7 @@ CASES = [
     ('process timeout kill', 'tools/verify.py', 'SIGKILL'),
     ('cache chiffré index recherche', 'reprise/private_search.py', 'encrypted_index'),
     ('preuve evidence analyse locale', 'reprise/local_analysis.py', 'Preuve absente'),
-    ('route agent lifetime planner executor', 'routing/roles/plugin/src/index.ts', 'chosen'),
+    ('route agent lifetime planner executor', 'archive/routing-plugins/roles/plugin/src/index.ts', 'chosen'),
     ('quota usage_limit_exceeded', 'reprise/quota.py', 'usage'),
     ('scheduler reprise permission', 'reprise/scheduler.py', 'ordinaryUsageAllowed'),
     ('Rust portage contrats tests différentiels', 'harness/AGENTS.md', 'Rust'),

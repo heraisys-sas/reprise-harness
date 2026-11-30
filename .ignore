@@ -2,7 +2,7 @@
 # ripgrep (Claude Code, Codex, Harness). Sans effet sur Git ni sur le build.
 pnpm-lock.yaml
 *.tar.gz
-/routing/embeddings/benchmark-*.json
-/routing/embeddings/comparison-*.json
-/routing/embeddings/evaluation*.json
-/routing/embeddings/latency-*.json
+/archive/routing-plugins/embeddings/benchmark-*.json
+/archive/routing-plugins/embeddings/comparison-*.json
+/archive/routing-plugins/embeddings/evaluation*.json
+/archive/routing-plugins/embeddings/latency-*.json

@@ -3,10 +3,10 @@
 The unmodified `thedeveloper256/dsh-model-router` 0.7.1 was rejected by Harness 0.2.0-rc.2's compatibility check. This small adaptation uses the current APIs. It does not replace model catalogs, attachment limits, browser behavior or authentication.
 
 ```sh
-./routing/roles/bootstrap
-./routing/roles/build
-python3 routing/roles/smoke.py
-./routing/roles/install desktop
+./archive/routing-plugins/roles/bootstrap
+./archive/routing-plugins/roles/build
+python3 archive/routing-plugins/roles/smoke.py
+./archive/routing-plugins/roles/install desktop
 ```
 
 The installed bundle defaults to disabled. Configure the `economy-role-router` Cordis entry's `planner` and `executor` objects with `provider`, `model`, and optional `reasoningEffort` (`inherit` by default); then enable it. Empty provider/model preserves the selected route. Both fields must be supplied together. Only registered catalog models are accepted; registration does not establish API access or quality.

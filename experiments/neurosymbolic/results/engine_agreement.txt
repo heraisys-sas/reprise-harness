@@ -1,2 +1,0 @@
-gold:  steps 33 33 divergences 0
-afm:   steps 25 25 divergences 0

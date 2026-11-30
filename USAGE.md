@@ -13,10 +13,10 @@ conflit, la règle la plus stricte gagne.
 | `docs/integrations/<canal>/` | Un canal par dossier : `codex/`, `claude/`, `harness/`, `apple/`, `ironclaw/`, `metaai/` | invariants généraux |
 | `docs/runbooks/` | Opérations reproductibles (build, packaging, update, scheduler) | contrats |
 | `docs/templates/` | Gabarits réutilisables | autre chose |
-| `routing/embeddings/` · `routing/roles/` | Chaque routeur : sources, scripts, jeux d'entrée | résultats d'évaluation |
+| `experiments/` | Expériences reproductibles : code, jeux d'entrée, schémas, `REPORT.md` | résultats générés (`results/`, ignorés) |
 | `tools/` | Outils d'usage local (`eval/`, `probes/`, `examples/`) | code de l'application |
 | `harness/` | Profil Harness (`profile/`) et skills portables (`skills/`) | secrets |
-| `archive/` | Code retraité mais réutilisable | documents de session, reçus |
+| `archive/` | Code retraité mais réutilisable (`asi1-planner-proxy/`, `routing-plugins/`) | documents de session, reçus |
 | racine | sept fichiers : README, MAINTENANCE, AGENTS, CLAUDE (import d'AGENTS), ROADMAP, CHANGELOG, USAGE ; `.ignore` et `.claude/settings.json` (exclusions de lecture des agents, #272) | tout le reste |
 
 ## Placement d'un nouveau fichier

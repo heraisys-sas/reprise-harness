@@ -23,26 +23,26 @@ En mode Apple, `autoProviderOrder` est une **liste autorisée stricte**. Les qua
 - Test sur le Harness installé avec fournisseur HTTP simulé limité au loopback : `routing-flash → routing-expert → routing-flash`, décision `apple-embedding`, retour `SMOKE_OK`. Aucun appel de modèle externe ; la qualité d’un véritable modèle distant n’est pas évaluée.
 - Jeu diagnostique synthétique de 20 demandes : **15/20** classements attendus avec le moteur de phrases, **14/20** avec le contextuel. Latences médianes des appels au helper : **79 ms / 231 ms** sur ce Mac, mesures ponctuelles non garanties. Répétition en cache sous la milliseconde lors du test.
 
-Les erreurs comprennent une demande conceptuelle française sous-classée et des petites tâches surclassées. Ce jeu limité et construit localement ne constitue pas un benchmark indépendant. Les fichiers `evaluation*.json` conservent aussi les erreurs. Aucun gain économique ni supériorité globale par rapport aux règles seules n’est établi. **Pas d’activation dans le profil quotidien à ce stade.**
+Les erreurs comprennent une demande conceptuelle française sous-classée et des petites tâches surclassées. Ce jeu limité et construit localement ne constitue pas un benchmark indépendant. Les fichiers `evaluation*.json` conservent aussi les erreurs (régénérables par les scripts ci-dessous, non versionnés depuis #326 ; chiffres de la mesure du 15/10/2026). Aucun gain économique ni supériorité globale par rapport aux règles seules n’est établi. **Pas d’activation dans le profil quotidien à ce stade.**
 
 ## Compiler et reproduire
 
 Prérequis : macOS, compilateur Swift, Python 3.13 pour Reprise, Node et pnpm. Les scripts utilisent par défaut les runtimes livrés avec DeepSeek Harness ; `ROUTER_NODE`, `ROUTER_PNPM` et `DSH_CLI` permettent de choisir des exécutables déjà installés. Aucun secret n’est requis par les tests.
 
 ```sh
-./routing/embeddings/bootstrap
-./routing/embeddings/build
-./routing/embeddings/test
-node routing/embeddings/evaluate.mjs sentence
-node routing/embeddings/evaluate.mjs contextual
-python3 routing/embeddings/smoke.py
+./archive/routing-plugins/embeddings/bootstrap
+./archive/routing-plugins/embeddings/build
+./archive/routing-plugins/embeddings/test
+node archive/routing-plugins/embeddings/evaluate.mjs sentence
+node archive/routing-plugins/embeddings/evaluate.mjs contextual
+python3 archive/routing-plugins/embeddings/smoke.py
 ```
 
 Le Node signé de Harness refuse certains modules natifs tiers de Vitest ; le binding WebAssembly de Rolldown permet le test sans changer les protections macOS. Le test smoke crée et supprime un profil temporaire, installe le paquet local hors ligne et démarre un faux fournisseur sur `127.0.0.1`. Le runtime Harness peut demander ses autres dépendances déjà en cache. Aucun compte ou identifiant réel n’est utilisé. Le moteur contextuel ne reçoit aucune instruction de génération ; c’est seulement une extraction de vecteurs.
 
 ## Installation dans un profil choisi
 
-Après compilation, `./routing/embeddings/install NOM_DU_PROFIL` installe le paquet `file:` local. **Ne pas installer conjointement le routeur amont** : il enregistre les mêmes outils. Le patch livré active le moteur local mais laisse les fournisseurs et modèles vides pour refuser toute délégation non configurée ; compléter les listes dans le profil avant utilisation. La sélection de modèles réels et leur authentification doivent être vérifiées séparément. Relancer le profil après une mise à jour.
+Après compilation, `./archive/routing-plugins/embeddings/install NOM_DU_PROFIL` installe le paquet `file:` local. **Ne pas installer conjointement le routeur amont** : il enregistre les mêmes outils. Le patch livré active le moteur local mais laisse les fournisseurs et modèles vides pour refuser toute délégation non configurée ; compléter les listes dans le profil avant utilisation. La sélection de modèles réels et leur authentification doivent être vérifiées séparément. Relancer le profil après une mise à jour.
 
 Exemple de forme (remplacer chaque identifiant par un modèle effectivement vérifié) :
 
@@ -79,7 +79,7 @@ Les 20 demandes du même jeu ont été traduites en anglais en conservant les é
 
 La traduction retire un désavantage linguistique de l’amont, mais ne crée pas un jeu indépendant : il reste petit, subjectivement annoté et contient des demandes proches. Ce résultat ne suffit pas à établir une supériorité générale ou une rentabilité. Les règles locales seules ne constituent pas une traduction complète des heuristiques amont : leur comparaison ne prouve donc pas que les embeddings sont nécessaires.
 
-Données : `dataset-english.json`, `evaluation-baseline-english.json`, `comparison-english.json`. Pour reproduire, appliquer `baseline-tests.patch` à la copie amont, exécuter son test `baseline comparison` en définissant `ROUTING_DATASET` vers `dataset-english.json` et `ROUTING_BASELINE_OUTPUT` vers `evaluation-baseline-english.json`, puis lancer `node routing/embeddings/compare-english.mjs`. L’accès au service Apple XPC doit être disponible pour le moteur contextuel. Aucun appel LLM externe.
+Données : `dataset-english.json`, `evaluation-baseline-english.json`, `comparison-english.json`. Pour reproduire, appliquer `baseline-tests.patch` à la copie amont, exécuter son test `baseline comparison` en définissant `ROUTING_DATASET` vers `dataset-english.json` et `ROUTING_BASELINE_OUTPUT` vers `evaluation-baseline-english.json`, puis lancer `node archive/routing-plugins/embeddings/compare-english.mjs`. L’accès au service Apple XPC doit être disponible pour le moteur contextuel. Aucun appel LLM externe.
 
 ## Combinaison et validation sur de nouvelles demandes
 
@@ -104,13 +104,13 @@ Les composants natifs mesurés avec pré-calcul sont d’environ 12,3 ms de pré
 
 Rust n’est pas installé sur le poste et aucun portage n’a été réalisé. Remplacer uniquement nos calculs de similarité ne peut supprimer qu’une fraction de milliseconde mesurée. Les API NaturalLanguage restent natives Apple ; un pont Rust ajouterait de l’interopérabilité et de la maintenance, sans gain démontré sur leur initialisation. On privilégie donc ici Swift optimisé et les prototypes pré-calculés. Un worker persistant pourrait réduire d’autres coûts, mais n’est pas implémenté afin de ne pas ajouter un service résident pour un gain de classement encore insuffisant.
 
-Reproduction après `./routing/embeddings/build` :
+Reproduction après `./archive/routing-plugins/embeddings/build` :
 
 ```sh
-node routing/embeddings/benchmark-hybrid.mjs upstream routing/embeddings/dataset-holdout.json
-node routing/embeddings/benchmark-hybrid.mjs local routing/embeddings/dataset-holdout.json
-node routing/embeddings/benchmark-hybrid.mjs hybrid routing/embeddings/dataset-holdout.json
-python3 routing/embeddings/test_prototypes.py -q
+node archive/routing-plugins/embeddings/benchmark-hybrid.mjs upstream archive/routing-plugins/embeddings/dataset-holdout.json
+node archive/routing-plugins/embeddings/benchmark-hybrid.mjs local archive/routing-plugins/embeddings/dataset-holdout.json
+node archive/routing-plugins/embeddings/benchmark-hybrid.mjs hybrid archive/routing-plugins/embeddings/dataset-holdout.json
+python3 archive/routing-plugins/embeddings/test_prototypes.py -q
 ```
 
 `benchmark-*.json` et `latency-repetitions.json` conservent les décisions, durées et contre-exemples. Le test de prototypes vérifie l’équivalence, l’absence du texte utilisateur dans le cache, ainsi que les révisions, empreintes et données corrompues. Aucun nouveau fournisseur, LLM de décision, serveur ou agent résident.
