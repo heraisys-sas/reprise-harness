@@ -171,6 +171,11 @@ if len(sys.argv) > 1 and sys.argv[1] == 'setup':
     import setup_check
     sys.exit(setup_check.main(Path(__file__).resolve().parent, sys.argv[2:]))
 
+if len(sys.argv) > 1 and sys.argv[1] == 'policy':
+    # #325 : moteur de politique en mode ombre (rapport, propositions) ; aucune décision.
+    import rule_proposals
+    sys.exit(rule_proposals.main(Path(__file__).resolve().parent, sys.argv[2:]))
+
 if len(sys.argv) > 1 and sys.argv[1] == 'ux-review-config':
     import ux_review_setup
     sys.exit(ux_review_setup.main(Path(__file__).resolve().parent, sys.argv[1:]))

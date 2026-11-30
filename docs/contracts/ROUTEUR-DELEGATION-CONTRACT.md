@@ -78,3 +78,9 @@ Routes déclarées (facturation déclarée par l'opérateur, 30/11) :
 | autres routes | `unknown` | non |
 
 **État du code** : cette politique est décidée (#310) ; son application dans le code relève du lot routeur à venir. Aujourd'hui `auto_route=False` pour `dsh` et `autoclaw`, et la facturation est déclarée au niveau du backend (`unknown` pour dsh et autoclaw), pas par route.
+
+## Moteur de politique en mode ombre (#325, 30 nov. 2026)
+
+- `chain_candidates`, `substitute_for_target` et l'admission explicite d'`expert_mcp` appellent le moteur Datalog **après** leur décision, sans la modifier (try/except total, journal `policy-shadow.jsonl`). Désactivable par `REPRISE_POLICY_SHADOW=0`.
+- Le moteur encode la politique cible de l'opérateur (30/11) : automatique pour `free` et `included`, jamais `paid` ni `unknown` ; seul `ironclaw` jamais élu ; route nommée admise (#310). Le routeur réel n'est pas modifié ici : la divergence `dsh`/`autoclaw` est attendue jusqu'au lot d'alignement.
+- Détails, contrat JSON et propositions de règles : [POLICY-ENGINE-CONTRACT](POLICY-ENGINE-CONTRACT.md).

@@ -439,6 +439,23 @@ def _client_codex(ctx, clients):
     return rows
 
 
+def _base_policy_shadow(ctx):
+    """#325 : moteur de politique (ombre). Charge et stratifie policy/routing.dl et
+    lit le drapeau ; aucune base ouverte, seul le journal est observé par stat()."""
+    import policy_shadow
+    status = policy_shadow.status_line()
+    journal = Path(ctx['state']) / policy_shadow.JOURNAL_NAME
+    size = journal.stat().st_size if journal.is_file() else 0
+    if not status['enabled']:
+        return [item('policy-shadow', 'base', 'absent',
+                     'Moteur de politique (ombre) désactivé par %s ; aucune décision n’en dépend.' % policy_shadow.ENV_SWITCH,
+                     None)]
+    return [item('policy-shadow', 'base', 'ok',
+                 'Moteur de politique (ombre) : %d règles chargées et stratifiées (%s) ; observe sans décider ; '
+                 'journal %d octets.' % (status['rules'], ', '.join(status['labels']), size),
+                 'reprise policy shadow-report')]
+
+
 CLIENTS = (('dsh', _client_dsh),
            ('claude-code', _client_claude_code),
            ('claude-desktop', _client_claude_desktop),
@@ -469,6 +486,7 @@ def check(ctx):
     for ident, probe in CLIENTS:
         rows += guarded(ident, 'client', lambda probe=probe: probe(ctx, clients))
     rows += guarded('run-sockets', 'base', lambda: _base_run_sockets(ctx))
+    rows += guarded('policy-shadow', 'base', lambda: _base_policy_shadow(ctx))
     return {'status': 'checked', 'state': str(state), 'side_effects': 'none (connect() on sockets only)',
             'inference_executed': False, 'items': rows,
             'summary': {name: sum(1 for row in rows if row['state'] == name) for name in STATES}}

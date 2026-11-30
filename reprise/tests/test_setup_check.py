@@ -71,10 +71,31 @@ class SetupCheckTests(unittest.TestCase):
         self.assertFalse(result['inference_executed'])
         states = {(row['id'], row['role']): row['state'] for row in result['items']}
         self.assertEqual(states.pop(('reprise-state', 'base')), 'todo')
+        # #325 : le moteur de politique (ombre) fait partie de Reprise, il est toujours chargeable.
+        self.assertEqual(states.pop(('policy-shadow', 'base')), 'ok')
         self.assertEqual(set(states.values()), {'absent'})
         for row in result['items']:
             self.assertEqual(set(row), {'id', 'role', 'state', 'reason', 'next_action'})
             self.assertIn(row['role'], ('route', 'client', 'base'))
+
+    def test_325_policy_shadow_status_line_opens_no_database(self):
+        import policy_shadow
+        self.state.mkdir(parents=True)
+        (self.state / policy_shadow.JOURNAL_NAME).write_text('{}\n')
+        before = tree(self.root)
+        with patch.dict(os.environ, {policy_shadow.ENV_SWITCH: '1'}), \
+                patch('sqlite3.connect', side_effect=AssertionError('aucune base ne doit être ouverte')):
+            row = self.rows()[('policy-shadow', 'base')]
+        self.assertEqual(row['state'], 'ok')
+        self.assertIn('moteur de politique (ombre)', row['reason'].lower())
+        self.assertIn('3 octets', row['reason'])
+        self.assertEqual(row['next_action'], 'reprise policy shadow-report')
+        with patch.dict(os.environ, {policy_shadow.ENV_SWITCH: '0'}):
+            self.assertEqual(self.rows()[('policy-shadow', 'base')]['state'], 'absent')
+        with patch('policy_engine.load_policy', side_effect=ValueError('policy cassée')):
+            row = self.rows()[('policy-shadow', 'base')]
+        self.assertEqual(row['state'], 'blocked')
+        self.assertEqual(tree(self.root), before)
 
     def test_323_legacy_locations_are_reported_with_commands(self):
         legacy = self.ctx['legacy']['quick_apply']

@@ -8,6 +8,15 @@ Historique des versions, consolidé depuis les notes de release et les notes pro
 - **Fichiers racine retirés** : `issue-body.md` (#256) et `REPRISE-RELAY-130-TRAVAIL.md` (règles du relais reportées dans `QUICK-ENTRY-CONTRACT.md`).
 - **Résultats d'évaluation retirés du suivi** (régénérables, ignorés) : JSON de `archive/routing-plugins/embeddings`, `tools/eval/local-routing-eval/results.json`, `experiments/neurosymbolic/results/` (schéma conservé). Charte `USAGE.md` : `experiments/` ajouté.
 
+## Non publié (dev) — moteur de politique en mode ombre (#325)
+
+- **Datalog stdlib intégré, sans décision** : `policy_engine.py` (durci : stratification, arité et sûreté vérifiées au chargement, bornes faits/itérations/temps, preuve JSON) et `policy/routing.dl` (R01–R14, sources dans la preuve). Parité testée avec le spike : banc v2 et cas adverses, buts gold et AFM en cache, décisions et règles identiques.
+- **Mode ombre** aux points `chain_candidates`, `substitute_for_target` et admission explicite : verdict comparé à la décision réelle, divergences journalisées avec l'arbre de preuve (`policy-shadow.jsonl`, 0600, borné, rotation). Une erreur du moteur ne change jamais la décision. `REPRISE_POLICY_SHADOW=0` le désactive.
+- **Politique cible de l'opérateur (30/11)** : élection automatique `free`/`included`, jamais `paid` ni `unknown` ; seul `ironclaw` exclu ; route nommée admise (#310). Routeur réel inchangé : divergence `dsh`/`autoclaw` attendue jusqu'au lot d'alignement.
+- **Faits incertains** (`route_confidence.py`) : fiabilité Beta avec décroissance (demi-vie 24 h provisoire), borne basse 10 %, hystérésis 0,7/0,6, `unknown` sous 5 observations effectives.
+- **Propositions de règles** (`rule_proposals.py`) : candidates évaluées en ombre dès leur création, approbation, refus mémorisé, expiration à 14 jours, plafond 20, invariants R02/R03/R05/R13 verrouillés. CLI `reprise policy shadow-report | proposals list|generate|approve|reject`, contrat JSON figé pour la future UI.
+- `reprise setup check` : ligne « moteur de politique (ombre) ». Hyperon reste hors de l'application (pas de wheel CPython 3.13) ; contrat [POLICY-ENGINE-CONTRACT](docs/contracts/POLICY-ENGINE-CONTRACT.md).
+
 ## Non publié (dev) — mémoire recentrée sur Reprise, lot L1 (#324)
 
 - Docs : politique de facturation plan/usage (#310, 30/11).

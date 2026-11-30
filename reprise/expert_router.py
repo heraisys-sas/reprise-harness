@@ -41,6 +41,17 @@ def _manifest_gate_refusal(result):
             or 'inconnu du manifeste experts' in reason)
 
 
+def _policy_shadow(bridge, point, requested, choice, chain=None, configured=None):
+    """#325 : mode ombre. Observe la décision automatique déjà prise ; ne la
+    modifie jamais, ne lève jamais (import compris) ; aucune valeur retournée."""
+    try:
+        import policy_shadow
+        policy_shadow.observe_bridge(bridge, point, 'automatic', requested, {'choice': choice},
+                                     chain=chain, configured=configured)
+    except Exception:
+        pass
+
+
 def handled_backends():
     import expert_mcp
     return expert_mcp.EXPERTS_HANDLED_BACKENDS
@@ -112,14 +123,19 @@ def substitute_for_target(bridge, requested_backend, exclude=None, task_class=No
     périmètre de ce lot."""
     import external_rankings
     import routing_events
-    candidates = _exclude(bridge, requested_backend, _configured_backends(bridge), exclude)
+    configured = _configured_backends(bridge)
+    candidates = _exclude(bridge, requested_backend, configured, exclude)
+    considered = [backend for backend in configured if backend not in (requested_backend, exclude)]
     # Vetos refus-recent / quota-perime, comme chain_candidates (#298) :
     # route_choice ne les applique pas quand task_class est None.
     candidates = [backend for backend in candidates if not routing_events.vetos(bridge.db, backend)]
     if not candidates:
+        _policy_shadow(bridge, 'substitute_for_target', considered, None, configured=considered)
         return None
-    return external_rankings.route_choice(bridge.db, candidates, automatic=True,
-                                          task_class=task_class)
+    served = external_rankings.route_choice(bridge.db, candidates, automatic=True,
+                                            task_class=task_class)
+    _policy_shadow(bridge, 'substitute_for_target', considered, served, configured=considered)
+    return served
 
 
 def chain_candidates(bridge, chain, exclude=None):
@@ -129,6 +145,7 @@ def chain_candidates(bridge, chain, exclude=None):
     dans l'ordre déclaré. Retourne None si aucun."""
     import routing_events
     configured = set(_configured_backends(bridge))
+    chosen = None
     for backend in chain or []:
         if backend in NEVER_AUTO_BACKENDS or backend in ASYNC_RESULT_BACKENDS or backend == exclude:
             continue
@@ -139,8 +156,11 @@ def chain_candidates(bridge, chain, exclude=None):
             continue
         if routing_events.vetos(bridge.db, backend):
             continue  # refus-recent / quota-perime : même filtre que route_choice
-        return backend
-    return None
+        chosen = backend
+        break
+    considered = list(dict.fromkeys(backend for backend in chain or [] if backend != exclude))
+    _policy_shadow(bridge, 'chain_candidates', considered, chosen, chain=considered, configured=configured)
+    return chosen
 
 
 def eligible_backends(bridge, failed, explicit=True):

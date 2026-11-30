@@ -2033,6 +2033,18 @@ class Bridge:
         # la substitution automatique éventuelle est résolue APRÈS le tour
         # réel, dans call(), via expert_router (jamais en preflight).
         allowed, billing = routing_events.admissible(self.db, backend, automatic=False)
+        if not preflight:
+            # #325 : mode ombre — le moteur de politique observe la décision déjà
+            # prise ; il ne la modifie jamais et ne lève jamais (try/except total).
+            try:
+                import policy_shadow
+                # Route nommée seulement si l'appel porte backend (même test
+                # qu'attempt_substitution) ; sinon défaut du pont (mode default).
+                named = isinstance(args, dict) and args.get('backend') is not None
+                policy_shadow.observe_bridge(self, 'explicit_admission', 'explicit' if named else 'default',
+                                             [backend], {'allowed': bool(allowed), 'billing': billing})
+            except Exception:
+                pass
         if not allowed:
             return {'status': 'admissibility_refused', 'backend': backend, 'billing_class': billing,
                     'reason': f'Route {backend} inadmissible (billing_class={billing}) ; aucune substitution automatique.', 'automatic_fallback': False}

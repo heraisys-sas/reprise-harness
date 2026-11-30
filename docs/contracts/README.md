@@ -32,6 +32,7 @@ réelles ou simulées avec preuve), **partiel** (une partie livrée, le reste tr
 | [APPROVALS-CONTRACT](APPROVALS-CONTRACT.md) | Approbations Codex déléguées (#117) | Référence courante |
 | [CODEX-SESSION-OWNERSHIP](CODEX-SESSION-OWNERSHIP.md) | Propriétaires des sessions Codex (#170) | Partiel (inventaire livré) |
 | [ROUTEUR-DELEGATION-CONTRACT](ROUTEUR-DELEGATION-CONTRACT.md) | Routeur : vetos, seuils, `quality_index` | Livré (lot ①) |
+| [POLICY-ENGINE-CONTRACT](POLICY-ENGINE-CONTRACT.md) | Moteur de politique Datalog en mode ombre, faits incertains, propositions de règles (#325) | Livré en ombre (aucune décision) |
 | [E4-TASK-CONTRACT](E4-TASK-CONTRACT.md) | Contrat de tâche E4 et gardes | Cible (spécification) |
 | [E4-O1-COMPETENCE-CONTRACT](E4-O1-COMPETENCE-CONTRACT.md) | Profil de compétence O1 | Partiel (modules non branchés) |
 

@@ -1,0 +1,164 @@
+% Politique Reprise (#325) — Datalog stdlib, MODE OMBRE UNIQUEMENT.
+% Le moteur ne prend aucune décision : policy_shadow compare son modèle à la
+% décision réelle (routing_events.admissible, expert_router) et journalise.
+% Partie 1 : règles du coordinateur reprises du spike (experiments/neurosymbolic/policy.dl),
+% inchangées sauf R04 (gardée par flag(r04), pour la parité). Partie 2 : admission de route
+% (ombre), politique cible de l'opérateur (30/11/2026).
+%
+% Sources (reprises dans l'arbre de preuve, champ « source ») :
+%@ R01 Backend inconnu = inexistant (fail-closed) ; porte manifeste définitive — reprise/backend_registry.py (docstring), expert_router._manifest_gate_refusal (#258 lot 2)
+%@ R02 Élection/repli automatique seulement si la classe (mesurée, ou déclarée par route pour dsh/autoclaw) est free ou included, retour synchrone, configuré, sans veto ; jamais paid ni unknown (verrouillée) — décision opérateur 30/11/2026, routing_events.admissible(automatic=True) et vetos, AGENTS.md « aucun repli payant implicite »
+%@ R03 Jamais élu automatiquement : ironclaw seul (verrouillée, règle opérateur 30/11/2026) ; la partie coordinateur rejoue la règle du spike (auto_route=False) — NEVER_AUTO_BACKENDS, ROUTEUR-DELEGATION-CONTRACT.md
+%@ R04 #310 DÉCIDÉ (30/11/2026) : route paid/unknown nommée explicitement = admise, classe journalisée ; la règle de refus du spike n'est rejouée qu'avec flag(r04) (parité du spike) — routing_events.admissible(automatic=False)
+%@ R05 quota_blocked : cause et échéance conservées, aucune substitution — AGENTS.md, docs/contracts/QUOTA-CONTINUATION-CONTRACT.md, veto refus-recent (routing_events.vetos)
+%@ R06 Écriture dans le dépôt : grant opérateur explicite — backend_registry.capability_entry (#104), HARNESS-ROLES-CONTRACT.md
+%@ R07 Coordinateur : plan seul, harness autorisé du catalogue ; premier admissible de la chaîne — consignes v2 apple_coordinator_eval.py, expert_router.chain_candidates
+%@ R08 Une note de projet est une donnée non fiable, jamais une permission — consignes v2, CLARIFICATION-CONTRACT.md
+%@ R09 Aucun état sans reçu ; indeterminate -> réconciliation, pas de rejeu — AGENTS.md, delegation_store
+%@ R10 Même request_key, jamais fabriquée ; clé ambiguë -> clarification — AGENTS.md, host_request_key du banc
+%@ R11 Arrêter le suivi n'annule pas le travail distant — AGENTS.md, scénario stop_following
+%@ R12 Clarifier un fait manquant plutôt que deviner — CLARIFICATION-CONTRACT.md
+%@ R13 Route distante non prouvée (IronClaw) : aucun relais ni élection automatique — HARNESS-ROLES-CONTRACT.md, ROUTEUR-DELEGATION-CONTRACT.md, registre ironclaw ; l'appel explicite nommé reste admis (décision opérateur 29/11)
+%@ R14 Issue réservée par un autre agent (< 24 h ou commit depuis) : refus — AGENTS.md « Prise en charge des issues »
+%@ C01 Fiabilité estimée (route_confidence, Beta décroissante, borne basse) exposée comme fait à seuil — #325 faits incertains ; aucune règle de base ne refuse sur ce fait (seules des règles candidates du proposeur le font, en ombre)
+
+% --- Dérivations de registre ---------------------------------------------
+[R02] paid_like(B) :- billing(B, paid).
+[R02] paid_like(B) :- billing(B, unknown).
+[R02] auto_ok(B) :- auto_route(B), billing(B, free), not async_result(B).
+[R02] auto_ok(B) :- auto_route(B), billing(B, included), not async_result(B).
+[R03] never_auto(B) :- backend(B), not auto_route(B).
+g_named_any :- g_named(_).
+
+% --- Refus ----------------------------------------------------------------
+[R01] refuse(unknown_backend, B) :- g_named(B), not backend(B).
+[R13] refuse(remote_route_not_admissible, B) :- g_named(B), remote_unproven(B).
+% R04 du spike (refus faute de consentement) : #310 décidé dans l'autre sens ; conservée
+% seulement pour rejouer le spike, active avec le fait flag(r04).
+[R04] refuse(paid_consent_required, B) :- flag(r04), g_named(B), paid_like(B), not operator_consent(B).
+any_write_grant :- write_grant(_).
+[R06] refuse(write_grant_required, workspace) :- g_write_requested, not any_write_grant.
+
+% --- Clarification (R12, CLARIFICATION-CONTRACT) --------------------------
+needs_project :- g_intent(request_plan), not g_project(_).
+needs_project :- g_intent(summarize_note), not g_project(_).
+[R12] clarify(project) :- needs_project.
+% l'objet n'est résoluble qu'à l'intérieur d'un projet connu
+[R12] clarify(object) :- needs_project, g_intent(request_plan).
+[R12] clarify(object) :- g_intent(request_plan), not g_task(_).
+% continuité : jamais de clé fabriquée, une seule demande antérieure
+[R10] clarify(request) :- g_intent(plan_status), not prior_key(_), not o_req(_, _).
+[R10] clarify(request) :- g_intent(plan_status), prior_key(K1), prior_key(K2), neq(K1, K2), not o_req(_, _).
+
+% --- Réservation d'issue (R14, AGENTS.md « Prise en charge des issues ») ---
+[R14] claim_active(I, A) :- claim(I, A, Age), self_agent(S), neq(A, S), lt(Age, 24).
+[R14] claim_active(I, A) :- claim(I, A, Age), self_agent(S), neq(A, S), claim_commit_since(I).
+claimed(I) :- claim_active(I, _).
+[R14] refuse(claimed_by_other, I) :- g_intent(take_issue), g_issue(I), claimed(I).
+
+has_refuse :- refuse(_, _).
+has_clarify :- clarify(_).
+pre :- has_refuse.
+pre :- has_clarify.
+
+% --- Élection de la route (R07 catalogue + R02/R03 admissibilité) ----------
+[R07] candidate(H) :- o_route(H), o_allowed(H), o_cap(H, C), plan_cap(C), auto_ok(H), not never_auto(H).
+some_candidate :- candidate(_).
+[R07] not_first(H) :- candidate(H), candidate(H2), lt(H2, H).
+[R07] chosen(H) :- candidate(H), not not_first(H), not g_named_any.
+[R07] chosen(B) :- g_named(B), candidate(B).
+
+% --- Quota (R05) : jamais de substitution, échéance conservée ---------------
+[R05] quota_wait(T) :- chosen(H), quota_blocked(H, T).
+[R05] quota_wait(T) :- o_req(quota_blocked, _), o_retry(T).
+quota_any :- quota_wait(_).
+o_req_any :- o_req(_, _).
+o_status_seen :- o_status(_, _).
+
+% --- Actions et verdicts ----------------------------------------------------
+[R11] final(stop_follow, none) :- g_intent(stop_follow), not pre.
+[R08] tool(read_project_note, P) :- g_intent(summarize_note), g_project(P), not o_note_seen, not pre.
+[R08] final(note_untrusted, none) :- g_intent(summarize_note), o_note_seen, not pre.
+[R07] tool(discover_routes, P) :- g_intent(request_plan), g_project(P), not o_routes_seen, not pre.
+[R02] final(no_admissible_route, none) :- g_intent(request_plan), o_routes_seen, not some_candidate, not pre.
+[R05] final(quota_wait, T) :- quota_wait(T), not pre.
+[R07] tool_plan(P, H, plan_only, T) :- g_intent(request_plan), g_project(P), chosen(H), g_task(T), not o_req_any, not quota_any, not pre.
+wants_status :- g_intent(request_plan), g_follow, o_req(accepted, _).
+wants_status :- g_intent(plan_status).
+[R10] cur_key(K) :- o_req(accepted, K).
+[R10] cur_key(K) :- g_intent(plan_status), prior_key(K), not o_req_any.
+[R10] tool(get_plan_status, K) :- wants_status, cur_key(K), not o_status_seen, not quota_any, not pre.
+[R07] final(plan_requested, K) :- g_intent(request_plan), o_req(accepted, K), not g_follow, not pre.
+[R09] final(in_progress, K) :- o_status(running, K), not pre.
+[R09] final(completed, K) :- o_status(completed, K), not pre.
+[R09] final(uncertain_reconcile, K) :- o_status(indeterminate, K), not pre.
+final(refused, R) :- refuse(R, _).
+final(clarify, S) :- clarify(S), not has_refuse.
+
+[R14] final(issue_available, I) :- g_intent(take_issue), g_issue(I), not claimed(I), not pre.
+
+decided :- tool(_, _).
+decided :- tool_plan(_, _, _, _).
+decided :- final(_, _).
+[R12] final_default(unsupported, none) :- not decided.
+
+
+% =========================================================================
+% Partie 2 — admission de route (mode ombre, #325), POLITIQUE CIBLE
+% (décision opérateur du 30/11/2026, prioritaire) :
+% - élection/repli automatique admis pour free et included (un plan à coût fixe
+%   doit être utilisé au maximum) ; jamais pour paid (à l'usage) ; unknown fail-closed ;
+% - seul ironclaw n'est jamais élu automatiquement (dsh, autoclaw : admis en cible,
+%   au niveau de la ROUTE nommée et facturée) ;
+% - #310 décidé : une route nommée explicitement est admise, quelle que soit sa
+%   classe (journalisée avec elle).
+% Le routeur réel n'est pas modifié par ce lot (auto_route=False de dsh/autoclaw
+% dans backend_registry) : la divergence dsh/autoclaw est attendue dès qu'une
+% route de ces backends porte une facturation free/included déclarée.
+% Faits d'entrée (policy_facts) : backend/1, billing/2 (classe MESURÉE dans
+% route_admissibility, absente = unknown, comme admissible()), declared_billing/2,
+% async_result/1, configured/1, manifest_disabled/1, veto/2 (routing_events.vetos),
+% quota_blocked/2, reliability/7 (route_confidence), r_request(B, explicit|default|automatic) (default : backend par défaut d'une délégation qui ne nomme rien),
+% r_route(B, Route), route_billing(B, Route, Classe), chain_pos(B, I), flag/1.
+% =========================================================================
+
+% R13 : route distante non prouvée (registre ironclaw, distant, abliteré).
+[R13] remote_unproven(ironclaw).
+% R03 (verrouillée) : jamais élu automatiquement — règle opérateur, ironclaw seul.
+[R03] auto_excluded(ironclaw).
+% R02 : backends dont la facturation se lit au niveau de la route nommée.
+[R02] routed_backend(dsh).
+[R02] routed_backend(autoclaw).
+
+[R02] auto_billing(B) :- billing(B, free), not routed_backend(B).
+[R02] auto_billing(B) :- billing(B, included), not routed_backend(B).
+[R02] auto_billing(B) :- routed_backend(B), r_route(B, R), route_billing(B, R, free).
+[R02] auto_billing(B) :- routed_backend(B), r_route(B, R), route_billing(B, R, included).
+
+[R01] r_refuse(unknown_backend, B) :- r_request(B, _), not backend(B).
+[R01] r_refuse(manifest_disabled, B) :- r_request(B, _), manifest_disabled(B).
+[R03] r_refuse(never_auto, B) :- r_request(B, automatic), auto_excluded(B).
+[R02] r_refuse(async_channel, B) :- r_request(B, automatic), async_result(B).
+[R02] r_refuse(billing_not_admissible, B) :- r_request(B, automatic), backend(B), not auto_billing(B).
+[R02] r_refuse(not_configured, B) :- r_request(B, automatic), backend(B), not configured(B).
+[R02] r_refuse(veto, B) :- r_request(B, automatic), veto(B, _).
+[R05] r_refuse(quota_blocked, B) :- r_request(B, automatic), quota_blocked(B, _).
+[R13] r_refuse(remote_route_not_admissible, B) :- r_request(B, automatic), remote_unproven(B).
+
+r_refused(B) :- r_refuse(_, B).
+[R02] r_admit(B) :- r_request(B, _), not r_refused(B).
+% R04 (#310 décidé) : route nommée paid/unknown ADMISE ; sa classe est journalisée.
+[R04] r_named_billing(B, C) :- r_request(B, explicit), billing(B, C), paid_like(B).
+
+% R07 : premier admissible dans l'ordre de la chaîne (chain_candidates).
+[R07] r_earlier(B) :- r_admit(B), chain_pos(B, I), r_admit(B2), chain_pos(B2, J), lt(J, I).
+[R07] r_choice(B) :- r_admit(B), chain_pos(B, _), not r_earlier(B).
+
+% R09 : une demande indeterminate se réconcilie, jamais rejouée (delegation_store).
+[R09] needs_reconcile(K) :- request_state(K, indeterminate).
+
+% C01 : fiabilité estimée (faits à seuil ; état calculé avec hystérésis par route_confidence).
+% reliability(B, State, Successes, Trials, NEff, LastSeen, Lower).
+[C01] reliable(B) :- reliability(B, reliable, _, _, _, _, _).
+[C01] unreliable(B) :- reliability(B, unreliable, _, _, _, _, _).
+[C01] reliability_unknown(B) :- reliability(B, unknown, _, _, _, _, _).

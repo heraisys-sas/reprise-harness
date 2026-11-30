@@ -37,6 +37,10 @@ ASSETS += ('metaai_reprise_build.py', 'metaai_reprise_client.py', 'metaai_ui_dis
            'metaai_patch_dylib_path.py', 'metaai_reprise.m', 'metaai_sec_shim.m')  # Redéploiement ReMetaAI via reprise metaai-integration-* (GUI) ; sources .m requises par compile_dylibs().
 ASSETS += ('metaai_bundle.py',)  # #318 : paquet de revue Meta AI, importé par expert_mcp.
 ASSETS += ('expert_router.py',)  # #271 : importé par expert_mcp après chaque délégation.
+# #325 : moteur de politique en mode ombre. policy/routing.dl est aplati en
+# routing.dl dans le payload (payload plat) ; policy_engine.policy_path cherche les deux.
+ASSETS += ('policy_engine.py', 'policy_facts.py', 'policy_shadow.py', 'route_confidence.py', 'rule_proposals.py',
+           'policy/routing.dl')
 ASSETS += ('reprise_gh.py', 'reprise_gh_mcp.py', 'reprise_gh_actors.py', 'reprise_gh_pulls.py', 'gh_integration.py', 'reprise_issue_work.py', 'reprise_issue_take.py', 'reprise_issue_save.py', 'reprise_issue_finish.py', 'reprise_issue_gc.py', 'perimetre_guard.py')  # #299 L6 : nettoyage operateur (reprise work gc) ; L1 : registre de travail sur issue ; L3 : prise d'issue (worktree) ; L4 : enregistrement (garde de perimetre) ; L5 : fin (PR vers dev, passation) ; #270 : service gh audité, pont MCP stdio, jetons d'acteur (lot 2), PR/revue/fusion/CI (lot 3).
 # Documentation durable embarquée dans le payload ; résolue depuis la racine du dépôt.
 DOCS = (
