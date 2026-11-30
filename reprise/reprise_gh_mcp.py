@@ -524,7 +524,7 @@ def dispatch(server, message):
 
 
 def serve(server, input_stream, output_stream):
-    """MCP stdio a trames bornees (motif de reprise_memory_mcp), sans payload en diagnostic."""
+    """MCP stdio a trames bornees (motif de l'ancien reprise_memory_mcp, retiré par #324), sans payload en diagnostic."""
     while True:
         raw = input_stream.readline(MAX_INPUT_BYTES + 1)
         if not raw:

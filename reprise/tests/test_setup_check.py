@@ -93,6 +93,24 @@ class SetupCheckTests(unittest.TestCase):
         self.assertEqual(client['state'], 'todo')
         self.assertIn('harness-integration-plan', client['next_action'])
 
+    def test_324_legacy_memory_connector_is_drift_with_plan(self):
+        project = '67e17924-f8a5-4144-a239-71625f618c4d'
+        self.dsh_client(memory={'access': 'write', 'project_id': project})
+        claude_app = self.root / 'none/Claude.app'
+        claude_app.mkdir(parents=True)
+        managed = setup_check.claude_integration.paths(self.home)[2] / 'managed.json'
+        managed.parent.mkdir(parents=True)
+        managed.write_text(json.dumps({'format': 1, 'status': 'installed', 'project': str(self.root),
+                                       'memory': {'access': 'read', 'project_id': project}}))
+        before = tree(self.root)
+        rows = self.rows()
+        self.assertEqual(tree(self.root), before)
+        dsh, claude = rows[('dsh:desktop', 'client')], rows[('claude-desktop', 'client')]
+        for row, command in ((dsh, 'harness-integration-plan'), (claude, 'claude-integration-plan')):
+            self.assertEqual(row['state'], 'todo')
+            self.assertIn('#324', row['reason'])
+            self.assertIn(command, row['next_action'])
+
     def test_323_open_run_dir_is_blocked_not_fixed(self):
         run = self.ctx['run_dir']
         run.mkdir(parents=True)

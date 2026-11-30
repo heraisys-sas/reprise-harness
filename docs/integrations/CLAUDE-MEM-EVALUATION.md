@@ -1,5 +1,7 @@
 # Claude-Mem et la mémoire partagée Reprise
 
+> **Caduc depuis #324 (30/11/2026).** La mémoire de Reprise n'est plus partagée entre harness : le connecteur `reprise-memory` est retiré des installations gérées. La question d'une mémoire commune DSH/Claude, qu'elle passe par Reprise ou par Claude-Mem, ne se pose donc plus. Le constat sur la capture automatique de Claude-Mem reste utile pour l'index de connaissance du modèle local (#314). Cet index est reconstructible et n'est pas une seconde source de vérité. L'évaluation ci-dessous est conservée à titre historique.
+
 Évaluation documentaire du 12 novembre 2026, sur la baseline Reprise
 `a70c0cd9f4a2f7276797368ac7ef5586c86d9b65`. Aucune installation, inférence,
 activation de hooks ou consultation de données personnelles n'a été effectuée.

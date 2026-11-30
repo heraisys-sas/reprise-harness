@@ -397,7 +397,7 @@ class MemoryService:
                 result = {'status': 'finished', 'item': item}
                 if _size(result) > MAX_OUTPUT_BYTES:
                     return {'status': 'item_too_large', 'fact_id': item['id'],
-                            'revision': item['revision'], 'retrieval': 'reprise_memory_get_chunk'}
+                            'revision': item['revision'], 'retrieval': 'get_fact_chunk'}
             elif op == 'create_fact':
                 result = {'status': 'finished', 'result': mem.create_fact(project, request['operation_id'], request['text'], request['source'])}
             elif op == 'update_fact':

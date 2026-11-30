@@ -27,7 +27,9 @@ ASSETS += ('approval_delegation.py',)  # #117: inert, operator-only scoped grant
 ASSETS += ('experts-manifest.json',)  # Déclarations experts #258, requises par expert_mcp.py.
 ASSETS += ('vault_status.py',)  # Noninteractive existing-key verification for the privacy UI.
 ASSETS += ('memory_admin.py',)  # Memory administration packaging; independent of local execution.
-ASSETS += ('memory_integration.py', 'reprise_memory_adapter.py', 'reprise_memory_mcp.py', 'coordinator_jobs.py', 'coordinator_local.py', 'coordinator_candidate.py', 'coordinator_recall.py')
+# #324 : serveur MCP mémoire (reprise_memory_mcp/adapter) retiré ; memory_integration
+# ne fait plus que reconnaître les connecteurs hérités à retirer.
+ASSETS += ('memory_integration.py', 'coordinator_jobs.py', 'coordinator_local.py', 'coordinator_candidate.py', 'coordinator_recall.py')
 ASSETS += ('delegation_resume.py',)  # Lot C #239 : moteur de reprise observe-only des délégations (tick).
 ASSETS += ('app_clones.py',)  # #255 : pilotage UI des clones d'app (clone-inspect/plan/apply/verify).
 ASSETS += ('codex_thread_observer.py',)  # #245 : observation lecture seule des conversations Codex récentes.

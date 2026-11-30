@@ -1,6 +1,6 @@
 """Entrée gérée reprise-gh par harness (#270, lot 4a) : sélection, entrée, jeton, sonde.
 
-Patron de memory_integration : l'option omise conserve le choix installé ; un
+Patron de l'ancien memory_integration (sélection retirée par #324) : l'option omise conserve le choix installé ; un
 retrait ne réactive jamais l'écriture. L'acteur est l'étiquette du harness
 (dsh-<profil>, claude-desktop) ; le harness enregistré est commun à tous les
 profils DSH ('dsh') pour la règle de revue croisée. Aucun secret (jeton ou

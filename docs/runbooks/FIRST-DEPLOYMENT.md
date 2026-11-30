@@ -37,7 +37,7 @@ Dans un bundle, `reprise` désigne `/Applications/Reprise.app/Contents/Resources
 4. Faire les gestes qui ne demandent pas de replanifier : profil `reprise-dsh` et `llm-pi-ai`, `login zai`, jeton worker en TTY, Meta AI.
 5. Recharger le client DSH.
 
-On ne replanifie que si `setup check` le demande : app installée après le plan, ou manifeste antérieur à #320/#321.
+On ne replanifie que si `setup check` le demande : app installée après le plan, ou manifeste antérieur à #320/#321, ou connecteur `reprise-memory` hérité (#324 : retiré par le prochain plan, données conservées).
 
 | Client | Prérequis | Automatique (Reprise) | Geste opérateur | Vérification | Piège connu |
 | --- | --- | --- | --- | --- | --- |

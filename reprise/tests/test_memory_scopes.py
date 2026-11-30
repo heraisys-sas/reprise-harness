@@ -7,7 +7,14 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_orchestrator_memory as fixtures
 import orchestrator_memory as memory
-from reprise_memory_adapter import Adapter
+from orchestrator_memory_service import MemoryService
+
+
+def scoped_service(state, scope, harness='host'):
+    """Service lié par l'hôte à un scope v2 (#324 : plus d'adaptateur MCP)."""
+    factory = lambda path: memory.ScopedMemory(path, scope, crypt=fixtures.fake_crypt)
+    return MemoryService(state, scope, memory_factory=factory,
+                         attribution={'harness_id': harness, 'trust': 'local_host_profile'})
 
 
 class ScopeTests(unittest.TestCase):
@@ -39,21 +46,19 @@ class ScopeTests(unittest.TestCase):
             with self.assertRaises(ValueError):bound.get_fact(self.p1, fact['id'])
         self.assertEqual(memory.ScopedMemory(self.state, w2, crypt=fixtures.fake_crypt).search_facts(w2, w1), [])
 
-    def test_host_adapter_binds_scope_without_tool_supplied_authority(self):
+    def test_host_bound_scope_without_request_supplied_authority(self):
         self.store.create_fact(self.p1, fixtures.uid(), 'project', fixtures.SOURCE)
         self.store.migrate_scopes_v2()
         scope = self.store.register_scope('work', project_id=self.p1, work_id=fixtures.uid())
-        factory = lambda state: memory.Memory(state, crypt=fixtures.fake_crypt)
-        adapter = Adapter(self.state, self.p1, 'a', allow_write=True, memory_factory=factory, scope_id=scope)
-        fields = dict(operation_id=fixtures.uid(), text='selected', source=fixtures.SOURCE)
-        capture = adapter.call('reprise_memory_capture', fields)
+        service = scoped_service(self.state, scope, 'a')
+        capture = service.handle({'op': 'create_fact', 'operation_id': fixtures.uid(), 'text': 'selected', 'source': fixtures.SOURCE})
         self.assertEqual(capture['effect'], 'recorded')
-        read = adapter.call('reprise_memory_get', {'fact_id':capture['result']['id']})
+        read = service.handle({'op': 'get_fact', 'fact_id': capture['result']['id']})
         self.assertEqual(read['item']['scope']['kind'], 'work')
         self.assertEqual(read['item']['recorded_by']['harness_id'], 'a')
-        self.assertEqual(adapter.call('reprise_memory_get', {'fact_id':capture['result']['id'], 'scope_id':self.p1})['status'], 'invalid_request')
-        other = Adapter(self.state, self.p2, 'b', memory_factory=factory, scope_id=scope)
-        self.assertEqual(other.call('reprise_memory_get', {'fact_id':capture['result']['id']})['status'], 'invalid_request')
+        # La portée vient de l'hôte, jamais d'un champ de requête.
+        self.assertEqual(service.handle({'op': 'get_fact', 'fact_id': capture['result']['id'], 'scope_id': self.p1})['status'], 'invalid_request')
+        self.assertIsNone(self.store.get_fact(self.p1, capture['result']['id']))
 
     def test_registration_requires_explicit_migration_and_valid_shape(self):
         with self.assertRaises(ValueError):self.store.register_scope('user', subject_id=fixtures.uid())
@@ -122,12 +127,10 @@ class ScopeTests(unittest.TestCase):
         self.store.migrate_scopes_v2()
         scopes = [self.store.register_scope('user', subject_id=fixtures.uid()),
                   self.store.register_scope('work', project_id=self.p1, work_id=fixtures.uid())]
-        factory = lambda state: memory.Memory(state, crypt=fixtures.fake_crypt)
         for scope in scopes:
-            adapter = Adapter(self.state, self.p1, 'host', allow_write=True,
-                              memory_factory=factory, scope_id=scope)
+            service = scoped_service(self.state, scope)
             operation = fixtures.uid()
-            result = adapter.call('reprise_memory_checkpoint', {
+            result = service.handle({'op': 'create_checkpoint',
                 'operation_id': operation, 'work_id': fixtures.uid(), 'expected_version': 0,
                 'fact_ids': [], 'decisions': [], 'constraints': [], 'next_action': 'none',
                 'uncertain_effects': [], 'source': fixtures.SOURCE})
@@ -135,7 +138,7 @@ class ScopeTests(unittest.TestCase):
             self.assertNotEqual(result.get('effect'), 'indeterminate')
             intents = self.store.directory / 'intents'
             self.assertFalse(intents.exists() and list(intents.glob('*.enc')))
-            status = adapter.call('reprise_memory_operation_status', {'operation_id': operation})
+            status = service.handle({'op': 'operation_status', 'operation_id': operation})
             self.assertEqual(status['state'], 'not_recorded')
             self.assertEqual(status['intent'], 'absent')
 

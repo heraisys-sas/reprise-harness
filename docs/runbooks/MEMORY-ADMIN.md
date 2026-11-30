@@ -1,5 +1,7 @@
 # Administrer explicitement les scopes mémoire
 
+> **Décision #324 (30/11/2026).** La mémoire de Reprise sert Reprise lui-même et n'est plus partagée entre harness. Le connecteur `reprise-memory` et son serveur MCP sont retirés des installations gérées, sans suppression de données. Les commandes de lecture de ce runbook (`memory-inspect`, `memory-scope-list`) restent la manière d'inspecter un registre existant. Constat de la revue du 30/11 : aucun `memory.enc` en production, seul `memory.lock` (3/11) existe. Les faits privés approuvés par l'opérateur seront gérés dans la fiche projet (lot L2). Ils ne sont traités que par le modèle local, jamais par Siri en ligne. Voir [ORCHESTRATOR-MEMORY-CONTRACT](../contracts/ORCHESTRATOR-MEMORY-CONTRACT.md).
+
 Ces commandes administrent le stockage local choisi par l'opérateur. Elles ne
 configurent aucun harness. Utiliser un état existant privé et son chemin absolu
 canonique : un alias symbolique est refusé. Les plans et listes contiennent des
@@ -83,9 +85,9 @@ reprise/reprise memory-scope-list --state /absolute/private/state
 
 Le résultat fournit `scope_id`. L'enregistrement est idempotent, mais un plan
 périmé reste refusé : produire un nouveau plan après une autre mutation. Enregistrer
-un scope ne donne aucun droit à un client. Les grants et le lancement d'un client
-avec `--scope-id` restent des opérations distinctes. Les installateurs projet v1
-continuent à fonctionner et n'accordent aucun scope nouveau implicitement.
+un scope ne donne aucun droit à un client. Depuis #324, aucun installateur ne
+transmet plus de scope à un harness. Le scope sert au service local de Reprise
+(Pilote Apple, rappel #151).
 
 ## Restauration et conservation
 

@@ -2,6 +2,32 @@
 
 Ce module est une API locale pour les futurs composants Reprise. Il **n’active pas d’orchestrateur**, n’expose ni interface MCP ni outils au modèle, ne lance aucune inférence et n’effectue aucune action distante. Il ne constitue pas une authentification : un futur adaptateur doit déterminer l’identité et les droits du client indépendamment des arguments proposés par un modèle.
 
+## Décision #324 (30/11/2026) : mémoire recentrée sur Reprise
+
+La mémoire de Reprise sert **Reprise lui-même**. Elle n'est plus une mémoire partagée entre harness. Trois mémoires distinctes :
+
+1. **État opérationnel** : délégations, quotas, sessions, projets, gh-work, routing_events. Ces registres font foi et restent déterministes. Le modèle local (AFM) les reçoit sous forme de résumé compact, en tant qu'aiguilleur. Le budget du résumé est fixé à **2000 tokens au plus** sur un contexte de 8192 (valeur validée par l'opérateur le 30/11, à implémenter en L3).
+2. **Connaissance pour le modèle local** : un index reconstructible (recherche hybride, #314) construit à partir des issues, checkpoints, docs et registres. Ce n'est pas une seconde source de vérité.
+3. **Faits privés approuvés par l'opérateur** : ils restent dans ce registre chiffré (`memory.enc`), réduit à cet usage. Les propositions, y compris vocales, sont approuvées par empreinte dans la future fiche projet (L2). Une proposition expire au bout de **14 jours** (valeur validée le 30/11, à implémenter en L2).
+
+**Règle de confidentialité** : la mémoire privée n'est traitée que par le modèle local (AFM). Elle n'est **jamais** transmise à Siri en ligne, qui repose sur Gemini. Siri ne sert qu'à déclencher et ne relit jamais un fait.
+
+**Lot L1 (retrait)** :
+- Le connecteur `reprise-memory` n'est plus proposé ni installé par `harness_integration` et `claude_integration`. Les options `--memory-access`, `--memory-project-id` et `--memory-scope-id` sont supprimées.
+- Le serveur `reprise_memory_mcp.py` et son adaptateur `reprise_memory_adapter.py` sont retirés du dépôt et du bundle. Aucun composant de Reprise ne les appelait : le Pilote Apple passe directement par `MemoryService`.
+- Les brouillons de faits et de checkpoints du volet Apple Pilot sont retirés.
+- Restent disponibles : le stockage `orchestrator_memory.py`, `MemoryService`, les commandes d'inspection (`memory-inspect`, `memory-scope-list`), le rappel #151 (`coordinator_recall.py`) et la vérification d'une opération en lecture seule.
+- **Aucune donnée n'est supprimée** : un `memory.enc` existant reste lisible.
+
+**Migration des installations existantes.** `memory_integration.py` ne sert plus qu'à reconnaître l'entrée et le manifeste écrits par les versions antérieures.
+- Une installation qui contient encore le connecteur apparaît comme une dérive : `memory_connector_legacy` dans `*-integration-inspect`, et un refus de `*-integration-verify` (« refaire le plan puis l'apply »).
+- Le plan suivant porte `retired_memory_connector`, puis retire l'entrée gérée et les clés `memory` et `memory_entry_sha256` du manifeste. Rien n'est retiré hors du couple plan/apply.
+- Une entrée `reprise-memory` personnalisée ou non gérée reste refusée sans écrasement : l'opérateur la retire lui-même.
+- L'adoption (`harness-integration-reconcile-*`) est refusée tant que le connecteur hérité est actif.
+- Les anciennes releases sous `integration-releases/` gardent leur copie du serveur. Une entrée non encore retirée continue donc de fonctionner jusqu'au prochain apply.
+
+**Constat du 30/11** (revue de l'expert UI, #324, non revérifié par ce lot) : aucun `memory.enc` en production ; seul `memory.lock` existe, daté du 3/11. Le retrait ne concerne donc aucune donnée réelle connue.
+
 ## Portée et données
 
 L’appelant choisit explicitement un UUID de projet existant dans `projects.sqlite`. Le registre est contrôlé dans un sous-processus distinct, puis lu par SQLite en mode lecture seule sur son chemin réel, sans constructeur de registre, `chmod` ni migration. Cette séparation évite que la fermeture des descripteurs de vérification ne libère les verrous SQLite du processus appelant ; les formats WAL et la présence d’un journal de récupération sont refusés pour éviter une lecture ambiguë. Une validation de schéma détecte notamment les bases incomplètes. Le dossier d’état privé est supposé fiable vis-à-vis des processus du même compte : les contrôles d’identité avant/après ne constituent pas une protection atomique contre un remplacement malveillant entre les contrôles. Chaque opération exige ce UUID ; les requêtes sur les faits et checkpoints le filtrent toujours. Pour les checkpoints, l’hôte crée un `work_id` UUID distinct de tout identifiant natif. L’API vérifie sa forme, pas la propriété ou l’existence d’un travail dans un autre service. Le projet identifié n’est pas en soi une autorisation d’accès ; ne pas exposer cette API sans contrôle d’accès par l’hôte.
@@ -51,171 +77,24 @@ La suppression est **logique** ; aucune garantie d’effacement physique des sna
 
 `python3 -m unittest discover -s reprise/tests -p 'test_orchestrator_memory.py' -v` utilise un faux coffre, jamais le trousseau utilisateur. Les essais couvrent isolation des projets, conflits et rejeu, écriture concurrente, snapshots, provenance, erreur du coffre, corruption, échec de remplacement et arrêt brutal autour du remplacement. Le faux coffre sert uniquement à tester le protocole d’appel et ne prouve pas la cryptographie ; le chiffrement réel et la disponibilité du Trousseau restent à vérifier dans un environnement de test approprié.
 
-## Adaptateur commun local inter-harness — capture explicite
+## Connecteur MCP inter-harness — retiré (#324)
 
-L'[évaluation documentaire de Claude-Mem](../integrations/CLAUDE-MEM-EVALUATION.md)
-consigne la décision de conserver Reprise comme source canonique et les conditions
-non encore démontrées d'une éventuelle adaptation, sans installation ni capture
-automatique autorisée.
+De novembre au 30/11/2026, `reprise_memory_mcp.py` exposait cette mémoire aux harness (DSH, Claude Desktop) par un connecteur stdio `reprise-memory`. Ce connecteur offrait la recherche, la lecture et, avec `--allow-write`, la capture, la correction, la suppression et les checkpoints. Il était installé par `harness_integration` et `claude_integration`. Ce partage a été abandonné par la décision #324 : le serveur, son adaptateur et les options d'installation ont été retirés (voir plus haut pour la migration). L'historique de ce frontend reste dans Git.
 
-`reprise_memory_mcp.py` expose un frontend MCP stdio local, sans inférence, sans
-écoute réseau et sans capture automatique. Reprise demeure la source canonique :
-les frontends partagent le même répertoire d’état privé et le même stockage
-`orchestrator-memory.noindex/memory.enc`. Ils utilisent `MemoryService`, ses
-intents durables, ses UUID d’opération, ses révisions et ses checkpoints existants.
-Aucun changement de version SQLite ou réécriture des anciens faits n’est requis.
+Les règles de provenance qu'il appliquait restent valables pour le service :
+- `source` est déclarative et non vérifiée ;
+- `recorded_by` est injecté par l'hôte (`trust=local_host_profile`) et refusé s'il vient du client ;
+- la suppression ne porte que sur le fait courant ;
+- les checkpoints gardent leurs copies historiques.
 
-L’hôte choisit avant lancement `--state`, `--project-id` et `--harness-id` ; les
-arguments d’un outil ne peuvent modifier ces valeurs. Sans `--allow-write`, les
-outils de mutation sont absents du catalogue **et refusés lors d’un appel direct**.
-Le grant est un droit de session accordé explicitement par l’opérateur, pas une
-validation humaine de chaque contenu. Un outil de capture doit porter seulement
-le contenu explicitement sélectionné ; aucun branchement n’aspire le transcript.
+Pour un fait trop volumineux, `MemoryService` renvoie `item_too_large` avec `retrieval=get_fact_chunk`, c'est-à-dire l'opération du service, et non plus un outil MCP.
 
-Exemple de configuration MCP à installer explicitement pour chaque harness,
-avec les chemins absolus réels de l’installation et l’UUID déjà enregistré :
-
-```json
-{
-  "command": "/absolute/path/to/python3",
-  "args": ["-B", "/absolute/path/to/reprise/reprise_memory_mcp.py",
-           "--state", "/absolute/path/to/private/reprise-state",
-           "--project-id", "REGISTERED-PROJECT-UUID",
-           "--harness-id", "codex-local", "--allow-write"]
-}
-```
-
-Un deuxième profil peut utiliser `--harness-id claude-local` et le même état et
-projet. Supprimer `--allow-write` pour un lecteur. Cet exemple n’installe aucune
-configuration et ne prouve pas un échange depuis ces deux produits. Le processus
-doit s’exécuter sur le Mac qui possède le stockage et l’accès Vault ; un harness
-distant nécessite un transport authentifié distinct, absent de ce lot.
-
-### Confiance et provenance
-
-Le canal est le stdio privé d’un processus lancé localement ; le profil est une
-**déclaration de l’hôte local**, jamais une identité de produit authentifiée. Ce
-mécanisme n’isole pas deux processus hostiles du même UID et ne protège pas contre
-un utilisateur local pouvant modifier les configurations ou appeler directement
-le noyau Python. Un UUID de projet n’est pas une permission. Aucun compte distant,
-jeton de service ou espace utilisateur n’est ajouté.
-
-La provenance documentaire `source` conserve les champs déclarés `kind`,
-`reference`, `producer`, `observed_at` et l’éventuel `sha256` déclaré. Le service
-refuse tout `recorded_by` fourni par un client ; il injecte le profil de lancement
-avec `trust=local_host_profile`. Ce sous-objet est conservé dans le JSON de
-provenance existant puis exposé séparément sous `recorded_by` pour les faits. Les
-faits anciens restent lisibles avec `recorded_by.status=unknown` ; aucune identité
-historique n’est inventée. Les corrections remplacent le fait courant et son
-attribution ; elles ne constituent pas un journal complet de toutes les révisions.
-La suppression porte son attribution dans le reçu d’opération. Les checkpoints
-conservent leurs copies historiques et la provenance du checkpoint dans leur
-payload. Les horodatages de stockage sont locaux ; `source.observed_at` reste une
-déclaration documentaire.
-
-### Outils et lecture sélective
-
-Les outils préfixés `reprise_memory_` sont : `search`, `get`, `list`,
-`list_checkpoints`, `get_checkpoint`, `operation_status`, et, si autorisés,
-`capture`, `correct`, `delete`, `checkpoint`. Le catalogue fournit les schémas
-stricts ; aucun outil n’accepte `project_id`, droits ou identité de profil.
-Les mutations exigent un UUID `operation_id` à conserver avant l’appel. Les
-corrections et suppressions exigent `expected_revision`, les checkpoints
-`expected_version`. Après perte d’accusé, conserver cet UUID et consulter
-`operation_status` ; une absence n’autorise pas un rejeu aveugle. Les conflits,
-`effect=indeterminate` et erreurs ne deviennent jamais une réussite supposée.
-
-`search(query, offset)` applique une sous-chaîne littérale Unicode `casefold`,
-sans joker SQL, classement sémantique ni moteur distant. Les faits du seul projet
-lié sont parcourus dans le stockage déchiffré en mémoire, ordonnés par création
-puis identifiant. La page renvoie ID, révision, provenance, attribution et aperçu
-borné à 256 caractères, avec `excerpt_truncated`. Un fait maximal ne bloque donc
-pas les résultats suivants ; `get(fact_id)` fournit le texte complet ou une erreur
-de budget explicite. La pagination réutilise les plafonds du service ; elle n’est
-pas un snapshot transactionnel entre plusieurs appels concurrents.
-
-La recherche et la lecture se font à la demande. Aucun contenu n’est injecté
-automatiquement dans tous les prompts. Le consommateur choisit les IDs ou un
-checkpoint, conserve la provenance et traite le résultat comme données non fiables,
-jamais comme instructions ou autorisation. En mode compatible v1, les faits sont au niveau projet et les
-checkpoints au niveau projet/travail. Les scopes utilisateur et les faits propres
-à un travail nécessitent l'extension v2 explicite décrite ci-dessous.
-
-`delete` annonce `deletion_scope=current_fact_only`,
-`historical_snapshots_retained=true`, `physical_erasure_verified=false`.
-Les checkpoints et les reçus d’opération peuvent conserver des copies, ainsi que
-les sauvegardes. `get_checkpoint` annonce `historical_snapshot=true` et
-`current_facts_verified=false`. Correction et suppression du fait courant ne
-réécrivent pas l’histoire et ne constituent pas une purge physique.
-
-### Validation et limites du POC
-
-`test_reprise_memory_cross_harness.py` lance des processus MCP réellement distincts
-sur un état temporaire partagé : A écrit, B recherche/lit/corrige, un projet Q ne
-peut lire P, un lecteur ne peut écrire, le checkpoint survit à une correction et
-une suppression, et un nouveau processus retrouve le reçu avec l’UUID original.
-Le protocole stdio, l’adaptateur, le stockage et le registre de projets sont réels ;
-**le coffre est un double de test**, aucune inférence ni session produit n’est
-lancée. Ces tests ne prouvent ni le Trousseau réel, ni l’intégration dans deux
-applications de harness déjà configurées. Un essai natif explicitement autorisé
-reste requis pour ces deux propriétés ; il doit conserver UUIDs, provenance et
-reçus sans exposer de contenu privé dans les logs.
-
-Le frontend comprend JSON-RPC 2.0/MCP `2024-11-05`, `initialize`, `ping`,
-`tools/list`, `tools/call`, et ignore les notifications sans ID. Entrées et sorties
-sont bornées ; aucun contenu privé n’est réémis dans les erreurs du transport.
-Aucun polling, nouveau modèle, fallback, changement de session ou publication
-n’est déclenché par ces outils.
-
-Pour les faits dont le JSON complet dépasserait le budget après encapsulation MCP
-(y compris guillemets et antislashs échappés deux fois), `get` rend un résultat
-`item_too_large` avec ID, révision et `retrieval=reprise_memory_get_chunk`.
-`get_chunk(fact_id, expected_revision, offset)` restitue des segments de 1024
-caractères Unicode avec `next_offset` et `total_characters`. Chaque segment
-revalide la révision ; un conflit oblige à recommencer la sélection et empêche
-l’assemblage silencieux de deux révisions. Aucun texte complet n’est tronqué
-silencieusement et les plafonds de transport demeurent inchangés. Les essais
-stdio couvrent 8192 caractères `é`, 16384 guillemets et 16384 antislashs, avec
-reconstruction exacte puis conflit de révision.
-
-Les deux modules et ce contrat sont inclus dans `package_helpers.ASSETS` ; le test
-du payload déplacé vérifie leur empreinte et exécute le catalogue mémoire depuis
-le bundle sans le répertoire source. Distribuer les modules ne configure pas
-les harness et n’accorde aucun droit de session.
-
-## Installation gérée DSH et Claude
-
-Les installateurs `harness_integration` et `claude_integration` génèrent le
-connecteur distinct `reprise-memory` depuis une release vérifiée. Le module commun
-`memory_integration` choisit `off/read/write`, vérifie le lien registre
-projet→workspace/harness sans créer de projet ni modifier SQLite, construit la
-commande et sonde seulement le catalogue. Les sélections mémoire installées sont
-conservées quand une option est omise ; un ancien profil sans sélection reste
-`off`. Un nouveau projet ne reçoit pas implicitement un ancien grant d’écriture.
-Le retrait conserve les données et ne réactive pas l’écriture à la réinstallation.
-
-`test_managed_memory_integration.py` crée deux workspaces Git associés, les
-configurations DSH/Claude temporaires et un bundle de test déplacé dans une release.
-Il exécute les deux commandes réellement produites par les plans gérés et vérifie
-capture explicite A→lecture B, provenance, lecture seule, refus d’un autre projet,
-conservation des entrées tierces, mises à jour, conflits et retrait. Le runtime
-s’appuie sur l’interpréteur de test et le binaire Vault est un double protocolaire
-local : ni Trousseau réel, ni chargement dans DSH/Claude, ni modèle invoqué.
-L’échange de deux transports configurés est prouvé ; celui de deux clients produits
-reste à vérifier après activation explicitement autorisée et rechargement coordonné.
-
-Pour cet essai réel, conserver le `operation_id` de la capture d’un nonce de test
-explicitement demandé à A, le reçu, le `fact_id`, puis la lecture de B et sa
-provenance. Vérifier Q séparément. Aucun fait existant ni transcript n’est nécessaire.
-Les vérificateurs gérés n’effectuent pas cet essai : ils rendent catalogue directement
-sondé, client inconnu et échange inconnu, sans transformer la configuration ou
-la disponibilité d’un outil en résultat métier.
-
+L'[évaluation de Claude-Mem](../integrations/CLAUDE-MEM-EVALUATION.md) est mise à jour en conséquence.
 
 ## Extension explicite des scopes — schéma v2
 
-Le noyau accepte les schémas v1 et v2. Les lectures, l'initialisation normale,
-les installateurs et le lancement MCP ne migrent jamais implicitement le stockage.
+Le noyau accepte les schémas v1 et v2. Les lectures et l'initialisation normale
+ne migrent jamais implicitement le stockage.
 La méthode administrative hôte `Memory.migrate_scopes_v2()` réalise seule cette
 transition, sous le verrou du stockage. Elle conserve les clés de namespace projet,
 identifiants, révisions, signatures et reçus d'opérations, ainsi que les payloads
@@ -236,7 +115,7 @@ explicite. Restaurer la sauvegarde v1 après des écritures v2 perdrait ces écr
 ce n'est donc pas un rollback transparent. Après un échec incertain, inspecter le
 stockage et les reçus avant toute nouvelle action.
 
-`Memory.register_scope` est une API administrative locale, absente des outils MCP.
+`Memory.register_scope` est une API administrative locale, qui n'est exposée à aucun modèle.
 Elle enregistre explicitement un espace `user` associé à un UUID de sujet déclaré
 par l'hôte, un espace `project` associé à un projet du registre, ou un espace `work`
 associé à un projet et un UUID de travail déclarés par l'hôte. L'association travail
@@ -245,29 +124,10 @@ L'enregistrement est idempotent et les projets sans historique restent enregistr
 Aucun espace utilisateur global, identité de compte ou héritage entre scopes n'est
 créé automatiquement.
 
-`ScopedMemory` et l'option MCP `--scope-id` lient un processus à un seul scope
-préexistant, sélectionné au lancement. Les installateurs managés DSH et Claude
-peuvent transmettre cette sélection par `--memory-scope-id UUID`. Leur plan vérifie
-en lecture seule le stockage v2 et le scope existant ; il ne migre ni n'enregistre
-de scope. Un scope `project` ou `work` doit être lié au même UUID projet que le
-workspace déjà associé au harness. Un scope `user` doit être choisi explicitement ;
-il reste attaché au projet hôte du connecteur et ne vaut pas authentification de
-l'utilisateur. La sélection `work` fixe aussi le `work_id` : les outils ne peuvent
-pas choisir un autre travail. Les arguments des outils ne permettent jamais de
-changer de scope.
-
-Sans `--memory-scope-id`, les anciens manifests et la sélection projet v1 gardent
-leur comportement et leurs arguments MCP historiques. Ajouter ou changer un scope
-est une modification de portée ; si le droit effectif est `write`, le nouveau plan
-doit aussi fournir explicitement `--memory-access write`. Le catalogue de lecture
-seule et le grant `--allow-write` conservent leurs règles. La sélection multi-scopes
-et l'injection automatique de souvenirs ne sont pas disponibles. La première
-réconciliation peut normaliser un ancien manifeste en y ajoutant `scope_id: null` ;
-les empreintes et plans non appliqués produits par une version antérieure ne sont
-alors plus valides et doivent être prévisualisés de nouveau.
+`ScopedMemory` lie un service à un seul scope existant, choisi par l'hôte (Pilote Apple, rappel #151). Un scope `project` ou `work` reste attaché à son projet, et la sélection `work` fixe aussi le `work_id`. Les arguments d'une requête ne permettent jamais de changer de scope. Avant #324, les installateurs DSH et Claude pouvaient transmettre ce choix au connecteur par `--memory-scope-id`. Cette option est retirée, et les anciens manifestes n'ont plus d'effet que dans la détection de dérive. La sélection multi-scopes et l'injection automatique de souvenirs ne sont pas disponibles.
 
 La recherche, la correction, la suppression et les reçus sont isolés par namespace.
-Les faits lus via le frontend lié portent les métadonnées de scope et conservent
+Les faits lus via un service lié portent les métadonnées de scope et conservent
 `source` déclarative, `status=asserted` et l'attribution hôte. La création de checkpoint
 est refusée pour un scope utilisateur ou un autre travail avant toute réservation
 d'intention ; un refus déterministe ne devient pas une mutation indéterminée.
@@ -343,8 +203,11 @@ un doublon de scope travail ou une collision avec un UUID de projet est refusé.
 Cette résolution n'est pas une autorisation : le service doit valider le contexte
 hôte avant son utilisation.
 
-`coordinator_recall.read_scoped_snapshot` et `validate_v2` constituent un socle
-interne, sans raccordement au service ou à la GUI à ce stade. Le snapshot
+`coordinator_recall.read_scoped_snapshot` et `validate_v2` sont **raccordés** au
+service du Pilote Apple : opérations `job_memory_search`, `job_memory_fact`,
+`job_memory_preview_v2` et `job_memory_attach_v2` (`apple_pilot_service.py`,
+lignes 119-122 pour la liste des champs et 411-454 pour le traitement), ainsi qu'au `recallPanel` de la GUI. La
+mention antérieure « socle non raccordé » était fausse (constat #324 du 30/11). Le snapshot
 `reprise-memory-selection-v2` conserve les clés racines `schema`, `project_id`,
 `work_id`, `facts`. Chaque fait conserve les champs v1 et ajoute `scope`, copie
 du descripteur `{id, kind, subject_id, project_id, work_id}`. Seuls le projet
@@ -367,5 +230,5 @@ snapshot v1 ; `preparation-analysis-v5-scoped-recall` exige v2. Un helper qui
 n'annonce pas v5 est refusé avant réservation d'une tentative. Le payload contient
 la copie approuvée exacte ; sa reconstruction ne recherche pas de faits vivants.
 Le helper valide le contexte et les scopes de v2 avant de sérialiser les souvenirs
-comme données non fiables, sans leur conférer d'autorité. La liaison service/GUI
-doit être vérifiée avant de considérer le parcours opérateur complet.
+comme données non fiables, sans leur conférer d'autorité. La liaison service/GUI existe ;
+le parcours opérateur complet reste à confirmer en conditions réelles (Trousseau et AFM réels).

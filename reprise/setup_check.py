@@ -28,6 +28,7 @@ import autoclaw_expert
 import chatgpt_desktop_pipe
 import claude_code_integration
 import claude_integration
+import memory_integration
 import codex_config_update
 import desktop_patch
 import dsh_expert
@@ -337,6 +338,14 @@ ROUTES = (('codex', _route_codex), ('claude-desktop', _route_claude_desktop), ('
           ('ironclaw', _route_ironclaw), ('foundation-models', _route_foundation_models))
 
 
+def _legacy_memory(managed):
+    """#324 : manifeste géré portant encore une sélection mémoire active."""
+    try:
+        return memory_integration.active(managed)
+    except ValueError:
+        return False  # Manifeste mal formé : signalé par inspect/verify, pas ici.
+
+
 def _client_dsh(ctx, clients):
     rows = []
     if not Path(ctx['dsh_program']).is_file() and not clients:
@@ -355,6 +364,10 @@ def _client_dsh(ctx, clients):
                                                                                  ctx['home']):
             rows.append(item(ident, 'client', 'todo', 'Intégration gérée sur l’ancien socket Quick Apply (#323) : '
                              'dérive à réappliquer.', _plan(ctx).replace('--profile desktop', '--profile ' + profile)))
+        elif _legacy_memory(managed):
+            rows.append(item(ident, 'client', 'todo', 'Connecteur reprise-memory hérité (#324) : dérive retirée par '
+                             'le prochain plan ; données mémoire conservées.',
+                             _plan(ctx).replace('--profile desktop', '--profile ' + profile)))
         elif managed.get('status') == 'installed':
             rows.append(item(ident, 'client', 'ok', 'Intégration gérée installée (projet %s).' % managed.get('project'),
                              'reprise harness-integration-verify --home %s --profile %s' % (ctx['dsh_home'], profile)))
@@ -393,6 +406,13 @@ def _client_claude_desktop(ctx, clients):
     else:
         managed = claude_integration.metadata(claude_integration.paths(ctx['home'])[2]) or {}
         installed = managed.get('status') == 'installed'  # un retrait conserve project
+        if _legacy_memory(managed):
+            rows.append(item('claude-desktop', 'client', 'todo',
+                             'Connecteur reprise-memory hérité (#324) : dérive retirée par le prochain plan ; '
+                             'données mémoire conservées.',
+                             'reprise claude-integration-plan --project %s --action install > plan.json && '
+                             'reprise claude-integration-apply < plan.json' % managed.get('project')))
+            return rows
         rows.append(item('claude-desktop', 'client', 'ok' if installed else 'todo',
                          'Connecteur reprise-harness géré (projet %s).' % managed.get('project') if installed
                          else 'Connecteur MCP reprise-harness non géré (retour get_task/submit_result).',

@@ -34,6 +34,8 @@ struct ApplePilotView: View {
             }
             .disabled(!pilot.enabled || !pilot.canSelect)
             .onChange(of: pilot.projectID) { _, _ in pilot.clearCheckpoints() }
+            // #324 : le champ UUID du travail est retiré ; un workID alloué ou restauré vide toujours les checkpoints.
+            .onChange(of: pilot.workID) { _, _ in pilot.clearCheckpoints() }
             HStack {
                 Button("Ouvrir la conversation") { pilot.openGuided() }
                     .disabled(!pilot.canOpenGuided)
@@ -48,15 +50,6 @@ struct ApplePilotView: View {
                 .disabled(!pilot.canSelect || pilot.hostRunning)
             Button("Actualiser les projets") { app.refreshProjects() }
                 .disabled(!pilot.enabled || !pilot.canSelect || app.setupBusy)
-            HStack {
-                TextField("UUID du travail", text: $pilot.workID)
-                    .textFieldStyle(.roundedBorder).disabled(!pilot.enabled || !pilot.canSelect)
-                    .onChange(of: pilot.workID) { _, _ in pilot.clearCheckpoints() }
-                Button("Créer un identifiant") { pilot.workID = UUID().uuidString.lowercased() }
-                    .disabled(!pilot.enabled || !pilot.canSelect)
-            }
-            Text("Un UUID identifie ce travail dans la mémoire locale ; il ne prouve pas l’existence d’un travail dans un autre service.")
-                .font(.caption).foregroundStyle(.secondary)
             HStack {
                 TextField("UUID du checkpoint (facultatif)", text: $pilot.checkpointID)
                     .textFieldStyle(.roundedBorder).disabled(!pilot.enabled || !pilot.canSelect)
@@ -91,8 +84,11 @@ struct ApplePilotView: View {
                 }
             }
             Divider()
-            DisclosureGroup("Mémoire du projet — actions de l’opérateur", isExpanded: $pilot.showMemory) {
-                memoryPanel
+            // #324 : brouillons de faits et de checkpoints retirés ; la fiche projet (L2) les remplacera.
+            Text("Les faits du projet seront gérés dans la fiche projet (#324).")
+                .font(.callout).foregroundStyle(.secondary)
+            DisclosureGroup("Vérifier une opération — lecture seule", isExpanded: $pilot.showMemory) {
+                operationCheckPanel
             }
             Divider()
             Text("Conversation temporaire").font(.headline)
@@ -410,9 +406,11 @@ struct ApplePilotView: View {
         }
     }
 
-    private var memoryPanel: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Les faits et leurs sources sont déclarés, non vérifiés. Aucune écriture n’est déclenchée par le modèle.")
+    /// #324 : seule la vérification d'une opération mémoire subsiste ici, en lecture
+    /// seule (liste des intentions, reçu). Aucune écriture de fait ni de checkpoint.
+    private var operationCheckPanel: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Une opération absente ne prouve pas que son exécution est arrêtée. Les éléments listés sont des candidats non vérifiés.")
                 .font(.caption).foregroundStyle(.secondary)
             HStack {
                 Button("Lier au projet choisi") { pilot.bindMemory() }.disabled(!pilot.memoryReady)
@@ -424,111 +422,18 @@ struct ApplePilotView: View {
                 Text(pilot.memoryOperationState).textSelection(.enabled)
                 Text("Projet de l’opération : " + pilot.memoryOperationProject).font(.caption).textSelection(.enabled)
             }
-            if !pilot.draftEditable && pilot.draftProjectID.isEmpty {
-                Text("Choisissez d’abord un projet enregistré pour saisir un brouillon mémoire.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            if pilot.draftEditable && !pilot.checkpointEditable {
-                Text("Choisissez un UUID de travail valide pour préparer un checkpoint ou sélectionner ses faits.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            if !pilot.draftProjectID.isEmpty {
-                Text(pilot.draftProjectID == "unassigned" ? "Brouillon saisi sans projet : copiez-le puis effacez-le avant de choisir un projet." : "Brouillon lié au projet : " + pilot.draftProjectID)
-                    .font(.caption).textSelection(.enabled)
-                if !pilot.draftMatchesProject {
-                    Text("Ce brouillon ne peut pas être enregistré dans le projet sélectionné. Retournez au projet d’origine ou effacez explicitement le brouillon.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                Button("Effacer le brouillon mémoire") { pilot.discardMemoryDraft() }.disabled(pilot.memoryBusy)
-            }
-            if !pilot.checkpointDraftWorkID.isEmpty {
-                Text(pilot.checkpointDraftWorkID == "unassigned" ? "Brouillon de checkpoint saisi sans travail : copiez-le puis effacez-le avant de choisir un travail." : "Brouillon de checkpoint lié au travail : " + pilot.checkpointDraftWorkID)
-                    .font(.caption).textSelection(.enabled)
-                if !pilot.checkpointDraftMatchesWork {
-                    Text("Ce checkpoint ne peut pas être enregistré dans le travail sélectionné. Retournez au travail d’origine ou effacez explicitement le brouillon.")
-                        .font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Button("Lister les intentions") { pilot.loadIntents() }
+                if let offset = pilot.intentsNextOffset { Button("Page suivante") { pilot.loadIntents(offset: offset) } }
+            }.disabled(!pilot.memoryReady || pilot.memoryProject != pilot.projectID)
+            ForEach(pilot.memoryIntents, id: \.operationID) { intent in
+                if let id = intent["operation_id"] as? String {
+                    Button("Candidat non vérifié : " + id) { pilot.memoryInspectOperationID = id }
                 }
             }
-            GroupBox("Faits") {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Button("Charger les faits") { pilot.loadFacts() }
-                        if let offset = pilot.factsNextOffset { Button("Page suivante") { pilot.loadFacts(offset: offset) } }
-                    }.disabled(!pilot.memoryReady || pilot.memoryProject != pilot.projectID)
-                    ForEach(pilot.facts, id: \.selfID) { fact in
-                        if let id = fact["id"] as? String {
-                            HStack {
-                                Toggle("Inclure", isOn: Binding(get: { pilot.selectedFactIDs.contains(id) }, set: { value in
-                                    if value { pilot.selectedFactIDs.insert(id) } else { pilot.selectedFactIDs.remove(id) }
-                                })).disabled(!pilot.checkpointEditable)
-                                Button("Fait \(id) · révision \(fact["revision"] as? Int ?? 0)") { pilot.loadFact(id) }
-                                    .disabled(!pilot.memoryReady)
-                            }
-                        }
-                    }
-                    if !pilot.factDetail.isEmpty {
-                        Text(String(describing: pilot.factDetail)).font(.caption).textSelection(.enabled)
-                    }
-                    TextField("Texte du fait", text: $pilot.factText, axis: .vertical).textFieldStyle(.roundedBorder).disabled(!pilot.draftEditable)
-                    Button("Enregistrer ce fait") { pilot.createFact() }
-                        .disabled(!pilot.memoryReady || pilot.memoryProject != pilot.projectID || pilot.memoryUncertain || pilot.cleanupUnconfirmed || !pilot.draftMatchesProject || !pilot.draftEditable)
-                }
-            }
-            GroupBox("Provenance déclarée du nouvel élément") {
-                VStack {
-                    TextField("Type de source", text: $pilot.sourceKind)
-                    TextField("Référence", text: $pilot.sourceReference)
-                    TextField("Auteur de la déclaration", text: $pilot.sourceProducer)
-                    TextField("Date d’observation", text: $pilot.sourceObservedAt)
-                    TextField("SHA-256 déclaré (facultatif)", text: $pilot.sourceSHA256)
-                }.textFieldStyle(.roundedBorder).disabled(!pilot.draftEditable)
-            }
-            GroupBox("Checkpoint du travail") {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Button("Charger les checkpoints") { pilot.loadMemoryCheckpoints() }
-                        if let offset = pilot.checkpointsNextOffset { Button("Page suivante") { pilot.loadMemoryCheckpoints(offset: offset) } }
-                    }.disabled(!pilot.memoryReady || pilot.memoryProject != pilot.projectID)
-                    ForEach(pilot.checkpoints, id: \.selfID) { checkpoint in
-                        if let id = checkpoint["id"] as? String {
-                            HStack {
-                                Button("Version \(checkpoint["version"] as? Int ?? 0) · \(id)") { pilot.loadCheckpoint(id) }
-                                    .disabled(!pilot.memoryReady)
-                                Button("Choisir pour la session") { pilot.checkpointID = id }
-                                    .disabled(!pilot.canSelect)
-                            }
-                        }
-                    }
-                    if !pilot.checkpointDetail.isEmpty {
-                        Text(String(describing: pilot.checkpointDetail)).font(.caption).textSelection(.enabled)
-                    }
-                    TextField("Dernière version attendue (0 pour la première)", text: $pilot.checkpointVersion).disabled(!pilot.checkpointEditable)
-                    TextField("Décisions, une par ligne", text: $pilot.decisions, axis: .vertical).disabled(!pilot.checkpointEditable)
-                    TextField("Contraintes, une par ligne", text: $pilot.constraints, axis: .vertical).disabled(!pilot.checkpointEditable)
-                    TextField("Effets incertains, un par ligne", text: $pilot.uncertainEffects, axis: .vertical).disabled(!pilot.checkpointEditable)
-                    TextField("Prochaine action", text: $pilot.nextAction, axis: .vertical).disabled(!pilot.checkpointEditable)
-                    Button("Créer ce checkpoint") { pilot.createCheckpoint() }
-                        .disabled(!pilot.memoryReady || pilot.memoryProject != pilot.projectID || pilot.memoryUncertain || pilot.cleanupUnconfirmed || !pilot.draftMatchesProject || !pilot.checkpointDraftMatchesWork || !pilot.draftEditable)
-                }.textFieldStyle(.roundedBorder)
-            }
-            GroupBox("Vérifier une opération") {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Une opération absente ne prouve pas que son exécution est arrêtée. Les éléments listés sont des candidats non vérifiés.")
-                        .font(.caption).foregroundStyle(.secondary)
-                    HStack {
-                        Button("Lister les intentions") { pilot.loadIntents() }
-                        if let offset = pilot.intentsNextOffset { Button("Page suivante") { pilot.loadIntents(offset: offset) } }
-                    }.disabled(!pilot.memoryReady || pilot.memoryProject != pilot.projectID)
-                    ForEach(pilot.memoryIntents, id: \.operationID) { intent in
-                        if let id = intent["operation_id"] as? String {
-                            Button("Candidat non vérifié : " + id) { pilot.memoryInspectOperationID = id }
-                        }
-                    }
-                    TextField("UUID de l’opération", text: $pilot.memoryInspectOperationID).textFieldStyle(.roundedBorder)
-                    Button("Vérifier le reçu") { pilot.inspectOperation() }
-                        .disabled(!pilot.memoryReady || pilot.memoryProject != pilot.projectID)
-                }
-            }
+            TextField("UUID de l’opération", text: $pilot.memoryInspectOperationID).textFieldStyle(.roundedBorder)
+            Button("Vérifier le reçu") { pilot.inspectOperation() }
+                .disabled(!pilot.memoryReady || pilot.memoryProject != pilot.projectID)
         }.padding(.top, 8)
     }
 

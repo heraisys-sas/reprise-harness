@@ -111,52 +111,16 @@ confirme uniquement le protocole Quick Apply : il n’identifie pas la release q
 sert le socket et ne prouve pas que le relais est chargé. Un socket existant
 n’est jamais remplacé ni reconfiguré automatiquement, même s’il répond au greeting.
 
-## Connecteur mémoire séparé
+## Connecteur mémoire séparé — retiré (#324)
 
-`claude-integration-plan` accepte `--memory-access off|read|write`,
-`--memory-project-id UUID` et le choix facultatif `--memory-scope-id UUID`.
-Sans scope ID, le mode projet historique reste inchangé. Avec un scope ID, le
-processus MCP est lié au démarrage à un scope v2 préexistant. La sélection absente préserve le choix installé ;
-pour une installation ancienne, elle reste `off`. La mémoire utilise une seconde
-entrée `mcpServers.reprise-memory`, sans changer les outils ni les droits du
-connecteur `reprise-harness`. Les entrées tierces
-sont conservées ; une entrée `reprise-memory` non gérée ou personnalisée est
-refusée plutôt qu’adoptée ou écrasée.
+Depuis la décision #324 du 30/11/2026, `claude-integration-plan` n'accepte plus `--memory-access`, `--memory-project-id` ni `--memory-scope-id`, et n'écrit plus d'entrée `mcpServers.reprise-memory`.
 
-```sh
-reprise claude-integration-plan --home CLAUDE_HOME --project CLAUDE_WORKSPACE \
-  --memory-access read --memory-project-id REGISTERED_UUID
-```
+Pour une installation antérieure :
+- `claude-integration-inspect` renvoie `memory_connector_legacy`, et `memory_entry_unmanaged` pour une entrée personnalisée ;
+- `claude-integration-verify` refuse l'installation tant que l'entrée ou la sélection mémoire du manifeste subsiste ;
+- le plan suivant porte `retired_memory_connector`. Il retire l'entrée gérée (empreinte `memory_entry_sha256` du manifeste) ainsi que les clés `memory` et `memory_entry_sha256`, puis l'apply publie le résultat avec sauvegarde.
 
-Le projet enregistré doit associer `CLAUDE_WORKSPACE` au harness `claude`, dans le
-même état canonique Reprise que DSH. Le plan et l’application revalident cette
-association en lecture seule. L’UUID ne constitue pas une autorisation ni une
-identité de produit authentifiée. Le manifeste conserve la sélection mémoire et
-l’empreinte propre de l’entrée, toutes deux couvertes par le plan géré et ses
-sauvegardes. La mise à jour utilise la release vérifiée ; le retrait ou `off`
-retire seulement l’entrée possédée et ne supprime pas les faits.
-
-Le plan vérifie aussi en lecture seule que le stockage est déjà v2 et que le scope
-existe. Les scopes projet/travail doivent être liés au même UUID projet que
-`CLAUDE_WORKSPACE` ; un scope user doit être sélectionné explicitement et reste
-attaché au projet hôte, sans authentifier le compte utilisateur. Un scope work
-fixe son UUID travail et refuse les checkpoints d’un autre travail. Aucun scope
-n’est créé ou migré par l’installation. Si une sélection de scope change alors
-que `write` était accordé, `--memory-access write` doit être répété explicitement.
-
-`write` transmet explicitement `--allow-write` au processus MCP ; les demandes de
-capture restent explicites et aucun transcript n’est aspiré. Ce choix persistant
-est un droit du processus configuré, pas une confirmation humaine de chaque fait.
-Les permissions propres à Claude restent à accorder dans son interface.
-Changer la configuration ne révoque pas rétroactivement les arguments d’un
-connecteur déjà chargé : le rechargement doit être coordonné séparément.
-
-`claude-integration-verify` sonde directement le catalogue mémoire sans appel de
-modèle et expose les preuves dans `memory`. Il conserve `client_loaded=unknown`
-et `exchange_confirmed=unknown` : la configuration écrite, son lancement direct,
-le chargement par Claude et une vraie lecture d’un fait sont quatre preuves distinctes.
-Les champs `inspect.memory`, `plan.memory` et `verify.memory` sont les points de
-raccord prévus pour l’interface Reprise, avec le même plan/application gérés.
+Une entrée `reprise-memory` non gérée ou personnalisée reste refusée, jamais supprimée en silence : l'opérateur la retire lui-même. Les entrées tierces sont conservées. Les faits stockés ne sont pas supprimés.
 
 ## Entrées du manifeste : ambiguïté refusée
 

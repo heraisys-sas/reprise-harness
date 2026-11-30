@@ -1,7 +1,9 @@
-"""Managed configs and exact generated MCP commands in isolated local fixtures.
+"""#324 : retrait du connecteur reprise-memory des installations gérées.
 
-The runtime delegates to the test interpreter and Vault is a test executable,
-not Keychain cryptography. No application client, model or live config is used.
+Fixtures locales isolées : le runtime délègue à l'interpréteur de test et Vault
+est un exécutable de test. Une installation antérieure est simulée en écrivant
+exactement l'entrée et le manifeste des versions précédentes. Aucun client,
+modèle ni configuration réelle n'est utilisé.
 """
 import contextlib
 import hashlib
@@ -9,7 +11,6 @@ import io
 import json
 import os
 from pathlib import Path
-import select
 import shlex
 import subprocess
 import sys
@@ -22,7 +23,6 @@ sys.path.insert(0, str(SOURCE))
 import claude_integration as claude
 import harness_integration as dsh
 import memory_integration
-import memory_admin
 import orchestrator_memory
 import package_helpers
 from project_registry import ProjectRegistry
@@ -45,7 +45,7 @@ print(json.dumps(base64.b64encode(data).decode()))
 '''
 
 
-class ManagedMemoryTests(unittest.TestCase):
+class MemoryConnectorRetirementTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
         self.base = Path(self.temp.name).resolve()
@@ -86,39 +86,17 @@ class ManagedMemoryTests(unittest.TestCase):
         _, self.claude_config, self.claude_managed = claude.paths(self.claude_home)
         self.claude_config.parent.mkdir(parents=True)
         self.claude_config.write_text(json.dumps({'mcpServers': {'unrelated': {'command': 'preserve'}}}))
-        self.children = []; self.sequence = 0
-        self.addCleanup(self.close_children)
 
     def git(self, repo, *args):
         subprocess.run(['git', '-C', str(repo), *args], check=True, capture_output=True, timeout=10)
 
     @staticmethod
     def memory_crypt(data, purpose, operation):
-        import hashlib
         if operation == 'seal':
             return b'TEST:' + hashlib.sha256(data).digest() + data
         if operation == 'open' and data.startswith(b'TEST:') and hashlib.sha256(data[37:]).digest() == data[5:37]:
             return data[37:]
         raise ValueError('test vault rejected request')
-
-    def add_scope(self, kind='work'):
-        store = orchestrator_memory.Memory(self.state, crypt=self.memory_crypt)
-        store.migrate_scopes_v2()
-        if kind == 'user':
-            return store.register_scope('user', subject_id='71e3f73b-3fba-46db-b033-3cc30b44e31b')
-        return store.register_scope('work', project_id=self.project_id,
-            work_id='d5856b0a-36b7-4be2-a244-402ca0d27627')
-
-    def with_scope_observation(self):
-        original = memory_admin._observe
-        return patch.object(memory_admin, '_observe', side_effect=lambda state: original(state, crypt=self.memory_crypt))
-
-    def close_children(self):
-        for process in self.children:
-            process.stdin.close()
-            try: process.wait(timeout=5)
-            except subprocess.TimeoutExpired: process.kill(); process.wait(timeout=5)
-            process.stdout.close(); process.stderr.close()
 
     def dsh_plan(self, **kw):
         return dsh.plan(self.root, self.dsh_home, 'desktop', self.repo, **kw)
@@ -126,207 +104,140 @@ class ManagedMemoryTests(unittest.TestCase):
     def claude_plan(self, **kw):
         return claude.plan(self.root, self.claude_home, self.claude_project, **kw)
 
-    def commands(self):
-        _, block = dsh.split_block(self.dsh_config.read_text())
-        entry = next(row['config'] for row in dsh.block_entries(block) if row['id'] == 'reprise-memory')
-        return ({k: entry[k] for k in ('command', 'args')},
-                json.loads(self.claude_config.read_text())['mcpServers']['reprise-memory'])
+    def dsh_manifest_path(self):
+        return dsh.context(self.dsh_home, 'desktop')[2] / 'managed.json'
 
-    def start(self, entry):
-        process = subprocess.Popen([entry['command'], *entry['args']], stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
-        self.children.append(process)
-        return process
+    def simulate_legacy_dsh(self, access='write'):
+        """Réécrit le bloc et le manifeste comme une version antérieure à #324."""
+        dsh.apply(self.root, self.dsh_plan())
+        path = self.dsh_manifest_path()
+        old = json.loads(path.read_text())
+        memory = {'access': access, 'project_id': self.project_id}
+        entries = dsh._bridge_entries(Path(old['release']), old['state'], old['tools'], old['project'], 'desktop',
+            dsh.context(self.dsh_home, 'desktop')[2], old.get('output_resume', False), old.get('output_resume_project'),
+            old.get('desktop_socket'), old.get('bash_sandbox_disabled', False), memory, old.get('chatgpt_state'),
+            dsh_program=old.get('dsh_program'), autoclaw_program=old.get('autoclaw_program'))
+        self.assertIn('reprise-memory', [row['id'] for row in entries])
+        text = self.dsh_config.read_text()
+        _, block = dsh.split_block(text)
+        new_block = dsh.START + '\n- insert: ' + json.dumps(entries, ensure_ascii=False) + '\n' + dsh.END + '\n'
+        self.dsh_config.write_text(text.replace(block, new_block))
+        path.write_text(dsh.encoded(dict(old, memory=memory, block_sha256=dsh.digest(new_block.encode()))))
 
-    def rpc(self, process, method, params=None):
-        self.sequence += 1
-        request = {'jsonrpc': '2.0', 'id': self.sequence, 'method': method}
-        if params is not None: request['params'] = params
-        process.stdin.write(json.dumps(request).encode() + b'\n'); process.stdin.flush()
-        self.assertTrue(select.select([process.stdout], [], [], 10)[0], 'MCP response timeout')
-        response = json.loads(process.stdout.readline())
-        self.assertEqual(response['id'], self.sequence)
-        return response['result']
+    def simulate_legacy_claude(self, access='read'):
+        claude.apply(self.root, self.claude_plan())
+        _, _, managed = claude.paths(self.claude_home)
+        old = json.loads((managed / 'managed.json').read_text())
+        memory = {'access': access, 'project_id': self.project_id}
+        entry = memory_integration.legacy_entry(old['release'], old['state'], memory, 'claude-desktop')
+        value = json.loads(self.claude_config.read_text())
+        value['mcpServers']['reprise-memory'] = entry
+        self.claude_config.write_text(json.dumps(value))
+        (managed / 'managed.json').write_text(claude.encoded(dict(old, memory=memory, memory_entry_sha256=claude.entry_hash(entry))))
 
-    def call(self, process, tool, **arguments):
-        response = self.rpc(process, 'tools/call', {'name': 'reprise_memory_' + tool, 'arguments': arguments})
-        return json.loads(response['content'][0]['text'])
-
-    def install_both(self, access_a='write', access_b='read'):
-        a = self.dsh_plan(memory_access=access_a, memory_project_id=self.project_id)
-        b = self.claude_plan(memory_access=access_b, memory_project_id=self.project_id)
-        before = self.dsh_config.read_bytes(), self.claude_config.read_bytes()
-        # Plan/registry validation must not touch either target config.
-        self.assertEqual((self.dsh_config.read_bytes(), self.claude_config.read_bytes()), before)
+    def test_new_plans_never_propose_memory_connector(self):
+        a, b = self.dsh_plan(), self.claude_plan()
+        for plan in (a, b):
+            self.assertNotIn('memory', plan)
+            self.assertNotIn('retired_memory_connector', plan)
         dsh.apply(self.root, a); claude.apply(self.root, b)
+        self.assertNotIn('reprise-memory', self.dsh_config.read_text())
+        self.assertNotIn('reprise_memory', self.dsh_config.read_text())
+        self.assertNotIn('reprise-memory', json.loads(self.claude_config.read_text())['mcpServers'])
+        skill = (dsh.context(self.dsh_home, 'desktop')[2] / 'skills/reprise-delegation/SKILL.md').read_text()
+        self.assertNotIn('reprise_memory', skill)
+        self.assertFalse((self.root / 'reprise_memory_mcp.py').exists())
+        self.assertFalse((self.root / 'reprise_memory_adapter.py').exists())
+        self.assertIsNone(dsh.inspect(self.dsh_home, 'desktop')['memory_connector_legacy'])
+        self.assertIsNone(claude.inspect(self.root, self.claude_home)['memory_connector_legacy'])
+        # Les options CLI mémoire n'existent plus (argparse refuse).
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                dsh.main(self.root, ['harness-integration-plan', '--home', str(self.dsh_home), '--profile', 'desktop',
+                    '--project', str(self.repo), '--memory-access', 'read'])
+            with self.assertRaises(SystemExit):
+                claude.main(self.root, ['claude-integration-plan', '--home', str(self.claude_home),
+                    '--project', str(self.claude_project), '--memory-access', 'read'])
 
-    def test_exact_generated_commands_exchange_and_project_isolation(self):
-        self.install_both()
-        for evidence in (dsh.verify(self.dsh_home, 'desktop', root=self.root, project=self.repo),
-                         claude.verify(self.root, self.claude_home, project=self.claude_project)):
-            self.assertEqual(evidence['memory']['evidence'], 'direct_probe_tools_schema')
-            self.assertEqual(evidence['memory']['client_loaded'], 'unknown')
-            self.assertEqual(evidence['memory']['exchange_confirmed'], 'unknown')
-        command_a, command_b = self.commands()
-        self.assertIn('--allow-write', command_a['args'])
-        self.assertNotIn('--allow-write', command_b['args'])
-        for command, access in ((command_a, 'write'), (command_b, 'read')):
-            probe = memory_integration.probe(command, {'access': access, 'project_id': self.project_id})
-            self.assertEqual(probe['client_loaded'], 'unknown')
-            self.assertEqual(probe['exchange_confirmed'], 'unknown')
-        a, b = self.start(command_a), self.start(command_b)
-        source = {'kind': 'operator', 'reference': 'explicit-test', 'producer': 'test-user', 'observed_at': '2026-11-04'}
-        operation = '1ca68a04-a77c-4db9-9dfa-dfb5017104e8'
-        capture = dict(operation_id=operation, text='Partage explicite nonce-memoire-42', source=source)
-        result = self.call(a, 'capture', **capture)
-        self.assertEqual(result['effect'], 'recorded')
-        ident = result['result']['id']
-        found = self.call(b, 'search', query='nonce-memoire-42', offset=0)['items'][0]
-        self.assertEqual(found['id'], ident)
-        item = self.call(b, 'get', fact_id=ident)['item']
-        self.assertEqual(item['source'], source)
-        self.assertEqual(item['recorded_by']['harness_id'], 'dsh-desktop')
-        self.assertEqual(self.call(b, 'capture', **capture)['status'], 'permission_denied')
-        other_home = self.base / 'claude-q'; other_home.mkdir()
-        plan = claude.plan(self.root, other_home, self.other, memory_access='read', memory_project_id=self.other_id)
-        claude.apply(self.root, plan)
-        _, path, _ = claude.paths(other_home)
-        q = self.start(json.loads(path.read_text())['mcpServers']['reprise-memory'])
-        self.assertEqual(self.call(q, 'get', fact_id=ident)['status'], 'not_found')
-        self.assertEqual(self.call(q, 'search', query='nonce-memoire-42', offset=0)['items'], [])
-        self.assertEqual(self.call(q, 'get', fact_id=ident, project_id=self.project_id)['status'], 'invalid_request')
-        self.assertEqual(json.loads(self.claude_config.read_text())['mcpServers']['unrelated'], {'command': 'preserve'})
+    def test_existing_installs_report_drift_and_next_plan_removes_entry(self):
+        store = orchestrator_memory.Memory(self.state, crypt=self.memory_crypt)
+        store.create_fact(self.project_id, '1ca68a04-a77c-4db9-9dfa-dfb5017104e8', 'fait conservé',
+            {'kind': 'operator', 'reference': 'r', 'producer': 'p', 'observed_at': '2026-11-30'})
         stored = self.state / 'orchestrator-memory.noindex/memory.enc'
         memory_before = stored.read_bytes()
-        dsh.apply(self.root, self.dsh_plan(memory_access='off'))
-        claude.apply(self.root, self.claude_plan(action='remove'))
+        self.simulate_legacy_dsh('write'); self.simulate_legacy_claude('read')
+        # Dérive visible à l'inspection, refusée par verify, jamais retirée hors plan/apply.
+        self.assertEqual(dsh.inspect(self.dsh_home, 'desktop')['memory_connector_legacy']['previous_access'], 'write')
+        self.assertEqual(claude.inspect(self.root, self.claude_home)['memory_connector_legacy']['previous_access'], 'read')
+        with self.assertRaisesRegex(ValueError, '#324'):
+            dsh.verify(self.dsh_home, 'desktop', root=self.root, project=self.repo)
+        with self.assertRaisesRegex(ValueError, '#324'):
+            claude.verify(self.root, self.claude_home, project=self.claude_project)
+        _, block = dsh.split_block(self.dsh_config.read_text())
+        with self.assertRaisesRegex(ValueError, '#324'):
+            dsh.reconcile_plan(self.root, self.dsh_home, 'desktop', self.repo, self.repo, dsh.digest(block.encode()))
+        self.assertIn('reprise-memory', self.dsh_config.read_text())
+        self.assertIn('reprise-memory', json.loads(self.claude_config.read_text())['mcpServers'])
+        a, b = self.dsh_plan(), self.claude_plan()
+        self.assertEqual(a['retired_memory_connector']['connector'], 'reprise-memory')
+        self.assertEqual(b['retired_memory_connector']['previous_access'], 'read')
+        self.assertTrue(a['changes']); self.assertTrue(b['changes'])
+        dsh.apply(self.root, a); claude.apply(self.root, b)
+        self.assertNotIn('reprise-memory', self.dsh_config.read_text())
+        servers = json.loads(self.claude_config.read_text())['mcpServers']
+        self.assertNotIn('reprise-memory', servers)
+        self.assertEqual(servers['unrelated'], {'command': 'preserve'})
+        for path in (self.dsh_manifest_path(), claude.paths(self.claude_home)[2] / 'managed.json'):
+            manifest = json.loads(path.read_text())
+            self.assertNotIn('memory', manifest); self.assertNotIn('memory_entry_sha256', manifest)
+        dsh.verify(self.dsh_home, 'desktop', root=self.root, project=self.repo)
+        claude.verify(self.root, self.claude_home, project=self.claude_project)
+        # Plans suivants idempotents ; données mémoire intactes.
+        self.assertEqual(self.dsh_plan()['changes'], []); self.assertEqual(self.claude_plan()['changes'], [])
+        self.assertNotIn('retired_memory_connector', self.dsh_plan())
         self.assertEqual(stored.read_bytes(), memory_before)
 
-    def test_managed_work_scope_is_bound_for_both_harnesses(self):
-        scope = self.add_scope()
-        with self.with_scope_observation():
-            output = io.StringIO()
-            with contextlib.redirect_stdout(output):
-                result_code = dsh.main(self.root, ['harness-integration-plan', '--home', str(self.dsh_home),
-                    '--profile', 'desktop', '--project', str(self.repo), '--action', 'install',
-                    '--memory-access', 'read', '--memory-project-id', self.project_id,
-                    '--memory-scope-id', scope])
-            self.assertEqual(result_code, 0)
-            self.assertEqual(json.loads(output.getvalue())['plan']['memory']['scope_id'], scope)
-            output = io.StringIO()
-            with contextlib.redirect_stdout(output):
-                result_code = claude.main(self.root, ['claude-integration-plan', '--home', str(self.claude_home),
-                    '--project', str(self.claude_project), '--memory-access', 'read',
-                    '--memory-project-id', self.project_id, '--memory-scope-id', scope])
-            self.assertEqual(result_code, 0)
-            self.assertEqual(json.loads(output.getvalue())['plan']['memory']['scope_id'], scope)
-            a = self.dsh_plan(memory_access='write', memory_project_id=self.project_id, memory_scope_id=scope)
-            b = self.claude_plan(memory_access='read', memory_project_id=self.project_id, memory_scope_id=scope)
-            dsh.apply(self.root, a); claude.apply(self.root, b)
-            command_a, command_b = self.commands()
-            for command in (command_a, command_b):
-                position = command['args'].index('--scope-id')
-                self.assertEqual(command['args'][position:position + 2], ['--scope-id', scope])
-            self.assertIn('--allow-write', command_a['args'])
-            self.assertNotIn('--allow-write', command_b['args'])
-            writer, reader = self.start(command_a), self.start(command_b)
-            source = {'kind': 'operator', 'reference': 'isolated-scope', 'producer': 'test-user', 'observed_at': '2026-11-06'}
-            result = self.call(writer, 'capture', operation_id='a3d73e8d-42db-4ac9-9a85-605fd50ae90a',
-                text='work-scope-proof', source=source)
-            found = self.call(reader, 'search', query='work-scope-proof', offset=0)['items'][0]
-            item = self.call(reader, 'get', fact_id=result['result']['id'])['item']
-            self.assertEqual(found['id'], result['result']['id'])
-            self.assertEqual(item['scope']['kind'], 'work')
-            self.assertEqual(item['scope']['work_id'], 'd5856b0a-36b7-4be2-a244-402ca0d27627')
-            self.assertEqual(self.call(reader, 'capture', operation_id='a3d73e8d-42db-4ac9-9a85-605fd50ae90a',
-                text='work-scope-proof', source=source)['status'], 'permission_denied')
-            # A changed binding in the current plan is detected before writing.
-            with self.assertRaises(ValueError): self.dsh_plan(memory_access='write', memory_project_id=self.other_id,
-                memory_scope_id=scope)
-
-    def test_scope_change_with_existing_write_requires_explicit_write(self):
-        first = self.add_scope()
-        second = '8c1143de-b8f4-4fd5-b1a4-88edafc159e5'
-        with self.with_scope_observation():
-            self.install_both(access_a='write', access_b='read')
-            # Existing project-mode write grant cannot silently follow a scope change.
-            with self.assertRaisesRegex(ValueError, 'autorisation.*write'):
-                self.dsh_plan(memory_scope_id=first)
-
-    def test_upgrade_downgrade_disable_remove_and_preserve_selection(self):
-        self.install_both()
-        self.assertEqual(self.dsh_plan()['changes'], [])
-        self.assertEqual(self.claude_plan()['changes'], [])
-        # A new release carries identical selections without widening rights.
-        version = self.root / 'VERSION'; version.write_text(version.read_text() + '\nfixture-update\n')
-        path = self.root / 'payload-manifest.json'; payload = json.loads(path.read_text())
-        payload['files']['VERSION'] = hashlib.sha256(version.read_bytes()).hexdigest(); path.write_text(json.dumps(payload))
-        old_commands = self.commands()
-        dsh.apply(self.root, self.dsh_plan()); claude.apply(self.root, self.claude_plan())
-        commands = self.commands()
-        self.assertNotEqual(commands[0]['command'], old_commands[0]['command'])
-        self.assertNotEqual(commands[1]['command'], old_commands[1]['command'])
-        self.assertIn('--allow-write', commands[0]['args'])
-        self.assertNotIn('--allow-write', commands[1]['args'])
-        dsh.apply(self.root, self.dsh_plan(memory_access='read'))
-        self.assertNotIn('--allow-write', self.commands()[0]['args'])
-        dsh.apply(self.root, self.dsh_plan(memory_access='off'))
-        claude.apply(self.root, self.claude_plan(memory_access='off'))
-        self.assertNotIn('reprise-memory', self.dsh_config.read_text())
-        self.assertNotIn('reprise-memory', json.loads(self.claude_config.read_text())['mcpServers'])
+    def test_remove_action_also_drops_legacy_memory_keys(self):
+        self.simulate_legacy_dsh('read'); self.simulate_legacy_claude('write')
         claude.apply(self.root, self.claude_plan(action='remove'))
         dsh.apply(self.root, self.dsh_plan(action='remove'))
-        self.assertEqual(self.dsh_plan()['memory']['access'], 'off')
-        self.assertEqual(self.claude_plan()['memory']['access'], 'off')
+        self.assertNotIn('reprise-memory', self.dsh_config.read_text())
+        self.assertNotIn('reprise-memory', json.loads(self.claude_config.read_text())['mcpServers'])
+        self.assertNotIn('memory', json.loads(self.dsh_manifest_path().read_text()))
+        self.assertNotIn('memory', json.loads((claude.paths(self.claude_home)[2] / 'managed.json').read_text()))
 
-    def test_conflicts_unknown_binding_and_stale_plan_do_not_overwrite(self):
-        before = self.dsh_config.read_bytes(), self.claude_config.read_bytes()
-        with self.assertRaises(ValueError): self.dsh_plan(memory_access='write', memory_project_id=self.other_id)
-        with self.assertRaises(ValueError): self.claude_plan(memory_access='write', memory_project_id=self.other_id)
-        self.assertEqual((self.dsh_config.read_bytes(), self.claude_config.read_bytes()), before)
-        self.install_both()
-        plan = self.claude_plan(memory_access='write')
+    def test_customized_or_unmanaged_entries_are_never_removed_silently(self):
+        value = json.loads(self.claude_config.read_text())
+        value['mcpServers']['reprise-memory'] = {'command': 'foreign'}
+        self.claude_config.write_text(json.dumps(value))
+        before = self.claude_config.read_bytes()
+        with self.assertRaises(ValueError): self.claude_plan()
+        self.assertTrue(claude.inspect(self.root, self.claude_home)['memory_entry_unmanaged'])
+        self.assertEqual(self.claude_config.read_bytes(), before)
+        self.dsh_config.write_text('- insert: [{"id": "reprise-memory", "name": "foreign"}]\n')
+        with self.assertRaises(ValueError): self.dsh_plan()
+        self.assertIn('foreign', self.dsh_config.read_text())
+        # Entrée gérée puis personnalisée : refus, aucun écrasement.
+        self.claude_config.write_text(json.dumps({'mcpServers': {'unrelated': {'command': 'preserve'}}}))
+        self.simulate_legacy_claude('read')
         value = json.loads(self.claude_config.read_text())
         value['mcpServers']['reprise-memory']['args'].append('--foreign')
         self.claude_config.write_text(json.dumps(value))
         changed = self.claude_config.read_bytes()
-        with self.assertRaises(ValueError): claude.apply(self.root, plan)
-        with self.assertRaises(ValueError): self.claude_plan(action='remove')
+        with self.assertRaises(ValueError): self.claude_plan()
         self.assertEqual(self.claude_config.read_bytes(), changed)
-        text = self.dsh_config.read_text().replace('dsh-desktop', 'foreign-owner')
-        self.dsh_config.write_text(text)
-        with self.assertRaises(ValueError): self.dsh_plan()
-        with self.assertRaises(ValueError): self.dsh_plan(action='remove')
-        self.assertEqual(self.dsh_config.read_text(), text)
 
-    def test_unmanaged_connector_collision_is_never_adopted(self):
-        value = json.loads(self.claude_config.read_text())
-        value['mcpServers']['reprise-memory'] = {'command': 'foreign'}
-        self.claude_config.write_text(json.dumps(value))
-        with self.assertRaises(ValueError): self.claude_plan(memory_access='read', memory_project_id=self.project_id)
-        self.dsh_config.write_text('- insert: [{"id": "reprise-memory", "name": "foreign"}]\n')
-        with self.assertRaises(ValueError): self.dsh_plan(memory_access='read', memory_project_id=self.project_id)
-
-    def test_cli_plan_preserves_existing_dsh_permissions_and_exposes_memory(self):
+    def test_cli_plan_preserves_existing_dsh_permissions(self):
         dsh.apply(self.root, self.dsh_plan(output_resume=True, agent_role='coordinator'))
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
             code = dsh.main(self.root, ['harness-integration-plan', '--home', str(self.dsh_home), '--profile', 'desktop',
-                '--project', str(self.repo), '--action', 'install', '--memory-access', 'read',
-                '--memory-project-id', self.project_id])
+                '--project', str(self.repo), '--action', 'install'])
         self.assertEqual(code, 0)
         plan = json.loads(output.getvalue())['plan']
         self.assertTrue(plan['output_resume'])
         self.assertNotIn('codex_workspace_write', plan); self.assertEqual(plan['agent_role'], 'coordinator')
-        self.assertEqual(plan['memory']['access'], 'read')
-        dsh.apply(self.root, plan)
-        self.assertEqual(dsh.inspect(self.dsh_home, 'desktop')['memory']['access'], 'read')
-        output = io.StringIO()
-        with contextlib.redirect_stdout(output):
-            code = claude.main(self.root, ['claude-integration-plan', '--home', str(self.claude_home),
-                '--project', str(self.claude_project), '--memory-access', 'read', '--memory-project-id', self.project_id])
-        self.assertEqual(code, 0)
-        self.assertEqual(json.loads(output.getvalue())['plan']['memory']['access'], 'read')
+        self.assertNotIn('memory', plan)
 
     def test_cli_never_moves_implicit_permissions_to_another_project_and_can_revoke(self):
         self.dsh_config.write_text(harness_fixtures.HarnessIntegrationTests.asi1_profile(None))
