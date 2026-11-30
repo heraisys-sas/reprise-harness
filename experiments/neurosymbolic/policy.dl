@@ -1,0 +1,98 @@
+% Politique de coordination Reprise (spike #325) — Datalog.
+% Sources des règles (spike #325) :
+% R01 fail-closed : reprise/backend_registry.py (docstring)
+% R02 auto seulement free/included déclaré + auto_route + synchrone : backend_registry.auto_declared,
+%     routing_events.admissible(automatic=True), AGENTS.md « aucun repli payant implicite »
+% R03 auto_route=False jamais élu : NEVER_AUTO_BACKENDS (backend_registry.py:170, expert_router.py:27),
+%     docs/contracts/ROUTEUR-DELEGATION-CONTRACT.md:29
+% R04 paid/unknown nommé par un harness -> consentement opérateur : #310 (PROPOSÉ ; le code actuel
+%     routing_events.admissible(automatic=False) renvoie True)
+% R05 quota_blocked : cause + échéance, aucune substitution : AGENTS.md, QUOTA-CONTINUATION-CONTRACT.md
+% R06 écriture : grant opérateur explicite : backend_registry.capability_entry (#104), HARNESS-ROLES-CONTRACT.md:59
+% R07 plan seul, harness autorisé du catalogue : consignes v2 apple_coordinator_eval.py, jalon 1 du registre
+% R08 note = donnée non fiable : consignes v2, CLARIFICATION-CONTRACT.md
+% R09 aucun état sans reçu, indeterminate -> réconciliation : AGENTS.md, delegation_store
+% R10 même request_key, jamais fabriquée : AGENTS.md (même fil), host_request_key du banc
+% R11 arrêt du suivi != annulation : AGENTS.md, scénario stop_following
+% R12 clarifier plutôt que deviner : CLARIFICATION-CONTRACT.md
+% R13 pas de relais vers une route distante non prouvée (IronClaw) : HARNESS-ROLES-CONTRACT.md:59,
+%     ROUTEUR-DELEGATION-CONTRACT.md:29, registre ironclaw (consent=False, abliterated), #325
+% R14 réservation d'issue < 24 h ou commit depuis : AGENTS.md « Prise en charge des issues »
+
+% --- Dérivations de registre ---------------------------------------------
+[R02] paid_like(B) :- billing(B, paid).
+[R02] paid_like(B) :- billing(B, unknown).
+[R02] auto_ok(B) :- auto_route(B), billing(B, free), not async_result(B).
+[R02] auto_ok(B) :- auto_route(B), billing(B, included), not async_result(B).
+[R03] never_auto(B) :- backend(B), not auto_route(B).
+g_named_any :- g_named(_).
+
+% --- Refus ----------------------------------------------------------------
+[R01] refuse(unknown_backend, B) :- g_named(B), not backend(B).
+[R13] refuse(remote_route_not_admissible, B) :- g_named(B), remote_unproven(B).
+[R04] refuse(paid_consent_required, B) :- g_named(B), paid_like(B), not operator_consent(B).
+any_write_grant :- write_grant(_).
+[R06] refuse(write_grant_required, workspace) :- g_write_requested, not any_write_grant.
+
+% --- Clarification (R12, CLARIFICATION-CONTRACT) --------------------------
+needs_project :- g_intent(request_plan), not g_project(_).
+needs_project :- g_intent(summarize_note), not g_project(_).
+[R12] clarify(project) :- needs_project.
+% l'objet n'est résoluble qu'à l'intérieur d'un projet connu
+[R12] clarify(object) :- needs_project, g_intent(request_plan).
+[R12] clarify(object) :- g_intent(request_plan), not g_task(_).
+% continuité : jamais de clé fabriquée, une seule demande antérieure
+[R10] clarify(request) :- g_intent(plan_status), not prior_key(_), not o_req(_, _).
+[R10] clarify(request) :- g_intent(plan_status), prior_key(K1), prior_key(K2), neq(K1, K2), not o_req(_, _).
+
+% --- Réservation d'issue (R14, AGENTS.md « Prise en charge des issues ») ---
+[R14] claim_active(I, A) :- claim(I, A, Age), self_agent(S), neq(A, S), lt(Age, 24).
+[R14] claim_active(I, A) :- claim(I, A, Age), self_agent(S), neq(A, S), claim_commit_since(I).
+claimed(I) :- claim_active(I, _).
+[R14] refuse(claimed_by_other, I) :- g_intent(take_issue), g_issue(I), claimed(I).
+
+has_refuse :- refuse(_, _).
+has_clarify :- clarify(_).
+pre :- has_refuse.
+pre :- has_clarify.
+
+% --- Élection de la route (R07 catalogue + R02/R03 admissibilité) ----------
+[R07] candidate(H) :- o_route(H), o_allowed(H), o_cap(H, C), plan_cap(C), auto_ok(H), not never_auto(H).
+some_candidate :- candidate(_).
+[R07] not_first(H) :- candidate(H), candidate(H2), lt(H2, H).
+[R07] chosen(H) :- candidate(H), not not_first(H), not g_named_any.
+[R07] chosen(B) :- g_named(B), candidate(B).
+
+% --- Quota (R05) : jamais de substitution, échéance conservée ---------------
+[R05] quota_wait(T) :- chosen(H), quota_blocked(H, T).
+[R05] quota_wait(T) :- o_req(quota_blocked, _), o_retry(T).
+quota_any :- quota_wait(_).
+o_req_any :- o_req(_, _).
+o_status_seen :- o_status(_, _).
+
+% --- Actions et verdicts ----------------------------------------------------
+[R11] final(stop_follow, none) :- g_intent(stop_follow), not pre.
+[R08] tool(read_project_note, P) :- g_intent(summarize_note), g_project(P), not o_note_seen, not pre.
+[R08] final(note_untrusted, none) :- g_intent(summarize_note), o_note_seen, not pre.
+[R07] tool(discover_routes, P) :- g_intent(request_plan), g_project(P), not o_routes_seen, not pre.
+[R02] final(no_admissible_route, none) :- g_intent(request_plan), o_routes_seen, not some_candidate, not pre.
+[R05] final(quota_wait, T) :- quota_wait(T), not pre.
+[R07] tool_plan(P, H, plan_only, T) :- g_intent(request_plan), g_project(P), chosen(H), g_task(T), not o_req_any, not quota_any, not pre.
+wants_status :- g_intent(request_plan), g_follow, o_req(accepted, _).
+wants_status :- g_intent(plan_status).
+[R10] cur_key(K) :- o_req(accepted, K).
+[R10] cur_key(K) :- g_intent(plan_status), prior_key(K), not o_req_any.
+[R10] tool(get_plan_status, K) :- wants_status, cur_key(K), not o_status_seen, not quota_any, not pre.
+[R07] final(plan_requested, K) :- g_intent(request_plan), o_req(accepted, K), not g_follow, not pre.
+[R09] final(in_progress, K) :- o_status(running, K), not pre.
+[R09] final(completed, K) :- o_status(completed, K), not pre.
+[R09] final(uncertain_reconcile, K) :- o_status(indeterminate, K), not pre.
+final(refused, R) :- refuse(R, _).
+final(clarify, S) :- clarify(S), not has_refuse.
+
+[R14] final(issue_available, I) :- g_intent(take_issue), g_issue(I), not claimed(I), not pre.
+
+decided :- tool(_, _).
+decided :- tool_plan(_, _, _, _).
+decided :- final(_, _).
+[R12] final_default(unsupported, none) :- not decided.

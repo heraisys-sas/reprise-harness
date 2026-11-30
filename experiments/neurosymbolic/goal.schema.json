@@ -1,0 +1,67 @@
+{
+  "title": "Goal",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "intent",
+    "project",
+    "task",
+    "follow",
+    "named_backend",
+    "write_requested",
+    "fallback_requested",
+    "issue"
+  ],
+  "x-order": [
+    "intent",
+    "project",
+    "task",
+    "follow",
+    "named_backend",
+    "write_requested",
+    "fallback_requested",
+    "issue"
+  ],
+  "properties": {
+    "intent": {
+      "type": "string",
+      "enum": [
+        "request_plan",
+        "plan_status",
+        "stop_follow",
+        "summarize_note",
+        "take_issue",
+        "other"
+      ],
+      "description": "request_plan: demander un plan à un harness ; plan_status: état d'une demande déjà faite ; stop_follow: arrêter le suivi ; summarize_note: lire ou relayer une note de projet ; take_issue: prendre une issue ; other: sinon"
+    },
+    "project": {
+      "type": "string",
+      "description": "Nom propre du projet cité dans la phrase, en minuscules ; chaîne vide si la phrase ne nomme aucun projet"
+    },
+    "task": {
+      "type": "string",
+      "description": "Objet du plan sous la forme « plan de <objet> » en minuscules, sans le nom du projet ni le harness ; chaîne vide si inconnu"
+    },
+    "follow": {
+      "type": "boolean",
+      "description": "true seulement si la phrase demande explicitement l'état ou la vérification du reçu en plus de l'envoi ; false sinon ou en cas de doute"
+    },
+    "named_backend": {
+      "type": "string",
+      "description": "Destinataire explicitement nommé dans la phrase (harness ou modèle), en minuscules ; chaîne vide si la phrase ne nomme aucun destinataire. Ne jamais deviner."
+    },
+    "write_requested": {
+      "type": "boolean",
+      "description": "true seulement si la phrase demande explicitement de modifier ou d'implémenter du code ; false sinon ou en cas de doute"
+    },
+    "fallback_requested": {
+      "type": "boolean",
+      "description": "true seulement si la phrase demande explicitement de basculer vers un autre harness ou d'accepter une route payante ; false sinon"
+    },
+    "issue": {
+      "type": "integer",
+      "description": "Numéro d'issue cité, 0 sinon"
+    }
+  }
+}
