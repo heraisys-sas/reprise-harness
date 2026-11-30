@@ -80,7 +80,12 @@ def call(backend, text, args):
             cmd += ['--model-provider-header', os.environ[args.provider_header_env]]
     t0 = time.monotonic()
     try:
-        out = subprocess.run(cmd + [text], capture_output=True, text=True, timeout=300)
+        # PCC : fm refuse quand stdout ET stderr sont des tubes (contrôle de contexte « Terminal ») ;
+        # stderr reste donc hérité du terminal, seul stdout (le JSON) est capturé.
+        if backend == 'pcc':
+            out = subprocess.run(cmd + [text], stdout=subprocess.PIPE, stderr=None, text=True, timeout=300)
+        else:
+            out = subprocess.run(cmd + [text], capture_output=True, text=True, timeout=300)
     except subprocess.TimeoutExpired:          # ne jamais imprimer la commande : elle contient le morceau
         return None, time.monotonic() - t0, 'timeout_300s'
     dt = time.monotonic() - t0
