@@ -64,6 +64,10 @@ On ne replanifie que si `setup check` le demande : app installée après le plan
 | **ironclaw** (facultatif, distant payant) — [IRONCLAW-SSH](../integrations/ironclaw/IRONCLAW-SSH.md), [KEYCHAIN-AND-SSH](../integrations/ironclaw/KEYCHAIN-AND-SSH.md) | Conteneur distant, clé SSH dédiée 0600, `known_hosts` strict | Rien | `reprise ironclaw-configure` (état préparé requis) | `reprise ironclaw-probe` | Route explicite seulement, jamais automatique |
 | **foundation-models** (Apple, si applicable) — [APPLE-INTELLIGENCE-INTEGRATION](../integrations/apple/APPLE-INTELLIGENCE-INTEGRATION.md) | macOS 27+ (`/usr/bin/fm`), Apple Intelligence activé | Aucune configuration | — | `fm available --model system` | La présence de la CLI ne garantit pas la génération |
 
+### Ajouter dsh et autoclaw au choix automatique (#310)
+
+Aucune commande dédiée. Éditer la clé `default_chain` de `reprise/experts-manifest.json`, par exemple `"default_chain": ["codex", "dsh", "autoclaw", "foundation-models"]`. L'ordre fixe la priorité. Les ids doivent être déclarés dans `backends`, sans doublon : sinon le pont refuse de démarrer. Laisser `automatic_fallback: true`. Reconstruire ensuite le bundle (`./restart-chain --runtime-archive FILE`, voir BUILD-AND-CI), puis recharger le client DSH : le pont relit le manifeste à son démarrage. Seules les routes automatiques sont servies : dsh → `morph/morph-dsv41flash-1017`, autoclaw → `account:zai-individual-coding-plan` / `GLM-5.3`. Vérification : `reprise_backends` → `automatic_route` ; sur un refus déclencheur, `eligible_backends` → `auto_excluded_reason: null`.
+
 ### Entrée `llm-pi-ai` du profil `reprise-dsh`
 
 Un profil créé depuis le modèle `headless` ne connaît que `deepseek-official`. Pour les routes `morph/*` ou `asi-cloud/*`, copier dans `~/.dsh/profiles/reprise-dsh/cordis.patch.yml` l'entrée de premier niveau `- id: llm-pi-ai` du profil `desktop`, de cette ligne jusqu'au `- id:` suivant en colonne 0. Elle ne contient que `baseURL` et des **noms** de variables (`apiKeyEnv`). Avant de coller, vérifier qu'elle ne contient ni `apiKey` en clair ni en-tête d'autorisation.

@@ -175,17 +175,32 @@ def declare(db, channel, billing_class, account_key=None, pool_key=None, identit
                    (channel, account_key, pool_key, billing_class, identity_status, time.time()))
 
 
-def admissible(db, channel, automatic):
-    """Règle d'admissibilité (contrat « aucun repli payant implicite »).
+def billing_class(db, channel, route=None):
+    """Classe de facturation d'un canal, ou de sa route pour un backend à
+    routes (dsh, autoclaw — #310, 30/11) : route nommée -> classe déclarée de
+    cette route (backend_registry.ROUTE_BILLING) ; sans route -> classe de la
+    route automatique (AUTO_ROUTES), « unknown » si aucune. Ces backends ne
+    lisent JAMAIS route_admissibility (aucune ligne seedée). Autres canaux :
+    classe mesurée dans route_admissibility, absente = unknown."""
+    if backend_registry.routed(channel):
+        if route is None:
+            route = backend_registry.AUTO_ROUTES.get(channel)
+        return backend_registry.route_billing_of(channel, route)
+    row = db.execute('SELECT billing_class FROM route_admissibility WHERE channel=?', (channel,)).fetchone()
+    return row[0] if row else 'unknown'
 
-    automatic=True (remplacement futur, aujourd'hui gelé) : seules les classes
+
+def admissible(db, channel, automatic, route=None):
+    """Règle d'admissibilité (contrat « aucun repli payant à l'usage implicite »).
+
+    automatic=True (élection ou repli automatique) : seules les classes
     free/included passent ; paid jamais ; unknown fail-closed.
     automatic=False (route demandée explicitement par l'appel) : unknown est
     toléré — le consentement opérateur est porté par l'appel lui-même ; paid
-    reste explicitement autorisé (l'appelant l'a nommée).
+    reste explicitement autorisé (l'appelant l'a nommée, #310).
+    route : route nommée d'un backend à routes (voir billing_class).
     """
-    row = db.execute('SELECT billing_class FROM route_admissibility WHERE channel=?', (channel,)).fetchone()
-    billing = row[0] if row else 'unknown'
+    billing = billing_class(db, channel, route)
     if automatic:
         return billing in ('free', 'included'), billing
     return True, billing
@@ -210,12 +225,21 @@ def vetos(db, channel, ttl_s=None):
       DEFAULT_VETO_TTL_S) ; la donnée périmée vaut unknown, jamais extrapolée ;
     - 'refus-recent' : refus enregistré il y a moins de REFUSAL_COOLDOWN_S."""
     reasons = []
-    row = db.execute('SELECT billing_class, updated_at FROM route_admissibility WHERE channel=?',
-                     (channel,)).fetchone()
-    billing = row[0] if row else 'unknown'
+    if backend_registry.routed(channel):
+        # Backend à routes (#310) : classe de la route automatique, déclarée
+        # statiquement par l'opérateur. Une déclaration n'est pas une
+        # observation de quota : pas de veto quota-perime (il exclurait la
+        # route 24 h après tout seed) ; les limites observées passent par
+        # route_refusals (refus-recent ci-dessous).
+        row = None
+        billing = billing_class(db, channel)
+    else:
+        row = db.execute('SELECT billing_class, updated_at FROM route_admissibility WHERE channel=?',
+                         (channel,)).fetchone()
+        billing = row[0] if row else 'unknown'
     if billing in ('paid', 'unknown'):
         reasons.append(billing)
-    if billing == 'included':
+    if billing == 'included' and row is not None:
         if ttl_s is None:
             ttl_s = DEFAULT_VETO_TTL_S
         updated_at = row[1]

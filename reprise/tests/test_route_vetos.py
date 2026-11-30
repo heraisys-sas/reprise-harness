@@ -398,8 +398,8 @@ class RoutesGratuitesTests(DatabaseTestCase):
         # quota-perime → la classe rapide retombe sur chatgpt (gratuit, sans
         # prix corroboré requis) ; foundation-models garde la priorité tant
         # qu'il précède chatgpt dans l'ordre des canaux fourni (ordre du
-        # manifeste). Chemin historique (task_class=None) inchangé : chatgpt,
-        # sans prix corroboré, n'y est jamais élu.
+        # manifeste). Chemin task_class=None : depuis #310, chatgpt (free) y est
+        # servi sans prix corroboré.
         db = self.memory_db()
         routing_events.seed_local(db)
         routing_events.declare(db, 'codex', 'included')
@@ -412,8 +412,8 @@ class RoutesGratuitesTests(DatabaseTestCase):
         self.assertEqual(external_rankings.route_choice(
             db, ['codex', 'chatgpt'], automatic=True, task_class='rapide'),
             'chatgpt')
-        self.assertIsNone(external_rankings.route_choice(
-            db, ['chatgpt'], automatic=True))
+        self.assertEqual(external_rankings.route_choice(
+            db, ['chatgpt'], automatic=True), 'chatgpt')
 
 
 if __name__ == '__main__':

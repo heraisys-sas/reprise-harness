@@ -52,6 +52,7 @@ import subprocess
 import tempfile
 import time
 
+import backend_registry
 import claude_expert
 
 DEFAULT_PROGRAM = '/Applications/AutoClaw2.app'
@@ -398,7 +399,10 @@ def review(program, root, question, *, route, home, state, thread_id=None, paths
     if thread_id is not None and (not isinstance(thread_id, str) or not SESSION_PATTERN.fullmatch(thread_id)):
         raise ValueError('Invalid AutoClaw session identity')
     result = {'status': 'needs_review', 'backend': 'autoclaw', 'resumable': False, 'project_root': str(root),
-              'route': {'provider': provider, 'model': model}, 'billing': 'unknown', 'billing_class': 'unknown',
+              'route': {'provider': provider, 'model': model},
+              # #310 : classe déclarée de la route (source unique backend_registry.ROUTE_BILLING).
+              'billing': backend_registry.route_billing('autoclaw', provider, model),
+              'billing_class': backend_registry.route_billing('autoclaw', provider, model),
               'quota_remaining': None, 'automatic_fallback': False, 'permission_mode': 'plan',
               'disallowed_tools': list(DISALLOWED_TOOLS),
               'web_tools': 'enabled (WebSearch/WebFetch are read-only in plan mode; not disabled by Reprise)',

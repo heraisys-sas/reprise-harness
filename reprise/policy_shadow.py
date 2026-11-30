@@ -67,12 +67,14 @@ def run(facts, *, program=None, extra_rules=(), max_seconds=None):
     return prog, db, prov, verdict_from(db, prov)
 
 
-def dynamic_facts(requested, mode, *, db=None, chain=None, configured=None, disabled=(), flags=(), now=None):
-    """Faits propres à une décision (rejouables) : requête, mesures, manifeste, drapeaux."""
+def dynamic_facts(requested, mode, *, db=None, chain=None, configured=None, disabled=(), flags=(), now=None,
+                  routes=None):
+    """Faits propres à une décision (rejouables) : requête, mesures, manifeste, drapeaux.
+    routes : {backend: route nommée} pour un backend à routes (#310)."""
     names = sorted(set(requested) | set(chain or ()))
     facts = policy_facts.request_facts(requested, mode, chain=chain, configured=configured, flags=flags)
     facts += [('manifest_disabled', name) for name in sorted(set(disabled))]
-    facts += policy_facts.route_facts(db, names, now=now)
+    facts += policy_facts.route_facts(db, names, now=now, routes=routes)
     return facts
 
 
@@ -204,7 +206,7 @@ def read_journal(state_dir, since=None):
 # --------------------------------------------------------------------------
 
 def observe(point, *, state_dir, db_path, mode, requested, actual, chain=None, configured=None,
-            disabled=(), now=None, environ=None):
+            disabled=(), now=None, environ=None, routes=None):
     """Compare le moteur à la décision réelle et journalise. Ne lève jamais, retourne None."""
     try:
         if not enabled(environ) or state_dir is None:
@@ -215,7 +217,7 @@ def observe(point, *, state_dir, db_path, mode, requested, actual, chain=None, c
         db = policy_facts.connect_ro(db_path)
         try:
             facts = dynamic_facts(requested, mode, db=db, chain=chain, configured=configured,
-                                  disabled=disabled, flags=flags, now=now)
+                                  disabled=disabled, flags=flags, now=now, routes=routes)
         finally:
             if db is not None:
                 db.close()
@@ -242,7 +244,7 @@ def observe(point, *, state_dir, db_path, mode, requested, actual, chain=None, c
     return None
 
 
-def observe_bridge(bridge, point, mode, requested, actual, *, chain=None, configured=None):
+def observe_bridge(bridge, point, mode, requested, actual, *, chain=None, configured=None, routes=None):
     """Adaptateur pour ExpertBridge : chemins dérivés à l'appel (jamais à l'import)."""
     try:
         db_path = getattr(bridge, 'db_path', None)
@@ -253,7 +255,8 @@ def observe_bridge(bridge, point, mode, requested, actual, *, chain=None, config
                     if isinstance(entry, dict) and entry.get('enabled', True) is False]
         observe(point, state_dir=Path(db_path).parent, db_path=db_path, mode=mode,
                 requested=list(requested), actual=dict(actual), chain=list(chain) if chain else None,
-                configured=sorted(configured) if configured is not None else None, disabled=disabled)
+                configured=sorted(configured) if configured is not None else None, disabled=disabled,
+                routes=dict(routes) if routes else None)
     except Exception:  # noqa: BLE001
         pass
     return None

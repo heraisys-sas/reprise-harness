@@ -242,10 +242,17 @@ class ExternalRankingsTests(DatabaseTestCase):
         self.assertEqual(external_rankings.route_choice(
             db, ['codex', 'claude-api'], automatic=True), 'codex')
 
-    def test_route_choice_none_without_data(self):
+    def test_route_choice_without_price_serves_plan_route_only(self):
+        # #310 (arbitrage 30/11) : une route free/included est servie sans prix
+        # corroboré ; paid/unknown jamais ; les classes explicites gardent
+        # leurs exigences de mesure ; un candidat au prix corroboré est préféré.
         db = self.memory_db()
         routing_events.declare(db, 'codex', 'included')
-        self.assertIsNone(external_rankings.route_choice(db, ['codex'], automatic=True))
+        self.assertEqual(external_rankings.route_choice(db, ['codex'], automatic=True), 'codex')
+        self.assertIsNone(external_rankings.route_choice(db, ['codex'], automatic=True, task_class='exigeant'))
+        routing_events.declare(db, 'claude-code', 'paid')
+        self.assertIsNone(external_rankings.route_choice(db, ['claude-code', 'ironclaw'], automatic=True))
+        self.assertIsNone(external_rankings.route_choice(db, ['claude-code'], automatic=False))
 
     def test_stale_and_refresh_failure_keeps_cache(self):
         db = self.memory_db()

@@ -32,7 +32,9 @@ class ChatgptBridgeTests(RequestCalls, unittest.TestCase):
         self.assertFalse(entry['configured'])
 
     def test_delegate_chatgpt_without_socket_returns_engine_unavailable(self):
-        payload = self.call('reprise_delegate', {'question': 'Revue', 'kind': 'review', 'backend': 'chatgpt'})
+        # #310 : sans prix exigé, foundation-models (free) serait servi en repli ; neutralisé.
+        with mock.patch('apple_expert.configured', return_value=False):
+            payload = self.call('reprise_delegate', {'question': 'Revue', 'kind': 'review', 'backend': 'chatgpt'})
         self.assertEqual(payload['status'], 'engine_unavailable')
         self.assertEqual(payload['reason'], '--chatgpt-state non configuré')
 
@@ -170,8 +172,9 @@ class ChatgptProjectionTests(unittest.TestCase):
         bridge = Bridge(self.root, {}, self.root / 'expert',
                         desktop_state=self.root / 'desktop')
         self.addCleanup(bridge.close)
-        result = bridge.call('reprise_delegate', {'question': 'Revue', 'kind': 'expertise',
-                                                  'backend': 'chatgpt', 'request_key': 'denied'})
+        with mock.patch('apple_expert.configured', return_value=False):  # #310 : aucun repli
+            result = bridge.call('reprise_delegate', {'question': 'Revue', 'kind': 'expertise',
+                                                      'backend': 'chatgpt', 'request_key': 'denied'})
         self.assertEqual(result['status'], 'engine_unavailable')
         self.assertIsNone(bridge.db.execute(
             'SELECT id FROM routing_events ORDER BY id DESC LIMIT 1').fetchone())

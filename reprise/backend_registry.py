@@ -47,9 +47,13 @@ BILLING_CLASSES = ('free', 'included', 'paid', 'unknown')
 #   'abliterated' = LLM sans refus d'alignement) ; exposé par reprise_backends,
 #   reprise_experts_list et eligible_backends pour qu'un appel explicite soit
 #   conscient (décision opérateur 29/11 pour ironclaw).
+# - light : modèle local ou léger (capacité non comparable, ex. AFM à 8k de
+#   contexte) ; jamais servi par une substitution SANS prix corroboré (#310,
+#   arbitrage coordinateur 30/11 : pas de dégradation silencieuse vers un
+#   modèle plus léger). La default_chain configurée par l'opérateur l'admet.
 SAFETY_PROFILES = ('standard', 'abliterated')
 FIELDS = ('billing', 'modes', 'workspace_write_default', 'write_capable', 'consent',
-          'memory_snapshot', 'handler', 'session', 'auto_route', 'async_result', 'safety')
+          'memory_snapshot', 'handler', 'session', 'auto_route', 'async_result', 'safety', 'light')
 
 BACKENDS = {
     # Modèle local Apple (AFM) : gratuit par construction, expertise seule au
@@ -58,7 +62,7 @@ BACKENDS = {
         'billing': 'free', 'modes': ('expertise',), 'workspace_write_default': False,
         'write_capable': False, 'consent': True, 'memory_snapshot': True,
         'handler': True, 'session': 'push_only', 'auto_route': True, 'async_result': False,
-        'safety': 'standard',
+        'safety': 'standard', 'light': True,
     },
     # codex : facturation unknown par défaut (jamais free par défaut) ;
     # implementation reste déclarée car le mode est prévu par le contrat,
@@ -68,7 +72,7 @@ BACKENDS = {
         'workspace_write_default': False, 'write_capable': True, 'consent': True,
         'memory_snapshot': False, 'handler': True, 'session': 'stdio_thread',
         'auto_route': True, 'async_result': False,
-        'safety': 'standard',
+        'safety': 'standard', 'light': False,
     },
     # ironclaw : runtime distant PAYANT (#292 : corrige l'ancienne déclaration
     # « free » qui contredisait expert_router et reprise_backends « Remote
@@ -78,7 +82,7 @@ BACKENDS = {
         'billing': 'paid', 'modes': ('expertise',), 'workspace_write_default': False,
         'write_capable': False, 'consent': False, 'memory_snapshot': False,
         'handler': True, 'session': 'push_only', 'auto_route': False, 'async_result': False,
-        'safety': 'abliterated',
+        'safety': 'abliterated', 'light': False,
     },
     # Canaux de chat connus du routage local (commentaire du 25/11/2026,
     # Olivier : chatgpt reste ouvert et gratuit même quand la jauge codex est
@@ -89,19 +93,19 @@ BACKENDS = {
         'write_capable': True, 'consent': False, 'memory_snapshot': False,
         'handler': True, 'session': 'window_continuation', 'auto_route': True,
         'async_result': False,
-        'safety': 'standard',
+        'safety': 'standard', 'light': False,
     },
     'asi1': {
         'billing': 'free', 'modes': ('expertise',), 'workspace_write_default': False,
         'write_capable': False, 'consent': False, 'memory_snapshot': False,
         'handler': False, 'session': None, 'auto_route': True, 'async_result': False,
-        'safety': 'standard',
+        'safety': 'standard', 'light': False,
     },
     'asi1-mini': {
         'billing': 'free', 'modes': ('expertise',), 'workspace_write_default': False,
         'write_capable': False, 'consent': False, 'memory_snapshot': False,
         'handler': False, 'session': None, 'auto_route': True, 'async_result': False,
-        'safety': 'standard',
+        'safety': 'standard', 'light': False,
     },
     # claude-code : abonnement Claude, crédits payants à désactiver par
     # l'opérateur (porte billing_unverified) : facturation non déclarée.
@@ -111,7 +115,7 @@ BACKENDS = {
         'billing': 'unknown', 'modes': ('expertise', 'implementation'), 'workspace_write_default': False,
         'write_capable': True, 'consent': False, 'memory_snapshot': False,
         'handler': True, 'session': 'stdio_thread', 'auto_route': True, 'async_result': False,
-        'safety': 'standard',
+        'safety': 'standard', 'light': False,
     },
     # claude-desktop : inclus dans l'abonnement Claude (déclaration opérateur
     # #292) ; retour asynchrone (admission Quick Apply puis submit_result).
@@ -120,7 +124,7 @@ BACKENDS = {
         'write_capable': True, 'consent': False, 'memory_snapshot': False,
         'handler': True, 'session': 'durable_taskstore', 'auto_route': True,
         'async_result': True,
-        'safety': 'standard',
+        'safety': 'standard', 'light': False,
     },
     # metaai : session Meta AI gratuite (déclaration opérateur #292) ; retour
     # asynchrone par pont fichiers (admission puis wait_result).
@@ -129,27 +133,28 @@ BACKENDS = {
         'write_capable': True, 'consent': False, 'memory_snapshot': False,
         'handler': True, 'session': 'durable_taskstore', 'auto_route': True,
         'async_result': True,
-        'safety': 'standard',
+        'safety': 'standard', 'light': False,
     },
     # dsh : DeepSeek Harness en destination (#320, sens Reprise → DSH, CLI
-    # headless). Route provider/model nommée à chaque appel ; facturation de la
-    # route inconnue (traitée comme payante, admise seulement nommée) ; appel
-    # explicite uniquement, jamais élu ni substitué ; lecture seule à ce lot.
+    # headless). Backend À ROUTES : la facturation se lit par route
+    # (ROUTE_BILLING) ; billing='unknown' ici = aucune classe au niveau du
+    # backend. Élection automatique (#310, 30/11) seulement via sa route
+    # automatique déclarée (AUTO_ROUTES) si elle est free/included ; lecture seule.
     'dsh': {
         'billing': 'unknown', 'modes': ('expertise',), 'workspace_write_default': False,
         'write_capable': False, 'consent': False, 'memory_snapshot': False,
-        'handler': True, 'session': 'stdio_thread', 'auto_route': False, 'async_result': False,
-        'safety': 'standard',
+        'handler': True, 'session': 'stdio_thread', 'auto_route': True, 'async_result': False,
+        'safety': 'standard', 'light': False,
     },
     # autoclaw : AutoClaw v2 en destination (#321, zcode headless, application
-    # fermée). Route provider/model nommée à chaque appel ; facturation de la
-    # route inconnue (admise seulement nommée) ; appel explicite uniquement,
-    # jamais élu ni substitué ; lecture seule (--mode plan, outils d'écriture retirés).
+    # fermée). Backend À ROUTES, comme dsh (facturation par route, élection
+    # automatique via AUTO_ROUTES seulement) ; lecture seule (--mode plan,
+    # outils d'écriture retirés).
     'autoclaw': {
         'billing': 'unknown', 'modes': ('expertise',), 'workspace_write_default': False,
         'write_capable': False, 'consent': False, 'memory_snapshot': False,
-        'handler': True, 'session': 'stdio_thread', 'auto_route': False, 'async_result': False,
-        'safety': 'standard',
+        'handler': True, 'session': 'stdio_thread', 'auto_route': True, 'async_result': False,
+        'safety': 'standard', 'light': False,
     },
 }
 
@@ -166,8 +171,107 @@ HANDLER_BACKENDS = tuple(name for name, item in BACKENDS.items() if item['handle
 # Capacité d'écriture déclarée (expert_mcp.WORKSPACE_WRITE_BACKENDS).
 WRITE_CAPABLE_BACKENDS = frozenset(name for name, item in BACKENDS.items()
                                    if item['write_capable'])
-# Jamais élus automatiquement (expert_router.NEVER_AUTO_BACKENDS).
+# Jamais élus automatiquement (expert_router.NEVER_AUTO_BACKENDS) : ironclaw
+# seul depuis la décision opérateur du 30/11 (#310).
 NEVER_AUTO_BACKENDS = tuple(name for name, item in BACKENDS.items() if not item['auto_route'])
+
+# --- Facturation PAR ROUTE (décision opérateur 30/11/2026, #310) ------------
+# Source unique pour les backends à routes (dsh, autoclaw) : reçus
+# (dsh_expert, autoclaw_expert), admissibilité (routing_events.admissible,
+# vetos), routeur (expert_router, external_rankings) et moteur de politique
+# (policy_facts). Une route absente de cette table vaut « unknown » :
+# jamais élue automatiquement, admise seulement nommée (#310, fail-closed).
+# Entrées : (backend, provider, model, classe, motif) ; model None = tout
+# modèle de ce provider. Correspondance EXACTE (aucun préfixe, aucune
+# casse ignorée) ; une entrée à modèle exact prime sur l'entrée provider.
+ROUTED_BACKENDS = ('dsh', 'autoclaw')
+ROUTE_BILLING = (
+    # dsh · Morph (api.morphllm.com, ex. morph-dsv41flash-1017,
+    # morph-glm53-744b) : plan à coût fixe déclaré par l'opérateur.
+    ('dsh', 'morph', None, 'included', 'opérateur 30/11 (#310) : dsh · Morph = included'),
+    # dsh · MiMo : seul le Token Plan (provider xiaomi-token-plan-ams) est un
+    # plan ; le provider « xiaomi » (MiMo API, clé MIMO_API_KEY) est une API
+    # distincte (CACHE-POLICY : comptes API et Token Plan séparés) — non
+    # déclaré, donc unknown (fail-closed) tant que l'opérateur ne le classe pas.
+    ('dsh', 'xiaomi-token-plan-ams', None, 'included', 'opérateur 30/11 (#310) : dsh · Mimo (Token Plan) = included'),
+    # dsh · ASI1 servi par ASI:Cloud (CUDOS) : gratuit (opérateur 30/11 :
+    # « ASI1 est gratuit sur cudos »). Modèles EXACTS asi1 et asi1-mini (seuls
+    # modèles ASI1 déclarés dans DSH_ROUTES et le profil) ; les autres modèles
+    # hébergés sur asi-cloud (openai/gpt-oss-20b, deepseek/…) restent unknown.
+    ('dsh', 'asi-cloud', 'asi1', 'free', 'opérateur 30/11 : ASI1 gratuit sur CUDOS (asi-cloud/asi1)'),
+    ('dsh', 'asi-cloud', 'asi1-mini', 'free', 'opérateur 30/11 : ASI1 gratuit sur CUDOS (asi-cloud/asi1-mini)'),
+    # dsh · DeepSeek officiel : payant à l'usage, jamais automatique.
+    ('dsh', 'deepseek-official', None, 'paid', 'opérateur 30/11 (#310) : dsh · DeepSeek officiel = paid'),
+    # autoclaw · Z.ai Coding Plan individuel. Les autres plans du builtin
+    # (team, start, offpeak, highspeed, bigmodel-*) restent unknown.
+    ('autoclaw', 'account:zai-individual-coding-plan', None, 'included',
+     'opérateur 30/11 (#310) : autoclaw · Z.ai Coding Plan = included'),
+)
+# Route automatique d'un backend à routes : la seule route qu'un choix ou un
+# repli automatique peut servir (jamais d'effort : Morph Flash refuse
+# reasoning_effort, #81). Éligible seulement si sa classe (ROUTE_BILLING) est
+# free/included ; sinon le backend n'est pas éligible en automatique.
+# autoclaw : le builtin zcode ne déclare pas de modèle par défaut ; GLM-5.3 est
+# le premier modèle du provider dans le builtin 2.5.3 (déclaration Reprise,
+# contrôlée au tour par autoclaw_expert.check_route).
+AUTO_ROUTES = {
+    'dsh': {'provider': 'morph', 'model': 'morph-dsv41flash-1017'},
+    'autoclaw': {'provider': 'account:zai-individual-coding-plan', 'model': 'GLM-5.3'},
+}
+
+
+def _check_route_tables():
+    for backend, provider, model, cls, reason in ROUTE_BILLING:
+        if backend not in ROUTED_BACKENDS or cls not in BILLING_CLASSES or not provider or not reason:
+            raise ValueError('Invalid ROUTE_BILLING entry')
+    if set(AUTO_ROUTES) - set(ROUTED_BACKENDS):
+        raise ValueError('AUTO_ROUTES only for routed backends')
+
+
+def routed(backend):
+    """True pour un backend dont la facturation se lit par route (dsh, autoclaw)."""
+    return backend in ROUTED_BACKENDS
+
+
+def route_id(route):
+    """Identifiant stable « provider/model » d'une route (faits, journaux)."""
+    return '%s/%s' % (route['provider'], route['model'])
+
+
+def route_billing(backend, provider, model=None):
+    """Classe de facturation déclarée d'une route ; « unknown » si non déclarée."""
+    exact = [item for item in ROUTE_BILLING
+             if item[0] == backend and item[1] == provider and item[2] is not None and item[2] == model]
+    if exact:
+        return exact[0][3]
+    wide = [item for item in ROUTE_BILLING if item[0] == backend and item[1] == provider and item[2] is None]
+    return wide[0][3] if wide else 'unknown'
+
+
+def route_billing_of(backend, route):
+    """route_billing pour un dict {provider, model[, effort]} (None -> unknown)."""
+    if not isinstance(route, dict):
+        return 'unknown'
+    return route_billing(backend, route.get('provider'), route.get('model'))
+
+
+def route_billing_table(backend):
+    """Déclarations par route d'un backend, pour reprise_backends (lecture)."""
+    return [{'provider': provider, 'model': model, 'billing': cls}
+            for name, provider, model, cls, _ in ROUTE_BILLING if name == backend]
+
+
+def auto_route(backend):
+    """Route automatique ÉLIGIBLE d'un backend à routes (copie, sans effort),
+    ou None : backend non routé, aucune route déclarée, ou classe hors
+    free/included. Un backend à routes sans route automatique éligible n'est
+    jamais élu automatiquement."""
+    route = AUTO_ROUTES.get(backend)
+    if not routed(backend) or not route:
+        return None
+    if route_billing_of(backend, route) not in ('free', 'included'):
+        return None
+    return {'provider': route['provider'], 'model': route['model']}
 # Retour asynchrone : signalés dans eligible_backends, jamais dispatchés en auto.
 ASYNC_RESULT_BACKENDS = tuple(name for name, item in BACKENDS.items() if item['async_result'])
 
@@ -212,11 +316,22 @@ def handler(backend):
 
 def auto_declared(backend):
     """Éligibilité DÉCLARÉE au routage automatique : facturation free/included
-    déclarée, auto_route et retour synchrone. Ne remplace pas l'admissibilité
-    mesurée (routing_events) : c'est une condition nécessaire, jamais suffisante."""
+    déclarée (celle de la route automatique pour un backend à routes),
+    auto_route et retour synchrone. Ne remplace pas l'admissibilité mesurée
+    (routing_events) : c'est une condition nécessaire, jamais suffisante."""
     item = entry(backend)
-    return bool(item and item['auto_route'] and not item['async_result']
-                and item['billing'] in ('free', 'included'))
+    if not item or not item['auto_route'] or item['async_result']:
+        return False
+    if routed(backend):
+        return auto_route(backend) is not None
+    return item['billing'] in ('free', 'included')
+
+
+def light(backend):
+    """True pour un backend local ou léger déclaré (foundation-models) ; un
+    backend inconnu est traité comme léger (fail-closed)."""
+    item = entry(backend)
+    return bool(item['light']) if item else True
 
 
 def consent_backends():
@@ -249,3 +364,6 @@ def capability_entry(backend, *, workspace_write_authorized=False):
         raise ValueError('Workspace write requires an implementation-capable backend')
     return {'id': backend, 'configured': True, 'modes': list(item['modes']),
             'workspace_write_authorized': bool(workspace_write_authorized)}
+
+
+_check_route_tables()

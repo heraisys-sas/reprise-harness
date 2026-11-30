@@ -285,10 +285,11 @@ def _bridge_entries(release, state, tools, project, profile, managed, output_res
                          str(gh_integration.token_path(Path(state).absolute().parent, CLAUDE_WORKER_ACTOR))])
     if dsh_program:
         # #320 : route Reprise → DSH (sens inverse de cette intégration) ;
-        # appel explicite uniquement, profil headless dédié préparé par l'opérateur.
+        # élu en automatique seulement via sa route automatique (#310), profil
+        # headless dédié préparé par l'opérateur.
         args.extend(['--dsh-program', str(dsh_program)])
     if autoclaw_program:
-        # #321 : route Reprise → AutoClaw v2 ; appel explicite uniquement, home
+        # #321 : route Reprise → AutoClaw v2 (auto via sa route automatique, #310) ; home
         # zcode propre à Reprise (connexion faite une fois par l'opérateur).
         args.extend(['--autoclaw-program', str(autoclaw_program)])
     args.extend(['--state', state, '--tools', ','.join(tools)])

@@ -21,6 +21,20 @@ from test_codex_expert import ID
 # simulent le catalogue live avec une lineup locale équivalente.
 CODEX_TEST_MODELS = ('gpt-6.2-sol', 'gpt-6.1-sol', 'gpt-6-luna', 'gpt-6-astra', 'gpt-5.6-terra')
 
+_APPLE = patch('apple_expert.configured', return_value=False)
+
+
+def setUpModule():
+    # #310 : un repli free/included est servi sans prix corroboré ; sur ce Mac,
+    # foundation-models (free) serait élu et appellerait fm réel. Les tests de
+    # ce module portent sur les refus du pont, pas sur le repli local.
+    _APPLE.start()
+
+
+def tearDownModule():
+    _APPLE.stop()
+
+
 class RequestCalls:
     def call(self, name, args):
         if name not in ('reprise_backends', 'reprise_health', 'reprise_resume', 'reprise_history', 'reprise_requests'):

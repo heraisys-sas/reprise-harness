@@ -86,7 +86,7 @@ class Review(FakeAutoClaw):
         self.assertEqual(result['response'], 'Réponse AutoClaw.')
         self.assertEqual(result['usage'], {'inputTokens': 10, 'outputTokens': 5})
         self.assertEqual(result['route'], ROUTE)
-        self.assertEqual(result['billing'], 'unknown')
+        self.assertEqual(result['billing'], 'included')  # #310 : Z.ai Coding Plan individuel
         self.assertIs(result['effective_model_verified'], False)
         self.assertIs(result['automatic_fallback'], False)
         self.assertRegex(result['config_digest'], '^[0-9a-f]{64}$')
@@ -336,7 +336,8 @@ class BridgeRoute(FakeAutoClaw):
     def test_backends_listing_and_unconfigured(self):
         rows = {row['id']: row for row in self.bridge.call('reprise_backends', {})['backends']}
         self.assertTrue(rows['autoclaw']['configured'])
-        self.assertIs(rows['autoclaw']['auto_route'], False)
+        self.assertIs(rows['autoclaw']['auto_route'], True)  # #310 : élu route par route
+        self.assertEqual(rows['autoclaw']['automatic_route'], ROUTE)
         self.assertEqual(rows['autoclaw']['writes'], False)
         listed = {row['id']: row for row in self.bridge.call('reprise_experts_list', {})['backends']}
         self.assertTrue(listed['autoclaw']['measured_available'])
@@ -345,11 +346,12 @@ class BridgeRoute(FakeAutoClaw):
         rows = {row['id']: row for row in bare.call('reprise_backends', {})['backends']}
         self.assertFalse(rows['autoclaw']['configured'])
         self.assertIn('--autoclaw-program', rows['autoclaw']['reason'])
-        result = bare.call('reprise_delegate', {'request_key': str(uuid.uuid4()), 'kind': 'expertise',
-                                                'backend': 'autoclaw', 'question': 'q', 'autoclaw_route': ROUTE})
+        with patch('apple_expert.configured', return_value=False):  # aucun candidat de repli
+            result = bare.call('reprise_delegate', {'request_key': str(uuid.uuid4()), 'kind': 'expertise',
+                                                    'backend': 'autoclaw', 'question': 'q', 'autoclaw_route': ROUTE})
         self.assertEqual(result['status'], 'engine_unavailable')
 
-    def test_failure_never_substituted(self):
+    def test_failure_without_candidate_not_substituted(self):
         self.behave(mode='exit1', error='boom')
         bridge = Bridge(str(self.root), {}, Path(self.temp.name) / 'state-fallback', autoclaw_program=str(self.app),
                         autoclaw_home=str(self.home), automatic_fallback_enabled=True)
@@ -375,13 +377,39 @@ class BridgeRoute(FakeAutoClaw):
         with self.assertRaises(expert_mcp.BudgetNotSupported):
             self.call('reprise_delegate', base | {'inactivity_seconds': 10})
 
-    def test_router_lists_but_never_elects(self):
+    def test_router_elects_only_the_included_auto_route(self):
+        # #310 (30/11) : autoclaw élu via sa route automatique included
+        # (Z.ai Coding Plan individuel / GLM-5.3), présente dans le builtin.
+        import backend_registry
         import expert_router
         rows = {row['backend']: row for row in expert_router.eligible_backends(self.bridge, 'codex')}
-        self.assertIn('autoclaw', rows)
-        self.assertEqual(rows['autoclaw']['auto_excluded_reason'], 'veto:never_auto', rows['autoclaw'])
-        self.assertNotEqual(expert_router.substitute_for_target(self.bridge, 'codex'), 'autoclaw')
-        self.assertNotIn('autoclaw', [expert_router.chain_candidates(self.bridge, ['autoclaw', 'codex'])])
+        self.assertEqual((rows['autoclaw']['billing'], rows['autoclaw']['auto_route']), ('included', ROUTE))
+        # #310 : route included servie sans prix externe corroboré, en cible
+        # explicite comme par la chaîne par défaut.
+        self.assertIsNone(rows['autoclaw']['auto_excluded_reason'], rows['autoclaw'])
+        with patch('apple_expert.configured', return_value=False):  # foundation-models précède autoclaw
+            self.assertEqual(expert_router.substitute_for_target(self.bridge, 'codex'), 'autoclaw')
+        self.assertEqual(expert_router.chain_candidates(self.bridge, ['autoclaw', 'codex']), 'autoclaw')
+        # Route automatique non déclarée (unknown) ou absente du builtin : jamais élue.
+        for route, reason in (({'provider': 'account:zai-team-coding-plan', 'model': 'GLM-5.3'}, 'billing_unknown'),):
+            with patch.dict(backend_registry.AUTO_ROUTES, {'autoclaw': route}):
+                self.assertIsNone(expert_router.chain_candidates(self.bridge, ['autoclaw']))
+                row = next(r for r in expert_router.eligible_backends(self.bridge, 'codex') if r['backend'] == 'autoclaw')
+                self.assertEqual(row['auto_excluded_reason'], reason)
+        with patch.dict(backend_registry.AUTO_ROUTES, {'autoclaw': {'provider': 'account:zai-individual-coding-plan',
+                                                                     'model': 'GLM-OFF'}}):
+            self.assertIsNone(expert_router.chain_candidates(self.bridge, ['autoclaw']))
+            row = next(r for r in expert_router.eligible_backends(self.bridge, 'codex') if r['backend'] == 'autoclaw')
+            self.assertEqual(row['auto_excluded_reason'], 'auto_route_unavailable')
+
+    def test_named_route_billing_in_receipt(self):
+        result = self.call('reprise_delegate', {'kind': 'expertise', 'backend': 'autoclaw', 'question': 'q',
+                                                'autoclaw_route': ROUTE})
+        self.assertEqual((result['billing'], result['billing_class']), ('included', 'included'))
+        result = self.call('reprise_delegate', {'kind': 'expertise', 'backend': 'autoclaw', 'question': 'q',
+                                                'autoclaw_route': {'provider': 'account:zai-individual-coding-plan',
+                                                                   'model': 'GLM-5.3-Flash'}})
+        self.assertEqual(result['billing'], 'included')
 
     def test_tool_schema_exposes_backend_and_route(self):
         tools = {tool['name']: tool for tool in self.bridge.dispatch({'method': 'tools/list'})['tools']}

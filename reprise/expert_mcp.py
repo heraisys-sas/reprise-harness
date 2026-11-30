@@ -199,7 +199,8 @@ def workspace_writes(backend):
 
 RETURN_MODES = {'type': 'string', 'enum': ['full', 'receipt'], 'default': 'full'}
 DSH_ROUTE_SCHEMA = {'type': 'object', 'additionalProperties': False, 'required': ['provider', 'model'],
-                    'description': 'backend dsh only (#320): explicit DeepSeek Harness route; no default route, no fallback. '
+                    'description': 'backend dsh only (#320): explicit DeepSeek Harness route, required on explicit calls; billing class '
+                                   'per route (#310). A failed named route is never swapped for another dsh route. '
                                    'effort only when the route declares it (Morph Flash refuses it).',
                     'properties': {'provider': {'type': 'string', 'minLength': 1, 'maxLength': 128},
                                    'model': {'type': 'string', 'minLength': 1, 'maxLength': 128},
@@ -209,7 +210,8 @@ DSH_ROUTE_SCHEMA = {'type': 'object', 'additionalProperties': False, 'required':
 AUTOCLAW_ROUTE_SCHEMA = {'type': 'object', 'additionalProperties': False, 'required': ['provider', 'model'],
                          'description': 'backend autoclaw only (#321): explicit zcode provider/model from the AutoClaw2 '
                                         'builtin catalogue (e.g. account:zai-individual-coding-plan / GLM-5.3); '
-                                        'no default route, *_auto refused, no fallback.',
+                                        'required on explicit calls, *_auto refused; billing class per route (#310); '
+                                        'a failed named route is never swapped for another autoclaw route.',
                          'properties': {'provider': {'type': 'string', 'minLength': 1, 'maxLength': 128},
                                         'model': {'type': 'string', 'minLength': 1, 'maxLength': 128}}}
 # Catalogue de modèles Codex dynamique (#242, #253) : préférences ordonnées
@@ -1241,14 +1243,11 @@ class Bridge:
         # substituée : un écrivain ne se remplace pas par un autre en silence.
         if mode == 'implementation':
             return result
-        # #320 : une route DSH est nommée (provider/model) ; la remplacer par un
-        # autre backend serait un changement de route implicite — jamais.
-        if failed == 'dsh':
-            return result
-        # #321 : une route AutoClaw est nommée (provider/model) ; la remplacer
-        # serait un changement de route implicite — jamais.
-        if failed == 'autoclaw':
-            return result
+        # #310 (30/11) : une route dsh/autoclaw nommée défaillante peut être
+        # substituée, comme tout backend, mais seulement par une route
+        # automatique admissible (free/included) d'un AUTRE backend (la cible
+        # défaillante est exclue : jamais une autre route du même backend) ; la
+        # route nommée et la route servie sont portées par le reçu.
         if explicit:
             served = expert_router.substitute_for_target(self, failed)
         else:
@@ -1260,6 +1259,19 @@ class Bridge:
         # Le modèle demandé appartient au catalogue de la cible défaillante :
         # retiré sans condition (un élu codex refuserait un modèle claude-code).
         dispatch_args.pop('model', None)
+        # #310 : les routes nommées appartiennent à la cible défaillante ; un
+        # backend à routes élu reçoit SA route automatique, sans effort (Morph
+        # Flash refuse reasoning_effort, #81).
+        requested_detail = self._route_detail(failed, args)
+        dispatch_args.pop('dsh_route', None)
+        dispatch_args.pop('autoclaw_route', None)
+        served_detail = None
+        if backend_registry.routed(served):
+            route = expert_router.auto_route_ready(self, served)
+            if not route:
+                return result
+            dispatch_args['dsh_route' if served == 'dsh' else 'autoclaw_route'] = dict(route)
+            served_detail = self._route_detail(served, dispatch_args)
         # Budgets non admis par le servi (#298) : le délai demandé à la cible
         # ne doit pas rendre la substitution impossible (BudgetNotSupported).
         admitted = BACKEND_BUDGETS.get(served, ())
@@ -1280,8 +1292,25 @@ class Bridge:
         expert_router.trace_substitution(
             self, name, failed, served, level=args.get('level'),
             request_key=key or args.get('request_key'), thread_id=args.get('thread_id'),
-            reason=f'automatic fallback: {failed} refused ({result.get("status")})')
-        return expert_router.annotate(served_result, failed, served)
+            reason=f'automatic fallback: {failed} refused ({result.get("status")})',
+            requested_route=requested_detail, served_route=served_detail)
+        import external_rankings
+        import routing_events
+        return expert_router.annotate(
+            served_result, failed, served, requested_detail, served_detail,
+            reason='refusal:%s' % result.get('status'),
+            served_billing=routing_events.billing_class(self.db, served, served_detail),
+            price_basis='corroborated' if external_rankings.route_metrics(self.db, served)['price_per_mtok'] is not None
+            else 'none')
+
+    @staticmethod
+    def _route_detail(backend, args):
+        """Route nommée d'un backend à routes (provider, model, classe déclarée), ou None."""
+        route = (args or {}).get('dsh_route' if backend == 'dsh' else 'autoclaw_route')
+        if not backend_registry.routed(backend) or not isinstance(route, dict):
+            return None
+        return {'provider': route.get('provider'), 'model': route.get('model'),
+                'billing': backend_registry.route_billing_of(backend, route)}
 
     def call(self, name, args):
         if name not in self.allowed_tools:
@@ -1741,11 +1770,14 @@ class Bridge:
                  'context': 'Tâche asynchrone par pont fichiers (dossier partagé, plus de WebDAV depuis le 24/11 — issue #277) ; pas de session suiveuse (reprise_followup refusé). Réponse finale lue via wait_result.'},
                 {'id': 'dsh', 'configured': bool(self.dsh_program), 'models': [],
                  'profile': self.dsh_profile,
-                 'route_required': 'dsh_route {provider, model[, effort]} named on every call; no default route',
+                 'route_required': 'dsh_route {provider, model[, effort]} named on every explicit call; '
+                                   'automatic election serves only automatic_route (#310)',
+                 'automatic_route': backend_registry.auto_route('dsh'),
+                 'route_billing': backend_registry.route_billing_table('dsh'),
                  'declared_effort_routes': sorted('%s/%s' % key for key, value in dsh_expert.DSH_ROUTES.items()
                                                   if value['efforts']),
-                 'billing': 'unknown (route billing class unknown; admitted only when named)',
-                 'quota_remaining': None, 'auto_route': False, 'safety': backend_registry.safety('dsh'),
+                 'billing': 'per route (route_billing; undeclared route = unknown, admitted only when named)',
+                 'quota_remaining': None, 'auto_route': True, 'safety': backend_registry.safety('dsh'),
                  'kinds': list(MODES), 'levels': ['standard', 'deep'], 'modes': ['expertise'],
                  'writes': workspace_writes('dsh'),
                  'context': 'DeepSeek Harness headless CLI, read-only permission preset and approval never; '
@@ -1754,9 +1786,12 @@ class Bridge:
                    {} if self.dsh_program else {'reason': 'Lanceur dsh non configuré (--dsh-program).'}),
                 {'id': 'autoclaw', 'configured': bool(self.autoclaw_program), 'models': [],
                  'program': self.autoclaw_program, 'home': self.autoclaw_home,
-                 'route_required': 'autoclaw_route {provider, model} named on every call; no default route; *_auto refused',
-                 'billing': 'unknown (route billing class unknown; admitted only when named)',
-                 'quota_remaining': None, 'auto_route': False, 'safety': backend_registry.safety('autoclaw'),
+                 'route_required': 'autoclaw_route {provider, model} named on every explicit call; *_auto refused; '
+                                   'automatic election serves only automatic_route (#310)',
+                 'automatic_route': backend_registry.auto_route('autoclaw'),
+                 'route_billing': backend_registry.route_billing_table('autoclaw'),
+                 'billing': 'per route (route_billing; undeclared route = unknown, admitted only when named)',
+                 'quota_remaining': None, 'auto_route': True, 'safety': backend_registry.safety('autoclaw'),
                  'kinds': list(MODES), 'levels': ['standard', 'deep'], 'modes': ['expertise'],
                  'writes': workspace_writes('autoclaw'),
                  'pinned_version': {'app': autoclaw_expert.PINNED_APP_VERSION, 'zcode': autoclaw_expert.PINNED_ZCODE_VERSION},
@@ -2052,7 +2087,9 @@ class Bridge:
         # porté par l'appel). admissible(automatic=False) est appelée ici ;
         # la substitution automatique éventuelle est résolue APRÈS le tour
         # réel, dans call(), via expert_router (jamais en preflight).
-        allowed, billing = routing_events.admissible(self.db, backend, automatic=False)
+        # #310 : backend à routes (dsh, autoclaw) = classe de la ROUTE nommée.
+        named_route = routing if backend_registry.routed(backend) and routing else None
+        allowed, billing = routing_events.admissible(self.db, backend, automatic=False, route=named_route)
         if not preflight:
             # #325 : mode ombre — le moteur de politique observe la décision déjà
             # prise ; il ne la modifie jamais et ne lève jamais (try/except total).
@@ -2062,7 +2099,8 @@ class Bridge:
                 # qu'attempt_substitution) ; sinon défaut du pont (mode default).
                 named = isinstance(args, dict) and args.get('backend') is not None
                 policy_shadow.observe_bridge(self, 'explicit_admission', 'explicit' if named else 'default',
-                                             [backend], {'allowed': bool(allowed), 'billing': billing})
+                                             [backend], {'allowed': bool(allowed), 'billing': billing},
+                                             routes={backend: named_route} if named_route else None)
             except Exception:
                 pass
         if not allowed:

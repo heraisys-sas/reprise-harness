@@ -4,6 +4,7 @@ import tempfile
 import unittest
 import uuid
 from pathlib import Path
+from unittest import mock
 sys.path.insert(0, str(Path(__file__).parents[1]))
 from expert_mcp import Bridge
 from metaai_taskstore import TaskStore
@@ -23,6 +24,10 @@ class MetaaiBridgeTests(RequestCalls, unittest.TestCase):
         self.bridge = Bridge(self.temp.name, {}, Path(self.temp.name)/'state')
         self.bridge.program = 'codex'
         self.addCleanup(self.bridge.close)
+        # #310 : un repli free sans prix (foundation-models) appellerait fm réel.
+        apple = mock.patch('apple_expert.configured', return_value=False)
+        apple.start()
+        self.addCleanup(apple.stop)
 
     def values(self, enabled=True):
         root = Path(self.temp.name)
@@ -191,6 +196,10 @@ class MetaaiBridgeTests(RequestCalls, unittest.TestCase):
                              metaai_values=values)
         self.bridge.program = 'codex'
         self.addCleanup(self.bridge.close)
+        # #310 : un repli free sans prix (foundation-models) appellerait fm réel.
+        apple = mock.patch('apple_expert.configured', return_value=False)
+        apple.start()
+        self.addCleanup(apple.stop)
 
     def test_bridge_init_accepts_bridge_root_only_config(self):
         # La connexion Reprise écrite par metaai-install.py porte bridge_root

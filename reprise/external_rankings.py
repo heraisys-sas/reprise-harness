@@ -480,7 +480,8 @@ def route_metrics(db, channel):
 def route_choice(db, channels, automatic=True, task_class=None):
     """Choix ENTRE routes déjà admissibles uniquement. Pré-filtre par
     routing_events.admissible ; automatic=True ne peut retourner qu'une route
-    free/included. Retourne None si aucune route admissible ou mesurable.
+    free/included. Retourne None si aucune route admissible, ou (hors chemin
+    automatique sans classe de tâche, #310) aucune route mesurable.
 
     task_class (lot ①) :
     - None : comportement historique exact (moins cher parmi les survivants).
@@ -532,5 +533,18 @@ def route_choice(db, channels, automatic=True, task_class=None):
             continue
         scored.append((ch, m))
     if not scored:
+        if automatic and task_class is None:
+            # #310 (arbitrage coordinateur 30/11) : une route free/included
+            # (plan à coût fixe) n'a pas besoin d'un prix pour être servie en
+            # substitution. Sans aucun candidat au prix corroboré, le premier
+            # admissible (free/included, ordre des candidats) est retenu. Le
+            # prix absent ne vaut toujours pas zéro : un candidat au prix
+            # corroboré reste préféré ; les classes explicites (exigeant,
+            # interactif) gardent leurs exigences de mesure. Capacité
+            # comparable seulement (arbitrage 30/11) : un backend léger ou
+            # local (registre, light : foundation-models) n'est jamais servi
+            # sans prix — pas de dégradation silencieuse.
+            plans = [ch for ch in admissible if not backend_registry.light(ch)]
+            return plans[0] if plans else None
         return None
     return min(scored, key=lambda item: item[1]['price_per_mtok'])[0]

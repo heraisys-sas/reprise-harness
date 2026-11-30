@@ -16,6 +16,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
+import backend_registry
 import dsh_expert
 import expert_mcp
 from expert_mcp import Bridge, ThreadNotOwned
@@ -143,7 +144,7 @@ class Review(Fixture):
         self.assertEqual(len(result['response']), 7 + 9000)  # final.text intégral
         self.assertEqual(result['usage'], {'inputTokens': 15, 'outputTokens': 5, 'reasoningTokens': 2,
                                            'steps_with_usage': 2})
-        self.assertEqual((result['route'], result['billing'], result['quota_remaining']), (FLASH, 'unknown', None))
+        self.assertEqual((result['route'], result['billing'], result['quota_remaining']), (FLASH, 'included', None))
         self.assertIs(result['effective_model_verified'], False)
         overlay = next((self.state / 'dsh-overlays').glob('route-*.yml'))
         self.assertEqual(hashlib.sha256(overlay.read_bytes()).hexdigest(), result['overlay_digest'])
@@ -266,10 +267,12 @@ class BridgeRoute(Fixture):
     def test_unconfigured_and_never_substituted(self):
         bare = Bridge(self.project, {}, Path(self.temp.name) / 'state-bare')
         self.addCleanup(bare.close)
-        result = self.delegate(bare, 'k-30', dsh_route=FLASH)
+        with patch('apple_expert.configured', return_value=False):  # aucun candidat de repli
+            result = self.delegate(bare, 'k-30', dsh_route=FLASH)
         self.assertEqual(result['status'], 'engine_unavailable')
         bridge = self.bridge(automatic_fallback_enabled=True)
-        with patch.object(expert_mcp, 'review') as codex, patch.object(expert_mcp, 'claude_review') as claude:
+        with patch.object(expert_mcp, 'review') as codex, patch.object(expert_mcp, 'claude_review') as claude, \
+                patch('apple_expert.configured', return_value=False):
             result = self.delegate(bridge, 'k-31', dsh_route=FLASH)
             self.profile('reprise-dsh', ['@deepseek-ai/dsh-base'])
             refused = self.delegate(bridge, 'k-32', dsh_route=FLASH)
@@ -279,41 +282,136 @@ class BridgeRoute(Fixture):
         self.assertEqual(refused['status'], 'engine_unavailable')
         self.assertNotIn('served_route', refused)
 
-    def test_never_a_fallback_target(self):
-        # Arbitrage 3 : aucun repli vers DSH, même déclaré free et le moins cher.
+    def _priced_bridge(self, channel_model):
+        """Pont avec codex en quota_blocked et un prix corroboré pour channel_model."""
         import external_rankings
         import routing_events
         bridge = self.bridge(automatic_fallback_enabled=True)
         bridge.program = 'codex'
         routing_events.declare(bridge.db, 'codex', 'included')
-        routing_events.declare(bridge.db, 'dsh', 'free')
-        for source in ('artificial-analysis', 'openrouter'):
-            external_rankings.ingest(bridge.db, source, [{'model': 'dsh-model', 'metric': 'price_per_mtok',
-                                                          'value': 0.001}], url='')
-        bridge.db.execute('INSERT OR IGNORE INTO external_model_map VALUES (?,?)', ('dsh-model', 'dsh'))
+        for model, channel in channel_model:
+            for source in ('artificial-analysis', 'openrouter'):
+                external_rankings.ingest(bridge.db, source, [{'model': model, 'metric': 'price_per_mtok',
+                                                              'value': 0.001}], url='')
+            bridge.db.execute('INSERT OR IGNORE INTO external_model_map VALUES (?,?)', (model, channel))
         bridge.db.commit()
         bridge._codex_catalog_cache = {'models': [{'model': 'gpt-6.1-sol', 'displayName': 'gpt-6.1-sol',
                                                    'supportedReasoningEfforts': ['medium']}],
                                        'source': 'live', 'updated_at': '2026-11-30T00:00:00+00:00', 'error': None}
         bridge._codex_catalog_time = time.monotonic()
+        return bridge
+
+    def overlay(self, call):
+        argv = call['argv']
+        return Path(argv[argv.index('--patch') + 1]).read_text()
+
+    def test_included_auto_route_elected_without_effort(self):
+        # #310 (30/11) : dsh élu route par route ; la route automatique
+        # (morph/morph-dsv41flash-1017, included) est injectée SANS effort (#81).
+        bridge = self._priced_bridge([('dsh-model', 'dsh')])
+        bridge.default_chain = ['dsh']
         with patch.object(expert_mcp, 'review', return_value={'status': 'quota_blocked', 'reason': 'quota'}), \
              patch('apple_expert.configured', return_value=False):
-            explicit = bridge.call('reprise_delegate', {'question': 'Q', 'kind': 'expertise',
+            explicit = bridge.call('reprise_delegate', {'question': 'Q', 'kind': 'expertise', 'level': 'deep',
                                                         'request_key': 'k-40', 'backend': 'codex'})
             chained = bridge.call('reprise_delegate', {'question': 'Q', 'kind': 'expertise', 'request_key': 'k-41'})
+        self.assertEqual(len(self.calls()), 2)
+        for result, call in zip((explicit, chained), self.calls()):
+            self.assertEqual(result['status'], 'finished', result)
+            self.assertEqual((result['requested_route'], result['served_route']), ('codex', 'dsh'))
+            self.assertEqual(result['served_route_detail'],
+                             {'provider': 'morph', 'model': 'morph-dsv41flash-1017', 'billing': 'included'})
+            self.assertEqual((result['route'], result['billing']), (FLASH, 'included'))
+            text = self.overlay(call)
+            self.assertIn('"morph-dsv41flash-1017"', text)
+            self.assertNotIn('reasoningEffort', text)
+        import expert_router
+        row = next(r for r in expert_router.eligible_backends(bridge, 'codex') if r['backend'] == 'dsh')
+        self.assertEqual((row['billing'], row['auto_excluded_reason'], row['auto_route']), ('included', None, FLASH))
+
+    def test_codex_refusal_never_served_by_light_backend_without_price(self):
+        # Arbitrage coordinateur 30/11 (#310) : sans prix corroboré, seule une
+        # route free/included de capacité comparable est servie ; jamais
+        # foundation-models (léger, local), même configuré.
+        import routing_events
+        bridge = self._priced_bridge([])
+        routing_events.declare(bridge.db, 'foundation-models', 'free')
+        bridge.db.commit()
+        args = {'question': 'Q', 'kind': 'expertise', 'backend': 'codex'}
+        with patch.object(expert_mcp, 'review', return_value={'status': 'quota_blocked', 'reason': 'quota'}), \
+             patch('apple_expert.configured', return_value=True), \
+             patch('apple_expert.review', side_effect=AssertionError('AFM jamais servi')) as afm:
+            served = bridge.call('reprise_delegate', dict(args, request_key='k-l1'))
+            self.assertEqual((served['requested_route'], served['served_route']), ('codex', 'dsh'))
+            self.assertEqual((served['substitution_reason'], served['served_billing'], served['price_basis']),
+                             ('refusal:quota_blocked', 'included', 'none'))
+            # Sans route comparable (dsh non configuré) : refus d'origine et
+            # liste des routes éligibles, rien n'est lancé.
+            bridge.dsh_program = None
+            refused = bridge.call('reprise_delegate', dict(args, request_key='k-l2'))
+        afm.assert_not_called()
+        self.assertEqual(refused['status'], 'quota_blocked')
+        self.assertNotIn('served_route', refused)
+        rows = {r['backend']: r for r in refused['eligible_backends']}
+        self.assertEqual(rows['foundation-models']['auto_excluded_reason'], 'light_without_price')
+        self.assertEqual(len(self.calls()), 1)  # seul le tour dsh servi
+
+    def test_paid_or_unknown_auto_route_never_elected(self):
+        bridge = self._priced_bridge([('dsh-model', 'dsh')])
+        bridge.default_chain = ['dsh']
+        for route, reason in (({'provider': 'deepseek-official', 'model': 'deepseek-v4-pro'}, 'veto:paid'),
+                              ({'provider': 'xiaomi', 'model': 'mimo-v2.6-pro'}, 'billing_unknown')):
+            with self.subTest(route=route), patch.dict(backend_registry.AUTO_ROUTES, {'dsh': route}), \
+                    patch.object(expert_mcp, 'review', return_value={'status': 'quota_blocked', 'reason': 'quota'}), \
+                    patch('apple_expert.configured', return_value=False):
+                for key, extra in (('a', {'backend': 'codex'}), ('b', {})):
+                    result = bridge.call('reprise_delegate', {'question': 'Q', 'kind': 'expertise',
+                                                              'request_key': 'k-p-%s-%s' % (route['provider'], key),
+                                                              **extra})
+                    self.assertEqual(result['status'], 'quota_blocked')
+                    self.assertNotIn('served_route', result)
+                    row = next(r for r in result['eligible_backends'] if r['backend'] == 'dsh')
+                    self.assertEqual(row['auto_excluded_reason'], reason)
+                    self.assertIsNone(row['auto_route'])
         self.assertEqual(self.calls(), [])
-        for result in (explicit, chained):
-            self.assertEqual(result['status'], 'quota_blocked')
-            self.assertNotIn('served_route', result)
-            row = next(r for r in result['eligible_backends'] if r['backend'] == 'dsh')
-            self.assertEqual(row['auto_excluded_reason'], 'veto:never_auto')
+
+    def test_named_paid_route_admitted_with_paid_billing(self):
+        # #310 : une route nommée est admise quelle que soit sa classe ; la
+        # classe est dans le reçu.
+        bridge = self.bridge()
+        for route, billing in (({'provider': 'deepseek-official', 'model': 'deepseek-v4-pro'}, 'paid'),
+                               ({'provider': 'xiaomi', 'model': 'mimo-v2.6-pro'}, 'unknown'),
+                               ({'provider': 'xiaomi-token-plan-ams', 'model': 'mimo-v2.6-pro'}, 'included'),
+                               ({'provider': 'morph', 'model': 'morph-glm53-744b'}, 'included')):
+            result = self.delegate(bridge, 'k-paid-' + route['provider'], dsh_route=route)
+            self.assertEqual(result['status'], 'finished', result)
+            self.assertEqual((result['billing'], result['billing_class'], result['automatic_fallback']),
+                             (billing, billing, False))
+
+    def test_failed_named_route_substituted_only_by_other_backend_and_said(self):
+        # La cible dsh défaillante n'est jamais remplacée par une autre route
+        # dsh ; un autre backend admissible la sert, reçu explicite.
+        bridge = self._priced_bridge([('codex-model', 'codex')])
+        self.profile('reprise-dsh', ['@deepseek-ai/dsh-base'])  # profil refusé -> engine_unavailable
+        route = {'provider': 'deepseek-official', 'model': 'deepseek-v4-pro'}
+        with patch.object(expert_mcp, 'review', return_value={'status': 'finished', 'response': 'ok'}) as codex, \
+             patch('apple_expert.configured', return_value=False):
+            result = self.delegate(bridge, 'k-50', dsh_route=route)
+        self.assertEqual(self.calls(), [])
+        codex.assert_called_once()
+        self.assertEqual((result['requested_route'], result['served_route']), ('dsh', 'codex'))
+        self.assertEqual(result['requested_route_detail'], route | {'billing': 'paid'})
+        self.assertNotIn('served_route_detail', result)
 
     def test_backends_and_experts_list(self):
         bridge = self.bridge()
         backends = {row['id']: row for row in bridge.call('reprise_backends', {})['backends']}
         self.assertTrue(backends['dsh']['configured'])
         self.assertEqual((backends['dsh']['profile'], backends['dsh']['auto_route'], backends['dsh']['writes']),
-                         ('reprise-dsh', False, False))
+                         ('reprise-dsh', True, False))
+        self.assertEqual(backends['dsh']['automatic_route'], FLASH)
+        self.assertIn({'provider': 'deepseek-official', 'model': None, 'billing': 'paid'},
+                      backends['dsh']['route_billing'])
         experts = {row['id']: row for row in bridge.call('reprise_experts_list', {})['backends']}
         self.assertTrue(experts['dsh']['measured_available'])
 

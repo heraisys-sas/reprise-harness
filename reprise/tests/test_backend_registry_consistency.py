@@ -28,8 +28,8 @@ from expert_mcp import BACKEND_MODELS, Bridge, load_experts_manifest
 # Littéraux d'origine (avant #292), pour prouver que la dérivation est exacte.
 LEGACY_HANDLED = {'codex', 'ironclaw', 'claude-code', 'claude-desktop',
                   'foundation-models', 'chatgpt', 'metaai',
-                  'dsh'}  # #320 : route Reprise → DSH, appel explicite uniquement
-LEGACY_HANDLED |= {'autoclaw'}  # #321 : route Reprise → AutoClaw v2, appel explicite uniquement
+                  'dsh'}  # #320 : route Reprise → DSH (élue en auto via sa route automatique, #310)
+LEGACY_HANDLED |= {'autoclaw'}  # #321 : route Reprise → AutoClaw v2 (élue en auto via sa route automatique, #310)
 # #315 : claude-code déclaré capable d'écrire (worker agentique, grant explicite).
 LEGACY_WRITES = {'codex', 'chatgpt', 'claude-desktop', 'metaai', 'claude-code'}
 
@@ -51,7 +51,7 @@ class Derivations(unittest.TestCase):
         self.assertEqual(expert_mcp.EXPERTS_HANDLED_BACKENDS, registry.HANDLER_BACKENDS)
         self.assertEqual(set(expert_mcp.WORKSPACE_WRITE_BACKENDS), LEGACY_WRITES)
         self.assertIs(expert_mcp.WORKSPACE_WRITE_BACKENDS, registry.WRITE_CAPABLE_BACKENDS)
-        self.assertEqual(set(expert_router.NEVER_AUTO_BACKENDS), {'ironclaw', 'dsh', 'autoclaw'})  # #320, #321
+        self.assertEqual(set(expert_router.NEVER_AUTO_BACKENDS), {'ironclaw'})  # #310 (30/11) : ironclaw seul
         self.assertIs(expert_router.NEVER_AUTO_BACKENDS, registry.NEVER_AUTO_BACKENDS)
         self.assertEqual(set(expert_router.ASYNC_RESULT_BACKENDS), {'claude-desktop', 'metaai'})
         self.assertEqual(routing_events.LOCAL_BILLING, registry.DECLARED_BILLING)
@@ -220,7 +220,7 @@ class EligibleBackends(unittest.TestCase):
                           'explicit_ok': True, 'auto_excluded_reason': None,
                           'safety': 'standard'})
 
-    def test_explicit_target_requires_external_price(self):
+    def test_explicit_target_no_longer_requires_external_price(self):
         bridge = self.bridge(False)
         bridge.claude_program = 'claude'
         with patch.object(apple_expert, 'configured', return_value=False):
@@ -229,8 +229,8 @@ class EligibleBackends(unittest.TestCase):
         self.assertEqual(reasons['claude-code'], 'billing_unknown')
         routing_events.declare(bridge.db, 'codex', 'included')
         listed = expert_router.eligible_backends(bridge, 'foundation-models', explicit=True)
-        self.assertEqual({row['backend']: row['auto_excluded_reason'] for row in listed}['codex'],
-                         'no_external_price')
+        # #310 : une route included est servie sans prix corroboré.
+        self.assertIsNone({row['backend']: row['auto_excluded_reason'] for row in listed}['codex'])
 
     def test_eligible_backends_is_pure(self):
         bridge = self.bridge(True)
@@ -290,7 +290,8 @@ class EligibleBackends(unittest.TestCase):
         seed_price(bridge.db, 'ironclaw', 'ironclaw-model', 0.001)
         forced = lambda b: ['codex', 'ironclaw', 'foundation-models']
         with patch.object(expert_router, '_configured_backends', side_effect=forced):
-            self.assertIsNone(expert_router.substitute_for_target(bridge, 'foundation-models'))
+            # #310 : codex (included) est servi sans prix ; ironclaw jamais.
+            self.assertEqual(expert_router.substitute_for_target(bridge, 'foundation-models'), 'codex')
             self.assertIsNone(expert_router.chain_candidates(bridge, ['ironclaw'], exclude='codex'))
             listed = expert_router.eligible_backends(bridge, 'codex', explicit=False)
         iron = next(row for row in listed if row['backend'] == 'ironclaw')
@@ -316,6 +317,71 @@ class EligibleBackends(unittest.TestCase):
         result = self.delegate(bridge, backend='metaai')
         self.assertIn('désactivé', result['reason'])
         self.assertNotIn('eligible_backends', result)
+
+
+
+class RouteBilling(unittest.TestCase):
+    """#310 (opérateur 30/11) : facturation PAR ROUTE, source unique."""
+
+    def test_declared_route_classes(self):
+        cases = [
+            (('dsh', 'morph', 'morph-dsv41flash-1017'), 'included'),
+            (('dsh', 'morph', 'morph-glm53-744b'), 'included'),
+            (('dsh', 'xiaomi-token-plan-ams', 'mimo-v2.6-pro'), 'included'),
+            (('dsh', 'xiaomi', 'mimo-v2.6-pro'), 'unknown'),  # MiMo API : non déclarée
+            (('dsh', 'deepseek-official', 'deepseek-v4-pro'), 'paid'),
+            (('dsh', 'asi-cloud', 'asi1'), 'free'),  # opérateur 30/11 : ASI1 gratuit sur CUDOS
+            (('dsh', 'asi-cloud', 'asi1-mini'), 'free'),
+            (('dsh', 'asi-cloud', 'openai/gpt-oss-20b'), 'unknown'),
+            (('dsh', 'asi-cloud', 'deepseek/deepseek-v4-flash-0731'), 'unknown'),
+            (('dsh', 'asi-cloud', 'ASI1'), 'unknown'),  # correspondance exacte
+            (('dsh', 'Morph', 'morph-dsv41flash-1017'), 'unknown'),  # correspondance exacte
+            (('autoclaw', 'account:zai-individual-coding-plan', 'GLM-5.3'), 'included'),
+            (('autoclaw', 'account:zai-team-coding-plan', 'GLM-5.3'), 'unknown'),
+            (('autoclaw', 'morph', 'morph-dsv41flash-1017'), 'unknown'),
+            (('codex', 'morph', 'x'), 'unknown'),
+        ]
+        for key, expected in cases:
+            self.assertEqual(registry.route_billing(*key), expected, key)
+
+    def test_auto_routes_and_eligibility(self):
+        self.assertEqual(registry.auto_route('dsh'), {'provider': 'morph', 'model': 'morph-dsv41flash-1017'})
+        self.assertEqual(registry.auto_route('autoclaw'),
+                         {'provider': 'account:zai-individual-coding-plan', 'model': 'GLM-5.3'})
+        self.assertIsNone(registry.auto_route('ironclaw'))
+        for name in registry.ROUTED_BACKENDS:
+            self.assertTrue(registry.auto_declared(name), name)
+            self.assertNotIn('effort', registry.AUTO_ROUTES[name])  # jamais d'effort en auto
+        import dsh_expert
+        self.assertEqual(dsh_expert.DSH_ROUTES[('morph', 'morph-dsv41flash-1017')]['efforts'], ())  # #81
+        self.assertFalse(registry.auto_declared('ironclaw'))
+        with patch.dict(registry.AUTO_ROUTES, {'dsh': {'provider': 'deepseek-official', 'model': 'x'}}):
+            self.assertIsNone(registry.auto_route('dsh'))
+            self.assertFalse(registry.auto_declared('dsh'))
+        with patch.dict(registry.AUTO_ROUTES, {}, clear=True):
+            self.assertFalse(registry.auto_declared('autoclaw'))
+
+    def test_admissibility_reads_route_class_without_seeded_row(self):
+        db = sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        routing_events.setup(db)
+        routing_events.seed_local(db)
+        self.assertIsNone(db.execute("SELECT 1 FROM route_admissibility WHERE channel IN ('dsh','autoclaw')").fetchone())
+        self.assertEqual(routing_events.admissible(db, 'dsh', True), (True, 'included'))
+        self.assertEqual(routing_events.admissible(db, 'dsh', True, {'provider': 'deepseek-official', 'model': 'x'}),
+                         (False, 'paid'))
+        self.assertEqual(routing_events.admissible(db, 'dsh', False, {'provider': 'deepseek-official', 'model': 'x'}),
+                         (True, 'paid'))
+        self.assertEqual(routing_events.admissible(db, 'autoclaw', False, {'provider': 'zz', 'model': 'x'}),
+                         (True, 'unknown'))
+        # Une déclaration n'est pas une observation : pas de quota-perime après 24 h.
+        later = time.time() + 3 * routing_events.DEFAULT_VETO_TTL_S
+        with patch('time.time', return_value=later):
+            self.assertEqual(routing_events.vetos(db, 'dsh'), [])
+        routing_events.record_refusal(db, 'dsh', 'quota_blocked')
+        self.assertEqual(routing_events.vetos(db, 'dsh'), ['refus-recent'])
+        with patch.dict(registry.AUTO_ROUTES, {'dsh': {'provider': 'deepseek-official', 'model': 'x'}}):
+            self.assertIn('paid', routing_events.vetos(db, 'dsh'))
 
 
 if __name__ == '__main__':

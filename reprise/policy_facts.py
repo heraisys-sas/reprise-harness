@@ -54,6 +54,10 @@ def registry_facts(backends=None):
     facts = []
     for name, item in sorted((backends or backend_registry.BACKENDS).items()):
         facts += [('backend', name), ('declared_billing', name, item['billing']), ('safety', name, item['safety'])]
+        if backend_registry.routed(name):
+            # #310 : facturation lue au niveau de la route (source unique :
+            # backend_registry.ROUTE_BILLING, comme le routeur réel).
+            facts.append(('routed_backend', name))
         if item['auto_route']:
             facts.append(('auto_route', name))
         if item['async_result']:
@@ -78,22 +82,36 @@ def manifest_facts(manifest):
     return facts
 
 
-def route_facts(db, backends, *, now=None, half_life_s=None):
+def route_facts(db, backends, *, now=None, half_life_s=None, routes=None):
     """Faits mesurés par backend : billing, veto, quota_blocked, reliability.
 
-    db : connexion (lecture seule) à expert.sqlite, ou None (tout unknown)."""
+    db : connexion (lecture seule) à expert.sqlite, ou None (tout unknown).
+    Backend à routes (dsh, autoclaw, #310) : billing = classe de la route
+    (nommée dans routes, sinon route automatique), lue par
+    routing_events.billing_class comme le routeur réel ; faits
+    r_route(B, R) et route_billing(B, R, Classe) émis pour cette route."""
+    routes = routes or {}
     now = time.time() if now is None else now
     facts = []
     tables = set()
     if db is not None:
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     for name in sorted(set(backends)):
-        if 'route_admissibility' in tables:
+        if backend_registry.routed(name):
+            route = routes.get(name) or backend_registry.AUTO_ROUTES.get(name)
+            billing = routing_events.billing_class(None, name, route)
+            if route:
+                rid = backend_registry.route_id(route)
+                facts += [('r_route', name, rid), ('route_billing', name, rid, billing)]
+        elif 'route_admissibility' in tables:
             billing = routing_events.admissible(db, name, True)[1]
         else:
             billing = 'unknown'
         facts.append(('billing', name, billing))
-        if 'route_admissibility' in tables and 'route_refusals' in tables:
+        if 'route_refusals' in tables and backend_registry.routed(name):
+            for reason in routing_events.vetos(db, name):
+                facts.append(('veto', name, reason))
+        elif 'route_admissibility' in tables and 'route_refusals' in tables:
             for reason in routing_events.vetos(db, name):
                 facts.append(('veto', name, reason))
         if 'route_refusals' in tables:

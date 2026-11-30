@@ -23,7 +23,9 @@ import backend_registry
 
 TRIGGER_STATUSES = ('quota_blocked', 'billing_unverified', 'engine_unavailable')
 # Exclusion contractuelle (#292 : dérivée du registre, champ auto_route) :
-# ironclaw = payant, jamais élu automatiquement.
+# ironclaw seul (décision opérateur 30/11, #310), jamais élu automatiquement.
+# dsh et autoclaw sont élus ROUTE PAR ROUTE : seulement via leur route
+# automatique déclarée free/included (backend_registry.auto_route).
 NEVER_AUTO_BACKENDS = backend_registry.NEVER_AUTO_BACKENDS
 # Canaux à retour asynchrone (admission puis wait_result) : signalés dans
 # eligible_backends, jamais dispatchés automatiquement (#288).
@@ -74,8 +76,7 @@ def _configured_backends(bridge):
         elif backend == 'claude-code' and bridge.claude_program:
             configured.append(backend)
         elif backend == 'dsh' and getattr(bridge, 'dsh_program', None):
-            # #320 : listé (eligible_backends, explicit_ok) mais jamais élu :
-            # auto_route=False le place dans NEVER_AUTO_BACKENDS.
+            # #320/#310 : élu seulement via sa route automatique (auto_route_ready).
             configured.append(backend)
         elif backend == 'claude-desktop' and bridge.desktop_tasks is not None:
             configured.append(backend)
@@ -88,10 +89,31 @@ def _configured_backends(bridge):
                 and bridge.metaai_tasks is not None:
             configured.append(backend)
         elif backend == 'autoclaw' and getattr(bridge, 'autoclaw_program', None):
-            # #321 : listé (eligible_backends, explicit_ok) mais jamais élu :
-            # auto_route=False le place dans NEVER_AUTO_BACKENDS.
+            # #321/#310 : élu seulement via sa route automatique (auto_route_ready).
             configured.append(backend)
     return configured
+
+
+def auto_route_ready(bridge, backend):
+    """Backend à routes (dsh, autoclaw) : route automatique ÉLIGIBLE (déclarée,
+    free/included) et, pour autoclaw, présente et activée dans le builtin de
+    l'application installée ; None sinon. Pour dsh, la présence du provider
+    dans le profil reprise-dsh n'est pas vérifiable sans lire ~/.dsh : une
+    route absente échoue au tour (jamais re-substituée). Autres backends :
+    toujours {} (aucune route à injecter)."""
+    if not backend_registry.routed(backend):
+        return {}
+    route = backend_registry.auto_route(backend)
+    if route is None:
+        return None
+    if backend == 'autoclaw':
+        try:
+            import autoclaw_expert
+            autoclaw_expert.check_route(getattr(bridge, 'autoclaw_program', None),
+                                        route['provider'], route['model'])
+        except Exception:
+            return None
+    return route
 
 
 def _manifest_admits(bridge, backend):
@@ -110,6 +132,8 @@ def _exclude(bridge, requested_backend, configured, exclude=None):
             continue
         if not _manifest_admits(bridge, backend):
             continue
+        if auto_route_ready(bridge, backend) is None:
+            continue  # backend à routes sans route automatique éligible
         candidates.append(backend)
     return candidates
 
@@ -117,7 +141,9 @@ def _exclude(bridge, requested_backend, configured, exclude=None):
 def substitute_for_target(bridge, requested_backend, exclude=None, task_class=None):
     """Choisit le meilleur remplaçant pour une cible défaillante : candidats
     configurés et admissibles (free/included), ordonnés par
-    external_rankings.route_choice (prix corroboré le plus bas) ; None si
+    external_rankings.route_choice (prix corroboré le plus bas, sinon premier
+    candidat free/included de capacité comparable sans prix, jamais un
+    backend léger comme foundation-models, #310) ; None si
     aucun candidat mesurable (refus d'origine inchangé). task_class (lot ①)
     est passée telle quelle à route_choice ; branchement automatique hors
     périmètre de ce lot."""
@@ -144,7 +170,10 @@ def chain_candidates(bridge, chain, exclude=None):
     (refus-recent / quota-perime — même filtre que route_choice, lot 3 #258),
     dans l'ordre déclaré. Retourne None si aucun."""
     import routing_events
-    configured = set(_configured_backends(bridge))
+    # Backend à routes sans route automatique éligible = non configuré pour
+    # l'automatique (même lecture pour le moteur de politique en ombre).
+    configured = {backend for backend in _configured_backends(bridge)
+                  if auto_route_ready(bridge, backend) is not None}
     chosen = None
     for backend in chain or []:
         if backend in NEVER_AUTO_BACKENDS or backend in ASYNC_RESULT_BACKENDS or backend == exclude:
@@ -170,13 +199,18 @@ def eligible_backends(bridge, failed, explicit=True):
     dispatch, aucun _call, aucune écriture. Par backend configuré sur ce pont
     (hors cible défaillante et hors backend désactivé dans le manifeste — les
     portes manifeste ne sont jamais proposées) :
-    - billing : classe mesurée par admissible(automatic=False) ;
+    - billing : classe mesurée par admissible(automatic=False) ; pour un
+      backend à routes, classe de sa route automatique (auto_route : la route
+      qu'un choix automatique servirait, None si aucune n'est éligible) ;
     - explicit_ok : un appel explicite nommant ce backend serait admis ;
     - auto_excluded_reason : None si le backend serait élu par le même
       chemin automatique, sinon la première raison, dans l'ordre déterministe
       async_channel → veto:never_auto → billing_unknown → veto:<raison> →
-      no_external_price (cible explicite : route_choice exige un prix) /
-      not_in_default_chain (sans cible : chain_candidates suit la chaîne).
+      auto_route_unavailable →
+      light_without_price (cible explicite : backend léger/local sans prix
+      corroboré) / not_in_default_chain (sans cible : chain_candidates suit
+      la chaîne). Cible explicite : aucun prix exigé d'une route free/included
+      de capacité comparable (#310 ; un candidat au prix corroboré est préféré).
     Un prix absent ne vaut jamais zéro."""
     import external_rankings
     import routing_events
@@ -197,15 +231,23 @@ def eligible_backends(bridge, failed, explicit=True):
             vetoed = [item for item in routing_events.vetos(bridge.db, backend) if item != 'unknown']
             if vetoed:
                 reason = 'veto:' + vetoed[0]
-            elif explicit and external_rankings.route_metrics(bridge.db, backend)['price_per_mtok'] is None:
-                reason = 'no_external_price'
+            elif auto_route_ready(bridge, backend) is None:
+                reason = 'auto_route_unavailable'  # route automatique absente du builtin AutoClaw
+            elif (explicit and backend_registry.light(backend)
+                  and external_rankings.route_metrics(bridge.db, backend)['price_per_mtok'] is None):
+                # #310 : un backend léger/local n'est jamais servi sans prix
+                # corroboré en substitution d'une cible explicite.
+                reason = 'light_without_price'
             elif not explicit and backend not in chain:
                 reason = 'not_in_default_chain'
-        listed.append({'backend': backend, 'billing': billing, 'explicit_ok': bool(allowed),
-                       'auto_excluded_reason': reason,
-                       # Profil déclaré (registre) : un appel explicite d'un
-                       # backend abliteré (ironclaw) en est toujours averti.
-                       'safety': backend_registry.safety(backend)})
+        item = {'backend': backend, 'billing': billing, 'explicit_ok': bool(allowed),
+                'auto_excluded_reason': reason,
+                # Profil déclaré (registre) : un appel explicite d'un
+                # backend abliteré (ironclaw) en est toujours averti.
+                'safety': backend_registry.safety(backend)}
+        if backend_registry.routed(backend):
+            item['auto_route'] = auto_route_ready(bridge, backend)
+        listed.append(item)
     return listed
 
 
@@ -220,21 +262,41 @@ def is_trigger(result):
 
 
 def trace_substitution(bridge, tool, requested_backend, served_backend, level=None,
-                       request_key=None, thread_id=None, reason=None):
+                       request_key=None, thread_id=None, reason=None,
+                       requested_route=None, served_route=None):
     """Journalise une substitution effective : event routing_substituted avec
     requested_route ET served_route non nuls (CHECK schema routing_events v4 ;
-    les routes journalisées sont des dicts, ex. {'backend': 'codex'})."""
+    les routes journalisées sont des dicts, ex. {'backend': 'codex'}). Pour un
+    backend à routes, provider/model sont ajoutés (#310 : jamais silencieux)."""
     import routing_events
     return routing_events.record(bridge.db, 'routing_substituted', tool, served_backend,
-                                 requested={'backend': requested_backend},
-                                 served={'backend': served_backend},
+                                 requested={'backend': requested_backend, **(requested_route or {})},
+                                 served={'backend': served_backend, **(served_route or {})},
                                  level=level, request_key=request_key,
                                  thread_id=thread_id,
                                  account_key=bridge._account_key(served_backend),
                                  admissibility='granted', reason=reason)
 
 
-def annotate(result, requested_backend, served_backend):
-    """Marque un résultat substitué : jamais silencieux."""
-    return dict(result, automatic_fallback=True,
-                requested_route=requested_backend, served_route=served_backend)
+def annotate(result, requested_backend, served_backend, requested_detail=None, served_detail=None,
+             reason=None, served_billing=None, price_basis=None):
+    """Marque un résultat substitué : jamais silencieux. Reçu (#310) : route
+    demandée, route servie, motif (substitution_reason = refusal:<cause>),
+    facturation de la route servie (served_billing) et price_basis
+    (corroborated = prix externe corroboré, none = route free/included servie
+    sans prix). Pour un backend à routes, la route nommée et la route servie
+    (provider, model, classe) sont portées à part (requested_route_detail,
+    served_route_detail) ; requested_route/served_route restent des noms."""
+    out = dict(result, automatic_fallback=True,
+               requested_route=requested_backend, served_route=served_backend)
+    if reason:
+        out['substitution_reason'] = reason
+    if served_billing:
+        out['served_billing'] = served_billing
+    if price_basis:
+        out['price_basis'] = price_basis
+    if requested_detail:
+        out['requested_route_detail'] = dict(requested_detail)
+    if served_detail:
+        out['served_route_detail'] = dict(served_detail)
+    return out

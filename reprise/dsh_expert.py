@@ -29,6 +29,7 @@ import subprocess
 import tempfile
 import time
 
+import backend_registry
 import claude_expert
 
 DEFAULT_PROGRAM = '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'
@@ -45,6 +46,7 @@ SESSION_PATTERN = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:-]{0,127}')
 EFFORTS = ('minimal', 'low', 'medium', 'high', 'xhigh', 'max')
 # Routes connues et effort DÉCLARÉ. Ce n'est PAS une liste blanche : une route
 # absente reste admise si elle est nommée, mais sans effort (#320, arbitrage 4).
+# La facturation par route n'est pas ici : backend_registry.ROUTE_BILLING (#310).
 DSH_ROUTES = {
     ('morph', 'morph-dsv41flash-1017'): {'efforts': ()},  # refuse reasoning_effort (#81)
     ('morph', 'morph-glm53-744b'): {'efforts': ()},
@@ -277,8 +279,10 @@ def review(program, root, question, *, route, profile, state, thread_id=None, pa
     if thread_id is not None and (not isinstance(thread_id, str) or not SESSION_PATTERN.fullmatch(thread_id)):
         raise ValueError('Invalid dsh session identity')
     served = {'provider': provider, 'model': model} | ({'effort': effort} if effort else {})
+    # #310 : classe déclarée de la route (source unique backend_registry.ROUTE_BILLING).
+    billing = backend_registry.route_billing('dsh', provider, model)
     result = {'status': 'needs_review', 'backend': 'dsh', 'resumable': False, 'project_root': str(root),
-              'route': served, 'profile': profile, 'billing': 'unknown', 'billing_class': 'unknown',
+              'route': served, 'profile': profile, 'billing': billing, 'billing_class': billing,
               'quota_remaining': None, 'automatic_fallback': False,
               'permission_mode': 'read-only', 'approval_policy': 'never',
               'web_tools': 'enabled by the profile (not disabled by Reprise)',

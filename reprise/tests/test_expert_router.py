@@ -263,7 +263,9 @@ class ExpertRouterTests(unittest.TestCase):
         # #288 : eligible_backends vient du refus déclencheur, pas de
         # l'observation (qui n'ajoute toujours aucune clé).
         bridge = self.bridge(FULL_MANIFEST)
-        result = self.delegate(bridge, backend='chatgpt', request_key='probe-chatgpt')
+        # Aucun candidat : foundation-models (free, servi sans prix depuis #310) neutralisé.
+        with patch.object(apple_expert, 'configured', return_value=False):
+            result = self.delegate(bridge, backend='chatgpt', request_key='probe-chatgpt')
         self.assertEqual({k: v for k, v in result.items() if k != 'eligible_backends'},
                          {'status': 'engine_unavailable', 'backend': 'chatgpt',
                           'reason': '--chatgpt-state non configuré',
@@ -468,7 +470,7 @@ class ExpertRouterTests(unittest.TestCase):
         candidates = expert_router._exclude(
             bridge, 'codex', expert_router._configured_backends(bridge))
         self.assertNotIn('ironclaw', candidates)
-        self.assertIsNone(expert_router.substitute_for_target(bridge, 'ironclaw'))
+        self.assertNotEqual(expert_router.substitute_for_target(bridge, 'ironclaw'), 'ironclaw')
 
     # — default_chain du manifeste —
 
@@ -618,7 +620,9 @@ class ExpertRouterTests(unittest.TestCase):
         # chatgpt_quick n'est jamais touché ; #292 : la gate porte backend et
         # automatic_fallback=False ; finish ajoute request_key ; #288 : la
         # liste eligible_backends accompagne le refus, sans substitution.
-        result = self.delegate(bridge, backend='chatgpt', request_key='probe-chatgpt')
+        # Aucun candidat : foundation-models (free, servi sans prix depuis #310) neutralisé.
+        with patch.object(apple_expert, 'configured', return_value=False):
+            result = self.delegate(bridge, backend='chatgpt', request_key='probe-chatgpt')
         self.assertEqual({k: v for k, v in result.items() if k != 'eligible_backends'},
                          {'status': 'engine_unavailable', 'backend': 'chatgpt',
                           'reason': '--chatgpt-state non configuré',

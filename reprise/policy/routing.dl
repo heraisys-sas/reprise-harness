@@ -112,9 +112,11 @@ decided :- final(_, _).
 %   au niveau de la ROUTE nommée et facturée) ;
 % - #310 décidé : une route nommée explicitement est admise, quelle que soit sa
 %   classe (journalisée avec elle).
-% Le routeur réel n'est pas modifié par ce lot (auto_route=False de dsh/autoclaw
-% dans backend_registry) : la divergence dsh/autoclaw est attendue dès qu'une
-% route de ces backends porte une facturation free/included déclarée.
+% Lot routeur (#310, 30/11) : le routeur réel applique la même politique ; dsh et
+% autoclaw ont auto_route, leur classe se lit par route depuis la source unique
+% backend_registry.ROUTE_BILLING (policy_facts émet routed_backend/1, r_route/2 et
+% route_billing/3 ; en automatique, r_route = route automatique AUTO_ROUTES).
+% Aucune divergence dsh/autoclaw n'est attendue.
 % Faits d'entrée (policy_facts) : backend/1, billing/2 (classe MESURÉE dans
 % route_admissibility, absente = unknown, comme admissible()), declared_billing/2,
 % async_result/1, configured/1, manifest_disabled/1, veto/2 (routing_events.vetos),
@@ -126,9 +128,8 @@ decided :- final(_, _).
 [R13] remote_unproven(ironclaw).
 % R03 (verrouillée) : jamais élu automatiquement — règle opérateur, ironclaw seul.
 [R03] auto_excluded(ironclaw).
-% R02 : backends dont la facturation se lit au niveau de la route nommée.
-[R02] routed_backend(dsh).
-[R02] routed_backend(autoclaw).
+% R02 : backends dont la facturation se lit au niveau de la route (routed_backend/1,
+% fait du registre émis par policy_facts.registry_facts).
 
 [R02] auto_billing(B) :- billing(B, free), not routed_backend(B).
 [R02] auto_billing(B) :- billing(B, included), not routed_backend(B).

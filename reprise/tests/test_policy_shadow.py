@@ -53,11 +53,17 @@ class ShadowBase(unittest.TestCase):
 
 
 class MatrixTests(ShadowBase):
-    def test_no_divergence_with_real_router_outside_dsh_autoclaw(self):
+    def test_no_divergence_with_real_router(self):
         """Classes × never_auto × async × vetos : le moteur (politique cible) et
-        chain_candidates s'accordent ; seule la divergence dsh/autoclaw est attendue,
-        et elle n'apparaît qu'avec une route déclarée free/included (absente ici)."""
+        chain_candidates s'accordent pour TOUS les backends (lot routeur #310 :
+        dsh/autoclaw lisent la classe de leur route automatique, pas la table)."""
         names = sorted(backend_registry.BACKENDS)
+        # Builtin AutoClaw non installé ici : route automatique supposée présente.
+        ready = patch('expert_router.auto_route_ready',
+                      side_effect=lambda bridge, name: backend_registry.auto_route(name)
+                      if backend_registry.routed(name) else {})
+        ready.start()
+        self.addCleanup(ready.stop)
         for billing in routing_events.BILLING_CLASSES:
             for veto in (False, True):
                 db = self.bridge.db
@@ -69,14 +75,45 @@ class MatrixTests(ShadowBase):
                 db.commit()
                 for name in names:
                     real = self.chain([name], names)
+                    effective = (backend_registry.route_billing_of(name, backend_registry.AUTO_ROUTES[name])
+                                 if backend_registry.routed(name) else billing)
                     reference = (name not in backend_registry.NEVER_AUTO_BACKENDS
                                  and name not in backend_registry.ASYNC_RESULT_BACKENDS
-                                 and billing in ('free', 'included') and not veto)
+                                 and effective in ('free', 'included') and not veto)
                     self.assertEqual(real == name, reference, (name, billing, veto))
         entries = self.journal()
         self.assertEqual(len(entries), 4 * 2 * len(names))
         self.assertTrue(all('error' not in e for e in entries), [e for e in entries if 'error' in e][:1])
         self.assertEqual([e for e in entries if not e['agree']], [])
+
+    def test_dsh_autoclaw_divergence_gone(self):
+        """#310 : moteur et routeur réel lisent la même facturation par route
+        (backend_registry.ROUTE_BILLING) : route automatique included élue des
+        deux côtés, paid/unknown refusée des deux côtés, aucune divergence."""
+        paid = {'dsh': {'provider': 'deepseek-official', 'model': 'x'},
+                'autoclaw': {'provider': 'account:zai-team-coding-plan', 'model': 'GLM-5.3'}}
+        with patch('expert_router.auto_route_ready',
+                   side_effect=lambda bridge, name: backend_registry.auto_route(name)
+                   if backend_registry.routed(name) else {}):
+            for name in ('dsh', 'autoclaw'):
+                self.assertEqual(self.chain([name], [name]), name)
+                with patch.dict(backend_registry.AUTO_ROUTES, {name: paid[name]}):
+                    self.assertIsNone(self.chain([name], [name]))
+        entries = self.journal()
+        self.assertEqual(len(entries), 4)
+        self.assertEqual([e for e in entries if not e['agree'] or 'error' in e], [])
+        elected = [e for e in entries if e['actual']['choice']]
+        self.assertEqual(sorted(e['engine']['choice'] for e in elected), ['autoclaw', 'dsh'])
+        facts = {tuple(f) for e in elected for f in e['facts']}
+        self.assertIn(('route_billing', 'dsh', 'morph/morph-dsv41flash-1017', 'included'), facts)
+
+    def test_named_paid_dsh_route_admitted_and_logged(self):
+        route = {'provider': 'deepseek-official', 'model': 'deepseek-v4-pro'}
+        policy_shadow.observe_bridge(self.bridge, 'explicit_admission', 'explicit', ['dsh'],
+                                     {'allowed': True, 'billing': 'paid'}, routes={'dsh': route})
+        entry = self.journal()[-1]
+        self.assertTrue(entry['agree'], entry)
+        self.assertEqual(entry['engine']['named_billing'], {'dsh': 'paid'})
 
     def test_substitution_compares_admission_of_served_backend(self):
         db = self.bridge.db
