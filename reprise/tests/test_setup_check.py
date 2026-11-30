@@ -1,0 +1,224 @@
+"""#322 : `reprise setup check`, lecture seule, avec de faux harness en répertoires temporaires.
+
+Aucun harness réel lancé, aucune écriture hors du répertoire temporaire ; chaque
+chemin observé est remplacé dans le contexte.
+"""
+import json
+import os
+from pathlib import Path
+import plistlib
+import socket
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).parents[1]))
+import setup_check
+
+SOURCE = Path(__file__).parents[1]
+
+
+def tree(root):
+    return sorted(str(p.relative_to(root)) for p in Path(root).rglob('*'))
+
+
+class SetupCheckTests(unittest.TestCase):
+    def setUp(self):
+        # Chemin court : un socket AF_UNIX est limité à 104 octets sur macOS.
+        self.root = Path(tempfile.mkdtemp(prefix='rsc', dir='/tmp')).resolve()
+        self.addCleanup(lambda: subprocess.run(['rm', '-rf', str(self.root)], check=False))
+        self.home = self.root / 'h'
+        self.home.mkdir()
+        self.state = self.home / 'Library/Application Support/Reprise/state'
+        self.ctx = {'root': SOURCE, 'home': self.home, 'state': self.state,
+                    'dsh_home': self.home / '.dsh', 'dsh_program': str(self.root / 'none/dsh'),
+                    'dsh_profile': 'reprise-dsh', 'autoclaw_program': str(self.root / 'none/AutoClaw2.app'),
+                    'autoclaw_home': self.home / '.reprise/autoclaw-zcode',
+                    'codex_program': None, 'codex_socket': self.root / 'none/codex.sock',
+                    'claude_program': None, 'claude_app': self.root / 'none/Claude.app',
+                    'quick_socket': self.root / 'q.sock',
+                    'chatgpt_profiles': self.root / 'none/profiles',
+                    'chatgpt_binary': self.root / 'none/ChatGPT',
+                    'metaai_app': self.root / 'none/Meta AI.app', 'metaai_copy': self.root / 'none/ReMetaAI.app',
+                    'metaai_plist': self.root / 'none/metaaid.plist', 'metaai_connection': self.root / 'none/metaai.json',
+                    'fm_configured': lambda: False}
+
+    def rows(self):
+        return {(row['id'], row['role']): row for row in setup_check.check(self.ctx)['items']}
+
+    def executable(self, path):
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('#!/bin/sh\nexit 99\n')  # jamais lancé : le contrôle est un stat
+        path.chmod(0o755)
+        return str(path)
+
+    def dsh_client(self, **extra):
+        folder = self.home / '.dsh/profiles/desktop'
+        (folder / '.reprise').mkdir(parents=True)
+        (folder / 'cordis.patch.yml').write_text('- id: ui-chat\n')
+        (folder / '.reprise/managed.json').write_text(json.dumps(
+            {'format': 1, 'status': 'installed', 'project': str(self.root), 'state': str(self.state), **extra}))
+
+    def test_nothing_installed_is_absent_not_error_and_writes_nothing(self):
+        before = tree(self.root)
+        result = setup_check.check(self.ctx)
+        self.assertEqual(tree(self.root), before)
+        self.assertFalse(result['inference_executed'])
+        states = {(row['id'], row['role']): row['state'] for row in result['items']}
+        self.assertEqual(states.pop(('reprise-state', 'base')), 'todo')
+        self.assertEqual(set(states.values()), {'absent'})
+        for row in result['items']:
+            self.assertEqual(set(row), {'id', 'role', 'state', 'reason', 'next_action'})
+            self.assertIn(row['role'], ('route', 'client', 'base'))
+
+    def test_dsh_route_steps_profile_then_llm_pi_ai_then_client_plan(self):
+        self.ctx['dsh_program'] = self.executable(self.root / 'app/dsh')
+        row = self.rows()[('dsh', 'route')]
+        self.assertEqual(row['state'], 'todo')
+        self.assertIn('--profile reprise-dsh --from-default-profile headless', row['next_action'])
+        profile = self.home / '.dsh/profiles/reprise-dsh'
+        profile.mkdir(parents=True)
+        (profile / 'package.json').write_text(json.dumps(
+            {'dsh': {'profile': {'bundles': ['@deepseek-ai/dsh-headless']}}}))
+        (profile / 'cordis.patch.yml').write_text('- id: agent-default-model\n')
+        row = self.rows()[('dsh', 'route')]
+        self.assertEqual(row['state'], 'todo')
+        self.assertIn('llm-pi-ai', row['reason'])
+        (profile / 'cordis.patch.yml').write_text('- id: llm-pi-ai\n  config: {}\n')
+        rows = self.rows()
+        self.assertEqual(rows[('dsh', 'route')]['state'], 'todo')
+        self.assertIn('harness-integration-plan', rows[('dsh', 'route')]['next_action'])
+        self.assertNotIn(('dsh:reprise-dsh', 'client'), rows)  # profil de route, jamais client
+        self.dsh_client(dsh_program=self.ctx['dsh_program'])
+        before = tree(self.root)
+        rows = self.rows()
+        self.assertEqual(tree(self.root), before)
+        self.assertEqual(rows[('dsh', 'route')]['state'], 'ok')
+        self.assertEqual(rows[('dsh:desktop', 'client')]['state'], 'ok')
+        self.assertIn('harness-integration-verify', rows[('dsh:desktop', 'client')]['next_action'])
+
+    def test_dsh_client_without_managed_integration_and_pending_operation(self):
+        self.ctx['dsh_program'] = self.executable(self.root / 'app/dsh')
+        folder = self.home / '.dsh/profiles/desktop'
+        folder.mkdir(parents=True)
+        (folder / 'cordis.patch.yml').write_text('- id: ui-chat\n')
+        row = self.rows()[('dsh:desktop', 'client')]
+        self.assertEqual(row['state'], 'todo')
+        self.assertIn('--profile desktop', row['next_action'])
+        (folder / '.reprise').mkdir()
+        (folder / '.reprise/operation.json').write_text(json.dumps({'status': 'pending', 'plan': {}}))
+        self.assertEqual(self.rows()[('dsh:desktop', 'client')]['state'], 'blocked')
+
+    def test_claude_worker_token_presence_only(self):
+        self.ctx['claude_program'] = self.executable(self.root / 'bin/claude')
+        rows = self.rows()
+        self.assertEqual(rows[('claude-code', 'route')]['state'], 'todo')
+        self.assertIn('--claude-code-workspace-write', rows[('claude-code-worker', 'route')]['next_action'])
+        self.dsh_client(claude_program=self.ctx['claude_program'], claude_workspace_write=True)
+        rows = self.rows()
+        self.assertEqual(rows[('claude-code', 'route')]['state'], 'ok')
+        worker = rows[('claude-code-worker', 'route')]
+        token = self.state.parent / 'gh-tokens/claude-code-worker.token'
+        self.assertEqual(worker['state'], 'todo')
+        self.assertIn('gh actors issue --actor claude-code-worker --harness claude-code-worker --out %s' % token,
+                      worker['next_action'])
+        token.parent.mkdir(parents=True)
+        token.write_text('rgh_secret')
+        token.chmod(0)  # illisible : la présence suffit, le contenu n'est jamais lu
+        self.addCleanup(token.chmod, 0o600)
+        self.assertEqual(self.rows()[('claude-code-worker', 'route')]['state'], 'ok')
+
+    def test_quick_apply_socket_live_versus_orphan(self):
+        self.ctx['claude_app'] = self.root / 'Claude.app'
+        self.ctx['claude_app'].mkdir()
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        server.bind(str(self.ctx['quick_socket']))
+        server.listen(1)
+        try:
+            self.assertEqual(self.rows()[('claude-desktop', 'route')]['state'], 'ok')
+        finally:
+            server.close()
+        self.assertTrue(self.ctx['quick_socket'].exists())  # fichier orphelin conservé
+        row = self.rows()[('claude-desktop', 'route')]
+        self.assertEqual(row['state'], 'todo')
+        self.assertEqual(row['next_action'], 'reprise quick-apply-daemon-start')
+        self.assertEqual(self.rows()[('claude-desktop', 'client')]['state'], 'todo')
+
+    def test_removed_claude_manifests_are_todo_not_ok(self):
+        self.ctx['claude_program'] = self.executable(self.root / 'bin/claude')
+        self.ctx['claude_app'] = self.root / 'Claude.app'
+        self.ctx['claude_app'].mkdir()
+        base = self.home / 'Library/Application Support/Reprise'
+        for name, key in (('claude-code-integration', 'workspace'), ('claude-integration', 'project')):
+            (base / name).mkdir(parents=True)
+            (base / name / 'managed.json').write_text(json.dumps({'format': 1, 'status': 'removed', key: str(self.root)}))
+        rows = self.rows()
+        self.assertEqual(rows[('claude-code', 'client')]['state'], 'todo')
+        self.assertEqual(rows[('claude-desktop', 'client')]['state'], 'todo')
+        for name in ('claude-code-integration', 'claude-integration'):
+            (base / name / 'managed.json').write_text(json.dumps(
+                {'format': 1, 'status': 'installed', 'workspace': str(self.root), 'project': str(self.root)}))
+        rows = self.rows()
+        self.assertEqual(rows[('claude-code', 'client')]['state'], 'ok')
+        self.assertEqual(rows[('claude-desktop', 'client')]['state'], 'ok')
+
+    def test_atypical_dsh_manifest_is_blocked_without_hiding_other_rows(self):
+        self.ctx['dsh_program'] = self.executable(self.root / 'app/dsh')
+        folder = self.home / '.dsh/profiles/desktop'
+        (folder / '.reprise').mkdir(parents=True)
+        (folder / 'cordis.patch.yml').write_text('- id: ui-chat\n')
+        (folder / '.reprise/managed.json').write_text(json.dumps({'format': 2}))
+        rows = self.rows()
+        self.assertEqual(rows[('dsh:desktop', 'client')]['state'], 'blocked')
+        self.assertEqual(rows[('codex', 'client')]['state'], 'absent')
+
+    def test_autoclaw_unpinned_version_is_blocked(self):
+        app = self.root / 'AutoClaw2.app'
+        for relative in ('Contents/Resources/app/vendor/node/bin/node',):
+            self.executable(app / relative)
+        zcode = app / 'Contents/Resources/app/vendor/zcode/zcode.cjs'
+        zcode.parent.mkdir(parents=True)
+        zcode.write_text('// pas le zcode épinglé\n')
+        (zcode.parent / 'provider').mkdir()
+        (zcode.parent / 'provider/zcode-builtin.json').write_text('{}')
+        (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({'CFBundleShortVersionString': '2.5.3'}))
+        self.ctx['autoclaw_program'] = str(app)
+        row = self.rows()[('autoclaw', 'route')]
+        self.assertEqual(row['state'], 'blocked')
+        self.assertIn('non épinglée', row['reason'])
+
+    def test_failing_probe_becomes_blocked_row(self):
+        with patch.object(setup_check.chatgpt_desktop_pipe, 'inspect', side_effect=ValueError('Profil symbolique')):
+            rows = setup_check.check(self.ctx)['items']
+        self.assertIn({'id': 'chatgpt', 'role': 'route', 'state': 'blocked',
+                       'reason': 'Contrôle impossible : Profil symbolique', 'next_action': None}, rows)
+        self.assertIn('codex', [row['id'] for row in rows if row['role'] == 'route'])  # les autres sondes continuent
+
+    def test_text_and_json_outputs(self):
+        with patch.object(setup_check, 'context', return_value=self.ctx), patch('builtins.print') as shown:
+            self.assertEqual(setup_check.main(SOURCE, ['check', '--json']), 0)
+            data = json.loads(shown.call_args[0][0])
+            self.assertEqual(data['status'], 'checked')
+            self.assertEqual(sum(data['summary'].values()), len(data['items']))
+            setup_check.main(SOURCE, ['check'])
+            text = shown.call_args[0][0]
+        self.assertIn('[todo   ] base   reprise-state', text)
+        self.assertIn('docs/runbooks/FIRST-DEPLOYMENT.md', text)
+
+    def test_dispatcher_runs_before_state_and_database(self):
+        env = {k: v for k, v in os.environ.items() if not k.startswith(('PYTHON', 'DSH_'))}
+        env.update(HOME=str(self.home), AGENT_RESUME_STATE=str(self.state))
+        before = tree(self.root)
+        done = subprocess.run([sys.executable, '-B', str(SOURCE / 'reprise'), 'setup', 'check', '--json'],
+                              capture_output=True, text=True, env=env, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout)['state'], str(self.state))
+        self.assertEqual(tree(self.root), before)
+        self.assertIn('setup_check.py', __import__('package_helpers').ASSETS)
+
+
+if __name__ == '__main__':
+    unittest.main()

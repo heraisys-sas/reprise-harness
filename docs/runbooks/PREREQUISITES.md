@@ -2,6 +2,8 @@
 
 Ce qu'il faut sur le Mac pour construire, lancer et brancher Reprise, classé par nécessité. Chaque ligne cite la fonction qui en dépend et le comportement en cas d'absence. Recensement du 29/11/2026 d'après le code et la doc du dépôt ; « prévu » = non livré, « à confirmer » = non prouvé par le code.
 
+Ordre d'installation et gestes opérateur par harness : [FIRST-DEPLOYMENT](FIRST-DEPLOYMENT.md) ; état courant : `reprise setup check`.
+
 Principe : seul le socle **Système + build** est obligatoire. Apple Intelligence, isolation, GitHub et chaque harness sont indépendants ; leur absence désactive la fonction concernée, pas la supervision.
 
 ## Obligatoire

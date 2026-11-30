@@ -1,0 +1,403 @@
+"""`reprise setup check` (#322) : état de premier déploiement, en lecture seule.
+
+Agrège les contrôles existants sans les dupliquer : dsh_expert.preflight,
+autoclaw_expert.preflight, chatgpt_desktop_pipe.inspect, apple_expert.configured,
+engines.executable/socket_path et les manifestes gérés (harness_integration,
+claude_code_integration, claude_integration, codex_config_update).
+
+Aucun effet de bord : aucun harness lancé (ni `claude auth status`, ni
+`claude mcp get`, ni `codex app-server proxy`), aucune inférence, aucune
+écriture, aucune base SQLite ouverte, aucun secret lu (jetons et identifiants :
+présence seulement ; configs clients tierces non lues). Seule interaction :
+`connect()` puis `close()` sur les sockets codexd et Quick Apply (règle du
+dépôt : un fichier de socket orphelin n'est pas un service actif).
+
+Une ligne par couple (harness, sens) : {id, role (route|client|base), state
+(ok|todo|blocked|absent), reason, next_action}. Absent n'est pas une erreur.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import sys
+
+import apple_expert
+import autoclaw_expert
+import chatgpt_desktop_pipe
+import claude_code_integration
+import claude_integration
+import codex_config_update
+import dsh_expert
+import engines
+import gh_integration
+import harness_integration
+import metaai_reprise_build
+from app_paths import state_location
+from state_install import initialized
+
+STATES = ('ok', 'todo', 'blocked', 'absent')
+WORKER_ACTOR = 'claude-code-worker'
+METAAI_PLIST = 'Library/LaunchAgents/app.reprise.metaaid.plist'  # LABEL de metaai-install.py
+METAAI_CONNECTION = 'Library/Application Support/Reprise/connections/metaai.json'
+CLAUDE_APP = '/Applications/Claude.app'
+LLM_PI_AI = re.compile(r'^- id:\s*llm-pi-ai\s*$', re.MULTILINE)
+RUNBOOK = 'docs/runbooks/FIRST-DEPLOYMENT.md'
+
+
+def item(ident, role, state, reason, next_action=None):
+    assert state in STATES
+    return {'id': ident, 'role': role, 'state': state, 'reason': reason, 'next_action': next_action}
+
+
+def context(root, state=None, home=None):
+    """Chemins observés ; un test remplace n'importe quelle clé par un faux."""
+    home = Path(home).expanduser() if home else Path.home()
+    state = Path(state).expanduser() if state else state_location(root)
+    return {'root': Path(root), 'home': home, 'state': state,
+            'dsh_home': home / '.dsh' if os.environ.get('DSH_HOME') is None else dsh_expert.dsh_home(),
+            'dsh_program': dsh_expert.DEFAULT_PROGRAM, 'dsh_profile': dsh_expert.DEFAULT_PROFILE,
+            'autoclaw_program': autoclaw_expert.DEFAULT_PROGRAM,
+            'autoclaw_home': home / '.reprise' / 'autoclaw-zcode',
+            'codex_program': engines.executable('codex-cli'), 'codex_socket': engines.SOCKET,
+            'claude_program': engines.executable('claude'), 'claude_app': Path(CLAUDE_APP),
+            'quick_socket': home / '.claude-desktop' / 'quick-entry.sock',
+            'chatgpt_profiles': chatgpt_desktop_pipe.DEFAULT_PROFILE_ROOT, 'chatgpt_binary': None,
+            'metaai_app': metaai_reprise_build.SRC_APP, 'metaai_copy': metaai_reprise_build.DST_APP,
+            'metaai_plist': home / METAAI_PLIST, 'metaai_connection': home / METAAI_CONNECTION,
+            'fm_configured': apple_expert.configured}
+
+
+def alive(path):
+    """connect()/close() seulement : aucun octet envoyé."""
+    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    client.settimeout(0.5)
+    try:
+        client.connect(str(path))
+        return True
+    except OSError:
+        return False
+    finally:
+        client.close()
+
+
+def dsh_clients(ctx):
+    """Manifestes d'intégration des profils DSH clients (lecture seule)."""
+    home = Path(ctx['dsh_home'])
+    if not (home / 'profiles').is_dir():
+        return {}
+    found = {}
+    for profile in harness_integration.inspect(home)['profiles']:
+        if profile.lower() == ctx['dsh_profile'].lower():
+            continue  # profil de route, jamais client (cycle refusé par harness_integration)
+        try:
+            _, _, managed = harness_integration.context(home, profile)
+            found[profile] = (harness_integration.manifest(managed) or {},
+                              harness_integration.inspect(home, profile).get('pending_plan') is not None)
+        except Exception as error:  # noqa: BLE001 - manifeste atypique : ligne blocked, jamais d'arrêt
+            found[profile] = ({'error': str(error) or type(error).__name__}, False)
+    return found
+
+
+def _installed(clients, key):
+    return [p for p, (m, _) in clients.items() if m.get('status') == 'installed' and m.get(key)]
+
+
+def _plan(ctx, extra=''):
+    return ('reprise harness-integration-plan --home %s --profile desktop --project <workspace> --action install%s'
+            ' > plan.json && reprise harness-integration-apply < plan.json' % (ctx['dsh_home'], extra))
+
+
+def _route_codex(ctx, clients):
+    rows = []
+    # Codex : codexd externe, jamais démarré par Reprise.
+    if not ctx['codex_program']:
+        rows.append(item('codex', 'route', 'absent', 'Aucun exécutable codex (PATH, ChatGPT.app, Codex.app).',
+                         'Installer Codex CLI ou l’app ChatGPT/Codex.'))
+    else:
+        try:
+            ok = alive(engines.socket_path({'socket': str(ctx['codex_socket'])}))
+        except engines.Unavailable:
+            ok = False
+        rows.append(item('codex', 'route', 'ok' if ok else 'todo',
+                         'codexd joignable (connect).' if ok else
+                         'codexd injoignable ou socket orphelin ; Reprise ne le démarre jamais.',
+                         None if ok else 'Ouvrir l’app Codex/ChatGPT, puis : reprise server-check'))
+    return rows
+
+
+def _route_claude_desktop(ctx, clients):
+    rows = []
+    # Claude Desktop : dispatch Quick Apply (claude-desktopd) ; retour via le connecteur MCP (client).
+    if not Path(ctx['claude_app']).exists():
+        rows.append(item('claude-desktop', 'route', 'absent', 'Claude.app absent.', None))
+    else:
+        ok = alive(ctx['quick_socket'])
+        rows.append(item('claude-desktop', 'route', 'ok' if ok else 'todo',
+                         'Socket Quick Apply joignable.' if ok else 'claude-desktopd arrêté ou socket orphelin.',
+                         None if ok else 'reprise quick-apply-daemon-start'))
+    return rows
+
+
+def _route_claude_code(ctx, clients):
+    rows = []
+    # Claude Code (expertise) et worker (implementation).
+    if not ctx['claude_program']:
+        rows.append(item('claude-code', 'route', 'absent', 'CLI claude introuvable.', None))
+        rows.append(item('claude-code-worker', 'route', 'absent', 'CLI claude introuvable.', None))
+    else:
+        configured = _installed(clients, 'claude_program')
+        rows.append(item('claude-code', 'route', 'ok' if configured else 'todo',
+                         ('Backend configuré (profil %s) ; connexion native non vérifiée ici.' % ', '.join(configured))
+                         if configured else 'CLI présent, backend non configuré dans un client DSH.',
+                         'claude auth status (opérateur)' if configured else
+                         _plan(ctx, ' --claude-program %s --claude-included-quota-confirmed' % ctx['claude_program'])))
+        writers = _installed(clients, 'claude_workspace_write')
+        if not writers:
+            rows.append(item('claude-code-worker', 'route', 'todo', 'Écriture (mode implementation) non accordée.',
+                             _plan(ctx, ' --claude-program %s --claude-included-quota-confirmed '
+                                        '--claude-code-workspace-write' % ctx['claude_program'])))
+        else:
+            gh_dir = Path(clients[writers[0]][0]['state']).absolute().parent
+            token = gh_integration.token_path(gh_dir, WORKER_ACTOR)
+            present = token.is_file()  # présence seulement, jamais lu
+            rows.append(item('claude-code-worker', 'route', 'ok' if present else 'todo',
+                             'Jeton worker présent.' if present else 'Jeton worker absent : implementation refusée.',
+                             None if present else 'reprise gh actors issue --actor %s --harness %s --out %s  (terminal TTY)'
+                             % (WORKER_ACTOR, WORKER_ACTOR, token)))
+    return rows
+
+
+def _route_chatgpt(ctx, clients):
+    rows = []
+    # ChatGPT Desktop : holder CDP sur profil dédié.
+    observed = chatgpt_desktop_pipe.inspect(ctx['chatgpt_binary'], ctx['chatgpt_profiles'], 'dedicated')
+    if not observed['binary_present']:
+        rows.append(item('chatgpt', 'route', 'absent', 'ChatGPT.app (ou clone ReChatGPT) absent.', None))
+    else:
+        rows.append(item('chatgpt', 'route', 'ok' if observed['profile_present'] else 'todo',
+                         'Profil CDP dédié présent ; transport non vérifié sans dispatch.' if observed['profile_present']
+                         else 'Profil CDP dédié absent (créé au premier lancement du holder).',
+                         None if observed['profile_present'] else 'reprise chatgpt-holder-start'))
+    return rows
+
+
+def _route_metaai(ctx, clients):
+    rows = []
+    # Meta AI : copie ReMetaAI + LaunchAgent metaaid + connexion Reprise.
+    if not Path(ctx['metaai_app']).exists():
+        rows.append(item('metaai', 'route', 'absent', 'Meta AI.app absent.', None))
+    else:
+        missing = [name for name, key in (('copie ReMetaAI', 'metaai_copy'), ('LaunchAgent metaaid', 'metaai_plist'),
+                                          ('connexion metaai.json', 'metaai_connection')) if not Path(ctx[key]).exists()]
+        action = None
+        if 'copie ReMetaAI' in missing:
+            action = 'reprise metaai-integration-plan > plan.json && reprise metaai-integration-apply < plan.json'
+        elif missing:
+            action = 'python3 reprise/metaai-install.py && launchctl bootstrap gui/$(id -u) ~/%s' % METAAI_PLIST
+        rows.append(item('metaai', 'route', 'todo' if missing else 'ok',
+                         ('Manquant : ' + ', '.join(missing)) if missing else
+                         'Copie, LaunchAgent et connexion présents ; partage bridge_root non vérifiable ici.', action))
+    return rows
+
+
+def _route_dsh(ctx, clients):
+    rows = []
+    # DeepSeek Harness (#320) : profil reprise-dsh préparé par l'opérateur.
+    program = ctx['dsh_program']
+    if not Path(program).is_file():
+        rows.append(item('dsh', 'route', 'absent', 'DeepSeek Harness.app absent.', None))
+    else:
+        refused = dsh_expert.preflight(program, ctx['dsh_profile'], ctx['dsh_home'])
+        patch = Path(ctx['dsh_home']) / 'profiles' / ctx['dsh_profile'] / 'cordis.patch.yml'
+        if refused:
+            rows.append(item('dsh', 'route', 'todo', refused['reason'], refused.get('operator_action')))
+        elif not (patch.is_file() and LLM_PI_AI.search(patch.read_text(encoding='utf-8', errors='replace'))):
+            rows.append(item('dsh', 'route', 'todo', 'Profil %s sans entrée llm-pi-ai : seules les routes '
+                             'deepseek-official sont connues.' % ctx['dsh_profile'],
+                             'Copier l’entrée llm-pi-ai du profil desktop dans %s (voir %s)' % (patch, RUNBOOK)))
+        elif not _installed(clients, 'dsh_program'):
+            rows.append(item('dsh', 'route', 'todo', 'Profil prêt ; aucun client DSH ne passe --dsh-program.',
+                             _plan(ctx)))
+        else:
+            rows.append(item('dsh', 'route', 'ok', 'Profil prêt et route déclarée ; non vérifié en réel.', None))
+    return rows
+
+
+def _route_autoclaw(ctx, clients):
+    rows = []
+    # AutoClaw v2 (#321) : zcode headless, connexion opérateur unique.
+    found = autoclaw_expert.paths(ctx['autoclaw_program'])
+    if not Path(found['app']).exists():
+        rows.append(item('autoclaw', 'route', 'absent', 'AutoClaw2.app absent.', None))
+    else:
+        refused, _ = autoclaw_expert.preflight(str(ctx['autoclaw_program']), str(ctx['autoclaw_home']), '/')
+        if refused:
+            # Un refus sans geste opérateur (version non épinglée, bundle incomplet, .env) est bloquant.
+            rows.append(item('autoclaw', 'route', 'todo' if refused.get('operator_action') else 'blocked', refused['reason'],
+                             refused.get('operator_action')))
+        elif not _installed(clients, 'autoclaw_program'):
+            rows.append(item('autoclaw', 'route', 'todo', 'Connexion zcode présente ; aucun client ne passe '
+                             '--autoclaw-program.', _plan(ctx)))
+        else:
+            rows.append(item('autoclaw', 'route', 'ok', 'Connexion présente et route déclarée ; non vérifié en réel.', None))
+    return rows
+
+
+def _route_ironclaw(ctx, clients):
+    rows = []
+    # IronClaw (distant, facultatif).
+    endpoint = Path(ctx['state']) / 'ironclaw-endpoint.json'
+    rows.append(item('ironclaw', 'route', 'ok' if endpoint.is_file() else 'absent',
+                     'Point d’acceptation configuré ; connexion non vérifiée.' if endpoint.is_file()
+                     else 'Aucun point IronClaw configuré (facultatif, coût distant).',
+                     'reprise ironclaw-probe' if endpoint.is_file() else None))
+    return rows
+
+
+def _route_foundation_models(ctx, clients):
+    rows = []
+    fm = ctx['fm_configured']()
+    rows.append(item('foundation-models', 'route', 'ok' if fm else 'absent',
+                     '/usr/bin/fm présent ; disponibilité du modèle non vérifiée.' if fm else '/usr/bin/fm absent (macOS 27+).',
+                     'fm available --model system' if fm else None))
+    return rows
+
+
+ROUTES = (('codex', _route_codex), ('claude-desktop', _route_claude_desktop), ('claude-code', _route_claude_code),
+          ('chatgpt', _route_chatgpt), ('metaai', _route_metaai), ('dsh', _route_dsh), ('autoclaw', _route_autoclaw),
+          ('ironclaw', _route_ironclaw), ('foundation-models', _route_foundation_models))
+
+
+def _client_dsh(ctx, clients):
+    rows = []
+    if not Path(ctx['dsh_program']).is_file() and not clients:
+        rows.append(item('dsh', 'client', 'absent', 'DeepSeek Harness absent.', None))
+    elif not clients:
+        rows.append(item('dsh', 'client', 'todo', 'Aucun profil client DSH (cordis.patch.yml).',
+                         'Ouvrir DeepSeek Harness une fois (profil desktop), puis : ' + _plan(ctx)))
+    for profile, (managed, pending) in sorted(clients.items()):
+        ident = 'dsh:' + profile
+        if 'error' in managed:
+            rows.append(item(ident, 'client', 'blocked', managed['error'], None))
+        elif pending:
+            rows.append(item(ident, 'client', 'blocked', 'Opération partielle conservée ; la reprendre avant toute autre.',
+                             'reprise harness-integration-inspect --home %s --profile %s' % (ctx['dsh_home'], profile)))
+        elif managed.get('status') == 'installed':
+            rows.append(item(ident, 'client', 'ok', 'Intégration gérée installée (projet %s).' % managed.get('project'),
+                             'reprise harness-integration-verify --home %s --profile %s' % (ctx['dsh_home'], profile)))
+        else:
+            rows.append(item(ident, 'client', 'todo', 'Profil sans intégration Reprise gérée.',
+                             _plan(ctx).replace('--profile desktop', '--profile ' + profile)))
+    return rows
+
+
+def _client_claude_code(ctx, clients):
+    rows = []
+    if not ctx['claude_program']:
+        rows.append(item('claude-code', 'client', 'absent', 'CLI claude introuvable.', None))
+    else:
+        managed = claude_code_integration.metadata(claude_code_integration.paths(ctx['home'])[1]) or {}
+        installed = managed.get('status') == 'installed'  # un retrait conserve workspace
+        rows.append(item('claude-code', 'client', 'ok' if installed else 'todo',
+                         'Entrée MCP gérée (workspace %s) ; état claude mcp non lu ici.' % managed.get('workspace')
+                         if installed else 'Aucune entrée MCP reprise-harness gérée.',
+                         'reprise claude-code-integration-verify --workspace %s' % managed.get('workspace') if installed else
+                         'reprise claude-code-integration-plan --workspace <workspace> > plan.json && '
+                         'reprise claude-code-integration-apply < plan.json'))
+    return rows
+
+
+def _client_claude_desktop(ctx, clients):
+    rows = []
+    if not Path(ctx['claude_app']).exists():
+        rows.append(item('claude-desktop', 'client', 'absent', 'Claude.app absent.', None))
+    else:
+        managed = claude_integration.metadata(claude_integration.paths(ctx['home'])[2]) or {}
+        installed = managed.get('status') == 'installed'  # un retrait conserve project
+        rows.append(item('claude-desktop', 'client', 'ok' if installed else 'todo',
+                         'Connecteur reprise-harness géré (projet %s).' % managed.get('project') if installed
+                         else 'Connecteur MCP reprise-harness non géré (retour get_task/submit_result).',
+                         'reprise claude-integration-verify' if installed else
+                         'reprise claude-integration-plan --project <workspace> --action install > plan.json && '
+                         'reprise claude-integration-apply < plan.json'))
+    return rows
+
+
+def _client_codex(ctx, clients):
+    rows = []
+    if not ctx['codex_program']:
+        rows.append(item('codex', 'client', 'absent', 'Aucun exécutable codex.', None))
+    else:
+        base = Path(ctx['state']).absolute().parent / 'integration-releases'
+        managed = codex_config_update.read_manifest(codex_config_update.manifest_path(base)) or {}
+        installed = managed.get('status') == 'installed'
+        rows.append(item('codex', 'client', 'ok' if installed else 'todo',
+                         'Entrées MCP Codex gérées : %s.' % ', '.join(sorted(managed.get('entries', {}))) if installed
+                         else 'Aucune entrée MCP Codex gérée (manifeste absent).',
+                         'reprise codex-integration-inspect' if installed else
+                         'reprise codex-integration-plan --entry reprise-harness > plan.json && '
+                         'reprise codex-integration-apply < plan.json'))
+    return rows
+
+
+CLIENTS = (('dsh', _client_dsh),
+           ('claude-code', _client_claude_code),
+           ('claude-desktop', _client_claude_desktop),
+           ('codex', _client_codex))
+
+
+def guarded(ident, role, probe):
+    """Une sonde en échec devient une ligne blocked, jamais une exception."""
+    try:
+        return probe()
+    except Exception as error:  # noqa: BLE001 - rapport de diagnostic, jamais d'arrêt
+        return [item(ident, role, 'blocked', 'Contrôle impossible : %s' % (str(error) or type(error).__name__), None)]
+
+
+def check(ctx):
+    state = Path(ctx['state'])
+    ready = initialized(state) or (state / 'tasks.sqlite').is_file()
+    rows = [item('reprise-state', 'base', 'ok' if ready else 'todo',
+                 ('État Reprise prêt : %s' % state) if ready else ('État Reprise non initialisé : %s' % state),
+                 None if ready else 'reprise state-init --target %s  (ou state-import)' % state)]
+    clients = {}
+    try:
+        clients = dsh_clients(ctx)
+    except Exception as error:  # noqa: BLE001
+        rows.append(item('dsh', 'client', 'blocked', 'Contrôle impossible : %s' % (str(error) or type(error).__name__), None))
+    for ident, probe in ROUTES:
+        rows += guarded(ident, 'route', lambda probe=probe: probe(ctx, clients))
+    for ident, probe in CLIENTS:
+        rows += guarded(ident, 'client', lambda probe=probe: probe(ctx, clients))
+    return {'status': 'checked', 'state': str(state), 'side_effects': 'none (connect() on sockets only)',
+            'inference_executed': False, 'items': rows,
+            'summary': {name: sum(1 for row in rows if row['state'] == name) for name in STATES}}
+
+
+def render(result):
+    lines = ['Reprise — premier déploiement (lecture seule) ; état : %s' % result['state']]
+    for row in result['items']:
+        lines.append('[%-7s] %-6s %-20s %s' % (row['state'], row['role'], row['id'], row['reason']))
+        if row['next_action']:
+            lines.append('%38s→ %s' % ('', row['next_action']))
+    lines.append('Résumé : ' + ', '.join('%s=%d' % pair for pair in result['summary'].items()))
+    lines.append('Procédure : ' + RUNBOOK)
+    return '\n'.join(lines)
+
+
+def main(root, argv=None):
+    parser = argparse.ArgumentParser(prog='reprise setup', description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest='command', required=True)
+    command = sub.add_parser('check', help='État de chaque harness, sans effet de bord')
+    command.add_argument('--json', action='store_true')
+    command.add_argument('--state', help='Dossier d’état Reprise à lire (défaut : emplacement standard)')
+    args = parser.parse_args(argv)
+    result = check(context(root, args.state))
+    print(json.dumps(result, ensure_ascii=False) if args.json else render(result))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(Path(__file__).resolve().parent, sys.argv[1:]))
