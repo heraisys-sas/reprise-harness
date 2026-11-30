@@ -13,6 +13,8 @@ import unittest
 
 HERE = Path(__file__).resolve().parents[1]
 SPIKE = HERE.parent / 'experiments' / 'neurosymbolic'
+# Résultats du spike figés comme fixtures de parité : experiments/*/results/ n'est plus versionné (#326).
+RECORDED = Path(__file__).resolve().parent / 'fixtures' / 'policy_spike'
 ORACLE = HERE.parent / 'tools' / 'eval' / 'apple'
 sys.path.insert(0, str(HERE))
 import policy_engine  # noqa: E402
@@ -58,7 +60,7 @@ class SpikeParityTests(unittest.TestCase):
         sys.dont_write_bytecode = cls._saved_bytecode
 
     def replay(self, recorded_name, goal_table):
-        with open(SPIKE / 'results' / recorded_name, encoding='utf-8') as fh:
+        with open(RECORDED / recorded_name, encoding='utf-8') as fh:
             recorded = json.load(fh)['runs'][0]
         goals = self.chain.GoldGoals(goal_table)
         backend = self.chain.NeuroSymbolicBackend(self.engine, goals, 'parity')
@@ -80,7 +82,7 @@ class SpikeParityTests(unittest.TestCase):
         self.assertEqual((report['passed'], sum(r['passed'] for r in adv)), (8, 8))
 
     def test_cached_afm_goals_match_spike_results(self):
-        with open(SPIKE / 'results' / 'datalog_afm.json', encoding='utf-8') as fh:
+        with open(RECORDED / 'datalog_afm.json', encoding='utf-8') as fh:
             cached = json.load(fh)['runs'][0]['goals']
         report, adv = self.replay('datalog_afm.json', cached)
         self.assertEqual((report['passed'], sum(r['passed'] for r in adv)), (6, 6))
