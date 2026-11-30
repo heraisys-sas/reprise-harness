@@ -1,0 +1,458 @@
+"""Tests de reprise_verify (#327) : faux projet Git, commande déclarée, sandbox-exec réel."""
+import json
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).parents[1]))
+import expert_mcp  # noqa: E402
+from project_registry import ProjectRegistry  # noqa: E402
+import reprise_issue_finish as finish_mod  # noqa: E402
+import reprise_issue_save as save_mod  # noqa: E402
+import reprise_verify as rv  # noqa: E402
+import test_reprise_issue_finish as finish_tests  # noqa: E402
+
+SANDBOX = rv.sandbox_available()
+
+
+def git(cwd, *args):
+    env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+    env.update(GIT_AUTHOR_NAME='t', GIT_AUTHOR_EMAIL='t@e', GIT_COMMITTER_NAME='t', GIT_COMMITTER_EMAIL='t@e')
+    return subprocess.run(['git', '-C', str(cwd), *args], check=True, capture_output=True, text=True,
+                          env=env).stdout.strip()
+
+
+MOD_A = 'def add(a, b):\n    return a + b\n'
+MOD_B = 'def mul(a, b):\n    return a * b\n'
+HEADER = 'import os, sys, unittest\nsys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "pkg"))\n'
+TEST_A = HEADER + 'import mod_a\n\nclass A(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(mod_a.add(1, 2), 3)\n'
+TEST_B = HEADER + 'from mod_b import mul\n\nclass B(unittest.TestCase):\n    def test_mul(self):\n        self.assertEqual(mul(2, 3), 6)\n'
+TEST_SLOW = HEADER + '''import subprocess, time
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+class Slow(unittest.TestCase):
+    def test_slow(self):
+        if os.path.exists(os.path.join(HERE, "..", "SLOW")):
+            child = subprocess.Popen(["sleep", "60"])
+            with open(os.path.join(HERE, "..", "child.pid"), "w") as f:
+                f.write(str(child.pid))
+            time.sleep(60)
+'''
+TEST_FLAKY = HEADER + '''HERE = os.path.dirname(os.path.abspath(__file__))
+
+class Flaky(unittest.TestCase):
+    def test_once(self):
+        flag = os.path.join(HERE, "..", "FLAKY")
+        if os.path.exists(flag):
+            os.remove(flag)
+            self.fail("échec transitoire")
+'''
+PROBE = '''import os, pwd, socket, json
+out = {"home": os.environ.get("HOME"), "tmpdir": os.environ.get("TMPDIR"), "env": sorted(os.environ)}
+real = pwd.getpwuid(os.getuid()).pw_dir
+try:
+    open(os.path.join(real, "rv-probe-should-fail"), "w").close()
+    out["write_real_home"] = "allowed"
+    os.remove(os.path.join(real, "rv-probe-should-fail"))
+except OSError as e:
+    out["write_real_home"] = "denied"
+try:
+    socket.create_connection(("1.1.1.1", 443), timeout=3).close()
+    out["network"] = "open"
+except OSError as e:
+    out["network"] = "denied" if e.errno == 1 else "error %s" % e.errno
+for name in (".codex", ".ssh", ".reprise", ".claude", "Library/Keychains"):
+    try:
+        os.listdir(os.path.join(real, name))
+        out[name] = "readable"
+    except OSError as e:
+        out[name] = "denied" if e.errno == 1 else "absent"
+with open("probe.json", "w") as f:
+    json.dump(out, f)
+'''
+
+
+class FakeProject(unittest.TestCase):
+    """Dépôt Git temporaire (branche dev), registre et commande déclarée."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix='rvt-', dir=rv._tmp_root())).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.repo = self.tmp / 'repo'
+        self.state = self.tmp / 'state'
+        (self.repo / 'pkg').mkdir(parents=True)
+        (self.repo / 'tests').mkdir()
+        (self.repo / 'pkg/mod_a.py').write_text(MOD_A)
+        (self.repo / 'pkg/mod_b.py').write_text(MOD_B)
+        (self.repo / 'tests/test_mod_a.py').write_text(TEST_A)
+        (self.repo / 'tests/test_mod_b.py').write_text(TEST_B)
+        (self.repo / 'tests/test_slow.py').write_text(TEST_SLOW)
+        (self.repo / 'tests/test_flaky.py').write_text(TEST_FLAKY)
+        (self.repo / 'README.md').write_text('# fake\n')
+        (self.repo / '.gitignore').write_text('/issues/\n*.pid\nSLOW\nFLAKY\nprobe.json\n')
+        git(self.repo, 'init', '-q', '-b', 'dev')
+        git(self.repo, 'add', '-A')
+        git(self.repo, 'commit', '-qm', 'base')
+        self.registry = ProjectRegistry(self.state)
+        self.addCleanup(self.registry.close)
+        self.project = self.registry.create('Fake', self.repo, self.repo)
+        self.config = {'full': ['{python}', '-B', '-m', 'unittest', 'discover', '-s', 'tests', '-q'],
+                       'targeted': {'argv': ['{python}', '-B', '-m', 'unittest', '{modules}', '-q'],
+                                    'tests_dir': 'tests'},
+                       'timeouts': {'targeted': 60, 'full': 60}}
+        self.registry.set_verify(self.project['id'], self.config)
+        self.wt = self.repo / 'issues' / '7'
+        git(self.repo, 'worktree', 'add', '-q', '-b', 'feature', str(self.wt), 'dev')
+
+    def submit(self, level='targeted', inline=True, **args):
+        args.setdefault('worktree', str(self.wt))
+        spawn = (lambda state, key: rv.run_job(state, key)) if inline else None
+        return rv.submit(self.state, self.repo, dict(args, level=level), harness='test-harness',
+                         harness_source='clientInfo', spawn=spawn)
+
+    def verdict(self, level='targeted', **args):
+        result = self.submit(level, **args)
+        if result['status'] == 'admitted':
+            result = rv.wait(self.state, result['request_key'], 60)
+        self.assertEqual(result['status'], 'finished', result)
+        return result['verdict']
+
+
+@unittest.skipUnless(SANDBOX, 'sandbox-exec indisponible')
+class VerifyRunTests(FakeProject):
+    def test_full_passes_then_cached_without_rerun(self):
+        verdict = self.verdict('full')
+        self.assertEqual(verdict['status'], 'passed', verdict)
+        self.assertEqual(verdict['counts']['tests'], 4)
+        self.assertEqual(verdict['isolation']['kind'], 'sandbox-exec')
+        self.assertFalse(verdict['cached'])
+        self.assertEqual(verdict['tree_hash'], git(self.wt, 'rev-parse', 'HEAD^{tree}'))
+        self.assertEqual(verdict['interpreter']['path'], os.path.realpath(sys.executable))
+        with mock.patch.object(rv, 'execute', side_effect=AssertionError('relancé')):
+            again = self.verdict('full')
+            targeted = self.verdict('targeted')  # full du même arbre couvre targeted
+        self.assertTrue(again['cached'])
+        self.assertEqual(targeted['level'], 'full')
+        self.assertTrue(targeted['cached'])
+
+    def test_targeted_selects_changed_module_and_imputes_regression(self):
+        (self.wt / 'pkg/mod_a.py').write_text('def add(a, b):\n    return a - b\n')
+        verdict = self.verdict('targeted')
+        self.assertEqual(verdict['level'], 'targeted')
+        self.assertTrue(verdict['partial'])
+        self.assertEqual((verdict['selected'], verdict['total']), (1, 4))
+        self.assertEqual(verdict['status'], 'failed')
+        self.assertEqual(verdict['failed_tests'], ['test_mod_a.A.test_add'])
+        self.assertLessEqual(len(verdict['failures'][0]['excerpt'].splitlines()), rv.EXCERPT_LINES)
+        self.assertEqual(verdict['regressions'], ['test_mod_a.A.test_add'])
+        self.assertEqual(verdict['imputation'], 'regression')
+        self.assertTrue(verdict['log_retained'])
+        with rv.VerifyStore(self.state) as store:
+            row = store.db.execute('SELECT harness, imputable, status FROM verify_observations').fetchone()
+        self.assertEqual(tuple(row), ('test-harness', 1, 'failed'))
+
+    def test_non_python_change_escalates_to_full(self):
+        (self.wt / 'data.json').write_text('{}')
+        verdict = self.verdict('targeted')
+        self.assertEqual((verdict['level'], verdict['requested_level']), ('full', 'targeted'))
+        self.assertIn('non Python', verdict['escalation_reason'])
+        self.assertFalse(verdict['partial'])
+
+    def test_timeout_kills_process_group(self):
+        config = dict(self.config, timeouts={'targeted': 3, 'full': 3})
+        self.registry.set_verify(self.project['id'], config)
+        (self.wt / 'SLOW').write_text('1')
+        verdict = self.verdict('full')
+        self.assertEqual(verdict['status'], 'timeout')
+        self.assertEqual(verdict['imputation'], 'excluded')
+        pid = int((self.wt / 'child.pid').read_text())
+        for _ in range(50):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
+        else:
+            self.fail('descendant encore vivant après le timeout')
+
+    def test_flaky_rerun_passes(self):
+        (self.wt / 'FLAKY').write_text('1')
+        (self.wt / 'tests/test_flaky.py').write_text(TEST_FLAKY + '\n')
+        verdict = self.verdict('targeted')
+        self.assertEqual(verdict['status'], 'flaky', verdict)
+        self.assertEqual(verdict['flaky_tests'], ['test_flaky.Flaky.test_once'])
+        self.assertEqual(verdict['imputation'], 'excluded')
+
+    def test_isolation_home_env_network_and_writes(self):
+        (self.wt / 'probe.py').write_text(PROBE)
+        self.registry.set_verify(self.project['id'], {'full': ['{python}', '-I', 'probe.py']})
+        with mock.patch.dict(os.environ, {'RV_SECRET_TOKEN': 'x'}):
+            verdict = self.verdict('full')
+        self.assertEqual(verdict['status'], 'passed', verdict)
+        probe = json.loads((self.wt / 'probe.json').read_text())
+        self.assertNotEqual(probe['home'], os.path.expanduser('~'))
+        self.assertTrue(probe['home'].startswith(rv._tmp_root()))
+        self.assertNotIn('RV_SECRET_TOKEN', probe['env'])
+        self.assertEqual(probe['write_real_home'], 'denied')
+        self.assertEqual(probe['network'], 'denied')
+        for name in ('.codex', '.ssh', '.reprise', '.claude', 'Library/Keychains'):
+            self.assertNotEqual(probe[name], 'readable', name)
+
+    def test_async_runner_and_wait_result_via_bridge(self):
+        bridge = expert_mcp.Bridge(self.repo, {}, str(self.state), allowed_tools=['reprise_verify', 'wait_result'])
+        self.addCleanup(bridge.db.close)
+        bridge.dispatch({'method': 'initialize', 'params': {'clientInfo': {'name': 'dsh'}}})
+        admitted = bridge.call('reprise_verify', {'issue': 7, 'level': 'full'})
+        self.assertEqual(admitted['status'], 'admitted')
+        self.assertEqual(admitted['next_call']['tool'], 'wait_result')
+        again = bridge.call('reprise_verify', {'issue': 7, 'level': 'full'})
+        self.assertEqual(again['request_key'], admitted['request_key'])  # job en cours dédupliqué
+        result = bridge.wait_result({'request_key': admitted['request_key'], 'wait_seconds': 60})
+        self.assertEqual(result['verdict']['status'], 'passed', result)
+        content = expert_mcp.wait_content(result, 1)
+        self.assertFalse(content['isError'])
+        with rv.VerifyStore(self.state) as store:
+            self.assertEqual(store.db.execute('SELECT harness FROM verify_observations').fetchone()[0], 'dsh')
+        listed = bridge.dispatch({'method': 'tools/list'})
+        self.assertEqual(sorted(t['name'] for t in listed['tools']), ['reprise_verify', 'wait_result'])
+
+
+class VerifyRefusalTests(FakeProject):
+    def test_undeclared_command_refused(self):
+        self.registry.set_verify(self.project['id'], None)
+        with self.assertRaisesRegex(rv.VerifyRefused, 'non déclarée'):
+            self.submit('full')
+
+    def test_model_cannot_supply_command(self):
+        with self.assertRaises(rv.VerifyRefused):
+            rv.submit(self.state, self.repo, {'level': 'full', 'command': 'rm -rf /'}, spawn=lambda *a: None)
+        with self.assertRaises(ValueError):
+            rv.validate_config({'full': 'python3 -m unittest'})
+
+    def test_worktree_outside_project_refused(self):
+        other = self.tmp / 'other'
+        other.mkdir()
+        git(other, 'init', '-q')
+        with self.assertRaisesRegex(rv.VerifyRefused, 'hors du projet'):
+            self.submit('full', worktree=str(other))
+        fake_issue = self.repo / 'issues' / '8'
+        fake_issue.mkdir()
+        git(fake_issue, 'init', '-q')  # sous issues/ mais autre dépôt
+        with self.assertRaisesRegex(rv.VerifyRefused, 'dépôt Git différent'):
+            self.submit('full', worktree=str(fake_issue))
+        link = self.tmp / 'link'
+        link.symlink_to(self.wt)
+        with self.assertRaisesRegex(rv.VerifyRefused, 'symbolique'):
+            self.submit('full', worktree=str(link))
+
+    def test_sandbox_unavailable_is_explicit_error(self):
+        with mock.patch.object(rv, 'sandbox_available', return_value=False):
+            verdict = self.verdict('full')
+        self.assertEqual((verdict['status'], verdict['reason']), ('error', 'isolation_unavailable'))
+        self.assertEqual(verdict['isolation']['kind'], 'none')
+        with rv.VerifyStore(self.state) as store:  # error jamais mis en cache
+            self.assertIsNone(store.cached(self.project['id'], verdict['tree_hash'], 'full',
+                                           store.job(store.db.execute('SELECT request_key FROM verify_jobs')
+                                                     .fetchone()[0])['command_sha']))
+
+    def test_tree_hash_counts_untracked_and_matches_commit(self):
+        before = rv.tree_hash(self.wt)
+        self.assertEqual(before, git(self.wt, 'rev-parse', 'HEAD^{tree}'))
+        (self.wt / 'new.py').write_text('x = 1\n')
+        objects_before = git(self.wt, 'count-objects', '-v')
+        index_before = Path(git(self.wt, 'rev-parse', '--git-path', 'index')).read_bytes()
+        dirty = rv.tree_hash(self.wt)
+        self.assertNotEqual(dirty, before)
+        self.assertEqual(git(self.wt, 'count-objects', '-v'), objects_before)  # rien écrit dans le dépôt
+        self.assertEqual(Path(git(self.wt, 'rev-parse', '--git-path', 'index')).read_bytes(), index_before)
+        git(self.wt, 'add', '-A')
+        git(self.wt, 'commit', '-qm', 'save')
+        self.assertEqual(git(self.wt, 'rev-parse', 'HEAD^{tree}'), dirty)
+
+    def test_in_tree_program_never_run_outside_sandbox(self):
+        marker = self.tmp / 'ran-outside'
+        script = self.wt / 'run.sh'
+        script.write_text('#!/bin/sh\ntouch %s\n' % marker)
+        script.chmod(0o755)
+        self.registry.set_verify(self.project['id'], {'full': ['./run.sh']})
+        plan = rv.make_plan(self.registry.get(self.project['id']), self.wt, 'full')
+        self.assertEqual(plan['interpreter']['version'], 'in-tree')
+        self.assertFalse(marker.exists())
+
+    def test_stale_running_job_becomes_error(self):
+        result = rv.submit(self.state, self.repo, {'worktree': str(self.wt), 'level': 'full'},
+                           spawn=lambda *a: None)
+        with rv.VerifyStore(self.state) as store:
+            store.started(result['request_key'], runner_pid=2 ** 22 + 12345)
+        waited = rv.wait(self.state, result['request_key'], 5)
+        self.assertEqual((waited['verdict']['status'], waited['verdict']['reason']), ('error', 'runner_lost'))
+
+
+@unittest.skipUnless(SANDBOX, 'sandbox-exec indisponible')
+class OperatorCliTests(FakeProject):
+    def test_check_command_submits_and_waits(self):
+        import contextlib
+        import io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = rv.main(['check', '--state', str(self.state), '--project-root', str(self.repo),
+                            '--worktree', str(self.wt), '--level', 'full', '--wait', '60'])
+        self.assertEqual(code, 0, out.getvalue())
+        self.assertEqual(json.loads(out.getvalue())['verdict']['status'], 'passed')
+
+
+class VerifyUnitTests(unittest.TestCase):
+    def test_parse_unittest_and_bounded_failures(self):
+        blocks = []
+        for i in range(50):
+            blocks.append('=' * 70 + '\nFAIL: test_%d (test_m.C.test_%d)\n' % (i, i) + '-' * 70 + '\n'
+                          + '\n'.join('ligne %d %s' % (j, 'x' * 80) for j in range(40)))
+        output = '\n'.join(blocks) + '\n' + '-' * 70 + '\nRan 60 tests in 0.1s\n\nFAILED (failures=50, skipped=2)\n'
+        verdict = rv.classify({'status': None, 'exit_code': 1, 'output': output, 'duration_s': 1})
+        self.assertEqual(verdict['counts'], {'tests': 60, 'failures': 50, 'errors': 0, 'skipped': 2})
+        self.assertEqual(verdict['status'], 'failed')
+        self.assertLessEqual(len(verdict['failures']), rv.MAX_FAILURES)
+        self.assertLessEqual(sum(len(f['excerpt']) for f in verdict['failures']), rv.FAILURES_BUDGET)
+        self.assertEqual(len(verdict['failed_tests']), 50)
+        result = {'status': 'finished', 'request_key': 'verify-x', 'backend': 'verify', 'completed': True,
+                  'verdict': dict(verdict, failed_tests=verdict['failed_tests'][:20])}
+        content = expert_mcp.bounded_content(result, 'x' * 200)
+        self.assertLessEqual(len(json.dumps(content)), expert_mcp.TRANSPORT_LIMIT)
+
+    def test_redaction(self):
+        text = rv.redact('token=ghp_abcdefghijklmnopqrstuvwxyz /Users/someone/x', home='/Users/someone')
+        self.assertNotIn('ghp_', text)
+        self.assertIn('~/x', text)
+
+    def test_targeted_heuristic(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        (tmp / 't').mkdir()
+        (tmp / 't/test_alpha.py').write_text('import alpha\n')
+        (tmp / 't/test_other.py').write_text('from beta import x\nREAD = "NOTES.md"\n')
+        (tmp / 't/helpers.py').write_text('')
+        cfg = {'tests_dir': 't'}
+        self.assertEqual(rv.select_targeted(tmp, cfg, ['alpha.py']), (['test_alpha'], None))
+        self.assertEqual(rv.select_targeted(tmp, cfg, ['src/beta.py', 'NOTES.md'])[0], ['test_other'])
+        self.assertIsNone(rv.select_targeted(tmp, cfg, ['gamma.py'])[0])
+        self.assertIsNone(rv.select_targeted(tmp, cfg, ['t/helpers.py'])[0])
+        self.assertIsNone(rv.select_targeted(tmp, cfg, ['build.sh'])[0])
+        self.assertIsNone(rv.select_targeted(tmp, cfg, [])[0])
+
+    def test_registry_migration_adds_verify_column(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        db = sqlite3.connect(tmp / 'projects.sqlite')
+        db.execute('CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, name_key TEXT NOT NULL,'
+                   ' root_path TEXT NOT NULL, source_repository TEXT NOT NULL, source_common_dir TEXT NOT NULL,'
+                   ' created_at TEXT)')
+        db.execute("INSERT INTO projects VALUES('p','P','p','/r','/r','/r/.git','now')")
+        db.commit()
+        db.close()
+        with ProjectRegistry(tmp) as registry:
+            self.assertIsNone(registry.get('p')['verify'])
+
+    def test_notifications_and_retention(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        with rv.VerifyStore(tmp) as store:
+            job = {'request_key': 'verify-1', 'project_id': 'p', 'worktree': str(tmp), 'tree_hash': 't',
+                   'command_sha': 'c', 'harness': 'h', 'harness_source': None}
+            failed = {'status': 'failed', 'level': 'targeted', 'failed_tests': ['a.b']}
+            self.assertEqual(store.observe(job, failed, cached=False), [])
+            self.assertEqual(store.observe(job, failed, cached=False), [])
+            self.assertEqual(store.observe(job, failed, cached=False), ['repeated_failures_no_progress'])
+            self.assertEqual(store.observe(job, dict(failed, level='full'), cached=False)[0], 'full_failed')
+            self.assertEqual(store.observe(job, {'status': 'timeout', 'level': 'full'}, cached=False), [])
+            self.assertEqual(store.observe(job, {'status': 'error', 'level': 'full'}, cached=False),
+                             ['repeated_infrastructure_failure'])
+            for i in range(7):
+                store.save_log('verify-%d' % i, tmp, 'token=ghp_abcdefghijklmnopqrstuvwxyz')
+            store.prune()
+            self.assertEqual(len(list(store.logs_dir.glob('*.log'))), rv.LOGS_PER_WORKTREE)
+            self.assertNotIn('ghp_', next(store.logs_dir.glob('*.log')).read_text())
+            store.db.execute('UPDATE verify_observations SET at=0')
+            store.prune()
+            self.assertEqual(store.db.execute('SELECT count(*) FROM verify_observations').fetchone()[0], 0)
+
+
+class RequireVerifyTests(finish_tests.FinishBase):
+    """require_verify : save (désactivé par défaut), finish done (full exigé par défaut)."""
+
+    def record(self, status, level='full'):
+        tree = rv.tree_hash(self.wt)
+        plan = {'level': level, 'requested_level': level, 'command_sha': 'c', 'tree_hash': tree, 'timeout': 1,
+                'command': 'x', 'cwd': '.', 'interpreter': {}}
+        with rv.VerifyStore(self.state) as store:
+            key = rv.KEY_PREFIX + os.urandom(4).hex()
+            store.create(key, 'p', self.wt, plan, None, None)
+            store.finish(key, {'status': status, 'level': level})
+
+    def test_save_requires_passed_verdict_when_asked(self):
+        self.write('src/f.py', 'print(1)\n')
+        with self.assertRaises(save_mod.VerifyRequired):
+            self.save('travail', require_verify=True, verify_state=self.state, idempotency_key='k1')
+        self.record('failed', 'targeted')
+        with self.assertRaises(save_mod.VerifyRequired):
+            self.save('travail', require_verify=True, verify_state=self.state, idempotency_key='k1')
+        self.record('passed', 'targeted')
+        result = self.save('travail', require_verify=True, verify_state=self.state, idempotency_key='k1')
+        self.assertEqual(result['status'], 'saved')  # la clé refusée n'était pas consommée
+        self.write('src/g.py', 'print(2)\n')
+        self.assertEqual(self.save('autre')['status'], 'saved')  # défaut : pas d'exigence
+
+    def declare(self, full):
+        with ProjectRegistry(self.state) as registry:
+            project = registry.create('P', self.ws, self.ws)
+            registry.set_verify(project['id'], {'full': full})
+
+    def test_finish_passes_when_no_command_declared(self):
+        self.saved()
+        with mock.patch.object(finish_mod, 'REQUIRE_VERIFY_DEFAULT', True):
+            result = self.finish(verify_state=self.state)
+        self.assertEqual((result['review_requested'], result['verify']), (True, 'not_configured'))
+
+    @unittest.skipUnless(SANDBOX, 'sandbox-exec indisponible')
+    def test_finish_launches_full_verification_then_passes(self):
+        self.saved()
+        self.declare(['/usr/bin/true'])
+        with mock.patch.object(finish_mod, 'REQUIRE_VERIFY_DEFAULT', True), \
+                mock.patch.object(rv, 'spawn_runner', lambda state, key: None):
+            with self.assertRaises(finish_mod.VerifyPending) as first:
+                self.finish(verify_state=self.state)
+            key = first.exception.request_key
+            self.assertIn(key, str(first.exception))
+            with self.assertRaises(finish_mod.VerifyPending) as again:  # job en cours : même clé
+                self.finish(verify_state=self.state)
+            self.assertEqual(again.exception.request_key, key)
+            self.assertEqual(self.state_of(), 'taken')
+            rv.run_job(self.state, key)
+            self.assertEqual(rv.wait(self.state, key, 5)['verdict']['status'], 'passed')
+            result = self.finish(verify_state=self.state)
+        self.assertEqual((result['review_requested'], result['verify']), (True, 'passed'))
+
+    @unittest.skipUnless(SANDBOX, 'sandbox-exec indisponible')
+    def test_finish_refuses_failed_verdict_without_relaunch(self):
+        self.saved()
+        self.declare(['/usr/bin/false'])
+        with mock.patch.object(finish_mod, 'REQUIRE_VERIFY_DEFAULT', True), \
+                mock.patch.object(rv, 'spawn_runner', lambda state, key: rv.run_job(state, key)):
+            with self.assertRaises(finish_mod.VerifyFailed):  # lancé puis exécuté en ligne : failed en cache
+                try:
+                    self.finish(verify_state=self.state)
+                except finish_mod.VerifyPending as pending:
+                    rv.wait(self.state, pending.request_key, 5)
+                    self.finish(verify_state=self.state)
+            with mock.patch.object(rv, 'execute', side_effect=AssertionError('relancé')):
+                with self.assertRaisesRegex(finish_mod.VerifyFailed, 'verify_failed'):
+                    self.finish(verify_state=self.state)
+
+if __name__ == '__main__':
+    unittest.main()

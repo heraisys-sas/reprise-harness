@@ -79,6 +79,10 @@ class FinishFake(LinkedFake):
 class FinishBase(SaveBase):
     def setUp(self):
         SaveBase.setUp(self)
+        # #327 : la verification exigee par defaut est testee dans test_reprise_verify.
+        patcher = mock.patch.object(finish_mod, 'REQUIRE_VERIFY_DEFAULT', False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.fake = FinishFake(self.bare, linked=list(self.fake.linked), labels=list(self.fake.labels),
                                comments=list(self.fake.comments))
         self.reviews = os.path.join(self.state, 'gh-reviews.sqlite')

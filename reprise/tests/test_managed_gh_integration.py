@@ -99,6 +99,7 @@ class ManagedGhTests(unittest.TestCase):
                 '--audit', str(self.audit)]
         if access == 'write':
             args += ['--token-file', str(self.token(actor)), '--allow-write']
+        args += ['--verify-state', str(self.state)]  # #327 : même état que --state du pont
         return {'command': str(Path(release) / 'Contents/Resources/runtime/bin/python3'), 'args': args}
 
     def install_write(self):
@@ -121,6 +122,12 @@ class ManagedGhTests(unittest.TestCase):
         dplan, cplan = self.install_write()
         self.assertEqual(self.dsh_entry(), self.expected(dplan['release'], 'dsh-desktop', 'write'))
         self.assertEqual(self.claude_entry(), self.expected(cplan['release'], 'claude-desktop', 'write'))
+        # #327 : l'entrée gh lit les verdicts dans le même état que --state du pont expert.
+        text = (self.dsh_home / 'profiles' / 'desktop' / 'cordis.patch.yml').read_text()
+        bridge = [row['config']['args'] for row in dsh.block_entries(dsh.split_block(text)[1])
+                  if row['id'] == 'reprise-codex-expert'][0]
+        gh_args = self.dsh_entry()['args']
+        self.assertEqual(gh_args[gh_args.index('--verify-state') + 1], bridge[bridge.index('--state') + 1])
         self.assertEqual(json.loads(self.claude_config.read_text())['mcpServers']['unrelated'], {'command': 'preserve'})
         tokens = self.gh / 'gh-tokens'
         self.assertEqual(stat.S_IMODE(tokens.stat().st_mode), 0o700)
@@ -331,7 +338,7 @@ class ManagedGhTests(unittest.TestCase):
         self.assertTrue(proposed['block_reconciled'])
         self.assertEqual(proposed['gh_token']['action'], 'reuse')
         dsh.apply(self.root, proposed)
-        self.assertEqual(self.dsh_entry()['args'][-1], '--allow-write')
+        self.assertEqual(self.dsh_entry()['args'][-3:], ['--allow-write', '--verify-state', str(self.state)])
         self.assertEqual(self.dsh_plan()['changes'], [])
 
     def test_failed_issue_leaves_readonly_publication_and_explicit_write_recovers(self):

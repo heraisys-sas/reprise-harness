@@ -1,0 +1,1189 @@
+#!/usr/bin/env python3
+"""reprise_verify (#327) : vérification déterministe à la place des harness.
+
+Reprise exécute la commande de test DÉCLARÉE PAR LE PROJET dans le registre
+des projets (jamais une commande fournie par le modèle) sur un worktree du
+projet, dans un job durable et borné, sous un profil sandbox-exec, et renvoie
+un verdict compact récupérable par wait_result. Contrat :
+docs/contracts/VERIFY-CONTRACT.md.
+
+Points clés :
+- Empreinte tree_hash = identifiant d'arbre Git réel de l'état testé
+  (HEAD + index + fichiers modifiés non commités + non suivis non ignorés),
+  calculé dans un index et un magasin d'objets temporaires : rien n'est écrit
+  dans le dépôt. Il est égal à HEAD^{tree} après un reprise_issue_save du
+  même état (git add -A).
+- Cache par (projet, tree_hash, niveau, commande résolue, sélection,
+  interpréteur) ; seuls passed/failed/flaky sont réutilisés.
+- Isolation : sandbox-exec obligatoire (réseau externe refusé, écriture
+  seulement dans le worktree et un TMPDIR dédié, lectures sensibles refusées) ;
+  indisponible : status error / isolation_unavailable, jamais d'exécution
+  non isolée.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath
+import pwd
+import re
+import shlex
+import shutil
+import signal
+import sqlite3
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+import time
+import uuid
+
+KEY_PREFIX = 'verify-'
+LEVELS = ('targeted', 'full')
+VERDICTS = ('passed', 'failed', 'flaky', 'error', 'timeout')
+CACHEABLE = ('passed', 'failed', 'flaky')
+ACTIVE = ('queued', 'running')
+DEFAULT_TIMEOUTS = {'targeted': 600, 'full': 1800}
+MAX_TIMEOUT = 7200
+MAX_CONCURRENT = 2
+MAX_TARGETED_MODULES = 60
+MAX_FAILURES = 8
+EXCERPT_LINES = 20
+EXCERPT_CHARS = 400
+FAILURES_BUDGET = 3000
+OUTPUT_TAIL = 4 * 1024 * 1024
+VERDICT_RETENTION_DAYS = 90
+LOG_RETENTION_DAYS = 7
+LOGS_PER_WORKTREE = 5
+DOC_SUFFIXES = ('.md', '.rst', '.txt')
+MODULES_TOKEN = '{modules}'
+PYTHON_TOKEN = '{python}'
+SANDBOX_EXEC = '/usr/bin/sandbox-exec'
+ENV_ALLOW = ('PATH', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TZ')
+DEFAULT_PATH = '/usr/bin:/bin:/usr/sbin:/sbin'
+SENSITIVE_HOME = ('.dsh', '.codex', '.reprise', '.ssh', '.gnupg', '.aws', '.config/gh', '.netrc',
+                  'Library/Keychains', 'Library/Application Support/Reprise')
+SENSITIVE_HOME_PREFIXES = ('.claude',)  # ~/.claude, ~/.claude.json, ~/.claude-desktop ...
+MODULE_RE = re.compile(r'^test_[A-Za-z0-9_]+$')
+TEST_ID_RE = re.compile(r'^[A-Za-z_][A-Za-z0-9_.]*$')
+REF_RE = re.compile(r'^[A-Za-z0-9._/-]{1,200}$')
+
+
+class VerifyRefused(ValueError):
+    """Refus déterministe, avant toute exécution."""
+
+
+# --------------------------------------------------------------------------
+# Configuration déclarée (registre des projets)
+
+def _relative(value, label):
+    if not isinstance(value, str) or not value or '\0' in value:
+        raise VerifyRefused(label + ' : chemin relatif non vide attendu')
+    path = PurePosixPath(value)
+    if path.is_absolute() or '..' in path.parts:
+        raise VerifyRefused(label + ' : chemin relatif sans .. attendu')
+    return str(path)
+
+
+def _argv(value, label, template=False):
+    if (not isinstance(value, list) or not 1 <= len(value) <= 64
+            or any(not isinstance(x, str) or not x or '\0' in x or len(x) > 4096 for x in value)):
+        raise VerifyRefused(label + ' : liste argv de 1 à 64 textes attendue (jamais une chaîne shell)')
+    if template and value.count(MODULES_TOKEN) != 1:
+        raise VerifyRefused(label + ' : exactement un élément ' + MODULES_TOKEN + ' attendu')
+    if not template and MODULES_TOKEN in value:
+        raise VerifyRefused(label + ' : ' + MODULES_TOKEN + ' réservé au gabarit targeted')
+    return list(value)
+
+
+def validate_config(config):
+    """Normalise la commande de vérification déclarée d'un projet.
+
+    {"full": [argv], "cwd": ".", "base": "dev",
+     "targeted": {"argv": [..., "{modules}", ...], "tests_dir": "reprise/tests", "cwd": "reprise/tests"},
+     "timeouts": {"targeted": 600, "full": 1800}}
+    "{python}" (élément argv) désigne l'interpréteur de Reprise.
+    """
+    if not isinstance(config, dict) or config.keys() - {'full', 'cwd', 'base', 'targeted', 'timeouts'}:
+        raise VerifyRefused('Configuration de vérification : objet {full, cwd, base, targeted, timeouts} attendu')
+    result = {'full': _argv(config.get('full'), 'full'), 'cwd': _relative(config.get('cwd', '.'), 'cwd')}
+    base = config.get('base', 'dev')
+    if not isinstance(base, str) or not REF_RE.match(base) or base.startswith('-') or '..' in base:
+        raise VerifyRefused('base : nom de branche simple attendu')
+    result['base'] = base
+    targeted = config.get('targeted')
+    if targeted is not None:
+        if not isinstance(targeted, dict) or targeted.keys() - {'argv', 'tests_dir', 'cwd'}:
+            raise VerifyRefused('targeted : objet {argv, tests_dir, cwd} attendu')
+        tests_dir = _relative(targeted.get('tests_dir'), 'targeted.tests_dir')
+        result['targeted'] = {'argv': _argv(targeted.get('argv'), 'targeted.argv', template=True),
+                              'tests_dir': tests_dir,
+                              'cwd': _relative(targeted.get('cwd', tests_dir), 'targeted.cwd')}
+    timeouts = dict(DEFAULT_TIMEOUTS)
+    given = config.get('timeouts', {})
+    if not isinstance(given, dict) or given.keys() - set(LEVELS):
+        raise VerifyRefused('timeouts : objet {targeted, full} attendu')
+    for level, value in given.items():
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not 1 <= value <= MAX_TIMEOUT:
+            raise VerifyRefused('timeouts : secondes entre 1 et %d' % MAX_TIMEOUT)
+        timeouts[level] = value
+    result['timeouts'] = timeouts
+    return result
+
+
+# --------------------------------------------------------------------------
+# Git (environnement sans GIT_* hérités)
+
+def _git_env(extra=None):
+    env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+    env.update(extra or {})
+    return env
+
+
+def _git(cwd, *args, extra=None, timeout=120, check=True):
+    # fsmonitor et hooks neutralisés : un worktree écrit par un modèle ne déclenche aucun programme.
+    done = subprocess.run(['git', '-C', str(cwd), '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null',
+                           *args], capture_output=True, text=True,
+                          timeout=timeout, env=_git_env(extra))
+    if check and done.returncode != 0:
+        raise VerifyRefused('git %s a échoué' % args[0])
+    return done.stdout
+
+
+def _git_path(worktree, name):
+    value = _git(worktree, 'rev-parse', '--git-path', name).strip()
+    path = Path(value)
+    return path if path.is_absolute() else Path(worktree) / path
+
+
+def tree_hash(worktree):
+    """Identifiant d'arbre Git de l'état testé, sans écrire dans le dépôt.
+
+    Index copié (informations stat conservées : seuls les fichiers modifiés
+    sont relus) et objets nouveaux écrits dans un magasin temporaire, avec le
+    magasin réel en alternate (lecture seule)."""
+    worktree = Path(worktree)
+    objects = _git_path(worktree, 'objects').resolve()
+    index = _git_path(worktree, 'index')
+    with tempfile.TemporaryDirectory(prefix='rv-tree-') as tmp:
+        tmp_index = Path(tmp) / 'index'
+        if index.is_file():
+            shutil.copyfile(index, tmp_index)
+        (Path(tmp) / 'objects').mkdir()
+        extra = {'GIT_INDEX_FILE': str(tmp_index), 'GIT_OBJECT_DIRECTORY': str(Path(tmp) / 'objects'),
+                 'GIT_ALTERNATE_OBJECT_DIRECTORIES': str(objects)}
+        if not index.is_file():
+            _git(worktree, 'read-tree', 'HEAD', extra=extra)
+        _git(worktree, 'add', '-A', '--', '.', extra=extra)
+        return _git(worktree, 'write-tree', extra=extra).strip()
+
+
+def merge_base(worktree, base):
+    for ref in ('origin/' + base, base):
+        done = subprocess.run(['git', '-C', str(worktree), 'rev-parse', '--verify', '-q', ref + '^{commit}'],
+                              capture_output=True, text=True, timeout=30, env=_git_env())
+        if done.returncode == 0:
+            mb = subprocess.run(['git', '-C', str(worktree), 'merge-base', 'HEAD', done.stdout.strip()],
+                                capture_output=True, text=True, timeout=30, env=_git_env())
+            if mb.returncode == 0:
+                return mb.stdout.strip()
+    return None
+
+
+def changed_files(worktree, mb):
+    """Fichiers modifiés depuis la base : commits, changements non commités, non suivis."""
+    out = _git(worktree, 'diff', '--name-only', '--no-renames', '-z', mb)
+    out += _git(worktree, 'ls-files', '--others', '--exclude-standard', '-z')
+    return sorted({name for name in out.split('\0') if name})
+
+
+# --------------------------------------------------------------------------
+# Sélection targeted (heuristique documentée)
+
+def _imports(stem):
+    name = re.escape(stem)
+    return re.compile(r'^\s*(?:from\s+%s(?:\.|\s)|import\s+[^\n#]*\b%s\b)|[\'"]%s[\'"]' % (name, name, name), re.M)
+
+
+def select_targeted(worktree, targeted, files):
+    """(modules, None) ou (None, raison d'escalade vers full).
+
+    - test_*.py du dossier des tests modifié : sélectionné (supprimé : ignoré) ;
+    - autre .py du dossier des tests (helper, fixture) : full ;
+    - module .py ailleurs : test_<module>.py + tests qui l'importent ; aucun : full ;
+    - document (.md/.rst/.txt) : tests qui citent son nom, sinon ignoré ;
+    - tout autre fichier : full. Rien de sélectionné ou plus de 60 modules : full.
+    Limite connue : les importations transitives ne sont pas suivies (full avant fusion)."""
+    tests_dir = PurePosixPath(targeted['tests_dir'])
+    root = Path(worktree) / tests_dir
+    test_files = sorted(root.glob('test_*.py')) if root.is_dir() else []
+    cache = {}
+
+    def text(path):
+        if path not in cache:
+            try:
+                cache[path] = path.read_text(encoding='utf-8', errors='replace')
+            except OSError:
+                cache[path] = ''
+        return cache[path]
+
+    if not files:
+        return None, 'aucun fichier modifié depuis la base'
+    selected = set()
+    for name in files:
+        path = PurePosixPath(name)
+        if path.suffix == '.py':
+            if path.parent == tests_dir:
+                if path.name.startswith('test_') and MODULE_RE.match(path.stem):
+                    if (Path(worktree) / path).is_file():
+                        selected.add(path.stem)
+                    continue
+                return None, 'fichier de support des tests modifié : ' + name
+            pattern = _imports(path.stem)
+            hits = {t.stem for t in test_files
+                    if t.stem == 'test_' + path.stem or pattern.search(text(t))}
+            if not hits:
+                return None, 'aucun test trouvé pour ' + name
+            selected |= hits
+        elif path.suffix in DOC_SUFFIXES:
+            selected |= {t.stem for t in test_files if path.name in text(t)}
+        else:
+            return None, 'fichier non Python modifié : ' + name
+    selected = {m for m in selected if MODULE_RE.match(m)}
+    if not selected:
+        return None, 'aucun test sélectionné'
+    if len(selected) > MAX_TARGETED_MODULES:
+        return None, 'sélection trop large (%d modules)' % len(selected)
+    return sorted(selected), None
+
+
+# --------------------------------------------------------------------------
+# Emplacement vérifié
+
+def _allowed_bases(project):
+    bases = {project['root_path'], project['source_repository'], *(project.get('workspaces') or {}).values()}
+    return {str(Path(b)) for b in bases if b}
+
+
+def _base_of(path, bases):
+    for base in sorted(bases, key=len, reverse=True):
+        if path == Path(base) or Path(base) in path.parents:
+            return base
+    return None
+
+
+def resolve_location(project, default_root, worktree=None, issue=None):
+    """Worktree vérifié : racine/source/workspace enregistré du projet ou <base>/issues/<n>."""
+    bases = _allowed_bases(project)
+    if worktree is not None and issue is not None:
+        raise VerifyRefused('worktree et issue sont exclusifs')
+    if issue is not None:
+        if isinstance(issue, bool) or not isinstance(issue, int) or issue < 1:
+            raise VerifyRefused('issue : entier positif attendu')
+        base = _base_of(Path(default_root).resolve(), bases)
+        if base is None:
+            raise VerifyRefused('racine du pont hors des emplacements du projet')
+        candidate = Path(base) / 'issues' / str(issue)
+    else:
+        if worktree is not None and not isinstance(worktree, str):
+            raise VerifyRefused('worktree : chemin absolu attendu')
+        candidate = Path(worktree if worktree is not None else default_root)
+    if not candidate.is_absolute():
+        raise VerifyRefused('worktree : chemin absolu attendu')
+    if candidate.is_symlink():
+        raise VerifyRefused('worktree : lien symbolique refusé')
+    try:
+        resolved = candidate.resolve(strict=True)
+    except (OSError, RuntimeError):
+        raise VerifyRefused('worktree absent') from None
+    text = str(resolved)
+    if text in bases:
+        base = text
+    elif (resolved.parent.name == 'issues' and resolved.name.isdigit()
+          and str(resolved.parent.parent) in bases):
+        base = str(resolved.parent.parent)
+    else:
+        raise VerifyRefused('worktree hors du projet : racine, workspace enregistré ou <workspace>/issues/<n> attendus')
+    try:
+        top = Path(_git(resolved, 'rev-parse', '--show-toplevel').strip()).resolve()
+        common = _git(resolved, 'rev-parse', '--path-format=absolute', '--git-common-dir').strip()
+        base_common = _git(base, 'rev-parse', '--path-format=absolute', '--git-common-dir').strip()
+    except (OSError, subprocess.SubprocessError):
+        raise VerifyRefused('worktree Git illisible') from None
+    if top != resolved:
+        raise VerifyRefused('worktree : racine de worktree Git attendue')
+    if Path(common).resolve() != Path(base_common).resolve():
+        raise VerifyRefused('worktree : dépôt Git différent de celui du projet')
+    return resolved, Path(common).resolve()
+
+
+def find_project(registry, default_root, ref=None):
+    projects = registry.list()
+    if ref is not None:
+        if not isinstance(ref, str) or not ref.strip():
+            raise VerifyRefused('project : nom ou identifiant attendu')
+        key = registry._name_key(ref.strip())
+        for project in projects:
+            if project['id'] == ref.strip() or project['name_key'] == key:
+                return project
+        raise VerifyRefused('projet inconnu du registre')
+    root = Path(default_root).resolve()
+    for project in projects:
+        if _base_of(root, _allowed_bases(project)) is not None:
+            return project
+    raise VerifyRefused('aucun projet enregistré pour cette racine ; préciser project')
+
+
+# --------------------------------------------------------------------------
+# Interpréteur, plan
+
+def interpreter_info(program, path_value, cwd=None, worktree=None):
+    """Chemin réel + version du programme. Un programme du worktree n'est jamais
+    exécuté hors sandbox : version 'in-tree' (son contenu est couvert par tree_hash)."""
+    if os.sep in program:
+        resolved = program if os.path.isabs(program) else os.path.join(str(cwd or '.'), program)
+        if not os.path.isfile(resolved):
+            raise VerifyRefused('programme de la commande déclarée introuvable : ' + program)
+    else:
+        resolved = shutil.which(program, path=path_value)
+    if not resolved:
+        raise VerifyRefused('programme de la commande déclarée introuvable : ' + program)
+    resolved = os.path.realpath(resolved)
+    if worktree is not None and (Path(resolved) == Path(worktree) or Path(worktree) in Path(resolved).parents):
+        return {'path': resolved, 'version': 'in-tree'}
+    try:
+        done = subprocess.run([resolved, '--version'], capture_output=True, text=True, timeout=15,
+                              env={'PATH': path_value}, stdin=subprocess.DEVNULL)
+        text = (done.stdout + done.stderr).strip()
+        version = text.splitlines()[0][:120] if text else ''
+    except (OSError, subprocess.SubprocessError):
+        version = ''
+    return {'path': resolved, 'version': version}
+
+
+def _expand(argv, modules=None):
+    out = []
+    for item in argv:
+        if item == MODULES_TOKEN:
+            out.extend(modules or [])
+        elif item == PYTHON_TOKEN:
+            out.append(sys.executable)
+        else:
+            out.append(item)
+    return out
+
+
+def _inside(worktree, relative):
+    path = (Path(worktree) / relative).resolve()
+    if path != Path(worktree) and Path(worktree) not in path.parents:
+        raise VerifyRefused('cwd hors du worktree')
+    if not path.is_dir():
+        raise VerifyRefused('cwd absent du worktree : ' + relative)
+    return path
+
+
+def make_plan(project, worktree, level, config=None):
+    """Plan déterministe : argv résolu, cwd, timeout, sélection, empreintes."""
+    config = config or validate_config(project.get('verify') or {})
+    if level not in LEVELS:
+        raise VerifyRefused('level : targeted ou full')
+    path_value = os.environ.get('PATH') or DEFAULT_PATH
+    mb = merge_base(worktree, config['base'])
+    plan = {'requested_level': level, 'level': level, 'reason': None, 'merge_base': mb,
+            'selected': None, 'total': None}
+    if level == 'targeted':
+        targeted = config.get('targeted')
+        if targeted is None:
+            modules, reason = None, 'pas de gabarit targeted déclaré'
+        elif mb is None:
+            modules, reason = None, 'base introuvable'
+        else:
+            modules, reason = select_targeted(worktree, targeted, changed_files(worktree, mb))
+        if modules is None:
+            plan.update(level='full', reason=reason)
+        else:
+            total = len(list((Path(worktree) / targeted['tests_dir']).glob('test_*.py')))
+            plan.update(argv=_expand(targeted['argv'], modules), cwd=targeted['cwd'], modules=modules,
+                        selected=len(modules), total=total)
+    if plan['level'] == 'full':
+        plan.update(argv=_expand(config['full']), cwd=config['cwd'], modules=None)
+    run_cwd = _inside(worktree, plan['cwd'])
+    plan['timeout'] = config['timeouts'][plan['level']]
+    plan['interpreter'] = interpreter_info(plan['argv'][0], path_value, run_cwd, Path(worktree).resolve())
+    plan['tree_hash'] = tree_hash(worktree)
+    plan['command'] = shlex.join(plan['argv'])
+    plan['command_sha'] = hashlib.sha256(json.dumps(
+        [plan['argv'], plan['cwd'], plan['level'], plan['interpreter']], ensure_ascii=False).encode()).hexdigest()
+    plan['rerun_argv'] = config['targeted']['argv'] if config.get('targeted') else None
+    plan['rerun_cwd'] = config['targeted']['cwd'] if config.get('targeted') else None
+    return plan
+
+
+# --------------------------------------------------------------------------
+# Masquage et analyse de sortie
+
+_SECRET_PATTERNS = (
+    (re.compile(r'\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{15,}|github_pat_[A-Za-z0-9_]{20,}'
+                r'|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})'), '[REDACTED]'),
+    (re.compile(r'(?i)(authorization\s*[:=]\s*bearer\s+)\S+'), r'\1[REDACTED]'),
+    (re.compile(r'(?i)((?:api[_-]?key|access[_-]?token|password|secret|token)\s*[:=]\s*)[^\s,;]+'),
+     r'\1[REDACTED]'),
+)
+
+
+def redact(text, home=None):
+    """Masque les secrets de motifs connus et remplace les chemins sous HOME par ~."""
+    for pattern, repl in _SECRET_PATTERNS:
+        text = pattern.sub(repl, text)
+    home = home or os.path.expanduser('~')
+    if home and home != '/':
+        text = text.replace(home, '~')
+    return text
+
+
+_SEP_EQ = '=' * 70
+_SEP_DASH = '-' * 70
+
+
+def parse_unittest(output):
+    """Comptes et blocs d'échec d'une sortie unittest ; None si non reconnue."""
+    ran = re.findall(r'^Ran (\d+) tests? in ', output, re.M)
+    if not ran:
+        return None
+    counts = {'tests': int(ran[-1]), 'failures': 0, 'errors': 0, 'skipped': 0}
+    tail = re.findall(r'^(OK|FAILED)(?: \(([^)]*)\))?\s*$', output, re.M)
+    if tail:
+        for part in (tail[-1][1] or '').split(','):
+            if '=' in part:
+                key, value = part.strip().split('=', 1)
+                if key in ('failures', 'errors', 'skipped') and value.isdigit():
+                    counts[key] = int(value)
+    lines = output.splitlines()
+    failures = []
+    i = 0
+    while i < len(lines):
+        if lines[i] == _SEP_EQ and i + 1 < len(lines) and re.match(r'^(FAIL|ERROR): ', lines[i + 1]):
+            header = lines[i + 1]
+            name = header.split(': ', 1)[1].split(' ')[0]
+            match = re.search(r'\(([^)]+)\)\s*$', header)
+            test = match.group(1) if match else name
+            if match and not test.endswith('.' + name) and TEST_ID_RE.match(test + '.' + name):
+                test = test + '.' + name
+            body = []
+            j = i + 2
+            if j < len(lines) and lines[j] == _SEP_DASH:
+                j += 1
+            while j < len(lines) and lines[j] != _SEP_EQ and not (
+                    lines[j] == _SEP_DASH and j + 1 < len(lines) and lines[j + 1].startswith('Ran ')):
+                body.append(lines[j])
+                j += 1
+            failures.append({'test': test, 'lines': body})
+            i = j
+        else:
+            i += 1
+    return {'counts': counts, 'failures': failures}
+
+
+def compact_failures(blocks, home=None):
+    """≤ MAX_FAILURES entrées, extrait ≤ 20 lignes / 400 caractères, total ≤ 3000."""
+    out, used, omitted = [], 0, 0
+    for block in blocks:
+        kept = [line for line in block['lines'] if line.strip()][-EXCERPT_LINES:]
+        excerpt = redact('\n'.join(kept), home)[-EXCERPT_CHARS:]
+        test = redact(block['test'] or '', home)[:200] or None
+        cost = len(excerpt) + len(test or '')
+        if len(out) >= MAX_FAILURES or used + cost > FAILURES_BUDGET:
+            omitted += 1
+            continue
+        out.append({'test': test, 'excerpt': excerpt})
+        used += cost
+    return out, omitted
+
+
+# --------------------------------------------------------------------------
+# Isolation sandbox-exec
+
+def _sb(path):
+    return '"%s"' % str(path).replace('\\', '\\\\').replace('"', '\\"')
+
+
+def sandbox_profile(worktree, tmp, git_common=None, deny_paths=(), allow_read=()):
+    """Profil SBPL : réseau externe refusé (loopback et sockets Unix permis),
+    écriture limitée au worktree, au TMPDIR dédié et aux périphériques usuels,
+    lectures sensibles refusées, trousseau (mach-lookup) refusé."""
+    homes = sorted({str(Path(os.path.expanduser('~')).resolve()), str(Path(pwd.getpwuid(os.getuid()).pw_dir).resolve())})
+    rules = ['(version 1)', '(allow default)',
+             '(deny network*)',
+             '(allow network-bind (local ip "localhost:*"))',
+             '(allow network-inbound (local ip "localhost:*"))',
+             '(allow network-outbound (remote ip "localhost:*"))',
+             '(allow network* (local unix-socket (path-regex #"^/")))',
+             '(allow network* (remote unix-socket (path-regex #"^/")))',
+             '(deny file-write*)',
+             '(allow file-write* (literal "/dev/null") (literal "/dev/zero") (literal "/dev/tty")'
+             ' (literal "/dev/dtracehelper") (regex #"^/dev/fd/") (regex #"^/dev/ttys"))']
+    for path in [Path(h) / p for h in homes for p in SENSITIVE_HOME] + [Path(p) for p in deny_paths]:
+        rules.append('(deny file-read* (subpath %s))' % _sb(path))
+    for home in homes:
+        for prefix in SENSITIVE_HOME_PREFIXES:
+            rules.append('(deny file-read* (regex #"^%s/%s"))' % (re.escape(home), re.escape(prefix)))
+    rules.append('(deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd")'
+                 ' (global-name "com.apple.secd") (global-name "com.apple.trustd.agent"))')
+    # Réautorisations ciblées après les refus (la dernière règle applicable l'emporte).
+    for path in [worktree, tmp, *([git_common] if git_common else []), *allow_read]:
+        rules.append('(allow file-read* (subpath %s))' % _sb(path))
+    rules.append('(allow file-write* (subpath %s) (subpath %s))' % (_sb(worktree), _sb(tmp)))
+    return '\n'.join(rules) + '\n'
+
+
+def sandbox_available():
+    if not (os.path.isfile(SANDBOX_EXEC) and os.access(SANDBOX_EXEC, os.X_OK)):
+        return False
+    try:
+        return subprocess.run([SANDBOX_EXEC, '-p', '(version 1)(allow default)', '/usr/bin/true'],
+                              capture_output=True, timeout=15).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _tmp_root():
+    # Chemin court : la limite AF_UNIX de macOS est de 104 octets.
+    return '/private/tmp' if os.path.isdir('/private/tmp') else tempfile.gettempdir()
+
+
+def _kill_group(pgid, sig=signal.SIGKILL):
+    try:
+        os.killpg(pgid, sig)
+        return True
+    except (ProcessLookupError, PermissionError):
+        return False
+
+
+def _child_env(home, tmp):
+    env = {k: os.environ[k] for k in ENV_ALLOW if k in os.environ}
+    env.setdefault('PATH', DEFAULT_PATH)
+    env.update(HOME=str(home), TMPDIR=str(tmp) + '/', PYTHONDONTWRITEBYTECODE='1',
+               PYTHONNOUSERSITE='1', REPRISE_VERIFY='1')
+    return env
+
+
+def execute(argv, cwd, worktree, timeout, *, git_common=None, deny_paths=(), allow_read=(),
+            isolation='sandbox-exec', on_start=None):
+    """Exécute argv dans cwd sous sandbox-exec, borné ; le groupe est toujours tué.
+
+    isolation='none' est réservé aux tests unitaires de ce module (jamais
+    accessible depuis MCP) ; le verdict le dit alors (kind none)."""
+    started = time.monotonic()
+    if isolation not in ('sandbox-exec', 'none'):
+        raise ValueError('isolation inconnue')
+    iso = {'kind': isolation, 'network': 'loopback-only' if isolation == 'sandbox-exec' else 'unrestricted',
+           'home': 'temporary', 'env': 'allowlist'}
+    if isolation == 'sandbox-exec' and not sandbox_available():
+        return {'status': 'error', 'reason': 'isolation_unavailable', 'exit_code': None, 'output': '',
+                'duration_s': 0.0, 'isolation': dict(iso, kind='none', network=None)}
+    tmp = Path(tempfile.mkdtemp(prefix='rv-', dir=_tmp_root())).resolve()
+    try:
+        home, tmpdir = tmp / 'home', tmp / 'tmp'
+        home.mkdir(mode=0o700)
+        tmpdir.mkdir(mode=0o700)
+        out_path = tmp / 'output.log'
+        command = list(argv)
+        if isolation == 'sandbox-exec':
+            profile = tmp / 'profile.sb'
+            profile.write_text(sandbox_profile(Path(worktree).resolve(), tmp, git_common, deny_paths, allow_read))
+            command = [SANDBOX_EXEC, '-f', str(profile)] + command
+        timed_out, code = False, None
+        with open(out_path, 'wb') as stream:
+            try:
+                process = subprocess.Popen(command, cwd=str(cwd), env=_child_env(home, tmpdir),
+                                           stdin=subprocess.DEVNULL, stdout=stream, stderr=subprocess.STDOUT,
+                                           start_new_session=True, close_fds=True)
+            except OSError as exc:
+                return {'status': 'error', 'reason': 'spawn_failed: %s' % type(exc).__name__, 'exit_code': None,
+                        'output': '', 'duration_s': round(time.monotonic() - started, 3), 'isolation': iso}
+            try:
+                if on_start:
+                    on_start(process.pid)
+                code = process.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                _kill_group(process.pid, signal.SIGTERM)
+                try:
+                    process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    pass
+            finally:
+                # Même après une sortie normale : aucun descendant du groupe ne survit.
+                _kill_group(process.pid)
+                process.wait()
+        size = out_path.stat().st_size
+        with open(out_path, 'rb') as stream:
+            stream.seek(max(0, size - OUTPUT_TAIL))
+            output = stream.read().decode('utf-8', errors='replace')
+        if isolation == 'sandbox-exec' and code not in (None, 0) and output.lstrip().startswith('sandbox-exec:'):
+            return {'status': 'error', 'reason': 'isolation_unavailable', 'exit_code': code, 'output': output,
+                    'duration_s': round(time.monotonic() - started, 3), 'isolation': dict(iso, kind='none')}
+        # Un descendant sorti du groupe (setsid) n'est pas détectable sans ps :
+        # signalé comme non vérifié plutôt que supposé absent.
+        iso['escaped_descendants'] = 'unverified'
+        return {'status': 'timeout' if timed_out else None, 'exit_code': None if timed_out else code,
+                'output': output, 'output_bytes': size, 'duration_s': round(time.monotonic() - started, 3),
+                'isolation': iso}
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def classify(raw, home=None):
+    """Verdict compact depuis le résultat brut d'execute."""
+    output = raw.get('output') or ''
+    parsed = parse_unittest(output)
+    verdict = {'status': raw['status'], 'exit_code': raw.get('exit_code'), 'duration_s': raw.get('duration_s'),
+               'isolation': raw.get('isolation'), 'counts': parsed['counts'] if parsed else None,
+               'failures': [], 'failed_tests': []}
+    if raw.get('reason'):
+        verdict['reason'] = raw['reason']
+    if verdict['status'] is None:
+        code = raw.get('exit_code')
+        if code == 0:
+            verdict['status'] = 'passed'
+        elif code in (126, 127) or (code is not None and code < 0):
+            verdict['status'] = 'error'
+        elif parsed is not None and not (parsed['failures'] or parsed['counts']['failures']
+                                         or parsed['counts']['errors']):
+            verdict['status'] = 'error'
+        else:
+            verdict['status'] = 'failed'
+    blocks = parsed['failures'] if parsed else []
+    if verdict['status'] in ('failed', 'error', 'timeout') and not blocks and output.strip():
+        blocks = [{'test': None, 'lines': output.splitlines()}]
+    verdict['failures'], omitted = compact_failures(blocks, home)
+    if omitted:
+        verdict['failures_omitted'] = omitted
+    verdict['failed_tests'] = sorted({b['test'] for b in (parsed['failures'] if parsed else [])
+                                      if b['test'] and TEST_ID_RE.match(b['test'])})[:200]
+    return verdict
+
+
+# --------------------------------------------------------------------------
+# Store durable (verify.sqlite + journaux .noindex)
+
+class VerifyStore:
+    """Jobs, cache et observations de vérification dans <state>/verify.sqlite."""
+
+    def __init__(self, state, readonly=False):
+        self.state = Path(state)
+        self.path = self.state / 'verify.sqlite'
+        if readonly:
+            if not self.path.is_file():
+                raise VerifyRefused('aucun verdict de vérification enregistré')
+            self.db = sqlite3.connect(self.path.as_uri() + '?mode=ro', uri=True, timeout=5)
+            self.db.row_factory = sqlite3.Row
+            return
+        self.state.mkdir(parents=True, exist_ok=True, mode=0o700)
+        prior = os.umask(0o177)
+        try:
+            self.db = sqlite3.connect(str(self.path), timeout=5)
+        finally:
+            os.umask(prior)
+        self.db.row_factory = sqlite3.Row
+        self.db.execute('PRAGMA busy_timeout=5000')
+        self.db.executescript('''
+            CREATE TABLE IF NOT EXISTS verify_jobs(
+                request_key TEXT PRIMARY KEY, project_id TEXT, worktree TEXT, level TEXT,
+                requested_level TEXT, command_sha TEXT, tree_hash TEXT, plan_json TEXT,
+                status TEXT NOT NULL, verdict_json TEXT, harness TEXT, harness_source TEXT,
+                created_at REAL, started_at REAL, finished_at REAL, deadline REAL,
+                runner_pid INTEGER, pgid INTEGER);
+            CREATE INDEX IF NOT EXISTS verify_jobs_cache ON verify_jobs(project_id, tree_hash, level, command_sha, status);
+            CREATE INDEX IF NOT EXISTS verify_jobs_tree ON verify_jobs(tree_hash, finished_at);
+            CREATE TABLE IF NOT EXISTS verify_observations(
+                id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, request_key TEXT, project_id TEXT,
+                worktree TEXT, tree_hash TEXT, level TEXT, status TEXT, cached INTEGER, duration_s REAL,
+                harness TEXT, harness_source TEXT, command_sha TEXT, failures INTEGER,
+                imputable INTEGER, regressions_json TEXT, notify_json TEXT);
+        ''')
+
+    def close(self):
+        self.db.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+    @property
+    def logs_dir(self):
+        return self.state / 'verify-logs.noindex'
+
+    def prune(self, now=None):
+        """Rétention : verdicts 90 j ; journaux 7 j, 5 derniers par worktree, purgés avec le worktree."""
+        now = now or time.time()
+        cutoff = now - VERDICT_RETENTION_DAYS * 86400
+        self.db.execute('DELETE FROM verify_jobs WHERE finished_at IS NOT NULL AND finished_at < ?', (cutoff,))
+        self.db.execute('DELETE FROM verify_observations WHERE at < ?', (cutoff,))
+        self.db.commit()
+        logs = self.logs_dir
+        if not logs.is_dir():
+            return
+        by_worktree = {}
+        for item in logs.glob('*.json'):
+            try:
+                meta = json.loads(item.read_text())
+            except (OSError, ValueError):
+                meta = {}
+            by_worktree.setdefault(meta.get('worktree'), []).append((meta.get('at', 0), item))
+        for worktree, entries in by_worktree.items():
+            entries.sort(key=lambda entry: entry[0], reverse=True)
+            gone = not worktree or not Path(worktree).is_dir()
+            for rank, (at, item) in enumerate(entries):
+                if gone or rank >= LOGS_PER_WORKTREE or at < now - LOG_RETENTION_DAYS * 86400:
+                    for path in (item, item.with_suffix('.log')):
+                        try:
+                            path.unlink()
+                        except OSError:
+                            pass
+
+    def save_log(self, key, worktree, output, home=None):
+        logs = self.logs_dir
+        logs.mkdir(mode=0o700, exist_ok=True)
+
+        def opener(path, flags):
+            return os.open(path, flags, 0o600)
+        with open(logs / (key + '.log'), 'w', opener=opener) as stream:
+            stream.write(redact(output, home))
+        with open(logs / (key + '.json'), 'w', opener=opener) as stream:
+            json.dump({'worktree': str(worktree), 'at': time.time()}, stream)
+
+    def job(self, key):
+        row = self.db.execute('SELECT * FROM verify_jobs WHERE request_key=?', (key,)).fetchone()
+        return dict(row) if row else None
+
+    def _one(self, sql, args):
+        row = self.db.execute(sql, args).fetchone()
+        return dict(row) if row else None
+
+    def cached(self, project_id, tree, level, command_sha):
+        return self._one('SELECT * FROM verify_jobs WHERE project_id=? AND tree_hash=? AND level=? AND command_sha=?'
+                         ' AND status IN (%s) ORDER BY finished_at DESC LIMIT 1' % ','.join('?' * len(CACHEABLE)),
+                         (project_id, tree, level, command_sha, *CACHEABLE))
+
+    def cached_full(self, project_id, tree, interpreter):
+        """Verdict full du même arbre et du même interpréteur (couvre une demande targeted)."""
+        for row in self.db.execute('SELECT * FROM verify_jobs WHERE project_id=? AND tree_hash=? AND level=?'
+                                   ' AND status IN (%s) ORDER BY finished_at DESC' % ','.join('?' * len(CACHEABLE)),
+                                   (project_id, tree, 'full', *CACHEABLE)):
+            if json.loads(row['plan_json']).get('interpreter') == interpreter:
+                return dict(row)
+        return None
+
+    def active(self, project_id, tree, level, command_sha):
+        return self._one("SELECT * FROM verify_jobs WHERE project_id=? AND tree_hash=? AND level=? AND command_sha=?"
+                         " AND status IN ('queued','running') ORDER BY created_at DESC LIMIT 1",
+                         (project_id, tree, level, command_sha))
+
+    def active_jobs(self):
+        return [dict(r) for r in self.db.execute("SELECT * FROM verify_jobs WHERE status IN ('queued','running')")]
+
+    def create(self, key, project_id, worktree, plan, harness, harness_source):
+        now = time.time()
+        self.db.execute(
+            'INSERT INTO verify_jobs(request_key,project_id,worktree,level,requested_level,command_sha,tree_hash,'
+            'plan_json,status,harness,harness_source,created_at,deadline) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+            (key, project_id, str(worktree), plan['level'], plan['requested_level'], plan['command_sha'],
+             plan['tree_hash'], json.dumps(plan, ensure_ascii=False), 'queued', harness, harness_source, now,
+             now + plan['timeout'] * 3 + 120))
+        self.db.commit()
+
+    def started(self, key, runner_pid=None, pgid=None):
+        self.db.execute("UPDATE verify_jobs SET status='running', started_at=coalesce(started_at, ?),"
+                        " runner_pid=coalesce(?, runner_pid), pgid=coalesce(?, pgid) WHERE request_key=?"
+                        " AND status IN ('queued','running')", (time.time(), runner_pid, pgid, key))
+        self.db.commit()
+
+    def finish(self, key, verdict):
+        self.db.execute("UPDATE verify_jobs SET status=?, verdict_json=?, finished_at=? WHERE request_key=?"
+                        " AND status IN ('queued','running')",
+                        (verdict['status'], json.dumps(verdict, ensure_ascii=False), time.time(), key))
+        self.db.commit()
+
+    def observe(self, job, verdict, cached, imputable=False, regressions=(), harness=None, harness_source=None):
+        """Observation de fiabilité (#325) avec ses notifications (champ notify)."""
+        worktree = job['worktree']
+        who = harness if harness is not None else job.get('harness')
+        source = harness_source if harness is not None else job.get('harness_source')
+        failures = len(verdict.get('failed_tests') or []) or len(verdict.get('failures') or [])
+        notify = []
+        if not cached:
+            if verdict['status'] == 'failed' and verdict.get('level') == 'full':
+                notify.append('full_failed')
+            recent = self.db.execute(
+                'SELECT status, failures FROM verify_observations WHERE worktree=? AND harness IS ? AND cached=0 '
+                'ORDER BY id DESC LIMIT 2', (worktree, who)).fetchall()
+            if (verdict['status'] == 'failed' and len(recent) == 2
+                    and all(r['status'] == 'failed' for r in recent)
+                    and failures >= (recent[0]['failures'] or 0) >= (recent[1]['failures'] or 0)):
+                notify.append('repeated_failures_no_progress')
+            if verdict['status'] in ('error', 'timeout') and recent and recent[0]['status'] in ('error', 'timeout'):
+                notify.append('repeated_infrastructure_failure')
+        self.db.execute(
+            'INSERT INTO verify_observations(at,request_key,project_id,worktree,tree_hash,level,status,cached,'
+            'duration_s,harness,harness_source,command_sha,failures,imputable,regressions_json,notify_json)'
+            ' VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+            (time.time(), job['request_key'], job['project_id'], worktree, job['tree_hash'], verdict.get('level'),
+             verdict['status'], int(bool(cached)), verdict.get('duration_s'), who, source, job['command_sha'],
+             failures, int(bool(imputable)), json.dumps(list(regressions)), json.dumps(notify) if notify else None))
+        self.db.commit()
+        return notify
+
+    def latest_for_tree(self, tree, level=None):
+        if level:
+            return self._one("SELECT * FROM verify_jobs WHERE tree_hash=? AND level=? AND status NOT IN"
+                             " ('queued','running') ORDER BY finished_at DESC LIMIT 1", (tree, level))
+        return self._one("SELECT * FROM verify_jobs WHERE tree_hash=? AND status NOT IN ('queued','running')"
+                         " ORDER BY finished_at DESC LIMIT 1", (tree,))
+
+
+def _alive(pid):
+    if not pid:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def reap_stale(store, job):
+    """Job actif dont le lanceur est mort ou la deadline dépassée : error (interrompu), groupe tué."""
+    if job is None or job['status'] not in ACTIVE:
+        return job
+    now = time.time()
+    lost = bool(job['runner_pid']) and not _alive(job['runner_pid'])
+    late = bool(job['deadline']) and now > job['deadline']
+    never = job['status'] == 'queued' and not job['runner_pid'] and now - (job['created_at'] or now) > 120
+    if not (lost or late or never):
+        return job
+    if job['pgid']:
+        _kill_group(job['pgid'])
+    verdict = _base_verdict(json.loads(job['plan_json']), cached=False)
+    verdict.update(status='error', reason='deadline_exceeded' if late and not lost else 'runner_lost',
+                   imputation='excluded')
+    store.finish(job['request_key'], verdict)
+    store.observe(store.job(job['request_key']), verdict, cached=False)
+    return store.job(job['request_key'])
+
+
+# --------------------------------------------------------------------------
+# Exécution d'un job
+
+def _base_verdict(plan, cached):
+    verdict = {'status': None, 'level': plan['level'], 'requested_level': plan['requested_level'],
+               'tree_hash': plan['tree_hash'], 'command': plan['command'], 'cwd': plan['cwd'],
+               'interpreter': plan['interpreter'], 'cached': cached,
+               'partial': plan['level'] == 'targeted', 'selected': plan.get('selected'), 'total': plan.get('total')}
+    if plan.get('reason'):
+        verdict['escalation_reason'] = plan['reason']
+    return verdict
+
+
+def _rerun_argv(plan, ids):
+    if not plan.get('rerun_argv') or not ids or not all(TEST_ID_RE.match(i) for i in ids):
+        return None
+    return _expand(plan['rerun_argv'], ids)
+
+
+def _base_failures(store, job, plan, worktree, run, home):
+    """Tests en échec sur la base : cache, sinon exécution bornée d'une copie git archive (TMPDIR)."""
+    mb = plan.get('merge_base')
+    if not mb:
+        return None
+    try:
+        base_tree = _git(worktree, 'rev-parse', mb + '^{tree}').strip()
+    except (VerifyRefused, OSError, subprocess.SubprocessError):
+        return None
+    hit = store.cached(job['project_id'], base_tree, plan['level'], plan['command_sha'])
+    if hit:
+        return set(json.loads(hit['verdict_json']).get('failed_tests') or [])
+    tmp = Path(tempfile.mkdtemp(prefix='rv-base-', dir=_tmp_root())).resolve()
+    try:
+        archive = subprocess.run(['git', '-C', str(worktree), 'archive', '--format=tar', mb],
+                                 capture_output=True, timeout=120, env=_git_env())
+        if archive.returncode != 0:
+            return None
+        target = tmp / 'tree'
+        target.mkdir()
+        tar_path = tmp / 'base.tar'
+        tar_path.write_bytes(archive.stdout)
+        with tarfile.open(tar_path) as handle:
+            members = [m for m in handle.getmembers() if (m.isfile() or m.isdir())
+                       and not m.name.startswith('/') and '..' not in PurePosixPath(m.name).parts]
+            if hasattr(tarfile, 'data_filter'):
+                handle.extractall(target, members=members, filter='data')
+            else:
+                handle.extractall(target, members=members)
+        cwd = target / plan['cwd']
+        if not cwd.is_dir():
+            return set()
+        verdict = classify(run(plan['argv'], cwd, target, plan['timeout'], git_common=None), home)
+        if verdict['status'] in ('passed', 'failed'):
+            return set(verdict['failed_tests'])
+        return None
+    except (OSError, subprocess.SubprocessError, tarfile.TarError):
+        return None
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def run_job(state, key, isolation='sandbox-exec'):
+    """Exécute un job enregistré et consigne verdict + observation. Synchrone."""
+    store = VerifyStore(state)
+    try:
+        job = store.job(key)
+        if job is None or job['status'] not in ACTIVE:
+            return job
+        plan = json.loads(job['plan_json'])
+        worktree = Path(job['worktree'])
+        store.started(key, runner_pid=os.getpid())
+        home = os.path.expanduser('~')
+        deny = plan.get('deny_paths') or []
+        allow = plan.get('allow_read') or []
+
+        def run(argv, cwd, tree, timeout, git_common=plan.get('git_common'), on_start=None):
+            return execute(argv, cwd, tree, timeout, git_common=git_common, deny_paths=deny, allow_read=allow,
+                           isolation=isolation, on_start=on_start)
+
+        deadline = time.monotonic() + plan['timeout']
+        raw = run(plan['argv'], worktree / plan['cwd'], worktree, plan['timeout'],
+                  on_start=lambda pid: store.started(key, pgid=pid))
+        verdict = _base_verdict(plan, cached=False)
+        verdict.update(classify(raw, home))
+        # Flaky : les tests en échec sont relancés une fois ; s'ils passent, aucune imputation.
+        if verdict['status'] == 'failed' and verdict['failed_tests']:
+            rerun = _rerun_argv(plan, verdict['failed_tests'])
+            remaining = deadline - time.monotonic()
+            if rerun and remaining > 1:
+                second = classify(run(rerun, worktree / plan['rerun_cwd'], worktree, remaining), home)
+                if second['status'] == 'passed':
+                    verdict['status'] = 'flaky'
+                    verdict['flaky_tests'] = verdict['failed_tests']
+                elif second['status'] == 'failed' and second['failed_tests']:
+                    again = set(second['failed_tests'])
+                    flaky = sorted(set(verdict['failed_tests']) - again)
+                    if flaky:
+                        verdict['flaky_tests'] = flaky
+                        verdict['failed_tests'] = sorted(again & set(verdict['failed_tests'])) or sorted(again)
+        imputable, regressions = False, []
+        if verdict['status'] == 'failed':
+            base = _base_failures(store, job, plan, worktree, run, home)
+            if base is None:
+                verdict.update(regressions=None, imputation='base_unknown')
+            else:
+                regressions = sorted(set(verdict['failed_tests']) - base)
+                imputable = bool(regressions)
+                verdict.update(regressions=regressions[:50],
+                               preexisting_failures=len(set(verdict['failed_tests']) & base),
+                               imputation='regression' if imputable else 'preexisting')
+        else:
+            verdict['imputation'] = 'excluded' if verdict['status'] in ('error', 'timeout', 'flaky') else None
+        if verdict['status'] != 'passed' and raw.get('output'):
+            store.save_log(key, worktree, raw['output'], home)
+            verdict['log_retained'] = True
+        store.finish(key, verdict)
+        notify = store.observe(store.job(key), verdict, cached=False, imputable=imputable, regressions=regressions)
+        if notify:
+            verdict['notify'] = notify
+            store.db.execute('UPDATE verify_jobs SET verdict_json=? WHERE request_key=?',
+                             (json.dumps(verdict, ensure_ascii=False), key))
+            store.db.commit()
+        store.prune()
+        return store.job(key)
+    except BaseException as exc:  # jamais de job bloqué en running (SIGTERM compris)
+        try:
+            job = store.job(key)
+            if job and job['status'] in ACTIVE:
+                verdict = _base_verdict(json.loads(job['plan_json']), cached=False)
+                verdict.update(status='error', reason='runner_error: %s' % type(exc).__name__, imputation='excluded')
+                store.finish(key, verdict)
+                store.observe(store.job(key), verdict, cached=False)
+        except Exception:
+            pass
+        raise
+    finally:
+        store.close()
+
+
+# --------------------------------------------------------------------------
+# API du pont
+
+def _response(job, cached):
+    verdict = json.loads(job['verdict_json'])
+    verdict['cached'] = cached
+    return {'status': 'finished', 'request_key': job['request_key'], 'backend': 'verify',
+            'completed': True, 'verdict': verdict}
+
+
+def spawn_runner(state, key):
+    """Lanceur détaché (nouvelle session) : le job survit à la fin du pont, borné par son timeout."""
+    env = {k: os.environ[k] for k in ENV_ALLOW if k in os.environ}
+    env.setdefault('PATH', DEFAULT_PATH)
+    env['HOME'] = os.path.expanduser('~')
+    process = subprocess.Popen([sys.executable, '-B', str(Path(__file__).resolve()), 'run', '--state', str(state),
+                                '--job', key], cwd=str(state), env=env, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+                               close_fds=True)
+    # Récolte du lanceur sans bloquer le pont (pas de zombie tant que le pont vit).
+    threading.Thread(target=process.wait, daemon=True).start()
+
+
+def submit(state, default_root, args, *, harness=None, harness_source=None, spawn=None, registry=None):
+    """reprise_verify : verdict en cache, job en cours (dédupliqué) ou nouveau job admis."""
+    if not isinstance(args, dict) or args.keys() - {'project', 'worktree', 'issue', 'level'}:
+        raise VerifyRefused('Arguments : {project?, worktree?, issue?, level?}')
+    level = args.get('level', 'targeted')
+    if level not in LEVELS:
+        raise VerifyRefused('level : targeted ou full')
+    from project_registry import ProjectRegistry
+    own = registry is None
+    registry = registry or ProjectRegistry(state)
+    try:
+        project = find_project(registry, default_root, args.get('project'))
+    finally:
+        if own:
+            registry.close()
+    if not project.get('verify'):
+        raise VerifyRefused('commande de vérification non déclarée pour ce projet (project-verify-set)')
+    config = validate_config(project['verify'])
+    worktree, git_common = resolve_location(project, default_root, args.get('worktree'), args.get('issue'))
+    bases = _allowed_bases(project)
+    plan = make_plan(project, worktree, level, config)
+    plan['git_common'] = str(git_common)
+    # Lectures refusées dans le bac à sable : les autres workspaces du projet.
+    plan['deny_paths'] = sorted(b for b in bases if not (worktree == Path(b) or Path(b) in worktree.parents))
+    if plan['argv'][0] == sys.executable:
+        plan['allow_read'] = sorted({sys.prefix, sys.base_prefix})
+    store = VerifyStore(state)
+    try:
+        hit = store.cached(project['id'], plan['tree_hash'], plan['level'], plan['command_sha'])
+        if hit is None and plan['level'] == 'targeted':
+            hit = store.cached_full(project['id'], plan['tree_hash'], plan['interpreter'])
+        if hit is not None:
+            store.observe(hit, json.loads(hit['verdict_json']), cached=True,
+                          harness=harness, harness_source=harness_source)
+            return _response(hit, cached=True)
+        current = reap_stale(store, store.active(project['id'], plan['tree_hash'], plan['level'],
+                                                 plan['command_sha']))
+        if current is not None and current['status'] in ACTIVE:
+            return {'status': 'admitted', 'request_key': current['request_key'], 'deduplicated': True,
+                    'level': current['level'], 'tree_hash': current['tree_hash'],
+                    'next_call': {'tool': 'wait_result', 'request_key': current['request_key']}}
+        for job in store.active_jobs():
+            reap_stale(store, job)
+        if len(store.active_jobs()) >= MAX_CONCURRENT:
+            return {'status': 'busy', 'reason_code': 'verify_busy', 'automatic_retry': False,
+                    'reason': 'Vérifications en cours au plafond (%d) ; réessayer plus tard.' % MAX_CONCURRENT}
+        key = KEY_PREFIX + uuid.uuid4().hex
+        store.create(key, project['id'], worktree, plan, harness, harness_source)
+    finally:
+        store.close()
+    try:
+        (spawn or spawn_runner)(state, key)
+    except OSError:
+        with VerifyStore(state) as store:
+            verdict = _base_verdict(plan, cached=False)
+            verdict.update(status='error', reason='spawn_failed', imputation='excluded')
+            store.finish(key, verdict)
+    return {'status': 'admitted', 'request_key': key, 'level': plan['level'],
+            'requested_level': plan['requested_level'], 'tree_hash': plan['tree_hash'],
+            'timeout_s': plan['timeout'], 'next_call': {'tool': 'wait_result', 'request_key': key}}
+
+
+def is_key(key):
+    return isinstance(key, str) and key.startswith(KEY_PREFIX)
+
+
+def wait(state, key, seconds, cancel=None):
+    """Attente bornée d'un verdict (thread worker : connexion propre à chaque lecture)."""
+    cancel = cancel or threading.Event()
+    deadline = time.monotonic() + seconds
+    while True:
+        with VerifyStore(state) as store:
+            job = reap_stale(store, store.job(key))
+        if job is None:
+            raise VerifyRefused('request_key de vérification inconnue')
+        if job['status'] not in ACTIVE:
+            return _response(job, cached=False)
+        if cancel.is_set() or time.monotonic() >= deadline:
+            return {'status': 'running', 'request_key': key, 'backend': 'verify', 'completed': False,
+                    'idle': True, 'next_action': 'wait_result', 'level': job['level']}
+        cancel.wait(min(0.25, max(0.0, deadline - time.monotonic())))
+
+
+def default_state():
+    from app_paths import state_directory
+    return state_directory(Path(__file__).parent)
+
+
+def require_passed(state, worktree, level=None):
+    """(ok, statut) : le dernier verdict de l'arbre courant (du niveau demandé) est passed.
+
+    Lecture seule, fail-closed : base absente ou illisible, aucun verdict : refus."""
+    try:
+        tree = tree_hash(worktree)
+        store = VerifyStore(state, readonly=True)
+    except (VerifyRefused, OSError, sqlite3.Error, subprocess.SubprocessError):
+        return False, 'no_verdict'
+    try:
+        job = store.latest_for_tree(tree, level)
+    except sqlite3.Error:
+        return False, 'no_verdict'
+    finally:
+        store.close()
+    if job is None:
+        return False, 'no_verdict'
+    return job['status'] == 'passed', job['status']
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description='Lanceur détaché de reprise_verify (#327).')
+    sub = parser.add_subparsers(dest='command', required=True)
+    run = sub.add_parser('run')
+    run.add_argument('--state', required=True)
+    run.add_argument('--job', required=True)
+    check = sub.add_parser('check', help='voie opérateur : soumet puis attend un verdict (même service que MCP)')
+    check.add_argument('--state', help='état Reprise (défaut : état standard ; celui du pont expert)')
+    check.add_argument('--project-root', required=True, help='emplacement du projet (racine ou workspace)')
+    check.add_argument('--project')
+    check.add_argument('--worktree')
+    check.add_argument('--level', choices=LEVELS, default='full')
+    check.add_argument('--wait', type=float, default=MAX_TIMEOUT)
+    args = parser.parse_args(argv)
+    if args.command == 'check':
+        state = args.state or default_state()
+        request = {'level': args.level}
+        request.update({k: v for k, v in (('project', args.project), ('worktree', args.worktree)) if v})
+        try:
+            result = submit(state, args.project_root, request, harness='operator', harness_source='cli')
+            if result.get('status') == 'admitted':
+                result = wait(state, result['request_key'], args.wait)
+        except VerifyRefused as exc:
+            print(json.dumps({'status': 'refused', 'message': str(exc)}, ensure_ascii=False))
+            return 2
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0 if (result.get('verdict') or {}).get('status') == 'passed' else 1
+    if not is_key(args.job):
+        return 2
+
+    def terminate(signum, frame):
+        raise SystemExit(128 + signum)
+    signal.signal(signal.SIGTERM, terminate)
+    run_job(args.state, args.job)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    sys.exit(main())

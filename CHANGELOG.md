@@ -2,6 +2,15 @@
 
 Historique des versions, consolidé depuis les notes de release et les notes produit datées (détails complets dans l'historique Git, commits et balises).
 
+## Non publié (dev) — `reprise_verify` : vérification par Reprise à la place des harness (#327)
+
+- **Outil MCP `reprise_verify`** (façade Reprise, à côté de `reprise_delegate`) : exécute la commande de test **déclarée du projet** (registre, colonne `verify_command`, CLI `reprise project-verify-set`), jamais une commande du modèle ; niveaux `targeted` (sélection par fichiers modifiés, escalade documentée vers `full`) et `full`. Job durable, lanceur détaché, verdict lu par `wait_result` (clés `verify-…`), délai par niveau (600/1800 s) et groupe tué.
+- **Isolation sandbox-exec obligatoire** : réseau externe refusé, écriture limitée au worktree et à un TMPDIR dédié, lectures sensibles (`~/.dsh`, `~/.claude*`, `~/.codex`, trousseau, état Reprise, autres workspaces) refusées ; indisponible → `error`/`isolation_unavailable`, jamais d'exécution non isolée.
+- **Cache** par (projet, `tree_hash` réel de l'état testé, niveau, commande résolue, interpréteur) ; verdict compact borné ; flaky (une relance) ; imputation des seules régressions par rapport à la base ; observations `verify_observations` (harness appelant, `notify`) pour #325 ; rétention 90 j / journaux 7 j, 5 par worktree, masqués.
+- **`require_verify`** : `reprise_issue_finish done` contrôle par défaut le verdict full (`--no-finish-verify` opérateur). Sans commande déclarée, `finish` passe (`verify: not_configured`). Sans verdict, il lance lui-même la vérification et refuse avec `verify_pending` et une clé à suivre par `wait_result`. Sur un verdict `failed` ou `flaky` de l'arbre, il refuse avec `verify_failed`, sans relance. `reprise_issue_save` exige le verdict en option (`require_verify`, `--save-require-verify`).
+- Voie opérateur `reprise verify --project-root … [--worktree …] [--level full]` (même service).
+- **Exposition** : sélection gérée DSH, complément `--tools` Codex, `OUTBOUND` Claude Desktop. Les installations existantes dérivent (`update_required`, `missing_verify_tools`) jusqu'au plan/apply. L'entrée gh DSH et Claude Desktop reçoit `--verify-state`, égal à l'état du pont.
+- Contrat : [VERIFY-CONTRACT](docs/contracts/VERIFY-CONTRACT.md).
 ## Non publié (dev) — rangement du dépôt (#326)
 
 - **`routing/` archivé** vers `archive/routing-plugins/` (`git mv`, historique conservé) : plugins DSH RouteEmbedding et rôles planner/executor, inutilisés par les profils au 30/11, jamais embarqués ; README d'archive ajouté. Imports de `tools/eval/local-routing-eval/{classify,contracts}.mjs` réparés vers l'archive ; références mises à jour (`.gitignore`, `.ignore`, `.claude/settings.json`, README, USAGE, PREREQUISITES, `tools/evaluate_context.py`).

@@ -34,6 +34,7 @@ import ironclaw
 import reprise_logs
 import reprise_health
 import patch_check
+import reprise_verify  # #327 : vérification déterministe (tests) à la place des harness
 import shutil
 import mcp_transport
 from mcp_transport import StdioHandler
@@ -313,7 +314,7 @@ RECONCILE_SCHEMA = {'type': 'object', 'properties': {
 SCHEMA = {'type': 'object', 'properties': {'return_mode': RETURN_MODES, 'question': {'type': 'string', 'maxLength': 12000}, 'request_key': {'type': 'string', 'maxLength': 128}, 'parent_request_key': {'type': 'string', 'maxLength': 128}},
           'required': ['question', 'request_key'], 'additionalProperties': False}
 TOOLS = [
-    {'name': 'wait_result', 'description': 'Observe an existing delegated response (claude-desktop, chatgpt, metaai) without dispatch. Blocking call for a background job; timeout requires same-key reconciliation, not native Codex reconciliation.',
+    {'name': 'wait_result', 'description': 'Observe an existing delegated response (claude-desktop, chatgpt, metaai) or a reprise_verify verdict without dispatch. Blocking call for a background job; timeout requires same-key reconciliation, not native Codex reconciliation.',
      'inputSchema': {'type': 'object', 'properties': {
          'request_key': {'type': 'string', 'minLength': 1, 'maxLength': 128, 'pattern': r'\S'},
          'wait_seconds': {'type': 'number', 'exclusiveMinimum': 0, 'maximum': 600, 'default': 600}},
@@ -344,6 +345,13 @@ TOOLS = [
                                    'paths': {'type': 'array', 'minItems': 1, 'maxItems': metaai_bundle.MAX_PATHS,
                                              'items': {'type': 'string', 'minLength': 1, 'maxLength': 1024}}}}},
          'required': ['question', 'kind', 'request_key']}},
+    {'name': 'reprise_verify', 'description': 'Run the project-declared test command (registry; never a model-supplied command) on a project worktree, sandboxed (sandbox-exec, no external network), bounded and cached by tree hash. level targeted (default; tests selected from changed files, escalates to full when unsure) or full (before merge). Returns a cached verdict or admitted + request_key: read the compact verdict with wait_result.',
+     'inputSchema': {'type': 'object', 'properties': {
+         'project': {'type': 'string', 'minLength': 1, 'maxLength': 200, 'description': 'Registry project name or id; default: the project of this bridge root.'},
+         'worktree': {'type': 'string', 'minLength': 1, 'maxLength': 4096, 'description': 'Absolute path: project root/workspace or <workspace>/issues/<n>.'},
+         'issue': {'type': 'integer', 'minimum': 1, 'description': 'Issue worktree <workspace>/issues/<n> of this bridge.'},
+         'level': {'type': 'string', 'enum': list(reprise_verify.LEVELS), 'default': 'targeted'}},
+         'additionalProperties': False}},
     {'name': 'reprise_backends', 'description': 'List configured delegation capabilities without inference. Availability is not a price or quota guarantee.',
      'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False}},
     {'name': 'reprise_experts_list', 'description': 'List expert backends from the declarative manifest (declaration) side by side with measured availability (handlers, programs, TaskStores). Declaration is not availability; read-only, no inference.',
@@ -736,6 +744,7 @@ class Bridge:
         state = Path(state)
         state.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.owner = 'local:' + str(os.getpid())
+        self.client_name = None
         self.db_path = state / 'expert.sqlite'
         self.lock_path = state/'expert.lock'
         self.db = sqlite3.connect(state/'expert.sqlite', timeout=2)
@@ -1286,6 +1295,11 @@ class Bridge:
             return {'status': 'finished', 'automatic_fallback': False, 'quota_knowledge': quota_knowledge.status(self.db, engine, settings, refresh=args.get('refresh', False))}
         if name == 'wait_result':
             return self.wait_result(args)
+        if name == 'reprise_verify':
+            # #327 : hors slot d'inférence, hors registre de délégation (aucun jeton de modèle).
+            return reprise_verify.submit(self.db_path.parent, self.root, args,
+                                         harness=getattr(self, 'client_name', None),
+                                         harness_source='clientInfo' if getattr(self, 'client_name', None) else None)
         if name == 'reprise_requests':
             return self._lookup_requests(args)
         if name == 'reprise_reconcile':
@@ -1432,6 +1446,9 @@ class Bridge:
             raise ToolNotEnabled('wait_result')
         key = args.get('request_key')
         backend = None
+        if reprise_verify.is_key(key):
+            _, seconds = wait_arguments(args)
+            return reprise_verify.wait(self.db_path.parent, key, seconds, cancel)
         if key is not None:
             # Revue MAJEUR 6 : lecture thread-safe (connexion read-only dédiée)
             # et non self.requests, lié à la connexion du thread principal.
@@ -1657,6 +1674,9 @@ class Bridge:
                 codex_entry['models_error'] = catalog['error']
             return {'status': 'finished', 'project_root': str(self.root),
                     'automatic_fallback_enabled': bool(self.automatic_fallback_enabled),
+                    'verify': {'tool': 'reprise_verify', 'enabled': 'reprise_verify' in self.allowed_tools,
+                               'levels': list(reprise_verify.LEVELS), 'result': 'wait_result',
+                               'isolation': 'sandbox-exec', 'command_source': 'project registry'},
                     'result_transport': {
                     'receipt': True, 'pagination': True, 'followup_receipt': True,
                     'format': 'receipt-json-v1', 'transport_limit': TRANSPORT_LIMIT}, 'backends': [
@@ -2418,6 +2438,10 @@ class Bridge:
     def dispatch(self, message):
         method, params = message.get('method'), message.get('params') or {}
         if method == 'initialize':
+            # #327 : nom déclaré du client (non authentifié), attribué aux observations de vérification.
+            client = (params.get('clientInfo') or {}) if isinstance(params, dict) else {}
+            name = client.get('name') if isinstance(client, dict) else None
+            self.client_name = name[:80] if isinstance(name, str) and name.strip() else None
             return {'protocolVersion': '2024-11-05', 'capabilities': {'tools': {}},
                     'serverInfo': {'name': 'reprise-codex-expert', 'version': VERSION,
                                    'source_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}}

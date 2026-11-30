@@ -84,7 +84,9 @@ def token_path(gh_dir, actor):
     return paths(gh_dir)['tokens'] / (actor + '.token')
 
 
-def entry(release, gh_dir, gh, actor):
+def entry(release, gh_dir, gh, actor, verify_state=None):
+    """Entrée reprise-gh. verify_state (#327) : dossier d'état du pont expert (--state), lu
+    en lecture seule par reprise_issue_save/finish pour les verdicts reprise_verify."""
     if gh['access'] == 'off':
         return None
     if gh['access'] not in ACTOR_ACCESS.get(actor, ACCESS):
@@ -95,6 +97,8 @@ def entry(release, gh_dir, gh, actor):
                  '--policy', str(where['policy']), '--audit', str(where['audit'])]
     if gh['access'] == 'write':
         arguments += ['--token-file', str(token_path(gh_dir, actor)), '--allow-write']
+    if verify_state is not None:
+        arguments += ['--verify-state', str(verify_state)]
     return {'command': str(release / 'Contents/Resources/runtime/bin/python3'), 'args': arguments}
 
 

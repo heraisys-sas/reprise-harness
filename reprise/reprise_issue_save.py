@@ -152,7 +152,28 @@ class WorktreeMissing(work.WorkError):
     message = "Dossier de travail de l'issue introuvable ou hors de sa branche : relance reprise_issue_take."
 
 
-_TRANSIENT = (SaveGitFailed, CredentialsMissing, TreeChanged, work.OperationBusy)
+class VerifyRequired(work.WorkError):
+    message = ("Verification requise (#327) : lance reprise_verify sur l'arbre courant et attends un verdict "
+               "passed (wait_result) avant de continuer ; tout changement de fichier invalide le verdict.")
+
+
+def check_verified(worktree, verify_state=None, level=None):
+    """#327 : refuse si le dernier verdict de l'arbre courant (niveau donne) n'est pas passed.
+
+    Lecture seule de <etat Reprise>/verify.sqlite ; fail-closed (base absente, illisible, aucun verdict)."""
+    import reprise_verify
+    try:
+        state = verify_state or reprise_verify.default_state()
+    except Exception:
+        raise VerifyRequired() from None
+    ok, status = reprise_verify.require_passed(state, worktree, level)
+    if not ok:
+        exc = VerifyRequired()
+        exc.detail = 'verify %s' % status
+        raise exc
+
+
+_TRANSIENT = (SaveGitFailed, CredentialsMissing, TreeChanged, work.OperationBusy, VerifyRequired)
 
 
 # ------------------------------------------------------------------ git
@@ -472,8 +493,12 @@ def _detail(exc):
 
 
 def save(actor, message, token, workspace, idempotency_key=None, repo=None, store=None,
-         registry_path=None, remote='origin', perimeter=None, now=None, **gh_kwargs):
+         registry_path=None, remote='origin', perimeter=None, now=None, require_verify=False,
+         verify_state=None, **gh_kwargs):
     """Enregistre (commit + push) le travail de l'issue prise par l'acteur du jeton.
+
+    require_verify (#327, desactive par defaut) : refuse avant tout commit si le dernier verdict
+    reprise_verify de l'arbre courant n'est pas passed ; un refus ne consomme pas la cle d'idempotence.
 
     Retour {commit, pushed, files, status} ; status : saved | nothing (« rien à enregistrer »).
     gh_kwargs : audit_path, token_provider, audit_extra (policy_path ignore).
@@ -496,6 +521,8 @@ def save(actor, message, token, workspace, idempotency_key=None, repo=None, stor
         with work.operation_lock(common_dir):
             row = active_issue(store, actor, repo)  # relue sous le verrou (head_sha a jour)
             path = '/repos/%s/issues/%d' % (repo, row['number'])
+            if require_verify:
+                _require_verify_before_save(store, actor, idempotency_key, workspace, row, verify_state)
             return _save(store, actor, harness, token_id, repo, row, workspace, message, idempotency_key,
                          remote, perimeter, now, path, gh_kwargs)
     except work.WorkError as exc:
@@ -504,6 +531,14 @@ def save(actor, message, token, workspace, idempotency_key=None, repo=None, stor
     finally:
         if own_store:
             store.close()
+
+
+def _require_verify_before_save(store, actor, idempotency_key, workspace, row, verify_state):
+    if idempotency_key is not None:
+        recorded = store.op(actor, '%s:%s' % (OP, hashlib.sha256(idempotency_key.encode('utf-8')).hexdigest()))
+        if recorded and recorded['state'] == 'succeeded':
+            return  # rejeu : le resultat enregistre est rendu par _save
+    check_verified(_check_worktree(workspace, row), verify_state)
 
 
 def _save(store, actor, harness, token_id, repo, row, workspace, message, idempotency_key, remote,

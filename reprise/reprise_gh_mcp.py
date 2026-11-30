@@ -185,7 +185,10 @@ _SAVE_TOOL = {
         'type': 'object',
         'properties': {'message': {'type': 'string', 'minLength': 1,
                                    'maxLength': reprise_issue_save.MAX_MESSAGE_CHARS},
-                       'idempotency_key': {'type': 'string', 'minLength': 1, 'maxLength': 200}},
+                       'idempotency_key': {'type': 'string', 'minLength': 1, 'maxLength': 200},
+                       'require_verify': {'type': 'boolean', 'default': False,
+                                          'description': 'Refuse unless the latest reprise_verify verdict '
+                                                         'for the current tree is passed (#327).'}},
         'required': ['message'],
         'additionalProperties': False,
     },
@@ -255,7 +258,8 @@ class GhServer(object):
 
     def __init__(self, actor, allow_write=False, policy_path=None, audit_path=None,
                  token_provider=None, token=None, registry_path=None, reviews_path=None,
-                 workspace=None, repo=None, work_path=None, tools=None):
+                 workspace=None, repo=None, work_path=None, tools=None, verify_state=None,
+                 save_require_verify=False, finish_require_verify=True):
         if not isinstance(actor, str) or not ACTOR_RE.match(actor):
             raise ValueError('Acteur invalide')
         if actor == reprise_gh.OPERATOR:
@@ -268,6 +272,11 @@ class GhServer(object):
         self._workspace = workspace
         self._repo = repo
         self._work_path = work_path
+        # #327 : verdicts reprise_verify (lecture seule). save : exigence par appel ou integration ;
+        # finish done : exigee par defaut (full), desactivable seulement par l'operateur.
+        self._verify_state = verify_state
+        self._save_require_verify = bool(save_require_verify)
+        self._finish_require_verify = bool(finish_require_verify)
         self._kwargs = {'policy_path': policy_path, 'audit_path': audit_path,
                         'token_provider': token_provider, 'audit_extra': dict(AUDIT_EXTRA)}
         self.auth, self.token_id, self.harness = self._verify()
@@ -399,7 +408,9 @@ class GhServer(object):
             store.close()
 
     def _save(self, arguments):
-        args = _arguments(arguments, ('message',), ('idempotency_key',))
+        args = _arguments(arguments, ('message',), ('idempotency_key', 'require_verify'))
+        if not isinstance(args.get('require_verify', False), bool):
+            raise ToolRefused('require_verify : booleen attendu')
         message = _text(args['message'], 'message', reprise_issue_save.MAX_MESSAGE_CHARS)
         key = args.get('idempotency_key')
         if key is not None:
@@ -409,7 +420,9 @@ class GhServer(object):
         try:
             return reprise_issue_save.save(self.actor, message, self._token, self._workspace,
                                            idempotency_key=key, repo=self._repo, store=store,
-                                           registry_path=self._registry_path, **self._kwargs)
+                                           registry_path=self._registry_path,
+                                           require_verify=self._save_require_verify or args.get('require_verify', False),
+                                           verify_state=self._verify_state, **self._kwargs)
         finally:
             store.close()
 
@@ -427,7 +440,9 @@ class GhServer(object):
             return reprise_issue_finish.finish(self.actor, summary, args['outcome'], self._token, self._workspace,
                                                idempotency_key=key, repo=self._repo, store=store,
                                                registry_path=self._registry_path,
-                                               reviews_path=self._reviews_path, **self._kwargs)
+                                               reviews_path=self._reviews_path,
+                                               require_verify=None if self._finish_require_verify else False,
+                                               verify_state=self._verify_state, **self._kwargs)
         finally:
             store.close()
 
@@ -578,6 +593,11 @@ def build_parser():
     parser.add_argument('--repo', help='OWNER/REPO des issues prises (defaut : remote origin du workspace)')
     parser.add_argument('--work-db', help='registre gh-work.sqlite (defaut : reprise_issue_work)')
     parser.add_argument('--tools', help='allowlist des outils exposes, separes par des virgules (#315)')
+    parser.add_argument('--verify-state', help="etat Reprise contenant verify.sqlite (#327 ; defaut : etat standard)")
+    parser.add_argument('--save-require-verify', action='store_true',
+                        help='#327 : reprise_issue_save exige un verdict passed (desactive par defaut)')
+    parser.add_argument('--no-finish-verify', action='store_true',
+                        help='#327 : decision operateur ; finish done n exige plus de verdict full passed')
     return parser
 
 
@@ -598,7 +618,9 @@ def main(argv=None):
     server = GhServer(args.actor, allow_write=args.allow_write, policy_path=args.policy,
                       audit_path=args.audit, token=token, registry_path=args.registry,
                       reviews_path=args.reviews, workspace=args.workspace, repo=args.repo,
-                      work_path=args.work_db,
+                      work_path=args.work_db, verify_state=args.verify_state,
+                      save_require_verify=args.save_require_verify,
+                      finish_require_verify=not args.no_finish_verify,
                       tools=[name.strip() for name in args.tools.split(',') if name.strip()]
                       if args.tools is not None else None)
     serve(server, sys.stdin.buffer, sys.stdout.buffer)

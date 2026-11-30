@@ -24,6 +24,10 @@ def main(root, argv):
     associate.add_argument('--project-id', required=True)
     associate.add_argument('--harness', choices=('codex', 'harness', 'claude'), required=True)
     associate.add_argument('--workspace', required=True)
+    verify = commands.add_parser('project-verify-set', help='déclarer la commande de vérification (#327)')
+    verify.add_argument('--project-id', required=True)
+    verify.add_argument('--config', help='JSON {full, cwd, base, targeted, timeouts}')
+    verify.add_argument('--clear', action='store_true')
     args = parser.parse_args(argv)
     os.umask(0o077)
     try:
@@ -33,6 +37,11 @@ def main(root, argv):
                 result = {'status': 'ok', 'projects': registry.list()}
             elif args.command == 'project-create':
                 result = {'status': 'ok', 'project': registry.create(args.name, args.root, args.source)}
+            elif args.command == 'project-verify-set':
+                if bool(args.clear) == bool(args.config):
+                    raise ValueError('--config ou --clear attendu')
+                config = None if args.clear else json.loads(args.config)
+                result = {'status': 'ok', 'project': registry.set_verify(args.project_id, config)}
             elif args.command == 'project-rename':
                 result = {'status': 'ok', 'project': registry.rename(args.project_id, args.name)}
             else:

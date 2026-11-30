@@ -28,6 +28,9 @@ END = '# END REPRISE MANAGED INTEGRATION'
 DOCS = ('REPRISE-AGENTS.template.md', 'CODEX-EXECUTION-CONTRACT.md', 'ASI1-ORCHESTRATOR.template.md', 'ASI1-ORCHESTRATION-CONTRACT.md', 'HANDOFF-CONTRACT.md', 'HARNESS-ROLES-CONTRACT.md', 'DELEGATION-PERSISTENCE.md', 'QUOTA-KNOWLEDGE.md', 'HARNESS-SUPERVISION-ARCHITECTURE.md', 'HARNESS-INTEGRATION.md', 'CLARIFICATION-CONTRACT.md')
 OBSERVE = ('reprise_backends', 'reprise_requests', 'reprise_quotas', 'approval_list', 'wait_result')
 DELEGATE = ('reprise_delegate', 'reprise_followup', 'reprise_reconcile')
+# #327 : vérification déterministe (tests déclarés du projet), verdict via wait_result ;
+# ni délégation ni écriture distante. Une installation antérieure dérive jusqu'au plan/apply.
+VERIFY = ('reprise_verify',)
 # Issue #117 T2a : approval_respond n'est plus exposé automatiquement ; il reviendra
 # en T2b derrière un approval_delegate explicite (ne pas préimplémenter ici).
 APPROVAL_RESPOND = 'approval_respond'
@@ -310,7 +313,10 @@ def _bridge_entries(release, state, tools, project, profile, managed, output_res
             'config': {'transport': 'stdio', 'serverName': memory_integration.SERVER_NAME, **configured,
                        'toolCallTimeoutMs': 30000, 'failOnStartupError': False, 'reconnect': {'enabled': False}}})
     if gh and gh['access'] != 'off':
-        configured = gh_integration.entry(release, Path(state).absolute().parent, gh, gh_integration.dsh_actor(profile))
+        # #327 : même dossier d'état que --state du pont ; une installation antérieure (sans
+        # reprise_verify dans sa sélection) garde son entrée et dérive jusqu'au plan/apply.
+        configured = gh_integration.entry(release, Path(state).absolute().parent, gh, gh_integration.dsh_actor(profile),
+                                          verify_state=state if 'reprise_verify' in tools else None)
         entries.append({'id': gh_integration.CONNECTOR, 'name': '@deepseek-ai/dsh-mcp-client',
             'config': {'transport': 'stdio', 'serverName': gh_integration.SERVER_NAME, **configured,
                        'toolCallTimeoutMs': 120000, 'failOnStartupError': False, 'reconnect': {'enabled': False}}})
@@ -1184,7 +1190,7 @@ def desired(root, home, profile, project, action, agent_role='standard', output_
             raise ValueError('Reconstruire le bundle avec le connecteur gh.')
         release = Path(state).parent / 'integration-releases' / identity
         chatgpt_state = str(state_location(root, 'chatgpt-state').absolute())
-        tools = OBSERVE + DELEGATE
+        tools = OBSERVE + DELEGATE + VERIFY
         # Issue #117 T2a : la délégation n'expose pas approval_respond. L'outil reviendra
         # en T2b seulement avec un approval_delegate explicite ; la réponse opérateur
         # passe par desktop_task_store.resolve_approval (voie CLI/app, pas MCP).
@@ -1807,7 +1813,8 @@ def verify(home, profile, root=None, project=None):
     gh = gh_integration.selected(old)
     gh_actor = 'dsh-' + profile
     gh_dir = Path(old['state']).absolute().parent
-    expected_gh = gh_integration.entry(old['release'], gh_dir, gh, gh_actor)
+    expected_gh = gh_integration.entry(old['release'], gh_dir, gh, gh_actor,
+                                       verify_state=old['state'] if 'reprise_verify' in old['tools'] else None)
     configured_gh = [row for row in block_entries(block) if row.get('id') == gh_integration.CONNECTOR]
     if expected_gh is None:
         if configured_gh:
@@ -1880,8 +1887,11 @@ def verify(home, profile, root=None, project=None):
         'missing_advertised_tools': missing_observed,
         'client_loaded': 'unknown',
     }
+    # #327 : une installation antérieure n'expose pas reprise_verify ; dérive signalée,
+    # corrigée par plan/apply (jamais réécrite ici).
+    missing_verify = [tool for tool in VERIFY if tool not in configured]
     update_required = (selected_release['status'] == 'outdated' or bool(missing)
-                       or bool(missing_configured) or bool(missing_observed))
+                       or bool(missing_configured) or bool(missing_observed) or bool(missing_verify))
     message = 'Bloc géré et consignes vérifiés ; pont sondé directement sans inférence. Chargement par Harness non observé.'
     if update_required:
         message += ' Mise à jour de l’intégration requise ; rechargement du client à coordonner séparément.'
@@ -1889,6 +1899,7 @@ def verify(home, profile, root=None, project=None):
             'selected_release': selected_release, 'update_required': update_required,
             'bridge_capabilities': capabilities, 'missing_result_capabilities': missing,
             'missing_delegation_tools': sorted(set(missing_configured + missing_observed)),
+            'missing_verify_tools': missing_verify,
             'output_resume': {'configured': old.get('output_resume', False), 'client_loaded': 'unknown'},
             'asi1_effort': {'configured': old.get('asi1_effort', False), 'client_loaded': 'unknown'},
             'levels': {'configuration_written': True, 'integration_loaded': 'unknown', 'client_tools_discovered': 'unknown', 'exchange_confirmed': 'unknown'},

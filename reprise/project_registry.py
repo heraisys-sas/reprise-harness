@@ -15,6 +15,7 @@ Example::
 The database is ``<state_directory>/projects.sqlite``. The state directory is
 made private (mode 0700), and the database is private (mode 0600).
 """
+import json
 from pathlib import Path
 import os
 import sqlite3
@@ -149,6 +150,11 @@ class ProjectRegistry:
                     keys[key] = row['id']
                     self.db.execute('UPDATE projects SET name_key=? WHERE id=?', (key, row['id']))
             self.db.execute('CREATE UNIQUE INDEX IF NOT EXISTS project_name_key_unique ON projects(name_key)')
+            # #327 : commande de vérification déclarée (JSON argv), NULL tant
+            # qu'elle n'est pas déclarée ; ajout de colonne sans perte de ligne.
+            columns = {row['name'] for row in self.db.execute('PRAGMA table_info(projects)')}
+            if 'verify_command' not in columns:
+                self.db.execute('ALTER TABLE projects ADD COLUMN verify_command TEXT')
             self.db.commit()
         except BaseException:
             self.db.rollback()
@@ -167,6 +173,11 @@ class ProjectRegistry:
         if row is None:
             return None
         result = dict(row)
+        raw = result.pop('verify_command', None)
+        try:
+            result['verify'] = json.loads(raw) if raw else None
+        except ValueError:
+            result['verify'] = None
         result['workspaces'] = {
             item['harness']: item['path'] for item in self.db.execute(
                 'SELECT harness,path FROM project_workspaces WHERE project_id=? ORDER BY harness',
@@ -238,6 +249,27 @@ class ProjectRegistry:
         except sqlite3.IntegrityError as exc:
             self.db.rollback()
             raise ValueError('Project name is already registered') from exc
+        except BaseException:
+            self.db.rollback()
+            raise
+        return self.get(project_id)
+
+    def set_verify(self, project_id, config):
+        """Déclare (ou retire avec None) la commande de vérification du projet (#327).
+
+        La configuration est validée par reprise_verify.validate_config : argv
+        en liste (jamais une chaîne shell), cwd relatifs, délais bornés."""
+        if config is not None:
+            from reprise_verify import validate_config
+            config = validate_config(config)
+        try:
+            self.db.execute('BEGIN IMMEDIATE')
+            cursor = self.db.execute('UPDATE projects SET verify_command=? WHERE id=?',
+                                     (json.dumps(config, ensure_ascii=False) if config is not None else None,
+                                      str(project_id)))
+            if cursor.rowcount != 1:
+                raise ValueError('Unknown project')
+            self.db.commit()
         except BaseException:
             self.db.rollback()
             raise

@@ -15,3 +15,7 @@ This registry gives a named project a stable UUID and records explicit, existing
 ## Port trace
 
 Ported from the local registry prototype onto dev `f7d5ec1`: registry and CLI modules, package assets, project selector and associations, and optional workspace checks for Harness/Claude verification. The current UI exposes only an existing directory picker; changing an occupied association requires a future explicit workflow.
+
+## Commande de vérification déclarée (#327)
+
+Colonne `projects.verify_command` (JSON, NULL par défaut), ajoutée par migration transactionnelle sans perte de ligne ; exposée comme champ `verify` des projets. `ProjectRegistry.set_verify(project_id, config)` valide la configuration (`reprise_verify.validate_config`) ; CLI `reprise project-verify-set --project-id <id> --config <json>|--clear`. Voir [VERIFY-CONTRACT](VERIFY-CONTRACT.md).

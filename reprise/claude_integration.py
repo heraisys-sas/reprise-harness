@@ -180,7 +180,7 @@ def desired(root, home, project, replace_probe, action='install', gh_access=None
             '--chatgpt-state', str(chatgpt_state)]
     entry = {'command': str(program), 'args': args}
     servers[CONNECTOR_NAME] = entry
-    gh_entry = gh_integration.entry(release, main_state.parent, gh, GH_ACTOR)
+    gh_entry = gh_integration.entry(release, main_state.parent, gh, GH_ACTOR, verify_state=main_state)  # #327
     if gh_entry is None:
         servers.pop(gh_integration.CONNECTOR, None)
     else:
@@ -190,7 +190,7 @@ def desired(root, home, project, replace_probe, action='install', gh_access=None
                 'state': str(main_state), 'quick_state': str(quick_state),
                 'entry_sha256': entry_hash(entry), 'release': str(release), 'release_identity': identity}
     if gh_managed:
-        manifest.update(gh=gh, gh_entry_sha256=entry_hash(gh_entry) if gh_entry else None)
+        manifest.update(gh=gh, gh_entry_sha256=entry_hash(gh_entry) if gh_entry else None, gh_verify_state=True)
     if replaced_probe is not None:
         manifest['replaced_probe'] = replaced_probe
     return home, config, managed, configured, manifest, helpers, runtime
@@ -341,7 +341,9 @@ def verify(root, home=None, project=None):
         raise ValueError(memory_integration.RETIRED_MESSAGE)
     gh = gh_integration.selected(old)
     gh_dir = Path(old['state']).absolute().parent
-    expected_gh = gh_integration.entry(old['release'], gh_dir, gh, GH_ACTOR)
+    # #327 : entrée antérieure sans --verify-state attendue telle quelle ; dérive signalée plus bas.
+    expected_gh = gh_integration.entry(old['release'], gh_dir, gh, GH_ACTOR,
+                                       verify_state=old['state'] if old.get('gh_verify_state') else None)
     configured_gh = servers.get(gh_integration.CONNECTOR)
     if configured_gh != expected_gh or (configured_gh is not None and entry_hash(configured_gh) != old.get('gh_entry_sha256')):
         raise ValueError('Connecteur gh absent, personnalisé ou hors périmètre.')
@@ -389,6 +391,13 @@ def verify(root, home=None, project=None):
         if client:
             client.close()
     extra = {'gh': gh_integration.probe(expected_gh, gh, gh_dir, GH_ACTOR)} if 'gh' in old else {}
+    # #327 : dérive à réappliquer (plan/apply) : outil reprise_verify absent de la release
+    # ou entrée gh antérieure sans --verify-state.
+    missing_verify = [] if 'reprise_verify' in names else ['reprise_verify']
+    gh_state_missing = bool(expected_gh) and not old.get('gh_verify_state')
+    if missing_verify or gh_state_missing:
+        extra.update(update_required=True, missing_verify_tools=missing_verify,
+                     gh_verify_state_missing=gh_state_missing)
     return {'status': 'verified', **extra, 'daemon': daemon, 'bridge_tools': names, 'bridge_version': info['version'],
             'client_loaded': 'unknown', 'inference_executed': False,
             'next_step': 'Recharger Claude lorsque son travail le permet et démarrer le claude-desktopd de cette release ; vérifier le rattachement projet/état.',

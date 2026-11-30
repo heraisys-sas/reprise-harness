@@ -105,6 +105,31 @@ class FinishGitFailed(work.WorkError):
     message = 'Fin de travail interrompue cote git : relance reprise_issue_finish.'
 
 
+class VerifyPending(work.WorkError):
+    """#327 : verification full lancee par finish ; l'agent la suit puis rappelle finish."""
+
+    def __init__(self, request_key):
+        super(VerifyPending, self).__init__(
+            "verify_pending : verification full lancee par Reprise (request_key %s) ; suis-la avec "
+            "wait_result puis rappelle reprise_issue_finish." % request_key)
+        self.request_key = request_key
+
+
+class VerifyFailed(work.WorkError):
+    """#327 : un verdict non passed existe deja pour l'arbre courant (pas de relance en boucle)."""
+
+    def __init__(self, status, tests, failures=None):
+        listed = ', '.join(tests[:3]) + (' ...' if len(tests) > 3 else '')
+        super(VerifyFailed, self).__init__(
+            "verify_failed : verdict full %s pour l'arbre enregistre (%s) ; corrige, enregistre avec "
+            "reprise_issue_save puis rappelle reprise_issue_finish." % (status, listed or '%s echec(s)' % (failures or 0)))
+        self.status = status
+
+
+class VerifyBusy(work.WorkError):
+    message = "verify_busy : verifications Reprise au plafond ; rappelle reprise_issue_finish plus tard."
+
+
 class KeyFailed(work.WorkError):
     message = ("Cette cle d'idempotence correspond a une fin de travail refusee : "
                "corrige puis relance avec une nouvelle cle.")
@@ -249,9 +274,14 @@ def _detail(exc):
     return getattr(exc, 'detail', None) or '%s: %s' % (type(exc).__name__, exc)
 
 
+# #327 : outcome done exige par defaut un verdict reprise_verify full passed sur l'arbre enregistre.
+REQUIRE_VERIFY_DEFAULT = True
+VERIFY_LEVEL = 'full'
+
+
 def finish(actor, summary, outcome, token, workspace, idempotency_key=None, repo=None, store=None,
            registry_path=None, reviews_path=None, review_store=None, remote='origin', base=BASE,
-           now=None, **gh_kwargs):
+           now=None, require_verify=None, verify_state=None, **gh_kwargs):
     """Termine (done : PR vers dev) ou passe la main (handoff) sur l'issue prise par l'acteur du jeton.
 
     Retour done -> {pull, html_url, review_requested} ; handoff -> {released, branch, head_sha}.
@@ -293,8 +323,15 @@ def finish(actor, summary, outcome, token, workspace, idempotency_key=None, repo
                 _audit(gh_kwargs, actor, path, 'ok', finish='already_finished', pull=done['pull'])
                 return done
             path = '/repos/%s/issues/%d' % (repo, row['number'])
-            return _finish(store, review_store, actor, harness, token_id, repo, row, workspace, summary,
-                           outcome, idempotency_key, remote, now, path, gh_kwargs)
+            verify = None
+            if outcome == 'done' and (REQUIRE_VERIFY_DEFAULT if require_verify is None else require_verify):
+                # Avant begin_op : un refus ne consomme pas la cle (rejouable apres verification).
+                worktree = save_mod._check_worktree(workspace, row)
+                check_saved(worktree, row['head_sha'])  # jamais de verification d'un arbre non enregistre
+                verify = verify_gate(worktree, verify_state)
+            result = _finish(store, review_store, actor, harness, token_id, repo, row, workspace, summary,
+                             outcome, idempotency_key, remote, now, path, gh_kwargs)
+            return dict(result, verify=verify) if verify and isinstance(result, dict) else result
     except work.WorkError as exc:
         _audit(gh_kwargs, actor, path, 'refused', error=_detail(exc), refusal=type(exc).__name__,
                outcome=outcome)
@@ -304,6 +341,54 @@ def finish(actor, summary, outcome, token, workspace, idempotency_key=None, repo
             review_store.close()
         if own_store:
             store.close()
+
+
+def verify_gate(worktree, verify_state=None):
+    """#327 : 'passed' ou 'not_configured' ; sinon VerifyPending / VerifyFailed / VerifyBusy / VerifyRequired.
+
+    Projet sans commande declaree : finish passe (verify: not_configured), sans bloquer un harness
+    qui n'a pas l'outil. Commande declaree : verdict full du meme arbre en cache -> passed ou
+    verify_failed ; sinon finish lance lui-meme la verification full (job reprise_verify) et refuse
+    avec verify_pending et sa request_key (suivie par wait_result, puis nouvel appel de finish)."""
+    import os.path
+    import reprise_verify as rv
+    from project_registry import ProjectRegistry
+    try:
+        state = verify_state or rv.default_state()
+    except Exception:
+        raise save_mod.VerifyRequired() from None
+    if not os.path.isfile(os.path.join(str(state), 'projects.sqlite')):
+        return 'not_configured'
+    try:
+        registry = ProjectRegistry(state)
+    except Exception:
+        raise save_mod.VerifyRequired() from None  # registre illisible : refus (fail-closed)
+    try:
+        try:
+            project = rv.find_project(registry, worktree)
+        except rv.VerifyRefused:
+            return 'not_configured'
+        if not project.get('verify'):
+            return 'not_configured'
+        try:
+            result = rv.submit(state, worktree, {'project': project['id'], 'worktree': str(worktree),
+                                                 'level': VERIFY_LEVEL},
+                               harness='reprise_issue_finish', harness_source='finish', registry=registry)
+        except (rv.VerifyRefused, OSError, subprocess.SubprocessError) as exc:
+            error = save_mod.VerifyRequired()
+            error.detail = 'verify refused: %s' % type(exc).__name__
+            raise error from None
+    finally:
+        registry.close()
+    if result.get('status') == 'admitted':
+        raise VerifyPending(result['request_key'])
+    if result.get('status') == 'busy':
+        raise VerifyBusy()
+    verdict = result.get('verdict') or {}
+    if verdict.get('status') == 'passed':
+        return 'passed'
+    raise VerifyFailed(verdict.get('status'), list(verdict.get('failed_tests') or []),
+                       len(verdict.get('failures') or []))
 
 
 def finished_result(store, review_store, actor, repo):

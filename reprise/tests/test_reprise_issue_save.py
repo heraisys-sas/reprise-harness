@@ -369,7 +369,7 @@ class SaveMcpTest(SaveBase):
 
     def test_exposition(self):
         tool = self.tools(self.server())['reprise_issue_save']
-        self.assertEqual(sorted(tool['inputSchema']['properties']), ['idempotency_key', 'message'])
+        self.assertEqual(sorted(tool['inputSchema']['properties']), ['idempotency_key', 'message', 'require_verify'])
         self.assertEqual(tool['inputSchema']['properties']['message']['maxLength'], 200)
         self.assertNotIn('reprise_issue_save', self.tools(self.server(token=False)))
         self.assertNotIn('reprise_issue_save', self.tools(self.server(allow_write=False)))
