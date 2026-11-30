@@ -30,7 +30,7 @@ Choix documentes :
   Bloc absent -> tout sauf les interdits implicites. Le parametre interne
   perimeter={'allowed': [...], 'prohibited': [...]} (jamais expose par l'outil MCP)
   s'applique en plus : chaque perimetre doit etre respecte.
-- Jeton GitHub vers git (remote https uniquement) : GIT_ASKPASS pointe un script
+- Jeton GitHub vers git (remote https://github.com uniquement ; autre hote https : aucun jeton) : GIT_ASKPASS pointe un script
   temporaire 0700 sans secret qui renvoie la variable REPRISE_GIT_TOKEN de son
   environnement ; credential.helper vide (GIT_CONFIG_COUNT) pour que le trousseau
   ne serve ni ne stocke autre chose. Le jeton n'apparait ni dans argv, ni dans
@@ -53,6 +53,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import urllib.parse
 import uuid
 
 import perimetre_guard
@@ -194,6 +195,12 @@ class _GitAuth(object):
         self.mode = 'none'
         self._dir = None
         if not (isinstance(url, str) and url.lower().startswith('https://')):
+            return
+        try:  # Jeton GitHub : jamais envoye a un autre hote https.
+            host = urllib.parse.urlsplit(url).hostname
+        except ValueError:
+            host = None
+        if host != 'github.com':
             return
         try:
             token = (token_provider or reprise_gh.resolve_token)()
@@ -604,7 +611,8 @@ def _commit_and_push(worktree, row, message, actor, harness, token_id, repo, rem
     _git(worktree, 'add', '-A', '--', '.')
     try:
         files = check_index(worktree, known, expected, secrets=[auth.env.get(TOKEN_ENV)])
-        if scan_line(message):
+        token = auth.env.get(TOKEN_ENV)
+        if scan_line(message) or (isinstance(token, str) and len(token) >= 8 and token in message):
             raise SecretRefused('message de commit')
     except work.WorkError:
         _run(worktree, ('reset', '-q'))

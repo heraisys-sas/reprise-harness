@@ -490,5 +490,13 @@ class TakeMcpTest(TakeBase):
         self.assertEqual(fake.calls, [])
 
 
+class ChooseBranchTest(unittest.TestCase):
+    def test_linked_branch_never_starts_with_a_dash(self):
+        """Revue Meta AI : une branche liee « -x/N » ne devient jamais une option git."""
+        issue = {'title': 'Sujet'}
+        self.assertEqual(take_mod.choose_branch('claude', 7, issue, ['-f/7-x', '--upload-pack/7']), 'claude/7-sujet')
+        self.assertEqual(take_mod.choose_branch('claude', 7, issue, ['codex/7-x']), 'codex/7-x')
+
+
 if __name__ == '__main__':
     unittest.main()

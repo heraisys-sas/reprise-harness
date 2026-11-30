@@ -45,6 +45,7 @@ def _normaliser_motif(motif):
             texte = texte[2:]
         return texte
 _MOTIFS_COMPILE = {}
+_MOTIFS_INTERDITS = {}  # motifs interdits sans slash (toute profondeur)
 
 def _motif_vers_regex(motif):
     # Compile un motif glob chemin : * et ? restent dans un segment, ** traverse.
@@ -92,9 +93,14 @@ def _apparie_interdit(chemin_norm, motifs):
                     parties.append("[^/]")
                 else:
                     parties.append(re.escape(ch))
-            motif_norm = "**/" + motif_norm
-            _MOTIFS_COMPILE[motif_norm] = re.compile("^(?:[^/]+/)*" + "".join(parties) + "$")
-        if _motif_vers_regex(motif_norm).match(chemin_norm):
+            # Cache distinct : la cle "**/x" de _motif_vers_regex (au moins un dossier)
+            # ne doit pas etre remplacee par cette forme toute profondeur (allowed elargi).
+            regex = _MOTIFS_INTERDITS.get(motif_norm)
+            if regex is None:
+                regex = _MOTIFS_INTERDITS[motif_norm] = re.compile("^(?:[^/]+/)*" + "".join(parties) + "$")
+        else:
+            regex = _motif_vers_regex(motif_norm)
+        if regex.match(chemin_norm):
             return True
     return False
 def charger_regles_sensibles(chemin_fichier):

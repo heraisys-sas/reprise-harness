@@ -331,6 +331,24 @@ class TokenTransportTest(SaveBase):
             auth.close()
         self.assertFalse(os.path.exists(script))
         self.assertEqual(save_mod._GitAuth('/chemin/local.git', lambda: TOKEN).env, {})
+        # Revue Meta AI : le jeton GitHub ne part vers aucun autre hote https.
+        for url in ('https://evil.example/o/r.git', 'https://github.com.evil.example/o/r.git',
+                    'https://user@evil.example/github.com/o/r.git'):
+            with self.subTest(url=url):
+                auth = save_mod._GitAuth(url, lambda: TOKEN)
+                self.assertEqual((auth.env, auth.mode), ({}, 'none'))
+
+    def test_jeton_connu_refuse_dans_le_message(self):
+        opaque = 'opaque-reprise-token-0123'
+        url = 'https://github.com/o/r.git'
+        git(self.ws, 'config', 'remote.origin.url', url)
+        git(self.ws, 'config', 'url.%s.insteadOf' % self.bare, url)
+        self.write('a.txt', 'x\n')
+        head = git(self.wt, 'rev-parse', 'HEAD')
+        with self.assertRaises(save_mod.SecretRefused):
+            self.save(message='voir %s' % opaque, token_provider=lambda: opaque)
+        self.assertEqual((git(self.wt, 'rev-parse', 'HEAD'), self.remote()), (head, self.start))
+        self.assertEqual(git(self.wt, 'diff', '--cached', '--name-only'), '')
 
 
 class SaveMcpTest(SaveBase):

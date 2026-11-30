@@ -19,6 +19,7 @@ import uuid
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
+import claude_expert
 import claude_worker
 import perimetre_guard
 import reprise_gh_mcp
@@ -405,6 +406,21 @@ class PinnedGitTests(unittest.TestCase):
         with self.assertRaises(take_mod.WorktreeTampered):
             save_mod._git(str(tree), 'status')
 
+    def test_caller_env_never_overrides_pinned_git_dir(self):
+        """Revue Meta AI : l'env de l'appelant est applique avant l'env epingle, jamais apres."""
+        pinned = take_mod.safe_git_env(self.tree)['GIT_DIR']
+        other = str(self.base / 'main' / '.git')
+        code, out, _ = take_mod.run_git(str(self.tree), ('rev-parse', '--absolute-git-dir'),
+                                        env={'GIT_DIR': other, 'GIT_WORK_TREE': str(self.base)})
+        self.assertEqual((code, os.path.realpath(out.strip())), (0, os.path.realpath(pinned)))
+
+    def test_inherited_repository_variables_are_ignored(self):
+        """GIT_DIR/GIT_INDEX_FILE herites de l'hote ne redirigent pas un git du depot principal."""
+        main = self.base / 'main'
+        with patch.dict(os.environ, {'GIT_DIR': str(self.base / 'nowhere'), 'GIT_INDEX_FILE': str(self.base / 'idx')}):
+            code, out, _ = take_mod.run_git(str(main), ('rev-parse', '--absolute-git-dir'))
+        self.assertEqual((code, os.path.realpath(out.strip())), (0, os.path.realpath(str(main / '.git'))))
+
     def test_no_unpinned_git_subprocess_in_issue_modules(self):
         """Tout git des modules d'issue passe par reprise_issue_take.run_git (seul appel autorise)."""
         offenders = []
@@ -474,6 +490,20 @@ class ConfinedGhTests(unittest.TestCase):
             self.assertTrue(server.call('reprise_gh_comment', {'repo': 'o/r', 'number': 8, 'body': 'no'})['isError'])
             self.assertTrue(server.call('reprise_gh_comment', {'repo': 'o/x', 'number': 7, 'body': 'no'})['isError'])
         self.assertEqual(comment.call_count, 1)
+
+    def test_tools_option_ignores_blanks_and_empty_names(self):
+        with patch.object(reprise_gh_mcp, 'GhServer') as server, patch.object(reprise_gh_mcp, 'serve'):
+            self.assertEqual(reprise_gh_mcp.main(['--actor', 'claude-code-worker', '--tools', 'reprise_gh_read, reprise_issue_save,']), 0)
+        self.assertEqual(server.call_args.kwargs['tools'], ['reprise_gh_read', 'reprise_issue_save'])
+
+    def test_double_encoded_read_path_is_refused(self):
+        server = self.server()
+        with patch('reprise_gh.request', return_value=(200, {})) as request:
+            for path in ('/repos/o/r/%252e%252e/%252e%252e/repos/o/x', '/repos/o/r%252F..%252Fx'):
+                with self.subTest(path=path):
+                    self.assertTrue(server.call('reprise_gh_read', {'path': path})['isError'])
+            self.assertFalse(server.call('reprise_gh_read', {'path': '/repos/o/r/contents/a%20b.md'})['isError'])
+        self.assertEqual(request.call_count, 1)
 
     def test_other_actors_are_not_confined(self):
         server = self.server(actor='dsh-desktop')
@@ -587,6 +617,40 @@ class BridgeWorkerTests(unittest.TestCase):
         self.bridge.claude_workspace_write = False
         rows = {row['id']: row for row in self.bridge.call('reprise_backends', {})['backends']}
         self.assertEqual((rows['claude-code']['modes'], rows['claude-code']['writes']), (['expertise'], False))
+
+
+
+class WorkerHardeningTests(unittest.TestCase):
+    """Revue Meta AI du lot #315 : durcissements sans changement du contrat."""
+
+    def test_blocked_container_kill_keeps_remaining_results(self):
+        selected = [Path('tests/test_a.py'), Path('tests/test_b.py')]
+
+        def run(command, **kw):
+            if command[1:3] == ['image', 'inspect']:
+                return subprocess.CompletedProcess(command, 0, '', '')
+            raise subprocess.TimeoutExpired(command, kw.get('timeout'))
+        with patch.object(claude_worker, 'targeted_tests', return_value=selected), \
+                patch.object(claude_worker, 'container_program', return_value='/bin/container'), \
+                patch.object(claude_worker.subprocess, 'run', side_effect=run):
+            result = claude_worker.tests(Path('/w'), ['a.py', 'b.py'])
+        self.assertEqual(result['status'], 'ran')
+        self.assertEqual([(r['test'], r['exit']) for r in result['results']],
+                         [('tests/test_a.py', None), ('tests/test_b.py', None)])
+
+    def test_deeply_nested_stream_line_is_a_fail_closed_receipt(self):
+        with self.assertRaises(RecursionError):
+            json.loads('[' * 200000 + ']' * 200000)
+        with tempfile.TemporaryDirectory() as temp:
+            root = linked_worktree(Path(temp).resolve(), {'tool.py': 'VALUE = 1\n'})
+            take_mod.pin_worktree(root)
+            self.addCleanup(take_mod._PINNED.clear)
+            with patch.object(claude_expert, 'preflight', return_value=None), \
+                    patch.object(claude_worker, 'stream', side_effect=RecursionError):
+                result = claude_worker.work('/bin/false', root, 'q', issue=7, model='sonnet', effort='high',
+                                            level='standard', mcp_args=[], subscription_only=True)
+        self.assertEqual(result['status'], 'needs_review')
+        self.assertEqual(result['reason'], 'Claude unavailable or output invalid; no automatic retry.')
 
 
 if __name__ == '__main__':

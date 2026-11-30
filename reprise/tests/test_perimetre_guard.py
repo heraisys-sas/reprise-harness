@@ -238,6 +238,23 @@ class TestPerimetreGuard(unittest.TestCase):
                 if os.path.exists(regles):
                     os.remove(regles)
 
+    def test_cache_interdit_ne_change_pas_un_motif_autorise(self):
+        # Revue Meta AI : un interdit sans slash ne doit pas elargir l'autorise "**/x" a la racine.
+        perimetre_guard._MOTIFS_COMPILE.clear()
+        perimetre_guard._MOTIFS_INTERDITS.clear()
+        avant = perimetre_guard._apparie("x.py", ["**/x.py"])
+        self.assertTrue(perimetre_guard._apparie_interdit("x.py", ["x.py"]))
+        self.assertTrue(perimetre_guard._apparie_interdit("a/b/x.py", ["x.py"]))
+        self.assertEqual(perimetre_guard._apparie("x.py", ["**/x.py"]), avant)
+        self.assertFalse(avant)
+        self.assertTrue(perimetre_guard._apparie("a/x.py", ["**/x.py"]))
+        # Ordre inverse : l'interdit reste toute profondeur.
+        perimetre_guard._MOTIFS_COMPILE.clear()
+        perimetre_guard._MOTIFS_INTERDITS.clear()
+        perimetre_guard._apparie("x.py", ["**/x.py"])
+        self.assertTrue(perimetre_guard._apparie_interdit("x.py", ["x.py"]))
+        self.assertTrue(perimetre_guard._apparie_interdit("sub/.gitmodules", [".gitmodules"]))
+
     def test_parse_numstat_entree_corrompue_comptee(self):
         # Une entree numstat non parseable est comptee, jamais jetee.
         parse = perimetre_guard._parse_numstat(b"10\t2\tok.txt\x00corrompu-sans-tab\x00")

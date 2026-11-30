@@ -20,13 +20,13 @@ _MALFORMED = ('no valid patches in input', 'corrupt patch', 'patch fragment with
 def response_text(value, depth=0):
     """Texte d'une reponse (chaine, ou chaines d'un dict/liste de resultat), borne."""
     if isinstance(value, str):
-        return value
+        return value[:MAX_PATCH_CHARS + 1]  # + 1 : le depassement reste detectable dans check()
     if depth > 3:
         return ''
     if isinstance(value, dict):
         value = list(value.values())
     if isinstance(value, (list, tuple)):
-        return '\n'.join(filter(None, (response_text(item, depth + 1) for item in value)))[:MAX_PATCH_CHARS]
+        return '\n'.join(filter(None, (response_text(item, depth + 1) for item in value)))[:MAX_PATCH_CHARS + 1]
     return ''
 
 
@@ -65,7 +65,7 @@ def check(root, text, baseline=None):
         return None
     verdict = {'baseline': baseline, 'baseline_source': 'admission' if baseline else 'head_at_check',
                'applied': False}
-    if len(diff) > MAX_PATCH_CHARS:
+    if len(text) > MAX_PATCH_CHARS or len(diff) > MAX_PATCH_CHARS:  # reponse tronquee : patch partiel
         return dict(verdict, patch_check='unavailable', error='patch exceeds size limit')
     if not diff.endswith('\n'):
         diff += '\n'

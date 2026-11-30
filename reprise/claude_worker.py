@@ -210,7 +210,10 @@ def tests(root, files):
             done = subprocess.run(command, env=env, capture_output=True, text=True, timeout=TEST_TIMEOUT)
             results.append({'test': str(test), 'exit': done.returncode, 'tail': (done.stdout + done.stderr)[-2000:]})
         except subprocess.TimeoutExpired:
-            subprocess.run([program, 'kill', name], env=env, capture_output=True, timeout=30, check=False)
+            try:  # un kill bloque ou impossible ne doit pas perdre les autres resultats
+                subprocess.run([program, 'kill', name], env=env, capture_output=True, timeout=30, check=False)
+            except (OSError, subprocess.SubprocessError):
+                pass
             results.append({'test': str(test), 'exit': None, 'tail': 'timed out after %d s' % TEST_TIMEOUT})
     return {'status': 'ran', 'isolation': 'Apple container: no network, read-only worktree', 'image': TEST_IMAGE,
             'results': results}
@@ -266,7 +269,8 @@ def work(program, worktree, question, *, issue, model, effort, level, mcp_args, 
     except TimeoutError:
         result |= {'status': 'timed_out', 'resumable': 'init' in seen and not seen.get('refusal'),
                    'reason': 'Deadline reached; quota may be consumed. No automatic retry.'}
-    except (OSError, ValueError, TypeError, AttributeError, UnicodeError, subprocess.SubprocessError, WorkError):
+    except (OSError, ValueError, TypeError, AttributeError, UnicodeError, RecursionError,
+            subprocess.SubprocessError, WorkError):  # RecursionError : JSON trop imbrique
         result |= {'reason': 'Claude unavailable or output invalid; no automatic retry.'}
     if seen.get('init'):
         init = seen['init']

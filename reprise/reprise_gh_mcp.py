@@ -316,7 +316,8 @@ class GhServer(object):
         prefix = '/repos/%s' % self._confined_repo()
         plain = urllib.parse.unquote(path.split('?', 1)[0])
         normal = posixpath.normpath(plain).lower()
-        if not isinstance(path, str) or '..' in plain.split('/') or not (
+        # '%' restant apres un decodage = double encodage (%252e) : refuse, quel que soit le serveur.
+        if not isinstance(path, str) or '..' in plain.split('/') or '%' in plain or not (
                 normal == prefix or normal.startswith(prefix + '/')) or not path.lower().startswith(prefix):
             raise ToolRefused('Lecture limitée au dépôt de l’issue prise (%s/…).' % prefix)
 
@@ -598,7 +599,8 @@ def main(argv=None):
                       audit_path=args.audit, token=token, registry_path=args.registry,
                       reviews_path=args.reviews, workspace=args.workspace, repo=args.repo,
                       work_path=args.work_db,
-                      tools=args.tools.split(',') if args.tools is not None else None)
+                      tools=[name.strip() for name in args.tools.split(',') if name.strip()]
+                      if args.tools is not None else None)
     serve(server, sys.stdin.buffer, sys.stdout.buffer)
     return 0
 

@@ -104,5 +104,15 @@ class PatchCheckTests(unittest.TestCase):
         self.assert_untouched()
 
 
+    def test_oversized_response_is_unavailable_not_a_partial_patch(self):
+        text = patch_check.response_text(GOOD + 'x' * patch_check.MAX_PATCH_CHARS)
+        self.assertEqual(len(text), patch_check.MAX_PATCH_CHARS + 1)
+        verdict = patch_check.check(self.root, text, self.baseline)
+        self.assertEqual(verdict['patch_check'], 'unavailable')
+        self.assertEqual(len(patch_check.response_text([GOOD, 'y' * patch_check.MAX_PATCH_CHARS])),
+                         patch_check.MAX_PATCH_CHARS + 1)
+        self.assert_untouched()
+
+
 if __name__ == '__main__':
     unittest.main()

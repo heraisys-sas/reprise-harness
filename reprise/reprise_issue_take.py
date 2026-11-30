@@ -187,8 +187,13 @@ def parse_perimeter(body):
 
 # ------------------------------------------------------------------ git
 
+# Variables qui designent un autre depot que cwd : jamais heritees de l'environnement.
+_GIT_LOCATION_VARS = ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY',
+                      'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE')
+
+
 def _git_env():
-    env = dict(os.environ)
+    env = {key: value for key, value in os.environ.items() if key not in _GIT_LOCATION_VARS}
     env.update({'GIT_TERMINAL_PROMPT': '0', 'LC_ALL': 'C'})
     return env
 
@@ -290,6 +295,8 @@ def run_git(cwd, args, env=None, input_text=None, binary=False):
         base.update(pinned)
         args = GIT_SAFE + tuple(args)
     base.update(env or {})
+    if pinned:  # l'env de l'appelant ne remplace jamais GIT_DIR/GIT_WORK_TREE epingles
+        base.update(pinned)
     data = input_text.encode('utf-8') if binary and isinstance(input_text, str) else input_text
     done = subprocess.run(('git',) + tuple(args), cwd=cwd, env=base,
                           stdin=subprocess.DEVNULL if input_text is None else None,
@@ -524,7 +531,7 @@ def _slug(title):
 
 def choose_branch(harness, number, issue, linked):
     """Branche liee existante (prefixe du harness d'abord), sinon <harness>/<n>-<sujet>."""
-    pattern = re.compile(r'^[A-Za-z0-9._-]+/%d(-|$)' % number)
+    pattern = re.compile(r'^[A-Za-z0-9._][A-Za-z0-9._-]*/%d(-|$)' % number)  # jamais d'option git
     names = [x for x in linked if isinstance(x, str) and pattern.match(x)]
     own = [x for x in names if x.startswith(harness + '/')]
     if own or names:
