@@ -15,8 +15,11 @@
 # TaskStore SQLite de Reprise.
 #
 # Usage : python3 metaai_bridge_watch.py [--root ~/Library/Application\ Support/Reprise/metaaid-bridge] [--once]
+#         python3 metaai_bridge_watch.py --root <bridge_root> --purge [--retention-days 30] [--dry-run]
+#   (#318) purge explicite, jamais automatique : supprime de processed/ et archived/
+#   les entrées dont le mtime (lstat) dépasse la rétention ; ne suit aucun lien.
 
-import json, re, shutil, sys, time
+import json, os, re, shutil, stat, sys, time
 from datetime import datetime
 from pathlib import Path
 
@@ -81,7 +84,14 @@ def handle_result(result: dict, raw: str, path: Path) -> None:
     # consommation du roundtrip : archiver aussi la tâche source de inbox
     for cand in (ROOT / "inbox").glob(f"{tid}*.json"):
         archive(cand, "task")
+    # #318 : et son paquet de revue inbox/<tid>/ (tid écrit par Meta AI : non fiable)
+    if _SAFE_TID.match(tid):
+        bundle = ROOT / "inbox" / tid
+        if os.path.lexists(str(bundle)) and not bundle.is_symlink() and bundle.is_dir():
+            archive(bundle, "bundle")
     return True
+
+_SAFE_TID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 def is_meta_file(p: Path) -> bool:
     """Ignore les fichiers AppleDouble et temporaires de macOS (héritage webdavfs)."""
@@ -152,11 +162,74 @@ def watch_loop(root: Path, poll_s: float = POLL_S, once: bool = False, taskstore
             return
         time.sleep(poll_s)
 
+PURGE_DIRS = ("processed", "archived")
+DEFAULT_RETENTION_DAYS = 30
+
+def _remove_no_follow(path: str) -> None:
+    """Supprime une entrée sans jamais suivre de lien (un lien est retiré lui-même)."""
+    st = os.lstat(path)
+    if not stat.S_ISDIR(st.st_mode):
+        os.unlink(path)
+        return
+    if getattr(shutil.rmtree, "avoids_symlink_attacks", False):
+        shutil.rmtree(path)
+        return
+    for entry in os.scandir(path):
+        _remove_no_follow(entry.path)
+    os.rmdir(path)
+
+def purge(root, retention_days: float = DEFAULT_RETENTION_DAYS, now=None, dry_run: bool = False) -> list:
+    """#318 — purge explicite de processed/ et archived/ (jamais lancée par la boucle).
+
+    Supprime les entrées de premier niveau dont le mtime lstat est antérieur à
+    now - retention_days ; shutil.move conserve le mtime : la rétention compte
+    depuis l'écriture d'origine. Ne suit aucun lien, ne sort jamais de root :
+    processed/ ou archived/ en lien symbolique (ou hors root) = refus."""
+    days = float(retention_days)
+    if not (days >= 0) or days == float("inf"):
+        raise ValueError("rétention invalide (jours >= 0)")
+    base = os.path.realpath(str(Path(root).expanduser()))
+    if not os.path.isdir(base):
+        raise ValueError(f"bridge_root absent: {base}")
+    cutoff = (time.time() if now is None else now) - days * 86400
+    removed = []
+    for name in PURGE_DIRS:
+        directory = os.path.join(base, name)
+        try:
+            st = os.lstat(directory)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+            raise ValueError(f"{name}/ refusé : lien symbolique ou non-dossier")
+        if os.path.dirname(os.path.realpath(directory)) != base:
+            raise ValueError(f"{name}/ refusé : hors de bridge_root")
+        with os.scandir(directory) as entries:
+            old = [e for e in entries if e.stat(follow_symlinks=False).st_mtime < cutoff]
+        for entry in sorted(old, key=lambda e: e.name):
+            if not dry_run:
+                _remove_no_follow(entry.path)
+            removed.append(f"{name}/{entry.name}")
+    return removed
+
 def main() -> None:
     args = sys.argv[1:]
     root = Path.home() / "Library" / "Application Support" / "Reprise" / "metaaid-bridge"
     if "--root" in args:
         root = Path(args[args.index("--root") + 1]).expanduser()
+    if "--purge" in args:
+        days = DEFAULT_RETENTION_DAYS
+        if "--retention-days" in args:
+            days = float(args[args.index("--retention-days") + 1])
+        dry = "--dry-run" in args
+        try:
+            removed = purge(root, days, dry_run=dry)
+        except ValueError as e:
+            log(f"⚠ purge refusée: {e}")
+            sys.exit(2)
+        for entry in removed:
+            log(("à supprimer: " if dry else "supprimé: ") + entry)
+        log(f"purge {'simulée' if dry else 'terminée'} — {len(removed)} entrée(s), rétention {days:g} j")
+        return
     watch_loop(root, POLL_S, "--once" in args)
 
 if __name__ == "__main__":

@@ -25,6 +25,7 @@ from claude_expert import review as claude_review
 import claude_desktop
 import chatgpt_quick
 import metaai_taskstore
+import metaai_bundle
 import apple_expert
 import backend_registry
 import ironclaw
@@ -316,7 +317,12 @@ TOOLS = [
          'chatId': {'type': 'string'},
          'issue': {'type': 'integer', 'minimum': 1, 'description': 'claude-code implementation: issue taken by Reprise for the worker.'},
          'filePaths': {'type': 'array', 'maxItems': 10, 'items': {'type': 'string'},
-                       'description': 'claude-desktop attachments: project files only (relative to the project root, or absolute under it).'}},
+                       'description': 'claude-desktop attachments: project files only (relative to the project root, or absolute under it).'},
+         'bundle': {'type': 'object', 'additionalProperties': False, 'required': ['commit', 'paths'],
+                    'description': 'metaai only (#318): review bundle built by git archive of tracked files at commit into inbox/<task_id>/ with MANIFEST.txt; receipt carries bundle_sha256.',
+                    'properties': {'commit': {'type': 'string', 'pattern': '^(?:[0-9a-f]{40}|[0-9a-f]{64})$'},
+                                   'paths': {'type': 'array', 'minItems': 1, 'maxItems': metaai_bundle.MAX_PATHS,
+                                             'items': {'type': 'string', 'minLength': 1, 'maxLength': 1024}}}}},
          'required': ['question', 'kind', 'request_key']}},
     {'name': 'reprise_backends', 'description': 'List configured delegation capabilities without inference. Availability is not a price or quota guarantee.',
      'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False}},
@@ -1669,7 +1675,7 @@ class Bridge:
         if name == 'reprise_followup':
             allowed |= {'backend', 'model', 'mode'}
         if name == 'reprise_delegate':
-            allowed |= {'kind', 'level', 'backend', 'model', 'chatId', 'filePaths', 'mode', 'issue'}
+            allowed |= {'kind', 'level', 'backend', 'model', 'chatId', 'filePaths', 'mode', 'issue', 'bundle'}
         allowed |= set(POLICY_PROPERTIES)
         if (args.keys()-allowed or not isinstance(args.get('question'), str)
                 or not args['question'].strip() or len(args['question']) > 12000):
@@ -1697,6 +1703,12 @@ class Bridge:
                 raise ValueError(f'Unknown or unsupported model for backend {backend}')
         if name == 'reprise_delegate' and backend != 'claude-desktop' and args.keys() & {'chatId', 'filePaths'}:
             raise ValueError('chatId and filePaths are only valid with backend claude-desktop')
+        if 'bundle' in args:
+            # #318 : paquet de revue réservé au pont fichiers Meta AI ; forme
+            # validée ici, contenu (git archive, secrets) au dispatch.
+            if name != 'reprise_delegate' or backend != 'metaai':
+                raise ValueError('bundle is only valid with reprise_delegate backend metaai')
+            metaai_bundle.validate_spec(args['bundle'])
         question = args['question']
         if name == 'reprise_delegate':
             kind, level = args.get('kind'), args.get('level', 'standard')
@@ -1941,10 +1953,28 @@ class Bridge:
             payload = {'question': question, 'kind': args.get('kind', 'expertise'),
                        'level': args.get('level', 'standard'),
                        'request_key': self.requests.active_key}
-            task_id = self.metaai_tasks.enqueue('expert_delegate', payload)
+            bundle, task_id = None, None
+            if 'bundle' in args:
+                # #318 : inbox/<task_id>/ publié (rename atomique) AVANT
+                # l'enfilement et inbox/<task_id>.json ; tout refus survient
+                # avant qu'une tâche n'existe.
+                if self.metaai_inbox is None:
+                    routing_events.finalize(self.db, event_id, 'dispatch_refused')
+                    raise ValueError("Répertoire inbox Meta AI non résolu (bridge_root) ; corrigez la connexion Reprise metaai.json avant de redéléguer.")
+                task_id = metaai_taskstore.new_task_id()
+                try:
+                    bundle = metaai_bundle.publish(self.root, args['bundle'], self.metaai_inbox, task_id)
+                except Exception:
+                    routing_events.finalize(self.db, event_id, 'dispatch_refused')
+                    raise
+                payload['bundle'] = {key: bundle[key] for key in ('commit', 'dir', 'manifest', 'files', 'bytes')}
+                payload['bundle_sha256'] = bundle['sha256']
+            task_id = self.metaai_tasks.enqueue('expert_delegate', payload, task_id=task_id)
             task = self.metaai_tasks.claim_next(task_id)
             if task is None:
                 routing_events.finalize(self.db, event_id, 'dispatch_refused')
+                if bundle is not None:
+                    metaai_bundle.discard(self.metaai_inbox, task_id)
                 raise ValueError('Meta AI task ' + task_id + ' already claimed by another bridge process')
             if self.metaai_inbox is None:
                 # Garde défensive : ne jamais arriver à dispatch_write_inbox
@@ -1961,6 +1991,9 @@ class Bridge:
                       'dispatch': 'files_inbox',
                       'circuit': metaai_taskstore.CIRCUIT_DEMANDEUR,
                       'wait': 'wait_result jusqu a answered/failed (watcher metaaid)'}
+            if bundle is not None:
+                result['bundle_sha256'] = bundle['sha256']
+                result['bundle'] = payload['bundle']
             routing_events.finalize(self.db, event_id, 'dispatched')
             return result | {'backend': backend, 'automatic_fallback': False}
         if worker:

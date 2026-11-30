@@ -1,0 +1,193 @@
+# -*- coding: utf-8 -*-
+"""Paquet de revue Meta AI (#318) : inbox/<task_id>/ construit depuis un commit.
+
+Reprise ne copie jamais la copie de travail : le contenu vient de
+`git archive <commit> -- <chemins>` lancé dans le project_root du pont (fichiers
+suivis seulement). Refus avant toute écriture : commit inconnu, chemin absolu
+ou contenant « .. », lien symbolique, fichier non régulier, binaire, secret
+(motifs de reprise_issue_save), total > 2 Mio.
+
+Le paquet est préparé dans <bridge_root>/.bundle-staging/ (hors de la vue de
+Meta AI), puis renommé en une fois en inbox/<task_id>/ : le dispatcher ne voit
+jamais un paquet partiel. inbox/<task_id>/MANIFEST.txt porte le commit puis une
+ligne « sha256 chemin » par fichier (tri par chemin) ; l'empreinte globale du
+paquet (bundle_sha256) est le sha256 des octets de MANIFEST.txt.
+
+Convention du dépôt : compatible Python 3.9, zéro dépendance.
+"""
+import hashlib
+import io
+import os
+import re
+import shutil
+import subprocess
+import tarfile
+import uuid
+from pathlib import Path
+
+MAX_PATHS = 60
+MAX_FILES = 500
+MAX_BYTES = 2 * 1024 * 1024
+MANIFEST = 'MANIFEST.txt'
+STAGING = '.bundle-staging'
+GIT_TIMEOUT = 60
+# Même durcissement que reprise_issue_take.GIT_SAFE (#299) ; module non importé
+# ici pour ne pas dépendre de reprise_gh/perimetre_guard au moment du dispatch.
+GIT_SAFE = ('-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null')
+_COMMIT_RE = re.compile(r'^(?:[0-9a-f]{40}|[0-9a-f]{64})$')
+_CONTROL_RE = re.compile(r'[\x00-\x1f\x7f]')
+_TASK_ID_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$')
+
+
+class BundleRefused(ValueError):
+    """Refus typé du paquet ; le message nomme la cause, jamais le contenu."""
+
+    def __init__(self, reason):
+        super().__init__('Paquet Meta AI refusé : ' + reason)
+        self.reason = reason
+
+
+def _check_path(path):
+    if not isinstance(path, str) or not path or len(path) > 1024:
+        raise BundleRefused('chemin vide ou trop long')
+    if _CONTROL_RE.search(path):
+        raise BundleRefused('caractère de contrôle dans un chemin')
+    if path.startswith('/') or path.startswith('\\') or re.match(r'^[A-Za-z]:', path):
+        raise BundleRefused('chemin absolu interdit : %s' % path)
+    parts = path.rstrip('/').split('/')
+    if '..' in parts:
+        raise BundleRefused('chemin contenant « .. » interdit : %s' % path)
+    if any(part in ('', '.') for part in parts):
+        raise BundleRefused('chemin non normalisé : %s' % path)
+    return path.rstrip('/')
+
+
+def validate_spec(spec):
+    """(commit, chemins) d'un argument bundle={commit, paths} ; BundleRefused sinon."""
+    if not isinstance(spec, dict) or set(spec) - {'commit', 'paths'}:
+        raise BundleRefused('bundle attend exactement {commit, paths}')
+    commit, paths = spec.get('commit'), spec.get('paths')
+    if not isinstance(commit, str) or not _COMMIT_RE.match(commit):
+        raise BundleRefused('commit : sha hexadécimal complet attendu')
+    if not isinstance(paths, list) or not paths or len(paths) > MAX_PATHS:
+        raise BundleRefused('paths : 1 à %d chemins relatifs' % MAX_PATHS)
+    clean = []
+    for path in paths:
+        path = _check_path(path)
+        if path not in clean:
+            clean.append(path)
+    return commit, clean
+
+
+def _git(root, args, binary=False):
+    env = dict(os.environ)
+    env.update({'GIT_CONFIG_NOSYSTEM': '1', 'GIT_TERMINAL_PROMPT': '0',
+                'GIT_LITERAL_PATHSPECS': '1', 'LC_ALL': 'C'})
+    for key in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY'):
+        env.pop(key, None)
+    done = subprocess.run(('git',) + GIT_SAFE + tuple(args), cwd=str(root), env=env,
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, timeout=GIT_TIMEOUT)
+    return done.returncode, done.stdout if binary else done.stdout.decode('utf-8', 'replace')
+
+
+def _secret_scanner():
+    import reprise_issue_save  # lecture seule : motifs SECRET_PATTERNS partagés
+    return reprise_issue_save.scan_line, reprise_issue_save.sensitive_name
+
+
+def collect(project_root, commit, paths):
+    """Fichiers [(chemin, octets)] du commit, triés ; BundleRefused au premier refus."""
+    code, _ = _git(project_root, ('cat-file', '-e', commit + '^{commit}'))
+    if code != 0:
+        raise BundleRefused('commit inconnu du project_root : %s' % commit)
+    code, data = _git(project_root, ('archive', '--format=tar', commit, '--') + tuple(paths), binary=True)
+    if code != 0:
+        raise BundleRefused('git archive a échoué (chemin absent du commit ?)')
+    scan, sensitive = _secret_scanner()
+    files, total = {}, 0
+    with tarfile.open(fileobj=io.BytesIO(data), mode='r:') as archive:
+        members = archive.getmembers()
+        for member in members:
+            if member.isdir():
+                continue
+            name = member.name
+            if member.issym() or member.islnk():
+                raise BundleRefused('lien symbolique refusé : %s' % name)
+            if not member.isreg():
+                raise BundleRefused('fichier non régulier refusé : %s' % name)
+            _check_path(name)
+            if name == MANIFEST:
+                raise BundleRefused('%s à la racine entre en collision avec le manifeste' % MANIFEST)
+            if sensitive(name):
+                raise BundleRefused('fichier sensible par son nom : %s' % name)
+            total += member.size
+            if total > MAX_BYTES:
+                raise BundleRefused('paquet supérieur à 2 Mio')
+            if len(files) >= MAX_FILES:
+                raise BundleRefused('plus de %d fichiers' % MAX_FILES)
+            files[name] = member
+        content = {}
+        for name, member in files.items():
+            raw = archive.extractfile(member).read()
+            if b'\x00' in raw:
+                raise BundleRefused('fichier binaire refusé : %s' % name)
+            try:
+                text = raw.decode('utf-8')
+            except UnicodeDecodeError:
+                raise BundleRefused('fichier binaire (non UTF-8) refusé : %s' % name)
+            found = scan(text)
+            if found:
+                raise BundleRefused('secret détecté (%s) dans %s' % (found, name))
+            content[name] = raw
+    for path in paths:
+        if not any(name == path or name.startswith(path + '/') for name in content):
+            raise BundleRefused('aucun fichier suivi sous %s' % path)
+    return sorted(content.items())
+
+
+def manifest_bytes(commit, files):
+    lines = ['commit: ' + commit]
+    lines += ['%s %s' % (hashlib.sha256(raw).hexdigest(), name) for name, raw in files]
+    return ('\n'.join(lines) + '\n').encode('utf-8')
+
+
+def publish(project_root, spec, inbox_dir, task_id):
+    """Construit puis renomme atomiquement inbox/<task_id>/ ; dict du reçu."""
+    if not _TASK_ID_RE.match(task_id or ''):
+        raise BundleRefused('task_id invalide')
+    commit, paths = validate_spec(spec)
+    files = collect(project_root, commit, paths)
+    inbox = Path(inbox_dir).expanduser()
+    inbox.mkdir(parents=True, exist_ok=True)
+    target = inbox / task_id
+    if os.path.lexists(str(target)):
+        raise BundleRefused('inbox/%s/ existe déjà' % task_id)
+    staging_root = inbox.parent / STAGING
+    staging_root.mkdir(parents=True, exist_ok=True)
+    stage = staging_root / ('%s-%s' % (task_id, uuid.uuid4().hex[:8]))
+    manifest = manifest_bytes(commit, files)
+    try:
+        stage.mkdir()
+        for name, raw in files:
+            dest = stage / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with open(str(dest), 'xb') as handle:
+                handle.write(raw)
+        with open(str(stage / MANIFEST), 'xb') as handle:
+            handle.write(manifest)
+        os.rename(str(stage), str(target))
+    except BaseException:
+        shutil.rmtree(str(stage), ignore_errors=True)
+        raise
+    return {'commit': commit, 'dir': 'inbox/%s/' % task_id, 'manifest': 'inbox/%s/%s' % (task_id, MANIFEST),
+            'files': len(files), 'bytes': sum(len(raw) for _, raw in files),
+            'sha256': hashlib.sha256(manifest).hexdigest()}
+
+
+def discard(inbox_dir, task_id):
+    """Retire un paquet publié dont la tâche n'a pas pu être enfilée."""
+    if _TASK_ID_RE.match(task_id or ''):
+        target = Path(inbox_dir).expanduser() / task_id
+        if target.is_dir() and not target.is_symlink():
+            shutil.rmtree(str(target), ignore_errors=True)

@@ -27,6 +27,13 @@ PROMPT_TEMPLATE = (
     "dans le dossier partagé, contenant exactement trois lignes clé/valeur (pas de JSON) : "
     "task_id: {task_id} — reponse: <ta réponse> — confiance: <0 à 1>."
 )
+# #318 : ajouté (même avec un gabarit configuré) quand la tâche porte un paquet
+# de revue inbox/<id>/ ; sans paquet, le prompt reste inchangé.
+BUNDLE_PROMPT = (
+    " Cette tâche joint un paquet de revue : après inbox/{task_id}.json, lis les "
+    "fichiers du dossier inbox/{task_id}/ en commençant par MANIFEST.txt, et cite "
+    "chaque constat au format chemin:ligne."
+)
 
 
 class UiDispatchError(Exception):
@@ -72,12 +79,15 @@ def ping(socket_path: Path, timeout_s: float = 5.0) -> bool:
 
 def build_prompt(task_id: str, payload=None, template=None) -> str:
     tpl = template or PROMPT_TEMPLATE
-    return tpl.format(task_id=task_id)
+    prompt = tpl.format(task_id=task_id)
+    if isinstance(payload, dict) and payload.get("bundle"):
+        prompt += BUNDLE_PROMPT.format(task_id=task_id)
+    return prompt
 
 
-def inject_task(socket_path: Path, task_id: str, template=None) -> dict:
+def inject_task(socket_path: Path, task_id: str, template=None, payload=None) -> dict:
     """inject + send pour une tâche ; vérifie le vidage du composer (len=0)."""
-    prompt = build_prompt(task_id, template=template)
+    prompt = build_prompt(task_id, payload=payload, template=template)
     ins = send_command(socket_path, {"cmd": "insert", "text": prompt})
     if not ins.get("ok"):
         raise UiDispatchError(f"insert refusé: {ins}")
@@ -133,7 +143,7 @@ def dispatch_pending(bridge_root: Path, socket_path: Path, template=None) -> int
             continue
         task_id = task.get("task_id") or f.stem
         try:
-            res = inject_task(socket_path, task_id, template=template)
+            res = inject_task(socket_path, task_id, template=template, payload=task)
             marker.write_text(json.dumps(res), encoding="utf-8")
             count += 1
             log(f"prompt UI injecté pour {task_id} (composer vidé: {res.get('composer_cleared')})")
