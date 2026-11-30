@@ -29,6 +29,7 @@ from expert_mcp import BACKEND_MODELS, Bridge, load_experts_manifest
 LEGACY_HANDLED = {'codex', 'ironclaw', 'claude-code', 'claude-desktop',
                   'foundation-models', 'chatgpt', 'metaai',
                   'dsh'}  # #320 : route Reprise → DSH, appel explicite uniquement
+LEGACY_HANDLED |= {'autoclaw'}  # #321 : route Reprise → AutoClaw v2, appel explicite uniquement
 # #315 : claude-code déclaré capable d'écrire (worker agentique, grant explicite).
 LEGACY_WRITES = {'codex', 'chatgpt', 'claude-desktop', 'metaai', 'claude-code'}
 
@@ -50,7 +51,7 @@ class Derivations(unittest.TestCase):
         self.assertEqual(expert_mcp.EXPERTS_HANDLED_BACKENDS, registry.HANDLER_BACKENDS)
         self.assertEqual(set(expert_mcp.WORKSPACE_WRITE_BACKENDS), LEGACY_WRITES)
         self.assertIs(expert_mcp.WORKSPACE_WRITE_BACKENDS, registry.WRITE_CAPABLE_BACKENDS)
-        self.assertEqual(expert_router.NEVER_AUTO_BACKENDS, ('ironclaw', 'dsh'))
+        self.assertEqual(set(expert_router.NEVER_AUTO_BACKENDS), {'ironclaw', 'dsh', 'autoclaw'})  # #320, #321
         self.assertIs(expert_router.NEVER_AUTO_BACKENDS, registry.NEVER_AUTO_BACKENDS)
         self.assertEqual(set(expert_router.ASYNC_RESULT_BACKENDS), {'claude-desktop', 'metaai'})
         self.assertEqual(routing_events.LOCAL_BILLING, registry.DECLARED_BILLING)
@@ -62,6 +63,7 @@ class Derivations(unittest.TestCase):
         expected = {'chatgpt': 'free', 'metaai': 'free', 'claude-desktop': 'included',
                     'ironclaw': 'paid', 'codex': 'unknown', 'claude-code': 'unknown',
                     'foundation-models': 'free', 'dsh': 'unknown'}
+        expected['autoclaw'] = 'unknown'  # #321 : admise seulement nommée
         for name, billing in expected.items():
             self.assertEqual(registry.billing(name), billing, name)
         # Un prix absent ne vaut jamais zéro : claude-desktop n'a plus de prix API.
@@ -79,7 +81,7 @@ class Derivations(unittest.TestCase):
             path = Path(temp) / 'experts-manifest.json'
             path.write_text(json.dumps({'schema_version': 1, 'backends': {
                 'codex': {'session': 'stdio_thread'},
-                'autoclaw': {'session': 'push_only'}}}), encoding='utf-8')
+                'openclaw-v1': {'session': 'push_only'}}}), encoding='utf-8')
             with self.assertRaisesRegex(ValueError, 'unknown to backend_registry'):
                 load_experts_manifest(path)
 

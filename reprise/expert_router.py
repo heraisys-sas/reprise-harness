@@ -76,6 +76,10 @@ def _configured_backends(bridge):
                 and bridge.metaai_values.get('enabled', True) is not False \
                 and bridge.metaai_tasks is not None:
             configured.append(backend)
+        elif backend == 'autoclaw' and getattr(bridge, 'autoclaw_program', None):
+            # #321 : listé (eligible_backends, explicit_ok) mais jamais élu :
+            # auto_route=False le place dans NEVER_AUTO_BACKENDS.
+            configured.append(backend)
     return configured
 
 

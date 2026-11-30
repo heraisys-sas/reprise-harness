@@ -1156,6 +1156,29 @@ class HarnessIntegrationTests(unittest.TestCase):
         integration.apply(self.root, integration.plan(self.root, self.home, 'desktop', self.project, 'remove'))
         self.assertNotIn('--desktop-socket', self.config.read_text())
 
+    def test_autoclaw_program_is_generated_when_installed_and_persisted_issue_321(self):
+        app = self.base / 'AutoClaw2.app'
+        node = app / 'Contents/Resources/app/vendor/node/bin/node'
+        zcode = app / 'Contents/Resources/app/vendor/zcode/zcode.cjs'
+        for path in (node, zcode):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('')
+        node.chmod(0o755)
+        with patch.object(integration, 'AUTOCLAW_APP', app):
+            self.install()
+        text = self.config.read_text()
+        self.assertIn('--autoclaw-program', text)
+        manifest = json.loads((self.managed / 'managed.json').read_text())
+        self.assertEqual(manifest['autoclaw_program'], str(app))
+        self.assertEqual(integration.inspect(self.home, 'desktop')['autoclaw_program'], str(app))
+        with patch.object(integration.subprocess, 'run', return_value=self.bridge_probe()):
+            integration.verify(self.home, 'desktop', root=self.root, project=self.project)
+        with patch.object(integration, 'AUTOCLAW_APP', self.base / 'absent.app'):
+            self.assertIsNone(integration._installed_autoclaw())
+        entries = integration._bridge_entries(Path('/release'), '/state', ('reprise_backends',), '/project', 'desktop',
+                                              self.managed)
+        self.assertNotIn('--autoclaw-program', entries[0]['config']['args'])
+
     def test_desktop_socket_is_absent_by_default_and_plan_tracks_the_filesystem(self):
         with patch.object(integration, 'DESKTOP_SOCKET', self.base / 'absent.sock'):
             proposed = self.install()

@@ -50,6 +50,12 @@
       "resumable": true,
       "session": "stdio_thread",
       "enabled": true
+    },
+    "autoclaw": {
+      "capacity": 1,
+      "resumable": true,
+      "session": "stdio_thread",
+      "enabled": true
     }
   }
 }

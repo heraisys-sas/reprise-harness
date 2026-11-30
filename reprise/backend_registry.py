@@ -141,6 +141,16 @@ BACKENDS = {
         'handler': True, 'session': 'stdio_thread', 'auto_route': False, 'async_result': False,
         'safety': 'standard',
     },
+    # autoclaw : AutoClaw v2 en destination (#321, zcode headless, application
+    # fermée). Route provider/model nommée à chaque appel ; facturation de la
+    # route inconnue (admise seulement nommée) ; appel explicite uniquement,
+    # jamais élu ni substitué ; lecture seule (--mode plan, outils d'écriture retirés).
+    'autoclaw': {
+        'billing': 'unknown', 'modes': ('expertise',), 'workspace_write_default': False,
+        'write_capable': False, 'consent': False, 'memory_snapshot': False,
+        'handler': True, 'session': 'stdio_thread', 'auto_route': False, 'async_result': False,
+        'safety': 'standard',
+    },
 }
 
 # Dérivations (#292) : aucune de ces tables n'est plus codée ailleurs.

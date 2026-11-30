@@ -45,6 +45,15 @@ def _refuse_dsh_route_profile(profile):
     if isinstance(profile, str) and profile.lower() == DSH_ROUTE_PROFILE.lower():
         raise ValueError('Profil %s réservé à la route Reprise → DSH (#320) : y installer l’intégration Reprise '
                          'créerait un cycle DSH → Reprise → DSH. Choisir un autre profil.' % profile)
+# #321 : AutoClaw2 installé ; transmis au pont seulement si son zcode et son
+# node fournis sont présents, puis persisté dans le manifeste (comme DESKTOP_SOCKET).
+AUTOCLAW_APP = Path('/Applications/AutoClaw2.app')
+
+
+def _installed_autoclaw():
+    node = AUTOCLAW_APP / 'Contents/Resources/app/vendor/node/bin/node'
+    zcode = AUTOCLAW_APP / 'Contents/Resources/app/vendor/zcode/zcode.cjs'
+    return str(AUTOCLAW_APP) if node.is_file() and os.access(node, os.X_OK) and zcode.is_file() else None
 BASH_SANDBOX_PLUGIN = {'id': 'bash-sandbox', 'name': '@deepseek-ai/dsh-bash-sandbox',
                        'config': {'timeoutMs': 90000, 'maxOutputBytes': 32000}}
 
@@ -254,7 +263,7 @@ def block_entries(block_text):
     return entries
 
 
-def _bridge_entries(release, state, tools, project, profile, managed, output_resume=False, output_resume_project=None, desktop_socket=None, bash_sandbox_disabled=False, memory=None, chatgpt_state=None, claude_program=None, gh=None, claude_worker=False, dsh_program=None):
+def _bridge_entries(release, state, tools, project, profile, managed, output_resume=False, output_resume_project=None, desktop_socket=None, bash_sandbox_disabled=False, memory=None, chatgpt_state=None, claude_program=None, gh=None, claude_worker=False, dsh_program=None, autoclaw_program=None):
     program = release / 'Contents/Resources/runtime/bin/python3'
     args = ['-E', '-s', '-B', str(release / 'Contents/Resources/helpers/expert_mcp.py'),
             '--project-root', project]
@@ -274,6 +283,10 @@ def _bridge_entries(release, state, tools, project, profile, managed, output_res
         # #320 : route Reprise → DSH (sens inverse de cette intégration) ;
         # appel explicite uniquement, profil headless dédié préparé par l'opérateur.
         args.extend(['--dsh-program', str(dsh_program)])
+    if autoclaw_program:
+        # #321 : route Reprise → AutoClaw v2 ; appel explicite uniquement, home
+        # zcode propre à Reprise (connexion faite une fois par l'opérateur).
+        args.extend(['--autoclaw-program', str(autoclaw_program)])
     args.extend(['--state', state, '--tools', ','.join(tools)])
     entries = [
         {'id': 'reprise-codex-expert', 'name': '@deepseek-ai/dsh-mcp-client', 'config': {
@@ -814,6 +827,7 @@ def inspect(home, profile=None):
         result['bash_sandbox_disabled'] = (old or {}).get('bash_sandbox_disabled', False)
         result['desktop_socket'] = (old or {}).get('desktop_socket')
         result['dsh_program'] = (old or {}).get('dsh_program')
+        result['autoclaw_program'] = (old or {}).get('autoclaw_program')
         result['claude_program'] = (old or {}).get('claude_program')
         result['claude_workspace_write'] = (old or {}).get('claude_workspace_write', False)
         result['retired_options'] = sorted(set(RETIRED_MANIFEST_KEYS) & set(old or {}))
@@ -1172,6 +1186,7 @@ def desired(root, home, profile, project, action, agent_role='standard', output_
         if DESKTOP_SOCKET.exists():
             desktop_socket = str(DESKTOP_SOCKET)
         dsh_program = str(DSH_PROGRAM) if DSH_PROGRAM.is_file() and os.access(DSH_PROGRAM, os.X_OK) else None
+        autoclaw_program = _installed_autoclaw()
         claude_resolved = None
         if claude_program:
             claude_resolved = _validate_claude_program(claude_program, (Path(state).parent / 'integration-releases', folder))
@@ -1179,7 +1194,7 @@ def desired(root, home, profile, project, action, agent_role='standard', output_
                                   output_resume, resume_project,
                                   desktop_socket, bash_sandbox_disabled, memory,
                                   chatgpt_state=chatgpt_state, claude_program=claude_program, gh=gh,
-                                  claude_worker=claude_worker, dsh_program=dsh_program)
+                                  claude_worker=claude_worker, dsh_program=dsh_program, autoclaw_program=autoclaw_program)
         if mismatched_block:
             try:
                 parsed = block_entries(block)
@@ -1197,7 +1212,8 @@ def desired(root, home, profile, project, action, agent_role='standard', output_
                     old.get('output_resume_project'),
                     old.get('desktop_socket'), old.get('bash_sandbox_disabled', False), previous_memory,
                     old.get('chatgpt_state'), old.get('claude_program'), gh_integration.selected(old), old.get('claude_workspace_write', False),
-                    dsh_program=old.get('dsh_program'))
+                    dsh_program=old.get('dsh_program'),
+                    autoclaw_program=old.get('autoclaw_program'))
             else:
                 expected = entries
             if parsed != expected:
@@ -1252,6 +1268,8 @@ def desired(root, home, profile, project, action, agent_role='standard', output_
             next_manifest['desktop_socket'] = desktop_socket
         if dsh_program:
             next_manifest['dsh_program'] = dsh_program
+        if autoclaw_program:
+            next_manifest['autoclaw_program'] = autoclaw_program
         next_manifest['chatgpt_state'] = chatgpt_state
         if bash_sandbox_disabled:
             next_manifest['bash_sandbox_disabled'] = True
@@ -1539,7 +1557,8 @@ def _reconcile_inputs(root, home, profile, project, resume_project, accepted_blo
         resume, old.get('output_resume_project'),
         old.get('desktop_socket'), old.get('bash_sandbox_disabled', False), memory,
         old.get('chatgpt_state'), old.get('claude_program'), gh_integration.selected(old), old.get('claude_workspace_write', False),
-                    dsh_program=old.get('dsh_program'))
+                    dsh_program=old.get('dsh_program'),
+                    autoclaw_program=old.get('autoclaw_program'))
     actual = block_entries(block.replace('\r\n', '\n'))
     # Normalize only fields explicitly replaced by this operation. All remaining
     # arguments, tools, permissions and plugin settings must match the old owner.
@@ -1581,7 +1600,8 @@ def _reconcile_inputs(root, home, profile, project, resume_project, accepted_blo
     entries = _bridge_entries(release, old['state'], old['tools'], project, profile, managed,
         resume, resume_project, old.get('desktop_socket'), old.get('bash_sandbox_disabled', False), memory,
         old.get('chatgpt_state'), old.get('claude_program'), gh_integration.selected(old), old.get('claude_workspace_write', False),
-                    dsh_program=old.get('dsh_program'))
+                    dsh_program=old.get('dsh_program'),
+                    autoclaw_program=old.get('autoclaw_program'))
     _validate_target_entries(entries)
     if not _canonical_paths(entries):
         raise ValueError('Bloc non canonique : une seule ligne entre les délimiteurs, sans continuation.')
@@ -1774,7 +1794,8 @@ def verify(home, profile, root=None, project=None):
                                    old.get('output_resume_project'),
                                    old.get('desktop_socket'), old.get('bash_sandbox_disabled', False), memory_integration.selected(old),
                                    old.get('chatgpt_state'), old.get('claude_program'), gh_integration.selected(old), old.get('claude_workspace_write', False),
-                    dsh_program=old.get('dsh_program'))
+                    dsh_program=old.get('dsh_program'),
+                    autoclaw_program=old.get('autoclaw_program'))
         if block is None or _strip_legacy_args(block_entries(block))[0] != expected:
             raise ValueError('Configuration Reprise absente ou modifiée.')
         # Bloc reformatté équivalent : accepté sans réécriture ici.

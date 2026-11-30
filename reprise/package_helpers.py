@@ -12,6 +12,7 @@ ASSETS = ('apple_expert.py', 'apple_pilot.py', 'apple_pilot_service.py', 'apple_
 
 ASSETS += ('yaml_contract.py', 'codex_config_update.py',)
 ASSETS += ('identifiers.py',)  # Validation partagée des UUID canoniques.
+ASSETS += ('autoclaw_expert.py',)  # #321 : route Reprise → AutoClaw v2 (zcode headless).
 ASSETS += ('siri_inbox_acl.py', 'siri_inbox_model.py', 'siri_inbox_store.py', 'siri_inbox_cli.py')
 ASSETS += ('intent_status.py',)  # #314 L2 : résumés en lecture pour les App Intents.
 ASSETS += ('request_rules.py', 'request_composer_cli.py')  # #314 L1 : règles d'aiguillage et dépôt du panneau « Parler à Reprise ».

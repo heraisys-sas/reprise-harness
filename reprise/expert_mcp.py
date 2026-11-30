@@ -23,6 +23,7 @@ from codex_expert import STOP_REASONS, positive, review, review_config
 from codex_rpc import Client
 from claude_expert import review as claude_review
 import dsh_expert
+import autoclaw_expert  # #321 : route Reprise → AutoClaw v2 (zcode headless)
 import claude_desktop
 import chatgpt_quick
 import metaai_taskstore
@@ -49,6 +50,9 @@ BUDGET_ARGUMENTS = {'wait_timeout': 'wait_seconds', 'execution_deadline': 'execu
 BACKEND_BUDGETS = {'codex': ('wait_seconds', 'execution_seconds', 'inactivity_seconds', 'stop_on_deadline'),
                    'claude-desktop': ('wait_seconds', 'stop_on_deadline'),
                    'metaai': ('wait_seconds',), 'chatgpt': ('wait_seconds',)}
+# #321 : tour AutoClaw synchrone ; wait_seconds (défaut client) admis et sans
+# effet, execution_seconds borne le tour (plafond autoclaw_expert.MAX_TIMEOUT).
+BACKEND_BUDGETS['autoclaw'] = ('wait_seconds', 'execution_seconds')
 
 
 class BudgetNotSupported(ValueError):
@@ -199,6 +203,14 @@ DSH_ROUTE_SCHEMA = {'type': 'object', 'additionalProperties': False, 'required':
                     'properties': {'provider': {'type': 'string', 'minLength': 1, 'maxLength': 128},
                                    'model': {'type': 'string', 'minLength': 1, 'maxLength': 128},
                                    'effort': {'type': 'string', 'enum': list(dsh_expert.EFFORTS)}}}
+# #321 : route AutoClaw nommée à chaque délégation (forme alignée sur dsh_route,
+# sans effort : zcode n'en expose pas en headless).
+AUTOCLAW_ROUTE_SCHEMA = {'type': 'object', 'additionalProperties': False, 'required': ['provider', 'model'],
+                         'description': 'backend autoclaw only (#321): explicit zcode provider/model from the AutoClaw2 '
+                                        'builtin catalogue (e.g. account:zai-individual-coding-plan / GLM-5.3); '
+                                        'no default route, *_auto refused, no fallback.',
+                         'properties': {'provider': {'type': 'string', 'minLength': 1, 'maxLength': 128},
+                                        'model': {'type': 'string', 'minLength': 1, 'maxLength': 128}}}
 # Catalogue de modèles Codex dynamique (#242, #253) : préférences ordonnées
 # résolues contre le catalogue (live ou last-known) — ce sont des préférences
 # de routage, PAS un catalogue de modèles ; aucune substitution silencieuse
@@ -368,6 +380,11 @@ TOOLS = [
                      'decision': {'type': 'string', 'enum': ['approved', 'denied']}},
                      'required': ['approval_id', 'decision'], 'additionalProperties': False}},
 ]
+# #321 : backend autoclaw et son paramètre de route, ajoutés par bloc dédié.
+for _tool in TOOLS:
+    if _tool['name'] in ('reprise_delegate', 'reprise_followup'):
+        _tool['inputSchema']['properties']['backend']['enum'].append('autoclaw')
+        _tool['inputSchema']['properties']['autoclaw_route'] = AUTOCLAW_ROUTE_SCHEMA
 
 MODES = {
     'expertise': 'Analyze the conceptual problem. Return the algorithm, invariants, tradeoffs and a compact implementation contract. Distinguish evidence from assumptions.',
@@ -648,7 +665,8 @@ def project_file_paths(root, names):
 
 
 class Bridge:
-    def __init__(self, root, values, state, *, claude_program=None, claude_subscription_only=False, claude_workspace_write=False, claude_worker_token_file=None, desktop_socket=None, desktop_state=None, allowed_tools=None, ironclaw_values=None, chatgpt_state=None, chatgpt_dispatch=False, metaai_values=None, automatic_fallback_enabled=None, dsh_program=None, dsh_profile=None):
+    def __init__(self, root, values, state, *, claude_program=None, claude_subscription_only=False, claude_workspace_write=False, claude_worker_token_file=None, desktop_socket=None, desktop_state=None, allowed_tools=None, ironclaw_values=None, chatgpt_state=None, chatgpt_dispatch=False, metaai_values=None, automatic_fallback_enabled=None, dsh_program=None, dsh_profile=None,
+                 autoclaw_program=None, autoclaw_home=None):
         if automatic_fallback_enabled is not None and type(automatic_fallback_enabled) is not bool:
             raise ValueError('Explicit automatic-fallback grant required')
         if type(chatgpt_dispatch) is not bool:
@@ -693,6 +711,20 @@ class Bridge:
             except ValueError as error:
                 self.dsh_program_error = str(error)
                 print('Warning: ' + self.dsh_program_error + ' ; backend dsh non configuré', file=sys.stderr)
+        # #321 : route Reprise → AutoClaw v2. Même règle que #266 : un chemin
+        # invalide désactive seulement autoclaw, raison exposée.
+        self.autoclaw_program = None
+        self.autoclaw_program_error = None
+        self.autoclaw_home = str(autoclaw_home or autoclaw_expert.default_home())
+        if autoclaw_program:
+            if not Path(autoclaw_program).is_absolute() or not Path(autoclaw_program).is_dir():
+                self.autoclaw_program_error = 'Chemin AutoClaw2.app absolu requis : ' + str(autoclaw_program)
+                print('Warning: ' + self.autoclaw_program_error + ' ; backend autoclaw non configuré', file=sys.stderr)
+            elif not Path(self.autoclaw_home).is_absolute():
+                self.autoclaw_program_error = 'Home AutoClaw absolu requis : ' + self.autoclaw_home
+                print('Warning: ' + self.autoclaw_program_error + ' ; backend autoclaw non configuré', file=sys.stderr)
+            else:
+                self.autoclaw_program = str(autoclaw_program)
         # #315 : grant opérateur du worker agentique et jeton de son acteur gh dédié.
         self.claude_workspace_write = claude_workspace_write is True
         self.claude_worker_token_file = claude_worker_token_file
@@ -714,6 +746,9 @@ class Bridge:
         # #320 : propriété et route des sessions DSH (reprise_followup : même
         # lanceur, même profil, même route ; route différente = nouvelle session).
         self.db.execute('CREATE TABLE IF NOT EXISTS dsh_expert_routes(scope TEXT,id TEXT,program TEXT,profile TEXT,provider TEXT,model TEXT,effort TEXT,overlay_digest TEXT,PRIMARY KEY(scope,id))')
+        # #321 : sessions AutoClaw possédées (followup : même app, même home,
+        # même cwd, même route ; route différente = nouvelle session).
+        self.db.execute('CREATE TABLE IF NOT EXISTS autoclaw_expert_routes(scope TEXT,id TEXT,program TEXT,home TEXT,cwd TEXT,provider TEXT,model TEXT,config_digest TEXT,PRIMARY KEY(scope,id))')
         self.db.execute('CREATE TABLE IF NOT EXISTS claude_worker_routes(scope TEXT,id TEXT,program TEXT,model TEXT,effort TEXT,issue INTEGER,level TEXT,worktree TEXT,effective_model TEXT,PRIMARY KEY(scope,id))')
         self.db.execute('CREATE TABLE IF NOT EXISTS expert_thread_modes(scope TEXT,id TEXT,mode TEXT NOT NULL,PRIMARY KEY(scope,id))')
         # Lot C / issue #238 : une ligne par tour d'inférence actif, autant de slots
@@ -1201,6 +1236,10 @@ class Bridge:
         # autre backend serait un changement de route implicite — jamais.
         if failed == 'dsh':
             return result
+        # #321 : une route AutoClaw est nommée (provider/model) ; la remplacer
+        # serait un changement de route implicite — jamais.
+        if failed == 'autoclaw':
+            return result
         if explicit:
             served = expert_router.substitute_for_target(self, failed)
         else:
@@ -1628,7 +1667,6 @@ class Bridge:
                  'modes': ['expertise'], 'writes': workspace_writes('foundation-models'), 'resumable': False,
                  'kinds': list(MODES), 'levels': ['standard'],
                  'context': 'Explicit question and file snapshots only; no tools'},
-                {'id': 'autoclaw', 'configured': False, 'models': [], 'reason': 'Adapter, billing and fallback behavior not validated.'},
                 {'id': 'claude-code', 'configured': bool(self.claude_program and self.claude_subscription_only),
                  'models': list(BACKEND_MODELS['claude-code']),
                  'executable_configured': bool(self.claude_program), 'auth_verified': False,
@@ -1693,7 +1731,19 @@ class Bridge:
                  'context': 'DeepSeek Harness headless CLI, read-only permission preset and approval never; '
                             'profile web tools stay enabled; keys stay in the DSH store (never read by Reprise).'}
                 | ({'reason': self.dsh_program_error} if self.dsh_program_error else
-                   {} if self.dsh_program else {'reason': 'Lanceur dsh non configuré (--dsh-program).'})],
+                   {} if self.dsh_program else {'reason': 'Lanceur dsh non configuré (--dsh-program).'}),
+                {'id': 'autoclaw', 'configured': bool(self.autoclaw_program), 'models': [],
+                 'program': self.autoclaw_program, 'home': self.autoclaw_home,
+                 'route_required': 'autoclaw_route {provider, model} named on every call; no default route; *_auto refused',
+                 'billing': 'unknown (route billing class unknown; admitted only when named)',
+                 'quota_remaining': None, 'auto_route': False, 'safety': backend_registry.safety('autoclaw'),
+                 'kinds': list(MODES), 'levels': ['standard', 'deep'], 'modes': ['expertise'],
+                 'writes': workspace_writes('autoclaw'),
+                 'pinned_version': {'app': autoclaw_expert.PINNED_APP_VERSION, 'zcode': autoclaw_expert.PINNED_ZCODE_VERSION},
+                 'context': 'AutoClaw v2 zcode headless (stream-json), --mode plan, write/shell/workflow tools disallowed; '
+                            'web tools stay enabled; credentials stay in the Reprise AutoClaw home (never read by Reprise).'}
+                | ({'reason': self.autoclaw_program_error} if self.autoclaw_program_error else
+                   {} if self.autoclaw_program else {'reason': 'AutoClaw2 non configuré (--autoclaw-program).'})],
                 'automatic_fallback': False}
         if name == 'reprise_experts_list':
             if args:
@@ -1705,7 +1755,8 @@ class Bridge:
                         'foundation-models': apple_expert.configured(),
                         'chatgpt': self.chatgpt_tasks is not None,
                         'metaai': self.metaai_tasks is not None,
-                        'dsh': bool(self.dsh_program)}
+                        'dsh': bool(self.dsh_program),
+                        'autoclaw': bool(self.autoclaw_program)}
             listed = [{'id': backend, 'enabled': entry['enabled'], 'capacity': entry['capacity'],
                        'resumable': entry['resumable'], 'session': entry['session'],
                        'handler': backend in EXPERTS_HANDLED_BACKENDS,
@@ -1719,8 +1770,10 @@ class Bridge:
         allowed = {'question', 'thread_id'} if name in ('codex_followup', 'reprise_followup') else {'question', 'paths'}
         if name == 'reprise_followup':
             allowed |= {'backend', 'model', 'mode', 'dsh_route'}
+            allowed |= {'autoclaw_route'}  # #321
         if name == 'reprise_delegate':
             allowed |= {'kind', 'level', 'backend', 'model', 'chatId', 'filePaths', 'mode', 'issue', 'bundle', 'dsh_route'}
+            allowed |= {'autoclaw_route'}  # #321
         allowed |= set(POLICY_PROPERTIES)
         if (args.keys()-allowed or not isinstance(args.get('question'), str)
                 or not args['question'].strip() or len(args['question']) > 12000):
@@ -1757,6 +1810,17 @@ class Bridge:
                 raise ValueError('dsh_route {provider, model} is required for backend dsh (no default route)')
             if 'dsh_route' in args:
                 dsh_expert.validate_route(args['dsh_route'])
+        if 'autoclaw_route' in args and backend != 'autoclaw':
+            raise ValueError('autoclaw_route is only valid with backend autoclaw')
+        if backend == 'autoclaw':
+            # #321 : route nommée à chaque délégation, aucune route par défaut ;
+            # en followup, une route fournie doit être celle de la session.
+            if name == 'reprise_delegate' and 'autoclaw_route' not in args:
+                raise ValueError('autoclaw_route {provider, model} is required for backend autoclaw (no default route)')
+            if 'autoclaw_route' in args:
+                provider, model = autoclaw_expert.validate_route(args['autoclaw_route'])
+                if self.autoclaw_program:
+                    autoclaw_expert.check_route(self.autoclaw_program, provider, model)
         if 'bundle' in args:
             # #318 : paquet de revue réservé au pont fichiers Meta AI ; forme
             # validée ici, contenu (git archive, secrets) au dispatch.
@@ -1781,6 +1845,8 @@ class Bridge:
             elif backend == 'dsh':
                 provider, model, effort = dsh_expert.validate_route(args['dsh_route'])
                 routing = {'provider': provider, 'model': model} | ({'effort': effort} if effort else {})
+            elif backend == 'autoclaw':
+                routing = dict(zip(('provider', 'model'), autoclaw_expert.validate_route(args['autoclaw_route'])))
             if not worker:  # #315 : le brief du worker porte son propre contrat (pas de shell).
                 question = (('Implement the bounded task; apply project changes and run appropriate local checks.'
                              if mode == 'implementation' else MODES[kind]) + '\n\n' + question)
@@ -1827,6 +1893,17 @@ class Bridge:
                 provider, model, effort = dsh_expert.validate_route(args['dsh_route'])
                 if {'provider': provider, 'model': model} | ({'effort': effort} if effort else {}) != routing:
                     raise ValueError('dsh_route differs from the session route; open a new session with reprise_delegate.')
+        elif name == 'reprise_followup' and backend == 'autoclaw':
+            if not isinstance(ident, str):
+                raise ValueError('Owned AutoClaw session required')
+            route = self.db.execute('SELECT program,home,cwd,provider,model FROM autoclaw_expert_routes WHERE scope=? AND id=?',
+                                    (self.scope, ident)).fetchone()
+            if not route or tuple(route[:3]) != (self.autoclaw_program, self.autoclaw_home, str(self.root)):
+                raise ThreadNotOwned('autoclaw', ident)
+            routing = {'provider': route[3], 'model': route[4]}
+            if 'autoclaw_route' in args and dict(zip(('provider', 'model'),
+                                                     autoclaw_expert.validate_route(args['autoclaw_route']))) != routing:
+                raise ValueError('autoclaw_route differs from the session route; open a new session with reprise_delegate.')
         elif name == 'reprise_followup' and backend != 'chatgpt':
             # Issue #260 : un followup chatgpt gardé sous son propre nom — le
             # rename codex_followup entraînerait le contrôle expert_threads
@@ -1941,7 +2018,10 @@ class Bridge:
                     'automatic_fallback': False}
         if preflight:
             return
-        if backend not in ('claude-desktop', 'foundation-models', 'chatgpt', 'metaai') and not (self.ironclaw_program if backend == 'ironclaw'
+        if backend == 'autoclaw' and not self.autoclaw_program:  # #321
+            return {'status': 'engine_unavailable', 'backend': backend, 'automatic_fallback': False,
+                    'reason': self.autoclaw_program_error or 'AutoClaw2 non configuré (--autoclaw-program).'}
+        if backend not in ('claude-desktop', 'foundation-models', 'chatgpt', 'metaai', 'autoclaw') and not (self.ironclaw_program if backend == 'ironclaw'
                                                 else self.dsh_program if backend == 'dsh'
                                                 else (self.program if backend == 'codex' else self.claude_program)):
             return {'status': 'engine_unavailable', 'backend': backend, 'reason': 'Requested executable not configured', 'automatic_fallback': False}
@@ -1965,6 +2045,8 @@ class Bridge:
         requested = {}
         if isinstance(args.get('model'), str):
             requested['model'] = args['model']
+        elif backend == 'autoclaw' and routing:  # #321 : route nommée = explicite
+            requested = dict(routing)
         elif name == 'reprise_followup' and backend == 'claude-code' and routing:
             requested = dict(routing)
         elif backend == 'dsh' and routing:
@@ -2079,6 +2161,20 @@ class Bridge:
                                     (self.scope, result['thread_id'], self.dsh_program, self.dsh_profile,
                                      routing['provider'], routing['model'], routing.get('effort'),
                                      result.get('overlay_digest')))
+            routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
+            return result | {'backend': backend, 'automatic_fallback': False}
+        if backend == 'autoclaw':
+            result = autoclaw_expert.review(self.autoclaw_program, self.root, question, route=routing,
+                                            home=self.autoclaw_home, state=self.db_path.parent,
+                                            thread_id=ident if name == 'reprise_followup' else None,
+                                            paths_=args.get('paths'),
+                                            timeout=min(policy.get('execution_deadline', autoclaw_expert.DEFAULT_TIMEOUT),
+                                                        autoclaw_expert.MAX_TIMEOUT))
+            if result.get('status') == 'finished' and result.get('resumable') is True and result.get('thread_id'):
+                with self.db:
+                    self.db.execute('INSERT OR REPLACE INTO autoclaw_expert_routes VALUES (?,?,?,?,?,?,?,?)',
+                                    (self.scope, result['thread_id'], self.autoclaw_program, self.autoclaw_home,
+                                     str(self.root), routing['provider'], routing['model'], result.get('config_digest')))
             routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
             return result | {'backend': backend, 'automatic_fallback': False}
         if worker:
@@ -2485,6 +2581,9 @@ def main():
     parser.add_argument('--dsh-program', help='Explicit absolute DeepSeek Harness dsh launcher (#320); disabled by default')
     parser.add_argument('--dsh-profile', default=dsh_expert.DEFAULT_PROFILE,
                         help='Dedicated headless DSH profile prepared by the operator (never desktop)')
+    # #321 : route Reprise → AutoClaw v2 (zcode headless), désactivée par défaut.
+    parser.add_argument('--autoclaw-program', help='Explicit absolute AutoClaw2.app path (#321); disabled by default')
+    parser.add_argument('--autoclaw-home', help='Reprise-owned zcode home (operator login once); default ~/.reprise/autoclaw-zcode')
     parser.add_argument('--ironclaw-config', help='JSON 0600: {host,port,user,key} du point d’acceptation IronClaw')
     args = parser.parse_args()
     ironclaw_values = {}
@@ -2523,7 +2622,8 @@ def main():
                     ironclaw_values=ironclaw_values,
                     chatgpt_state=chatgpt_state,
                     chatgpt_dispatch=args.chatgpt_dispatch, metaai_values=metaai_values,
-                    dsh_program=args.dsh_program, dsh_profile=args.dsh_profile)
+                    dsh_program=args.dsh_program, dsh_profile=args.dsh_profile,
+                    autoclaw_program=args.autoclaw_program, autoclaw_home=args.autoclaw_home)
     def terminate(signum, frame):
         # Unwind active CLI cleanup before closing the DB and releasing the lock.
         raise SystemExit(128 + signum)
