@@ -85,7 +85,10 @@ def call(backend, text, args):
         return None, time.monotonic() - t0, 'timeout_300s'
     dt = time.monotonic() - t0
     if out.returncode != 0:
-        return None, dt, 'fm_exit_%d' % out.returncode
+        # diagnostic : dernière ligne de stderr de fm, débarrassée du morceau envoyé et bornée
+        msg = (out.stderr or out.stdout or '').strip().splitlines()[-1:] or ['']
+        msg = msg[0].replace(text, '<morceau>')[:200]
+        return None, dt, 'fm_exit_%d (%s)' % (out.returncode, msg)
     try:
         return json.loads(out.stdout)['facts'], dt, None
     except (ValueError, KeyError):
