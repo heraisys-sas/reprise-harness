@@ -1,4 +1,5 @@
-"""Tests de handoff_checkpoint (#335, lot 1) : fixtures SYNTHÉTIQUES uniquement."""
+"""Tests de handoff_checkpoint (#335, lots 1 et 1b) : fixtures SYNTHÉTIQUES uniquement."""
+import hashlib
 from pathlib import Path
 import re
 import subprocess
@@ -252,6 +253,262 @@ class BudgetTest(unittest.TestCase):
     def test_full_text_restored_when_event_replayed_without_budget(self):
         out = hc.build(self.events, source='s', max_chars=200)
         self.assertEqual(hc.merge(out, self.events), self.full)
+
+
+# ---------------------------------------------------------------------------
+# Lot 1b : provenance, texte collé, fichiers, images (fixtures synthétiques)
+
+V1_FROZEN = '<reprise-checkpoint v=1 source="v1:synth" last_seq=2>\n<truncated chars_removed=0 operator_turns_dropped=0 operator_turns_shortened=0 receipts_dropped=0/>\n<operator-turns>\n<turn seq=1 source="v1:synth" h=a4f447042f8e protected=1 len=52>\nNe merge jamais sans revue ; branche claude/7-synth.\n</turn>\n</operator-turns>\n<identifiers>\n- [2] request_key: rk-v1-synth\n- [2] verdict: rk-v1-synth -> running\n- [1] branch: claude/7-synth\n</identifiers>\n<receipts>\n<receipt seq=2 source="v1:synth" h=071dced71e33 tool="mcp__reprise_verify" len=51>\n{"request_key": "rk-v1-synth", "status": "running"}\n</receipt>\n</receipts>\n<assistant-facts>\n</assistant-facts>\n<open-items>\n- [2] rk-v1-synth -> running (statut non terminal)\n</open-items>\n</reprise-checkpoint>'   # produit par le code du lot 1 (3f31f2b), figé
+
+SPEC = '\n'.join(
+    ['# Spécification synthétique du module demo', '', '## Exigences', '',
+     '1. Le module doit rester pur.', '2. MUST NOT write outside the worktree.',
+     '- Ne jamais merger sans revue.', '- Critère : rappel 82/84 sur #328.', '', '## Annexe', ''] +
+    ['ligne de remplissage %03d sans consigne particulière, texte neutre pour la taille.' % i
+     for i in range(80)] + ['Commit de référence c0ffee1 sur claude/9-demo-synthetique.'])
+PASTE_ID = 'f00d'
+
+
+def pasted(body, ident=PASTE_ID):
+    return '<pasted_content id="%s">\n%s\n</pasted_content id="%s">' % (ident, body, ident)
+
+
+class ProvenanceTest(unittest.TestCase):
+    def test_harness_delegation_prompt_kept_as_requester_without_authority(self):
+        prompt = hc.AUTOCLAW_TASK_HEADER + '\n\nNe modifie jamais dev ; analyse reprise/demo_synth.py.'
+        out = hc.build([ev(1, 'operator', prompt), ev(2, 'operator', 'Merci, continue.')], source='s')
+        state = hc.parse(out)
+        self.assertIn('v=2', out.splitlines()[0])
+        self.assertEqual([t['seq'] for t in state['turns']], [2])
+        req = state['requester']
+        self.assertEqual((req[0]['seq'], req[0]['origin'], req[0]['via']), (1, 'reprise', 'header:autoclaw'))
+        self.assertEqual(req[0]['text'], prompt)
+        self.assertIn('<requester-turns label="%s">' % hc.REQUESTER_LABEL, out)
+        self.assertNotIn('protected', req[0])
+        self.assertIn(('path', 'reprise/demo_synth.py'),
+                      [(i['kind'], i['value']) for i in state['identifiers']])
+
+    def test_explicit_origin_wins_and_known_request_key_detected(self):
+        events = [ev(1, 'operator', 'Ne pousse jamais : revue seule.', origin='harness:codex'),
+                  ev(2, 'operator', 'Tâche rk-synth-42 : relis le module.'),
+                  ev(3, 'operator', 'Ne pousse pas.', origin='operator')]
+        state = hc.parse(hc.build(events, source='s', known_request_keys=['rk-synth-42']))
+        self.assertEqual([(t['seq'], t['origin'], t.get('via')) for t in state['requester']],
+                         [(1, 'harness:codex', None), (2, 'reprise', 'request_key')])
+        self.assertEqual([t['seq'] for t in state['turns']], [3])
+        self.assertTrue(state['turns'][0]['protected'])
+
+    def test_weak_markers_do_not_remove_authority(self):
+        codex_like = 'Relis le module.\nScope: current project.'
+        self.assertEqual(hc.detect_delegation(codex_like), {'via': 'scope', 'strong': False, 'harness': 'codex'})
+        evidence = 'Question.' + hc.EVIDENCE_MARKER + '{"path": "a.py", "content": ""}'
+        self.assertFalse(hc.detect_delegation(evidence)['strong'])
+        state = hc.parse(hc.build([ev(1, 'operator', codex_like)], source='s'))
+        self.assertEqual([t['seq'] for t in state['turns']], [1])
+        self.assertIsNone(hc.detect_delegation('texte ordinaire'))
+        mcp = hc.MCP_TASK_PREFIX + 'Persist a claim_key, then call get_task with request_key="rk-9".'
+        self.assertEqual(hc.detect_delegation(mcp)['request_key'], 'rk-9')
+
+    def test_markers_match_expert_sources(self):
+        """Parité avec les formats réellement émis (lecture du source, sans import)."""
+        read = lambda name: (Path(SRC) / name).read_text(encoding='utf-8')
+        self.assertIn("PROMPT_HEADER = %r" % hc.AUTOCLAW_TASK_HEADER, read('autoclaw_expert.py'))
+        self.assertIn("MCP_TASK_INSTRUCTION = (%r" % hc.MCP_TASK_PREFIX, read('claude_desktop.py'))
+        self.assertIn("'Persist a claim_key, then call get_task with request_key={key}. '", read('claude_desktop.py'))
+        self.assertIn(repr(hc.EVIDENCE_MARKER).replace("'", ''), read('claude_expert.py').replace("'", ''))
+        self.assertIn("'\\nScope: '", read('codex_expert.py'))
+
+    def test_invalid_origin_refused(self):
+        for origin in ('harness:', 'admin', 'harness:a b', 3):
+            with self.assertRaises(ValueError):
+                hc.build([ev(1, 'operator', 'x', origin=origin)], source='s')
+
+
+class PasteTest(unittest.TestCase):
+    def test_long_spec_paste_becomes_reference_skeleton_and_digest(self):
+        written = 'Voici la spec reçue ; on garde la branche claude/9-demo-synthetique.'
+        text = written + '\n\n' + pasted(SPEC)
+        res = hc.build_detailed([ev(1, 'operator', text)], source='s')
+        out, att = res['checkpoint'], res['attachments']
+        sha = hashlib.sha256(SPEC.encode('utf-8')).hexdigest()
+        self.assertEqual(att, {sha: SPEC})
+        self.assertNotIn('ligne de remplissage 042', out)
+        self.assertIn('<attachment kind=paste sha256=%s chars=%d lines=%d from=tag:pasted_content/>'
+                      % (sha, len(SPEC), SPEC.count('\n') + 1), out)
+        state = hc.parse(out)
+        turn = state['turns'][0]
+        self.assertTrue(turn['text'].startswith(written))
+        self.assertEqual(turn['pasted'], 1)
+        a = state['attachments'][0]
+        self.assertEqual((a['kind'], a['sha256'], a['chars'], a['from']), ('paste', sha, len(SPEC), 'tag:pasted_content'))
+        for line in ('# Spécification synthétique du module demo', '## Exigences', '1. Le module doit rester pur.',
+                     '2. MUST NOT write outside the worktree.', '- Ne jamais merger sans revue.',
+                     '- Critère : rappel 82/84 sur #328.', "label: collé, non rédigé par l'opérateur",
+                     '- sha: c0ffee1', '- issue: #328'):
+            self.assertIn(line, a['text'])
+        ids = [(i['kind'], i['value']) for i in state['identifiers']]
+        self.assertIn(('sha', 'c0ffee1'), ids)          # identifiants du collé intégral, avant remplacement
+        self.assertEqual(state['truncated']['paste_chars_externalized'], len(SPEC))
+        self.assertEqual(state['truncated']['chars_removed'], 0)
+
+    def test_pasted_forbidding_is_not_an_operator_forbidding(self):
+        for body in ('Ne jamais merger sur main.', SPEC):
+            text = "Voici la note de l'autre équipe, pour info." + '\n' + pasted(body)
+            state = hc.parse(hc.build([ev(1, 'operator', text)], source='s'))
+            self.assertNotIn('protected', state['turns'][0], body[:20])
+        short = hc.parse(hc.build([ev(1, 'operator', 'Pour info :\n' + pasted('Ne jamais merger sur main.'))],
+                                  source='s'))
+        self.assertIn('<pasted from=tag:pasted_content chars=26 lines=1 authored=0 label="%s">\n'
+                      'Ne jamais merger sur main.\n</pasted>' % hc.PASTE_LABEL, short['turns'][0]['text'])
+        # Rédigé : l'interdit de l'opérateur reste protégé, même à côté d'un collé.
+        own = hc.parse(hc.build([ev(1, 'operator', 'Ne merge jamais.\n' + pasted('note'))], source='s'))
+        self.assertTrue(own['turns'][0]['protected'])
+
+    def test_fence_and_length_heuristic(self):
+        fence = '```\n' + 'x = 1\n' * 400 + '```'
+        segs, written = hc.split_pastes('Regarde ce code :\n' + fence + '\nfin.')
+        self.assertEqual([s[0] for s in segs], ['w', 'p', 'w'])
+        self.assertEqual(segs[1][2], 'fence')
+        self.assertEqual(written, 'Regarde ce code :\n\nfin.')
+        long_text = 'Voici ce que dit l autre outil :\n\n' + 'paragraphe long. ' * 400 + '\n\nNe merge pas.'
+        segs, written = hc.split_pastes(long_text)
+        self.assertEqual([s[0] for s in segs], ['w', 'p', 'w'])
+        self.assertEqual(segs[1][2], 'heuristic')
+        self.assertTrue(hc.is_protected(written))
+        self.assertEqual(hc.split_pastes('court')[0], [('w', 'court')])
+
+    def test_placeholder_without_content_stays_written(self):
+        text = 'voir [Pasted text #1 +4 lines] puis relance'
+        self.assertEqual(hc.split_pastes(text), ([('w', text)], text))
+
+
+class AttachmentTest(unittest.TestCase):
+    def test_ephemeral_file_reference(self):
+        sha = 'ab' * 32
+        events = [ev(1, 'operator', 'Fichier joint.', attachments=[
+            {'kind': 'file', 'path': '/private/tmp/demo-synth/spec.md', 'size': 120, 'sha256': sha},
+            {'kind': 'file', 'path': 'docs/demo_synth.md'}])]
+        out = hc.build(events, source='s')
+        state = hc.parse(out)
+        files = sorted(state['attachments'], key=lambda a: a['text'])
+        self.assertEqual(files[0]['text'], 'path: /private/tmp/demo-synth/spec.md')
+        self.assertEqual((files[0]['sha256'], files[0]['size'], files[0].get('ephemeral')), (sha, 120, True))
+        self.assertIsNone(files[1].get('ephemeral'))
+        self.assertIn('<attachment seq=1 source="s" h=', out)
+        self.assertIn('kind=file sha256=%s size=120 ephemeral=1 len=' % sha, out)
+        ids = [i['value'] for i in state['identifiers'] if i['kind'] == 'path']
+        self.assertIn('/private/tmp/demo-synth/spec.md', ids)
+        for p in ('/tmp/x', '/var/folders/ab/T/x', '/Users/u/scratchpad/x', '/private/var/folders/x/y'):
+            self.assertTrue(hc.is_ephemeral_path(p), p)
+        self.assertFalse(hc.is_ephemeral_path('/Users/u/Projets/x/tmp/y'))
+
+    def test_image_reference_with_caller_description_slot(self):
+        data = b'\x89PNG synthetic'
+        sha = hashlib.sha256(data).hexdigest()
+        out = hc.build([ev(1, 'operator', '', attachments=[
+            {'kind': 'image', 'data': data},
+            {'kind': 'image', 'sha256': sha, 'description': 'capture synthétique du tableau', 'path': '/tmp/i.png'}])],
+            source='s')
+        imgs = hc.parse(out)['attachments']
+        self.assertEqual(len(imgs), 2)
+        self.assertTrue(all(a['sha256'] == sha and a['description_verbatim'] == 0 for a in imgs))
+        self.assertIn('description: capture synthétique du tableau', ''.join(a['text'] for a in imgs))
+        self.assertIn('kind=image sha256=%s' % sha, out)
+
+    def test_invalid_attachments_refused(self):
+        for spec in ({'kind': 'file'}, {'kind': 'image'}, {'kind': 'image', 'sha256': 'XYZ'},
+                     {'kind': 'video', 'path': 'a'}, {'kind': 'file', 'path': 'a', 'size': -1}):
+            with self.assertRaises(ValueError):
+                hc.build([ev(1, 'operator', 'x', attachments=[spec])], source='s')
+        with self.assertRaises(ValueError):
+            hc.build([ev(1, 'assistant', 'x', attachments=[{'kind': 'file', 'path': 'a'}])], source='s')
+
+
+class V2CompatibilityTest(unittest.TestCase):
+    def setUp(self):
+        self.events = [
+            ev(1, 'operator', 'Ne pousse jamais sur main.\n' + pasted(SPEC)),
+            ev(2, 'operator', hc.AUTOCLAW_TASK_HEADER + '\n\nRelis #335.'),
+            ev(3, 'operator', 'Pièce jointe.', attachments=[{'kind': 'file', 'path': '/tmp/s/a.md'}]),
+            ev(4, 'receipt', '{"request_key": "rk-b1", "status": "running"}', tool='mcp__reprise_verify'),
+            ev(5, 'operator', 'Pour info :\n' + pasted('Ne jamais merger.', 'beef')),
+            ev(6, 'operator', 'Note.', attachments=[{'kind': 'image', 'sha256': 'cd' * 32}]),
+        ]
+        self.full = hc.build(self.events, source='s')
+
+    def test_roundtrip_idempotent_and_three_merges(self):
+        self.assertEqual(hc.render(hc.parse(self.full)), self.full)
+        self.assertEqual(hc.merge(self.full, []), self.full)
+        self.assertEqual(hc.merge(self.full, self.events), self.full)
+        out = hc.build(self.events[:2], source='s')
+        out = hc.merge(out, self.events[2:4])
+        out = hc.merge(out, self.events[4:])
+        self.assertEqual(out, self.full)
+        res = hc.merge_detailed(self.full, [])
+        self.assertEqual((res['checkpoint'], res['attachments']), (self.full, {}))
+
+    def test_reinjected_v2_checkpoint_is_merged_not_nested(self):
+        first = hc.build(self.events[:3], source='s')
+        out = hc.build([ev(10, 'operator', '<compacted-summary>' + first + '</compacted-summary>')] + self.events[3:],
+                       source='s')
+        self.assertEqual(out.count('<reprise-checkpoint'), 1)
+        self.assertEqual(hc.parse(out)['attachments'], hc.parse(self.full)['attachments'])
+
+    def test_v1_checkpoint_still_readable_and_stays_v1(self):
+        state = hc.parse(V1_FROZEN)
+        self.assertEqual([t['seq'] for t in state['turns']], [1])
+        self.assertEqual(state['requester'], [])
+        self.assertEqual(hc.render(state), V1_FROZEN)
+        self.assertEqual(hc.merge(V1_FROZEN, []), V1_FROZEN)
+        up = hc.merge(V1_FROZEN, [ev(3, 'operator', 'Ne merge jamais.\n' + pasted(SPEC))])
+        self.assertTrue(up.startswith('<reprise-checkpoint v=2 source="v1:synth"'))
+        self.assertIn('Ne merge jamais sans revue ; branche claude/7-synth.', up)
+        self.assertEqual(hc.merge(up, []), up)
+
+    def test_budget_never_removes_attachment_references_or_skeletons(self):
+        out = hc.build(self.events, source='s', max_chars=200)
+        state = hc.parse(out)
+        self.assertTrue(state['over_budget'])
+        self.assertEqual(len(state['attachments']), 3)
+        self.assertIn('- 2. MUST NOT write outside the worktree.', out)
+        self.assertEqual(hc.merge(out, [], max_chars=200), out)
+        long_turn = 'x' * 400 + '\n' + pasted(SPEC)
+        out = hc.build([ev(1, 'operator', long_turn)], source='s', max_chars=1500)
+        turn = hc.parse(out)['turns'][0]
+        self.assertEqual(turn.get('reduced'), 'shortened')
+        self.assertIn('<attachment kind=paste sha256=', turn['text'])   # référence gardée au raccourci
+
+    def test_reference_straddling_the_cut_is_kept_whole(self):
+        sha = hashlib.sha256(SPEC.encode('utf-8')).hexdigest()
+        ref = '<attachment kind=paste sha256=%s chars=%d lines=%d from=tag:pasted_content/>' % (
+            sha, len(SPEC), SPEC.count('\n') + 1)
+        events = [ev(1, 'operator', 'Pour info, la spec :\n\n' + pasted(SPEC) + '\n\nsuite ' + 'y' * 300),
+                  ev(2, 'operator', 'Ne merge jamais.')]
+        for budget in (1500, 1000):
+            out = hc.build(events, source='s', max_chars=budget)
+            turn = hc.parse(out)['turns'][0]
+            self.assertIn(turn['reduced'], ('shortened', 'dropped'))
+            self.assertEqual(turn['text'].count('<attachment kind=paste'), 1, budget)
+            self.assertIn(ref, turn['text'])
+            self.assertEqual(hc.merge(out, [], max_chars=budget), out)
+        req = hc.build([ev(1, 'operator', 'Tâche.\n\n' + pasted(SPEC), origin='harness:x')], source='s',
+                       requester_chars=20)
+        body = hc.parse(req)['requester'][0]['text']
+        self.assertEqual(body.count('<attachment kind=paste'), 1)
+        self.assertIn(ref, body)
+
+    def test_redacted_attachment_path_not_in_registry(self):
+        out = hc.build([ev(1, 'operator', 'x', attachments=[{'kind': 'file', 'path': '/d/token=abcdefghij/a.md'}])],
+                       source='s')
+        self.assertFalse([i for i in hc.parse(out)['identifiers'] if 'REDACTED' in i['value']])
+        self.assertEqual(hc.merge(out, []), out)
+
+    def test_paste_secret_masked_before_digest(self):
+        body = SPEC + '\ncle ' + FAKE_SK
+        res = hc.build_detailed([ev(1, 'operator', pasted(body))], source='s')
+        (sha, text), = res['attachments'].items()
+        self.assertNotIn(FAKE_SK, text)
+        self.assertEqual(sha, hashlib.sha256(text.encode('utf-8')).hexdigest())
 
 
 class NoNetworkTest(unittest.TestCase):

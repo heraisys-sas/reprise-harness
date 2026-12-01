@@ -2,6 +2,14 @@
 
 Historique des versions, consolidé depuis les notes de release et les notes produit datées (détails complets dans l'historique Git, commits et balises).
 
+## Non publié (dev) — checkpoint de compaction et de passage, lot 1b (#335)
+
+- **Format v2**, émis seulement quand le contenu l'exige : un checkpoint sans contenu nouveau reste v1, octet pour octet, et un checkpoint v1 reste lisible.
+- **Provenance par tour** (`origin` : `operator`, `reprise`, `harness:<nom>`). Seuls les tours de l'opérateur ont autorité d'interdit ou de décision. Les prompts venus d'un harness vont dans `<requester-turns>` (« consigne du demandeur »). `detect_delegation` reconnaît les délégations Reprise par les formats réellement émis (en-tête AutoClaw, instruction de tâche MCP) ou par un `request_key` connu ; dsh et codex n'émettent pas d'en-tête.
+- **Texte collé** (`<pasted_content>`, longs blocs clôturés, heuristique de longueur) séparé du texte rédigé. Ses instructions ne sont jamais promues. Au-delà de `paste_max_chars` (4 000), il est remplacé par une référence `sha256`, un squelette structurel et ses identifiants ; `build_detailed` rend le texte intégral à part.
+- **Fichiers et images** : `<attachment kind=file|image>` avec empreinte et marque `ephemeral=1` ; emplacement pour une description d'image non verbatim.
+- Le budget ne retire jamais les références d'attachement ni les squelettes. Banc #328 inchangé : 82/84, 824/824.
+
 ## Non publié (dev) — checkpoint de compaction et de passage, lot 1 (#335)
 
 - **Bibliothèque `reprise/handoff_checkpoint.py`** : stdlib seulement, déterministe, sans réseau ni modèle.
