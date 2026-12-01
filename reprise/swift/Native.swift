@@ -150,6 +150,11 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var provenanceBusy = false
     @Published var provenanceLoaded = false
     @Published var provenanceDecision: [String: Any]? = nil
+    // #336 V1.1 : confirmation d’un thème de politique (diff unique) et « Résoudre » en Santé.
+    @Published var themeDecision: [String: Any]? = nil
+    @Published var healthResolving: String? = nil
+    @Published var healthResolveFailure: [String: String] = [:]
+    @Published var healthTaskResult: [String: Any]? = nil
     // #336 : le Pilote Apple quitte la barre latérale tant que « Expérimental » est coupé (défaut).
     @Published var experimentalPilot = UserDefaults.standard.bool(forKey: StartupPreferences.experimentalPilotKey) {
         didSet {
@@ -329,7 +334,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
         process.standardOutput = pipe; process.standardError = FileHandle.nullDevice
         do {
             try process.run()
-            DispatchQueue.global().asyncAfter(deadline: .now() + (args.first == "vault-authorize" ? 100 : (["analyze", "search", "shared-mode", "rechatgpt-launch", "codex-threads", "doc-provenance", "doc-provenance-decide"].contains(args.first ?? "") ? 45 : 15))) { if process.isRunning { process.terminate() } }
+            DispatchQueue.global().asyncAfter(deadline: .now() + (args.first == "vault-authorize" ? 100 : (["analyze", "search", "shared-mode", "rechatgpt-launch", "codex-threads", "doc-provenance", "doc-provenance-decide", "health-task"].contains(args.first ?? "") ? 45 : 15))) { if process.isRunning { process.terminate() } }
             let data = pipe.fileHandleForReading.readDataToEndOfFile(); process.waitUntilExit()
             guard process.terminationStatus == 0 else { return nil }
             return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
@@ -404,20 +409,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
                 self.connection = connection ?? [:]
                 self.desktopConnection = desktopConnection ?? [:]
                 self.desktopRoutesCheckedAt = desktopConnection == nil ? nil : Date()
-                if let health,
-                   health["versions"] is [String: Any],
-                   health["actions_for_human"] is [String],
-                   health["stale_log_signatures"] is [String],
-                   health["needs_relaunch"] is [String],
-                   health["quick_entry_features"] is [String: Any],
-                   health["codex_features"] is [String: Any],
-                   health["codex_anomalies"] is [[String: Any]] {
-                    self.health = health
-                    self.healthCheckedAt = Date()
-                    self.healthState = "verified"
-                } else {
-                    self.healthState = self.healthCheckedAt == nil ? "unavailable" : "stale"
-                }
+                self.acceptHealth(health)
                 self.quotaKnowledge = quotaKnowledge ?? [:]
                 if !self.connectionLoaded, let connection {
                     self.socketPath = connection["configured_socket"] as? String ?? (connection["candidates"] as? [[String: Any]])?.first?["path"] as? String ?? ""
@@ -571,6 +563,66 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
             NSWorkspace.shared.openApplication(at: application, configuration: configuration) { _, error in
                 if error != nil { DispatchQueue.main.async { self.navigationNote = "Impossible d’afficher l’application." } }
             }
+        }
+    }
+    /// Contrôle Santé reçu : vérifié s’il a la forme attendue, sinon périmé.
+    @discardableResult
+    func acceptHealth(_ health: [String: Any]?) -> Bool {
+        if let health,
+           health["versions"] is [String: Any],
+           health["actions_for_human"] is [String],
+           health["stale_log_signatures"] is [String],
+           health["needs_relaunch"] is [String],
+           health["quick_entry_features"] is [String: Any],
+           health["codex_features"] is [String: Any],
+           health["codex_anomalies"] is [[String: Any]] {
+            self.health = health
+            self.healthCheckedAt = Date()
+            self.healthState = "verified"
+            return true
+        }
+        self.healthState = self.healthCheckedAt == nil ? "unavailable" : "stale"
+        return false
+    }
+    /// Éléments à examiner du contrôle (#336 V1.1) ; anciens contrôles : actions + anomalies.
+    var healthIssueCount: Int {
+        if let issues = health["issues"] as? [[String: Any]] { return issues.count }
+        let claude = ((health["quick_entry_features"] as? [String: Any])?["anomalies"] as? [String: Any])?["anomalies"] as? [[String: Any]] ?? []
+        let codex = health["codex_anomalies"] as? [[String: Any]] ?? []
+        return claude.count + codex.count + (health["actions_for_human"] as? [String] ?? []).count
+    }
+    /// « Résoudre » : commande confirmée, puis nouveau contrôle ; l’élément disparaît ou l’échec s’affiche.
+    func resolveHealth(id: String, command: [String]) {
+        guard healthResolving == nil, !command.isEmpty else { return }
+        healthResolving = id
+        healthResolveFailure[id] = nil
+        DispatchQueue.global(qos: .utility).async {
+            let result = self.execute(command)
+            let ok = result?["ok"] as? Bool ?? (result?["status"] as? String == "ok")
+            var health = self.execute(["reprise-health"])
+            // Socket lent à écouter : deux nouveaux contrôles au plus, une seconde d’écart.
+            for _ in 0..<2 where ok && (health?["issues"] as? [[String: Any]] ?? []).contains(where: { $0["id"] as? String == id }) {
+                Thread.sleep(forTimeInterval: 1)
+                health = self.execute(["reprise-health"])
+            }
+            DispatchQueue.main.async {
+                self.healthResolving = nil
+                let verified = self.acceptHealth(health)
+                let remaining = (self.health["issues"] as? [[String: Any]] ?? []).contains { $0["id"] as? String == id }
+                if !verified || remaining || !ok {
+                    let reason = result?["reason"] as? String ?? result?["message"] as? String ?? "Aucune réponse."
+                    self.healthResolveFailure[id] = reason
+                }
+            }
+        }
+    }
+    func createHealthTask(id: String) {
+        guard healthResolving == nil else { return }
+        healthResolving = id
+        healthTaskResult = nil
+        perform(["health-task", "--id", id]) { result in
+            self.healthResolving = nil
+            self.healthTaskResult = (result ?? ["status": "unavailable", "message": "Tâche non écrite."]).merging(["requested": id]) { current, _ in current }
         }
     }
     func perform(_ args: [String], completion: @escaping ([String: Any]?) -> Void) {
@@ -853,10 +905,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
             if let ligne = statutLiaison("Profil Harness", self.integrationResult ?? [:]) { parts.append(ligne) }
             if let ligne = statutLiaison("Clones d'app", self.cloneResult) { parts.append(ligne) }
             if self.healthVerified {
-                let claudeAnomalies = ((self.health["quick_entry_features"] as? [String: Any])?["anomalies"] as? [String: Any])?["anomalies"] as? [[String: Any]] ?? []
-                let codexAnomalies = self.health["codex_anomalies"] as? [[String: Any]] ?? []
-                let humanActions = self.health["actions_for_human"] as? [String] ?? []
-                let healthCount = claudeAnomalies.count + codexAnomalies.count + humanActions.count
+                let healthCount = self.healthIssueCount
                 parts.append(healthCount == 0 ? "Santé : tout est sain" : healthCount == 1 ? "Santé : 1 élément à examiner" : "Santé : \(healthCount) éléments à examiner")
             }
             self.verifyEverythingSummary = parts.isEmpty

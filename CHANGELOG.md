@@ -2,6 +2,25 @@
 
 Historique des versions, consolidé depuis les notes de release et les notes produit datées (détails complets dans l'historique Git, commits et balises).
 
+## Non publié (dev) — « À trancher » V1.1 et « Résoudre » dans Santé (#336)
+
+- **Registre des décisions de l'opérateur** : `docs/decisions/OPERATOR-DECISIONS.md`. Un seul fichier : un tableau lisible et un bloc JSON délimité lu par `doc_provenance` (pas d'écart entre deux copies ; l'audit ignore ce fichier). 11 décisions (#310, #320, #324, #328, #336, AGENTS.md). Champs : `id`, `subject`, `quote`, `recorded_text`, `date`, `issue`, `url`, `keywords`, `detection`.
+  - `quote` : texte exact de l'opérateur entre « », sinon « citation à confirmer ». Citations exactes trouvées : D01 (routes payantes nommées), D03 (« je n'ai pas édicté cette règle », #335), D06 (PCC, deux citations). Les autres décisions gardent le passage consigné, copié tel quel.
+  - « ASI1 gratuit sur CUDOS » : absent des issues lues ; seul CHANGELOG.md le rapporte (« déclaration opérateur 25/11 »). Citation à confirmer.
+- **Contradictions « Vous ≠ dépôt »** (`doc_provenance.contradicts`). Heuristique déterministe, par proposition (phrase, cellule, incise) : sujet (ET de OU), motif contraire, neutralisants, puis polarité (`permits` + opposition, `forbids` + permission sans opposition, `classifies` : motifs contraires seuls). Seuls les énoncés non sourcés des instructions et de la politique sont comparés. Limites documentées dans le registre : pas de négation portée par la phrase voisine, double négation lue comme opposition.
+  - Gestes : « Garder ma décision » (diff qui annote la ligne, la rend sourcée et garde son id ; jamais appliqué) · « Garder le dépôt » (écart noté dans le registre d'arbitrages) · « Plus tard » (7 jours).
+  - Dépôt réel (base 435ba9b) : 5 candidats, dont `ROUTEUR-DELEGATION-CONTRACT.md:25` (« jamais de repli payant », D02), `HARNESS-SUPERVISION-ARCHITECTURE.md:155` (« Aucun repli automatique vers un autre abonnement », D02) et le rapport historique `experiments/neurosymbolic/REPORT.md:28` (« auto_route=False (ironclaw, dsh, autoclaw) », D03).
+- **Thèmes** : les énoncés de politique sans source ni contradiction sont classés par expression régulière, par ordre de priorité : pistes à valider, secrets et confidentialité, Git, reçus, quotas et facturation, sandbox et exécution, installation, autres. Dépôt réel : 211 énoncés en 6 thèmes.
+  - « Je confirme ces principes » enregistre un arbitrage par thème (`theme:<clé>`, ids confirmés, état privé 0600) et produit UN diff qui source toutes ses lignes. Un nouvel énoncé rouvre le thème avec ce seul énoncé.
+  - CLI : `reprise doc-provenance-decide --theme KEY --decision confirm_theme` ; `--decision keep_decision|keep_repo` pour une contradiction.
+- **Compteur « À trancher »** (en-tête et badge) : instructions + contradictions + 1 par thème non confirmé. Dépôt réel : 32 + 5 + 6 = 43. La ligne « N règles de politique sans source » disparaît.
+- **Santé, `reprise_health.check()`** : liste `issues: [{id, kind, label, detail, resolution}]`, en plus de `actions_for_human` (inchangé).
+  - `daemon_stopped` : Quick Apply → `{verb: start, command: [quick-apply-daemon-start]}` après confirmation ; codex-server → `{verb: open}`, sans commande (codexd est externe et jamais démarré par Reprise).
+  - `signature_stale` → `{verb: delegate_fix}` avec une tâche : titre, preuves (marqueur, version de Claude Desktop, 5 lignes de journal masquées par `secret_patterns.redact`, 200 caractères au plus) et critères.
+  - Signature non vérifiée : plus un élément ; `pending_activity` l'affiche en statut discret, sans compteur.
+  - `anomaly` (Claude, Codex, ajoutées par `summarize()`) → `{verb: open, page, tab}`, sans doublon d'un socket arrêté ou d'une signature à adapter.
+- **UI Santé** : un bouton « Résoudre » (démarrage confirmé puis nouveau contrôle, deux fois de plus à une seconde d'écart si le socket tarde ; « Échec du démarrage. » et « Détails » sinon) ou « Ouvrir ». Feuille de tâche : « Créer la tâche » écrit `health-tasks/<date>-<id>.md` (0600) dans l'état Reprise via `reprise health-task --id ID` ; « Copier la tâche ». L'app ne crée pas d'issue GitHub et ne délègue rien. Le bandeau, la carte, le badge et « Vérifier tout » ne comptent plus les signatures non vérifiées.
+
 ## Non publié (dev) — interface : « À trancher », rédaction et Pilote Apple expérimental (#336)
 
 - **Audit de provenance des `.md`** (`reprise/doc_provenance.py`, stdlib). Il lit les `.md` suivis par Git, hors `archive/`, `experiments/*/results`, CHANGELOG et fixtures, et ignore le code (blocs et en ligne).

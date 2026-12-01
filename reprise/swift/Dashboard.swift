@@ -237,6 +237,9 @@ struct SocketCandidateMark: View {
 struct Dashboard: View {
     @ObservedObject var app: App
     @StateObject private var applePilot: ApplePilotUI
+    // #336 V1.1 : « Résoudre » dans Santé (confirmation de démarrage, feuille de tâche).
+    @State private var healthStartIssue: HealthIssue?
+    @State private var healthFixIssue: HealthIssue?
     init(app: App) {
         self.app = app
         _applePilot = StateObject(wrappedValue: ApplePilotUI.make(app: app))
@@ -1335,6 +1338,13 @@ struct Dashboard: View {
         guard matches, app.desktopConnectionTestedAt != nil else { return ("à vérifier", "à vérifier") }
         return app.desktopConnectionVerified ? ("prêt", "actif") : ("socket inactif", "inactif")
     }
+    /// Éléments à examiner structurés (#336 V1.1) ; repli sur l’ancien format sans `issues`.
+    var healthIssues: [HealthIssue] {
+        if let issues = app.health["issues"] as? [[String: Any]] { return issues.compactMap(HealthIssue.init) }
+        return healthActions.enumerated().map { index, action in
+            HealthIssue(legacy: "legacy:\(index)", label: action.text, page: action.page, tab: action.tab)
+        }
+    }
     var healthActions: [(text: String, page: String?, tab: String?)] {
         let features = app.health["quick_entry_features"] as? [String: Any] ?? [:]
         let claude = (features["anomalies"] as? [String: Any])?["anomalies"] as? [[String: Any]] ?? []
@@ -1364,7 +1374,31 @@ struct Dashboard: View {
     }
 
     var healthReviewItems: [String] {
-        healthActions.map { $0.text }
+        healthIssues.map { $0.label }
+    }
+    @ViewBuilder
+    func healthIssueRow(_ issue: HealthIssue) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Label(issue.label, systemImage: "hand.point.right").font(.callout)
+                    .help(issue.detail)
+                Spacer()
+                if app.healthResolving == issue.id { ProgressView().controlSize(.small) }
+                if issue.resolvable {
+                    Button("Résoudre") {
+                        if issue.verb == "start" { healthStartIssue = issue } else { healthFixIssue = issue }
+                    }
+                    .controlSize(.small)
+                    .disabled(app.healthResolving != nil)
+                } else if let page = issue.page {
+                    Button("Ouvrir") { sectionTarget(page, issue.tab) }
+                        .controlSize(.small)
+                }
+            }
+            if let reason = app.healthResolveFailure[issue.id] {
+                SettingsHint(text: "Échec du démarrage.", detail: reason, detailLabel: "Détails")
+            }
+        }
     }
     var health: some View {
         let versions = app.health["versions"] as? [String: Any] ?? [:]
@@ -1414,21 +1448,19 @@ struct Dashboard: View {
             SettingsCard(title: "Éléments à examiner",
                          status: verified ? (actionCount == 0 ? "Rien à faire" : actionCount == 1 ? "1 point" : "\(actionCount) points") : "Non vérifié",
                          ok: verified && actionCount == 0) {
-                let actions = healthActions
-                if actions.isEmpty {
+                let issues = healthIssues
+                if issues.isEmpty {
                     Text(verified ? "Rien à examiner pour l’instant." : "Aucune conclusion possible sans contrôle vérifié.")
                         .font(.callout).foregroundStyle(.secondary)
                 } else {
-                    ForEach(Array(actions.enumerated()), id: \.offset) { _, action in
-                        HStack(spacing: 8) {
-                            Label(action.text, systemImage: "hand.point.right").font(.callout)
-                            Spacer()
-                            if let page = action.page {
-                                Button("Ouvrir") { sectionTarget(page, action.tab) }
-                                    .controlSize(.small)
-                            }
-                        }
-                    }
+                    ForEach(issues) { issue in healthIssueRow(issue) }
+                }
+                let waiting = app.health["pending_activity"] as? [[String: Any]] ?? []
+                if !waiting.isEmpty {
+                    // #336 V1.1 : statut discret, sans compteur ; ce n’est pas un problème.
+                    Text("Signatures de journaux : en attente d’activité.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .help(waiting.compactMap { $0["marker"] as? String }.joined(separator: "\n"))
                 }
                 if !relaunch.isEmpty || !stale.isEmpty {
                     SettingsHint(
@@ -1439,6 +1471,17 @@ struct Dashboard: View {
                         ].compactMap { $0 }.joined(separator: "\n"),
                         detailLabel: "Détail")
                 }
+            }
+            .alert(healthStartIssue?.confirm ?? "Démarrer ?", isPresented: Binding(
+                get: { healthStartIssue != nil }, set: { if !$0 { healthStartIssue = nil } })) {
+                Button("Démarrer") {
+                    if let issue = healthStartIssue { app.resolveHealth(id: issue.id, command: issue.command) }
+                    healthStartIssue = nil
+                }
+                Button("Annuler", role: .cancel) { healthStartIssue = nil }
+            }
+            .sheet(item: $healthFixIssue) { issue in
+                HealthTaskSheet(app: app, issue: issue) { healthFixIssue = nil }
             }
             SettingsCard(title: "Versions détectées",
                          status: versions.isEmpty ? "Aucune" : (versions.count == 1 ? "1 application" : "\(versions.count) applications"),
@@ -1627,7 +1670,7 @@ struct Dashboard: View {
     // without visiting every sidebar section.
     func sidebarBadge(_ section: String) -> Int? {
         switch section {
-        case "overview": return app.provenanceLoaded ? app.decisionItems.count : nil
+        case "overview": return app.provenanceLoaded ? app.toDecideCount : nil
         case "sessions": return app.attention.count
         case "resumptions": return app.verdicts.count
         case "health": return app.healthVerified ? healthReviewItems.count : nil
@@ -1688,10 +1731,116 @@ struct ConfirmApply: View {
     }
 }
 
+// MARK: - Résoudre (Santé, #336 V1.1)
+
+struct HealthIssue: Identifiable {
+    let id: String
+    let kind: String
+    let label: String
+    let detail: String
+    let verb: String
+    let command: [String]
+    let confirm: String?
+    let page: String?
+    let tab: String?
+    let task: [String: Any]
+
+    init?(_ row: [String: Any]) {
+        guard let id = row["id"] as? String, let label = row["label"] as? String else { return nil }
+        let resolution = row["resolution"] as? [String: Any] ?? [:]
+        self.id = id
+        kind = row["kind"] as? String ?? "anomaly"
+        self.label = label
+        detail = row["detail"] as? String ?? ""
+        verb = resolution["verb"] as? String ?? "open"
+        command = resolution["command"] as? [String] ?? []
+        confirm = resolution["confirm"] as? String
+        page = resolution["page"] as? String
+        tab = resolution["tab"] as? String
+        task = row["task"] as? [String: Any] ?? [:]
+    }
+    init(legacy id: String, label: String, page: String?, tab: String?) {
+        self.id = id; kind = "legacy"; self.label = label; detail = ""; verb = "open"
+        command = []; confirm = nil; self.page = page; self.tab = tab; task = [:]
+    }
+    /// Un seul bouton « Résoudre » pour un démarrage confirmé ou une tâche de correction.
+    var resolvable: Bool { (verb == "start" && !command.isEmpty) || (verb == "delegate_fix" && !task.isEmpty) }
+    var evidence: [String: Any] { task["evidence"] as? [String: Any] ?? [:] }
+    var version: String {
+        if let value = evidence["claude_desktop_version"] as? [String: Any] {
+            return [value["desktop_version"] as? String, value["desktop_build"] as? String].compactMap { $0 }.joined(separator: " · build ")
+        }
+        return evidence["claude_desktop_version"] as? String ?? "Non lue"
+    }
+    /// Texte copiable de la tâche, identique en substance au fichier écrit par Reprise.
+    var taskText: String {
+        let excerpt = evidence["log_excerpt"] as? [String] ?? []
+        var lines = ["# " + (task["title"] as? String ?? label), "", "## Preuves",
+                     "- Marqueur : « " + (evidence["marker"] as? String ?? "") + " »",
+                     "- Version de Claude Desktop : " + version, "- Extrait de journal (masqué) :", ""]
+        lines += excerpt.isEmpty ? ["    (aucune ligne pertinente)"] : excerpt.map { "    " + $0 }
+        lines += ["", "## Critères"] + (task["criteria"] as? [String] ?? []).map { "- " + $0 }
+        return lines.joined(separator: "\n") + "\n"
+    }
+}
+
+/// Tâche de correction proposée : aucune délégation automatique dans ce lot.
+struct HealthTaskSheet: View {
+    @ObservedObject var app: App
+    let issue: HealthIssue
+    let close: () -> Void
+
+    private var result: [String: Any]? {
+        guard let value = app.healthTaskResult, value["requested"] as? String == issue.id else { return nil }
+        return value
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(issue.task["title"] as? String ?? issue.label).font(.title3.weight(.semibold))
+            Text("Preuves").font(.headline)
+            Text("Marqueur : « " + (issue.evidence["marker"] as? String ?? "") + " »").font(.callout)
+            Text("Version de Claude Desktop : " + issue.version).font(.callout)
+            let excerpt = issue.evidence["log_excerpt"] as? [String] ?? []
+            ScrollView {
+                Text(excerpt.isEmpty ? "Aucune ligne pertinente." : excerpt.joined(separator: "\n"))
+                    .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }.frame(minHeight: 60, maxHeight: 160)
+            Text("Critères").font(.headline)
+            ForEach(issue.task["criteria"] as? [String] ?? [], id: \.self) { item in
+                Label(item, systemImage: "checkmark.circle").font(.callout)
+            }
+            if let result {
+                if result["status"] as? String == "ok" {
+                    Text("Tâche enregistrée dans Reprise.").font(.callout)
+                        .help(result["path"] as? String ?? "")
+                } else {
+                    Text(result["message"] as? String ?? "Tâche non écrite.").font(.callout).foregroundStyle(.orange)
+                }
+            }
+            HStack {
+                Button("Copier la tâche") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(result?["text"] as? String ?? issue.taskText, forType: .string)
+                }
+                Spacer()
+                if app.healthResolving == issue.id { ProgressView().controlSize(.small) }
+                Button("Fermer") { close() }.keyboardShortcut(.cancelAction)
+                Button("Créer la tâche") { app.createHealthTask(id: issue.id) }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(app.healthResolving != nil || result?["status"] as? String == "ok")
+            }
+        }
+        .padding(20)
+        .frame(minWidth: 560, idealWidth: 640)
+    }
+}
+
 // MARK: - À trancher (#336, #335 lot 6)
 
-/// Types d’éléments à trancher. V1 n’affiche que « Sans source » ; les deux
-/// autres dépendent de la mémoire de projet (lot 6 de #335).
+/// Types d’éléments à trancher. V1.1 affiche « Sans source » (instructions
+/// d’agents) et « Vous ≠ dépôt » (registre des décisions de l’opérateur).
 enum DecisionKind: String {
     case sansSource = "sans_source"
     case vousDepot = "vous_depot"
@@ -1703,7 +1852,7 @@ enum DecisionKind: String {
         case .regleRegle: return "Règle ≠ règle"
         }
     }
-    static let shown: Set<DecisionKind> = [.sansSource]
+    static let shown: Set<DecisionKind> = [.sansSource, .vousDepot]
 }
 
 struct DecisionItem: Identifiable {
@@ -1713,8 +1862,10 @@ struct DecisionItem: Identifiable {
     let file: String
     let line: Int
     let date: String?
-    /// « instructions » (file, en-tête, badge) ou « politique » (ligne repliée « Parcourir »).
+    /// « instructions » (file, en-tête, badge) ou « politique » (thèmes).
     let perimeter: String
+    /// Décisions de l’opérateur contredites (type « Vous ≠ dépôt »).
+    let decisions: [[String: Any]]
 
     init?(_ row: [String: Any]) {
         guard let id = row["id"] as? String, let kind = DecisionKind(rawValue: row["type"] as? String ?? ""),
@@ -1723,6 +1874,7 @@ struct DecisionItem: Identifiable {
         text = row["texte"] as? String ?? ""
         date = row["date_commit"] as? String
         perimeter = row["perimetre"] as? String ?? "politique"
+        decisions = row["decisions"] as? [[String: Any]] ?? []
     }
     var location: String { file + ":" + String(line) }
     var subject: String {
@@ -1733,19 +1885,21 @@ struct DecisionItem: Identifiable {
         value = value.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "`", with: "")
         return value.count > 80 ? String(value.prefix(79)) + "…" : value
     }
-    var day: Date? {
+    var day: Date? { DecisionItem.parse(date) }
+    static func parse(_ date: String?) -> Date? {
         guard let date else { return nil }
         let parser = DateFormatter()
         parser.locale = Locale(identifier: "en_US_POSIX")
         parser.dateFormat = "yyyy-MM-dd"
         return parser.date(from: date)
     }
-    var displayDate: String {
-        guard let day else { return "Non committé" }
+    static func display(_ date: String?) -> String? {
+        guard let day = parse(date) else { return nil }
         let formatter = DateFormatter()
         formatter.dateFormat = "dd/MM/yyyy"
         return formatter.string(from: day)
     }
+    var displayDate: String { DecisionItem.display(date) ?? "Non committé" }
     var age: String {
         guard let day else { return "Non committé" }
         let days = max(0, Calendar.current.dateComponents([.day], from: Calendar.current.startOfDay(for: day),
@@ -1756,15 +1910,36 @@ struct DecisionItem: Identifiable {
     }
 }
 
+/// Thème de principes de politique sans source : un seul geste pour tout le thème.
+struct DecisionTheme: Identifiable {
+    let id: String
+    let label: String
+    let count: Int
+    let items: [DecisionItem]
+
+    init?(_ row: [String: Any]) {
+        guard let id = row["id"] as? String, let label = row["label"] as? String else { return nil }
+        self.id = id; self.label = label
+        items = (row["items"] as? [[String: Any]] ?? []).compactMap(DecisionItem.init)
+        count = row["count"] as? Int ?? items.count
+    }
+}
+
 extension App {
     private var allDecisionItems: [DecisionItem] {
         (provenance["queue"] as? [[String: Any]] ?? []).compactMap(DecisionItem.init)
             .filter { DecisionKind.shown.contains($0.kind) }
     }
-    /// #336 : seules les règles qui guident les agents comptent (en-tête, badge).
-    var decisionItems: [DecisionItem] { allDecisionItems.filter { $0.perimeter == "instructions" } }
-    /// Énoncés de politique sans source : une ligne repliée, sans compteur ni badge.
-    var policyDecisionItems: [DecisionItem] { allDecisionItems.filter { $0.perimeter == "politique" } }
+    /// #336 V1.1 : instructions d’agents sans source et contradictions avec l’opérateur.
+    var decisionItems: [DecisionItem] {
+        allDecisionItems.filter { $0.kind == .vousDepot || $0.perimeter == "instructions" }
+    }
+    /// Thèmes non confirmés (un par ligne, compté 1 dans « À trancher »).
+    var decisionThemes: [DecisionTheme] {
+        (provenance["themes"] as? [[String: Any]] ?? []).compactMap(DecisionTheme.init)
+    }
+    /// « À trancher » : instructions + contradictions + 1 par thème non confirmé.
+    var toDecideCount: Int { decisionItems.count + decisionThemes.count }
     /// Lecture à l’ouverture et après chaque arbitrage, pas au rythme du rafraîchissement.
     func loadProvenance() {
         guard stateReady, !provenanceBusy else { return }
@@ -1785,24 +1960,37 @@ extension App {
             self.loadProvenance()
         }
     }
+    /// « Je confirme ces principes » : un arbitrage pour le thème, un diff pour toutes ses lignes.
+    func confirmTheme(_ key: String) {
+        guard stateReady, !provenanceBusy else { return }
+        provenanceBusy = true
+        themeDecision = nil
+        perform(["doc-provenance-decide", "--theme", key, "--decision", "confirm_theme"]) { result in
+            self.provenanceBusy = false
+            self.themeDecision = (result ?? ["status": "unavailable"]).merging(["theme": key]) { current, _ in current }
+            self.loadProvenance()
+        }
+    }
 }
 
 struct ToDecideCard: View {
     @ObservedObject var app: App
     @State private var selected: DecisionItem?
     @State private var showAll = false
-    @State private var browsePolicy = false
+    @State private var browsed: DecisionTheme?
+    @State private var confirmed: String?
     /// Au-delà d’environ 40 éléments, seuls les 10 plus anciens restent visibles.
     static let compactThreshold = 40
     static let compactCount = 10
 
     var body: some View {
         let items = app.decisionItems
+        let total = app.toDecideCount
         Surface {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     let known = app.provenanceLoaded && app.provenance["status"] as? String == "ok"
-                    Text(!known ? "À trancher" : items.isEmpty ? "Rien à trancher." : "\(items.count) à trancher")
+                    Text(!known ? "À trancher" : total == 0 ? "Rien à trancher." : "\(total) à trancher")
                         .font(.headline)
                     Spacer()
                     if app.provenanceBusy { ProgressView().controlSize(.small) }
@@ -1818,16 +2006,12 @@ struct ToDecideCard: View {
                     let visible = items.count > Self.compactThreshold ? Array(items.prefix(Self.compactCount)) : items
                     ForEach(visible) { item in row(item) }
                     if visible.count < items.count {
-                        Button("\(items.count - visible.count) autres") { browsePolicy = false; showAll = true }.buttonStyle(.link)
+                        Button("\(items.count - visible.count) autres") { showAll = true }.buttonStyle(.link)
                     }
-                    let policy = app.policyDecisionItems
-                    if !policy.isEmpty {
+                    let themes = app.decisionThemes
+                    if !themes.isEmpty {
                         Divider()
-                        HStack {
-                            Text("\(policy.count) règles de politique sans source").font(.callout).foregroundStyle(.secondary)
-                            Spacer()
-                            Button("Parcourir") { browsePolicy = true; showAll = true }.buttonStyle(.link)
-                        }
+                        ForEach(themes) { theme in themeRow(theme) }
                     }
                 }
             }
@@ -1837,21 +2021,47 @@ struct ToDecideCard: View {
             DecisionSheet(app: app, item: item) { selected = nil }
         }
         .sheet(isPresented: $showAll) {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Text(browsePolicy ? "Règles de politique sans source" : "\(app.decisionItems.count) à trancher").font(.title3.weight(.semibold))
-                    Spacer()
-                    Button("Fermer") { showAll = false }.keyboardShortcut(.cancelAction)
-                }
-                List(browsePolicy ? app.policyDecisionItems : app.decisionItems) { item in row(item) {
-                    showAll = false
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { selected = item }
-                } }
-                    .frame(minHeight: 360)
-            }
-            .padding(20)
-            .frame(minWidth: 640, minHeight: 460)
+            listSheet(title: "\(app.decisionItems.count) à trancher", items: app.decisionItems) { showAll = false }
         }
+        .sheet(item: $browsed) { theme in
+            listSheet(title: theme.label, items: theme.items) { browsed = nil }
+        }
+        .sheet(isPresented: Binding(get: { confirmed != nil }, set: { if !$0 { confirmed = nil } })) {
+            ThemeDiffSheet(app: app, theme: confirmed ?? "") { confirmed = nil }
+        }
+    }
+
+    private func listSheet(title: String, items: [DecisionItem], close: @escaping () -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(title).font(.title3.weight(.semibold))
+                Spacer()
+                Button("Fermer") { close() }.keyboardShortcut(.cancelAction)
+            }
+            List(items) { item in row(item) {
+                close()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { selected = item }
+            } }
+                .frame(minHeight: 360)
+        }
+        .padding(20)
+        .frame(minWidth: 640, minHeight: 460)
+    }
+
+    private func themeRow(_ theme: DecisionTheme) -> some View {
+        HStack(spacing: 12) {
+            Text(theme.label).lineLimit(1)
+            Text("\(theme.count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            Spacer(minLength: 12)
+            Button("Je confirme ces principes") {
+                confirmed = theme.id
+                app.confirmTheme(theme.id)
+            }
+            .disabled(app.provenanceBusy)
+            Button("Voir le détail") { browsed = theme }.buttonStyle(.link)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(theme.label + ", \(theme.count) principes")
     }
 
     private func row(_ item: DecisionItem, open: (() -> Void)? = nil) -> some View {
@@ -1868,6 +2078,45 @@ struct ToDecideCard: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(item.subject + ", " + item.kind.label + ", " + item.age)
+    }
+}
+
+/// Résultat de « Je confirme ces principes » : un seul diff pour tout le thème.
+struct ThemeDiffSheet: View {
+    @ObservedObject var app: App
+    let theme: String
+    let close: () -> Void
+
+    var body: some View {
+        let result = app.themeDecision.flatMap { $0["theme"] as? String == theme ? $0 : nil }
+        VStack(alignment: .leading, spacing: 14) {
+            if let result, result["status"] as? String == "ok", let diff = result["diff"] as? String {
+                Text("Correction proposée").font(.title3.weight(.semibold))
+                Text((result["label"] as? String ?? theme) + " : \(result["count"] as? Int ?? 0) lignes sourcées.")
+                    .font(.callout).foregroundStyle(.secondary)
+                ScrollView {
+                    Text(diff).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(minHeight: 140, maxHeight: 360)
+                Text("Reprise ne commite jamais : appliquez ce diff vous-même.").font(.caption).foregroundStyle(.secondary)
+                HStack {
+                    Spacer()
+                    Button("Copier le diff") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(diff, forType: .string)
+                    }
+                    Button("Fermer") { close() }.keyboardShortcut(.defaultAction)
+                }
+            } else if let result {
+                Text(result["message"] as? String ?? "Choix non enregistré.").foregroundStyle(.orange)
+                HStack { Spacer(); Button("Fermer") { close() }.keyboardShortcut(.defaultAction) }
+            } else {
+                InlineStatus(busy: true, message: "Enregistrement du choix…")
+                HStack { Spacer(); Button("Fermer") { close() }.keyboardShortcut(.cancelAction) }
+            }
+        }
+        .padding(20)
+        .frame(minWidth: 560, idealWidth: 640)
     }
 }
 
@@ -1901,21 +2150,43 @@ struct DecisionSheet: View {
                     Button("Fermer") { close() }.keyboardShortcut(.defaultAction)
                 }
             } else if let result, result["status"] as? String == "ok" {
-                Text(requested == "later" ? "Masqué pendant 7 jours." : "Choix enregistré.").font(.title3.weight(.semibold))
+                Text(requested == "later" ? "Masqué pendant 7 jours." : requested == "keep_repo" ? "Écart noté." : "Choix enregistré.")
+                    .font(.title3.weight(.semibold))
                 HStack { Spacer(); Button("Fermer") { close() }.keyboardShortcut(.defaultAction) }
             } else {
                 Text(item.kind.label).font(.title3.weight(.semibold))
-                Text(item.text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 16) {
-                    Text(item.location).font(.callout.monospaced()).textSelection(.enabled)
-                    Text(item.displayDate).font(.callout).foregroundStyle(.secondary)
+                if item.kind == .vousDepot {
+                    HStack(alignment: .top, spacing: 16) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Vous avez dit").font(.headline)
+                            ForEach(Array(item.decisions.enumerated()), id: \.offset) { _, decision in saidColumn(decision) }
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                        Divider()
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Le dépôt dit").font(.headline)
+                            Text(item.text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                            Text(item.location).font(.callout.monospaced()).textSelection(.enabled)
+                            Text(item.displayDate).font(.callout).foregroundStyle(.secondary)
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                } else {
+                    Text(item.text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 16) {
+                        Text(item.location).font(.callout.monospaced()).textSelection(.enabled)
+                        Text(item.displayDate).font(.callout).foregroundStyle(.secondary)
+                    }
                 }
                 if let result {
                     Text(result["message"] as? String ?? "Choix non enregistré.").font(.callout).foregroundStyle(.orange)
                 }
                 HStack {
-                    Button("C’est ma règle") { decide("mine") }
-                    Button("Ce n’est pas ma règle") { decide("not_mine") }
+                    if item.kind == .vousDepot {
+                        Button("Garder ma décision") { decide("keep_decision") }
+                        Button("Garder le dépôt") { decide("keep_repo") }
+                    } else {
+                        Button("C’est ma règle") { decide("mine") }
+                        Button("Ce n’est pas ma règle") { decide("not_mine") }
+                    }
                     Button("Plus tard") { decide("later") }
                     Spacer()
                     if app.provenanceBusy && requested != nil { ProgressView().controlSize(.small) }
@@ -1924,7 +2195,31 @@ struct DecisionSheet: View {
             }
         }
         .padding(20)
-        .frame(minWidth: 560, idealWidth: 640)
+        .frame(minWidth: 560, idealWidth: item.kind == .vousDepot ? 760 : 640)
+    }
+
+    /// Colonne « Vous avez dit » : citation exacte, sinon « Citation à confirmer » et le texte consigné.
+    @ViewBuilder
+    private func saidColumn(_ decision: [String: Any]) -> some View {
+        let quote = decision["quote"] as? String ?? ""
+        VStack(alignment: .leading, spacing: 4) {
+            Text(decision["subject"] as? String ?? "").font(.callout.weight(.semibold))
+            if quote.isEmpty || quote == "citation à confirmer" {
+                Text("Citation à confirmer.").font(.callout).foregroundStyle(.orange)
+                Text(decision["recorded_text"] as? String ?? "").font(.caption).foregroundStyle(.secondary)
+                    .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("« " + quote + " »").textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 12) {
+                Text(DecisionItem.display(decision["date"] as? String) ?? "Date inconnue").font(.callout).foregroundStyle(.secondary)
+                if let link = (decision["quote_url"] as? String) ?? (decision["url"] as? String), let url = URL(string: link) {
+                    Link("Ouvrir la source", destination: url).font(.callout)
+                } else if let source = decision["source"] as? String {
+                    Text(source).font(.callout.monospaced())
+                }
+            }
+        }
     }
 
     private func decide(_ decision: String) {
