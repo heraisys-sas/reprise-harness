@@ -2,6 +2,11 @@
 
 Historique des versions, consolidé depuis les notes de release et les notes produit datées (détails complets dans l'historique Git, commits et balises).
 
+## Non publié (dev) — Private Cloud Compute autorisé (#324, décision du 01/12)
+
+- **PCC autorisé sans intervention humaine**, y compris pour la mémoire privée et les transcriptions. Cette décision de l'opérateur annule la restriction du 30/11. Aucun autre traitement distant n'est admis pour la mémoire privée.
+- **Limite technique inchangée** : `fm` refuse PCC hors du contexte Terminal. L'usage depuis un démon ou depuis l'application reste à démontrer (voir PREREQUISITES).
+
 ## Non publié (dev) — `reprise_verify` : vérification par Reprise à la place des harness (#327)
 
 - **Outil MCP `reprise_verify`** (façade Reprise, à côté de `reprise_delegate`) : exécute la commande de test **déclarée du projet** (registre, colonne `verify_command`, CLI `reprise project-verify-set`), jamais une commande du modèle ; niveaux `targeted` (sélection par fichiers modifiés, escalade documentée vers `full`) et `full`. Job durable, lanceur détaché, verdict lu par `wait_result` (clés `verify-…`), délai par niveau (600/1800 s) et groupe tué.
