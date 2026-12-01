@@ -57,6 +57,7 @@ import urllib.parse
 import uuid
 
 import perimetre_guard
+import secret_patterns
 import reprise_gh
 import reprise_issue_take as take_mod
 import reprise_issue_work as work
@@ -80,16 +81,8 @@ SENSITIVE_NAMES = re.compile(
     re.IGNORECASE)
 SENSITIVE_ALLOWED = re.compile(r'^\.env\.(example|sample|template|dist)$', re.IGNORECASE)
 # Motifs de contenu (lignes ajoutees, message de commit).
-SECRET_PATTERNS = (
-    ('github_token', re.compile(r'\bgh[pousr]_[A-Za-z0-9]{36,255}\b')),
-    ('github_pat', re.compile(r'\bgithub_pat_[A-Za-z0-9_]{22,255}\b')),
-    ('reprise_token', re.compile(r'\brgh_[0-9a-f]{16}_[A-Za-z0-9_-]{20,64}')),
-    ('private_key', re.compile(r'-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----')),
-    ('aws_access_key', re.compile(r'\b(?:AKIA|ASIA|AGPA|AIDA|AROA|ANPA)[0-9A-Z]{16}\b')),
-    ('slack_token', re.compile(r'\bxox[abprs]-[A-Za-z0-9-]{10,}')),
-    ('anthropic_key', re.compile(r'\bsk-ant-[A-Za-z0-9_-]{20,}')),
-    ('openai_key', re.compile(r'\bsk-(?:proj-)?[A-Za-z0-9_-]{32,}')),
-)
+# #335 : source unique secret_patterns (sans borne de mot à gauche : un secret collé reste détecté).
+SECRET_PATTERNS = secret_patterns.NAMED
 _HUNK_RE = re.compile(r'^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@')
 _CONTROL_RE = re.compile(r'[\x00-\x1f\x7f]')
 _REJECTED_RE = re.compile(r'non-fast-forward|fetch first|stale info', re.IGNORECASE)

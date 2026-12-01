@@ -1,6 +1,6 @@
 # HANDOFF-CHECKPOINT-CONTRACT — checkpoint de compaction et de passage (#335)
 
-Statut : **lot 1 livré (dev)** : bibliothèque `reprise/handoff_checkpoint.py`. **Lot 1b** (provenance, texte collé, fichiers, images ; format v2) : voir la section dédiée. Les lots 2 à 5 restent à faire : outil MCP `reprise_handoff_checkpoint`, pseudo-modèle `reprise-checkpoint`, faits côté assistant par PCC ou AFM, lecteurs Codex, Claude Code et AutoClaw.
+Statut : **lot 1 livré (dev)** : bibliothèque `reprise/handoff_checkpoint.py`. **Lot 1b** (provenance, texte collé, fichiers, images ; format v2) : voir la section dédiée. **Lot 2** (outil MCP `reprise_handoff_checkpoint`, lecteur DSH, stockage des pièces jointes) : voir la section « Outil MCP ». Les lots 3 à 5 restent à faire : pseudo-modèle `reprise-checkpoint`, faits côté assistant par PCC ou AFM, lecteurs Codex, Claude Code et AutoClaw.
 
 Mesures d'origine : spike #328 (`experiments/metta-memory/REPORT.md`).
 
@@ -29,15 +29,15 @@ Options du lot 1b, communes à `build` et `merge` : `known_request_keys=()`, `pa
 2. **Une mémoire de projet longue.** Les checkpoints chaînés d'un projet forment son historique de décisions (lot 6).
 3. **Un passage entre harness sans perte.** Le format est neutre, ce qui permet de poursuivre un travail dans un autre harness du même projet avec les mêmes consignes et identifiants (lots 2 et 5).
 
-## Prévu (lots 2 et 6, voir #335)
+## Prévu (lots 4 et 6, voir #335)
 
-- **Stockage des collés** (lot 2) : le texte intégral rendu par `build_detailed` est conservé dans l'état privé de Reprise (0600, rétention bornée) et récupérable à la demande par l'outil MCP. Copie d'un fichier joint seulement s'il est hors du dépôt.
+- **Copie des fichiers joints** hors du dépôt dans l'état privé : non faite au lot 2, qui ne stocke que les collés et le résumé natif. Les journaux DSH ne portent pas de fichier joint.
 - **Description d'image** (lot 2 ou 4) : `fm respond --image` en local, PCC si justifié. Elle remplit l'emplacement `description`, marqué `description_verbatim=0`.
 - **Registre de projet** des checkpoints chaînés (lot 6).
 
 ## Entrée
 
-Une liste d'événements normalisés `{seq, role, text, tool?, ts?, origin?, attachments?}`, neutre vis-à-vis du harness. `role` vaut `operator`, `assistant`, `tool` ou `receipt` ; `seq` est un entier. Les lecteurs de journaux (lots 2 et 5) produisent ce format.
+Une liste d'événements normalisés `{seq, role, text, tool?, ts?, origin?, via?, attachments?}` (`via` n'est retenu qu'avec une `origin` explicite, lot 2), neutre vis-à-vis du harness. `role` vaut `operator`, `assistant`, `tool` ou `receipt` ; `seq` est un entier. Les lecteurs de journaux (lots 2 et 5) produisent ce format.
 
 | Rôle | Traitement |
 |---|---|
@@ -176,6 +176,78 @@ Dans l'ordre : tours opérateur non protégés raccourcis, puis texte des reçus
 
 Le rappel reste 82/84 avec 824/824 identifiants, sans inversion, en une fois comme après 3 compactions. Sur 399 tours d'opérateur, un seul contient du collé (repéré par l'heuristique, aucun balisage dans DSH) : 4 969 caractères externalisés, et le checkpoint de la session passe de 65 176 à 62 433 caractères. Aucun tour du corpus n'est reconnu comme délégation, forte ou faible.
 
+## Outil MCP `reprise_handoff_checkpoint` (lot 2)
+
+**Motifs de secrets partagés.** Ils sont définis dans une source unique, `reprise/secret_patterns.py` (stdlib seulement, sans http, ssl ni socket), importée par `handoff_checkpoint`, `reprise_issue_save` et `reprise_verify`.
+- Les préfixes distinctifs n'ont aucune borne à gauche : `sk-ant-`, `rgh_`, `ghp_`, `github_pat_`, `xox?-`, `bearer`. Un secret collé à un mot (`xxxsk-ant-…`, `tokenBearer …`) est donc masqué.
+- Les formes génériques (`sk-`, `gh?_` lâche, `hf_`) exigent seulement de ne pas suivre un caractère alphanumérique. Leur variante collée exige majuscule, minuscule et chiffre.
+- Faux positifs mesurés sur les 145 429 lignes suivies du dépôt : une seule ligne nouvellement masquée, un secret de test volontaire. Aucun sur des textes ordinaires comme `task-xyz`, `disk-usage` ou `risk-assessment-…-2026`.
+
+Modules : `reprise/handoff_readers.py` (lecteurs), `reprise/handoff_service.py` (outil et stockage), `reprise/dsh-session-read.cjs` (décodage zstd). L'outil est exposé par le pont expert `reprise/expert_mcp.py`, comme `reprise_verify`.
+
+**Hors inférence.** L'outil ne prend aucun slot d'inférence et n'entre ni dans le registre de délégation ni dans la substitution de backend. Il ne fait aucun appel réseau ni modèle. Le seul sous-processus est le `node` embarqué de DSH, qui décompresse le journal en local.
+
+### Arguments
+
+| Argument | Rôle |
+|---|---|
+| `harness` | `dsh` seulement à ce lot. Toute autre valeur est refusée avec `unsupported_harness`. Le schéma ne porte volontairement pas d'`enum`, pour que le refus reste explicite |
+| `session_id` | Session explicite. Sans lui, la session la plus récente (mtime du journal) dont le `cwd` est le projet de l'appelant ; les sous-agents (`origin: subagent`, `parentSession`) sont écartés |
+| `before_session_id` | Relais : la session du projet la plus récente créée (`createdAt`) avant celle-ci. Exclusif avec `session_id` |
+| `max_chars` | Budget du checkpoint, 2 000 à 200 000. Défaut **40 000** (≈ 10 000 jetons) : 80/84 en rappel et identifiants intacts au banc du lot 1, contre 75/84 à 32 000 |
+| `attachment` | sha256 d'une pièce jointe stockée : rend son texte intégral (masqué) au lieu d'un checkpoint, paginé par `offset` et `limit` |
+
+### Lecteur DSH
+
+- **Interface.** `read_events(harness, session_ref, **options) -> list[event]`, prévue pour les lecteurs du lot 5 ; `read_session` rend aussi l'en-tête, le résumé natif et des compteurs.
+- **Lecture seule de `~/.dsh/sessions`** (`DSH_HOME` respecté ; le pont l'injecte, les tests aussi). Rien d'autre sous `~/.dsh` n'est lu : ni `accounts/*`, ni `.credentials*`, ni `.env`, ni `.gateway-token`.
+- **Localisation.** Une session est trouvée par `<sessions>/*/<id>/session*.jsonl[.zstd]`. L'identifiant est validé, et un journal dont le realpath sort du répertoire des sessions est refusé. Le nom du dossier de projet n'est qu'un préfiltre de la sélection automatique : l'autorité reste le `cwd` de l'en-tête.
+- **Décodage.** Un journal `.jsonl` en clair est lu directement. Un journal `.jsonl.zstd` (trames multiples) est décodé par `dsh-session-read.cjs` avec le `node` embarqué de DSH, `--header` ne décodant que la première trame. Plafonds : 32 Mio compressé, 64 Mio décompressé. Sans décodeur, la réponse est `reader_unavailable` ; au-delà des plafonds, `session_too_large`.
+- **Normalisation.** Elle reprend la couche dialogue du spike #328 :
+  - `operator` : seulement les `user/message` dont `source.kind` vaut `user` (jamais `agent-instructions`, `runtime-context`, `skill-*`…) ;
+  - `assistant` : texte borné à 1 500 caractères ;
+  - `receipt` : les `tool/call` `mcp__reprise_*` et le `tool/result` qui leur répond ;
+  - toutes les autres sorties d'outils (bash, read…) sont exclues.
+- **Compaction native.** Le message de remplacement (`source.kind` `compact-checkpoint`) n'entre jamais comme tour : seuls les blocs `<reprise-checkpoint>` qu'il contient sont rendus, puis fusionnés (lot 1). Le dernier `compaction/summary` natif reste une **référence** : il est masqué, stocké comme pièce jointe `native_summary` s'il fait au plus 32 000 caractères, et jamais réinjecté dans le checkpoint.
+- **Provenance.** Une session présente dans `dsh_expert_routes` (portée du pont) ou dans un reçu de délégation (`thread_id`) a été créée par Reprise. Son premier tour utilisateur reçoit alors `origin=harness:reprise` et `via=request_key:<clé>` (ou `via=dsh_expert_routes` sans reçu) : il devient une consigne du demandeur, sans autorité. Les clés connues ne sont pas passées en bloc à `detect_delegation`, sinon un opérateur qui cite une clé perdrait son autorité.
+
+### Portée
+
+L'appelant ne lit que les sessions du **projet de son pont** : `cwd` de la session égal à la racine du pont, ou même racine Git (plus proche ancêtre contenant `.git`), comparés après realpath. Sinon le refus est explicite (`out_of_scope`), y compris pour `before_session_id`. Un `cwd` passant par un lien symbolique vers un autre projet est refusé. Aucune lecture inter-projets.
+
+### Stockage des pièces jointes
+
+- **Emplacement.** `<state>/handoff-attachments/<portée>/<sha256>`, dans l'état privé du pont (`--state`). La portée est le sha256 du realpath du projet : une pièce jointe d'un autre projet est introuvable (`attachment_not_found`).
+- **Permissions et écriture.** Dossiers 0700, fichiers 0600 (posés explicitement), écriture atomique (`O_EXCL` puis `rename`). L'empreinte est revérifiée à la lecture.
+- **Rétention.** 30 jours, puis plafond de 64 Mio (les plus anciennes partent d'abord) ; une pièce de plus de 8 Mio n'est pas stockée (`retrievable: false`). La purge s'exécute à chaque appel. Rien n'est écrit hors de l'état.
+
+### Réponse
+
+`{status: finished, harness, session_id, selection: explicit|latest|before, format_version, checkpoint, chars, max_chars, over_budget, truncated, provenance, native_summary, attachments: [{sha256, kind: paste|native_summary, chars, retrievable}], counts, inference_executed: false}`.
+
+Un refus prend la forme `{status: refused, reason, message}`, avec `reason` parmi : `invalid_arguments`, `unsupported_harness`, `out_of_scope`, `session_not_found`, `sessions_unavailable`, `reader_unavailable`, `session_too_large`, `invalid_session`, `attachment_not_found`.
+
+Le masquage de `handoff_checkpoint.redact` s'applique au checkpoint, aux collés et au résumé natif avant tout stockage.
+
+### Exposition
+
+L'outil a les mêmes cibles que `reprise_verify` : la sélection gérée DSH (`harness_integration.HANDOFF`), le complément `--tools` de Codex et `OUTBOUND` pour Claude Desktop. Une installation antérieure dérive jusqu'au plan/apply : `harness-integration-verify` et `claude-integration-verify` rendent `update_required: true` et `missing_handoff_tools: ["reprise_handoff_checkpoint"]`.
+
+### Contrôle sur données réelles (hors dépôt, chiffres seulement)
+
+Deux sessions DSH réelles ont été lues en lecture seule, avec un état temporaire supprimé ensuite :
+
+| Session | Événements | Tours opérateur | Reçus | Sorties d'outils exclues | Compactions natives | Checkpoint | Pièces jointes |
+|---|---|---|---|---|---|---|---|
+| A | 772 | 1 | 28 | 212 | 4 | 22 032 caractères, v2 | 1 collé (5 507 caractères) et le résumé natif |
+| B | 6 046 | 67 | 16 | 1 432 | 31 | 35 561 caractères, v1 | le résumé natif |
+
+- Les deux checkpoints tiennent sous 40 000 caractères sans troncature.
+- Lecture et construction prennent 0,15 s et 0,37 s.
+- Les résultats élagués par `compaction/prune` (`surfaceOp` replace, `sourceEventSeqs` présent dans le journal) ne sont pas comptés une seconde fois : 10 et 20 doublons écartés.
+- Une lecture inter-projets est refusée (`out_of_scope`).
+- Un journal réel de 55 Mo compressés est refusé (`session_too_large`, constaté).
+
 ## Ce qui n'est pas garanti
 
 - **Faits côté assistant.** Le banc #328 obtient 0/15 sur le jeu tenu à part pour « opérateur verbatim + registre ». Ce bloc vient au lot 4.
@@ -185,6 +257,8 @@ Le rappel reste 82/84 avec 824/824 identifiants, sans inversion, en une fois com
 - **Précision du registre.** Le registre favorise le rappel : il peut contenir des faux positifs (mots hexadécimaux, chemins approximatifs).
 - **Repérage du collé non balisé.** L'heuristique de longueur peut prendre un long texte rédigé pour un collé. Il perd alors sa protection, mais garde son squelette et ses identifiants.
 - **Ordre entre sources.** L'ordre suit la première apparition de chaque source. Il ne s'agit pas d'un ordre chronologique global.
+- **Provenance des relances (lot 2).** Dans une session DSH créée par Reprise, seul le premier tour utilisateur est marqué `harness:reprise`. Les tours suivants, y compris ceux d'un `reprise_followup`, gardent l'autorité de l'opérateur.
+- **Journal en cours d'écriture (lot 2).** Une dernière trame zstd incomplète fait échouer le décodage (`reader_unavailable`). Ce cas reste à confirmer en conditions réelles.
 
 ## Mesures (lot 1, banc #328 rejoué hors dépôt, 5 sessions DSH, 84 questions)
 

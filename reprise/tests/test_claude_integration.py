@@ -249,6 +249,20 @@ class ClaudeIntegrationTests(unittest.TestCase):
             {'id': 1, 'result': {'serverInfo': {'version': 'fixture'}}},
             {'id': 2, 'result': {'tools': [{'name': name} for name in names]}}]), stderr='')
 
+    def test_verify_flags_release_without_handoff_checkpoint_issue_335(self):
+        self.install()
+        with patch.object(integration.subprocess, 'run', return_value=self.bridge_response()):
+            verified = integration.verify(self.root, self.home)  # release antérieure au lot 2 de #335
+        self.assertTrue(verified['update_required'])
+        self.assertEqual(verified['missing_handoff_tools'], ['reprise_handoff_checkpoint'])
+        current = self.bridge_response()
+        current.stdout = current.stdout.replace('{"name": "reprise_followup"}',
+                                                '{"name": "reprise_followup"}, {"name": "reprise_verify"}, '
+                                                '{"name": "reprise_handoff_checkpoint"}')
+        with patch.object(integration.subprocess, 'run', return_value=current):
+            verified = integration.verify(self.root, self.home)
+        self.assertNotIn('missing_handoff_tools', verified)
+
     def test_verify_requires_await_and_queue_tools(self):
         self.install()
         with patch.object(integration.subprocess, 'run', return_value=self.bridge_response()) as run:

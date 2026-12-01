@@ -2,6 +2,25 @@
 
 Historique des versions, consolidé depuis les notes de release et les notes produit datées (détails complets dans l'historique Git, commits et balises).
 
+## Non publié (dev) — outil MCP `reprise_handoff_checkpoint` et lecteur DSH, lot 2 (#335)
+
+- **Outil MCP `reprise_handoff_checkpoint`** sur le pont expert, à côté de `reprise_verify`. Il ne prend aucun slot d'inférence et ne fait aucun appel réseau ni modèle.
+  - `harness` vaut `dsh` à ce lot ; les autres valeurs sont refusées avec `unsupported_harness`.
+  - La session est choisie par `session_id`, sinon c'est la plus récente du projet, ou bien celle d'avant `before_session_id` pour un relais.
+  - `max_chars` vaut 40 000 par défaut (80/84 au banc du lot 1).
+  - `attachment=<sha256>` relit une pièce jointe, avec pagination.
+- **Portée.** L'outil ne lit que les sessions du projet du pont : `cwd` ou racine Git identique, après realpath. Sinon il refuse avec `out_of_scope`.
+- **Lecteur `reprise/handoff_readers.py`.** Interface `read_events(harness, session_ref)`, prévue pour le lot 5.
+  - Lecture seule de `~/.dsh/sessions` ; le zstd multi-trames est décodé par `dsh-session-read.cjs` avec le node embarqué de DSH.
+  - Couche dialogue : seuls les tours `source.kind=user` comptent comme tours opérateur. Les reçus `mcp__reprise_*` sont gardés, les autres sorties d'outils exclues.
+  - Un checkpoint réinjecté est fusionné. Le résumé natif est gardé comme référence bornée, jamais réinjecté.
+  - Une session créée par Reprise (`dsh_expert_routes` ou reçu de délégation) voit son premier tour marqué `origin=harness:reprise`, `via=request_key:<clé>`.
+- **Stockage des pièces jointes** dans l'état privé du pont : `handoff-attachments/<projet>/<sha256>`, dossiers 0700, fichiers 0600, 30 jours, plafond de 64 Mio, purge à chaque appel.
+- **Exposition.** Sélection gérée DSH (`HANDOFF`), `--tools` de Codex et `OUTBOUND` de Claude Desktop. Une installation antérieure signale `update_required` et `missing_handoff_tools`.
+- **Résultats élagués.** Ceux de `compaction/prune` ne sont pas comptés une seconde fois.
+- **Motifs de secrets factorisés** dans `reprise/secret_patterns.py`, importé par `handoff_checkpoint`, `reprise_issue_save` et `reprise_verify`. Il n'y a plus de borne de mot à gauche, donc un secret collé (`xxxsk-ant-…`, `abcrgh_…`, `tokenBearer …`) est masqué et détecté. Sur le dépôt, une seule ligne nouvellement masquée : un secret de test.
+- **Contrôle sur 2 sessions DSH réelles** (chiffres seulement) : 22 032 et 35 561 caractères, sans troncature à 40 000. Un journal de 55 Mo est refusé (`session_too_large`).
+
 ## Non publié (dev) — checkpoint de compaction et de passage, lot 1b (#335)
 
 - **Format v2**, émis seulement quand le contenu l'exige : un checkpoint sans contenu nouveau reste v1, octet pour octet, et un checkpoint v1 reste lisible.

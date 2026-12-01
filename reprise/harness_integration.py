@@ -31,6 +31,9 @@ DELEGATE = ('reprise_delegate', 'reprise_followup', 'reprise_reconcile')
 # #327 : vérification déterministe (tests déclarés du projet), verdict via wait_result ;
 # ni délégation ni écriture distante. Une installation antérieure dérive jusqu'au plan/apply.
 VERIFY = ('reprise_verify',)
+# #335 lot 2 : checkpoint de passage (lecture locale du journal du projet, sans inférence) ;
+# même exposition et même dérive que VERIFY.
+HANDOFF = ('reprise_handoff_checkpoint',)
 # Issue #117 T2a : approval_respond n'est plus exposé automatiquement ; il reviendra
 # en T2b derrière un approval_delegate explicite (ne pas préimplémenter ici).
 APPROVAL_RESPOND = 'approval_respond'
@@ -1191,7 +1194,7 @@ def desired(root, home, profile, project, action, agent_role='standard', output_
             raise ValueError('Reconstruire le bundle avec le connecteur gh.')
         release = Path(state).parent / 'integration-releases' / identity
         chatgpt_state = str(state_location(root, 'chatgpt-state').absolute())
-        tools = OBSERVE + DELEGATE + VERIFY
+        tools = OBSERVE + DELEGATE + VERIFY + HANDOFF
         # Issue #117 T2a : la délégation n'expose pas approval_respond. L'outil reviendra
         # en T2b seulement avec un approval_delegate explicite ; la réponse opérateur
         # passe par desktop_task_store.resolve_approval (voie CLI/app, pas MCP).
@@ -1891,8 +1894,10 @@ def verify(home, profile, root=None, project=None):
     # #327 : une installation antérieure n'expose pas reprise_verify ; dérive signalée,
     # corrigée par plan/apply (jamais réécrite ici).
     missing_verify = [tool for tool in VERIFY if tool not in configured]
+    missing_handoff = [tool for tool in HANDOFF if tool not in configured]  # #335 lot 2
     update_required = (selected_release['status'] == 'outdated' or bool(missing)
-                       or bool(missing_configured) or bool(missing_observed) or bool(missing_verify))
+                       or bool(missing_configured) or bool(missing_observed) or bool(missing_verify)
+                       or bool(missing_handoff))
     message = 'Bloc géré et consignes vérifiés ; pont sondé directement sans inférence. Chargement par Harness non observé.'
     if update_required:
         message += ' Mise à jour de l’intégration requise ; rechargement du client à coordonner séparément.'
@@ -1901,6 +1906,7 @@ def verify(home, profile, root=None, project=None):
             'bridge_capabilities': capabilities, 'missing_result_capabilities': missing,
             'missing_delegation_tools': sorted(set(missing_configured + missing_observed)),
             'missing_verify_tools': missing_verify,
+            'missing_handoff_tools': missing_handoff,
             'output_resume': {'configured': old.get('output_resume', False), 'client_loaded': 'unknown'},
             'asi1_effort': {'configured': old.get('asi1_effort', False), 'client_loaded': 'unknown'},
             'levels': {'configuration_written': True, 'integration_loaded': 'unknown', 'client_tools_discovered': 'unknown', 'exchange_confirmed': 'unknown'},

@@ -795,7 +795,7 @@ class HarnessIntegrationTests(unittest.TestCase):
         integration.apply(self.root, proposed)
         saved = json.loads((self.managed / 'managed.json').read_text())
         self.assertEqual(saved['agent_role'], 'coordinator')
-        self.assertEqual(saved['tools'], list(integration.OBSERVE + integration.DELEGATE + integration.VERIFY))
+        self.assertEqual(saved['tools'], list(integration.OBSERVE + integration.DELEGATE + integration.VERIFY + integration.HANDOFF))
         skill = (self.managed / 'skills/reprise-delegation/SKILL.md').read_text()
         self.assertIn('Active operator-selected role: coordinator', skill)
         self.assertEqual(integration.plan(self.root, self.home, 'desktop', self.project,
@@ -854,7 +854,7 @@ class HarnessIntegrationTests(unittest.TestCase):
         with patch.object(integration.subprocess, 'run', side_effect=AssertionError('no inference')):
             self.install()
         manifest = json.loads((self.managed / 'managed.json').read_text())
-        self.assertEqual(manifest['tools'], list(integration.OBSERVE + integration.DELEGATE + integration.VERIFY))
+        self.assertEqual(manifest['tools'], list(integration.OBSERVE + integration.DELEGATE + integration.VERIFY + integration.HANDOFF))
         self.assertNotIn('approval_respond', manifest['tools'])  # #117 T2a : exposition automatique retirée
         self.assertIn('reprise_followup', (self.managed / 'skills/reprise-delegation/SKILL.md').read_text())
         deployed = self.managed / 'skills/reprise-delegation/REPRISE-AGENTS.template.md'
@@ -920,7 +920,7 @@ class HarnessIntegrationTests(unittest.TestCase):
     def bridge_probe(self, legacy=False):
         self.install()
         tools = []
-        for name in sorted(integration.OBSERVE + integration.DELEGATE + integration.VERIFY):
+        for name in sorted(integration.OBSERVE + integration.DELEGATE + integration.VERIFY + integration.HANDOFF):
             properties = {}
             if not legacy:
                 if name == 'reprise_requests':
@@ -974,6 +974,18 @@ class HarnessIntegrationTests(unittest.TestCase):
         with patch.object(integration.subprocess, 'run', return_value=self.bridge_probe()):
             current = integration.verify(self.home, 'desktop', self.root)
         self.assertEqual(current['missing_verify_tools'], [])
+
+    def test_verify_flags_install_predating_handoff_checkpoint_issue_335(self):
+        with patch.object(integration, 'HANDOFF', ()):
+            probe = self.bridge_probe()  # installation antérieure au lot 2 de #335
+        with patch.object(integration.subprocess, 'run', return_value=probe):
+            result = integration.verify(self.home, 'desktop', self.root)
+        self.assertTrue(result['update_required'])
+        self.assertEqual(result['missing_handoff_tools'], ['reprise_handoff_checkpoint'])
+        self.assertEqual(result['missing_verify_tools'], [])
+        with patch.object(integration.subprocess, 'run', return_value=self.bridge_probe()):
+            current = integration.verify(self.home, 'desktop', self.root)
+        self.assertEqual(current['missing_handoff_tools'], [])
 
     def test_verify_detects_legacy_tools_even_with_matching_release_identity(self):
         probe = self.bridge_probe(legacy=True)
@@ -1034,7 +1046,7 @@ class HarnessIntegrationTests(unittest.TestCase):
         self.assertNotIn(str(self.app), config)
         shutil.rmtree(moved)
         result = integration.verify(self.home, 'desktop')
-        self.assertEqual(result['bridge_tools'], sorted(integration.OBSERVE + integration.DELEGATE + integration.VERIFY))
+        self.assertEqual(result['bridge_tools'], sorted(integration.OBSERVE + integration.DELEGATE + integration.VERIFY + integration.HANDOFF))
         self.assertIs(result['levels']['configuration_written'], True)
         for level in ('integration_loaded', 'client_tools_discovered', 'exchange_confirmed'):
             self.assertEqual(result['levels'][level], 'unknown')
@@ -1465,7 +1477,7 @@ class HarnessIntegrationTests(unittest.TestCase):
         tools = [{'name': name, 'inputSchema': {'properties': (
             {'view': {'enum': ['receipt', 'page']}} if name == 'reprise_requests' else
             {'return_mode': {'enum': ['full', 'receipt']}} if name in integration.DELEGATE else {})}}
-            for name in sorted(integration.OBSERVE + integration.DELEGATE + integration.VERIFY)]
+            for name in sorted(integration.OBSERVE + integration.DELEGATE + integration.VERIFY + integration.HANDOFF)]
         stdout = '\n'.join(json.dumps(message) for message in [
             {'id': 1, 'result': {'serverInfo': {'version': 'fixture-version'}}},
             {'id': 2, 'result': {'tools': tools}}])

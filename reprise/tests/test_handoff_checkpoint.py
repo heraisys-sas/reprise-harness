@@ -72,19 +72,60 @@ class RedactTest(unittest.TestCase):
         self.assertEqual(hc.merge(out, []), out)
 
     def test_patterns_cover_shared_reprise_patterns(self):
-        """Parité avec reprise_issue_save.SECRET_PATTERNS et reprise_verify._SECRET_PATTERNS (copiés, non importés)."""
-        src = (Path(SRC) / 'reprise_issue_save.py').read_text(encoding='utf-8')
-        block = src[src.index('SECRET_PATTERNS = ('):]
-        block = block[:block.index('\n)\n')]
-        theirs = set(re.findall(r"re\.compile\(r'([^']+)'\)", block))
-        self.assertTrue(theirs)
-        ours = {p.pattern for p in hc.SECRET_PATTERNS}
-        self.assertLessEqual(theirs, ours)
+        """Parité : les trois modules partagent la source unique secret_patterns (#335)."""
+        import reprise_issue_save
+        import reprise_verify
+        import secret_patterns
+        self.assertIs(hc.SECRET_PATTERNS, secret_patterns.SECRET_PATTERNS)
+        self.assertIs(hc.redact, secret_patterns.redact)
+        self.assertIs(reprise_issue_save.SECRET_PATTERNS, secret_patterns.NAMED)
+        named = {p.pattern for _, p in secret_patterns.NAMED}
+        self.assertLessEqual(named, {p.pattern for p in hc.SECRET_PATTERNS})
         vsrc = (Path(SRC) / 'reprise_verify.py').read_text(encoding='utf-8')
-        vblock = vsrc[vsrc.index('_SECRET_PATTERNS = ('):vsrc.index('def redact(')]
-        first = ''.join(re.findall(r"r'([^']+)'", vblock.split("'[REDACTED]'")[0]))
-        self.assertIn(first, ours)
+        self.assertIn('secret_patterns.redact(text)', vsrc)
+        self.assertNotIn('_SECRET_PATTERNS', vsrc)
+        self.assertEqual(reprise_verify.redact('x ' + 'ghp_' + 'A1' * 18, home='/nonexistent-home'), 'x [REDACTED]')
 
+    def test_shared_module_imports_no_network_stack(self):
+        code = ('import sys; sys.path.insert(0, %r); import secret_patterns, handoff_checkpoint; '
+                'bad = [m for m in ("http", "http.client", "ssl", "socket", "urllib.request") if m in sys.modules]; '
+                'print(",".join(bad))' % SRC)
+        import subprocess as sp
+        out = sp.run([sys.executable, '-I', '-c', code], capture_output=True, text=True, check=True)
+        self.assertEqual(out.stdout.strip(), '')
+
+    def test_secrets_glued_to_words_are_masked(self):
+        cases = {
+            'xxxsk-ant-': 'xxxsk-ant-api03-' + 'Ab1' * 8,
+            'abcrgh_': 'abcrgh_' + '0123456789abcdef' + '_' + 'Zz9' * 8,
+            'foo=ghp_': 'foo=ghp_' + 'A1b2' * 9,
+            'tokenBearer': 'tokenBearer ' + 'eyZ' + 'q1W2e3R4t5Y6u7',
+            'keyAKIA': 'keyAKIA' + 'ABCDEFGH12345678',
+            'xxxsk-proj-': 'xxxsk-proj-' + 'aB3' * 12,
+            'xoxb glued': 'slackxoxb-' + '1234567890-abc',
+            'github_pat glued': 'patgithub_pat_' + 'A1_' * 10,
+        }
+        import reprise_issue_save
+        for label, text in cases.items():
+            with self.subTest(label=label):
+                out = hc.redact(text)
+                self.assertIn(hc.REDACTED, out)
+                secret = text.split('=')[-1].split(' ')[-1]
+                self.assertNotIn(secret[-12:], out)
+        for label in ('xxxsk-ant-', 'abcrgh_', 'foo=ghp_', 'keyAKIA', 'xxxsk-proj-'):
+            with self.subTest(scan=label):
+                self.assertIsNotNone(reprise_issue_save.scan_line(cases[label]))
+
+    def test_ordinary_text_is_not_masked(self):
+        ordinary = ['task-xyz', 'disk-usage', 'risk-assessment-for-the-project-2026-q4-review',
+                    'task-handoff-checkpoint-reader-implementation-lot-2',
+                    'desk-booking-2026-12-01-morning-session', 'high_priority_queue_items_today',
+                    'laughs_at_everything_said_today', 'ASIA-PACIFIC REGIONAL OFFICE', 'the bearer of bad news',
+                    'risk-score', 'musk-ox', 'whisk-eggs-for-breakfast-recipe-2026', 'flask-sqlalchemy-extension-v3',
+                    'claude/335-handoff-checkpoint', '0123456789abcdef0123456789abcdef01234567']
+        for text in ordinary:
+            with self.subTest(text=text):
+                self.assertEqual(hc.redact(text), text)
 
 class BuildTest(unittest.TestCase):
     def setUp(self):

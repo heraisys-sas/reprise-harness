@@ -49,6 +49,8 @@ On ne replanifie que si `setup check` le demande : app installée après le plan
 
 `--gh-access read|write` (DSH, Claude, Codex) ajoute le pont `reprise-gh` ; `write` émet un jeton d'acteur à l'apply ([PREREQUISITES](PREREQUISITES.md), jetons d'acteur).
 
+**Réappliquer les intégrations après une mise à jour qui ajoute un outil.** C'est le cas de `reprise_verify` (#327) et de `reprise_handoff_checkpoint` (#335, lot 2). Une installation existante n'expose pas l'outil tant que son plan n'a pas été réappliqué. Les vérifications le signalent : `harness-integration-verify` et `claude-integration-verify` rendent `update_required: true` avec `missing_handoff_tools` (ou `missing_verify_tools`). Le plan Codex complète `--tools` (`tools_added`). Il faut donc refaire le plan/apply de chaque client concerné (DSH, Claude Desktop, Codex), puis recharger le client.
+
 ## 3. Routes (Reprise → harness)
 
 | Route | Prérequis | Automatique | Geste opérateur | Vérification | Piège connu |

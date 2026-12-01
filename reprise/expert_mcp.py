@@ -35,6 +35,7 @@ import reprise_logs
 import reprise_health
 import patch_check
 import reprise_verify  # #327 : vérification déterministe (tests) à la place des harness
+import handoff_service  # #335 lot 2 : checkpoint de passage, sans inférence
 import shutil
 import mcp_transport
 from mcp_transport import StdioHandler
@@ -354,6 +355,7 @@ TOOLS = [
          'issue': {'type': 'integer', 'minimum': 1, 'description': 'Issue worktree <workspace>/issues/<n> of this bridge.'},
          'level': {'type': 'string', 'enum': list(reprise_verify.LEVELS), 'default': 'targeted'}},
          'additionalProperties': False}},
+    {'name': handoff_service.TOOL, 'description': handoff_service.DESCRIPTION, 'inputSchema': handoff_service.SCHEMA},
     {'name': 'reprise_backends', 'description': 'List configured delegation capabilities without inference. Availability is not a price or quota guarantee.',
      'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False}},
     {'name': 'reprise_experts_list', 'description': 'List expert backends from the declarative manifest (declaration) side by side with measured availability (handlers, programs, TaskStores). Declaration is not availability; read-only, no inference.',
@@ -747,6 +749,7 @@ class Bridge:
         state.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.owner = 'local:' + str(os.getpid())
         self.client_name = None
+        self.handoff_sessions_dir = None  # #335 lot 2 : défaut ~/.dsh/sessions (DSH_HOME), injecté par les tests
         self.db_path = state / 'expert.sqlite'
         self.lock_path = state/'expert.lock'
         self.db = sqlite3.connect(state/'expert.sqlite', timeout=2)
@@ -1303,6 +1306,21 @@ class Bridge:
             price_basis='corroborated' if external_rankings.route_metrics(self.db, served)['price_per_mtok'] is not None
             else 'none')
 
+    def _handoff_origin(self, session_id):
+        """Session DSH créée par Reprise (dsh_expert_routes ou reçu de délégation) : {'request_key'} ; sinon None."""
+        try:
+            owned = self.db.execute('SELECT 1 FROM dsh_expert_routes WHERE scope=? AND id=?',
+                                    (self.scope, session_id)).fetchone()
+            row = self.db.execute('''SELECT r.request_key FROM delegation_requests r LEFT JOIN delegation_turns t
+                  ON t.scope=r.scope AND t.request_key=r.request_key
+                WHERE r.scope=? AND COALESCE(t.thread_id, json_extract(r.result,'$.thread_id'))=?
+                ORDER BY r.rowid ASC LIMIT 1''', (self.requests.scope, session_id)).fetchone()
+        except sqlite3.Error:
+            return None
+        if not owned and not row:
+            return None
+        return {'request_key': row[0] if row else None}
+
     @staticmethod
     def _route_detail(backend, args):
         """Route nommée d'un backend à routes (provider, model, classe déclarée), ou None."""
@@ -1329,6 +1347,10 @@ class Bridge:
             return reprise_verify.submit(self.db_path.parent, self.root, args,
                                          harness=getattr(self, 'client_name', None),
                                          harness_source='clientInfo' if getattr(self, 'client_name', None) else None)
+        if name == handoff_service.TOOL:
+            # #335 lot 2 : lecture locale du journal, hors slot d'inférence et hors registre de délégation.
+            return handoff_service.call(self.db_path.parent, self.root, args,
+                                        sessions_dir=self.handoff_sessions_dir, reprise_origin=self._handoff_origin)
         if name == 'reprise_requests':
             return self._lookup_requests(args)
         if name == 'reprise_reconcile':

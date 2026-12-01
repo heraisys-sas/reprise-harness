@@ -234,7 +234,8 @@ def _complete_tools(kept):
     index = kept.index('--tools') + 1
     tools = kept[index].split(',')
     # #327 : reprise_verify (tests déclarés du projet, ni délégation ni écriture distante) complété aussi.
-    added = [name for name in integration.OBSERVE + integration.VERIFY if name not in tools]
+    # #335 lot 2 : reprise_handoff_checkpoint (lecture locale du projet, sans inférence) complété aussi.
+    added = [name for name in integration.OBSERVE + integration.VERIFY + integration.HANDOFF if name not in tools]
     if not added:
         return kept, []
     return kept[:index] + [','.join(tools + added)] + kept[index + 1:], added

@@ -39,7 +39,9 @@ INBOX_TOOLS = [
     {'name': 'get_result', 'description': 'Retrieve a durable result. Acknowledge explicitly only after safely retaining it.', 'inputSchema': schema({'request_key': TEXT, 'acknowledge': {'type': 'boolean', 'default': False}, 'view': {'type': 'string', 'enum': ['receipt','page','full'], 'default': 'receipt'}, **PAGE_PROPERTIES}, ['request_key'])},
 ]
 # #327 : reprise_verify ; sans wait_result ici, un nouvel appel identique rend le verdict en cache une fois le job fini.
-OUTBOUND = {'reprise_backends', 'reprise_requests', 'reprise_quotas', 'reprise_delegate', 'reprise_followup', 'codex_review', 'codex_followup', 'reprise_verify'}
+# #335 lot 2 : reprise_handoff_checkpoint (checkpoint de passage, sans inférence).
+OUTBOUND = {'reprise_backends', 'reprise_requests', 'reprise_quotas', 'reprise_delegate', 'reprise_followup', 'codex_review', 'codex_followup', 'reprise_verify',
+            'reprise_handoff_checkpoint'}
 
 
 def outbound_tools():

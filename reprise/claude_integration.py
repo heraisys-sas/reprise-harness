@@ -395,9 +395,11 @@ def verify(root, home=None, project=None):
     # ou entrée gh antérieure sans --verify-state.
     missing_verify = [] if 'reprise_verify' in names else ['reprise_verify']
     gh_state_missing = bool(expected_gh) and not old.get('gh_verify_state')
-    if missing_verify or gh_state_missing:
+    # #335 lot 2 : release antérieure sans reprise_handoff_checkpoint.
+    missing_handoff = [] if 'reprise_handoff_checkpoint' in names else ['reprise_handoff_checkpoint']
+    if missing_verify or gh_state_missing or missing_handoff:
         extra.update(update_required=True, missing_verify_tools=missing_verify,
-                     gh_verify_state_missing=gh_state_missing)
+                     gh_verify_state_missing=gh_state_missing, missing_handoff_tools=missing_handoff)
     return {'status': 'verified', **extra, 'daemon': daemon, 'bridge_tools': names, 'bridge_version': info['version'],
             'client_loaded': 'unknown', 'inference_executed': False,
             'next_step': 'Recharger Claude lorsque son travail le permet et démarrer le claude-desktopd de cette release ; vérifier le rattachement projet/état.',

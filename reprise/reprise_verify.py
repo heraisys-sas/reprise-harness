@@ -39,6 +39,8 @@ import threading
 import time
 import uuid
 
+import secret_patterns  # #335 : motifs de secrets partagés (stdlib seulement)
+
 KEY_PREFIX = 'verify-'
 LEVELS = ('targeted', 'full')
 VERDICTS = ('passed', 'failed', 'flaky', 'error', 'timeout')
@@ -423,19 +425,9 @@ def make_plan(project, worktree, level, config=None):
 # --------------------------------------------------------------------------
 # Masquage et analyse de sortie
 
-_SECRET_PATTERNS = (
-    (re.compile(r'\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{15,}|github_pat_[A-Za-z0-9_]{20,}'
-                r'|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})'), '[REDACTED]'),
-    (re.compile(r'(?i)(authorization\s*[:=]\s*bearer\s+)\S+'), r'\1[REDACTED]'),
-    (re.compile(r'(?i)((?:api[_-]?key|access[_-]?token|password|secret|token)\s*[:=]\s*)[^\s,;]+'),
-     r'\1[REDACTED]'),
-)
-
-
 def redact(text, home=None):
-    """Masque les secrets de motifs connus et remplace les chemins sous HOME par ~."""
-    for pattern, repl in _SECRET_PATTERNS:
-        text = pattern.sub(repl, text)
+    """Masque les secrets de motifs connus (source unique secret_patterns, #335) et remplace les chemins sous HOME par ~."""
+    text = secret_patterns.redact(text)
     home = home or os.path.expanduser('~')
     if home and home != '/':
         text = text.replace(home, '~')

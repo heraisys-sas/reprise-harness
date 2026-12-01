@@ -3,7 +3,8 @@
 Contrat : docs/contracts/HANDOFF-CHECKPOINT-CONTRACT.md.
 
 Entrée neutre vis-à-vis du harness : une liste d'événements
-{seq, role: operator|assistant|tool|receipt, text, tool?, ts?, origin?, attachments?}.
+{seq, role: operator|assistant|tool|receipt, text, tool?, ts?, origin?, via?, attachments?}
+(via : seulement avec une origin explicite, par exemple request_key:<clé> fourni par le lecteur DSH).
 Sortie : un bloc texte balisé <reprise-checkpoint v=1|2> relisible par parse() et
 fusionnable sans perte par merge(). Stdlib seulement ; aucun réseau, aucun modèle,
 aucun sous-processus, aucune écriture.
@@ -32,6 +33,8 @@ import hashlib
 import re
 import unicodedata
 
+import secret_patterns
+
 VERSION = 2            # version maximale écrite ; v1 reste émis quand le contenu y tient
 READ_VERSIONS = ('1', '2')
 V1_TRUNCATED_KEYS = ('chars_removed', 'operator_turns_dropped', 'operator_turns_shortened', 'receipts_dropped')
@@ -45,6 +48,7 @@ REPRISE_TOOL_PREFIX = 'mcp__reprise'
 ORIGIN_OPERATOR = 'operator'
 ORIGIN_REPRISE = 'reprise'
 _ORIGIN = re.compile(r'operator|reprise|harness:[A-Za-z0-9][\w.-]{0,63}')
+_VIA = re.compile(r'[A-Za-z0-9][\w.:/-]{0,159}')   # via explicite (lecteurs du lot 2) : sans guillemet ni espace
 REQUESTER_LABEL = 'consigne du demandeur'
 PASTE_LABEL = "collé, non rédigé par l'opérateur"
 DEFAULT_REQUESTER_CHARS = 4000
@@ -57,50 +61,15 @@ ATTACHMENT_IDS_MAX = 60
 DESCRIPTION_MAX_CHARS = 2000
 
 # --------------------------------------------------------------------------
-# Masquage. Les motifs reprennent à l'identique ceux de reprise_issue_save
-# (SECRET_PATTERNS) et de reprise_verify (_SECRET_PATTERNS) ; un test vérifie
-# la parité. On ne les importe pas : ces modules tirent http/ssl/socket.
-# La substitution HOME -> ~ de reprise_verify.redact n'est PAS reprise : les
-# chemins absolus sont des identifiants à garder verbatim.
+# Masquage : motifs partagés avec reprise_issue_save et reprise_verify, source unique
+# secret_patterns (stdlib seulement, sans http/ssl/socket). La substitution HOME -> ~
+# de reprise_verify.redact n'est PAS reprise : les chemins absolus sont des
+# identifiants à garder verbatim.
 
-REDACTED = '[REDACTED]'
-_ISSUE_SAVE_PATTERNS = (
-    r'\bgh[pousr]_[A-Za-z0-9]{36,255}\b',
-    r'\bgithub_pat_[A-Za-z0-9_]{22,255}\b',
-    r'\brgh_[0-9a-f]{16}_[A-Za-z0-9_-]{20,64}',
-    r'-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----',
-    r'\b(?:AKIA|ASIA|AGPA|AIDA|AROA|ANPA)[0-9A-Z]{16}\b',
-    r'\bxox[abprs]-[A-Za-z0-9-]{10,}',
-    r'\bsk-ant-[A-Za-z0-9_-]{20,}',
-    r'\bsk-(?:proj-)?[A-Za-z0-9_-]{32,}',
-)
-_VERIFY_PATTERNS = (
-    r'\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{15,}|github_pat_[A-Za-z0-9_]{20,}'
-    r'|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})',
-)
-_EXTRA_PATTERNS = (
-    r'\brgh_[A-Za-z0-9_-]{12,}',                     # jeton Reprise, forme lâche
-    r'\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9._-]{10,}',  # JWT
-    r'\b(?:AIza[0-9A-Za-z_-]{30,}|hf_[A-Za-z0-9]{30,}|glpat-[A-Za-z0-9_-]{20,})',
-)
-SECRET_PATTERNS = tuple(re.compile(p) for p in _ISSUE_SAVE_PATTERNS + _VERIFY_PATTERNS + _EXTRA_PATTERNS)
-# Motifs à préfixe conservé (repris de reprise_verify) : seule la valeur est masquée.
-PREFIXED_SECRET_PATTERNS = (
-    re.compile(r'(?i)(authorization\s*[:=]\s*bearer\s+)\S+'),
-    re.compile(r'(?i)(\bbearer\s+)(?!\[REDACTED\])[A-Za-z0-9._~+/=-]{12,}'),
-    re.compile(r'(?i)((?:api[_-]?key|access[_-]?token|password|secret|token)\s*[:=]\s*)[^\s,;]+'),
-)
-
-
-def redact(text):
-    """Masque les secrets de motifs connus. Idempotent ; ne touche pas aux chemins."""
-    if not isinstance(text, str):
-        text = '' if text is None else str(text)
-    for pattern in SECRET_PATTERNS:
-        text = pattern.sub(REDACTED, text)
-    for pattern in PREFIXED_SECRET_PATTERNS:
-        text = pattern.sub(lambda m: m.group(1) + REDACTED, text)
-    return text
+REDACTED = secret_patterns.REDACTED
+SECRET_PATTERNS = secret_patterns.SECRET_PATTERNS
+PREFIXED_SECRET_PATTERNS = secret_patterns.PREFIXED_SECRET_PATTERNS
+redact = secret_patterns.redact
 
 
 # --------------------------------------------------------------------------
@@ -807,7 +776,9 @@ def _events_state(events, source, receipt_chars, known_request_keys=(),
             state['identifiers'].append({'seq': seq, 'kind': kind, 'value': value})
         ts = _clean_attr(ev['ts']) if ev.get('ts') else None
         if role == 'operator':
-            via = None
+            via = ev.get('via') if origin is not None else None   # lot 2 : via fourni par le lecteur
+            if via is not None and (not isinstance(via, str) or not _VIA.fullmatch(via)):
+                raise ValueError('via inconnu : %r' % (via,))
             if origin is None:
                 found = detect_delegation(text, known_request_keys)
                 if found and found['strong']:
