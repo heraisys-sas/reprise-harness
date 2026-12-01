@@ -38,12 +38,13 @@ def inputs(root):
             linked = any((swift / Path(*relative.parts[:depth])).is_symlink() for depth in range(1, len(relative.parts)))
             if path.is_file() and not path.is_symlink() and not linked:
                 files[f'swift/{relative.as_posix()}'] = sha(path)
-    # #325 : ASSETS en sous-dossier (policy/routing.dl) ; sans eux, package_helpers échoue en build isolé.
-    policy = root / 'policy'
-    if policy.is_dir() and not policy.is_symlink():
-        for path in sorted(policy.glob('*.dl')):
-            if path.is_file() and not path.is_symlink():
-                files[f'policy/{path.name}'] = sha(path)
+    # #325, #334 : ASSETS en sous-dossier (policy/routing.dl, relay/*) ; sans eux, package_helpers échoue en build isolé.
+    for folder, patterns in (('policy', ('*.dl',)), ('relay', ('*.zsh', '*.manifest'))):
+        sub = root / folder
+        if sub.is_dir() and not sub.is_symlink():
+            for path in sorted(p for pattern in patterns for p in sub.glob(pattern)):
+                if path.is_file() and not path.is_symlink():
+                    files[f'{folder}/{path.name}'] = sha(path)
     vendor = root / 'vendor'
     yaml = vendor / 'yaml'
     if not vendor.is_symlink() and not yaml.is_symlink():

@@ -2,6 +2,20 @@
 
 Historique des versions, consolidé depuis les notes de release et les notes produit datées (détails complets dans l'historique Git, commits et balises).
 
+## Relais Terminal : PCC et actions shell déclarées (#334)
+
+- **Relais `reprise/relay/terminal-relay.zsh`**, sans dépendance : zsh (`zsh/net/socket`) et l'awk du système. Il sert `~/.reprise/run/terminal-relay.sock` (0600, dossier 0700 de #323) depuis Terminal.app, seul contexte où `fm` accepte PCC.
+  - **Liste fermée** : `pcc.respond`, `fm.quota`, `script.run` (noms du manifeste du dépôt).
+  - **Exécution** : une requête à la fois ; délai par action (TERM puis KILL).
+  - **Reçus** : sans contenu.
+  - **Refus PCC** : remonté tel quel au client.
+  - **Remplacement d'un socket** seulement sur preuve d'orphelinat (verrou libre et `connect()` refusé).
+- **Protocole** : une ligne JSON par requête et par réponse, en sous-ensemble strict (objet plat de chaînes) analysé par une seule expression régulière awk. Les données passent par des fichiers 0600 et stdin. Exception imposée par `fm` : les instructions passent par argv, en un seul mot `--instructions=…`.
+- **Client `reprise/terminal_relay.py`** : `health()` (`running`, `busy`, `stopped`, `absent`), `call()` avec erreurs typées et `respond()`, seule voie `fm` : modèle local par défaut, PCC par le relais quand il répond. CLI `reprise terminal-relay {status|call|start}`. `start` ouvre un fichier `.command` (`open -a Terminal`) ; rien n'est installé à l'ouverture de session.
+- **Branchement** : l'extraction PCC de `experiments/metta-memory/extract.py` (#328) passe par `respond()`.
+- **Sondes du lot 1**, à exécuter par l'opérateur : `zsh reprise/relay/probe-pcc-contexts.zsh`.
+- **Tests** : `reprise/tests/test_terminal_relay.py`, vrai relais zsh et faux `fm`. Runbook : [TERMINAL-RELAY](docs/runbooks/TERMINAL-RELAY.md).
+
 ## 0.1.29 — checkpoints de passage, audit de provenance, PCC autorisé, reprise_verify, routeur et politique en mode ombre
 
 **Limites connues à la sortie de cette release** :

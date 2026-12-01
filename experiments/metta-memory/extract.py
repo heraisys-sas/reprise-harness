@@ -22,6 +22,8 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, '..', '..', 'reprise'))
+import terminal_relay  # noqa: E402  #334 : seule voie PCC (relais Terminal si vivant, sinon fm direct)
 FM = '/usr/bin/fm'
 SCHEMA = os.path.join(HERE, 'facts.schema.json')
 INSTRUCTIONS = (
@@ -86,6 +88,16 @@ def quota_exhausted():
 
 
 def call(backend, text, args):
+    if backend == 'pcc':
+        t0 = time.monotonic()
+        try:
+            out = terminal_relay.respond(INSTRUCTIONS, text, schema_path=SCHEMA, model='pcc', timeout=300)
+        except terminal_relay.RelayError as e:  # ne jamais renvoyer le morceau (fm peut l'écho)
+            return None, time.monotonic() - t0, '%s (%s)' % (type(e).__name__, str(e).replace(text, '<morceau>')[:200])
+        try:
+            return json.loads(out)['facts'], time.monotonic() - t0, None
+        except (ValueError, KeyError):
+            return None, time.monotonic() - t0, 'bad_json' + (' (sortie vide)' if not out.strip() else '')
     cmd = [FM, 'respond', '--greedy', '--no-stream', '--schema', SCHEMA, '--instructions', INSTRUCTIONS]
     if backend == 'system':
         cmd += ['--model', 'system']
@@ -93,20 +105,13 @@ def call(backend, text, args):
             cmd += ['--use-case', args.use_case]
         if args.guardrails != 'default':
             cmd += ['--guardrails', args.guardrails]
-    elif backend == 'pcc':
-        cmd += ['--model', 'pcc']
     else:
         cmd += ['--model-provider', args.provider_url, '--model', args.provider_model]
         if args.provider_header_env:
             cmd += ['--model-provider-header', os.environ[args.provider_header_env]]
     t0 = time.monotonic()
     try:
-        # PCC : fm refuse quand stdout ET stderr sont des tubes (contrôle de contexte « Terminal ») ;
-        # stderr reste donc hérité du terminal, seul stdout (le JSON) est capturé.
-        if backend == 'pcc':
-            out = subprocess.run(cmd + [text], stdout=subprocess.PIPE, stderr=None, text=True, timeout=300)
-        else:
-            out = subprocess.run(cmd + [text], capture_output=True, text=True, timeout=300)
+        out = subprocess.run(cmd + [text], capture_output=True, text=True, timeout=300)
     except subprocess.TimeoutExpired:          # ne jamais imprimer la commande : elle contient le morceau
         return None, time.monotonic() - t0, 'timeout_300s'
     dt = time.monotonic() - t0
