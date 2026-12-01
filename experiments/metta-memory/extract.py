@@ -100,6 +100,45 @@ def call(backend, text, args):
         return None, dt, 'bad_json'
 
 
+def dump_or_ingest(args, units, tag):
+    """Variante sans Python entre le shell et fm : Python découpe (--dump) puis vérifie (--ingest) ;
+    la boucle d'appels à fm est faite par run_extract_pcc.zsh (fm refuse PCC lancé depuis Python)."""
+    n = 0
+    if args.dump:
+        os.makedirs(args.dump, mode=0o700, exist_ok=True)
+        with open(os.path.join(args.dump, 'instructions.txt'), 'w', encoding='utf-8') as fh:
+            fh.write(INSTRUCTIONS)
+        for text in chunks(units, args.chunk_tokens):
+            key = hashlib.sha256((tag + '\0' + INSTRUCTIONS + '\0' + text).encode()).hexdigest()
+            if os.path.exists(os.path.join(args.cache, key + '.json')):
+                continue
+            with open(os.path.join(args.dump, key + '.txt'), 'w', encoding='utf-8') as fh:
+                fh.write(text)
+            n += 1
+        print(json.dumps({'backend': tag, 'chunks_to_send': n}))
+        return
+    for text in chunks(units, args.chunk_tokens):
+        key = hashlib.sha256((tag + '\0' + INSTRUCTIONS + '\0' + text).encode()).hexdigest()
+        out = os.path.join(args.ingest, key + '.out')
+        path = os.path.join(args.cache, key + '.json')
+        if os.path.exists(path) or not os.path.exists(out):
+            continue
+        try:
+            facts = json.load(open(out, encoding='utf-8'))['facts']
+        except (ValueError, KeyError):
+            print('bad_json morceau', key[:12], file=sys.stderr)
+            continue
+        try:
+            dt = float(open(os.path.join(args.ingest, key + '.dt')).read().strip())
+        except (OSError, ValueError):
+            dt = -1.0
+        with open(path + '.tmp', 'w', encoding='utf-8') as fh:
+            json.dump({'backend': tag, 'chunk_chars': len(text), 'latency_s': round(dt, 3), 'facts': facts}, fh, ensure_ascii=False)
+        os.replace(path + '.tmp', path)
+        n += 1
+    print(json.dumps({'backend': tag, 'chunks_ingested': n}))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--units', required=True)
@@ -109,6 +148,8 @@ def main():
     ap.add_argument('--i-approve-pcc', action='store_true')
     ap.add_argument('--provider-url')
     ap.add_argument('--provider-model', default='morph-dsv41flash-1017')
+    ap.add_argument('--dump', help='écrit les morceaux non encore en cache dans ce dossier (KEY.txt + instructions.txt) et sort')
+    ap.add_argument('--ingest', help='lit les réponses KEY.out (+ KEY.dt) de ce dossier et les range dans le cache')
     ap.add_argument('--provider-header-env', help="variable d'environnement contenant 'Authorization: Bearer ...' (jamais en argument)")
     args = ap.parse_args()
     if args.backend == 'pcc' and not args.i_approve_pcc:
@@ -118,6 +159,8 @@ def main():
     units = json.load(open(args.units, encoding='utf-8'))
     os.makedirs(args.cache, exist_ok=True)
     tag = args.backend if args.backend != 'provider' else 'provider-' + args.provider_model
+    if args.dump or args.ingest:
+        return dump_or_ingest(args, units, tag)
     done = errors = 0
     for text in chunks(units, args.chunk_tokens):
         key = hashlib.sha256((tag + '\0' + INSTRUCTIONS + '\0' + text).encode()).hexdigest()
