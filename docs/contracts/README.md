@@ -17,6 +17,7 @@ réelles ou simulées avec preuve), **partiel** (une partie livrée, le reste tr
 | [CACHE-POLICY](CACHE-POLICY.md) | Cache de préfixe, plafonds retirés, réserve fournisseur | Référence courante |
 | [INSTALLATION-CONTRACT](INSTALLATION-CONTRACT.md) | Installation/maintenance autonome `inspect/plan/apply/verify/remove` | Livré composants Reprise ; D3/D4 restants |
 | [PROJECT-REGISTRY-CONTRACT](PROJECT-REGISTRY-CONTRACT.md) | Registre projets (UUID ↔ workspaces) | Livré |
+| [HANDOFF-CHECKPOINT-CONTRACT](HANDOFF-CHECKPOINT-CONTRACT.md) | Checkpoint de compaction et de passage : tours opérateur verbatim, registre d'identifiants, reçus, fusion idempotente, budget (#335) | Partiel : bibliothèque (lot 1) livrée (dev) ; outil MCP et pseudo-modèle à venir |
 | [VERIFY-CONTRACT](VERIFY-CONTRACT.md) | `reprise_verify` : tests déclarés exécutés par Reprise, sandbox-exec, cache, verdict compact (#327) | Livré (dev) |
 | [ORCHESTRATOR-MEMORY-CONTRACT](ORCHESTRATOR-MEMORY-CONTRACT.md) | Mémoire et checkpoints orchestrateur, scoping par work | Livré (scoping récent) ; migration en cours |
 | [CODEX-EXECUTION-CONTRACT](CODEX-EXECUTION-CONTRACT.md) | Mode implementation Codex (grant par projet) | Livré (canal) ; validation réelle restante |

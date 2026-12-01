@@ -2,6 +2,18 @@
 
 Historique des versions, consolidé depuis les notes de release et les notes produit datées (détails complets dans l'historique Git, commits et balises).
 
+## Non publié (dev) — checkpoint de compaction et de passage, lot 1 (#335)
+
+- **Bibliothèque `reprise/handoff_checkpoint.py`** : stdlib seulement, déterministe, sans réseau ni modèle.
+  - `build`, `parse` et `merge` produisent un bloc balisé `<reprise-checkpoint v=1>` qui contient : les tours de l'opérateur verbatim, en entrées à longueur préfixée ; le registre des identifiants par regex (SHAs, `request_key`, verdicts, issues, branches, chemins) ; les reçus `mcp__reprise_*` bornés ; `<assistant-facts>`, vide jusqu'au lot 4 ; `<open-items>`, dérivé des statuts non terminaux.
+  - Les secrets sont masqués avant tout traitement. Les motifs sont en parité testée avec `reprise_issue_save` et `reprise_verify`.
+- **Fusion.** Elle est idempotente (`merge(x, []) == x`), sans doublon, avec un ordre stable par `seq`. Un checkpoint réinjecté par DSH en tête de plage est reconnu et fusionné, jamais imbriqué.
+- **Budget `max_chars`.** Sont réduits, dans l'ordre : les plus anciens tours non protégés, puis le texte des reçus, puis ces tours eux-mêmes. Interdits, décisions, corrections et identifiants ne sont jamais réduits. `<truncated>` compte ce qui a été retiré ; `over_budget=1` signale que le contenu protégé dépasse seul le budget.
+- **Banc #328 rejoué hors dépôt.**
+  - `build` : 82/84 en rappel, 824/824 identifiants protégés, 0 inversion.
+  - 3 compactions successives : même score, sortie identique à `build` en une fois.
+- Contrat : [HANDOFF-CHECKPOINT-CONTRACT](docs/contracts/HANDOFF-CHECKPOINT-CONTRACT.md).
+
 ## Non publié (dev) — Private Cloud Compute autorisé (#324, décision du 01/12)
 
 - **PCC considéré comme sûr. Préférence d'autonomie : le modèle local reste le défaut, PCC sert quand la tâche le justifie.**
