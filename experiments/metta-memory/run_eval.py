@@ -23,9 +23,9 @@ from recall_grid import score  # noqa: E402
 SEM = ('interdit', 'decision', 'consigne', 'correction', 'question_ouverte', 'incertain', 'fait')
 
 
-def afm_global_facts(units, cache_dir, scope):
+def afm_global_facts(units, cache_dir, scope, tag='system'):
     facts, lat, n, missing = [], [], 0, 0
-    for key, text, last_seq in X.chunk_records(units, 2200):
+    for key, text, last_seq in X.chunk_records(units, 2200, tag):
         n += 1
         p = os.path.join(cache_dir, key + '.json')
         if not os.path.exists(p):
@@ -104,6 +104,20 @@ def main():
         norm = lambda v: json.dumps({k: sorted(x) if isinstance(x, set) else {str(a): b for a, b in x.items()}
                                      for k, x in v.items()}, sort_keys=True)
         res['parity_a'] = norm(verdicts['reference']) == norm(verdicts['metta'])
+        # bras (b) : AFM PCC, extraction globale (cache rempli par run_extract_pcc.zsh), mêmes règles que (a)
+        pcc_dir = os.path.join(args.corpus, 'cache', 'pcc', sid)
+        if os.path.isdir(pcc_dir):
+            pfacts, pstats = afm_global_facts(units, pcc_dir, sid, 'pcc')
+            res['extract_b'] = pstats
+            res['n_facts_b'] = len(pfacts)
+            ctxs['pcc_statements'] = '\n'.join(f['statement'] for f in pfacts)
+            pv = {}
+            for name, eng in engines.items():
+                v, text, dt = compact(eng, pfacts, sid, ledger_lines)
+                pv[name] = v
+                ctxs['b+' + name] = text
+            res['parity_b'] = norm(pv['reference']) == norm(pv['metta'])
+            res['rules_b'] = {k: len(x) for k, x in pv['reference'].items()}
         res['rules_a'] = {k: len(x) for k, x in verdicts['reference'].items()}
         if args.micro:
             import microq as M

@@ -11,6 +11,7 @@ Date : 30/11/2026. Base : `dev` d5e1490, branche `claude/328-metta-compaction-sp
    - Le checkpoint utile combine donc les tours de l'opérateur verbatim, le registre et des faits côté assistant.
 3. **MeTTa n'apporte aucun gain mesurable.** À règles identiques, MeTTa et la référence SQL ou Python rendent exactement les mêmes verdicts : 0 divergence sur 5 sessions × 2 bras et sur 5 cas de dérive. Le bras où « MeTTa pilote l'AFM » (e) fait le même nombre d'appels et obtient le même score que la boucle Python (f), soit 80 %. MeTTa ajoute 28 à 180 ms par session contre ≤ 2 ms pour la référence. hyperon 0.2.9 a provoqué une panique Rust non rattrapable sur une session réelle.
 4. **Recommandation : ne pas intégrer MeTTa.** Pour DSH, construire un checkpoint de passage déterministe : tours de l'opérateur verbatim, registre verbatim et dernier checkpoint natif. Il faut y ajouter un bloc de faits côté assistant, encore à concevoir. L'AFM n'y sert éventuellement qu'à classer les tours, jamais à reformuler.
+5. **PCC (mesuré ensuite, lancé par l'opérateur depuis Terminal).** L'extraction globale par PCC atteint 78/84 (93 %), 36/38 interdits ou décisions et 8/15 sur le jeu côté assistant, contre 41/84 et 5/15 pour l'AFM local. Le résultat est identique avec les règles en SQL ou en MeTTa. PCC n'est utilisable qu'avec l'accord de l'opérateur et depuis Terminal (#324), jamais depuis un démon.
 
 ## Étape 0 — Ce que fait DSH aujourd'hui (DSH 0.2.2-rc.5, lu en lecture seule)
 
@@ -95,6 +96,10 @@ Le protocole a été préenregistré avant toute lecture de contenu (SHA-256 du 
 | **Opérateur verbatim + registre (sans modèle)** | **82/84 (98 %)** | **36/38** | 67/69 | 100 % | 0 | 3 985 |
 | (a) énoncés AFM globaux, bruts | 41/84 (49 %) | 20/38 | 35/69 | 25 % | 0 | 3 477 |
 | (a) + règles, référence SQL | 41/84 (49 %) | 13/38 | 27/69 | 100 % | 0 | 3 725 |
+| (b) énoncés PCC globaux, bruts | 78/84 (93 %) | 36/38 | 65/69 | 46 % | 0 | 6 944 |
+| (b) + règles, référence SQL | 76/84 (90 %) | 34/38 | 61/69 | 100 % | 0 | 6 928 |
+| (b) + règles, MeTTa | 76/84 (90 %) | 34/38 | 61/69 | 100 % | 0 | 6 928 |
+| Opérateur verbatim + registre + énoncés PCC | 84/84 (100 %) | 38/38 | 69/69 | 100 % | 0 | 10 984 |
 | (a) + règles, MeTTa | 41/84 (49 %) | 13/38 | 27/69 | 100 % | 0 | 3 725 |
 | (e) MeTTa pilote l'AFM (micro-questions) | 67/84 (80 %) | 30/38 | 52/69 | 100 % | 0 | 2 871 |
 | (f) Python, mêmes micro-questions | 67/84 (80 %) | 30/38 | 52/69 | 100 % | 0 | 2 871 |
@@ -110,6 +115,9 @@ L'égalité (e) = (f) est **structurelle, pas une égalité empirique**. Le seul
 | Opérateur verbatim + registre | 0/15 |
 | (a) énoncés AFM globaux | 5/15 |
 | (a) + règles (référence = MeTTa) | 3/15 |
+| (b) énoncés PCC globaux | 8/15 |
+| (b) + règles (référence = MeTTa) | 5/15 |
+| Opérateur verbatim + registre + énoncés PCC | 8/15 |
 | (e) = (f) micro-questions | 0/15 |
 | Registre seul | 0/15 |
 
@@ -125,17 +133,23 @@ Ce second jeu ne porte pas sur les identifiants : les questions d'incertitude ex
 |---|---|---|---|---|
 | (a) AFM `system`, extraction globale | 35/69 (51 %) | 20/38 | 134 morceaux, 11 en échec (timeout de 300 s ou `fm` code 1) ; médiane 12,5 s par morceau, 196 à 619 s par session | morceaux de 2 200 tokens heuristiques (environ 2 800 tokens AFM), plus le schéma et la sortie. La fenêtre de l'AFM n'a **pas été mesurée**. Les 11 échecs pourraient être des débordements (cause non vérifiée), ce qui biaiserait (a) vers le bas. |
 | (e)/(f) AFM `system`, micro-questions (classement d'un tour, énoncé verbatim) | 52/69 (75 %) | 30/38 | 343 appels au total, 51 à 83 par session ; environ 1,1 s par appel, 55 à 94 s par session | un tour d'opérateur, ≤ 1 200 caractères |
-| (b) AFM `pcc` | non mesuré | — | — | script `run_extract_pcc.sh pcc … --i-approve-pcc` (Terminal.app, arrêt sur quota épuisé, reprise par cache) |
+| (b) AFM `pcc` (Private Cloud Compute), extraction globale | **65/69 (94 %)** | 36/38 | 133 morceaux traités sur 134 ; 1 refus des garde-fous (« The model's safety guardrails were triggered »), soit 0,7 % ; médiane 5,0 s par morceau, 68 à 229 s par session | le même découpage que (a), pour comparer à l'identique. La fenêtre plus large de PCC n'a pas été exploitée. Lancé par l'opérateur depuis Terminal.app avec `run_extract_pcc.zsh`. |
 | (c) Morph Flash | non mesuré | — | — | même script, mode `morph` ; jeton lu dans `MORPH_AUTH_HEADER`, `--i-approve-remote` exigé |
 
 Ce qui n'a pas été exécuté :
-- le script de (b) et (c) n'a été lancé dans aucun des deux modes ;
+- le mode `morph` du script n'a pas été lancé ;
 - la détection de quota épuisé (regex sur `fm quota-usage`) n'a pas été vérifiée sur une sortie réelle.
 
-Pourquoi (b) et (c) ne sont pas mesurés :
-- `fm models` indique « Private Cloud Compute is not available in this context ».
+Pourquoi (c) n'est pas mesuré :
 - Aucun point d'accès Morph local n'est configuré sans secret. Rien n'a été envoyé.
 
+(b) a été mesuré après coup : l'opérateur l'a lancé lui-même depuis Terminal.app.
+
+**Contrainte PCC (#324).**
+- L'usage n'est permis qu'avec l'accord explicite de l'opérateur, et uniquement depuis Terminal.
+- `fm` refuse PCC lorsqu'il est lancé depuis Python avec des sorties en tube : « Private Cloud Compute is not available in this context. Please use the Terminal app. » L'opérateur l'a observé, et la chaîne figure dans le binaire `/usr/bin/fm`.
+- Un démon launchd, sans terminal attaché, serait donc refusé de la même manière. C'est une déduction : **non vérifié sous launchd**.
+- PCC ne peut donc pas servir au checkpoint de passage automatique d'un démon Reprise.
 Argument pour (c) : les transcriptions DSH sont déjà passées par ce fournisseur, donc il n'y a pas d'exposition nouvelle. L'envoi reste néanmoins soumis à un accord explicite.
 
 Ce qui fait la différence n'est pas MeTTa :
@@ -224,6 +238,12 @@ Ces cas testent les règles, pas le moteur.
    La nouvelle session le reçoit en premier message.
 3. **AFM en option**, seulement en micro-questions de classement : il ne reformule pas et ne tranche jamais. Il sert à ordonner ou couper les tours de l'opérateur quand le budget déborde.
 4. **En cours de session (plus tard)** : un plugin cordis qui surcharge `summarize()` pour ajouter ce bloc verbatim au résumé LLM natif. À proposer seulement après mesure sur des sessions plus longues.
+5. **Si PCC extrait mieux.** C'est le cas : 93 % contre 49 % pour l'AFM local, 8/15 contre 5/15 côté assistant, et 2,5 fois plus rapide par morceau.
+   - Le contenu du checkpoint ne change pas : tours de l'opérateur verbatim et registre restent le socle, car ce sont les seuls à 100 % sans modèle.
+   - PCC peut alimenter le bloc côté assistant, à la demande de l'opérateur, au moment du relais lancé depuis Terminal. Il ne peut pas tourner en démon : #324, et le refus de `fm` hors terminal.
+   - Toute sortie PCC reste une reformulation : identifiants et verdicts passent toujours par le registre verbatim. Avec les seuls énoncés PCC, 46 % des identifiants protégés sont gardés.
+   - Le gain vient du modèle et non du moteur : (b) + règles donne le même résultat en SQL et en MeTTa (parité 5/5). Les règles retirent même 2 réponses en élaguant des faits de l'assistant (78 → 76).
+   - Le bloc côté assistant reste insuffisant : 8/15 au mieux.
 
 ## Reproduire (corpus hors dépôt)
 
@@ -235,3 +255,7 @@ Ces cas testent les règles, pas le moteur.
     VENV/bin/python -I -B score_heldout.py CORPUS CORPUS/heldout.json
     VENV/bin/python -I -B run_drift.py          # cas de dérive synthétiques, parité des deux moteurs
     VENV/bin/python -I -B test_pilot_parity.py  # parité (e)/(f) avec AFM simulé
+
+## Décision de l'opérateur du 01/12/2026
+
+PCC est autorisé sans intervention humaine (#324), ce qui lève la condition « accord explicite » posée plus haut. Le drapeau `--i-approve-pcc` reste dans les scripts du spike, uniquement comme trace. La limite technique demeure : `fm` n'accepte PCC que depuis le contexte Terminal, et son acceptation par un démon launchd ou par l'app Reprise n'est pas vérifiée.
