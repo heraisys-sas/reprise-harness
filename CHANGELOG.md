@@ -4,6 +4,7 @@ Historique des versions, consolidé depuis les notes de release et les notes pro
 
 ## Non publié (dev) — Private Cloud Compute autorisé (#324, décision du 01/12)
 
+- **PCC considéré comme sûr. Préférence d'autonomie : le modèle local reste le défaut, PCC sert quand la tâche le justifie.**
 - **PCC autorisé sans intervention humaine**, y compris pour la mémoire privée et les transcriptions. Cette décision de l'opérateur annule la restriction du 30/11. Aucun autre traitement distant n'est admis pour la mémoire privée.
 - **Limite technique inchangée** : `fm` refuse PCC hors du contexte Terminal. L'usage depuis un démon ou depuis l'application reste à démontrer (voir PREREQUISITES).
 

@@ -39,7 +39,7 @@ sh reprise/relaunch
 
 | Prérequis | Pourquoi | Activer / installer | Vérification | Si absent |
 | --- | --- | --- | --- | --- |
-| PCC (`fm --model pcc`) | Modèle distant Apple | Terminal uniquement | `fm available --model pcc` | Refusé hors Terminal ; non retenu pour une app hors App Store. Ne jamais remplacer `system` par `pcc` en repli ([PROVIDERS](../../tools/eval/local-routing-eval/PROVIDERS.md)) |
+| PCC (`fm --model pcc`) | Modèle distant Apple | Terminal uniquement | `fm available --model pcc` | Refusé hors Terminal ; non retenu pour une app hors App Store. Sûr (décision du 01/12) ; `system` reste le défaut par préférence d'autonomie, `pcc` est admis quand la tâche le justifie ([PROVIDERS](../../tools/eval/local-routing-eval/PROVIDERS.md)) |
 | Raccourcis (`shortcuts`, action « Use Model ») | Piste d'appel du modèle via Raccourcis | — | `shortcuts list` | **Prévu**, aucun code |
 | `appintentsmetadataprocessor` (Xcode) | Sonde App Intents/Siri ([APPLE-SIRI-PROBE](../integrations/apple/APPLE-SIRI-PROBE.md)), futur #144/#314 | Inclus dans Xcode | `xcrun --find appintentsmetadataprocessor` | Sonde impossible ; Reprise inchangé |
 | Permissions TCC micro et reconnaissance vocale | Entrée vocale | Demandées par macOS au premier usage | Réglages → Confidentialité | **Prévu**, non livré |
