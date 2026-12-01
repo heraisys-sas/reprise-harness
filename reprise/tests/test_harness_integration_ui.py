@@ -31,7 +31,10 @@ class HarnessIntegrationUITests(unittest.TestCase):
                           'integrationOutputResumeProject',
                           'integrationAgentRole', 'selectedProjectID'):
             self.assertIn('.onChange(of: app.' + selection + ')', source)
-        self.assertIn('!app.integrationAcknowledged || !app.harnessPlanReady', source)
+        # #336 : l'accord est donné par la confirmation du bouton unique, jamais par un interrupteur.
+        self.assertIn('disabled: !app.harnessPlanReady', source)
+        self.assertIn('app.integrationAcknowledged = true\n                        app.applyIntegration()', source)
+        self.assertNotIn('isOn: $app.integrationAcknowledged', source)
         self.assertIn('path("Projet du plan"', source)
         self.assertIn('path("Dossier de configuration"', source)
         self.assertIn('Plan durable retrouvé après interruption', source)

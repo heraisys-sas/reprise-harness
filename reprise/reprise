@@ -65,6 +65,17 @@ if len(sys.argv) > 1 and sys.argv[1] == 'vault-authorize':
         sys.exit(1)
     sys.exit(0)
 
+if len(sys.argv) > 1 and sys.argv[1] in ('doc-provenance', 'doc-provenance-decide'):
+    # #336 : audit de provenance des .md et arbitrages de l'opérateur (rang 1, #335).
+    # Lecture seule du dépôt ; seul le registre d'arbitrages (état Reprise, 0600) est écrit.
+    import doc_provenance
+    from app_paths import state_directory
+    try:
+        provenance_state = state_directory(Path(__file__).resolve().parent)
+    except RuntimeError:
+        provenance_state = None
+    sys.exit(doc_provenance.main(Path(__file__).resolve().parent, provenance_state, sys.argv[1:]))
+
 if len(sys.argv) > 1 and sys.argv[1] == 'verify':
     # #327 : voie opérateur de reprise_verify (submit + wait), même service que l'outil MCP.
     import reprise_verify

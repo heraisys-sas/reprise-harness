@@ -145,6 +145,18 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var snapshot: [String: Any] = [:]
     @Published var navigationNote = ""
     @Published var page = "overview"
+    // #336 : tableau « À trancher » (audit de provenance des .md).
+    @Published var provenance: [String: Any] = [:]
+    @Published var provenanceBusy = false
+    @Published var provenanceLoaded = false
+    @Published var provenanceDecision: [String: Any]? = nil
+    // #336 : le Pilote Apple quitte la barre latérale tant que « Expérimental » est coupé (défaut).
+    @Published var experimentalPilot = UserDefaults.standard.bool(forKey: StartupPreferences.experimentalPilotKey) {
+        didSet {
+            UserDefaults.standard.set(experimentalPilot, forKey: StartupPreferences.experimentalPilotKey)
+            if !experimentalPilot && page == "apple-pilot" { page = "overview" }
+        }
+    }
     @Published var searchSheet = false
     @Published var sessionFilter = "Récentes"
     @Published var resumeFilter = "À examiner"
@@ -317,7 +329,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
         process.standardOutput = pipe; process.standardError = FileHandle.nullDevice
         do {
             try process.run()
-            DispatchQueue.global().asyncAfter(deadline: .now() + (args.first == "vault-authorize" ? 100 : (["analyze", "search", "shared-mode", "rechatgpt-launch", "codex-threads"].contains(args.first ?? "") ? 45 : 15))) { if process.isRunning { process.terminate() } }
+            DispatchQueue.global().asyncAfter(deadline: .now() + (args.first == "vault-authorize" ? 100 : (["analyze", "search", "shared-mode", "rechatgpt-launch", "codex-threads", "doc-provenance", "doc-provenance-decide"].contains(args.first ?? "") ? 45 : 15))) { if process.isRunning { process.terminate() } }
             let data = pipe.fileHandleForReading.readDataToEndOfFile(); process.waitUntilExit()
             guard process.terminationStatus == 0 else { return nil }
             return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]

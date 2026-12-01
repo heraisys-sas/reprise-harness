@@ -233,14 +233,20 @@ struct ApplePilotView: View {
                 recallSection("Travail courant", facts: pilot.recallWorkFacts, next: pilot.recallWorkNext, project: false)
                 Text(pilot.recallSearchStatus).font(.caption)
                 if !pilot.recallFactDetail.isEmpty { Text(recallFactText(pilot.recallFactDetail)).textSelection(.enabled) }
-                Button("Prévisualiser les copies sélectionnées (8 faits, 12 Kio maximum)") { pilot.previewScopedRecall() }
+                Button("Aperçu") { pilot.previewScopedRecall() }.help("8 faits et 12 Kio au maximum")
                     .disabled(!pilot.preparationCanEdit || pilot.scopedRecallSelected.count > 8)
                 if let facts = pilot.recallPreview["facts"] as? [[String: Any]] {
                     if facts.isEmpty { Text("Aucun souvenir sélectionné : confirmer remplace la sélection précédente par une copie vide.").font(.caption) }
                     ForEach(facts, id: \.selfID) { fact in Text(recallFactText(fact)).textSelection(.enabled) }
                     Text("Ces assertions datées seront copiées dans cette analyse. Leur modification ou suppression en mémoire n’efface pas la copie approuvée ni ses reçus. Une source peut encore changer entre le dernier contrôle et l’enregistrement ; aucune fraîcheur atomique n’est garantie.").font(.caption)
-                    Toggle("J’approuve ces copies historiques pour cette analyse uniquement", isOn: $pilot.recallAcknowledged)
-                    Button("Joindre les copies approuvées") { pilot.attachScopedRecall() }.disabled(!pilot.canAttachScopedRecall)
+                    ConfirmApply(title: facts.count <= 1 ? "Joindre \(facts.count) copie" : "Joindre \(facts.count) copies",
+                                 heading: "Joindre ces copies à cette analyse ?",
+                                 detail: facts.map(recallFactText).joined(separator: "\n\n"),
+                                 note: "Pour cette analyse uniquement.", confirmLabel: "Joindre",
+                                 disabled: !pilot.canConfirmScopedRecall) {
+                        pilot.recallAcknowledged = true
+                        pilot.attachScopedRecall()
+                    }
                 }
                 if !pilot.attachedRecallFacts.isEmpty {
                     DisclosureGroup("Copies déjà jointes à cette analyse") {
@@ -272,10 +278,9 @@ struct ApplePilotView: View {
                         } else { Text("Historique sans identité d’opération sélectionnable") }
                     }
                 }.disabled(!pilot.canSelect)
-                Button("Ouvrir (sélectionne aussi le travail associé)") { pilot.openExistingOperation() }
+                Button("Ouvrir") { pilot.openExistingOperation() }.help("Sélectionne aussi le travail associé")
                     .disabled(!pilot.canOpenExistingOperation)
                 Text(pilot.operationBrowserStatus).font(.caption)
-                Text("Travail non lié : aucune association inventée. Association incohérente : ouverture refusée. Une intention incertaine doit d’abord être récupérée.").font(.caption)
             }
         }
     }

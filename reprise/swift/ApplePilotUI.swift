@@ -7,6 +7,8 @@ import Darwin
 enum StartupPreferences {
     static let versionKey = "StartupActivationVersion"
     static let pilotEnabledKey = "ApplePilotEnabled"
+    /// #336 : interrupteur « Expérimental » ; absent = coupé, le Pilote Apple est masqué.
+    static let experimentalPilotKey = "ExperimentalApplePilot"
     static let schedulerStartupKey = "SchedulerServiceStartup"
     static let quickApplyStartupKey = "QuickApplyDaemonStartup"
     static func migrate(_ defaults: UserDefaults) {
@@ -613,6 +615,14 @@ final class ApplePilotUI: ObservableObject {
         guard scopedRecallSelected.count <= 8 else { return }
         clearRecallPreview()
         scopedRecallRequest("job_memory_preview_v2", extra: ["fact_refs": scopedRecallSelected.sorted().map { $0.payload }])
+    }
+    /// #336 : conditions de « Joindre » hors accord, donné par la confirmation.
+    var canConfirmScopedRecall: Bool {
+        preparationCanEdit && isAnalysis && !recallPreview.isEmpty
+            && recallPreviewSHA256.count == 64 && recallPreview["project_id"] as? String == projectID
+            && recallPreview["work_id"] as? String == workID
+            && scopedPreviewRevision == preparationJob["revision"] as? Int
+            && recallPreview["schema"] as? String == "reprise-memory-selection-v2"
     }
     var canAttachScopedRecall: Bool {
         canAttachRecall && scopedPreviewRevision == preparationJob["revision"] as? Int

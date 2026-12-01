@@ -926,8 +926,6 @@ struct Integrations: View {
                     Text(app.projectMessage).font(.caption).textSelection(.enabled)
                     Text("Le dossier choisi peut être synchronisé avec iCloud. Rendez-le disponible localement avant de créer le projet ou d’associer un workspace. Cette interface ne vérifie pas son état iCloud.")
                         .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                    Text("Cette identité commune organise les associations de workspaces ; les registres de délégation restent actuellement indexés par chemin. Elle ne partage pas encore les demandes ni les résultats entre workspaces.")
-                        .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                 }.padding(6)
             }
             GroupBox("Clones d’app") {
@@ -959,7 +957,7 @@ struct Integrations: View {
                                      applyPending: app.cloneActionBusy == "apply",
                                      onApply: { requestCloneApply(app.appClones[index]) })
                         }
-                        Text("Auto-update du clone désactivé par contrat ; l’originale /Applications reste pristine et se met à jour normalement.")
+                        Text("Le clone ne se met pas à jour. L’original reste intact.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     if let at = app.cloneResultAt {
@@ -974,7 +972,7 @@ struct Integrations: View {
                     }
                     Button("Annuler", role: .cancel) {}
                 } message: {
-                    Text("Le clone est recréé depuis l’original : identité du bundle modifiée (bundle_id, nom affiché), signature ad hoc, auto-update coupé, version gelée dans le manifeste. Si le clone est en cours d’exécution, l’opération est refusée. L’original /Applications reste pristine.")
+                    Text("Le clone est recréé depuis l’original. Il ne se met pas à jour. L’original reste intact. Un clone ouvert bloque l’opération.")
                 }
             }.onAppear { app.loadAppClones() }
             SettingsCard(title: "Profil Harness",
@@ -1003,8 +1001,9 @@ struct Integrations: View {
                          status: "Outils d’action exposés",
                          ok: true) {
                 SettingsHint(
-                    text: "Le profil expose l’observation et les trois outils d’action dans le même bloc géré.",
-                    detail: "Concrètement : cette carte décrit le bloc de configuration géré que Reprise écrit dans le profil Harness choisi. Il expose l’observation (reprise_backends, reprise_requests, reprise_quotas, approval_list, wait_result) et trois outils d’action : reprise_delegate (confier une expertise, une revue ou un lot borné à un moteur local, Codex par défaut, Claude Code s’il est configuré), reprise_followup (poursuivre la session ouverte par une délégation) et reprise_reconcile (rattacher une demande à son tour natif et récupérer un résultat tardif). L’installation copie aussi la documentation de délégation dans la compétence reprise-delegation de votre dossier Harness. Après application, rechargez le profil dans Harness pour que les outils soient visibles.")
+                    text: "Outils donnés à Harness : 3 actions, 5 lectures, 2 contrôles.",
+                    detail: "Lectures : reprise_backends, reprise_requests, reprise_quotas, approval_list, wait_result.\nActions : reprise_delegate (confier une tâche), reprise_followup (poursuivre la session), reprise_reconcile (récupérer un résultat tardif).\nContrôles : reprise_verify (tests déclarés du projet), reprise_handoff_checkpoint (checkpoint de passage).\nL’installation copie aussi la compétence reprise-delegation. Rechargez le profil dans Harness après application.",
+                    detailLabel: "Liste")
                 if let verification = app.integrationVerification,
                    verification["status"] as? String == "verified" {
                     let capability = (verification["bridge_capabilities"] as? [String: Any])?["delegation"] as? [String: Any] ?? [:]
@@ -1033,8 +1032,8 @@ struct Integrations: View {
                     detail: "Une reprise poursuit le même chat après une limite de tokens de sortie confirmée. La pause automatique de Reprise reste prioritaire et s’applique d’abord.")
                 Toggle("Forcer un effort de raisonnement bas pour asi1", isOn: $app.integrationAsi1Effort)
                 SettingsHint(
-                    text: "S’applique au profil asi1-orchestrator uniquement.",
-                    detail: "Déclare asi1 comme modèle raisonneur, ajoute les champs de compatibilité et insère le greffon dans le preset asi1-orchestrator pour forcer reasoning_effort=low. La route asi-cloud/asi1 et le preset doivent déjà exister. Le modèle par défaut n’est pas modifié ; rechargez le profil Harness pour charger une nouvelle version du greffon.")
+                    text: "Raisonnement bas pour asi1. Rechargez le profil.",
+                    detail: "Profil asi1-orchestrator uniquement. Déclare asi1 comme modèle raisonneur, ajoute les champs de compatibilité et insère le greffon dans le preset asi1-orchestrator pour forcer reasoning_effort=low. La route asi-cloud/asi1 et le preset doivent déjà exister. Le modèle par défaut n’est pas modifié ; rechargez le profil Harness pour charger une nouvelle version du greffon.")
                 HStack(spacing: 10) {
                     Text("Rôle de l’agent").font(.callout)
                     Picker("Rôle de l’agent", selection: $app.integrationAgentRole) {
@@ -1091,9 +1090,11 @@ struct Integrations: View {
                     path("Release cible", target)
                     path("Identité de la release", URL(fileURLWithPath: target).lastPathComponent)
                     SettingsHint(text: "Vérifiez les entrées et chemins avant application.", detail: planDetail(plan), detailLabel: "Plan exact")
-                    Toggle("J’ai vérifié les entrées et leurs changements", isOn: $app.codexIntegrationAcknowledged)
-                    Button("Appliquer le plan") { app.applyCodexIntegration() }
-                        .disabled(!app.codexIntegrationAcknowledged)
+                    ConfirmApply(title: ConfirmApply.changesTitle(plan), heading: "Appliquer ce plan à Codex ?",
+                                 detail: planDetail(plan)) {
+                        app.codexIntegrationAcknowledged = true
+                        app.applyCodexIntegration()
+                    }
                 }
                 if let operationStatus = app.codexIntegrationResult["operation_status"] as? String {
                     let proof = operationStatus == "recorded" ? "Reçu de l’opération enregistré." : "Opération indéterminée : écriture non attribuée."
@@ -1120,9 +1121,11 @@ struct Integrations: View {
                 if let plan = app.metaaiIntegrationPlan {
                     SettingsHint(text: plan["feasible"] as? Bool == true ? "Un plan de redéploiement est prêt ; il attend votre accord." : "Plan bloqué — lisez le message avant de replanifier.",
                                  detail: planDetail(plan), detailLabel: "Plan exact")
-                    Toggle("J'ai vérifié le plan et quitté Meta AI", isOn: $app.metaaiIntegrationAcknowledged)
-                    Button("Appliquer le redéploiement") { app.applyMetaaiIntegration() }
-                        .disabled(!app.metaaiIntegrationAcknowledged)
+                    ConfirmApply(title: ConfirmApply.changesTitle(plan), heading: "Redéployer la copie ReMetaAI ?",
+                                 detail: planDetail(plan), note: "Quittez Meta AI avant d’appliquer.") {
+                        app.metaaiIntegrationAcknowledged = true
+                        app.applyMetaaiIntegration()
+                    }
                 }
                 if !app.metaaiIntegrationResult.isEmpty {
                     SettingsHint(text: app.metaaiIntegrationResult["message"] as? String ?? "Résultat local.",
@@ -1156,8 +1159,11 @@ struct Integrations: View {
                     if plan["action"] as? String == "remove" {
                         Text("Aperçu : l’entrée gérée sera retirée.").font(.caption)
                     }
-                    Toggle("J’ai vérifié le projet et les changements du connecteur", isOn: $app.claudeIntegrationAcknowledged)
-                    Button("Appliquer le plan") { app.applyClaudeIntegration() }.disabled(!app.claudeIntegrationAcknowledged)
+                    ConfirmApply(title: ConfirmApply.changesTitle(plan), heading: "Appliquer ce plan au connecteur Claude ?",
+                                 detail: planDetail(plan), note: "Projet : " + app.claudeIntegrationProject) {
+                        app.claudeIntegrationAcknowledged = true
+                        app.applyClaudeIntegration()
+                    }
                 }
                 if app.claudeIntegrationResult["status"] as? String == "completed" {
                     let changed = app.claudeIntegrationResult["changed"] as? Bool == true
@@ -1238,7 +1244,7 @@ struct Integrations: View {
                     if app.claudeInboxResult["acknowledged"] as? Bool == true {
                         SettingsHint(text: "Ce résultat a été acquitté.")
                     } else {
-                        Button("Acquitter après consultation") { app.acknowledgeClaudeInboxResult() }
+                        Button("Marquer comme lu") { app.acknowledgeClaudeInboxResult() }
                             .disabled(app.setupBusy)
                     }
                 }
@@ -1310,15 +1316,18 @@ struct Integrations: View {
                                      detail: planDetail(release) + "\n\n" + planDetail(state), detailLabel: "Détail technique")
                     }
                     Text("Empreinte du plan : " + (plan["fingerprint"] as? String ?? "indisponible")).font(.caption)
-                    Toggle("J’autorise les modifications de ce plan sur le profil affiché.", isOn: $app.integrationAcknowledged)
-                    Button("Appliquer ce plan") { app.applyIntegration() }.disabled(!app.integrationAcknowledged || !app.harnessPlanReady)
+                    ConfirmApply(title: ConfirmApply.changesTitle(plan), heading: "Appliquer ce plan au profil " + (plan["profile"] as? String ?? app.integrationProfile) + " ?",
+                                 detail: planDetail((plan["changes"] as? [[String: Any]] ?? [])), disabled: !app.harnessPlanReady) {
+                        app.integrationAcknowledged = true
+                        app.applyIntegration()
+                    }
                 }
                 if let result = app.integrationResult {
                     if let backup = result["backup"] as? String { path("Sauvegarde", backup) }
                     ForEach(result["backups"] as? [String] ?? [], id: \.self) { path("Sauvegarde", $0) }
                 }
                 Divider()
-                Button("Vérifier la configuration sans inférence") { app.verifyIntegration() }.disabled(!hasProfile)
+                Button("Vérifier la configuration") { app.verifyIntegration() }.disabled(!hasProfile)
                 if let verification = app.integrationVerification {
                     let levels = verification["levels"] as? [String: Any] ?? [:]
                     SettingsHint(

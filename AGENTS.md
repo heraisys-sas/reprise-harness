@@ -58,6 +58,10 @@ Tous les agents partagent le compte GitHub `heraisys-sas` : l'assigné ne distin
 - Procédure par défaut d'une demande technique : cadrage (baseline, fichiers, critères) → plan délégué en lecture seule → accord consigné → implémentation par le bon canal → tests et traçabilité dans l'issue ou le commit, jamais seulement dans la conversation.
 - ASI1 coordonne et délègue l'analyse, la conception, les conflits de code et les intégrations ambiguës.
 
+## Source des règles
+- Toute règle ajoutée à un `.md` doit porter sa source : `(décision opérateur JJ/MM, #issue)` ou `(choix d'agent, à valider)` (#335 lot 6, https://github.com/heraisys-sas/reprise-harness/issues/335#issuecomment-7312854605).
+- `reprise doc-provenance` liste les énoncés normatifs sans source ; l'opérateur les tranche dans Reprise (« À trancher »).
+
 ## Points de vigilance
 - Ne pas supposer un résultat de test non exécuté ; annoncer précisément les contrôles. Conserver le vrai code de sortie (`pipefail`, pas de `tail`/`grep` qui masque un échec).
 - Distinguer ce qui est **corrigé** de ce qui est **à confirmer en conditions réelles** (hors sandbox).
