@@ -19,6 +19,19 @@ Fonctions pures, stdlib seulement :
 | `merge(previous_text, new_events, *, max_chars=None, receipt_chars=600) -> str` | Fusion idempotente : `merge(x, []) == x` |
 | `redact(text)`, `extract_identifiers(text)`, `is_protected(text)`, `find_checkpoints(text)`, `render(state)` | Briques exposées pour les lots suivants et les tests |
 
+## Valeur ajoutée
+
+1. **Une compaction fiable.** Sur le banc #328, le checkpoint atteint 98 % de rappel, contre 37 % pour la compaction native de DSH. Les identifiants sont restitués à 100 %, sans perte cumulative.
+2. **Une mémoire de projet longue.** Les checkpoints chaînés d'un projet forment son historique de décisions (lot 6).
+3. **Un passage entre harness sans perte.** Le format est neutre, ce qui permet de poursuivre un travail dans un autre harness du même projet avec les mêmes consignes et identifiants (lots 2 et 5).
+
+## Prévu (lots 1b et 6, voir #335)
+
+- **Provenance par tour** : `operator`, `harness:<nom>` ou `reprise`. Seul `operator` a autorité.
+- **Texte collé** : séparé du texte rédigé. Au-delà d'un seuil, il est remplacé par une référence (empreinte), un squelette structurel et les identifiants, avec le texte intégral récupérable.
+- **Fichiers et images** : référence et empreinte ; la description d'une image est marquée comme non verbatim.
+- **Registre de projet** des checkpoints chaînés.
+
 ## Entrée
 
 Une liste d'événements normalisés `{seq, role, text, tool?, ts?}`, neutre vis-à-vis du harness. `role` vaut `operator`, `assistant`, `tool` ou `receipt` ; `seq` est un entier. Les lecteurs de journaux (lots 2 et 5) produisent ce format.

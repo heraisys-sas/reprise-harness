@@ -47,6 +47,31 @@ flowchart LR
 
 Le chemin dispatch QTi → MCP ne garantit pas une exécution de bout en bout, et une soumission au chat n'est pas une réponse. Seul `submit_result` accepté et enregistré établit le résultat d'une tâche MCP. Work/Cowork est une capacité distincte, dont le lancement réel reste à démontrer. Les détails des garanties et des états incertains figurent dans le [contrat de persistance des délégations](docs/contracts/DELEGATION-PERSISTENCE.md) et le [connecteur Claude Desktop](docs/integrations/claude/CLAUDE-CONNECTOR.md).
 
+## Continuité de projet : compaction fiable, mémoire longue et passage entre harness
+
+Un agent qui compacte sa session, ou qui la relaie à une nouvelle session, perd aujourd'hui l'essentiel de ce qui guide le travail. Sur 5 sessions DeepSeek Harness réelles (#328, 84 questions de rappel), la compaction native n'en restitue que **37 %** (10 interdits ou décisions de l'opérateur sur 38, 12 % des identifiants intacts).
+
+Reprise y substitue un **checkpoint déterministe** (#335, [contrat](docs/contracts/HANDOFF-CHECKPOINT-CONTRACT.md)) :
+- les consignes de l'opérateur, telles qu'écrites ;
+- le registre des identifiants : SHAs, `request_key`, issues, chemins, verdicts ;
+- les reçus et verdicts de Reprise ;
+- un bloc de faits côté assistant, extrait par Apple Foundation Models en local, ou par Private Cloud Compute quand la tâche le justifie.
+
+Rien n'est reformulé par un modèle. Mesure : **98 %** de rappel et 100 % des identifiants, identiques après 3 compactions successives. Avec les faits extraits par Private Cloud Compute, le rappel atteint **100 %**.
+
+Le même checkpoint apporte deux bénéfices au-delà de la fiabilité :
+- **Une mémoire de projet longue.** Les checkpoints successifs d'un projet, chaînés et versionnés par Reprise, forment son historique de décisions, sans perte cumulative : un résumé de résumé finit toujours par oublier, un checkpoint fusionné ne perd rien.
+- **Un passage d'un harness à l'autre sans perte de précision.** Le format est neutre vis-à-vis du harness. Un travail commencé dans DeepSeek Harness peut se poursuivre dans Codex, Claude Code ou AutoClaw (outil MCP `reprise_handoff_checkpoint`), avec les mêmes consignes, les mêmes identifiants et le même historique. Le choix du harness devient une question de coût, de quota ou de compétence, plus de mémoire.
+
+**État au 01/12/2026**
+- Livré : la bibliothèque (lot 1).
+- À venir :
+  - l'outil MCP et le lecteur DSH ;
+  - le pseudo-modèle Chat Completions, pour remplacer le résumeur de DSH sans plugin ;
+  - les faits côté assistant ;
+  - les lecteurs des autres harness ;
+  - le registre de projet.
+
 ## Construire et lancer
 
 Sur macOS 26+ ARM64 avec les outils Swift/SDK 26+ et Python de build ([prérequis complets](docs/runbooks/PREREQUISITES.md)), construire puis lancer le bundle autonome avec une archive Python épinglée :
