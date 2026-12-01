@@ -17,6 +17,14 @@ SPEC.loader.exec_module(b)
 
 
 class ReleaseBuildTests(unittest.TestCase):
+    def test_inputs_cover_every_packaged_asset_issue_325(self):
+        # Un ASSET absent des entrées du build isolé fait échouer package_helpers (policy/routing.dl, 01/12).
+        import package_helpers
+        root = Path(__file__).parents[1]
+        files = b.inputs(root)
+        missing = [a for a in package_helpers.ASSETS if (root / a).exists() and a not in files]
+        self.assertEqual(missing, [])
+
     def test_inputs_include_swift_sources_required_by_native_install(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
