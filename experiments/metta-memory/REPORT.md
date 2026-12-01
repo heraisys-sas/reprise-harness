@@ -131,7 +131,7 @@ Ce second jeu ne porte pas sur les identifiants : les questions d'incertitude ex
 
 | Extracteur | Faits annotés | Interdits + décisions | Appels / latence | Découpage |
 |---|---|---|---|---|
-| (a) AFM `system`, extraction globale | 35/69 (51 %) | 20/38 | 134 morceaux, 11 en échec (timeout de 300 s ou `fm` code 1) ; médiane 12,5 s par morceau, 196 à 619 s par session | morceaux de 2 200 tokens heuristiques (environ 2 800 tokens AFM), plus le schéma et la sortie. La fenêtre de l'AFM n'a **pas été mesurée**. Les 11 échecs pourraient être des débordements (cause non vérifiée), ce qui biaiserait (a) vers le bas. |
+| (a) AFM `system`, extraction globale | 35/69 (51 %) | 20/38 | 134 morceaux, 11 en échec (timeout de 300 s ou `fm` code 1) ; médiane 12,5 s par morceau, 196 à 619 s par session | morceaux de 2 200 tokens heuristiques (environ 2 800 tokens AFM), plus le schéma et la sortie. La fenêtre de l'AFM n'a **pas été mesurée**. Cause vérifiée au lot 4 : 7 débordements de contexte, 1 délai dépassé, 3 échecs transitoires ; aucun n'est dû aux garde-fous. |
 | (e)/(f) AFM `system`, micro-questions (classement d'un tour, énoncé verbatim) | 52/69 (75 %) | 30/38 | 343 appels au total, 51 à 83 par session ; environ 1,1 s par appel, 55 à 94 s par session | un tour d'opérateur, ≤ 1 200 caractères |
 | (b) AFM `pcc` (Private Cloud Compute), extraction globale | **65/69 (94 %)** | 36/38 | 133 morceaux traités sur 134 ; 1 refus des garde-fous (« The model's safety guardrails were triggered »), soit 0,7 % ; médiane 5,0 s par morceau, 68 à 229 s par session | le même découpage que (a), pour comparer à l'identique. La fenêtre plus large de PCC n'a pas été exploitée. Lancé par l'opérateur depuis Terminal.app avec `run_extract_pcc.zsh`. |
 | (c) Morph Flash | non mesuré | — | — | même script, mode `morph` ; jeton lu dans `MORPH_AUTH_HEADER`, `--i-approve-remote` exigé |
@@ -245,12 +245,54 @@ Ces cas testent les règles, pas le moteur.
    - Le gain vient du modèle et non du moteur : (b) + règles donne le même résultat en SQL et en MeTTa (parité 5/5). Les règles retirent même 2 réponses en élaguant des faits de l'assistant (78 → 76).
    - Le bloc côté assistant reste insuffisant : 8/15 au mieux.
 
+## Lot 4 — modes `--use-case` et `--guardrails` de l'AFM local (01/12/2026, #335)
+
+Les mesures reprennent le même corpus, la même grille, les mêmes 84 + 15 questions et le même découpage de 2 200 tokens heuristiques. Elles portent uniquement sur l'AFM `system`, appelé directement par `fm respond`. `fm serve` n'a pas été utilisé, donc la limite de 104 octets du socket ne s'applique pas. Aucun appel PCC ni distant n'a été fait. Les appels ont été lancés en série, sans exécution concurrente.
+
+Options ajoutées :
+- `extract.py --use-case` et `--guardrails` changent l'étiquette du cache (`system-ct`, `system-perm`). En mode par défaut, l'étiquette reste `system` et les clés sont identiques à l'existant : 134 morceaux retrouvés, dont 11 absents.
+- `microq.AFM(use_case=…)` préfixe la clé de cache en mode non défaut.
+- `run_eval.py --use-case-arms` ajoute les bras (a-ct), (a)+perm et (e-ct)/(f-ct).
+
+| Bras | Rappel /84 | Interdits + décisions + corrections /38 | Jeu à part /15 | Latence par appel | Échecs | Faits | Tokens (méd.) |
+|---|---|---|---|---|---|---|---|
+| (a) `general`, extraction globale (rappel) | 41 (49 %) | 20 | 5 | méd. 11,9 s, moy. 12,6 s | 11/134, dont 3 transitoires | 758 | 3 477 |
+| (a) + règles, référence (rappel) | 41 (49 %) | 13 | 3 | — | — | — | 3 725 |
+| **(a-ct) `content-tagging`, extraction globale** | 35 (42 %) | 16 | 4 | méd. 9,1 s, moy. 9,2 s | 3/134 : 1 refus des garde-fous, 2 `timeout_300s` | 591 | 2 304 |
+| (a-ct) + règles, référence | 44 (52 %) | 17 | 3 | — | — | — | 2 752 |
+| (a) + `permissive-content-transformations` sur les 11 échecs | 43 (51 %) | 20 | 5 | 3 morceaux réussis, 8 à 16 s | 8/11 : 7 débordements de contexte, 1 `timeout_300s` | 778 | 3 477 |
+| (e)/(f) `general`, micro-questions (rappel) | 67 (80 %) | 30 | 0 | méd. 1,09 s, moy. 1,12 s | 4/340 | 195 | 2 871 |
+| **(e-ct)/(f-ct) `content-tagging`, micro-questions** | 61 (73 %) | 23 | 0 | méd. 1,06 s, moy. 2,81 s (5 appels à 120 s) | 9/340 : 3 refus des garde-fous et 1 code 64, communs avec (e)/(f) ; 5 délais de 120 s propres à ce mode | 207 | 2 564 |
+
+Les colonnes « Rappel » et « Interdits » sont calculées par `aggregate.py`, la colonne « Jeu à part » par `score_heldout.py`. La parité MeTTa/Python reste de 5/5 sessions en `content-tagging`.
+
+**Compatibilité de `content-tagging`.** Le mode accepte les deux schémas (faits, classement) et les consignes en phrases. Aucune réponse n'est vide : 0 morceau à `facts: []` sur 131. Aucun refus n'est systématique. La variante minimale (étiquettes au lieu de phrases) n'a donc pas été nécessaire et n'a pas été mesurée. Les 4 échecs du mode `general` portent sur les mêmes tours : 3 refus des garde-fous et 1 code 64. Seuls les 5 délais de 120 s sont propres à `content-tagging`. Le classeur `content-tagging` coche un peu plus de catégories (1,57 par tour contre 1,21) pour un nombre de faits voisin (207 contre 195). Son rappel plus bas ne vient donc pas d'un classeur qui accepterait tout, mais de choix de catégories moins justes : seuls 23 interdits ou décisions sur 38 sont retrouvés.
+
+**Origine des 11 échecs de (a).** Chaque morceau a été relancé en mode par défaut (cache séparé `system-retry`), puis en `permissive-content-transformations`. Le verdict est identique morceau par morceau :
+- 7 débordements (« The session's transcript exceeded the model's context size », après 150 à 165 s). La génération s'emballe jusqu'à remplir la fenêtre, sur des morceaux d'environ 6 600 à 8 800 caractères.
+- 1 `timeout_300s`.
+- 3 succès dans les deux modes. Ce sont des morceaux de S2, extraits à l'origine pendant une exécution concurrente : leurs échecs étaient transitoires.
+**Les garde-fous ne causent aucun de ces échecs**, et le mode permissif n'en récupère aucun que le mode par défaut ne récupère pas. (a) complété de ces 3 morceaux atteint 43/84. Les faits extraits des 3 morceaux sont identiques dans les deux modes de garde-fous (comparaison JSON), donc ce score ne dépend pas du mode. `content-tagging` ne déborde jamais : il produit moins de faits par morceau.
+
+**Conclusion du lot 4 : quel mode utiliser en local.**
+1. Pour les micro-questions de classement, le seul usage local retenu, il faut garder `--use-case general` avec les garde-fous par défaut. `content-tagging` y perd 6 réponses sur 84 et 7 interdits ou décisions sur 38, et ajoute 5 échecs par délai dépassé (9 contre 4). Ces délais de 120 s sont incompatibles avec l'objectif de 1,5 s ajoutée.
+2. Pour l'extraction globale, `content-tagging` est plus fiable (3 échecs contre 8 échecs non transitoires, aucun débordement) et environ 25 % plus rapide.
+   - En énoncés bruts, il rappelle moins : 35/84 contre 41/84.
+   - Sous la forme rendue avec les règles, celle que produirait le pipeline, il fait mieux : 44/84 et 17/38, contre 41/84 et 13/38. Ce rendu ajoute le registre, et l'élagage retire moins de faits utiles.
+   - Aucun des deux modes n'approche PCC (93 %) : l'extraction globale locale reste non recommandée. Si elle est utilisée, `content-tagging` est préférable.
+3. `--guardrails permissive-content-transformations` n'apporte rien sur ce corpus. Pour réduire les échecs de l'extraction globale, il faudrait découper en morceaux plus petits ou borner la sortie, pas assouplir les garde-fous.
+4. L'échec de code 64, commun aux deux modes, porte sur un tour qui commence par `-` : `fm` le lit vraisemblablement comme une option. La cause n'est pas vérifiée par une relance. La parade probable est de passer le texte par l'entrée standard. Ce n'est pas corrigé dans le spike.
+
 ## Reproduire (corpus hors dépôt)
 
     # décompression des journaux DSH v4 (zstd multi-trames) puis sélection : voir dsh_corpus.py
     /usr/bin/python3 -m venv VENV && VENV/bin/python -I -m pip install hyperon==0.2.9
     VENV/bin/python -I -B extract.py --units CORPUS/units_S1.json --cache CORPUS/cache/system/S1 --backend system
     VENV/bin/python -I -B run_eval.py --corpus CORPUS --questions CORPUS/questions.json --picked CORPUS/picked.json --out CORPUS/eval.json --micro
+    VENV/bin/python -I -B extract.py --units CORPUS/units_S1.json --cache CORPUS/cache/system-ct/S1 --backend system --use-case content-tagging
+    VENV/bin/python -I -B extract.py --units CORPUS/units_S1.json --cache CORPUS/cache/system-perm/S1 --backend system \
+        --guardrails permissive-content-transformations --only-missing-in CORPUS/cache/system/S1
+    VENV/bin/python -I -B run_eval.py ... --out CORPUS/eval_lot4.json --micro --use-case-arms   # lot 4
     VENV/bin/python -I -B aggregate.py CORPUS/eval.json
     VENV/bin/python -I -B score_heldout.py CORPUS CORPUS/heldout.json
     VENV/bin/python -I -B run_drift.py          # cas de dérive synthétiques, parité des deux moteurs

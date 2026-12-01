@@ -28,23 +28,37 @@ STMT_CHARS, SEG_CHARS = 400, 1200
 
 
 class AFM:
-    def __init__(self, cache_dir):
+    """use_case/guardrails (modèle system) entrent dans la clé de cache, sauf en mode par défaut (clés historiques)."""
+
+    def __init__(self, cache_dir, use_case='general', guardrails='default'):
         self.cache_dir, self.calls, self.hits, self.seconds = cache_dir, 0, 0, 0.0
+        self.use_case, self.guardrails, self.failures = use_case, guardrails, 0
         os.makedirs(cache_dir, exist_ok=True)
 
+    def mode_prefix(self):
+        if self.use_case == 'general' and self.guardrails == 'default':
+            return ''
+        return 'use-case=%s;guardrails=%s\0' % (self.use_case, self.guardrails)
+
     def ask(self, schema, instructions, text):
-        key = hashlib.sha256((schema + '\0' + instructions + '\0' + text).encode()).hexdigest()
+        key = hashlib.sha256((self.mode_prefix() + schema + '\0' + instructions + '\0' + text).encode()).hexdigest()
         path = os.path.join(self.cache_dir, key + '.json')
         if os.path.exists(path):
             self.hits += 1
             with open(path, encoding='utf-8') as fh:
                 rec = json.load(fh)
             self.seconds += rec['latency_s']
+            self.failures += rec['answer'] is None
             return rec['answer']
+        mode = []
+        if self.use_case != 'general':
+            mode += ['--use-case', self.use_case]
+        if self.guardrails != 'default':
+            mode += ['--guardrails', self.guardrails]
         t0 = time.monotonic()
         try:
-            out = subprocess.run([FM, 'respond', '--model', 'system', '--greedy', '--no-stream',
-                                  '--schema', os.path.join(HERE, schema), '--instructions', instructions, text],
+            out = subprocess.run([FM, 'respond', '--model', 'system', '--greedy', '--no-stream'] + mode +
+                                 ['--schema', os.path.join(HERE, schema), '--instructions', instructions, text],
                                  capture_output=True, text=True, timeout=120)
         except subprocess.TimeoutExpired:      # ne jamais imprimer la commande : elle contient le tour
             out = subprocess.CompletedProcess([], 124, '', '')
@@ -55,8 +69,13 @@ class AFM:
             answer = json.loads(out.stdout) if out.returncode == 0 else None
         except ValueError:
             answer = None
+        rec = {'latency_s': round(dt, 3), 'answer': answer}
+        if answer is None:                     # diagnostic borné, sans le tour envoyé
+            self.failures += 1
+            msg = (out.stderr or out.stdout or '').strip().splitlines()[-1:] or ['']
+            rec['error'] = 'exit_%s %s' % (out.returncode, msg[0].replace(text, '<tour>')[:200])
         with open(path + '.tmp', 'w', encoding='utf-8') as fh:
-            json.dump({'latency_s': round(dt, 3), 'answer': answer}, fh, ensure_ascii=False)
+            json.dump(rec, fh, ensure_ascii=False)
         os.replace(path + '.tmp', path)
         return answer
 

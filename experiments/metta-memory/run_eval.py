@@ -23,11 +23,14 @@ from recall_grid import score  # noqa: E402
 SEM = ('interdit', 'decision', 'consigne', 'correction', 'question_ouverte', 'incertain', 'fait')
 
 
-def afm_global_facts(units, cache_dir, scope, tag='system'):
+def afm_global_facts(units, cache_dir, scope, tag='system', fallback=None):
+    """fallback=(dossier, étiquette) : cache consulté pour les morceaux absents du premier (bras (a)+perm)."""
     facts, lat, n, missing = [], [], 0, 0
     for key, text, last_seq in X.chunk_records(units, 2200, tag):
         n += 1
         p = os.path.join(cache_dir, key + '.json')
+        if not os.path.exists(p) and fallback:
+            p = os.path.join(fallback[0], X.chunk_key(fallback[1], text) + '.json')
         if not os.path.exists(p):
             missing += 1
             continue
@@ -68,6 +71,8 @@ def main():
     for a in ('--corpus', '--questions', '--picked', '--out'):
         ap.add_argument(a, required=True)
     ap.add_argument('--micro', action='store_true')
+    ap.add_argument('--use-case-arms', action='store_true',
+                    help='lot 4 : (a-ct) extraction content-tagging, (a)+perm, (e-ct)/(f-ct) micro-questions content-tagging')
     args = ap.parse_args()
     from engine_metta import run_metta
     Q = json.load(open(args.questions, encoding='utf-8'))
@@ -119,6 +124,19 @@ def main():
             res['parity_b'] = norm(pv['reference']) == norm(pv['metta'])
             res['rules_b'] = {k: len(x) for k, x in pv['reference'].items()}
         res['rules_a'] = {k: len(x) for k, x in verdicts['reference'].items()}
+        if args.use_case_arms:
+            ct_dir = os.path.join(args.corpus, 'cache', 'system-ct', sid)
+            if os.path.isdir(ct_dir):
+                cfacts, cstats = afm_global_facts(units, ct_dir, sid, 'system-ct')
+                res['extract_a_ct'], res['n_facts_a_ct'] = cstats, len(cfacts)
+                ctxs['act_statements'] = '\n'.join(f['statement'] for f in cfacts)
+                ctxs['act+reference'] = compact(R.run_reference, cfacts, sid, ledger_lines)[1]
+            perm_dir = os.path.join(args.corpus, 'cache', 'system-perm', sid)
+            if os.path.isdir(perm_dir):
+                pfacts, pstats = afm_global_facts(units, os.path.join(args.corpus, 'cache', 'system', sid), sid,
+                                                  'system', (perm_dir, 'system-perm'))
+                res['extract_a_perm'], res['n_facts_a_perm'] = pstats, len(pfacts)
+                ctxs['aperm_statements'] = '\n'.join(f['statement'] for f in pfacts)
         if args.micro:
             import microq as M
             from engine_pilot import drive_metta
@@ -139,6 +157,22 @@ def main():
             res['n_facts_micro'] = len(fp[0])
             ctxs['e_metta'] = R.render(fm_[0], fm_[3], sid, ledger_lines)
             ctxs['f_python'] = R.render(fp[0], fp[3], sid, ledger_lines)
+            if args.use_case_arms:
+                ct_cache = os.path.join(args.corpus, 'cache', 'micro-ct')
+                afm3 = M.AFM(ct_cache, use_case='content-tagging')
+                t0 = time.monotonic()
+                fe = drive_metta(units, sid, afm3)
+                res['micro_e_ct'] = {'afm_calls_new': afm3.calls, 'cache_hits': afm3.hits, 'afm_s': round(afm3.seconds, 1),
+                                     'failures': afm3.failures, 'wall_s': round(time.monotonic() - t0, 1)}
+                afm4 = M.AFM(ct_cache, use_case='content-tagging')
+                ff = M.drive_python(units, sid, afm4)
+                res['micro_f_ct'] = {'afm_calls_new': afm4.calls, 'cache_hits': afm4.hits, 'afm_s': round(afm4.seconds, 1),
+                                     'failures': afm4.failures}
+                res['parity_micro_ct'] = (ff[0] == fe[0] and ff[1] == fe[1] and sorted(ff[2]) == sorted(fe[2])
+                                          and norm(ff[3]) == norm(fe[3]))
+                res['n_facts_micro_ct'] = len(ff[0])
+                ctxs['ect_metta'] = R.render(fe[0], fe[3], sid, ledger_lines)
+                ctxs['fct_python'] = R.render(ff[0], ff[3], sid, ledger_lines)
         for k, text in ctxs.items():
             with open(os.path.join(ctx_dir, '%s.%s.txt' % (sid, k)), 'w', encoding='utf-8') as fh:
                 fh.write(text)
