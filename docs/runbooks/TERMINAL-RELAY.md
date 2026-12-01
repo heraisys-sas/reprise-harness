@@ -57,6 +57,19 @@ osascript -e 'tell application "System Events" to make login item at end with pr
 
 Premier consommateur : l'extraction de faits PCC de `experiments/metta-memory/extract.py` (#328), prototype du bloc « côté assistant » de #335.
 
+## Portes examinées (lecture seule, 02/12)
+
+Ces constats ont été établis en lecture seule, sans rien contourner. Le relais zsh reste la voie sûre tant qu'aucune porte n'est confirmée par la sonde.
+
+| Porte | Preuve | Verdict |
+| --- | --- | --- |
+| Droits de `fm` | `codesign -d --entitlements - /usr/bin/fm` : `com.apple.modelmanager.inference`, comptes, Biome, hors sandbox. Aucun droit propre à Terminal. | Le refus ne vient pas de TCC : c'est une règle de `fm` lui-même. |
+| Contrôle de `fm` | Chaînes de `/usr/bin/fm` : `ParentProcessGate`, `ProcessSnapshot` (`pid`, `tdev`, `path`, `auditToken`), `WalkError` (`ancestorUnclassified`, `ancestorUnverifiable`, `deniedAncestor`, `noBoundaryFound`). Le message « … Please use the Terminal app. » est dans `fm`, pas dans le framework. | `fm` remonte l'ascendance jusqu'à Terminal. Un ancêtre classé interdit (Python, `script`) fait refuser la requête, ce qui explique les refus de #334. Les chaînes ne permettent pas d'établir le rôle exact de `tdev`. |
+| `.command`, profil Terminal, restauration de fenêtres, `open -a Terminal` | Ces quatre voies produisent la même ascendance : Terminal, puis le shell, puis le relais. | Aucune ne fait mieux que le `.command` actuel. |
+| **`fm serve --socket`** | C'est le serveur Chat Completions officiel de `fm`. Ici, `/health` affiche `pcc` indisponible avec le même motif. En `system`, `POST /v1/chat/completions` avec `response_format: json_schema` renvoie un JSON valide. | **À trancher par la sonde.** Si un client hors Terminal (app, LaunchAgent) obtient une complétion `pcc` d'un `fm serve` tenu par Terminal, ce serveur remplace `pcc.respond` du relais. Les instructions passeraient alors dans le corps de la requête, plus par argv. Si seul le témoin lancé depuis Terminal est accepté, le contrôle porte sur chaque client (`pccCallerNotTrusted`, `auditToken`) et cette porte est fermée. |
+| API Swift dans une app | `PrivateCloudComputeLanguageModel` et `LanguageModelSession(model:instructions:)` sont publics (SDK macOS 27). Le contrôle d'ascendance est dans `fm`, pas forcément dans le framework. | **À trancher par la sonde**, qui fait une vraie réponse PCC depuis une app LaunchServices. Si elle est acceptée, Reprise.app peut appeler PCC sans Terminal. |
+| Écartées (effractions) | Injection dans Terminal, ascendance usurpée, `fm` patché ou re-signé, `DYLD_*`. | Interdites : contournement de signatures et des protections de macOS. |
+
 ## Preuve PCC réelle (lot 1)
 
 Dans **Terminal.app** :
@@ -71,6 +84,10 @@ La sonde imprime un tableau `contexte responsable | voie | PCC accepté/refusé`
 - l'API Swift `PrivateCloudComputeLanguageModel().availability` (SDK macOS 27, vérifiée) ;
 - une app lancée par LaunchServices, en trois voies : l'API, `fm` comme processus enfant et le pseudo-terminal de l'app ;
 - un LaunchAgent temporaire, chargé par `launchctl bootstrap` depuis `/tmp` puis retiré par `bootout` ;
+- la porte **`fm serve`** : un serveur tenu par Terminal, interrogé par trois clients (Terminal en témoin, l'app sonde et un LaunchAgent) ;
+- l'**API Swift `respond`** dans l'app sonde, avec une vraie requête PCC ;
 - le **vrai relais** avec `fm` redirigé vers des fichiers, appelé par le client Python. C'est la seule inconnue du lot 2.
+
+La sonde envoie environ 5 requêtes PCC d'un mot.
 
 Si l'une des lignes qui ne dépendent pas de Terminal accepte PCC, le relais peut y être logé (#334, lot 1).
