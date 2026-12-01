@@ -67,6 +67,8 @@ DESCRIPTION_MAX_CHARS = 2000
 # identifiants à garder verbatim.
 
 REDACTED = secret_patterns.REDACTED
+PROBABLE = secret_patterns.PROBABLE        # étage 2 : secret de format inconnu (entropie)
+is_masked = secret_patterns.is_masked      # vrai pour l'un ou l'autre marqueur
 SECRET_PATTERNS = secret_patterns.SECRET_PATTERNS
 PREFIXED_SECRET_PATTERNS = secret_patterns.PREFIXED_SECRET_PATTERNS
 redact = secret_patterns.redact
@@ -98,7 +100,7 @@ def extract_identifiers(text):
 
     def add(kind, value):
         value = value.strip().rstrip('.,;:)')
-        if not value or REDACTED in value or (kind, value) in seen:
+        if not value or is_masked(value) or (kind, value) in seen:
             return
         seen.add((kind, value))
         out.append((kind, value))
@@ -619,12 +621,22 @@ def _open_items(state):
     return sorted(items, key=lambda o: (o['seq'], o['text']))
 
 
+def _identifier_kept(kind, value):
+    """Valeur du registre gardée au remasquage. Relue sans son contexte, une clé Reprise
+    aléatoire (request_key, thread_id, verdict) est réévaluée sous sa forme « clé=valeur »,
+    comme à l'extraction : l'étage 2 ne la prend pas pour un secret (#335)."""
+    if is_masked(value):
+        return False
+    prefix = {'request_key': 'request_key=', 'parent_request_key': 'parent_request_key=',
+              'thread_id': 'thread_id=', 'verdict': 'request_key='}.get(kind, '')
+    return redact(prefix + value) == prefix + value
+
+
 def _redact_state(state):
     """Masque chaque champ d'un checkpoint relu (ancien jeu de motifs, édition manuelle). h est conservé."""
     for item in state['turns'] + state['requester'] + state['attachments'] + state['receipts']:
         item['text'] = redact(item['text'])
-    state['identifiers'] = [i for i in state['identifiers']
-                            if redact(i['value']) == i['value'] and REDACTED not in i['value']]
+    state['identifiers'] = [i for i in state['identifiers'] if _identifier_kept(i['kind'], i['value'])]
     state['assistant_facts'] = [redact(f) for f in state['assistant_facts']]
     state['open_items'] = [dict(o, text=redact(o['text'])) for o in state['open_items']]
     return state
@@ -763,7 +775,7 @@ def _events_state(events, source, receipt_chars, known_request_keys=(),
             atts, paths = _event_attachments(ev, seq, src)
             state['attachments'].extend(atts)
             for p in paths:
-                if REDACTED not in p:   # une valeur masquée n'entre jamais au registre
+                if not is_masked(p):   # une valeur masquée n'entre jamais au registre
                     state['identifiers'].append({'seq': seq, 'kind': 'path', 'value': p})
         elif ev.get('attachments'):
             raise ValueError('attachments : seulement sur un tour operator')

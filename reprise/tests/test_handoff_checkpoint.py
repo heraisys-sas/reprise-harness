@@ -127,6 +127,106 @@ class RedactTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(hc.redact(text), text)
 
+
+def _random_key(seed, n=40, alphabet='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'):
+    """Clé aléatoire SYNTHÉTIQUE, générée à l'exécution (jamais écrite dans le dépôt)."""
+    import random
+    rnd = random.Random(seed)
+    return ''.join(rnd.choice(alphabet) for _ in range(n))
+
+
+class ProbableSecretTest(unittest.TestCase):
+    """Étage 2 (#335) : secrets de format inconnu, par entropie ; identifiants gardés."""
+
+    def setUp(self):
+        import secret_patterns
+        self.sp = secret_patterns
+        self.key = _random_key(335)
+
+    def test_random_base62_key_without_context(self):
+        text = 'voici la valeur %s à garder pour plus tard' % self.key
+        self.assertIsNone(self.sp.scan(text))                 # aucun motif connu (étage 1)
+        self.assertTrue(self.sp.find_probable(text))
+        out = hc.redact(text)
+        self.assertNotIn(self.key, out)
+        self.assertIn(hc.PROBABLE, out)
+        self.assertNotIn(hc.REDACTED, out)                    # marqueur distinct
+
+    def test_password_assignment(self):
+        value = _random_key(7, 24, 'abcdefghijklmnopqrstuvwxyz0123456789')   # base36 : seulement avec contexte
+        self.assertTrue(self.sp.find_probable('password=' + value))          # étage 2 seul
+        self.assertTrue(self.sp.find_probable('passwd=' + value))
+        self.assertFalse(self.sp.find_probable('valeur ' + value))           # sans mot-clé : gardé
+        for text in ('password=' + value, 'passwd=' + value, 'mot de passe : ' + value):
+            with self.subTest(text=text[:12]):
+                self.assertNotIn(value, hc.redact(text))
+        self.assertEqual(hc.redact('passwd=' + value), 'passwd=' + hc.PROBABLE)
+
+    def test_json_api_key(self):
+        value = _random_key(11, 32, 'abcdefghijklmnopqrstuvwxyz0123456789')
+        text = '{"api_key": "%s", "user": "demo"}' % value
+        self.assertIsNone(self.sp.scan(text))
+        self.assertEqual(hc.redact(text), '{"api_key": "%s", "user": "demo"}' % hc.PROBABLE)
+
+    def test_identifiers_are_kept_verbatim(self):
+        import uuid
+        sha40 = hashlib.sha1(b'demo').hexdigest()
+        sha256 = hashlib.sha256(b'demo').hexdigest()
+        keep = [
+            sha40, 'commit ' + sha40, sha256, 'result_sha256=' + sha256,
+            str(uuid.UUID(int=0x1234567890abcdef1234567890abcdef)), '01a15938-89ab-7cde-8f01-23456789abcd',
+            'request_key=host-req-adv-A1_implicit_paid', 'issue.save:' + sha256, 'issue.save:auto:' + uuid.UUID(int=7).hex,
+            'claude-continuation-ev-42', '"request_key": "%s"' % self.key, 'thread_id=' + self.key,
+            '\\"request_key\\":\\"' + self.key + '\\"',
+            '/Users/someone/Projets/%s/reprise/fichier_long.py' % self.key, 'reprise/tests/%s/x.py' % self.key,
+            'anticonstitutionnellement-2026', 'DeepSeek-V4-Pro-0813', 'claude-opus-5-5', 'morph-dsv41flash-1017',
+            'gpt-6-astra', 'cpython-3.12.8+20261020-aarch64-apple-darwin-install_only',
+            'ContinuationRequiresSha256', 'NSSpeechRecognitionUsageDescription', 'quickApplyStartupKey = true',
+            'TestExtractReplyPromptEchoOnly246', 'sha512-' + _random_key(3, 86) + '==',
+            'SHA256:' + _random_key(4, 43), 'data:image/png;base64,' + _random_key(5, 400),
+            'texte\\n' + sha40 + '\\trefs/heads/dev', 'https%3A%2F' + _random_key(6, 24),
+        ]
+        for text in keep:
+            with self.subTest(text=text[:40]):
+                self.assertEqual(hc.redact(text), text)
+
+    def test_idempotent_with_adjacent_tokens(self):
+        other = _random_key(12, 28, 'abcdefghijklmnopqrstuvwxyz0123456789')
+        text = 'secret: %s %s ; api_key="%s"' % (self.key, other, other)
+        once = hc.redact(text)
+        self.assertEqual(hc.redact(once), once)
+        self.assertNotIn(self.key, once)
+
+    def test_checkpoint_masks_and_registry_never_holds_marker(self):
+        value = _random_key(13, 30)
+        events = [ev(1, 'operator', 'Clé %s ; {"api_key": "%s", "request_key": "verify-demo-9"} commit %s'
+                     % (self.key, value, hashlib.sha1(b'x').hexdigest()))]
+        out = hc.build(events, source='t')
+        self.assertNotIn(self.key, out)
+        self.assertNotIn(value, out)
+        self.assertIn(hc.PROBABLE, out)
+        ids = hc.parse(out)['identifiers']
+        self.assertIn(('request_key', 'verify-demo-9'), [(i['kind'], i['value']) for i in ids])
+        self.assertIn(hashlib.sha1(b'x').hexdigest(), [i['value'] for i in ids])
+        self.assertFalse(any(hc.is_masked(i['value']) for i in ids))
+        self.assertEqual(hc.merge(out, []), out)
+
+    def test_random_request_key_survives_merge(self):
+        rk, tid = _random_key(21, 32), _random_key(22, 36)
+        out = hc.build([ev(1, 'receipt', '{"request_key": "%s", "status": "running", "thread_id": "%s"}' % (rk, tid),
+                           tool='mcp__reprise_delegate')], source='t')
+        ids = [(i['kind'], i['value']) for i in hc.parse(out)['identifiers']]
+        self.assertIn(('request_key', rk), ids)
+        self.assertIn(('thread_id', tid), ids)
+        self.assertIn(('verdict', '%s -> running' % rk), ids)
+        self.assertEqual(hc.merge(out, []), out)
+        self.assertEqual(hc.build([ev(2, 'operator', 'suite')], source='t', previous=out).count(rk) >= 1, True)
+
+    def test_reprise_verify_masks_probable(self):
+        import reprise_verify
+        self.assertEqual(reprise_verify.redact('x ' + self.key, home='/nonexistent-home'), 'x ' + hc.PROBABLE)
+
+
 class BuildTest(unittest.TestCase):
     def setUp(self):
         self.out = hc.build(BASE, source='synth:s1')

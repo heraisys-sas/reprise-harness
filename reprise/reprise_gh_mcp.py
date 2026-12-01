@@ -180,7 +180,8 @@ _SAVE_TOOL = {
     'description': ("Enregistrer le travail de l'issue prise (#299) : Reprise controle le diff du worktree "
                     "(perimetre, liens, binaires, tailles, secrets), commite avec les trailers Reprise-* puis "
                     "pousse en avance rapide. Retour {commit, pushed, files, status} ; status nothing = "
-                    "rien a enregistrer. idempotency_key : rejeu sans nouveau commit ni push."),
+                    "rien a enregistrer. warnings (facultatif) : secret probable de format inconnu "
+                    "{path, line}, non bloquant. idempotency_key : rejeu sans nouveau commit ni push."),
     'inputSchema': {
         'type': 'object',
         'properties': {'message': {'type': 'string', 'minLength': 1,

@@ -2,6 +2,19 @@
 
 Historique des versions, consolidé depuis les notes de release et les notes produit datées (détails complets dans l'historique Git, commits et balises).
 
+## Non publié (dev) — secrets de format inconnu, étage 2 par entropie (#335)
+
+- **`secret_patterns.find_probable`**, à la suite des motifs connus. Il mesure sur les jetons de 20 caractères ou plus l'entropie de Shannon, les classes de caractères, les changements de classe et la longueur des mots en camelCase. Le seuil est abaissé près d'un mot-clé (`key`, `token`, `password`, `clé`, `mot de passe`…, y compris en `clé=valeur` et `"clé": "valeur"`). Les seuils sont calibrés par mesure et détaillés dans le contrat HANDOFF-CHECKPOINT.
+- **Identifiants gardés intacts** : chemins, hexadécimal de 7 à 64 caractères (SHAs, sha256), UUID, empreintes (`sha512-`, `SHA256:`, `base64,`), données de plus de 200 caractères, URL encodées, valeurs de `request_key`, `thread_id` et autres clés Reprise, identifiants composés (`host-req-…`, noms de modèles, `anticonstitutionnellement-2026`).
+- **Usage par module.**
+  - `handoff_checkpoint` et `reprise_verify` masquent avec le marqueur distinct `[secret-probable]`. Aucune valeur masquée, quel que soit le marqueur, n'entre au registre. Au remasquage d'un checkpoint relu, un `request_key` ou un `thread_id` d'apparence aléatoire est réévalué sous sa forme `clé=valeur` : il reste au registre et `merge(x, []) == x` tient.
+  - `reprise_issue_save` ajoute seulement `warnings: [{path, line, kind}]` au résultat, sans bloquer l'enregistrement. Le blocage de l'étage 1 est inchangé.
+- **Faux positifs.**
+  - Dépôt : 2 lignes sur 171 486 (un secret de test, une constante sentinelle).
+  - Tests : 1 ligne sur 65 696.
+  - Corpus hors dépôt : 67 lignes sur 161 896.
+- **Rappel.** Base62 aléatoire : 92 à 98 % sans contexte, au moins 99,7 % avec un mot-clé. Base36 avec un mot-clé : environ 75 %. Les limites (hexadécimal, `/`, moins de 20 caractères) sont dans le contrat.
+
 ## Non publié (dev) — outil MCP `reprise_handoff_checkpoint` et lecteur DSH, lot 2 (#335)
 
 - **Outil MCP `reprise_handoff_checkpoint`** sur le pont expert, à côté de `reprise_verify`. Il ne prend aucun slot d'inférence et ne fait aucun appel réseau ni modèle.

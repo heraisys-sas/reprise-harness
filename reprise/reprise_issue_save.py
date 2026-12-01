@@ -68,6 +68,7 @@ MAX_FILE_BYTES = 1024 * 1024
 MAX_DIFF_FILES = 300
 MAX_DIFF_LINES = 50000
 STATUS_SAVED = 'saved'
+WARNINGS_MAX = 20   # avertissements d'etage 2 rendus au plus (#335)
 STATUS_NOTHING = 'nothing'
 NOTHING_MESSAGE = 'rien à enregistrer'
 TOKEN_ENV = 'REPRISE_GIT_TOKEN'
@@ -304,8 +305,12 @@ def _diff_target(target):
     return target[2:] if target.startswith('b/') else target
 
 
-def scan_added_lines(worktree, known, extra_values=()):
+def scan_added_lines(worktree, known, extra_values=(), warnings=None):
     """[(chemin, ligne, motif)] sur les lignes ajoutees de l'index depuis known.
+
+    warnings (liste, optionnelle) : recoit (chemin, ligne, 'secret_probable') pour les
+    lignes sans motif bloquant ou l'etage 2 (entropie, #335) voit un secret de format
+    inconnu. Simple avertissement : la valeur n'est jamais copiee, rien n'est refuse.
 
     --text (un .gitattributes « -diff » ne masque rien), prefixes explicites
     (diff.noprefix ignore), octets decoupes sur LF seul (CR, FF, U+2028 ne
@@ -337,6 +342,8 @@ def scan_added_lines(worktree, known, extra_values=()):
             kind = scan_line(text) or ('known_secret' if any(v in text for v in values) else None)
             if kind:
                 found.append((path, line, kind))
+            elif warnings is not None and secret_patterns.scan_probable(text):
+                warnings.append((path, line, 'secret_probable'))
             line += 1
     return found
 
@@ -434,8 +441,10 @@ def _check_perimeter(worktree, known, perimeter):
         raise exc
 
 
-def check_index(worktree, known, expected, secrets=()):
-    """Controles de l'index (contenu exact du commit) : meme liste, modes, tailles, secrets."""
+def check_index(worktree, known, expected, secrets=(), warnings=None):
+    """Controles de l'index (contenu exact du commit) : meme liste, modes, tailles, secrets.
+
+    warnings : voir scan_added_lines (etage 2, non bloquant)."""
     entries = _staged_entries(worktree, known)
     staged = sorted(e[3] for e in entries)
     if expected is not None and staged != sorted(expected):
@@ -449,7 +458,7 @@ def check_index(worktree, known, expected, secrets=()):
             raise SecretRefused(path)
         if int(_git(worktree, 'cat-file', '-s', sha)) > MAX_FILE_BYTES:
             raise PathRefused(path, 'fichier trop gros (1 Mio maximum)')
-    hits = scan_added_lines(worktree, known, secrets)
+    hits = scan_added_lines(worktree, known, secrets, warnings)
     if hits:
         path, line, kind = hits[0]
         exc = SecretRefused(path, line)
@@ -494,6 +503,8 @@ def save(actor, message, token, workspace, idempotency_key=None, repo=None, stor
     reprise_verify de l'arbre courant n'est pas passed ; un refus ne consomme pas la cle d'idempotence.
 
     Retour {commit, pushed, files, status} ; status : saved | nothing (« rien à enregistrer »).
+    warnings (#335, facultatif) : [{path, line, kind: secret_probable}] pour un secret probable
+    de format inconnu (etage 2, entropie) ; enregistre quand meme, la valeur n'est jamais rendue.
     gh_kwargs : audit_path, token_provider, audit_extra (policy_path ignore).
     """
     message = check_message(message)
@@ -638,7 +649,8 @@ def _commit_and_push(worktree, row, message, actor, harness, token_id, repo, rem
                 'message': NOTHING_MESSAGE}, known
     _git(worktree, 'add', '-A', '--', '.')
     try:
-        files = check_index(worktree, known, expected, secrets=[auth.env.get(TOKEN_ENV)])
+        warnings = []
+        files = check_index(worktree, known, expected, secrets=[auth.env.get(TOKEN_ENV)], warnings=warnings)
         token = auth.env.get(TOKEN_ENV)
         if scan_line(message) or (isinstance(token, str) and len(token) >= 8 and token in message):
             raise SecretRefused('message de commit')
@@ -652,4 +664,9 @@ def _commit_and_push(worktree, row, message, actor, harness, token_id, repo, rem
         head = _rev(worktree, 'HEAD')
     if remote_sha != head:
         push_branch(worktree, remote, branch, head, auth)
-    return {'commit': head, 'pushed': True, 'files': files, 'status': STATUS_SAVED}, head
+    result = {'commit': head, 'pushed': True, 'files': files, 'status': STATUS_SAVED}
+    if warnings:   # #335 etage 2 : avertissement non bloquant, chemin et ligne seulement (jamais la valeur)
+        result['warnings'] = [{'path': p, 'line': n, 'kind': k} for p, n, k in warnings[:WARNINGS_MAX]]
+        if len(warnings) > WARNINGS_MAX:
+            result['warnings_truncated'] = len(warnings) - WARNINGS_MAX
+    return result, head

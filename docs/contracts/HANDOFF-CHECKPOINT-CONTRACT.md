@@ -86,7 +86,7 @@ Règles du format :
 
 ## Garanties
 
-1. **Masquage avant tout traitement.** Il précède l'extraction, la fusion et le rendu. Un checkpoint relu (`previous` ou réinjecté) est d'abord découpé sur le texte brut, puisque `len` doit rester exact, puis chacun de ses champs est remasqué. Un ancien jeu de motifs ou une édition manuelle ne transmet donc aucun secret connu. Les motifs sont repris à l'identique de `reprise_issue_save.SECRET_PATTERNS` et `reprise_verify._SECRET_PATTERNS` ; un test vérifie la parité. S'y ajoutent les motifs Bearer, `clé=valeur`, JWT et `rgh_` lâche. La substitution HOME → `~` n'est pas appliquée, car les chemins sont des identifiants. `redact` est idempotent. Une valeur masquée n'entre jamais au registre.
+1. **Masquage avant tout traitement.** Il précède l'extraction, la fusion et le rendu. Un checkpoint relu (`previous` ou réinjecté) est d'abord découpé sur le texte brut, puisque `len` doit rester exact, puis chacun de ses champs est remasqué. Un ancien jeu de motifs ou une édition manuelle ne transmet donc aucun secret connu. Les motifs sont repris à l'identique de `reprise_issue_save.SECRET_PATTERNS` et `reprise_verify._SECRET_PATTERNS` ; un test vérifie la parité. S'y ajoutent les motifs Bearer, `clé=valeur`, JWT et `rgh_` lâche. La substitution HOME → `~` n'est pas appliquée, car les chemins sont des identifiants. `redact` est idempotent. Une valeur masquée (`[REDACTED]` ou `[secret-probable]`) n'entre jamais au registre. Un second étage masque les secrets de format inconnu par entropie (voir « Étage 2 »).
 2. **Tours de l'opérateur verbatim**, après masquage.
 3. **Registre par regex**, jamais par un modèle. Il forme un sur-ensemble des regex de `experiments/metta-memory/ledger.py` :
    - `request_key`, `thread_id` et `parent_request_key`, en JSON ou en `clé=valeur` ;
@@ -183,6 +183,51 @@ Le rappel reste 82/84 avec 824/824 identifiants, sans inversion, en une fois com
 - Les formes génériques (`sk-`, `gh?_` lâche, `hf_`) exigent seulement de ne pas suivre un caractère alphanumérique. Leur variante collée exige majuscule, minuscule et chiffre.
 - Faux positifs mesurés sur les 145 429 lignes suivies du dépôt : une seule ligne nouvellement masquée, un secret de test volontaire. Aucun sur des textes ordinaires comme `task-xyz`, `disk-usage` ou `risk-assessment-…-2026`.
 
+### Étage 2 : secrets de format inconnu (entropie)
+
+`secret_patterns.find_probable` s'applique après les motifs connus. Il est stdlib seulement et ne charge ni http ni ssl.
+
+- **Candidats.** Ce sont les jetons de 20 caractères ou plus sur `[A-Za-z0-9+/_-]`, suivis d'au plus deux `=` de remplissage. Le `=` n'entre pas dans le corps du jeton : dans `password=VALEUR`, seul `VALEUR` est candidat. Après un `\n`, `\t` ou `\r` échappé (JSONL), la lettre d'échappement n'est pas comptée.
+- **Mesures par jeton.**
+  - H : entropie de Shannon par caractère.
+  - C : nombre de classes présentes parmi majuscule, minuscule et chiffre.
+  - T : taux de changement de classe entre deux caractères voisins.
+  - R : longueur moyenne des mots de lettres découpés en camelCase.
+  - Un identifiant de code comme `ContinuationRequiresSha256` a H et C élevés, mais un R d'au moins 3 et un T faible.
+- **Seuils.**
+  - Sans contexte : C = 3, H ≥ 3,5, T ≥ 0,35 et R < 3.
+  - Avec un mot-clé : C ≥ 2, H ≥ 3,0, T ≥ 0,2 et R ≤ 4.
+  - Le mot-clé est l'un de `key`, `token`, `secret`, `password`, `passwd`, `api`, `auth`, `credential`, `private`, `clé` ou `mot de passe`, dans les 40 caractères qui précèdent. Il est borné : il ne suit pas une lettre et n'est pas suivi d'une minuscule, si bien que `rapid`, `keyboard` et `quickApplyStartupKey` ne comptent pas.
+  - Le mot-clé couvre ainsi `clé=valeur` et `"clé": "valeur"`.
+  - Les noms d'identifiants Reprise (`request_key`, `token_id`, …) ne comptent pas comme mots-clés.
+  - Les marqueurs sont retirés de la fenêtre avant la recherche, car `[secret-probable]` contient « secret ». C'est ce qui garantit l'idempotence.
+- **Exclusions.** Ces identifiants sont gardés intacts, et `identifier_kind` donne la raison de chaque exclusion :
+  - `path` : le jeton contient `/` ;
+  - `hex` : hexadécimal pur de 7 à 64 caractères (SHAs git, sha256) ;
+  - `uuid` ;
+  - `digest` : préfixe `sha512-` d'intégrité npm, ou jeton précédé de `SHA256:`, `MD5:` ou `base64,` (empreinte SSH, data URI) ;
+  - `long_data` : plus de 200 caractères ;
+  - `url_encoded` : jeton précédé de `%` ;
+  - `reprise_key` : valeur d'une clé nommée `request_key`, `parent_request_key`, `thread_id`, `claim_key`, `idempotency_key`, `token_id`, `session_id`, `sha256`, … (guillemets éventuellement échappés) ;
+  - `composite_id` : segments séparés par `-` ou `_`, chacun hexadécimal, numérique, fait de mots d'au moins deux lettres, ou un court code de version comme `V4` ou `A1`. Cela couvre `host-req-…`, `claude-continuation-ev-N`, `DeepSeek-V4-Pro-0813` et `anticonstitutionnellement-2026`.
+  - Les clés Reprise `issue.save:<sha256>` et `issue.save:auto:<hex>` sont coupées par `.` et `:`, si bien que seule leur partie hexadécimale est candidate, et elle est exclue.
+- **Usage par module.**
+  - `handoff_checkpoint` et `reprise_verify` masquent avec le marqueur distinct `[secret-probable]` (`redact`, signature inchangée).
+  - `reprise_issue_save` rend seulement un avertissement non bloquant, `warnings: [{path, line, kind: secret_probable}]`, sans la valeur, au plus 20 entrées. Le blocage des motifs de l'étage 1 est inchangé, de même que `_check_local_commits` et le contrôle du message, qui restent à l'étage 1.
+- **Rappel mesuré** sur 2 000 tirages aléatoires par cas (`find_probable`) :
+
+| Alphabet / longueur | Sans contexte | Avec `password: "…"` |
+|---|---|---|
+| base62, 20 / 24 / 32 / 40 | 92 % / 94 % / 98 % / 98 % | ≥ 99,7 % |
+| base64url, 20 → 40 | 93 % → 99 % | 99–100 % |
+| base64 standard (avec `/`), 20 → 40 | 64 % → 54 % | 70 % → 55 % |
+| minuscules et chiffres (base36), 20 → 40 | 0 % | 72–76 % |
+
+- **Faux positifs mesurés** (lignes nouvellement masquées par l'étage 2, après l'étage 1) :
+  - Fichiers suivis du dépôt : 2 lignes sur 171 486 (17 045 candidats, dont 14 509 identifiants exclus). L'une est un secret synthétique de test et l'autre une constante sentinelle encodée en base64.
+  - Journaux synthétiques des tests (`reprise/tests/**`) : 1 ligne sur 65 696, le même secret de test.
+  - Corpus hors dépôt `metta-corpus` (688 fichiers, lecture seule, comptes seulement) : 67 lignes sur 161 896, soit 0,04 %. Elles portent 12 jetons distincts : un secret probablement réel (valeur écrite dans un fichier de credentials), une constante sentinelle qui donne la plupart des lignes, et 10 identifiants techniques (noms de conteneurs k8s, symboles, identifiants de requête).
+
 Modules : `reprise/handoff_readers.py` (lecteurs), `reprise/handoff_service.py` (outil et stockage), `reprise/dsh-session-read.cjs` (décodage zstd). L'outil est exposé par le pont expert `reprise/expert_mcp.py`, comme `reprise_verify`.
 
 **Hors inférence.** L'outil ne prend aucun slot d'inférence et n'entre ni dans le registre de délégation ni dans la substitution de backend. Il ne fait aucun appel réseau ni modèle. Le seul sous-processus est le `node` embarqué de DSH, qui décompresse le journal en local.
@@ -252,7 +297,13 @@ Deux sessions DSH réelles ont été lues en lecture seule, avec un état tempor
 
 - **Faits côté assistant.** Le banc #328 obtient 0/15 sur le jeu tenu à part pour « opérateur verbatim + registre ». Ce bloc vient au lot 4.
 - **Complétude du repérage des interdits et décisions.** Les motifs lexicaux sont simples : un interdit formulé autrement peut être raccourci par le budget.
-- **Masquage des secrets de forme inconnue.** Seuls les motifs connus sont masqués.
+- **Masquage des secrets de forme inconnue (étage 2).** C'est une heuristique, sans exhaustivité ni précision parfaite.
+  - Elle ne masque jamais un secret hexadécimal pur de 7 à 64 caractères, car il est indiscernable d'un SHA.
+  - Elle ne masque pas un jeton de moins de 20 caractères.
+  - Elle ne masque pas un jeton qui contient `/`, car il est traité comme un chemin : environ la moitié des secrets en base64 standard échappent ainsi.
+  - Un secret en minuscules et chiffres n'est masqué qu'avec un mot-clé proche, et dans environ 3 cas sur 4 seulement.
+  - Un secret fait de mots ou de segments d'apparence lisible est pris pour un identifiant.
+  - Une constante sentinelle ou une empreinte encodée en base64, ou un identifiant technique aléatoire (nom de conteneur, symbole) peuvent être masqués à tort.
 - **Retour du texte complet.** Après une réduction, il ne revient que si l'événement d'origine est rejoué. Un budget plus large ne suffit pas.
 - **Précision du registre.** Le registre favorise le rappel : il peut contenir des faux positifs (mots hexadécimaux, chemins approximatifs).
 - **Repérage du collé non balisé.** L'heuristique de longueur peut prendre un long texte rédigé pour un collé. Il perd alors sa protection, mais garde son squelette et ses identifiants.

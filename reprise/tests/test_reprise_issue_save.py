@@ -155,6 +155,33 @@ class SaveTest(SaveBase):
         for value in SECRETS.values():
             self.assertNotIn(value, text)
 
+    def test_secret_probable_avertit_sans_bloquer(self):
+        """#335 etage 2 : format inconnu -> enregistre avec avertissement, valeur jamais rendue."""
+        import random
+        rnd = random.Random(335)
+        value = ''.join(rnd.choice('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789') for _ in range(40))
+        self.assertIsNone(save_mod.scan_line(value))
+        self.write('conf.txt', 'premiere ligne\nvaleur = %s\n' % value)
+        result = self.save()
+        self.assertEqual(result['status'], save_mod.STATUS_SAVED)
+        self.assertEqual(result['files'], ['conf.txt'])
+        self.assertEqual(result['warnings'], [{'path': 'conf.txt', 'line': 2, 'kind': 'secret_probable'}])
+        self.assertEqual(self.remote(), result['commit'])
+        self.assertNotIn(value, json.dumps(result))
+        self.assertNotIn(value, self.audit_text())
+
+    def test_etage_1_reste_bloquant_avec_secret_probable(self):
+        import random
+        rnd = random.Random(336)
+        value = ''.join(rnd.choice('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789') for _ in range(40))
+        self.write('conf.txt', 'a = %s\nb = %s\n' % (value, SECRETS['github_token']))
+        self.assert_refused(save_mod.SecretRefused, 'secret probable dans conf.txt ligne 2')
+        self.assertEqual(self.remote(), self.start)
+
+    def test_sans_secret_probable_pas_d_avertissement(self):
+        self.write('conf.txt', 'commit %s\n' % ('0123456789abcdef' * 2))
+        self.assertNotIn('warnings', self.save())
+
     def test_secret_masque_par_gitattributes(self):
         self.write('.gitattributes', 'conf.txt -diff\n')
         self.write('conf.txt', 'a\n%s\n' % SECRETS['github_token'])
