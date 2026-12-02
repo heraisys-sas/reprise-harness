@@ -122,6 +122,10 @@ if len(sys.argv) > 1 and sys.argv[1].startswith('claude-integration-'):
     import claude_integration
     sys.exit(claude_integration.main(Path(__file__).resolve().parent, sys.argv[1:]))
 
+if len(sys.argv) > 1 and sys.argv[1].startswith('antigravity-integration-'):
+    import antigravity_integration
+    sys.exit(antigravity_integration.main(Path(__file__).resolve().parent, sys.argv[1:]))
+
 
 if len(sys.argv) > 1 and sys.argv[1] in ('intent-status', 'intent-last-delegation', 'intent-deposit'):
     # #314 L2 : App Intents (Siri, Raccourcis). Lecture seule, ou dépôt de texte brut
