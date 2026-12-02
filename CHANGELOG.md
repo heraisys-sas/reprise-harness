@@ -2,6 +2,14 @@
 
 Historique des versions, consolidé depuis les notes de release et les notes produit datées (détails complets dans l'historique Git, commits et balises).
 
+## Non publié (dev) — pseudo-modèle de compaction « reprise-checkpoint » (#335, lot 3)
+
+- **Serveur local** `reprise/checkpoint_completions.py` : endpoint OpenAI Chat Completions émulé pour `@deepseek-ai/dsh-compaction-basic` ; le pseudo-modèle `reprise-checkpoint` ne fait aucune inférence — il convertit les messages wire en événements neutres et rend le checkpoint déterministe de `handoff_checkpoint`, balisé `<reprise-checkpoint>`. SSE (`finish_reason` sur le chunk final, chunk usage, `data: [DONE]`) et réponse JSON classique ; `GET /v1/models`.
+- **Fail-closed** : écoute loopback seulement (127.0.0.1/::1) ou socket Unix privé sous `~/.reprise/run/` (0700/0600) ; jeton local exigé (`Authorization: Bearer`, comparaison à temps constant ; généré et imprimé au démarrage si absent) ; refus de tout autre modèle (404 `model_not_found`) ; zéro réseau sortant, stdlib seulement.
+- **Autorité** : tout message `user` du fil est une consigne du demandeur (`origin: harness:dsh`, rang 2, plafond 4000 caractères, sans autorité d'interdit ni de décision) — jamais un tour opérateur (rang 1), réservé au lecteur du journal natif (lot 2) et aux arbitrages Reprise (anti « Compaction Laundering »). `system`/`developer` ignorés ; l'instruction de compaction est un déclencheur, pas un tour ; le checkpoint réinjecté est fusionné et les nouveaux tours numérotés après son dernier seq (idempotent sur 3 compactions).
+- **CLI** `reprise checkpoint-completions-serve [--port|--socket|--token|--token-file|--max-chars]` ; ligne de profil DSH dans `docs/integrations/harness/REPRISE-CHECKPOINT-COMPACTION.md` ; section « Point d'accès compaction » au contrat HANDOFF-CHECKPOINT.
+- **Tests** 19 cas synthétiques (`reprise/tests/test_checkpoint_completions.py`) : wire req/resp + SSE, 3 compactions idempotentes, identifiants verbatim, secrets masqués, refus modèle inconnu / jeton absent / écoute hors loopback / socket hors dossier d'exécution.
+
 ## Non publié (dev) — interface : « À trancher », rédaction et Pilote Apple expérimental (#336)
 
 - **Audit de provenance des `.md`** (`reprise/doc_provenance.py`, stdlib). Il lit les `.md` suivis par Git, hors `archive/`, `experiments/*/results`, CHANGELOG et fixtures, et ignore le code (blocs et en ligne).

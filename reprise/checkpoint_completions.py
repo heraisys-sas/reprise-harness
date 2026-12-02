@@ -1,0 +1,498 @@
+"""Point d'accès compaction (#335, lot 3) : pseudo-modèle OpenAI « reprise-checkpoint ».
+
+Serveur HTTP local (stdlib seulement) qui émule un endpoint OpenAI Chat Completions
+pour la compaction de DeepSeek Harness (DSH). Le « modèle » reprise-checkpoint ne fait
+aucune inférence : il convertit les messages wire OpenAI en événements neutres
+{seq, role, text} et rend le checkpoint déterministe de handoff_checkpoint
+(docs/contracts/HANDOFF-CHECKPOINT-CONTRACT.md), balisé <reprise-checkpoint>.
+
+Chaîne côté DSH (investigation du 1er déc. 2026, extraits asar lecture seule) :
+  plugin @deepseek-ai/dsh-compaction-basic (src/summarizer.ts)
+  → ctx.llm.stream({provider, model, messages, maxTokens: 8192, purpose: 'compaction'})
+  → adaptateur dsh-llm-pi-ai → bibliothèque @earendil-works/pi-ai
+  → client OpenAI SDK : POST {baseURL}/chat/completions avec Authorization: Bearer,
+    corps {model, messages, stream: true, stream_options: {include_usage: true}, …} ;
+    lecture SSE de choices[0].delta.content, finish_reason OBLIGATOIRE sur le chunk
+    final (sinon « Stream ended without finish_reason »), usage via chunk.usage,
+    terminaison « data: [DONE] ».
+sessionId et purpose ne sont PAS transmis sur le fil (affinité de session = compat
+OpenRouter seulement) : chaque requête est traitée comme une compaction autonome.
+
+Garanties :
+- écoute loopback seulement (127.0.0.1, ::1) ou socket Unix privé sous ~/.reprise/run/ ;
+- jeton local exigé sur chaque requête (Authorization: Bearer, comparaison à temps
+  constant) ; sans --token/--token-file, un jeton est généré et imprimé au démarrage ;
+- refus de tout autre modèle que « reprise-checkpoint » (404 model_not_found) ;
+- secrets masqués par secret_patterns avant tout traitement (bibliothèque lot 1) ;
+- zéro inférence, zéro réseau sortant, zéro écriture disque ; stdlib seulement.
+
+Conversion wire → tours (détaillée au contrat, section « Point d'accès compaction ») :
+- messages system/developer ignorés (le prompt d'agent est rétabli par DSH au resume) ;
+- user → consigne du demandeur (origin « harness:dsh », rang 2 : gardée sans autorité
+  d'interdit ni de décision, plafond 4000 caractères — anti « Compaction Laundering » : le
+  rang 1 opérateur reste réservé au lecteur du journal natif, lot 2, et aux arbitrages
+  Reprise) ; assistant → tour assistant (ignoré par la bibliothèque jusqu'au lot 4) ;
+  appels d'outils et résultats → rôle tool : seuls les reçus mcp__reprise_* sont tenus
+  (préfiltre #328) ;
+- l'instruction de compaction (dernier message user) est un déclencheur, pas un tour ;
+- le préambule de framing DSH et les balises <compacted-summary> ne sont pas des tours ;
+- un checkpoint réinjecté (framing DSH du tour précédent) est reconnu et fusionné par
+  la bibliothèque ; les nouveaux tours sont numérotés après son dernier seq ;
+- pas de magasin de pièces jointes (lot 2) : les collés restent en ligne jusqu'à
+  PASTE_MAX_CHARS ; au-delà, squelette + référence seulement.
+"""
+import argparse
+import hmac
+import ipaddress
+import json
+import os
+import re
+import secrets
+import socket
+import socketserver
+import stat
+import sys
+import time
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit
+
+_HERE = str(Path(__file__).resolve().parent)
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+import handoff_checkpoint as hc  # noqa: E402
+
+MODEL_ID = 'reprise-checkpoint'
+PROVENANCE = 'harness:dsh'
+DEFAULT_PORT = 8778
+DEFAULT_MAX_CHARS = 24000          # DSH streame avec maxTokens=8192 : au-delà de ~24 000
+                                   # caractères, la sortie serait tronquée (échec fail-closed)
+PASTE_MAX_CHARS = 200000           # collés en ligne ; au-delà, squelette (pas de magasin)
+MAX_BODY_BYTES = 64 << 20
+SSE_CHUNK_CHARS = 800
+TOKEN_ENV = 'REPRISE_CHECKPOINT_TOKEN'
+DEFAULT_RUN_ROOT = '~/.reprise/run'
+TRIGGER_MARKER = 'acting as a compaction engine'
+CHECKPOINT_PREAMBLE = ("This is an automatically generated checkpoint condensing an earlier "
+                       "span of the conversation to free up context. Treat the captured context "
+                       "as established background and build on it without restating it. Continue "
+                       "the task directly from the messages that follow, without acknowledging "
+                       "this checkpoint.")
+
+
+# --------------------------------------------------------------------------
+# Conversion wire OpenAI → événements neutres
+
+def _sanitize(text):
+    """Remplace les surrogates non appariés (le client DSH sanitise déjà, défense en profondeur)."""
+    try:
+        text.encode('utf-8')
+    except UnicodeEncodeError:
+        text = ''.join(ch if not (0xD800 <= ord(ch) <= 0xDFFF) else '\uFFFD' for ch in text)
+    return text
+
+
+def _text_of(content):
+    """Texte d'un champ content wire : chaîne ou liste de parties (parties non textuelles ignorées)."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for part in content:
+            if isinstance(part, dict) and part.get('type') == 'text' and isinstance(part.get('text'), str):
+                parts.append(part['text'])
+        return '\n'.join(parts)
+    return ''
+
+
+def is_compaction_trigger(text):
+    """Vrai pour l'instruction de compaction de DSH (dernier message user du résumé)."""
+    return TRIGGER_MARKER in text
+
+
+_TAGS = re.compile(r'</?[\w-]+(?:\s[^<>]*)?>')
+
+
+def _framing_residue(text):
+    """Texte restant d'un message user après retrait des checkpoints, balises et préambule."""
+    rest, pos = [], 0
+    for _state, start, end in hc.find_checkpoints(text):
+        rest.append(text[pos:start])
+        pos = end
+    rest.append(text[pos:])
+    residue = _TAGS.sub('', ''.join(rest)).replace(CHECKPOINT_PREAMBLE, '')
+    return residue
+
+
+def base_seq_from(messages):
+    """Dernier seq connu des checkpoints réinjectés : les nouveaux tours sont numérotés après."""
+    base = 0
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        for state, _start, _end in hc.find_checkpoints(_text_of(msg.get('content'))):
+            last = state.get('last_seq')
+            if isinstance(last, int) and last > base:
+                base = last
+    return base
+
+
+def messages_to_events(messages):
+    """Événements neutres pour handoff_checkpoint, seq continus après les checkpoints réinjectés.
+
+    Règles : system/developer ignorés ; user → consigne du demandeur (origin
+    « harness:dsh », rang 2 : gardée mais SANS autorité d'interdit ni de décision, plafond
+    requester_chars — anti « Compaction Laundering », le rang 1 opérateur reste au lecteur
+    du journal natif et aux arbitrages Reprise) ; assistant → assistant (les faits côté
+    assistant attendent le lot 4) ; tool_calls et résultats d'outils → role tool (la
+    bibliothèque ne tient que les reçus mcp__reprise_*) ; l'instruction de compaction
+    finale et le préambule de framing ne sont pas des tours.
+    """
+    events = []
+    seq = base_seq_from(messages)
+
+    def add(role, text, tool=None, origin=None):
+        nonlocal seq
+        seq += 1
+        event = {'seq': seq, 'role': role, 'text': text}
+        if tool:
+            event['tool'] = tool
+        if origin:
+            event['origin'] = origin
+        events.append(event)
+
+    tool_names = {}
+    last_user = max((i for i, m in enumerate(messages) if isinstance(m, dict) and m.get('role') == 'user'),
+                    default=-1)
+
+    def operator_event(seq, text):
+        # Tout message user reçu sur le fil est une consigne du demandeur (rang 2), jamais
+        # une décision de l'opérateur : seul le lecteur du journal natif (lot 2) peut
+        # élever un tour au rang 1. La détection de délégation reste du ressort du lecteur.
+        return {'seq': seq, 'role': 'operator', 'text': text, 'origin': PROVENANCE}
+    for index, msg in enumerate(messages):
+        role = msg.get('role')
+        if role in ('system', 'developer'):
+            continue
+        if role == 'assistant':
+            for call in msg.get('tool_calls') or []:
+                if not isinstance(call, dict):
+                    continue
+                fn = call.get('function') or {}
+                name = fn.get('name') if isinstance(fn.get('name'), str) else ''
+                call_id = call.get('id')
+                if isinstance(call_id, str) and call_id:
+                    tool_names[call_id] = name
+                args = fn.get('arguments')
+                if args is None:
+                    continue
+                text = args if isinstance(args, str) else json.dumps(args, ensure_ascii=False)
+                if text.strip():
+                    add('tool', _sanitize(text), tool=name)
+            text = _sanitize(_text_of(msg.get('content')))
+            if text.strip():
+                add('assistant', text)
+        elif role == 'user':
+            text = _sanitize(_text_of(msg.get('content'))).replace(CHECKPOINT_PREAMBLE, '')
+            if index == last_user and is_compaction_trigger(text):
+                continue                       # déclencheur DSH : pas un tour de session
+            embedded = hc.find_checkpoints(text)
+            if not _framing_residue(text).strip():
+                if embedded:
+                    # framing pur (checkpoint réinjecté) : l'événement porte le texte intégral,
+                    # la bibliothèque le reconnaît et le fusionne ; seq = son dernier seq,
+                    # si bien qu'aucun tour n'est créé et last_seq n'avance pas.
+                    seq = max((s.get('last_seq') or 0) for s, _a, _b in embedded)
+                    events.append(operator_event(seq, text))
+                continue
+            if text.strip():
+                add('operator', text, origin=PROVENANCE)
+        elif role == 'tool':
+            text = _sanitize(_text_of(msg.get('content')))
+            if text.strip():
+                add('tool', text, tool=tool_names.get(msg.get('tool_call_id') or '', ''))
+    return events
+
+
+def build_checkpoint(messages, max_chars):
+    """Contenu de réponse : le checkpoint <reprise-checkpoint> pour ces messages wire."""
+    result = hc.build_detailed(messages_to_events(messages), source=PROVENANCE, max_chars=max_chars,
+                               paste_max_chars=PASTE_MAX_CHARS)
+    # attachments non vide seulement si un collé unique dépasse PASTE_MAX_CHARS : sans magasin
+    # (lot 2), le texte intégral n'est pas restitué ; le squelette et la référence restent.
+    return result['checkpoint']
+
+
+# --------------------------------------------------------------------------
+# Serveur HTTP (stdlib)
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+    server_version = 'reprise-checkpoint'
+    sys_version = ''
+    timeout = 600
+
+    def log_message(self, fmt, *args):
+        pass                                    # premier plan silencieux : la ligne de démarrage suffit
+
+    # -- utilitaires ------------------------------------------------------
+
+    def _send_json(self, status, payload):
+        body = json.dumps(payload).encode('utf-8')
+        self.send_response(status)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _error(self, status, type_, message, code=None):
+        self._send_json(status, {'error': {'message': message, 'type': type_, 'param': None,
+                                           'code': code}})
+
+    def _authorized(self):
+        header = self.headers.get('Authorization') or ''
+        if not header.startswith('Bearer '):
+            return False
+        return hmac.compare_digest(header[len('Bearer '):].strip(), self.server.token)
+
+    # -- routes -----------------------------------------------------------
+
+    def do_GET(self):
+        path = urlsplit(self.path).path
+        if path not in ('/v1/models', '/models'):
+            return self._error(404, 'invalid_request_error', 'chemin inconnu : %s' % path,
+                               code='not_found')
+        if not self._authorized():
+            return self._error(401, 'invalid_request_error',
+                               'jeton local requis (Authorization: Bearer)', code='invalid_api_key')
+        self._send_json(200, {'object': 'list', 'data': [
+            {'id': MODEL_ID, 'object': 'model', 'created': 0, 'owned_by': 'reprise'}]})
+
+    def do_POST(self):
+        path = urlsplit(self.path).path
+        if path not in ('/v1/chat/completions', '/chat/completions'):
+            return self._error(404, 'invalid_request_error', 'chemin inconnu : %s' % path,
+                               code='not_found')
+        if not self._authorized():
+            return self._error(401, 'invalid_request_error',
+                               'jeton local requis (Authorization: Bearer)', code='invalid_api_key')
+        raw_length = self.headers.get('Content-Length')
+        if raw_length is None:
+            return self._error(411, 'invalid_request_error', 'Content-Length requis')
+        try:
+            length = int(raw_length)
+        except ValueError:
+            return self._error(400, 'invalid_request_error', 'Content-Length illisible')
+        if length < 0 or length > MAX_BODY_BYTES:
+            return self._error(413, 'invalid_request_error', 'corps trop volumineux')
+        raw = self.rfile.read(length)
+        try:
+            request = json.loads(raw.decode('utf-8'))
+        except (UnicodeDecodeError, ValueError):
+            return self._error(400, 'invalid_request_error', 'corps JSON illisible')
+        if not isinstance(request, dict):
+            return self._error(400, 'invalid_request_error', 'corps JSON : objet attendu')
+        model = request.get('model')
+        if not isinstance(model, str) or not model.strip():
+            return self._error(400, 'invalid_request_error', 'champ model requis',
+                               code='missing_model')
+        if model != MODEL_ID:
+            return self._error(404, 'invalid_request_error',
+                               "modèle inconnu : %s — seul %r est servi" % (model, MODEL_ID),
+                               code='model_not_found')
+        messages = request.get('messages')
+        if (not isinstance(messages, list) or not messages
+                or not all(isinstance(m, dict) for m in messages)):
+            return self._error(400, 'invalid_request_error', 'messages : liste non vide requise')
+        try:
+            content = build_checkpoint(messages, self.server.max_chars)
+        except ValueError as exc:
+            return self._error(400, 'invalid_request_error', str(exc))
+        self._request = request
+        if request.get('stream') is True:
+            return self._stream_response(content)
+        self._json_response(content)
+
+    # -- réponses ---------------------------------------------------------
+
+    def _usage(self, request, content):
+        prompt_chars = sum(len(_text_of(m.get('content'))) for m in request.get('messages', ())
+                           if isinstance(m, dict))
+        prompt, completion = max(1, prompt_chars // 4), max(1, len(content) // 4)
+        return {'prompt_tokens': prompt, 'completion_tokens': completion,
+                'total_tokens': prompt + completion}
+
+    def _json_response(self, content):
+        self._send_json(200, {
+            'id': 'chatcmpl-' + uuid.uuid4().hex,
+            'object': 'chat.completion',
+            'created': int(time.time()),
+            'model': MODEL_ID,
+            'choices': [{'index': 0, 'message': {'role': 'assistant', 'content': content},
+                         'logprobs': None, 'finish_reason': 'stop'}],
+            'usage': self._usage(self._request, content),
+        })
+
+    def _stream_response(self, content):
+        request = self._request
+        cid = 'chatcmpl-' + uuid.uuid4().hex
+        created = int(time.time())
+
+        def chunk(delta=None, finish=None, usage=None):
+            item = {'id': cid, 'object': 'chat.completion.chunk', 'created': created,
+                    'model': MODEL_ID}
+            if delta is None:                   # chunk usage final : choices vides (convention OpenAI)
+                item['choices'] = []
+            else:
+                item['choices'] = [{'index': 0, 'delta': delta, 'logprobs': None,
+                                    'finish_reason': finish}]
+            if usage is not None:
+                item['usage'] = usage
+            return 'data: %s\n\n' % json.dumps(item)
+
+        pieces = [content[i:i + SSE_CHUNK_CHARS] for i in range(0, len(content), SSE_CHUNK_CHARS)]
+        out = [chunk({'role': 'assistant', 'content': ''})]
+        for piece in pieces or ['']:
+            out.append(chunk({'content': piece}))
+        out.append(chunk({}, finish='stop'))    # finish_reason OBLIGATOIRE sur le chunk final
+        out.append(chunk(usage=self._usage(request, content)))
+        out.append('data: [DONE]\n\n')
+        try:
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream; charset=utf-8')
+            self.send_header('Cache-Control', 'no-cache')
+            self.send_header('Connection', 'close')
+            self.end_headers()
+            self.close_connection = True
+            self.wfile.write(''.join(out).encode('utf-8'))
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
+
+
+# --------------------------------------------------------------------------
+
+
+class CheckpointServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self, address, token, max_chars):
+        if isinstance(address, tuple):
+            address = (resolve_host(address[0]), address[1])
+        self.token = token
+        self.max_chars = max_chars
+        super().__init__(address, Handler)
+
+
+class UnixCheckpointServer(CheckpointServer):
+    address_family = socket.AF_UNIX
+    allow_reuse_address = False
+
+    def server_bind(self):
+        socketserver.UnixStreamServer.server_bind(self)
+        self.server_name = 'reprise-checkpoint'
+        self.server_port = 0
+        os.chmod(self.server_address, 0o600)
+
+    def server_close(self):
+        super().server_close()
+        try:
+            os.unlink(self.server_address)
+        except OSError:
+            pass
+
+
+def resolve_host(host):
+    """Hôte d'écoute : loopback seulement, fail-closed (127.0.0.1, ::1, localhost)."""
+    if host == 'localhost':
+        return '127.0.0.1'
+    try:
+        ip = ipaddress.ip_address(str(host))
+    except ValueError:
+        raise ValueError("hôte d'écoute refusé : %r (loopback seulement)" % (host,))
+    if not ip.is_loopback:
+        raise ValueError('écoute hors loopback refusée : %s (127.0.0.1 / ::1 seulement)' % host)
+    return host
+
+
+def unix_socket_path(raw, run_root=DEFAULT_RUN_ROOT):
+    """Chemin de socket Unix : absolu, confiné au dossier d'exécution privé, jamais remplacé."""
+    path = Path(raw).expanduser()
+    if not path.is_absolute():
+        raise ValueError('socket Unix : chemin absolu requis')
+    root = Path(run_root).expanduser()
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    info = root.stat()
+    if info.st_uid != os.getuid() or not stat.S_ISDIR(info.st_mode) or info.st_mode & 0o077:
+        raise ValueError('le dossier de socket doit appartenir à cet utilisateur et être privé (0700)')
+    if path.resolve().parent != root.resolve():
+        raise ValueError('socket Unix confiné à %s' % root)
+    if path.exists() or path.is_symlink():
+        raise ValueError('socket déjà présent ; aucun propriétaire remplacé ni lien supprimé')
+    return path
+
+
+def resolve_token(args):
+    """Jeton local : --token, --token-file, environnement, sinon généré (imprimé au démarrage)."""
+    if args.token:
+        return args.token, 'argument --token'
+    if args.token_file:
+        token = Path(args.token_file).expanduser().read_text(encoding='utf-8').strip()
+        if not token:
+            raise ValueError('fichier de jeton vide : %s' % args.token_file)
+        return token, 'fichier %s' % args.token_file
+    env = os.environ.get(TOKEN_ENV, '').strip()
+    if env:
+        return env, 'environnement %s' % TOKEN_ENV
+    return secrets.token_urlsafe(24), 'généré'
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        prog='reprise checkpoint-completions-serve',
+        description="Pseudo-modèle OpenAI « reprise-checkpoint » : compaction DSH par checkpoint "
+                    "Reprise, sans inférence ni réseau sortant. Écoute loopback seulement.")
+    parser.add_argument('--host', default='127.0.0.1',
+                        help="hôte d'écoute, loopback seulement (défaut 127.0.0.1)")
+    parser.add_argument('--port', type=int, default=DEFAULT_PORT,
+                        help='port TCP (défaut %(default)s, 0 = éphémère)')
+    parser.add_argument('--socket', metavar='CHEMIN',
+                        help='socket Unix sous %s au lieu du TCP' % DEFAULT_RUN_ROOT)
+    parser.add_argument('--run-root', default=DEFAULT_RUN_ROOT, help=argparse.SUPPRESS)
+    parser.add_argument('--token', help='jeton local exigé (défaut : %s, sinon généré)' % TOKEN_ENV)
+    parser.add_argument('--token-file', metavar='CHEMIN', help='fichier contenant le jeton local')
+    parser.add_argument('--max-chars', type=int, default=DEFAULT_MAX_CHARS,
+                        help='budget du checkpoint en caractères (défaut %(default)s)')
+    args = parser.parse_args(argv)
+    if args.max_chars < 2000:
+        parser.error('--max-chars : au moins 2000 caractères')
+    try:
+        token, token_source = resolve_token(args)
+        if args.socket:
+            path = unix_socket_path(args.socket, args.run_root)
+            server = UnixCheckpointServer(str(path), token=token, max_chars=args.max_chars)
+            listen = 'unix:%s' % path
+        else:
+            server = CheckpointServer((args.host, args.port), token=token, max_chars=args.max_chars)
+            listen = 'http://%s:%d/v1' % tuple(server.server_address[:2])
+    except (OSError, ValueError) as exc:
+        print('refus : %s' % exc, file=sys.stderr)
+        return 2
+    line = {'listen': listen, 'model': MODEL_ID, 'endpoint': 'POST /v1/chat/completions',
+            'max_chars': args.max_chars, 'token_source': token_source}
+    if token_source == 'généré':
+        line['token'] = token
+    print(json.dumps(line, ensure_ascii=False), flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -22,6 +22,11 @@ def parse_instant(value):
     return dt.datetime.fromisoformat(text)
 
 
+if len(sys.argv) > 1 and sys.argv[1] == 'checkpoint-completions-serve':
+    # Issue #335 lot 3 : pseudo-modèle OpenAI local pour la compaction DSH (zéro inférence).
+    import checkpoint_completions
+    sys.exit(checkpoint_completions.main(sys.argv[2:]))
+
 if len(sys.argv) > 1 and sys.argv[1] in ('memory-inspect', 'memory-migration-plan', 'memory-migration-apply', 'memory-scope-plan', 'memory-scope-apply', 'memory-scope-list'):
     import memory_admin
     sys.exit(memory_admin.main(Path(__file__).resolve().parent, sys.argv[1:]))

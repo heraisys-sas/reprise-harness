@@ -1,6 +1,6 @@
 # HANDOFF-CHECKPOINT-CONTRACT — checkpoint de compaction et de passage (#335)
 
-Statut : **lot 1 livré (dev)** : bibliothèque `reprise/handoff_checkpoint.py`. **Lot 1b** (provenance, texte collé, fichiers, images ; format v2) : voir la section dédiée. **Lot 2** (outil MCP `reprise_handoff_checkpoint`, lecteur DSH, stockage des pièces jointes) : voir la section « Outil MCP ». Les lots 3 à 5 restent à faire : pseudo-modèle `reprise-checkpoint`, faits côté assistant par PCC ou AFM, lecteurs Codex, Claude Code et AutoClaw.
+Statut : **lot 1 livré (dev)** : bibliothèque `reprise/handoff_checkpoint.py`. **Lot 1b** (provenance, texte collé, fichiers, images ; format v2) : voir la section dédiée. **Lot 2** (outil MCP `reprise_handoff_checkpoint`, lecteur DSH, stockage des pièces jointes) : voir la section « Outil MCP ». **Lot 3** (pseudo-modèle `reprise-checkpoint`) : voir la section « Point d'accès compaction ». Les lots 4 à 6 restent à faire : faits côté assistant par PCC ou AFM, lecteurs Codex, Claude Code et AutoClaw, registre de projet.
 
 Mesures d'origine : spike #328 (`experiments/metta-memory/REPORT.md`).
 
@@ -293,6 +293,29 @@ Deux sessions DSH réelles ont été lues en lecture seule, avec un état tempor
 - Une lecture inter-projets est refusée (`out_of_scope`).
 - Un journal réel de 55 Mo compressés est refusé (`session_too_large`, constaté).
 
+## Point d'accès compaction (lot 3)
+
+**Statut : lot 3 livré (branche `autoclaw/335-lot3-pseudo-modele`).** `reprise/checkpoint_completions.py` émule un endpoint OpenAI Chat Completions local pour le plugin `@deepseek-ai/dsh-compaction-basic` : le pseudo-modèle `reprise-checkpoint` ne fait aucune inférence — il convertit les messages wire en événements neutres et rend le checkpoint de la bibliothèque (lot 1).
+
+Chaîne réelle (investigation du 1er déc. 2026, extraits asar en lecture seule) : le plugin streame `ctx.llm.stream({provider, model, messages, maxTokens: 8192, purpose: 'compaction'})` → adaptateur `dsh-llm-pi-ai` → bibliothèque `@earendil-works/pi-ai` → client OpenAI SDK : `POST {baseURL}/chat/completions`, `Authorization: Bearer`, corps `{model, messages, stream: true, stream_options: {include_usage: true}}` ; lecture SSE de `choices[0].delta.content`, `finish_reason` obligatoire sur le chunk final (sinon « Stream ended without finish_reason »), usage via `chunk.usage`, fin `data: [DONE]`. `sessionId` et `purpose` ne sont pas transmis sur le fil : chaque requête est une compaction autonome.
+
+Garanties du serveur :
+
+- écoute loopback seulement (127.0.0.1, ::1) ou socket Unix privé sous `~/.reprise/run/` (dossier 0700, socket 0600) ; tout autre hôte est refusé au démarrage ;
+- jeton local exigé sur chaque requête (`Authorization: Bearer`, comparaison à temps constant) ; généré et imprimé au démarrage si ni `--token`, `--token-file` ni l'environnement ne le fournissent ;
+- refus de tout autre modèle que `reprise-checkpoint` (404 `model_not_found`), corps JSON illisible (400), `Content-Length` absent (411), corps de plus de 64 Mo (413) ;
+- zéro inférence, zéro réseau sortant, zéro écriture disque ; stdlib seulement.
+
+Conversion wire → événements :
+
+- messages `system`/`developer` ignorés : le prompt d'agent est rétabli par DSH au resume ;
+- **tout message `user` du fil est une consigne du demandeur** (`origin: harness:dsh`, rang 2) : gardée sans autorité d'interdit ni de décision, plafonnée à 4000 caractères. Le rang 1 opérateur reste réservé au lecteur du journal natif (lot 2) et aux arbitrages Reprise — un message user hétérologue (résultat de sous-agent, texte collé, rappel système) ne devient jamais une décision de l'opérateur (anti « Compaction Laundering ») ;
+- `assistant` → tour assistant (ignoré par la bibliothèque jusqu'au lot 4) ; appels d'outils et résultats → rôle tool : seuls les reçus `mcp__reprise_*` sont tenus (préfiltre #328) ;
+- l'instruction de compaction de DSH (dernier message user) est un déclencheur, pas un tour ; le préambule de framing et les balises `<compacted-summary>` ne sont pas des tours ;
+- un checkpoint réinjecté (framing du tour précédent) est reconnu dans le texte du message et fusionné ; les nouveaux tours sont numérotés après son dernier seq (trois compactions successives : sortie identique, identifiants verbatim).
+
+CLI : `reprise checkpoint-completions-serve [--port N | --socket CHEMIN] [--token | --token-file] [--max-chars N]`. Ligne de profil DSH : `docs/integrations/harness/REPRISE-CHECKPOINT-COMPACTION.md`.
+
 ## Ce qui n'est pas garanti
 
 - **Faits côté assistant.** Le banc #328 obtient 0/15 sur le jeu tenu à part pour « opérateur verbatim + registre ». Ce bloc vient au lot 4.
@@ -309,6 +332,9 @@ Deux sessions DSH réelles ont été lues en lecture seule, avec un état tempor
 - **Repérage du collé non balisé.** L'heuristique de longueur peut prendre un long texte rédigé pour un collé. Il perd alors sa protection, mais garde son squelette et ses identifiants.
 - **Ordre entre sources.** L'ordre suit la première apparition de chaque source. Il ne s'agit pas d'un ordre chronologique global.
 - **Provenance des relances (lot 2).** Dans une session DSH créée par Reprise, seul le premier tour utilisateur est marqué `harness:reprise`. Les tours suivants, y compris ceux d'un `reprise_followup`, gardent l'autorité de l'opérateur.
+- **Autorité des tours wire (lot 3).** Les messages `user` passés au pseudo-modèle sont plafonnés à 4000 caractères et sans autorité : une consigne opérateur longue est coupée (la version complète reste dans le journal natif, relisible par le lot 2) et aucune décision ou interdit ne peut naître d'un tour wire.
+- **Pièces jointes du serveur (lot 3).** Pas de magasin : les collés restent en ligne jusqu'à 200 000 caractères ; au-delà, squelette + référence seulement, texte intégral non restitué.
+- **Usage (lot 3).** Les compteurs de tokens sont une estimation grossière (caractères/4), sans valeur décisionnelle.
 - **Journal en cours d'écriture (lot 2).** Une dernière trame zstd incomplète fait échouer le décodage (`reader_unavailable`). Ce cas reste à confirmer en conditions réelles.
 
 ## Mesures (lot 1, banc #328 rejoué hors dépôt, 5 sessions DSH, 84 questions)
