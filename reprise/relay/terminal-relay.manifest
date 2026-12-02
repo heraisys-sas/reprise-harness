@@ -1,0 +1,3 @@
+# Scripts déclarés du relais Terminal (#334) : <nom> <fichier .zsh ou .awk de ce dossier>.
+# Le texte de la requête arrive sur stdin ; aucun argument. Seuls ces noms sont exécutables par script.run.
+pcc-context pcc-context.zsh

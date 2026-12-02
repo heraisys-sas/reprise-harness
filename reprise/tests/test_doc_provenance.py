@@ -3,6 +3,7 @@ import datetime as dt
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import sys
@@ -185,7 +186,11 @@ class DocProvenanceTests(unittest.TestCase):
         self.assertEqual(len(queue['items']), len(full['items']))
         located = {(row['fichier'], row['ligne']) for row in queue['queue']}
         self.assertIn(('AGENTS.md', 1), located)
-        self.assertIn(('docs/POLICY.md', 2), located)
+        # V1.1 : la politique sans source quitte la file pour un thème.
+        self.assertNotIn(('docs/POLICY.md', 2), located)
+        themed = {(row['fichier'], row['ligne']): group['id'] for group in queue['themes'] for row in group['items']}
+        self.assertEqual(themed[('docs/POLICY.md', 2)], 'quotas')
+        self.assertIn(('docs/POLICY.md', 2), {(row['fichier'], row['ligne']) for row in full['queue']})
         self.assertNotIn(('docs/POLICY.md', 1), located)
         self.assertNotIn(('docs/RULES.md', 2), located)  # « doit relire le plan » : technique.
         self.assertIn(('docs/RULES.md', 2), {(row['fichier'], row['ligne']) for row in full['queue']})
@@ -221,6 +226,182 @@ class DocProvenanceTests(unittest.TestCase):
         self.assertIn('À trancher (all) : 5', out.getvalue())
         missing = dp.audit([self.temp.name], self.state)
         self.assertEqual(missing['status'], 'no_repository')
+
+
+REAL_REGISTRY = Path(__file__).resolve().parents[2] / dp.DECISIONS_FILE
+TBC = 'citation à confirmer'
+
+
+class OperatorDecisionsRegistryTests(unittest.TestCase):
+    """docs/decisions/OPERATOR-DECISIONS.md : forme, citations et tableau."""
+
+    def setUp(self):
+        self.content = REAL_REGISTRY.read_text(encoding='utf-8')
+        self.decisions = dp.parse_operator_decisions(self.content)
+
+    def test_required_fields_unique_ids_and_table(self):
+        ids = [entry['id'] for entry in self.decisions]
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertGreaterEqual(len(ids), 10)
+        for entry in self.decisions:
+            for key in ('id', 'subject', 'quote', 'recorded_text', 'keywords', 'detection'):
+                self.assertIn(key, entry, entry['id'])
+            self.assertTrue(entry.get('url') or entry.get('source'), entry['id'])
+            if entry['quote'] != TBC:
+                self.assertIn('issuecomment-', entry['quote_url'])
+        table = {line.split('|')[1].strip() for line in self.content.splitlines() if line.startswith('| D')}
+        self.assertEqual(table, set(ids))
+
+    def test_expected_decisions_are_registered(self):
+        subjects = ' '.join(entry['subject'] for entry in self.decisions).lower()
+        for word in ('included', 'dsh et autoclaw', 'ironclaw', 'morph', 'pcc', 'mémoire', 'pilote apple',
+                     'python système', 'main'):
+            self.assertIn(word, subjects)
+        verbatim = {entry['id']: entry['quote'] for entry in self.decisions if entry['quote'] != TBC}
+        self.assertIn('pcc sans interaction humaine', verbatim['D06'])
+        self.assertEqual(verbatim['D01'], 'les routes payantes nommées par un harness sont autorisées')
+
+    def test_registry_file_is_not_audited(self):
+        self.assertTrue(dp.excluded(dp.DECISIONS_FILE))
+        with self.assertRaises(ValueError):
+            dp.parse_operator_decisions('# sans bloc')
+
+
+def _rule(subject, polarity, neutral=(), contrary=()):
+    return {'id': 'X', '_detection': {'subject': [[re.compile(t, re.I) for t in group] for group in subject],
+                                      'neutral': [re.compile(t, re.I) for t in neutral],
+                                      'contrary': [re.compile(t, re.I) for t in contrary], 'polarity': polarity}}
+
+
+class ContradictionHeuristicTests(unittest.TestCase):
+    def test_permits_needs_subject_and_opposition_unless_neutral(self):
+        rule = _rule([['repli', 'automati'], ['payant', 'plan']], 'permits', neutral=["à l['’]usage"])
+        self.assertTrue(dp.contradicts('Aucun repli payant implicite.', rule))
+        self.assertFalse(dp.contradicts("Aucun repli payant à l'usage implicite.", rule))
+        self.assertFalse(dp.contradicts('Le repli payant reste possible.', rule))  # aucune opposition
+        self.assertFalse(dp.contradicts('Aucun repli implicite.', rule))  # sujet incomplet
+
+    def test_forbids_needs_permission_without_opposition(self):
+        rule = _rule([['ironclaw'], ['automati']], 'forbids')
+        self.assertTrue(dp.contradicts('IronClaw peut être élu automatiquement.', rule))
+        self.assertFalse(dp.contradicts('IronClaw ne peut jamais être élu automatiquement.', rule))
+
+    def test_contrary_wins_and_classifies_uses_it_alone(self):
+        rule = _rule([['dsh']], 'classifies', neutral=['dsh'], contrary=[r'auto_route\s*=\s*False'])
+        self.assertTrue(dp.contradicts('dsh : auto_route=False.', rule))
+        self.assertFalse(dp.contradicts('dsh ne doit jamais être élu.', rule))
+
+    def test_clauses_isolate_table_cells_and_sentences(self):
+        rule = _rule([['repli'], ['payant']], 'permits')
+        self.assertFalse(dp.contradicts('| Repli | payant | jamais vu |', rule))
+        self.assertTrue(dp.contradicts('Contexte. Jamais de repli payant.', rule))
+
+    def test_theme_priority(self):
+        self.assertEqual(dp.theme_of('Piste à valider : jamais de secret.'), 'pistes')
+        self.assertEqual(dp.theme_of('Un secret ne doit jamais être committé.'), 'secrets')
+        self.assertEqual(dp.theme_of('Ne jamais push sur main.'), 'git')
+        self.assertEqual(dp.theme_of('Le reçu doit rester verbatim.'), 'receipts')
+        self.assertEqual(dp.theme_of('Le quota doit être relu.'), 'quotas')
+        self.assertEqual(dp.theme_of('La sandbox doit refuser le réseau.'), 'sandbox')
+        self.assertEqual(dp.theme_of('Le connecteur doit être installé.'), 'install')
+        self.assertEqual(dp.theme_of('Toujours.'), 'other')
+
+
+class VousDepotAndThemesTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.repo = Path(self.temp.name) / 'repo'
+        self.state = Path(self.temp.name) / 'state'
+        self.repo.mkdir()
+        self.git('init', '-q')
+        self.write(dp.DECISIONS_FILE, REAL_REGISTRY.read_text(encoding='utf-8'))
+        self.write('docs/A.md', '\n'.join([
+            '# A',
+            'Aucun repli payant implicite ne doit avoir lieu.',
+            "Aucun repli payant à l'usage implicite ne doit avoir lieu.",
+            'Un secret ne doit jamais être committé.',
+            'Le quota doit être relu.',
+            '']))
+        self.write('docs/B.md', 'Un jeton privé ne doit jamais être journalisé.\n')
+        self.git('add', '-A')
+        self.git('commit', '-q', '-m', 'docs', date='2026-10-01T12:00:00+00:00')
+        self.now = dt.datetime(2026, 12, 1, 12, tzinfo=dt.timezone.utc)
+
+    git = DocProvenanceTests.git
+    write = DocProvenanceTests.write
+
+    def audit(self, now=None):
+        return dp.audit([str(self.repo)], self.state, now or self.now)
+
+    def apply_check(self, diff):
+        return subprocess.run(['git', '-C', str(self.repo), 'apply', '--check', '-'], input=diff, text=True,
+                              capture_output=True)
+
+    def test_contradiction_row_counts_and_keep_decision_diff(self):
+        result = self.audit()
+        rows = [row for row in result['queue'] if row['type'] == 'vous_depot']
+        self.assertEqual([(row['fichier'], row['ligne']) for row in rows], [('docs/A.md', 2)])
+        decision = rows[0]['decisions'][0]
+        self.assertEqual(decision['id'], 'D02')
+        self.assertIn('issuecomment-', decision['url'])
+        self.assertNotIn('_detection', decision)
+        themed = {row['ligne'] for group in result['themes'] for row in group['items'] if row['fichier'] == 'docs/A.md'}
+        self.assertNotIn(2, themed)  # Une contradiction ne rejoint aucun thème.
+        self.assertEqual(result['to_decide_count'], 1 + len(result['themes']))
+        out = dp.decide([str(self.repo)], self.state, rows[0]['id'], 'keep_decision', today=dt.date(2026, 12, 1))
+        self.assertEqual(out['status'], 'ok')
+        self.assertIn('(décision opérateur D02, 30/11/2026, #310 : ce passage la contredit, à corriger)', out['diff'])
+        self.assertEqual(self.apply_check(out['diff']).returncode, 0)
+        self.assertNotIn(rows[0]['id'], [row['id'] for row in self.audit()['queue']])
+        subprocess.run(['git', '-C', str(self.repo), 'apply', '-'], input=out['diff'], text=True, check=True)
+        after = {item['ligne']: item for item in dp.scan(self.repo)[1] if item['fichier'] == 'docs/A.md'}
+        self.assertEqual(after[2]['id'], rows[0]['id'])
+        self.assertEqual(after[2]['classe'], 'sourcé')
+
+    def test_keep_repo_notes_gap_without_diff_and_later_hides(self):
+        row = next(row for row in self.audit()['queue'] if row['type'] == 'vous_depot')
+        out = dp.decide([str(self.repo)], self.state, row['id'], 'keep_repo')
+        self.assertEqual((out['status'], out['diff']), ('ok', ''))
+        stored = json.loads((self.state / dp.REGISTRY_NAME).read_text(encoding='utf-8'))['decisions'][row['id']]
+        self.assertEqual(stored['note'], 'Écart conservé avec D02')
+        plain = next(item for item in dp.scan(self.repo)[1] if item['ligne'] == 4)
+        refused = dp.decide([str(self.repo)], self.state, plain['id'], 'keep_decision')
+        self.assertEqual(refused['status'], 'invalid_request')
+
+    def test_confirm_theme_one_diff_then_new_line_reopens(self):
+        groups = {group['id']: group for group in self.audit()['themes']}
+        self.assertEqual(groups['secrets']['count'], 2)
+        self.assertEqual(groups['secrets']['label'], 'Secrets et confidentialité')
+        out = dp.decide_theme([str(self.repo)], self.state, 'secrets', today=dt.date(2026, 12, 1), now=self.now)
+        self.assertEqual((out['status'], out['count']), ('ok', 2))
+        self.assertIn('a/docs/A.md', out['diff'])
+        self.assertIn('a/docs/B.md', out['diff'])
+        self.assertEqual(out['diff'].count('(décision opérateur 01/12/2026, principe confirmé : Secrets et confidentialité)'), 2)
+        self.assertEqual(self.apply_check(out['diff']).returncode, 0, self.apply_check(out['diff']).stderr)
+        self.assertNotIn('secrets', {group['id'] for group in self.audit()['themes']})
+        stored = json.loads((self.state / dp.REGISTRY_NAME).read_text(encoding='utf-8'))['decisions']
+        self.assertEqual(len(stored['theme:secrets']['ids']), 2)
+        # Un nouvel énoncé du thème le rouvre avec ce seul énoncé.
+        with open(self.repo / 'docs/B.md', 'a', encoding='utf-8') as sink:
+            sink.write('Une clé privée doit toujours rester chiffrée.\n')
+        reopened = {group['id']: group for group in self.audit()['themes']}
+        self.assertEqual(reopened['secrets']['count'], 1)
+        self.assertEqual(dp.decide_theme([str(self.repo)], self.state, 'oops')['status'], 'invalid_request')
+        self.assertEqual(dp.decide_theme([str(self.repo)], None, 'secrets')['status'], 'state_unavailable')
+
+    def test_cli_theme_decision(self):
+        import contextlib, io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            dp.main(Path(self.temp.name), self.state, ['doc-provenance-decide', '--theme', 'quotas',
+                                                       '--decision', 'confirm_theme', '--path', str(self.repo)])
+        self.assertEqual(json.loads(out.getvalue())['status'], 'ok')
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            dp.main(Path(self.temp.name), self.state, ['doc-provenance-decide', '--theme', 'git',
+                                                       '--decision', 'mine', '--path', str(self.repo)])
+        self.assertEqual(json.loads(out.getvalue())['status'], 'invalid_request')
 
 
 if __name__ == '__main__':

@@ -40,6 +40,29 @@ LOG_SIGNATURES = {
     'mcp_interaction': 'Message from client',
 }
 
+# Résolution des éléments à examiner (#336, V1.1). Libellés sans nom de daemon :
+# la technique va sous « Détails ». codexd est externe : Reprise ne le démarre
+# jamais (docs/runbooks/FIRST-DEPLOYMENT.md, docs/contracts/ARCHITECTURE.md).
+DAEMON_RESOLUTION = {
+    'quick-entry-server': {'label': 'Socket Quick Apply arrêté',
+                           'detail': 'Le daemon claude-desktopd ne répond pas sur son socket.',
+                           'resolution': {'verb': 'start', 'target': 'quick-entry-server',
+                                          'command': ['quick-apply-daemon-start'],
+                                          'confirm': 'Démarrer le socket Quick Apply ?'}},
+    'codex-server': {'label': 'Socket Codex arrêté',
+                     'detail': 'codexd est externe : ouvrez l’app Codex ou ChatGPT. Reprise ne le démarre jamais.',
+                     'resolution': {'verb': 'open', 'page': 'connections', 'tab': 'codex'}},
+}
+SIGNATURE_SOURCES = {'quick_entry_submitted': 'main.log', 'quick_entry_routing': 'main.log',
+                     'quick_entry_guard': 'main.log', 'mcp_interaction': 'mcp-server-*.log'}
+EVIDENCE_LINES = 5
+EVIDENCE_CHARS = 200
+SIGNATURE_CRITERIA = (
+    'Le parser reconnaît le nouveau format de la ligne de journal.',
+    'Un test reproduit la ligne masquée et vérifie la signature.',
+    'Le contrôle Santé ne signale plus la signature après une activité réelle.',
+)
+
 # Supervised processes Reprise may need to relaunch after an update.
 SUPERVISED = {
     'codex-server': {'label': 'Socket du démon codexd', 'marker': 'app-server'},
@@ -157,6 +180,81 @@ def read_versions(bundle_root):
             'codex': engines.codex_versions()}
 
 
+def signature_evidence(log_dir, name, since=None):
+    """Dernières lignes pertinentes du journal de la signature, masquées et bornées."""
+    import secret_patterns
+    pattern = SIGNATURE_SOURCES.get(name, 'main.log')
+    paths = sorted(Path(log_dir).glob(pattern)) if '*' in pattern else [Path(log_dir) / pattern]
+    relevant = []
+    for path in paths:
+        for line in _read(path).splitlines():
+            timestamp = _log_timestamp(line)
+            if since is not None and (timestamp is None or timestamp <= since):
+                continue
+            keep = ('Message from ' in line) if name == 'mcp_interaction' else ('quick entry' in line.lower() or '[QuickEntry]' in line)
+            if keep:
+                relevant.append(line)
+    excerpt = []
+    for line in relevant[-EVIDENCE_LINES:]:
+        masked = secret_patterns.redact(line)
+        excerpt.append(masked if len(masked) <= EVIDENCE_CHARS else masked[:EVIDENCE_CHARS - 1] + '…')
+    return excerpt
+
+
+def health_issues(signatures, liveness, versions, log_dir=DEFAULT_LOG_DIR, since=None):
+    """Éléments à examiner structurés : un type, un libellé et une résolution.
+
+    Une signature non vérifiée n'est pas un problème : elle va dans
+    `pending_activity`, sans compteur."""
+    issues = []
+    for name, state in liveness.items():
+        if state != 'stopped' or name not in DAEMON_RESOLUTION:
+            continue
+        spec = DAEMON_RESOLUTION[name]
+        issues.append({'id': 'daemon_stopped:' + name, 'kind': 'daemon_stopped', 'label': spec['label'],
+                       'detail': spec['detail'], 'resolution': dict(spec['resolution'])})
+    for name, signature in signatures.items():
+        if signature.get('present') or signature.get('status', 'missing') != 'missing':
+            continue
+        marker = signature['marker']
+        issues.append({
+            'id': 'signature_stale:' + name, 'kind': 'signature_stale',
+            'label': 'Signature « {} » à adapter'.format(marker),
+            'detail': 'La signature « {} » manque après une activité pertinente.'.format(marker),
+            'resolution': {'verb': 'delegate_fix'},
+            'task': {'title': 'Adapter le parsing de la signature « {} »'.format(marker),
+                     'evidence': {'marker': marker, 'signature': name,
+                                  'claude_desktop_version': versions.get('claude-desktop') if isinstance(versions, dict) else None,
+                                  'log_excerpt': signature_evidence(log_dir, name, since)},
+                     'criteria': list(SIGNATURE_CRITERIA)}})
+    pending = [{'id': 'signature_unverified:' + name, 'marker': signature['marker'],
+                'label': 'Signature « {} » : en attente d’activité'.format(signature['marker'])}
+               for name, signature in signatures.items() if signature.get('status') == 'unverified']
+    return issues, pending
+
+
+def anomaly_issues(health):
+    """Anomalies Claude et Codex : « Ouvrir », sans doublon d'un élément déjà résolu."""
+    issues = health.setdefault('issues', [])
+    ids = {issue['id'] for issue in issues}
+    claude = ((health.get('quick_entry_features') or {}).get('anomalies') or {}).get('anomalies') or []
+    codex = health.get('codex_anomalies') or []
+    for source, anomalies, tab in (('claude', claude, 'quickapply'), ('codex', codex, 'codex')):
+        for anomaly in anomalies:
+            component = anomaly.get('component', 'composant')
+            if source == 'claude' and anomaly.get('kind') == 'signature_missing' and any(
+                    issue['kind'] == 'signature_stale' for issue in issues):
+                continue  # Même cause que « Journal Claude : format changé ».
+            if source == 'codex' and component == 'control_socket' and 'daemon_stopped:codex-server' in ids:
+                continue  # Même cause que « Socket Codex arrêté ».
+            issues.append({'id': 'anomaly:{}:{}:{}'.format(source, component, anomaly.get('kind', '')),
+                           'kind': 'anomaly',
+                           'label': ('Claude Desktop' if source == 'claude' else 'Codex') + ' : ' + component,
+                           'detail': anomaly.get('detail') or 'Anomalie à examiner',
+                           'resolution': {'verb': 'open', 'page': 'connections', 'tab': tab}})
+    return issues
+
+
 def check(bundle_root, log_dir=DEFAULT_LOG_DIR, db=None, state=None, versions=None, signature_since=None):
     """Post-update health: what must be relaunched and what is still parsed."""
     versions = read_versions(bundle_root) if versions is None else versions
@@ -166,6 +264,7 @@ def check(bundle_root, log_dir=DEFAULT_LOG_DIR, db=None, state=None, versions=No
     liveness = process_liveness(db, state)
     stale = [name for name, s in signatures.items() if not s['present'] and s.get('status', 'missing') == 'missing']
     relaunch = [name for name, state in liveness.items() if state == 'stopped']
+    issues, pending = health_issues(signatures, liveness, versions, log_dir, signature_since)
     return {
         'versions': versions,
         'log_signatures': signatures,
@@ -177,6 +276,9 @@ def check(bundle_root, log_dir=DEFAULT_LOG_DIR, db=None, state=None, versions=No
                               + [f'Adapter le parsing de la signature « {signatures[s]["marker"]} »' for s in stale]
                               + [f'Signature « {s["marker"]} » : non vérifié depuis la mise à jour ; effectuer une activité pertinente'
                                  for s in signatures.values() if s.get('status') == 'unverified']),
+        # #336 V1.1 : liste structurée (actions_for_human reste pour la compatibilité).
+        'issues': issues,
+        'pending_activity': pending,
         'note': 'Deterministic evidence only; generative explanation is a separate, optional layer.',
     }
 
@@ -296,8 +398,63 @@ def summarize(bundle_root, log_dir=DEFAULT_LOG_DIR, binary=None, db=None, state=
     claude = health['quick_entry_features']['anomalies']
     claude['anomalies'] = merge_retained(claude['anomalies'], events, 'claude')
     claude['clean'] = not claude['anomalies']
+    anomaly_issues(health)
     # The generative explanation lives in local analysis; health stays deterministic.
     return health
+
+
+def find_issue(health, identifier):
+    return next((issue for issue in health.get('issues') or [] if issue.get('id') == identifier), None)
+
+
+def _version_text(value):
+    if isinstance(value, dict):
+        parts = [value.get('desktop_version'), value.get('desktop_build')]
+        value = ' · build '.join(str(part) for part in parts if part)
+    return str(value) if value else 'non lue'
+
+
+def task_text(issue):
+    """Tâche de correction en Markdown : titre, preuves, critères."""
+    task = issue.get('task') or {}
+    evidence = task.get('evidence') or {}
+    lines = ['# ' + task.get('title', issue.get('label', 'Tâche')), '', '## Preuves',
+             '- Marqueur : « {} »'.format(evidence.get('marker', '')),
+             '- Version de Claude Desktop : {}'.format(_version_text(evidence.get('claude_desktop_version'))),
+             '- Extrait de journal (masqué, {} lignes au plus) :'.format(EVIDENCE_LINES), '']
+    excerpt = evidence.get('log_excerpt') or []
+    lines.extend(['    ' + line for line in excerpt] or ['    (aucune ligne pertinente)'])
+    lines.extend(['', '## Critères'] + ['- ' + item for item in task.get('criteria') or []])
+    lines.extend(['', 'Aucune délégation automatique : la délégation reste un geste explicite.'])
+    return '\n'.join(lines) + '\n'
+
+
+def write_task(state, issue, now=None):
+    """Écrit la tâche dans l'état Reprise (health-tasks/, 0600) ; jamais de délégation."""
+    import re
+    import tempfile
+    if issue.get('resolution', {}).get('verb') != 'delegate_fix' or not issue.get('task'):
+        return {'status': 'invalid_request', 'message': 'Cet élément ne propose pas de tâche.'}
+    if state is None:
+        return {'status': 'state_unavailable', 'message': 'État Reprise indisponible.'}
+    folder = Path(state) / 'health-tasks'
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    stamp = (now or datetime.now()).strftime('%Y%m%d-%H%M%S')
+    name = '{}-{}.md'.format(stamp, re.sub(r'[^A-Za-z0-9_-]+', '-', issue['id']).strip('-'))
+    text = task_text(issue)
+    descriptor, temporary = tempfile.mkstemp(dir=folder, prefix='.task-', suffix='.tmp')
+    try:
+        os.fchmod(descriptor, 0o600)
+        with os.fdopen(descriptor, 'w', encoding='utf-8') as sink:
+            sink.write(text)
+        os.replace(temporary, folder / name)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
+    return {'status': 'ok', 'id': issue['id'], 'path': str(folder / name), 'text': text}
 
 
 # --- Update watch: detect a harness update and produce a health report -----

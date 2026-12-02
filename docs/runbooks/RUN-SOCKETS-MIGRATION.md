@@ -7,6 +7,7 @@ Procédure ordonnée de l'opérateur pour passer à une release qui contient #32
 | Quick Apply (`claude-desktopd`) | `~/.claude-desktop/quick-entry.sock` (+ `.lock`) | `~/.reprise/run/quick-entry.sock` (+ `.lock`) |
 | Meta AI (dylib ReMetaAI, client `metaaid`) | `~/.reprise/metaai-reprise-trigger.sock` | `~/.reprise/run/metaai-reprise-trigger.sock` |
 | ChatGPT (holder CDP pipe) | `~/Library/Application Support/Reprise/chatgpt-cdp-profiles/dedicated.pipe.sock` | `~/.reprise/run/chatgpt-cdp.sock` |
+| Relais Terminal (#334, nouveau) | — | `~/.reprise/run/terminal-relay.sock` (+ `.lock`) |
 | Journal du relais ReClaude | `~/.claude-desktop/relay-diag.log` | `~/Library/Logs/reprise/claude-relay-diag.log` |
 
 Restent en place : le socket de `codexd` (`~/.codex/app-server-control/…`, il appartient à Codex) et celui de `fm` (dossier privé éphémère). Le profil ChatGPT dédié, son verrou et `dedicated.holder.json` restent dans `chatgpt-cdp-profiles` : seul le socket du holder se déplace.

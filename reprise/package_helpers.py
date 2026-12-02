@@ -45,6 +45,7 @@ ASSETS += ('secret_patterns.py',)  # #335 : motifs de secrets partagés (handoff
 ASSETS += ('handoff_checkpoint.py', 'handoff_readers.py', 'handoff_service.py', 'dsh-session-read.cjs')  # #335 : checkpoint de passage, lecteur DSH, outil MCP (importés par expert_mcp).
 ASSETS += ('checkpoint_completions.py',)  # #335 lot 3 : pseudo-modèle de compaction DSH (importe handoff_checkpoint).
 ASSETS += ('doc_provenance.py',)  # #336 : audit de provenance des .md, tableau « À trancher ».
+ASSETS += ('terminal_relay.py', 'relay/terminal-relay.zsh', 'relay/terminal-relay.manifest', 'relay/pcc-context.zsh')  # #334 : relais Terminal, aplati à côté du client.
 ASSETS += ('reprise_verify.py',)  # #327 : vérification déterministe, importée par expert_mcp et reprise_issue_save/finish.
 ASSETS += ('reprise_gh.py', 'reprise_gh_mcp.py', 'reprise_gh_actors.py', 'reprise_gh_pulls.py', 'gh_integration.py', 'reprise_issue_work.py', 'reprise_issue_take.py', 'reprise_issue_save.py', 'reprise_issue_finish.py', 'reprise_issue_gc.py', 'perimetre_guard.py')  # #299 L6 : nettoyage operateur (reprise work gc) ; L1 : registre de travail sur issue ; L3 : prise d'issue (worktree) ; L4 : enregistrement (garde de perimetre) ; L5 : fin (PR vers dev, passation) ; #270 : service gh audité, pont MCP stdio, jetons d'acteur (lot 2), PR/revue/fusion/CI (lot 3).
 # Documentation durable embarquée dans le payload ; résolue depuis la racine du dépôt.

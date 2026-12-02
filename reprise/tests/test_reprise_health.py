@@ -1,4 +1,5 @@
 import json
+import stat
 import tempfile
 import sys
 import unittest
@@ -185,6 +186,101 @@ class ExplainTests(unittest.TestCase):
     def test_local_synthesis_degrades_without_binary(self):
         synth = rh.local_synthesis(binary='/nonexistent/FoundationExplain')
         self.assertFalse(synth['available'])
+
+
+class HealthIssuesTests(unittest.TestCase):
+    """#336 V1.1 : issues structurées, statut discret et tâche de correction."""
+
+    def report(self, signatures, liveness, versions=None, log_dir='/nonexistent-reprise-logs'):
+        with patch.object(rh, 'log_signatures', return_value=signatures), \
+                patch.object(rh, 'process_liveness', return_value=liveness):
+            return rh.check('.', log_dir=log_dir, versions=versions or {}, signature_since=100)
+
+    def unverified(self):
+        return {name: {'present': False, 'marker': marker, 'status': 'unverified'}
+                for name, marker in rh.LOG_SIGNATURES.items()}
+
+    def test_issue_structure_and_daemon_resolutions(self):
+        report = self.report(self.unverified(), {'quick-entry-server': 'stopped', 'codex-server': 'stopped'})
+        issues = {issue['id']: issue for issue in report['issues']}
+        self.assertEqual(set(issues), {'daemon_stopped:quick-entry-server', 'daemon_stopped:codex-server'})
+        for issue in issues.values():
+            self.assertEqual(set(issue) - {'task'}, {'id', 'kind', 'label', 'detail', 'resolution'})
+            self.assertEqual(issue['kind'], 'daemon_stopped')
+            self.assertNotIn('codexd', issue['label'])
+            self.assertNotIn('claude-desktopd', issue['label'])
+        quick = issues['daemon_stopped:quick-entry-server']['resolution']
+        self.assertEqual((quick['verb'], quick['command']), ('start', ['quick-apply-daemon-start']))
+        self.assertEqual(quick['confirm'], 'Démarrer le socket Quick Apply ?')
+        # codexd est externe : Reprise ne le démarre jamais, aucune commande.
+        codex = issues['daemon_stopped:codex-server']['resolution']
+        self.assertEqual(codex['verb'], 'open')
+        self.assertNotIn('command', codex)
+        self.assertEqual((codex['page'], codex['tab']), ('connections', 'codex'))
+        # Rétrocompatibilité : actions_for_human inchangé.
+        self.assertTrue(any('Relancer' in action for action in report['actions_for_human']))
+
+    def test_unverified_signatures_leave_issues_for_pending_activity(self):
+        report = self.report(self.unverified(), {'quick-entry-server': 'running', 'codex-server': 'running'})
+        self.assertEqual(report['issues'], [])
+        self.assertEqual({item['marker'] for item in report['pending_activity']}, set(rh.LOG_SIGNATURES.values()))
+        self.assertTrue(all(item['id'].startswith('signature_unverified:') for item in report['pending_activity']))
+        self.assertEqual(len(report['actions_for_human']), len(rh.LOG_SIGNATURES))
+
+    def test_stale_signature_delegates_fix_with_masked_bounded_evidence(self):
+        with tempfile.TemporaryDirectory() as folder:
+            secret = 'sk-ant-api03-' + 'a1B2c3D4e5F6g7H8i9J0' * 3
+            lines = ['2026-12-01 10:00:{:02d} [info] quick entry opened {}'.format(n, 'x' * 300) for n in range(8)]
+            lines.append('2026-12-01 10:00:59 [info] quick entry token=' + secret)
+            (Path(folder) / 'main.log').write_text('\n'.join(lines) + '\n')
+            signatures = self.unverified()
+            signatures['quick_entry_submitted'] = {'present': False, 'marker': 'Quick entry submitted', 'status': 'missing'}
+            report = self.report(signatures, {'quick-entry-server': 'running', 'codex-server': 'running'},
+                                 versions={'claude-desktop': {'desktop_version': '1.2.3'}}, log_dir=folder)
+        issue = report['issues'][0]
+        self.assertEqual((issue['id'], issue['kind']), ('signature_stale:quick_entry_submitted', 'signature_stale'))
+        self.assertEqual(issue['resolution'], {'verb': 'delegate_fix'})
+        evidence = issue['task']['evidence']
+        self.assertEqual(evidence['marker'], 'Quick entry submitted')
+        self.assertEqual(len(evidence['log_excerpt']), rh.EVIDENCE_LINES)
+        self.assertTrue(all(len(line) <= rh.EVIDENCE_CHARS for line in evidence['log_excerpt']))
+        self.assertNotIn(secret, ''.join(evidence['log_excerpt']))
+        self.assertTrue(issue['task']['criteria'])
+        text = rh.task_text(issue)
+        self.assertIn('1.2.3', text)
+        self.assertNotIn(secret, text)
+        self.assertNotIn('quick_entry_submitted', {item['id'].split(':')[1] for item in report['pending_activity']})
+
+    def test_anomalies_open_without_duplicate_causes(self):
+        health = {'issues': [{'id': 'daemon_stopped:codex-server', 'kind': 'daemon_stopped'},
+                             {'id': 'signature_stale:x', 'kind': 'signature_stale'}],
+                  'quick_entry_features': {'anomalies': {'anomalies': [
+                      {'component': 'app_asar', 'kind': 'signature_missing', 'detail': 'd'},
+                      {'component': 'swift_addon', 'kind': 'update_breakage', 'detail': 'u'}]}},
+                  'codex_anomalies': [{'component': 'control_socket', 'kind': 'missing', 'detail': 's'},
+                                      {'component': 'codex_cli', 'kind': 'missing', 'detail': 'c'}]}
+        rh.anomaly_issues(health)
+        anomalies = [issue for issue in health['issues'] if issue['kind'] == 'anomaly']
+        self.assertEqual([issue['id'] for issue in anomalies],
+                         ['anomaly:claude:swift_addon:update_breakage', 'anomaly:codex:codex_cli:missing'])
+        self.assertEqual(anomalies[0]['resolution'], {'verb': 'open', 'page': 'connections', 'tab': 'quickapply'})
+        self.assertEqual(anomalies[1]['resolution']['tab'], 'codex')
+
+    def test_write_task_is_private_and_never_delegates(self):
+        issue = {'id': 'signature_stale:quick_entry_routing', 'kind': 'signature_stale', 'label': 'l',
+                 'resolution': {'verb': 'delegate_fix'},
+                 'task': {'title': 'Adapter', 'evidence': {'marker': 'm', 'log_excerpt': []}, 'criteria': ['c']}}
+        with tempfile.TemporaryDirectory() as state:
+            result = rh.write_task(state, issue)
+            self.assertEqual(result['status'], 'ok')
+            path = Path(result['path'])
+            self.assertEqual(path.parent, Path(state) / 'health-tasks')
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+            self.assertIn('Aucune délégation automatique', path.read_text())
+            refused = rh.write_task(state, {'id': 'daemon_stopped:codex-server', 'resolution': {'verb': 'open'}})
+            self.assertEqual(refused['status'], 'invalid_request')
+        self.assertEqual(rh.write_task(None, issue)['status'], 'state_unavailable')
+        self.assertIsNone(rh.find_issue({'issues': [issue]}, 'absent'))
 
 
 if __name__ == '__main__':

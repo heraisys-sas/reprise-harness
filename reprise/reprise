@@ -31,6 +31,11 @@ if len(sys.argv) > 1 and sys.argv[1] in ('memory-inspect', 'memory-migration-pla
     import memory_admin
     sys.exit(memory_admin.main(Path(__file__).resolve().parent, sys.argv[1:]))
 
+if len(sys.argv) > 1 and sys.argv[1] == 'terminal-relay':
+    # #334 : relais Terminal (PCC, actions déclarées) ; status | call | start, sans base d'état.
+    import terminal_relay
+    sys.exit(terminal_relay.main(sys.argv[2:]))
+
 if len(sys.argv) > 1 and sys.argv[1] == 'chatgpt-holder-start':
     # Issue #305: managed holder relaunch from the installed helpers (never
     # source/); no state database needed.
@@ -387,6 +392,8 @@ def main():
     desktop_apply.add_argument('--raise', dest='raise_window', action='store_true',
                                help='rendre la fenêtre visible pour la connexion')
     sub.add_parser('reprise-health')
+    health_task = sub.add_parser('health-task', help="écrit la tâche de correction d'un élément Santé (aucune délégation)")
+    health_task.add_argument('--id', required=True)
     sub.add_parser('restart-chain')
     sub.add_parser('quick-apply-daemon-start')
     sub.add_parser('quick-apply-daemon-startup')
@@ -546,6 +553,13 @@ def main():
     elif args.action == 'reprise-health':
         import reprise_health
         print(json.dumps(reprise_health.summarize(ROOT, db=db, state=STATE), ensure_ascii=False))
+    elif args.action == 'health-task':
+        # #336 V1.1 : tâche de correction écrite dans l'état Reprise ; jamais déléguée ici.
+        import reprise_health
+        issue = reprise_health.find_issue(reprise_health.summarize(ROOT, db=db, state=STATE), args.id)
+        print(json.dumps(reprise_health.write_task(STATE, issue) if issue else
+                         {'status': 'not_found', 'id': args.id, 'message': 'Élément résolu ou introuvable.'},
+                         ensure_ascii=False))
     elif args.action == 'reprise-resume':
         import reprise_logs
         print(json.dumps({'resumable': reprise_logs.resumable()}, ensure_ascii=False))
