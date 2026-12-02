@@ -17,6 +17,7 @@ import time
 import tomllib
 import uuid
 
+import antigravity_integration as antigravity
 import claude_integration as claude
 import claude_code_integration as claude_code
 import codex_config_update as codex_config
@@ -24,7 +25,7 @@ import engines
 import harness_integration as harness
 import scheduler_service as scheduler
 
-COMPONENTS = ('app', 'scheduler', 'harness', 'claude', 'codex', 'claude-code')
+COMPONENTS = ('app', 'scheduler', 'harness', 'claude', 'codex', 'claude-code', 'antigravity')
 
 
 def safe(value):
@@ -323,9 +324,13 @@ def plan(source, destination, home, state, components=('app',), profiles=(), act
     selected = list(components)
     if gh_access is not None and gh_access not in codex_config.gh_integration.ACCESS:
         raise ValueError('Droit gh invalide.')
-    if gh_access is not None and not (('codex' in selected and codex_config.GH in codex_entries) or 'claude-code' in selected):
-        # Sélection explicite : --gh-access s'applique à reprise-gh (codex) et/ou claude-code.
-        raise ValueError('--gh-access exige --codex-entry reprise-gh (composant codex) ou le composant claude-code.')
+    if gh_access is not None and not (
+        ('codex' in selected and codex_config.GH in codex_entries)
+        or 'claude-code' in selected
+        or 'antigravity' in selected
+    ):
+        # Sélection explicite : --gh-access s'applique à reprise-gh (codex), claude-code et/ou antigravity.
+        raise ValueError('--gh-access exige --codex-entry reprise-gh (composant codex), claude-code ou antigravity.')
     if type(no_app_backup) is not bool or (no_app_backup and (selected != ['app'] or profiles or activate or codex_entries or gh_access)):
         raise ValueError('Sans sauvegarde : seul le composant app est permis, sans activation ni intégration.')
     if not selected or len(selected) != len(set(selected)) or set(selected) - set(COMPONENTS):
@@ -387,6 +392,16 @@ def plan(source, destination, home, state, components=('app',), profiles=(), act
                 raise ValueError('Entrée Claude Code gérée existante requise.')
             nested['claude-code'] = claude_code.plan(helpers, home, old['workspace'], old['project_root'], old['program'],
                                                      gh_access=gh_access)
+        if 'antigravity' in selected:
+            old = antigravity.metadata(antigravity.paths(home)['managed'])
+            if not old or old.get('status') != 'installed':
+                raise ValueError('Intégration Antigravity gérée existante requise.')
+            nested['antigravity'] = antigravity.plan(
+                helpers, home, old['project_root'],
+                scope=old.get('scope', 'global'),
+                workspace=old.get('workspace'),
+                gh_access=gh_access,
+            )
     value = {'format': 1, 'id': ident or str(uuid.uuid4()), 'source': str(source),
              'destination': str(destination), 'home': str(home), 'state': str(state),
              'components': selected, 'profiles': list(profiles), 'activate': activate, 'relaunch': relaunch, 'codex_entries': list(codex_entries),
@@ -734,7 +749,9 @@ def apply(value):
                         sync_app_tree(Path(value['destination'])); harness._sync_directory(Path(value['destination']).parent)
                     if name == 'codex' and not codex_verify(value['nested']['codex'], helpers, value['home'], value['state'])['ok']:
                         raise ValueError('Configuration Codex publiée modifiée ; reprise suspendue.')
-                    if name != 'app':
+                    if name == 'antigravity' and not antigravity.completed(helpers, value['nested']['antigravity']):
+                        raise ValueError('Intégration Antigravity déjà publiée modifiée ; reprise suspendue.')
+                    if name not in ('app', 'antigravity'):
                         previous = value['nested'][name] if name == 'harness' else [value['nested'][name]]
                         for p in previous:
                             if p.get('changes') and not all(harness.file_hash(Path(c['path'])) == c['after_sha256'] for c in p['changes']):
@@ -751,6 +768,11 @@ def apply(value):
                     nested = value['nested'][name]
                     if not claude_code.completed(helpers, nested):
                         remember_backup(receipt, claude_code.apply(helpers, nested).get('backup'))
+                        save(folder, receipt)
+                elif name == 'antigravity':
+                    nested = value['nested'][name]
+                    if not antigravity.completed(helpers, nested):
+                        remember_backup(receipt, antigravity.apply(helpers, nested).get('backup'))
                         save(folder, receipt)
                 elif name == 'codex':
                     result = codex_apply(value['nested']['codex'], helpers, value['home'], value['state'])
@@ -896,6 +918,18 @@ def verify(file, _already_locked=False):
                     connector_updates.append({'component': 'claude-code', 'missing_tools': results[name]['missing_tools'],
                                               'reason': 'tools_missing'})
                 ok &= (results[name]['ok'] and configured.get('release_identity') == value['bundle']['release_identity'])
+            elif name == 'antigravity':
+                nested = value['nested'][name]
+                results[name] = antigravity.verify(
+                    helpers, value['home'], nested.get('project_root'),
+                    scope=nested.get('scope', 'global'),
+                    workspace=nested.get('workspace'),
+                )
+                configured = antigravity.metadata(antigravity.paths(value['home'])['managed']) or {}
+                if results[name].get('missing_tools'):
+                    connector_updates.append({'component': 'antigravity', 'missing_tools': results[name]['missing_tools'],
+                                              'reason': 'tools_missing'})
+                ok &= (results[name]['ok'] and configured.get('release_identity') == value['bundle']['release_identity'])
             elif name == 'scheduler':
                 results[name] = scheduler.inspect(helpers, value['home'])
                 results[name].pop('loaded_evidence', None)
@@ -940,7 +974,8 @@ def cleanup(file):
         value = receipt['plan'];home = Path(value['home'])
         roots = [home / 'Library/Application Support/Reprise/claude-integration/backups',
                  home / 'Library/Application Support/Reprise/scheduler-service',
-                 home / 'Library/Application Support/Reprise/claude-code-integration/backups']
+                 home / 'Library/Application Support/Reprise/claude-code-integration/backups',
+                 home / 'Library/Application Support/Reprise/antigravity-integration/backups']
         roots += [Path(p['home']) / 'profiles' / p['profile'] / '.reprise/backups' for p in value['nested'].get('harness', [])]
         for entry in receipt['backups']:
             path = safe(entry['path'])
@@ -977,6 +1012,10 @@ def inspect(destination, home, state):
         code = claude_code.metadata(claude_code.paths(home)[1])
         result['claude_code'] = {'managed_manifest': code is not None, 'status': (code or {}).get('status'),
                                  'release_identity': (code or {}).get('release_identity'), 'client_loaded': 'unknown'}
+        ag = antigravity.metadata(antigravity.paths(home)['managed'])
+        result['antigravity'] = {'managed_manifest': ag is not None, 'status': (ag or {}).get('status'),
+                                 'scope': (ag or {}).get('scope'),
+                                 'release_identity': (ag or {}).get('release_identity'), 'client_loaded': 'unknown'}
         result['scheduler'].pop('loaded_evidence', None)
     return result
 
@@ -995,7 +1034,7 @@ def main(argv=None):
             p.add_argument('--profile', action='append', default=[])
             p.add_argument('--codex-entry', action='append', default=[], choices=tuple(codex_config.ENTRIES))
             p.add_argument('--gh-access', choices=codex_config.gh_integration.ACCESS, default=None,
-                           help='reprise-gh (codex avec --codex-entry reprise-gh, claude-code) : off, read, write ; omis = choix conservé')
+                           help='reprise-gh (codex avec --codex-entry reprise-gh, claude-code, antigravity) : off, read, write ; omis = choix conservé')
             p.add_argument('--activate-scheduler', action='store_true')
             p.add_argument('--relaunch-app', action='store_true')
             p.add_argument('--no-app-backup', action='store_true', help='App seule : suppression irréversible de l’ancien bundle, aucun rollback ; état absent/partiel possible après interruption')

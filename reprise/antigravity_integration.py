@@ -23,6 +23,7 @@ PLUGIN_NAME = 'reprise-harness'
 CONNECTOR_NAME = 'reprise-harness'
 GH_CONNECTOR = gh_integration.CONNECTOR
 GH_ACTOR = 'antigravity'
+DEFAULT_APP = '/Applications/Antigravity.app'
 SCOPES = ('global', 'project')
 REQUIRED_TOOLS = (
     'wait_result', 'reprise_delegate', 'reprise_followup', 'reprise_backends',
@@ -448,6 +449,53 @@ def plan(root, home, project_root=None, scope='global', workspace=None, action='
     return public
 
 
+def completed(root, public):
+    """Support de reprise : la cible du plan est déjà en place sur la bonne release."""
+    current = plan(
+        root, public['home'],
+        public['project_root'] if public['action'] == 'install' else None,
+        public.get('scope', 'global'), public.get('workspace'),
+        public['action'], False, _gh_replay(public),
+    )
+    if current['changed']:
+        return False
+    where = paths(public['home'], public.get('scope', 'global'), public.get('workspace'))
+    old = metadata(where['managed']) or {}
+    return public['action'] != 'install' or old.get('release_identity') == public['release_identity']
+
+
+def surface_status(home, app_path=None, agy_path=None, env=None):
+    """Constat stat() en lecture seule d'Antigravity.app (OAuth), du CLI agy et de GEMINI_API_KEY."""
+    home_path = Path(home)
+    app_target = Path(app_path) if app_path is not None else Path(DEFAULT_APP)
+    app_ok = app_target.is_dir() and (app_target / 'Contents').is_dir()
+    agy_target = None
+    if agy_path is not None:
+        candidate = Path(agy_path)
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            agy_target = candidate
+    else:
+        local_agy = home_path / '.local/bin/agy'
+        if local_agy.is_file() and os.access(local_agy, os.X_OK):
+            agy_target = local_agy
+        elif home_path.resolve() == Path.home().resolve():
+            found = shutil.which('agy')
+            if found and os.access(found, os.X_OK):
+                agy_target = Path(found)
+    environ = os.environ if env is None else env
+    key_present = bool(str(environ.get('GEMINI_API_KEY', '')).strip())
+    return {
+        'app_present': app_ok,
+        'app_path': str(app_target),
+        'agy_present': agy_target is not None,
+        'agy_program': str(agy_target) if agy_target is not None else None,
+        'ai_studio_key_configured': key_present,
+        'ai_studio_billing': 'free',
+        'ai_studio_privacy': 'non_private',
+        'ai_studio_label': 'Gratuit · Non privé',
+    }
+
+
 @contextmanager
 def locked(managed, home):
     safe_path(managed / 'lock', home)
@@ -669,6 +717,7 @@ def verify(root, home=None, project_root=None, scope='global', workspace=None):
         'plugin_present': observed['plugin_present'],
         'daemon_alive': observed['daemon_alive'],
         'client_loaded': observed['client_loaded'],
+        'surface': surface_status(where['home']),
         'findings': findings,
         'inference_executed': False,
     }
@@ -748,6 +797,7 @@ def inspect(root, home=None, scope='global', workspace=None):
                         and observed['files'] == old.get('files')),
         'daemon_alive': observed['daemon_alive'],
         'client_loaded': observed['client_loaded'],
+        'surface': surface_status(where['home']),
     }
     if old and same and 'gh' in old:
         result['gh'] = gh_status(old, where['home'])

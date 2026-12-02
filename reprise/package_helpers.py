@@ -73,6 +73,7 @@ DOCS = (
     'docs/contracts/QUOTA-CONTINUATION-CONTRACT.md',
     'docs/contracts/HARNESS-SUPERVISION-ARCHITECTURE.md',
     'docs/integrations/harness/HARNESS-INTEGRATION.md',
+    'docs/integrations/antigravity/ANTIGRAVITY-INTEGRATION.md',
     'docs/contracts/CLARIFICATION-CONTRACT.md',
     'docs/integrations/harness/reprise-delegation.md',
     'docs/contracts/ORCHESTRATOR-MEMORY-CONTRACT.md',

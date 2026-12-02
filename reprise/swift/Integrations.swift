@@ -347,6 +347,181 @@ extension App {
         setupCommand(["claude-integration-verify", "--project", claudeIntegrationProject]) { self.claudeIntegrationResult = $0 }
     }
 
+    var antigravityEffectiveProjectRoot: String {
+        let trimmed = antigravityIntegrationProjectRoot.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        if !antigravityIntegrationWorkspace.isEmpty { return antigravityIntegrationWorkspace }
+        return integrationProject
+    }
+
+    var antigravityPlanContext: [String] {
+        [antigravityIntegrationScope, antigravityIntegrationWorkspace,
+         antigravityEffectiveProjectRoot, antigravityGhAccess, antigravityAdoptExisting ? "1" : "0"]
+    }
+
+    func antigravityPlanMatchesSelection(_ plan: [String: Any]) -> Bool {
+        func canonical(_ path: String) -> String {
+            URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
+        }
+        guard let scope = plan["scope"] as? String, scope == antigravityIntegrationScope else { return false }
+        guard let action = plan["action"] as? String, ["install", "remove"].contains(action) else { return false }
+        if scope == "project" {
+            let expectedWs = antigravityIntegrationWorkspace.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !expectedWs.isEmpty, let planWs = plan["workspace"] as? String,
+                  canonical(planWs) == canonical(expectedWs) else { return false }
+        }
+        if action == "install" {
+            let expectedProj = antigravityEffectiveProjectRoot
+            guard !expectedProj.isEmpty, let planProj = plan["project_root"] as? String,
+                  canonical(planProj) == canonical(expectedProj) else { return false }
+        }
+        let planGh = ((plan["gh"] as? [String: Any])?["access"] as? String) ?? "off"
+        if planGh != antigravityGhAccess { return false }
+        return (plan["adopt_existing"] as? Bool == true) == antigravityAdoptExisting
+    }
+
+    var antigravityPlanReady: Bool {
+        guard let plan = antigravityIntegrationPlan else { return false }
+        return antigravityPlanMatchesSelection(plan)
+    }
+
+    func invalidateAntigravityIntegrationPlan() {
+        antigravityIntegrationGeneration &+= 1
+        antigravityIntegrationPlan = nil
+        antigravityIntegrationAcknowledged = false
+        let status = antigravityIntegrationResult["status"] as? String ?? ""
+        if !["completed", "verified", "inspected"].contains(status) {
+            antigravityIntegrationResult = [:]
+        }
+    }
+
+    func chooseAntigravityDirectory(workspace: Bool) {
+        guard stateReady, !setupBusy else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.showsHiddenFiles = false
+        panel.message = workspace
+            ? "Choisissez le workspace Antigravity contenant .agents/plugins.json."
+            : "Choisissez le dépôt ou projet exposé au connecteur Reprise Antigravity."
+        if panel.runModal() == .OK, let url = panel.url {
+            if workspace {
+                antigravityIntegrationWorkspace = url.path
+            } else {
+                antigravityIntegrationProjectRoot = url.path
+            }
+            invalidateAntigravityIntegrationPlan()
+        }
+    }
+
+    private func antigravityScopeArgs(includeProjectRoot: Bool) -> [String]? {
+        var args = ["--scope", antigravityIntegrationScope]
+        if antigravityIntegrationScope == "project" {
+            let ws = antigravityIntegrationWorkspace.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !ws.isEmpty else { return nil }
+            args += ["--workspace", ws]
+        }
+        if includeProjectRoot, !antigravityEffectiveProjectRoot.isEmpty {
+            args += ["--project-root", antigravityEffectiveProjectRoot]
+        }
+        return args
+    }
+
+    func inspectAntigravityIntegration(completion: (() -> Void)? = nil) {
+        guard stateReady, !setupBusy else { return }
+        guard let scopeArgs = antigravityScopeArgs(includeProjectRoot: false) else {
+            antigravityIntegrationResult = [
+                "status": "refused",
+                "scope": antigravityIntegrationScope,
+                "message": "Choisissez un workspace Antigravity existant pour inspecter la portée Projet."
+            ]
+            completion?()
+            return
+        }
+        let generation = antigravityIntegrationGeneration
+        let selection = antigravityPlanContext
+        setupCommand(["antigravity-integration-inspect"] + scopeArgs) { result in
+            if generation == self.antigravityIntegrationGeneration && selection == self.antigravityPlanContext {
+                self.antigravityIntegrationResult = result
+                self.antigravityIntegrationVerification = nil
+                self.antigravityCheckedAt = nil
+                if let gh = result["gh"] as? [String: Any], let access = gh["gh_access"] as? String {
+                    self.antigravityGhAccess = access
+                }
+                if self.antigravityIntegrationProjectRoot.isEmpty,
+                   let project = result["project_root"] as? String, !project.isEmpty {
+                    self.antigravityIntegrationProjectRoot = project
+                }
+            }
+            completion?()
+        }
+    }
+
+    func previewAntigravityIntegration(_ action: String) {
+        guard stateReady, !setupBusy else { return }
+        if action == "install", antigravityEffectiveProjectRoot.isEmpty {
+            antigravityIntegrationResult = [
+                "status": "refused",
+                "message": "Indiquez un dossier projet (--project-root) avant de préparer un plan."
+            ]
+            return
+        }
+        guard let scopeArgs = antigravityScopeArgs(includeProjectRoot: action == "install") else {
+            antigravityIntegrationResult = [
+                "status": "refused",
+                "message": "Choisissez un workspace Antigravity avant de planifier la portée Projet."
+            ]
+            return
+        }
+        invalidateAntigravityIntegrationPlan()
+        let generation = antigravityIntegrationGeneration
+        let selection = antigravityPlanContext
+        var args = ["antigravity-integration-plan"] + scopeArgs + ["--action", action, "--gh-access", antigravityGhAccess]
+        if antigravityAdoptExisting { args.append("--adopt-existing") }
+        setupCommand(args) { result in
+            guard generation == self.antigravityIntegrationGeneration,
+                  selection == self.antigravityPlanContext else { return }
+            self.antigravityIntegrationResult = result
+            self.antigravityIntegrationPlan = result["plan"] as? [String: Any]
+            self.antigravityIntegrationAcknowledged = false
+        }
+    }
+
+    func applyAntigravityIntegration() {
+        guard stateReady, !setupBusy, antigravityIntegrationAcknowledged,
+              let plan = antigravityIntegrationPlan, antigravityPlanReady else { return }
+        // Consommer le plan avant envoi : un timeout ou une réponse perdue ne doit jamais être rejoué.
+        invalidateAntigravityIntegrationPlan()
+        setupCommand(["antigravity-integration-apply"], input: ["plan": plan]) { result in
+            self.antigravityIntegrationResult = result
+            self.antigravityAdoptExisting = false
+            if result["status"] as? String == "completed" {
+                self.verifyAntigravityIntegration()
+            }
+        }
+    }
+
+    func verifyAntigravityIntegration() {
+        guard stateReady, !setupBusy else { return }
+        guard let scopeArgs = antigravityScopeArgs(includeProjectRoot: true) else {
+            antigravityIntegrationResult = [
+                "status": "refused",
+                "message": "Choisissez un workspace Antigravity avant la vérification en portée Projet."
+            ]
+            return
+        }
+        setupCommand(["antigravity-integration-verify"] + scopeArgs) { result in
+            self.antigravityIntegrationVerification = result
+            self.antigravityIntegrationResult = result
+            if result["status"] as? String == "verified" {
+                self.antigravityCheckedAt = Date()
+            } else {
+                self.antigravityCheckedAt = nil
+            }
+        }
+    }
+
     func invalidateClaudeInbox(clearTasks: Bool = true) {
         claudeInboxGeneration &+= 1
         if clearTasks {
@@ -756,16 +931,25 @@ extension App {
             projectRenameDraft = ""
             integrationProject = ""
             claudeIntegrationProject = ""
+            antigravityIntegrationProjectRoot = ""
+            antigravityIntegrationWorkspace = ""
             invalidateIntegrationPlan()
             invalidateClaudeIntegrationPlan()
+            invalidateAntigravityIntegrationPlan()
             return
         }
         projectRenameDraft = project["name"] as? String ?? ""
         let workspaces = project["workspaces"] as? [String: String] ?? [:]
         integrationProject = workspaces["harness"] ?? ""
         claudeIntegrationProject = workspaces["claude"] ?? ""
+        antigravityIntegrationProjectRoot = project["source_repository"] as? String
+            ?? project["root_path"] as? String ?? workspaces["harness"] ?? ""
+        if antigravityIntegrationWorkspace.isEmpty {
+            antigravityIntegrationWorkspace = workspaces["harness"] ?? project["root_path"] as? String ?? ""
+        }
         invalidateIntegrationPlan()
         invalidateClaudeIntegrationPlan()
+        invalidateAntigravityIntegrationPlan()
     }
 
     func chooseProjectDirectory(_ target: String) {
@@ -1249,6 +1433,7 @@ struct Integrations: View {
                     }
                 }
             }.disabled(app.setupBusy)
+            AntigravityConnectorCard(app: app)
             SettingsCard(title: "Reprise après quota Claude Desktop",
                          status: app.claudeQuotaState["enabled"] as? Bool == true ? "Active" : "En pause",
                          ok: true) {
@@ -1363,6 +1548,14 @@ struct Integrations: View {
             app.invalidateClaudeInbox()
         }
         .onChange(of: app.claudeReplaceProbe) { _, _ in app.invalidateClaudeIntegrationPlan() }
+        .onChange(of: app.antigravityIntegrationScope) { _, _ in
+            app.invalidateAntigravityIntegrationPlan()
+            app.inspectAntigravityIntegration()
+        }
+        .onChange(of: app.antigravityIntegrationWorkspace) { _, _ in app.invalidateAntigravityIntegrationPlan() }
+        .onChange(of: app.antigravityIntegrationProjectRoot) { _, _ in app.invalidateAntigravityIntegrationPlan() }
+        .onChange(of: app.antigravityGhAccess) { _, _ in app.invalidateAntigravityIntegrationPlan() }
+        .onChange(of: app.antigravityAdoptExisting) { _, _ in app.invalidateAntigravityIntegrationPlan() }
     }
 }
 
@@ -1414,6 +1607,279 @@ private struct CloneRow: View {
                 } else if !applyReady {
                     Text("Lancez d’abord Plan, puis appliquez.").font(.caption).foregroundStyle(.secondary)
                 }
+            }
+        }
+    }
+}
+
+private struct AntigravityConnectorCard: View {
+    @ObservedObject var app: App
+
+    private var result: [String: Any] { app.antigravityIntegrationResult }
+    private var status: String { result["status"] as? String ?? "" }
+    private var surface: [String: Any] { result["surface"] as? [String: Any] ?? [:] }
+    private var hasInspectedOrVerified: Bool {
+        ["inspected", "verified", "completed"].contains(status)
+    }
+
+    private var configPathDisplay: String {
+        if let path = result["config_path"] as? String, !path.isEmpty { return path }
+        if app.antigravityIntegrationScope == "project" {
+            let ws = app.antigravityIntegrationWorkspace.trimmingCharacters(in: .whitespacesAndNewlines)
+            return ws.isEmpty ? "(choisissez un workspace)/.agents/plugins.json" : ws + "/.agents/plugins.json"
+        }
+        return "~/.gemini/config/plugins.json"
+    }
+
+    private var cardBadge: (label: String, ok: Bool) {
+        if let v = app.antigravityIntegrationVerification, let at = app.antigravityCheckedAt {
+            if v["ok"] as? Bool == true {
+                return ("Vérifié · " + IntegrationDateTime.string(from: at), true)
+            }
+            return ("Anomalie", false)
+        }
+        switch status {
+        case "completed":
+            let action = result["action"] as? String ?? "install"
+            return (action == "remove" ? "Retrait appliqué" : "Configuré · non vérifié", action == "remove")
+        case "inspected":
+            if result["managed"] as? Bool == true {
+                let loaded = result["client_loaded"] as? String == "loaded"
+                return (loaded ? "Configuré · chargé" : "Configuré", loaded)
+            }
+            return ("Non installé", false)
+        case "refused":
+            return ("Refusé", false)
+        default:
+            return ("État inconnu", false)
+        }
+    }
+
+    private var availableBadge: (label: String, tone: StatusTone) {
+        guard !surface.isEmpty || hasInspectedOrVerified else { return ("Inconnu", .neutral) }
+        let appPresent = surface["app_present"] as? Bool == true
+        let agyPresent = surface["agy_present"] as? Bool == true
+        return (appPresent || agyPresent) ? ("Disponible", .ok) : ("Absent", .neutral)
+    }
+
+    private var configuredBadge: (label: String, tone: StatusTone) {
+        guard hasInspectedOrVerified else { return ("Inconnu", .neutral) }
+        if result["managed"] as? Bool == true { return ("Configuré", .ok) }
+        let entryPresent = result["entry_present"] as? Bool == true
+        let pluginPresent = result["plugin_present"] as? Bool == true
+        return (entryPresent || pluginPresent) ? ("Non géré", .attention) : ("Non installé", .neutral)
+    }
+
+    private var loadedBadge: (label: String, tone: StatusTone) {
+        switch result["client_loaded"] as? String ?? "unknown" {
+        case "loaded": return ("Client chargé", .ok)
+        case "not_loaded": return ("Client non chargé", .attention)
+        default: return ("État indéterminé", .neutral)
+        }
+    }
+
+    private var verifiedBadge: (label: String, tone: StatusTone) {
+        if let v = app.antigravityIntegrationVerification, let at = app.antigravityCheckedAt,
+           v["ok"] as? Bool == true {
+            return ("Vérifié · " + IntegrationDateTime.string(from: at), .ok)
+        }
+        if let v = app.antigravityIntegrationVerification, v["ok"] as? Bool == false {
+            return ("Échec vérification", .problem)
+        }
+        return ("Non vérifié", .neutral)
+    }
+
+    private func planDetail(_ value: Any) -> String {
+        if let text = value as? String { return text }
+        guard JSONSerialization.isValidJSONObject(value),
+              let data = try? JSONSerialization.data(withJSONObject: value, options: [.prettyPrinted, .sortedKeys]),
+              let text = String(data: data, encoding: .utf8) else { return String(describing: value) }
+        return text
+    }
+
+    private func planConfirmTitle(_ plan: [String: Any]) -> String {
+        let ops = plan["operations"] as? [String] ?? []
+        if ops.isEmpty { return "Appliquer le plan" }
+        return ops.count == 1 ? "Appliquer 1 opération" : "Appliquer \(ops.count) opérations"
+    }
+
+    var body: some View {
+        SettingsCard(
+            title: "Connecteur Antigravity",
+            summary: "Plugin géré Reprise (portée globale ou projet), droits reprise-gh distincts et séparation OAuth / CLI agy.",
+            status: cardBadge.label,
+            ok: cardBadge.ok
+        ) {
+            Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 6) {
+                GridRow {
+                    Text("Preuve").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                    HStack(spacing: 6) {
+                        StatusBadge(label: availableBadge.label, tone: availableBadge.tone, context: "Antigravity disponible")
+                        StatusBadge(label: configuredBadge.label, tone: configuredBadge.tone, context: "Antigravity configuré")
+                        StatusBadge(label: loadedBadge.label, tone: loadedBadge.tone, context: "Chargement daemon Antigravity")
+                        StatusBadge(label: verifiedBadge.label, tone: verifiedBadge.tone, context: "Vérification Antigravity")
+                    }
+                }
+            }
+            if hasInspectedOrVerified {
+                let alive = result["daemon_alive"] as? Bool == true
+                Text(alive
+                     ? "Daemon hub Antigravity actif ; le chargement effectif du connecteur reste une preuve distincte."
+                     : "Aucun daemon hub Antigravity détecté ; seule la configuration sur disque est inspectable.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
+            Divider()
+
+            HStack(spacing: 12) {
+                Text("Portée").font(.callout)
+                Picker("Portée", selection: $app.antigravityIntegrationScope) {
+                    Text("Globale").tag("global")
+                    Text("Projet").tag("project")
+                }.labelsHidden().pickerStyle(.segmented).frame(maxWidth: 220)
+                Spacer()
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Fichier plugins.json (\(app.antigravityIntegrationScope == "project" ? "projet" : "global"))")
+                    .font(.caption).foregroundStyle(.secondary)
+                Text(configPathDisplay).font(.caption).textSelection(.enabled)
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Projet exposé au connecteur").font(.caption).foregroundStyle(.secondary)
+                    Text(app.antigravityEffectiveProjectRoot.isEmpty ? "Non choisi" : app.antigravityEffectiveProjectRoot)
+                        .font(.caption).textSelection(.enabled)
+                }
+                Spacer()
+                Button("Choisir projet…") { app.chooseAntigravityDirectory(workspace: false) }
+            }
+            if app.antigravityIntegrationScope == "project" {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Workspace Antigravity (.agents)").font(.caption).foregroundStyle(.secondary)
+                        Text(app.antigravityIntegrationWorkspace.isEmpty ? "Non choisi" : app.antigravityIntegrationWorkspace)
+                            .font(.caption).textSelection(.enabled)
+                    }
+                    Spacer()
+                    Button("Choisir workspace…") { app.chooseAntigravityDirectory(workspace: true) }
+                }
+            }
+
+            Divider()
+
+            Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 8) {
+                GridRow {
+                    Text("Antigravity.app (Google OAuth)").font(.caption.weight(.medium))
+                    let appPresent = surface["app_present"] as? Bool == true
+                    StatusBadge(
+                        label: surface.isEmpty ? "Non vérifiée" : (appPresent ? "Application détectée" : "Application absente"),
+                        tone: surface.isEmpty ? .neutral : (appPresent ? .ok : .neutral),
+                        context: "Antigravity.app"
+                    )
+                    Text("Quotas OAuth distincts (Lot 5)").font(.caption).foregroundStyle(.secondary)
+                }
+                GridRow {
+                    Text("CLI agy · Google AI Studio").font(.caption.weight(.medium))
+                    HStack(spacing: 6) {
+                        StatusBadge(
+                            label: surface["ai_studio_label"] as? String ?? "Gratuit · Non privé",
+                            tone: .attention,
+                            context: "Google AI Studio"
+                        )
+                        let agyPresent = surface["agy_present"] as? Bool == true
+                        StatusBadge(
+                            label: surface.isEmpty ? "Non vérifié" : (agyPresent ? "CLI détecté" : "CLI absent"),
+                            tone: surface.isEmpty ? .neutral : (agyPresent ? .ok : .neutral),
+                            context: "CLI agy"
+                        )
+                    }
+                    let hasKey = surface["ai_studio_key_configured"] as? Bool == true
+                    Text(surface.isEmpty
+                         ? "Clé GEMINI_API_KEY : inconnue"
+                         : (hasKey ? "GEMINI_API_KEY présente (non affichée)" : "GEMINI_API_KEY absente"))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+
+            Divider()
+
+            HStack(spacing: 10) {
+                Text("Accès reprise-gh").font(.callout)
+                Picker("Accès reprise-gh", selection: $app.antigravityGhAccess) {
+                    Text("Désactivé (off)").tag("off")
+                    Text("Lecture seule (read)").tag("read")
+                    Text("Lecture et écriture (write)").tag("write")
+                }.labelsHidden().frame(maxWidth: 230)
+                Spacer()
+            }
+            Text("Acteur dédié « antigravity » ; en écriture, un jeton spécifique est émis uniquement lors de ConfirmApply.")
+                .font(.caption).foregroundStyle(.secondary)
+            if let gh = result["gh"] as? [String: Any] {
+                HStack(spacing: 8) {
+                    Text("Constat reprise-gh : \(gh["gh_access"] as? String ?? "off")")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if let tokenId = gh["token_id"] as? String, !tokenId.isEmpty {
+                        Text("· ID jeton : \(tokenId)").font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                    }
+                    if gh["residual_token_file"] as? Bool == true {
+                        StatusBadge(label: "Jeton résiduel", tone: .attention, context: "reprise-gh antigravity")
+                    }
+                }
+            }
+
+            if result["requires_consent"] as? String == "adopt_existing" || app.antigravityAdoptExisting {
+                Toggle("Adopter une entrée ou un plugin déjà présents (consentement explicite)",
+                       isOn: $app.antigravityAdoptExisting)
+            }
+
+            if let plan = app.antigravityIntegrationPlan, app.antigravityPlanReady {
+                Divider()
+                SettingsHint(text: "Plan calculé en attente d’accord explicite.",
+                             detail: planDetail(plan), detailLabel: "Plan exact")
+                let ops = (plan["operations"] as? [String] ?? []).joined(separator: ", ")
+                let entrySha = (plan["entry_sha256"] as? String).map { String($0.prefix(12)) } ?? "aucune"
+                let filesSha = (plan["files_sha256"] as? String).map { String($0.prefix(12)) } ?? "aucun"
+                let tokenAction = ((plan["gh_token"] as? [String: Any])?["action"] as? String) ?? "none"
+                Text("Opérations : \(ops.isEmpty ? "aucun changement" : ops) · Droit gh : \((plan["gh"] as? [String: Any])?["access"] as? String ?? "off") (jeton : \(tokenAction))")
+                    .font(.caption)
+                Text("Empreintes : entry \(entrySha) · files \(filesSha) · plan \(String((plan["fingerprint"] as? String ?? "").prefix(16)))")
+                    .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                ConfirmApply(
+                    title: planConfirmTitle(plan),
+                    heading: "Appliquer ce plan au connecteur Antigravity ?",
+                    detail: planDetail(plan),
+                    note: "Portée : \(plan["scope"] as? String ?? "global") · \(plan["config_path"] as? String ?? configPathDisplay)",
+                    disabled: !app.antigravityPlanReady
+                ) {
+                    app.antigravityIntegrationAcknowledged = true
+                    app.applyAntigravityIntegration()
+                }
+            }
+
+            let findings = result["findings"] as? [String] ?? []
+            if status == "refused" || !findings.isEmpty {
+                let errText = (result["message"] as? String)
+                    ?? (findings.isEmpty ? "Anomalie signalée par la vérification Antigravity."
+                        : "Anomalies détectées : " + findings.joined(separator: ", "))
+                SettingsHint(
+                    text: errText,
+                    detail: "Aucune nouvelle tentative destructive automatique n’est lancée : corrigez la précondition (ex. adopt_existing si entrée tierce reconnue ou repair_plan) puis prévisualisez un nouveau plan.",
+                    detailLabel: "Diagnostic et récupération"
+                )
+            }
+            if !result.isEmpty {
+                SettingsHint(
+                    text: result["message"] as? String ?? "Dernière réponse locale du connecteur Antigravity.",
+                    detail: planDetail(result),
+                    detailLabel: "Réponse complète"
+                )
+            }
+
+            HStack(spacing: 10) {
+                Button("Relire l’état") { app.inspectAntigravityIntegration() }
+                Button("Installer ou mettre à jour…") { app.previewAntigravityIntegration("install") }
+                Button("Retirer…") { app.previewAntigravityIntegration("remove") }
+                Button("Vérifier") { app.verifyAntigravityIntegration() }
             }
         }
     }
