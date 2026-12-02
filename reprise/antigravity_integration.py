@@ -6,6 +6,7 @@ import http.client
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import socket
 import subprocess
@@ -274,8 +275,59 @@ def _gh_desired(action, old, gh_access, home, release):
     return {'gh': gh, 'public': public, 'token': token, 'entry': entry}
 
 
+def _hook_script(helpers_path, project_root, scope):
+    return (
+        '#!/usr/bin/env python3\n'
+        '"""Hook Antigravity Reprise (#341 lot 3) : zéro inférence, JSON strict sur stdout."""\n'
+        'import json\n'
+        'import os\n'
+        'import sys\n'
+        'from pathlib import Path\n\n'
+        'HELPERS = Path(%r)\n'
+        'DEFAULT_PROJECT_ROOT = %r\n'
+        'SCOPE = %r\n\n'
+        'def main():\n'
+        '    mode = sys.argv[1] if len(sys.argv) > 1 else "session-start"\n'
+        '    try:\n'
+        '        raw = sys.stdin.read()\n'
+        '        payload = json.loads(raw) if raw.strip() else {}\n'
+        '    except (OSError, ValueError):\n'
+        '        payload = {}\n'
+        '    if mode == "stop":\n'
+        '        print("{}")\n'
+        '        return 0\n'
+        '    if mode == "pre-invocation" and os.environ.get("REPRISE_ANTIGRAVITY_INJECT_CHECKPOINT") == "1":\n'
+        '        try:\n'
+        '            sys.path.insert(0, str(HELPERS))\n'
+        '            from app_paths import state_location\n'
+        '            import handoff_service\n'
+        '            cwd = payload.get("cwd") or DEFAULT_PROJECT_ROOT\n'
+        '            sid = payload.get("conversationId")\n'
+        '            args = {"harness": "antigravity"}\n'
+        '            if isinstance(sid, str) and sid:\n'
+        '                args["session_id"] = sid\n'
+        '            res = handoff_service.call(state_location(HELPERS), cwd, args)\n'
+        '            if res.get("status") == "finished" and res.get("checkpoint"):\n'
+        '                print(json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": res["checkpoint"]}}]}, ensure_ascii=False))\n'
+        '                return 0\n'
+        '        except Exception:\n'
+        '            pass\n'
+        '    if mode == "session-start":\n'
+        '        msg = ("Reprise connecteur géré actif (portée " + SCOPE + "). "\n'
+        '               "Pour reprendre ou compacter sans perte déterministe, appeler "\n'
+        '               "reprise_handoff_checkpoint(harness=\\"antigravity\\").")\n'
+        '        print(json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": msg}}]}, ensure_ascii=False))\n'
+        '        return 0\n'
+        '    print("{}")\n'
+        '    return 0\n\n'
+        'if __name__ == "__main__":\n'
+        '    sys.exit(main())\n'
+    ) % (str(helpers_path), str(project_root), scope)
+
+
 def _desired_files(helpers, release, home, project_root, scope, gh):
-    mcp_servers = {CONNECTOR_NAME: desired_mcp_entry(release, home, project_root)}
+    mcp_entry = desired_mcp_entry(release, home, project_root)
+    mcp_servers = {CONNECTOR_NAME: mcp_entry}
     if gh and gh['entry'] is not None:
         mcp_servers[GH_CONNECTOR] = gh['entry']
     plugin_meta = {
@@ -283,6 +335,32 @@ def _desired_files(helpers, release, home, project_root, scope, gh):
         'author': 'Reprise',
         'version': VERSION,
         'description': 'Connecteur géré Reprise pour Google Antigravity',
+    }
+    python_cmd = shlex.quote(mcp_entry['command'])
+    hooks_doc = {
+        'reprise-handoff': {
+            'SessionStart': [
+                {
+                    'type': 'command',
+                    'command': python_cmd + ' ./hooks/reprise_hook.py session-start',
+                    'timeout': 5,
+                }
+            ],
+            'PreInvocation': [
+                {
+                    'type': 'command',
+                    'command': python_cmd + ' ./hooks/reprise_hook.py pre-invocation',
+                    'timeout': 5,
+                }
+            ],
+            'Stop': [
+                {
+                    'type': 'command',
+                    'command': python_cmd + ' ./hooks/reprise_hook.py stop',
+                    'timeout': 5,
+                }
+            ],
+        }
     }
     skill = (helpers / 'reprise-delegation.md').read_text(encoding='utf-8')
     meta_info = {'scope': scope, 'project_root': str(project_root), 'tools': list(REQUIRED_TOOLS)}
@@ -295,6 +373,8 @@ def _desired_files(helpers, release, home, project_root, scope, gh):
     files = {
         'plugin.json': encoded(plugin_meta),
         'mcp_config.json': encoded({'mcpServers': mcp_servers}),
+        'hooks.json': encoded(hooks_doc),
+        'hooks/reprise_hook.py': _hook_script(release / 'Contents/Resources/helpers', project_root, scope),
         'rules/AGENTS.md': (helpers / 'REPRISE-AGENTS.template.md').read_text(encoding='utf-8'),
         'skills/reprise-delegation/SKILL.md': skill,
     }

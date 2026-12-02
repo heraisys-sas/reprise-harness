@@ -40,7 +40,7 @@ _SHA256 = re.compile(r'[0-9a-f]{64}')
 
 SCHEMA = {'type': 'object', 'properties': {
     'harness': {'type': 'string', 'minLength': 1, 'maxLength': 32,
-                'description': 'Harness whose local session log is read; only dsh in this release (others: unsupported_harness).'},
+                'description': 'Harness whose local session log is read (dsh or antigravity; others: unsupported_harness).'},
     'session_id': {'type': 'string', 'minLength': 1, 'maxLength': 128,
                    'description': 'Explicit session; default: most recent session whose cwd is this project.'},
     'before_session_id': {'type': 'string', 'minLength': 1, 'maxLength': 128,
@@ -54,7 +54,7 @@ SCHEMA = {'type': 'object', 'properties': {
     'additionalProperties': False}
 DESCRIPTION = ('Build a deterministic handoff checkpoint (operator turns verbatim, identifiers, reprise receipts) '
                'from a local harness session log of THIS project, without inference, network or model. '
-               'harness dsh only; sessions of other projects are refused (out_of_scope). Long pasted texts are '
+               'Supports dsh and antigravity; sessions of other projects are refused (out_of_scope). Long pasted texts are '
                'stored in Reprise private state and listed by sha256: call again with attachment=<sha256> to read one.')
 
 
@@ -188,17 +188,20 @@ def _cwd_forms(caller_root):
     return forms
 
 
-def select_session(sessions_dir, caller_root, *, session_id=None, before_session_id=None, node=None):
+def select_session(sessions_dir, caller_root, *, harness='dsh', session_id=None, before_session_id=None, node=None):
     """(session_id, header, mode). mode : explicit | latest | before."""
+    locate_fn = readers.locate_antigravity if harness == 'antigravity' else readers.locate
+    header_fn = (lambda log, _node=None: readers.read_antigravity_header(log)) if harness == 'antigravity' else readers.read_header
+    candidates_fn = (lambda s, _forms: readers.antigravity_candidates(s)) if harness == 'antigravity' else readers.candidates
     if session_id is not None:
-        log = readers.locate(sessions_dir, session_id)
-        header = readers.read_header(log, node)
+        log = locate_fn(sessions_dir, session_id)
+        header = header_fn(log, node)
         if not same_project(caller_root, header.get('cwd')):
             raise readers.ReaderError('out_of_scope', 'Session hors du projet de l’appelant.')
         return session_id, header, 'explicit'
     before = None
     if before_session_id is not None:
-        anchor = readers.read_header(readers.locate(sessions_dir, before_session_id), node)
+        anchor = header_fn(locate_fn(sessions_dir, before_session_id), node)
         if not same_project(caller_root, anchor.get('cwd')):
             raise readers.ReaderError('out_of_scope', 'Session de relais hors du projet de l’appelant.')
         before = anchor.get('createdAt') if isinstance(anchor.get('createdAt'), (int, float)) else None
@@ -206,18 +209,19 @@ def select_session(sessions_dir, caller_root, *, session_id=None, before_session
             raise readers.ReaderError('invalid_session', 'Date de création de la session de relais absente.')
     probes = 0
     best = None
-    for log in readers.candidates(sessions_dir, _cwd_forms(caller_root)):
+    for log in candidates_fn(sessions_dir, _cwd_forms(caller_root)):
         if probes >= readers.MAX_HEADER_PROBES:
             break
         probes += 1
         try:
-            header = readers.read_header(log, node)
+            header = header_fn(log, node)
         except readers.ReaderError as error:
             if error.code == 'reader_unavailable':
                 raise
             continue
         sid = header.get('id')
-        if (not isinstance(sid, str) or sid != log.parent.name or sid == before_session_id
+        folder_sid = readers._antigravity_brain_root(log)[1] if harness == 'antigravity' else log.parent.name
+        if (not isinstance(sid, str) or sid != folder_sid or sid == before_session_id
                 or header.get('origin') == 'subagent' or header.get('parentSession')
                 or not same_project(caller_root, header.get('cwd'))):
             continue
@@ -228,7 +232,7 @@ def select_session(sessions_dir, caller_root, *, session_id=None, before_session
             best = (sid, header, created)
     if best is not None:
         return best[0], best[1], 'before'
-    raise readers.ReaderError('session_not_found', 'Aucune session DSH de ce projet.')
+    raise readers.ReaderError('session_not_found', 'Aucune session %s de ce projet.' % harness.upper())
 
 
 # --------------------------------------------------------------------------
@@ -294,8 +298,9 @@ def call(state, caller_root, args, *, sessions_dir=None, reprise_origin=None, no
         for field in ('session_id', 'before_session_id'):
             if field in args:
                 readers.validate_session_id(args[field], field)
-        sessions = sessions_dir or readers.dsh_sessions_dir()
-        sid, header, mode = select_session(sessions, caller_root, session_id=args.get('session_id'),
+        sessions = sessions_dir or (readers.antigravity_sessions_dirs() if harness == 'antigravity' else readers.dsh_sessions_dir())
+        sid, header, mode = select_session(sessions, caller_root, harness=harness,
+                                           session_id=args.get('session_id'),
                                            before_session_id=args.get('before_session_id'), node=node)
         origin = reprise_origin(sid) if reprise_origin else None
         session = readers.read_session(harness, sid, sessions_dir=sessions, reprise_origin=origin, node=node)
@@ -303,7 +308,7 @@ def call(state, caller_root, args, *, sessions_dir=None, reprise_origin=None, no
         return refused(error.code, str(error))
     if not same_project(caller_root, session['header'].get('cwd')):   # revérifié sur l'en-tête lu
         return refused('out_of_scope', 'Session hors du projet de l’appelant.')
-    detailed = hc.build_detailed(session['events'], source='dsh:' + sid, max_chars=max_chars)
+    detailed = hc.build_detailed(session['events'], source=harness + ':' + sid, max_chars=max_chars)
     checkpoint = detailed['checkpoint']
     parsed = hc.parse(checkpoint)
     attachments = []
