@@ -52,8 +52,9 @@ BILLING_CLASSES = ('free', 'included', 'paid', 'unknown')
 #   arbitrage coordinateur 30/11 : pas de dégradation silencieuse vers un
 #   modèle plus léger). La default_chain configurée par l'opérateur l'admet.
 SAFETY_PROFILES = ('standard', 'abliterated')
+PRIVACY_LEVELS = ('standard', 'non_private')
 FIELDS = ('billing', 'modes', 'workspace_write_default', 'write_capable', 'consent',
-          'memory_snapshot', 'handler', 'session', 'auto_route', 'async_result', 'safety', 'light')
+          'memory_snapshot', 'handler', 'session', 'auto_route', 'async_result', 'safety', 'light', 'privacy')
 
 BACKENDS = {
     # Modèle local Apple (AFM) : gratuit par construction, expertise seule au
@@ -62,7 +63,7 @@ BACKENDS = {
         'billing': 'free', 'modes': ('expertise',), 'workspace_write_default': False,
         'write_capable': False, 'consent': True, 'memory_snapshot': True,
         'handler': True, 'session': 'push_only', 'auto_route': True, 'async_result': False,
-        'safety': 'standard', 'light': True,
+        'safety': 'standard', 'light': True, 'privacy': 'standard',
     },
     # codex : facturation unknown par défaut (jamais free par défaut) ;
     # implementation reste déclarée car le mode est prévu par le contrat,
@@ -72,7 +73,7 @@ BACKENDS = {
         'workspace_write_default': False, 'write_capable': True, 'consent': True,
         'memory_snapshot': False, 'handler': True, 'session': 'stdio_thread',
         'auto_route': True, 'async_result': False,
-        'safety': 'standard', 'light': False,
+        'safety': 'standard', 'light': False, 'privacy': 'standard',
     },
     # ironclaw : runtime distant PAYANT (#292 : corrige l'ancienne déclaration
     # « free » qui contredisait expert_router et reprise_backends « Remote
@@ -82,7 +83,7 @@ BACKENDS = {
         'billing': 'paid', 'modes': ('expertise',), 'workspace_write_default': False,
         'write_capable': False, 'consent': False, 'memory_snapshot': False,
         'handler': True, 'session': 'push_only', 'auto_route': False, 'async_result': False,
-        'safety': 'abliterated', 'light': False,
+        'safety': 'abliterated', 'light': False, 'privacy': 'standard',
     },
     # Canaux de chat connus du routage local (commentaire du 25/11/2026,
     # Olivier : chatgpt reste ouvert et gratuit même quand la jauge codex est
@@ -93,19 +94,19 @@ BACKENDS = {
         'write_capable': True, 'consent': False, 'memory_snapshot': False,
         'handler': True, 'session': 'window_continuation', 'auto_route': True,
         'async_result': False,
-        'safety': 'standard', 'light': False,
+        'safety': 'standard', 'light': False, 'privacy': 'standard',
     },
     'asi1': {
         'billing': 'free', 'modes': ('expertise',), 'workspace_write_default': False,
         'write_capable': False, 'consent': False, 'memory_snapshot': False,
         'handler': False, 'session': None, 'auto_route': True, 'async_result': False,
-        'safety': 'standard', 'light': False,
+        'safety': 'standard', 'light': False, 'privacy': 'standard',
     },
     'asi1-mini': {
         'billing': 'free', 'modes': ('expertise',), 'workspace_write_default': False,
         'write_capable': False, 'consent': False, 'memory_snapshot': False,
         'handler': False, 'session': None, 'auto_route': True, 'async_result': False,
-        'safety': 'standard', 'light': False,
+        'safety': 'standard', 'light': False, 'privacy': 'standard',
     },
     # claude-code : abonnement Claude, crédits payants à désactiver par
     # l'opérateur (porte billing_unverified) : facturation non déclarée.
@@ -115,7 +116,7 @@ BACKENDS = {
         'billing': 'unknown', 'modes': ('expertise', 'implementation'), 'workspace_write_default': False,
         'write_capable': True, 'consent': False, 'memory_snapshot': False,
         'handler': True, 'session': 'stdio_thread', 'auto_route': True, 'async_result': False,
-        'safety': 'standard', 'light': False,
+        'safety': 'standard', 'light': False, 'privacy': 'standard',
     },
     # claude-desktop : inclus dans l'abonnement Claude (déclaration opérateur
     # #292) ; retour asynchrone (admission Quick Apply puis submit_result).
@@ -124,7 +125,7 @@ BACKENDS = {
         'write_capable': True, 'consent': False, 'memory_snapshot': False,
         'handler': True, 'session': 'durable_taskstore', 'auto_route': True,
         'async_result': True,
-        'safety': 'standard', 'light': False,
+        'safety': 'standard', 'light': False, 'privacy': 'standard',
     },
     # metaai : session Meta AI gratuite (déclaration opérateur #292) ; retour
     # asynchrone par pont fichiers (admission puis wait_result).
@@ -133,7 +134,7 @@ BACKENDS = {
         'write_capable': True, 'consent': False, 'memory_snapshot': False,
         'handler': True, 'session': 'durable_taskstore', 'auto_route': True,
         'async_result': True,
-        'safety': 'standard', 'light': False,
+        'safety': 'standard', 'light': False, 'privacy': 'standard',
     },
     # dsh : DeepSeek Harness en destination (#320, sens Reprise → DSH, CLI
     # headless). Backend À ROUTES : la facturation se lit par route
@@ -144,7 +145,7 @@ BACKENDS = {
         'billing': 'unknown', 'modes': ('expertise',), 'workspace_write_default': False,
         'write_capable': False, 'consent': False, 'memory_snapshot': False,
         'handler': True, 'session': 'stdio_thread', 'auto_route': True, 'async_result': False,
-        'safety': 'standard', 'light': False,
+        'safety': 'standard', 'light': False, 'privacy': 'standard',
     },
     # autoclaw : AutoClaw v2 en destination (#321, zcode headless, application
     # fermée). Backend À ROUTES, comme dsh (facturation par route, élection
@@ -154,7 +155,23 @@ BACKENDS = {
         'billing': 'unknown', 'modes': ('expertise',), 'workspace_write_default': False,
         'write_capable': False, 'consent': False, 'memory_snapshot': False,
         'handler': True, 'session': 'stdio_thread', 'auto_route': True, 'async_result': False,
-        'safety': 'standard', 'light': False,
+        'safety': 'standard', 'light': False, 'privacy': 'standard',
+    },
+    # antigravity-app : Antigravity.app (Google OAuth), distinct d'antigravity-cli ;
+    # billing='unknown' tant que GetUserStatus n'a pas observé un plan inclus/gratuit.
+    'antigravity-app': {
+        'billing': 'unknown', 'modes': ('expertise',), 'workspace_write_default': False,
+        'write_capable': False, 'consent': False, 'memory_snapshot': False,
+        'handler': True, 'session': 'stdio_thread', 'auto_route': True, 'async_result': False,
+        'safety': 'standard', 'light': False, 'privacy': 'standard',
+    },
+    # antigravity-cli : CLI agy avec clé Google AI Studio (GEMINI_API_KEY) ;
+    # gratuit mais NON PRIVÉ (privacy='non_private'), jamais élu automatiquement.
+    'antigravity-cli': {
+        'billing': 'free', 'modes': ('expertise',), 'workspace_write_default': False,
+        'write_capable': False, 'consent': False, 'memory_snapshot': False,
+        'handler': True, 'session': 'stdio_thread', 'auto_route': False, 'async_result': False,
+        'safety': 'standard', 'light': False, 'privacy': 'non_private',
     },
 }
 
@@ -306,6 +323,12 @@ def safety(backend):
     """Profil d'alignement déclaré ; None pour un backend inconnu du registre."""
     item = entry(backend)
     return item['safety'] if item else None
+
+
+def privacy(backend):
+    """Niveau de confidentialité déclaré ('standard'|'non_private') ; 'standard' pour inconnu."""
+    item = entry(backend)
+    return item['privacy'] if item else 'standard'
 
 
 def handler(backend):

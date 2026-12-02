@@ -30,6 +30,7 @@ LEGACY_HANDLED = {'codex', 'ironclaw', 'claude-code', 'claude-desktop',
                   'foundation-models', 'chatgpt', 'metaai',
                   'dsh'}  # #320 : route Reprise → DSH (élue en auto via sa route automatique, #310)
 LEGACY_HANDLED |= {'autoclaw'}  # #321 : route Reprise → AutoClaw v2 (élue en auto via sa route automatique, #310)
+LEGACY_HANDLED |= {'antigravity-app', 'antigravity-cli'}  # #341 lot 4 : OAuth app et CLI Google AI Studio non privé
 # #315 : claude-code déclaré capable d'écrire (worker agentique, grant explicite).
 LEGACY_WRITES = {'codex', 'chatgpt', 'claude-desktop', 'metaai', 'claude-code'}
 
@@ -51,7 +52,7 @@ class Derivations(unittest.TestCase):
         self.assertEqual(expert_mcp.EXPERTS_HANDLED_BACKENDS, registry.HANDLER_BACKENDS)
         self.assertEqual(set(expert_mcp.WORKSPACE_WRITE_BACKENDS), LEGACY_WRITES)
         self.assertIs(expert_mcp.WORKSPACE_WRITE_BACKENDS, registry.WRITE_CAPABLE_BACKENDS)
-        self.assertEqual(set(expert_router.NEVER_AUTO_BACKENDS), {'ironclaw'})  # #310 (30/11) : ironclaw seul
+        self.assertEqual(set(expert_router.NEVER_AUTO_BACKENDS), {'ironclaw', 'antigravity-cli'})  # #310 + #341 : ironclaw et CLI non privé
         self.assertIs(expert_router.NEVER_AUTO_BACKENDS, registry.NEVER_AUTO_BACKENDS)
         self.assertEqual(set(expert_router.ASYNC_RESULT_BACKENDS), {'claude-desktop', 'metaai'})
         self.assertEqual(routing_events.LOCAL_BILLING, registry.DECLARED_BILLING)
@@ -62,7 +63,8 @@ class Derivations(unittest.TestCase):
     def test_operator_billing_decisions(self):
         expected = {'chatgpt': 'free', 'metaai': 'free', 'claude-desktop': 'included',
                     'ironclaw': 'paid', 'codex': 'unknown', 'claude-code': 'unknown',
-                    'foundation-models': 'free', 'dsh': 'unknown'}
+                    'foundation-models': 'free', 'dsh': 'unknown',
+                    'antigravity-app': 'unknown', 'antigravity-cli': 'free'}
         expected['autoclaw'] = 'unknown'  # #321 : admise seulement nommée
         for name, billing in expected.items():
             self.assertEqual(registry.billing(name), billing, name)

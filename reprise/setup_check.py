@@ -336,9 +336,32 @@ def _route_foundation_models(ctx, clients):
     return rows
 
 
+def _route_antigravity_app(ctx, clients):
+    app_target = ctx.get('antigravity_app')
+    if not (app_target and Path(app_target).is_dir() and (Path(app_target) / 'Contents').is_dir()):
+        return [item('antigravity-app', 'route', 'absent', 'Antigravity.app absent.', None)]
+    return [item('antigravity-app', 'route', 'ok',
+                 'Antigravity.app (OAuth) détecté ; facturation unknown jusqu’à preuve quota (GetUserStatus).',
+                 None)]
+
+
+def _route_antigravity_cli(ctx, clients):
+    agy = ctx.get('agy_program')
+    if not (agy and Path(agy).is_file()):
+        return [item('antigravity-cli', 'route', 'absent', 'CLI agy absent.', None)]
+    surface = antigravity_integration.surface_status(ctx['home'], app_path=ctx.get('antigravity_app'), agy_path=agy)
+    if not surface['ai_studio_key_configured']:
+        return [item('antigravity-cli', 'route', 'todo',
+                     'CLI agy présent (Gratuit · Non privé) mais clé Google AI Studio GEMINI_API_KEY absente.',
+                     'Définir GEMINI_API_KEY ou passer --antigravity-ai-studio-key-file <fichier 0600>.')]
+    return [item('antigravity-cli', 'route', 'ok',
+                 'CLI agy + GEMINI_API_KEY présents (Gratuit · Non privé, home isolé).', None)]
+
+
 ROUTES = (('codex', _route_codex), ('claude-desktop', _route_claude_desktop), ('claude-code', _route_claude_code),
           ('chatgpt', _route_chatgpt), ('metaai', _route_metaai), ('dsh', _route_dsh), ('autoclaw', _route_autoclaw),
-          ('ironclaw', _route_ironclaw), ('foundation-models', _route_foundation_models))
+          ('ironclaw', _route_ironclaw), ('foundation-models', _route_foundation_models),
+          ('antigravity-app', _route_antigravity_app), ('antigravity-cli', _route_antigravity_cli))
 
 
 def _legacy_memory(managed):

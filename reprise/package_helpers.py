@@ -48,7 +48,7 @@ ASSETS += ('handoff_assistant_facts.py', 'assistant-facts.schema.json')  # #335 
 ASSETS += ('doc_provenance.py',)  # #336 : audit de provenance des .md, tableau « À trancher ».
 ASSETS += ('terminal_relay.py', 'relay/terminal-relay.zsh', 'relay/terminal-relay.manifest', 'relay/pcc-context.zsh')  # #334 : relais Terminal, aplati à côté du client.
 ASSETS += ('reprise_verify.py',)  # #327 : vérification déterministe, importée par expert_mcp et reprise_issue_save/finish.
-ASSETS += ('antigravity_integration.py',)  # #341 : intégration gérée Antigravity ↔ Reprise.
+ASSETS += ('antigravity_integration.py', 'antigravity_expert.py')  # #341 : intégration gérée et routes Antigravity ↔ Reprise.
 ASSETS += ('reprise_gh.py', 'reprise_gh_mcp.py', 'reprise_gh_actors.py', 'reprise_gh_pulls.py', 'gh_integration.py', 'reprise_issue_work.py', 'reprise_issue_take.py', 'reprise_issue_save.py', 'reprise_issue_finish.py', 'reprise_issue_gc.py', 'perimetre_guard.py')  # #299 L6 : nettoyage operateur (reprise work gc) ; L1 : registre de travail sur issue ; L3 : prise d'issue (worktree) ; L4 : enregistrement (garde de perimetre) ; L5 : fin (PR vers dev, passation) ; #270 : service gh audité, pont MCP stdio, jetons d'acteur (lot 2), PR/revue/fusion/CI (lot 3).
 # Documentation durable embarquée dans le payload ; résolue depuis la racine du dépôt.
 DOCS = (
