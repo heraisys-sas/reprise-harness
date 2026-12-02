@@ -141,6 +141,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var schedulerServiceAcknowledged = false
     @Published var scheduler: [String: Any] = [:]
     @Published var quotaKnowledge: [String: Any] = [:]
+    @Published var antigravityQuota: [String: Any] = [:]
     @Published var quotaBusy = false
     @Published var claudeSessionsStatus: [String: Any] = [:]
     @Published var claudeSessionsBusy = false
@@ -405,6 +406,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
             let desktopConnection = self.execute(["desktop-connection-status"])
             let health = self.execute(["reprise-health"])
             let quotaKnowledge = self.execute(["quota-status"])
+            let antigravityQuota = self.execute(["antigravity-quota-status"])
             DispatchQueue.main.async {
                 self.busy = false
                 if restoreObserver {
@@ -422,6 +424,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
                 self.desktopRoutesCheckedAt = desktopConnection == nil ? nil : Date()
                 self.acceptHealth(health)
                 self.quotaKnowledge = quotaKnowledge ?? [:]
+                self.antigravityQuota = antigravityQuota ?? [:]
                 if !self.connectionLoaded, let connection {
                     self.socketPath = connection["configured_socket"] as? String ?? (connection["candidates"] as? [[String: Any]])?.first?["path"] as? String ?? ""
                     self.connectionLoaded = true
@@ -542,9 +545,11 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
         quotaBusy = true
         DispatchQueue.global(qos: .utility).async {
             let result = self.execute(["quota-status", "--refresh"])
+            let agResult = self.execute(["antigravity-quota-status", "--refresh"])
             DispatchQueue.main.async {
                 self.quotaBusy = false
                 self.quotaKnowledge = result ?? [:]
+                self.antigravityQuota = agResult ?? [:]
             }
         }
     }

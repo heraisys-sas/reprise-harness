@@ -380,6 +380,9 @@ def main():
     claude_auto = sub.add_parser('claude-quota-config')
     claude_auto.add_argument('--transport', choices=('quick-apply', 'cdp'))
     claude_auto.add_argument('--enabled', choices=('true', 'false'), required=True)
+    ag_quota = sub.add_parser('antigravity-quota-status')
+    ag_quota.add_argument('--refresh', action='store_true',
+                          help='Read local Antigravity.app GetUserStatus and agy/AI Studio surface; no inference')
     quota_status = sub.add_parser('quota-status')
     quota_status.add_argument('--engine', choices=[e for e in engines.ENGINES if e != 'codex'], default='codex-server')
     quota_status.add_argument('--refresh', action='store_true', help='Read native quota metadata; never starts a turn')
@@ -432,7 +435,10 @@ def main():
     args = parser.parse_args()
     db = database()
     executable = codex_executable()
-    if args.action == 'quota-status':
+    if args.action == 'antigravity-quota-status':
+        import quota_knowledge
+        print(json.dumps(quota_knowledge.antigravity_overview(db, refresh=args.refresh), ensure_ascii=False))
+    elif args.action == 'quota-status':
         import quota_knowledge
         row = db.execute('SELECT options FROM engine_settings WHERE engine=?', (args.engine,)).fetchone()
         if row is None and args.engine in ('codex-server', 'codex-parent'):
