@@ -298,6 +298,7 @@ class ServeurTest(unittest.TestCase):
         finally:
             self.server.facts_mode = 'none'
         self.assertIn('[2] fait: Ran 3 tests, OK.', content)
+        self.assertIn('facts="1 fait(s) extrait(s)', content)
         self.assertEqual(extract.call_args.kwargs.get('model'), 'system')
 
     def test_facts_failure_degrades_without_breaking_compaction(self):
@@ -312,6 +313,36 @@ class ServeurTest(unittest.TestCase):
         self.assertNotIn('[2] fait:', content)
         state = hc.parse(content)
         self.assertTrue(state['requester'])                      # compaction saine sans faits
+        self.assertIn('facts="faits indisponibles : relais injoignable (test)"', content)
+        self.assertEqual(state['facts_note'], 'faits indisponibles : relais injoignable (test)')
+
+    # -- blocs injectés par le harness (correctif #335) -----------------------
+
+    def test_injected_blocks_are_not_turns(self):
+        messages = [user('<system-reminder>Quota faible.</system-reminder>\nAnalyse reprise/demo_synth.py.\n'
+                         '<available-skills>skill-a, skill-b</available-skills>'), trigger()]
+        content = self.content_of(messages)
+        state = hc.parse(content)
+        texts = [t['text'] for t in state['requester']]
+        self.assertTrue(any('Analyse reprise/demo_synth.py' in t for t in texts))
+        joined = '\n'.join(texts)
+        for fragment in ('system-reminder', 'Quota faible', 'available-skills', 'skill-a'):
+            self.assertNotIn(fragment, joined)
+
+    def test_pure_injected_message_is_not_a_turn(self):
+        content = self.content_of([user('<system-reminder>ping</system-reminder>'), trigger()])
+        state = hc.parse(content)
+        self.assertEqual(state['requester'], [])
+        self.assertEqual(state['turns'], [])
+
+    def test_injected_checkpoint_block_still_merged(self):
+        """Un bloc injecté portant un checkpoint réinjecté est gardé : la fusion en dépend."""
+        first = self.content_of(ROUND1)
+        content = self.content_of([user('<compacted-summary>\n%s\n</compacted-summary>' % first),
+                                   user('tour neuf'), trigger()])
+        self.assertEqual(content.count('<reprise-checkpoint'), 1)   # fusionné, pas imbriqué
+        texts = [t['text'] for t in hc.parse(content)['requester']]
+        self.assertTrue(any('tour neuf' in t for t in texts))
 
     def test_facts_mode_flag_validated(self):
         server = cc.CheckpointServer(('127.0.0.1', 0), token=TOKEN, max_chars=10000, facts_mode='auto')
