@@ -19,17 +19,21 @@ Relevés effectués en lecture seule sur `/Applications/Antigravity.app` et les 
   - `/product.v1.ConversationService/ListConversations` (retourne `conversations[]` avec `id`, `metadata.{createTime, projectId, rootConversationId}`, `state`, `annotations`).
 - Journaux locaux de session : `~/.gemini/antigravity/brain/<conversation_id>/.system_generated/logs/transcript.jsonl` (JSONL avec `step_index`, `source`, `type`, `content`, `tool_calls`).
 
-### 1.2 Plugins, hooks et options CLI/binaire
+### 1.2 Plugins, hooks et CLI `agy` (`1.5.22`, relevé du 03/12/2026)
 - Structure native d’un plugin Antigravity (`~/.gemini/config/plugins/<nom>/` ou `.agents/plugins/<nom>/`, enregistrable via `plugins.json`) : `plugin.json`, `mcp_config.json`, `hooks.json`, `rules/AGENTS.md`, `skills/<skill>/SKILL.md`.
 - Événements documentés dans `hooks.json` : `SessionStart`, `PreToolUse`, `PostToolUse`, `PreInvocation`, `PostInvocation`, `Stop`, avec `injectSteps` (`systemMessage`, `userMessage`, `errorMessage`) et `terminationBehavior` (`force_continue` / `terminate`).
+- **CLI `agy` standalone installé** (`~/.local/bin/agy`, version `1.5.22`, état sous `~/.gemini/antigravity-cli/`, `settings.json` distinct, partage `~/.gemini/config/`) :
+  - Mode non interactif pour Reprise → CLI : `-p`/`--print`, `--mode {accept-edits,auto,plan}`, `--output-format {text,json,stream-json}`, `--json-schema`, `--model`, `--effort {low,medium,high,xhigh,max}`, `--resume <id>` (`-r`/`-c`), `--disable-slash-commands`, `--sandbox`, et **`--settings <json|chemin>`** (réglages de session éphémères sans modifier `settings.json` utilisateur ; clés repérées dans le binaire : `modelProvider`, `apiKey`, `customModels`).
+  - **`agy usage --json`** : exécuté sans inférence (`usage` à `0` tokens), retourne un JSON structuré par groupes (`groups[].buckets[]`) avec `window` (`weekly`, `5h`), `remaining_fraction` et `reset_time` ISO 8601 (`Gemini Models` et `Claude and GPT models`).
+  - Sous-commandes complémentaires : `agy models` (catalogue des IDs et efforts), `agy conversations {list,clean,compact}`, `agy plugin`, `agy mcp`, `agy acp`.
 - Flags relevés dans `language_server --help` et chaînes statiques : `-model_api_client_type=ccpa|gemini`, `-inference_api_server_url`, `-gemini_dir`, `-app_data_dir`, `-config_dir`, `-headless`, `-standalone`, `-persistent_mode`, `ANTIGRAVITY_GEMINI_DIR`, `AUTH_MODE_GEMINI_API_KEY`, `GEMINI_API_KEY`, `AGY_LLM_GATEWAY_URL`, `AGY_LLM_GATEWAY_MODELS`.
-- Symboles internes de compaction repérés dans `language_server` (non documentés publiquement) : `LIFECYCLE_HOOK_ON_COMPACTION`, `hooks_go_proto.OnCompactionArgs` (`InteractionId`, `StepIndex`, `Summary`), `localharness_go_proto.OnCompactionArgs`, `AntigravityCompactionConfig`, `checkpoint-variant`.
+- Symboles internes de compaction repérés dans `language_server` et `agy` (non documentés publiquement) : `LIFECYCLE_HOOK_ON_COMPACTION`, `hooks_go_proto.OnCompactionArgs` (`InteractionId`, `StepIndex`, `Summary`), `localharness_go_proto.OnCompactionArgs`, `AntigravityCompactionConfig`, `TRAJECTORY_COMPACTION_ROLLING_CHECKPOINT`, `enable-compact-slash-command`.
 
 ### 1.3 Éléments restant à confirmer hors sandbox / en conditions réelles
-- Présence, chemin et options exactes du CLI `agy` standalone (`~/Library/Application Support/Antigravity/bin` bloqué en sandbox lors du relevé ; seul `agy-node` y a été observé après levée ciblée, `agy` absent du `PATH`).
+- Exacte configuration `--settings` / `GEMINI_API_KEY` et forme des erreurs `429 RESOURCE_EXHAUSTED` / `QuotaFailure` sur `agy -p` / `language_server -model_api_client_type=gemini` avec clé Google AI Studio (et vérification de l’isolation complète vis-à-vis du compte OAuth de `Antigravity.app`).
+- Différence éventuelle de compte ou de granularité entre `LanguageServerService/GetUserStatus` (`Antigravity.app`) et `agy usage --json`.
 - Déclenchement effectif d’un handler `OnCompaction` depuis `hooks.json` et comportement de `AGY_LLM_GATEWAY_URL` / `-inference_api_server_url` vis-à-vis de `reprise/checkpoint_completions.py` (`#335` lot 3).
 - Comportement réel de `RefreshMcpServers` et `GetMcpServerStates` après installation du plugin Reprise sans redémarrage d’`Antigravity.app`.
-- Forme exacte des erreurs `429 RESOURCE_EXHAUSTED` / `QuotaFailure` en mode `-model_api_client_type=gemini` avec clé API Google AI Studio.
 
 ---
 
