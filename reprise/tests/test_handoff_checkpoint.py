@@ -676,6 +676,18 @@ class RegistryCapTest(unittest.TestCase):
         self.assertEqual(kinds.count('path'), hc.REGISTRY_MAX - 3)
         self.assertEqual(hc.merge(self.full, []), self.full)
 
+    def test_unknown_kind_ranked_with_paths(self):
+        # Revue Meta AI (03/12) F6 : un kind inconnu (checkpoint d'une version future)
+        # prend le rang du dernier kind connu — évincé avec les chemins, jamais avant un
+        # kind déclaré (invariant : les priorités ne partent pas avant les chemins).
+        state = hc.parse(self.full)
+        state['identifiers'].append({'seq': 99, 'kind': 'future_kind', 'value': 'x'})
+        kinds = [i['kind'] for i in hc._registry_removal_order(state)]
+        idx = kinds.index('future_kind')
+        self.assertEqual(kinds[0], 'path')
+        self.assertTrue(all(kinds.index(k) > idx for k in kinds
+                            if k not in ('path', 'future_kind')))
+
     def test_budget_scale_takes_over_after_cap(self):
         budget = len(self.full) - 600
         out = hc.build(self.events, source='harness:dsh', max_chars=budget)
@@ -724,6 +736,26 @@ class FactsNoteTest(unittest.TestCase):
         note = hc.parse(cp)['facts_note']
         self.assertNotIn('\n', note)
         self.assertNotIn('"', note)
+
+    def test_numeric_note_stays_string(self):
+        # Revue Meta AI (03/12) F1 : une note purement numérique ne doit pas être coercée
+        # en int au parse — sinon facts_note est perdue (isinstance str échoue) et un v2
+        # sans autre contenu v2 lève « forme non canonique » : build→parse doit rester
+        # idempotent pour toute note, y compris un compteur.
+        cp = hc.build_detailed(BASE, source='s', facts_note='123')['checkpoint']
+        self.assertIn('facts="123"', cp)
+        state = hc.parse(cp)
+        self.assertEqual(state['facts_note'], '123')
+        self.assertEqual(hc.render(state), cp)
+        self.assertEqual(hc.merge(cp, []), cp)
+
+    def test_note_quotes_and_newline_roundtrip(self):
+        # Revue Meta AI (03/12) F7 : guillemets et sauts de ligne sont aplannis/cités au
+        # build ; le rendu reste parsable et l'attribut reconstitué à l'identique.
+        cp = hc.build_detailed(BASE, source='s', facts_note='a"b\nc')['checkpoint']
+        state = hc.parse(cp)
+        self.assertEqual(state['facts_note'], "a'b c")
+        self.assertEqual(hc.render(state), cp)
 
     def test_no_note_stays_v1(self):
         cp = hc.build_detailed(BASE, source='s')['checkpoint']

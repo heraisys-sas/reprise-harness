@@ -344,6 +344,23 @@ class ServeurTest(unittest.TestCase):
         texts = [t['text'] for t in hc.parse(content)['requester']]
         self.assertTrue(any('tour neuf' in t for t in texts))
 
+    def test_injected_block_with_checkpoint_and_noise_kept(self):
+        """Revue Meta AI (03/12) F2, comportement épinglé : le filtre garde TOUT bloc
+        injecté contenant la sous-chaîne <reprise-checkpoint (le checkpoint réinjecté
+        doit survivre). Du bruit embarqué dans le bloc ne peut pas forger un checkpoint :
+        seul un bloc canonique complet est reconnu par find_checkpoints ; le résidu
+        dégagé de ses tags reste un texte inerte dans le tour de framing, et le merge
+        reste idempotent."""
+        first = self.content_of(ROUND1)
+        content = self.content_of([user('<available-skills>bruit <reprise-checkpoint</available-skills>\n'
+                                        '<compacted-summary>\n%s\n</compacted-summary>' % first),
+                                   user('tour neuf'), trigger()])
+        self.assertEqual(content.count('<reprise-checkpoint'),
+                         2)   # 1 checkpoint fusionné + 1 résidu inerte, rien de forgé
+        texts = [t['text'] for t in hc.parse(content)['requester']]
+        self.assertTrue(any('tour neuf' in t for t in texts))
+        self.assertEqual(hc.merge(content, []), content)   # le résidu ne repousse jamais
+
     def test_facts_mode_flag_validated(self):
         server = cc.CheckpointServer(('127.0.0.1', 0), token=TOKEN, max_chars=10000, facts_mode='auto')
         try:

@@ -508,7 +508,8 @@ def _parse_at(text, pos):
     tline = r.line()
     if not re.fullmatch(r'<truncated [^\n]*/>', tline):
         raise CheckpointError('bloc truncated absent')
-    state['truncated'] = {k: (int(v) if v.isdigit() else v) for k, v in _parse_attrs(tline).items()}
+    state['truncated'] = {k: (v if k == 'facts' else (int(v) if v.isdigit() else v))
+                          for k, v in _parse_attrs(tline).items()}   # facts reste une note str
     note = state['truncated'].get('facts')
     if isinstance(note, str):
         state['facts_note'] = note
@@ -865,7 +866,9 @@ REGISTRY_MAX = 150            # plafond du registre (correctif #335 : ~3400 lign
 
 
 def _registry_rank(kind):
-    return KIND_ORDER.index(kind) if kind in KIND_ORDER else len(KIND_ORDER)
+    # Un kind inconnu (checkpoint d'une version future) prend le rang du dernier kind
+    # connu : les priorités déclarées ne doivent jamais être évincées avant les chemins.
+    return KIND_ORDER.index(kind) if kind in KIND_ORDER else len(KIND_ORDER) - 1
 
 
 def _registry_removal_order(state):
