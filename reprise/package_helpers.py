@@ -44,6 +44,7 @@ ASSETS += ('policy_engine.py', 'policy_facts.py', 'policy_shadow.py', 'route_con
 ASSETS += ('secret_patterns.py',)  # #335 : motifs de secrets partagés (handoff_checkpoint, reprise_issue_save, reprise_verify).
 ASSETS += ('handoff_checkpoint.py', 'handoff_readers.py', 'handoff_service.py', 'dsh-session-read.cjs')  # #335 : checkpoint de passage, lecteur DSH, outil MCP (importés par expert_mcp).
 ASSETS += ('checkpoint_completions.py',)  # #335 lot 3 : pseudo-modèle de compaction DSH (importe handoff_checkpoint).
+ASSETS += ('handoff_assistant_facts.py', 'assistant-facts.schema.json')  # #335 lot 4 : faits côté assistant (AFM local, PCC par le relais #334), importé par checkpoint_completions.
 ASSETS += ('doc_provenance.py',)  # #336 : audit de provenance des .md, tableau « À trancher ».
 ASSETS += ('terminal_relay.py', 'relay/terminal-relay.zsh', 'relay/terminal-relay.manifest', 'relay/pcc-context.zsh')  # #334 : relais Terminal, aplati à côté du client.
 ASSETS += ('reprise_verify.py',)  # #327 : vérification déterministe, importée par expert_mcp et reprise_issue_save/finish.

@@ -2,9 +2,12 @@
 
 Serveur HTTP local (stdlib seulement) qui émule un endpoint OpenAI Chat Completions
 pour la compaction de DeepSeek Harness (DSH). Le « modèle » reprise-checkpoint ne fait
-aucune inférence : il convertit les messages wire OpenAI en événements neutres
-{seq, role, text} et rend le checkpoint déterministe de handoff_checkpoint
+aucune inférence par défaut : il convertit les messages wire OpenAI en événements neutres
+et rend le checkpoint déterministe de handoff_checkpoint
 (docs/contracts/HANDOFF-CHECKPOINT-CONTRACT.md), balisé <reprise-checkpoint>.
+Option --assistant-facts (lot 4) : extraction classée des faits côté assistant par AFM
+local ou PCC (relais #334) — citations verbatim vérifiées mécaniquement, échec sans
+effet sur la compaction.
 
 Chaîne côté DSH (investigation du 1er déc. 2026, extraits asar lecture seule) :
   plugin @deepseek-ai/dsh-compaction-basic (src/summarizer.ts)
@@ -24,7 +27,9 @@ Garanties :
   constant) ; sans --token/--token-file, un jeton est généré et imprimé au démarrage ;
 - refus de tout autre modèle que « reprise-checkpoint » (404 model_not_found) ;
 - secrets masqués par secret_patterns avant tout traitement (bibliothèque lot 1) ;
-- zéro inférence, zéro réseau sortant, zéro écriture disque ; stdlib seulement.
+- zéro inférence par défaut (--assistant-facts none), zéro réseau sortant, zéro écriture
+  disque ; stdlib seulement ; l'extraction de faits (lot 4, opt-in) n'appelle que fm
+  local ou PCC par le relais #334.
 
 Conversion wire → tours (détaillée au contrat, section « Point d'accès compaction ») :
 - messages system/developer ignorés (le prompt d'agent est rétabli par DSH au resume) ;
@@ -61,7 +66,8 @@ from urllib.parse import urlsplit
 _HERE = str(Path(__file__).resolve().parent)
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
-import handoff_checkpoint as hc  # noqa: E402
+import handoff_checkpoint as hc
+import handoff_assistant_facts as facts_module  # noqa: E402
 
 MODEL_ID = 'reprise-checkpoint'
 PROVENANCE = 'harness:dsh'
@@ -215,10 +221,27 @@ def messages_to_events(messages):
     return events
 
 
-def build_checkpoint(messages, max_chars):
-    """Contenu de réponse : le checkpoint <reprise-checkpoint> pour ces messages wire."""
-    result = hc.build_detailed(messages_to_events(messages), source=PROVENANCE, max_chars=max_chars,
-                               paste_max_chars=PASTE_MAX_CHARS)
+def build_checkpoint(messages, max_chars, facts_mode='none'):
+    """Contenu de réponse : le checkpoint <reprise-checkpoint> pour ces messages wire.
+
+    facts_mode (lot 4) : 'none' (défaut, aucune inférence) ou 'system'/'pcc'/'auto' —
+    extraction des faits côté assistant avant le rendu ; un échec d'extraction ne
+    compromet pas la compaction (cause logée en stderr, bloc faits simplement absent)."""
+    events = messages_to_events(messages)
+    facts, report = [], None
+    if facts_mode != 'none':
+        report = facts_module.extract(events, model=facts_mode)
+        if report['status'] == 'ok':
+            facts = report['facts']
+            print(json.dumps({'assistant_facts': {'count': len(facts), 'dropped': report['dropped'],
+                                                  'calls': report['calls'], 'model': report['model']}},
+                             ensure_ascii=False), file=sys.stderr, flush=True)
+        else:
+            print(json.dumps({'assistant_facts': {'status': 'failed', 'reason': report['reason']}},
+                             ensure_ascii=False), file=sys.stderr, flush=True)
+    result = hc.build_detailed(events, source=PROVENANCE, max_chars=max_chars,
+                               paste_max_chars=PASTE_MAX_CHARS,
+                               assistant_facts=facts_module.to_lines(facts) if facts else ())
     # attachments non vide seulement si un collé unique dépasse PASTE_MAX_CHARS : sans magasin
     # (lot 2), le texte intégral n'est pas restitué ; le squelette et la référence restent.
     return result['checkpoint']
@@ -306,7 +329,7 @@ class Handler(BaseHTTPRequestHandler):
                 or not all(isinstance(m, dict) for m in messages)):
             return self._error(400, 'invalid_request_error', 'messages : liste non vide requise')
         try:
-            content = build_checkpoint(messages, self.server.max_chars)
+            content = build_checkpoint(messages, self.server.max_chars, self.server.facts_mode)
         except ValueError as exc:
             return self._error(400, 'invalid_request_error', str(exc))
         self._request = request
@@ -378,11 +401,12 @@ class CheckpointServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(self, address, token, max_chars):
+    def __init__(self, address, token, max_chars, facts_mode='none'):
         if isinstance(address, tuple):
             address = (resolve_host(address[0]), address[1])
         self.token = token
         self.max_chars = max_chars
+        self.facts_mode = facts_mode
         super().__init__(address, Handler)
 
 
@@ -465,6 +489,10 @@ def main(argv=None):
     parser.add_argument('--token-file', metavar='CHEMIN', help='fichier contenant le jeton local')
     parser.add_argument('--max-chars', type=int, default=DEFAULT_MAX_CHARS,
                         help='budget du checkpoint en caractères (défaut %(default)s)')
+    parser.add_argument('--assistant-facts', choices=('none', 'system', 'pcc', 'auto'), default='none',
+                        help="faits côté assistant (#335 lot 4) : none = aucune inférence "
+                             "(défaut) ; system = AFM local ; pcc = relais #334 ; auto = pcc si "
+                             "le relais répond, sinon system")
     args = parser.parse_args(argv)
     if args.max_chars < 2000:
         parser.error('--max-chars : au moins 2000 caractères')
@@ -472,16 +500,19 @@ def main(argv=None):
         token, token_source = resolve_token(args)
         if args.socket:
             path = unix_socket_path(args.socket, args.run_root)
-            server = UnixCheckpointServer(str(path), token=token, max_chars=args.max_chars)
+            server = UnixCheckpointServer(str(path), token=token, max_chars=args.max_chars,
+                                          facts_mode=args.assistant_facts)
             listen = 'unix:%s' % path
         else:
-            server = CheckpointServer((args.host, args.port), token=token, max_chars=args.max_chars)
+            server = CheckpointServer((args.host, args.port), token=token, max_chars=args.max_chars,
+                                      facts_mode=args.assistant_facts)
             listen = 'http://%s:%d/v1' % tuple(server.server_address[:2])
     except (OSError, ValueError) as exc:
         print('refus : %s' % exc, file=sys.stderr)
         return 2
     line = {'listen': listen, 'model': MODEL_ID, 'endpoint': 'POST /v1/chat/completions',
-            'max_chars': args.max_chars, 'token_source': token_source}
+            'max_chars': args.max_chars, 'assistant_facts': args.assistant_facts,
+            'token_source': token_source}
     if token_source == 'généré':
         line['token'] = token
     print(json.dumps(line, ensure_ascii=False), flush=True)

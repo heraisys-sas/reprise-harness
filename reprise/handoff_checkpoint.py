@@ -59,6 +59,9 @@ SKELETON_MAX_LINES = 40
 SKELETON_LINE_CHARS = 200
 ATTACHMENT_IDS_MAX = 60
 DESCRIPTION_MAX_CHARS = 2000
+FACTS_MAX = 60                  # faits côté assistant (lot 4) par checkpoint
+_FACT_KINDS = frozenset(('interdit', 'decision', 'consigne', 'correction',
+                         'question_ouverte', 'incertain', 'fait'))
 
 # --------------------------------------------------------------------------
 # Masquage : motifs partagés avec reprise_issue_save et reprise_verify, source unique
@@ -875,20 +878,45 @@ def _apply_budget(state, max_chars):
 
 def build(events, *, source, previous=None, max_chars=None, receipt_chars=DEFAULT_RECEIPT_CHARS,
           known_request_keys=(), paste_max_chars=DEFAULT_PASTE_MAX_CHARS,
-          requester_chars=DEFAULT_REQUESTER_CHARS):
+          requester_chars=DEFAULT_REQUESTER_CHARS, assistant_facts=()):
     """Checkpoint des événements, fusionné avec previous et avec tout checkpoint réinjecté."""
     return build_detailed(events, source=source, previous=previous, max_chars=max_chars,
                           receipt_chars=receipt_chars, known_request_keys=known_request_keys,
-                          paste_max_chars=paste_max_chars, requester_chars=requester_chars)['checkpoint']
+                          paste_max_chars=paste_max_chars, requester_chars=requester_chars,
+                          assistant_facts=assistant_facts)['checkpoint']
+
+
+def _fact_lines(assistant_facts):
+    """Lignes de faits (lot 4) : normalisées, masquées, sans doublon, plafonnées."""
+    out, seen = [], set()
+    for fact in assistant_facts or ():
+        if isinstance(fact, dict):
+            kind, text, seq = fact.get('kind'), fact.get('text'), fact.get('seq')
+            if kind not in _FACT_KINDS or not isinstance(text, str) or not text.strip()\
+                    or not isinstance(seq, int):
+                raise ValueError('fait invalide : %r' % (fact,))
+            line = '[%d] %s: %s' % (seq, kind, text.strip())
+        elif isinstance(fact, str) and fact.strip():
+            line = fact.strip()
+        else:
+            raise ValueError('fait invalide : %r' % (fact,))
+        line = redact(line)
+        if line and line not in seen:
+            seen.add(line)
+            out.append(line)
+    return out[:FACTS_MAX]
 
 
 def build_detailed(events, *, source, previous=None, max_chars=None, receipt_chars=DEFAULT_RECEIPT_CHARS,
                    known_request_keys=(), paste_max_chars=DEFAULT_PASTE_MAX_CHARS,
-                   requester_chars=DEFAULT_REQUESTER_CHARS):
+                   requester_chars=DEFAULT_REQUESTER_CHARS, assistant_facts=()):
     """Comme build ; rend {'checkpoint': str, 'attachments': {sha256: texte collé intégral (masqué)}}.
 
-    attachments ne couvre que les collés externalisés depuis les événements de CET appel :
-    le module n'écrit rien, le stockage (état privé, 0600, rétention bornée) relève du lot 2."""
+    assistant_facts (lot 4) : faits côté assistant déjà extraits (dicts {seq, kind, text}
+    ou lignes prêtes) — masqués, dédupliqués, plafonnés à FACTS_MAX ; jamais raccourcis
+    par le budget. attachments ne couvre que les collés externalisés depuis les événements
+    de CET appel : le module n'écrit rien, le stockage (état privé, 0600, rétention bornée)
+    relève du lot 2."""
     if not isinstance(paste_max_chars, int) or paste_max_chars < 1:
         raise ValueError('paste_max_chars entier positif requis')
     full = {}
@@ -901,6 +929,9 @@ def build_detailed(events, *, source, previous=None, max_chars=None, receipt_cha
     for base in bases:
         _absorb(state, base)
     _absorb(state, fresh)
+    for line in _fact_lines(assistant_facts):          # faits du lot 4 : après les checkpoints réinjectés
+        if line not in state['assistant_facts']:
+            state['assistant_facts'].append(line)
     _canonical_order(state)
     state['open_items'] = _open_items(state)
     _apply_budget(state, max_chars)
