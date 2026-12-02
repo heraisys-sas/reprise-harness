@@ -111,7 +111,13 @@ finish() {  # $1 statut, $2 raison facultative ; réponse au client puis reçu s
 
 bounded() {  # $1 délai ; stdin = texte, stdout et stderr dans des fichiers ; TERM puis KILL après GRACE
   local pid; float t1=$EPOCHREALTIME; TIMED=0
-  ( child "${cmd[@]}" ) < $W/text > $W/out 2> $W/err &
+  # fm refuse PCC si stderr n'est pas le terminal de Terminal.app (constat opérateur 02/12 : 2> fichier refusé, > fichier accepté).
+  if [[ -n $TTYFD && $cmd[1] == fm ]]; then
+    print -r -- "(stderr de fm affiché dans la fenêtre du relais)" > $W/err
+    ( child "${cmd[@]}" ) < $W/text > $W/out 2>&$TTYFD &
+  else
+    ( child "${cmd[@]}" ) < $W/text > $W/out 2> $W/err &
+  fi
   pid=$!
   while kill -0 $pid 2>/dev/null; do
     (( EPOCHREALTIME - t1 > $1 )) && { TIMED=1; kill -TERM $pid 2>/dev/null; break }
@@ -156,6 +162,8 @@ serve() {
   if (( TIMED )); then finish timeout; elif (( RC )); then finish failed; else finish ok; fi
 }
 
+# stderr d'origine conservé s'il s'agit d'un terminal : seule voie acceptée par fm pour PCC.
+TTYFD=; [[ -t 2 ]] && exec {TTYFD}>&2
 print -r -- "relais Terminal prêt : $SOCK (pid $$) — une requête à la fois ; reçus : $RECEIPTS"
 while :; do
   zsocket -a $L || { zselect -t 10; continue }
