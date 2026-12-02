@@ -399,6 +399,8 @@ def main():
     sub.add_parser('quick-apply-daemon-startup')
     sub.add_parser('quick-apply-daemon-stop')
     sub.add_parser('quick-apply-daemon-status')
+    sub.add_parser('service-supervisor-status')
+    sub.add_parser('service-supervisor-run')
     sub.add_parser('local-synthesis')
     sub.add_parser('health-watch')
     sub.add_parser('desktop-status')
@@ -516,6 +518,12 @@ def main():
     elif args.action == 'health-watch':
         import reprise_health
         print(json.dumps(reprise_health.watch(db, '.'), ensure_ascii=False))
+    elif args.action == 'service-supervisor-status':
+        import service_supervisor
+        print(json.dumps(service_supervisor.supervise(db, start=False), ensure_ascii=False))
+    elif args.action == 'service-supervisor-run':
+        import service_supervisor
+        print(json.dumps(service_supervisor.supervise(db), ensure_ascii=False))
     elif args.action == 'local-synthesis':
         import reprise_health
         print(json.dumps(reprise_health.local_synthesis(), ensure_ascii=False))
@@ -766,6 +774,20 @@ def main():
             reprise_health.watch(db, ROOT)
         except Exception as error:
             message = 'Surveillance santé indisponible : ' + type(error).__name__
+            with db:
+                scheduler.put(db, 'last_error', message)
+            print(message, file=sys.stderr)
+        # Supervision des services locaux (#338) : checkpoint-completions (lot 4 :
+        # faits côté assistant, mode auto) + relais PCC ; démarre les arrêtés,
+        # ne tue jamais, backoff après échec.
+        try:
+            import service_supervisor
+            summary = service_supervisor.supervise(db)
+            with db:
+                scheduler.put(db, 'service_supervisor',
+                              {**summary, 'checked_at': dt.datetime.now().timestamp()})
+        except Exception as error:
+            message = 'Supervision services indisponible : ' + type(error).__name__
             with db:
                 scheduler.put(db, 'last_error', message)
             print(message, file=sys.stderr)
