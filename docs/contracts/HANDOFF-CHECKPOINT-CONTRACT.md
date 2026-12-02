@@ -316,9 +316,20 @@ Conversion wire → événements :
 
 CLI : `reprise checkpoint-completions-serve [--port N | --socket CHEMIN] [--token | --token-file] [--max-chars N]`. Ligne de profil DSH : `docs/integrations/harness/REPRISE-CHECKPOINT-COMPACTION.md`.
 
+## Faits côté assistant (lot 4)
+
+**Statut : lot 4 livré (branche `autoclaw/335-lot3-pseudo-modele`, intégration dev #334).** `reprise/handoff_assistant_facts.py` extrait les faits côté assistant — verdicts de tests, blocages, effets incertains, décisions et interdits énoncés — et les entre au bloc `<assistant-facts>` du checkpoint (banc #328 : 0/15 sans ce bloc ; 93 % de rappel par PCC contre 49 % par l'AFM local).
+
+- **L'AFM/PCC classe, jamais ne reformule.** Chaque fait est une citation exacte d'une phrase du texte source, vérifiée mécaniquement (sous-chaîne de l'espace normalisé du morceau) ; un énoncé non verbatim est écarté (`dropped`), jamais stocké. Les secrets sont masqués avant tout retour et re-déduits à l'insertion par la bibliothèque.
+- **Modèles** : `system` = AFM local (`fm respond`, direct) ; `pcc` = relais Terminal #334 (`~/.reprise/run/terminal-relay.sock`, action `pcc.respond`) ; `auto` = `pcc` si le relais répond, sinon `system` — le relais vivant est le signal de consentement de l'opérateur (#324). Aucun repli implicite entre modèles : le choix se fait une fois, avant l'appel.
+- **Schéma** : `reprise/assistant-facts.schema.json` (repris à l'identique du banc #328 : `kind ∈ interdit|decision|consigne|correction|question_ouverte|incertain|fait`, `statement`, `negated`, `source=assistant`, au plus 12 par appel). Un appel par morceau de 6 600 caractères (2 200 jetons heuristiques), en série ; plafond de 40 faits par checkpoint (`FACTS_MAX` côté serveur d'extraction, 60 côté bibliothèque).
+- **Format** : lignes `[seq] kind: texte` dans le bloc `<assistant-facts>` — aucun changement de format v1/v2, `parse` et `merge` inchangés ; déduplication par ligne exacte, fusion idempotente, faits jamais raccourcis par le budget.
+- **Consommateurs** : le pseudo-modèle `reprise-checkpoint` expose `--assistant-facts {none|system|pcc|auto}` (défaut **none** : zéro inférence, comportement du lot 3 inchangé). Un échec d'extraction (`status: failed`, cause nommée) ne compromet pas la compaction : le bloc faits est simplement absent, la cause est logée en stderr. L'outil MCP `reprise_handoff_checkpoint` reste sans inférence ; les faits y entreront avec un lecteur lot 5 qui en décidera explicitement.
+
 ## Ce qui n'est pas garanti
 
-- **Faits côté assistant.** Le banc #328 obtient 0/15 sur le jeu tenu à part pour « opérateur verbatim + registre ». Ce bloc vient au lot 4.
+- **Faits côté assistant.** Le banc #328 obtient 0/15 sur le jeu tenu à part pour « opérateur verbatim + registre ». Le bloc vient au lot 4 (`handoff_assistant_facts`, opt-in) ; la garde verbatim peut réduire le rappel mesuré au banc (l'extraction du banc reformulait) : non rejoué sur données réelles à ce lot.
+- **Extraction classée (lot 4).** L'AFM peut masquer à tort ou laisser passer un fait : la garde verbatim n'est qu'une sous-chaîne normalisée (une phrase recopiée depuis une autre source que le morceau courant resterait si elle y figure aussi). Un fait n'est jamais une source d'autorité : seuls les tours opérateur (rang 1) et les reçus le portent.
 - **Complétude du repérage des interdits et décisions.** Les motifs lexicaux sont simples : un interdit formulé autrement peut être raccourci par le budget.
 - **Masquage des secrets de forme inconnue (étage 2).** C'est une heuristique, sans exhaustivité ni précision parfaite.
   - Elle ne masque jamais un secret hexadécimal pur de 7 à 64 caractères, car il est indiscernable d'un SHA.

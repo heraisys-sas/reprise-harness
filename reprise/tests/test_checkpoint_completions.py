@@ -10,6 +10,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
 import checkpoint_completions as cc  # noqa: E402
@@ -278,6 +279,46 @@ class ServeurTest(unittest.TestCase):
         state = hc.parse(content)
         self.assertEqual(state['turns'], [])                                # rang 1 vide
         self.assertTrue(any('résultat de sous-agent' in t['text'] for t in state['requester']))
+
+    # -- faits côté assistant (lot 4) ----------------------------------------
+
+    def test_facts_disabled_by_default_no_inference(self):
+        with mock.patch.object(cc.facts_module, 'extract',
+                               side_effect=AssertionError('aucun appel attendu')):
+            content = self.content_of(ROUND1)
+        self.assertNotIn('[2] fait:', content)
+
+    def test_facts_system_mode_rendered(self):
+        self.server.facts_mode = 'system'
+        try:
+            report = {'facts': [{'seq': 2, 'kind': 'fait', 'text': 'Ran 3 tests, OK.'}],
+                      'dropped': 0, 'calls': 1, 'model': 'system', 'status': 'ok', 'reason': None}
+            with mock.patch.object(cc.facts_module, 'extract', return_value=report) as extract:
+                content = self.content_of(ROUND1)
+        finally:
+            self.server.facts_mode = 'none'
+        self.assertIn('[2] fait: Ran 3 tests, OK.', content)
+        self.assertEqual(extract.call_args.kwargs.get('model'), 'system')
+
+    def test_facts_failure_degrades_without_breaking_compaction(self):
+        self.server.facts_mode = 'pcc'
+        try:
+            report = {'facts': [], 'dropped': 0, 'calls': 1, 'model': 'pcc',
+                      'status': 'failed', 'reason': 'relais injoignable (test)'}
+            with mock.patch.object(cc.facts_module, 'extract', return_value=report):
+                content = self.content_of(ROUND1)
+        finally:
+            self.server.facts_mode = 'none'
+        self.assertNotIn('[2] fait:', content)
+        state = hc.parse(content)
+        self.assertTrue(state['requester'])                      # compaction saine sans faits
+
+    def test_facts_mode_flag_validated(self):
+        server = cc.CheckpointServer(('127.0.0.1', 0), token=TOKEN, max_chars=10000, facts_mode='auto')
+        try:
+            self.assertEqual(server.facts_mode, 'auto')
+        finally:
+            server.server_close()
 
 
 class ResolutionTest(unittest.TestCase):

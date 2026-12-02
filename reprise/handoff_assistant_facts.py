@@ -1,0 +1,146 @@
+"""Faits côté assistant (#335, lot 4) : extraction classée par AFM local, PCC en relais (#334).
+
+Le bloc <assistant-facts> du checkpoint complète les tours opérateur verbatim et le
+registre : verdicts de tests, blocages et effets incertains énoncés par l'assistant
+(banc #328 : 0/15 sans ce bloc ; 93 % de rappel par PCC contre 49 % par l'AFM local).
+
+Principe : l'AFM/PCC CLASSE, jamais ne reformule. Chaque fait est une citation exacte
+d'une phrase du texte source — vérifiée mécaniquement (sous-chaîne de l'espace
+normalisé du morceau) ; un énoncé non verbatim est écarté, compté dans `dropped`,
+jamais stocké. Les secrets sont masqués (handoff_checkpoint.redact) avant tout retour ;
+la bibliothèque re-déduit (idempotent) à l'insertion.
+
+Préférence d'autonomie (#324) : modèle local `system` (fm respond, direct) par défaut ;
+PCC seulement si le relais Terminal (#334) répond — le relais vivant est le signal de
+consentement de l'opérateur, qui l'a lancé. 'auto' choisit ainsi. Un seul appel par
+morceau, en série ; pas de thread, pas de file.
+
+Échec d'extraction : status 'failed' avec la cause nommée ; le checkpoint reste sain
+(tours opérateur, registre et reçus sont déterministes), le bloc faits est simplement
+absent. Aucun repli implicite entre modèles : 'auto' le fait une fois, avant l'appel.
+"""
+import json
+from pathlib import Path
+import re
+
+import handoff_checkpoint as hc
+import terminal_relay
+
+SCHEMA = str(Path(__file__).resolve().parent / 'assistant-facts.schema.json')
+MORCEAU_CHARS = 6600            # 2 200 jetons heuristiques (~3 caractères/jeton, banc #328)
+FACTS_MAX = 40                  # plafond de faits par checkpoint (budget de lisibilité)
+KINDS = ('interdit', 'decision', 'consigne', 'correction', 'question_ouverte', 'incertain', 'fait')
+MODELS = ('none', 'system', 'pcc', 'auto')
+INSTRUCTIONS = (
+    "Tu extrais des faits d'un extrait de session d'agent de code, pour un checkpoint de "
+    "passage. Ne garder que l'utile au reprise du travail : verdicts de tests et leur "
+    "statut, blocages et erreurs bloquantes, effets incertains, décisions, corrections et "
+    "interdits énoncés. Rends au plus 12 objets {kind, statement, negated, source}. "
+    "kind ∈ interdit|decision|consigne|correction|question_ouverte|incertain|fait. "
+    "statement = citation EXACTE d'une phrase du texte, jamais reformulée, dans sa langue "
+    "d'origine, termes techniques, chemins et valeurs intacts. source = \"assistant\". "
+    "negated = true si la phrase énonce une interdiction ou une négation. "
+    "Rien d'utile : liste vide. Réponds uniquement avec le JSON du schéma."
+)
+_WS = re.compile(r'\s+')
+
+
+def _norm(text):
+    return _WS.sub(' ', text).strip()
+
+
+def morceaux(text, limit=MORCEAU_CHARS):
+    """Découpe ≤ limit caractères, en fin de ligne quand il en existe une."""
+    text = text.strip()
+    if len(text) <= limit:
+        return [text] if text else []
+    out, pos = [], 0
+    while pos < len(text):
+        cut = min(pos + limit, len(text))
+        if cut < len(text):
+            newline = text.rfind('\n', pos, cut)
+            if newline > pos:
+                cut = newline
+        piece = text[pos:cut].strip()
+        if piece:
+            out.append(piece)
+        pos = cut
+    return out
+
+
+def _parse_batch(raw):
+    """Batch de faits depuis la sortie fm (JSON direct ou objet noyé dans du texte)."""
+    if isinstance(raw, dict):
+        batch = raw
+    elif isinstance(raw, str):
+        try:
+            batch = json.loads(raw)
+        except ValueError:
+            start, end = raw.find('{'), raw.rfind('}')
+            if start < 0 or end <= start:
+                return None, 'sortie fm non JSON'
+            try:
+                batch = json.loads(raw[start:end + 1])
+            except ValueError:
+                return None, 'sortie fm non JSON'
+    else:
+        return None, 'sortie fm de type inattendu'
+    facts = batch.get('facts') if isinstance(batch, dict) else None
+    if not isinstance(facts, list):
+        return None, 'batch sans liste facts'
+    return [f for f in facts if isinstance(f, dict)], None
+
+
+def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS, max_facts=FACTS_MAX):
+    """Extraction depuis les tours assistant des événements neutres du checkpoint.
+
+    model : 'system' (AFM local), 'pcc' (relais #334), 'auto' (pcc si le relais répond,
+    sinon system). respond : injection de test (même signature que terminal_relay.respond).
+    Rend {'facts': [{'seq', 'kind', 'text'} (masqués)], 'dropped', 'calls', 'model',
+    'status': 'ok'|'failed', 'reason': str|None} — 'failed' ne lève pas : l'appelant
+    décide (compaction sans faits plutôt qu'échec de compaction).
+    """
+    if model not in MODELS or model == 'none':
+        raise ValueError('model : l un de %s, jamais none' % (', '.join(MODELS[1:]),))
+    texts = [(ev.get('seq'), ev.get('text')) for ev in events or ()
+             if isinstance(ev, dict) and ev.get('role') == 'assistant' and (ev.get('text') or '').strip()]
+    if not texts:
+        return {'facts': [], 'dropped': 0, 'calls': 0, 'model': 'none',
+                'status': 'ok', 'reason': 'aucun tour assistant'}
+    effective = model
+    if model == 'auto':
+        effective = 'pcc' if terminal_relay.health()['ok'] else 'system'
+    responder = respond or terminal_relay.respond
+    facts, dropped, calls = [], 0, 0
+    for seq, text in texts:
+        for morceau in morceaux(text, morceau_chars):
+            calls += 1
+            try:
+                raw = responder(INSTRUCTIONS, morceau, schema_path=SCHEMA, model=effective)
+            except terminal_relay.RelayError as exc:
+                return {'facts': facts, 'dropped': dropped, 'calls': calls, 'model': effective,
+                        'status': 'failed', 'reason': str(exc)}
+            batch, reason = _parse_batch(raw)
+            if batch is None:
+                return {'facts': facts, 'dropped': dropped, 'calls': calls, 'model': effective,
+                        'status': 'failed', 'reason': reason}
+            for fact in batch:
+                statement, kind = fact.get('statement'), fact.get('kind')
+                if kind not in KINDS or fact.get('source') != 'assistant' \
+                        or not isinstance(statement, str) or not statement.strip():
+                    dropped += 1
+                    continue
+                if _norm(statement) not in _norm(morceau):      # garde verbatim mécanique
+                    dropped += 1
+                    continue
+                facts.append({'seq': seq, 'kind': kind, 'text': hc.redact(statement.strip())})
+                if len(facts) >= max_facts:
+                    return {'facts': facts, 'dropped': dropped, 'calls': calls, 'model': effective,
+                            'status': 'ok', 'reason': 'plafond de faits atteint'}
+    return {'facts': facts, 'dropped': dropped, 'calls': calls, 'model': effective,
+            'status': 'ok', 'reason': None}
+
+
+def to_lines(facts):
+    """Lignes '[seq] kind: texte' pour handoff_checkpoint.build_detailed(assistant_facts=...)."""
+    return ['[%s] %s: %s' % (fact['seq'], fact['kind'], fact['text']) for fact in facts]

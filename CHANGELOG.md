@@ -2,6 +2,15 @@
 
 Historique des versions, consolidé depuis les notes de release et les notes produit datées (détails complets dans l'historique Git, commits et balises).
 
+## Non publié (dev) — faits côté assistant du checkpoint (#335, lot 4)
+
+- **Extraction classée** `reprise/handoff_assistant_facts.py` : les faits côté assistant (verdicts de tests, blocages, effets incertains, décisions et interdits énoncés) entrent au bloc `<assistant-facts>` du checkpoint — le banc #328 passe de 0/15 à 93 % de rappel avec PCC (49 % en AFM local) sur ce bloc.
+- **L'AFM/PCC classe, jamais ne reformule** : chaque fait est une citation exacte d'une phrase du texte source, vérifiée mécaniquement ; un énoncé non verbatim est écarté et compté (`dropped`), jamais stocké. Secrets masqués avant tout retour.
+- **Modèles** : AFM local par défaut (`fm respond`, modèle `system`) ; PCC par le relais Terminal #334 (`pcc.respond`) ; `auto` = PCC si le relais répond, sinon AFM — le relais vivant est le signal de consentement de l'opérateur (#324). Aucun repli implicite. Schéma `reprise/assistant-facts.schema.json` (repris du banc #328), un appel par morceau de 6 600 caractères, en série, plafond 40 faits par checkpoint.
+- **Bibliothèque** : `handoff_checkpoint.build_detailed/build` acceptent `assistant_facts=...` (dicts `{seq, kind, text}` ou lignes) — masqués, dédupliqués, plafonnés, jamais raccourcis par le budget ; format v1/v2 inchangé, `merge` reste idempotent.
+- **Compaction** : le pseudo-modèle `reprise-checkpoint` expose `--assistant-facts {none|system|pcc|auto}` — défaut `none` (zéro inférence, lot 3 inchangé) ; un échec d'extraction (cause nommée, logée en stderr) ne compromet pas la compaction. L'outil MCP `reprise_handoff_checkpoint` reste sans inférence.
+- **Tests** 18 cas synthétiques nouveaux (`test_handoff_assistant_facts.py`) + 4 cas serveur : garde verbatim, masquage, choix `auto`, échec nommé, idempotence sur 3 fusions ; manifestes d'export complétés.
+
 ## Non publié (dev) — pseudo-modèle de compaction « reprise-checkpoint » (#335, lot 3)
 
 - **Serveur local** `reprise/checkpoint_completions.py` : endpoint OpenAI Chat Completions émulé pour `@deepseek-ai/dsh-compaction-basic` ; le pseudo-modèle `reprise-checkpoint` ne fait aucune inférence — il convertit les messages wire en événements neutres et rend le checkpoint déterministe de `handoff_checkpoint`, balisé `<reprise-checkpoint>`. SSE (`finish_reason` sur le chunk final, chunk usage, `data: [DONE]`) et réponse JSON classique ; `GET /v1/models`.

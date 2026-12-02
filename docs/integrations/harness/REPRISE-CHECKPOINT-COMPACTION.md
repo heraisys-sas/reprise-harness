@@ -5,7 +5,7 @@
 ## Démarrer le serveur
 
 ```
-reprise checkpoint-completions-serve [--port 8778] [--token JETON | --token-file CHEMIN] [--max-chars N]
+reprise checkpoint-completions-serve [--port 8778] [--token JETON | --token-file CHEMIN] [--max-chars N] [--assistant-facts none|system|pcc|auto]
 ```
 
 Serveur au premier plan ; il imprime une ligne JSON (`listen`, `token` quand il est généré). Écoute loopback seulement (`--host` refusé hors 127.0.0.1/::1) ou `--socket CHEMIN` sous `~/.reprise/run/` (dossier 0700, socket 0600). `--max-chars` (défaut 24 000) borne le checkpoint : DSH streame avec `maxTokens: 8192`, une sortie plus longue serait tronquée et refusée fail-closed côté DSH.
@@ -43,4 +43,5 @@ Puis recharger le profil (une nouvelle session DSH suffit). La compaction n'appe
 - Jeton local exigé (`Authorization: Bearer`) ; refus de tout autre modèle ; écoute loopback/socket privé uniquement.
 - Tout message `user` du fil est une **consigne du demandeur** (rang 2, `origin: harness:dsh`, plafond 4000 caractères, sans autorité d'interdit ni de décision) : jamais un tour opérateur (rang 1), réservé au lecteur du journal natif (lot 2) et aux arbitrages Reprise — anti « Compaction Laundering ».
 - Secrets masqués avant tout traitement ; identifiants (chemins, branches, `request_key`, SHA) restitués verbatim au registre ; checkpoint réinjecté fusionné sans perte (idempotent sur 3 compactions).
+- Option `--assistant-facts` (lot 4) : faits côté assistant par AFM local (`system`), PCC par le relais #334 (`pcc`) ou les deux selon la disponibilité (`auto`) ; défaut `none` (aucune inférence). Citations verbatim vérifiées mécaniquement ; échec d'extraction sans effet sur la compaction.
 - Limites : tours wire plafonnés, pas de magasin de pièces jointes (collés en ligne jusqu'à 200 000 caractères), usage estimé. Détail au contrat.

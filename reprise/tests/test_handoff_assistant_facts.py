@@ -1,0 +1,165 @@
+"""Tests des faits côté assistant (#335, lot 4). Fixtures SYNTHÉTIQUES uniquement.
+
+Aucun appel fm réel : `respond` est injecté ; `terminal_relay.health` est remplacé pour
+le choix 'auto'. Le balayage des manifestes d'export couvre les nouveaux fichiers.
+"""
+import json
+from pathlib import Path
+import sys
+import unittest
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).parents[1]))
+import handoff_assistant_facts as af  # noqa: E402
+import handoff_checkpoint as hc  # noqa: E402
+
+FAKE_SK = 'sk-ant-' + 'Z1x2C3v4' * 4
+TEXTE = ('Les tests passent : ran 3 tests, OK.\n'
+         'Blocage : le socket quick-entry.sock est absent.\n'
+         "Interdit de pousser sur main, on garde claude/9-demo-synthetique.\n"
+         'La clé de test est %s — ne pas la coller.' % FAKE_SK)
+
+
+def batch(*items):
+    return json.dumps({'facts': [dict(kind=k, statement=s, negated=n, source='assistant')
+                                 for k, s, n in items]})
+
+
+def ev(seq, role, text, **kw):
+    return dict(seq=seq, role=role, text=text, **kw)
+
+
+class MorceauxTest(unittest.TestCase):
+    def test_small_text_single_piece(self):
+        self.assertEqual(af.morceaux('abc'), ['abc'])
+
+    def test_cut_at_newline(self):
+        text = ('a' * 50 + '\n') * 5
+        pieces = af.morceaux(text, 80)
+        self.assertTrue(all(len(p) <= 80 for p in pieces))
+        self.assertTrue(all('\n' not in p for p in pieces))
+
+    def test_empty(self):
+        self.assertEqual(af.morceaux('  \n '), [])
+
+
+class ExtractTest(unittest.TestCase):
+    def run_extract(self, events, answer, model='system', health_ok=True):
+        calls = []
+
+        def fake_respond(instructions, text, *, schema_path=None, model='system', **kw):
+            calls.append((instructions, text, schema_path, model))
+            return answer if not callable(answer) else answer(text)
+
+        with mock.patch.object(af.terminal_relay, 'health',
+                               return_value={'ok': health_ok, 'state': 'running'}):
+            report = af.extract(events, model=model, respond=fake_respond)
+        return report, calls
+
+    def test_verbatim_fact_kept_and_classified(self):
+        answer = batch(('fait', 'Les tests passent : ran 3 tests, OK.', False),
+                       ('interdit', 'Interdit de pousser sur main, on garde claude/9-demo-synthetique.', True))
+        report, calls = self.run_extract([ev(2, 'assistant', TEXTE)], answer)
+        self.assertEqual(report['status'], 'ok')
+        self.assertEqual(len(report['facts']), 2)
+        self.assertEqual(report['facts'][1]['seq'], 2)
+        self.assertEqual(report['facts'][1]['kind'], 'interdit')
+        self.assertEqual(report['dropped'], 0)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][2], af.SCHEMA)
+
+    def test_non_verbatim_dropped(self):
+        answer = batch(('fait', 'Les tests sont tous verts (reformulation).', False),
+                       ('fait', 'Les tests passent : ran 3 tests, OK.', False))
+        report, _ = self.run_extract([ev(2, 'assistant', TEXTE)], answer)
+        self.assertEqual(len(report['facts']), 1)
+        self.assertEqual(report['dropped'], 1)
+
+    def test_bad_kind_and_foreign_source_dropped(self):
+        answer = json.dumps({'facts': [
+            {'kind': 'verite', 'statement': 'Les tests passent : ran 3 tests, OK.', 'negated': False, 'source': 'assistant'},
+            {'kind': 'fait', 'statement': 'Les tests passent : ran 3 tests, OK.', 'negated': False, 'source': 'operateur'}]})
+        report, _ = self.run_extract([ev(2, 'assistant', TEXTE)], answer)
+        self.assertEqual(report['facts'], [])
+        self.assertEqual(report['dropped'], 2)
+
+    def test_secrets_masked_before_return(self):
+        answer = batch(('fait', 'La clé de test est %s — ne pas la coller.' % FAKE_SK, True))
+        report, _ = self.run_extract([ev(2, 'assistant', TEXTE)], answer)
+        self.assertEqual(len(report['facts']), 1)
+        self.assertNotIn(FAKE_SK, report['facts'][0]['text'])
+        self.assertIn(hc.REDACTED, report['facts'][0]['text'])
+
+    def test_auto_prefers_pcc_only_when_relay_alive(self):
+        answer = batch(('fait', 'Les tests passent : ran 3 tests, OK.', False))
+        report, calls = self.run_extract([ev(2, 'assistant', TEXTE)], answer, model='auto', health_ok=True)
+        self.assertEqual(calls[0][3], 'pcc')
+        report, calls = self.run_extract([ev(2, 'assistant', TEXTE)], answer, model='auto', health_ok=False)
+        self.assertEqual(calls[0][3], 'system')
+
+    def test_relay_error_is_named_failure(self):
+        def boom(*a, **k):
+            raise af.terminal_relay.Unavailable('relais injoignable (test)')
+        with mock.patch.object(af.terminal_relay, 'health', return_value={'ok': True, 'state': 'running'}):
+            report = af.extract([ev(2, 'assistant', TEXTE)], model='pcc', respond=boom)
+        self.assertEqual(report['status'], 'failed')
+        self.assertIn('relais injoignable', report['reason'])
+        self.assertEqual(report['facts'], [])
+
+    def test_unparsable_output_is_failure(self):
+        report, _ = self.run_extract([ev(2, 'assistant', TEXTE)], 'pas du JSON du tout')
+        self.assertEqual(report['status'], 'failed')
+
+    def test_no_assistant_turns_no_call(self):
+        report, calls = self.run_extract([ev(1, 'operator', 'consigne')], 'x')
+        self.assertEqual(report['calls'], 0)
+        self.assertEqual(calls, [])
+        self.assertEqual(report['status'], 'ok')
+
+    def test_max_facts_cap(self):
+        answer = batch(*[('fait', 'Ligne %d' % i, False) for i in range(12)])
+        text = '\n'.join('Ligne %d' % i for i in range(12))
+        report, _ = self.run_extract([ev(2, 'assistant', text)], answer)
+        self.assertLessEqual(len(report['facts']), 12)
+
+    def test_none_model_refused(self):
+        with self.assertRaises(ValueError):
+            af.extract([], model='none')
+
+
+class LibraryFactsTest(unittest.TestCase):
+    def test_facts_rendered_and_reparsed(self):
+        text = hc.build_detailed([ev(1, 'operator', 'garde la branche claude/9-demo-synthetique')],
+                                 source='harness:dsh',
+                                 assistant_facts=[{'seq': 2, 'kind': 'fait', 'text': 'Ran 3 tests, OK.'}])
+        state = hc.parse(text['checkpoint'])
+        self.assertEqual(state['assistant_facts'], ['[2] fait: Ran 3 tests, OK.'])
+
+    def test_facts_redacted_and_deduped(self):
+        line = {'seq': 2, 'kind': 'fait', 'text': 'jeton %s' % FAKE_SK}
+        text = hc.build([], source='s', assistant_facts=[line, line])
+        self.assertNotIn(FAKE_SK, text)
+        self.assertEqual(hc.parse(text)['assistant_facts'].__len__(), 1)
+
+    def test_invalid_fact_refused(self):
+        with self.assertRaises(ValueError):
+            hc.build([], source='s', assistant_facts=[{'seq': 2, 'kind': 'verite', 'text': 'x'}])
+
+    def test_merge_keeps_facts_idempotent(self):
+        first = hc.build([ev(1, 'operator', 'consigne')], source='s',
+                         assistant_facts=[{'seq': 2, 'kind': 'fait', 'text': 'Ran 3 tests, OK.'}])
+        self.assertEqual(hc.merge(first, []), first)
+
+    def test_three_fusions_keep_facts(self):
+        facts = [{'seq': 2, 'kind': 'fait', 'text': 'Ran 3 tests, OK.'}]
+        first = hc.build([ev(1, 'operator', 'consigne')], source='s', assistant_facts=facts)
+        second = hc.merge(first, [ev(3, 'operator', 'seconde consigne')],
+                          assistant_facts=[{'seq': 4, 'kind': 'interdit', 'text': 'jamais sur main'}])
+        third = hc.merge(second, [])
+        state = hc.parse(third)
+        self.assertEqual(state['assistant_facts'],
+                         ['[2] fait: Ran 3 tests, OK.', '[4] interdit: jamais sur main'])
+
+
+if __name__ == '__main__':
+    unittest.main()
