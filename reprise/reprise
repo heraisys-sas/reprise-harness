@@ -784,7 +784,8 @@ def main():
             import service_supervisor
             summary = service_supervisor.supervise(db)
             with db:
-                scheduler.put(db, 'service_supervisor',
+                # Clé distincte de 'service_supervisor' (état par service géré par service_supervisor.py, #338).
+                scheduler.put(db, 'service_supervisor_last',
                               {**summary, 'checked_at': dt.datetime.now().timestamp()})
         except Exception as error:
             message = 'Supervision services indisponible : ' + type(error).__name__

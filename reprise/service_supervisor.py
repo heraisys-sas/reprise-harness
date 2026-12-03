@@ -110,7 +110,12 @@ def _enabled(db):
 def _read_state(db):
     import scheduler
     stored = scheduler.get(db, 'service_supervisor', None)
-    return stored if isinstance(stored, dict) else {}
+    if not isinstance(stored, dict):
+        return {}
+    # Compatibilité avec d'anciennes bases où tick écrivait l'enveloppe {'services': ...} (#338).
+    if isinstance(stored.get('services'), dict):
+        return stored['services']
+    return stored
 
 
 def supervise(db=None, now=None, start=True, services=None):

@@ -3,6 +3,9 @@
 Aucun test ne démarre le vrai serveur checkpoint ni le vrai relais ; le Popen n'est
 vérifié que par mock. La persistance utilise un sqlite mémoire avec le schéma scheduler.
 """
+import contextlib
+import importlib.machinery
+import importlib.util
 from pathlib import Path
 import sqlite3
 import sys
@@ -118,6 +121,89 @@ class SuperviseTests(unittest.TestCase):
     def test_default_services_registry_shape(self):
         self.assertEqual([s['name'] for s in supervisor.SERVICES],
                          ['checkpoint-completions', 'terminal-relay'])
+
+    def test_read_state_unwraps_legacy_envelope(self):
+        db = make_db()
+        scheduler.put(db, 'service_supervisor', {
+            'enabled': True,
+            'services': {'fake': {'relaunches': 2, 'backoff_until': 9999.0}},
+            'checked_at': 100.0,
+        })
+        events = []
+        report = supervisor.supervise(db, now=500.0, services=[fake_service(ok=False, events=events)])
+        self.assertEqual(events, [('health', 'fake')])
+        self.assertEqual(report['services']['fake']['relaunches'], 2)
+        self.assertEqual(report['services']['fake']['backoff_until'], 9999.0)
+
+    def test_tick_preserves_backoff_until_and_relaunches(self):
+        loader = importlib.machinery.SourceFileLoader('reprise_cli_338', str(ROOT / 'reprise'))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        reprise_cli = importlib.util.module_from_spec(spec)
+        loader.exec_module(reprise_cli)
+
+        import claude_quota
+        import delegation_resume
+        import private_search
+        import reprise_health
+
+        state = {'ok': False, 'start_ok': True, 'now': 1000.0}
+        events = []
+        fake = {
+            'name': 'fake',
+            'health': lambda: (events.append(('health', state['now'])),
+                               {'ok': state['ok'], 'state': 'running' if state['ok'] else 'stopped'})[1],
+            'start': lambda: (events.append(('start', state['now'])),
+                              {'ok': state['start_ok'], 'reason': None if state['start_ok'] else 'boom'})[1],
+        }
+
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(reprise_cli, 'STATE', Path(folder)), \
+                mock.patch.object(supervisor, 'SERVICES', (fake,)):
+            db_path = Path(folder) / 'tasks.sqlite'
+
+            def read_meta(key):
+                with contextlib.closing(sqlite3.connect(db_path)) as conn:
+                    return scheduler.get(conn, key)
+
+            def run_tick(now_ts):
+                state['now'] = now_ts
+                with mock.patch.object(reprise_cli, 'codex_executable', return_value=None), \
+                        mock.patch.object(reprise_cli, 'run_due'), \
+                        mock.patch.object(scheduler, 'refresh_external'), \
+                        mock.patch.object(claude_quota, 'run_native', return_value={'status': 'observed'}), \
+                        mock.patch.object(claude_quota, 'refresh_from_banner'), \
+                        mock.patch.object(claude_quota, 'quota_summary', return_value={'status': 'ok'}), \
+                        mock.patch.object(claude_quota, 'admit_queue_continuation', return_value={'status': 'none'}), \
+                        mock.patch.object(delegation_resume, 'run_due', return_value={'status': 'finished'}), \
+                        mock.patch.object(private_search, 'cleanup'), \
+                        mock.patch.object(reprise_health, 'watch'), \
+                        mock.patch.object(supervisor.time, 'time', side_effect=lambda: state['now']), \
+                        mock.patch.object(sys, 'argv', ['reprise', 'tick']):
+                    reprise_cli.main()
+
+            # Tick 1 : service arrêté -> démarrage réussi (relaunches=1)
+            run_tick(1000.0)
+            persisted = read_meta('service_supervisor')
+            self.assertEqual(persisted['fake']['relaunches'], 1)
+            self.assertEqual(persisted['fake']['backoff_until'], 0)
+            last = read_meta('service_supervisor_last')
+            self.assertEqual(last['services']['fake']['relaunches'], 1)
+
+            # Tick 2 : échec de relance -> backoff_until posé et relaunches=1 conservé
+            state['start_ok'] = False
+            run_tick(1010.0)
+            expected_backoff = 1010.0 + supervisor.BACKOFF
+            persisted = read_meta('service_supervisor')
+            self.assertEqual(persisted['fake']['relaunches'], 1)
+            self.assertEqual(persisted['fake']['backoff_until'], expected_backoff)
+
+            # Tick 3 : dans la fenêtre de backoff -> pas d'appel start(), état conservé
+            run_tick(1020.0)
+            persisted = read_meta('service_supervisor')
+            self.assertEqual(persisted['fake']['relaunches'], 1)
+            self.assertEqual(persisted['fake']['backoff_until'], expected_backoff)
+            self.assertEqual([e for e in events if e[0] == 'start'],
+                             [('start', 1000.0), ('start', 1010.0)])
 
 
 class CheckpointStartTests(unittest.TestCase):
