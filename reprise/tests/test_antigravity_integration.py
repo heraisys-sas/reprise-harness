@@ -317,6 +317,79 @@ class AntigravityIntegrationTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(json.loads(out.getvalue())['status'], 'refused')
 
+    def test_dsh_and_autoclaw_programs_in_mcp_config_and_cli_issue_342(self):
+        dsh_bin = self.base / 'bin/dsh'
+        dsh_bin.parent.mkdir(parents=True)
+        dsh_bin.write_text('#!/bin/sh\nexit 0\n')
+        dsh_bin.chmod(0o755)
+
+        autoclaw_app = self.base / 'AutoClaw2.app'
+        node = autoclaw_app / 'Contents/Resources/app/vendor/node/bin/node'
+        zcode = autoclaw_app / 'Contents/Resources/app/vendor/zcode/zcode.cjs'
+        for path in (node, zcode):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('')
+        node.chmod(0o755)
+
+        # Auto-detection aligned with harness_integration when absent/present
+        with patch.object(harness_integration, 'DSH_PROGRAM', self.base / 'absent-dsh'), \
+             patch.object(harness_integration, 'AUTOCLAW_APP', self.base / 'absent.app'):
+            entry_none = integration.desired_mcp_entry(Path('/r'), self.home, self.project)
+            self.assertNotIn('--dsh-program', entry_none['args'])
+            self.assertNotIn('--autoclaw-program', entry_none['args'])
+            plan_none = self._plan()
+            self.assertNotIn('dsh_program', plan_none)
+            self.assertNotIn('autoclaw_program', plan_none)
+
+        with patch.object(harness_integration, 'DSH_PROGRAM', dsh_bin), \
+             patch.object(harness_integration, 'AUTOCLAW_APP', autoclaw_app):
+            res = self._install()
+            self.assertTrue(res['changed'])
+            mcp = json.loads((self.where['plugin_dir'] / 'mcp_config.json').read_text())
+            args = mcp['mcpServers']['reprise-harness']['args']
+            self.assertIn('--dsh-program', args)
+            self.assertEqual(args[args.index('--dsh-program') + 1], str(dsh_bin))
+            self.assertIn('--autoclaw-program', args)
+            self.assertEqual(args[args.index('--autoclaw-program') + 1], str(autoclaw_app))
+            manifest = integration.metadata(self.where['managed'])
+            self.assertEqual(manifest['dsh_program'], str(dsh_bin))
+            self.assertEqual(manifest['autoclaw_program'], str(autoclaw_app))
+            inspected = integration.inspect(self.root, self.home)
+            self.assertEqual(inspected['dsh_program'], str(dsh_bin))
+            self.assertEqual(inspected['autoclaw_program'], str(autoclaw_app))
+            self.assertTrue(integration.verify(self.root, self.home)['ok'])
+
+        # Explicit CLI flags --dsh-program / --autoclaw-program override auto-detection
+        custom_dsh = self.base / 'custom-dsh'
+        custom_dsh.write_text('#!/bin/sh\nexit 0\n')
+        custom_dsh.chmod(0o755)
+        custom_autoclaw = self.base / 'CustomAutoClaw.app'
+        custom_autoclaw.mkdir()
+        out = StringIO()
+        with patch.object(harness_integration, 'DSH_PROGRAM', self.base / 'absent-dsh'), \
+             patch.object(harness_integration, 'AUTOCLAW_APP', self.base / 'absent.app'), \
+             patch('sys.stdout', out):
+            code = integration.main(self.root, [
+                'antigravity-integration-plan', '--home', str(self.home),
+                '--project-root', str(self.project),
+                '--dsh-program', str(custom_dsh),
+                '--autoclaw-program', str(custom_autoclaw),
+            ])
+        self.assertEqual(code, 0, out.getvalue())
+        planned = json.loads(out.getvalue())['plan']
+        self.assertEqual(planned['dsh_program'], str(custom_dsh))
+        self.assertEqual(planned['autoclaw_program'], str(custom_autoclaw))
+        integration.apply(self.root, planned)
+        mcp = json.loads((self.where['plugin_dir'] / 'mcp_config.json').read_text())
+        args = mcp['mcpServers']['reprise-harness']['args']
+        self.assertEqual(args[args.index('--dsh-program') + 1], str(custom_dsh))
+        self.assertEqual(args[args.index('--autoclaw-program') + 1], str(custom_autoclaw))
+
+        with self.assertRaisesRegex(ValueError, 'dsh'):
+            self._plan(dsh_program='relative/dsh')
+        with self.assertRaisesRegex(ValueError, 'AutoClaw2'):
+            self._plan(autoclaw_program=str(self.base / 'missing.app'))
+
 
 if __name__ == '__main__':
     unittest.main()

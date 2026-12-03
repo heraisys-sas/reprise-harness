@@ -1258,6 +1258,60 @@ class TestRenderedConversationCapture(unittest.TestCase):
         self.assertFalse(any('return clickUniqueSend(' in (c.args[0] if c.args else '')
                              for c in transport.evaluate.call_args_list))
 
+    def test_turn_completed_with_sentinel_confirms_without_reread_settle_issue_342(self):
+        # Issue #342: when turn-complete + explicit REPRISE-CAPTURE-FIN sentinel
+        # + usable non-truncated reply hold on the first read, confirm cleanly
+        # without waiting for stable_streak >= 2 or failing on reread budget.
+        rendered = ('Vous avez dit : synthetic request ChatGPT a dit : '
+                    + REPLY_FIXTURE_BODY + ' ' + adapter.REPLY_SENTINEL)
+
+        def body(_poll):
+            return {'text': rendered}
+
+        sse = [{'params': {'response': {'payloadData':
+                                         'event: conversation-turn-complete'}}}]
+        transport = self.holder.fake(body=body, quiet_ms=lambda _poll: None,
+                                     sse=sse)
+        with HolderHarness(transport, self.holder.binary, self.holder.root):
+            with mock.patch.object(adapter.time, 'monotonic',
+                                   side_effect=itertools.count(0, 200)):
+                receipt = adapter.send('synthetic request', self.holder.binary,
+                                       self.holder.root, 'dedicated',
+                                       request_key='req-342-sentinel')
+        self.assertEqual(receipt['status'], 'confirmed')
+        self.assertTrue(receipt['response_complete'])
+        self.assertTrue(receipt['turn_completed'])
+        self.assertEqual(receipt['completion'], 'sentinel')
+        self.assertEqual(receipt['response_anchor'], 'sentinel')
+        self.assertTrue(receipt['output_complete'])
+        self.assertNotIn('capture_reread_exhausted', receipt)
+        self.assertEqual(receipt['capture_reread_passes'], 0)
+        self.assertEqual(receipt['response_text'], REPLY_FIXTURE_BODY)
+
+    def test_turn_completed_with_sentinel_but_truncated_never_confirms_issue_342(self):
+        rendered = ('Vous avez dit : synthetic request ChatGPT a dit : '
+                    + REPLY_FIXTURE_BODY + ' ' + adapter.REPLY_SENTINEL)
+
+        def body(_poll):
+            return {'text': rendered}
+
+        sse = [{'params': {'response': {'payloadData':
+                                         'event: conversation-turn-complete'}}}]
+        transport = self.holder.fake(body=body, quiet_ms=lambda _poll: None,
+                                     sse=sse)
+        truncated = (REPLY_FIXTURE_BODY, 'sentinel', len(REPLY_FIXTURE_BODY) + 500)
+        with HolderHarness(transport, self.holder.binary, self.holder.root):
+            with mock.patch.object(adapter, 'extract_reply', return_value=truncated):
+                with mock.patch.object(adapter.time, 'monotonic',
+                                       side_effect=itertools.count(0, 200)):
+                    receipt = adapter.send('synthetic request', self.holder.binary,
+                                           self.holder.root, 'dedicated',
+                                           request_key='req-342-truncated')
+        self.assertEqual(receipt['status'], 'captured_incomplete')
+        self.assertEqual(receipt['reason'], 'capture_truncated')
+        self.assertFalse(receipt['response_complete'])
+        self.assertTrue(receipt['output_truncated'])
+
     def test_reread_budget_exhausted_keeps_captured_incomplete(self):
         # A usable capture that never settles twice within the re-read budget
         # stays captured_incomplete, with the reason kept on the receipt.
@@ -1296,6 +1350,60 @@ class TestRenderedConversationCapture(unittest.TestCase):
                 for c in transport.call.call_args_list), 2)
         self.assertFalse(any('return clickUniqueSend(' in (c.args[0] if c.args else '')
                              for c in transport.evaluate.call_args_list))
+
+    def test_turn_completed_with_sentinel_confirms_without_reread_settle_issue_342(self):
+        # Issue #342: when turn-complete + explicit REPRISE-CAPTURE-FIN sentinel
+        # + usable non-truncated reply hold on the first read, confirm cleanly
+        # without waiting for stable_streak >= 2 or failing on reread budget.
+        rendered = ('Vous avez dit : synthetic request ChatGPT a dit : '
+                    + REPLY_FIXTURE_BODY + ' ' + adapter.REPLY_SENTINEL)
+
+        def body(_poll):
+            return {'text': rendered}
+
+        sse = [{'params': {'response': {'payloadData':
+                                         'event: conversation-turn-complete'}}}]
+        transport = self.holder.fake(body=body, quiet_ms=lambda _poll: None,
+                                     sse=sse)
+        with HolderHarness(transport, self.holder.binary, self.holder.root):
+            with mock.patch.object(adapter.time, 'monotonic',
+                                   side_effect=itertools.count(0, 200)):
+                receipt = adapter.send('synthetic request', self.holder.binary,
+                                       self.holder.root, 'dedicated',
+                                       request_key='req-342-sentinel')
+        self.assertEqual(receipt['status'], 'confirmed')
+        self.assertTrue(receipt['response_complete'])
+        self.assertTrue(receipt['turn_completed'])
+        self.assertEqual(receipt['completion'], 'sentinel')
+        self.assertEqual(receipt['response_anchor'], 'sentinel')
+        self.assertTrue(receipt['output_complete'])
+        self.assertNotIn('capture_reread_exhausted', receipt)
+        self.assertEqual(receipt['capture_reread_passes'], 0)
+        self.assertEqual(receipt['response_text'], REPLY_FIXTURE_BODY)
+
+    def test_turn_completed_with_sentinel_but_truncated_never_confirms_issue_342(self):
+        rendered = ('Vous avez dit : synthetic request ChatGPT a dit : '
+                    + REPLY_FIXTURE_BODY + ' ' + adapter.REPLY_SENTINEL)
+
+        def body(_poll):
+            return {'text': rendered}
+
+        sse = [{'params': {'response': {'payloadData':
+                                         'event: conversation-turn-complete'}}}]
+        transport = self.holder.fake(body=body, quiet_ms=lambda _poll: None,
+                                     sse=sse)
+        truncated = (REPLY_FIXTURE_BODY, 'sentinel', len(REPLY_FIXTURE_BODY) + 500)
+        with HolderHarness(transport, self.holder.binary, self.holder.root):
+            with mock.patch.object(adapter, 'extract_reply', return_value=truncated):
+                with mock.patch.object(adapter.time, 'monotonic',
+                                       side_effect=itertools.count(0, 200)):
+                    receipt = adapter.send('synthetic request', self.holder.binary,
+                                           self.holder.root, 'dedicated',
+                                           request_key='req-342-truncated')
+        self.assertEqual(receipt['status'], 'captured_incomplete')
+        self.assertEqual(receipt['reason'], 'capture_truncated')
+        self.assertFalse(receipt['response_complete'])
+        self.assertTrue(receipt['output_truncated'])
 
     def test_usable_reply_gate_unchanged(self):
         self.assertEqual(adapter._usable_reply(None, None),
