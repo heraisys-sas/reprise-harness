@@ -465,7 +465,8 @@ class ConfinedGhTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         with patch('reprise_gh_actors.verify', return_value=('ok', actor, 'tid', actor)):
             server = reprise_gh_mcp.GhServer(actor, allow_write=True, audit_path=os.path.join(temp.name, 'a.jsonl'),
-                                             token='rgh_x', repo='o/r', workspace=temp.name, tools=tools)
+                                             token='rgh_x', repo='o/r', workspace=temp.name,
+                                             work_path=os.path.join(temp.name, 'work.sqlite'), tools=tools)
         patcher = patch('reprise_gh_actors.verify', return_value=('ok', actor, 'tid', actor))
         patcher.start()
         self.addCleanup(patcher.stop)
