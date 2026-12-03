@@ -129,9 +129,16 @@ class AntigravityQuotaTests(unittest.TestCase):
         elapsed = self.reg.latest_antigravity_app(now=reset_time + 5, max_age=600)
         self.assertEqual(elapsed['freshness'], 'reset_elapsed')
         self.assertEqual(elapsed['knowledge'], 'unknown')
+        by_id = {m['model_id']: m for m in elapsed['models']}
+        self.assertIs(by_id['MODEL_PLACEHOLDER_M532']['reset_elapsed'], True)
+        self.assertIs(by_id['MODEL_PLACEHOLDER_M405']['reset_elapsed'], False)
+
+        skewed = self.reg.latest_antigravity_app(now=reset_time - 50, max_age=600)
+        self.assertEqual(skewed['freshness'], 'clock_skew')
+        self.assertEqual(skewed['knowledge'], 'unknown')
 
     def test_cli_pool_strictly_separated_from_oauth_app_no_percent_exposed(self):
-        self.db.execute('CREATE TABLE route_refusals(id INTEGER PRIMARY KEY AUTOINCREMENT, channel TEXT, reason TEXT, ts REAL)')
+        self.db.execute('CREATE TABLE route_refusals(channel TEXT, reason TEXT, ts REAL)')
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             overview = quota_knowledge.antigravity_overview(self.db, refresh=False, now=1000.0, home=home, env={})

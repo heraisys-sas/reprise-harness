@@ -8,6 +8,8 @@ Invariants (#310, #341) :
 - jamais de substitution silencieuse entre OAuth et Google AI Studio ;
 - jamais d'affichage ni de journalisation de la clé API.
 """
+import datetime as dt
+from email.utils import parsedate_to_datetime
 import json
 import os
 from pathlib import Path
@@ -37,8 +39,35 @@ STDERR_TAIL = 2000
 DEFAULT_TIMEOUT, MAX_TIMEOUT = 300, 600
 QUOTA_ERROR_RE = re.compile(r'\b429\b|RESOURCE_EXHAUSTED|QuotaFailure|RATE_LIMIT_EXCEEDED', re.IGNORECASE)
 AUTH_ERROR_RE = re.compile(r'API_KEY_INVALID|unauthori[sz]ed|\b401\b|\b403\b|login required', re.IGNORECASE)
-RETRY_DELAY_RE = re.compile(r'retryDelay["\']?\s*:\s*["\']?(\d+)(?:\.\d+)?s', re.IGNORECASE)
+RETRY_DELAY_RE = re.compile(r'retryDelay\\?["\']?\s*:\s*\\?["\']?(\d+)(?:\.\d+)?s', re.IGNORECASE)
+RETRY_AFTER_RE = re.compile(r'retry-after\s*:\s*([^\r\n;]+)', re.IGNORECASE)
 ACP_MIN_FLAGS = ('--stdio', '--sandbox')
+
+
+def _parse_retry_after(text, *, now=None):
+    """Extrait retryDelay JSON ou en-tête Retry-After (secondes ou date HTTP)."""
+    match = RETRY_DELAY_RE.search(text or '')
+    if match:
+        val = int(match.group(1))
+        return val if val >= 1 else None
+    header = RETRY_AFTER_RE.search(text or '')
+    if not header:
+        return None
+    raw = header.group(1).strip()
+    try:
+        secs = int(float(raw))
+        return secs if secs >= 1 else None
+    except ValueError:
+        pass
+    try:
+        parsed = parsedate_to_datetime(raw)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=dt.timezone.utc)
+        ref = time.time() if now is None else float(now)
+        delta = int(parsed.timestamp() - ref)
+        return delta if delta >= 1 else None
+    except (TypeError, ValueError, OverflowError):
+        return None
 
 
 def default_agy_program(home=None):
@@ -200,8 +229,8 @@ def parse_cli_outcome(code, stdout, stderr, *, requested_thread_id=None):
                           'reason': 'agy interrupted by %s; no automatic retry.' % SIGNAL_EXITS[code]}
     combined_err = (stdout or '') + '\n' + (stderr or '')
     if QUOTA_ERROR_RE.search(combined_err):
-        match = RETRY_DELAY_RE.search(combined_err)
-        extra = {'retry_after_seconds': int(match.group(1))} if match else {}
+        retry_after = _parse_retry_after(combined_err)
+        extra = {'retry_after_seconds': retry_after} if retry_after else {}
         return receipt | extra | {
             'status': 'quota_blocked', 'provider': 'google-ai-studio',
             'billing': 'free', 'privacy': 'non_private',
@@ -236,9 +265,11 @@ def parse_cli_outcome(code, stdout, stderr, *, requested_thread_id=None):
         if final.get('is_error') or final.get('error'):
             err_msg = str(final.get('error') or final.get('result') or tail)
             if QUOTA_ERROR_RE.search(err_msg):
-                return receipt | {'status': 'quota_blocked', 'provider': 'google-ai-studio',
-                                  'billing': 'free', 'privacy': 'non_private',
-                                  'reason': 'Google AI Studio quota_blocked.'}
+                retry_after = _parse_retry_after(err_msg)
+                extra = {'retry_after_seconds': retry_after} if retry_after else {}
+                return receipt | extra | {'status': 'quota_blocked', 'provider': 'google-ai-studio',
+                                          'billing': 'free', 'privacy': 'non_private',
+                                          'reason': 'Google AI Studio quota_blocked.'}
             return receipt | {'status': 'failed', 'reason': err_msg[:400]}
         text = final.get('result') or final.get('response') or ''.join(chunks)
         if isinstance(text, str) and text.strip():

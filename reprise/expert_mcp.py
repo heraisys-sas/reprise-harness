@@ -1903,7 +1903,7 @@ class Bridge:
                     'manifest_loaded': bool(self.experts), 'backends': listed}
         allowed = {'question', 'thread_id'} if name in ('codex_followup', 'reprise_followup') else {'question', 'paths'}
         if name == 'reprise_followup':
-            allowed |= {'backend', 'model', 'mode', 'dsh_route'}
+            allowed |= {'backend', 'model', 'mode', 'dsh_route', 'allow_non_private'}
             allowed |= {'autoclaw_route'}  # #321
         if name == 'reprise_delegate':
             allowed |= {'kind', 'level', 'backend', 'model', 'chatId', 'filePaths', 'mode', 'issue', 'bundle', 'dsh_route'}
@@ -2373,6 +2373,12 @@ class Bridge:
                     self.db.execute('INSERT OR REPLACE INTO antigravity_expert_routes VALUES (?,?,?,?,?,?)',
                                     (self.scope, result['thread_id'], backend, self.antigravity_cli_program,
                                      self.antigravity_cli_home, str(self.root)))
+            elif result.get('status') == 'quota_blocked':
+                import quota_knowledge
+                quota_knowledge.Registry(self.db).record_antigravity_cli_refusal(
+                    retry_after_seconds=result.get('retry_after_seconds'),
+                    observed_at=time.time(),
+                )
             routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
             return result | {'backend': backend, 'automatic_fallback': False}
         if backend == 'antigravity-app':

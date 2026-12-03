@@ -16,6 +16,7 @@ import backend_registry
 import expert_mcp
 import expert_router
 import policy_facts
+import quota_knowledge
 import setup_check
 
 FAKE_AGY = '''#!/usr/bin/env python3
@@ -149,6 +150,24 @@ class AntigravityExpertTests(unittest.TestCase):
         self.assertFalse(res.get('automatic_fallback'))
         self.assertEqual(res.get('retry_after_seconds'), 45)
         self.assertEqual(res.get('privacy'), 'non_private')
+        cli_quota = quota_knowledge.antigravity_cli_status(bridge.db, home=self.home, env={})
+        self.assertIs(cli_quota['blocked'], True)
+        self.assertIsNotNone(cli_quota['resets_at'])
+
+    def test_parse_retry_after_http_headers_and_json_error(self):
+        hdr_sec = ag_expert.parse_cli_outcome(1, '', 'HTTP 429 RESOURCE_EXHAUSTED\nRetry-After: 120\n')
+        self.assertEqual(hdr_sec['status'], 'quota_blocked')
+        self.assertEqual(hdr_sec['retry_after_seconds'], 120)
+
+        with patch('antigravity_expert.time.time', return_value=1700000000.0):
+            parsed = ag_expert._parse_retry_after('Retry-After: Tue, 14 Nov 2023 22:15:20 GMT')
+        self.assertEqual(parsed, 120)
+
+        json_err = ag_expert.parse_cli_outcome(
+            0, json.dumps({'type': 'result', 'is_error': True, 'error': 'RESOURCE_EXHAUSTED {"retryDelay": "75s"}'}), ''
+        )
+        self.assertEqual(json_err['status'], 'quota_blocked')
+        self.assertEqual(json_err['retry_after_seconds'], 75)
 
     def test_never_auto_elected_and_policy_facts_mark_non_private(self):
         bridge = self._bridge()

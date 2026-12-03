@@ -418,11 +418,14 @@ class Registry:
         data = json.loads(row[1])
         age = now - data['observed_at']
         freshness = 'recent_read' if 0 <= age <= max_age else 'clock_skew' if age < 0 else 'stale'
-        models = data.get('models') or []
-        if freshness == 'recent_read' and any(m.get('resets_at') is not None and m['resets_at'] <= now for m in models):
+        models = [
+            dict(m, reset_elapsed=(m.get('resets_at') is not None and m['resets_at'] <= now))
+            for m in (data.get('models') or [])
+        ]
+        if freshness == 'recent_read' and any(m['reset_elapsed'] for m in models):
             freshness = 'reset_elapsed'
         knowledge = 'observed' if (data['observation_status'] == 'observed' and freshness == 'recent_read' and models) else 'unknown'
-        return dict(data, observation_id=row[0], freshness=freshness, age_seconds=age,
+        return dict(data, models=models, observation_id=row[0], freshness=freshness, age_seconds=age,
                     max_age_seconds=max_age, knowledge=knowledge,
                     note='Relevé local Antigravity.app (Google OAuth) ; distinct du pool Google AI Studio CLI.')
 
@@ -460,9 +463,9 @@ class Registry:
         has_ref = self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='route_refusals'").fetchone()
         if has_ref:
             rr = self.db.execute(
-                "SELECT ts FROM route_refusals WHERE channel='antigravity-cli' AND reason='quota_blocked' ORDER BY id DESC LIMIT 1"
+                "SELECT MAX(ts) FROM route_refusals WHERE channel='antigravity-cli' AND reason='quota_blocked'"
             ).fetchone()
-            if rr and (refusal_observed_at is None or float(rr[0]) > refusal_observed_at) and (now - float(rr[0])) <= 300:
+            if rr and rr[0] is not None and (refusal_observed_at is None or float(rr[0]) > refusal_observed_at) and (now - float(rr[0])) <= 300:
                 blocked = True
                 refusal_observed_at = float(rr[0])
                 resets_at = float(rr[0]) + 300.0
