@@ -144,15 +144,34 @@ def base_seq_from(messages):
     return base
 
 
+_INJECTED_TAGS = ('system-reminder', 'compacted-summary', 'available-skills')
+
+
+def _strip_injected(text):
+    """Retire des messages user les blocs injectés par le harness (contrôle #335 du 02/12) :
+    <system-reminder>, <compacted-summary>, <available-skills> ne sont ni l'opérateur ni le
+    demandeur. Un bloc portant un checkpoint réinjecté est gardé : la fusion en dépend."""
+    for tag in _INJECTED_TAGS:
+        pattern = re.compile(r'<%s(?:\s[^>]*)?>.*?</%s>' % (tag, tag), re.DOTALL)
+
+        def repl(match):
+            return match.group(0) if '<reprise-checkpoint' in match.group(0) else ''
+
+        text = pattern.sub(repl, text)
+    return text
+
+
 def messages_to_events(messages):
     """Événements neutres pour handoff_checkpoint, seq continus après les checkpoints réinjectés.
 
     Règles : system/developer ignorés ; user → consigne du demandeur (origin
     « harness:dsh », rang 2 : gardée mais SANS autorité d'interdit ni de décision, plafond
     requester_chars — anti « Compaction Laundering », le rang 1 opérateur reste au lecteur
-    du journal natif et aux arbitrages Reprise) ; assistant → assistant (les faits côté
-    assistant attendent le lot 4) ; tool_calls et résultats d'outils → role tool (la
-    bibliothèque ne tient que les reçus mcp__reprise_*) ; l'instruction de compaction
+    du journal natif et aux arbitrages Reprise) ; les blocs injectés par le harness
+    (<system-reminder>, <compacted-summary>, <available-skills>) sont filtrés avant la
+    conversion — ils ne sont ni l'opérateur ni le demandeur ; assistant → assistant (les
+    faits côté assistant attendent le lot 4) ; tool_calls et résultats d'outils → role tool
+    (la bibliothèque ne tient que les reçus mcp__reprise_*) ; l'instruction de compaction
     finale et le préambule de framing ne sont pas des tours.
     """
     events = []
@@ -203,8 +222,9 @@ def messages_to_events(messages):
             text = _sanitize(_text_of(msg.get('content'))).replace(CHECKPOINT_PREAMBLE, '')
             if index == last_user and is_compaction_trigger(text):
                 continue                       # déclencheur DSH : pas un tour de session
+            cleaned = _strip_injected(text)
             embedded = hc.find_checkpoints(text)
-            if not _framing_residue(text).strip():
+            if not _framing_residue(cleaned).strip():
                 if embedded:
                     # framing pur (checkpoint réinjecté) : l'événement porte le texte intégral,
                     # la bibliothèque le reconnaît et le fusionne ; seq = son dernier seq,
@@ -212,8 +232,8 @@ def messages_to_events(messages):
                     seq = max((s.get('last_seq') or 0) for s, _a, _b in embedded)
                     events.append(operator_event(seq, text))
                 continue
-            if text.strip():
-                add('operator', text, origin=PROVENANCE)
+            if cleaned.strip():
+                add('operator', cleaned, origin=PROVENANCE)
         elif role == 'tool':
             text = _sanitize(_text_of(msg.get('content')))
             if text.strip():
@@ -228,20 +248,26 @@ def build_checkpoint(messages, max_chars, facts_mode='none'):
     extraction des faits côté assistant avant le rendu ; un échec d'extraction ne
     compromet pas la compaction (cause logée en stderr, bloc faits simplement absent)."""
     events = messages_to_events(messages)
-    facts, report = [], None
+    facts, note = [], None
     if facts_mode != 'none':
         report = facts_module.extract(events, model=facts_mode)
         if report['status'] == 'ok':
             facts = report['facts']
+            note = ('%d fait(s) extrait(s), %d énoncé(s) écarté(s), %d appel(s) via %s'
+                    % (len(facts), report['dropped'], report['calls'], report['model'])) if facts \
+                else ('aucun fait extrait : %d énoncé(s) écarté(s), %d appel(s) via %s'
+                      % (report['dropped'], report['calls'], report['model']))
             print(json.dumps({'assistant_facts': {'count': len(facts), 'dropped': report['dropped'],
                                                   'calls': report['calls'], 'model': report['model']}},
                              ensure_ascii=False), file=sys.stderr, flush=True)
         else:
+            note = 'faits indisponibles : %s' % report['reason']
             print(json.dumps({'assistant_facts': {'status': 'failed', 'reason': report['reason']}},
                              ensure_ascii=False), file=sys.stderr, flush=True)
     result = hc.build_detailed(events, source=PROVENANCE, max_chars=max_chars,
                                paste_max_chars=PASTE_MAX_CHARS,
-                               assistant_facts=facts_module.to_lines(facts) if facts else ())
+                               assistant_facts=facts_module.to_lines(facts) if facts else (),
+                               facts_note=note)
     # attachments non vide seulement si un collé unique dépasse PASTE_MAX_CHARS : sans magasin
     # (lot 2), le texte intégral n'est pas restitué ; le squelette et la référence restent.
     return result['checkpoint']

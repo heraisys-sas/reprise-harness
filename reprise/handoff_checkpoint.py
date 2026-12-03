@@ -310,7 +310,8 @@ def _clean_attr(value):
 def _empty_state(source):
     return {'version': VERSION, 'source': _clean_attr(source), 'last_seq': None, 'turns': [],
             'requester': [], 'attachments': [], 'identifiers': [], 'receipts': [],
-            'assistant_facts': [], 'open_items': [], 'truncated': {}, 'over_budget': False}
+            'assistant_facts': [], 'open_items': [], 'truncated': {}, 'facts_note': None,
+            'over_budget': False}
 
 
 def _int_seq(value):
@@ -327,7 +328,7 @@ _QUOTED = ('source', 'ts', 'tool', 'origin', 'via', 'from', 'label')
 
 
 def _attrs(pairs):
-    return ' '.join('%s=%s' % (k, ('"%s"' % v) if k in _QUOTED else v)
+    return ' '.join('%s=%s' % (k, ('"%s"' % v) if k in _QUOTED or k == 'facts' else v)
                     for k, v in pairs if v is not None and v != '')
 
 
@@ -348,12 +349,16 @@ def _truncation(state, version=VERSION):
                                                if t.get('reduced') == 'shortened')
         out['paste_chars_externalized'] = sum(a.get('chars') or 0 for a in state.get('attachments', [])
                                               if a.get('kind') == 'paste')
+        note = state.get('facts_note')
+        if note:
+            out['facts'] = note
     return out
 
 
 def _version(state):
     """v2 seulement si le contenu l'exige : un lecteur v1 rejette tout bloc inconnu."""
-    if state.get('requester') or state.get('attachments') or any(t.get('pasted') for t in state['turns']):
+    if (state.get('requester') or state.get('attachments') or state.get('facts_note')
+            or any(t.get('pasted') for t in state['turns'])):
         return 2
     return 1
 
@@ -503,7 +508,11 @@ def _parse_at(text, pos):
     tline = r.line()
     if not re.fullmatch(r'<truncated [^\n]*/>', tline):
         raise CheckpointError('bloc truncated absent')
-    state['truncated'] = {k: int(v) for k, v in _parse_attrs(tline).items()}
+    state['truncated'] = {k: (v if k == 'facts' else (int(v) if v.isdigit() else v))
+                          for k, v in _parse_attrs(tline).items()}   # facts reste une note str
+    note = state['truncated'].get('facts')
+    if isinstance(note, str):
+        state['facts_note'] = note
     r.expect('<operator-turns>\n')
     state['turns'] = r.entries('turn', '</operator-turns>')
     if version >= 2:
@@ -511,7 +520,8 @@ def _parse_at(text, pos):
         state['requester'] = r.entries('turn', '</requester-turns>')
         r.expect('<attachments>\n')
         state['attachments'] = r.entries('attachment', '</attachments>')
-        if not (state['requester'] or state['attachments'] or any(t.get('pasted') for t in state['turns'])):
+        if not (state['requester'] or state['attachments'] or state['facts_note']
+                or any(t.get('pasted') for t in state['turns'])):
             raise CheckpointError('v2 sans contenu v2 : forme non canonique')
     elif any(t.get('pasted') for t in state['turns']):
         raise CheckpointError('attribut v2 dans un checkpoint v1')
@@ -588,6 +598,8 @@ def _absorb(state, other):
     for f in other['assistant_facts']:
         if f not in state['assistant_facts']:
             state['assistant_facts'].append(f)
+    if not state.get('facts_note') and other.get('facts_note'):
+        state['facts_note'] = other['facts_note']       # note de faits portée par la fusion
     if other['last_seq'] is not None:
         state['last_seq'] = other['last_seq'] if state['last_seq'] is None else max(state['last_seq'],
                                                                                   other['last_seq'])
@@ -642,6 +654,9 @@ def _redact_state(state):
     state['identifiers'] = [i for i in state['identifiers'] if _identifier_kept(i['kind'], i['value'])]
     state['assistant_facts'] = [redact(f) for f in state['assistant_facts']]
     state['open_items'] = [dict(o, text=redact(o['text'])) for o in state['open_items']]
+    note = state.get('facts_note')
+    if note:
+        state['facts_note'] = redact(str(note))
     return state
 
 
@@ -847,6 +862,22 @@ def _shorten(t):
     return True
 
 
+REGISTRY_MAX = 150            # plafond du registre (correctif #335 : ~3400 lignes constatées)
+
+
+def _registry_rank(kind):
+    # Un kind inconnu (checkpoint d'une version future) prend le rang du dernier kind
+    # connu : les priorités déclarées ne doivent jamais être évincées avant les chemins.
+    return KIND_ORDER.index(kind) if kind in KIND_ORDER else len(KIND_ORDER) - 1
+
+
+def _registry_removal_order(state):
+    """Identifiants candidats au retrait, chemins en premier puis priorité inverse."""
+    out = list(state['identifiers'])
+    out.sort(key=lambda i: (-_registry_rank(i['kind']), i['seq'], i['value']))
+    return out
+
+
 def _apply_budget(state, max_chars):
     if max_chars is None or len(render(state)) <= max_chars:
         state['over_budget'] = False
@@ -878,12 +909,12 @@ def _apply_budget(state, max_chars):
 
 def build(events, *, source, previous=None, max_chars=None, receipt_chars=DEFAULT_RECEIPT_CHARS,
           known_request_keys=(), paste_max_chars=DEFAULT_PASTE_MAX_CHARS,
-          requester_chars=DEFAULT_REQUESTER_CHARS, assistant_facts=()):
+          requester_chars=DEFAULT_REQUESTER_CHARS, assistant_facts=(), facts_note=None):
     """Checkpoint des événements, fusionné avec previous et avec tout checkpoint réinjecté."""
     return build_detailed(events, source=source, previous=previous, max_chars=max_chars,
                           receipt_chars=receipt_chars, known_request_keys=known_request_keys,
                           paste_max_chars=paste_max_chars, requester_chars=requester_chars,
-                          assistant_facts=assistant_facts)['checkpoint']
+                          assistant_facts=assistant_facts, facts_note=facts_note)['checkpoint']
 
 
 def _fact_lines(assistant_facts):
@@ -909,14 +940,15 @@ def _fact_lines(assistant_facts):
 
 def build_detailed(events, *, source, previous=None, max_chars=None, receipt_chars=DEFAULT_RECEIPT_CHARS,
                    known_request_keys=(), paste_max_chars=DEFAULT_PASTE_MAX_CHARS,
-                   requester_chars=DEFAULT_REQUESTER_CHARS, assistant_facts=()):
+                   requester_chars=DEFAULT_REQUESTER_CHARS, assistant_facts=(), facts_note=None):
     """Comme build ; rend {'checkpoint': str, 'attachments': {sha256: texte collé intégral (masqué)}}.
 
     assistant_facts (lot 4) : faits côté assistant déjà extraits (dicts {seq, kind, text}
     ou lignes prêtes) — masqués, dédupliqués, plafonnés à FACTS_MAX ; jamais raccourcis
     par le budget. attachments ne couvre que les collés externalisés depuis les événements
     de CET appel : le module n'écrit rien, le stockage (état privé, 0600, rétention bornée)
-    relève du lot 2."""
+    relève du lot 2. facts_note (correctif #335) : cause ou compteur de l'extraction de
+    faits, porté dans <truncated facts="..."> et relu par parse."""
     if not isinstance(paste_max_chars, int) or paste_max_chars < 1:
         raise ValueError('paste_max_chars entier positif requis')
     full = {}
@@ -933,7 +965,14 @@ def build_detailed(events, *, source, previous=None, max_chars=None, receipt_cha
         if line not in state['assistant_facts']:
             state['assistant_facts'].append(line)
     _canonical_order(state)
+    if len(state['identifiers']) > REGISTRY_MAX:      # plafond du registre : les chemins partent en premier
+        order = _registry_removal_order(state)
+        keep = set(id(i) for i in order[len(order) - REGISTRY_MAX:])
+        state['identifiers'] = [i for i in state['identifiers'] if id(i) in keep]
     state['open_items'] = _open_items(state)
+    if facts_note:
+        clean = ' '.join(str(facts_note).split()).replace('"', "'")   # attribut une seule ligne
+        state['facts_note'] = redact(clean)[:160]
     _apply_budget(state, max_chars)
     state['truncated'] = _truncation(state, _version(state))
     return {'checkpoint': render(state), 'attachments': dict(sorted(full.items()))}

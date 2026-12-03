@@ -652,6 +652,117 @@ class V2CompatibilityTest(unittest.TestCase):
         self.assertEqual(sha, hashlib.sha256(text.encode('utf-8')).hexdigest())
 
 
+class RegistryCapTest(unittest.TestCase):
+    """Correctif #335 : plafond du registre — les chemins partent en premier, priorités gardées.
+
+    Cas réel constaté : un inventaire DSH de répertoires alimentait ~3400 lignes de chemins
+    au registre ; le plafonnage est fait en amont de l'échelle de budget (build_detailed),
+    de façon déterministe — merge le rejoue à l'identique."""
+
+    def setUp(self):
+        listing = '\n'.join('p/%03d.py' % n for n in range(200))
+        self.events = [
+            ev(1, 'operator', 'Ne pousse jamais sur main : on garde claude/9-demo-synthetique.'),
+            ev(2, 'operator', 'Inventaire des fichiers touchés :\n' + listing),
+            ev(3, 'receipt', '{"request_key": "rk-cap", "status": "passed"}', tool='mcp__reprise_verify'),
+        ]
+        self.full = hc.build(self.events, source='harness:dsh')
+
+    def test_registry_capped_paths_first_priorities_kept(self):
+        state = hc.parse(self.full)
+        self.assertEqual(len(state['identifiers']), hc.REGISTRY_MAX)
+        kinds = [i['kind'] for i in state['identifiers']]
+        self.assertEqual(len([k for k in kinds if k != 'path']), 3)   # request_key, verdict, branche gardés
+        self.assertEqual(kinds.count('path'), hc.REGISTRY_MAX - 3)
+        self.assertEqual(hc.merge(self.full, []), self.full)
+
+    def test_unknown_kind_ranked_with_paths(self):
+        # Revue Meta AI (03/12) F6 : un kind inconnu (checkpoint d'une version future)
+        # prend le rang du dernier kind connu — évincé avec les chemins, jamais avant un
+        # kind déclaré (invariant : les priorités ne partent pas avant les chemins).
+        state = hc.parse(self.full)
+        state['identifiers'].append({'seq': 99, 'kind': 'future_kind', 'value': 'x'})
+        kinds = [i['kind'] for i in hc._registry_removal_order(state)]
+        idx = kinds.index('future_kind')
+        self.assertEqual(kinds[0], 'path')
+        self.assertTrue(all(kinds.index(k) > idx for k in kinds
+                            if k not in ('path', 'future_kind')))
+
+    def test_budget_scale_takes_over_after_cap(self):
+        budget = len(self.full) - 600
+        out = hc.build(self.events, source='harness:dsh', max_chars=budget)
+        self.assertLessEqual(len(out), budget)
+        state = hc.parse(out)
+        by = {t['seq']: t for t in state['turns']}
+        self.assertEqual(by[1].get('reduced'), None)             # tour protégé intact
+        self.assertEqual(by[2].get('reduced'), 'shortened')      # l'inventaire part d'abord
+        self.assertLessEqual(len(state['identifiers']), hc.REGISTRY_MAX)
+        self.assertIn('rk-cap', [i['value'] for i in state['identifiers']])
+        self.assertFalse(state['over_budget'])
+        self.assertEqual(hc.merge(out, [], max_chars=budget), out)
+
+    def test_under_floor_fails_closed(self):
+        """Budget sous le plancher (en-tête + registre plafonné + tours protégés) : over_budget
+        honnête, jamais de coupe dans le contenu protégé."""
+        out = hc.build(self.events, source='harness:dsh', max_chars=500)
+        state = hc.parse(out)
+        self.assertTrue(state['over_budget'])
+        self.assertLessEqual(len(state['identifiers']), hc.REGISTRY_MAX)
+        by = {t['seq']: t for t in state['turns']}
+        self.assertIn('Ne pousse jamais sur main', by[1]['text'])
+
+
+class FactsNoteTest(unittest.TestCase):
+    """Correctif #335 : la cause d'échec (ou le compteur) de l'extraction de faits vit
+    dans <truncated facts="..."> — attribut cité, relu par parse, porté par la fusion."""
+
+    NOTE = 'faits indisponibles : relais PCC injoignable'
+
+    def test_note_roundtrip_carried_by_merge_and_v2(self):
+        cp = hc.build_detailed(BASE, source='s', facts_note=self.NOTE)['checkpoint']
+        self.assertIn('facts="%s"' % self.NOTE, cp)
+        state = hc.parse(cp)
+        self.assertEqual(state['facts_note'], self.NOTE)
+        self.assertEqual(state['version'], 2)
+        self.assertEqual(hc.render(state), cp)
+        self.assertEqual(hc.merge(cp, []), cp)
+        again = hc.merge(cp, [ev(9, 'operator', 'ok')])
+        self.assertEqual(hc.parse(again)['facts_note'], self.NOTE)
+
+    def test_note_flattened_and_masked(self):
+        cp = hc.build_detailed([], source='s',
+                               facts_note='échec  { "clé": "%s" }  fin' % FAKE_SK)['checkpoint']
+        self.assertNotIn(FAKE_SK, cp)
+        note = hc.parse(cp)['facts_note']
+        self.assertNotIn('\n', note)
+        self.assertNotIn('"', note)
+
+    def test_numeric_note_stays_string(self):
+        # Revue Meta AI (03/12) F1 : une note purement numérique ne doit pas être coercée
+        # en int au parse — sinon facts_note est perdue (isinstance str échoue) et un v2
+        # sans autre contenu v2 lève « forme non canonique » : build→parse doit rester
+        # idempotent pour toute note, y compris un compteur.
+        cp = hc.build_detailed(BASE, source='s', facts_note='123')['checkpoint']
+        self.assertIn('facts="123"', cp)
+        state = hc.parse(cp)
+        self.assertEqual(state['facts_note'], '123')
+        self.assertEqual(hc.render(state), cp)
+        self.assertEqual(hc.merge(cp, []), cp)
+
+    def test_note_quotes_and_newline_roundtrip(self):
+        # Revue Meta AI (03/12) F7 : guillemets et sauts de ligne sont aplannis/cités au
+        # build ; le rendu reste parsable et l'attribut reconstitué à l'identique.
+        cp = hc.build_detailed(BASE, source='s', facts_note='a"b\nc')['checkpoint']
+        state = hc.parse(cp)
+        self.assertEqual(state['facts_note'], "a'b c")
+        self.assertEqual(hc.render(state), cp)
+
+    def test_no_note_stays_v1(self):
+        cp = hc.build_detailed(BASE, source='s')['checkpoint']
+        self.assertNotIn('facts=', cp)
+        self.assertTrue(cp.startswith('<reprise-checkpoint v=1'))
+
+
 class NoNetworkTest(unittest.TestCase):
     def test_module_imports_no_network_or_process_stack(self):
         code = ('import sys; sys.path.insert(0, %r); import handoff_checkpoint as h; '
