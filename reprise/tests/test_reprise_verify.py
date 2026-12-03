@@ -454,5 +454,142 @@ class RequireVerifyTests(finish_tests.FinishBase):
                 with self.assertRaisesRegex(finish_mod.VerifyFailed, 'verify_failed'):
                     self.finish(verify_state=self.state)
 
+
+class VerifyHardeningBloc3Tests(FakeProject):
+    """Non-régression des durcissements bloc 3 sur reprise_verify (#327)."""
+
+    def test_verifystore_precreates_0600_without_umask_and_closes_on_init_failure(self):
+        tmp_state = self.tmp / 'store-init'
+        with mock.patch.object(rv.os, 'umask', side_effect=AssertionError('umask interdit')):
+            store = rv.VerifyStore(tmp_state)
+            try:
+                self.assertEqual(os.stat(tmp_state / 'verify.sqlite').st_mode & 0o777, 0o600)
+            finally:
+                store.close()
+
+        closed = []
+        real_connect = rv.sqlite3.connect
+
+        class FailingConn:
+            def __init__(self, real):
+                self._real = real
+
+            def __setattr__(self, name, value):
+                if name == '_real':
+                    super().__setattr__(name, value)
+                else:
+                    setattr(self._real, name, value)
+
+            def __getattr__(self, name):
+                return getattr(self._real, name)
+
+            def executescript(self, sql):
+                raise RuntimeError('schema boom')
+
+            def close(self):
+                closed.append(True)
+                self._real.close()
+
+        with mock.patch.object(rv.sqlite3, 'connect', side_effect=lambda *a, **kw: FailingConn(real_connect(*a, **kw))):
+            with self.assertRaisesRegex(RuntimeError, 'schema boom'):
+                rv.VerifyStore(self.tmp / 'store-fail')
+        self.assertEqual(closed, [True])
+
+    def test_finish_returns_rowcount_bool_and_reap_stale_skips_observe_when_already_finished(self):
+        result = rv.submit(self.state, self.repo, {'worktree': str(self.wt), 'level': 'full'}, spawn=lambda *a: None)
+        key = result['request_key']
+        with rv.VerifyStore(self.state) as store:
+            store.started(key, runner_pid=2 ** 22 + 12345)
+            job = store.job(key)
+            self.assertTrue(store.finish(key, {'status': 'passed', 'level': 'full'}))
+            self.assertFalse(store.finish(key, {'status': 'error', 'level': 'full'}))
+            with mock.patch.object(store, 'observe', side_effect=AssertionError('observe ne doit pas tourner')):
+                reaped = rv.reap_stale(store, job)
+            self.assertEqual(reaped['status'], 'passed')
+
+    def test_merge_base_and_base_failures_harden_git_flags_and_catch_oserror(self):
+        calls = []
+
+        def fake_run(cmd, **kw):
+            calls.append(cmd)
+            raise OSError('git missing')
+
+        with mock.patch.object(rv.subprocess, 'run', side_effect=fake_run):
+            self.assertIsNone(rv.merge_base(self.wt, 'dev'))
+        self.assertIn('-c', calls[0])
+        self.assertIn('core.fsmonitor=false', calls[0])
+        self.assertIn('core.hooksPath=/dev/null', calls[0])
+
+        mb = rv.merge_base(self.wt, 'dev')
+        self.assertIsNotNone(mb)
+        base_tree = git(self.wt, 'rev-parse', mb + '^{tree}')
+        plan = rv.make_plan(self.registry.get(self.project['id']), self.wt, 'full')
+        plan['merge_base'] = mb
+        with rv.VerifyStore(self.state) as store:
+            job = {'project_id': self.project['id']}
+            archive_calls = []
+
+            def fake_archive(cmd, **kw):
+                archive_calls.append(cmd)
+                if 'archive' in cmd:
+                    raise subprocess.TimeoutExpired(cmd, 1)
+                return subprocess.CompletedProcess(cmd, 0, stdout=base_tree + '\n', stderr='')
+
+            with mock.patch.object(rv.subprocess, 'run', side_effect=fake_archive):
+                self.assertIsNone(rv._base_failures(store, job, plan, self.wt, lambda *a, **k: {}, str(self.tmp)))
+        archive_cmd = [c for c in archive_calls if 'archive' in c][0]
+        self.assertIn('core.fsmonitor=false', archive_cmd)
+        self.assertIn('core.hooksPath=/dev/null', archive_cmd)
+
+    @unittest.skipUnless(SANDBOX, 'sandbox-exec indisponible')
+    def test_sandbox_profile_bounds_unix_sockets_file_writes_and_escapes_regex(self):
+        outside_sock = Path(tempfile.mkdtemp(prefix='rv-out-', dir=rv._tmp_root())).resolve() / 'ext.sock'
+        self.addCleanup(lambda: shutil.rmtree(outside_sock.parent, ignore_errors=True))
+        probe = f'''import os, socket, json
+from pathlib import Path
+tmpdir = Path(os.environ["TMPDIR"]).resolve()
+parent_tmp = tmpdir.parent
+res = {{}}
+try:
+    (parent_tmp / "escape.txt").write_text("bad")
+    res["parent_write"] = "allowed"
+except OSError as e:
+    res["parent_write"] = f"denied:{{e.errno}}"
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+try:
+    s.bind(str(tmpdir / "ok.sock"))
+    res["tmpdir_sock"] = "ok"
+finally:
+    s.close()
+s2 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+try:
+    s2.bind({str(outside_sock)!r})
+    res["outside_sock"] = "allowed"
+except OSError as e:
+    res["outside_sock"] = f"denied:{{e.errno}}"
+finally:
+    s2.close()
+with open("sb_probe.json", "w") as f:
+    json.dump(res, f)
+'''
+        (self.wt / 'sb_probe.py').write_text(probe)
+        self.registry.set_verify(self.project['id'], {'full': ['{python}', '-I', 'sb_probe.py']})
+        verdict = self.verdict('full')
+        self.assertEqual(verdict['status'], 'passed', verdict)
+        data = json.loads((self.wt / 'sb_probe.json').read_text())
+        self.assertTrue(data['parent_write'].startswith('denied:'), data)
+        self.assertEqual(data['tmpdir_sock'], 'ok', data)
+        self.assertTrue(data['outside_sock'].startswith('denied:'), data)
+
+        # Vérifie aussi l'échappement regex SBPL pour \ et " et la résolution de deny_paths/allow_read
+        fake_home = '/Users/weird"dir\\name'
+        with mock.patch.object(rv.os.path, 'expanduser', return_value=fake_home), \
+                mock.patch.object(rv.pwd, 'getpwuid', return_value=mock.Mock(pw_dir=fake_home)):
+            profile = rv.sandbox_profile(self.wt, self.tmp, deny_paths=[self.tmp / 'd'], allow_read=[self.tmp / 'a'])
+        self.assertNotIn('path-regex #"^/"', profile)
+        proc = subprocess.run([rv.SANDBOX_EXEC, '-p', profile, '/usr/bin/true'], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+
 if __name__ == '__main__':
     unittest.main()

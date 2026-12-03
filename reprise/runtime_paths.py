@@ -60,14 +60,19 @@ def legacy_paths(home=None):
 LEGACY_SOCKET_KEYS = ('quick_apply', 'metaai_trigger', 'chatgpt_pipe')
 
 
+def _norm_path(path):
+    return Path(os.path.normpath(str(Path(path).expanduser())))
+
+
 def is_legacy_socket(path, home=None):
     """Vrai si `path` désigne un ancien emplacement de socket (après expansion de ~)."""
     if not path:
         return False
     text = str(path)
-    candidate = (Path(home).expanduser() / text[2:]) if home and text.startswith('~/') else Path(text).expanduser()
+    raw_candidate = (Path(home).expanduser() / text[2:]) if home and text.startswith('~/') else Path(text)
+    candidate = _norm_path(raw_candidate)
     legacy = legacy_paths(home)
-    return any(candidate == legacy[key] for key in LEGACY_SOCKET_KEYS)
+    return any(candidate == _norm_path(legacy[key]) for key in LEGACY_SOCKET_KEYS)
 
 
 class RunDirError(RuntimeError):
@@ -90,12 +95,27 @@ def ensure_run_dir(path=None):
     Les permissions existantes ne sont jamais corrigées en silence.
     """
     path = Path(path) if path is not None else RUN_DIR
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        parent_info = os.lstat(path.parent)
+    except OSError as exc:
+        raise RunDirError(f'{path.parent} inaccessible : {exc}') from None
+    if stat.S_ISLNK(parent_info.st_mode):
+        raise RunDirError(f'{path.parent} est un lien symbolique ; refusé.')
+    if not stat.S_ISDIR(parent_info.st_mode):
+        raise RunDirError(f'{path.parent} existe sans être un dossier ; refusé.')
+    if parent_info.st_uid != os.getuid():
+        raise RunDirError(f'{path.parent} appartient à l’uid {parent_info.st_uid}, pas à l’utilisateur courant ; refusé.')
     try:
         os.mkdir(path, 0o700)
     except FileExistsError:
         pass
-    info = os.lstat(path)
+    except OSError as exc:
+        raise RunDirError(f'Création de {path} impossible : {exc}') from None
+    try:
+        info = os.lstat(path)
+    except OSError as exc:
+        raise RunDirError(f'{path} inaccessible : {exc}') from None
     if stat.S_ISLNK(info.st_mode):
         raise RunDirError(f'{path} est un lien symbolique ; refusé.')
     if not stat.S_ISDIR(info.st_mode):
@@ -115,8 +135,8 @@ def prepare_socket(path):
     Autre parent (chemin explicite, tests) : création 0700 comme auparavant.
     Dans les deux cas, la limite sun_path est vérifiée.
     """
-    path = Path(path)
-    if path.parent == RUN_DIR:
+    path = _norm_path(path)
+    if path.parent == _norm_path(RUN_DIR):
         ensure_run_dir(path.parent)
     else:
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
