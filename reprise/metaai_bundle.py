@@ -28,6 +28,7 @@ from pathlib import Path
 MAX_PATHS = 60
 MAX_FILES = 500
 MAX_BYTES = 2 * 1024 * 1024
+RECOMMENDED_MAX_BYTES = 120 * 1024
 MANIFEST = 'MANIFEST.txt'
 STAGING = '.bundle-staging'
 GIT_TIMEOUT = 60
@@ -96,8 +97,10 @@ def _secret_scanner():
     return reprise_issue_save.scan_line, reprise_issue_save.sensitive_name
 
 
-def collect(project_root, commit, paths):
+def collect(project_root, commit, paths, max_bytes=MAX_BYTES):
     """Fichiers [(chemin, octets)] du commit, triés ; BundleRefused au premier refus."""
+    if not isinstance(max_bytes, int) or isinstance(max_bytes, bool) or max_bytes <= 0:
+        raise BundleRefused('max_bytes invalide')
     code, _ = _git(project_root, ('cat-file', '-e', commit + '^{commit}'))
     if code != 0:
         raise BundleRefused('commit inconnu du project_root : %s' % commit)
@@ -122,8 +125,10 @@ def collect(project_root, commit, paths):
             if sensitive(name):
                 raise BundleRefused('fichier sensible par son nom : %s' % name)
             total += member.size
-            if total > MAX_BYTES:
-                raise BundleRefused('paquet supérieur à 2 Mio')
+            if total > max_bytes:
+                if max_bytes == MAX_BYTES:
+                    raise BundleRefused('paquet supérieur à 2 Mio')
+                raise BundleRefused('paquet supérieur à %d octets' % max_bytes)
             if len(files) >= MAX_FILES:
                 raise BundleRefused('plus de %d fichiers' % MAX_FILES)
             files[name] = member
@@ -146,18 +151,32 @@ def collect(project_root, commit, paths):
     return sorted(content.items())
 
 
-def manifest_bytes(commit, files):
+def manifest_bytes(commit, files, recommended_max_bytes=RECOMMENDED_MAX_BYTES):
+    total_bytes = sum(len(raw) for _, raw in files)
     lines = ['commit: ' + commit]
+    if total_bytes > recommended_max_bytes:
+        lines.append(
+            'warning: budget recommande depasse (%d > %d octets) — '
+            'risque de troncature de lecture ; decouper en sous-lots.'
+            % (total_bytes, recommended_max_bytes)
+        )
     lines += ['%s %s' % (hashlib.sha256(raw).hexdigest(), name) for name, raw in files]
     return ('\n'.join(lines) + '\n').encode('utf-8')
 
 
-def publish(project_root, spec, inbox_dir, task_id):
+def publish(project_root, spec, inbox_dir, task_id, max_bytes=MAX_BYTES,
+            recommended_max_bytes=RECOMMENDED_MAX_BYTES):
     """Construit puis renomme atomiquement inbox/<task_id>/ ; dict du reçu."""
     if not _TASK_ID_RE.match(task_id or ''):
         raise BundleRefused('task_id invalide')
+    if (not isinstance(recommended_max_bytes, int)
+            or isinstance(recommended_max_bytes, bool)
+            or recommended_max_bytes <= 0):
+        raise BundleRefused('recommended_max_bytes invalide')
     commit, paths = validate_spec(spec)
-    files = collect(project_root, commit, paths)
+    files = collect(project_root, commit, paths, max_bytes=max_bytes)
+    total_bytes = sum(len(raw) for _, raw in files)
+    over_recommended = total_bytes > recommended_max_bytes
     inbox = Path(inbox_dir).expanduser()
     inbox.mkdir(parents=True, exist_ok=True)
     target = inbox / task_id
@@ -166,7 +185,7 @@ def publish(project_root, spec, inbox_dir, task_id):
     staging_root = inbox.parent / STAGING
     staging_root.mkdir(parents=True, exist_ok=True)
     stage = staging_root / ('%s-%s' % (task_id, uuid.uuid4().hex[:8]))
-    manifest = manifest_bytes(commit, files)
+    manifest = manifest_bytes(commit, files, recommended_max_bytes=recommended_max_bytes)
     try:
         stage.mkdir()
         for name, raw in files:
@@ -181,7 +200,9 @@ def publish(project_root, spec, inbox_dir, task_id):
         shutil.rmtree(str(stage), ignore_errors=True)
         raise
     return {'commit': commit, 'dir': 'inbox/%s/' % task_id, 'manifest': 'inbox/%s/%s' % (task_id, MANIFEST),
-            'files': len(files), 'bytes': sum(len(raw) for _, raw in files),
+            'files': len(files), 'bytes': total_bytes,
+            'recommended_max_bytes': recommended_max_bytes,
+            'over_recommended_budget': over_recommended,
             'sha256': hashlib.sha256(manifest).hexdigest()}
 
 

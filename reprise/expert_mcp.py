@@ -2302,7 +2302,7 @@ class Bridge:
                 except Exception:
                     routing_events.finalize(self.db, event_id, 'dispatch_refused')
                     raise
-                payload['bundle'] = {key: bundle[key] for key in ('commit', 'dir', 'manifest', 'files', 'bytes')}
+                payload['bundle'] = {key: bundle[key] for key in ('commit', 'dir', 'manifest', 'files', 'bytes', 'over_recommended_budget')}
                 payload['bundle_sha256'] = bundle['sha256']
             task_id = self.metaai_tasks.enqueue('expert_delegate', payload, task_id=task_id)
             task = self.metaai_tasks.claim_next(task_id)

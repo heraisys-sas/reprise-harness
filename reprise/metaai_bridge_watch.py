@@ -49,13 +49,30 @@ POLL_S = 2.0
 def log(msg: str) -> None:
     print(f"[{datetime.now().strftime('%H:%M:%S')}] {msg}", flush=True)
 
+_KV_KEY_RE = re.compile(r"^\s*([A-Za-z_-]+)\s*:\s*(.*)$")
+
+
 def parse_kv(text: str) -> dict:
-    """Parse le format clé/valeur contractuel de l'outbox (tolérant, sans JSON)."""
-    d = {}
-    for line in text.splitlines():
-        m = re.match(r"\s*([A-Za-z_-]+)\s*:\s*(.+?)\s*$", line.rstrip("\r"))
+    """Parse le format clé/valeur contractuel de l'outbox (tolérant, sans JSON, multi-lignes)."""
+    chunks = {}
+    current = None
+    for raw_line in text.splitlines():
+        line = raw_line.rstrip("\r")
+        m = _KV_KEY_RE.match(line)
         if m:
-            d[m.group(1)] = m.group(2)
+            current = m.group(1)
+            val = m.group(2).strip()
+            chunks[current] = [val] if val else []
+        elif current is not None:
+            chunks[current].append(line.rstrip())
+    d = {}
+    for key, lines in chunks.items():
+        while lines and not lines[0]:
+            lines.pop(0)
+        while lines and not lines[-1]:
+            lines.pop()
+        if lines:
+            d[key] = "\n".join(lines)
     return d
 
 def handle_task_visible(task: dict, path: Path) -> None:
