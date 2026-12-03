@@ -54,10 +54,21 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var metaaiIntegrationResult: [String: Any] = [:]
     @Published var metaaiIntegrationAcknowledged = false
     var metaaiIntegrationGeneration: UInt64 = 0
-    @Published var claudeIntegrationPlan: [String: Any]?
+        @Published var claudeIntegrationPlan: [String: Any]?
     @Published var claudeIntegrationResult: [String: Any] = [:]
     @Published var claudeIntegrationAcknowledged = false
     @Published var claudeReplaceProbe = false
+    @Published var antigravityIntegrationScope = "global"
+    @Published var antigravityIntegrationWorkspace = ""
+    @Published var antigravityIntegrationProjectRoot = ""
+    @Published var antigravityGhAccess = "off"
+    @Published var antigravityAdoptExisting = false
+    @Published var antigravityIntegrationPlan: [String: Any]?
+    @Published var antigravityIntegrationResult: [String: Any] = [:]
+        @Published var antigravityIntegrationVerification: [String: Any]?
+    @Published var antigravityIntegrationAcknowledged = false
+    @Published var antigravityCheckedAt: Date? = nil
+    var antigravityIntegrationGeneration: UInt64 = 0
     @Published var claudeInboxTasks: [[String: Any]] = []
     @Published var claudeInboxSelection = ""
     @Published var claudeInboxResult: [String: Any] = [:]
@@ -130,6 +141,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var schedulerServiceAcknowledged = false
     @Published var scheduler: [String: Any] = [:]
     @Published var quotaKnowledge: [String: Any] = [:]
+    @Published var antigravityQuota: [String: Any] = [:]
     @Published var quotaBusy = false
     @Published var claudeSessionsStatus: [String: Any] = [:]
     @Published var claudeSessionsBusy = false
@@ -394,6 +406,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
             let desktopConnection = self.execute(["desktop-connection-status"])
             let health = self.execute(["reprise-health"])
             let quotaKnowledge = self.execute(["quota-status"])
+            let antigravityQuota = self.execute(["antigravity-quota-status"])
             DispatchQueue.main.async {
                 self.busy = false
                 if restoreObserver {
@@ -411,6 +424,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
                 self.desktopRoutesCheckedAt = desktopConnection == nil ? nil : Date()
                 self.acceptHealth(health)
                 self.quotaKnowledge = quotaKnowledge ?? [:]
+                self.antigravityQuota = antigravityQuota ?? [:]
                 if !self.connectionLoaded, let connection {
                     self.socketPath = connection["configured_socket"] as? String ?? (connection["candidates"] as? [[String: Any]])?.first?["path"] as? String ?? ""
                     self.connectionLoaded = true
@@ -531,9 +545,11 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
         quotaBusy = true
         DispatchQueue.global(qos: .utility).async {
             let result = self.execute(["quota-status", "--refresh"])
+            let agResult = self.execute(["antigravity-quota-status", "--refresh"])
             DispatchQueue.main.async {
                 self.quotaBusy = false
                 self.quotaKnowledge = result ?? [:]
+                self.antigravityQuota = agResult ?? [:]
             }
         }
     }
@@ -877,7 +893,9 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
         inspectCodexIntegration {
             self.inspectClaudeIntegration {
                 self.inspectMetaaiIntegration {
-                    self.inspectIntegration()
+                    self.inspectAntigravityIntegration {
+                        self.inspectIntegration()
+                    }
                 }
             }
         }
@@ -902,6 +920,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
             if let ligne = statutLiaison("Liaison Codex", self.codexIntegrationResult) { parts.append(ligne) }
             if let ligne = statutLiaison("Liaison Claude Desktop", self.claudeIntegrationResult) { parts.append(ligne) }
             if let ligne = statutLiaison("Copie ReMetaAI", self.metaaiIntegrationResult) { parts.append(ligne) }
+            if let ligne = statutLiaison("Connecteur Antigravity", self.antigravityIntegrationResult) { parts.append(ligne) }
             if let ligne = statutLiaison("Profil Harness", self.integrationResult ?? [:]) { parts.append(ligne) }
             if let ligne = statutLiaison("Clones d'app", self.cloneResult) { parts.append(ligne) }
             if self.healthVerified {

@@ -41,7 +41,10 @@ class RegistryInvariants(unittest.TestCase):
         self.assertEqual(registry.LOCAL_BILLING,
                          {'foundation-models': 'free', 'ironclaw': 'paid',
                           'chatgpt': 'free', 'asi1': 'free', 'asi1-mini': 'free',
-                          'claude-desktop': 'included', 'metaai': 'free'})
+                          'claude-desktop': 'included', 'metaai': 'free',
+                          'antigravity-cli': 'free'})
+        self.assertEqual(registry.privacy('antigravity-cli'), 'non_private')
+        self.assertEqual(registry.privacy('antigravity-app'), 'standard')
         self.assertEqual({name for name, item in registry.BACKENDS.items()
                           if item['billing'] != 'unknown'}, set(registry.LOCAL_BILLING))
 

@@ -15,6 +15,7 @@ reprise_release_sha: ""
 reprise_integrations:
   - claude
   - harness
+  - antigravity
 reprise_harness_profile: desktop
 # Services à (re)lancer.
 reprise_restart_scheduler: true

@@ -43,7 +43,7 @@ les seules sauvegardes supprimables).
 | `build` | `reprise_build` | construit le bundle via `restart-chain --runtime-archive` |
 | `update` | `reprise_update` | `managed_update` inspect/plan/pause/apply/verify (reçu horodaté) |
 | `services` | `reprise_services` | repointe le LaunchAgent scheduler, recycle `claude-desktopd` |
-| `integrations` | `reprise_integrations` | réapplique claude + harness via les outils propriétaires |
+| `integrations` | `reprise_integrations` | réapplique claude + harness + antigravity via les outils propriétaires |
 | `metaai` | `reprise_metaai` | répare/recycle le pont Meta AI (modules, plist, `metaaid`) |
 | `metaai-copy` | `reprise_metaai` | redéploie la copie patchée (consentement double) |
 | `verify` | `reprise_verify` | preuve par `lsof` + vérification API module des intégrations |

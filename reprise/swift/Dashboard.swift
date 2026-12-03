@@ -818,6 +818,7 @@ struct Dashboard: View {
                                   note: "Pas de jauge fiable · lecture à rafraîchir")
                 }
                 claudeQuotaRows(claudeState)
+                antigravityQuotaRows
                 quotaGaugeRow("ChatGPT Desktop", symbol: "globe", percent: nil, note: "Pas de jauge fiable")
                 quotaGaugeRow("DeepSeek et autres fournisseurs", symbol: "shippingbox", percent: nil, note: "Pas de jauge fiable")
                 quotaGaugeRow("Pilote Apple", symbol: "sparkles", percent: nil, note: "Sans quota · exécution sur l’appareil")
@@ -906,6 +907,44 @@ struct Dashboard: View {
                       note: claudeState == "blocked" ? "Quota bloqué · rétablissement annoncé"
                         : display == "desktop" || claudeState == "ok" ? "Aucun blocage de quota observé · " + plan
                         : "Pas de jauge fiable · " + plan)
+    }
+
+    @ViewBuilder
+    var antigravityQuotaRows: some View {
+        let agApp = app.antigravityQuota["app"] as? [String: Any] ?? [:]
+        let agCli = app.antigravityQuota["cli"] as? [String: Any] ?? [:]
+        let appFresh = agApp["freshness"] as? String ?? "unobserved"
+        let appModels = agApp["models"] as? [[String: Any]] ?? []
+        let planName = agApp["plan_name"] as? String ?? "Plan Google OAuth"
+        let observedAt = (agApp["observed_at"] as? Double).flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+        let age = claudeQuotaAge(observedAt.map { Date().timeIntervalSince1970 - $0 })
+        if appModels.isEmpty {
+            quotaGaugeRow(
+                "Antigravity.app · OAuth",
+                symbol: "sparkles.rectangle.stack",
+                percent: nil,
+                note: appFresh == "unobserved" ? "Aucun relevé GetUserStatus" : "Pas de jauge fiable · " + planName
+            )
+        } else {
+            ForEach(Array(appModels.enumerated()), id: \.offset) { _, model in
+                let label = model["label"] as? String ?? model["model_id"] as? String ?? "Modèle"
+                let resetEpoch = (model["resets_at"] as? Double).flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+                let expired = resetEpoch.map { $0 <= Date().timeIntervalSince1970 } ?? false
+                let rem = (appFresh == "recent_read" && !expired) ? (model["remaining_percent"] as? Double) : nil
+                let resetText = resetEpoch.map { " · reset " + localDateTime(Date(timeIntervalSince1970: $0)) } ?? ""
+                let note = expired
+                    ? "Fenêtre réinitialisée · lecture à rafraîchir"
+                    : (appFresh == "recent_read" ? "\(planName) · relevé il y a \(age)\(resetText)" : "\(planName) · mesure périmée (\(age))")
+                quotaGaugeRow("Antigravity.app · " + label, symbol: "sparkles.rectangle.stack", percent: rem, note: note)
+            }
+        }
+        let cliBlocked = agCli["blocked"] as? Bool == true
+        let cliKey = agCli["ai_studio_key_configured"] as? Bool == true
+        let cliReset = (agCli["resets_at"] as? Double).flatMap { $0.isFinite && $0 > 0 ? localDateTime(Date(timeIntervalSince1970: $0)) : nil }
+        let cliNote = cliBlocked
+            ? "Gratuit · Non privé · Quota AI Studio bloqué (429)" + (cliReset.map { " · reset " + $0 } ?? "")
+            : "Gratuit · Non privé · Pool AI Studio indépendant (RPM/TPM/RPD) · clé " + (cliKey ? "présente" : "absente")
+        quotaGaugeRow("CLI agy · Google AI Studio", symbol: "key.horizontal", percent: nil, note: cliNote)
     }
     func quotaRow(_ name: String, value: [String: Any]?, attributed: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 7) {

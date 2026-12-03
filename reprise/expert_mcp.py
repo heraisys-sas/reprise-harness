@@ -24,6 +24,7 @@ from codex_rpc import Client
 from claude_expert import review as claude_review
 import dsh_expert
 import autoclaw_expert  # #321 : route Reprise → AutoClaw v2 (zcode headless)
+import antigravity_expert  # #341 lot 4 : routes antigravity-app (OAuth) et antigravity-cli (AI Studio)
 import claude_desktop
 import chatgpt_quick
 import metaai_taskstore
@@ -55,6 +56,8 @@ BACKEND_BUDGETS = {'codex': ('wait_seconds', 'execution_seconds', 'inactivity_se
 # #321 : tour AutoClaw synchrone ; wait_seconds (défaut client) admis et sans
 # effet, execution_seconds borne le tour (plafond autoclaw_expert.MAX_TIMEOUT).
 BACKEND_BUDGETS['autoclaw'] = ('wait_seconds', 'execution_seconds')
+BACKEND_BUDGETS['antigravity-app'] = ('wait_seconds', 'execution_seconds')
+BACKEND_BUDGETS['antigravity-cli'] = ('wait_seconds', 'execution_seconds')
 
 
 class BudgetNotSupported(ValueError):
@@ -392,11 +395,16 @@ TOOLS = [
                      'decision': {'type': 'string', 'enum': ['approved', 'denied']}},
                      'required': ['approval_id', 'decision'], 'additionalProperties': False}},
 ]
-# #321 : backend autoclaw et son paramètre de route, ajoutés par bloc dédié.
+# #321 + #341 : backends autoclaw et Antigravity (OAuth app / AI Studio CLI non privé).
 for _tool in TOOLS:
     if _tool['name'] in ('reprise_delegate', 'reprise_followup'):
-        _tool['inputSchema']['properties']['backend']['enum'].append('autoclaw')
+        _tool['inputSchema']['properties']['backend']['enum'].extend(['autoclaw', 'antigravity-app', 'antigravity-cli'])
         _tool['inputSchema']['properties']['autoclaw_route'] = AUTOCLAW_ROUTE_SCHEMA
+    if _tool['name'] == 'reprise_delegate':
+        _tool['inputSchema']['properties']['allow_non_private'] = {
+            'type': 'boolean',
+            'description': 'Explicit opt-in required for non-private backends (e.g. antigravity-cli free Google AI Studio).',
+        }
 
 MODES = {
     'expertise': 'Analyze the conceptual problem. Return the algorithm, invariants, tradeoffs and a compact implementation contract. Distinguish evidence from assumptions.',
@@ -678,7 +686,9 @@ def project_file_paths(root, names):
 
 class Bridge:
     def __init__(self, root, values, state, *, claude_program=None, claude_subscription_only=False, claude_workspace_write=False, claude_worker_token_file=None, desktop_socket=None, desktop_state=None, allowed_tools=None, ironclaw_values=None, chatgpt_state=None, chatgpt_dispatch=False, metaai_values=None, automatic_fallback_enabled=None, dsh_program=None, dsh_profile=None,
-                 autoclaw_program=None, autoclaw_home=None):
+                 autoclaw_program=None, autoclaw_home=None,
+                 antigravity_app=None, antigravity_cli_program=None, antigravity_cli_home=None,
+                 antigravity_key_file=None, allow_non_private=False):
         if automatic_fallback_enabled is not None and type(automatic_fallback_enabled) is not bool:
             raise ValueError('Explicit automatic-fallback grant required')
         if type(chatgpt_dispatch) is not bool:
@@ -737,6 +747,26 @@ class Bridge:
                 print('Warning: ' + self.autoclaw_program_error + ' ; backend autoclaw non configuré', file=sys.stderr)
             else:
                 self.autoclaw_program = str(autoclaw_program)
+        # #341 lot 4 : routes Antigravity (OAuth app vs CLI agy AI Studio isolé).
+        self.antigravity_app = None
+        self.antigravity_app_error = None
+        if antigravity_app:
+            if not Path(antigravity_app).is_absolute() or not Path(antigravity_app).is_dir():
+                self.antigravity_app_error = 'Chemin Antigravity.app absolu requis : ' + str(antigravity_app)
+            else:
+                self.antigravity_app = str(antigravity_app)
+        self.antigravity_cli_program = None
+        self.antigravity_cli_error = None
+        self.antigravity_cli_home = str(antigravity_cli_home or antigravity_expert.DEFAULT_CLI_HOME)
+        self.antigravity_key_file = str(antigravity_key_file) if antigravity_key_file else None
+        self.allow_non_private = allow_non_private is True
+        if antigravity_cli_program:
+            if not Path(antigravity_cli_program).is_absolute() or not Path(antigravity_cli_program).is_file():
+                self.antigravity_cli_error = 'Chemin agy CLI absolu requis : ' + str(antigravity_cli_program)
+            elif not Path(self.antigravity_cli_home).is_absolute():
+                self.antigravity_cli_error = 'Home antigravity-cli absolu requis : ' + self.antigravity_cli_home
+            else:
+                self.antigravity_cli_program = str(antigravity_cli_program)
         # #315 : grant opérateur du worker agentique et jeton de son acteur gh dédié.
         self.claude_workspace_write = claude_workspace_write is True
         self.claude_worker_token_file = claude_worker_token_file
@@ -763,6 +793,7 @@ class Bridge:
         # #321 : sessions AutoClaw possédées (followup : même app, même home,
         # même cwd, même route ; route différente = nouvelle session).
         self.db.execute('CREATE TABLE IF NOT EXISTS autoclaw_expert_routes(scope TEXT,id TEXT,program TEXT,home TEXT,cwd TEXT,provider TEXT,model TEXT,config_digest TEXT,PRIMARY KEY(scope,id))')
+        self.db.execute('CREATE TABLE IF NOT EXISTS antigravity_expert_routes(scope TEXT,id TEXT,backend TEXT,program TEXT,home TEXT,cwd TEXT,PRIMARY KEY(scope,id))')
         self.db.execute('CREATE TABLE IF NOT EXISTS claude_worker_routes(scope TEXT,id TEXT,program TEXT,model TEXT,effort TEXT,issue INTEGER,level TEXT,worktree TEXT,effective_model TEXT,PRIMARY KEY(scope,id))')
         self.db.execute('CREATE TABLE IF NOT EXISTS expert_thread_modes(scope TEXT,id TEXT,mode TEXT NOT NULL,PRIMARY KEY(scope,id))')
         # Lot C / issue #238 : une ligne par tour d'inférence actif, autant de slots
@@ -1820,7 +1851,31 @@ class Bridge:
                  'context': 'AutoClaw v2 zcode headless (stream-json), --mode plan, write/shell/workflow tools disallowed; '
                             'web tools stay enabled; credentials stay in the Reprise AutoClaw home (never read by Reprise).'}
                 | ({'reason': self.autoclaw_program_error} if self.autoclaw_program_error else
-                   {} if self.autoclaw_program else {'reason': 'AutoClaw2 non configuré (--autoclaw-program).'})],
+                   {} if self.autoclaw_program else {'reason': 'AutoClaw2 non configuré (--autoclaw-program).'}),
+                {'id': 'antigravity-app', 'configured': bool(self.antigravity_app), 'models': [],
+                 'app_path': self.antigravity_app,
+                 'billing': 'Antigravity.app OAuth (facturation unknown jusqu’à preuve quota GetUserStatus)',
+                 'privacy': backend_registry.privacy('antigravity-app'),
+                 'safety': backend_registry.safety('antigravity-app'),
+                 'kinds': list(MODES), 'levels': ['standard', 'deep'], 'modes': ['expertise'],
+                 'writes': workspace_writes('antigravity-app'),
+                 'context': 'Antigravity.app Google OAuth daemon + agentapi headless ; strictement séparé du CLI AI Studio.'}
+                | ({'reason': self.antigravity_app_error} if self.antigravity_app_error else
+                   {} if self.antigravity_app else {'reason': 'Antigravity.app non configuré (--antigravity-app).'}),
+                {'id': 'antigravity-cli', 'configured': bool(self.antigravity_cli_program), 'models': [],
+                 'program': self.antigravity_cli_program, 'home': self.antigravity_cli_home,
+                 'billing': 'free (Google AI Studio GEMINI_API_KEY ; quota indépendant d’Antigravity.app)',
+                 'privacy': backend_registry.privacy('antigravity-cli'),
+                 'privacy_label': 'Gratuit · Non privé',
+                 'auto_route': False,
+                 'acp_supported': antigravity_expert.probe_acp(self.antigravity_cli_program)['acp_supported']
+                 if self.antigravity_cli_program else False,
+                 'safety': backend_registry.safety('antigravity-cli'),
+                 'kinds': list(MODES), 'levels': ['standard', 'deep'], 'modes': ['expertise'],
+                 'writes': workspace_writes('antigravity-cli'),
+                 'context': 'CLI agy headless isolé (--gemini-dir dédié, aucune inheritance OAuth) ; non privé par défaut.'}
+                | ({'reason': self.antigravity_cli_error} if self.antigravity_cli_error else
+                   {} if self.antigravity_cli_program else {'reason': 'CLI agy non configuré (--agy-program).'})],
                 'automatic_fallback': False}
         if name == 'reprise_experts_list':
             if args:
@@ -1833,7 +1888,9 @@ class Bridge:
                         'chatgpt': self.chatgpt_tasks is not None,
                         'metaai': self.metaai_tasks is not None,
                         'dsh': bool(self.dsh_program),
-                        'autoclaw': bool(self.autoclaw_program)}
+                        'autoclaw': bool(self.autoclaw_program),
+                        'antigravity-app': bool(self.antigravity_app),
+                        'antigravity-cli': bool(self.antigravity_cli_program)}
             listed = [{'id': backend, 'enabled': entry['enabled'], 'capacity': entry['capacity'],
                        'resumable': entry['resumable'], 'session': entry['session'],
                        'handler': backend in EXPERTS_HANDLED_BACKENDS,
@@ -1846,11 +1903,12 @@ class Bridge:
                     'manifest_loaded': bool(self.experts), 'backends': listed}
         allowed = {'question', 'thread_id'} if name in ('codex_followup', 'reprise_followup') else {'question', 'paths'}
         if name == 'reprise_followup':
-            allowed |= {'backend', 'model', 'mode', 'dsh_route'}
+            allowed |= {'backend', 'model', 'mode', 'dsh_route', 'allow_non_private'}
             allowed |= {'autoclaw_route'}  # #321
         if name == 'reprise_delegate':
             allowed |= {'kind', 'level', 'backend', 'model', 'chatId', 'filePaths', 'mode', 'issue', 'bundle', 'dsh_route'}
             allowed |= {'autoclaw_route'}  # #321
+            allowed |= {'allow_non_private'}  # #341 lot 4 : opt-in route non privée (Google AI Studio)
         allowed |= set(POLICY_PROPERTIES)
         if (args.keys()-allowed or not isinstance(args.get('question'), str)
                 or not args['question'].strip() or len(args['question']) > 12000):
@@ -1872,10 +1930,15 @@ class Bridge:
                 # Admission dynamique (#242, #253) : source de vérité = catalogue
                 # live ou last-known persisté ; jamais de liste figée.
                 self._codex_admit_model(self._codex_catalog(), args['model'])
+            elif backend == 'antigravity-cli':
+                if not isinstance(args['model'], str) or not args['model'].strip() or any(ch in args['model'] for ch in '\r\n'):
+                    raise ValueError('Invalid model identifier for antigravity-cli')
             elif backend not in BACKEND_MODELS:
                 raise ValueError(f'Backend {backend} does not accept a model argument')
             elif not isinstance(args['model'], str) or args['model'] not in BACKEND_MODELS[backend]:
                 raise ValueError(f'Unknown or unsupported model for backend {backend}')
+        if 'allow_non_private' in args and type(args['allow_non_private']) is not bool:
+            raise ValueError('allow_non_private must be a boolean')
         if name == 'reprise_delegate' and backend != 'claude-desktop' and args.keys() & {'chatId', 'filePaths'}:
             raise ValueError('chatId and filePaths are only valid with backend claude-desktop')
         if 'dsh_route' in args and backend != 'dsh':
@@ -1981,6 +2044,15 @@ class Bridge:
             if 'autoclaw_route' in args and dict(zip(('provider', 'model'),
                                                      autoclaw_expert.validate_route(args['autoclaw_route']))) != routing:
                 raise ValueError('autoclaw_route differs from the session route; open a new session with reprise_delegate.')
+        elif name == 'reprise_followup' and backend in ('antigravity-app', 'antigravity-cli'):
+            if not isinstance(ident, str):
+                raise ValueError('Owned Antigravity session required')
+            row = self.db.execute('SELECT backend,program,home,cwd FROM antigravity_expert_routes WHERE scope=? AND id=?',
+                                  (self.scope, ident)).fetchone()
+            expected_prog = self.antigravity_app if backend == 'antigravity-app' else self.antigravity_cli_program
+            expected_home = '' if backend == 'antigravity-app' else self.antigravity_cli_home
+            if not row or tuple(row) != (backend, expected_prog, expected_home, str(self.root)):
+                raise ThreadNotOwned(backend, ident)
         elif name == 'reprise_followup' and backend != 'chatgpt':
             # Issue #260 : un followup chatgpt gardé sous son propre nom — le
             # rename codex_followup entraînerait le contrôle expert_threads
@@ -2098,7 +2170,24 @@ class Bridge:
         if backend == 'autoclaw' and not self.autoclaw_program:  # #321
             return {'status': 'engine_unavailable', 'backend': backend, 'automatic_fallback': False,
                     'reason': self.autoclaw_program_error or 'AutoClaw2 non configuré (--autoclaw-program).'}
-        if backend not in ('claude-desktop', 'foundation-models', 'chatgpt', 'metaai', 'autoclaw') and not (self.ironclaw_program if backend == 'ironclaw'
+        if backend == 'antigravity-app' and not self.antigravity_app:
+            return {'status': 'engine_unavailable', 'backend': backend, 'automatic_fallback': False,
+                    'reason': self.antigravity_app_error or 'Antigravity.app non configuré (--antigravity-app).'}
+        if backend == 'antigravity-cli':
+            if not self.antigravity_cli_program:
+                return {'status': 'engine_unavailable', 'backend': backend, 'automatic_fallback': False,
+                        'reason': self.antigravity_cli_error or 'CLI agy non configuré (--agy-program).'}
+            if backend_registry.privacy(backend) == 'non_private' and not (
+                self.allow_non_private
+                or name == 'reprise_followup'
+                or (isinstance(args, dict) and args.get('allow_non_private') is True)
+            ):
+                return {'status': 'refused', 'backend': backend, 'privacy': 'non_private', 'billing': 'free',
+                        'reason': 'Route non privée (Google AI Studio GEMINI_API_KEY) : opt-in explicite requis '
+                                  '(allow_non_private=True ou --allow-non-private) ; aucune substitution.',
+                        'automatic_fallback': False}
+        if backend not in ('claude-desktop', 'foundation-models', 'chatgpt', 'metaai', 'autoclaw',
+                           'antigravity-app', 'antigravity-cli') and not (self.ironclaw_program if backend == 'ironclaw'
                                                 else self.dsh_program if backend == 'dsh'
                                                 else (self.program if backend == 'codex' else self.claude_program)):
             return {'status': 'engine_unavailable', 'backend': backend, 'reason': 'Requested executable not configured', 'automatic_fallback': False}
@@ -2267,6 +2356,44 @@ class Bridge:
                     self.db.execute('INSERT OR REPLACE INTO autoclaw_expert_routes VALUES (?,?,?,?,?,?,?,?)',
                                     (self.scope, result['thread_id'], self.autoclaw_program, self.autoclaw_home,
                                      str(self.root), routing['provider'], routing['model'], result.get('config_digest')))
+            routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
+            return result | {'backend': backend, 'automatic_fallback': False}
+        if backend == 'antigravity-cli':
+            result = antigravity_expert.review_cli(
+                self.antigravity_cli_program, self.root, question,
+                cli_home=self.antigravity_cli_home, key_file=self.antigravity_key_file,
+                model=routing.get('model'), effort=routing.get('effort'),
+                thread_id=ident if name == 'reprise_followup' else None,
+                paths=args.get('paths'),
+                timeout=min(policy.get('execution_deadline', antigravity_expert.DEFAULT_TIMEOUT),
+                            antigravity_expert.MAX_TIMEOUT),
+            )
+            if result.get('status') == 'finished' and result.get('resumable') is True and result.get('thread_id'):
+                with self.db:
+                    self.db.execute('INSERT OR REPLACE INTO antigravity_expert_routes VALUES (?,?,?,?,?,?)',
+                                    (self.scope, result['thread_id'], backend, self.antigravity_cli_program,
+                                     self.antigravity_cli_home, str(self.root)))
+            elif result.get('status') == 'quota_blocked':
+                import quota_knowledge
+                quota_knowledge.Registry(self.db).record_antigravity_cli_refusal(
+                    retry_after_seconds=result.get('retry_after_seconds'),
+                    observed_at=time.time(),
+                )
+            routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
+            return result | {'backend': backend, 'automatic_fallback': False}
+        if backend == 'antigravity-app':
+            result = antigravity_expert.review_app(
+                self.antigravity_app, self.root, question,
+                thread_id=ident if name == 'reprise_followup' else None,
+                paths=args.get('paths'),
+                timeout=min(policy.get('execution_deadline', antigravity_expert.DEFAULT_TIMEOUT),
+                            antigravity_expert.MAX_TIMEOUT),
+            )
+            if result.get('status') == 'finished' and result.get('resumable') is True and result.get('thread_id'):
+                with self.db:
+                    self.db.execute('INSERT OR REPLACE INTO antigravity_expert_routes VALUES (?,?,?,?,?,?)',
+                                    (self.scope, result['thread_id'], backend, self.antigravity_app,
+                                     '', str(self.root)))
             routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
             return result | {'backend': backend, 'automatic_fallback': False}
         if worker:
@@ -2680,6 +2807,11 @@ def main():
     # #321 : route Reprise → AutoClaw v2 (zcode headless), désactivée par défaut.
     parser.add_argument('--autoclaw-program', help='Explicit absolute AutoClaw2.app path (#321); disabled by default')
     parser.add_argument('--autoclaw-home', help='Reprise-owned zcode home (operator login once); default ~/.reprise/autoclaw-zcode')
+    parser.add_argument('--antigravity-app', help='Explicit absolute Antigravity.app path (#341); disabled by default')
+    parser.add_argument('--agy-program', help='Explicit absolute agy CLI path (#341, AI Studio non privé); disabled by default')
+    parser.add_argument('--antigravity-cli-home', help='Isolated --gemini-dir for antigravity-cli; never ~/.gemini/antigravity')
+    parser.add_argument('--antigravity-ai-studio-key-file', help='0600 file containing GEMINI_API_KEY for antigravity-cli')
+    parser.add_argument('--allow-non-private', action='store_true', help='Operator grant for non-private routes such as Google AI Studio free API')
     parser.add_argument('--ironclaw-config', help='JSON 0600: {host,port,user,key} du point d’acceptation IronClaw')
     args = parser.parse_args()
     ironclaw_values = {}
@@ -2719,7 +2851,11 @@ def main():
                     chatgpt_state=chatgpt_state,
                     chatgpt_dispatch=args.chatgpt_dispatch, metaai_values=metaai_values,
                     dsh_program=args.dsh_program, dsh_profile=args.dsh_profile,
-                    autoclaw_program=args.autoclaw_program, autoclaw_home=args.autoclaw_home)
+                    autoclaw_program=args.autoclaw_program, autoclaw_home=args.autoclaw_home,
+                    antigravity_app=args.antigravity_app, antigravity_cli_program=args.agy_program,
+                    antigravity_cli_home=args.antigravity_cli_home,
+                    antigravity_key_file=args.antigravity_ai_studio_key_file,
+                    allow_non_private=args.allow_non_private)
     def terminate(signum, frame):
         # Unwind active CLI cleanup before closing the DB and releasing the lock.
         raise SystemExit(128 + signum)

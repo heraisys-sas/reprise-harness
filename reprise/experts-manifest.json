@@ -56,6 +56,18 @@
       "resumable": true,
       "session": "stdio_thread",
       "enabled": true
+    },
+    "antigravity-app": {
+      "capacity": 1,
+      "resumable": true,
+      "session": "stdio_thread",
+      "enabled": true
+    },
+    "antigravity-cli": {
+      "capacity": 1,
+      "resumable": true,
+      "session": "stdio_thread",
+      "enabled": true
     }
   }
 }

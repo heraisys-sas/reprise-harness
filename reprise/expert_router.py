@@ -91,6 +91,10 @@ def _configured_backends(bridge):
         elif backend == 'autoclaw' and getattr(bridge, 'autoclaw_program', None):
             # #321/#310 : élu seulement via sa route automatique (auto_route_ready).
             configured.append(backend)
+        elif backend == 'antigravity-app' and getattr(bridge, 'antigravity_app', None):
+            configured.append(backend)
+        elif backend == 'antigravity-cli' and getattr(bridge, 'antigravity_cli_program', None):
+            configured.append(backend)
     return configured
 
 
@@ -243,8 +247,10 @@ def eligible_backends(bridge, failed, explicit=True):
         item = {'backend': backend, 'billing': billing, 'explicit_ok': bool(allowed),
                 'auto_excluded_reason': reason,
                 # Profil déclaré (registre) : un appel explicite d'un
-                # backend abliteré (ironclaw) en est toujours averti.
+                # backend abliteré (ironclaw) ou non privé (antigravity-cli) en avertit toujours.
                 'safety': backend_registry.safety(backend)}
+        if backend_registry.privacy(backend) != 'standard':
+            item['privacy'] = backend_registry.privacy(backend)
         if backend_registry.routed(backend):
             item['auto_route'] = auto_route_ready(bridge, backend)
         listed.append(item)

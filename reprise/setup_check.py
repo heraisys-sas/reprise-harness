@@ -23,6 +23,7 @@ import re
 import socket
 import sys
 
+import antigravity_integration
 import apple_expert
 import autoclaw_expert
 import chatgpt_desktop_pipe
@@ -69,6 +70,8 @@ def context(root, state=None, home=None):
             'run_dir': home / runtime_paths.RUN_DIR_REL, 'legacy': runtime_paths.legacy_paths(home),
             'reclaude_app': home / 'Applications' / 'ReClaude.app',  # desktop_patch.COPY_APP sous ce home
             'chatgpt_profiles': chatgpt_desktop_pipe.DEFAULT_PROFILE_ROOT, 'chatgpt_binary': None,
+            'antigravity_app': Path(antigravity_integration.DEFAULT_APP),
+            'agy_program': antigravity_integration.surface_status(home, env={})['agy_program'],
             'metaai_app': metaai_reprise_build.SRC_APP, 'metaai_copy': metaai_reprise_build.DST_APP,
             'metaai_plist': home / METAAI_PLIST, 'metaai_connection': home / METAAI_CONNECTION,
             'fm_configured': apple_expert.configured}
@@ -333,9 +336,32 @@ def _route_foundation_models(ctx, clients):
     return rows
 
 
+def _route_antigravity_app(ctx, clients):
+    app_target = ctx.get('antigravity_app')
+    if not (app_target and Path(app_target).is_dir() and (Path(app_target) / 'Contents').is_dir()):
+        return [item('antigravity-app', 'route', 'absent', 'Antigravity.app absent.', None)]
+    return [item('antigravity-app', 'route', 'ok',
+                 'Antigravity.app (OAuth) détecté ; facturation unknown jusqu’à preuve quota (GetUserStatus).',
+                 None)]
+
+
+def _route_antigravity_cli(ctx, clients):
+    agy = ctx.get('agy_program')
+    if not (agy and Path(agy).is_file()):
+        return [item('antigravity-cli', 'route', 'absent', 'CLI agy absent.', None)]
+    surface = antigravity_integration.surface_status(ctx['home'], app_path=ctx.get('antigravity_app'), agy_path=agy)
+    if not surface['ai_studio_key_configured']:
+        return [item('antigravity-cli', 'route', 'todo',
+                     'CLI agy présent (Gratuit · Non privé) mais clé Google AI Studio GEMINI_API_KEY absente.',
+                     'Définir GEMINI_API_KEY ou passer --antigravity-ai-studio-key-file <fichier 0600>.')]
+    return [item('antigravity-cli', 'route', 'ok',
+                 'CLI agy + GEMINI_API_KEY présents (Gratuit · Non privé, home isolé).', None)]
+
+
 ROUTES = (('codex', _route_codex), ('claude-desktop', _route_claude_desktop), ('claude-code', _route_claude_code),
           ('chatgpt', _route_chatgpt), ('metaai', _route_metaai), ('dsh', _route_dsh), ('autoclaw', _route_autoclaw),
-          ('ironclaw', _route_ironclaw), ('foundation-models', _route_foundation_models))
+          ('ironclaw', _route_ironclaw), ('foundation-models', _route_foundation_models),
+          ('antigravity-app', _route_antigravity_app), ('antigravity-cli', _route_antigravity_cli))
 
 
 def _legacy_memory(managed):
@@ -439,6 +465,31 @@ def _client_codex(ctx, clients):
     return rows
 
 
+def _client_antigravity(ctx, clients):
+    rows = []
+    app_target = ctx.get('antigravity_app')
+    agy_target = ctx.get('agy_program')
+    app_ok = bool(app_target and Path(app_target).is_dir() and (Path(app_target) / 'Contents').is_dir())
+    agy_ok = bool(agy_target and Path(agy_target).is_file())
+    managed = antigravity_integration.metadata(antigravity_integration.paths(ctx['home'])['managed']) or {}
+    installed = managed.get('status') == 'installed'
+    if not app_ok and not agy_ok and not installed:
+        rows.append(item('antigravity', 'client', 'absent', 'Antigravity.app et CLI agy absents.', None))
+    elif installed:
+        scope = managed.get('scope', 'global')
+        suffix = ' ; CLI agy présent (Gratuit · Non privé).' if agy_ok else '.'
+        rows.append(item('antigravity', 'client', 'ok',
+                         'Plugin Antigravity géré (%s) installé' % scope + suffix,
+                         'reprise antigravity-integration-verify --scope ' + scope))
+    else:
+        surface = 'Antigravity.app + CLI agy' if (app_ok and agy_ok) else ('Antigravity.app' if app_ok else 'CLI agy')
+        rows.append(item('antigravity', 'client', 'todo',
+                         '%s détecté sans plugin Reprise géré.' % surface,
+                         'reprise antigravity-integration-plan --scope global --project-root <workspace> > plan.json && '
+                         'reprise antigravity-integration-apply < plan.json'))
+    return rows
+
+
 def _base_policy_shadow(ctx):
     """#325 : moteur de politique (ombre). Charge et stratifie policy/routing.dl et
     lit le drapeau ; aucune base ouverte, seul le journal est observé par stat()."""
@@ -459,7 +510,8 @@ def _base_policy_shadow(ctx):
 CLIENTS = (('dsh', _client_dsh),
            ('claude-code', _client_claude_code),
            ('claude-desktop', _client_claude_desktop),
-           ('codex', _client_codex))
+           ('codex', _client_codex),
+           ('antigravity', _client_antigravity))
 
 
 def guarded(ident, role, probe):

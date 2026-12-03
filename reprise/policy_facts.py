@@ -53,7 +53,10 @@ def registry_facts(backends=None):
     la déclaration est exposée comme declared_billing/2."""
     facts = []
     for name, item in sorted((backends or backend_registry.BACKENDS).items()):
-        facts += [('backend', name), ('declared_billing', name, item['billing']), ('safety', name, item['safety'])]
+        facts += [('backend', name), ('declared_billing', name, item['billing']),
+                  ('safety', name, item['safety']), ('privacy', name, item['privacy'])]
+        if item['privacy'] == 'non_private':
+            facts.append(('non_private', name))
         if backend_registry.routed(name):
             # #310 : facturation lue au niveau de la route (source unique :
             # backend_registry.ROUTE_BILLING, comme le routeur réel).
