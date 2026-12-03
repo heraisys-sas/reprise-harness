@@ -3,8 +3,9 @@
 
 Doctrine (cf. install-quick-entry.py) : écrire le plist ne démarre jamais le
 service — `launchctl bootstrap` est proposé, jamais exécuté silencieusement,
-et un plist existant est refusé sans --force. Le plist pointe ce checkout
-(reprise/metaaid.py) et des chemins sous le domicile courant uniquement.
+et un plist existant est refusé sans --force. Le plist pointe la copie déployée
+(<service_dir>/metaaid.py, par défaut ~/Library/Application Support/Reprise/metaaid/metaaid.py)
+et des chemins sous le domicile courant uniquement (jamais un worktree tmp/).
 
 Différence assumée avec quick-entry : le pont Meta AI est un daemon
 long-durée (watcher de fichiers), donc le plist porte RunAtLoad + KeepAlive.
@@ -24,7 +25,6 @@ import sys
 LABEL = 'app.reprise.metaaid'
 PLIST_NAME = LABEL + '.plist'
 SOURCE = Path(__file__).resolve().parent
-DAEMON = SOURCE / 'metaaid.py'
 MODULES = ('metaaid.py', 'metaai_taskstore.py', 'metaai_mcp_server.py', 'metaai_bridge_watch.py',
            'metaai_ui_dispatch.py', 'runtime_paths.py')  # runtime_paths : chemins des sockets (#323)
 DEFAULT_SERVICE_DIR = Path.home() / 'Library/Application Support/Reprise/metaaid'
@@ -76,20 +76,21 @@ def write_connection(config_path: Path, bridge_root=None, taskstore=None) -> dic
 
 def plist_settings(*, daemon, service_dir, log_dir) -> dict:
     home = Path.home().resolve()
-    if Path(daemon).resolve() != DAEMON.resolve():
-        raise ValueError('Le daemon doit rester dans ce dépôt (reprise/metaaid.py)')
     for path in (service_dir, log_dir):
         resolved = Path(path).expanduser().resolve()
         if not resolved.is_relative_to(home):
             raise ValueError('Les chemins du LaunchAgent doivent rester sous le domicile courant')
+    resolved_service = Path(service_dir).expanduser().resolve()
+    if Path(daemon).expanduser().resolve() != (resolved_service / 'metaaid.py'):
+        raise ValueError('Le daemon du LaunchAgent doit pointer vers la copie déployée (service_dir/metaaid.py)')
     return {
         'Label': LABEL,
         'ProgramArguments': [sys.executable, str(daemon)],
         'RunAtLoad': True,
         'KeepAlive': True,
         'ProcessType': 'Background',
-        'StandardOutPath': str(log_dir / 'metaaid.log'),
-        'StandardErrorPath': str(log_dir / 'metaaid.log'),
+        'StandardOutPath': str(Path(log_dir) / 'metaaid.log'),
+        'StandardErrorPath': str(Path(log_dir) / 'metaaid.log'),
     }
 
 
@@ -103,7 +104,7 @@ def install(*, service_dir=None, config_path=None, force=False) -> dict:
     target = Path.home() / 'Library' / 'LaunchAgents' / PLIST_NAME
     if target.exists() and not force:
         raise FileExistsError(f'{target} existe déjà ; utiliser --force pour le remplacer')
-    settings = plist_settings(daemon=DAEMON, service_dir=service_dir, log_dir=log_dir)
+    settings = plist_settings(daemon=service_dir / 'metaaid.py', service_dir=service_dir, log_dir=log_dir)
     payload = plistlib.dumps(settings, sort_keys=False)
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name(target.name + '.reprise-tmp')
