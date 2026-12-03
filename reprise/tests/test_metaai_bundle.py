@@ -113,6 +113,37 @@ class BundleBridgeTests(unittest.TestCase):
         receipt = self.bridge.requests.lookup({'request_key': result['request_key']})
         self.assertEqual(receipt['state'], 'recorded')
         self.assertIn(result['bundle_sha256'], json.dumps(receipt))
+        self.assertFalse(result['bundle']['over_recommended_budget'])
+        self.assertFalse(materialized['bundle']['over_recommended_budget'])
+
+    def test_over_recommended_budget_surfaces_flag_and_manifest_warning_issue_318(self):
+        self.assertEqual(metaai_bundle.RECOMMENDED_MAX_BYTES, 120 * 1024)
+        big_swift = ('// line\n' * 16500)  # ~132 KB > 120 KiB, < 2 MiB
+        commit = self.commit_files({'App.swift': big_swift})
+        result = self.delegate({'commit': commit, 'paths': ['App.swift']})
+        self.assertEqual(result['status'], 'admitted')
+        self.assertTrue(result['bundle']['over_recommended_budget'])
+        self.assertGreater(result['bundle']['bytes'], metaai_bundle.RECOMMENDED_MAX_BYTES)
+        folder = self.inbox / result['task_id']
+        manifest_bytes = (folder / 'MANIFEST.txt').read_bytes()
+        lines = manifest_bytes.decode().splitlines()
+        self.assertEqual(lines[0], 'commit: ' + commit)
+        self.assertTrue(lines[1].startswith('warning: '))
+        self.assertIn(str(metaai_bundle.RECOMMENDED_MAX_BYTES), lines[1])
+        self.assertEqual(result['bundle_sha256'], hashlib.sha256(manifest_bytes).hexdigest())
+        materialized = json.loads((self.inbox / (result['task_id'] + '.json')).read_text())
+        self.assertTrue(materialized['bundle']['over_recommended_budget'])
+
+    def test_custom_max_bytes_parameter_refuses_exceeding_bundle_issue_318(self):
+        commit = self.commit_files({'note.txt': 'x' * 512})
+        with self.assertRaisesRegex(metaai_bundle.BundleRefused, '256 octets'):
+            metaai_bundle.publish(self.repo, {'commit': commit, 'paths': ['note.txt']},
+                                  self.inbox, 'tache-custom-max', max_bytes=256)
+        pub = metaai_bundle.publish(self.repo, {'commit': commit, 'paths': ['note.txt']},
+                                    self.inbox, 'tache-custom-ok', max_bytes=1024,
+                                    recommended_max_bytes=256)
+        self.assertTrue(pub['over_recommended_budget'])
+        self.assertEqual(pub['recommended_max_bytes'], 256)
 
     def test_only_committed_content_never_working_copy(self):
         (self.repo / 'src' / 'a.py').write_text('MODIFIE NON COMMITTE\n')
