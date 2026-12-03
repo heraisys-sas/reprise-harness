@@ -419,5 +419,60 @@ class BridgeRoute(FakeAutoClaw):
             self.assertEqual(properties['autoclaw_route'], expert_mcp.AUTOCLAW_ROUTE_SCHEMA)
 
 
+class HardeningTests(FakeAutoClaw):
+    def test_preflight_type_guards_and_sandbox_oserror_fail_closed(self):
+        refused, ver = autoclaw_expert.preflight(None, 123, self.root)
+        self.assertEqual(refused['status'], 'engine_unavailable')
+        self.assertIsNone(ver)
+
+        refused2, ver2 = autoclaw_expert.preflight(str(self.app), 123, self.root)
+        self.assertEqual(refused2['status'], 'engine_unavailable')
+        self.assertIsNotNone(ver2)
+
+        with patch.object(Path, 'is_file', side_effect=PermissionError('sandbox')):
+            res = self.review()
+        self.assertEqual(res['status'], 'engine_unavailable')
+
+        with patch.object(autoclaw_expert, 'find_dotenv', side_effect=PermissionError('parent denied')):
+            res_env = self.review()
+        self.assertEqual(res_env['status'], 'engine_unavailable')
+
+        with patch.object(autoclaw_expert, 'project_configs', side_effect=PermissionError('parent denied')):
+            res_cfg = self.review()
+        self.assertEqual(res_cfg['status'], 'engine_unavailable')
+
+    def test_write_config_error_handled_in_review_and_descriptor_closed(self):
+        closed = []
+        real_close = os.close
+
+        def spy_close(fd):
+            closed.append(fd)
+            return real_close(fd)
+
+        with patch('autoclaw_expert.os.fchmod', side_effect=OSError('chmod failed')), \
+             patch('autoclaw_expert.os.close', side_effect=spy_close):
+            with self.assertRaises(OSError):
+                autoclaw_expert._write_private(self.state / autoclaw_expert.CONFIG_DIR, 'x.json', b'{}')
+        self.assertEqual(len(closed), 1)
+
+        with patch('autoclaw_expert.write_config', side_effect=PermissionError('ro state')):
+            res = self.review()
+        self.assertEqual(res['status'], 'engine_unavailable')
+        self.assertIn('PermissionError', res['reason'])
+
+    def test_outcome_projection_error_preserves_stderr_tail(self):
+        self.behave(mode='exit0_error_with_stderr')
+        line = json.dumps({
+            'type': 'result',
+            'sessionId': 'sess_err',
+            'turnId': 't1',
+            'projection': {'status': 'error', 'turnCount': 1, 'totalTokenCount': 10},
+            'response': '',
+        })
+        res = autoclaw_expert.outcome(0, line + '\n', 'zcode stderr detail', None)
+        self.assertEqual(res['status'], 'failed')
+        self.assertEqual(res['error'], 'zcode stderr detail')
+
+
 if __name__ == '__main__':
     unittest.main()

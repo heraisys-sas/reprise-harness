@@ -217,13 +217,14 @@ def record_refusal(db, channel, reason):
                    (channel, reason.strip(), time.time()))
 
 
-def vetos(db, channel, ttl_s=None):
+def vetos(db, channel, ttl_s=None, now=None):
     """Raisons de veto d'un canal (lot ①) ; liste vide = pas de veto. Jamais
     un passe-droit : un veto ne fait que renforcer le fail-closed.
     - 'paid' / 'unknown' : cohérent avec admissible(automatic=True) ;
     - 'quota-perime' : included sans observation depuis ttl_s (défaut
       DEFAULT_VETO_TTL_S) ; la donnée périmée vaut unknown, jamais extrapolée ;
     - 'refus-recent' : refus enregistré il y a moins de REFUSAL_COOLDOWN_S."""
+    now = time.time() if now is None else now
     reasons = []
     if backend_registry.routed(channel):
         # Backend à routes (#310) : classe de la route automatique, déclarée
@@ -243,11 +244,11 @@ def vetos(db, channel, ttl_s=None):
         if ttl_s is None:
             ttl_s = DEFAULT_VETO_TTL_S
         updated_at = row[1]
-        if updated_at is None or (time.time() - updated_at) > ttl_s:
+        if updated_at is None or (now - updated_at) > ttl_s:
             reasons.append('quota-perime')
     recent = db.execute(
         'SELECT 1 FROM route_refusals WHERE channel=? AND ts > ? LIMIT 1',
-        (channel, time.time() - REFUSAL_COOLDOWN_S)).fetchone()
+        (channel, now - REFUSAL_COOLDOWN_S)).fetchone()
     if recent:
         reasons.append('refus-recent')
     return reasons

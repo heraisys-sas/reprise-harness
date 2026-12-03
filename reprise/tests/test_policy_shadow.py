@@ -276,6 +276,47 @@ class ReadOnlyAndJournalTests(ShadowBase):
         self.assertEqual(snapshot(path), before)
         self.assertEqual(policy_facts.claim_facts(self.state / 'none.sqlite'), [])
 
+    def test_connect_ro_handles_oserror_and_closes_on_pragma_failure(self):
+        with patch.object(Path, 'is_file', side_effect=PermissionError('sandbox')):
+            self.assertIsNone(policy_facts.connect_ro(self.bridge.db_path))
+
+        fake_db = unittest.mock.MagicMock()
+        fake_db.execute.side_effect = sqlite3.OperationalError('pragma failed')
+        with patch('policy_facts.sqlite3.connect', return_value=fake_db):
+            with self.assertRaises(sqlite3.OperationalError):
+                policy_facts.connect_ro(self.bridge.db_path)
+        fake_db.close.assert_called_once()
+
+    def test_route_facts_explicit_empty_route_and_now_propagation_and_repo_filter(self):
+        # Explicit empty route dict must NOT silently fall back to AUTO_ROUTES.
+        facts = policy_facts.route_facts(None, ['dsh'], now=1000.0, routes={'dsh': {}})
+        self.assertIn(('billing', 'dsh', 'unknown'), facts)
+        self.assertFalse(any(f[0] == 'r_route' for f in facts))
+
+        # route_facts forwards now to routing_events.vetos()
+        routing_events.record_refusal(self.bridge.db, 'chatgpt', 'quota_blocked')
+        self.bridge.db.commit()
+        ts = self.bridge.db.execute("SELECT ts FROM route_refusals WHERE channel='chatgpt'").fetchone()[0]
+        facts_recent = policy_facts.route_facts(self.bridge.db, ['chatgpt'], now=ts + 10)
+        self.assertIn(('veto', 'chatgpt', 'refus-recent'), facts_recent)
+        facts_expired = policy_facts.route_facts(
+            self.bridge.db, ['chatgpt'], now=ts + routing_events.REFUSAL_COOLDOWN_S + 10
+        )
+        self.assertNotIn(('veto', 'chatgpt', 'refus-recent'), facts_expired)
+
+        # claim_facts filters by repo when provided
+        path = self.state / 'gh-work-repo.sqlite'
+        db = sqlite3.connect(path)
+        db.execute('CREATE TABLE work_issues (repo TEXT, number INTEGER, actor TEXT, harness TEXT, token_id TEXT, '
+                   'branch TEXT, worktree TEXT, base_sha TEXT, head_sha TEXT, state TEXT, pull INTEGER, '
+                   'lease_until REAL, created_at REAL, updated_at REAL, perimeter_json TEXT)')
+        db.execute("INSERT INTO work_issues VALUES ('org/a', 1, 'a', 'codex', NULL, NULL, NULL, 'aa', 'aa', 'taken', NULL, 0, 0, 0.0, NULL)")
+        db.execute("INSERT INTO work_issues VALUES ('org/b', 2, 'a', 'claude', NULL, NULL, NULL, 'aa', 'aa', 'taken', NULL, 0, 0, 0.0, NULL)")
+        db.commit()
+        db.close()
+        filtered = policy_facts.claim_facts(path, now=3600.0, self_agent='agy', repo='org/a')
+        self.assertEqual(filtered, [('self_agent', 'agy'), ('claim', 1, 'codex', 1.0)])
+
 
 class ReportContractTests(ShadowBase):
     def test_shadow_report_json_contract_is_frozen(self):
