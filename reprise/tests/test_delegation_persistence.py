@@ -236,14 +236,24 @@ class DurableTests(unittest.TestCase):
         project.mkdir()
         (self.root / 'present.txt').write_text('x')
         (project / 'dangling').symlink_to(self.root / 'absent-target')
+        (project / 'dangling-other').symlink_to(self.root / 'other-missing')
         from delegation_store import file_evidence
         messages = []
-        for bad in ('../present.txt', '../absent.txt', 'dangling'):
+        for bad in ('../present.txt', '../absent.txt'):
             with self.subTest(bad=bad), self.assertRaises(ValueError) as refused:
                 file_evidence(project, [bad])
             self.assertNotIn(str(self.root), str(refused.exception))
             messages.append(str(refused.exception))
         self.assertEqual(messages[0], messages[1])
+        dangling_msgs = []
+        for bad, secret in (('dangling', 'absent-target'), ('dangling-other', 'other-missing')):
+            with self.subTest(bad=bad), self.assertRaises(ValueError) as refused:
+                file_evidence(project, [bad])
+            msg = str(refused.exception)
+            self.assertTrue(msg.startswith('Project file not found'))
+            self.assertNotIn(secret, msg)
+            dangling_msgs.append(msg)
+        self.assertEqual(dangling_msgs[0], dangling_msgs[1])
 
     def test_oversized_implementation_result_is_bounded_like_any_full_result(self):
         bridge = Bridge(self.root, {}, self.state)

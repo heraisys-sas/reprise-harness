@@ -13,6 +13,74 @@ class ContinuationRequiresSha256(ValueError):
     """A page offset beyond 0 was requested without the result_sha256 of the first page."""
 
 
+def _read_text_bounded(path, limit=4096):
+    with path.open("r", encoding="utf-8", errors="replace") as handle:
+        return handle.read(limit)
+
+
+def _root_git_context(root):
+    """Best-effort read-only (branch, short_sha) from .git/HEAD without subprocesses."""
+    try:
+        root_path = Path(root)
+        dot_git = root_path / ".git"
+        if dot_git.is_file():
+            raw = _read_text_bounded(dot_git).strip()
+            if not raw.startswith("gitdir:"):
+                return None
+            git_dir = Path(raw[len("gitdir:"):].strip())
+            if not git_dir.is_absolute():
+                git_dir = root_path / git_dir
+            git_dir = git_dir.resolve(strict=True)
+        elif dot_git.is_dir():
+            git_dir = dot_git
+        else:
+            return None
+        common_dir = git_dir
+        commondir_file = git_dir / "commondir"
+        if commondir_file.is_file():
+            common_raw = _read_text_bounded(commondir_file).strip()
+            if common_raw:
+                candidate = Path(common_raw)
+                if not candidate.is_absolute():
+                    candidate = git_dir / candidate
+                common_dir = candidate.resolve(strict=True)
+        head = _read_text_bounded(git_dir / "HEAD").strip()
+        if not head:
+            return None
+        if head.startswith("ref:"):
+            ref = head[4:].strip()
+            if not ref:
+                return None
+            branch = ref[len("refs/heads/"):] if ref.startswith("refs/heads/") else ref
+            sha = None
+            for base in (git_dir, common_dir):
+                base_resolved = base.resolve()
+                ref_path = (base_resolved / ref).resolve()
+                if not ref_path.is_relative_to(base_resolved):
+                    continue
+                if ref_path.is_file():
+                    sha = _read_text_bounded(ref_path).strip()
+                    if sha:
+                        break
+            if not sha:
+                packed = common_dir / "packed-refs"
+                if packed.is_file():
+                    with packed.open("r", encoding="utf-8", errors="replace") as handle:
+                        for line in handle:
+                            line = line.strip()
+                            if not line or line.startswith("#") or line.startswith("^"):
+                                continue
+                            parts = line.split(" ", 1)
+                            if len(parts) == 2 and parts[1] == ref:
+                                sha = parts[0]
+                                break
+            short_sha = sha[:7] if sha else "unborn"
+            return (branch, short_sha)
+        return ("detached", head[:7])
+    except OSError:
+        return None
+
+
 def file_evidence(root, paths=None, file_paths=None):
     evidence = []
     root = Path(root).resolve(strict=True)
@@ -33,7 +101,14 @@ def file_evidence(root, paths=None, file_paths=None):
                 try:
                     path = path.resolve(strict=True)
                 except OSError:
-                    raise ValueError("Project file not found") from None
+                    # Diagnostic lisible (#339) : cite project_root résolu, branche et commit
+                    # sans exposer les détails OSError ou cibles hors projet.
+                    git_ctx = _root_git_context(root)
+                    branch, commit = git_ctx if git_ctx else ("unknown", "unknown")
+                    raise ValueError(
+                        "Project file not found (project_root=%s, branch=%s, commit=%s)"
+                        % (root, branch, commit)
+                    ) from None
             else:
                 path = path.resolve(strict=True)
             if project_relative and not path.is_relative_to(root):
