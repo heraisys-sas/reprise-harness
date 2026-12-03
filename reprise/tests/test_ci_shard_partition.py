@@ -69,6 +69,17 @@ class ShardPartitionTests(unittest.TestCase):
         self.assertEqual(run.call_args.args[0][:3], ['/pinned/python3', '-B', '-m'])
         self.assertEqual(run.call_args.kwargs['env']['REPRISE_TEST_RUNTIME_ARCHIVE'], '/fixture.tar.gz')
 
+    def test_temp_home_fits_unix_socket_limit_under_long_tmpdir(self):
+        import runtime_paths
+        import tempfile
+        long_tmpdir = '/var/folders/1y/dm3zvkt57h13bgrxyf6308w40000gn/T/extra-nested-tmpdir'
+        with patch.dict(os.environ, {'TMPDIR': long_tmpdir}), \
+             patch.object(tempfile, 'tempdir', None), \
+             ci_test._temp_home() as home:
+            if os.path.isdir('/tmp'):
+                self.assertTrue(home.startswith('/tmp/reprise-test-home-'))
+            runtime_paths.check_socket_path(Path(home) / runtime_paths.QUICK_APPLY_SOCKET_REL)
+
     def test_unimportable_module_aborts_discovery(self):
         # A module failing to import yields a _FailedTest whose class module is
         # 'unittest.loader': partitioning it would silently drop the broken file
