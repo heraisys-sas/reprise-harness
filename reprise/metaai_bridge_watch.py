@@ -49,7 +49,7 @@ POLL_S = 2.0
 def log(msg: str) -> None:
     print(f"[{datetime.now().strftime('%H:%M:%S')}] {msg}", flush=True)
 
-_KV_KEY_RE = re.compile(r"^\s*([A-Za-z_-]+)\s*:\s*(.*)$")
+_KV_KEY_RE = re.compile(r"^\s*([A-Za-z_-]+)\s*:(?!//)\s*(.*)$")
 
 
 def parse_kv(text: str) -> dict:

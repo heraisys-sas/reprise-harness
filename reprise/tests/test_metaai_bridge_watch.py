@@ -55,6 +55,25 @@ class ParseKvTests(unittest.TestCase):
         raw = 'task_id: tache-1\nvide:\nconfiance: 1\n'
         self.assertEqual(watch.parse_kv(raw), {'task_id': 'tache-1', 'confiance': '1'})
 
+    def test_urls_in_multiline_value_do_not_open_new_keys(self):
+        raw = (
+            'task_id: tache-url\n'
+            'reponse: Voir la reference suivante\n'
+            'https://github.com/heraisys-sas/reprise-harness/issues/318\n'
+            'http://localhost:8080/health\n'
+            'confiance: 0.9\n'
+        )
+        parsed = watch.parse_kv(raw)
+        self.assertEqual(parsed, {
+            'task_id': 'tache-url',
+            'reponse': (
+                'Voir la reference suivante\n'
+                'https://github.com/heraisys-sas/reprise-harness/issues/318\n'
+                'http://localhost:8080/health'
+            ),
+            'confiance': '0.9',
+        })
+
     def test_consume_outbox_handles_multiline_result(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
