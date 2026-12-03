@@ -1405,8 +1405,15 @@ def _dispatch(transport, prompt, profile, request_key, receipt):
                 # CAPTURE_REREAD_BUDGET_SECONDS, spaced by
                 # CAPTURE_REREAD_INTERVAL_SECONDS; stop once two successive
                 # reads are identical AND the read passes _usable_reply.
-                if _usable_reply(last[0], last[1], prompt)[0] and stable_streak >= 2:
-                    capture_reread_passes = max(1, stable_streak - 1)
+                # Issue #342: if the reply already carries the explicit
+                # REPRISE-CAPTURE-FIN sentinel without truncation and passes
+                # _usable_reply, turn-complete + sentinel is sufficient proof
+                # without waiting for a second identical read.
+                capture_truncated_now = anchor_lost or last[2] > len(last[0])
+                sentinel_confirmed = not capture_truncated_now and last[1] == 'sentinel'
+                if _usable_reply(last[0], last[1], prompt)[0] and (stable_streak >= 2 or sentinel_confirmed):
+                    if stable_streak >= 2:
+                        capture_reread_passes = max(1, stable_streak - 1)
                     break
                 if time.monotonic() - completed_at >= CAPTURE_REREAD_BUDGET_SECONDS:
                     reread_exhausted = True

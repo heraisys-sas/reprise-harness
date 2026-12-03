@@ -16,6 +16,7 @@ import uuid
 from app_paths import VERSION, state_location
 import claude_code_integration
 import gh_integration
+import harness_integration
 from harness_integration import (DOCS as HARNESS_DOCS, atomic, bundle_info, digest,
                                  encoded, file_hash, release_check, stage_release)
 import runtime_paths
@@ -240,9 +241,33 @@ def _release(root, home):
     return helpers, runtime, identity, state.parent / 'integration-releases' / identity
 
 
-def desired_mcp_entry(release, home, project_root):
+def _resolve_dsh_program(dsh_program):
+    if dsh_program is not None:
+        candidate = Path(dsh_program)
+        if not candidate.is_absolute() or not candidate.is_file() or not os.access(candidate, os.X_OK):
+            raise ValueError('Chemin dsh absolu et exécutable requis : ' + str(dsh_program))
+        return str(candidate)
+    dsh_default = harness_integration.DSH_PROGRAM
+    return str(dsh_default) if dsh_default.is_file() and os.access(dsh_default, os.X_OK) else None
+
+
+def _resolve_autoclaw_program(autoclaw_program):
+    if autoclaw_program is not None:
+        candidate = Path(autoclaw_program)
+        if not candidate.is_absolute() or not candidate.is_dir():
+            raise ValueError('Chemin AutoClaw2.app absolu requis : ' + str(autoclaw_program))
+        return str(candidate)
+    return harness_integration._installed_autoclaw()
+
+
+def desired_mcp_entry(release, home, project_root, dsh_program=None, autoclaw_program=None):
     base = claude_code_integration.desired_entry(release, home, project_root)
-    return {k: base[k] for k in ('command', 'args', 'env')}
+    args = list(base['args'])
+    if dsh_program:
+        args.extend(['--dsh-program', str(dsh_program)])
+    if autoclaw_program:
+        args.extend(['--autoclaw-program', str(autoclaw_program)])
+    return {'command': base['command'], 'args': args, 'env': base['env']}
 
 
 def _gh_dir(home, access):
@@ -325,8 +350,9 @@ def _hook_script(helpers_path, project_root, scope):
     ) % (str(helpers_path), str(project_root), scope)
 
 
-def _desired_files(helpers, release, home, project_root, scope, gh):
-    mcp_entry = desired_mcp_entry(release, home, project_root)
+def _desired_files(helpers, release, home, project_root, scope, gh, dsh_program=None, autoclaw_program=None):
+    mcp_entry = desired_mcp_entry(release, home, project_root,
+                                  dsh_program=dsh_program, autoclaw_program=autoclaw_program)
     mcp_servers = {CONNECTOR_NAME: mcp_entry}
     if gh and gh['entry'] is not None:
         mcp_servers[GH_CONNECTOR] = gh['entry']
@@ -434,7 +460,7 @@ def _resolve_project_root(project_root, workspace, old, scope):
 
 
 def desired(root, home, project_root=None, scope='global', workspace=None, action='install',
-            adopt_existing=False, gh_access=None):
+            adopt_existing=False, gh_access=None, dsh_program=None, autoclaw_program=None):
     if action not in ('install', 'remove') or type(adopt_existing) is not bool:
         raise ValueError('Action ou option invalide.')
     if gh_access is not None and gh_access not in gh_integration.ACCESS:
@@ -452,12 +478,15 @@ def desired(root, home, project_root=None, scope='global', workspace=None, actio
             manifest.update(gh=gh['gh'], gh_entry=None, gh_token_id=None)
         return where, observed, operations, manifest, None, gh, None
     resolved_project = _resolve_project_root(project_root, where['workspace'], old, scope)
+    resolved_dsh = _resolve_dsh_program(dsh_program)
+    resolved_autoclaw = _resolve_autoclaw_program(autoclaw_program)
     helpers, runtime, identity, release = _release(root, where['home'])
     scoped_old = old if _same_scope(old, scope, where['workspace']) else None
     gh = _gh_desired('install', scoped_old, gh_access, where['home'], release)
     if gh and gh['gh']['access'] != 'off' and not (helpers / 'reprise_gh_mcp.py').is_file():
         raise ValueError('Reconstruire le bundle avec le connecteur gh.')
-    files = _desired_files(helpers, release, where['home'], resolved_project, scope, gh)
+    files = _desired_files(helpers, release, where['home'], resolved_project, scope, gh,
+                           dsh_program=resolved_dsh, autoclaw_program=resolved_autoclaw)
     files_hashes = {rel: digest(text.encode('utf-8')) for rel, text in files.items()}
     entry = _entry_spec(where['plugin_root'])
     observed = observe(where['home'], scope, where['workspace'])
@@ -476,6 +505,10 @@ def desired(root, home, project_root=None, scope='global', workspace=None, actio
         'release': str(release),
         'release_identity': identity,
     }
+    if resolved_dsh:
+        manifest['dsh_program'] = resolved_dsh
+    if resolved_autoclaw:
+        manifest['autoclaw_program'] = resolved_autoclaw
     if adopt_existing and (observed['entry_present'] or observed['plugin_present']) and operations:
         manifest['adopted'] = {
             'entry_sha256': digest(encoded(observed['entry']).encode('utf-8')) if observed['entry'] else None,
@@ -492,10 +525,11 @@ def desired(root, home, project_root=None, scope='global', workspace=None, actio
 
 
 def plan(root, home, project_root=None, scope='global', workspace=None, action='install',
-         adopt_existing=False, gh_access=None):
+         adopt_existing=False, gh_access=None, dsh_program=None, autoclaw_program=None):
     """Planification lecture seule signée par empreinte SHA-256."""
     where, observed, operations, manifest, staged, gh, _ = desired(
-        root, home, project_root, scope, workspace, action, adopt_existing, gh_access)
+        root, home, project_root, scope, workspace, action, adopt_existing, gh_access,
+        dsh_program=dsh_program, autoclaw_program=autoclaw_program)
     release_present = staged is None or (staged[2] / 'release.json').is_file()
     manifest_change = _durable(metadata(where['managed'])) != _durable(manifest)
     public = {
@@ -522,6 +556,11 @@ def plan(root, home, project_root=None, scope='global', workspace=None, action='
         'manifest_change': manifest_change,
         'changed': bool(operations) or manifest_change or (action == 'install' and not release_present),
     }
+    if action == 'install':
+        if manifest.get('dsh_program'):
+            public['dsh_program'] = manifest['dsh_program']
+        if manifest.get('autoclaw_program'):
+            public['autoclaw_program'] = manifest['autoclaw_program']
     if gh:
         public.update(gh=gh['public'], gh_token=gh['token'])
         public['changed'] = public['changed'] or gh['token']['action'] in ('issue', 'revoke')
@@ -536,6 +575,8 @@ def completed(root, public):
         public['project_root'] if public['action'] == 'install' else None,
         public.get('scope', 'global'), public.get('workspace'),
         public['action'], False, _gh_replay(public),
+        dsh_program=public.get('dsh_program'),
+        autoclaw_program=public.get('autoclaw_program'),
     )
     if current['changed']:
         return False
@@ -677,11 +718,15 @@ def apply(root, public):
             where['scope'], where['workspace'],
             public['action'], public['adopt_existing'], _gh_replay(public),
         )
-        if plan(*args) != public:
+        kwargs = {
+            'dsh_program': public.get('dsh_program'),
+            'autoclaw_program': public.get('autoclaw_program'),
+        }
+        if plan(*args, **kwargs) != public:
             raise ValueError('Configuration, manifeste ou bundle modifié ; refaire le plan.')
         if not public['changed']:
             return {'status': 'completed', 'changed': False, 'client_loaded': 'unknown'}
-        _, observed, operations, manifest, staged, gh, files = desired(*args)
+        _, observed, operations, manifest, staged, gh, files = desired(*args, **kwargs)
         old = metadata(where['managed'])
         was_managed = bool(old and _same_scope(old, where['scope'], where['workspace']) and old.get('status') == 'installed')
         token = (gh or {}).get('token')
@@ -849,7 +894,11 @@ def verify(root, home=None, project_root=None, scope='global', workspace=None):
         target_project = project_root or ((old or {}).get('project_root') if managed_here else None) or where['workspace']
         if target_project is not None:
             try:
-                result['repair_plan'] = plan(root, where['home'], target_project, scope, where['workspace'], 'install', False)
+                result['repair_plan'] = plan(
+                    root, where['home'], target_project, scope, where['workspace'], 'install', False,
+                    dsh_program=old.get('dsh_program') if managed_here else None,
+                    autoclaw_program=old.get('autoclaw_program') if managed_here else None,
+                )
             except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
                 result['repair_refused'] = str(exc) if isinstance(exc, ValueError) else REFUSED
     return result
@@ -881,6 +930,11 @@ def inspect(root, home=None, scope='global', workspace=None):
     }
     if old and same and 'gh' in old:
         result['gh'] = gh_status(old, where['home'])
+    if old and same:
+        if old.get('dsh_program'):
+            result['dsh_program'] = old['dsh_program']
+        if old.get('autoclaw_program'):
+            result['autoclaw_program'] = old['autoclaw_program']
     return result
 
 
@@ -900,6 +954,10 @@ def main(root, argv=None):
                                  help='Consentement explicite : remplacer une entrée ou des fichiers non gérés')
             command.add_argument('--gh-access', choices=gh_integration.ACCESS, default=None,
                                  help='Entrée reprise-gh : off (défaut), read, write ; omis = choix conservé')
+            command.add_argument('--dsh-program', default=None,
+                                 help='Lanceur dsh absolu pour expert_mcp ; défaut : auto-détecté si installé')
+            command.add_argument('--autoclaw-program', default=None,
+                                 help='App AutoClaw2.app absolue pour expert_mcp ; défaut : auto-détecté si installé')
     sub.add_parser('antigravity-integration-apply')
     args = parser.parse_args(argv)
     os.umask(0o077)
@@ -909,7 +967,8 @@ def main(root, argv=None):
         elif args.command.endswith('-plan'):
             result = {'status': 'planned', 'plan': plan(
                 root, args.home, args.project_root, args.scope, args.workspace,
-                args.action, args.adopt_existing, args.gh_access)}
+                args.action, args.adopt_existing, args.gh_access,
+                dsh_program=args.dsh_program, autoclaw_program=args.autoclaw_program)}
         elif args.command.endswith('-apply'):
             result = apply(root, json.loads(sys.stdin.read(1024 * 1024))['plan'])
         else:
