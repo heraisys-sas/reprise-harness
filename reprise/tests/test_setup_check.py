@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import plistlib
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -212,6 +213,58 @@ class SetupCheckTests(unittest.TestCase):
         self.assertEqual(row['state'], 'todo')
         self.assertEqual(row['next_action'], 'reprise quick-apply-daemon-start')
         self.assertEqual(self.rows()[('claude-desktop', 'client')]['state'], 'todo')
+
+    @staticmethod
+    def _build_minimal_asar(chunk_name, content_bytes):
+        tree_obj = {
+            'files': {
+                '.vite': {
+                    'files': {
+                        'build': {
+                            'files': {
+                                chunk_name: {'size': len(content_bytes), 'offset': '0'}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        json_bytes = json.dumps(tree_obj, separators=(',', ':')).encode('utf-8')
+        padded = json_bytes + b'\0' * ((-len(json_bytes)) % 4)
+        inner_size = 4 + len(padded)
+        header_size = 4 + inner_size
+        prefix = struct.pack('<IIII', 4, header_size, inner_size, len(json_bytes))
+        return prefix + padded + content_bytes
+
+    def test_329_base_run_sockets_asar_stale_and_clean_with_dict_or_tuple_entry(self):
+        app = self.root / 'ReClaude.app'
+        asar = app / 'Contents/Resources/app.asar'
+        asar.parent.mkdir(parents=True)
+        self.ctx['reclaude_app'] = app
+        chunk_name = 'index.chunk-test.js'
+        chunk_rel = '.vite/build/' + chunk_name
+        anchors = ('function QTi(){}; requestQuickWindowDismissWithPayload '
+                   'dispatchOnQuickEntrySubmit stampSubmission activateQuickEntryWindow ')
+        orig_chunk_entry = setup_check.desktop_patch._chunk_entry
+
+        with patch.object(setup_check.desktop_patch, 'CHUNK', chunk_rel, create=True):
+            stale_payload = (anchors + setup_check.desktop_patch.LEGACY_MARKERS[0]).encode('utf-8')
+            asar.write_bytes(self._build_minimal_asar(chunk_name, stale_payload))
+            rows = setup_check._base_run_sockets(self.ctx)
+            self.assertEqual([r['id'] for r in rows], ['reclaude-patch'])
+            self.assertEqual(rows[0]['state'], 'todo')
+            with patch.object(setup_check.desktop_patch, '_chunk_entry',
+                              side_effect=lambda t: (chunk_rel, orig_chunk_entry(t))):
+                rows = setup_check._base_run_sockets(self.ctx)
+            self.assertEqual([r['id'] for r in rows], ['reclaude-patch'])
+            self.assertEqual(rows[0]['state'], 'todo')
+
+            clean_payload = (anchors + setup_check.desktop_patch.MARKER).encode('utf-8')
+            asar.write_bytes(self._build_minimal_asar(chunk_name, clean_payload))
+            self.assertEqual(setup_check._base_run_sockets(self.ctx), [])
+            with patch.object(setup_check.desktop_patch, '_chunk_entry',
+                              side_effect=lambda t: (chunk_rel, orig_chunk_entry(t))):
+                self.assertEqual(setup_check._base_run_sockets(self.ctx), [])
 
     def test_removed_claude_manifests_are_todo_not_ok(self):
         self.ctx['claude_program'] = self.executable(self.root / 'bin/claude')

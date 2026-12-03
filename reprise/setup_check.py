@@ -155,7 +155,11 @@ def _base_run_sockets(ctx):
     asar = app / 'Contents' / 'Resources' / 'app.asar'
     if asar.is_file():
         raw, tree, header_size, _ = desktop_patch.read_asar_raw(asar.read_bytes())
-        chunk = desktop_patch._chunk_text(raw, header_size, desktop_patch._chunk_entry(tree))
+        chunk_entry = desktop_patch._chunk_entry(tree)
+        # Compatibilité entre signatures _chunk_entry : dict (entrée) ou tuple (chemin, entrée) (#329).
+        if isinstance(chunk_entry, tuple):
+            _, chunk_entry = chunk_entry
+        chunk = desktop_patch._chunk_text(raw, header_size, chunk_entry)
         if desktop_patch.stale_marker(chunk):
             rows.append(item('reclaude-patch', 'base', 'todo', 'Patch ReClaude périmé (ancien chemin de socket) : '
                              'le relais ne joindra pas claude-desktopd.',
