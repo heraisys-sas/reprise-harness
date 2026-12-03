@@ -171,6 +171,12 @@ def run_shard(index, count, python, extra_env, home):
     return index, proc.returncode, proc.stdout + proc.stderr
 
 
+def _temp_home():
+    """Domicile temporaire court (<= 103 octets pour AF_UNIX ~/.reprise/run/*.sock sur macOS)."""
+    parent = '/tmp' if os.path.isdir('/tmp') else None
+    return tempfile.TemporaryDirectory(prefix='reprise-test-home-', dir=parent)
+
+
 def run_parallel(count, python, extra_env):
     """Même partition et mêmes tests que les shards CI, exécutés en parallèle.
 
@@ -180,7 +186,7 @@ def run_parallel(count, python, extra_env):
     log_path = INTERP_CACHE / 'test-parallel.log'
     log_path.parent.mkdir(parents=True, exist_ok=True)
     failures = []
-    with tempfile.TemporaryDirectory(prefix='reprise-test-home-') as home:
+    with _temp_home() as home:
         with concurrent.futures.ThreadPoolExecutor(max_workers=count) as pool:
             futures = [pool.submit(run_shard, i, count, python, extra_env, home)
                        for i in range(count)]
@@ -220,7 +226,7 @@ def main():
         return 2
     shard = parse_shard_args(parser, args)
     if args.guard_skips:
-        with tempfile.TemporaryDirectory(prefix='reprise-test-home-') as home:
+        with _temp_home() as home:
             os.environ.update(HOME=home, PYTHONDONTWRITEBYTECODE='1')
             os.environ.pop('AGENT_RESUME_STATE', None)
             sys.dont_write_bytecode = True
@@ -254,7 +260,7 @@ def main():
         else:
             print('Interpréteur épinglé absent : repli sur', sys.executable)
         return run_parallel(args.parallel, python, extra_env)
-    with tempfile.TemporaryDirectory(prefix='reprise-test-home-') as home:
+    with _temp_home() as home:
         env = dict(os.environ, HOME=home, PYTHONDONTWRITEBYTECODE='1')
         env.pop('AGENT_RESUME_STATE', None)
         if shard is None and not args.macos_only:
