@@ -11,6 +11,7 @@
 #           answered_orphan = résultat reçu pour une tâche hors store (créée à la main)
 
 import json
+import re
 import sqlite3
 import threading
 import time
@@ -18,6 +19,15 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
+
+_SAFE_TASK_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
+
+
+def validate_task_id(task_id: str) -> str:
+    """Valide qu'un task_id reste confiné à inbox/ (sans traversée ni chemin absolu)."""
+    if not isinstance(task_id, str) or not _SAFE_TASK_ID.match(task_id):
+        raise ValueError(f"task_id invalide : {task_id!r}")
+    return task_id
 
 
 def now_iso() -> str:
@@ -112,7 +122,7 @@ class TaskStore:
             self._conn.commit()
 
     def enqueue(self, type_: str, payload: dict, task_id: Optional[str] = None) -> str:
-        tid = task_id or new_task_id()
+        tid = new_task_id() if task_id is None else validate_task_id(task_id)
         with self._lock:
             self._conn.execute(
                 "INSERT INTO tasks (id, type, payload, status, created_at) VALUES (?,?,?,?,?) "
@@ -168,8 +178,9 @@ class TaskStore:
         version courante, jamais rétrogradé (test de régression :
         test_metaai_consignes.py).
         """
+        tid = validate_task_id(task.get("id"))
         payload = json.loads(task["payload"]) if task["payload"] else {}
-        payload.setdefault("task_id", task["id"])
+        payload.setdefault("task_id", tid)
         payload.setdefault("type", task["type"])
         consignes = payload.get("consignes")
         if not isinstance(consignes, dict) or consignes.get("version") != CONSIGNES_VERSION:
@@ -177,7 +188,7 @@ class TaskStore:
                                     "texte": CONSIGNES_ECHANGE}
         inbox = Path(inbox_dir).expanduser()
         inbox.mkdir(parents=True, exist_ok=True)
-        target = inbox / f"{task['id']}.json"
+        target = inbox / f"{tid}.json"
         tmp = target.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
         tmp.replace(target)  # rename atomique sur APFS (côté serveur réel)

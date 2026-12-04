@@ -1669,6 +1669,45 @@ class TestExtractReplyPromptEchoOnly246(unittest.TestCase):
         harness.terminate.assert_not_called()
         self.assertIsNone(harness.result.get('reason'))
 
+    def test_post_boundary_fallback_failure_never_downgrades_to_refused(self):
+        guarded = self.holder_test_guarded()
+        transport = guarded.fake(
+            enter=TimeoutError('enter reply lost'),
+            click={'clicked': False, 'status': 'draft_mismatch'},
+        )
+        with HolderHarness(transport, self.binary, self.root):
+            result = adapter.send('synthetic request', self.binary, self.root,
+                                  'dedicated', request_key='req-post-boundary')
+            self.assertEqual(result['status'], 'incertain')
+            self.assertTrue(result['attempted'])
+            self.assertEqual(result['reason'], 'draft_mismatch')
+            receipt_path = adapter._receipt_path(self.root / 'dedicated', 'req-post-boundary')
+            persisted = json.loads(receipt_path.read_text(encoding='utf-8'))
+            self.assertEqual(persisted['status'], 'incertain')
+            self.assertTrue(persisted['attempted'])
+            replayed = adapter.send('synthetic request', self.binary, self.root,
+                                    'dedicated', request_key='req-post-boundary')
+        self.assertTrue(replayed['replayed'])
+        self.assertEqual(replayed['status'], 'incertain')
+        self.assertEqual(transport.insert_text.call_count, 1)
+
+    def test_serve_sets_timeout_on_accepted_client_socket(self):
+        seen_timeouts = []
+        orig_serve_conn = adapter._serve_connection
+
+        def spy_serve(conn, runtime, binary, profile):
+            seen_timeouts.append(conn.gettimeout())
+            return orig_serve_conn(conn, runtime, binary, profile)
+
+        transport = self.holder_test_guarded().fake()
+        with mock.patch.object(adapter, '_serve_connection', side_effect=spy_serve):
+            with HolderHarness(transport, self.binary, self.root):
+                sock = adapter._holder_connect(adapter._holder_socket_path(self.root), timeout=2.0)
+                self.assertIsNotNone(sock)
+                adapter._holder_exchange(sock, {'cmd': 'diag'})
+        self.assertGreaterEqual(len(seen_timeouts), 1)
+        self.assertTrue(all(t is not None and t > 0 for t in seen_timeouts))
+
     def test_send_uses_responsive_holder_socket_and_never_launches_chrome(self):
         receipt = {'status': 'sent', 'click_observed': True, 'attempted': True}
         fake_sock = mock.MagicMock()
@@ -2342,6 +2381,26 @@ class TestManagedHolderIdentity305(unittest.TestCase):
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertEqual(json.loads(result.stdout),
                          {'reason': 'holder_already_running', 'status': 'refused'})
+
+    def test_serve_refuses_non_socket_path_without_unlinking(self):
+        profile = adapter.profile_path(self.root, 'dedicated')
+        adapter._private_directory(profile.parent)
+        adapter._private_directory(profile)
+        sock_path = adapter._holder_socket_path(profile.parent)
+        adapter.runtime_paths.prepare_socket(sock_path)
+        sock_path.write_text('not-a-socket', encoding='utf-8')
+        self.addCleanup(lambda: sock_path.unlink(missing_ok=True))
+        transport = mock.MagicMock()
+        proc = mock.Mock(pid=91234)
+        proc.poll.return_value = None
+        with mock.patch.object(adapter, 'launch_cdp_process', return_value=(transport, proc)), \
+             mock.patch.object(adapter, 'census', return_value={'status': 'ready', 'ready': True}), \
+             mock.patch.object(adapter, '_close_secondary_pages'), \
+             mock.patch.object(adapter, 'apply_window_title'):
+            result = adapter.serve(binary=self.binary, profile_root=self.root, name='dedicated')
+        self.assertEqual(result, {'status': 'refused', 'reason': 'socket_path_not_socket'})
+        self.assertTrue(sock_path.exists())
+        self.assertEqual(sock_path.read_text(encoding='utf-8'), 'not-a-socket')
 
 
 if __name__ == '__main__':

@@ -337,6 +337,67 @@ class EndpointTests(unittest.TestCase):
                 inst._profile_dir.assert_called_with(
                     None if profile_name in (None, '', 'chrome') else profile_name)
 
+    def test_dispatch_reserved_closes_transport_in_finally(self):
+        chat_id = str(uuid.uuid4())
+        for wait_ok in (False, True):
+            with self.subTest(wait_ok=wait_ok), \
+                    mock.patch('claude_desktop_quick._cdp_pipe') as mock_cdp, \
+                    mock.patch('claude_desktop_quick.claude_desktop_apply.wait_composer', return_value=wait_ok), \
+                    mock.patch('claude_desktop_quick.claude_desktop_apply.state', side_effect=RuntimeError('boom') if wait_ok else None), \
+                    mock.patch('pathlib.Path.exists', return_value=True):
+                inst = mock.MagicMock()
+                mock_cdp.return_value = inst
+                profile = Path(tempfile.mkdtemp(prefix='cdp-disp-'))
+                inst._profile_dir.return_value = profile
+                inst._hostname_pid_lock.return_value = (profile / 'lock', profile / 'lock')
+                inst.check_profile_busy.return_value = None
+                inst._chrome_bin.return_value = '/usr/bin/chrome'
+                transport = mock.MagicMock()
+                proc = mock.MagicMock()
+                inst.launch_chrome.return_value = (transport, proc)
+                out = self.endpoint._dispatch_reserved({'dispatch_attempted': True}, 'hello prompt', chat_id)
+                self.assertFalse(out['dispatch_ok'])
+                transport.close.assert_called_once()
+                inst.terminate_chrome.assert_called_once_with(proc)
+
+    def test_cdp_resume_closes_transport_on_early_return_and_completion(self):
+        chat_id = str(uuid.uuid4())
+        config = {'enabled': True, 'origin': 'https://claude.ai',
+                  'chat_url_pattern': '/chat/{chat_id}',
+                  'max_prompt_chars': 12000, 'profile': 'chrome',
+                  'selectors': {'composer': '[data-testid="c"]', 'send': '[data-testid="s"]',
+                                'user_message': '[data-testid="u"]',
+                                'assistant_message': '[data-testid="a"]'}}
+        for composer_ready in (False, True):
+            with self.subTest(composer_ready=composer_ready), \
+                    mock.patch('claude_desktop_quick.cdp_targets.load', return_value=config), \
+                    mock.patch('claude_desktop_quick._cdp_pipe') as mock_cdp, \
+                    mock.patch('claude_desktop_quick.claude_desktop_apply.wait_composer', return_value=composer_ready), \
+                    mock.patch('claude_desktop_quick.claude_desktop_apply._insert', return_value={'inserted': True}), \
+                    mock.patch('claude_desktop_quick.claude_desktop_apply._arm', return_value={'ready': True}), \
+                    mock.patch('claude_desktop_quick.claude_desktop_apply._confirm', return_value=True), \
+                    mock.patch('pathlib.Path.exists', return_value=True):
+                inst = mock.MagicMock()
+                mock_cdp.return_value = inst
+                profile = Path(tempfile.mkdtemp(prefix='cdp-res-'))
+                inst._profile_dir.return_value = profile
+                inst._hostname_pid_lock.return_value = (profile / 'lock', profile / 'lock')
+                inst.check_profile_busy.return_value = None
+                inst._chrome_bin.return_value = '/usr/bin/chrome'
+                transport = mock.MagicMock()
+                transport.last_confirm = None
+                transport.evaluate.side_effect = [True, {'textLength': 0}, {'n': 0}, {'clicked': True}]
+                proc = mock.MagicMock()
+                inst.launch_chrome.return_value = (transport, proc)
+                res = self.endpoint.call('cdp/resume', {
+                    'target': 'claude-web', 'chat_id': chat_id, 'prompt': 'hello'})
+                if not composer_ready:
+                    self.assertEqual(res['status'], 'composeur')
+                else:
+                    self.assertEqual(res['stage'], 'envoyé')
+                transport.close.assert_called_once()
+                inst.terminate_chrome.assert_called_once_with(proc)
+
 
 class _FakeStream:
     """Double de makefile('rwb') : lit les lignes fournies, capture les écritures à part."""

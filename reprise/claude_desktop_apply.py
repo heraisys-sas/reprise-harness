@@ -693,11 +693,9 @@ def send_staged(port=DEFAULT_PORT, *, chat_id, expected_sha256):
 def browser_up(port=DEFAULT_PORT):
     """HTTP liveness only; does not establish browser ownership or identity."""
     try:
-        _port(port)
-        opener = build_opener(ProxyHandler({}), _NoRedirect())
-        with opener.open(f"http://127.0.0.1:{port}/json/version", timeout=2):
-            return True
-    except (OSError, ValueError, WSError):
+        local_json(port, "/json/version", timeout=2.0)
+        return True
+    except (OSError, ValueError, WSError, TimeoutError):
         return False
 
 

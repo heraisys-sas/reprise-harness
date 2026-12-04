@@ -18,6 +18,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 # Per-response wait bound: a CDP command that gets no response frame within
 # this many seconds raises TimeoutError and the transport is marked dead.
@@ -112,12 +113,21 @@ class PipeTransport:
         """
         targets_resp = self.call("Target.getTargets", {})
         targets = targets_resp.get("targetInfos", [])
-        marker = "claude.ai/chat/" + str(chat_id)
+        expected_path = "/chat/" + str(chat_id)
         selected = None
         for info in targets:
-            url = str(info.get("url", ""))
-            base = url.split("?", 1)[0].split("#", 1)[0]
-            if info.get("type") == "page" and marker in base:
+            if info.get("type") != "page":
+                continue
+            url = info.get("url")
+            if not isinstance(url, str):
+                continue
+            try:
+                parsed = urlsplit(url)
+            except ValueError:
+                continue
+            if (parsed.scheme == "https" and parsed.netloc == "claude.ai"
+                    and (parsed.path == expected_path
+                         or parsed.path.startswith(expected_path + "/"))):
                 selected = info
                 break
         if selected is None:

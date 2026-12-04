@@ -92,6 +92,22 @@ class TestTaskStore(unittest.TestCase):
         self.assertEqual(s['status'], 'pending')
         self.assertIsNone(s['result'])
 
+    def test_enqueue_rejects_unsafe_task_ids(self):
+        for bad in ('', '../escape', '/tmp/escape', '..', '.', 'a/b', 'tache\n', 'x' * 129, 123):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    self.store.enqueue('question', {'q': 'x'}, task_id=bad)
+
+    def test_dispatch_write_inbox_rejects_unsafe_task_ids(self):
+        inbox = self.root / 'inbox'
+        outside = self.root / 'escape.json'
+        for bad in ('', '../escape', str(outside.with_suffix('')), '..', '.', 'a/b', 'tache\n', None):
+            with self.subTest(bad=bad):
+                task = {'id': bad, 'type': 'question', 'payload': json.dumps({'q': 'x'})}
+                with self.assertRaises(ValueError):
+                    self.store.dispatch_write_inbox(task, inbox)
+        self.assertFalse(outside.exists())
+
 
 if __name__ == '__main__':
     unittest.main()

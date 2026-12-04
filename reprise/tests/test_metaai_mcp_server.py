@@ -91,6 +91,30 @@ class TestMetaaiMcpServer(unittest.TestCase):
         result = self.call('dispatch_task')
         self.assertIsNone(result['task_id'])
 
+    def test_enqueue_and_dispatch_reject_traversal_task_id(self):
+        for bad in ('../escape', '/tmp/escape', '..', ''):
+            with self.subTest(bad=bad):
+                self.send('tools/call', {'name': 'enqueue_task',
+                                         'arguments': {'type': 'question', 'payload': {'q': 'x'}, 'task_id': bad}})
+                resp = self.recv()
+                self.assertTrue(resp['result']['isError'])
+                self.send('tools/call', {'name': 'dispatch_task',
+                                         'arguments': {'task_id': bad}})
+                resp_d = self.recv()
+                self.assertTrue(resp_d['result']['isError'])
+        self.assertFalse((self.root / 'webdav' / 'escape.json').exists())
+
+    def test_non_dict_params_returns_error_without_crashing(self):
+        for bad_params in (['not', 'a', 'dict'], 'bad', 123):
+            with self.subTest(bad_params=bad_params):
+                mid = self.send('tools/call', bad_params)
+                resp = self.recv()
+                self.assertEqual(resp['id'], mid)
+                self.assertEqual(resp['error']['code'], -32602)
+        self.send('ping')
+        pong = self.recv()
+        self.assertEqual(pong['result'], {})
+
 
 if __name__ == '__main__':
     unittest.main()

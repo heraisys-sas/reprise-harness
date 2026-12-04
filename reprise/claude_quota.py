@@ -549,8 +549,9 @@ def _run_cdp(db, state, now=None):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return {'status': 'busy', 'submitted': 0}
-        client = Client(str(DEFAULT_SOCKET))
+        client = None
         try:
+            client = Client(None, {'socket': str(DEFAULT_SOCKET)})
             client.call('initialize', {'clientInfo': {'name': 'reprise-scheduler', 'version': VERSION}})
             status_resp = client.call('cdp/status', {})
             if not isinstance(status_resp, dict) or not status_resp.get('ok'):
@@ -596,4 +597,5 @@ def _run_cdp(db, state, now=None):
             return {'status': 'error', 'submitted': 0, 'transport': 'cdp-pipe',
                     'reason': str(exc)}
         finally:
-            client.close()
+            if client is not None:
+                client.close()

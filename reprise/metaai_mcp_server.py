@@ -24,7 +24,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from metaai_taskstore import TaskStore, summary  # noqa: E402
+from metaai_taskstore import TaskStore, summary, validate_task_id  # noqa: E402
 
 CONFIG_DEFAULTS = {
     "bridge_root": "~/Library/Application Support/Reprise/metaaid-bridge",
@@ -101,12 +101,16 @@ TOOLS = [
 
 
 def tool_enqueue(args: dict) -> dict:
-    tid = STORE.enqueue(args.get("type", "question"), args.get("payload") or {}, args.get("task_id"))
+    raw_tid = args.get("task_id")
+    tid_arg = None if raw_tid is None else validate_task_id(raw_tid)
+    tid = STORE.enqueue(args.get("type", "question"), args.get("payload") or {}, tid_arg)
     return {"task_id": tid, "status": "pending"}
 
 
 def tool_dispatch(args: dict) -> dict:
-    task = STORE.claim_next(args.get("task_id"))
+    raw_tid = args.get("task_id")
+    tid_arg = None if raw_tid is None else validate_task_id(raw_tid)
+    task = STORE.claim_next(tid_arg)
     if not task:
         return {"task_id": None, "note": "aucune tâche pending"}
     inbox_path = STORE.dispatch_write_inbox(task, INBOX)
@@ -168,7 +172,7 @@ def main() -> None:
             msg = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if "id" not in msg:
+        if not isinstance(msg, dict) or "id" not in msg:
             continue  # notification (initialized…) : rien à répondre
         method = msg.get("method")
         mid = msg["id"]
@@ -183,12 +187,23 @@ def main() -> None:
         elif method == "tools/list":
             respond(mid, {"tools": TOOLS})
         elif method == "tools/call":
-            name = (msg.get("params") or {}).get("name")
-            args = (msg.get("params") or {}).get("arguments") or {}
+            params = msg.get("params")
+            if not isinstance(params, dict):
+                if params is None:
+                    respond_error(mid, -32601, "outil inconnu: None")
+                else:
+                    respond_error(mid, -32602, "params invalide: objet JSON attendu")
+                continue
+            name = params.get("name")
+            raw_args = params.get("arguments")
             handler = HANDLERS.get(name)
             if not handler:
                 respond_error(mid, -32601, f"outil inconnu: {name}")
                 continue
+            if raw_args is not None and not isinstance(raw_args, dict):
+                respond_error(mid, -32602, "arguments invalide: objet JSON attendu")
+                continue
+            args = raw_args or {}
             try:
                 respond(mid, {"content": [{"type": "text", "text": json.dumps(handler(args), ensure_ascii=False)}], "isError": False})
             except Exception as e:

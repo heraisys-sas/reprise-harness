@@ -364,6 +364,16 @@ class DiagnosticsAndLifecycle(unittest.TestCase):
         for forbidden in ('pkill', 'subprocess', 'request_key'):
             self.assertNotIn(forbidden, source)
 
+    def test_browser_up_delegates_to_local_json_without_name_error(self):
+        with patch.object(transport, 'local_json', return_value={'Browser': 'Chrome'}) as lj:
+            self.assertTrue(transport.browser_up(9333))
+            lj.assert_called_once_with(9333, '/json/version', timeout=2.0)
+        for exc in (OSError('refused'), transport.WSError('bad'), ValueError('bad'), TimeoutError('slow')):
+            with self.subTest(exc=type(exc).__name__), \
+                    patch.object(transport, 'local_json', side_effect=exc):
+                self.assertFalse(transport.browser_up(9333))
+        self.assertFalse(transport.browser_up(0))
+
 
 class EventInsertion(unittest.TestCase):
     """Lot #101: React must observe the insertion; a click is not a send."""

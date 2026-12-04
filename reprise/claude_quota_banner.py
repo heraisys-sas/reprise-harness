@@ -19,6 +19,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 import re
 import time
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 HHMM = re.compile(r'\b([01]?\d|2[0-3]):([0-5]\d)\b(?:\s*([AaPp])\.?\s?[Mm]\b\.?)?')
@@ -163,10 +164,23 @@ def parse_banner(text, now, zone):
     return result
 
 
+def _is_claude_page(info):
+    if info.get('type') != 'page':
+        return False
+    url = info.get('url')
+    if not isinstance(url, str):
+        return False
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return False
+    expected = urlsplit(ORIGIN)
+    return parsed.scheme == expected.scheme and parsed.netloc == expected.netloc
+
+
 def _page_urls(transport):
     infos = transport.call('Target.getTargets', {}).get('targetInfos', [])
-    return [info for info in infos
-            if info.get('type') == 'page' and ORIGIN in str(info.get('url', ''))]
+    return [info for info in infos if _is_claude_page(info)]
 
 
 def _page_text(transport, poll_seconds=CREATE_TARGET_POLL_SECONDS):
@@ -231,6 +245,12 @@ def read_banner(profile=None, launcher=None, now=None, zone=None,
     else:
         reason = None
     finally:
+        close = getattr(transport, 'close', None)
+        if callable(close):
+            try:
+                close()
+            except Exception:
+                pass
         terminate(proc)
     if text is None:
         return {'ok': False, 'status': 'no_page_text',
