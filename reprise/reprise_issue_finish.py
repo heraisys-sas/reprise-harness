@@ -360,7 +360,7 @@ def verify_gate(worktree, verify_state=None):
     if not os.path.isfile(os.path.join(str(state), 'projects.sqlite')):
         return 'not_configured'
     try:
-        registry = ProjectRegistry(state)
+        registry = ProjectRegistry(state, read_only=True)
     except Exception:
         raise save_mod.VerifyRequired() from None  # registre illisible : refus (fail-closed)
     try:

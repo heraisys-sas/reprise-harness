@@ -72,7 +72,7 @@ _INJECTION_TEMPLATE = """
     var __net = require('net'), __os = require('os');
     var __p = __os.homedir() + '/__SOCKET_REL__';
     var __MIN = 3; // garde QTi : text.trim().length > 2 (strict)
-    var __backoff = 1000, __buf = '', __conn = null;
+    var __backoff = 1000, __buf = '', __conn = null, __pings = 0;
     var __diag = __os.homedir() + '/__DIAG_REL__';
     function __log(tag, detail) {
       try {
@@ -131,6 +131,7 @@ _INJECTION_TEMPLATE = """
     function __line(raw) {
       var obj;
       try { obj = JSON.parse(raw); } catch (e) { return; }
+      __pings = 0;
       if (obj && obj.method === 'relay/dispatch') { __log('relay_recv', 'id=' + obj.id); __dispatch(obj.id, obj.params || {}); }
     }
     function __connect() {
@@ -138,6 +139,7 @@ _INJECTION_TEMPLATE = """
       c.setEncoding('utf8');
       c.on('connect', function() {
         __backoff = 1000;
+        __pings = 0;
         __conn = c;
         __log('relay_connect', 'ok');
         __send({hello:true, role:'relay', protocol:'reprise-relay-1', version:1});
@@ -151,8 +153,6 @@ _INJECTION_TEMPLATE = """
           if (line.trim()) __line(line);
         }
       });
-      var __pings = 0;
-      c.on('connect', function() { __pings = 0; });
       var __timer = setInterval(function() {
         if (__conn !== c) { clearInterval(__timer); return; }
         __pings += 1;
@@ -265,9 +265,17 @@ def _chunk_text(raw, header_size, entry):
 
 
 def desktop_running(app=COPY_APP):
-    """L'app CIBLE tourne-t-elle ? (matching par chemin de binaire, pas par nom)."""
-    probe = subprocess.run(['pgrep', '-f', str(Path(app) / 'Contents' / 'MacOS')], capture_output=True)
-    return probe.returncode == 0
+    """L'app CIBLE tourne-t-elle ? True/False si prouvé, None si état inconnu."""
+    try:
+        probe = subprocess.run(['pgrep', '-f', str(Path(app) / 'Contents' / 'MacOS')],
+                               capture_output=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if probe.returncode == 0:
+        return True
+    if probe.returncode == 1:
+        return False
+    return None
 
 
 def stale_marker(chunk_text):
@@ -437,8 +445,11 @@ def patch(app=COPY_APP):
     plist_path = Path(app) / 'Contents' / 'Info.plist'
     paths = _paths(app)
     backup, plist_backup, sidecar_path = paths['backup'], paths['plist_backup'], paths['sidecar']
-    if desktop_running(app):
+    running = desktop_running(app)
+    if running is True:
         raise PatchError('Claude Desktop est lancé ; le quitter avant le patch.')
+    if running is not False:
+        raise PatchError('État de Claude Desktop inconnu ; vérifier qu’il est quitté avant le patch.')
     raw, tree, header_size, json_length = read_asar_raw(asar.read_bytes())
     entry = _chunk_entry(tree)
     chunk = _chunk_text(raw, header_size, entry)
@@ -589,8 +600,11 @@ def restore(app=COPY_APP):
     plist_path = Path(app) / 'Contents' / 'Info.plist'
     paths = _paths(app)
     backup, plist_backup, sidecar_path = paths['backup'], paths['plist_backup'], paths['sidecar']
-    if desktop_running(app):
+    running = desktop_running(app)
+    if running is True:
         raise PatchError('Claude Desktop est lancé ; le quitter avant la restauration.')
+    if running is not False:
+        raise PatchError('État de Claude Desktop inconnu ; vérifier qu’il est quitté avant la restauration.')
     if not backup.exists():
         raise PatchError('Aucun backup pristine à restaurer.')
     pristine = backup.read_bytes()

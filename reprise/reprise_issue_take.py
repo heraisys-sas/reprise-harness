@@ -632,6 +632,14 @@ def take(actor, number, token, workspace, repo=None, store=None, registry_path=N
             store.close()
 
 
+def _remember_takeover(store, actor, key):
+    with store._immediate():
+        store.db.execute(
+            "UPDATE work_ops SET result_json=? WHERE actor=? AND key=? AND state='pending'",
+            (json.dumps({'takeover': True}, sort_keys=True, separators=(',', ':')), actor, key),
+        )
+
+
 def _take(store, actor, harness, token_id, repo, number, workspace, common_dir, base, remote, now,
           path, gh_kwargs):
     now = time.time() if now is None else float(now)
@@ -662,8 +670,15 @@ def _take(store, actor, harness, token_id, repo, number, workspace, common_dir, 
     if decision != 'allow':
         store.finish_op(actor, key, 'failed', {'reason': 'policy'}, now=now)
         raise PolicyRefused()
-    takeover = (previous is not None and previous['actor'] != actor
-                and (previous['state'] in (work.RELEASED, work.HANDOFF) or store.expired(previous, now)))
+    prior_takeover = (
+        recorded['status'] == 'pending'
+        and isinstance(recorded.get('result'), dict)
+        and bool(recorded['result'].get('takeover'))
+    )
+    takeover = prior_takeover or (
+        previous is not None and previous['actor'] != actor
+        and (previous['state'] in (work.RELEASED, work.HANDOFF) or store.expired(previous, now))
+    )
     try:
         row = store.claim(repo, number, actor, harness, token_id=token_id, now=now)
     except work.WorkError:  # IssueTaken : autre acteur a bail valide
@@ -675,6 +690,8 @@ def _take(store, actor, harness, token_id, repo, number, workspace, common_dir, 
         if row.get('worktree'):
             return {'workdir': row['worktree'], 'branch': row['branch'], 'status': STATUS_ALREADY}
         raise work.OperationBusy()
+    if takeover and not prior_takeover:
+        _remember_takeover(store, actor, key)
     try:
         issue = reprise_gh.get_issue(actor, repo, number, **gh_kwargs)
         perimeter = None
@@ -701,6 +718,7 @@ def _take(store, actor, harness, token_id, repo, number, workspace, common_dir, 
                     raise ClaimUnproven(name, missing)
                 raise work.IssueTaken(name if readable else 'un autre agent')
             takeover, stale_from = True, name  # reservation GitHub perimee (> 24 h)
+            _remember_takeover(store, actor, key)
         linked = reprise_gh.linked_branches(actor, repo, issue['node_id'], **gh_kwargs)
         branch = row.get('branch') or choose_branch(harness, number, issue, linked)
         note = None

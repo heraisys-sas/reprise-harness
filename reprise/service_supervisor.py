@@ -158,10 +158,14 @@ def supervise(db=None, now=None, start=True, services=None):
                 entry['last_start_error'] = str(result.get('reason') or result)[:200]
                 entry['backoff_until'] = now + BACKOFF
         report[name] = entry
-    if db is not None:
+    if db is not None and start:
         import scheduler
-        with db:
-            scheduler.put(db, 'service_supervisor', report)
+        import sqlite3
+        try:
+            with db:
+                scheduler.put(db, 'service_supervisor', report)
+        except sqlite3.Error:
+            pass
     return {'enabled': True, 'services': report}
 
 
@@ -178,7 +182,11 @@ def main(argv=None):
     from app_paths import state_directory
     db_path = state_directory(Path(__file__).parent) / 'tasks.sqlite'
     db = sqlite3.connect(db_path) if db_path.is_file() else None
-    result = supervise(db, start=(args.command == 'run'))
+    try:
+        result = supervise(db, start=(args.command == 'run'))
+    finally:
+        if db is not None:
+            db.close()
     print(json.dumps(result, ensure_ascii=False))
     return 0 if result.get('enabled', True) else 1
 

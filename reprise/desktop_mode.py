@@ -58,13 +58,13 @@ def app_running():
     return app_state() == 'running'
 
 
-def socket_state():
+def socket_state(socket_path=DEFAULT_SOCKET):
     """A successful connection proves liveness; only absence/refusal proves stopped."""
     import socket
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     sock.settimeout(1)
     try:
-        sock.connect(str(DEFAULT_SOCKET))
+        sock.connect(str(socket_path))
         return 'running'
     except OSError as error:
         return 'stopped' if error.errno in (errno.ENOENT, errno.ECONNREFUSED) else 'unknown'
@@ -72,8 +72,8 @@ def socket_state():
         sock.close()
 
 
-def server_running():
-    return socket_state() == 'running'
+def server_running(socket_path=DEFAULT_SOCKET):
+    return socket_state(socket_path) == 'running'
 
 
 @contextmanager
@@ -175,9 +175,9 @@ def _daemon_start_impl(socket=None, state=None, project_root=None):
     first; submissions are delivered whenever Desktop is available.
     """
     state = state or str(DEFAULT_STATE)
-    if server_running():
-        return {'ok': True, 'started': False, 'reason': 'Daemon Quick Apply déjà actif.'}
     socket = socket or str(DEFAULT_SOCKET)
+    if server_running(socket):
+        return {'ok': True, 'started': False, 'reason': 'Daemon Quick Apply déjà actif.'}
     Path(state).mkdir(parents=True, exist_ok=True, mode=0o700)
     if project_root is None:
         try:
@@ -194,9 +194,8 @@ def _daemon_start_impl(socket=None, state=None, project_root=None):
                                  '--state', str(state)] + (['--project-root', str(project_root)] if project_root else []),
                                 stdout=log, stderr=log, stdin=subprocess.DEVNULL,
                                 start_new_session=True)
-        except BaseException:
+        finally:
             log.close()
-            raise
         _pid_file(state).write_text(str(proc.pid))
         # Write shutdown token (plain hex, verified by SHA-256 in _shutdown)
         shutdown_token = secrets.token_hex(32)
@@ -211,7 +210,7 @@ def _daemon_start_impl(socket=None, state=None, project_root=None):
         tmp.rename(token_path)
         import time
         time.sleep(1.0)  # let a fast failure (e.g. orphan socket) surface
-        if server_running():
+        if server_running(socket):
             return {'ok': True, 'started': True, 'daemon': DAEMON_NAME, 'pid': proc.pid,
                     'needs_app': not app_running(),
                     'reason': 'Daemon Quick Apply démarré. Admission disponible ; émission native non raccordée.'}

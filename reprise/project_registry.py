@@ -88,17 +88,31 @@ class ProjectRegistry:
     worktree. Reassigning an occupied harness slot is deliberately refused.
     """
 
-    def __init__(self, state_directory):
+    def __init__(self, state_directory, read_only=False):
         state = Path(state_directory).expanduser()
         if state.is_symlink():
             raise ValueError('State directory must not be a symlink')
+        self.path = state / 'projects.sqlite'
+        if self.path.is_symlink():
+            raise ValueError('Registry database must not be a symlink')
+        if read_only:
+            if not state.is_dir():
+                raise ValueError('State path must be a directory')
+            if not self.path.is_file():
+                raise FileNotFoundError(str(self.path))
+            self.db = sqlite3.connect(self.path.resolve().as_uri() + '?mode=ro', uri=True, timeout=5)
+            try:
+                self.db.row_factory = sqlite3.Row
+                self.db.execute('PRAGMA query_only = ON')
+                self.db.execute('PRAGMA busy_timeout=5000')
+            except BaseException:
+                self.db.close()
+                raise
+            return
         state.mkdir(parents=True, exist_ok=True, mode=0o700)
         if not state.is_dir():
             raise ValueError('State path must be a directory')
         state.chmod(0o700)
-        self.path = state / 'projects.sqlite'
-        if self.path.is_symlink():
-            raise ValueError('Registry database must not be a symlink')
         # Create/open the database with a restrictive umask even on systems
         # whose default umask permits group or other access.
         prior_umask = os.umask(0o177)
@@ -106,58 +120,62 @@ class ProjectRegistry:
             self.db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
         finally:
             os.umask(prior_umask)
-        self.path.chmod(0o600)
-        self.db.row_factory = sqlite3.Row
-        self.db.execute('PRAGMA foreign_keys=ON')
-        self.db.execute('PRAGMA busy_timeout=5000')
-        self.db.executescript('''
-            CREATE TABLE IF NOT EXISTS projects (
-                id TEXT PRIMARY KEY,
-                name TEXT NOT NULL CHECK(length(trim(name)) BETWEEN 1 AND 200),
-                name_key TEXT NOT NULL,
-                root_path TEXT NOT NULL,
-                source_repository TEXT NOT NULL,
-                source_common_dir TEXT NOT NULL,
-                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-            );
-            CREATE TABLE IF NOT EXISTS project_paths (
-                canonical_path TEXT PRIMARY KEY,
-                project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-                kind TEXT NOT NULL CHECK(kind IN ('root','source','workspace'))
-            );
-            CREATE TABLE IF NOT EXISTS project_workspaces (
-                project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-                harness TEXT NOT NULL COLLATE NOCASE
-                    CHECK(length(trim(harness)) BETWEEN 1 AND 80),
-                path TEXT NOT NULL UNIQUE,
-                common_dir TEXT NOT NULL,
-                PRIMARY KEY(project_id, harness)
-            );
-        ''')
-        # SQLite NOCASE folds ASCII only. Keep a Python Unicode casefold key,
-        # and migrate prototype databases transactionally without dropping rows.
-        self.db.execute('BEGIN IMMEDIATE')
         try:
-            columns = {row['name'] for row in self.db.execute('PRAGMA table_info(projects)')}
-            if 'name_key' not in columns:
-                self.db.execute('ALTER TABLE projects ADD COLUMN name_key TEXT')
-                rows = self.db.execute('SELECT id,name FROM projects ORDER BY id').fetchall()
-                keys = {}
-                for row in rows:
-                    key = self._name_key(row['name'])
-                    if key in keys:
-                        raise ValueError('Existing project names collide under Unicode casefold; rename one before migration')
-                    keys[key] = row['id']
-                    self.db.execute('UPDATE projects SET name_key=? WHERE id=?', (key, row['id']))
-            self.db.execute('CREATE UNIQUE INDEX IF NOT EXISTS project_name_key_unique ON projects(name_key)')
-            # #327 : commande de vérification déclarée (JSON argv), NULL tant
-            # qu'elle n'est pas déclarée ; ajout de colonne sans perte de ligne.
-            columns = {row['name'] for row in self.db.execute('PRAGMA table_info(projects)')}
-            if 'verify_command' not in columns:
-                self.db.execute('ALTER TABLE projects ADD COLUMN verify_command TEXT')
-            self.db.commit()
+            self.path.chmod(0o600)
+            self.db.row_factory = sqlite3.Row
+            self.db.execute('PRAGMA foreign_keys=ON')
+            self.db.execute('PRAGMA busy_timeout=5000')
+            self.db.executescript('''
+                CREATE TABLE IF NOT EXISTS projects (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL CHECK(length(trim(name)) BETWEEN 1 AND 200),
+                    name_key TEXT NOT NULL,
+                    root_path TEXT NOT NULL,
+                    source_repository TEXT NOT NULL,
+                    source_common_dir TEXT NOT NULL,
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                CREATE TABLE IF NOT EXISTS project_paths (
+                    canonical_path TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                    kind TEXT NOT NULL CHECK(kind IN ('root','source','workspace'))
+                );
+                CREATE TABLE IF NOT EXISTS project_workspaces (
+                    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                    harness TEXT NOT NULL COLLATE NOCASE
+                        CHECK(length(trim(harness)) BETWEEN 1 AND 80),
+                    path TEXT NOT NULL UNIQUE,
+                    common_dir TEXT NOT NULL,
+                    PRIMARY KEY(project_id, harness)
+                );
+            ''')
+            # SQLite NOCASE folds ASCII only. Keep a Python Unicode casefold key,
+            # and migrate prototype databases transactionally without dropping rows.
+            self.db.execute('BEGIN IMMEDIATE')
+            try:
+                columns = {row['name'] for row in self.db.execute('PRAGMA table_info(projects)')}
+                if 'name_key' not in columns:
+                    self.db.execute('ALTER TABLE projects ADD COLUMN name_key TEXT')
+                    rows = self.db.execute('SELECT id,name FROM projects ORDER BY id').fetchall()
+                    keys = {}
+                    for row in rows:
+                        key = self._name_key(row['name'])
+                        if key in keys:
+                            raise ValueError('Existing project names collide under Unicode casefold; rename one before migration')
+                        keys[key] = row['id']
+                        self.db.execute('UPDATE projects SET name_key=? WHERE id=?', (key, row['id']))
+                self.db.execute('CREATE UNIQUE INDEX IF NOT EXISTS project_name_key_unique ON projects(name_key)')
+                # #327 : commande de vérification déclarée (JSON argv), NULL tant
+                # qu'elle n'est pas déclarée ; ajout de colonne sans perte de ligne.
+                columns = {row['name'] for row in self.db.execute('PRAGMA table_info(projects)')}
+                if 'verify_command' not in columns:
+                    self.db.execute('ALTER TABLE projects ADD COLUMN verify_command TEXT')
+                self.db.commit()
+            except BaseException:
+                self.db.rollback()
+                raise
         except BaseException:
-            self.db.rollback()
+            self.db.close()
             raise
 
     def close(self):

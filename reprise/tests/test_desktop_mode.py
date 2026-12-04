@@ -365,3 +365,43 @@ class QuickApplyShutdownTests(unittest.TestCase):
         with patch.object(dm, 'daemon_stop', return_value=result) as stop:
             self.assertEqual(dm.stop(), result)
         stop.assert_called_once_with()
+
+    def test_daemon_start_propagates_custom_socket_and_closes_log(self):
+        custom_sock = self.state / 'custom-quick.sock'
+        seen_sockets = []
+        opened_logs = []
+
+        class RecordingFile:
+            def __init__(self):
+                self.closed = False
+
+            def close(self):
+                self.closed = True
+
+        real_open = open
+
+        def fake_open(path, *args, **kwargs):
+            if str(path).endswith('.log'):
+                handle = RecordingFile()
+                opened_logs.append(handle)
+                return handle
+            return real_open(path, *args, **kwargs)
+
+        def fake_server_running(socket_path=dm.DEFAULT_SOCKET):
+            seen_sockets.append(Path(socket_path))
+            return len(seen_sockets) > 1
+
+        with patch('builtins.open', side_effect=fake_open), \
+                patch.object(dm, 'server_running', side_effect=fake_server_running), \
+                patch('claude_integration.inspect', return_value={'managed': True, 'project': str(self.state)}), \
+                patch.object(dm, 'app_state', return_value='running'), \
+                patch('subprocess.Popen') as popen, \
+                patch('time.sleep'):
+            popen.return_value.pid = 12345
+            result = dm.start(socket=str(custom_sock), state=str(self.state))
+        self.assertTrue(result['ok'])
+        self.assertTrue(result['started'])
+        self.assertGreaterEqual(len(seen_sockets), 2)
+        self.assertTrue(all(s == custom_sock for s in seen_sockets))
+        self.assertEqual(len(opened_logs), 1)
+        self.assertTrue(opened_logs[0].closed)

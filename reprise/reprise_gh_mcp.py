@@ -334,12 +334,13 @@ class GhServer(object):
     def _confine_comment(self, repo, number):
         if not self.confined:
             return
+        confined_repo = self._confined_repo()
         store = reprise_issue_work.WorkStore(self._work_path)
         try:
-            row = reprise_issue_save.active_issue(store, self.actor, self._confined_repo())
+            row = reprise_issue_save.active_issue(store, self.actor, confined_repo)
         finally:
             store.close()
-        if not isinstance(repo, str) or repo.lower() != self._confined_repo() or number != row['number']:
+        if not isinstance(repo, str) or repo.lower() != confined_repo or number != row['number']:
             raise ToolRefused('Commentaire limité à l’issue prise (#%d).' % row['number'])
 
     def _write_kwargs(self):

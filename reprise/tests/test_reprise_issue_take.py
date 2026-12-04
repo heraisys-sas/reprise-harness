@@ -270,6 +270,27 @@ class TakeTest(TakeBase):
         self.assertEqual((result['status'], result['branch']), ('taken', 'codex/299-suite'))
         self.assertNotIn('agent:codex', fake.labels)
 
+    def test_rejeu_claim_pending_conserve_takeover_apres_echec_github(self):
+        old = reprise_gh.claim_marker('codex', 'codex/299-x', now=time.time() - 25 * 3600)
+        fake = LinkedFake(self.bare, labels=['agent:codex', 'work:active'], comments=[old])
+        real_claim = reprise_gh.claim_issue
+        seen_takeovers = []
+
+        def claim_once_fails(*args, **kwargs):
+            seen_takeovers.append(kwargs.get('takeover'))
+            if len(seen_takeovers) == 1:
+                raise reprise_gh.GhError('502 Bad Gateway')
+            return real_claim(*args, **kwargs)
+
+        with mock.patch.object(reprise_gh, 'claim_issue', side_effect=claim_once_fails):
+            with self.assertRaises(take_mod.GitHubFailed):
+                self.take(fake)
+            self.assertEqual(self.store.issue(REPO, N)['state'], work.CLAIM_PENDING)
+            result = self.take(fake)
+        self.assertEqual(result['status'], 'taken')
+        self.assertEqual(seen_takeovers, [True, True])
+        self.assertNotIn('agent:codex', fake.labels)
+
     def test_crash_apres_claim_github_puis_rappel(self):
         fake = LinkedFake(self.bare)
         with mock.patch.object(take_mod, 'prepare_worktree', side_effect=Crash()):

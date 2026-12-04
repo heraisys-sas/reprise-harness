@@ -363,6 +363,38 @@ class GhMcpTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             reprise_gh_mcp.GhServer('')
 
+    def test_confine_comment_accepte_casse_mixte_entre_work_store_et_repo(self):
+        import reprise_issue_work as work
+
+        actor = 'claude-code-worker'
+        secret, _ = self.issue(actor, name='jeton-casse')
+        work_path = os.path.join(self.dir, 'gh-work.sqlite')
+        store = work.WorkStore(work_path)
+        try:
+            store.claim('Owner/Repo', 42, actor, 'claude')
+            store.advance('Owner/Repo', 42, actor, work.TAKEN, branch='claude/42-demo', worktree=self.dir)
+        finally:
+            store.close()
+        server = reprise_gh_mcp.GhServer(
+            actor, allow_write=True, policy_path=self.policy, audit_path=self.audit,
+            token_provider=self.provider, token=secret, registry_path=self.registry,
+            workspace=self.dir, repo='Owner/Repo', work_path=work_path)
+        self.assertTrue(server.confined)
+        calls = []
+
+        def fake_urlopen(req, timeout):
+            calls.append(req.full_url)
+            return _FakeResponse({'html_url': 'https://github.com/Owner/Repo/issues/42#c'}, status=201)
+
+        with mock.patch.object(reprise_gh.urllib.request, 'urlopen', fake_urlopen):
+            _, ok_replies = self.run_frames(
+                server, _call(1, 'reprise_gh_comment', {'repo': 'owner/repo', 'number': 42, 'body': 'ok'}))
+            _, other_replies = self.run_frames(
+                server, _call(2, 'reprise_gh_comment', {'repo': 'owner/repo', 'number': 43, 'body': 'ko'}))
+        self.assertFalse(ok_replies[0]['result']['isError'], ok_replies[0])
+        self.assertTrue(other_replies[0]['result']['isError'])
+        self.assertEqual(len(calls), 1)
+
 
 if __name__ == '__main__':
     unittest.main()

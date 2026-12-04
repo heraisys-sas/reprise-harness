@@ -471,8 +471,8 @@ def check_index(worktree, known, expected, secrets=(), warnings=None):
 
 def active_issue(store, actor, repo):
     rows = store.db.execute(
-        'SELECT %s FROM work_issues WHERE actor=? AND repo=? AND state IN (?, ?) ORDER BY number'
-        % ', '.join(work._ISSUE_COLUMNS), (actor, repo, work.TAKEN, work.SAVE_PENDING)).fetchall()
+        'SELECT %s FROM work_issues WHERE actor=? AND LOWER(repo)=? AND state IN (?, ?) ORDER BY number'
+        % ', '.join(work._ISSUE_COLUMNS), (actor, repo.lower(), work.TAKEN, work.SAVE_PENDING)).fetchall()
     if not rows:
         raise NoIssueTaken()
     if len(rows) > 1:
@@ -548,12 +548,13 @@ def _require_verify_before_save(store, actor, idempotency_key, workspace, row, v
 def _save(store, actor, harness, token_id, repo, row, workspace, message, idempotency_key, remote,
           perimeter, now, path, gh_kwargs):
     number = row['number']
+    store_repo = row['repo']
     if idempotency_key is None:
         key = '%s:auto:%s' % (OP, uuid.uuid4().hex)
     else:
         key = '%s:%s' % (OP, hashlib.sha256(idempotency_key.encode('utf-8')).hexdigest())
     recorded = store.begin_op(actor, key, OP, {'repo': repo, 'number': number, 'message': message},
-                              repo, number, now=now)
+                              store_repo, number, now=now)
     if recorded['status'] == 'succeeded':
         _audit(gh_kwargs, actor, path, 'ok', save='replay', commit=(recorded['result'] or {}).get('commit'))
         return recorded['result']
@@ -562,22 +563,22 @@ def _save(store, actor, harness, token_id, repo, row, workspace, message, idempo
     auth = None
     try:
         if row['state'] == work.TAKEN:
-            row = store.advance(repo, number, actor, work.SAVE_PENDING, now=now)
+            row = store.advance(store_repo, number, actor, work.SAVE_PENDING, now=now)
         worktree = _check_worktree(workspace, row)
         auth = _GitAuth(remote_url(worktree, remote), gh_kwargs.get('token_provider'))
         result, head = _commit_and_push(worktree, row, message, actor, harness, token_id, repo, remote, perimeter,
                                   auth, gh_kwargs)
     except work.WorkError as exc:
-        _abort(store, actor, key, repo, number, now, exc)
+        _abort(store, actor, key, store_repo, number, now, exc)
         raise
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as exc:
         _audit(gh_kwargs, actor, path, 'error', error=_detail(exc), step='git')
-        _abort(store, actor, key, repo, number, now, SaveGitFailed())
+        _abort(store, actor, key, store_repo, number, now, SaveGitFailed())
         raise SaveGitFailed() from None
     finally:
         if auth is not None:
             auth.close()
-    store.advance(repo, number, actor, work.TAKEN, now=now, head_sha=head)
+    store.advance(store_repo, number, actor, work.TAKEN, now=now, head_sha=head)
     store.finish_op(actor, key, 'succeeded', result, now=now)
     _audit(gh_kwargs, actor, path, 'ok', save=result['status'], commit=result['commit'],
            pushed=result['pushed'], files=len(result['files']), auth_transport=auth.mode)
