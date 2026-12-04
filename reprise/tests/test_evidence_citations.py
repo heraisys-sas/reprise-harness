@@ -96,6 +96,23 @@ class TestEvidenceCitations(unittest.TestCase):
             self.assertTrue(resultat["ok"])
             self.assertEqual(resultat["reasons"], [])
 
+    def test_symlink_escaping_base_dir_is_refused(self):
+        with tempfile.TemporaryDirectory() as outer, tempfile.TemporaryDirectory() as dossier:
+            cible = os.path.join(outer, "secret.txt")
+            with open(cible, "w", encoding="utf-8") as f:
+                f.write("secret\n")
+            lien = os.path.join(dossier, "escape.txt")
+            os.symlink(cible, lien)
+            res = verify_citation("escape.txt", "1", "secret", dossier)
+            self.assertFalse(res["ok"])
+            self.assertEqual(res["reasons"], ["chemin_refuse"])
+
+            dangling = os.path.join(dossier, "dangling.txt")
+            os.symlink(os.path.join(outer, "absent.txt"), dangling)
+            res_dangling = verify_citation("dangling.txt", "1", "secret", dossier)
+            self.assertFalse(res_dangling["ok"])
+            self.assertEqual(res_dangling["reasons"], ["chemin_refuse"])
+
 
 if __name__ == "__main__":
     unittest.main()

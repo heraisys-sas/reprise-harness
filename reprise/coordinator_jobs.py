@@ -439,7 +439,7 @@ class Jobs:
         request_key = _request_key(project, operation, fingerprint)
         with self._store(write=True) as data:
             for item in data['jobs']:
-                if item['project_id'] == project and item['operation_id'] == operation:
+                if item['project_id'] == project and item.get('operation_id') == operation:
                     if item['fingerprint'] != fingerprint:
                         raise ValueError('Operation ID bound to different draft')
                     return self._public(item)
@@ -460,7 +460,7 @@ class Jobs:
         fingerprint = _fingerprint(proposal, None)
         with self._store(write=True) as data:
             for row in data['jobs']:
-                if row['project_id'] == project and row['operation_id'] == operation:
+                if row['project_id'] == project and row.get('operation_id') == operation:
                     if row['status'] != 'preparation' or row['fingerprint'] != fingerprint:
                         raise ValueError('Operation ID bound to another preparation')
                     return self._public(row)

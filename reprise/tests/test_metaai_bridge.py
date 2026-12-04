@@ -287,6 +287,54 @@ class MetaaiBridgeTests(RequestCalls, unittest.TestCase):
         self.assertIn('répertoire pont', payload['reason'])
         self.assertEqual(store.list_tasks(), [])
 
+    def test_wait_result_large_metaai_reply_stays_within_transport_limit_and_pages_via_requests(self):
+        import expert_mcp
+        self.wire(self.values())
+        result = self.call('reprise_delegate', {'question': 'Grande revue', 'kind': 'review', 'backend': 'metaai'})
+        task_id = result['task_id']
+        big_text = 'A' * 9000
+        self.bridge.metaai_tasks.record_result(
+            task_id,
+            {'task_id': task_id, 'reponse': big_text, 'confiance': 1},
+            'task_id: ' + task_id,
+            source='metaai',
+        )
+        waited = self.call('wait_result', {'request_key': result['request_key'], 'wait_seconds': 5})
+        self.assertEqual(waited['status'], 'finished')
+        self.assertEqual(waited['return_mode_effective'], 'receipt')
+        self.assertEqual(waited['next_action'], 'reprise_requests')
+        self.assertNotIn('result', waited)
+        content = expert_mcp.wait_content(waited, 'req-1')
+        self.assertLessEqual(len(json.dumps({'jsonrpc': '2.0', 'id': 'req-1', 'result': content})),
+                             expert_mcp.TRANSPORT_LIMIT)
+
+        receipt = self.call('reprise_requests', {'request_key': result['request_key'], 'view': 'receipt'})
+        self.assertEqual(receipt['source'], 'metaai_tasks')
+        self.assertEqual(receipt['result_sha256'], waited['result_sha256'])
+        page1 = self.call('reprise_requests', {'request_key': result['request_key'], 'view': 'page',
+                                               'offset': 0, 'max_chars': 5000})
+        self.assertTrue(page1['has_more'])
+        page2 = self.call('reprise_requests', {'request_key': result['request_key'], 'view': 'page',
+                                               'offset': page1['next_offset'], 'max_chars': 5000,
+                                               'result_sha256': waited['result_sha256']})
+        self.assertFalse(page2['has_more'])
+        full = self.call('reprise_requests', {'request_key': result['request_key'], 'view': 'full'})
+        self.assertEqual(full['response'], big_text)
+
+    def test_wait_result_failed_metaai_task_is_not_finished(self):
+        self.wire(self.values())
+        result = self.call('reprise_delegate', {'question': 'Q', 'kind': 'expertise', 'backend': 'metaai'})
+        task_id = result['task_id']
+        self.bridge.metaai_tasks._conn.execute(
+            "UPDATE tasks SET status='failed', result=? WHERE id=?",
+            (json.dumps({'error': 'parse_failed'}), task_id),
+        )
+        self.bridge.metaai_tasks._conn.commit()
+        waited = self.call('wait_result', {'request_key': result['request_key'], 'wait_seconds': 5})
+        self.assertEqual(waited['status'], 'failed')
+        self.assertFalse(waited['completed'])
+        self.assertEqual(waited['task_status'], 'failed')
+
 
 if __name__ == '__main__':
     unittest.main()

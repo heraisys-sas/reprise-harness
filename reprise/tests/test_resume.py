@@ -655,5 +655,19 @@ class AutomaticSchedulerTests(unittest.TestCase):
             data = json.loads(result.stdout)
             self.assertTrue(data['claude_desktop_auto_enabled'])
 
+    def test_task_archive_restore_rejects_oversized_decompressed_manifest(self):
+        import task_archive
+        import zipfile
+        with tempfile.TemporaryDirectory() as folder:
+            zpath = Path(folder) / 'bomb.zip'
+            with zipfile.ZipFile(zpath, 'w', zipfile.ZIP_DEFLATED) as archive:
+                archive.writestr('manifest.json', b'{}')
+            db = sqlite3.connect(':memory:')
+            self.addCleanup(db.close)
+            bomb_stream = io.BytesIO(b'{"version":2,"tasks":[' + b' ' * 10_000_050 + b']}')
+            with patch.object(zipfile.ZipFile, 'open', return_value=bomb_stream):
+                with self.assertRaisesRegex(ValueError, 'Sauvegarde trop volumineuse'):
+                    task_archive.restore(db, str(zpath))
+
 if __name__ == '__main__':
     unittest.main()

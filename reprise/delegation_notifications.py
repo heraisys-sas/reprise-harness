@@ -138,12 +138,14 @@ class Queue:
             raise ValueError('Persist a nonempty consumer_id')
         if not isinstance(event_ids, list) or not event_ids or len(event_ids) > MAX_BATCH:
             raise ValueError('Persist a bounded list of event_ids')
-        stamp = float(self.now())
         for event_id in event_ids:
             if not isinstance(event_id, str) or not event_id.strip():
                 raise ValueError('Persist nonempty event_ids')
-            self.db.execute('INSERT OR IGNORE INTO notification_acks(event_id, consumer_id, acknowledged_at) VALUES (?,?,?)',
-                            (event_id, consumer_id, stamp))
+        stamp = float(self.now())
+        with self.db:
+            for event_id in event_ids:
+                self.db.execute('INSERT OR IGNORE INTO notification_acks(event_id, consumer_id, acknowledged_at) VALUES (?,?,?)',
+                                (event_id, consumer_id, stamp))
         return {'status': 'acknowledged', 'event_ids': list(event_ids)}
 
 

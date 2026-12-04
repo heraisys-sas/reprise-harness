@@ -1169,8 +1169,7 @@ class Bridge:
                 self.db.execute('UPDATE expert_active_turns SET heartbeat_at=? WHERE backend=? AND slot=?',
                                 (now, backend, row[0]))
                 self.db.commit()
-                key = args.get('request_key')
-                return (backend, row[0], key if row[1] == key else None)
+                return (backend, row[0], None)
         # La capacité vient du manifeste ; un backend non déclaré a un seul slot.
         entry = self.experts.get(backend)
         capacity = entry['capacity'] if entry else 1
@@ -1478,10 +1477,10 @@ class Bridge:
             baseline = patch_check.head(self.root)  # #303 : baseline d'admission des patchs rendus
             try:
                 result = self._call(name, clean, on_turn=attach)
+                self._record_observed_refusal(clean.get('backend'), result)
+                result = self.attempt_substitution(name, clean, mode, attach, result, key)
             finally:
                 self.requests.release(key, self.owner)
-            self._record_observed_refusal(clean.get('backend'), result)
-            result = self.attempt_substitution(name, clean, mode, attach, result, key)
             try:
                 changed = before_evidence != file_evidence(self.root, args.get('paths'), args.get('filePaths'))
             except (ValueError, OSError):
@@ -1594,11 +1593,25 @@ class Bridge:
                     result = json.loads(task['result']) if task.get('result') else {}
                 except ValueError:
                     result = {'raw': task.get('result')}
-                digest = hashlib.sha256(json.dumps(result, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-                return self._with_patch_check(
-                    wait_status(key, 'finished', backend='metaai', state='recorded',
+                text = json.dumps(result, sort_keys=True, separators=(',', ':'), ensure_ascii=False)
+                digest = hashlib.sha256(text.encode('utf-8')).hexdigest()
+                task_status = task['status']
+                out_status = 'finished' if task_status == 'answered' else 'failed'
+                out_state = 'recorded' if task_status == 'answered' else 'failed'
+                payload = self._with_patch_check(
+                    wait_status(key, out_status, backend='metaai', state=out_state,
                                 result_sha256=digest, task_id=task_id,
-                                task_status=task['status'], result=result), result, baseline)
+                                task_status=task_status, result=result),
+                    result, baseline)
+                envelope = {'jsonrpc': '2.0', 'id': 'x' * 254, 'result': tool_content(payload)}
+                if len(json.dumps(envelope, ensure_ascii=False)) <= TRANSPORT_LIMIT:
+                    return payload
+                return wait_status(
+                    key, out_status, backend='metaai', state=out_state,
+                    result_sha256=digest, task_id=task_id, task_status=task_status,
+                    total_length=len(text), next_action='reprise_requests',
+                    return_mode_effective='receipt',
+                    reason='Result exceeds transport limit; read with reprise_requests view=page or view=full.')
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return wait_status(key, 'timeout', backend='metaai', state='pending',
@@ -1619,6 +1632,34 @@ class Bridge:
             if reader is not None:
                 reader.close()
 
+    def _metaai_snapshot(self, key, previous):
+        task_id = previous.get('task_id')
+        if not isinstance(task_id, str) or not task_id:
+            return None
+        if self.metaai_tasks is None and not self._retry_task_store('metaai'):
+            return None
+        try:
+            task = self.metaai_tasks.get(task_id)
+        except sqlite3.Error:
+            return None
+        if task is None or task.get('status') not in ('answered', 'failed'):
+            return None
+        try:
+            result_obj = json.loads(task['result']) if task.get('result') else {}
+        except ValueError:
+            result_obj = {'raw': task.get('result')}
+        answered = task['status'] == 'answered'
+        return {
+            'status': 'finished' if answered else 'failed',
+            'request_key': key,
+            'state': 'recorded' if answered else 'failed',
+            'next_action': 'collect',
+            'completed': True,
+            'task_id': task_id,
+            'task_status': task['status'],
+            'result': result_obj,
+        }
+
     def _lookup_requests(self, args):
         view = validate_lookup(args)
         key = args.get('request_key')
@@ -1627,24 +1668,36 @@ class Bridge:
         historic = self.requests.lookup({'request_key': key})
         previous = historic.get('result') or {}
         backend = previous.get('backend')
-        if backend not in ('claude-desktop', 'chatgpt') or not previous.get('admission_only'):
+        if backend not in ('claude-desktop', 'chatgpt', 'metaai') or not previous.get('admission_only'):
             return self.requests.lookup(args)
-        snapshot = self._task_snapshot(key, backend)
-        if snapshot is None or not snapshot['completed']:
-            return self.requests.lookup(args)
-        if args.get('acknowledge', False):
-            raise ValueError('Acknowledge the result with get_result on its connector')
+        if backend == 'metaai':
+            snapshot = self._metaai_snapshot(key, previous)
+            if snapshot is None:
+                return self.requests.lookup(args)
+            result_obj = snapshot['result']
+            response = result_obj.get('reponse') if isinstance(result_obj, dict) else None
+            patch_source = response if isinstance(response, str) else result_obj
+            source = 'metaai_tasks'
+        else:
+            snapshot = self._task_snapshot(key, backend)
+            if snapshot is None or not snapshot['completed']:
+                return self.requests.lookup(args)
+            if args.get('acknowledge', False):
+                raise ValueError('Acknowledge the result with get_result on its connector')
+            response = snapshot['result'].get('answer')
+            patch_source = response
+            source = 'desktop_tasks' if backend == 'claude-desktop' else 'chatgpt_tasks'
         manifest, text = receipt_view(snapshot)
         provenance, _ = receipt_view(historic)
-        source = 'desktop_tasks' if backend == 'claude-desktop' else 'chatgpt_tasks'
         extra = {'backend': backend, 'source': source,
                  'delegation_receipt': provenance, 'completed': True,
                  'next_action': 'get_result'}
+        if backend == 'metaai':
+            extra.update(task_id=snapshot['task_id'], task_status=snapshot['task_status'])
         if view in ('full', 'receipt'):
-            extra = self._with_patch_check(extra, snapshot['result'].get('answer'), previous.get('patch_baseline'))
+            extra = self._with_patch_check(extra, patch_source, previous.get('patch_baseline'))
         if view == 'full':
-            return dict(snapshot, **extra, response=snapshot['result']['answer'],
-                        delegation_admission=historic)
+            return dict(snapshot, **extra, response=response, delegation_admission=historic)
         manifest.update(extra)
         if view == 'receipt':
             return manifest

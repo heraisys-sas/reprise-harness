@@ -451,11 +451,11 @@ def route_metrics(db, channel):
         values = []
         divergent = False
         for model, by_source in per_model.items():
-            corroborated = [v for v in by_source.values() if v]
-            if len(by_source) >= 2 and corroborated:
-                spread = ((max(corroborated) - min(corroborated))
-                          / min(abs(v) for v in corroborated))
-                if spread > 0.5:
+            corroborated = [v for v in by_source.values() if v is not None]
+            if len(by_source) >= 2 and len(corroborated) >= 2:
+                spread = max(corroborated) - min(corroborated)
+                floor = min(abs(v) for v in corroborated)
+                if (floor == 0 and spread > 0) or (floor > 0 and spread / floor > 0.5):
                     divergent = True
                     break
         if divergent:

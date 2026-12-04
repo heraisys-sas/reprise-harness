@@ -247,6 +247,21 @@ class ClockBehaviorTests(unittest.TestCase):
         created_at, = db.execute('SELECT created_at FROM notification_events').fetchone()
         self.assertEqual(created_at, 2000.0)
 
+    def test_ack_validates_all_ids_before_sql_and_never_leaves_open_transaction(self):
+        clock = FakeClock(2000.0)
+        db = sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        store = Store(db, 'project', now=clock.now)
+        queue = Queue(db, 'project', now=clock.now)
+        store.begin('key', {'question': 'A'})
+        store.finish('key', {'status': 'finished', 'phase': 'finished'})
+        event_id, = db.execute('SELECT event_id FROM notification_events').fetchone()
+        with self.assertRaises(ValueError):
+            queue.ack('consumer-1', [event_id, ''])
+        self.assertFalse(db.in_transaction)
+        self.assertEqual(db.execute('SELECT COUNT(*) FROM notification_acks').fetchone()[0], 0)
+        self.assertEqual(len(queue.read('consumer-1')), 1)
+
 
 if __name__ == '__main__':
     unittest.main()
