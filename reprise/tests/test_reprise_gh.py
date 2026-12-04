@@ -414,3 +414,122 @@ class RepriseCliDispatchTest(unittest.TestCase):
         for argv in (['gh', '--actor', 'claude', 'api', 'GET', '/x'], ['gh', '--actor=claude', 'api', 'GET', '/x']):
             _, main_mock = self.dispatch(argv)
             main_mock.assert_called_once_with(argv[1:])
+
+
+class SecurityHardeningBloc3Tests(unittest.TestCase):
+    """Non-régression des durcissements bloc 3 sur reprise_gh (#270)."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__('shutil').rmtree(self.dir, ignore_errors=True))
+        self.policy = os.path.join(self.dir, 'gh-policy.json')
+        self.audit = os.path.join(self.dir, 'gh-audit.jsonl')
+        reprise_gh.save_policy(reprise_gh.default_policy(), self.policy)
+
+    def test_write_traversal_and_double_slash_rejected_for_api_raw_before_merge_checks(self):
+        provider = mock.Mock(return_value='SECRET')
+        for method, path in (
+            ('POST', '//graphql'),
+            ('POST', '/repos/o/r/./pulls/5/merge'),
+            ('PUT', '/repos/o/r/x/../pulls/5/merge'),
+            ('POST', '/repos/o/r//issues'),
+        ):
+            with self.subTest(method=method, path=path), \
+                    mock.patch.object(reprise_gh.urllib.request, 'urlopen') as fake:
+                with self.assertRaisesRegex(reprise_gh.GhError, 'encode ou relatif'):
+                    reprise_gh.request(
+                        'operator', method, path, {}, auth='tty',
+                        token_provider=provider, policy_path=self.policy, audit_path=self.audit,
+                    )
+                fake.assert_not_called()
+            line = json.loads(_lines(self.audit)[-1])
+            self.assertEqual(line['reason'], 'encoded_path')
+        provider.assert_not_called()
+
+    def test_response_read_http_exception_and_oserror_audited_as_status_0(self):
+        import http.client
+
+        class BrokenResp:
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+            def read(self):
+                raise http.client.IncompleteRead(b'partial', 10)
+
+        for err_factory in (
+            lambda req, timeout: BrokenResp(),
+            lambda req, timeout: (_ for _ in ()).throw(OSError('reset by peer')),
+        ):
+            with self.subTest(err_factory=err_factory), \
+                    mock.patch.object(reprise_gh.urllib.request, 'urlopen', err_factory):
+                with self.assertRaisesRegex(reprise_gh.GhError, 'Reseau indisponible'):
+                    reprise_gh.request(
+                        'metaai', 'GET', '/repos/o/r/issues/1',
+                        token_provider=lambda: 'SECRET',
+                        policy_path=self.policy, audit_path=self.audit,
+                    )
+            line = json.loads(_lines(self.audit)[-1])
+            self.assertEqual(line['status'], 0)
+
+    def test_save_policy_handles_relative_filename_without_dirname(self):
+        old_cwd = os.getcwd()
+        os.chdir(self.dir)
+        try:
+            reprise_gh.save_policy(reprise_gh.default_policy(), 'rel-policy.json')
+            self.assertTrue(os.path.isfile(os.path.join(self.dir, 'rel-policy.json')))
+        finally:
+            os.chdir(old_cwd)
+
+    def test_claim_issue_validates_stale_labels_before_branch_or_label_writes(self):
+        policy = reprise_gh.default_policy()
+        policy['rules'].insert(0, {'op': 'issue.claim', 'decision': 'allow'})
+        reprise_gh.save_policy(policy, self.policy)
+        issue = {'node_id': 'I_1', 'labels': [{'name': 'work:bad/slash'}]}
+        with mock.patch.object(reprise_gh, 'get_issue', return_value=issue), \
+                mock.patch.object(reprise_gh, 'plan_branch') as plan_mock, \
+                mock.patch.object(reprise_gh, '_create_branch') as branch_mock, \
+                mock.patch.object(reprise_gh, 'add_labels') as add_mock:
+            with self.assertRaisesRegex(reprise_gh.GhError, 'Labels refuses'):
+                reprise_gh.claim_issue(
+                    'autoclaw', 'o/r', 7, 'autoclaw', 'autoclaw/7-fix',
+                    auth='ok', token_id='tid', policy_path=self.policy, audit_path=self.audit,
+                )
+        plan_mock.assert_not_called()
+        branch_mock.assert_not_called()
+        add_mock.assert_not_called()
+
+    def test_cli_body_errors_and_non_dict_create_issue_payload_raise_gh_error_cleanly(self):
+        old = (reprise_gh.DEFAULT_POLICY_PATH, reprise_gh.DEFAULT_AUDIT_PATH)
+        reprise_gh.DEFAULT_POLICY_PATH, reprise_gh.DEFAULT_AUDIT_PATH = self.policy, self.audit
+        try:
+            missing = os.path.join(self.dir, 'missing.json')
+            bad_json = os.path.join(self.dir, 'bad.json')
+            with open(bad_json, 'w', encoding='utf-8') as h:
+                h.write('{not json')
+            with mock.patch.object(reprise_gh, '_isatty', return_value=True):
+                for argv in (
+                    ['api', 'POST', '/repos/o/r/issues', '--body-file', missing],
+                    ['api', 'POST', '/repos/o/r/issues', '--body', '{bad'],
+                    ['api', 'POST', '/repos/o/r/issues', '--body-file', bad_json],
+                    ['comment', '1', '--repo', 'o/r', '--body-file', missing],
+                    ['create-issue', '--repo', 'o/r', '--title', 'T', '--body-file', missing],
+                ):
+                    with self.subTest(argv=argv), redirect_stderr(io.StringIO()):
+                        self.assertEqual(reprise_gh.main(argv), 1)
+
+            good_md = os.path.join(self.dir, 'good.md')
+            with open(good_md, 'w', encoding='utf-8') as h:
+                h.write('corps')
+            with mock.patch.object(reprise_gh, '_isatty', return_value=True), \
+                    mock.patch.object(reprise_gh, 'create_issue', return_value=(201, 'non-dict-payload')), \
+                    redirect_stdout(io.StringIO()) as out:
+                code = reprise_gh.main(['create-issue', '--repo', 'o/r', '--title', 'T', '--body-file', good_md])
+            self.assertEqual(code, 0)
+            self.assertIn('HTTP 201 #None None', out.getvalue())
+        finally:
+            reprise_gh.DEFAULT_POLICY_PATH, reprise_gh.DEFAULT_AUDIT_PATH = old

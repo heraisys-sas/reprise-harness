@@ -145,9 +145,12 @@ def _git_env(extra=None):
 
 def _git(cwd, *args, extra=None, timeout=120, check=True):
     # fsmonitor et hooks neutralisés : un worktree écrit par un modèle ne déclenche aucun programme.
-    done = subprocess.run(['git', '-C', str(cwd), '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null',
-                           *args], capture_output=True, text=True,
-                          timeout=timeout, env=_git_env(extra))
+    try:
+        done = subprocess.run(['git', '-C', str(cwd), '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null',
+                               *args], capture_output=True, text=True,
+                              timeout=timeout, env=_git_env(extra))
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise VerifyRefused('git %s indisponible (%s)' % (args[0], type(exc).__name__)) from None
     if check and done.returncode != 0:
         raise VerifyRefused('git %s a échoué' % args[0])
     return done.stdout
@@ -182,14 +185,18 @@ def tree_hash(worktree):
 
 
 def merge_base(worktree, base):
+    cmd = ['git', '-C', str(worktree), '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null']
     for ref in ('origin/' + base, base):
-        done = subprocess.run(['git', '-C', str(worktree), 'rev-parse', '--verify', '-q', ref + '^{commit}'],
-                              capture_output=True, text=True, timeout=30, env=_git_env())
-        if done.returncode == 0:
-            mb = subprocess.run(['git', '-C', str(worktree), 'merge-base', 'HEAD', done.stdout.strip()],
-                                capture_output=True, text=True, timeout=30, env=_git_env())
-            if mb.returncode == 0:
-                return mb.stdout.strip()
+        try:
+            done = subprocess.run([*cmd, 'rev-parse', '--verify', '-q', ref + '^{commit}'],
+                                  capture_output=True, text=True, timeout=30, env=_git_env())
+            if done.returncode == 0:
+                mb = subprocess.run([*cmd, 'merge-base', 'HEAD', done.stdout.strip()],
+                                    capture_output=True, text=True, timeout=30, env=_git_env())
+                if mb.returncode == 0:
+                    return mb.stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            return None
     return None
 
 
@@ -500,32 +507,43 @@ def _sb(path):
     return '"%s"' % str(path).replace('\\', '\\\\').replace('"', '\\"')
 
 
-def sandbox_profile(worktree, tmp, git_common=None, deny_paths=(), allow_read=()):
-    """Profil SBPL : réseau externe refusé (loopback et sockets Unix permis),
-    écriture limitée au worktree, au TMPDIR dédié et aux périphériques usuels,
+def sandbox_profile(worktree, tmp, git_common=None, deny_paths=(), allow_read=(), home=None, tmpdir=None):
+    """Profil SBPL : réseau externe refusé (loopback et sockets Unix bornés),
+    écriture limitée au worktree, au HOME et au TMPDIR dédiés et aux périphériques usuels,
     lectures sensibles refusées, trousseau (mach-lookup) refusé."""
     homes = sorted({str(Path(os.path.expanduser('~')).resolve()), str(Path(pwd.getpwuid(os.getuid()).pw_dir).resolve())})
+    worktree_path = Path(worktree).resolve()
+    tmp_path = Path(tmp).resolve()
+    home_path = Path(home).resolve() if home is not None else (tmp_path / 'home')
+    tmpdir_path = Path(tmpdir).resolve() if tmpdir is not None else (tmp_path / 'tmp')
+    socket_paths = (worktree_path, home_path, tmpdir_path)
+    local_sockets = ' '.join('(local unix-socket (subpath %s))' % _sb(p) for p in socket_paths)
+    remote_sockets = ' '.join('(remote unix-socket (subpath %s))' % _sb(p) for p in socket_paths)
     rules = ['(version 1)', '(allow default)',
              '(deny network*)',
              '(allow network-bind (local ip "localhost:*"))',
              '(allow network-inbound (local ip "localhost:*"))',
              '(allow network-outbound (remote ip "localhost:*"))',
-             '(allow network* (local unix-socket (path-regex #"^/")))',
-             '(allow network* (remote unix-socket (path-regex #"^/")))',
+             '(allow network* %s)' % local_sockets,
+             '(allow network* %s)' % remote_sockets,
              '(deny file-write*)',
              '(allow file-write* (literal "/dev/null") (literal "/dev/zero") (literal "/dev/tty")'
              ' (literal "/dev/dtracehelper") (regex #"^/dev/fd/") (regex #"^/dev/ttys"))']
-    for path in [Path(h) / p for h in homes for p in SENSITIVE_HOME] + [Path(p) for p in deny_paths]:
+    for path in [Path(h) / p for h in homes for p in SENSITIVE_HOME] + [Path(p).resolve() for p in deny_paths]:
         rules.append('(deny file-read* (subpath %s))' % _sb(path))
-    for home in homes:
+    for home_dir in homes:
         for prefix in SENSITIVE_HOME_PREFIXES:
-            rules.append('(deny file-read* (regex #"^%s/%s"))' % (re.escape(home), re.escape(prefix)))
+            rules.append('(deny file-read* (regex %s))' % _sb('^%s/%s' % (re.escape(home_dir), re.escape(prefix))))
     rules.append('(deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd")'
                  ' (global-name "com.apple.secd") (global-name "com.apple.trustd.agent"))')
     # Réautorisations ciblées après les refus (la dernière règle applicable l'emporte).
-    for path in [worktree, tmp, *([git_common] if git_common else []), *allow_read]:
+    read_paths = [worktree_path, home_path, tmpdir_path,
+                  *([Path(git_common).resolve()] if git_common else []),
+                  *(Path(p).resolve() for p in allow_read)]
+    for path in read_paths:
         rules.append('(allow file-read* (subpath %s))' % _sb(path))
-    rules.append('(allow file-write* (subpath %s) (subpath %s))' % (_sb(worktree), _sb(tmp)))
+    rules.append('(allow file-write* (subpath %s) (subpath %s) (subpath %s))'
+                 % (_sb(worktree_path), _sb(home_path), _sb(tmpdir_path)))
     return '\n'.join(rules) + '\n'
 
 
@@ -583,7 +601,8 @@ def execute(argv, cwd, worktree, timeout, *, git_common=None, deny_paths=(), all
         command = list(argv)
         if isolation == 'sandbox-exec':
             profile = tmp / 'profile.sb'
-            profile.write_text(sandbox_profile(Path(worktree).resolve(), tmp, git_common, deny_paths, allow_read))
+            profile.write_text(sandbox_profile(Path(worktree).resolve(), tmp, git_common, deny_paths, allow_read,
+                                               home=home, tmpdir=tmpdir))
             command = [SANDBOX_EXEC, '-f', str(profile)] + command
         timed_out, code = False, None
         with open(out_path, 'wb') as stream:
@@ -673,28 +692,30 @@ class VerifyStore:
             self.db.row_factory = sqlite3.Row
             return
         self.state.mkdir(parents=True, exist_ok=True, mode=0o700)
-        prior = os.umask(0o177)
+        fd = os.open(str(self.path), os.O_CREAT | os.O_RDWR, 0o600)
+        os.close(fd)
+        self.db = sqlite3.connect(str(self.path), timeout=5)
         try:
-            self.db = sqlite3.connect(str(self.path), timeout=5)
-        finally:
-            os.umask(prior)
-        self.db.row_factory = sqlite3.Row
-        self.db.execute('PRAGMA busy_timeout=5000')
-        self.db.executescript('''
-            CREATE TABLE IF NOT EXISTS verify_jobs(
-                request_key TEXT PRIMARY KEY, project_id TEXT, worktree TEXT, level TEXT,
-                requested_level TEXT, command_sha TEXT, tree_hash TEXT, plan_json TEXT,
-                status TEXT NOT NULL, verdict_json TEXT, harness TEXT, harness_source TEXT,
-                created_at REAL, started_at REAL, finished_at REAL, deadline REAL,
-                runner_pid INTEGER, pgid INTEGER);
-            CREATE INDEX IF NOT EXISTS verify_jobs_cache ON verify_jobs(project_id, tree_hash, level, command_sha, status);
-            CREATE INDEX IF NOT EXISTS verify_jobs_tree ON verify_jobs(tree_hash, finished_at);
-            CREATE TABLE IF NOT EXISTS verify_observations(
-                id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, request_key TEXT, project_id TEXT,
-                worktree TEXT, tree_hash TEXT, level TEXT, status TEXT, cached INTEGER, duration_s REAL,
-                harness TEXT, harness_source TEXT, command_sha TEXT, failures INTEGER,
-                imputable INTEGER, regressions_json TEXT, notify_json TEXT);
-        ''')
+            self.db.row_factory = sqlite3.Row
+            self.db.execute('PRAGMA busy_timeout=5000')
+            self.db.executescript('''
+                CREATE TABLE IF NOT EXISTS verify_jobs(
+                    request_key TEXT PRIMARY KEY, project_id TEXT, worktree TEXT, level TEXT,
+                    requested_level TEXT, command_sha TEXT, tree_hash TEXT, plan_json TEXT,
+                    status TEXT NOT NULL, verdict_json TEXT, harness TEXT, harness_source TEXT,
+                    created_at REAL, started_at REAL, finished_at REAL, deadline REAL,
+                    runner_pid INTEGER, pgid INTEGER);
+                CREATE INDEX IF NOT EXISTS verify_jobs_cache ON verify_jobs(project_id, tree_hash, level, command_sha, status);
+                CREATE INDEX IF NOT EXISTS verify_jobs_tree ON verify_jobs(tree_hash, finished_at);
+                CREATE TABLE IF NOT EXISTS verify_observations(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, request_key TEXT, project_id TEXT,
+                    worktree TEXT, tree_hash TEXT, level TEXT, status TEXT, cached INTEGER, duration_s REAL,
+                    harness TEXT, harness_source TEXT, command_sha TEXT, failures INTEGER,
+                    imputable INTEGER, regressions_json TEXT, notify_json TEXT);
+            ''')
+        except BaseException:
+            self.db.close()
+            raise
 
     def close(self):
         self.db.close()
@@ -795,10 +816,12 @@ class VerifyStore:
         self.db.commit()
 
     def finish(self, key, verdict):
-        self.db.execute("UPDATE verify_jobs SET status=?, verdict_json=?, finished_at=? WHERE request_key=?"
-                        " AND status IN ('queued','running')",
-                        (verdict['status'], json.dumps(verdict, ensure_ascii=False), time.time(), key))
+        cur = self.db.execute(
+            "UPDATE verify_jobs SET status=?, verdict_json=?, finished_at=? WHERE request_key=?"
+            " AND status IN ('queued','running')",
+            (verdict['status'], json.dumps(verdict, ensure_ascii=False), time.time(), key))
         self.db.commit()
+        return cur.rowcount > 0
 
     def observe(self, job, verdict, cached, imputable=False, regressions=(), harness=None, harness_source=None):
         """Observation de fiabilité (#325) avec ses notifications (champ notify)."""
@@ -864,8 +887,8 @@ def reap_stale(store, job):
     verdict = _base_verdict(json.loads(job['plan_json']), cached=False)
     verdict.update(status='error', reason='deadline_exceeded' if late and not lost else 'runner_lost',
                    imputation='excluded')
-    store.finish(job['request_key'], verdict)
-    store.observe(store.job(job['request_key']), verdict, cached=False)
+    if store.finish(job['request_key'], verdict):
+        store.observe(store.job(job['request_key']), verdict, cached=False)
     return store.job(job['request_key'])
 
 
@@ -902,7 +925,8 @@ def _base_failures(store, job, plan, worktree, run, home):
         return set(json.loads(hit['verdict_json']).get('failed_tests') or [])
     tmp = Path(tempfile.mkdtemp(prefix='rv-base-', dir=_tmp_root())).resolve()
     try:
-        archive = subprocess.run(['git', '-C', str(worktree), 'archive', '--format=tar', mb],
+        archive = subprocess.run(['git', '-C', str(worktree), '-c', 'core.fsmonitor=false',
+                                  '-c', 'core.hooksPath=/dev/null', 'archive', '--format=tar', mb],
                                  capture_output=True, timeout=120, env=_git_env())
         if archive.returncode != 0:
             return None
@@ -999,8 +1023,8 @@ def run_job(state, key, isolation='sandbox-exec'):
             if job and job['status'] in ACTIVE:
                 verdict = _base_verdict(json.loads(job['plan_json']), cached=False)
                 verdict.update(status='error', reason='runner_error: %s' % type(exc).__name__, imputation='excluded')
-                store.finish(key, verdict)
-                store.observe(store.job(key), verdict, cached=False)
+                if store.finish(key, verdict):
+                    store.observe(store.job(key), verdict, cached=False)
         except Exception:
             pass
         raise

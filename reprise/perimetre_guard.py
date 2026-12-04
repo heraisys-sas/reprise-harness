@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import unicodedata
 GARDE = 'PERIMETRE_DIFF'
@@ -165,17 +166,32 @@ def _non_suivis(repo):
     # Fichiers non suivis (#293) : git diff ne les voit pas ; ils entrent dans
     # le diff comme des ajouts, binaire detecte comme git (octet nul en tete).
     sortie = _git(repo, "ls-files", "--others", "--exclude-standard", "-z")
-    entrees, binaire, empreinte = [], [], b""
+    entrees, binaire, ignorees, empreinte = [], [], [], b""
     for brut in sortie.split(b"\x00"):
         if not brut:
             continue
         chemin = brut.decode("utf-8", errors="replace")
         complet = os.path.join(str(repo), chemin)
-        if os.path.islink(complet):
+        try:
+            st = os.lstat(complet)
+        except OSError:
+            ignorees.append(chemin)
+            empreinte += b"ignored\x00" + brut + b"\x00"
+            continue
+        if stat.S_ISLNK(st.st_mode):
             contenu = b""
+        elif stat.S_ISREG(st.st_mode):
+            try:
+                with open(complet, "rb") as f:
+                    contenu = f.read()
+            except OSError:
+                ignorees.append(chemin)
+                empreinte += b"ignored\x00" + brut + b"\x00"
+                continue
         else:
-            with open(complet, "rb") as f:
-                contenu = f.read()
+            ignorees.append(chemin)
+            empreinte += b"ignored\x00" + brut + b"\x00"
+            continue
         empreinte += b"untracked\x00" + brut + b"\x00" + hashlib.sha256(contenu).hexdigest().encode() + b"\x00"
         if b"\x00" in contenu[:8000]:
             binaire.append(chemin)
@@ -183,16 +199,17 @@ def _non_suivis(repo):
             continue
         lignes = contenu.count(b"\n") + (1 if contenu and not contenu.endswith(b"\n") else 0)
         entrees.append({"ajoutees": lignes, "supprimees": 0, "chemin": chemin})
-    return entrees, binaire, empreinte
+    return entrees, binaire, ignorees, empreinte
 
 
 def calculer_diff(repo, base_sha):
     # Calcule le diff avec git (numstat -z), fichiers non suivis compris.
     sortie = _git(repo, "diff", "--no-renames", "--numstat", "-z", base_sha)
     parse = _parse_numstat(sortie)
-    entrees, binaire, empreinte = _non_suivis(repo)
+    entrees, binaire, ignorees, empreinte = _non_suivis(repo)
     parse["entrees"] += entrees
     parse["binaire"] += binaire
+    parse["entrees_ignorees"] += ignorees
     parse["texte_brut"] = sortie + empreinte
     return parse
 def verifier_perimetre_diff(repo, base_sha, allowed_paths, prohibited=None, fichier_regles_sensibles=None, acteur=None, acteurs_locaux=("ironclaw",), max_diff_files=None, max_diff_lines=None):

@@ -91,6 +91,51 @@ class RunDirTests(unittest.TestCase):
         self.assertFalse(runtime_paths.is_legacy_socket('~/' + runtime_paths.METAAI_TRIGGER_SOCKET_REL, home))
         self.assertFalse(runtime_paths.is_legacy_socket(None))
 
+    def test_ensure_run_dir_refuses_symlink_non_dir_foreign_or_oserror_parent(self):
+        real_dir = self.root / 'real_parent'
+        real_dir.mkdir(mode=0o700)
+        sym_parent = self.root / 'sym_parent'
+        sym_parent.symlink_to(real_dir)
+        with self.assertRaises(RunDirError):
+            runtime_paths.ensure_run_dir(sym_parent / 'run')
+
+        file_parent = self.root / 'file_parent'
+        file_parent.write_text('x')
+        with self.assertRaises(RunDirError):
+            runtime_paths.ensure_run_dir(file_parent / 'run')
+
+        valid_parent = self.root / 'ok_parent'
+        valid_parent.mkdir(mode=0o700)
+        real_lstat = os.lstat
+
+        def fake_lstat(p):
+            info = real_lstat(p)
+            if Path(p) == valid_parent:
+                return os.stat_result((info.st_mode, info.st_ino, info.st_dev, info.st_nlink,
+                                       info.st_uid + 1, info.st_gid, info.st_size,
+                                       info.st_atime, info.st_mtime, info.st_ctime))
+            return info
+
+        with unittest.mock.patch.object(runtime_paths.os, 'lstat', side_effect=fake_lstat):
+            with self.assertRaises(RunDirError):
+                runtime_paths.ensure_run_dir(valid_parent / 'run')
+
+        with unittest.mock.patch.object(runtime_paths.os, 'lstat', side_effect=PermissionError('denied')):
+            with self.assertRaises(RunDirError):
+                runtime_paths.ensure_run_dir(valid_parent / 'run')
+
+    def test_prepare_socket_and_is_legacy_socket_normalize_dot_segments(self):
+        home = self.root / 'h'
+        self.assertTrue(runtime_paths.is_legacy_socket('~/.reprise/./metaai-reprise-trigger.sock', home=home))
+        self.assertTrue(runtime_paths.is_legacy_socket('~/.reprise/sub/../metaai-reprise-trigger.sock', home=home))
+
+        fake_run_dir = self.root / 'h/.reprise/run'
+        with unittest.mock.patch.object(runtime_paths, 'RUN_DIR', fake_run_dir):
+            sock = runtime_paths.prepare_socket(fake_run_dir / '../run/./quick-entry.sock')
+        self.assertEqual(sock, fake_run_dir / 'quick-entry.sock')
+        self.assertTrue(fake_run_dir.is_dir())
+        self.assertEqual(os.stat(fake_run_dir).st_mode & 0o777, 0o700)
+
 
 class SingleSourceTests(unittest.TestCase):
     """Chaque appelant dérive de runtime_paths ; les fichiers non Python portent un miroir vérifié."""

@@ -41,6 +41,7 @@ Convention du depot : compatible Python 3.9 (pas de PEP 604), zero dependance.
 """
 
 import argparse
+import http.client
 import json
 import os
 import re
@@ -245,7 +246,7 @@ def load_policy(path=None):
 def save_policy(policy, path=None):
     """Ecriture de politique pour l'operateur et les tests ; aucune CLI ne l'appelle."""
     path = path or DEFAULT_POLICY_PATH
-    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    os.makedirs(os.path.dirname(path) or '.', mode=0o700, exist_ok=True)
     tmp = path + '.tmp'
     with open(tmp, 'w', encoding='utf-8') as handle:
         json.dump(policy, handle, ensure_ascii=False, indent=2)
@@ -491,13 +492,17 @@ def request(
         if op == 'read' and method not in READ_METHODS:
             extra.update({'decision': 'deny', 'reason': 'read_requires_get', 'rule': None})
             raise GhError('Operation read : GET ou HEAD uniquement')
+        if method not in READ_METHODS and isinstance(path, str):
+            raw_path = path.split('?', 1)[0]
+            if '//' in raw_path or any(seg in ('.', '..') for seg in raw_path.split('/')):
+                extra.update({'decision': 'deny', 'reason': 'encoded_path', 'rule': None})
+                raise GhError('Chemin d\'ecriture encode ou relatif refuse')
         if op == 'api.raw' and isinstance(path, str) and (
                 _MERGE_PATH_RE.match(path)
                 or method not in READ_METHODS and ('%' in path or _MERGE_LIKE_RE.match(path))):
             extra.update({'decision': 'deny', 'reason': 'merge_via_api_raw', 'rule': None})
             raise GhError('Fusion par api.raw refusee : utiliser `reprise gh merge` (regle de revue)')
-        if (method not in READ_METHODS and op != 'api.raw' and isinstance(path, str)
-                and ('%' in path or any(seg in ('.', '..') for seg in path.split('?', 1)[0].split('/')))):
+        if method not in READ_METHODS and op != 'api.raw' and isinstance(path, str) and '%' in path:
             extra.update({'decision': 'deny', 'reason': 'encoded_path', 'rule': None})
             raise GhError('Chemin d\'ecriture encode ou relatif refuse')
         label_reason = _label_refusal(op, path, body)
@@ -562,12 +567,16 @@ def request(
             hint = ' (depot renomme ? utiliser son nouveau nom)' if exc.code == 301 else ''
             raise GhError('Redirection HTTP %s refusee sur %s %s : le jeton ne suit aucune redirection%s'
                           % (exc.code, method, path, hint))
-        detail = (exc.read() or b'').decode('utf-8', 'replace')[:200] if exc.fp else ''
+        try:
+            detail = (exc.read() or b'').decode('utf-8', 'replace')[:200] if exc.fp else ''
+        except (OSError, http.client.HTTPException):
+            detail = ''
         audit(audit_path, actor, method, path, exc.code, error=detail, extra=extra)
         raise GhError('HTTP %s sur %s %s : %s' % (exc.code, method, path, detail), status=exc.code)
-    except urllib.error.URLError as exc:
-        audit(audit_path, actor, method, path, 0, error=str(exc.reason), extra=extra)
-        raise GhError('Reseau indisponible pour %s %s : %s' % (method, path, exc.reason))
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
+        detail = str(getattr(exc, 'reason', None) or exc)
+        audit(audit_path, actor, method, path, 0, error=detail, extra=extra)
+        raise GhError('Reseau indisponible pour %s %s : %s' % (method, path, detail)) from None
     payload = None
     if raw:
         try:
@@ -797,12 +806,14 @@ def claim_issue(actor, repo, number, harness, branch, base='dev', body_text=None
     if others and not takeover:
         _refuse(actor, 'CLAIM', path, 'issue.claim', 'claimed_by_other',
                 'Issue #%d deja reservee (%s)' % (number, ', '.join(others)), kwargs)
+    stale = others + [x for x in current if isinstance(x, str) and x.startswith('work:') and x != WORK_ACTIVE]
+    if stale:
+        _check_labels(actor, repo, number, stale, kwargs)
     plan = plan_branch(actor, repo, issue, branch, base, **kwargs)
     marker_present = _has_marker(actor, repo, number, harness, branch, kwargs)
     # Ecritures : branche, labels, commentaire.
     linked = _create_branch(actor, repo, issue, plan, kwargs) if plan['status'] == 'create' else plan
     labels = add_labels(actor, repo, number, [agent_label, WORK_ACTIVE], current=current, **kwargs)
-    stale = others + [x for x in current if isinstance(x, str) and x.startswith('work:') and x != WORK_ACTIVE]
     removed = {x: remove_label(actor, repo, number, x, **kwargs) for x in stale}
     comment_url = ALREADY
     if force_comment or not marker_present:
@@ -864,10 +875,16 @@ def _identity_kwargs(args):
 def _cmd_api(args):
     body = None
     if args.body_file:
-        with open(args.body_file, 'r', encoding='utf-8') as handle:
-            body = json.load(handle)
+        try:
+            with open(args.body_file, 'r', encoding='utf-8') as handle:
+                body = json.load(handle)
+        except (OSError, ValueError) as exc:
+            raise GhError('Lecture --body-file impossible (%s) : %s' % (args.body_file, exc)) from None
     elif args.body:
-        body = json.loads(args.body)
+        try:
+            body = json.loads(args.body)
+        except ValueError as exc:
+            raise GhError('JSON --body invalide : %s' % exc) from None
     status, payload = request(args.actor, args.method, args.path, body, **_identity_kwargs(args))
     if payload is not None:
         json.dump(payload, sys.stdout, ensure_ascii=False, indent=2)
@@ -876,8 +893,11 @@ def _cmd_api(args):
 
 
 def _cmd_comment(args):
-    with open(args.body_file, 'r', encoding='utf-8') as handle:
-        text = handle.read()
+    try:
+        with open(args.body_file, 'r', encoding='utf-8') as handle:
+            text = handle.read()
+    except (OSError, ValueError) as exc:
+        raise GhError('Lecture --body-file impossible (%s) : %s' % (args.body_file, exc)) from None
     status, payload = comment(args.actor, args.number, args.repo, text, **_identity_kwargs(args))
     url = payload.get('html_url') if isinstance(payload, dict) else None
     print('HTTP %s %s' % (status, url or ''))
@@ -885,12 +905,17 @@ def _cmd_comment(args):
 
 
 def _cmd_create_issue(args):
-    with open(args.body_file, 'r', encoding='utf-8') as handle:
-        text = handle.read()
+    try:
+        with open(args.body_file, 'r', encoding='utf-8') as handle:
+            text = handle.read()
+    except (OSError, ValueError) as exc:
+        raise GhError('Lecture --body-file impossible (%s) : %s' % (args.body_file, exc)) from None
     labels = [x for x in (args.labels or '').split(',') if x]
     status, payload = create_issue(args.actor, args.repo, args.title, text, labels,
                                    **_identity_kwargs(args))
-    print('HTTP %s #%s %s' % (status, payload.get('number'), payload.get('html_url')))
+    number = payload.get('number') if isinstance(payload, dict) else None
+    url = payload.get('html_url') if isinstance(payload, dict) else None
+    print('HTTP %s #%s %s' % (status, number, url))
     return 0
 
 

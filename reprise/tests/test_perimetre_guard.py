@@ -273,5 +273,53 @@ class TestPerimetreGuard(unittest.TestCase):
             self.assertEqual(resultat["entrees_ignorees"], ["entree-corrompue"])
             self.assertTrue(len(resultat["digest_diff"]) > 0)
 
+    def test_non_suivis_non_regulier_ou_illisible_refuse_fail_closed(self):
+        with tempfile.TemporaryDirectory() as dossier:
+            base = self._init(dossier)
+            nested = os.path.join(dossier, "nested_repo")
+            os.makedirs(nested)
+            subprocess.run(["git", "init", "-q"], cwd=nested, check=True)
+
+            res_nested = verifier_perimetre_diff(dossier, base, ["**"])
+            self.assertFalse(res_nested["ok"])
+            self.assertEqual(res_nested["refuse"], "NUMSTAT_ILLISIBLE")
+            self.assertIn("nested_repo/", res_nested["entrees_ignorees"])
+
+            fifo_path = os.path.join(dossier, "pipe.fifo")
+            os.mkfifo(fifo_path)
+            real_git = perimetre_guard._git
+
+            def fake_git(repo, *args):
+                if args[:2] == ("ls-files", "--others"):
+                    return b"pipe.fifo\x00"
+                return real_git(repo, *args)
+
+            with mock.patch.object(perimetre_guard, "_git", side_effect=fake_git):
+                res_fifo = verifier_perimetre_diff(dossier, base, ["**"])
+            self.assertFalse(res_fifo["ok"])
+            self.assertEqual(res_fifo["refuse"], "NUMSTAT_ILLISIBLE")
+            self.assertIn("pipe.fifo", res_fifo["entrees_ignorees"])
+
+        with tempfile.TemporaryDirectory() as dossier:
+            base = self._init(dossier)
+            secret = os.path.join(dossier, "unreadable.txt")
+            with open(secret, "w", encoding="utf-8") as f:
+                f.write("x\n")
+            with mock.patch.object(perimetre_guard.os, "lstat", side_effect=PermissionError("denied")):
+                res_lstat = verifier_perimetre_diff(dossier, base, ["**"])
+            self.assertFalse(res_lstat["ok"])
+            self.assertEqual(res_lstat["refuse"], "NUMSTAT_ILLISIBLE")
+            self.assertIn("unreadable.txt", res_lstat["entrees_ignorees"])
+
+            if os.geteuid() != 0:
+                os.chmod(secret, 0o000)
+                try:
+                    res_open = verifier_perimetre_diff(dossier, base, ["**"])
+                finally:
+                    os.chmod(secret, 0o600)
+                self.assertFalse(res_open["ok"])
+                self.assertEqual(res_open["refuse"], "NUMSTAT_ILLISIBLE")
+                self.assertIn("unreadable.txt", res_open["entrees_ignorees"])
+
 if __name__ == "__main__":
     unittest.main()
