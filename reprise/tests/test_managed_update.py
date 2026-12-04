@@ -400,6 +400,163 @@ class ManagedUpdateTests(unittest.TestCase):
         self.assertEqual(receipt['status'], 'verified')
         self.assertEqual(others, baseline['connector_updates'])
 
+    def test_multi_component_operation_cache_deduplicates_bundle_and_release_checks(self):
+        profile = self.home / '.dsh/profiles/desktop'
+        profile.mkdir(parents=True)
+        (profile / 'cordis.patch.yml').write_text('[]\n')
+        (self.state / 'tasks.sqlite').touch()
+        old_helpers = self.target / 'Contents/Resources/helpers'
+        old_payload = json.loads((old_helpers / 'payload-manifest.json').read_text())
+        old_payload['runtime'] = {'fixture': 'old'}
+        (old_helpers / 'payload-manifest.json').write_text(json.dumps(old_payload))
+        old_proof = {'format': 1, 'git_commit': 'fixture', 'bundle': release_build.bundle_files(self.target)}
+        (self.target / 'Contents/Resources/build-evidence.json').write_text(json.dumps(old_proof))
+        with update.settings(self.state):
+            integration.apply(old_helpers, integration.plan(old_helpers, self.home / '.dsh', 'desktop', self.base))
+            update.claude.apply(old_helpers, update.claude.plan(old_helpers, self.home, self.base))
+
+        with patch.object(integration, 'bundle_info', wraps=integration.bundle_info) as bundle_calls, \
+             patch.object(integration, 'tree_files', wraps=integration.tree_files) as tree_calls:
+            value = self.plan(components=('app', 'harness', 'claude'), profiles=('desktop',))
+        # source bundle() uses _bundle_info_from_entries and populates operation_cache;
+        # harness.plan and claude.plan hit cache instead of re-hashing runtime.
+        self.assertEqual(bundle_calls.call_count, 1)
+        # tree_files is called only once for inventory(destination), never for source runtime.
+        self.assertEqual(tree_calls.call_count, 1)
+        with patch.object(integration, 'tree_files', wraps=integration.tree_files) as tree_calls:
+            update.bundle(self.source)
+        self.assertEqual(tree_calls.call_count, 0)
+
+        with patch.object(integration, '_sync_tree', wraps=integration._sync_tree) as sync_calls:
+            applied = update.apply(value)
+        # Release is staged and synced once across harness + claude components.
+        self.assertEqual(sync_calls.call_count, 1)
+
+        harness_tools = sorted(integration.OBSERVE + integration.DELEGATE + integration.VERIFY + integration.HANDOFF)
+        claude_tools = sorted({'get_task', 'submit_result', 'await_task', 'claim_next',
+                               'reprise_backends', 'reprise_requests', 'reprise_delegate', 'reprise_followup'})
+        def fake_probe(command, *args, **kwargs):
+            names = claude_tools if 'claude_mcp.py' in ' '.join(command) else harness_tools
+            tools = []
+            for name in names:
+                schema = {'type': 'object', 'properties': {}}
+                if name == 'reprise_requests':
+                    schema['properties']['view'] = {'enum': ['receipt', 'page']}
+                elif name in ('reprise_delegate', 'reprise_followup'):
+                    schema['properties']['return_mode'] = {'enum': ['receipt']}
+                tools.append({'name': name, 'inputSchema': schema})
+            replies = [
+                {'jsonrpc': '2.0', 'id': 1, 'result': {'serverInfo': {'name': 'reprise', 'version': 'fixture'}}},
+                {'jsonrpc': '2.0', 'id': 2, 'result': {'tools': tools}},
+            ]
+            return type('Proc', (), {'returncode': 0, 'stdout': '\n'.join(json.dumps(r) for r in replies) + '\n', 'stderr': ''})()
+
+        with patch.object(integration.subprocess, 'run', side_effect=fake_probe), \
+             patch.object(update.claude.subprocess, 'run', side_effect=fake_probe), \
+             patch.object(integration, '_release_check_verified', wraps=integration._release_check_verified) as release_verifies:
+            verified = update.verify(applied['receipt'])
+        self.assertTrue(verified['ok'])
+        self.assertEqual(release_verifies.call_count, 1)
+
+    def test_install_app_reuses_backup_inventory_and_cow_copy_function(self):
+        value = self.plan()
+        seen_copy_fn = []
+        inventories = []
+        original_copytree = shutil.copytree
+        original_inventory = update.inventory
+
+        def spy_copytree(*args, **kwargs):
+            if Path(args[0]) == self.source:
+                seen_copy_fn.append(kwargs.get('copy_function'))
+            return original_copytree(*args, **kwargs)
+
+        def spy_inventory(path):
+            inventories.append(Path(path).name)
+            return original_inventory(path)
+
+        with patch.object(update.shutil, 'copytree', side_effect=spy_copytree), \
+             patch.object(update, 'inventory', side_effect=spy_inventory):
+            update.apply(value)
+        self.assertEqual(len(seen_copy_fn), 1)
+        self.assertTrue(callable(seen_copy_fn[0]))
+        self.assertNotIn('app-before.app', inventories)
+
+    def test_verify_wait_tick_polls_scheduler_only_until_tick(self):
+        value = self.plan()
+        applied = update.apply(value)
+        receipt_path = Path(applied['receipt'])
+        receipt = json.loads(receipt_path.read_text())
+        receipt['plan']['components'] = ['app', 'scheduler']
+        receipt['plan']['nested']['scheduler'] = {'activate': True}
+        receipt['steps'] = ['app', 'scheduler']
+        receipt_path.write_text(json.dumps(receipt))
+
+        ticks = iter([receipt['started_at'] - 5, receipt['started_at'] + 1])
+        sleeps = []
+        def fake_scheduler_inspect(helpers, home):
+            return {
+                'runtime_integrity': True,
+                'configured_current': True,
+                'loaded_current': True,
+                'last_error': None,
+                'last_tick': next(ticks),
+                'loaded': True,
+                'loaded_evidence': 'ignored',
+            }
+
+        with patch.object(update, 'validate'), \
+             patch.object(update.scheduler, 'inspect', side_effect=fake_scheduler_inspect) as sched_calls, \
+             patch.object(update, 'bundle', wraps=update.bundle) as bundle_calls:
+            res = update.verify(receipt_path, wait_tick=10, _sleep=lambda d: sleeps.append(d))
+        self.assertTrue(res['ok'])
+        self.assertEqual(res['status'], 'verified')
+        self.assertEqual(sched_calls.call_count, 2)
+        self.assertEqual(bundle_calls.call_count, 1)
+        self.assertEqual(len(sleeps), 1)
+
+    def test_verify_wait_tick_timeout_returns_applied(self):
+        value = self.plan()
+        applied = update.apply(value)
+        receipt_path = Path(applied['receipt'])
+        receipt = json.loads(receipt_path.read_text())
+        receipt['plan']['components'] = ['scheduler']
+        receipt['plan']['nested']['scheduler'] = {'activate': True}
+        receipt['steps'] = ['scheduler']
+        receipt_path.write_text(json.dumps(receipt))
+
+        clock = [100.0]
+        def fake_monotonic():
+            return clock[0]
+        def fake_sleep(dt):
+            clock[0] += dt
+
+        stale_inspect = {
+            'runtime_integrity': True,
+            'configured_current': True,
+            'loaded_current': True,
+            'last_error': None,
+            'last_tick': receipt['started_at'] - 10,
+            'loaded': True,
+        }
+        with patch.object(update, 'validate'), \
+             patch.object(update.time, 'monotonic', side_effect=fake_monotonic), \
+             patch.object(update.scheduler, 'inspect', return_value=dict(stale_inspect)):
+            res = update.verify(receipt_path, wait_tick=3, _sleep=fake_sleep)
+        self.assertFalse(res['ok'])
+        self.assertEqual(res['status'], 'applied')
+
+    def test_verify_wait_tick_validation_and_cli(self):
+        value = self.plan()
+        applied = update.apply(value)
+        for bad in (-1, 301, True, '5'):
+            with self.assertRaisesRegex(ValueError, '--wait-tick'):
+                update.verify(applied['receipt'], wait_tick=bad)
+        import io
+        from contextlib import redirect_stdout
+        with redirect_stdout(io.StringIO()):
+            rc = update.main(['verify', '--receipt', applied['receipt'], '--wait-tick', '5'])
+        self.assertEqual(rc, 0)
+
 
 if __name__ == '__main__':
     unittest.main()
