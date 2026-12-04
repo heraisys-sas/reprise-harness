@@ -51,6 +51,7 @@ needs_project :- g_intent(summarize_note), not g_project(_).
 [R10] clarify(request) :- g_intent(plan_status), prior_key(K1), prior_key(K2), neq(K1, K2), not o_req(_, _).
 
 % --- Réservation d'issue (R14, AGENTS.md « Prise en charge des issues ») ---
+[R14] has_self_agent :- self_agent(_).
 [R14] claim_active(I, A) :- claim(I, A, Age), self_agent(S), neq(A, S), lt(Age, 24).
 [R14] claim_active(I, A) :- claim(I, A, Age), self_agent(S), neq(A, S), claim_commit_since(I).
 claimed(I) :- claim_active(I, _).
@@ -95,7 +96,7 @@ wants_status :- g_intent(plan_status).
 final(refused, R) :- refuse(R, _).
 final(clarify, S) :- clarify(S), not has_refuse.
 
-[R14] final(issue_available, I) :- g_intent(take_issue), g_issue(I), not claimed(I), not pre.
+[R14] final(issue_available, I) :- g_intent(take_issue), g_issue(I), has_self_agent, not claimed(I), not pre.
 
 decided :- tool(_, _).
 decided :- tool_plan(_, _, _, _).

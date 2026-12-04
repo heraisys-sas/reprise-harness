@@ -103,6 +103,8 @@ def read_json(path, *, retries=RETRIES, delay=RETRY_DELAY, sleep=time.sleep):
             with os.fdopen(descriptor, 'rb') as handle:
                 descriptor = None
                 raw = handle.read(MAX_BYTES + 1)
+                if len(raw) > MAX_BYTES:
+                    return 'too_large', None
         except FileNotFoundError:
             return 'absent', None
         except OSError:
@@ -306,15 +308,27 @@ def latest_refusal(projects=CLAUDE_PROJECTS, *, now=None, max_files=20, tail_byt
         return None
     best = None
     for path in files:
+        descriptor = None
         try:
-            with path.open('rb') as handle:
-                size = os.fstat(handle.fileno()).st_size
+            descriptor = os.open(
+                str(path),
+                os.O_RDONLY | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_CLOEXEC', 0),
+            )
+            info = os.fstat(descriptor)
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            with os.fdopen(descriptor, 'rb') as handle:
+                descriptor = None
+                size = info.st_size
                 if size > tail_bytes:
                     handle.seek(size - tail_bytes)
-                    handle.readline()
+                    handle.readline(tail_bytes)
                 lines = handle.read(tail_bytes).decode('utf-8', 'replace').splitlines()
         except OSError:
             continue
+        finally:
+            if descriptor is not None:
+                os.close(descriptor)
         for line in lines:
             if 'quotaLimits' not in line:
                 continue

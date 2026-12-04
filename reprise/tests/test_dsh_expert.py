@@ -423,5 +423,53 @@ class BridgeRoute(Fixture):
         self.assertIn('absolu', row['reason'])
 
 
+class HardeningTests(Fixture):
+    def test_operator_command_quotes_shell_metacharacters(self):
+        cmd = dsh_expert.operator_command("/tmp/dsh'$(id)", 'my profile')
+        self.assertIn("'/tmp/dsh'\"'\"'$(id)'", cmd)
+        self.assertIn("'my profile'", cmd)
+
+    def test_preflight_returns_engine_unavailable_on_oserror(self):
+        with patch.object(Path, 'is_file', side_effect=PermissionError('sandbox')):
+            res = dsh_expert.preflight(str(self.program), 'reprise-dsh', home=self.home)
+        self.assertEqual(res['status'], 'engine_unavailable')
+
+    def test_write_overlay_closes_descriptor_on_error_and_review_catches_oserror(self):
+        closed = []
+        real_close = os.close
+
+        def spy_close(fd):
+            closed.append(fd)
+            return real_close(fd)
+
+        with patch('dsh_expert.os.fchmod', side_effect=OSError('chmod failed')), \
+             patch('dsh_expert.os.close', side_effect=spy_close):
+            with self.assertRaises(OSError):
+                dsh_expert.write_overlay(self.state, FLASH['provider'], FLASH['model'])
+        self.assertEqual(len(closed), 1)
+
+        with patch('dsh_expert.write_overlay', side_effect=PermissionError('ro state')):
+            res = self.review()
+        self.assertEqual(res['status'], 'engine_unavailable')
+        self.assertIn('PermissionError', res['reason'])
+
+    def test_outcome_rejects_invalid_session_id_and_detects_stderr_quota(self):
+        bad_events = [
+            {'type': 'session', 'sessionId': 'bad session id!', 'cwd': str(self.project)},
+            {'type': 'final', 'sessionId': 'bad session id!', 'reason': {'kind': 'completed'}, 'text': 'ok'},
+        ]
+        res = dsh_expert.outcome(0, bad_events, 0, None, '')
+        self.assertEqual(res['status'], 'needs_review')
+        self.assertNotIn('thread_id', res)
+
+        quota_events = [
+            {'type': 'session', 'sessionId': 'sess-1', 'cwd': str(self.project)},
+            {'type': 'final', 'sessionId': 'sess-1', 'reason': {'kind': 'error', 'error': {}}},
+        ]
+        qres = dsh_expert.outcome(1, quota_events, 0, None, 'HTTP 429 rate limit exceeded')
+        self.assertEqual(qres['status'], 'quota_blocked')
+        self.assertIn('429', qres['error'])
+
+
 if __name__ == '__main__':
     unittest.main()

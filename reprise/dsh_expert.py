@@ -24,6 +24,7 @@ import os
 from pathlib import Path
 import re
 import selectors
+import shlex
 import signal
 import subprocess
 import tempfile
@@ -65,7 +66,9 @@ CREDENTIAL_ROWS = ('credentials',)
 def operator_command(program=DEFAULT_PROGRAM, profile=DEFAULT_PROFILE):
     """Commande de préparation lancée par l'opérateur, jamais par Reprise.
     --from-default-profile REMPLACE un profil existant : seulement s'il est absent."""
-    return "'%s' --profile %s --from-default-profile headless --help" % (program, profile)
+    return '%s --profile %s --from-default-profile headless --help' % (
+        shlex.quote(str(program)), shlex.quote(str(profile))
+    )
 
 
 def dsh_home():
@@ -123,11 +126,17 @@ def write_overlay(state, provider, model, effort=None):
     try:
         os.fchmod(descriptor, 0o600)
         with os.fdopen(descriptor, 'wb') as sink:
+            descriptor = None
             sink.write(data)
             sink.flush()
             os.fsync(sink.fileno())
         os.replace(temporary, target)
     except BaseException:
+        if descriptor is not None:
+            try:
+                os.close(descriptor)
+            except OSError:
+                pass
         try:
             os.unlink(temporary)
         except OSError:
@@ -138,8 +147,16 @@ def write_overlay(state, provider, model, effort=None):
 
 def preflight(program, profile, home=None):
     """Lecture de fichiers seulement (aucun lancement, aucune écriture) ; None si admis."""
-    if (not isinstance(program, str) or not Path(program).is_absolute() or not Path(program).is_file()
-            or not os.access(program, os.X_OK)):
+    try:
+        valid_program = (
+            isinstance(program, str)
+            and Path(program).is_absolute()
+            and Path(program).is_file()
+            and os.access(program, os.X_OK)
+        )
+    except OSError:
+        valid_program = False
+    if not valid_program:
         return {'status': 'engine_unavailable', 'reason': 'Lanceur dsh absolu et exécutable requis.'}
     validate_profile(profile)
     manifest = Path(home or dsh_home()) / 'profiles' / profile / 'package.json'
@@ -238,9 +255,10 @@ def outcome(code, events, invalid, requested, stderr):
     final = next((e for e in reversed(events) if e.get('type') == 'final'), None)
     error = next((e for e in events if e.get('type') == 'error'), None)
     opened = session.get('sessionId') if isinstance(session, dict) else None
+    valid_opened = isinstance(opened, str) and bool(SESSION_PATTERN.fullmatch(opened))
     receipt = {'exit_code': code, 'usage': total_usage(events), 'invalid_lines': invalid,
                'session_cwd': session.get('cwd') if isinstance(session, dict) else None}
-    if isinstance(opened, str):
+    if valid_opened:
         receipt['thread_id'] = opened
     if final is None:
         message = error.get('message') if isinstance(error, dict) else None
@@ -250,7 +268,7 @@ def outcome(code, events, invalid, requested, stderr):
     reason = final.get('reason') if isinstance(final.get('reason'), dict) else {}
     kind = reason.get('kind')
     receipt['final_reason'] = kind
-    if (not isinstance(opened, str) or final.get('sessionId') != opened
+    if (not valid_opened or final.get('sessionId') != opened
             or (requested is not None and opened != requested)):
         return receipt | {'status': 'needs_review', 'reason': 'Session identity mismatch between session, final and request.'}
     text = final.get('text') if isinstance(final.get('text'), str) else ''
@@ -261,7 +279,7 @@ def outcome(code, events, invalid, requested, stderr):
     failure = reason.get('error') if isinstance(reason.get('error'), dict) else {}
     message = ' '.join(str(failure.get(k) or '') for k in ('code', 'message')).strip()
     receipt['error'] = message[:1000] or (stderr or '')[-STDERR_TAIL:]
-    lowered = message.lower()
+    lowered = receipt['error'].lower()
     if kind == 'error' and ('429' in lowered or 'rate limit' in lowered or 'quota' in lowered
                             or 'usage limit' in lowered):
         return receipt | {'status': 'quota_blocked', 'reason': 'Provider limit reported by dsh; no automatic retry.'}
@@ -293,12 +311,12 @@ def review(program, root, question, *, route, profile, state, thread_id=None, pa
     if refused:
         return result | refused
     prompt = question + claude_expert.context(root, paths)
-    path, digest = write_overlay(state, provider, model, effort)
-    result['overlay_digest'] = digest
-    command = [program, '--profile', profile, '--patch', str(path), '--json',
-               '--permission-mode', 'read-only', '--approval-policy', 'never',
-               *(['--session-id', thread_id] if thread_id else []), '-']
     try:
+        path, digest = write_overlay(state, provider, model, effort)
+        result['overlay_digest'] = digest
+        command = [program, '--profile', profile, '--patch', str(path), '--json',
+                   '--permission-mode', 'read-only', '--approval-policy', 'never',
+                   *(['--session-id', thread_id] if thread_id else []), '-']
         code, stdout, stderr = run(command, root, child_environment(), prompt, timeout)
         events, invalid = parse_events(stdout)
         return result | outcome(code, events, invalid, thread_id, stderr)

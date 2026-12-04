@@ -37,10 +37,18 @@ def connect_ro(path, timeout=0.2):
     if path is None:
         return None
     path = Path(path)
-    if not path.is_file():
+    try:
+        if not path.is_file():
+            return None
+        resolved = path.resolve()
+    except OSError:
         return None
-    db = sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=timeout)
-    db.execute('PRAGMA query_only = ON')
+    db = sqlite3.connect(resolved.as_uri() + '?mode=ro', uri=True, timeout=timeout)
+    try:
+        db.execute('PRAGMA query_only = ON')
+    except BaseException:
+        db.close()
+        raise
     return db
 
 
@@ -101,9 +109,9 @@ def route_facts(db, backends, *, now=None, half_life_s=None, routes=None):
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     for name in sorted(set(backends)):
         if backend_registry.routed(name):
-            route = routes.get(name) or backend_registry.AUTO_ROUTES.get(name)
+            route = routes[name] if name in routes and routes[name] is not None else backend_registry.AUTO_ROUTES.get(name)
             billing = routing_events.billing_class(None, name, route)
-            if route:
+            if isinstance(route, dict) and 'provider' in route and 'model' in route:
                 rid = backend_registry.route_id(route)
                 facts += [('r_route', name, rid), ('route_billing', name, rid, billing)]
         elif 'route_admissibility' in tables:
@@ -112,10 +120,10 @@ def route_facts(db, backends, *, now=None, half_life_s=None, routes=None):
             billing = 'unknown'
         facts.append(('billing', name, billing))
         if 'route_refusals' in tables and backend_registry.routed(name):
-            for reason in routing_events.vetos(db, name):
+            for reason in routing_events.vetos(db, name, now=now):
                 facts.append(('veto', name, reason))
         elif 'route_admissibility' in tables and 'route_refusals' in tables:
-            for reason in routing_events.vetos(db, name):
+            for reason in routing_events.vetos(db, name, now=now):
                 facts.append(('veto', name, reason))
         if 'route_refusals' in tables:
             row = db.execute('SELECT MAX(ts) FROM route_refusals WHERE channel=? AND reason=? AND ts>?',
@@ -130,7 +138,7 @@ def route_facts(db, backends, *, now=None, half_life_s=None, routes=None):
     return facts
 
 
-def claim_facts(path, *, now=None, self_agent=None):
+def claim_facts(path, *, now=None, self_agent=None, repo=None):
     """R14 : réservations actives de gh-work.sqlite (lecture seule). Âge en heures."""
     now = time.time() if now is None else now
     facts = [('self_agent', self_agent)] if self_agent else []
@@ -141,8 +149,13 @@ def claim_facts(path, *, now=None, self_agent=None):
         if not _has_table(db, 'work_issues'):
             return facts
         marks = ','.join('?' * len(CLAIM_STATES))
-        rows = db.execute('SELECT number, harness, updated_at, base_sha, head_sha FROM work_issues '
-                          'WHERE state IN (%s) ORDER BY number' % marks, CLAIM_STATES).fetchall()
+        if repo is not None:
+            rows = db.execute('SELECT number, harness, updated_at, base_sha, head_sha FROM work_issues '
+                              'WHERE repo=? AND state IN (%s) ORDER BY number' % marks,
+                              (repo, *CLAIM_STATES)).fetchall()
+        else:
+            rows = db.execute('SELECT number, harness, updated_at, base_sha, head_sha FROM work_issues '
+                              'WHERE state IN (%s) ORDER BY number' % marks, CLAIM_STATES).fetchall()
     for number, harness, updated_at, base_sha, head_sha in rows:
         age = round(max(0.0, now - float(updated_at or 0)) / 3600.0, 3)
         facts.append(('claim', int(number), str(harness), age))

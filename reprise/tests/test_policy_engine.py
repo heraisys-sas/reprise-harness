@@ -165,6 +165,16 @@ class RoutingPolicyTests(unittest.TestCase):
         facts.append(('veto', 'codex', 'refus-recent'))
         self.assertEqual(self.verdict(facts)['choice'], 'chatgpt')
 
+    def test_take_issue_requires_self_agent_fail_closed_r14(self):
+        prog = pe.load_policy()
+        base = [('g_intent', 'take_issue'), ('g_issue', 42), ('claim', 42, 'codex', 1.0)]
+        db_missing, _ = prog.run(base)
+        self.assertNotIn(('issue_available', 42), db_missing.get('final', ()))
+        self.assertIn(('unsupported', 'none'), db_missing['final_default'])
+
+        db_self, _ = prog.run(base + [('self_agent', 'codex')])
+        self.assertIn(('issue_available', 42), db_self['final'])
+
 
 if __name__ == '__main__':
     unittest.main()

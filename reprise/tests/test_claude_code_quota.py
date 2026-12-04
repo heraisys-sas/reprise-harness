@@ -266,6 +266,30 @@ class RefusalTests(unittest.TestCase):
             self.assertEqual(found['source'], 'claude_code.transcript_429')
             self.assertIsNone(ccq.latest_refusal(folder, now=NOW + 7200))
 
+    def test_read_json_returns_too_large_if_read_exceeds_max_bytes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / 'claude.json'
+            target.write_text('{}', encoding='utf-8')
+            fake_handle = unittest.mock.MagicMock()
+            fake_handle.__enter__.return_value = fake_handle
+            fake_handle.read.return_value = b'x' * (ccq.MAX_BYTES + 1)
+            with patch.object(ccq.os, 'fdopen', return_value=fake_handle):
+                status, doc = ccq.read_json(target, retries=0)
+            self.assertEqual((status, doc), ('too_large', None))
+
+    def test_latest_refusal_ignores_non_regular_and_bounds_readline(self):
+        with tempfile.TemporaryDirectory() as folder:
+            project = Path(folder) / 'project-fixture'
+            project.mkdir()
+            # Directory ending with .jsonl -> glob('*/*.jsonl') matches it, S_ISREG skips it cleanly.
+            (project / 'dir.jsonl').mkdir()
+            record_line = json.dumps(self.record())
+            big = project / 'big.jsonl'
+            big.write_text('x' * 600 + '\n' + record_line + '\n', encoding='utf-8')
+            found = ccq.latest_refusal(folder, now=NOW, tail_bytes=len(record_line) + 50)
+            self.assertIsNotNone(found)
+            self.assertEqual(found['resets_at'], NOW + 3600)
+
 
 class BannerLocaleTests(unittest.TestCase):
     def test_verified_french_free_markers_unchanged(self):

@@ -200,13 +200,16 @@ def project_configs(cwd):
 
 
 def preflight(program, home, root):
-    """Lecture de métadonnées seulement (aucun lancement, aucune écriture) ; (refus|None, version)."""
-    action = {'operator_action': operator_command(program, home)}
+    """Lecture de fichiers/métadonnées seulement (aucun lancement, aucune écriture) ; (refus|None, version)."""
     if not isinstance(program, str) or not Path(program).is_absolute():
         return {'status': 'engine_unavailable', 'reason': 'Chemin AutoClaw2.app absolu requis.'}, None
     found = paths(program)
-    if not (found['node'].is_file() and os.access(found['node'], os.X_OK)
-            and found['zcode'].is_file() and found['builtin'].is_file()):
+    try:
+        installed = (found['node'].is_file() and os.access(found['node'], os.X_OK)
+                     and found['zcode'].is_file() and found['builtin'].is_file())
+    except OSError:
+        return {'status': 'engine_unavailable', 'reason': 'AutoClaw2 inaccessible.'}, None
+    if not installed:
         return {'status': 'engine_unavailable',
                 'reason': 'AutoClaw2 incomplet (node, zcode.cjs ou builtin provider absent).'}, None
     try:
@@ -220,17 +223,31 @@ def preflight(program, home, root):
                           % (PINNED_APP_VERSION, PINNED_ZCODE_VERSION)}, version
     if not isinstance(home, (str, Path)) or not Path(home).is_absolute():
         return {'status': 'engine_unavailable', 'reason': 'Home AutoClaw de Reprise absolu requis.'}, version
+    action = {'operator_action': operator_command(program, home)}
     # Présence du fichier seulement : son contenu (chiffré) n'est jamais lu.
-    if not credentials_path(home).is_file():
+    try:
+        has_credentials = credentials_path(home).is_file()
+    except OSError:
+        return {'status': 'engine_unavailable', **action, 'engine_version': version,
+                'reason': 'Home AutoClaw inaccessible (%s).' % home}, version
+    if not has_credentials:
         return {'status': 'engine_unavailable', **action, 'engine_version': version,
                 'reason': "Connexion zcode absente du home AutoClaw de Reprise (%s) ; Reprise ne la crée pas. "
                           "L'opérateur lance une fois la commande operator_action." % home}, version
-    dotenv = find_dotenv(root)
+    try:
+        dotenv = find_dotenv(root)
+    except OSError as error:
+        return {'status': 'engine_unavailable', 'engine_version': version,
+                'reason': 'Inspection .env sur le chemin du projet impossible (%s).' % type(error).__name__}, version
     if dotenv is not None:
         return {'status': 'engine_unavailable', 'engine_version': version,
                 'reason': 'zcode chargerait %s dans son environnement (hors liste blanche) ; '
                           'refus tant que ce fichier existe sur le chemin du projet.' % dotenv}, version
-    configs = project_configs(root)
+    try:
+        configs = project_configs(root)
+    except OSError as error:
+        return {'status': 'engine_unavailable', 'engine_version': version,
+                'reason': 'Inspection config projet zcode impossible (%s).' % type(error).__name__}, version
     if configs:
         return {'status': 'engine_unavailable', 'engine_version': version,
                 'reason': 'Config projet zcode présente (%s) : elle peut déclarer des serveurs MCP stdio '
@@ -246,11 +263,17 @@ def _write_private(folder, name, data):
     try:
         os.fchmod(descriptor, 0o600)
         with os.fdopen(descriptor, 'wb') as sink:
+            descriptor = None
             sink.write(data)
             sink.flush()
             os.fsync(sink.fileno())
         os.replace(temporary, target)
     except BaseException:
+        if descriptor is not None:
+            try:
+                os.close(descriptor)
+            except OSError:
+                pass
         try:
             os.unlink(temporary)
         except OSError:
@@ -381,7 +404,8 @@ def outcome(code, stdout, stderr, requested):
     if code:
         return receipt | {'status': 'failed', 'error': tail, 'reason': 'zcode exited %s; no automatic retry.' % code}
     if projection.get('status') == 'error':
-        return receipt | {'status': 'failed', 'reason': 'zcode projection reports an error; no automatic retry.'}
+        return receipt | {'status': 'failed', 'error': tail,
+                          'reason': 'zcode projection reports an error; no automatic retry.'}
     if projection.get('status') not in FINAL_STATUSES:
         return receipt | {'status': 'needs_review', 'reason': 'Non-final projection status %r.' % projection.get('status')}
     response = terminal.get('response')
@@ -409,7 +433,10 @@ def review(program, root, question, *, route, home, state, thread_id=None, paths
               # Le résultat terminal ne nomme pas le modèle servi : la route est
               # celle de la config générée, non confirmée par une observation.
               'effective_model_verified': False}
-    refused, version = preflight(program, home, root)
+    try:
+        refused, version = preflight(program, home, root)
+    except OSError as error:
+        return result | {'status': 'engine_unavailable', 'reason': 'AutoClaw2 preflight inaccessible: %s' % type(error).__name__}
     if version:
         result['engine_version'] = version
     if refused:
@@ -420,9 +447,11 @@ def review(program, root, question, *, route, home, state, thread_id=None, paths
         return result | {'status': 'route_refused', 'reason': str(error)}
     # Ligne fixe en tête : la tâche n'est jamais une commande slash ni une option.
     prompt = PROMPT_HEADER + '\n\n' + question + claude_expert.context(root, paths_)
-    config, digest, digests = write_config(state, program, provider, model)
-    result |= {'config_digest': digest, **digests}
+    config = None
+    digests = {}
     try:
+        config, digest, digests = write_config(state, program, provider, model)
+        result |= {'config_digest': digest, **digests}
         code, stdout, stderr = run(command(program, root, prompt, thread_id), str(root),
                                    child_environment(home, config), timeout)
         result |= outcome(code, stdout, stderr, thread_id)
@@ -438,11 +467,12 @@ def review(program, root, question, *, route, home, state, thread_id=None, paths
     except (OSError, UnicodeError, ValueError) as error:
         result |= {'status': 'engine_unavailable', 'reason': 'zcode unavailable or output invalid: %s' % type(error).__name__}
     finally:
-        try:
-            after = sha256_file(config['personal'])
-            result['personal_sha256_after'] = after
-            result['config_rewritten'] = after != digests['personal_sha256']
-            os.unlink(config['personal'])
-        except OSError:
-            pass
+        if config is not None:
+            try:
+                after = sha256_file(config['personal'])
+                result['personal_sha256_after'] = after
+                result['config_rewritten'] = after != digests['personal_sha256']
+                os.unlink(config['personal'])
+            except OSError:
+                pass
     return result
