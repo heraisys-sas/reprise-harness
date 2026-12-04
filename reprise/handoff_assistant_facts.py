@@ -133,7 +133,8 @@ def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS
                 if _norm(statement) not in _norm(morceau):      # garde verbatim mécanique
                     dropped += 1
                     continue
-                facts.append({'seq': seq, 'kind': kind, 'text': hc.redact(statement.strip())})
+                clean_statement = re.sub(r'[\r\n]+', ' ', statement).strip()
+                facts.append({'seq': seq, 'kind': kind, 'text': hc.redact(clean_statement)})
                 if len(facts) >= max_facts:
                     return {'facts': facts, 'dropped': dropped, 'calls': calls, 'model': effective,
                             'status': 'ok', 'reason': 'plafond de faits atteint'}

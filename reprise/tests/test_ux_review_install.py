@@ -163,7 +163,11 @@ class InstallUxReviewTests(unittest.TestCase):
             self.assertEqual(result['state'],
                              str((self.home / 'Library/Application Support/Reprise/ux-state').resolve()))
         with patch.dict(os.environ, {'AGENT_RESUME_STATE': str(self.home / 'selected')}):
-            self.assertEqual(installer.default_state(self.home), self.home / 'selected/ux-state')
+            self.assertEqual(installer.default_state(), self.home / 'selected/ux-state')
+            self.assertEqual(
+                installer.default_state(self.home),
+                self.home / 'Library/Application Support/Reprise/ux-state',
+            )
 
     def test_failed_quit_or_open_is_reported(self):
         for running in (True, False):
@@ -258,6 +262,14 @@ class InstallUxReviewTests(unittest.TestCase):
             self.install(task='B')
         self.assertEqual(self.config.read_bytes(), before)
         self.install(state=self.home / 'new-state', task='B', force=True)
+
+    def test_claude_running_only_true_when_pgrep_returns_zero(self):
+        for returncode, expected in ((0, True), (1, False), (2, False)):
+            with self.subTest(returncode=returncode), \
+                    patch.object(installer.subprocess, 'run', return_value=unittest.mock.Mock(returncode=returncode)):
+                self.assertEqual(installer.claude_running(), expected)
+        with patch.object(installer.subprocess, 'run', side_effect=OSError('pgrep failed')):
+            self.assertFalse(installer.claude_running())
 
 
 if __name__ == '__main__':

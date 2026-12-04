@@ -384,6 +384,18 @@ class ResolutionTest(unittest.TestCase):
         content = cc.build_checkpoint(ROUND1[:-1], 24000)   # sans le déclencheur final
         self.assertEqual(hc.parse(content), hc.parse(cc.build_checkpoint(ROUND1[:-1], 24000)))
 
+    def test_embedded_checkpoint_uses_cleaned_text_and_monotonic_seq(self):
+        cp_low = hc.build([{'seq': 2, 'role': 'operator', 'text': 'ancien tour'}], source='harness:dsh')
+        embedded_msg = user(
+            '<system-reminder>bruit injecté</system-reminder>\n'
+            '<compacted-summary>\n%s\n</compacted-summary>' % cp_low
+        )
+        events = cc.messages_to_events([user('t1'), user('t2'), user('t3'), embedded_msg, user('t5')])
+        seqs = [e['seq'] for e in events]
+        self.assertEqual(seqs, [3, 4, 5, 5, 6])
+        self.assertNotIn('system-reminder', events[3]['text'])
+        self.assertIn(hc.OPEN_TAG, events[3]['text'])
+
 
 if __name__ == '__main__':
     unittest.main()

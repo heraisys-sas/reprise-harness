@@ -85,6 +85,21 @@ class InstallTests(unittest.TestCase):
         wrapped.assert_called_once()
         self.assertFalse(hasattr(installer, 'subprocess'))
 
+    def test_symlink_plist_or_parent_refused_and_written_0600(self):
+        agents_dir = self.home / 'Library' / 'LaunchAgents'
+        agents_dir.mkdir(parents=True)
+        plist = agents_dir / installer.PLIST_NAME
+        victim = self.home / 'victim.txt'
+        victim.write_text('intact')
+        plist.symlink_to(victim)
+        with self.assertRaises((FileExistsError, ValueError)):
+            self.install(force=True)
+        self.assertEqual(victim.read_text(), 'intact')
+
+        plist.unlink()
+        self.install()
+        self.assertEqual(plist.stat().st_mode & 0o777, 0o600)
+
 
 if __name__ == '__main__':
     unittest.main()

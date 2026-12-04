@@ -249,6 +249,28 @@ class CheckpointStartTests(unittest.TestCase):
         self.assertFalse(result['ok'])
         self.assertIn('absent', result['reason'])
 
+    def test_supervise_start_false_skips_scheduler_put_and_main_closes_db(self):
+        db = make_db()
+        try:
+            with mock.patch.object(scheduler, 'put') as put_mock:
+                supervisor.supervise(
+                    db, now=1000.0, start=False,
+                    services=[fake_service(ok=False)],
+                )
+            put_mock.assert_not_called()
+        finally:
+            db.close()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / 'tasks.sqlite').touch()
+            fake_db = mock.Mock()
+            with mock.patch.dict('os.environ', {'AGENT_RESUME_STATE': tmp}), \
+                    mock.patch.object(sqlite3, 'connect', return_value=fake_db), \
+                    mock.patch.object(supervisor, 'supervise', side_effect=RuntimeError('boom')):
+                with self.assertRaises(RuntimeError):
+                    supervisor.main(['status'])
+            fake_db.close.assert_called_once()
+
 
 if __name__ == '__main__':
     unittest.main()

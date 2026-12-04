@@ -229,8 +229,8 @@ def messages_to_events(messages):
                     # framing pur (checkpoint réinjecté) : l'événement porte le texte intégral,
                     # la bibliothèque le reconnaît et le fusionne ; seq = son dernier seq,
                     # si bien qu'aucun tour n'est créé et last_seq n'avance pas.
-                    seq = max((s.get('last_seq') or 0) for s, _a, _b in embedded)
-                    events.append(operator_event(seq, text))
+                    seq = max(seq, *((s.get('last_seq') or 0) for s, _a, _b in embedded))
+                    events.append(operator_event(seq, cleaned))
                 continue
             if cleaned.strip():
                 add('operator', cleaned, origin=PROVENANCE)

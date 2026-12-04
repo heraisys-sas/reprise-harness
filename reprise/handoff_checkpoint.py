@@ -80,10 +80,10 @@ redact = secret_patterns.redact
 # --------------------------------------------------------------------------
 # Registre des identifiants (sur-ensemble des regex du spike #328, ledger.py)
 
-_REQ = re.compile(r'"(request_key|thread_id|parent_request_key)"\s*:\s*"([^"]{4,120})"'
+_REQ = re.compile(r'"(request_key|thread_id|parent_request_key)"\s*:\s*"([^\r\n"]{4,120})"'
                   r'|\b(request_key|thread_id|parent_request_key)\s*[=:]\s*([A-Za-z0-9][\w.:-]{3,119})')
-_STATUS = re.compile(r'"request_key"\s*:\s*"([^"]+)"[^{}]{0,200}?"(status|state)"\s*:\s*"([^"]+)"'
-                     r'|"(status|state)"\s*:\s*"([^"]+)"[^{}]{0,200}?"request_key"\s*:\s*"([^"]+)"')
+_STATUS = re.compile(r'"request_key"\s*:\s*"([^\r\n"]+)"[^\r\n{}]{0,200}?"(status|state)"\s*:\s*"([^\r\n"]+)"'
+                     r'|"(status|state)"\s*:\s*"([^\r\n"]+)"[^\r\n{}]{0,200}?"request_key"\s*:\s*"([^\r\n"]+)"')
 _SHA = re.compile(r'(?<![0-9A-Za-z/])[0-9a-f]{7,40}(?![0-9A-Za-z])')
 _ISSUE = re.compile(r'(?<![\w&])#\d{1,6}\b')
 _BRANCH = re.compile(r'\b(?:codex|claude|harness|feat|fix|chore|ironclaw|dev|release)/[\w.-]+(?:/[\w.-]+)*')
@@ -102,7 +102,7 @@ def extract_identifiers(text):
     seen, out = set(), []
 
     def add(kind, value):
-        value = value.strip().rstrip('.,;:)')
+        value = re.sub(r'[\r\n]+', ' ', value).strip().rstrip('.,;:)')
         if not value or is_masked(value) or (kind, value) in seen:
             return
         seen.add((kind, value))
@@ -926,9 +926,9 @@ def _fact_lines(assistant_facts):
             if kind not in _FACT_KINDS or not isinstance(text, str) or not text.strip()\
                     or not isinstance(seq, int):
                 raise ValueError('fait invalide : %r' % (fact,))
-            line = '[%d] %s: %s' % (seq, kind, text.strip())
+            line = '[%d] %s: %s' % (seq, kind, re.sub(r'[\r\n]+', ' ', text).strip())
         elif isinstance(fact, str) and fact.strip():
-            line = fact.strip()
+            line = re.sub(r'[\r\n]+', ' ', fact).strip()
         else:
             raise ValueError('fait invalide : %r' % (fact,))
         line = redact(line)

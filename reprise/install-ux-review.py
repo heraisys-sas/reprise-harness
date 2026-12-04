@@ -33,7 +33,7 @@ LOG_REL = Path('Library/Logs/Claude/mcp-server-reprise_ux_review.log')
 SOURCE = Path(__file__).resolve().parent
 SERVER = SOURCE / 'ux_review_probe.py'
 def default_state(home=None):
-    if 'AGENT_RESUME_STATE' in os.environ:
+    if home is None and 'AGENT_RESUME_STATE' in os.environ:
         return state_location(SOURCE, 'ux-state')
     return (Path.home() if home is None else Path(home)) / 'Library/Application Support/Reprise/ux-state'
 
@@ -193,7 +193,7 @@ def claude_running():
     """Detect a running Claude Desktop by process name (pgrep), like desktop_mode."""
     try:
         return subprocess.run(['/usr/bin/pgrep', '-x', 'Claude'], stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL, timeout=2).returncode != 1
+                              stderr=subprocess.DEVNULL, timeout=2).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
 

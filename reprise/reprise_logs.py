@@ -148,13 +148,23 @@ def parse_interactions(text):
 
 def read_main(log_dir=DEFAULT_LOG_DIR):
     path = Path(log_dir) / 'main.log'
-    return parse_quick_entry(path.read_text(errors='replace')) if path.is_file() else []
+    try:
+        return parse_quick_entry(path.read_text(errors='replace')) if path.is_file() else []
+    except OSError:
+        return []
 
 
 def read_interactions(log_dir=DEFAULT_LOG_DIR):
     events = []
-    for path in sorted(Path(log_dir).glob('mcp-server-*.log')):
-        events.extend(parse_interactions(path.read_text(errors='replace')))
+    try:
+        paths = sorted(Path(log_dir).glob('mcp-server-*.log'))
+    except OSError:
+        return []
+    for path in paths:
+        try:
+            events.extend(parse_interactions(path.read_text(errors='replace')))
+        except OSError:
+            continue
     return events
 
 

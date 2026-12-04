@@ -234,6 +234,16 @@ class DryRunTest(GcBase):
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             gc_mod.main(['gc', '--dry-run', '--apply'])
 
+    def test_dry_run_lit_le_registre_en_lecture_seule_sans_workstore_rw(self):
+        self.done()
+        self.fake.merged.add(400)
+        os.chmod(self.work_path, 0o444)
+        self.addCleanup(os.chmod, self.work_path, 0o600)
+        with mock.patch.object(work, 'WorkStore', side_effect=AssertionError('WorkStore RW interdit en dry-run')):
+            result = self.gc(now=time.time() + LATER)
+        self.assertEqual(result['mode'], 'dry-run')
+        self.assertEqual(len(result['merged']), 1)
+
 
 class OrphanTest(GcBase):
     def test_orphelins_listes_prune_et_sessions(self):

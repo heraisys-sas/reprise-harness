@@ -620,7 +620,7 @@ def default_paths(root, state):
     if state is not None and (Path(state) / 'projects.sqlite').exists():
         try:
             from project_registry import ProjectRegistry
-            with ProjectRegistry(state) as registry:
+            with ProjectRegistry(state, read_only=True) as registry:
                 paths = [row['source_repository'] for row in registry.list()]
         except Exception:  # Registre illisible : aucun dépôt, signalé plus bas.
             paths = []

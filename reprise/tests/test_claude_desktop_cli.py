@@ -101,6 +101,77 @@ class CliTests(unittest.TestCase):
         self.assertEqual(result['status'], 'failed')
         self.assertIn('bad input', result['reason'])
 
+    def test_reprise_desktop_apply_status_uses_three_arg_client(self):
+        import importlib.machinery
+        import importlib.util
+
+        loader = importlib.machinery.SourceFileLoader(
+            'reprise_cli_mod', str(Path(__file__).parents[1] / 'reprise'))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        reprise_cli = importlib.util.module_from_spec(spec)
+        loader.exec_module(reprise_cli)
+
+        calls = []
+
+        class RecordingClient(FakeClient):
+            def __init__(self, *args, **kw):
+                calls.append((args, kw))
+                super().__init__(*args, **kw)
+
+            def call(self, method, params):
+                self.calls.append(method)
+                return {'running': False}
+
+        out = io.StringIO()
+        with patch('claude_desktop_rpc.Client', RecordingClient), \
+                patch.object(sys, 'argv', ['reprise', 'desktop-apply', '--status']), \
+                redirect_stdout(out):
+            with self.assertRaises(SystemExit) as caught:
+                reprise_cli.main()
+        self.assertEqual(caught.exception.code, 0)
+        self.assertEqual(len(calls), 1)
+        args, kw = calls[0]
+        self.assertEqual(args[0], 'claude-desktop')
+        self.assertIsInstance(args[1], dict)
+        self.assertIn('socket', args[1])
+        self.assertEqual(kw.get('timeout'), 3)
+        self.assertTrue(FakeClient.last.closed)
+
+    def test_reprise_service_install_rejects_symlink_and_writes_0600_plist(self):
+        import importlib.machinery
+        import importlib.util
+
+        loader = importlib.machinery.SourceFileLoader(
+            'reprise_cli_service', str(Path(__file__).parents[1] / 'reprise'))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        reprise_cli = importlib.util.module_from_spec(spec)
+        loader.exec_module(reprise_cli)
+
+        home = self.state / 'home'
+        agents_dir = home / 'Library/LaunchAgents'
+        agents_dir.mkdir(parents=True)
+        plist = agents_dir / (reprise_cli.LABEL + '.plist')
+        target = self.state / 'victim'
+        target.write_text('keep')
+        plist.symlink_to(target)
+        env = {'HOME': str(home), 'AGENT_RESUME_STATE': str(self.state / 'state')}
+        from contextlib import redirect_stderr
+        with patch.dict('os.environ', env), \
+                patch.object(sys, 'argv', ['reprise', 'install']), \
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                reprise_cli.main()
+        self.assertEqual(target.read_text(), 'keep')
+
+        plist.unlink()
+        ok_proc = unittest.mock.Mock(returncode=0, stderr='')
+        with patch.dict('os.environ', env), \
+                patch.object(sys, 'argv', ['reprise', 'install']), \
+                patch.object(reprise_cli.subprocess, 'run', return_value=ok_proc), \
+                redirect_stdout(io.StringIO()):
+            reprise_cli.main()
+        self.assertEqual(plist.stat().st_mode & 0o777, 0o600)
+
 
 if __name__ == '__main__':
     unittest.main()

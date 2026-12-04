@@ -329,6 +329,41 @@ def _detail(exc):
     return str(exc)[:200]
 
 
+class _ReadOnlyWorkStore(object):
+    """Lecture seule de work_issues en dry-run (?mode=ro, sans mkdir/chmod/DDL)."""
+
+    def __init__(self, path):
+        import sqlite3
+        from urllib.parse import quote
+        resolved = os.path.realpath(path)
+        self.db = sqlite3.connect('file:%s?mode=ro' % quote(resolved), uri=True, timeout=5)
+        try:
+            self.db.execute('PRAGMA query_only = ON')
+        except BaseException:
+            self.db.close()
+            raise
+
+    def rows(self):
+        import sqlite3
+        try:
+            present = [r[1] for r in self.db.execute('PRAGMA table_info(work_issues)')]
+        except sqlite3.Error:
+            return []
+        if not present:
+            return []
+        cols = [c for c in work._ISSUE_COLUMNS if c in present]
+        result = []
+        for raw in self.db.execute('SELECT %s FROM work_issues ORDER BY repo, number' % ', '.join(cols)).fetchall():
+            row = dict(zip(cols, raw))
+            for missing in work._ISSUE_COLUMNS:
+                row.setdefault(missing, None)
+            result.append(row)
+        return result
+
+    def close(self):
+        self.db.close()
+
+
 def run(workspace, repo=None, apply_changes=False, work_path=None, actor=ACTOR, now=None,
         scratch_re=SCRATCH_RE, **gh_kwargs):
     """Point d'entree : inventaire (dry-run) ou application. Retour = inventaire annote."""
@@ -337,7 +372,12 @@ def run(workspace, repo=None, apply_changes=False, work_path=None, actor=ACTOR, 
     if apply_changes and not (actor == ACTOR and gh_kwargs.get('auth') == 'tty'):
         raise GcRefused()
     path = os.path.abspath(work_path or work.DEFAULT_WORK_PATH)
-    store = work.WorkStore(path) if (apply_changes or os.path.exists(path)) else None
+    if apply_changes:
+        store = work.WorkStore(path)
+    elif os.path.isfile(path) and not os.path.islink(path):
+        store = _ReadOnlyWorkStore(path)
+    else:
+        store = None
     try:
         inventory = plan(store, workspace, repo, actor=actor, now=now, scratch_re=scratch_re, **gh_kwargs)
         inventory['mode'] = 'apply' if apply_changes else 'dry-run'

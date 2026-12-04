@@ -167,6 +167,32 @@ class AppClonesTests(unittest.TestCase):
         self.assertEqual(receipt['testclone']['status'], 'refused')
         self.assertEqual(receipt['testclone']['reason'], 'target_running:4242')
 
+    def test_running_pid_unknown_on_error_and_apply_refuses_refresh_without_rmtree(self):
+        with mock.patch.object(app_clones.subprocess, 'run', side_effect=OSError('pgrep failed')):
+            self.assertEqual(app_clones._running_pid(self.source), 'unknown')
+        with mock.patch.object(app_clones.subprocess, 'run',
+                               return_value=mock.Mock(returncode=2, stdout='')):
+            self.assertEqual(app_clones._running_pid(self.source), 'unknown')
+        with mock.patch.object(app_clones.subprocess, 'run',
+                               return_value=mock.Mock(returncode=1, stdout='')):
+            self.assertIsNone(app_clones._running_pid(self.source))
+
+    @requires_tools('codesign')
+    def test_apply_refuses_refresh_when_target_state_is_unknown(self):
+        self.invoke('apply')
+        with open(self.source / 'Contents/Info.plist', 'rb') as handle:
+            plist = plistlib.load(handle)
+        plist['CFBundleShortVersionString'] = '2.0'
+        with open(self.source / 'Contents/Info.plist', 'wb') as handle:
+            plistlib.dump(plist, handle)
+        subprocess.run(['codesign', '--force', '--deep', '--sign', '-', str(self.source)],
+                       check=True, capture_output=True, timeout=120)
+        with mock.patch.object(app_clones, '_running_pid', return_value='unknown'), \
+                mock.patch.object(app_clones.shutil, 'rmtree', side_effect=AssertionError('rmtree interdit')):
+            receipt = self.invoke('apply')
+        self.assertEqual(receipt['testclone']['status'], 'refused')
+        self.assertEqual(receipt['testclone']['reason'], 'target_state_unknown')
+
 
 if __name__ == '__main__':
     unittest.main()
