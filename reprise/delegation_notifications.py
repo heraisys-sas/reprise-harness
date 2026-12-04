@@ -142,10 +142,25 @@ class Queue:
             if not isinstance(event_id, str) or not event_id.strip():
                 raise ValueError('Persist nonempty event_ids')
         stamp = float(self.now())
-        with self.db:
+
+        def insert_all():
             for event_id in event_ids:
-                self.db.execute('INSERT OR IGNORE INTO notification_acks(event_id, consumer_id, acknowledged_at) VALUES (?,?,?)',
-                                (event_id, consumer_id, stamp))
+                self.db.execute(
+                    'INSERT OR IGNORE INTO notification_acks(event_id, consumer_id, acknowledged_at) VALUES (?,?,?)',
+                    (event_id, consumer_id, stamp))
+
+        if self.db.in_transaction:
+            self.db.execute('SAVEPOINT reprise_notif_ack')
+            try:
+                insert_all()
+            except BaseException:
+                self.db.execute('ROLLBACK TO SAVEPOINT reprise_notif_ack')
+                self.db.execute('RELEASE SAVEPOINT reprise_notif_ack')
+                raise
+            self.db.execute('RELEASE SAVEPOINT reprise_notif_ack')
+        else:
+            with self.db:
+                insert_all()
         return {'status': 'acknowledged', 'event_ids': list(event_ids)}
 
 

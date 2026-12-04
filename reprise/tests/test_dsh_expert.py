@@ -470,6 +470,23 @@ class HardeningTests(Fixture):
         self.assertEqual(qres['status'], 'quota_blocked')
         self.assertIn('429', qres['error'])
 
+    def test_outcome_classifies_quota_blocked_after_1000_chars_and_in_stderr(self):
+        long_msg = ('x' * 1050) + ' upstream rate limit exceeded'
+        events = [
+            {'type': 'session', 'sessionId': 'sess-1', 'cwd': str(self.project)},
+            {'type': 'final', 'sessionId': 'sess-1', 'reason': {'kind': 'error', 'error': {'message': long_msg}}},
+        ]
+        res = dsh_expert.outcome(1, events, 0, None, '')
+        self.assertEqual(res['status'], 'quota_blocked')
+        self.assertEqual(len(res['error']), 1000)
+
+        events2 = [
+            {'type': 'session', 'sessionId': 'sess-1', 'cwd': str(self.project)},
+            {'type': 'final', 'sessionId': 'sess-1', 'reason': {'kind': 'error', 'error': {'message': 'request failed'}}},
+        ]
+        res2 = dsh_expert.outcome(1, events2, 0, None, 'HTTP 429 quota exceeded')
+        self.assertEqual(res2['status'], 'quota_blocked')
+
 
 if __name__ == '__main__':
     unittest.main()

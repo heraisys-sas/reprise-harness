@@ -278,8 +278,8 @@ def outcome(code, events, invalid, requested, stderr):
         return receipt | {'status': 'finished', 'resumable': True, 'response': text}
     failure = reason.get('error') if isinstance(reason.get('error'), dict) else {}
     message = ' '.join(str(failure.get(k) or '') for k in ('code', 'message')).strip()
+    lowered = f"{message}\n{stderr or ''}".lower()
     receipt['error'] = message[:1000] or (stderr or '')[-STDERR_TAIL:]
-    lowered = receipt['error'].lower()
     if kind == 'error' and ('429' in lowered or 'rate limit' in lowered or 'quota' in lowered
                             or 'usage limit' in lowered):
         return receipt | {'status': 'quota_blocked', 'reason': 'Provider limit reported by dsh; no automatic retry.'}
