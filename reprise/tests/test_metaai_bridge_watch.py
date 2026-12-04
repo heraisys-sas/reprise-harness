@@ -95,6 +95,47 @@ class ParseKvTests(unittest.TestCase):
             archived = list((root / 'processed').iterdir())
             self.assertEqual(len(archived), 1)
 
+    def test_handle_result_rejects_unsafe_task_ids_before_glob_or_archive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            inbox = root / 'inbox'
+            outbox = root / 'outbox'
+            inbox.mkdir()
+            outbox.mkdir()
+            victim = inbox / 'tache-001.json'
+            victim.write_text('{"task_id": "tache-001"}', encoding='utf-8')
+            outside = root / 'secret.json'
+            outside.write_text('secret', encoding='utf-8')
+            out_file = outbox / 'bad.txt'
+            out_file.write_text('reponse: ok', encoding='utf-8')
+
+            class RecordingStore:
+                def __init__(self):
+                    self.calls = []
+
+                def record_result(self, *args):
+                    self.calls.append(args)
+                    return 'answered'
+
+            prev_root, prev_store = watch.ROOT, watch._TASKSTORE
+            watch.ROOT = root
+            watch._TASKSTORE = RecordingStore()
+            try:
+                for bad_tid in (None, '', 123, '*', 'tache-*', '../secret', '/etc/passwd',
+                                '..', '.hidden', 'tache-001\n'):
+                    with self.subTest(bad_tid=bad_tid):
+                        ok = watch.handle_result({'task_id': bad_tid, 'reponse': 'ok'}, 'raw', out_file)
+                        self.assertFalse(ok)
+                self.assertEqual(watch._TASKSTORE.calls, [])
+            finally:
+                store_ref = watch._TASKSTORE
+                watch.ROOT = prev_root
+                watch._TASKSTORE = prev_store
+            self.assertEqual(store_ref.calls, [])
+            self.assertTrue(victim.exists())
+            self.assertTrue(outside.exists())
+            self.assertFalse((root / 'processed').exists())
+
 
 if __name__ == '__main__':
     unittest.main()

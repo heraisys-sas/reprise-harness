@@ -275,7 +275,7 @@ class Tasks:
                     run = None
             with self.db:
                 self.db.execute('UPDATE ironclaw_tasks SET state=?,run_id=? WHERE request_key=?', (state, run, key))
-        except (TaskError, OSError, TimeoutError, ValueError) as exc:
+        except (ProbeError, TaskError, OSError, TimeoutError, ValueError) as exc:
             state = 'ambiguous' if post_attempted else 'prepared'
             detail = f'{type(exc).__name__}: {exc}'[:500]
             with self.db:
@@ -536,7 +536,7 @@ class Tasks:
         for (key,) in rows:
             try:
                 task = self.reconcile(key, now=now)
-            except (TaskError, OSError, TimeoutError, ValueError) as exc:
+            except (ProbeError, TaskError, OSError, TimeoutError, ValueError) as exc:
                 results.append({'request_key': key, 'state': 'unreconciled',
                                 'reason': f'{type(exc).__name__}: {exc}'[:500]})
                 continue

@@ -237,8 +237,8 @@ def socket_ping(timeout: float = 2.0):
     path = METAAI_TRIGGER_SOCKET
     if not path.exists():
         return None
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         sock.settimeout(timeout)
         sock.connect(str(path))
         sock.sendall((json.dumps({'cmd': 'ping'}) + '\n').encode())
@@ -248,10 +248,14 @@ def socket_ping(timeout: float = 2.0):
             if not chunk:
                 break
             buf += chunk
-        sock.close()
         return bool(buf)
     except OSError:
         return False
+    finally:
+        try:
+            sock.close()
+        except OSError:
+            pass
 
 
 def tree_digest(app: Path) -> str:
@@ -462,7 +466,8 @@ def metaai_cli(root, argv):
         elif args.action == 'metaai-integration-plan':
             result = plan_payload()
         else:
-            value = json.load(sys.stdin).get('plan')
+            doc = json.load(sys.stdin)
+            value = doc.get('plan') if isinstance(doc, dict) else None
             result = apply_payload(value) if args.action == 'metaai-integration-apply' else verify_payload(value)
         print(json.dumps(result, ensure_ascii=False))
         return 1 if result.get('ok') is False else 0

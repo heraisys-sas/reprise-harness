@@ -81,12 +81,15 @@ def handle_task_visible(task: dict, path: Path) -> None:
     (roundtrip complet), comme get_task/submit_result."""
     log(f"tâche visible pour Meta AI: {task.get('task_id')} ({path.name})")
 
+_SAFE_TID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
+
+
 def handle_result(result: dict, raw: str, path: Path) -> None:
     """HOOK REPRISE : consommer le résultat Meta AI (équivalent submit_result).
     Prototype : log seul. Brancher ici la validation + écriture SQLite."""
-    tid = result.get("task_id")
-    if not tid:
-        log(f"⚠ résultat sans task_id — laissé sur place: {path.name}")
+    tid = result.get("task_id") if isinstance(result, dict) else None
+    if not isinstance(tid, str) or not _SAFE_TID.match(tid):
+        log(f"⚠ résultat sans task_id valide — laissé sur place: {path.name}")
         return False
     log(f"RÉSULTAT reçu: task_id={tid} reponse={result.get('reponse')} confiance={result.get('confiance')}")
     if _TASKSTORE is not None:
@@ -102,13 +105,10 @@ def handle_result(result: dict, raw: str, path: Path) -> None:
     for cand in (ROOT / "inbox").glob(f"{tid}*.json"):
         archive(cand, "task")
     # #318 : et son paquet de revue inbox/<tid>/ (tid écrit par Meta AI : non fiable)
-    if _SAFE_TID.match(tid):
-        bundle = ROOT / "inbox" / tid
-        if os.path.lexists(str(bundle)) and not bundle.is_symlink() and bundle.is_dir():
-            archive(bundle, "bundle")
+    bundle = ROOT / "inbox" / tid
+    if os.path.lexists(str(bundle)) and not bundle.is_symlink() and bundle.is_dir():
+        archive(bundle, "bundle")
     return True
-
-_SAFE_TID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 def is_meta_file(p: Path) -> bool:
     """Ignore les fichiers AppleDouble et temporaires de macOS (héritage webdavfs)."""

@@ -361,5 +361,57 @@ class TestPipeTimeout(unittest.TestCase):
             transport.call('Target.getTargets', {})
 
 
+class TestPickAndAttachOrigin(unittest.TestCase):
+    """Vérifie que pick_and_attach valide l'origine exacte https://claude.ai."""
+
+    def _make_transport(self, urls):
+        from claude_cdp_pipe import PipeTransport
+        t = PipeTransport.__new__(PipeTransport)
+        t._id = 0
+        t._session_id = None
+        t._dead = False
+        t._notifications = []
+        calls = []
+
+        def fake_call(method, params=None):
+            calls.append((method, params))
+            if method == 'Target.getTargets':
+                return {'targetInfos': [{'type': 'page', 'url': u, 'targetId': f'T{i}'}
+                                        for i, u in enumerate(urls)]}
+            if method == 'Target.attachToTarget':
+                return {'sessionId': 'S-ok'}
+            return {}
+
+        t.call = fake_call
+        return t, calls
+
+    def test_rejects_spoofed_origins_and_partial_chat_ids(self):
+        chat_id = '12345678-1234-1234-1234-123456789abc'
+        for bad_url in (
+            f'https://evil.test/claude.ai/chat/{chat_id}',
+            f'https://claude.ai.evil.test/chat/{chat_id}',
+            f'http://claude.ai/chat/{chat_id}',
+            f'https://user@claude.ai/chat/{chat_id}',
+            f'https://evil.test/?url=https://claude.ai/chat/{chat_id}',
+            f'https://claude.ai/chat/{chat_id}extra',
+        ):
+            with self.subTest(bad_url=bad_url):
+                t, _ = self._make_transport([bad_url])
+                with self.assertRaises(RuntimeError):
+                    t.pick_and_attach(chat_id)
+
+    def test_accepts_exact_https_claude_ai_chat_url(self):
+        chat_id = '12345678-1234-1234-1234-123456789abc'
+        for ok_url in (
+            f'https://claude.ai/chat/{chat_id}',
+            f'https://claude.ai/chat/{chat_id}?q=1#frag',
+        ):
+            with self.subTest(ok_url=ok_url):
+                t, calls = self._make_transport([f'https://evil.test/claude.ai/chat/{chat_id}', ok_url])
+                sid = t.pick_and_attach(chat_id)
+                self.assertEqual(sid, 'S-ok')
+                self.assertEqual(calls[-1], ('Target.attachToTarget', {'targetId': 'T1', 'flatten': True}))
+
+
 if __name__ == '__main__':
     unittest.main()

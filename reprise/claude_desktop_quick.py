@@ -110,6 +110,15 @@ def _cdp_pipe():
     return mod
 
 
+def _close_transport(transport):
+    close = getattr(transport, 'close', None)
+    if callable(close):
+        try:
+            close()
+        except Exception:
+            pass
+
+
 class Endpoint:
     """Bounded admission and payload hand-off for Quick Entry submissions."""
 
@@ -357,6 +366,8 @@ class Endpoint:
                 cdp_mod.terminate_chrome(proc)
             return result | {'dispatch_ok': False, 'stage': 'incertain',
                              'dispatch_error': str(exc) or type(exc).__name__}
+        finally:
+            _close_transport(transport)
 
     def call(self, name, args):
         if not isinstance(args, dict):
@@ -487,6 +498,13 @@ class Endpoint:
         except RuntimeError as exc:
             return {'ok': False, 'status': 'session', 'reason': str(exc)}
 
+        try:
+            return self._cdp_resume_with_transport(
+                transport, proc, config, cdp_mod, chat_uuid, prompt)
+        finally:
+            _close_transport(transport)
+
+    def _cdp_resume_with_transport(self, transport, proc, config, cdp_mod, chat_uuid, prompt):
         origin = config['origin']
         chat_path = config['chat_url_pattern'].replace('{chat_id}', chat_uuid)
         try:

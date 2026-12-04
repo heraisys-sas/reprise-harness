@@ -14,7 +14,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from ironclaw_ssh import Endpoint
+from ironclaw_ssh import Endpoint, ProbeError
 from ironclaw_tasks import BUSY_BACKOFF_SECONDS, BUSY_MAX_ATTEMPTS, MAX_TIMELINE_PAGES, Tasks, TaskError
 
 ID_FILE = '/run/reprise/id'
@@ -189,6 +189,28 @@ class ReconcileDueTests(unittest.TestCase):
             tasks.reconcile_due(min_age=-1)
         with self.assertRaises(TaskError):
             tasks.reconcile_due(min_age='3600')
+
+    def test_probe_error_in_reconcile_due_does_not_abort_sweep_or_poll(self):
+        self.leave_ambiguous(key='broken')
+        _, _ = self.submit_with_outcome(key='good', outcome='rejected_busy', content='question 2')
+
+        def transport(endpoint, method, path, payload=None, **kwargs):
+            if path.endswith('/session'):
+                return {'session_channel_extension_id': 'channel'}
+            if path.endswith('/threads'):
+                return {'thread': {'thread_id': 'thread-polled'}}
+            if '/threads/thread-polled/timeline' in path:
+                return {'messages': [], 'next_cursor': None}
+            if '/timeline' in path:
+                raise ProbeError('ssh timeout')
+            return {'thread_id': 'thread-polled', 'run_id': 'run', 'status': 'queued'}
+
+        poller = Tasks(self.db, self.endpoint, transport)
+        self.assertEqual(poller.submit('polled', 'another question', allow_submit=True)['state'], 'pending')
+        results = poller.reconcile_due(exclude='polled')
+        self.assertEqual(len(results), 2)
+        self.assertTrue(all(r['state'] == 'unreconciled' and 'ProbeError' in r['reason'] for r in results))
+        self.assertEqual(poller.poll('polled')['state'], 'pending')
 
 
 if __name__ == '__main__':

@@ -1312,8 +1312,13 @@ def _dispatch(transport, prompt, profile, request_key, receipt):
         except (TimeoutError, EOFError, RuntimeError, OSError, ValueError):
             click = _evaluate_send(transport, 'clickUniqueSend', prompt)
             if not isinstance(click, dict) or click.get('clicked') is not True:
-                receipt.update(status='refused', attempted=False,
-                               reason=click.get('status', 'click_unconfirmed') if isinstance(click, dict) else 'click_unconfirmed')
+                # Irreversible boundary already crossed at _persist_receipt(initial=True):
+                # keep status='incertain' and attempted=True so at-most-once is never broken.
+                receipt.update(
+                    status='incertain',
+                    attempted=True,
+                    reason=click.get('status', 'click_unconfirmed') if isinstance(click, dict) else 'click_unconfirmed',
+                )
                 return receipt
             receipt['click_observed'] = True
             receipt['dispatch_action'] = 'button'
@@ -2119,6 +2124,7 @@ def serve(binary=None, profile_root=DEFAULT_PROFILE_ROOT,
     socket_path = _holder_socket_path(profile.parent)
     lock, fd = _claim_lock(profile.parent, name)
     transport = proc = server = None
+    bound = False
     try:
         try:
             transport, proc = launch_cdp_process(binary, build_args(profile),
@@ -2148,13 +2154,24 @@ def serve(binary=None, profile_root=DEFAULT_PROFILE_ROOT,
             time.sleep(0.5)
         if not ready:
             return {'status': 'refused', 'reason': 'holder_not_ready'}
-        if socket_path.exists() or socket_path.is_symlink():
+        try:
+            st = os.lstat(socket_path)
+        except FileNotFoundError:
+            st = None
+        if st is not None:
+            if not stat.S_ISSOCK(st.st_mode):
+                return {'status': 'refused', 'reason': 'socket_path_not_socket'}
             probe = _holder_connect(socket_path, timeout=0.5)
             if probe is not None:
                 probe.close()
                 return {'status': 'refused', 'reason': 'holder_already_running'}
             # Nobody answers: orphaned socket file, no live holder holds it.
-            socket_path.unlink()
+            try:
+                if not stat.S_ISSOCK(os.lstat(socket_path).st_mode):
+                    return {'status': 'refused', 'reason': 'socket_path_not_socket'}
+                socket_path.unlink()
+            except FileNotFoundError:
+                pass
         try:
             runtime_paths.prepare_socket(socket_path)
         except (runtime_paths.RunDirError, OSError):
@@ -2163,6 +2180,7 @@ def serve(binary=None, profile_root=DEFAULT_PROFILE_ROOT,
         try:
             server = socket_module.socket(socket_module.AF_UNIX, socket_module.SOCK_STREAM)
             server.bind(str(socket_path))
+            bound = True
         finally:
             os.umask(previous_mask)
         os.chmod(socket_path, 0o600)
@@ -2190,6 +2208,7 @@ def serve(binary=None, profile_root=DEFAULT_PROFILE_ROOT,
             except OSError:
                 break
             with conn:
+                conn.settimeout(10.0)
                 _serve_connection(conn, runtime, binary, profile)
         return {'status': 'holder_stopped'}
     finally:
@@ -2200,10 +2219,12 @@ def serve(binary=None, profile_root=DEFAULT_PROFILE_ROOT,
                 pass
         if server is not None:
             _remove_holder_record(profile.parent)
-        try:
-            socket_path.unlink()
-        except OSError:
-            pass
+        if bound:
+            try:
+                if stat.S_ISSOCK(os.lstat(socket_path).st_mode):
+                    socket_path.unlink()
+            except OSError:
+                pass
         if lock is not None:
             _release_lock(lock, fd)
         # Chrome and the transport stay alive by design (holder contract).

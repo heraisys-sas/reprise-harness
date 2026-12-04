@@ -310,6 +310,36 @@ class MetaaiCliTestCase(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertTrue(json.loads(out)['ok'])
 
+    def test_cli_non_dict_stdin_returns_refused_exit1(self):
+        for action in ('metaai-integration-apply', 'metaai-integration-verify'):
+            for raw in ('[]', '"str"', '123', 'null'):
+                with self.subTest(action=action, raw=raw):
+                    code, out = self.cli([action], raw)
+                    self.assertEqual(code, 1)
+                    payload = json.loads(out)
+                    self.assertFalse(payload['ok'])
+                    self.assertEqual(payload['status'], 'refused')
+
+
+class SocketPingTests(unittest.TestCase):
+    def test_socket_ping_closes_socket_on_error_and_success(self):
+        with tempfile.TemporaryDirectory() as td:
+            sock_path = Path(td) / 'trigger.sock'
+            sock_path.write_text('stub')
+            fake_sock = mock.MagicMock()
+            fake_sock.connect.side_effect = OSError('conn refused')
+            with mock.patch.object(build, 'METAAI_TRIGGER_SOCKET', sock_path), \
+                    mock.patch.object(build.socket, 'socket', return_value=fake_sock):
+                self.assertFalse(build.socket_ping())
+            fake_sock.close.assert_called_once()
+
+            fake_sock_ok = mock.MagicMock()
+            fake_sock_ok.recv.side_effect = [b'{"ok":true}\n']
+            with mock.patch.object(build, 'METAAI_TRIGGER_SOCKET', sock_path), \
+                    mock.patch.object(build.socket, 'socket', return_value=fake_sock_ok):
+                self.assertTrue(build.socket_ping())
+            fake_sock_ok.close.assert_called_once()
+
 
 if __name__ == '__main__':
     unittest.main()
