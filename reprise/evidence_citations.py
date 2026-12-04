@@ -1,6 +1,7 @@
 """Verificateur de citations pour preuves citees."""
 import hashlib
 import os
+from pathlib import Path
 import re
 
 class CitationError(Exception):
@@ -62,18 +63,23 @@ def verify_citation(path, lines, excerpt, base_dir, expected_sha256=None):
     if re.match(r"^[a-zA-Z]:", path):
         reasons.append("chemin_refuse")
         return {"ok": False, "reasons": reasons}
-    # Resolution sous base_dir, sans sortie du dossier.
+    # Resolution sous base_dir, sans sortie du dossier (symlinks inclus).
     try:
-        base_abs = os.path.abspath(str(base_dir))
-    except Exception:
+        base_real = Path(str(base_dir)).resolve()
+    except (OSError, RuntimeError, ValueError):
         reasons.append("fichier_absent")
         return {"ok": False, "reasons": reasons}
-    full = os.path.abspath(os.path.join(base_abs, path))
-    if full != base_abs and not full.startswith(base_abs + os.sep):
+    try:
+        full_real = (base_real / path).resolve()
+    except (OSError, RuntimeError, ValueError):
         reasons.append("chemin_refuse")
         return {"ok": False, "reasons": reasons}
+    if not full_real.is_relative_to(base_real):
+        reasons.append("chemin_refuse")
+        return {"ok": False, "reasons": reasons}
+    full = str(full_real)
     # Existence du fichier.
-    if not os.path.isfile(full):
+    if not full_real.is_file():
         reasons.append("fichier_absent")
         return {"ok": False, "reasons": reasons}
     # Controle de la plage.

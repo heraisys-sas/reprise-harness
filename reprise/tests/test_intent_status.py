@@ -109,6 +109,35 @@ class IntentStatusTests(unittest.TestCase):
         self.assertEqual(self.run_launcher(['intent-deposit', 'extra']), (0, {'status': 'invalid_request'}))
         self.assertEqual(self.run_launcher(['intent-status', 'extra'])[1], {'status': 'invalid_request'})
 
+    def test_summary_and_last_delegation_close_db_on_exception(self):
+        import sqlite3
+        from unittest import mock
+        for fn, arg_name in ((intent_status.summary, 'tasks'), (intent_status.last_delegation, 'expert')):
+            closed = []
+            real_conn = sqlite3.connect(':memory:')
+            real_conn.row_factory = sqlite3.Row
+
+            class TrackedConn:
+                def __init__(self, conn):
+                    self._conn = conn
+
+                def __getattr__(self, name):
+                    return getattr(self._conn, name)
+
+                def execute(self, *a, **kw):
+                    raise ValueError('boom during query')
+
+                def close(self):
+                    closed.append(True)
+                    self._conn.close()
+
+            with self.subTest(fn=arg_name), \
+                    mock.patch.object(intent_status, '_readonly', return_value=TrackedConn(real_conn)), \
+                    mock.patch.object(intent_status.run_status, 'rows', side_effect=ValueError('boom during query')):
+                with self.assertRaises(ValueError):
+                    fn(self.state)
+            self.assertEqual(closed, [True])
+
 
 if __name__ == '__main__':
     unittest.main()

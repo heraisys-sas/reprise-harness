@@ -19,3 +19,23 @@ class AnalysisTests(unittest.TestCase):
         for raw in ['{}', '{"status":"restart"}', 'pas du JSON']:
             with self.assertRaises((ValueError, KeyError)):
                 module.validate(raw, 'source')
+
+    def test_candidates_survives_sqlite_error_and_broken_symlinks(self):
+        import json, os, sqlite3, tempfile
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            codex_dir = home / '.codex'
+            codex_dir.mkdir()
+            (codex_dir / 'state_5.sqlite').write_text('not a sqlite db')
+            claude_proj = home / '.claude/projects/p1'
+            claude_proj.mkdir(parents=True)
+            (claude_proj / 'broken.jsonl').symlink_to(home / 'missing-target.jsonl')
+            valid = claude_proj / 'good.jsonl'
+            valid.write_text(json.dumps({
+                'type': 'assistant',
+                'message': {'stop_reason': 'end_turn', 'content': [{'type': 'text', 'text': 'Analyse ok'}]},
+            }) + '\n')
+            with mock.patch.object(module.Path, 'home', return_value=home):
+                found = list(module.candidates())
+            self.assertEqual([item['id'] for item in found], ['good'])

@@ -656,6 +656,30 @@ class ExpertRouterTests(unittest.TestCase):
         self.assertEqual([e for e in routing_events.recent(bridge.db)
                           if e['type'] == 'routing_substituted'], [])
 
+    def test_substitution_releases_owner_lock_after_served_attach(self):
+        bridge = self.bridge({**FULL_MANIFEST, 'automatic_fallback': True}, automatic_fallback_enabled=True)
+        self.codex_admissible(bridge)
+        bridge.claude_program = None
+        seed_ranking(bridge.db, 'codex', 'openai_gpt-6.1-sol-pro', 2.0)
+        external_rankings.populate_model_map(bridge.db)
+
+        def fake_call(name, clean, *, preflight=False, on_turn=None):
+            if preflight:
+                return None
+            if clean.get('backend') == 'foundation-models':
+                return {'status': 'engine_unavailable', 'backend': 'foundation-models', 'reason': 'down'}
+            if on_turn:
+                on_turn({'phase': 'active', 'thread_id': 't-sub', 'turn_id': 'u-sub'})
+            return {'status': 'finished', 'backend': 'codex', 'thread_id': 't-sub', 'response': 'ok'}
+
+        with patch.object(bridge, '_call', side_effect=fake_call):
+            result = self.delegate(bridge, backend='foundation-models', request_key='sub-owner-release')
+        self.assertEqual(result['status'], 'finished')
+        self.assertEqual(result['served_route'], 'codex')
+        owner_row = bridge.db.execute('SELECT owner FROM delegation_turns WHERE scope=? AND request_key=?',
+                                      (bridge.requests.scope, 'sub-owner-release')).fetchone()
+        self.assertEqual(owner_row, (None,))
+
 
 if __name__ == '__main__':
     unittest.main()

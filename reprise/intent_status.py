@@ -1,4 +1,5 @@
 """Read-only summaries for App Intents (Siri, Raccourcis); no write, no model, no delegation."""
+import contextlib
 import json
 from pathlib import Path
 import sqlite3
@@ -45,7 +46,7 @@ def summary(state, now=None):
     db = _readonly(Path(state) / 'tasks.sqlite')
     if db is None:
         return {'status': 'empty', 'dialog': 'Aucun état local Reprise pour l’instant.'}
-    with db:
+    with contextlib.closing(db):
         try:  # Same effective status as the dashboard (SELECT only, bounded log reads).
             effective = [row['status'] for row in run_status.rows(db, state)]
         except sqlite3.OperationalError:
@@ -55,7 +56,6 @@ def summary(state, now=None):
                      if isinstance(a, dict) and not a.get('acknowledged')]
         latest = _query(db, 'SELECT observed_at,data FROM quota_observations WHERE id IN '
                             '(SELECT MAX(id) FROM quota_observations GROUP BY route_key)')
-    db.close()
     used, observed = None, None
     for row in latest:
         data = json.loads(row['data'])
@@ -82,12 +82,11 @@ def last_delegation(state):
     db = _readonly(Path(state) / 'expert.sqlite')
     rows = []
     if db is not None:
-        with db:
+        with contextlib.closing(db):
             rows = _query(db, '''SELECT r.request_key,r.state,r.result,t.phase,t.updated_at
                 FROM delegation_requests r LEFT JOIN delegation_turns t
                 ON t.scope=r.scope AND t.request_key=r.request_key
                 ORDER BY COALESCE(t.updated_at,0) DESC, r.rowid DESC LIMIT 1''')
-        db.close()
     if not rows:
         return {'status': 'empty', 'dialog': 'Aucune délégation enregistrée.'}
     row = rows[0]

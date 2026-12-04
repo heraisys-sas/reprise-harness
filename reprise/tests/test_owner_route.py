@@ -132,6 +132,16 @@ class OwnerRouteTests(unittest.TestCase):
             with self.assertRaises(Unavailable):
                 owner_route.queue_once(self.client, PARENT, TASK['id'], 'text')
 
+    def test_unwritable_or_symlink_log_never_strands_task_in_launching(self):
+        import os
+        target = self.log.parent / 'real.log'
+        target.write_text('original')
+        self.log.unlink(missing_ok=True)
+        os.symlink(target, self.log)
+        state = self.execute()
+        self.assertEqual(state, 'delegated_parent')
+        self.assertEqual(target.read_text(), 'original')
+
 
 if __name__ == '__main__':
     unittest.main()

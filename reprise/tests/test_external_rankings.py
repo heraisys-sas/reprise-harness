@@ -512,3 +512,18 @@ class RefreshDueTests(DatabaseTestCase):
     def test_default_sources_cover_every_adapted_source(self):
         self.assertEqual(set(external_rankings.REFRESH_SOURCES),
                          {'openrouter', 'artificial-analysis'})
+
+    def test_corroboration_treats_zero_versus_positive_as_conflict_and_zero_zero_as_match(self):
+        db = self.memory_db()
+        external_rankings.populate_model_map(db)
+        model = db.execute("SELECT external_model FROM external_model_map WHERE channel='codex' LIMIT 1").fetchone()[0]
+        external_rankings.ingest(db, 'openrouter', [{'model': model, 'metric': 'price_per_mtok', 'value': 0.0}])
+        external_rankings.ingest(db, 'artificial-analysis', [{'model': model, 'metric': 'price_per_mtok', 'value': 0.0}])
+        clean = external_rankings.route_metrics(db, 'codex')
+        self.assertFalse(clean['conflict'])
+        self.assertEqual(clean['price_per_mtok'], 0.0)
+
+        external_rankings.ingest(db, 'artificial-analysis', [{'model': model, 'metric': 'price_per_mtok', 'value': 1.0}])
+        diverged = external_rankings.route_metrics(db, 'codex')
+        self.assertTrue(diverged['conflict'])
+        self.assertIsNone(diverged['price_per_mtok'])
