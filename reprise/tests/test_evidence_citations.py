@@ -113,6 +113,41 @@ class TestEvidenceCitations(unittest.TestCase):
             self.assertFalse(res_dangling["ok"])
             self.assertEqual(res_dangling["reasons"], ["chemin_refuse"])
 
+            sub_outer = os.path.join(outer, "sub")
+            os.makedirs(sub_outer)
+            with open(os.path.join(sub_outer, "f.txt"), "w", encoding="utf-8") as f:
+                f.write("secret\n")
+            os.symlink(sub_outer, os.path.join(dossier, "linked_dir"))
+            res_dir = verify_citation("linked_dir/f.txt", "1", "secret", dossier)
+            self.assertFalse(res_dir["ok"])
+            self.assertEqual(res_dir["reasons"], ["chemin_refuse"])
+
+    def test_single_open_and_single_read_for_excerpt_and_sha256(self):
+        from unittest import mock
+        import evidence_citations
+        with tempfile.TemporaryDirectory() as dossier:
+            sub = os.path.join(dossier, "sub")
+            os.makedirs(sub)
+            cible = os.path.join(sub, "doc.txt")
+            raw = "ligne un\nligne deux\n".encode("utf-8")
+            with open(cible, "wb") as f:
+                f.write(raw)
+            expected_sha = hashlib.sha256(raw).hexdigest()
+
+            real_fdopen = evidence_citations.os.fdopen
+            fdopen_calls = []
+
+            def spy_fdopen(*args, **kwargs):
+                fdopen_calls.append((args, kwargs))
+                return real_fdopen(*args, **kwargs)
+
+            with mock.patch("builtins.open", side_effect=AssertionError("double open interdit")), \
+                    mock.patch.object(evidence_citations.os, "fdopen", side_effect=spy_fdopen):
+                res = verify_citation("sub/doc.txt", "1-2", "ligne un\nligne deux", dossier, expected_sha)
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["reasons"], [])
+            self.assertEqual(len(fdopen_calls), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -320,10 +320,13 @@ def latest_refusal(projects=CLAUDE_PROJECTS, *, now=None, max_files=20, tail_byt
             with os.fdopen(descriptor, 'rb') as handle:
                 descriptor = None
                 size = info.st_size
-                if size > tail_bytes:
-                    handle.seek(size - tail_bytes)
-                    handle.readline(tail_bytes)
-                lines = handle.read(tail_bytes).decode('utf-8', 'replace').splitlines()
+                offset = max(0, size - tail_bytes)
+                if offset > 0:
+                    handle.seek(offset)
+                raw_tail = handle.read(tail_bytes)
+                if offset > 0 and b'\n' in raw_tail:
+                    raw_tail = raw_tail.split(b'\n', 1)[1]
+                lines = raw_tail.decode('utf-8', 'replace').splitlines()
         except OSError:
             continue
         finally:

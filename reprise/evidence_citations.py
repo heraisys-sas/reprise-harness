@@ -1,8 +1,10 @@
 """Verificateur de citations pour preuves citees."""
+import errno
 import hashlib
 import os
 from pathlib import Path
 import re
+import stat
 
 class CitationError(Exception):
     """Erreur levee quand une preuve citee est invalide."""
@@ -63,38 +65,81 @@ def verify_citation(path, lines, excerpt, base_dir, expected_sha256=None):
     if re.match(r"^[a-zA-Z]:", path):
         reasons.append("chemin_refuse")
         return {"ok": False, "reasons": reasons}
-    # Resolution sous base_dir, sans sortie du dossier (symlinks inclus).
-    try:
-        base_real = Path(str(base_dir)).resolve()
-    except (OSError, RuntimeError, ValueError):
-        reasons.append("fichier_absent")
-        return {"ok": False, "reasons": reasons}
-    try:
-        full_real = (base_real / path).resolve()
-    except (OSError, RuntimeError, ValueError):
+    parts = [p for p in path.replace("\\", "/").split("/") if p not in ("", ".")]
+    if not parts or any(p == ".." for p in parts):
         reasons.append("chemin_refuse")
         return {"ok": False, "reasons": reasons}
-    if not full_real.is_relative_to(base_real):
-        reasons.append("chemin_refuse")
-        return {"ok": False, "reasons": reasons}
-    full = str(full_real)
-    # Existence du fichier.
-    if not full_real.is_file():
-        reasons.append("fichier_absent")
-        return {"ok": False, "reasons": reasons}
-    # Controle de la plage.
-    plage = _parse_plage(lines)
-    if plage is None:
-        reasons.append("plage_invalide")
-        return {"ok": False, "reasons": reasons}
-    debut, fin = plage
-    # Lecture du fichier en utf-8 avec remplacement.
+    # Traversee dir_fd securisee avec O_NOFOLLOW depuis base_dir, puis lecture unique.
+    base_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
+    # Sans O_DIRECTORY, O_NOFOLLOW garantit ELOOP sur macOS pour un dossier symlink.
+    step_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    file_flags = step_flags
+    cur_fd = None
+    file_fd = None
     try:
-        with open(full, "r", encoding="utf-8", errors="replace") as f:
-            contenu = f.read()
-    except OSError:
-        reasons.append("fichier_absent")
-        return {"ok": False, "reasons": reasons}
+        try:
+            base_real = Path(str(base_dir)).resolve(strict=True)
+            cur_fd = os.open(str(base_real), base_flags)
+        except (OSError, RuntimeError, ValueError):
+            reasons.append("fichier_absent")
+            return {"ok": False, "reasons": reasons}
+        for part in parts[:-1]:
+            next_fd = None
+            try:
+                next_fd = os.open(part, step_flags, dir_fd=cur_fd)
+            except OSError as exc:
+                reasons.append("chemin_refuse" if exc.errno == errno.ELOOP else "fichier_absent")
+                return {"ok": False, "reasons": reasons}
+            try:
+                if not stat.S_ISDIR(os.fstat(next_fd).st_mode):
+                    os.close(next_fd)
+                    reasons.append("fichier_absent")
+                    return {"ok": False, "reasons": reasons}
+            except OSError:
+                os.close(next_fd)
+                reasons.append("fichier_absent")
+                return {"ok": False, "reasons": reasons}
+            os.close(cur_fd)
+            cur_fd = next_fd
+        try:
+            file_fd = os.open(parts[-1], file_flags, dir_fd=cur_fd)
+        except OSError as exc:
+            reasons.append("chemin_refuse" if exc.errno == errno.ELOOP else "fichier_absent")
+            return {"ok": False, "reasons": reasons}
+        try:
+            st = os.fstat(file_fd)
+        except OSError:
+            reasons.append("fichier_absent")
+            return {"ok": False, "reasons": reasons}
+        if not stat.S_ISREG(st.st_mode):
+            reasons.append("fichier_absent")
+            return {"ok": False, "reasons": reasons}
+        # Controle de la plage.
+        plage = _parse_plage(lines)
+        if plage is None:
+            reasons.append("plage_invalide")
+            return {"ok": False, "reasons": reasons}
+        debut, fin = plage
+        # Lecture unique des octets via le descripteur deja ouvert.
+        try:
+            with os.fdopen(file_fd, "rb") as f:
+                file_fd = None
+                raw_bytes = f.read()
+        except OSError:
+            reasons.append("fichier_absent")
+            return {"ok": False, "reasons": reasons}
+    finally:
+        if file_fd is not None:
+            try:
+                os.close(file_fd)
+            except OSError:
+                pass
+        if cur_fd is not None:
+            try:
+                os.close(cur_fd)
+            except OSError:
+                pass
+    contenu = raw_bytes.decode("utf-8", errors="replace")
     lignes_fichier = contenu.splitlines()
     total = len(lignes_fichier)
     # Controle de la plage par rapport au fichier reel.
@@ -107,14 +152,10 @@ def verify_citation(path, lines, excerpt, base_dir, expected_sha256=None):
         reel = "\n".join(lignes_fichier[debut - 1:fin]).strip()
         if str(excerpt).strip() != reel:
             reasons.append("extrait_ne_correspond_pas")
-    # Controle du sha256, si attendu.
+    # Controle du sha256 sur les memes octets lus en memoire.
     if expected_sha256 is not None:
-        try:
-            with open(full, "rb") as f:
-                reel_sha = hashlib.sha256(f.read()).hexdigest()
-        except OSError:
-            reel_sha = None
-        if reel_sha is None or str(expected_sha256).lower() != reel_sha:
+        reel_sha = hashlib.sha256(raw_bytes).hexdigest()
+        if str(expected_sha256).lower() != reel_sha:
             reasons.append("sha_diverge")
     return {"ok": len(reasons) == 0, "reasons": reasons}
 

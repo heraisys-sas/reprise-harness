@@ -290,6 +290,17 @@ class RefusalTests(unittest.TestCase):
             self.assertIsNotNone(found)
             self.assertEqual(found['resets_at'], NOW + 3600)
 
+    def test_latest_refusal_keeps_tail_when_file_exceeds_tail_bytes_without_newline(self):
+        with tempfile.TemporaryDirectory() as folder:
+            project = Path(folder) / 'project-fixture'
+            project.mkdir()
+            record_line = json.dumps(self.record())
+            no_nl = project / 'single_line.jsonl'
+            no_nl.write_bytes(b' ' * 50 + record_line.encode('utf-8'))
+            found = ccq.latest_refusal(folder, now=NOW, tail_bytes=len(record_line.encode('utf-8')))
+            self.assertIsNotNone(found)
+            self.assertEqual(found['resets_at'], NOW + 3600)
+
 
 class BannerLocaleTests(unittest.TestCase):
     def test_verified_french_free_markers_unchanged(self):

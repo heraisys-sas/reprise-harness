@@ -4,6 +4,7 @@ Fail-closed : motifs glob chemins (* ne traverse pas les dossiers, ** traverse),
 entrees numstat illisibles refusees (jamais ignorees), acteur obligatoire sur
 chemin sensible (revue AutoCoder 26/11).
 """
+import errno
 import hashlib
 import json
 import os
@@ -167,31 +168,37 @@ def _non_suivis(repo):
     # le diff comme des ajouts, binaire detecte comme git (octet nul en tete).
     sortie = _git(repo, "ls-files", "--others", "--exclude-standard", "-z")
     entrees, binaire, ignorees, empreinte = [], [], [], b""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     for brut in sortie.split(b"\x00"):
         if not brut:
             continue
         chemin = brut.decode("utf-8", errors="replace")
         complet = os.path.join(str(repo), chemin)
+        fd = None
+        contenu = None
         try:
-            st = os.lstat(complet)
-        except OSError:
-            ignorees.append(chemin)
-            empreinte += b"ignored\x00" + brut + b"\x00"
-            continue
-        if stat.S_ISLNK(st.st_mode):
-            contenu = b""
-        elif stat.S_ISREG(st.st_mode):
-            try:
-                with open(complet, "rb") as f:
-                    contenu = f.read()
-            except OSError:
+            fd = os.open(complet, flags)
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
                 ignorees.append(chemin)
                 empreinte += b"ignored\x00" + brut + b"\x00"
                 continue
-        else:
-            ignorees.append(chemin)
-            empreinte += b"ignored\x00" + brut + b"\x00"
-            continue
+            with os.fdopen(fd, "rb") as f:
+                fd = None
+                contenu = f.read()
+        except OSError as exc:
+            if exc.errno == errno.ELOOP and os.path.islink(complet):
+                contenu = b""
+            else:
+                ignorees.append(chemin)
+                empreinte += b"ignored\x00" + brut + b"\x00"
+                continue
+        finally:
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
         empreinte += b"untracked\x00" + brut + b"\x00" + hashlib.sha256(contenu).hexdigest().encode() + b"\x00"
         if b"\x00" in contenu[:8000]:
             binaire.append(chemin)

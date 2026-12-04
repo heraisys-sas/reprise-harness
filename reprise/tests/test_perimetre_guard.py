@@ -305,11 +305,41 @@ class TestPerimetreGuard(unittest.TestCase):
             secret = os.path.join(dossier, "unreadable.txt")
             with open(secret, "w", encoding="utf-8") as f:
                 f.write("x\n")
-            with mock.patch.object(perimetre_guard.os, "lstat", side_effect=PermissionError("denied")):
-                res_lstat = verifier_perimetre_diff(dossier, base, ["**"])
-            self.assertFalse(res_lstat["ok"])
-            self.assertEqual(res_lstat["refuse"], "NUMSTAT_ILLISIBLE")
-            self.assertIn("unreadable.txt", res_lstat["entrees_ignorees"])
+            real_open = os.open
+
+            def deny_unreadable(path, *args, **kwargs):
+                if str(path).endswith("unreadable.txt"):
+                    raise PermissionError("denied")
+                return real_open(path, *args, **kwargs)
+
+            with mock.patch.object(perimetre_guard.os, "open", side_effect=deny_unreadable):
+                res_open_err = verifier_perimetre_diff(dossier, base, ["**"])
+            self.assertFalse(res_open_err["ok"])
+            self.assertEqual(res_open_err["refuse"], "NUMSTAT_ILLISIBLE")
+            self.assertIn("unreadable.txt", res_open_err["entrees_ignorees"])
+
+            # TOCTOU : fstat non régulier après os.open -> fermeture fd et refus NUMSTAT_ILLISIBLE
+            import stat as stat_mod
+            real_fstat = os.fstat
+            real_close = os.close
+            closed_fds = []
+
+            def fake_fstat(fd):
+                st = real_fstat(fd)
+                return os.stat_result((stat_mod.S_IFIFO | 0o600, st.st_ino, st.st_dev, st.st_nlink,
+                                       st.st_uid, st.st_gid, 0, st.st_atime, st.st_mtime, st.st_ctime))
+
+            def spy_close(fd):
+                closed_fds.append(fd)
+                return real_close(fd)
+
+            with mock.patch.object(perimetre_guard.os, "fstat", side_effect=fake_fstat), \
+                    mock.patch.object(perimetre_guard.os, "close", side_effect=spy_close):
+                res_toctou = verifier_perimetre_diff(dossier, base, ["**"])
+            self.assertFalse(res_toctou["ok"])
+            self.assertEqual(res_toctou["refuse"], "NUMSTAT_ILLISIBLE")
+            self.assertIn("unreadable.txt", res_toctou["entrees_ignorees"])
+            self.assertTrue(len(closed_fds) >= 1)
 
             if os.geteuid() != 0:
                 os.chmod(secret, 0o000)
@@ -320,6 +350,16 @@ class TestPerimetreGuard(unittest.TestCase):
                 self.assertFalse(res_open["ok"])
                 self.assertEqual(res_open["refuse"], "NUMSTAT_ILLISIBLE")
                 self.assertIn("unreadable.txt", res_open["entrees_ignorees"])
+
+    def test_untracked_symlink_refused_without_following_target(self):
+        with tempfile.TemporaryDirectory() as outer, tempfile.TemporaryDirectory() as dossier:
+            base = self._init(dossier)
+            secret = os.path.join(outer, "secret.txt")
+            self._ecrire(outer, "secret.txt", "TOP_SECRET\n")
+            os.symlink(secret, os.path.join(dossier, "lien.txt"))
+            res = verifier_perimetre_diff(dossier, base, ["lien.txt"])
+            self.assertFalse(res["ok"])
+            self.assertEqual(res["refuse"], "SYMLINK_INTERDIT")
 
 if __name__ == "__main__":
     unittest.main()
