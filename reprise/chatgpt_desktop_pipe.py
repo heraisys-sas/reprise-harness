@@ -526,6 +526,17 @@ const sendButtons = () => [...document.querySelectorAll('button')].filter(visibl
 // topics socket; the reply text is read from the rendered conversation via
 // bodyProbe below.
 const bodyProbe = () => {
+  const workPromptPattern = /^(?:rester\s+(?:sur|dans)\s+chatgpt|stay\s+(?:in|on)\s+chatgpt|keep\s+(?:in|on)\s+chatgpt)$/i;
+  let dismissedLabel = null;
+  for (const el of document.querySelectorAll('button, [role="button"]')) {
+    if (!visible(el) || el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+    const label = (el.innerText || el.textContent || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+    if (workPromptPattern.test(label)) {
+      el.click();
+      dismissedLabel = label;
+      break;
+    }
+  }
   const chromeLabel = /^(?:afficher plus|afficher la réponse|afficher le raisonnement|réflexion en cours|réfléchit|reasoning|thinking)[\s.:…]*$|^durée d'exécution\s*:\s*\d+(?:[.,]\d+)?\s*(?:ms|s|sec|min)\.?$/i;
   const controls = document.querySelectorAll('button, [role="button"], [role="status"], [role="progressbar"]');
   const chrome = new Set([...controls].filter(element =>
@@ -533,7 +544,8 @@ const bodyProbe = () => {
   const read = node => {
     if (node.nodeType === 3) return node.nodeValue;
     if (node.nodeType !== 1 || chrome.has(node) ||
-        /^(SCRIPT|STYLE|NOSCRIPT)$/.test(node.tagName)) return '';
+        /^(SCRIPT|STYLE|NOSCRIPT|NAV|ASIDE)$/.test(node.tagName) ||
+        (node.getAttribute && node.getAttribute('role') === 'navigation')) return '';
     const style = getComputedStyle(node);
     if (style.display === 'none' || style.visibility === 'hidden') return '';
     if (node.tagName === 'BR') return '\n';
@@ -565,9 +577,12 @@ const bodyProbe = () => {
       '[data-testid^="conversation-turn"] (assistant, last)' : null};
   };
   const assistant = assistantProbe();
+  const rootNode = document.querySelector('main') || document.body;
   return {url: location.href, ready: document.readyState,
-    text: read(document.body).slice(-60000), chrome_seen: chrome.size > 0,
+    text: rootNode ? read(rootNode).slice(-60000) : '', chrome_seen: chrome.size > 0,
     assistant_text: assistant.text, assistant_selector: assistant.selector,
+    work_interstitial_dismissed: Boolean(dismissedLabel),
+    work_interstitial_label: dismissedLabel,
     stream_len: window.__reprise_stream || 0,
     quiet_ms: window.__reprise_last_mutation ? (Date.now() - window.__reprise_last_mutation) : null};
 };
@@ -1301,6 +1316,8 @@ def _dispatch(transport, prompt, profile, request_key, receipt):
     receipt.update(status='incertain', attempted=True,
                    prompt_sha256=hashlib.sha256(prompt.encode('utf-8')).hexdigest())
     _persist_receipt(path, receipt, initial=True)
+    work_interstitial_dismissed = 0
+    work_interstitial_label = None
     try:
         # Irreversible boundary already marked. Primary dispatch = the PoC-
         # validated Enter on the focused composer; the send button click is
@@ -1349,6 +1366,11 @@ def _dispatch(transport, prompt, profile, request_key, receipt):
             _note_conversation(receipt, conversation, divergent)
             probe = transport.evaluate(
                 '(() => {\n' + SEND_HELPERS + '\nreturn bodyProbe();\n})()')
+            if isinstance(probe, dict) and probe.get('work_interstitial_dismissed') is True:
+                work_interstitial_dismissed += 1
+                label = probe.get('work_interstitial_label')
+                if work_interstitial_label is None and isinstance(label, str) and label.strip():
+                    work_interstitial_label = label.strip()
             assistant_text = (probe.get('assistant_text')
                               if isinstance(probe, dict) else None)
             if last is not None:
@@ -1549,6 +1571,10 @@ def _dispatch(transport, prompt, profile, request_key, receipt):
     except (TimeoutError, EOFError, RuntimeError, OSError, ValueError):
         receipt.update(status='incertain', reason='pipe_unavailable')
     finally:
+        if work_interstitial_dismissed > 0:
+            receipt['work_interstitial_dismissed'] = work_interstitial_dismissed
+            if work_interstitial_label is not None:
+                receipt['work_interstitial_label'] = work_interstitial_label
         try:
             _persist_receipt(path, receipt)
         except (OSError, ValueError):

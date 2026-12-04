@@ -999,6 +999,20 @@ class TestGuardedSend(unittest.TestCase):
         self.assertNotIn('dispatchMouseEvent', source)
         self.assertNotIn('remote-debugging-port', source)
 
+    def test_body_probe_excludes_nav_aside_keeps_slice_replacement_and_detects_work_interstitial(self):
+        source = adapter.SEND_HELPERS
+        self.assertIn('/^(SCRIPT|STYLE|NOSCRIPT|NAV|ASIDE)$/.test(node.tagName)', source)
+        self.assertIn("node.getAttribute('role') === 'navigation'", source)
+        self.assertIn("const rootNode = document.querySelector('main') || document.body;", source)
+        expected_slice = f'slice(-{adapter.MAX_PROBE_CODE_UNITS})'
+        self.assertIn(f'read(rootNode).{expected_slice}', source)
+        self.assertNotIn('slice(-60000)', source)
+        self.assertIn('work_interstitial_dismissed: Boolean(dismissedLabel)', source)
+        self.assertIn('work_interstitial_label: dismissedLabel', source)
+        self.assertIn('rester\\s+(?:sur|dans)\\s+chatgpt', source)
+        raw_source = Path(adapter.__file__).read_text(encoding='utf-8')
+        self.assertIn('read(rootNode).slice(-60000)', raw_source)
+
 class TestRenderedConversationCapture(unittest.TestCase):
     """Issue #226: rendered-conversation capture after a click, offline transports."""
 
@@ -1485,6 +1499,40 @@ class TestRenderedConversationCapture(unittest.TestCase):
         for key in ('response_sha256', 'response_chars', 'response_excerpt',
                     'response_anchor', 'response_source'):
             self.assertNotIn(key, receipt)
+
+    def test_dispatch_records_work_interstitial_dismissed_only_when_observed_issue_362(self):
+        rendered = ('Vous avez dit : synthetic request ChatGPT a dit : '
+                    + REPLY_FIXTURE_BODY)
+        reads = {'n': 0}
+
+        def body_with_work(_poll):
+            reads['n'] += 1
+            if reads['n'] == 1:
+                return {'text': 'Vous avez dit : synthetic request ChatGPT a dit : ',
+                        'work_interstitial_dismissed': True,
+                        'work_interstitial_label': 'Rester sur ChatGPT'}
+            return {'text': rendered}
+
+        transport = self.holder.fake(body=body_with_work, quiet_ms=None)
+        adapter._receipt_path(self.holder.root, 'req-362-work').parent.mkdir(
+            parents=True, exist_ok=True)
+        receipt = {'status': 'refused', 'attempted': False, 'reason': None}
+        out = adapter._dispatch(transport, 'synthetic request', self.holder.root,
+                                'req-362-work', receipt)
+        self.assertEqual(out['status'], 'confirmed')
+        self.assertEqual(out['work_interstitial_dismissed'], 1)
+        self.assertEqual(out['work_interstitial_label'], 'Rester sur ChatGPT')
+        persisted = json.loads(adapter._receipt_path(self.holder.root, 'req-362-work').read_text(encoding='utf-8'))
+        self.assertEqual(persisted['work_interstitial_dismissed'], 1)
+        self.assertEqual(persisted['work_interstitial_label'], 'Rester sur ChatGPT')
+
+        normal_transport = self.holder.fake(body=lambda _poll: {'text': rendered}, quiet_ms=None)
+        normal_receipt = {'status': 'refused', 'attempted': False, 'reason': None}
+        normal_out = adapter._dispatch(normal_transport, 'synthetic request', self.holder.root,
+                                       'req-362-normal', normal_receipt)
+        self.assertEqual(normal_out['status'], 'confirmed')
+        self.assertNotIn('work_interstitial_dismissed', normal_out)
+        self.assertNotIn('work_interstitial_label', normal_out)
 
 
 PROMPT_246 = ('Question #246 ? Termine ta réponse par la ligne\n'
