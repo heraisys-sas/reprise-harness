@@ -1003,15 +1003,18 @@ class TestGuardedSend(unittest.TestCase):
         source = adapter.SEND_HELPERS
         self.assertIn('/^(SCRIPT|STYLE|NOSCRIPT|NAV|ASIDE)$/.test(node.tagName)', source)
         self.assertIn("node.getAttribute('role') === 'navigation'", source)
-        self.assertIn("const rootNode = document.querySelector('main') || document.body;", source)
+        self.assertIn("node.hasAttribute('data-sidebar-cycle-item')", source)
+        self.assertIn("node.hasAttribute('data-sidebar-archive-chatgpt-id')", source)
+        self.assertIn("const mainMatch = mainTexts.find(t => convMarker.test(t));", source)
+        self.assertIn("const rawText = mainMatch || (document.body ? read(document.body) : '');", source)
         expected_slice = f'slice(-{adapter.MAX_PROBE_CODE_UNITS})'
-        self.assertIn(f'read(rootNode).{expected_slice}', source)
+        self.assertIn(f'rawText.{expected_slice}', source)
         self.assertNotIn('slice(-60000)', source)
         self.assertIn('work_interstitial_dismissed: Boolean(dismissedLabel)', source)
         self.assertIn('work_interstitial_label: dismissedLabel', source)
         self.assertIn('rester\\s+(?:sur|dans)\\s+chatgpt', source)
         raw_source = Path(adapter.__file__).read_text(encoding='utf-8')
-        self.assertIn('read(rootNode).slice(-60000)', raw_source)
+        self.assertIn('rawText.slice(-60000)', raw_source)
 
 class TestRenderedConversationCapture(unittest.TestCase):
     """Issue #226: rendered-conversation capture after a click, offline transports."""
