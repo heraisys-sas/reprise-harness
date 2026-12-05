@@ -2,7 +2,7 @@
 
 Historique des versions, consolidé depuis les notes de release et les notes produit datées (détails complets dans l'historique Git, commits et balises).
 
-## Non publié (dev) — faits côté assistant du checkpoint (#335, lot 4)
+## 0.1.30 — faits d'assistant au checkpoint (#335, lot 4), pseudo-modèle de compaction « reprise-checkpoint » (lot 3), relais Terminal PCC (#334)
 
 - **Extraction classée** `reprise/handoff_assistant_facts.py` : les faits côté assistant (verdicts de tests, blocages, effets incertains, décisions et interdits énoncés) entrent au bloc `<assistant-facts>` du checkpoint — le banc #328 passe de 0/15 à 93 % de rappel avec PCC (49 % en AFM local) sur ce bloc.
 - **L'AFM/PCC classe, jamais ne reformule** : chaque fait est une citation exacte d'une phrase du texte source, vérifiée mécaniquement ; un énoncé non verbatim est écarté et compté (`dropped`), jamais stocké. Secrets masqués avant tout retour.
@@ -11,7 +11,7 @@ Historique des versions, consolidé depuis les notes de release et les notes pro
 - **Compaction** : le pseudo-modèle `reprise-checkpoint` expose `--assistant-facts {none|system|pcc|auto}` — défaut `none` (zéro inférence, lot 3 inchangé) ; un échec d'extraction (cause nommée, logée en stderr) ne compromet pas la compaction. L'outil MCP `reprise_handoff_checkpoint` reste sans inférence.
 - **Tests** 18 cas synthétiques nouveaux (`test_handoff_assistant_facts.py`) + 4 cas serveur : garde verbatim, masquage, choix `auto`, échec nommé, idempotence sur 3 fusions ; manifestes d'export complétés.
 
-## Non publié (dev) — pseudo-modèle de compaction « reprise-checkpoint » (#335, lot 3)
+### Pseudo-modèle de compaction « reprise-checkpoint » (#335, lot 3)
 
 - **Serveur local** `reprise/checkpoint_completions.py` : endpoint OpenAI Chat Completions émulé pour `@deepseek-ai/dsh-compaction-basic` ; le pseudo-modèle `reprise-checkpoint` ne fait aucune inférence — il convertit les messages wire en événements neutres et rend le checkpoint déterministe de `handoff_checkpoint`, balisé `<reprise-checkpoint>`. SSE (`finish_reason` sur le chunk final, chunk usage, `data: [DONE]`) et réponse JSON classique ; `GET /v1/models`.
 - **Fail-closed** : écoute loopback seulement (127.0.0.1/::1) ou socket Unix privé sous `~/.reprise/run/` (0700/0600) ; jeton local exigé (`Authorization: Bearer`, comparaison à temps constant ; généré et imprimé au démarrage si absent) ; refus de tout autre modèle (404 `model_not_found`) ; zéro réseau sortant, stdlib seulement.
@@ -19,7 +19,7 @@ Historique des versions, consolidé depuis les notes de release et les notes pro
 - **CLI** `reprise checkpoint-completions-serve [--port|--socket|--token|--token-file|--max-chars]` ; ligne de profil DSH dans `docs/integrations/harness/REPRISE-CHECKPOINT-COMPACTION.md` ; section « Point d'accès compaction » au contrat HANDOFF-CHECKPOINT.
 - **Tests** 19 cas synthétiques (`reprise/tests/test_checkpoint_completions.py`) : wire req/resp + SSE, 3 compactions idempotentes, identifiants verbatim, secrets masqués, refus modèle inconnu / jeton absent / écoute hors loopback / socket hors dossier d'exécution.
 
-## Relais Terminal : PCC et actions shell déclarées (#334)
+### Relais Terminal : PCC et actions shell déclarées (#334)
 
 - **Relais `reprise/relay/terminal-relay.zsh`**, sans dépendance : zsh (`zsh/net/socket`) et l'awk du système. Il sert `~/.reprise/run/terminal-relay.sock` (0600, dossier 0700 de #323) depuis Terminal.app, seul contexte où `fm` accepte PCC.
   - **Liste fermée** : `pcc.respond`, `fm.quota`, `script.run` (noms du manifeste du dépôt).
