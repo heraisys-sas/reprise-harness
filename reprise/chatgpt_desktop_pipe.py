@@ -545,7 +545,9 @@ const bodyProbe = () => {
     if (node.nodeType === 3) return node.nodeValue;
     if (node.nodeType !== 1 || chrome.has(node) ||
         /^(SCRIPT|STYLE|NOSCRIPT|NAV|ASIDE)$/.test(node.tagName) ||
-        (node.getAttribute && node.getAttribute('role') === 'navigation')) return '';
+        (node.getAttribute && node.getAttribute('role') === 'navigation') ||
+        (node.hasAttribute && (node.hasAttribute('data-sidebar-cycle-item') ||
+                               node.hasAttribute('data-sidebar-archive-chatgpt-id')))) return '';
     const style = getComputedStyle(node);
     if (style.display === 'none' || style.visibility === 'hidden') return '';
     if (node.tagName === 'BR') return '\n';
@@ -577,9 +579,12 @@ const bodyProbe = () => {
       '[data-testid^="conversation-turn"] (assistant, last)' : null};
   };
   const assistant = assistantProbe();
-  const rootNode = document.querySelector('main') || document.body;
+  const mainTexts = [...document.querySelectorAll('main')].map(read).filter(t => t.trim());
+  const convMarker = /vous avez dit|you said|chatgpt a dit|chatgpt said|REPRISE-CAPTURE-FIN/i;
+  const mainMatch = mainTexts.find(t => convMarker.test(t));
+  const rawText = mainMatch || (document.body ? read(document.body) : '');
   return {url: location.href, ready: document.readyState,
-    text: rootNode ? read(rootNode).slice(-60000) : '', chrome_seen: chrome.size > 0,
+    text: rawText.slice(-60000), chrome_seen: chrome.size > 0,
     assistant_text: assistant.text, assistant_selector: assistant.selector,
     work_interstitial_dismissed: Boolean(dismissedLabel),
     work_interstitial_label: dismissedLabel,
