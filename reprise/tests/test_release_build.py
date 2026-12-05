@@ -259,3 +259,50 @@ class VerifyNoDriftTests(unittest.TestCase):
         self.assertIn('assert sys.dont_write_bytecode', b._DRIFT_PROBE)
         probe_source = source.split('def _drift_probe')[1].split('def verify_no_drift')[0]
         self.assertNotIn('PYTHONDONTWRITEBYTECODE', probe_source)
+
+    def test_inputs_include_packaged_docs_and_ignore_unlisted_docs(self):
+        import package_helpers
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            source = repo / 'reprise'
+            source.mkdir()
+            packaged = repo / package_helpers.DOCS[0]
+            packaged.parent.mkdir(parents=True)
+            packaged.write_text('packaged doc')
+            unlisted = repo / 'docs/design/untracked-doc.md'
+            unlisted.parent.mkdir(parents=True)
+            unlisted.write_text('design note v1')
+            first = b.inputs(source)
+            self.assertIn(package_helpers.DOCS[0], first)
+            self.assertNotIn('docs/design/untracked-doc.md', first)
+            unlisted.write_text('design note v2')
+            self.assertEqual(b.identity(first), b.identity(b.inputs(source)))
+
+    def test_verify_no_drift_returns_inventory_without_runtime_rehash(self):
+        lock = json.loads(b.package_runtime.LOCK.read_text())
+        machine = next(iter(lock['targets']))
+        target = lock['targets'][machine]
+        app = self.drift_fixture()
+        runtime = app / 'Contents/Resources/runtime'
+        py = runtime / 'bin/python3'
+        manifest = {
+            'format': 1,
+            'provider': 'astral-sh/python-build-standalone',
+            'release': lock['release'],
+            'target': target['triple'],
+            'archive_sha256': target['sha256'],
+            'source_url': target['url'],
+            'observed': {'version': lock['python_version'], 'machine': machine},
+            'files': {'bin/python3': b.sha(py)},
+        }
+        (runtime / 'runtime-manifest.json').write_text(json.dumps(manifest))
+        with patch.object(b.package_runtime.platform, 'machine', return_value=machine), \
+             patch.object(b.package_runtime, 'inventory', side_effect=AssertionError('runtime inventory unexpected')):
+            after = b.verify_no_drift(app)
+        self.assertEqual(after['Contents/Resources/runtime/bin/python3']['sha256'], b.sha(py))
+
+    def test_native_install_shell_syntax_is_valid(self):
+        import subprocess
+        result = subprocess.run(['/bin/sh', '-n', str(Path(__file__).parents[1] / 'native-install')],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
