@@ -19,33 +19,59 @@ python3 "$ROOT/native_contract.py" --check-sdk "$SDK_VERSION"
 TARGET="$(uname -m)-apple-macosx26.0"
 if [ -n "$RUNTIME_ARCHIVE" ]; then
     python3 "$ROOT/package_runtime.py" --archive "$RUNTIME_ARCHIVE" --app "$APP"
+    python3 "$ROOT/package_helpers.py" "$ROOT" "$APP" --trust-fresh-runtime
+else
+    python3 "$ROOT/package_helpers.py" "$ROOT" "$APP"
 fi
-python3 "$ROOT/package_helpers.py" "$ROOT" "$APP"
 mkdir -p "$APP/Contents/MacOS"
 # Swift sources of the Reprise executable (one module); add a lot's files here.
 SWIFT_SOURCES="Native.swift Dashboard.swift EcosystemStatus.swift StateSetup.swift Integrations.swift SchedulerService.swift IronClawConnection.swift ApplePilotUI.swift ApplePilotView.swift Intents.swift Composer/ComposerCore.swift Composer/ComposerModel.swift Composer/ComposerPanel.swift Composer/ComposerView.swift Composer/DictationEngine.swift Composer/RequestStructurer.swift"
 set --
 for name in $SWIFT_SOURCES; do set -- "$@" "$ROOT/swift/$name"; done
-# App Intents intermediates stay outside the sources and the bundle (build inputs/evidence).
-INTENTS_WORK=$(mktemp -d "${TMPDIR:-/tmp}/reprise-intents.XXXXXX")
-trap 'rm -rf "$INTENTS_WORK"' EXIT
-python3 "$ROOT/app_intents_build.py" prepare "$INTENTS_WORK" "$@"
 # Info.plist precedes App Intents processing: NL training needs CFBundleDevelopmentRegion.
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>CFBundleDevelopmentRegion</key><string>fr</string><key>CFBundleExecutable</key><string>Reprise</string><key>CFBundleIdentifier</key><string>local.agent-resume.native</string><key>CFBundleName</key><string>Reprise</string><key>CFBundleShortVersionString</key><string>$VERSION</string><key>CFBundleVersion</key><string>$VERSION</string><key>LSMinimumSystemVersion</key><string>26.0</string><key>LSUIElement</key><true/><key>NSMicrophoneUsageDescription</key><string>Reprise utilise le micro seulement pendant la dictée que vous lancez.</string><key>NSSpeechRecognitionUsageDescription</key><string>Reprise transcrit votre dictée sur cet appareil pour préparer une demande.</string></dict></plist>
 PLIST
-swiftc -target "$TARGET" -module-name Reprise -module-cache-path /private/tmp/agent-resume-swift-cache -const-gather-protocols-list "$INTENTS_WORK/protocols.json" -emit-const-values -output-file-map "$INTENTS_WORK/ofm.json" "$@" -o "$APP/Contents/MacOS/Reprise"
-swiftc -target "$TARGET" -module-cache-path /private/tmp/agent-resume-swift-cache "$ROOT/swift/Embedding.swift" -o "$APP/Contents/MacOS/Embedding"
-swiftc -target "$TARGET" -module-cache-path /private/tmp/agent-resume-swift-cache "$ROOT/swift/FoundationExplain.swift" -o "$APP/Contents/MacOS/FoundationExplain"
-swiftc -target "$TARGET" -module-cache-path /private/tmp/agent-resume-swift-cache "$ROOT/swift/Vault.swift" -o "$APP/Contents/MacOS/Vault"
-# A persistent certificate and identifier preserve the helper's signing identity.
-# Ad-hoc development builds cannot promise Keychain trust across rebuilds.
-if [ -n "${REPRISE_SIGNING_IDENTITY:-}" ]; then
-    codesign --force --sign "$REPRISE_SIGNING_IDENTITY" --identifier local.agent-resume.vault "$APP/Contents/MacOS/Vault"
-    codesign --verify --strict "$APP/Contents/MacOS/Vault"
+NATIVE_KEY=$(python3 "$ROOT/native_build_cache.py" key "$ROOT" "$APP/Contents/Info.plist" "$TARGET" "$SDK_VERSION" "$@")
+NATIVE_RESTORED=0
+if python3 "$ROOT/native_build_cache.py" restore "$NATIVE_KEY" "$APP"; then
+    if [ -n "${REPRISE_SIGNING_IDENTITY:-}" ]; then
+        if codesign --verify --strict "$APP/Contents/MacOS/Vault" >/dev/null 2>&1; then
+            NATIVE_RESTORED=1
+        fi
+    else
+        NATIVE_RESTORED=1
+    fi
 fi
-# Metadata.appintents + Siri training; fails on an empty result (both processors can exit 0 silently).
-python3 "$ROOT/app_intents_build.py" process "$APP" "$INTENTS_WORK" "$TARGET" "$@"
+if [ "$NATIVE_RESTORED" = 0 ]; then
+    # App Intents intermediates stay outside the sources and the bundle (build inputs/evidence).
+    INTENTS_WORK=$(mktemp -d "${TMPDIR:-/tmp}/reprise-intents.XXXXXX")
+    trap 'rm -rf "$INTENTS_WORK"' EXIT
+    python3 "$ROOT/app_intents_build.py" prepare "$INTENTS_WORK" "$@"
+    swiftc -target "$TARGET" -module-name Reprise -module-cache-path /private/tmp/agent-resume-swift-cache -const-gather-protocols-list "$INTENTS_WORK/protocols.json" -emit-const-values -output-file-map "$INTENTS_WORK/ofm.json" "$@" -o "$APP/Contents/MacOS/Reprise" &
+    PID_REPRISE=$!
+    swiftc -target "$TARGET" -module-cache-path /private/tmp/agent-resume-swift-cache "$ROOT/swift/Embedding.swift" -o "$APP/Contents/MacOS/Embedding" &
+    PID_EMBEDDING=$!
+    swiftc -target "$TARGET" -module-cache-path /private/tmp/agent-resume-swift-cache "$ROOT/swift/FoundationExplain.swift" -o "$APP/Contents/MacOS/FoundationExplain" &
+    PID_FM=$!
+    swiftc -target "$TARGET" -module-cache-path /private/tmp/agent-resume-swift-cache "$ROOT/swift/Vault.swift" -o "$APP/Contents/MacOS/Vault" &
+    PID_VAULT=$!
+    BUILD_RC=0
+    wait "$PID_REPRISE" || BUILD_RC=1
+    wait "$PID_EMBEDDING" || BUILD_RC=1
+    wait "$PID_FM" || BUILD_RC=1
+    wait "$PID_VAULT" || BUILD_RC=1
+    [ "$BUILD_RC" -eq 0 ]
+    # A persistent certificate and identifier preserve the helper's signing identity.
+    # Ad-hoc development builds cannot promise Keychain trust across rebuilds.
+    if [ -n "${REPRISE_SIGNING_IDENTITY:-}" ]; then
+        codesign --force --sign "$REPRISE_SIGNING_IDENTITY" --identifier local.agent-resume.vault "$APP/Contents/MacOS/Vault"
+        codesign --verify --strict "$APP/Contents/MacOS/Vault"
+    fi
+    # Metadata.appintents + Siri training; fails on an empty result (both processors can exit 0 silently).
+    python3 "$ROOT/app_intents_build.py" process "$APP" "$INTENTS_WORK" "$TARGET" "$@"
+    python3 "$ROOT/native_build_cache.py" store "$NATIVE_KEY" "$APP"
+fi
 python3 "$ROOT/native_contract.py" "$APP"
 # Launch only when explicitly requested: a plain run just rebuilds.
 # Compiling should not disturb an already-running instance.

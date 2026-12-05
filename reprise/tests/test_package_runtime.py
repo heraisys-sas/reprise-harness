@@ -226,6 +226,101 @@ class PackageRuntimeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             package_runtime.metadata(relocated)
 
+    def test_install_cache_hits_and_rebuilds_on_corruption(self):
+        self.fixture([
+            ('python/', tarfile.DIRTYPE, ''),
+            ('python/bin/', tarfile.DIRTYPE, ''),
+            ('python/lib/', tarfile.DIRTYPE, ''),
+            ('python/lib/mod.py', tarfile.REGTYPE, 'print(1)\n'),
+            ('python/bin/python3', tarfile.REGTYPE, '#!/bin/sh\nexit 0\n'),
+        ])
+        archive_sha = hashlib.sha256(self.archive.read_bytes()).hexdigest()
+        notices = self.root / 'NOTICES.txt'
+        notices.write_text('fixture notices\n')
+        notices_sha = hashlib.sha256(notices.read_bytes()).hexdigest()
+        lock_path = self.root / 'lock.json'
+        lock = {
+            'format': 1,
+            'python_version': '3.13.16',
+            'release': '20261020',
+            'targets': {
+                'arm64': {
+                    'triple': 'aarch64-apple-darwin',
+                    'url': 'https://example.invalid/runtime.tar.gz',
+                    'sha256': archive_sha,
+                }
+            },
+            'notices': notices.name,
+            'notices_sha256': notices_sha,
+        }
+        lock_path.write_text(json.dumps(lock))
+        cache_dir = self.root / 'cache'
+        observed = {'version': '3.13.16', 'machine': 'arm64', 'sqlite': '3.45.0', 'openssl': 'OpenSSL'}
+
+        def fake_probe(runtime, lock_arg, machine):
+            (runtime / 'bin/python3').chmod(0o755)
+            return dict(observed)
+
+        with patch.object(package_runtime.platform, 'system', return_value='Darwin'), \
+             patch.object(package_runtime.platform, 'machine', return_value='arm64'), \
+             patch.object(package_runtime, 'LOCK', lock_path), \
+             patch.object(package_runtime, '_probe_runtime', side_effect=fake_probe) as probe, \
+             patch.object(package_runtime, 'safe_extract', wraps=package_runtime.safe_extract) as extract:
+            package_runtime.install(self.archive, self.root / 'App1.app', lock_path=lock_path, cache_dir=cache_dir)
+            self.assertEqual(extract.call_count, 1)
+            self.assertEqual(probe.call_count, 2)
+
+            package_runtime.install(self.archive, self.root / 'App2.app', lock_path=lock_path, cache_dir=cache_dir)
+            self.assertEqual(extract.call_count, 1)
+            self.assertEqual(probe.call_count, 3)
+            self.assertEqual(package_runtime.metadata(self.root / 'App2.app')['release'], '20261020')
+
+            key = f"runtime-{archive_sha[:16]}-{notices_sha[:16]}"
+            (cache_dir / key / '.ready.json').write_text('{"corrupt": true}')
+            package_runtime.install(self.archive, self.root / 'App3.app', lock_path=lock_path, cache_dir=cache_dir)
+            self.assertEqual(extract.call_count, 2)
+
+            with patch.dict(os.environ, {'REPRISE_RUNTIME_CACHE': 'off'}):
+                package_runtime.install(self.archive, self.root / 'App4.app', lock_path=lock_path)
+            self.assertEqual(extract.call_count, 3)
+
+    def test_precomputed_bundle_validates_without_disk_inventory(self):
+        lock = json.loads(package_runtime.LOCK.read_text())
+        machine = next(iter(lock['targets']))
+        target = lock['targets'][machine]
+        app = self.root / 'Precomputed.app'
+        runtime = app / 'Contents/Resources/runtime'
+        (runtime / 'bin').mkdir(parents=True)
+        py = runtime / 'bin/python3'
+        py.write_text('#!/bin/sh\nexit 0\n')
+        py.chmod(0o755)
+        file_sha = hashlib.sha256(py.read_bytes()).hexdigest()
+        manifest = {
+            'format': 1,
+            'provider': 'astral-sh/python-build-standalone',
+            'release': lock['release'],
+            'target': target['triple'],
+            'archive_sha256': target['sha256'],
+            'source_url': target['url'],
+            'observed': {'version': lock['python_version'], 'machine': machine},
+            'files': {'bin/python3': file_sha},
+        }
+        (runtime / 'runtime-manifest.json').write_text(json.dumps(manifest))
+        entries = {
+            'Contents/Resources/runtime/bin/python3': {'sha256': file_sha, 'executable': True},
+            'Contents/Resources/runtime/runtime-manifest.json': {'sha256': 'ignored', 'executable': False},
+        }
+        with patch.object(package_runtime.platform, 'machine', return_value=machine), \
+             patch.object(package_runtime, 'inventory', side_effect=AssertionError('disk inventory unexpected')):
+            with package_runtime.precomputed_bundle(app, entries):
+                observed = package_runtime.metadata(app)
+            self.assertEqual(observed['release'], lock['release'])
+            tampered = dict(entries)
+            tampered['Contents/Resources/runtime/bin/python3'] = {'sha256': '0' * 64, 'executable': True}
+            with package_runtime.precomputed_bundle(app, tampered):
+                with self.assertRaisesRegex(ValueError, 'Runtime existant modifié'):
+                    package_runtime.metadata(app)
+
 
 if __name__ == '__main__':
     unittest.main()
