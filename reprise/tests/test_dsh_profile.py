@@ -140,7 +140,7 @@ class Base(unittest.TestCase):
         return dsh_profile.plan(self.home, str(self.program))
 
     def apply(self, public):
-        return dsh_profile.apply(public, state=self.state)
+        return dsh_profile.apply(public, state=self.state, program=str(self.program))
 
     def calls(self):
         log = self.bin / 'calls.log'
@@ -345,7 +345,7 @@ class Apply(Base):
         public = self.plan()
         out = io.StringIO()
         with patch.object(sys, 'stdin', io.StringIO(json.dumps(public))), redirect_stdout(out):
-            code = dsh_profile.main(None, ['dsh-profile-apply'])
+            code = dsh_profile.main(None, ['dsh-profile-apply', '--dsh-program', str(self.program)])
         self.assertEqual(code, 0, out.getvalue())
         self.assertEqual(json.loads(out.getvalue())['status'], 'applied')
         self.assertTrue((self.state / 'dsh-profile/lock').exists())
@@ -384,6 +384,44 @@ class RouteGuard(unittest.TestCase):
         self.assertEqual(dsh_expert.operator_command(), dsh_expert.PROFILE_ACTION)
         self.assertIn('dsh-profile-plan', dsh_expert.PROFILE_ACTION)
 
+
+class ReviewFixesTests(Base):
+    """Revue Meta AI de #380 : plan forgé, garde de update, secrets non nommés, URL."""
+
+    def test_forged_program_in_plan_is_refused_issue_380(self):
+        public = self.plan()
+        with self.assertRaisesRegex(ValueError, 'Lanceur dsh du plan'):
+            dsh_profile.apply(public, state=self.state, program='/bin/echo')
+        self.assertEqual(self.calls(), [])
+        self.assertFalse(self.target.exists())
+
+    def test_forged_home_in_plan_is_refused_issue_380(self):
+        public = self.plan()
+        with self.assertRaisesRegex(ValueError, 'Dossier DSH du plan'):
+            dsh_profile.apply(public, state=self.state, home=str(self.base / 'other'), program=str(self.program))
+
+    def test_update_refuses_when_patch_changed_after_plan_issue_380(self):
+        self.make_target(patch_text='- id: other\n  disabled: false\n' + self.expected().replace('https://', 'https://x.'))
+        public = self.plan()
+        self.assertEqual(public['operations'], ['update-llm-pi-ai'])
+        with patch.object(dsh_profile, 'plan', return_value=public):
+            (self.target / 'cordis.patch.yml').write_text('- id: other\n  disabled: false\n')
+            result = self.apply(public)
+        self.assertEqual(result['status'], 'blocked')
+        self.assertIn('modifié depuis le plan', result['reason'])
+        self.assertEqual((self.target / 'cordis.patch.yml').read_text(), '- id: other\n  disabled: false\n')
+
+    def test_loose_secret_in_display_name_is_refused_issue_380(self):
+        self.desktop(DESKTOP.replace('displayName: Morph', 'displayName: glpat-' + 'A1b2C3d4E5f6G7h8I9j0', 1))
+        if 'glpat-' not in (self.home / 'profiles/desktop/cordis.patch.yml').read_text():
+            self.skipTest('fixture sans displayName Morph')
+        with self.assertRaisesRegex(ValueError, 'secret'):
+            self.plan()
+
+    def test_base_url_with_credentials_or_query_is_refused_issue_380(self):
+        for url in ('https://user:pw@api.example.test/v1', 'https://api.example.test/v1?key=abc'):
+            self.assertTrue(dsh_profile._url_has_credentials(url))
+        self.assertFalse(dsh_profile._url_has_credentials('https://api.morphllm.com/v1'))
 
 if __name__ == '__main__':
     unittest.main()

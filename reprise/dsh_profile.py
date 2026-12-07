@@ -34,6 +34,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 
 import dsh_expert
 import secret_patterns
@@ -211,9 +212,10 @@ def _validate(node, schema, where):
             raise Refused('Valeur scalaire attendue : %s.' % where)
         _scalar(node, where)
         plain = node[1:-1] if node[0] in '"\'' else node
-        if secret_patterns.scan(plain) or re.search(r'(?i)\bbearer\s|authorization', plain):
+        if (secret_patterns.scan(plain) or any(p.search(plain) for p in secret_patterns.SECRET_PATTERNS)
+                or secret_patterns.find_probable(plain) or re.search(r'(?i)\bbearer\s|authorization', plain)):
             raise Refused('Valeur ressemblant à un secret refusée : %s.' % where)
-        if schema == _URL and not URL.fullmatch(plain):
+        if schema == _URL and (not URL.fullmatch(plain) or _url_has_credentials(plain)):
             raise Refused('baseURL http(s) requis : %s.' % where)
         if schema == _ENV and not ENV_NAME.fullmatch(plain):
             raise Refused('apiKeyEnv doit être un nom de variable : %s.' % where)
@@ -221,6 +223,15 @@ def _validate(node, schema, where):
             raise Refused('Valeur input non admise : %s.' % where)
         if schema == _ID and plain != 'llm-pi-ai':
             raise Refused('Entrée llm-pi-ai attendue.')
+
+
+def _url_has_credentials(url):
+    """baseURL sans identifiants, requête ni fragment : aucun secret porté par l'URL (#380, revue Meta AI)."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return True
+    return bool(parts.username or parts.password or parts.query or parts.fragment)
 
 
 def _parse_block(lines):
@@ -453,8 +464,10 @@ def _launch(program, home):
             process.wait()
 
 
-def _append_block(p, block):
+def _append_block(p, block, expected_sha=None):
     text = _read(p['patch'], p['home'], required=False)
+    if expected_sha is not None and (_sha(text) if text is not None else None) != expected_sha:
+        raise ValueError('Patch du profil modifié depuis le plan ; aucune écriture, refaire le plan.')
     if text is None:
         _atomic(p['patch'], block)
         return
@@ -466,18 +479,30 @@ def _append_block(p, block):
     _atomic(p['patch'], text + ('' if not text or text.endswith('\n') else '\n') + block)
 
 
-def _replace_block(p, block):
-    data = p['patch'].read_bytes()
-    lines = data.decode('utf-8').splitlines(keepends=True)
-    start, end = _entries(lines)
-    backup = _backup(p['patch'], data)
+def _replace_block(p, block, expected_sha):
+    text = _read(p['patch'], p['home'])
+    if _sha(text) != expected_sha:
+        raise ValueError('Patch du profil modifié depuis le plan ; aucune écriture, refaire le plan.')
+    lines = text.splitlines(keepends=True)
+    span = _entries(lines)
+    if span is None:
+        raise ValueError('Bloc llm-pi-ai disparu du patch du profil ; aucune écriture, refaire le plan.')
+    start, end = span
+    backup = _backup(p['patch'], text.encode('utf-8'))
     _atomic(p['patch'], ''.join(lines[:start]) + block + ''.join(lines[end:]))
     return backup
 
 
-def apply(public, root=None, state=None):
+def apply(public, root=None, state=None, home=None, program=None):
+    """home/program viennent de l'appelant (défauts : $DSH_HOME ou ~/.dsh, DeepSeek Harness.app),
+    jamais du seul plan : un plan forgé ne peut ni lancer un autre programme ni viser un autre
+    dossier (l'empreinte n'est qu'un sha256 sans secret ; #380, revue Meta AI)."""
     if not isinstance(public, dict) or public.get('format') != FORMAT or public.get('profile') != PROFILE:
         raise Refused('Plan incompatible.')
+    if public.get('dsh_home') != str(paths(home)['home']):
+        raise Refused('Dossier DSH du plan différent de celui de cette commande (--dsh-home).')
+    if public.get('dsh_program') != str(program or dsh_expert.DEFAULT_PROGRAM):
+        raise Refused('Lanceur dsh du plan différent de celui de cette commande (--dsh-program).')
     if fingerprint(public) != public.get('fingerprint'):
         raise Refused('Plan modifié (empreinte invalide) ; refaire le plan.')
     state = Path(state) if state else state_location(root or Path(__file__).resolve().parent)
@@ -509,9 +534,10 @@ def apply(public, root=None, state=None):
                     if not p['profile'].is_dir() or not _headless(p):
                         raise ValueError('Profil créé sans package.json ni bundle %s.' % dsh_expert.HEADLESS_BUNDLE)
                 elif operation == 'write-llm-pi-ai':
-                    _append_block(p, block)
+                    _append_block(p, block, None if 'create-profile' in operations
+                                  else public['target']['patch_sha256'])
                 elif operation == 'update-llm-pi-ai':
-                    backup = _replace_block(p, block)
+                    backup = _replace_block(p, block, public['target']['patch_sha256'])
                 else:
                     raise ValueError('Opération inconnue : %s.' % operation)
         except (OSError, ValueError, TimeoutError, subprocess.SubprocessError) as error:
@@ -582,14 +608,17 @@ def main(root, argv=None):
         command.add_argument('--dsh-home', help='Dossier DSH ; défaut : $DSH_HOME ou ~/.dsh')
         if name.endswith('-plan'):
             command.add_argument('--dsh-program', help='Lanceur dsh absolu ; défaut : DeepSeek Harness.app')
-    sub.add_parser('dsh-profile-apply')
+    command = sub.add_parser('dsh-profile-apply')
+    command.add_argument('--dsh-home', help='Doit égaler celui du plan ; défaut : $DSH_HOME ou ~/.dsh')
+    command.add_argument('--dsh-program', help='Doit égaler celui du plan ; défaut : DeepSeek Harness.app')
     args = parser.parse_args(argv)
     os.umask(0o077)
     try:
         if args.command == 'dsh-profile-plan':
             result = plan(args.dsh_home, args.dsh_program)
         elif args.command == 'dsh-profile-apply':
-            result = apply(json.loads(sys.stdin.read(1024 * 1024)), root=root)
+            result = apply(json.loads(sys.stdin.read(1024 * 1024)), root=root,
+                           home=args.dsh_home, program=args.dsh_program)
         else:
             result = verify(args.dsh_home)
     except (ValueError, KeyError, TypeError, OSError) as error:
