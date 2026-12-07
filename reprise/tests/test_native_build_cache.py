@@ -25,7 +25,7 @@ class NativeBuildCacheTests(unittest.TestCase):
         (self.root / 'swift').mkdir(parents=True)
         for name in ('Native.swift', 'Embedding.swift', 'FoundationExplain.swift', 'Vault.swift'):
             (self.root / 'swift' / name).write_text(f'// {name}\n', encoding='utf-8')
-        for script in ('app_intents_build.py', 'native_contract.py', 'native_build_cache.py'):
+        for script in ('app_intents_build.py', 'native_contract.py', 'native_build_cache.py', 'native-install'):
             (self.root / script).write_text(f'# {script}\n', encoding='utf-8')
         self.plist = self.base / 'Info.plist'
         self.plist.write_text('<plist/>', encoding='utf-8')
@@ -43,6 +43,14 @@ class NativeBuildCacheTests(unittest.TestCase):
         shutil.copy(FIXTURES / 'root.ssu.yaml', metadata / 'root.ssu.yaml')
         shutil.copy(FIXTURES / 'extract.actionsdata', metadata / 'extract.actionsdata')
         return app
+
+    def test_compute_key_changes_when_native_install_changes(self):
+        sources = [self.root / 'swift/Native.swift']
+        with patch.object(cache.subprocess, 'check_output', return_value='Apple Swift version 6.2\n'):
+            baseline = cache.compute_key(self.root, self.plist, 'arm64-apple-macosx26.0', '26.0', sources)
+            (self.root / 'native-install').write_text('# native-install changed\n', encoding='utf-8')
+            changed = cache.compute_key(self.root, self.plist, 'arm64-apple-macosx26.0', '26.0', sources)
+        self.assertNotEqual(baseline, changed)
 
     def test_compute_key_is_deterministic_and_sensitive_to_inputs(self):
         sources = [self.root / 'swift/Native.swift']

@@ -57,7 +57,7 @@ def compute_key(root, info_plist, target, sdk_version, swift_sources):
             raise ValueError(f'Source Swift invalide : {p}')
         sources[_relative_key(root, p)] = _sha256(p)
     scripts = {}
-    for name in ('app_intents_build.py', 'native_contract.py', 'native_build_cache.py'):
+    for name in ('app_intents_build.py', 'native_contract.py', 'native_build_cache.py', 'native-install'):
         script_path = root / name
         if script_path.is_file():
             scripts[name] = _sha256(script_path)
