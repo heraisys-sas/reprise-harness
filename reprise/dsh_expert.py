@@ -121,6 +121,10 @@ def write_overlay(state, provider, model, effort=None):
     data = overlay_text(provider, model, effort).encode('utf-8')
     digest = hashlib.sha256(data).hexdigest()
     folder = Path(state) / OVERLAY_DIR
+    # mkdir(parents=True) suivrait un lien sur state ou sous state : refus avant
+    # création. Les ancêtres au-dessus de state restent à la charge de l'appelant
+    # (résolu ; sur macOS /var est un symlink légitime — contrat #380).
+    filesystem_guards.refuse_symlink_chain(folder, stop_at=Path(state))
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     target = folder / ('route-%s.yml' % digest[:32])
     filesystem_guards.atomic_write_0600(target, data)
