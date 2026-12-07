@@ -48,7 +48,10 @@ lot ; les journaux propres aux adaptateurs restent l’autorité de leur reprise
 
 `verify` contrôle la release réellement chargée et exige un tick postérieur au
 début de l’opération lorsqu’un scheduler actif est sélectionné. Si ce tick n’a
-pas encore eu lieu, refaire uniquement `verify` après le passage planifié.
+pas encore eu lieu, refaire uniquement `verify` après le passage planifié, ou
+passer `--wait-tick 65` (entre 0 et 300 s, choix d'agent, à valider) à `verify`
+pour attendre la progression du seul scheduler sans relancer les empreintes ni
+les sondes MCP des autres composants.
 Les ponts sont sondés directement avec initialize/tools/list, sans inférence.
 La vérification Harness signale maintenant `bridge_capabilities.delegation`
 (`configured`, `advertised`, `mode`, outils manquants) et

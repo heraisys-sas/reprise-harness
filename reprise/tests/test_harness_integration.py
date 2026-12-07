@@ -205,12 +205,13 @@ class HarnessIntegrationTests(unittest.TestCase):
         small_out = staging / 'small'
         copy(tiny, small_out)
         self.assertEqual(small_out.read_bytes(), tiny.read_bytes())
-        self.assertEqual(calls, [])
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][2], 0)
         cloned = staging / 'cloned'
         copy(source, cloned)
         self.assertEqual(cloned.read_bytes(), source.read_bytes())
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(calls[0][2], 0)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[1][2], 0)
 
         clone.behavior = 'unsupported'
         fallback = staging / 'fallback'
@@ -1625,6 +1626,51 @@ class HarnessIntegrationTests(unittest.TestCase):
         with patch.object(update, '_release', side_effect=lambda path, release_base: Path(path)):
             updated = update._rewrite(entry, 'expert_mcp.py', base, target)
         self.assertEqual(updated['args'][4:], entry['args'][4:])
+
+    def test_operation_cache_memoizes_and_resets(self):
+        helpers, runtime, identity = integration.bundle_info(self.root)
+        release = self.base / 'releases' / identity
+        calls = {'tree': 0, 'sync': 0}
+        original_tree = integration.tree_files
+        original_sync = integration._sync_tree
+
+        def count_tree(path):
+            calls['tree'] += 1
+            return original_tree(path)
+
+        def count_sync(path):
+            calls['sync'] += 1
+            return original_sync(path)
+
+        with patch.object(integration, 'tree_files', side_effect=count_tree), \
+             patch.object(integration, '_sync_tree', side_effect=count_sync):
+            with integration.operation_cache():
+                self.assertEqual(integration.bundle_info(self.root)[2], identity)
+                self.assertEqual(integration.bundle_info(self.root)[2], identity)
+                tree_after_bundle = calls['tree']
+                self.assertEqual(tree_after_bundle, 1)
+                integration.stage_release(helpers, runtime, release)
+                integration.stage_release(helpers, runtime, release)
+                integration.release_check(release)
+                integration.release_check(release)
+                # Fresh stage_release computes stage_files once and runs release_check once;
+                # subsequent stage_release / release_check calls inside operation_cache are O(1).
+                self.assertEqual(calls['sync'], 1)
+                self.assertEqual(calls['tree'] - tree_after_bundle, 2)
+            # Outside operation_cache, release_check performs full verification again.
+            before_outside = calls['tree']
+            integration.release_check(release)
+            self.assertEqual(calls['tree'], before_outside + 1)
+
+    def test_stage_release_hashes_staging_tree_once(self):
+        helpers, runtime, identity = integration.bundle_info(self.root)
+        release = self.base / 'releases' / identity
+        with patch.object(integration, 'bundle_info', wraps=integration.bundle_info) as wrapped_bundle, \
+             patch.object(integration, 'tree_files', wraps=integration.tree_files) as wrapped_tree:
+            integration.stage_release(helpers, runtime, release)
+        self.assertEqual(wrapped_bundle.call_count, 0)
+        # Once for stage_files on staging, once inside final release_check(release).
+        self.assertEqual(wrapped_tree.call_count, 2)
 
 
 if __name__ == '__main__':
