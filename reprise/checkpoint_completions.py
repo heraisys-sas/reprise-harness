@@ -72,7 +72,7 @@ import handoff_assistant_facts as facts_module  # noqa: E402
 MODEL_ID = 'reprise-checkpoint'
 PROVENANCE = 'harness:dsh'
 DEFAULT_PORT = 8778
-DEFAULT_MAX_CHARS = 24000          # DSH streame avec maxTokens=8192 : au-delà de ~24 000
+DEFAULT_MAX_CHARS = 48000          # policy compaction maxTokens=16384 : au-delà de ~48 000
                                    # caractères, la sortie serait tronquée (échec fail-closed)
 PASTE_MAX_CHARS = 200000           # collés en ligne ; au-delà, squelette (pas de magasin)
 MAX_BODY_BYTES = 64 << 20
