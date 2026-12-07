@@ -238,8 +238,10 @@ def validate_lookup(args):
         raise ValueError('Invalid receipt view')
     if 'request_key' in args:
         validate_key(args['request_key'])
-    if type(args.get('acknowledge', False)) is not bool:
-        raise ValueError('Boolean acknowledge required')
+    acknowledge = args.get('acknowledge', False)
+    if type(acknowledge) is not bool:
+        raise ValueError('acknowledge must be a JSON boolean (true/false), received '
+                         + type(acknowledge).__name__)
     if (view != 'full' or args.get('acknowledge')) and 'request_key' not in args:
         raise ValueError('A request_key is required')
     if view != 'page':
@@ -381,7 +383,10 @@ class Store:
                 self.db.execute("UPDATE delegation_requests SET state='recorded', acknowledged=1 WHERE scope=? AND request_key=?", (self.scope, key))
                 state = 'recorded'
             elif row[0] != 'recorded':
-                raise ValueError('Only a recorded receipt can be acknowledged')
+                # #374 : nommer l'état réel et l'action permise, pas une erreur d'appel.
+                permitted = ('reconcile' if row[0] == 'indeterminate'
+                             else 'wait_result' if row[0] in ('running', 'pending') else 'none')
+                raise ValueError(f'cannot_acknowledge: state={row[0]}, permitted={permitted}')
             else:
                 self.db.execute('UPDATE delegation_requests SET acknowledged=1 WHERE scope=? AND request_key=?', (self.scope, key))
                 state = row[0]

@@ -1564,8 +1564,13 @@ def _dispatch(transport, prompt, profile, request_key, receipt):
             if receipt['reason'] is None:
                 receipt['reason'] = 'ui_chrome_capture'
         else:
+            # #374 : une capture ancrée sur la sentinelle, non tronquée et complète
+            # prouve la livraison, même sans vidange du composer ni événement WS.
+            structurally_complete = (receipt['response_complete']
+                                     and receipt.get('response_anchor') == 'sentinel'
+                                     and receipt.get('output_complete') is True)
             receipt['status'] = ('sent' if receipt['click_observed'] and
-                                 (receipt['composer_emptied'] or completed or
+                                 (receipt['composer_emptied'] or completed or structurally_complete or
                                   bool(chosen and 'réflexion en cours' in chosen[0].lower()))
                                  else 'incertain')
             if receipt['status'] == 'sent' and receipt['response_observed'] \
