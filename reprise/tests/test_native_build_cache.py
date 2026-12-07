@@ -101,6 +101,74 @@ class NativeBuildCacheTests(unittest.TestCase):
             self.assertFalse(cache.store(key, built))
             self.assertFalse(cache.restore(key, self.base / 'Disabled.app'))
 
+    def _stored_key(self, cache_dir):
+        sources = [self.root / 'swift/Native.swift']
+        with patch.object(cache.subprocess, 'check_output', return_value='Apple Swift version 6.2'):
+            key = cache.compute_key(self.root, self.plist, 'arm64-apple-macosx26.0', '26.0', sources)
+        built = self._app_fixture('Built.app')
+        self.assertTrue(cache.store(key, built, cache_dir=cache_dir))
+        return key
+
+    def _old_app(self, folder_name):
+        app = self._app_fixture(folder_name)
+        for name in native_contract.BINARIES:
+            binary = app / 'Contents/MacOS' / name
+            binary.write_bytes(f'old-{name}'.encode('utf-8'))
+            binary.chmod(0o755)
+        for path in (app / 'Contents/Resources/Metadata.appintents').iterdir():
+            path.write_bytes(b'old-metadata')
+        return app
+
+    def _snapshot(self, app):
+        snap = {}
+        for path in sorted((app / 'Contents').rglob('*')):
+            if path.is_file():
+                snap[str(path.relative_to(app))] = path.read_bytes()
+        return snap
+
+    def test_restore_copy_failure_midway_leaves_target_untouched(self):
+        cache_dir = self.base / 'native-cache'
+        key = self._stored_key(cache_dir)
+        target = self._old_app('Target.app')
+        before = self._snapshot(target)
+        calls = {'n': 0}
+        original_factory = cache.package_runtime._cow_copy_function
+
+        def failing_factory(source_root, destination_root):
+            real = original_factory(source_root, destination_root)
+
+            def copy(source, target_path):
+                calls['n'] += 1
+                if calls['n'] == 2:
+                    raise OSError('injected copy failure')
+                return real(source, target_path)
+
+            return copy
+
+        with patch.object(cache.package_runtime, '_cow_copy_function', side_effect=failing_factory):
+            self.assertFalse(cache.restore(key, target, cache_dir=cache_dir))
+        self.assertEqual(calls['n'], 2)
+        self.assertEqual(self._snapshot(target), before)
+
+    def test_restore_check_failure_restores_previous_binaries(self):
+        cache_dir = self.base / 'native-cache'
+        key = self._stored_key(cache_dir)
+        target = self._old_app('Target.app')
+        before = self._snapshot(target)
+        with patch.object(cache.native_contract, 'check_app_intents', side_effect=ValueError('injected check failure')):
+            self.assertFalse(cache.restore(key, target, cache_dir=cache_dir))
+        self.assertEqual(self._snapshot(target), before)
+
+    def test_manifest_binaries_list_is_invalid_not_exception(self):
+        cache_dir = self.base / 'native-cache'
+        key = self._stored_key(cache_dir)
+        entry = cache_dir / key
+        manifest = json.loads((entry / 'cache-manifest.json').read_text())
+        manifest['binaries'] = list(native_contract.BINARIES)
+        (entry / 'cache-manifest.json').write_text(json.dumps(manifest))
+        self.assertIsNone(cache._valid_entry(entry, key))
+        self.assertFalse(cache.restore(key, self.base / 'Rejected.app', cache_dir=cache_dir))
+
 
 if __name__ == '__main__':
     unittest.main()
