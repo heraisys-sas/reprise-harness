@@ -3,7 +3,11 @@
 import argparse
 import http.client
 import json
+import os
+import re
 import socket
+import ssl
+import urllib.parse
 import time
 import unicodedata
 from dataclasses import dataclass
@@ -192,21 +196,68 @@ class SocketBackend:
         payload = {'model': self.model, 'messages': messages, 'tools': TOOLS, 'stream': False}
         connection = UnixHTTPConnection(self.path, self.timeout)
         try:
-            connection.request('POST', '/v1/chat/completions', json.dumps(payload, ensure_ascii=False).encode('utf-8'),
-                               {'Content-Type': 'application/json'})
-            response = connection.getresponse()
-            raw = response.read(MAX_OUTPUT_BYTES + 1)
-            if len(raw) > MAX_OUTPUT_BYTES:
-                raise ValueError('response_too_large')
-            if response.status != 200:
-                raise ValueError('http_error')
-            data = json.loads(raw)
-            if not isinstance(data, dict) or not isinstance(data.get('choices'), list) or len(data['choices']) != 1:
-                raise ValueError('invalid_response')
-            message = data['choices'][0].get('message')
-            if not isinstance(message, dict):
-                raise ValueError('invalid_message')
-            return message
+            return _post_chat(connection, '/v1/chat/completions', payload, {})
+        finally:
+            connection.close()
+
+
+def _post_chat(connection, path, payload, headers):
+    """One non-streaming chat completion; the single assistant message or ValueError."""
+    connection.request('POST', path, json.dumps(payload, ensure_ascii=False).encode('utf-8'),
+                       {'Content-Type': 'application/json', **headers})
+    response = connection.getresponse()
+    raw = response.read(MAX_OUTPUT_BYTES + 1)
+    if len(raw) > MAX_OUTPUT_BYTES:
+        raise ValueError('response_too_large')
+    if response.status != 200:
+        raise ValueError('http_error')
+    data = json.loads(raw)
+    if not isinstance(data, dict) or not isinstance(data.get('choices'), list) or len(data['choices']) != 1:
+        raise ValueError('invalid_response')
+    message = data['choices'][0].get('message')
+    if not isinstance(message, dict):
+        raise ValueError('invalid_message')
+    return message
+
+
+ENV_NAME = re.compile(r'[A-Z][A-Z0-9_]{1,63}')
+MODEL_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}')
+
+
+class HttpsBackend:
+    """OpenAI-compatible chat completions over HTTPS (#381): same instructions, tools
+    and scenarios as the local FM socket. The key is read from an environment
+    variable named by the operator; no fallback, no retry, no key in the report."""
+    kind = 'https'
+
+    def __init__(self, endpoint, model, api_key_env=None, timeout=60, environ=None):
+        parsed = urllib.parse.urlsplit(endpoint if isinstance(endpoint, str) else '')
+        if parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password \
+                or parsed.query or parsed.fragment:
+            raise ValueError('https_endpoint_required')
+        if not isinstance(model, str) or not MODEL_NAME.fullmatch(model):
+            raise ValueError('invalid_model')
+        if not 0 < timeout <= 300:
+            raise ValueError('invalid_timeout')
+        self.headers = {}
+        if api_key_env is not None:
+            if not isinstance(api_key_env, str) or not ENV_NAME.fullmatch(api_key_env):
+                raise ValueError('invalid_api_key_env')
+            key = (os.environ if environ is None else environ).get(api_key_env)
+            if not key:
+                raise ValueError('api_key_env_unset')
+            self.headers['Authorization'] = 'Bearer ' + key
+        self.host, self.port = parsed.hostname, parsed.port
+        self.path = parsed.path.rstrip('/') + '/chat/completions'
+        self.endpoint = '%s://%s%s' % (parsed.scheme, parsed.netloc, parsed.path.rstrip('/'))
+        self.model, self.timeout = model, timeout
+
+    def respond(self, messages):
+        payload = {'model': self.model, 'messages': messages, 'tools': TOOLS, 'stream': False}
+        connection = http.client.HTTPSConnection(self.host, self.port, timeout=self.timeout,
+                                                 context=ssl.create_default_context())
+        try:
+            return _post_chat(connection, self.path, payload, self.headers)
         finally:
             connection.close()
 
@@ -395,6 +446,7 @@ def evaluate(backend, scenarios=SCENARIOS):
         'format_version': VERSION,
         'backend': backend.kind,
         'model': getattr(backend, 'model', None),
+        'endpoint': getattr(backend, 'endpoint', None),
         'suite': 'synthetic-apple-coordinator-v2',
         'scenarios': rows,
         'passed': passed,
@@ -414,11 +466,26 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--socket', help='Socket Unix privé déjà démarré par l’opérateur')
     mode.add_argument('--fake', action='store_true', help='Valider le banc sans inférence')
+    mode.add_argument('--endpoint', help='URL HTTPS de base compatible OpenAI (…/v1), #381')
+    parser.add_argument('--model', help='Modèle de la route (requis avec --endpoint)')
+    parser.add_argument('--api-key-env', help='Nom de la variable d’environnement portant la clé')
     parser.add_argument('--timeout', type=float, default=60)
     args = parser.parse_args(argv)
     if not 0 < args.timeout <= 300:
         parser.error('--timeout doit être compris entre 0 et 300 secondes')
-    backend = FakeBackend() if args.fake else SocketBackend(args.socket, timeout=args.timeout)
+    if args.endpoint is None and (args.model or args.api_key_env):
+        parser.error('--model et --api-key-env exigent --endpoint')
+    if args.fake:
+        backend = FakeBackend()
+    elif args.endpoint:
+        if not args.model:
+            parser.error('--model requis avec --endpoint')
+        try:
+            backend = HttpsBackend(args.endpoint, args.model, args.api_key_env, timeout=args.timeout)
+        except ValueError as error:
+            parser.error(str(error))
+    else:
+        backend = SocketBackend(args.socket, timeout=args.timeout)
     print(json.dumps(evaluate(backend), ensure_ascii=False, indent=2))
 
 
