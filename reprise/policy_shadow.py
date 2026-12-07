@@ -18,7 +18,6 @@ Garanties :
 - règles candidates et approuvées du proposeur (rule_proposals) évaluées à part,
   chacune isolément : une règle invalide ne casse que sa propre évaluation.
 """
-import json
 import os
 from pathlib import Path
 import time
@@ -46,9 +45,9 @@ def enabled(environ=None):
     return str(environ.get(ENV_SWITCH, '1')).strip().lower() not in ('0', 'off', 'false', 'no')
 
 
-# [STRIPPED 74 bytes]
+# --------------------------------------------------------------------------
 # Évaluation (pure : faits -> verdict)
-# [STRIPPED 74 bytes]
+# --------------------------------------------------------------------------
 
 def verdict_from(db, prov):
     refused = {}
@@ -160,9 +159,9 @@ def evaluate_candidates(facts, base, rules):
     return rows
 
 
-# [STRIPPED 74 bytes]
+# --------------------------------------------------------------------------
 # Point d'entrée du mode ombre
-# [STRIPPED 74 bytes]
+# --------------------------------------------------------------------------
 
 def observe(point, *, state_dir, db_path, mode, requested, actual, chain=None, configured=None,
             disabled=(), now=None, environ=None, routes=None):
@@ -221,9 +220,9 @@ def observe_bridge(bridge, point, mode, requested, actual, *, chain=None, config
     return None
 
 
-# [STRIPPED 74 bytes]
+# --------------------------------------------------------------------------
 # Rejeu et rapport (contrat JSON : docs/contracts/POLICY-ENGINE-CONTRACT.md)
-# [STRIPPED 74 bytes]
+# --------------------------------------------------------------------------
 
 def replay(entry, extra_rules=()):
     """Rejoue une décision journalisée (registre courant + faits enregistrés)."""
