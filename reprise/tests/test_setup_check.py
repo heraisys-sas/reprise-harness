@@ -58,10 +58,10 @@ class SetupCheckTests(unittest.TestCase):
         path.chmod(0o755)
         return str(path)
 
-    def dsh_client(self, **extra):
+    def dsh_client(self, patch_text='- id: ui-chat\n', **extra):
         folder = self.home / '.dsh/profiles/desktop'
         (folder / '.reprise').mkdir(parents=True)
-        (folder / 'cordis.patch.yml').write_text('- id: ui-chat\n')
+        (folder / 'cordis.patch.yml').write_text(patch_text)
         (folder / '.reprise/managed.json').write_text(json.dumps(
             {'format': 1, 'status': 'installed', 'project': str(self.root), 'state': str(self.state), **extra}))
 
@@ -144,8 +144,19 @@ class SetupCheckTests(unittest.TestCase):
     def test_dsh_route_steps_profile_then_llm_pi_ai_then_client_plan(self):
         self.ctx['dsh_program'] = self.executable(self.root / 'app/dsh')
         row = self.rows()[('dsh', 'route')]
+        self.assertEqual(row['state'], 'blocked')  # #380 : desktop sans llm-pi-ai, rien à copier
+        self.assertIn('Fichier absent', row['reason'])
+        self.assertIsNone(row['next_action'])
+        desktop = self.home / '.dsh/profiles/desktop'
+        desktop.mkdir(parents=True)
+        block = ('- id: llm-pi-ai\n  config:\n    providers:\n      morph:\n'
+                 '        baseURL: https://api.morphllm.com/v1\n        apiKeyEnv: MORPH_API_KEY\n'
+                 '        models:\n          - id: morph-dsv41flash-1017\n')
+        (desktop / 'cordis.patch.yml').write_text('- id: llm-deepseek\n' + block + '- id: ui-chat\n')
+        row = self.rows()[('dsh', 'route')]
         self.assertEqual(row['state'], 'todo')
-        self.assertIn('--profile reprise-dsh --from-default-profile headless', row['next_action'])
+        self.assertIn('reprise dsh-profile-plan > plan.json && reprise dsh-profile-apply < plan.json',
+                      row['next_action'])
         profile = self.home / '.dsh/profiles/reprise-dsh'
         profile.mkdir(parents=True)
         (profile / 'package.json').write_text(json.dumps(
@@ -154,12 +165,18 @@ class SetupCheckTests(unittest.TestCase):
         row = self.rows()[('dsh', 'route')]
         self.assertEqual(row['state'], 'todo')
         self.assertIn('llm-pi-ai', row['reason'])
-        (profile / 'cordis.patch.yml').write_text('- id: llm-pi-ai\n  config: {}\n')
+        self.assertIn('dsh-profile-plan', row['next_action'])
+        (profile / 'cordis.patch.yml').write_text(block.replace('morph-dsv41flash-1017', 'other'))
+        row = self.rows()[('dsh', 'route')]  # #380 : dérive du bloc, plus une simple présence
+        self.assertEqual(row['state'], 'todo')
+        self.assertIn('différent', row['reason'])
+        self.assertIn('dsh-profile-plan', row['next_action'])
+        (profile / 'cordis.patch.yml').write_text('- id: agent-default-model\n' + block)
         rows = self.rows()
         self.assertEqual(rows[('dsh', 'route')]['state'], 'todo')
         self.assertIn('harness-integration-plan', rows[('dsh', 'route')]['next_action'])
         self.assertNotIn(('dsh:reprise-dsh', 'client'), rows)  # profil de route, jamais client
-        self.dsh_client(dsh_program=self.ctx['dsh_program'])
+        self.dsh_client(patch_text=(desktop / 'cordis.patch.yml').read_text(), dsh_program=self.ctx['dsh_program'])
         before = tree(self.root)
         rows = self.rows()
         self.assertEqual(tree(self.root), before)
