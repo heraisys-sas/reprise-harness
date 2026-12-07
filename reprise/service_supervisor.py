@@ -66,7 +66,8 @@ def checkpoint_start(port=PORT_CHECKPOINT, token_path=TOKEN, state=None, runner=
             popen([sys.executable, '-E', '-s', '-B', str(server),
                    '--host', HOST_CHECKPOINT, '--port', str(port),
                    '--token-file', str(token_path),
-                   '--assistant-facts', 'auto'],  # lot 4 : PCC si le relais répond, sinon AFM local
+                   '--assistant-facts', 'auto',   # lot 4 : PCC si le relais répond, sinon AFM local
+                   '--turn-rank', 'system'],      # #385 : AFM local classe les tours opérateur
                   stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True)
     except OSError as error:
         return {'ok': False, 'reason': f'démarrage impossible : {error}'}
