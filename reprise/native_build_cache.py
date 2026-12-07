@@ -104,6 +104,7 @@ def _valid_entry(entry, key):
     except (OSError, ValueError):
         return None
     if (not isinstance(manifest, dict) or manifest.get('format') != 1 or manifest.get('key') != key
+            or not isinstance(manifest.get('binaries'), dict)
             or set(manifest.get('binaries') or {}) != set(native_contract.BINARIES)
             or not isinstance(manifest.get('metadata_files'), dict) or not manifest['metadata_files']):
         return None
@@ -121,6 +122,7 @@ def _valid_entry(entry, key):
 
 
 def restore(key, app, cache_dir=None):
+    """Restauration atomique par bascule avec rollback : l'app initiale reste identique si quoi que ce soit échoue. Sous LOCK_SH : restauration complète préparée dans un staging frère de l'app (même volume, donc renommages os.replace), vérifiée (empreintes binaires + métadonnées contre le manifeste), puis basculée (anciens déplacés vers une sauvegarde, nouveaux mis en place). check_app_intents() tourne encore sous verrou, avant suppression des sauvegardes : tout échec (copie, vérification, bascule, check) restaure les sauvegardes et retourne False."""
     cache_root = _resolve_cache_dir(cache_dir)
     if cache_root is None or not cache_root.is_dir():
         return False
@@ -136,32 +138,67 @@ def restore(key, app, cache_dir=None):
         manifest = _valid_entry(entry, key)
         if manifest is None:
             return False
-        macos_dst.mkdir(parents=True, exist_ok=True)
-        copy_fn = package_runtime._cow_copy_function(entry / 'MacOS', macos_dst)
-        for name in native_contract.BINARIES:
-            src = entry / 'MacOS' / name
-            dst = macos_dst / name
-            if dst.exists() or dst.is_symlink():
-                dst.unlink()
-            copy_fn(src, dst)
-            shutil.copymode(src, dst)
-        if metadata_dst.exists() or metadata_dst.is_symlink():
-            if metadata_dst.is_dir() and not metadata_dst.is_symlink():
-                shutil.rmtree(metadata_dst)
-            else:
-                metadata_dst.unlink()
-        metadata_dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(entry / 'Metadata.appintents', metadata_dst, symlinks=False,
-                        copy_function=package_runtime._cow_copy_function(entry / 'Metadata.appintents', metadata_dst.parent))
-    try:
-        native_contract.check_app_intents(app)
-    except (OSError, ValueError):
-        for name in native_contract.BINARIES:
-            (macos_dst / name).unlink(missing_ok=True)
-        if metadata_dst.is_dir() and not metadata_dst.is_symlink():
-            shutil.rmtree(metadata_dst)
-        return False
-    return True
+        stage = backup = None
+        try:
+            app.parent.mkdir(parents=True, exist_ok=True)
+            stage = Path(tempfile.mkdtemp(prefix='.restore-', dir=app.parent))
+            backup = Path(tempfile.mkdtemp(prefix='.restore-backup-', dir=app.parent))
+            stage_macos = stage / 'MacOS'
+            stage_macos.mkdir()
+            copy_fn = package_runtime._cow_copy_function(entry / 'MacOS', stage_macos)
+            for name in native_contract.BINARIES:
+                src = entry / 'MacOS' / name
+                staged = stage_macos / name
+                copy_fn(src, staged)
+                shutil.copymode(src, staged)
+                if _sha256(staged) != manifest['binaries'][name]:
+                    raise ValueError(f'Binaire restauré corrompu : {name}')
+            stage_meta = stage / 'Metadata.appintents'
+            shutil.copytree(entry / 'Metadata.appintents', stage_meta, symlinks=False,
+                            copy_function=package_runtime._cow_copy_function(entry / 'Metadata.appintents', stage))
+            if _tree_hashes(stage_meta) != manifest['metadata_files']:
+                raise ValueError('Métadonnées restaurées corrompues.')
+            backed_binaries, moved_binaries = [], []
+            metadata_backed_up, metadata_moved = False, False
+            try:
+                macos_dst.mkdir(parents=True, exist_ok=True)
+                for name in native_contract.BINARIES:
+                    dst = macos_dst / name
+                    if dst.exists() or dst.is_symlink():
+                        os.replace(dst, backup / ('MacOS-' + name))
+                        backed_binaries.append(name)
+                    os.replace(stage_macos / name, dst)
+                    moved_binaries.append(name)
+                metadata_dst.parent.mkdir(parents=True, exist_ok=True)
+                if metadata_dst.exists() or metadata_dst.is_symlink():
+                    os.replace(metadata_dst, backup / 'Metadata.appintents')
+                    metadata_backed_up = True
+                os.replace(stage_meta, metadata_dst)
+                metadata_moved = True
+                native_contract.check_app_intents(app)
+            except (OSError, ValueError):
+                if metadata_moved and (metadata_dst.exists() or metadata_dst.is_symlink()):
+                    if metadata_dst.is_dir() and not metadata_dst.is_symlink():
+                        shutil.rmtree(metadata_dst)
+                    else:
+                        metadata_dst.unlink()
+                if metadata_backed_up:
+                    os.replace(backup / 'Metadata.appintents', metadata_dst)
+                for name in reversed(native_contract.BINARIES):
+                    dst = macos_dst / name
+                    if name in moved_binaries and (dst.exists() or dst.is_symlink()):
+                        dst.unlink()
+                    if name in backed_binaries:
+                        os.replace(backup / ('MacOS-' + name), dst)
+                return False
+            return True
+        except (OSError, ValueError):
+            return False
+        finally:
+            if stage is not None:
+                shutil.rmtree(stage, ignore_errors=True)
+            if backup is not None:
+                shutil.rmtree(backup, ignore_errors=True)
 
 
 def store(key, app, cache_dir=None):
