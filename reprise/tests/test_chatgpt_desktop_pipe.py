@@ -1338,8 +1338,8 @@ class TestRenderedConversationCapture(unittest.TestCase):
         def body(_poll):
             return {'text': rendered}
 
-        transport = self.holder.fake(body=body, quiet_ms=lambda _poll: None, sse=[],
-                                     after={'status': 'send_disabled'})
+        # Default quiet_ms: the rendered page is mutation-quiet (settled DOM).
+        transport = self.holder.fake(body=body, sse=[], after={'status': 'send_disabled'})
         with HolderHarness(transport, self.holder.binary, self.holder.root):
             with mock.patch.object(adapter.time, 'monotonic',
                                    side_effect=itertools.count(0, 200)):
@@ -1351,6 +1351,26 @@ class TestRenderedConversationCapture(unittest.TestCase):
         self.assertFalse(receipt['composer_emptied'])
         self.assertTrue(receipt['response_complete'])
         self.assertTrue(receipt['output_complete'])
+
+    def test_sentinel_without_settled_dom_stays_uncertain_issue_374(self):
+        # Meta AI review of #374: a sentinel read while the DOM still mutates
+        # (no quiet window, no rendered end marker, no ws event, composer not
+        # emptied) may be a mid-stream sentinel; it never confirms.
+        rendered = ('Vous avez dit : synthetic request ChatGPT a dit : '
+                    + REPLY_FIXTURE_BODY + ' ' + adapter.REPLY_SENTINEL)
+
+        def body(_poll):
+            return {'text': rendered}
+
+        transport = self.holder.fake(body=body, quiet_ms=lambda _poll: None, sse=[],
+                                     after={'status': 'send_disabled'})
+        with HolderHarness(transport, self.holder.binary, self.holder.root):
+            with mock.patch.object(adapter.time, 'monotonic',
+                                   side_effect=itertools.count(0, 200)):
+                receipt = adapter.send('synthetic request', self.holder.binary,
+                                       self.holder.root, 'dedicated',
+                                       request_key='req-374-streaming')
+        self.assertEqual(receipt['status'], 'incertain')
 
     def test_unemptied_composer_without_sentinel_stays_uncertain_issue_374(self):
         rendered = ('Vous avez dit : synthetic request ChatGPT a dit : '
