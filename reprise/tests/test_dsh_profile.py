@@ -423,5 +423,18 @@ class ReviewFixesTests(Base):
             self.assertTrue(dsh_profile._url_has_credentials(url))
         self.assertFalse(dsh_profile._url_has_credentials('https://api.morphllm.com/v1'))
 
+    def test_empty_flow_list_patch_from_real_dsh_is_replaced_issue_380(self):
+        real = ('# Your patch layer for this dsh profile, applied after every bundle layer:\n'
+                '# a top-level YAML array of loader patch entries.\n[]\n')
+        self.make_target(patch_text=real)
+        public = self.plan()
+        self.assertEqual(public['operations'], ['write-llm-pi-ai'])
+        result = self.apply(public)
+        self.assertEqual(result['status'], 'applied', result)
+        text = (self.target / 'cordis.patch.yml').read_text()
+        self.assertNotIn('[]', text)
+        self.assertTrue(text.startswith('# Your patch layer'))
+        self.assertTrue(dsh_profile.verify(self.home)['ok'])
+
 if __name__ == '__main__':
     unittest.main()

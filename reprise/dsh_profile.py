@@ -472,6 +472,13 @@ def _append_block(p, block, expected_sha=None):
         _atomic(p['patch'], block)
         return
     meaningful = [line for line in text.splitlines() if line.strip() and not line.lstrip().startswith('#')]
+    if [line.strip() for line in meaningful] == ['[]']:
+        # Patch créé par dsh --from-default-profile headless : liste vide « [] » sous
+        # des commentaires (constaté le 07/12 sur le Mac opérateur, #380). Les commentaires
+        # sont gardés, « [] » est remplacé par le bloc (liste à un élément).
+        kept = ''.join(line for line in text.splitlines(keepends=True) if line.strip() != '[]')
+        _atomic(p['patch'], kept + ('' if not kept or kept.endswith('\n') else '\n') + block)
+        return
     if meaningful and not meaningful[0].startswith('- '):
         raise ValueError('Patch du profil hors du format liste « - id: » ; ajout refusé.')
     if _entries(text.splitlines(keepends=True)) is not None:
