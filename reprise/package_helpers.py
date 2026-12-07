@@ -5,7 +5,7 @@ from pathlib import Path
 import shutil
 import sys
 import tempfile
-from package_runtime import metadata
+from package_runtime import metadata, metadata_from_manifest
 from yaml_contract import YAML_FILES, yaml_hashes
 
 ASSETS = ('apple_expert.py', 'apple_pilot.py', 'apple_pilot_service.py', 'apple_pilot_transport.py', 'orchestrator_memory.py', 'orchestrator_memory_service.py', 'project_registry.py', 'project_commands.py', 'claude_session_store.py', 'claude_session_observer.py', 'websocket_transport.py', 'cdp_targets.py', 'cdp_targets.json', 'claude_desktop_apply.py', 'claude_quota_log.py', 'claude_quota_banner.py', 'claude_cdp_pipe.py', 'managed_update.py', 'VERSION', 'ironclaw.py', 'install-ux-review.py', 'ironclaw_ssh.py', 'ironclaw_tasks.py', 'ironclaw_connection.py', 'scheduler_service.py', 'harness_integration.py', 'asi1-orchestrator-effort.cjs', 'app_paths.py', 'state_install.py', 'state_setup.py', 'ux_review_setup.py', 'claude_desktop.py', 'claude_desktop_cli.py', 'claude_desktop_quick.py', 'claude_desktop_rpc.py', 'claude_inbox.py', 'claude_expert.py', 'claude_worker.py', 'dsh_expert.py', 'claude_quota.py', 'claude_code_quota.py', 'claude_mcp.py', 'desktop_task_store.py', 'metaai_taskstore.py', 'claude_integration.py', 'claude_code_integration.py', 'codex_expert.py', 'expert_mcp.py', 'patch_check.py', 'codex_rpc.py', 'connection.py', 'backend_registry.py', 'routing_events.py', 'external_rankings.py', 'openrouter_adapter.py', 'artificial_analysis_adapter.py', 'dashboard.html', 'dashboard.py', 'delegation_store.py', 'delegation_notifications.py', 'delegation_collect.py', 'delegation_reconcile.py', 'desktop_app_probe.py', 'desktop_job_probe.py', 'desktop_mode.py', 'detect.py', 'engine_events.py', 'engines.py', 'harness-events.cjs', 'harness-output-resume.cjs', 'install-expertise.py', 'install-quick-entry.py', 'local_analysis.py', 'owner_route.py', 'presentation.py', 'private_search.py', 'prompt.example.txt', 'quota.py', 'quota_knowledge.py', 'reprise_health.py', 'reprise_logs.py', 'reprise', 'run_status.py', 'runtime.py', 'scheduler.py', 'shared_mode.py', 'task_archive.py', 'ux_review_probe.py', 'vault.py', 'verdict-schema.json')
@@ -91,7 +91,7 @@ def doc_asset(source, rel):
     return flat if flat.is_file() else source.parent / rel
 
 
-def package(source, app):
+def package(source, app, *, trust_fresh_runtime=False):
     source, app = Path(source).resolve(), Path(app).resolve()
     resources = app / 'Contents/Resources'
     resources.mkdir(parents=True, exist_ok=True)
@@ -118,8 +118,9 @@ def package(source, app):
                 shutil.copyfile(item, target / name)
         if yaml_hashes(payload, exact=True) != yaml_source_hashes:
             raise ValueError('Payload YAML modifié pendant la copie.')
+        runtime_info = metadata_from_manifest(app) if trust_fresh_runtime else metadata(app)
         manifest = {'version': (source / 'VERSION').read_text().strip(),
-                    'runtime': metadata(app),
+                    'runtime': runtime_info,
                     'vendor_yaml': yaml_source_hashes,
                     'files': {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in files}}
         (payload / 'payload-manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
@@ -131,4 +132,5 @@ def package(source, app):
 
 
 if __name__ == '__main__':
-    package(sys.argv[1], sys.argv[2])
+    trust_fresh = '--trust-fresh-runtime' in sys.argv[3:]
+    package(sys.argv[1], sys.argv[2], trust_fresh_runtime=trust_fresh)

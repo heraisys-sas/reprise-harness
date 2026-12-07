@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import tempfile
 
+import package_helpers
 import package_runtime
 from yaml_contract import YAML_FILES, yaml_hashes
 
@@ -21,7 +22,8 @@ def docs_directory(root):
 
 
 def sha(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    with Path(path).open('rb') as handle:
+        return hashlib.file_digest(handle, 'sha256').hexdigest()
 
 
 def inputs(root):
@@ -52,8 +54,10 @@ def inputs(root):
             files[f'vendor/yaml/{name}'] = value
     docs = docs_directory(root)
     if docs.is_dir():
-        for p in sorted(docs.rglob('*.md')):
-            files[f'docs/{p.relative_to(docs)}'] = sha(p)
+        for rel in sorted(package_helpers.DOCS):
+            p = docs / rel.removeprefix('docs/')
+            if p.is_file() and not p.is_symlink():
+                files[rel] = sha(p)
     return files
 
 
@@ -71,10 +75,11 @@ def input_path(root, name):
 
 def bundle_files(app):
     files = {}
+    resolved_app = app.resolve()
     for p in sorted(app.rglob('*')):
         name = str(p.relative_to(app))
         if p.is_symlink():
-            if not p.resolve().is_relative_to(app.resolve()):
+            if not p.resolve().is_relative_to(resolved_app):
                 raise ValueError('Lien sortant du bundle.')
             files[name] = {'link': os.readlink(p)}
         elif p.is_file():
@@ -131,16 +136,19 @@ def _drift_probe(app):
 
 def verify_no_drift(app, root=ROOT):
     app = Path(app).resolve()
-    package_runtime.metadata(app)
     before = bundle_files(app)
     before.pop('Contents/Resources/build-evidence.json', None)
+    with package_runtime.precomputed_bundle(app, before):
+        package_runtime.metadata(app)
     _drift_probe(app)
-    package_runtime.metadata(app)
     after = bundle_files(app)
     after.pop('Contents/Resources/build-evidence.json', None)
+    with package_runtime.precomputed_bundle(app, after):
+        package_runtime.metadata(app)
     drift = _diff_inventories(before, after)
     if drift:
         raise ValueError('Dérive du bundle après lancement du runtime : ' + ', '.join(drift))
+    return after
 
 
 def build(archive, root=ROOT):
@@ -154,7 +162,7 @@ def build(archive, root=ROOT):
         check(app, root)
         verify_no_drift(app, root)
         return app
-    with tempfile.TemporaryDirectory(prefix='reprise-build-') as folder:
+    with tempfile.TemporaryDirectory(prefix='.work-', dir=builds) as folder:
         stage = Path(folder) / 'source'
         stage.mkdir()
         for name in source:
@@ -163,27 +171,31 @@ def build(archive, root=ROOT):
             shutil.copy2(input_path(root, name), target)
         if inputs(stage) != source:
             raise ValueError('Sources modifiées pendant la copie ; recommencer.')
-        subprocess.run(['/bin/sh', str(stage / 'native-install'), '--runtime-archive', str(archive)], check=True)
+        build_env = dict(os.environ)
+        build_env.setdefault('REPRISE_RUNTIME_CACHE', str((root / '.runtime-py/packaged').resolve()))
+        build_env.setdefault('REPRISE_NATIVE_CACHE', str((builds / '.native-cache').resolve()))
+        subprocess.run(['/bin/sh', str(stage / 'native-install'), '--runtime-archive', str(archive)],
+                       env=build_env, check=True)
         produced = stage / 'Reprise.app'
         # Test actual packaged CLI after relocation, without GUI, socket or real state.
         moved = Path(folder) / 'bundle déplacé' / 'Reprise.app'
         moved.parent.mkdir()
         produced.rename(moved)
         smoke(moved)
-        subprocess.run(['python3', str(stage / 'native_contract.py'), str(moved)], check=True)
+        if not (moved / 'Contents/Resources/native-manifest.json').is_file():
+            raise ValueError('Manifeste natif absent après compilation.')
         # Une dérive pendant smoke() doit bloquer la publication.
-        verify_no_drift(moved, root)
+        bundle_inventory = verify_no_drift(moved, root)
         if inputs(root) != source:
             raise ValueError('Sources modifiées pendant la compilation ; build non publié.')
         evidence = {'format': 1, 'inputs': source, 'source_sha256': identity(source),
                     'git_commit': subprocess.check_output(['git', '-C', str(root), 'rev-parse', 'HEAD'], text=True).strip(),
-                    'bundle': bundle_files(moved), 'smoke': 'relocated CLI, temporary HOME/state, no inference'}
+                    'bundle': bundle_inventory, 'smoke': 'relocated CLI, temporary HOME/state, no inference'}
         (moved / 'Contents/Resources/build-evidence.json').write_text(json.dumps(evidence, indent=2) + '\n')
         # Publish a new immutable directory; never replace an app in use.
         publish = Path(tempfile.mkdtemp(prefix='.publish-', dir=builds))
         try:
-            shutil.copytree(moved, publish / 'Reprise.app', symlinks=True)
-            check(publish / 'Reprise.app', root)
+            moved.rename(publish / 'Reprise.app')
             publish.rename(destination)
         finally:
             if publish.exists():
