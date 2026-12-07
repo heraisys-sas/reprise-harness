@@ -38,6 +38,7 @@ import time
 
 import backend_registry
 import claude_expert
+import filesystem_guards
 
 DEFAULT_PROGRAM = '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'
 DEFAULT_PROFILE = 'reprise-dsh'
@@ -137,28 +138,13 @@ def write_overlay(state, provider, model, effort=None):
     data = overlay_text(provider, model, effort).encode('utf-8')
     digest = hashlib.sha256(data).hexdigest()
     folder = Path(state) / OVERLAY_DIR
+    # mkdir(parents=True) suivrait un lien sur state ou sous state : refus avant
+    # création. Les ancêtres au-dessus de state restent à la charge de l'appelant
+    # (résolu ; sur macOS /var est un symlink légitime — contrat #380).
+    filesystem_guards.refuse_symlink_chain(folder, stop_at=Path(state))
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     target = folder / ('route-%s.yml' % digest[:32])
-    descriptor, temporary = tempfile.mkstemp(dir=folder, prefix='.route-', suffix='.tmp')
-    try:
-        os.fchmod(descriptor, 0o600)
-        with os.fdopen(descriptor, 'wb') as sink:
-            descriptor = None
-            sink.write(data)
-            sink.flush()
-            os.fsync(sink.fileno())
-        os.replace(temporary, target)
-    except BaseException:
-        if descriptor is not None:
-            try:
-                os.close(descriptor)
-            except OSError:
-                pass
-        try:
-            os.unlink(temporary)
-        except OSError:
-            pass
-        raise
+    filesystem_guards.atomic_write_0600(target, data)
     return target, digest
 
 

@@ -75,6 +75,8 @@ python3 "$ROOT/native_contract.py" "$APP"
 # Store only binaries compiled here and accepted by the native contract.
 if [ "$NATIVE_RESTORED" = 0 ]; then
     python3 "$ROOT/native_build_cache.py" store "$NATIVE_KEY" "$APP"
+    # Cache hygiene, best-effort: a prune failure must not fail a finished build.
+    python3 "$ROOT/native_build_cache.py" prune || true
 fi
 # Launch only when explicitly requested: a plain run just rebuilds.
 # Compiling should not disturb an already-running instance.

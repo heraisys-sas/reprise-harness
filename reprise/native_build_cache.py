@@ -13,6 +13,9 @@ import tempfile
 import native_contract
 import package_runtime
 
+DEFAULT_MAX_ENTRIES = 32
+DEFAULT_MAX_BYTES = 512 * 1024 * 1024
+
 
 def _sha256(path):
     with Path(path).open('rb') as handle:
@@ -213,6 +216,115 @@ def store(key, app, cache_dir=None):
     return True
 
 
+def _entry_size(entry):
+    total = 0
+    for path in sorted(entry.rglob('*')):
+        try:
+            if path.is_symlink() or not path.is_file():
+                continue
+            total += path.lstat().st_size
+        except OSError:
+            continue
+    return total
+
+
+def _read_manifest_key(entry):
+    try:
+        manifest = json.loads((entry / 'cache-manifest.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(manifest, dict):
+        return None
+    key = manifest.get('key')
+    return key if isinstance(key, str) else None
+
+
+def prune_cache(cache_dir=None, max_entries=DEFAULT_MAX_ENTRIES, max_bytes=DEFAULT_MAX_BYTES):
+    """Maintenance du cache natif : supprime les entrées invalides, puis évince les plus anciennes.
+
+    Sous LOCK_EX sur .cache.lock (même verrou que store), donc aucun
+    restore/store concurrent ne peut voir une entrée à moitié supprimée.
+    - invalide : manifest illisible, clé manifest != nom du dossier, ou
+      _valid_entry(entry, clé) is None (binaire corrompu, métadonnées modifiées, lien) ;
+    - .stage-* / .stale-* restants (plantage pendant store) : supprimés, aucun
+      store actif ne peut les détenir sous LOCK_EX ;
+    - éviction : les plus anciennes par mtime d'abord (mtime, puis nom pour
+      déterminisme), jusqu'à len <= max_entries et total <= max_bytes ;
+    - un lien symbolique à la place d'une entrée est supprimé par unlink, jamais suivi.
+    Retourne {'removed', 'kept', 'invalid_removed', 'evicted', 'total_bytes'} triés.
+    Ne lève pas sur une entrée illisible isolée : elle est comptée comme invalide.
+    """
+    if max_entries is None or max_entries < 0:
+        max_entries = 0
+    if max_bytes is None or max_bytes < 0:
+        max_bytes = 0
+    cache_root = _resolve_cache_dir(cache_dir)
+    if cache_root is None:
+        return {'removed': [], 'kept': [], 'invalid_removed': [], 'evicted': [], 'total_bytes': 0,
+                'reason': 'disabled'}
+    if not cache_root.is_dir():
+        return {'removed': [], 'kept': [], 'invalid_removed': [], 'evicted': [], 'total_bytes': 0}
+    cache_root = cache_root.resolve()
+    removed, invalid_removed, evicted = [], [], []
+    kept = []
+    total_bytes = 0
+    with (cache_root / '.cache.lock').open('a+') as lock_handle:
+        fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX)
+        valid = []  # (mtime, nom, chemin, taille)
+        for child in sorted(cache_root.iterdir(), key=lambda p: p.name):
+            if child.name == '.cache.lock':
+                continue
+            if child.name.startswith('.stage-') or child.name.startswith('.stale-'):
+                try:
+                    if child.is_symlink() or not child.is_dir():
+                        child.unlink()
+                    else:
+                        shutil.rmtree(child)
+                    removed.append(child.name)
+                except OSError:
+                    continue
+                continue
+            if child.is_symlink():
+                try:
+                    child.unlink()
+                except OSError:
+                    continue
+                removed.append(child.name)
+                invalid_removed.append(child.name)
+                continue
+            if not child.is_dir():
+                continue
+            key = _read_manifest_key(child)
+            if key is None or key != child.name or _valid_entry(child, key) is None:
+                try:
+                    shutil.rmtree(child)
+                except OSError:
+                    continue
+                removed.append(child.name)
+                invalid_removed.append(child.name)
+                continue
+            try:
+                mtime = child.stat().st_mtime_ns
+            except OSError:
+                mtime = 0
+            size = _entry_size(child)
+            valid.append((mtime, child.name, child, size))
+            total_bytes += size
+        valid.sort(key=lambda item: (item[0], item[1]))
+        while (len(valid) > max_entries or total_bytes > max_bytes) and valid:
+            _mtime, name, path, size = valid.pop(0)
+            try:
+                shutil.rmtree(path)
+            except OSError:
+                continue
+            removed.append(name)
+            evicted.append(name)
+            total_bytes -= size
+        kept = sorted(item[1] for item in valid)
+    return {'removed': sorted(removed), 'kept': kept, 'invalid_removed': sorted(invalid_removed),
+            'evicted': sorted(evicted), 'total_bytes': total_bytes}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='command', required=True)
@@ -227,12 +339,20 @@ def main(argv=None):
         p.add_argument('key')
         p.add_argument('app')
         p.add_argument('--cache-dir')
+    pr = sub.add_parser('prune')
+    pr.add_argument('--cache-dir')
+    pr.add_argument('--max-entries', type=int, default=DEFAULT_MAX_ENTRIES)
+    pr.add_argument('--max-bytes', type=int, default=DEFAULT_MAX_BYTES)
     args = parser.parse_args(argv)
     if args.command == 'key':
         print(compute_key(args.root, args.info_plist, args.target, args.sdk_version, args.swift_sources))
         return 0
     if args.command == 'restore':
         return 0 if restore(args.key, args.app, cache_dir=args.cache_dir) else 1
+    if args.command == 'prune':
+        print(json.dumps(prune_cache(cache_dir=args.cache_dir, max_entries=args.max_entries,
+                                    max_bytes=args.max_bytes), sort_keys=True))
+        return 0
     store(args.key, args.app, cache_dir=args.cache_dir)
     return 0
 

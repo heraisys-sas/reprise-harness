@@ -18,7 +18,6 @@ Garanties :
 - règles candidates et approuvées du proposeur (rule_proposals) évaluées à part,
   chacune isolément : une règle invalide ne casse que sa propre évaluation.
 """
-import json
 import os
 from pathlib import Path
 import time
@@ -27,9 +26,14 @@ import backend_registry
 import policy_engine
 import policy_facts
 import route_confidence
+from policy_shadow_journal import JOURNAL_NAME, MAX_JOURNAL_BYTES, append, journal_path, read_journal
 
-JOURNAL_NAME = 'policy-shadow.jsonl'
-MAX_JOURNAL_BYTES = 4 * 1024 * 1024
+__all__ = ['JOURNAL_NAME', 'MAX_JOURNAL_BYTES', 'append', 'journal_path', 'read_journal',
+           'enabled', 'verdict_from', 'run', 'dynamic_facts', 'compare', 'proofs', 'outcome',
+           'direction', 'candidate_rules', 'evaluate_candidates', 'observe', 'observe_bridge',
+           'replay', 'report', 'render_report', 'status_line', 'POINTS', 'ENV_SWITCH',
+           'ENGINE_MAX_SECONDS', 'JOURNAL_VERSION']
+
 ENV_SWITCH = 'REPRISE_POLICY_SHADOW'
 ENGINE_MAX_SECONDS = 0.2
 JOURNAL_VERSION = 1
@@ -39,10 +43,6 @@ POINTS = ('explicit_admission', 'chain_candidates', 'substitute_for_target')
 def enabled(environ=None):
     environ = os.environ if environ is None else environ
     return str(environ.get(ENV_SWITCH, '1')).strip().lower() not in ('0', 'off', 'false', 'no')
-
-
-def journal_path(state_dir):
-    return Path(state_dir) / JOURNAL_NAME
 
 
 # --------------------------------------------------------------------------
@@ -157,48 +157,6 @@ def evaluate_candidates(facts, base, rules):
             rows.append({'fingerprint': rule['fingerprint'], 'status': rule['status'],
                          'error': type(error).__name__})
     return rows
-
-
-# --------------------------------------------------------------------------
-# Journal borné
-# --------------------------------------------------------------------------
-
-def append(state_dir, entry, max_bytes=MAX_JOURNAL_BYTES):
-    path = journal_path(state_dir)
-    line = (json.dumps(entry, ensure_ascii=False, sort_keys=True, separators=(',', ':')) + '\n').encode('utf-8')
-    if len(line) > max_bytes // 4:
-        entry = {k: v for k, v in entry.items() if k not in ('proof', 'facts')}
-        entry['truncated'] = True
-        line = (json.dumps(entry, ensure_ascii=False, sort_keys=True, separators=(',', ':')) + '\n').encode('utf-8')
-    try:
-        size = path.stat().st_size
-    except FileNotFoundError:
-        size = 0
-    if size + len(line) > max_bytes:
-        os.replace(path, path.with_name(path.name + '.1'))
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-    try:
-        os.write(fd, line)
-    finally:
-        os.close(fd)
-
-
-def read_journal(state_dir, since=None):
-    entries = []
-    base = journal_path(state_dir)
-    for path in (base.with_name(base.name + '.1'), base):
-        try:
-            with open(path, encoding='utf-8') as fh:
-                for line in fh:
-                    try:
-                        entry = json.loads(line)
-                    except ValueError:
-                        continue
-                    if isinstance(entry, dict) and (since is None or entry.get('ts', 0) >= since):
-                        entries.append(entry)
-        except FileNotFoundError:
-            continue
-    return entries
 
 
 # --------------------------------------------------------------------------

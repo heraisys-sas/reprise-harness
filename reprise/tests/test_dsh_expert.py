@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).parents[1]))
 import backend_registry
 import dsh_expert
 import expert_mcp
+import filesystem_guards
 from expert_mcp import Bridge, ThreadNotOwned
 
 FAKE = Path(__file__).with_name('fixtures') / 'fake_dsh.py'
@@ -458,6 +459,17 @@ class HardeningTests(Fixture):
             res = self.review()
         self.assertEqual(res['status'], 'engine_unavailable')
         self.assertIn('PermissionError', res['reason'])
+
+    def test_write_overlay_refuses_symlink_in_state_chain(self):
+        outside = Path(self.temp.name) / 'outside'
+        outside.mkdir()
+        (outside / 'x').write_text('x')
+        link = Path(self.temp.name) / 'state-lien'
+        link.symlink_to(outside, target_is_directory=True)
+        with self.assertRaisesRegex(filesystem_guards.FilesystemGuardError, 'Lien symbolique refusé'):
+            dsh_expert.write_overlay(link, FLASH['provider'], FLASH['model'])
+        self.assertTrue((outside / 'x').exists())
+        self.assertFalse((link / dsh_expert.OVERLAY_DIR).exists())
 
     def test_outcome_rejects_invalid_session_id_and_detects_stderr_quota(self):
         bad_events = [
