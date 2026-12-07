@@ -25,6 +25,7 @@ import runtime_paths
 import gh_integration
 from harness_integration import (atomic, bundle_info, digest, encoded, file_hash,
                                  release_check, stage_release)
+import harness_integration
 
 CONNECTOR_NAME = 'reprise-harness'
 SCOPE = 'local'
@@ -168,7 +169,14 @@ def _workspace(path):
     return workspace
 
 
-def desired_entry(release, home, project_root):
+def installed_route_programs():
+    """(dsh_program, autoclaw_program) installés, détectés comme l'intégration Harness (#320, #321, #376)."""
+    dsh_path = harness_integration.DSH_PROGRAM
+    dsh_program = str(dsh_path) if dsh_path.is_file() and os.access(dsh_path, os.X_OK) else None
+    return dsh_program, harness_integration._installed_autoclaw()
+
+
+def desired_entry(release, home, project_root, dsh_program=None, autoclaw_program=None):
     helpers = release / 'Contents/Resources/helpers'
     # No --state/--chatgpt-state: the release is a bundle, app_paths resolves
     # Application Support. No --chatgpt-dispatch (default since #282). No
@@ -180,6 +188,12 @@ def desired_entry(release, home, project_root):
     # An explicit but missing --metaai-config stops expert_mcp at startup.
     if metaai.is_file():
         args += ['--metaai-config', str(metaai)]
+    # #376 : routes Reprise → DSH / AutoClaw, comme l'intégration Harness ; explicites
+    # (antigravity_integration ajoute les siennes sur cette base).
+    if dsh_program:
+        args.extend(['--dsh-program', str(dsh_program)])
+    if autoclaw_program:
+        args.extend(['--autoclaw-program', str(autoclaw_program)])
     return {'type': 'stdio', 'command': str(release / 'Contents/Resources/runtime/bin/python3'),
             'args': args, 'env': {}}
 
@@ -297,7 +311,8 @@ def desired(root, home, workspace, project_root=None, program=None, action='inst
     project_root = _workspace(project_root if project_root is not None else
                               (old or {}).get('project_root') if old and old.get('workspace') == str(workspace) else workspace)
     helpers, runtime, identity, release = _release(root, home)
-    entry = desired_entry(release, home, project_root)
+    dsh_program, autoclaw_program = installed_route_programs()
+    entry = desired_entry(release, home, project_root, dsh_program=dsh_program, autoclaw_program=autoclaw_program)
     observed = observe(program, home, workspace)
     operations = _decide(action, observed, old, entry, workspace, adopt_existing)
     manifest = {'format': 1, 'status': 'installed', 'origin': 'reprise-managed', 'connector_name': CONNECTOR_NAME,
