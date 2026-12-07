@@ -1,6 +1,6 @@
 """`reprise setup check` (#322) : état de premier déploiement, en lecture seule.
 
-Agrège les contrôles existants sans les dupliquer : dsh_expert.preflight,
+Agrège les contrôles existants sans les dupliquer : dsh_expert.preflight, dsh_profile.verify,
 autoclaw_expert.preflight, chatgpt_desktop_pipe.inspect, apple_expert.configured,
 engines.executable/socket_path et les manifestes gérés (harness_integration,
 claude_code_integration, claude_integration, codex_config_update).
@@ -19,7 +19,6 @@ import argparse
 import json
 import os
 from pathlib import Path
-import re
 import socket
 import sys
 
@@ -33,6 +32,7 @@ import memory_integration
 import codex_config_update
 import desktop_patch
 import dsh_expert
+import dsh_profile
 import engines
 import gh_integration
 import harness_integration
@@ -46,7 +46,6 @@ WORKER_ACTOR = 'claude-code-worker'
 METAAI_PLIST = 'Library/LaunchAgents/app.reprise.metaaid.plist'  # LABEL de metaai-install.py
 METAAI_CONNECTION = 'Library/Application Support/Reprise/connections/metaai.json'
 CLAUDE_APP = '/Applications/Claude.app'
-LLM_PI_AI = re.compile(r'^- id:\s*llm-pi-ai\s*$', re.MULTILINE)
 RUNBOOK = 'docs/runbooks/FIRST-DEPLOYMENT.md'
 
 
@@ -279,19 +278,25 @@ def _route_metaai(ctx, clients):
 
 def _route_dsh(ctx, clients):
     rows = []
-    # DeepSeek Harness (#320) : profil reprise-dsh préparé par l'opérateur.
+    # DeepSeek Harness (#320) : profil reprise-dsh préparé par reprise dsh-profile-plan/apply
+    # (#380) ; dsh_profile.verify (lecture seule) contrôle le bloc llm-pi-ai attendu.
     program = ctx['dsh_program']
     if not Path(program).is_file():
         rows.append(item('dsh', 'route', 'absent', 'DeepSeek Harness.app absent.', None))
     else:
         refused = dsh_expert.preflight(program, ctx['dsh_profile'], ctx['dsh_home'])
-        patch = Path(ctx['dsh_home']) / 'profiles' / ctx['dsh_profile'] / 'cordis.patch.yml'
-        if refused:
+        checked = (dsh_profile.verify(ctx['dsh_home']) if ctx['dsh_profile'] == dsh_profile.PROFILE
+                   else {'ok': True})
+        if refused and refused['status'] == 'engine_unavailable' and checked.get('status') == 'not-headless':
+            rows.append(item('dsh', 'route', 'blocked', checked['reason'], None))
+        elif refused and checked.get('status') != 'absent':
             rows.append(item('dsh', 'route', 'todo', refused['reason'], refused.get('operator_action')))
-        elif not (patch.is_file() and LLM_PI_AI.search(patch.read_text(encoding='utf-8', errors='replace'))):
-            rows.append(item('dsh', 'route', 'todo', 'Profil %s sans entrée llm-pi-ai : seules les routes '
-                             'deepseek-official sont connues.' % ctx['dsh_profile'],
-                             'Copier l’entrée llm-pi-ai du profil desktop dans %s (voir %s)' % (patch, RUNBOOK)))
+        elif not checked['ok']:
+            state = 'todo' if checked.get('next_action') else 'blocked'
+            reason = checked['reason']
+            if checked.get('status') in ('missing-block', 'drift'):
+                reason += ' Sans llm-pi-ai conforme, seules les routes deepseek-official sont connues (voir %s).' % RUNBOOK
+            rows.append(item('dsh', 'route', state, reason, checked.get('next_action')))
         elif not _installed(clients, 'dsh_program'):
             rows.append(item('dsh', 'route', 'todo', 'Profil prêt ; aucun client DSH ne passe --dsh-program.',
                              _plan(ctx)))

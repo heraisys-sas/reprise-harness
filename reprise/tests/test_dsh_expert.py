@@ -122,6 +122,12 @@ class Preflight(Fixture):
         self.assertFalse((self.home / 'profiles' / 'absent-profile').exists())
         self.assertEqual(self.calls(), [])
 
+    def test_missing_default_profile_points_to_dsh_profile_plan_apply(self):
+        res = dsh_expert.preflight(str(self.program), 'reprise-dsh', home=self.home / 'empty')
+        self.assertEqual(res['status'], 'engine_unavailable')
+        self.assertEqual(res['operator_action'], dsh_expert.PROFILE_ACTION)  # #380
+        self.assertFalse((self.home / 'empty').exists())
+
     def test_profile_without_headless_bundle_refused(self):
         self.profile('reprise-dsh', ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'])
         result = self.review()

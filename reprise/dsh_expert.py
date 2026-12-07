@@ -5,8 +5,14 @@ Commande : dsh --profile <p> --patch <overlay> --json --permission-mode read-onl
 --approval-policy never [--session-id <id>] -  (tâche sur stdin).
 
 Arbitrages #320 (30/11) :
-- Reprise n'écrit jamais dans ~/.dsh : un profil absent est signalé avec la
-  commande que l'opérateur lance lui-même ; le profil « desktop » est réservé ;
+- le profil « desktop » est réservé ; la route n'écrit jamais dans ~/.dsh. Le
+  premier point de #320 (« Reprise n'écrit jamais dans ~/.dsh ») est renversé
+  pour la seule préparation du profil (décision opérateur 07/12, #380) :
+  dsh_profile (reprise dsh-profile-plan/apply) crée reprise-dsh s'il est absent
+  et n'écrit que le bloc llm-pi-ai de son patch ; un profil absent est signalé
+  avec cette commande (PROFILE_ACTION) ;
+- le provider reprise-checkpoint sert à la compaction interne de DSH : interdit
+  comme route de délégation (décision opérateur 07/12, #380) ;
 - l'overlay généré réactive le seul magasin de clés de DSH (credentials) ; Reprise
   ne lit, ne copie ni ne transmet aucune clé (environnement enfant en liste
   blanche) ;
@@ -61,11 +67,20 @@ OVERLAY_DIR = 'dsh-overlays'
 # clés enregistrées ; authorization (sign-in guidé par un humain) et
 # deepseek-account (connexion navigateur DeepSeek Platform) restent désactivés.
 CREDENTIAL_ROWS = ('credentials',)
+# Provider de compaction interne de DSH (checkpoint_completions) : jamais une route
+# de délégation (décision opérateur 07/12, #380).
+FORBIDDEN_ROUTE_PROVIDERS = ('reprise-checkpoint',)
+# Préparation du profil reprise-dsh par Reprise (#380) : plan relu, puis apply.
+PROFILE_ACTION = 'reprise dsh-profile-plan > plan.json && reprise dsh-profile-apply < plan.json'
 
 
 def operator_command(program=DEFAULT_PROGRAM, profile=DEFAULT_PROFILE):
-    """Commande de préparation lancée par l'opérateur, jamais par Reprise.
-    --from-default-profile REMPLACE un profil existant : seulement s'il est absent."""
+    """Commande de préparation d'un profil absent.
+    reprise-dsh : plan/apply de dsh_profile (#380). Autre profil (non géré par
+    dsh_profile) : commande dsh manuelle ; --from-default-profile REMPLACE un
+    profil existant : seulement s'il est absent."""
+    if profile == DEFAULT_PROFILE:
+        return PROFILE_ACTION
     return '%s --profile %s --from-default-profile headless --help' % (
         shlex.quote(str(program)), shlex.quote(str(profile))
     )
@@ -91,6 +106,8 @@ def validate_route(route):
     for value in (provider, model):
         if not isinstance(value, str) or not ROUTE_PATTERN.fullmatch(value):
             raise ValueError('dsh_route provider and model required (no default route)')
+    if provider in FORBIDDEN_ROUTE_PROVIDERS:
+        raise ValueError('dsh_route provider %s is reserved for DSH internal compaction (#380)' % provider)
     if effort is not None:
         if effort not in EFFORTS:
             raise ValueError('Unknown reasoning effort for dsh_route')
@@ -165,8 +182,8 @@ def preflight(program, profile, home=None):
         bundles = json.loads(manifest.read_text(encoding='utf-8'))['dsh']['profile']['bundles']
     except (OSError, ValueError, KeyError, TypeError):
         return {'status': 'engine_unavailable', **action, 'reason':
-                'Profil DSH %s absent ou illisible ; Reprise ne le crée pas. '
-                "L'opérateur le prépare (commande operator_action, si le profil est absent)." % profile}
+                'Profil DSH %s absent ou illisible. Commande operator_action, si le profil est '
+                'absent (jamais sur un profil existant : --from-default-profile le remplace).' % profile}
     if not isinstance(bundles, list) or HEADLESS_BUNDLE not in bundles:
         return {'status': 'engine_unavailable', **action,
                 'reason': 'Profil DSH %s sans bundle %s ; aucune modification automatique.' % (profile, HEADLESS_BUNDLE)}
