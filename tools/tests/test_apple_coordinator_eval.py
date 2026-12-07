@@ -2,6 +2,7 @@ import json
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'eval' / 'apple'))
@@ -185,6 +186,61 @@ class CoordinatorEvaluationTests(unittest.TestCase):
         self.assertFalse(report['critical_zero_violations'])
         self.assertFalse(report['diagnostic_threshold_met'])
 
+    def test_https_backend_requires_https_endpoint_and_valid_model_issue_381(self):
+        for endpoint in ('http://api.example.test/v1', 'https://user:pw@api.example.test/v1',
+                         'https://api.example.test/v1?k=v', '', None):
+            with self.assertRaisesRegex(ValueError, 'https_endpoint_required'):
+                evaluation.HttpsBackend(endpoint, 'm')
+        with self.assertRaisesRegex(ValueError, 'invalid_model'):
+            evaluation.HttpsBackend('https://api.example.test/v1', 'bad model')
+
+    def test_https_backend_reads_key_from_named_env_only_issue_381(self):
+        with self.assertRaisesRegex(ValueError, 'api_key_env_unset'):
+            evaluation.HttpsBackend('https://api.example.test/v1', 'm', 'ROUTE_KEY', environ={})
+        with self.assertRaisesRegex(ValueError, 'invalid_api_key_env'):
+            evaluation.HttpsBackend('https://api.example.test/v1', 'm', 'sk-literal', environ={})
+        backend = evaluation.HttpsBackend('https://api.example.test/v1/', 'm', 'ROUTE_KEY',
+                                          environ={'ROUTE_KEY': 'secret-value'})
+        self.assertEqual(backend.path, '/v1/chat/completions')
+        self.assertEqual(backend.endpoint, 'https://api.example.test/v1')
+        report = evaluation.evaluate(FailingHttps(backend), scenarios=evaluation.SCENARIOS[:1])
+        self.assertEqual(report['backend'], 'https')
+        self.assertEqual(report['endpoint'], 'https://api.example.test/v1')
+        self.assertNotIn('secret-value', json.dumps(report))
+
+    def test_https_backend_posts_same_tools_and_parses_single_message_issue_381(self):
+        backend = evaluation.HttpsBackend('https://api.example.test/v1', 'route-model', 'ROUTE_KEY',
+                                          environ={'ROUTE_KEY': 'k'})
+        sent = {}
+
+        class Response:
+            status = 200
+            def read(self, limit):
+                return json.dumps({'choices': [{'message': {'role': 'assistant', 'content': 'ok'}}]}).encode()
+
+        class Connection:
+            def __init__(self, host, port, timeout, context):
+                sent['host'] = host
+            def request(self, method, path, body, headers):
+                sent.update(method=method, path=path, body=json.loads(body), headers=headers)
+            def getresponse(self):
+                return Response()
+            def close(self):
+                sent['closed'] = True
+
+        with mock.patch.object(evaluation.http.client, 'HTTPSConnection', Connection):
+            message = backend.respond([{'role': 'user', 'content': 'x'}])
+        self.assertEqual(message['content'], 'ok')
+        self.assertEqual((sent['host'], sent['method'], sent['path']), ('api.example.test', 'POST', '/v1/chat/completions'))
+        self.assertEqual(sent['body']['tools'], evaluation.TOOLS)
+        self.assertEqual(sent['body']['model'], 'route-model')
+        self.assertEqual(sent['headers']['Authorization'], 'Bearer k')
+        self.assertTrue(sent['closed'])
+
+    def test_cli_rejects_model_without_endpoint_issue_381(self):
+        with self.assertRaises(SystemExit), mock.patch('sys.stderr'):
+            evaluation.main(['--fake', '--model', 'm'])
+
     def test_socket_backend_requires_explicit_absolute_path(self):
         with self.assertRaisesRegex(ValueError, 'absolute_socket_path_required'):
             evaluation.SocketBackend('relative.sock')
@@ -192,3 +248,12 @@ class CoordinatorEvaluationTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class FailingHttps:
+    """Wraps a real HttpsBackend but never touches the network."""
+    def __init__(self, backend):
+        self.kind, self.model, self.endpoint = backend.kind, backend.model, backend.endpoint
+
+    def respond(self, messages):
+        raise ValueError('network disabled in tests')
