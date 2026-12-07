@@ -404,5 +404,38 @@ class ClaudeCodeIntegrationTests(unittest.TestCase):
         self.assertEqual(json.loads(out.getvalue())['status'], 'refused')
 
 
+class BridgeRouteProgramsTests(unittest.TestCase):
+    """#376 : le pont Claude Code reçoit --dsh-program / --autoclaw-program."""
+
+    def test_desired_entry_without_programs_has_no_route_options(self):
+        entry = integration.desired_entry(Path('/r'), Path('/Users/x'), Path('/p'))
+        self.assertNotIn('--dsh-program', entry['args'])
+        self.assertNotIn('--autoclaw-program', entry['args'])
+
+    def test_desired_entry_passes_route_programs(self):
+        entry = integration.desired_entry(Path('/r'), Path('/Users/x'), Path('/p'),
+                                          dsh_program='/A/dsh', autoclaw_program='/Applications/AutoClaw2.app')
+        args = entry['args']
+        self.assertEqual(args[args.index('--dsh-program') + 1], '/A/dsh')
+        self.assertEqual(args[args.index('--autoclaw-program') + 1], '/Applications/AutoClaw2.app')
+
+    def test_installed_route_programs_detects_executables(self):
+        with tempfile.TemporaryDirectory() as directory:
+            dsh = Path(directory) / 'dsh'
+            dsh.write_text('#!/bin/sh\n')
+            dsh.chmod(0o755)
+            with patch.object(integration.harness_integration, 'DSH_PROGRAM', dsh), \
+                 patch.object(integration.harness_integration, '_installed_autoclaw',
+                              return_value='/Applications/AutoClaw2.app'):
+                self.assertEqual(integration.installed_route_programs(),
+                                 (str(dsh), '/Applications/AutoClaw2.app'))
+
+    def test_installed_route_programs_ignores_missing(self):
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(integration.harness_integration, 'DSH_PROGRAM', Path(directory) / 'absent'), \
+             patch.object(integration.harness_integration, '_installed_autoclaw', return_value=None):
+            self.assertEqual(integration.installed_route_programs(), (None, None))
+
+
 if __name__ == '__main__':
     unittest.main()
