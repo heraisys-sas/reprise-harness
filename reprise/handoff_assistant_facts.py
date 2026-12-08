@@ -37,7 +37,7 @@ _PHRASE = re.compile(r'(?<=[.!?…])\s+|\n+')
 FACTS_BUDGET_CHARS = 9600       # 20 % de max_chars=48000 ; part à valider par le banc (#335, 08/12)
 PRIORITY = {'interdit': 0, 'decision': 1, 'correction': 2, 'incertain': 3,
             'question_ouverte': 4, 'consigne': 5, 'fait': 6}
-LOCAL_TIME_S = 240              # AFM local : temps maximal d'extraction (décision opérateur 08/12, #335)
+LOCAL_TIME_S = 480              # AFM local : temps maximal d'extraction (décision opérateur 08/12, #335)
 MAX_FAILURES = 3                # échecs consécutifs (délai, JSON invalide) qui arrêtent l'extraction
 SPREAD = 4                      # tranches de la plage, servies à tour de rôle (récente d'abord)
 KINDS = ('interdit', 'decision', 'consigne', 'correction', 'question_ouverte', 'incertain', 'fait')
