@@ -186,7 +186,7 @@ class HybridTests(unittest.TestCase):
         module.schema(db)
         now = module.time.time()
         full = 'Titre\nlabel'
-        db.execute('INSERT INTO documents VALUES (?,?,?,?,?,?,?)', ('codex:1', module.hashlib.sha256(full.encode()).hexdigest(), 'Titre', 'codex', 'label', json.dumps({'language': 'fr', 'vector': [1.0]}), now))
+        db.execute("INSERT INTO documents ('id','digest','title','provider','text','embedding','updated') VALUES (?,?,?,?,?,?,?)", ('codex:1', module.hashlib.sha256(full.encode()).hexdigest(), 'Titre', 'codex', 'label', json.dumps({'language': 'fr', 'vector': [1.0]}), now))
 
         @contextmanager
         def index(_state):
@@ -257,7 +257,7 @@ class CleanupTests(unittest.TestCase):
             with closing(sqlite3.connect(directory/'index.sqlite')) as db, db:
                 module.schema(db)
                 for ident,stamp in [('old',1),('recent',900000)]:
-                    db.execute('INSERT INTO documents VALUES (?,?,?,?,?,?,?)',(ident,'hash','title','provider','text','{}',stamp))
+                    db.execute("INSERT INTO documents ('id','digest','title','provider','text','embedding','updated') VALUES (?,?,?,?,?,?,?)",(ident,'hash','title','provider','text','{}',stamp))
             self.assertEqual(module.cleanup(state, now=1000000),1)
             self.assertEqual(module.cleanup(state, now=1000010),0)
             self.assertEqual(module.cleanup(state, clear=True, now=1000020),1)

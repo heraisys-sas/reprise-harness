@@ -4,6 +4,7 @@ import datetime as dt
 import json
 from pathlib import Path
 import sqlite3
+import sys
 import time
 
 # Ni Harness ni Claude Code ne journalisent d'échéance (Retry-After) pour une
@@ -263,7 +264,14 @@ def scan_all():
     for row in codex['sessions']:
         row['provider'] = 'Codex'
     errors = [r['error'] for r in (codex, harness, claude, cowork, autoclaw) if r['error']]
-    return {'sessions': sorted(codex['sessions'] + harness['sessions'] + claude['sessions'] + autoclaw['sessions'], key=lambda r: r['updated'], reverse=True)[:20], 'error': ' '.join(errors) if errors else None, 'activity': {'Codex': codex.get('active'), 'Harness': harness.get('active'), 'Claude Code': claude.get('active'), 'Cowork': cowork.get('active'), 'AutoClaw': autoclaw.get('active')}, 'coverage': {'Codex': codex.get('coverage')}, 'codex_quota': codex.get('quota'), 'analysis': analysis}
+    sessions = sorted(codex['sessions'] + harness['sessions'] + claude['sessions'] + autoclaw['sessions'], key=lambda r: r['updated'], reverse=True)[:20]
+    # Sujets on-device (#393) : joint subject/subject_source de l'index, jamais bloquant.
+    try:
+        from thread_subject import attach
+        attach(state_directory(Path(__file__).parent), sessions)
+    except Exception as exc:  # non bloquant, mais observable (type seul : aucun contenu privé)
+        print('thread_subject attach failed: %s' % type(exc).__name__, file=sys.stderr)
+    return {'sessions': sessions, 'error': ' '.join(errors) if errors else None, 'activity': {'Codex': codex.get('active'), 'Harness': harness.get('active'), 'Claude Code': claude.get('active'), 'Cowork': cowork.get('active'), 'AutoClaw': autoclaw.get('active')}, 'coverage': {'Codex': codex.get('coverage')}, 'codex_quota': codex.get('quota'), 'analysis': analysis}
 
 
 def inspect_claude(path, now=None):

@@ -341,11 +341,18 @@ def run_due(db, executable):
                 else:
                     db.execute('UPDATE tasks SET status=? WHERE id=?', (status, task['id']))
 
+def subject_limit(value):
+    n = int(value)
+    if not 0 <= n <= 100:
+        raise argparse.ArgumentTypeError('limit doit être compris entre 0 et 100')
+    return n
+
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description='Reprise explicite par moteur, sans LLM pour le scheduler.')
     sub = parser.add_subparsers(dest='action', required=True)
     sub.add_parser('search').add_argument('query')
+    sub.add_parser('subjects', help='régénère les sujets on-device des fils récents').add_argument('--limit', type=subject_limit, default=10)
     near = sub.add_parser('near', help='« proche de » : JSON {text, candidates:[{id,title,text?,state?}], k?} sur stdin')
     near.add_argument('--no-cache', action='store_true', help='ne pas lire ni écrire le cache chiffré des vecteurs')
     add = sub.add_parser('add')
@@ -669,6 +676,15 @@ def main():
     elif args.action == 'search':
         from private_search import search
         print(json.dumps(search(STATE, ROOT, args.query[:500]), ensure_ascii=False))
+    elif args.action == 'subjects':
+        # Sujets on-device (#393) : régénère les sujets des N fils détectés les plus récents.
+        from detect import scan_all
+        from private_search import encrypted_index
+        from thread_subject import refresh_subjects
+        recent = [item['provider'] + ':' + item['id'] for item in scan_all()['sessions']][:max(args.limit, 0)]
+        with encrypted_index(STATE) as db:
+            done = refresh_subjects(db, recent, max_n=args.limit, force=True)
+        print(json.dumps(done, ensure_ascii=False))
     elif args.action == 'near':
         from private_search import near
         request = json.load(sys.stdin)
