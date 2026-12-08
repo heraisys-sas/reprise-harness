@@ -12,7 +12,7 @@ Reprise est une application macOS qui **observe** les sessions d'agents (Codex, 
 |---|---|---|---|
 | Application | Tableau de bord, réglages, connexions, pilote Apple | `reprise/swift/` (`Native.swift`, `Dashboard.swift`, `Integrations.swift`, `ApplePilotUI.swift`) | `Reprise.app` |
 | CLI | Opérations explicites (intégrations, état, mises à jour, Quick Apply) | `reprise/reprise` | `reprise <commande>` |
-| Scheduler | Relance des interruptions quota Codex confirmées, une fois par événement | `scheduler.py`, `scheduler_service.py` | LaunchAgent `local.agent-resume` (`reprise tick`) |
+| Scheduler | Relance des interruptions quota Codex confirmées, une fois par événement | `scheduler.py`, `scheduler_service.py` | LaunchAgent `local.agent-reprise` (`reprise tick`) |
 | Pont MCP de délégation | Outils `reprise_*` pour les harness clients | `expert_mcp.py`, `expert_router.py`, `delegation_*.py` | stdio, entrée gérée `reprise-harness` |
 | Connecteur Claude Desktop | Réception (`get_task`/`await_task`/`submit_result`) + délégation sortante | `claude_mcp.py`, `desktop_task_store.py` | stdio, entrée gérée de `~/Library/Application Support/Claude/claude_desktop_config.json` |
 | `claude-desktopd` | Daemon Quick Apply : déclenche un tour Claude Desktop | `claude_desktop_quick.py`, `desktop_mode.py` | socket `~/.reprise/run/quick-entry.sock` (dossier 0700, #323) |
@@ -56,7 +56,7 @@ Registre unifié par #292 (`31b6d58`) : metaai `free`, claude-desktop `included`
 
 ## État durable
 
-Tout l'état vit sous `~/Library/Application Support/Reprise/` (jamais dans le dépôt) : `state/` (SQLite privés : reçus de délégation, tours actifs, journal de routage, quotas, tâches Desktop), `integration-releases/` (bundles immuables adressés par empreinte), `connections/` (configurations explicites, p. ex. `metaai.json` avec `bridge_root`), états propres à ChatGPT et Meta AI. Les registres chiffrés passent par `vault.py` (Trousseau `local.agent-resume.vault.v1`). Aucune donnée d'état n'est copiée dans un bundle (`package_helpers`).
+Tout l'état vit sous `~/Library/Application Support/Reprise/` (jamais dans le dépôt) : `state/` (SQLite privés : reçus de délégation, tours actifs, journal de routage, quotas, tâches Desktop), `integration-releases/` (bundles immuables adressés par empreinte), `connections/` (configurations explicites, p. ex. `metaai.json` avec `bridge_root`), états propres à ChatGPT et Meta AI. Les registres chiffrés passent par `vault.py` (Trousseau `local.reprise.vault.v1`). Aucune donnée d'état n'est copiée dans un bundle (`package_helpers`).
 
 ## Frontières
 
@@ -76,5 +76,5 @@ Tout l'état vit sous `~/Library/Application Support/Reprise/` (jamais dans le d
 |---|---|
 | Substitution automatique : prix externe plus exigé pour une route `free`/`included` comparable (#310) ; metaai reste asynchrone, jamais substitué | #288, #310 |
 | Capture ChatGPT incomplète (écho du prompt) | #288 (#280 fermé) |
-| Identifiants hérités `local.agent-resume` | ROADMAP, #289 (lot séparé) |
+| Identifiants hérités `local.agent-reprise` | ROADMAP, #289 (lot séparé) |
 | Matrice multi-harness et service unifié de réception | [HARNESS-SUPERVISION-ARCHITECTURE](HARNESS-SUPERVISION-ARCHITECTURE.md) |

@@ -1,7 +1,7 @@
 apiVersion: ssu/v1
 nlu:
   shortcuts:
-    bundleIdentifier: local.agent-resume.native
+    bundleIdentifier: local.reprise.native
     intents:
     - metadata:
         name: DeposerDemandeIntent_0

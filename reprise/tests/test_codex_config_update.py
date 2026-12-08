@@ -496,7 +496,7 @@ class CodexConfigUpdateTests(unittest.TestCase):
                     '--project-root', str(project), '--state', str(self.root / ('state-' + name))]
             env = dict(os.environ, HOME=str(self.root))
             env.pop('PYTHONPATH', None)
-            env.pop('AGENT_RESUME_STATE', None)
+            env.pop('REPRISE_STATE', None)
             proc = subprocess.run(args, input='\n'.join(map(json.dumps, messages)) + '\n',
                                   env=env, text=True, capture_output=True, timeout=15)
             self.assertEqual(proc.returncode, 0, proc.stderr)

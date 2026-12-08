@@ -152,12 +152,12 @@ class ReleaseBuildTests(unittest.TestCase):
     def launched(self, lsappinfo_stdout):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td);app = self.fixture(root)
-            with patch.dict(os.environ, {'AGENT_RESUME_STATE': '/wrong/clone/state'}), patch.object(b.subprocess, 'run') as run:
+            with patch.dict(os.environ, {'REPRISE_STATE': '/wrong/clone/state'}), patch.object(b.subprocess, 'run') as run:
                 run.return_value.stdout = lsappinfo_stdout
                 b.launch(app, root)
             path = str(app.resolve())
             self.assertEqual(run.call_args_list[0].args[0], ['/usr/bin/lsappinfo', 'find', 'bundlepath=' + path])
-            self.assertNotIn('AGENT_RESUME_STATE', run.call_args.kwargs['env'])
+            self.assertNotIn('REPRISE_STATE', run.call_args.kwargs['env'])
             return run.call_args.args[0], path
 
     def test_open_starts_new_bundle_when_this_path_is_not_running(self):

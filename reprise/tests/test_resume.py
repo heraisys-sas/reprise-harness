@@ -157,7 +157,7 @@ class SchedulerTests(unittest.TestCase):
             import os
             import json
             import zipfile
-            env = dict(os.environ, AGENT_RESUME_STATE=folder + '/first')
+            env = dict(os.environ, REPRISE_STATE=folder + '/first')
             script = str(Path(__file__).parents[1] / 'reprise')
             prompt = Path(folder) / 'prompt'
             prompt.write_text('private prompt')
@@ -167,22 +167,22 @@ class SchedulerTests(unittest.TestCase):
             run('enable', out.split()[0])
             archive = folder + '/backup.zip'
             run('backup', archive)
-            env['AGENT_RESUME_STATE'] = folder + '/second'
+            env['REPRISE_STATE'] = folder + '/second'
             run('restore', archive)
             self.assertEqual(json.loads(run('status'))['status'], 'paused')
             self.assertFalse(json.loads(run('scheduler-status'))['auto_enabled'])
             share = run('share').strip()
             with zipfile.ZipFile(share) as z:
                 self.assertFalse(any('state/' in n for n in z.namelist()))
-                self.assertNotIn('private prompt', z.read('agent-resume/prompt.example.txt').decode())
+                self.assertNotIn('private prompt', z.read('reprise/prompt.example.txt').decode())
                 from yaml_contract import YAML_FILES
-                self.assertEqual({name for name in z.namelist() if name.startswith('agent-resume/vendor/yaml/')},
-                                 {'agent-resume/vendor/yaml/' + name for name in YAML_FILES})
+                self.assertEqual({name for name in z.namelist() if name.startswith('reprise/vendor/yaml/')},
+                                 {'reprise/vendor/yaml/' + name for name in YAML_FILES})
                 for name in ('python-runtime.lock.json', 'PYTHON-THIRD-PARTY-NOTICES.txt',
                              'release_build.py', 'relaunch'):
-                    self.assertIn('agent-resume/' + name, z.namelist())
+                    self.assertIn('reprise/' + name, z.namelist())
                 z.extractall(Path(folder) / 'export')
-            extracted = Path(folder) / 'export/agent-resume'
+            extracted = Path(folder) / 'export/reprise'
             code = 'from pathlib import Path; from package_helpers import package; package(Path.cwd(), Path.cwd().parent / "out.app")'
             result = subprocess.run([sys.executable, '-c', code], cwd=extracted, env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -203,7 +203,7 @@ class SchedulerTests(unittest.TestCase):
             script = str(Path(__file__).parents[1] / 'reprise')
             prompt = Path(folder) / 'prompt'
             prompt.write_text('continue')
-            env = dict(os.environ, AGENT_RESUME_STATE=folder + '/state')
+            env = dict(os.environ, REPRISE_STATE=folder + '/state')
             common = ['add', '--session', '12345678-1234-1234-1234-123456789abc',
                       '--cwd', folder, '--prompt-file', str(prompt)]
             for instant in ('2030-01-01T00:00:00Z', '2030-01-01T00:00:00z',

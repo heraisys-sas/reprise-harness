@@ -452,7 +452,7 @@ private extension Dictionary where Key == String, Value == Any {
 extension ApplePilotUI {
     static func make(app: App) -> ApplePilotUI {
         let state: URL
-        if let override = ProcessInfo.processInfo.environment["AGENT_RESUME_STATE"], !override.isEmpty {
+        if let override = ProcessInfo.processInfo.environment["REPRISE_STATE"], !override.isEmpty {
             state = URL(fileURLWithPath: (override as NSString).expandingTildeInPath, isDirectory: true)
         } else if app.usesBundledRuntime {
             state = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Reprise/state", isDirectory: true)

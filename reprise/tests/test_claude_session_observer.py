@@ -430,7 +430,7 @@ class ObserverTests(unittest.TestCase):
         executable = Path(__file__).parents[1] / 'reprise'
         state = self.base / 'cli-quick'
         env = dict(os.environ, HOME=str(self.base / 'unused-home'))
-        env.pop('AGENT_RESUME_STATE', None)
+        env.pop('REPRISE_STATE', None)
         def command(name, *args):
             process = subprocess.run([sys.executable, str(executable), name, '--project-root', str(self.project),
                                       '--quick-state', str(state), *args], capture_output=True, text=True, env=env, check=True)

@@ -295,7 +295,7 @@ def probe(configured, gh, gh_dir, actor):
         effective, reason = 'read', 'token_' + state['auth']
     requests = [{'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {}},
                 {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/list', 'params': {}}]
-    env = {k: v for k, v in os.environ.items() if not k.startswith(('PYTHON', 'DYLD_')) and k != 'AGENT_RESUME_STATE'}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(('PYTHON', 'DYLD_')) and k != 'REPRISE_STATE'}
     args = list(configured['args'])
     with tempfile.TemporaryDirectory(prefix='reprise-gh-check-') as temporary:
         args[args.index('--audit') + 1] = str(Path(temporary) / 'gh-audit.jsonl')

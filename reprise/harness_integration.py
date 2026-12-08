@@ -1967,7 +1967,7 @@ def verify(home, profile, root=None, project=None):
                    '--project-root', old['project'], '--state', temporary, '--tools', ','.join(old['tools']),
                    # Verification never writes ChatGPT state in the user's active profile.
                    '--chatgpt-state', str(Path(temporary) / 'chatgpt-state')]
-        env = {k: v for k, v in os.environ.items() if not k.startswith(('PYTHON', 'DYLD_')) and k != 'AGENT_RESUME_STATE'}
+        env = {k: v for k, v in os.environ.items() if not k.startswith(('PYTHON', 'DYLD_')) and k != 'REPRISE_STATE'}
         env['PYTHONDONTWRITEBYTECODE'] = '1'
         response = subprocess.run(command, input='\n'.join(json.dumps(r) for r in requests) + '\n',
                                   capture_output=True, text=True, timeout=20, env=env, check=True)

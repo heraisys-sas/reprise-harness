@@ -160,7 +160,7 @@ class PackageRuntimeTests(unittest.TestCase):
         home.mkdir()
         environment = package_runtime.clean_environment()
         environment.update(HOME=str(home), PATH='/usr/bin:/bin')
-        environment.pop('AGENT_RESUME_STATE', None)
+        environment.pop('REPRISE_STATE', None)
         environment.pop('REPRISE_ALLOW_NEW_STATE', None)
 
         def run(*arguments):

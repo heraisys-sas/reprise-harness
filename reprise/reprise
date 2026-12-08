@@ -222,7 +222,7 @@ from runtime import codex_environment
 ROOT = Path(__file__).resolve().parent
 from app_paths import state_directory, bundled
 STATE = state_directory(ROOT)
-LABEL = 'local.agent-resume'
+LABEL = 'local.agent-reprise'
 
 
 def share_files():
@@ -827,10 +827,10 @@ def main():
         missing = [name for name in share_files() if not share_source(name).is_file()]
         if missing:
             parser.error('Export incomplet : ' + ', '.join(missing))
-        dest = Path.cwd() / 'agent-resume-share.zip'
+        dest = Path.cwd() / 'reprise-share.zip'
         with zipfile.ZipFile(dest, 'w', zipfile.ZIP_DEFLATED) as archive:
             for name in share_files():
-                arcname = 'agent-resume/swift/' + name if name.endswith('.swift') else 'agent-resume/' + name
+                arcname = 'reprise/swift/' + name if name.endswith('.swift') else 'reprise/' + name
                 archive.write(share_source(name), arcname)
         print(dest)
     elif args.action in ('install', 'uninstall'):
@@ -853,7 +853,7 @@ def main():
             if plist.parent.is_symlink():
                 parser.error('Refus : le dossier LaunchAgents est un lien symbolique')
             plist.parent.mkdir(parents=True, exist_ok=True)
-            settings = {'Label': LABEL, 'ProgramArguments': [sys.executable, str(ROOT / 'reprise'), 'tick'], 'StartInterval': 60, 'EnvironmentVariables': {'AGENT_RESUME_STATE': str(STATE), 'PATH': ':'.join(sorted({str(Path(p).parent) for key in engines.ENGINES if (p := engines.executable(key))})) + ':/usr/bin:/bin'}, 'StandardOutPath': str(STATE / 'service.log'), 'StandardErrorPath': str(STATE / 'service-error.log')}
+            settings = {'Label': LABEL, 'ProgramArguments': [sys.executable, str(ROOT / 'reprise'), 'tick'], 'StartInterval': 60, 'EnvironmentVariables': {'REPRISE_STATE': str(STATE), 'PATH': ':'.join(sorted({str(Path(p).parent) for key in engines.ENGINES if (p := engines.executable(key))})) + ':/usr/bin:/bin'}, 'StandardOutPath': str(STATE / 'service.log'), 'StandardErrorPath': str(STATE / 'service-error.log')}
             payload = plistlib.dumps(settings)
             descriptor, temporary = tempfile.mkstemp(prefix=plist.name + '.reprise-', dir=str(plist.parent))
             try:

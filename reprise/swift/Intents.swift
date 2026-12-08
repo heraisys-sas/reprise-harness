@@ -8,7 +8,7 @@ import Foundation
 extension Notification.Name {
     /// Publiée sur le main actor par `TalkToRepriseIntent` une fois l'app au premier plan.
     /// Contrat L1 : le panneau « Parler à Reprise » l'observe et s'ouvre en écoute. Aucun userInfo.
-    static let repriseTalkRequested = Notification.Name("local.agent-resume.native.talk-requested")
+    static let repriseTalkRequested = Notification.Name("local.reprise.native.talk-requested")
 }
 
 enum IntentHelper {

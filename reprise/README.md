@@ -92,7 +92,7 @@ Le service launchd effectue au premier passage, puis au maximum une fois par jou
 
 ## Chiffrement des données de recherche et d'analyse
 
-L'index est désormais state/search.noindex/index.enc : une base SQLite sérialisée, chiffrée en AES-256-GCM par CryptoKit. Titres, extraits, vecteurs et métadonnées sont chiffrés ensemble. SQLite est utilisé en mémoire, sans base temporaire ni journal en clair. Le cache d'analyse Apple est également chiffré dans state/analysis.enc. Une clé dédiée est créée dans le Trousseau macOS (service local.agent-resume.vault.v1), non synchronisée, disponible lorsque le Trousseau est déverrouillé. La clé n'est jamais retournée au code Python ni incluse dans les exports.
+L'index est désormais state/search.noindex/index.enc : une base SQLite sérialisée, chiffrée en AES-256-GCM par CryptoKit. Titres, extraits, vecteurs et métadonnées sont chiffrés ensemble. SQLite est utilisé en mémoire, sans base temporaire ni journal en clair. Le cache d'analyse Apple est également chiffré dans state/analysis.enc. Une clé dédiée est créée dans le Trousseau macOS (service local.reprise.vault.v1), non synchronisée, disponible lorsque le Trousseau est déverrouillé. La clé n'est jamais retournée au code Python ni incluse dans les exports.
 
 La migration réutilise l'ancien index, écrit le coffre atomiquement puis retire les anciens fichiers de travail. Une erreur de chiffrement conserve l'ancien index ; une erreur de déchiffrement n'entraîne aucune reconstruction en clair ni remplacement silencieux du coffre. Les purges restent opérationnelles. Les formats/caches de test ne constituent pas des sauvegardes.
 

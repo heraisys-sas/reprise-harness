@@ -23,7 +23,7 @@ class UxReviewBridgeTests(unittest.TestCase):
         self.home = self.folder / 'home'
         self.config = self.home / 'Library/Application Support/Claude/claude_desktop_config.json'
         environment = dict(os.environ, HOME=str(self.home))
-        for key in ('AGENT_RESUME_STATE', 'REPRISE_ALLOW_NEW_STATE', 'PYTHONPATH'):
+        for key in ('REPRISE_STATE', 'REPRISE_ALLOW_NEW_STATE', 'PYTHONPATH'):
             environment.pop(key, None)
         self.environment = environment
 

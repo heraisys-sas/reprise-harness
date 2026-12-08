@@ -43,7 +43,7 @@ class ClaudeCodeGhTests(unittest.TestCase):
         self.program = make_fake_claude(self.base / 'tools')
         self.store = self.base / 'fake-store.json'
         self.log = self.base / 'fake-log.jsonl'
-        for patcher in (patch.dict(os.environ, {'AGENT_RESUME_STATE': str(self.state), 'FAKE_CLAUDE_STORE': str(self.store),
+        for patcher in (patch.dict(os.environ, {'REPRISE_STATE': str(self.state), 'FAKE_CLAUDE_STORE': str(self.store),
                                                  'FAKE_CLAUDE_LOG': str(self.log), 'PYTHONDONTWRITEBYTECODE': '1'}),
                         patch.object(integration, 'probe_tools', return_value=TOOLS),
                         patch.object(reprise_gh_actors, 'DEFAULT_STATE_DIR', str(self.gh))):

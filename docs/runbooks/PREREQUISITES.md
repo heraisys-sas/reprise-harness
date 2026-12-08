@@ -15,7 +15,7 @@ Principe : seul le socle **Système + build** est obligatoire. Apple Intelligenc
 | Xcode ou outils développeur avec **SDK macOS 26+** (`swiftc`, framework `FoundationModels`) | Compilation de `Reprise`, `Embedding`, `FoundationExplain`, `Vault` | App Store (Xcode) puis `xcode-select -s` | `xcrun --show-sdk-version` ; `swiftc --version` | Build impossible ; une incohérence de SDK/minimum bloque la construction |
 | Python **≥ 3.11** sur le poste de build | Exécute `release_build.py` / `native-install` (le bundle utilise ensuite son propre Python) | Python système ou installé | `python3 --version` | Build impossible |
 | Archive CPython **3.13.16** `install_only` (python-build-standalone 20261020), SHA256 de [`python-runtime.lock.json`](../../reprise/python-runtime.lock.json) | Runtime embarqué des helpers ; aucun téléchargement implicite | Voir la commande ci-dessous | SHA256 vérifié par le build avant extraction | Build de développement `external-python-required` ; le lancement embarqué refuse l'absence de runtime |
-| Trousseau macOS déverrouillé | Clé `local.agent-resume.vault.v1` de l'index et du cache chiffrés | — (créée par `Vault`) | Autorisation demandée par macOS après recompilation | Recherche et cache d'analyse indisponibles ; ne jamais réinitialiser la clé |
+| Trousseau macOS déverrouillé | Clé `local.reprise.vault.v1` de l'index et du cache chiffrés | — (créée par `Vault`) | Autorisation demandée par macOS après recompilation | Recherche et cache d'analyse indisponibles ; ne jamais réinitialiser la clé |
 
 RAM : aucun minimum exprimé dans le code (**à confirmer**).
 

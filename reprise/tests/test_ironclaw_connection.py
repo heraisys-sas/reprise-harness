@@ -17,7 +17,7 @@ class IronClawConnectionTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.base = Path(directory.name).resolve()
         self.state = self.base / 'state'
-        env = patch.dict(os.environ, {'AGENT_RESUME_STATE': str(self.state)})
+        env = patch.dict(os.environ, {'REPRISE_STATE': str(self.state)})
         env.start()
         self.addCleanup(env.stop)
         self.value = {'host': 'example.invalid', 'user': 'agent', 'port': 2222,
@@ -135,7 +135,7 @@ class IronClawConnectionTests(unittest.TestCase):
             [sys.executable, str(Path(__file__).resolve().parents[1] / 'reprise'), 'ironclaw-fail'],
             input='{"request_key": "key", "reason": "sortie operateur"}',
             capture_output=True, text=True, timeout=60,
-            env={**os.environ, 'AGENT_RESUME_STATE': str(self.state)})
+            env={**os.environ, 'REPRISE_STATE': str(self.state)})
         self.assertEqual(process.returncode, 1)
         self.assertNotIn('invalid choice', process.stderr)
         self.assertIn('Décision opérateur', json.loads(process.stdout)['message'])

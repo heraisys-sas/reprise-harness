@@ -95,7 +95,7 @@ class AppIntentsContractTests(unittest.TestCase):
             work.mkdir()
             (work / 'ofm.json').write_text(json.dumps(app_intents_build.output_map(work, [str(source)])))
             plist = app / 'Contents/Info.plist'
-            plist.write_bytes(plistlib.dumps({'CFBundleIdentifier': 'local.agent-resume.native'}))
+            plist.write_bytes(plistlib.dumps({'CFBundleIdentifier': 'local.reprise.native'}))
             with self.assertRaisesRegex(ValueError, 'CFBundleDevelopmentRegion'):
                 app_intents_build.process(app, work, 'arm64-apple-macosx26.0', [str(source)])
             plist.write_bytes(plistlib.dumps({'CFBundleDevelopmentRegion': 'fr'}))

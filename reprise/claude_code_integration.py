@@ -106,7 +106,7 @@ def resolve_program(program, home):
 
 def _env(home):
     env = {k: v for k, v in os.environ.items()
-           if not k.startswith(('PYTHON', 'DYLD_')) and k not in ('AGENT_RESUME_STATE', 'CLAUDECODE')}
+           if not k.startswith(('PYTHON', 'DYLD_')) and k not in ('REPRISE_STATE', 'CLAUDECODE')}
     env['HOME'] = str(home)
     return env
 

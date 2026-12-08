@@ -363,7 +363,7 @@ def verify(root, home=None, project=None):
         command += ['--state', str(Path(temporary) / 'quick'), '--expert-state', str(Path(temporary) / 'expert'),
                     '--socket', str(home / '.codex/app-server-control/app-server-control.sock'),
                     '--chatgpt-state', str(Path(temporary) / 'chatgpt-state')]
-        env = {k: v for k, v in os.environ.items() if not k.startswith(('PYTHON', 'DYLD_')) and k != 'AGENT_RESUME_STATE'}
+        env = {k: v for k, v in os.environ.items() if not k.startswith(('PYTHON', 'DYLD_')) and k != 'REPRISE_STATE'}
         response = subprocess.run(command, input='\n'.join(json.dumps(r) for r in requests) + '\n',
                                   capture_output=True, text=True, timeout=20, env=env, check=True)
     messages = [json.loads(line) for line in response.stdout.splitlines()]

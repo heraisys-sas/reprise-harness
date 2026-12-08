@@ -181,7 +181,7 @@ class PackageHelpersTests(unittest.TestCase):
             project.mkdir()
             quick_state, expert_state = folder / 'temporary-state/quick', folder / 'temporary-state/expert'
             environment = dict(os.environ)
-            for key in ('AGENT_RESUME_STATE', 'PYTHONPATH', 'REPRISE_ALLOW_NEW_STATE'):
+            for key in ('REPRISE_STATE', 'PYTHONPATH', 'REPRISE_ALLOW_NEW_STATE'):
                 environment.pop(key, None)
             requests = [
                 {'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {}},
@@ -209,7 +209,7 @@ class PackageHelpersTests(unittest.TestCase):
             self.assertFalse((root / 'quick-entry-com.example.reprise.plist').exists())
             self.assertFalse((root / 'ROADMAP.md').exists())
             environment = dict(os.environ, HOME=str(folder / 'home'), REPRISE_ALLOW_NEW_STATE='1')
-            environment.pop('AGENT_RESUME_STATE', None)
+            environment.pop('REPRISE_STATE', None)
             environment.pop('PYTHONPATH', None)
             result = subprocess.run([sys.executable, str(root / 'reprise'), 'scheduler-status'],
                                     cwd=folder, env=environment, capture_output=True, text=True)
@@ -232,7 +232,7 @@ class PackageHelpersTests(unittest.TestCase):
             folder = Path(temporary).resolve()
             root = package(SOURCE, folder / 'Reprise.app')
             environment = dict(os.environ, HOME=str(folder / 'home'))
-            for key in ('AGENT_RESUME_STATE', 'REPRISE_ALLOW_NEW_STATE', 'PYTHONPATH'):
+            for key in ('REPRISE_STATE', 'REPRISE_ALLOW_NEW_STATE', 'PYTHONPATH'):
                 environment.pop(key, None)
             target = folder / 'home/Library/Application Support/Reprise/state'
             result = subprocess.run([sys.executable, str(root / 'reprise'), 'state-init', '--target', str(target)],
@@ -249,7 +249,7 @@ class PackageHelpersTests(unittest.TestCase):
             folder = Path(temporary).resolve()
             root = package(SOURCE, folder / 'Reprise.app')
             environment = dict(os.environ, HOME=str(folder / 'home'))
-            for key in ('AGENT_RESUME_STATE', 'REPRISE_ALLOW_NEW_STATE', 'PYTHONPATH'):
+            for key in ('REPRISE_STATE', 'REPRISE_ALLOW_NEW_STATE', 'PYTHONPATH'):
                 environment.pop(key, None)
             def command(*args, input=None):
                 result = subprocess.run([sys.executable, str(root / 'reprise'), *args], env=environment,
@@ -285,10 +285,10 @@ class PackageHelpersTests(unittest.TestCase):
             with patch('pathlib.Path.home', return_value=folder / 'home'):
                 with self.assertRaisesRegex(RuntimeError, 'import sauvegardé'):
                     state_directory(root)
-                os.environ['AGENT_RESUME_STATE'] = str(folder / 'state')
+                os.environ['REPRISE_STATE'] = str(folder / 'state')
                 self.assertEqual(state_directory(root), folder / 'state')
             (folder / 'state/tasks.sqlite').unlink()
-            os.environ.pop('AGENT_RESUME_STATE', None)
+            os.environ.pop('REPRISE_STATE', None)
             with patch('pathlib.Path.home', return_value=folder / 'home'):
                 with self.assertRaisesRegex(RuntimeError, 'Initialisation du prototype bloquée'):
                     state_directory(root)

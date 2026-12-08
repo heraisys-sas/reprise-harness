@@ -97,7 +97,7 @@ class ClaudeCodeIntegrationTests(unittest.TestCase):
         self.program = make_fake_claude(self.base / 'tools')
         self.store = self.base / 'fake-store.json'
         self.log = self.base / 'fake-log.jsonl'
-        env = patch.dict(os.environ, {'AGENT_RESUME_STATE': str(self.state), 'FAKE_CLAUDE_STORE': str(self.store),
+        env = patch.dict(os.environ, {'REPRISE_STATE': str(self.state), 'FAKE_CLAUDE_STORE': str(self.store),
                                       'FAKE_CLAUDE_LOG': str(self.log)})
         env.start()
         self.addCleanup(env.stop)
@@ -317,7 +317,7 @@ class ClaudeCodeIntegrationTests(unittest.TestCase):
         self.assertEqual((self.managed / 'managed.json').read_text(), old_manifest)
 
     def test_non_standard_state_refused(self):
-        with patch.dict(os.environ, {'AGENT_RESUME_STATE': str(self.base / 'elsewhere')}):
+        with patch.dict(os.environ, {'REPRISE_STATE': str(self.base / 'elsewhere')}):
             with self.assertRaisesRegex(ValueError, 'non standard'):
                 self.plan()
 
@@ -360,12 +360,12 @@ class ClaudeCodeIntegrationTests(unittest.TestCase):
         self.assertTrue(self.verify()['ok'])
 
     def test_entry_spawned_like_claude_code_lists_all_tools_without_state(self):
-        # Real release launch: shim python, temporary HOME, no AGENT_RESUME_STATE, absent sockets.
+        # Real release launch: shim python, temporary HOME, no REPRISE_STATE, absent sockets.
         root = self.bundle(self.base / 'Real.app', '#!/bin/sh\nexec %s "$@"\n' % sys.executable)
         integration.apply(root, integration.plan(root, self.home, self.workspace, program=str(self.program)))
         entry = self.entries()['reprise-harness']
         self.assertNotIn('--state', entry['args'])
-        env = {k: v for k, v in os.environ.items() if not k.startswith(('PYTHON', 'DYLD_')) and k != 'AGENT_RESUME_STATE'}
+        env = {k: v for k, v in os.environ.items() if not k.startswith(('PYTHON', 'DYLD_')) and k != 'REPRISE_STATE'}
         env['HOME'] = str(self.home)
         requests = [{'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {}},
                     {'jsonrpc': '2.0', 'method': 'notifications/initialized'},

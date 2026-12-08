@@ -162,7 +162,7 @@ class InstallUxReviewTests(unittest.TestCase):
             result = installer.install(home=self.home, app_running=False)
             self.assertEqual(result['state'],
                              str((self.home / 'Library/Application Support/Reprise/ux-state').resolve()))
-        with patch.dict(os.environ, {'AGENT_RESUME_STATE': str(self.home / 'selected')}):
+        with patch.dict(os.environ, {'REPRISE_STATE': str(self.home / 'selected')}):
             self.assertEqual(installer.default_state(), self.home / 'selected/ux-state')
             self.assertEqual(
                 installer.default_state(self.home),
