@@ -23,6 +23,8 @@ vérifiée tour par tour.
 absent. Aucun repli implicite entre modèles : 'auto' le fait une fois, avant l'appel.
 """
 import json
+import hashlib
+import os
 from pathlib import Path
 import re
 import time
@@ -80,6 +82,53 @@ def morceaux(text, limit=MORCEAU_CHARS):
 
 
 _now = time.monotonic
+CACHE_DIR = None                # réponses du modèle par morceau (forks, reprises) ; posé par le serveur
+CACHE_DAYS = 14                 # rétention (#335, 08/12)
+
+
+def _cache_path(model, morceau):
+    if CACHE_DIR is None:
+        return None
+    key = hashlib.sha256(('%s\0%s\0%s' % (model, INSTRUCTIONS, morceau)).encode('utf-8')).hexdigest()
+    return Path(CACHE_DIR) / (key + '.json')
+
+
+def _cache_get(model, morceau):
+    path = _cache_path(model, morceau)
+    try:
+        return path.read_text(encoding='utf-8') if path is not None else None
+    except OSError:
+        return None
+
+
+def _cache_put(model, morceau, raw):
+    """Écrit une réponse lisible (0600, dossier 0700) ; un échec d'écriture est sans effet."""
+    path = _cache_path(model, morceau)
+    if path is None or not isinstance(raw, str):
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+            handle.write(raw)
+    except OSError:
+        pass
+
+
+def cache_prune(now=None):
+    """Retire les réponses plus vieilles que CACHE_DAYS ; rend le nombre retiré."""
+    if CACHE_DIR is None or not Path(CACHE_DIR).is_dir():
+        return 0
+    limit = (now or time.time()) - CACHE_DAYS * 86400
+    removed = 0
+    for path in Path(CACHE_DIR).glob('*.json'):
+        try:
+            if path.stat().st_mtime < limit:
+                path.unlink()
+                removed += 1
+        except OSError:
+            pass
+    return removed
 
 
 def spread_order(n, spread=SPREAD):
@@ -190,7 +239,7 @@ def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS
     # le regroupement y fait chuter les citations exactes (mesure du 08/12, #335).
     pcc = effective == 'pcc'
     seen = set()
-    failures, run, last_reason = 0, 0, None
+    failures, run, last_reason, hits = 0, 0, None, 0
     jobs = groupes(texts, morceau_chars if pcc else local_chars, grouper=pcc)
     if not pcc:                                   # temps borné : toute la plage, la plus récente d'abord
         jobs = [jobs[i] for i in spread_order(len(jobs))]
@@ -201,9 +250,16 @@ def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS
             skipped = len(jobs) - index
             break
         calls += 1
+        cached = _cache_get(effective, morceau)
         try:
-            raw = responder(INSTRUCTIONS, morceau, schema_path=SCHEMA, model=effective)
+            raw = cached if cached is not None else responder(INSTRUCTIONS, morceau, schema_path=SCHEMA,
+                                                              model=effective)
             batch, reason = _parse_batch(raw)
+            if cached is not None:
+                hits += 1
+                calls -= 1
+            elif batch is not None:
+                _cache_put(effective, morceau, raw)
         except terminal_relay.RelayError as exc:
             batch, reason = None, str(exc)
         if batch is None:                       # morceau sauté ; MAX_FAILURES de suite arrêtent
@@ -232,7 +288,7 @@ def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS
             seen.add(_norm(clean_statement))
             facts.append({'seq': seq, 'kind': kind, 'text': hc.redact(clean_statement)})
     kept = select(facts, budget_chars=budget_chars, max_facts=max_facts)
-    notes = []
+    notes = ['%d morceau(x) repris du cache' % hits] if hits else []
     if skipped:
         notes.append('%d morceau(x) non lu(s) : temps maximal de %d s' % (skipped, time_s))
     if failures:

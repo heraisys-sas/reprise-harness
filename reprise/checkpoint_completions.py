@@ -586,12 +586,22 @@ def main(argv=None):
                         help="faits côté assistant (#335 lot 4) : none = aucune inférence "
                              "(défaut) ; system = AFM local ; pcc = relais #334 ; auto = pcc si "
                              "le relais répond, sinon system")
+    parser.add_argument('--facts-cache', metavar='DOSSIER',
+                        help="réponses du modèle par morceau, réutilisées par les forks et reprises "
+                             "(défaut : état privé quick-state/assistant-facts-cache ; 'none' désactive)")
     parser.add_argument('--turn-rank', choices=('none', 'system'), default='none',
                         help="classement des tours opérateur au-delà du budget (#385) : none = "
                              "aucune inférence (défaut) ; system = AFM local")
     args = parser.parse_args(argv)
     if args.max_chars < 2000:
         parser.error('--max-chars : au moins 2000 caractères')
+    if args.assistant_facts != 'none' and args.facts_cache != 'none':
+        if args.facts_cache:
+            facts_module.CACHE_DIR = Path(args.facts_cache).expanduser()
+        else:
+            import desktop_mode                 # noqa: E402 — état privé de Reprise (0700)
+            facts_module.CACHE_DIR = Path(desktop_mode.DEFAULT_STATE).expanduser() / 'assistant-facts-cache'
+        facts_module.cache_prune()
     try:
         token, token_source = resolve_token(args)
         if args.socket:

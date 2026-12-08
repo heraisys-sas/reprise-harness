@@ -171,6 +171,35 @@ class LibraryFactsTest(unittest.TestCase):
 
 
 
+class CacheTest(unittest.TestCase):
+    """#335 (08/12) : un fork ou une reprise ne refait pas les morceaux déjà lus."""
+
+    def test_second_extract_uses_cache(self):
+        import tempfile, os as _os
+        calls = []
+
+        def fake(instructions, morceau, schema_path=None, model=None):
+            calls.append(morceau)
+            return json.dumps({'facts': [{'kind': 'fait', 'statement': morceau, 'source': 'assistant', 'negated': False}]})
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(af, 'CACHE_DIR', Path(tmp) / 'c'):
+            events = [ev(1, 'assistant', 'Un.'), ev(2, 'assistant', 'Deux.')]
+            first = af.extract(events, model='system', respond=fake)
+            second = af.extract(events + [ev(3, 'assistant', 'Trois.')], model='system', respond=fake)
+            self.assertEqual(sorted(calls), ['Deux.', 'Trois.', 'Un.'])
+            self.assertEqual(second['calls'], 1)
+            self.assertEqual(len(second['facts']), 3)
+            self.assertIn('repris du cache', second['reason'])
+            mode = _os.stat(next((Path(tmp) / 'c').iterdir())).st_mode & 0o777
+            self.assertEqual(mode, 0o600)
+            self.assertEqual(first['facts'][0]['text'], 'Un.')
+
+    def test_unparsable_answer_not_cached(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(af, 'CACHE_DIR', Path(tmp)):
+            af.extract([ev(1, 'assistant', 'Un.')], model='system', respond=lambda *a, **k: 'pas du JSON')
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
+
 class GroupesTest(unittest.TestCase):
     """#335 (décision opérateur 08/12) : tours courts regroupés, citation vérifiée tour par tour."""
 
