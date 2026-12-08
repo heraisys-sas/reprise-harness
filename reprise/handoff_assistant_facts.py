@@ -33,7 +33,10 @@ SCHEMA = str(Path(__file__).resolve().parent / 'assistant-facts.schema.json')
 MORCEAU_CHARS = 6600            # 2 200 jetons heuristiques (~3 caractères/jeton, banc #328)
 LOCAL_MORCEAU_CHARS = 2000      # AFM local : morceaux courts coupés entre phrases (mesure du 08/12, #335)
 _PHRASE = re.compile(r'(?<=[.!?…])\s+|\n+')
-FACTS_MAX = 40                  # plafond de faits par checkpoint (budget de lisibilité)
+FACTS_BUDGET_CHARS = 9600       # 20 % de max_chars=48000 ; part à valider par le banc (#335, 08/12)
+PRIORITY = {'interdit': 0, 'decision': 1, 'correction': 2, 'incertain': 3,
+            'question_ouverte': 4, 'consigne': 5, 'fait': 6}
+SPREAD = 4                      # tranches de la plage, servies à tour de rôle (récente d'abord)
 KINDS = ('interdit', 'decision', 'consigne', 'correction', 'question_ouverte', 'incertain', 'fait')
 MODELS = ('none', 'system', 'pcc', 'auto')
 INSTRUCTIONS = (
@@ -143,8 +146,8 @@ def _parse_batch(raw):
     return [f for f in facts if isinstance(f, dict)], None
 
 
-def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS, max_facts=FACTS_MAX,
-            local_chars=LOCAL_MORCEAU_CHARS):
+def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS, max_facts=None,
+            local_chars=LOCAL_MORCEAU_CHARS, budget_chars=FACTS_BUDGET_CHARS):
     """Extraction depuis les tours assistant des événements neutres du checkpoint.
 
     model : 'system' (AFM local), 'pcc' (relais #334), 'auto' (pcc si le relais répond,
@@ -195,11 +198,37 @@ def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS
                 continue
             seen.add(_norm(clean_statement))
             facts.append({'seq': seq, 'kind': kind, 'text': hc.redact(clean_statement)})
-            if len(facts) >= max_facts:
-                return {'facts': facts, 'dropped': dropped, 'calls': calls, 'model': effective,
-                        'status': 'ok', 'reason': 'plafond de faits atteint'}
-    return {'facts': facts, 'dropped': dropped, 'calls': calls, 'model': effective,
-            'status': 'ok', 'reason': None}
+    kept = select(facts, budget_chars=budget_chars, max_facts=max_facts)
+    return {'facts': kept, 'dropped': dropped, 'calls': calls, 'model': effective, 'status': 'ok',
+            'reason': 'sélection %d/%d' % (len(kept), len(facts)) if len(kept) < len(facts) else None}
+
+
+def select(facts, budget_chars=FACTS_BUDGET_CHARS, max_facts=None):
+    """Tout est extrait, puis choisi : priorité au type (interdit, décision, correction…), à
+    priorité égale les SPREAD tranches de la plage servies à tour de rôle, la plus récente
+    d'abord ; arrêt au budget de caractères (et à max_facts s'il est donné). Rendu par seq."""
+    if not facts:
+        return []
+    order = sorted(range(len(facts)), key=lambda i: (facts[i]['seq'] if isinstance(facts[i]['seq'], int) else 0, i))
+    pos = {i: rank for rank, i in enumerate(order)}
+    size = -(-len(order) // SPREAD)
+    bucket = {i: rank // size for rank, i in enumerate(order)}
+    rounds, seen_per = {}, {}
+    for i in sorted(order, key=lambda i: (PRIORITY.get(facts[i]['kind'], 9), -pos[i])):
+        key = (PRIORITY.get(facts[i]['kind'], 9), bucket[i])
+        seen_per[key] = seen_per.get(key, 0) + 1
+        rounds[i] = seen_per[key]
+    ranked = sorted(order, key=lambda i: (PRIORITY.get(facts[i]['kind'], 9), rounds[i], -bucket[i]))
+    kept, used = [], 0
+    for i in ranked:
+        cost = len(facts[i]['text']) + 16
+        if budget_chars is not None and used + cost > budget_chars:
+            continue
+        if max_facts is not None and len(kept) >= max_facts:
+            break
+        kept.append(i)
+        used += cost
+    return [facts[i] for i in sorted(kept, key=pos.get)]
 
 
 def to_lines(facts):

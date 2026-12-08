@@ -217,6 +217,16 @@ class GroupesTest(unittest.TestCase):
         report = af.extract([ev(4, 'assistant', text)], model='system', respond=fake, local_chars=80)
         self.assertEqual([f['text'] for f in report['facts']], ['Le build passe.'])
 
+    def test_select_priority_spread_budget(self):
+        facts = [{'seq': s, 'kind': 'fait', 'text': 'f%d' % s} for s in range(40)]
+        facts.append({'seq': 3, 'kind': 'interdit', 'text': 'ne jamais pousser sur main'})
+        kept = af.select(facts, budget_chars=16 * 6 + len('ne jamais pousser sur main') + 2)
+        self.assertIn('ne jamais pousser sur main', [f['text'] for f in kept])
+        seqs = [f['seq'] for f in kept if f['kind'] == 'fait']
+        self.assertTrue(max(seqs) >= 30 and min(seqs) < 10, seqs)       # toute la plage, récente d'abord
+        self.assertEqual([f['seq'] for f in kept], sorted(f['seq'] for f in kept))
+        self.assertEqual(len(af.select(facts, budget_chars=None)), 41)
+
     def test_groups_respect_limit_and_split_long_turn(self):
         texts = [(1, 'a' * 40), (2, 'b' * 40), (3, 'c' * 130)]
         groups = af.groupes(texts, limit=100)
