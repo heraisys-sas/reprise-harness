@@ -84,7 +84,11 @@ Règles des bras :
   - (a) **rejouer** : DSH recompacte chaque session au même point de coupure, avec deux profils qui ne diffèrent que par le résumeur. C'est propre, mais ça demande une relance contrôlée de DSH ;
   - (b) **relire** : on réutilise les résumés natifs déjà présents dans les journaux. C'est réel et gratuit, mais le résumeur de l'époque (asi1 ou asi1-mini) et la version de DSH varient d'une session à l'autre, et il faut les consigner.
 
-  Recommandation : (a) pour le jeu de test ; (b) acceptable sur le jeu de développement, comme pour le natif mesuré au spike (37 % de rappel).
+  - **Sessions passées, dont le corpus #328 : voie (b).** Les résumés natifs de DSH faits par asi1 et présents dans les journaux servent de B1 (décision opérateur 08/12, #352). Le fournisseur et le modèle sont lus dans chaque événement `compaction/summary` (`provider`, `model`) et consignés.
+    - Constat du 08/12 sur le corpus #328 : les 5 compactions retenues (la dernière de chaque session) sont toutes `asi-cloud/asi1`.
+    - S1, S2, S4 et S5 n'ont que des compactions asi1.
+    - La chaîne de S3 contient aussi un résumé `asi1-mini` et un résumé Morph Flash, fusionnés dans les suivants. C'est à signaler dans les résultats de S3.
+  - **Nouvelles sessions du jeu de test** : la voie (a) reste recommandée (choix d'agent, à valider).
 - **Fiche de configuration par bras**, publiée au gel : versions exactes, prompts hashés, paramètres d'échantillonnage, outils, budgets d'entrée et de sortie, règles de reprise — arbitrage coordinateur 04/12, #352 (choix d'agent, à valider).
 - **Règles d'inclusion** des bras B0 et B4, définies avant l'essai :
   - B0 est exclu pour une session qui dépasse la fenêtre du modèle de tâche ;
