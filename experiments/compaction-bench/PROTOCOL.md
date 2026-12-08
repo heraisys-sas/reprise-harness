@@ -145,7 +145,7 @@ Sont publiés quel que soit le résultat :
 - les désaccords de juges ;
 - les intervalles larges.
 
-Sortie d'expérience, reçus et journaux : jamais dans l'arbre (`USAGE.md`), mais dans les commentaires de #352 ou l'espace privé de l'opérateur (règle de placement de `USAGE.md` ; choix d'agent, à valider).
+Sortie d'expérience, reçus et journaux : jamais dans l'arbre (`USAGE.md`), mais dans les commentaires de #352 ou l'espace privé de l'opérateur, selon la règle de placement de `USAGE.md` (choix d'agent, à valider).
 
 ## 9. Sources externes (à vérifier sur PDF avant publication)
 
