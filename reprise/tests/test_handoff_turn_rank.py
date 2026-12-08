@@ -215,6 +215,38 @@ class RankerTest(unittest.TestCase):
         self.assertEqual(len(seen), 6)                                     # un seul calcul par texte
         self.assertEqual(rankers[0].rank_many(texts), [True] * len(texts))
 
+    def test_waiter_counts_shared_failure(self):
+        import threading
+        for bad in (RuntimeError('x'), 'pas du json'):
+            tr.clear_cache()
+            started, release = threading.Event(), threading.Event()
+            def respond(instructions, text, schema_path=None, model=None, timeout=None, bad=bad):
+                started.set(); release.wait(5)
+                if isinstance(bad, Exception):
+                    raise bad
+                return bad
+            owner, waiter = tr.Ranker(respond=respond), tr.Ranker(respond=respond)
+            out = {}
+            th = threading.Thread(target=lambda: out.setdefault('owner', owner(ORDINARY)))
+            th.start(); started.wait(5)
+            tw = threading.Thread(target=lambda: out.setdefault('waiter', waiter(ORDINARY)))
+            tw.start()
+            import time as _t
+            _t.sleep(0.2)                                                  # le second attend le calcul en cours
+            release.set(); th.join(5); tw.join(5)
+            self.assertEqual(out, {'owner': None, 'waiter': None})
+            self.assertEqual((owner.failures, waiter.failures, waiter.calls), (1, 1, 0))
+
+    def test_no_call_when_slot_wait_eats_deadline(self):
+        respond, calls = self.responder([])
+        r = tr.Ranker(respond=respond, deadline_s=60)
+        clock = iter([100.0, 100.0, 159.5, 159.5])
+        with mock.patch.object(tr.time, 'monotonic', side_effect=lambda: next(clock)):
+            self.assertIsNone(r(ORDINARY))
+        self.assertEqual((len(calls), r.reason), (0, 'deadline'))
+        self.assertTrue(tr._SLOTS.acquire(blocking=False) and tr._SLOTS.acquire(blocking=False))
+        tr._SLOTS.release(); tr._SLOTS.release()                           # créneaux rendus
+
     def test_max_calls(self):
         respond, calls = self.responder([])
         r = tr.Ranker(respond=respond, max_calls=2)

@@ -47,7 +47,7 @@ MIN_CALL_S = 1.0                # en deçà, pas de nouvel appel
 _CACHE = OrderedDict()                              # sha256(texte) -> bool (important)
 _LOCK = threading.Lock()
 _SLOTS = threading.BoundedSemaphore(PARALLEL)
-_INFLIGHT = {}                  # clé -> threading.Event, calcul en cours
+_INFLIGHT = {}                  # clé -> _Flight, calcul en cours
 
 
 def should_classify(text):
@@ -92,6 +92,14 @@ def parse_answer(raw):
     if not isinstance(data, dict) or not all(isinstance(data.get(k), bool) for k in IMPORTANT_KINDS):
         return None
     return any(data[k] for k in IMPORTANT_KINDS)
+
+
+class _Flight:
+    """Calcul en cours pour un texte : les requêtes qui l'attendent lisent son issue."""
+    __slots__ = ('event', 'failure')
+
+    def __init__(self):
+        self.event, self.failure = threading.Event(), None
 
 
 class Ranker:
@@ -163,10 +171,10 @@ class Ranker:
         key = _key(text)
         with _LOCK:
             cached = _CACHE.get(key)
-            event = None if cached is not None else _INFLIGHT.get(key)
-            owner = cached is None and event is None
+            flight = None if cached is not None else _INFLIGHT.get(key)
+            owner = cached is None and flight is None
             if owner:
-                event = _INFLIGHT[key] = threading.Event()
+                flight = _INFLIGHT[key] = _Flight()
         if cached is not None:
             _cache_get(key)                      # rafraîchit l'ordre LRU
             return self._count(cached, hit=True)
@@ -175,26 +183,37 @@ class Ranker:
                 if self._started is None:
                     self._started = time.monotonic()
                 wait = max(0.0, self._remaining())
-            event.wait(wait)
+            flight.event.wait(wait)
             cached = _cache_get(key)
-            return None if cached is None else self._count(cached, hit=True)
+            if cached is not None:
+                return self._count(cached, hit=True)
+            if flight.failure is not None:       # l'échec partagé compte aussi pour cette requête
+                self._failed(flight.failure)
+            return None
         try:
-            return self._classify(key, text)
+            value, flight.failure = self._classify(key, text)
+            return value
         finally:
             with _LOCK:
                 _INFLIGHT.pop(key, None)
-            event.set()
+            flight.event.set()
 
     def _classify(self, key, text):
+        """(verdict, cause d'échec ou None)."""
         remaining = self._admit()
         if remaining is None:
-            return None
+            return None, None
         if not _SLOTS.acquire(timeout=remaining):
             with self._mu:
                 self._stop('deadline')
-            return None
+            return None, None
         try:
-            timeout = min(self.call_timeout, max(MIN_CALL_S, self._remaining()))
+            remaining = self._remaining()        # l'attente du créneau a pu consommer le délai
+            if remaining < MIN_CALL_S:
+                with self._mu:
+                    self._stop('deadline')
+                return None, None
+            timeout = min(self.call_timeout, remaining)
             responder = self.respond
             if responder is None:
                 import terminal_relay           # paresseux : sous-processus fm, jamais au chargement
@@ -202,18 +221,19 @@ class Ranker:
             raw = responder(CLASSIFY_I, text[:SEG_CHARS], schema_path=SCHEMA, model=self.model,
                             timeout=timeout)
         except Exception as exc:  # noqa: BLE001 — le classement ne casse jamais la compaction
-            self._failed('échec : %s' % type(exc).__name__)     # jamais le message : il peut citer le tour
-            return None
+            reason = 'échec : %s' % type(exc).__name__          # jamais le message : il peut citer le tour
+            self._failed(reason)
+            return None, reason
         finally:
             _SLOTS.release()
         value = parse_answer(raw)
         if value is None:
             self._failed('json invalide')
-            return None
+            return None, 'json invalide'
         with self._mu:
             self._fail_run = 0
         _cache_put(key, value)
-        return self._count(value)
+        return self._count(value), None
 
     def rank_many(self, texts):
         """Classe texts (liste) en parallèle ; renvoie les verdicts dans le même ordre."""
