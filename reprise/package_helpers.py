@@ -47,6 +47,7 @@ ASSETS += ('secret_patterns.py',)  # #335 : motifs de secrets partagés (handoff
 ASSETS += ('handoff_checkpoint.py', 'handoff_readers.py', 'handoff_service.py', 'dsh-session-read.cjs')  # #335 : checkpoint de passage, lecteur DSH, outil MCP (importés par expert_mcp).
 ASSETS += ('checkpoint_completions.py',)  # #335 lot 3 : pseudo-modèle de compaction DSH (importe handoff_checkpoint).
 ASSETS += ('handoff_assistant_facts.py', 'assistant-facts.schema.json')  # #335 lot 4 : faits côté assistant (AFM local, PCC par le relais #334), importé par checkpoint_completions.
+ASSETS += ('handoff_turn_rank.py', 'turn-class.schema.json')  # #385 : classement local des tours opérateur (AFM), importé par handoff_checkpoint.
 ASSETS += ('service_supervisor.py',)  # #338 : supervision des services locaux (checkpoint-completions, relais), importé par reprise.
 ASSETS += ('doc_provenance.py',)  # #336 : audit de provenance des .md, tableau « À trancher ».
 ASSETS += ('terminal_relay.py', 'relay/terminal-relay.zsh', 'relay/terminal-relay.manifest', 'relay/pcc-context.zsh')  # #334 : relais Terminal, aplati à côté du client.

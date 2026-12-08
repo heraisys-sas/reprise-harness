@@ -223,7 +223,8 @@ class CheckpointStartTests(unittest.TestCase):
             self.assertTrue(result['ok'])
             cmd = recorded['cmd']
             for expected in ('-E', '-s', '-B', '--token-file', str(token),
-                             '--assistant-facts', 'auto'):  # lot 4 : faits côté assistant
+                             '--assistant-facts', 'auto',   # lot 4 : faits côté assistant
+                             '--turn-rank', 'system'):      # #385 : classement local des tours
                 self.assertIn(expected, cmd)
             self.assertIn('--port', cmd)
             self.assertTrue(token.is_file())

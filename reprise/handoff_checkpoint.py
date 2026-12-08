@@ -27,12 +27,16 @@ Garanties principales :
   jamais imbriqué ;
 - budget max_chars : seuls les plus anciens tours opérateur non protégés, puis
   les plus anciens reçus, sont réduits ; interdits, décisions, corrections et
-  identifiants ne le sont jamais ; le résultat compte ce qui a été réduit.
+  identifiants ne le sont jamais ; le résultat compte ce qui a été réduit ;
+- turn_priority (#385, injecté, ex. handoff_turn_rank.Ranker) : appelé seulement au-delà
+  du budget, au plus une fois par tour candidat ; les tours jugés importants sont réduits
+  après les autres. Sans lui, sortie identique ; la bibliothèque n'appelle aucun modèle.
 """
 import hashlib
 import re
 import unicodedata
 
+import handoff_turn_rank
 import secret_patterns
 
 VERSION = 2            # version maximale écrite ; v1 reste émis quand le contenu y tient
@@ -878,11 +882,34 @@ def _registry_removal_order(state):
     return out
 
 
-def _apply_budget(state, max_chars):
+def _turn_order(turns, turn_priority, lexical_important=False):
+    """Ordre de réduction (#385) : tours non importants ou inconnus d'abord, puis importants,
+    chacun du plus ancien au plus récent. turn_priority n'est appelé que pour les tours
+    candidats (non protégés, non réduits, should_classify vrai), au plus une fois chacun ;
+    en parallèle si turn_priority expose rank_many (liste -> verdicts dans le même ordre)."""
+    if turn_priority is None:
+        return list(turns)
+    important, ask = set(), []
+    for t in turns:
+        if t.get('protected') or t.get('reduced') or not handoff_turn_rank.should_classify(t['text']):
+            continue
+        if lexical_important and is_protected(t['text']):
+            important.add(id(t))      # motif lexical : important sans appel au modèle (#385)
+            continue
+        ask.append(t)
+    rank_many = getattr(turn_priority, 'rank_many', None)
+    texts = [t['text'] for t in ask]
+    verdicts = rank_many(texts) if rank_many else [turn_priority(x) for x in texts]
+    important.update(id(t) for t, v in zip(ask, verdicts) if v is True)
+    return [t for t in turns if id(t) not in important] + [t for t in turns if id(t) in important]
+
+
+def _apply_budget(state, max_chars, turn_priority=None):
     if max_chars is None or len(render(state)) <= max_chars:
         state['over_budget'] = False
         return
-    for t in state['turns']:                       # 1. plus anciens tours non protégés : raccourcis
+    order = _turn_order(state['turns'], turn_priority)   # étapes 1 et 4 : un seul classement
+    for t in order:                                # 1. plus anciens tours non protégés : raccourcis
         if _shorten(t) and len(render(state)) <= max_chars:
             state['over_budget'] = False
             return
@@ -893,11 +920,16 @@ def _apply_budget(state, max_chars):
         if len(render(state)) <= max_chars:
             state['over_budget'] = False
             return
-    for t in state['requester']:                   # 3. tours du demandeur raccourcis (références gardées)
+    # 3. tours du demandeur raccourcis (références gardées). Avec DSH, tous les messages user du
+    # fil arrivent ici (origin harness:dsh) et ne portent pas la protection lexicale : le
+    # classement local (#385) y est donc le seul garde-fou ; calculé seulement si l'étape 3 est atteinte.
+    # Les motifs lexicaux de is_protected y valent « important » sans appel (l'AFM local
+    # manque une décision noyée dans un long tour, sonde réelle du 08/12) ; ils ne protègent pas.
+    for t in _turn_order(state['requester'], turn_priority, lexical_important=True):
         if _shorten(t) and len(render(state)) <= max_chars:
             state['over_budget'] = False
             return
-    for t in state['turns']:                       # 4. puis tours retirés (talon gardé pour la déduplication)
+    for t in order:                                # 4. puis tours retirés (talon gardé pour la déduplication)
         if t.get('protected') or t.get('reduced') == 'dropped':
             continue
         t.update(orig=t.get('orig') or len(t['text']), text=_refs_only(t['text']), reduced='dropped')
@@ -909,12 +941,13 @@ def _apply_budget(state, max_chars):
 
 def build(events, *, source, previous=None, max_chars=None, receipt_chars=DEFAULT_RECEIPT_CHARS,
           known_request_keys=(), paste_max_chars=DEFAULT_PASTE_MAX_CHARS,
-          requester_chars=DEFAULT_REQUESTER_CHARS, assistant_facts=(), facts_note=None):
+          requester_chars=DEFAULT_REQUESTER_CHARS, assistant_facts=(), facts_note=None, turn_priority=None):
     """Checkpoint des événements, fusionné avec previous et avec tout checkpoint réinjecté."""
     return build_detailed(events, source=source, previous=previous, max_chars=max_chars,
                           receipt_chars=receipt_chars, known_request_keys=known_request_keys,
                           paste_max_chars=paste_max_chars, requester_chars=requester_chars,
-                          assistant_facts=assistant_facts, facts_note=facts_note)['checkpoint']
+                          assistant_facts=assistant_facts, facts_note=facts_note,
+                          turn_priority=turn_priority)['checkpoint']
 
 
 def _fact_lines(assistant_facts):
@@ -940,7 +973,8 @@ def _fact_lines(assistant_facts):
 
 def build_detailed(events, *, source, previous=None, max_chars=None, receipt_chars=DEFAULT_RECEIPT_CHARS,
                    known_request_keys=(), paste_max_chars=DEFAULT_PASTE_MAX_CHARS,
-                   requester_chars=DEFAULT_REQUESTER_CHARS, assistant_facts=(), facts_note=None):
+                   requester_chars=DEFAULT_REQUESTER_CHARS, assistant_facts=(), facts_note=None,
+                   turn_priority=None):
     """Comme build ; rend {'checkpoint': str, 'attachments': {sha256: texte collé intégral (masqué)}}.
 
     assistant_facts (lot 4) : faits côté assistant déjà extraits (dicts {seq, kind, text}
@@ -948,7 +982,8 @@ def build_detailed(events, *, source, previous=None, max_chars=None, receipt_cha
     par le budget. attachments ne couvre que les collés externalisés depuis les événements
     de CET appel : le module n'écrit rien, le stockage (état privé, 0600, rétention bornée)
     relève du lot 2. facts_note (correctif #335) : cause ou compteur de l'extraction de
-    faits, porté dans <truncated facts="..."> et relu par parse."""
+    faits, porté dans <truncated facts="..."> et relu par parse. turn_priority (#385) :
+    callable texte -> True (important) / False / None (inconnu), voir _turn_order."""
     if not isinstance(paste_max_chars, int) or paste_max_chars < 1:
         raise ValueError('paste_max_chars entier positif requis')
     full = {}
@@ -973,7 +1008,7 @@ def build_detailed(events, *, source, previous=None, max_chars=None, receipt_cha
     if facts_note:
         clean = ' '.join(str(facts_note).split()).replace('"', "'")   # attribut une seule ligne
         state['facts_note'] = redact(clean)[:160]
-    _apply_budget(state, max_chars)
+    _apply_budget(state, max_chars, turn_priority)
     state['truncated'] = _truncation(state, _version(state))
     return {'checkpoint': render(state), 'attachments': dict(sorted(full.items()))}
 

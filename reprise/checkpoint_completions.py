@@ -8,6 +8,9 @@ et rend le checkpoint déterministe de handoff_checkpoint
 Option --assistant-facts (lot 4) : extraction classée des faits côté assistant par AFM
 local ou PCC (relais #334) — citations verbatim vérifiées mécaniquement, échec sans
 effet sur la compaction.
+Option --turn-rank (#385) : classement des tours opérateur par AFM local
+(handoff_turn_rank) pour ordonner le budget ; appelé seulement au-delà du budget,
+échec sans effet sur la compaction (ordre actuel conservé).
 
 Chaîne côté DSH (investigation du 1er déc. 2026, extraits asar lecture seule) :
   plugin @deepseek-ai/dsh-compaction-basic (src/summarizer.ts)
@@ -68,6 +71,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 import handoff_checkpoint as hc
 import handoff_assistant_facts as facts_module  # noqa: E402
+import handoff_turn_rank as turn_rank_module  # noqa: E402
 
 MODEL_ID = 'reprise-checkpoint'
 PROVENANCE = 'harness:dsh'
@@ -241,12 +245,14 @@ def messages_to_events(messages):
     return events
 
 
-def build_checkpoint(messages, max_chars, facts_mode='none'):
+def build_checkpoint(messages, max_chars, facts_mode='none', turn_rank='none'):
     """Contenu de réponse : le checkpoint <reprise-checkpoint> pour ces messages wire.
 
     facts_mode (lot 4) : 'none' (défaut, aucune inférence) ou 'system'/'pcc'/'auto' —
     extraction des faits côté assistant avant le rendu ; un échec d'extraction ne
-    compromet pas la compaction (cause logée en stderr, bloc faits simplement absent)."""
+    compromet pas la compaction (cause logée en stderr, bloc faits simplement absent).
+    turn_rank (#385) : 'none' (défaut) ou 'system' — un Ranker par requête (cache partagé)
+    classe les tours opérateur candidats quand le budget est dépassé ; compteurs en stderr."""
     events = messages_to_events(messages)
     facts, note = [], None
     if facts_mode != 'none':
@@ -264,10 +270,15 @@ def build_checkpoint(messages, max_chars, facts_mode='none'):
             note = 'faits indisponibles : %s' % report['reason']
             print(json.dumps({'assistant_facts': {'status': 'failed', 'reason': report['reason']}},
                              ensure_ascii=False), file=sys.stderr, flush=True)
+    if turn_rank not in ('none', 'system'):
+        raise ValueError('turn_rank : none ou system')
+    ranker = turn_rank_module.Ranker() if turn_rank == 'system' else None
     result = hc.build_detailed(events, source=PROVENANCE, max_chars=max_chars,
                                paste_max_chars=PASTE_MAX_CHARS,
                                assistant_facts=facts_module.to_lines(facts) if facts else (),
-                               facts_note=note)
+                               facts_note=note, turn_priority=ranker)
+    if ranker is not None and (ranker.calls or ranker.hits):
+        print(json.dumps({'turn_rank': ranker.counters()}, ensure_ascii=False), file=sys.stderr, flush=True)
     # attachments non vide seulement si un collé unique dépasse PASTE_MAX_CHARS : sans magasin
     # (lot 2), le texte intégral n'est pas restitué ; le squelette et la référence restent.
     return result['checkpoint']
@@ -355,7 +366,8 @@ class Handler(BaseHTTPRequestHandler):
                 or not all(isinstance(m, dict) for m in messages)):
             return self._error(400, 'invalid_request_error', 'messages : liste non vide requise')
         try:
-            content = build_checkpoint(messages, self.server.max_chars, self.server.facts_mode)
+            content = build_checkpoint(messages, self.server.max_chars, self.server.facts_mode,
+                                       turn_rank=self.server.turn_rank)
         except ValueError as exc:
             return self._error(400, 'invalid_request_error', str(exc))
         self._request = request
@@ -427,12 +439,13 @@ class CheckpointServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(self, address, token, max_chars, facts_mode='none'):
+    def __init__(self, address, token, max_chars, facts_mode='none', turn_rank='none'):
         if isinstance(address, tuple):
             address = (resolve_host(address[0]), address[1])
         self.token = token
         self.max_chars = max_chars
         self.facts_mode = facts_mode
+        self.turn_rank = turn_rank
         super().__init__(address, Handler)
 
 
@@ -519,6 +532,9 @@ def main(argv=None):
                         help="faits côté assistant (#335 lot 4) : none = aucune inférence "
                              "(défaut) ; system = AFM local ; pcc = relais #334 ; auto = pcc si "
                              "le relais répond, sinon system")
+    parser.add_argument('--turn-rank', choices=('none', 'system'), default='none',
+                        help="classement des tours opérateur au-delà du budget (#385) : none = "
+                             "aucune inférence (défaut) ; system = AFM local")
     args = parser.parse_args(argv)
     if args.max_chars < 2000:
         parser.error('--max-chars : au moins 2000 caractères')
@@ -527,17 +543,18 @@ def main(argv=None):
         if args.socket:
             path = unix_socket_path(args.socket, args.run_root)
             server = UnixCheckpointServer(str(path), token=token, max_chars=args.max_chars,
-                                          facts_mode=args.assistant_facts)
+                                          facts_mode=args.assistant_facts, turn_rank=args.turn_rank)
             listen = 'unix:%s' % path
         else:
             server = CheckpointServer((args.host, args.port), token=token, max_chars=args.max_chars,
-                                      facts_mode=args.assistant_facts)
+                                      facts_mode=args.assistant_facts, turn_rank=args.turn_rank)
             listen = 'http://%s:%d/v1' % tuple(server.server_address[:2])
     except (OSError, ValueError) as exc:
         print('refus : %s' % exc, file=sys.stderr)
         return 2
     line = {'listen': listen, 'model': MODEL_ID, 'endpoint': 'POST /v1/chat/completions',
             'max_chars': args.max_chars, 'assistant_facts': args.assistant_facts,
+            'turn_rank': args.turn_rank,
             'token_source': token_source}
     if token_source == 'généré':
         line['token'] = token

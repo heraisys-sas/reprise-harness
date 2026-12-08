@@ -326,6 +326,21 @@ CLI : `reprise checkpoint-completions-serve [--port N | --socket CHEMIN] [--toke
 - **Format** : lignes `[seq] kind: texte` dans le bloc `<assistant-facts>` — aucun changement de format v1/v2, `parse` et `merge` inchangés ; déduplication par ligne exacte, fusion idempotente, faits jamais raccourcis par le budget.
 - **Consommateurs** : le pseudo-modèle `reprise-checkpoint` expose `--assistant-facts {none|system|pcc|auto}` (défaut **none** : zéro inférence, comportement du lot 3 inchangé). Un échec d'extraction (`status: failed`, cause nommée) ne compromet pas la compaction : le bloc faits est simplement absent, la cause est logée en stderr. L'outil MCP `reprise_handoff_checkpoint` reste sans inférence ; les faits y entreront avec un lecteur lot 5 qui en décidera explicitement.
 
+## Classement local des tours (#385)
+
+`reprise/handoff_turn_rank.py` fait participer l'AFM local **en plus** de PCC : PCC (ou l'AFM selon `--assistant-facts`) extrait les faits côté assistant, l'AFM local classe les tours opérateur pour ordonner le budget (micro-questions du spike #328, schéma `reprise/turn-class.schema.json` = `TurnClass` du spike).
+
+- La bibliothèque reçoit `turn_priority` (callable texte → `True` important, `False`, `None` inconnu) par `build`/`build_detailed` ; elle n'appelle aucun modèle elle-même (décision opérateur 07/12, #385).
+- `turn_priority` n'est appelé que si le checkpoint dépasse son budget, pour les seuls tours opérateur et tours du demandeur non protégés, non réduits, d'au moins 15 caractères et qui ne sont pas un simple acquiescement, au plus une fois par tour (décision opérateur 07/12, #385).
+- Aux étapes 1 (raccourcir), 3 (raccourcir les tours du demandeur) et 4 (retirer), les tours non importants ou inconnus passent d'abord, puis les tours importants (`interdit`, `decision`, `consigne`, `correction`, `incertain`), chacun du plus ancien au plus récent ; la protection lexicale et le format sont inchangés (décision opérateur 07/12, #385).
+- Sans `turn_priority`, ou si tout est inconnu, la sortie est identique octet pour octet à celle d'avant #385 (décision opérateur 07/12, #385).
+- Modèle `system` seulement (AFM local, `terminal_relay.respond`), jamais PCC pour ce classement ; cache en mémoire par sha256 du texte (LRU de 2048 entrées par processus) ; au plus 40 appels et 60 s par requête, 20 s par appel (décision opérateur 07/12, #385).
+- Chaque appel reçoit au plus le temps restant de la requête ; aucun appel n'est lancé sous 1 s restante (revue ChatGPT du 08/12, choix d'agent, à valider).
+- Un échec (exception ou JSON invalide) laisse ce tour inconnu et le classement continue sur les tours suivants ; les tours déjà classés gardent leur rang ; plus aucun appel après 3 échecs consécutifs (décision opérateur 08/12, #385).
+- Au plus 2 appels AFM simultanés pour tout le processus, et un seul calcul par texte en cours, les autres requêtes l'attendent et comptent son échec éventuel comme le leur ; la limite de temps est revérifiée après l'attente d'un créneau : mesure du 08/12, réponses identiques à 1, 2 et 4 appels simultanés, gain nul au-delà de 2 (décision opérateur 08/12, #385).
+- Chemin DSH : tous les messages `user` du fil sont des tours du demandeur (`origin harness:dsh`, étape 3), sans protection lexicale ; le classement local y est le seul garde-fou contre le raccourcissement d'un interdit ancien. L'étape 3 n'appelle le classement que si elle est atteinte ; un tour du demandeur qui porte un motif lexical de `is_protected` y compte comme important sans appel au modèle, sans être protégé pour autant : sonde réelle du 08/12, l'AFM local classe `decision` une phrase seule mais la manque noyée dans un long tour (choix d'agent, à valider).
+- Le pseudo-modèle expose `--turn-rank {none|system}` (défaut `none`) ; le superviseur passe `system`. Une ligne stderr `{"turn_rank": {calls, hits, classified, important, failures, reason}}` suit chaque compaction qui a classé au moins un tour (décision opérateur 07/12, #385).
+
 ## Ce qui n'est pas garanti
 
 - **Faits côté assistant.** Le banc #328 obtient 0/15 sur le jeu tenu à part pour « opérateur verbatim + registre ». Le bloc vient au lot 4 (`handoff_assistant_facts`, opt-in) ; la garde verbatim peut réduire le rappel mesuré au banc (l'extraction du banc reformulait) : non rejoué sur données réelles à ce lot.
