@@ -1119,7 +1119,7 @@ struct Dashboard: View {
                         Button { app.openSession(row) } label: {
                         HStack(spacing: 12) {
                             SessionStateMark(stopped: row["state"] as? String == "stopped")
-                            VStack(alignment: .leading, spacing: 4) { Text(sessionTitle(row)).font(.headline); Text((row["provider"] as? String ?? "") + " · " + ((row["updated"] as? Double).map { localDateTime(Date(timeIntervalSince1970: $0)) } ?? "Date inconnue")).font(.caption).foregroundStyle(.secondary) }
+                            VStack(alignment: .leading, spacing: 4) { Text(sessionTitle(row)).font(.headline); Text((row["provider"] as? String ?? "") + " · " + ((row["updated"] as? Double).map { localDateTime(Date(timeIntervalSince1970: $0)) } ?? "Date inconnue")).font(.caption).foregroundStyle(.secondary); if isExtractiveSubject(row) { Text("auto").font(.caption2).foregroundStyle(.secondary).help("Sujet extractif : modèle on-device indisponible") } }
                             Spacer(); StatusBadge(label: row["state"] as? String == "stopped" ? "Arrêtée" : "À vérifier", tone: row["state"] as? String == "stopped" ? .neutral : .attention, showsSymbol: false)
                         }
                         }.buttonStyle(.plain).help("Afficher l’application de cette session")
@@ -1669,8 +1669,15 @@ struct Dashboard: View {
         VStack(spacing: 12) { Image(systemName: icon).font(.system(size: 36, weight: .light)).foregroundStyle(.secondary); Text(title).font(.title3.weight(.semibold)); if !detail.isEmpty { Text(detail).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 380) } }.frame(maxWidth: .infinity).padding(.vertical, 44)
     }
     func sessionTitle(_ row: [String: Any]) -> String {
+        // Sujet on-device (#393) prioritaire s'il est présent ; le titre source reste intact.
+        if let s = row["subject"] as? String, !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return s }
         let title = row["title"] as? String ?? "Session"
         return title.hasPrefix("Session ") ? title + " · " + String((row["id"] as? String ?? "").suffix(6)) : title
+    }
+    // Vrai si le sujet affiché provient du fallback extractif (modèle on-device indisponible).
+    func isExtractiveSubject(_ row: [String: Any]) -> Bool {
+        guard let s = row["subject"] as? String, !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        return (row["subject_source"] as? String) == "extractive"
     }
     // Local time, 24-hour clock, for every timestamp shown in the UI.
     static let localTime: DateFormatter = {

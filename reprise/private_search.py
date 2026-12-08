@@ -177,15 +177,35 @@ def search(state, root, query):
         vectors = embed_documents(root, [docs[k]['full'] for k in changed]) if changed else []
         for key, vector in zip(changed, vectors):
             doc = docs[key]
-            db.execute('INSERT OR REPLACE INTO documents VALUES (?,?,?,?,?,?,?)', (key,doc['digest'],doc['title'],doc['provider'],doc['text'],json.dumps(vector),doc['updated']))
+            db.execute("INSERT OR REPLACE INTO documents ('id','digest','title','provider','text','embedding','updated') VALUES (?,?,?,?,?,?,?)", (key,doc['digest'],doc['title'],doc['provider'],doc['text'],json.dumps(vector),doc['updated']))
         for key in stored.keys() - docs.keys():
             db.execute('DELETE FROM documents WHERE id=?', (key,))
         rows = [dict(id=r[0], title=r[1], provider=r[2], body=r[3], text=r[1] + '\n' + r[3], embedding=json.loads(r[4] or '{}'))
                 for r in db.execute('SELECT id,title,provider,text,embedding FROM documents')]
-    ranked = rank(query, rows, query_embedding)
+        ranked = rank(query, rows, query_embedding)
+        # Sujets on-device (#393) : au plus 3 générations par appel, cache
+        # (digest, version) + debounce 10 min, jamais bloquant (cf. thread_subject).
+        try:
+            from thread_subject import refresh_subjects
+            refresh_subjects(db, [rows[r['index']]['id'] for r in ranked[:limit]])
+        except Exception:
+            pass
+        subjects = {}
+        try:
+            for r in db.execute('SELECT id,subject,subject_source FROM documents'):
+                if r[1]:
+                    subjects[r[0]] = (r[1], r[2] or 'raw')
+        except Exception:
+            subjects = {}
     compatible = sum(1 for r in rows if query_space and space(r['embedding']) == query_space)
-    results = [dict(id=rows[r['index']]['id'], title=rows[r['index']]['title'], provider=rows[r['index']]['provider'],
-                    text=rows[r['index']]['body'][:600], score=r['score'], tier=r['tier'], reason=r['reason']) for r in ranked]
+    results = []
+    for r in ranked:
+        doc_id = rows[r['index']]['id']
+        entry = dict(id=doc_id, title=rows[r['index']]['title'], provider=rows[r['index']]['provider'],
+                     text=rows[r['index']]['body'][:600], score=r['score'], tier=r['tier'], reason=r['reason'])
+        if doc_id in subjects:
+            entry['subject'], entry['subject_source'] = subjects[doc_id]
+        results.append(entry)
     return {'results': results, 'semantic_available': bool(query_space), 'semantic_partial': bool(query_space) and compatible < len(rows), 'scope': 'États récents et comptes rendus déjà analysés · index privé'}
 
 
@@ -228,9 +248,21 @@ def schema(db):
     db.execute('CREATE TABLE IF NOT EXISTS documents (id TEXT PRIMARY KEY, digest TEXT, title TEXT, provider TEXT, text TEXT, embedding TEXT, updated REAL DEFAULT 0)')
     if 'updated' not in {r[1] for r in db.execute('PRAGMA table_info(documents)')}:
         db.execute('ALTER TABLE documents ADD COLUMN updated REAL DEFAULT 0')
+    # Sujets on-device (#393) : migration idempotente, le titre source reste intact.
+    for name, decl in (('subject', 'TEXT'), ('subject_source', 'TEXT'), ('subject_digest', 'TEXT'),
+                       ('subject_version', 'INTEGER'), ('generated_at', 'REAL')):
+        if name not in {r[1] for r in db.execute('PRAGMA table_info(documents)')}:
+            db.execute('ALTER TABLE documents ADD COLUMN %s %s' % (name, decl))
     db.execute('CREATE TABLE IF NOT EXISTS maintenance (id INTEGER PRIMARY KEY, cleaned REAL)')
     db.execute('CREATE TABLE IF NOT EXISTS vectors (digest TEXT PRIMARY KEY, embedding TEXT, used REAL)')
     db.commit()
+
+
+def columns():
+    """Positions nommées des colonnes d'un row documents (index numériques stables)."""
+    names = ('id', 'digest', 'title', 'provider', 'text', 'embedding', 'updated',
+             'subject', 'subject_source', 'subject_digest', 'subject_version', 'generated_at')
+    return {name: index for index, name in enumerate(names)}
 
 
 @contextlib.contextmanager
