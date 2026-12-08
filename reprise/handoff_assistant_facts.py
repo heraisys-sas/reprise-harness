@@ -13,7 +13,10 @@ la bibliothèque re-déduit (idempotent) à l'insertion.
 Préférence d'autonomie (#324) : modèle local `system` (fm respond, direct) par défaut ;
 PCC seulement si le relais Terminal (#334) répond — le relais vivant est le signal de
 consentement de l'opérateur, qui l'a lancé. 'auto' choisit ainsi. Un seul appel par
-morceau, en série ; pas de thread, pas de file.
+morceau, en série ; pas de thread, pas de file. Avec PCC, les tours courts consécutifs
+sont regroupés dans un même morceau (groupes()) ; l'AFM local garde un appel par tour
+(regrouper y dégrade les citations exactes, mesure du 08/12). La citation reste
+vérifiée tour par tour.
 
 Échec d'extraction : status 'failed' avec la cause nommée ; le checkpoint reste sain
 (tours opérateur, registre et reçus sont déterministes), le bloc faits est simplement
@@ -68,6 +71,32 @@ def morceaux(text, limit=MORCEAU_CHARS):
     return out
 
 
+def groupes(texts, limit=MORCEAU_CHARS, grouper=True):
+    """Morceaux d'appel : tours assistant consécutifs concaténés jusqu'à limit caractères ; un tour
+    plus long est découpé par morceaux(). Rend [(texte, [(seq, partie)])] : chaque partie garde son
+    seq pour attribuer le fait au bon tour (#335, décision opérateur 08/12)."""
+    out, cur, size = [], [], 0
+    for seq, text in texts:
+        for part in morceaux(text, limit):
+            if cur and (not grouper or size + len(part) + 2 > limit):
+                out.append(cur)
+                cur, size = [], 0
+            cur.append((seq, part))
+            size += len(part) + 2
+    if cur:
+        out.append(cur)
+    return [('\n\n'.join(p for _, p in group), group) for group in out]
+
+
+def _source_seq(statement, parts):
+    """seq du tour qui contient la citation exacte, None si aucun (citation à cheval écartée)."""
+    needle = _norm(statement)
+    for seq, part in parts:
+        if needle in _norm(part):
+            return seq
+    return None
+
+
 def _parse_batch(raw):
     """Batch de faits depuis la sortie fm (JSON direct ou objet noyé dans du texte)."""
     if isinstance(raw, dict):
@@ -112,32 +141,34 @@ def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS
         effective = 'pcc' if terminal_relay.health()['ok'] else 'system'
     responder = respond or terminal_relay.respond
     facts, dropped, calls = [], 0, 0
-    for seq, text in texts:
-        for morceau in morceaux(text, morceau_chars):
-            calls += 1
-            try:
-                raw = responder(INSTRUCTIONS, morceau, schema_path=SCHEMA, model=effective)
-            except terminal_relay.RelayError as exc:
+    # PCC : tours regroupés (quota ; 93 % de rappel au spike #328). AFM local : un appel par tour,
+    # le regroupement y fait chuter les citations exactes (mesure du 08/12, #335).
+    for morceau, parts in groupes(texts, morceau_chars, grouper=effective == 'pcc'):
+        calls += 1
+        try:
+            raw = responder(INSTRUCTIONS, morceau, schema_path=SCHEMA, model=effective)
+        except terminal_relay.RelayError as exc:
+            return {'facts': facts, 'dropped': dropped, 'calls': calls, 'model': effective,
+                    'status': 'failed', 'reason': str(exc)}
+        batch, reason = _parse_batch(raw)
+        if batch is None:
+            return {'facts': facts, 'dropped': dropped, 'calls': calls, 'model': effective,
+                    'status': 'failed', 'reason': reason}
+        for fact in batch:
+            statement, kind = fact.get('statement'), fact.get('kind')
+            if kind not in KINDS or fact.get('source') != 'assistant' \
+                    or not isinstance(statement, str) or not statement.strip():
+                dropped += 1
+                continue
+            seq = _source_seq(statement, parts)    # garde verbatim mécanique, par tour
+            if seq is None:
+                dropped += 1
+                continue
+            clean_statement = re.sub(r'[\r\n]+', ' ', statement).strip()
+            facts.append({'seq': seq, 'kind': kind, 'text': hc.redact(clean_statement)})
+            if len(facts) >= max_facts:
                 return {'facts': facts, 'dropped': dropped, 'calls': calls, 'model': effective,
-                        'status': 'failed', 'reason': str(exc)}
-            batch, reason = _parse_batch(raw)
-            if batch is None:
-                return {'facts': facts, 'dropped': dropped, 'calls': calls, 'model': effective,
-                        'status': 'failed', 'reason': reason}
-            for fact in batch:
-                statement, kind = fact.get('statement'), fact.get('kind')
-                if kind not in KINDS or fact.get('source') != 'assistant' \
-                        or not isinstance(statement, str) or not statement.strip():
-                    dropped += 1
-                    continue
-                if _norm(statement) not in _norm(morceau):      # garde verbatim mécanique
-                    dropped += 1
-                    continue
-                clean_statement = re.sub(r'[\r\n]+', ' ', statement).strip()
-                facts.append({'seq': seq, 'kind': kind, 'text': hc.redact(clean_statement)})
-                if len(facts) >= max_facts:
-                    return {'facts': facts, 'dropped': dropped, 'calls': calls, 'model': effective,
-                            'status': 'ok', 'reason': 'plafond de faits atteint'}
+                        'status': 'ok', 'reason': 'plafond de faits atteint'}
     return {'facts': facts, 'dropped': dropped, 'calls': calls, 'model': effective,
             'status': 'ok', 'reason': None}
 

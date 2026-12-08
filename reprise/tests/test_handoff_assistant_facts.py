@@ -170,5 +170,41 @@ class LibraryFactsTest(unittest.TestCase):
         self.assertNotIn('\r', report['facts'][0]['text'])
 
 
+
+class GroupesTest(unittest.TestCase):
+    """#335 (décision opérateur 08/12) : tours courts regroupés, citation vérifiée tour par tour."""
+
+    def test_short_turns_share_one_call_and_keep_seq(self):
+        seen = []
+
+        def fake(instructions, morceau, schema_path=None, model=None):
+            seen.append(morceau)
+            facts = [{'kind': 'fait', 'statement': s, 'source': 'assistant', 'negated': False}
+                     for s in ('Les tests passent.', 'Le push a échoué.', 'passent. Le push')]
+            return json.dumps({'facts': facts})
+        events = [ev(3, 'assistant', 'Les tests passent.'), ev(5, 'operator', 'ok'),
+                  ev(7, 'assistant', 'Le push a échoué.')]
+        report = af.extract(events, model='pcc', respond=fake)
+        self.assertEqual(len(seen), 1)
+        self.assertEqual([(f['seq'], f['text']) for f in report['facts']],
+                         [(3, 'Les tests passent.'), (7, 'Le push a échoué.')])
+        self.assertEqual(report['dropped'], 1)     # citation à cheval sur deux tours
+
+    def test_system_keeps_one_call_per_turn(self):
+        seen = []
+
+        def fake(instructions, morceau, schema_path=None, model=None):
+            seen.append(morceau)
+            return json.dumps({'facts': []})
+        af.extract([ev(3, 'assistant', 'Un.'), ev(7, 'assistant', 'Deux.')], model='system', respond=fake)
+        self.assertEqual(seen, ['Un.', 'Deux.'])
+
+    def test_groups_respect_limit_and_split_long_turn(self):
+        texts = [(1, 'a' * 40), (2, 'b' * 40), (3, 'c' * 130)]
+        groups = af.groupes(texts, limit=100)
+        self.assertTrue(all(len(text) <= 100 for text, _ in groups))
+        self.assertEqual(groups[0][1], [(1, 'a' * 40), (2, 'b' * 40)])
+        self.assertEqual(sum(len(p) for _, parts in groups for _, p in parts), 210)
+
 if __name__ == '__main__':
     unittest.main()
