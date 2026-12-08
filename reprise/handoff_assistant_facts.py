@@ -31,6 +31,8 @@ import terminal_relay
 
 SCHEMA = str(Path(__file__).resolve().parent / 'assistant-facts.schema.json')
 MORCEAU_CHARS = 6600            # 2 200 jetons heuristiques (~3 caractères/jeton, banc #328)
+LOCAL_MORCEAU_CHARS = 2000      # AFM local : morceaux courts coupés entre phrases (mesure du 08/12, #335)
+_PHRASE = re.compile(r'(?<=[.!?…])\s+|\n+')
 FACTS_MAX = 40                  # plafond de faits par checkpoint (budget de lisibilité)
 KINDS = ('interdit', 'decision', 'consigne', 'correction', 'question_ouverte', 'incertain', 'fait')
 MODELS = ('none', 'system', 'pcc', 'auto')
@@ -71,13 +73,34 @@ def morceaux(text, limit=MORCEAU_CHARS):
     return out
 
 
+def morceaux_phrases(text, limit=LOCAL_MORCEAU_CHARS):
+    """Découpe ≤ limit caractères entre deux phrases ; la dernière phrase d'un morceau ouvre le
+    suivant, pour qu'aucune phrase (donc aucun fait) ne soit coupée. Une phrase seule plus longue
+    que limit est découpée par morceaux() (cas inévitable)."""
+    sentences = []
+    for sentence in _PHRASE.split(text.strip()):
+        sentence = sentence.strip()
+        if sentence:
+            sentences.extend(morceaux(sentence, limit) if len(sentence) > limit else [sentence])
+    out, cur = [], []
+    for sentence in sentences:
+        if cur and len(' '.join(cur + [sentence])) > limit:
+            out.append(' '.join(cur))
+            last = cur[-1]
+            cur = [last] if len(last) + len(sentence) + 1 <= limit else []
+        cur.append(sentence)
+    if cur:
+        out.append(' '.join(cur))
+    return out
+
+
 def groupes(texts, limit=MORCEAU_CHARS, grouper=True):
     """Morceaux d'appel : tours assistant consécutifs concaténés jusqu'à limit caractères ; un tour
     plus long est découpé par morceaux(). Rend [(texte, [(seq, partie)])] : chaque partie garde son
     seq pour attribuer le fait au bon tour (#335, décision opérateur 08/12)."""
     out, cur, size = [], [], 0
     for seq, text in texts:
-        for part in morceaux(text, limit):
+        for part in (morceaux(text, limit) if grouper else morceaux_phrases(text, limit)):
             if cur and (not grouper or size + len(part) + 2 > limit):
                 out.append(cur)
                 cur, size = [], 0
@@ -120,7 +143,8 @@ def _parse_batch(raw):
     return [f for f in facts if isinstance(f, dict)], None
 
 
-def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS, max_facts=FACTS_MAX):
+def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS, max_facts=FACTS_MAX,
+            local_chars=LOCAL_MORCEAU_CHARS):
     """Extraction depuis les tours assistant des événements neutres du checkpoint.
 
     model : 'system' (AFM local), 'pcc' (relais #334), 'auto' (pcc si le relais répond,
@@ -143,7 +167,9 @@ def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS
     facts, dropped, calls = [], 0, 0
     # PCC : tours regroupés (quota ; 93 % de rappel au spike #328). AFM local : un appel par tour,
     # le regroupement y fait chuter les citations exactes (mesure du 08/12, #335).
-    for morceau, parts in groupes(texts, morceau_chars, grouper=effective == 'pcc'):
+    pcc = effective == 'pcc'
+    seen = set()
+    for morceau, parts in groupes(texts, morceau_chars if pcc else local_chars, grouper=pcc):
         calls += 1
         try:
             raw = responder(INSTRUCTIONS, morceau, schema_path=SCHEMA, model=effective)
@@ -165,6 +191,9 @@ def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS
                 dropped += 1
                 continue
             clean_statement = re.sub(r'[\r\n]+', ' ', statement).strip()
+            if _norm(clean_statement) in seen:          # phrase répétée entre deux morceaux
+                continue
+            seen.add(_norm(clean_statement))
             facts.append({'seq': seq, 'kind': kind, 'text': hc.redact(clean_statement)})
             if len(facts) >= max_facts:
                 return {'facts': facts, 'dropped': dropped, 'calls': calls, 'model': effective,

@@ -199,6 +199,24 @@ class GroupesTest(unittest.TestCase):
         af.extract([ev(3, 'assistant', 'Un.'), ev(7, 'assistant', 'Deux.')], model='system', respond=fake)
         self.assertEqual(seen, ['Un.', 'Deux.'])
 
+    def test_phrases_never_cut_and_overlap(self):
+        text = ' '.join('Phrase %d termine ici.' % i for i in range(30))
+        parts = af.morceaux_phrases(text, limit=100)
+        self.assertTrue(all(len(p) <= 100 for p in parts))
+        for i in range(30):
+            self.assertTrue(any(('Phrase %d termine ici.' % i) in p for p in parts), i)
+        for a, b in zip(parts, parts[1:]):
+            self.assertTrue(b.startswith(a.rsplit('. ', 1)[-1].strip()))
+
+    def test_local_duplicate_from_overlap_kept_once(self):
+        def fake(instructions, morceau, schema_path=None, model=None):
+            hit = 'Le build passe.' in morceau
+            return json.dumps({'facts': [{'kind': 'fait', 'statement': 'Le build passe.', 'source': 'assistant',
+                                          'negated': False}] if hit else []})
+        text = 'A' * 50 + '. Le build passe. ' + 'B' * 50 + '.'
+        report = af.extract([ev(4, 'assistant', text)], model='system', respond=fake, local_chars=80)
+        self.assertEqual([f['text'] for f in report['facts']], ['Le build passe.'])
+
     def test_groups_respect_limit_and_split_long_turn(self):
         texts = [(1, 'a' * 40), (2, 'b' * 40), (3, 'c' * 130)]
         groups = af.groupes(texts, limit=100)
