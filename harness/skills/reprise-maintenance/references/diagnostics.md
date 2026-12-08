@@ -25,8 +25,8 @@ Lire le `--help` de la **release sélectionnée** pour leurs arguments. Les
 inspect/verify peuvent créer des locks ou états de contrôle et interroger les
 sockets, mais ne doivent ni admettre une tâche ni exécuter d'inférence.
 
-Pour launchd, le scheduler courant utilise le label `local.agent-resume` :
-`launchctl print gui/UID/local.agent-resume`, avec l'UID réellement observé.
+Pour launchd, le scheduler courant utilise le label `local.agent-reprise` :
+`launchctl print gui/UID/local.agent-reprise`, avec l'UID réellement observé.
 Ne pas confondre le service chargé mais au repos avec un service déchargé.
 Ne pas exécuter bootout/kickstart pour obtenir une simple preuve de présence.
 

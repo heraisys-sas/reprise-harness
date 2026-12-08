@@ -17,7 +17,7 @@ from app_paths import state_location
 from state_install import initialized
 from harness_integration import atomic, encoded, digest, file_hash, bundle_info, stage_release, release_check, tree_files
 
-LABEL = 'local.agent-resume'
+LABEL = 'local.agent-reprise'
 STARTUP_ACTIVATION_VERSION = 1
 
 
@@ -86,7 +86,7 @@ def loaded_registry(observed):
             if len(values) == 1 and Path(values[0]).is_absolute():
                 return values[0]
             return None
-        match = re.fullmatch(r'\s*AGENT_RESUME_STATE => (.+)', line)
+        match = re.fullmatch(r'\s*(?:REPRISE|AGENT_RESUME)_STATE => (.+)', line)
         if match:
             values.append(match.group(1))
         elif '{' in line or '}' in line:
@@ -97,7 +97,7 @@ def loaded_registry(observed):
 def loaded_matches(observed, settings):
     # launchd retains loaded arguments independently of the plist on disk.
     args = settings.get('ProgramArguments', [])
-    expected_state = settings.get('EnvironmentVariables', {}).get('AGENT_RESUME_STATE')
+    expected_state = settings.get('EnvironmentVariables', {}).get('REPRISE_STATE')
     return bool(args) and bool(expected_state) and loaded_arguments(observed) == args and loaded_registry(observed) == expected_state
 
 
@@ -134,7 +134,7 @@ def inspect(root, home=None, runner=launch):
               'last_exit': next((line.strip() for line in loaded.stdout.splitlines() if 'last exit code' in line), None),
               'loaded_evidence': loaded.stdout if loaded.returncode == 0 else loaded.stderr,
               'interval': settings.get('StartInterval'), 'arguments': settings.get('ProgramArguments'),
-              'configured_state': settings.get('EnvironmentVariables', {}).get('AGENT_RESUME_STATE'),
+              'configured_state': settings.get('EnvironmentVariables', {}).get('REPRISE_STATE'),
               'effective_state': loaded_registry(loaded),
               'auto_enabled': None, 'claude_queue_channel': None, 'last_tick': None, 'last_error': None, 'pending': None,
               'runtime_integrity': False, 'configured_release': None, 'effective_release': None,
@@ -162,7 +162,7 @@ def inspect(root, home=None, runner=launch):
     result['configured_state_matches'] = result['configured_state'] == str(state)
     result['loaded_state_matches'] = result['effective_state'] == str(state)
     result['configured_current'] = (bool(result['expected_release']) and result['configured_release'] == result['expected_release']
-                                    and settings.get('EnvironmentVariables', {}).get('AGENT_RESUME_STATE') == str(state))
+                                    and settings.get('EnvironmentVariables', {}).get('REPRISE_STATE') == str(state))
     result['loaded_current'] = result['configured_current'] and loaded_matches(loaded, settings)
     dbpath = state / 'tasks.sqlite'
     if dbpath.is_file():
@@ -465,7 +465,7 @@ def plan(root, home=None, action='install', activate=False, interval=60, startup
             raise ValueError('Service personnalisé ou non géré : plist invalide.') from error
         args = scheduler_arguments(existing)
         adoption = (previous is None and existing.get('Label') == LABEL and args is not None and Path(args[1]).name in ('resume', 'reprise')
-                    and existing.get('EnvironmentVariables', {}).get('AGENT_RESUME_STATE') == str(state)
+                    and existing.get('EnvironmentVariables', {}).get('REPRISE_STATE') == str(state)
                     and Path(args[1]).parent.name == 'helpers'
                     and Path(args[1]).parents[3].parent == state.parent / 'integration-releases')
         if not adoption:
@@ -493,7 +493,7 @@ def plan(root, home=None, action='install', activate=False, interval=60, startup
                 repair_tree = digest(encoded(tree_files(release)).encode())
         resources = release / 'Contents/Resources'
         settings = {'Label': LABEL, 'ProgramArguments': [str(resources / 'runtime/bin/python3'), '-E', '-s', '-B', str(resources / 'helpers/reprise'), 'tick'],
-                    'StartInterval': interval, 'EnvironmentVariables': {'AGENT_RESUME_STATE': str(state), 'PYTHONDONTWRITEBYTECODE': '1', 'PATH': os.environ.get('PATH', '/usr/bin:/bin')},
+                    'StartInterval': interval, 'EnvironmentVariables': {'REPRISE_STATE': str(state), 'PYTHONDONTWRITEBYTECODE': '1', 'PATH': os.environ.get('PATH', '/usr/bin:/bin')},
                     'StandardOutPath': str(state / 'service.log'), 'StandardErrorPath': str(state / 'service-error.log')}
         content = plistlib.dumps(settings).decode()
     queue_before = _queue_setting(state) if action == 'install' else None

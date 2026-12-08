@@ -154,7 +154,7 @@ class CliTests(unittest.TestCase):
         target = self.state / 'victim'
         target.write_text('keep')
         plist.symlink_to(target)
-        env = {'HOME': str(home), 'AGENT_RESUME_STATE': str(self.state / 'state')}
+        env = {'HOME': str(home), 'REPRISE_STATE': str(self.state / 'state')}
         from contextlib import redirect_stderr
         with patch.dict('os.environ', env), \
                 patch.object(sys, 'argv', ['reprise', 'install']), \

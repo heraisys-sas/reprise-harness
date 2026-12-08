@@ -45,7 +45,7 @@ class SchedulerServiceTests(unittest.TestCase):
             db.execute("INSERT INTO tasks VALUES ('preserved','waiting_quota')")
             db.execute("INSERT INTO tasks VALUES ('uncertain','uncertain')")
             db.commit()
-        env = patch.dict(os.environ, {'AGENT_RESUME_STATE': str(self.state)})
+        env = patch.dict(os.environ, {'REPRISE_STATE': str(self.state)})
         env.start(); self.addCleanup(env.stop)
         self.loaded = False
         self.loaded_settings = None
@@ -215,7 +215,7 @@ class SchedulerServiceTests(unittest.TestCase):
 
     def test_repair_without_activation_unloads_stale_service(self):
         self.apply(self.plan(activate=True))
-        self.loaded_settings = {'ProgramArguments': ['/bin/false'], 'EnvironmentVariables': {'AGENT_RESUME_STATE': str(self.state)}}
+        self.loaded_settings = {'ProgramArguments': ['/bin/false'], 'EnvironmentVariables': {'REPRISE_STATE': str(self.state)}}
         self.calls.clear()
         self.apply(self.plan())
         self.assertFalse(self.loaded)
@@ -226,7 +226,7 @@ class SchedulerServiceTests(unittest.TestCase):
         def misleading_runner(args):
             result = self.runner(args)
             if args[0] == 'bootstrap':
-                self.loaded_settings = {'ProgramArguments': ['/bin/false'], 'EnvironmentVariables': {'AGENT_RESUME_STATE': str(self.state)}}
+                self.loaded_settings = {'ProgramArguments': ['/bin/false'], 'EnvironmentVariables': {'REPRISE_STATE': str(self.state)}}
             return result
         with self.assertRaisesRegex(ValueError, 'configuration chargée'):
             service.apply(self.root, value, misleading_runner)
@@ -403,7 +403,7 @@ class SchedulerServiceTests(unittest.TestCase):
 
     def test_startup_does_not_initialize_missing_state_or_registry(self):
         missing = self.base / 'not-prepared'
-        with patch.dict(os.environ, {'AGENT_RESUME_STATE': str(missing)}):
+        with patch.dict(os.environ, {'REPRISE_STATE': str(missing)}):
             result = service.startup(self.root, self.home, self.runner)
         self.assertEqual(result['status'], 'needs_setup')
         self.assertFalse(missing.exists())
@@ -435,7 +435,7 @@ class SchedulerServiceTests(unittest.TestCase):
         value = self.plan(startup_safe=True)
         self.loaded = True
         self.loaded_settings = {'ProgramArguments': ['/bin/false'],
-                                'EnvironmentVariables': {'AGENT_RESUME_STATE': str(self.state)}}
+                                'EnvironmentVariables': {'REPRISE_STATE': str(self.state)}}
         with self.assertRaisesRegex(ValueError, 'aucun déchargement effectué'):
             service.apply(self.root, value, self.runner)
         self.assertFalse(any(call[0] == 'bootout' for call in self.calls))
@@ -446,7 +446,7 @@ class SchedulerServiceTests(unittest.TestCase):
         variants = [expected + ['--unexpected'], expected[:1] + list(reversed(expected[1:])), ['/bin/false'] + expected[1:]]
         for args in variants:
             with self.subTest(args=args):
-                self.loaded_settings = {'ProgramArguments': args, 'EnvironmentVariables': {'AGENT_RESUME_STATE': str(self.state)}}
+                self.loaded_settings = {'ProgramArguments': args, 'EnvironmentVariables': {'REPRISE_STATE': str(self.state)}}
                 observed = self.inspect()
                 self.assertFalse(observed['loaded_current'])
                 self.calls.clear()
@@ -455,9 +455,9 @@ class SchedulerServiceTests(unittest.TestCase):
                 self.assertEqual([c[0] for c in self.calls if c[0] in ('bootout', 'bootstrap')], ['bootout', 'bootstrap'])
 
     def test_loaded_arguments_require_unambiguous_complete_block(self):
-        settings = {'ProgramArguments': ['/path with spaces/python3', 'tick'], 'EnvironmentVariables': {'AGENT_RESUME_STATE': '/state with spaces'}}
+        settings = {'ProgramArguments': ['/path with spaces/python3', 'tick'], 'EnvironmentVariables': {'REPRISE_STATE': '/state with spaces'}}
         good = 'program = /path with spaces/python3\n\targuments = {\n\t\t/path with spaces/python3\n\t\ttick\n\t}\n'
-        good += '\tenvironment = {\n\t\tAGENT_RESUME_STATE => /state with spaces\n\t}\n'
+        good += '\tenvironment = {\n\t\tREPRISE_STATE => /state with spaces\n\t}\n'
         observed = subprocess.CompletedProcess([], 0, good, '')
         self.assertTrue(service.loaded_matches(observed, settings))
         for output in [good.split('arguments')[0], good + good, good.rsplit('}', 1)[0]]:
@@ -465,7 +465,7 @@ class SchedulerServiceTests(unittest.TestCase):
 
     def test_other_or_unknown_loaded_registry_cannot_be_stopped(self):
         self.apply(self.plan(activate=True))
-        for environment in ({'AGENT_RESUME_STATE': str(self.base / 'other registry')}, {}):
+        for environment in ({'REPRISE_STATE': str(self.base / 'other registry')}, {}):
             with self.subTest(environment=environment):
                 self.loaded_settings['EnvironmentVariables'] = environment
                 observed = self.inspect()
@@ -481,7 +481,7 @@ class SchedulerServiceTests(unittest.TestCase):
     def test_loaded_and_configured_other_registry_are_not_current(self):
         self.apply(self.plan(activate=True))
         settings = plistlib.loads(self.plist.read_bytes())
-        settings['EnvironmentVariables']['AGENT_RESUME_STATE'] = str(self.base / 'other registry')
+        settings['EnvironmentVariables']['REPRISE_STATE'] = str(self.base / 'other registry')
         self.plist.write_bytes(plistlib.dumps(settings))
         self.loaded_settings = settings
         observed = self.inspect()
@@ -490,7 +490,7 @@ class SchedulerServiceTests(unittest.TestCase):
 
     def test_remove_cannot_stop_job_using_another_registry(self):
         self.apply(self.plan(activate=True))
-        self.loaded_settings['EnvironmentVariables']['AGENT_RESUME_STATE'] = str(self.base / 'other registry')
+        self.loaded_settings['EnvironmentVariables']['REPRISE_STATE'] = str(self.base / 'other registry')
         self.calls.clear()
         with self.assertRaisesRegex(ValueError, 'Registre du service chargé'):
             self.apply(self.plan(action='remove'))
@@ -498,15 +498,15 @@ class SchedulerServiceTests(unittest.TestCase):
         self.assertFalse(any(c[0] in ('bootout', 'bootstrap') for c in self.calls))
 
     def test_registry_parser_ignores_default_and_inherited_environment(self):
-        prefix = 'default environment = {\n AGENT_RESUME_STATE => /wrong default\n}\ninherited environment = {\n AGENT_RESUME_STATE => /wrong inherited\n}\n'
-        explicit = 'environment = {\n AGENT_RESUME_STATE => /parent with spaces/state\n}\n'
+        prefix = 'default environment = {\n REPRISE_STATE => /wrong default\n}\ninherited environment = {\n REPRISE_STATE => /wrong inherited\n}\n'
+        explicit = 'environment = {\n REPRISE_STATE => /parent with spaces/state\n}\n'
         def parsed(text):
             return service.loaded_registry(subprocess.CompletedProcess([], 0, text, ''))
         self.assertIsNone(parsed(prefix))
         self.assertEqual(parsed(prefix + explicit), '/parent with spaces/state')
         self.assertIsNone(parsed(explicit + explicit))
         self.assertIsNone(parsed(explicit.rsplit('}', 1)[0]))
-        self.assertIsNone(parsed('environment = {\n AGENT_RESUME_STATE => /one\n AGENT_RESUME_STATE => /two\n}'))
+        self.assertIsNone(parsed('environment = {\n REPRISE_STATE => /one\n REPRISE_STATE => /two\n}'))
 
     def test_update_uses_new_release_and_preserves_pause(self):
         first = self.plan(activate=True)
@@ -565,7 +565,7 @@ class SchedulerServiceTests(unittest.TestCase):
         self.assertTrue(self.inspect()['runtime_integrity'])
 
     def test_unprepared_state_refused_without_creating_register(self):
-        with patch.dict(os.environ, {'AGENT_RESUME_STATE': str(self.base / 'absent')}):
+        with patch.dict(os.environ, {'REPRISE_STATE': str(self.base / 'absent')}):
             with self.assertRaisesRegex(ValueError, 'Préparer'):
                 self.plan()
         self.assertFalse((self.base / 'absent').exists())

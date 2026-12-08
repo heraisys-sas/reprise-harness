@@ -33,7 +33,7 @@ Le clone `source/` racine est le seul qui alimente le déploiement opérateur ; 
 - Tests : `python3 -m unittest discover -s reprise/tests -q`, puis `python3 -m unittest discover -s tools/tests -q` ; ne pas figer le nombre de tests, documenter les résultats exacts de la branche.
 - CLI : l'entrée utilisateur est `reprise/reprise` (l'ancien wrapper `reprise/resume` est retiré, #99).
 - Compile Swift (sans relancer l'app) : `sh reprise/native-install` ; `--open` pour lancer l'app.
-- Check syntaxe Swift : `swiftc -parse -module-cache-path /private/tmp/agent-resume-swift-cache swift/*.swift` (dans `reprise/`).
+- Check syntaxe Swift : `swiftc -parse -module-cache-path /private/tmp/reprise-swift-cache swift/*.swift` (dans `reprise/`).
 - Relancer Reprise : `reprise/restart-chain --runtime-archive FILE` construit un bundle autonome vérifié puis lance l'application ; `reprise/restart-chain --no-build` lance seulement le dernier build vérifié. `--server` (service Quick Apply) et `--development` sont des chemins historiques explicites. Le script ne redémarre jamais `codexd` (chats propriétaires préservés) ; voir [BUILD-AND-CI](BUILD-AND-CI.md).
 
 ## Modèles & escalade

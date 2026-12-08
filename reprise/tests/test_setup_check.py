@@ -346,7 +346,7 @@ class SetupCheckTests(unittest.TestCase):
 
     def test_dispatcher_runs_before_state_and_database(self):
         env = {k: v for k, v in os.environ.items() if not k.startswith(('PYTHON', 'DSH_'))}
-        env.update(HOME=str(self.home), AGENT_RESUME_STATE=str(self.state))
+        env.update(HOME=str(self.home), REPRISE_STATE=str(self.state))
         before = tree(self.root)
         done = subprocess.run([sys.executable, '-B', str(SOURCE / 'reprise'), 'setup', 'check', '--json'],
                               capture_output=True, text=True, env=env, timeout=60)

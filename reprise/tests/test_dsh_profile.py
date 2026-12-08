@@ -1,7 +1,7 @@
 """#380 : profil DSH reprise-dsh initialisé par Reprise (plan → apply → verify).
 
 Portable Linux : DSH_HOME temporaire, faux dsh en script shell, état Reprise
-temporaire (AGENT_RESUME_STATE). Aucun vrai dsh lancé, rien n'est écrit hors du
+temporaire (REPRISE_STATE). Aucun vrai dsh lancé, rien n'est écrit hors du
 dossier temporaire.
 """
 import io
@@ -116,7 +116,7 @@ class Base(unittest.TestCase):
         self.program.write_text(FAKE_DSH)
         self.program.chmod(0o700)
         self.desktop(DESKTOP)
-        env = patch.dict(os.environ, {'DSH_HOME': str(self.home), 'AGENT_RESUME_STATE': str(self.state),
+        env = patch.dict(os.environ, {'DSH_HOME': str(self.home), 'REPRISE_STATE': str(self.state),
                                       'MORPH_API_KEY': 'sk-should-not-leak'})
         env.start()
         self.addCleanup(env.stop)

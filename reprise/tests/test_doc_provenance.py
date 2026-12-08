@@ -200,7 +200,7 @@ class DocProvenanceTests(unittest.TestCase):
 
     def test_module_entry_point_prints_json(self):
         script = Path(dp.__file__)
-        env = dict(os.environ, AGENT_RESUME_STATE=str(self.state))
+        env = dict(os.environ, REPRISE_STATE=str(self.state))
         out = subprocess.run([sys.executable, str(script), '--json', '--scope', 'all', str(self.repo)],
                              capture_output=True, text=True, env=env, check=True)
         payload = json.loads(out.stdout)

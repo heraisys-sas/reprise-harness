@@ -105,8 +105,8 @@ def smoke(app):
     helper = resources / 'helpers/reprise'
     with tempfile.TemporaryDirectory(prefix='reprise-smoke-') as folder:
         home = Path(folder)
-        env = {k: v for k, v in os.environ.items() if not k.startswith(('PYTHON', 'DYLD_')) and k != 'AGENT_RESUME_STATE'}
-        env.update(HOME=str(home), AGENT_RESUME_STATE=str(home / 'state'), PYTHONDONTWRITEBYTECODE='1')
+        env = {k: v for k, v in os.environ.items() if not k.startswith(('PYTHON', 'DYLD_')) and k != 'REPRISE_STATE'}
+        env.update(HOME=str(home), REPRISE_STATE=str(home / 'state'), PYTHONDONTWRITEBYTECODE='1')
         for args in (['state-init', '--target', str(home / 'state')], ['scheduler-status']):
             result = subprocess.run([str(python), '-E', '-s', '-B', str(helper), *args],
                                     env=env, capture_output=True, text=True, check=True, timeout=30)
@@ -127,8 +127,8 @@ def _drift_probe(app):
     python = app / 'Contents/Resources/runtime/bin/python3'
     # Aucun garde-fou environnemental : le probe doit prouver que -B suffit seul.
     with tempfile.TemporaryDirectory(prefix='reprise-drift-') as folder:
-        env = {k: v for k, v in os.environ.items() if not k.startswith(('PYTHON', 'DYLD_')) and k != 'AGENT_RESUME_STATE'}
-        env.update(HOME=folder, AGENT_RESUME_STATE=str(Path(folder) / 'state'))
+        env = {k: v for k, v in os.environ.items() if not k.startswith(('PYTHON', 'DYLD_')) and k != 'REPRISE_STATE'}
+        env.update(HOME=folder, REPRISE_STATE=str(Path(folder) / 'state'))
         result = subprocess.run([str(python), '-I', '-B', '-c', _DRIFT_PROBE],
                                 env=env, capture_output=True, text=True, check=True, timeout=30)
     return json.loads(result.stdout)
@@ -212,7 +212,7 @@ def running_at(path):
 def launch(app, root=ROOT):
     check(app, root)
     env = dict(os.environ)
-    env.pop('AGENT_RESUME_STATE', None)
+    env.pop('REPRISE_STATE', None)
     path = str(Path(app).resolve())
     # #19: activate this very bundle when it runs; otherwise start it, and its
     # launch closes any other build with the same bundle id (Native.swift).

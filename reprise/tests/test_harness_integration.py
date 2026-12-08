@@ -47,7 +47,7 @@ class HarnessIntegrationTests(unittest.TestCase):
             db.execute('INSERT INTO retained VALUES (?, ?, ?)',
                        ('opaque-fixture-account', 'unclaimed result', 'indeterminate'))
             db.commit()
-        env = patch.dict(os.environ, {'AGENT_RESUME_STATE': str(self.state)})
+        env = patch.dict(os.environ, {'REPRISE_STATE': str(self.state)})
         env.start()
         self.addCleanup(env.stop)
         self.home = self.base / 'harness'
@@ -338,7 +338,7 @@ class HarnessIntegrationTests(unittest.TestCase):
         integration.stage_release(helpers, runtime, release)
         before = integration.tree_files(release)
         env = dict(os.environ, HOME=str(self.base), PYTHONDONTWRITEBYTECODE='1')
-        env.pop('AGENT_RESUME_STATE', None)
+        env.pop('REPRISE_STATE', None)
         proc = subprocess.run(
             [sys.executable, '-B', str(SOURCE / 'reprise'),
              'harness-integration-release-diagnose', '--release', str(release)],
@@ -486,7 +486,7 @@ class HarnessIntegrationTests(unittest.TestCase):
     def test_deprecated_bare_names_are_routed_with_warning(self):
         # Issue #160 : les anciens noms nus restent acceptés (avertissement stderr, comportement identique).
         absent = self.base / 'never-initialized-state-alias'
-        environment = dict(os.environ, AGENT_RESUME_STATE=str(absent), PYTHONDONTWRITEBYTECODE='1')
+        environment = dict(os.environ, REPRISE_STATE=str(absent), PYTHONDONTWRITEBYTECODE='1')
         command = [sys.executable, str(SOURCE / 'reprise'), 'integration-inspect', '--home', str(self.home)]
         result = subprocess.run(command, capture_output=True, text=True, env=environment)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -912,7 +912,7 @@ class HarnessIntegrationTests(unittest.TestCase):
 
     def test_cli_inspect_does_not_initialize_state(self):
         absent = self.base / 'never-initialized-state'
-        environment = dict(os.environ, AGENT_RESUME_STATE=str(absent), PYTHONDONTWRITEBYTECODE='1')
+        environment = dict(os.environ, REPRISE_STATE=str(absent), PYTHONDONTWRITEBYTECODE='1')
         command = [sys.executable, str(SOURCE / 'reprise'), 'harness-integration-inspect', '--home', str(self.home)]
         result = subprocess.run(command, capture_output=True, text=True, env=environment, check=True)
         self.assertEqual(json.loads(result.stdout)['profiles'], ['desktop', 'other'])
@@ -1033,7 +1033,7 @@ class HarnessIntegrationTests(unittest.TestCase):
         # Probe direct sans -B ni PYTHONDONTWRITEBYTECODE : aucune écriture
         # tolérée dans les encodings/stdlib d'une release déjà publiée.
         probe_env = {key: value for key, value in os.environ.items()
-                     if not key.startswith(('PYTHON', 'DYLD_')) and key != 'AGENT_RESUME_STATE'}
+                     if not key.startswith(('PYTHON', 'DYLD_')) and key != 'REPRISE_STATE'}
         probe_env['HOME'] = str(self.base)
         probe = subprocess.run([str(interpreter), '-I', '-c',
                                 'import encodings,json,sqlite3,tomllib,pathlib,urllib.request; print("ok")'],

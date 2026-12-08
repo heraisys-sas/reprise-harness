@@ -267,12 +267,12 @@ class ManagedUpdateTests(unittest.TestCase):
     def test_default_state_does_not_turn_quick_state_into_a_child(self):
         from app_paths import state_location
         with patch.object(Path,'home',return_value=self.home), \
-             patch.dict(os.environ,{'AGENT_RESUME_STATE':str(self.state)}):
+             patch.dict(os.environ,{'REPRISE_STATE':str(self.state)}):
             with update.settings(self.state):
-                self.assertNotIn('AGENT_RESUME_STATE',os.environ)
+                self.assertNotIn('REPRISE_STATE',os.environ)
                 self.assertEqual(state_location(self.source/'Contents/Resources/helpers','quick-state'),
                                  self.state.parent/'quick-state')
-            self.assertEqual(os.environ['AGENT_RESUME_STATE'],str(self.state))
+            self.assertEqual(os.environ['REPRISE_STATE'],str(self.state))
 
     def test_harness_update_preserves_asi1_effort_without_enabling_it(self):
         helpers=self.source/'Contents/Resources/helpers'

@@ -12,7 +12,7 @@ import sys
 import native_contract
 
 MODULE = 'Reprise'
-BUNDLE_ID = 'local.agent-resume.native'
+BUNDLE_ID = 'local.reprise.native'
 
 
 def tool(name):

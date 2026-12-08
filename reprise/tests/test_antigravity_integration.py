@@ -74,7 +74,7 @@ class AntigravityIntegrationTests(unittest.TestCase):
         self.project.mkdir()
         self.workspace = self.base / 'workspace'
         self.workspace.mkdir()
-        env = patch.dict(os.environ, {'AGENT_RESUME_STATE': str(self.state)})
+        env = patch.dict(os.environ, {'REPRISE_STATE': str(self.state)})
         env.start()
         self.addCleanup(env.stop)
         gh_default = patch.object(reprise_gh_actors, 'DEFAULT_STATE_DIR', str(self.support))

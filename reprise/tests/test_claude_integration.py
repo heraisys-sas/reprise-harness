@@ -39,7 +39,7 @@ class ClaudeIntegrationTests(unittest.TestCase):
         (self.root / 'payload-manifest.json').write_text(json.dumps(payload))
         self.state = self.base / 'state'
         state_install.initialize(self.state)
-        env = patch.dict(os.environ, {'AGENT_RESUME_STATE': str(self.state)})
+        env = patch.dict(os.environ, {'REPRISE_STATE': str(self.state)})
         env.start()
         self.addCleanup(env.stop)
         self.home = self.base / 'home'

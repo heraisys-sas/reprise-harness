@@ -90,7 +90,7 @@ class IntentStatusTests(unittest.TestCase):
         self.assertEqual(tree(self.state), before)
 
     def run_launcher(self, args, stdin=''):
-        env = dict(os.environ, AGENT_RESUME_STATE=str(self.state), PYTHONDONTWRITEBYTECODE='1')
+        env = dict(os.environ, REPRISE_STATE=str(self.state), PYTHONDONTWRITEBYTECODE='1')
         result = subprocess.run([sys.executable, str(ROOT / 'reprise'), *args], input=stdin, env=env,
                                 capture_output=True, text=True, timeout=30)
         return result.returncode, json.loads(result.stdout)

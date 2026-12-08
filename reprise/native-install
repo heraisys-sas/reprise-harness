@@ -30,7 +30,7 @@ set --
 for name in $SWIFT_SOURCES; do set -- "$@" "$ROOT/swift/$name"; done
 # Info.plist precedes App Intents processing: NL training needs CFBundleDevelopmentRegion.
 cat > "$APP/Contents/Info.plist" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>CFBundleDevelopmentRegion</key><string>fr</string><key>CFBundleExecutable</key><string>Reprise</string><key>CFBundleIdentifier</key><string>local.agent-resume.native</string><key>CFBundleName</key><string>Reprise</string><key>CFBundleShortVersionString</key><string>$VERSION</string><key>CFBundleVersion</key><string>$VERSION</string><key>LSMinimumSystemVersion</key><string>26.0</string><key>LSUIElement</key><true/><key>NSMicrophoneUsageDescription</key><string>Reprise utilise le micro seulement pendant la dictée que vous lancez.</string><key>NSSpeechRecognitionUsageDescription</key><string>Reprise transcrit votre dictée sur cet appareil pour préparer une demande.</string></dict></plist>
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>CFBundleDevelopmentRegion</key><string>fr</string><key>CFBundleExecutable</key><string>Reprise</string><key>CFBundleIdentifier</key><string>local.reprise.native</string><key>CFBundleName</key><string>Reprise</string><key>CFBundleShortVersionString</key><string>$VERSION</string><key>CFBundleVersion</key><string>$VERSION</string><key>LSMinimumSystemVersion</key><string>26.0</string><key>LSUIElement</key><true/><key>NSMicrophoneUsageDescription</key><string>Reprise utilise le micro seulement pendant la dictée que vous lancez.</string><key>NSSpeechRecognitionUsageDescription</key><string>Reprise transcrit votre dictée sur cet appareil pour préparer une demande.</string></dict></plist>
 PLIST
 NATIVE_KEY=$(python3 "$ROOT/native_build_cache.py" key "$ROOT" "$APP/Contents/Info.plist" "$TARGET" "$SDK_VERSION" "$@")
 NATIVE_RESTORED=0
@@ -48,13 +48,13 @@ if [ "$NATIVE_RESTORED" = 0 ]; then
     INTENTS_WORK=$(mktemp -d "${TMPDIR:-/tmp}/reprise-intents.XXXXXX")
     trap 'rm -rf "$INTENTS_WORK"' EXIT
     python3 "$ROOT/app_intents_build.py" prepare "$INTENTS_WORK" "$@"
-    swiftc -target "$TARGET" -module-name Reprise -module-cache-path /private/tmp/agent-resume-swift-cache -const-gather-protocols-list "$INTENTS_WORK/protocols.json" -emit-const-values -output-file-map "$INTENTS_WORK/ofm.json" "$@" -o "$APP/Contents/MacOS/Reprise" &
+    swiftc -target "$TARGET" -module-name Reprise -module-cache-path /private/tmp/reprise-swift-cache -const-gather-protocols-list "$INTENTS_WORK/protocols.json" -emit-const-values -output-file-map "$INTENTS_WORK/ofm.json" "$@" -o "$APP/Contents/MacOS/Reprise" &
     PID_REPRISE=$!
-    swiftc -target "$TARGET" -module-cache-path /private/tmp/agent-resume-swift-cache "$ROOT/swift/Embedding.swift" -o "$APP/Contents/MacOS/Embedding" &
+    swiftc -target "$TARGET" -module-cache-path /private/tmp/reprise-swift-cache "$ROOT/swift/Embedding.swift" -o "$APP/Contents/MacOS/Embedding" &
     PID_EMBEDDING=$!
-    swiftc -target "$TARGET" -module-cache-path /private/tmp/agent-resume-swift-cache "$ROOT/swift/FoundationExplain.swift" -o "$APP/Contents/MacOS/FoundationExplain" &
+    swiftc -target "$TARGET" -module-cache-path /private/tmp/reprise-swift-cache "$ROOT/swift/FoundationExplain.swift" -o "$APP/Contents/MacOS/FoundationExplain" &
     PID_FM=$!
-    swiftc -target "$TARGET" -module-cache-path /private/tmp/agent-resume-swift-cache "$ROOT/swift/Vault.swift" -o "$APP/Contents/MacOS/Vault" &
+    swiftc -target "$TARGET" -module-cache-path /private/tmp/reprise-swift-cache "$ROOT/swift/Vault.swift" -o "$APP/Contents/MacOS/Vault" &
     PID_VAULT=$!
     BUILD_RC=0
     wait "$PID_REPRISE" || BUILD_RC=1
@@ -65,7 +65,7 @@ if [ "$NATIVE_RESTORED" = 0 ]; then
     # A persistent certificate and identifier preserve the helper's signing identity.
     # Ad-hoc development builds cannot promise Keychain trust across rebuilds.
     if [ -n "${REPRISE_SIGNING_IDENTITY:-}" ]; then
-        codesign --force --sign "$REPRISE_SIGNING_IDENTITY" --identifier local.agent-resume.vault "$APP/Contents/MacOS/Vault"
+        codesign --force --sign "$REPRISE_SIGNING_IDENTITY" --identifier local.reprise.vault "$APP/Contents/MacOS/Vault"
         codesign --verify --strict "$APP/Contents/MacOS/Vault"
     fi
     # Metadata.appintents + Siri training; fails on an empty result (both processors can exit 0 silently).

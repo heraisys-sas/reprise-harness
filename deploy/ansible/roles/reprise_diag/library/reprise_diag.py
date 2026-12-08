@@ -213,7 +213,7 @@ def main():
         argument_spec={
             "builds_dir": {"type": "str", "required": True},
             "support_dir": {"type": "str", "required": True},
-            "scheduler_label": {"type": "str", "default": "local.agent-resume"},
+            "scheduler_label": {"type": "str", "default": "local.agent-reprise"},
             "metaai_config": {"type": "str", "default": "connections/metaai.json"},
             "metaai_taskstore": {"type": "str", "default": "metaai-tasks.sqlite"},
             "project": {"type": "str", "required": True},

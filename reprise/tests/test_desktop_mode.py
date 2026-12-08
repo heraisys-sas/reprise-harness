@@ -346,7 +346,7 @@ class QuickApplyShutdownTests(unittest.TestCase):
         self.socket_path = socket_dir / 'quick-entry.sock'
         messages, errors, thread = self._serve_once({'ok': True})
         env = os.environ.copy()
-        env.update({'HOME': str(home), 'AGENT_RESUME_STATE': str(state),
+        env.update({'HOME': str(home), 'REPRISE_STATE': str(state),
                     'PYTHONDONTWRITEBYTECODE': '1'})
         result = subprocess.run(
             [sys.executable, '-B', str(Path(__file__).parents[1] / 'reprise'),

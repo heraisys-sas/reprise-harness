@@ -48,7 +48,7 @@ class ManagedGhTests(unittest.TestCase):
         native = self.root.parent.parent / 'MacOS'; native.mkdir()
         (self.root.parent / 'native-manifest.json').write_text(json.dumps({'binaries': {}}))
         self.state = self.base / 'state'; state_install.initialize(self.state)
-        self.env = patch.dict(os.environ, {'AGENT_RESUME_STATE': str(self.state), 'PYTHONDONTWRITEBYTECODE': '1'})
+        self.env = patch.dict(os.environ, {'REPRISE_STATE': str(self.state), 'PYTHONDONTWRITEBYTECODE': '1'})
         self.env.start(); self.addCleanup(self.env.stop)
         self.default = patch.object(reprise_gh_actors, 'DEFAULT_STATE_DIR', str(self.base))
         self.default.start(); self.addCleanup(self.default.stop)

@@ -140,7 +140,7 @@ class EndpointTests(unittest.TestCase):
             state, socket = base / 'new-state', base / 'quick.sock'
             env = dict(os.environ, HOME=str(base))
             env['CLAUDE_CDP_CHROME'] = str(base / 'absent-chrome')
-            env.pop('AGENT_RESUME_STATE', None)
+            env.pop('REPRISE_STATE', None)
             process = subprocess.Popen([sys.executable, str(helpers / 'claude_desktop_quick.py'),
                 '--state', str(state), '--socket', str(socket), '--project-root', str(base)],
                 env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

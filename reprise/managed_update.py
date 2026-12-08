@@ -77,20 +77,20 @@ def bundle(app, cache_bundle_info=False):
 
 @contextmanager
 def settings(state, path=None):
-    old_state, old_path = os.environ.get('AGENT_RESUME_STATE'), os.environ.get('PATH')
+    old_state, old_path = os.environ.get('REPRISE_STATE'), os.environ.get('PATH')
     default_state = Path.home() / 'Library/Application Support/Reprise/state'
     if Path(state).absolute() == default_state.absolute():
         # An explicit default override changes quick-state from a sibling to a
         # child in app_paths. Keep standalone layout when selecting that state.
-        os.environ.pop('AGENT_RESUME_STATE', None)
+        os.environ.pop('REPRISE_STATE', None)
     else:
-        os.environ['AGENT_RESUME_STATE'] = str(state)
+        os.environ['REPRISE_STATE'] = str(state)
     if path is not None:
         os.environ['PATH'] = path
     try:
         yield
     finally:
-        for key, value in (('AGENT_RESUME_STATE', old_state), ('PATH', old_path)):
+        for key, value in (('REPRISE_STATE', old_state), ('PATH', old_path)):
             if value is None:
                 os.environ.pop(key, None)
             else:

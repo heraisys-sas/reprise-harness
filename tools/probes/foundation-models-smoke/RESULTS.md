@@ -2,7 +2,7 @@
 
 Date : 2026-10-28. Environnement : macOS 27.0.1 (build 26A434), Xcode 27.1, SDK 27.0, Swift 6.4.
 Scripts : `smoke.swift` (disponibilité + guided generation brute), `smoke2.swift` (routage contraint par registre).
-Exécution : `swift -module-cache-path /private/tmp/agent-resume-swift-cache <fichier>` — **hors sandbox requise** (les macros `@Generable` passent par `swift-plugin-server`, bloqué par `sandbox-exec`).
+Exécution : `swift -module-cache-path /private/tmp/reprise-swift-cache <fichier>` — **hors sandbox requise** (les macros `@Generable` passent par `swift-plugin-server`, bloqué par `sandbox-exec`).
 
 ## Résultats mesurés
 

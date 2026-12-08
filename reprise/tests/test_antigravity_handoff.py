@@ -175,7 +175,7 @@ class AntigravityHandoffTests(unittest.TestCase):
         home.mkdir()
         state = home / 'Library/Application Support/Reprise/state'
         state_install.initialize(state)
-        with patch.dict(os.environ, {'AGENT_RESUME_STATE': str(state)}), \
+        with patch.dict(os.environ, {'REPRISE_STATE': str(state)}), \
              patch.object(integration, 'probe_tools', return_value=list(integration.REQUIRED_TOOLS)):
             integration.apply(root, integration.plan(root, home, self.project))
 
@@ -199,7 +199,7 @@ class AntigravityHandoffTests(unittest.TestCase):
             'step_index': 0, 'source': 'USER_EXPLICIT', 'type': 'USER_INPUT',
             'content': '<USER_REQUEST>\nReprendre le hook Lot 3.\n</USER_REQUEST>',
         }], cwd=self.project)
-        env = dict(os.environ, AGENT_RESUME_STATE=str(state),
+        env = dict(os.environ, REPRISE_STATE=str(state),
                    ANTIGRAVITY_BRAIN_DIR=str(self.brain),
                    REPRISE_ANTIGRAVITY_INJECT_CHECKPOINT='1')
         proc_pre = subprocess.run([sys.executable, str(hook_py), 'pre-invocation'],

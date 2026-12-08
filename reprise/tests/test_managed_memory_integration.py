@@ -65,7 +65,7 @@ class MemoryConnectorRetirementTests(unittest.TestCase):
         (self.root.parent / 'native-manifest.json').write_text(json.dumps({'binaries': {
             'Vault': {'sha256': hashlib.sha256((native / 'Vault').read_bytes()).hexdigest()}}}))
         self.state = self.base / 'state'; state_install.initialize(self.state)
-        self.patch = patch.dict(os.environ, {'AGENT_RESUME_STATE': str(self.state), 'PYTHONDONTWRITEBYTECODE': '1'})
+        self.patch = patch.dict(os.environ, {'REPRISE_STATE': str(self.state), 'PYTHONDONTWRITEBYTECODE': '1'})
         self.patch.start(); self.addCleanup(self.patch.stop)
         self.repo = self.base / 'repo'; self.repo.mkdir()
         self.git(self.repo, 'init', '-q')

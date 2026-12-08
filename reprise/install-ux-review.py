@@ -33,7 +33,7 @@ LOG_REL = Path('Library/Logs/Claude/mcp-server-reprise_ux_review.log')
 SOURCE = Path(__file__).resolve().parent
 SERVER = SOURCE / 'ux_review_probe.py'
 def default_state(home=None):
-    if home is None and 'AGENT_RESUME_STATE' in os.environ:
+    if home is None and 'REPRISE_STATE' in os.environ:
         return state_location(SOURCE, 'ux-state')
     return (Path.home() if home is None else Path(home)) / 'Library/Application Support/Reprise/ux-state'
 

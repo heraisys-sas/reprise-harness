@@ -265,7 +265,7 @@ class CheckpointStartTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / 'tasks.sqlite').touch()
             fake_db = mock.Mock()
-            with mock.patch.dict('os.environ', {'AGENT_RESUME_STATE': tmp}), \
+            with mock.patch.dict('os.environ', {'REPRISE_STATE': tmp}), \
                     mock.patch.object(sqlite3, 'connect', return_value=fake_db), \
                     mock.patch.object(supervisor, 'supervise', side_effect=RuntimeError('boom')):
                 with self.assertRaises(RuntimeError):

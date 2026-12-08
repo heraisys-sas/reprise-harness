@@ -163,7 +163,7 @@ def run_shard(index, count, python, extra_env, home):
     if not modules:
         return index, 2, ''
     env = dict(os.environ, HOME=home, PYTHONDONTWRITEBYTECODE='1', **extra_env)
-    env.pop('AGENT_RESUME_STATE', None)
+    env.pop('REPRISE_STATE', None)
     command = [python, '-B', '-m', 'unittest', *modules, '-q',
                '--durations', str(TOP_DURATIONS)]
     proc = subprocess.run(command, env=env, cwd=str(TESTS_DIR),
@@ -228,7 +228,7 @@ def main():
     if args.guard_skips:
         with _temp_home() as home:
             os.environ.update(HOME=home, PYTHONDONTWRITEBYTECODE='1')
-            os.environ.pop('AGENT_RESUME_STATE', None)
+            os.environ.pop('REPRISE_STATE', None)
             sys.dont_write_bytecode = True
             os.chdir(TESTS_DIR)
             sys.path.insert(0, str(TESTS_DIR))
@@ -262,7 +262,7 @@ def main():
         return run_parallel(args.parallel, python, extra_env)
     with _temp_home() as home:
         env = dict(os.environ, HOME=home, PYTHONDONTWRITEBYTECODE='1')
-        env.pop('AGENT_RESUME_STATE', None)
+        env.pop('REPRISE_STATE', None)
         if shard is None and not args.macos_only:
             command = [sys.executable, '-B', '-m', 'unittest', 'discover', '-s',
                        str(TESTS_DIR), '-q']
