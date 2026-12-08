@@ -39,6 +39,8 @@ _PHRASE = re.compile(r'(?<=[.!?…])\s+|\n+')
 FACTS_BUDGET_CHARS = 9600       # 20 % de max_chars=48000 ; part à valider par le banc (#335, 08/12)
 PRIORITY = {'interdit': 0, 'decision': 1, 'correction': 2, 'incertain': 3,
             'question_ouverte': 4, 'consigne': 5, 'fait': 6}
+LOCAL_CALL_TIMEOUT_S = 30       # AFM local : délai par appel (normal 4-7 s ; boucle de répétition sinon)
+SPLIT_MIN_CHARS = 400           # en dessous, pas de reprise coupée en deux
 LOCAL_TIME_S = 480              # AFM local : temps maximal d'extraction (décision opérateur 08/12, #335)
 MAX_FAILURES = 3                # échecs consécutifs (délai, JSON invalide) qui arrêtent l'extraction
 SPREAD = 4                      # tranches de la plage, servies à tour de rôle (récente d'abord)
@@ -234,41 +236,57 @@ def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS
     if model == 'auto':
         effective = 'pcc' if terminal_relay.health()['ok'] else 'system'
     responder = respond or terminal_relay.respond
+    if respond is None and effective == 'system':     # boucle de répétition coupée vite (#335, 08/12)
+        def responder(instructions, text, schema_path=None, model=None):
+            return terminal_relay.respond(instructions, text, schema_path=schema_path, model=model,
+                                          timeout=LOCAL_CALL_TIMEOUT_S)
     facts, dropped, calls = [], 0, 0
     # PCC : tours regroupés (quota ; 93 % de rappel au spike #328). AFM local : un appel par tour,
     # le regroupement y fait chuter les citations exactes (mesure du 08/12, #335).
     pcc = effective == 'pcc'
     seen = set()
-    failures, run, last_reason, hits = 0, 0, None, 0
+    failures, run, last_reason = 0, 0, None
     jobs = groupes(texts, morceau_chars if pcc else local_chars, grouper=pcc)
     if not pcc:                                   # temps borné : toute la plage, la plus récente d'abord
         jobs = [jobs[i] for i in spread_order(len(jobs))]
     started = _now()
     skipped = 0
+    counts = {'calls': 0, 'hits': 0}
+    processed = 0
+
+    def query(text):
+        cached = _cache_get(effective, text)
+        if cached is not None:
+            counts['hits'] += 1
+            return _parse_batch(cached)
+        counts['calls'] += 1
+        try:
+            raw = responder(INSTRUCTIONS, text, schema_path=SCHEMA, model=effective)
+        except terminal_relay.RelayError as exc:
+            return None, str(exc)
+        parsed, why = _parse_batch(raw)
+        if parsed is not None:
+            _cache_put(effective, text, raw)
+        return parsed, why
     for index, (morceau, parts) in enumerate(jobs):
         if not pcc and time_s is not None and _now() - started >= time_s:
             skipped = len(jobs) - index
             break
-        calls += 1
-        cached = _cache_get(effective, morceau)
-        try:
-            raw = cached if cached is not None else responder(INSTRUCTIONS, morceau, schema_path=SCHEMA,
-                                                              model=effective)
-            batch, reason = _parse_batch(raw)
-            if cached is not None:
-                hits += 1
-                calls -= 1
-            elif batch is not None:
-                _cache_put(effective, morceau, raw)
-        except terminal_relay.RelayError as exc:
-            batch, reason = None, str(exc)
+        processed += 1
+        batch, reason = query(morceau)
+        if batch is None and not pcc and len(morceau) > SPLIT_MIN_CHARS:
+            # boucle de répétition (greedy) ou délai : une reprise, morceau coupé en deux (#335, 08/12)
+            halves = [query(half) for half in morceaux_phrases(morceau, len(morceau) // 2 + 1)]
+            good = [b for b, _ in halves if b is not None]
+            if good:
+                batch, reason = [fact for b in good for fact in b], None
         if batch is None:                       # morceau sauté ; MAX_FAILURES de suite arrêtent
             failures += 1
             run += 1
             last_reason = reason
             if run >= MAX_FAILURES:
                 return {'facts': select(facts, budget_chars=budget_chars, max_facts=max_facts),
-                        'dropped': dropped, 'calls': calls, 'model': effective, 'failures': failures,
+                        'dropped': dropped, 'calls': counts['calls'], 'model': effective, 'failures': failures,
                         'status': 'failed', 'reason': reason}
             continue
         run = 0
@@ -287,6 +305,7 @@ def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS
                 continue
             seen.add(_norm(clean_statement))
             facts.append({'seq': seq, 'kind': kind, 'text': hc.redact(clean_statement)})
+    calls, hits = counts['calls'], counts['hits']
     kept = select(facts, budget_chars=budget_chars, max_facts=max_facts)
     notes = ['%d morceau(x) repris du cache' % hits] if hits else []
     if skipped:
@@ -295,7 +314,7 @@ def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS
         notes.append('%d morceau(x) sauté(s) : %s' % (failures, last_reason))
     if len(kept) < len(facts):
         notes.append('sélection %d/%d' % (len(kept), len(facts)))
-    if failures and failures == calls:          # aucun morceau abouti : échec nommé
+    if failures and failures == processed:      # aucun morceau abouti : échec nommé
         return {'facts': [], 'dropped': dropped, 'calls': calls, 'model': effective, 'failures': failures,
                 'status': 'failed', 'reason': last_reason}
     return {'facts': kept, 'dropped': dropped, 'calls': calls, 'model': effective, 'failures': failures,

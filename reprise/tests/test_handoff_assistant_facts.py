@@ -200,6 +200,37 @@ class CacheTest(unittest.TestCase):
             self.assertEqual(list(Path(tmp).iterdir()), [])
 
 
+class LoopGuardTest(unittest.TestCase):
+    """#335 (08/12) : boucle de répétition de l'AFM local coupée à 30 s, reprise en deux moitiés."""
+
+    def test_local_default_call_uses_short_timeout(self):
+        seen = {}
+
+        def fake_respond(instructions, text, schema_path=None, model=None, timeout=None):
+            seen['timeout'] = timeout
+            return json.dumps({'facts': []})
+        with mock.patch.object(af.terminal_relay, 'respond', fake_respond), mock.patch.object(af, 'CACHE_DIR', None):
+            af.extract([ev(1, 'assistant', 'Un.')], model='system')
+        self.assertEqual(seen['timeout'], af.LOCAL_CALL_TIMEOUT_S)
+
+    def test_failed_long_chunk_retried_in_halves(self):
+        text = ' '.join('Phrase numero %02d du compte rendu.' % i for i in range(20))
+        asked = []
+
+        def fake(instructions, morceau, schema_path=None, model=None):
+            asked.append(len(morceau))
+            if len(morceau) > len(text) * 0.7:
+                raise af.terminal_relay.RelayError('boucle')
+            first = morceau.split('. ')[0].rstrip('.') + '.'
+            return json.dumps({'facts': [{'kind': 'fait', 'statement': first, 'source': 'assistant', 'negated': False}]})
+        with mock.patch.object(af, 'CACHE_DIR', None):
+            report = af.extract([ev(5, 'assistant', text)], model='system', respond=fake)
+        self.assertEqual(report['status'], 'ok')
+        self.assertGreaterEqual(len(report['facts']), 2)
+        self.assertEqual(report.get('failures'), 0)
+        self.assertGreaterEqual(len(asked), 3)
+
+
 class GroupesTest(unittest.TestCase):
     """#335 (décision opérateur 08/12) : tours courts regroupés, citation vérifiée tour par tour."""
 
