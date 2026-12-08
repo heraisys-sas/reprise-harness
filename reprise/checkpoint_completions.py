@@ -266,6 +266,12 @@ def build_checkpoint(messages, max_chars, facts_mode='none', turn_rank='none'):
             print(json.dumps({'assistant_facts': {'count': len(facts), 'dropped': report['dropped'],
                                                   'calls': report['calls'], 'model': report['model']}},
                              ensure_ascii=False), file=sys.stderr, flush=True)
+        elif report['facts']:                    # arrêt après échecs répétés : faits partiels gardés
+            facts = report['facts']
+            note = '%d fait(s) partiel(s), extraction arrêtée : %s' % (len(facts), report['reason'])
+            print(json.dumps({'assistant_facts': {'status': 'partial', 'count': len(facts),
+                                                  'reason': report['reason']}}, ensure_ascii=False),
+                  file=sys.stderr, flush=True)
         else:
             note = 'faits indisponibles : %s' % report['reason']
             print(json.dumps({'assistant_facts': {'status': 'failed', 'reason': report['reason']}},

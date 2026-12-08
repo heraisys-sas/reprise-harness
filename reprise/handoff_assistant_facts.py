@@ -36,6 +36,7 @@ _PHRASE = re.compile(r'(?<=[.!?…])\s+|\n+')
 FACTS_BUDGET_CHARS = 9600       # 20 % de max_chars=48000 ; part à valider par le banc (#335, 08/12)
 PRIORITY = {'interdit': 0, 'decision': 1, 'correction': 2, 'incertain': 3,
             'question_ouverte': 4, 'consigne': 5, 'fait': 6}
+MAX_FAILURES = 3                # échecs consécutifs (délai, JSON invalide) qui arrêtent l'extraction
 SPREAD = 4                      # tranches de la plage, servies à tour de rôle (récente d'abord)
 KINDS = ('interdit', 'decision', 'consigne', 'correction', 'question_ouverte', 'incertain', 'fait')
 MODELS = ('none', 'system', 'pcc', 'auto')
@@ -172,17 +173,24 @@ def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS
     # le regroupement y fait chuter les citations exactes (mesure du 08/12, #335).
     pcc = effective == 'pcc'
     seen = set()
+    failures, run, last_reason = 0, 0, None
     for morceau, parts in groupes(texts, morceau_chars if pcc else local_chars, grouper=pcc):
         calls += 1
         try:
             raw = responder(INSTRUCTIONS, morceau, schema_path=SCHEMA, model=effective)
+            batch, reason = _parse_batch(raw)
         except terminal_relay.RelayError as exc:
-            return {'facts': facts, 'dropped': dropped, 'calls': calls, 'model': effective,
-                    'status': 'failed', 'reason': str(exc)}
-        batch, reason = _parse_batch(raw)
-        if batch is None:
-            return {'facts': facts, 'dropped': dropped, 'calls': calls, 'model': effective,
-                    'status': 'failed', 'reason': reason}
+            batch, reason = None, str(exc)
+        if batch is None:                       # morceau sauté ; MAX_FAILURES de suite arrêtent
+            failures += 1
+            run += 1
+            last_reason = reason
+            if run >= MAX_FAILURES:
+                return {'facts': select(facts, budget_chars=budget_chars, max_facts=max_facts),
+                        'dropped': dropped, 'calls': calls, 'model': effective, 'failures': failures,
+                        'status': 'failed', 'reason': reason}
+            continue
+        run = 0
         for fact in batch:
             statement, kind = fact.get('statement'), fact.get('kind')
             if kind not in KINDS or fact.get('source') != 'assistant' \
@@ -199,8 +207,16 @@ def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS
             seen.add(_norm(clean_statement))
             facts.append({'seq': seq, 'kind': kind, 'text': hc.redact(clean_statement)})
     kept = select(facts, budget_chars=budget_chars, max_facts=max_facts)
-    return {'facts': kept, 'dropped': dropped, 'calls': calls, 'model': effective, 'status': 'ok',
-            'reason': 'sélection %d/%d' % (len(kept), len(facts)) if len(kept) < len(facts) else None}
+    notes = []
+    if failures:
+        notes.append('%d morceau(x) sauté(s) : %s' % (failures, last_reason))
+    if len(kept) < len(facts):
+        notes.append('sélection %d/%d' % (len(kept), len(facts)))
+    if failures and failures == calls:          # aucun morceau abouti : échec nommé
+        return {'facts': [], 'dropped': dropped, 'calls': calls, 'model': effective, 'failures': failures,
+                'status': 'failed', 'reason': last_reason}
+    return {'facts': kept, 'dropped': dropped, 'calls': calls, 'model': effective, 'failures': failures,
+            'status': 'ok', 'reason': ' ; '.join(notes) or None}
 
 
 def select(facts, budget_chars=FACTS_BUDGET_CHARS, max_facts=None):

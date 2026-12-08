@@ -227,6 +227,19 @@ class GroupesTest(unittest.TestCase):
         self.assertEqual([f['seq'] for f in kept], sorted(f['seq'] for f in kept))
         self.assertEqual(len(af.select(facts, budget_chars=None)), 41)
 
+    def test_one_failed_chunk_skipped_three_in_a_row_stop(self):
+        answers = iter(['pas du JSON', json.dumps({'facts': [{'kind': 'fait', 'statement': 'Deux.', 'source': 'assistant', 'negated': False}]})]
+                       + ['x'] * 10)
+
+        def fake(instructions, morceau, schema_path=None, model=None):
+            return next(answers)
+        events = [ev(i, 'assistant', ['Un.', 'Deux.', 'Trois.', 'Quatre.', 'Cinq.', 'Six.'][i]) for i in range(6)]
+        report = af.extract(events, model='system', respond=fake)
+        self.assertEqual([f['text'] for f in report['facts']], ['Deux.'])
+        self.assertEqual(report['status'], 'failed')
+        self.assertEqual(report['calls'], 5)
+        self.assertEqual(report['failures'], 4)
+
     def test_groups_respect_limit_and_split_long_turn(self):
         texts = [(1, 'a' * 40), (2, 'b' * 40), (3, 'c' * 130)]
         groups = af.groupes(texts, limit=100)
