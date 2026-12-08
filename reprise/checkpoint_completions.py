@@ -60,6 +60,7 @@ import socket
 import socketserver
 import stat
 import sys
+import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -81,6 +82,8 @@ DEFAULT_MAX_CHARS = 48000          # policy compaction maxTokens=16384 : au-del�
 PASTE_MAX_CHARS = 200000           # collés en ligne ; au-delà, squelette (pas de magasin)
 MAX_BODY_BYTES = 64 << 20
 SSE_CHUNK_CHARS = 800
+KEEPALIVE_S = 20                   # DSH coupe un flux muet 300 s (« stream idle timeout ») :
+                                   # delta vide pendant la construction (#335, 08/12)
 TOKEN_ENV = 'REPRISE_CHECKPOINT_TOKEN'
 DEFAULT_RUN_ROOT = '~/.reprise/run'
 TRIGGER_MARKER = 'acting as a compaction engine'
@@ -371,14 +374,17 @@ class Handler(BaseHTTPRequestHandler):
         if (not isinstance(messages, list) or not messages
                 or not all(isinstance(m, dict) for m in messages)):
             return self._error(400, 'invalid_request_error', 'messages : liste non vide requise')
+        self._request = request
+
+        def build():
+            return build_checkpoint(messages, self.server.max_chars, self.server.facts_mode,
+                                    turn_rank=self.server.turn_rank)
+        if request.get('stream') is True:
+            return self._stream_response(build=build)
         try:
-            content = build_checkpoint(messages, self.server.max_chars, self.server.facts_mode,
-                                       turn_rank=self.server.turn_rank)
+            content = build()
         except ValueError as exc:
             return self._error(400, 'invalid_request_error', str(exc))
-        self._request = request
-        if request.get('stream') is True:
-            return self._stream_response(content)
         self._json_response(content)
 
     # -- réponses ---------------------------------------------------------
@@ -401,7 +407,9 @@ class Handler(BaseHTTPRequestHandler):
             'usage': self._usage(self._request, content),
         })
 
-    def _stream_response(self, content):
+    def _stream_response(self, content=None, build=None):
+        """En-têtes et premier chunk envoyés tout de suite ; pendant build(), un delta vide toutes
+        les KEEPALIVE_S secondes garde le flux vivant (DSH : idle timeout 300 s)."""
         request = self._request
         cid = 'chatcmpl-' + uuid.uuid4().hex
         created = int(time.time())
@@ -418,13 +426,6 @@ class Handler(BaseHTTPRequestHandler):
                 item['usage'] = usage
             return 'data: %s\n\n' % json.dumps(item)
 
-        pieces = [content[i:i + SSE_CHUNK_CHARS] for i in range(0, len(content), SSE_CHUNK_CHARS)]
-        out = [chunk({'role': 'assistant', 'content': ''})]
-        for piece in pieces or ['']:
-            out.append(chunk({'content': piece}))
-        out.append(chunk({}, finish='stop'))    # finish_reason OBLIGATOIRE sur le chunk final
-        out.append(chunk(usage=self._usage(request, content)))
-        out.append('data: [DONE]\n\n')
         try:
             self.send_response(200)
             self.send_header('Content-Type', 'text/event-stream; charset=utf-8')
@@ -432,6 +433,41 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Connection', 'close')
             self.end_headers()
             self.close_connection = True
+            self.wfile.write(chunk({'role': 'assistant', 'content': ''}).encode('utf-8'))
+            self.wfile.flush()
+            if build is not None:
+                box = {}
+
+                def run():
+                    try:
+                        box['content'] = build()
+                    except Exception as exc:        # noqa: BLE001 — rendu en événement d'erreur
+                        box['error'] = exc
+                worker = threading.Thread(target=run, daemon=True)
+                worker.start()
+                while True:
+                    worker.join(KEEPALIVE_S)
+                    if not worker.is_alive():
+                        break
+                    self.wfile.write(chunk({'content': ''}).encode('utf-8'))
+                    self.wfile.flush()
+                if 'error' in box:
+                    error = {'error': {'message': str(box['error']), 'type': 'invalid_request_error'}}
+                    self.wfile.write(('data: %s\n\ndata: [DONE]\n\n' % json.dumps(error)).encode('utf-8'))
+                    self.wfile.flush()
+                    return
+                content = box['content']
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
+            return
+        pieces = [content[i:i + SSE_CHUNK_CHARS] for i in range(0, len(content), SSE_CHUNK_CHARS)]
+        out = []
+        for piece in pieces or ['']:
+            out.append(chunk({'content': piece}))
+        out.append(chunk({}, finish='stop'))    # finish_reason OBLIGATOIRE sur le chunk final
+        out.append(chunk(usage=self._usage(request, content)))
+        out.append('data: [DONE]\n\n')
+        try:
             self.wfile.write(''.join(out).encode('utf-8'))
             self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError):
