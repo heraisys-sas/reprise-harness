@@ -197,7 +197,7 @@ class GroupesTest(unittest.TestCase):
             seen.append(morceau)
             return json.dumps({'facts': []})
         af.extract([ev(3, 'assistant', 'Un.'), ev(7, 'assistant', 'Deux.')], model='system', respond=fake)
-        self.assertEqual(seen, ['Un.', 'Deux.'])
+        self.assertEqual(sorted(seen), ['Deux.', 'Un.'])
 
     def test_phrases_never_cut_and_overlap(self):
         text = ' '.join('Phrase %d termine ici.' % i for i in range(30))
@@ -228,17 +228,30 @@ class GroupesTest(unittest.TestCase):
         self.assertEqual(len(af.select(facts, budget_chars=None)), 41)
 
     def test_one_failed_chunk_skipped_three_in_a_row_stop(self):
-        answers = iter(['pas du JSON', json.dumps({'facts': [{'kind': 'fait', 'statement': 'Deux.', 'source': 'assistant', 'negated': False}]})]
-                       + ['x'] * 10)
+        good = json.dumps({'facts': [{'kind': 'fait', 'statement': 'Deux.', 'source': 'assistant', 'negated': False}]})
 
         def fake(instructions, morceau, schema_path=None, model=None):
-            return next(answers)
+            return good if morceau == 'Deux.' else 'pas du JSON'    # ordre de lecture : 5, 3, 1, 4, 2, 0
         events = [ev(i, 'assistant', ['Un.', 'Deux.', 'Trois.', 'Quatre.', 'Cinq.', 'Six.'][i]) for i in range(6)]
         report = af.extract(events, model='system', respond=fake)
         self.assertEqual([f['text'] for f in report['facts']], ['Deux.'])
         self.assertEqual(report['status'], 'failed')
-        self.assertEqual(report['calls'], 5)
-        self.assertEqual(report['failures'], 4)
+        self.assertEqual(report['calls'], 6)
+        self.assertEqual(report['failures'], 5)
+
+    def test_spread_order_covers_range_recent_first(self):
+        order = af.spread_order(10)
+        self.assertEqual(sorted(order), list(range(10)))
+        self.assertEqual(order[0], 9)
+        self.assertEqual({i // 3 for i in order[:4]}, {0, 1, 2, 3})
+
+    def test_local_time_budget_stops_and_reports(self):
+        clock = iter(range(0, 1000, 100))
+        with mock.patch.object(af, '_now', lambda: next(clock)):
+            report = af.extract([ev(i, 'assistant', 'Phrase %d.' % i) for i in range(8)], model='system',
+                                respond=lambda *a, **k: json.dumps({'facts': []}), time_s=250)
+        self.assertEqual(report['calls'], 2)
+        self.assertIn('non lu', report['reason'])
 
     def test_groups_respect_limit_and_split_long_turn(self):
         texts = [(1, 'a' * 40), (2, 'b' * 40), (3, 'c' * 130)]

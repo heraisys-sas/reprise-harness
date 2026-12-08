@@ -25,6 +25,7 @@ absent. Aucun repli implicite entre modèles : 'auto' le fait une fois, avant l'
 import json
 from pathlib import Path
 import re
+import time
 
 import handoff_checkpoint as hc
 import terminal_relay
@@ -36,6 +37,7 @@ _PHRASE = re.compile(r'(?<=[.!?…])\s+|\n+')
 FACTS_BUDGET_CHARS = 9600       # 20 % de max_chars=48000 ; part à valider par le banc (#335, 08/12)
 PRIORITY = {'interdit': 0, 'decision': 1, 'correction': 2, 'incertain': 3,
             'question_ouverte': 4, 'consigne': 5, 'fait': 6}
+LOCAL_TIME_S = 240              # AFM local : temps maximal d'extraction (décision opérateur 08/12, #335)
 MAX_FAILURES = 3                # échecs consécutifs (délai, JSON invalide) qui arrêtent l'extraction
 SPREAD = 4                      # tranches de la plage, servies à tour de rôle (récente d'abord)
 KINDS = ('interdit', 'decision', 'consigne', 'correction', 'question_ouverte', 'incertain', 'fait')
@@ -74,6 +76,21 @@ def morceaux(text, limit=MORCEAU_CHARS):
         if piece:
             out.append(piece)
         pos = cut
+    return out
+
+
+_now = time.monotonic
+
+
+def spread_order(n, spread=SPREAD):
+    """Ordre de lecture de n morceaux : SPREAD tranches servies à tour de rôle, chacune de sa fin
+    vers son début, la plus récente d'abord — un arrêt au temps maximal laisse une couverture
+    répartie sur toute la plage au lieu de son seul début."""
+    size = -(-n // spread) if n else 0
+    tranches = [list(range(min(n, (k + 1) * size) - 1, k * size - 1, -1)) for k in range(spread)][::-1]
+    out = []
+    for step in range(size):
+        out.extend(t[step] for t in tranches if step < len(t))
     return out
 
 
@@ -148,7 +165,7 @@ def _parse_batch(raw):
 
 
 def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS, max_facts=None,
-            local_chars=LOCAL_MORCEAU_CHARS, budget_chars=FACTS_BUDGET_CHARS):
+            local_chars=LOCAL_MORCEAU_CHARS, budget_chars=FACTS_BUDGET_CHARS, time_s=LOCAL_TIME_S):
     """Extraction depuis les tours assistant des événements neutres du checkpoint.
 
     model : 'system' (AFM local), 'pcc' (relais #334), 'auto' (pcc si le relais répond,
@@ -174,7 +191,15 @@ def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS
     pcc = effective == 'pcc'
     seen = set()
     failures, run, last_reason = 0, 0, None
-    for morceau, parts in groupes(texts, morceau_chars if pcc else local_chars, grouper=pcc):
+    jobs = groupes(texts, morceau_chars if pcc else local_chars, grouper=pcc)
+    if not pcc:                                   # temps borné : toute la plage, la plus récente d'abord
+        jobs = [jobs[i] for i in spread_order(len(jobs))]
+    started = _now()
+    skipped = 0
+    for index, (morceau, parts) in enumerate(jobs):
+        if not pcc and time_s is not None and _now() - started >= time_s:
+            skipped = len(jobs) - index
+            break
         calls += 1
         try:
             raw = responder(INSTRUCTIONS, morceau, schema_path=SCHEMA, model=effective)
@@ -208,6 +233,8 @@ def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS
             facts.append({'seq': seq, 'kind': kind, 'text': hc.redact(clean_statement)})
     kept = select(facts, budget_chars=budget_chars, max_facts=max_facts)
     notes = []
+    if skipped:
+        notes.append('%d morceau(x) non lu(s) : temps maximal de %d s' % (skipped, time_s))
     if failures:
         notes.append('%d morceau(x) sauté(s) : %s' % (failures, last_reason))
     if len(kept) < len(facts):
