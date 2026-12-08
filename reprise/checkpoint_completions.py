@@ -82,6 +82,7 @@ DEFAULT_MAX_CHARS = 48000          # policy compaction maxTokens=16384 : au-del�
 PASTE_MAX_CHARS = 200000           # collés en ligne ; au-delà, squelette (pas de magasin)
 MAX_BODY_BYTES = 64 << 20
 SSE_CHUNK_CHARS = 800
+FACTS_MIN_SHARE = 0.2              # plancher des faits si le contenu protégé remplit déjà le budget
 KEEPALIVE_S = 20                   # DSH coupe un flux muet 300 s (« stream idle timeout ») :
                                    # delta vide pendant la construction (#335, 08/12)
 TOKEN_ENV = 'REPRISE_CHECKPOINT_TOKEN'
@@ -259,7 +260,7 @@ def build_checkpoint(messages, max_chars, facts_mode='none', turn_rank='none'):
     events = messages_to_events(messages)
     facts, note = [], None
     if facts_mode != 'none':
-        report = facts_module.extract(events, model=facts_mode)
+        report = facts_module.extract(events, model=facts_mode, budget_chars=None)   # tout, choisi plus bas
         if report['status'] == 'ok':
             facts = report['facts']
             note = ('%d fait(s) extrait(s), %d énoncé(s) écarté(s), %d appel(s) via %s'
@@ -282,6 +283,17 @@ def build_checkpoint(messages, max_chars, facts_mode='none', turn_rank='none'):
     if turn_rank not in ('none', 'system'):
         raise ValueError('turn_rank : none ou system')
     ranker = turn_rank_module.Ranker() if turn_rank == 'system' else None
+    if facts:                                   # budget des faits = place restante (décision opérateur 08/12, #335)
+        base = hc.build_detailed(events, source=PROVENANCE, max_chars=max_chars,
+                                 paste_max_chars=PASTE_MAX_CHARS, facts_note=note,
+                                 turn_priority=ranker)['checkpoint']
+        room = max(max_chars - len(base), int(max_chars * FACTS_MIN_SHARE))
+        kept = facts_module.select(facts, budget_chars=room)
+        if len(kept) < len(facts):
+            note = '%s ; %d/%d gardé(s) dans %d caractères restants' % (note, len(kept), len(facts), room)
+        print(json.dumps({'assistant_facts': {'room': room, 'kept': len(kept), 'extracted': len(facts)}},
+                         ensure_ascii=False), file=sys.stderr, flush=True)
+        facts = kept
     result = hc.build_detailed(events, source=PROVENANCE, max_chars=max_chars,
                                paste_max_chars=PASTE_MAX_CHARS,
                                assistant_facts=facts_module.to_lines(facts) if facts else (),

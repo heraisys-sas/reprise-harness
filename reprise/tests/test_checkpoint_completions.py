@@ -398,6 +398,27 @@ class ResolutionTest(unittest.TestCase):
 
 
 
+class FactsRoomTest(unittest.TestCase):
+    """#335 (décision opérateur 08/12) : faits gardés dans la place restante du budget."""
+
+    def run_build(self, max_chars, n=200):
+        facts = [{'seq': 2, 'kind': 'fait', 'text': 'Fait numéro %03d vérifié par le banc.' % i} for i in range(n)]
+        report = {'facts': facts, 'dropped': 0, 'calls': 1, 'model': 'system', 'status': 'ok', 'reason': None}
+        msgs = [{'role': 'user', 'content': 'go'}, {'role': 'assistant', 'content': 'ok'}]
+        with mock.patch.object(cc.facts_module, 'extract', return_value=report):
+            return cc.build_checkpoint(msgs, max_chars, facts_mode='system')
+
+    def test_all_facts_when_room(self):
+        out = self.run_build(48000)
+        self.assertEqual(out.count('Fait numéro'), 200)
+
+    def test_selection_when_tight(self):
+        out = self.run_build(6000)
+        kept = out.count('Fait numéro')
+        self.assertTrue(0 < kept < 200, kept)
+        self.assertIn('gardé(s) dans', out)
+
+
 class KeepaliveStreamTest(unittest.TestCase):
     """#335 (08/12) : DSH coupe un flux muet 300 s ; deltas vides pendant la construction."""
 
