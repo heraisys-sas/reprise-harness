@@ -885,18 +885,22 @@ def _registry_removal_order(state):
 def _turn_order(turns, turn_priority, lexical_important=False):
     """Ordre de réduction (#385) : tours non importants ou inconnus d'abord, puis importants,
     chacun du plus ancien au plus récent. turn_priority n'est appelé que pour les tours
-    candidats (non protégés, non réduits, should_classify vrai), au plus une fois chacun."""
+    candidats (non protégés, non réduits, should_classify vrai), au plus une fois chacun ;
+    en parallèle si turn_priority expose rank_many (liste -> verdicts dans le même ordre)."""
     if turn_priority is None:
         return list(turns)
-    important = set()
+    important, ask = set(), []
     for t in turns:
         if t.get('protected') or t.get('reduced') or not handoff_turn_rank.should_classify(t['text']):
             continue
         if lexical_important and is_protected(t['text']):
             important.add(id(t))      # motif lexical : important sans appel au modèle (#385)
             continue
-        if turn_priority(t['text']) is True:
-            important.add(id(t))
+        ask.append(t)
+    rank_many = getattr(turn_priority, 'rank_many', None)
+    texts = [t['text'] for t in ask]
+    verdicts = rank_many(texts) if rank_many else [turn_priority(x) for x in texts]
+    important.update(id(t) for t, v in zip(ask, verdicts) if v is True)
     return [t for t in turns if id(t) not in important] + [t for t in turns if id(t) in important]
 
 

@@ -11,8 +11,13 @@ Règles (décision opérateur 07/12, #385) :
   réduction (non protégés, non réduits, should_classify vrai) — la bibliothèque filtre ;
 - modèle 'system' (AFM local) seulement : PCC reste réservé aux faits côté assistant ;
 - cache en mémoire par sha256 du texte (LRU borné, partagé entre requêtes du processus) ;
-- plafond d'appels et de durée par requête ; au premier échec (exception, JSON invalide),
-  plus aucun appel pour la requête : le tour est « inconnu » (None) et l'ordre actuel tient.
+- plafond d'appels et de durée par requête ; chaque appel ne reçoit que le temps restant ;
+- un échec (exception, JSON invalide) laisse ce tour « inconnu » (None) et le classement continue
+  sur les tours suivants ; les tours déjà classés le restent ; plus aucun appel après
+  MAX_FAILURES échecs consécutifs (décision opérateur 08/12, #385) ;
+- au plus PARALLEL appels simultanés pour tout le processus (sémaphore partagé entre requêtes),
+  un seul calcul par texte en cours (les autres l'attendent) : mesure du 08/12, réponses
+  identiques à 1, 2 et 4 appels simultanés, gain nul au-delà de 2 (décision opérateur 08/12, #385).
 
 Stdlib seulement ; terminal_relay n'est importé qu'au premier appel réel (la bibliothèque
 pure handoff_checkpoint importe ce module pour should_classify).
@@ -22,6 +27,7 @@ import hashlib
 import json
 from pathlib import Path
 import threading
+from concurrent.futures import ThreadPoolExecutor
 import time
 
 SCHEMA = str(Path(__file__).resolve().parent / 'turn-class.schema.json')
@@ -34,9 +40,14 @@ SEG_CHARS = 1200
 MIN_CHARS = 15
 CACHE_MAX = 2048
 MODELS = ('system',)
+PARALLEL = 2                    # appels AFM simultanés, tout le processus
+MAX_FAILURES = 3                # échecs consécutifs avant arrêt du classement de la requête
+MIN_CALL_S = 1.0                # en deçà, pas de nouvel appel
 
 _CACHE = OrderedDict()                              # sha256(texte) -> bool (important)
 _LOCK = threading.Lock()
+_SLOTS = threading.BoundedSemaphore(PARALLEL)
+_INFLIGHT = {}                  # clé -> threading.Event, calcul en cours
 
 
 def should_classify(text):
@@ -86,8 +97,9 @@ def parse_answer(raw):
 class Ranker:
     """turn_priority pour handoff_checkpoint : text -> True (important), False, ou None (inconnu).
 
-    Une instance par requête de compaction ; le cache est partagé au niveau du module.
-    N'élève jamais d'exception à l'appelant."""
+    Une instance par requête de compaction ; le cache, les créneaux d'appel et les calculs en
+    cours sont partagés au niveau du module. rank_many classe une liste en parallèle (au plus
+    PARALLEL). N'élève jamais d'exception à l'appelant."""
 
     def __init__(self, respond=None, model='system', max_calls=40, deadline_s=60, call_timeout=20):
         if model not in MODELS:
@@ -98,56 +110,115 @@ class Ranker:
         self.reason = None
         self.disabled = False
         self._started = None
+        self._fail_run = 0
+        self._mu = threading.Lock()
 
     def counters(self):
-        return {'calls': self.calls, 'hits': self.hits, 'classified': self.classified,
-                'important': self.important, 'failures': self.failures, 'reason': self.reason}
+        with self._mu:
+            return {'calls': self.calls, 'hits': self.hits, 'classified': self.classified,
+                    'important': self.important, 'failures': self.failures, 'reason': self.reason}
 
-    def _count(self, value):
-        self.classified += 1
-        self.important += value is True
+    def _count(self, value, hit=False):
+        with self._mu:
+            self.hits += hit
+            self.classified += 1
+            self.important += value is True
         return value
 
-    def _stop(self, reason):
+    def _stop(self, reason):                     # appelé sous self._mu
         self.disabled = True
         if self.reason is None:
             self.reason = reason
+
+    def _remaining(self):
+        return self.deadline_s - (time.monotonic() - self._started)
+
+    def _admit(self):
+        """Réserve un appel : temps restant (s) ou None si la requête est épuisée."""
+        with self._mu:
+            if self.disabled:
+                return None
+            if self._started is None:
+                self._started = time.monotonic()
+            if self.calls >= self.max_calls:
+                self._stop('max_calls')
+                return None
+            remaining = self._remaining()
+            if remaining < MIN_CALL_S:
+                self._stop('deadline')
+                return None
+            self.calls += 1
+            return remaining
+
+    def _failed(self, reason):
+        with self._mu:
+            self.failures += 1
+            self._fail_run += 1
+            if self._fail_run >= MAX_FAILURES:
+                self._stop(reason)
 
     def __call__(self, text):
         if not should_classify(text):
             return None
         key = _key(text)
-        cached = _cache_get(key)
+        with _LOCK:
+            cached = _CACHE.get(key)
+            event = None if cached is not None else _INFLIGHT.get(key)
+            owner = cached is None and event is None
+            if owner:
+                event = _INFLIGHT[key] = threading.Event()
         if cached is not None:
-            self.hits += 1
-            return self._count(cached)
-        if self.disabled:
-            return None
-        now = time.monotonic()
-        if self._started is None:
-            self._started = now
-        if self.calls >= self.max_calls:
-            self._stop('max_calls')
-            return None
-        if now - self._started >= self.deadline_s:
-            self._stop('deadline')
-            return None
-        self.calls += 1
+            _cache_get(key)                      # rafraîchit l'ordre LRU
+            return self._count(cached, hit=True)
+        if not owner:                            # même texte en cours ailleurs : l'attendre
+            with self._mu:
+                if self._started is None:
+                    self._started = time.monotonic()
+                wait = max(0.0, self._remaining())
+            event.wait(wait)
+            cached = _cache_get(key)
+            return None if cached is None else self._count(cached, hit=True)
         try:
+            return self._classify(key, text)
+        finally:
+            with _LOCK:
+                _INFLIGHT.pop(key, None)
+            event.set()
+
+    def _classify(self, key, text):
+        remaining = self._admit()
+        if remaining is None:
+            return None
+        if not _SLOTS.acquire(timeout=remaining):
+            with self._mu:
+                self._stop('deadline')
+            return None
+        try:
+            timeout = min(self.call_timeout, max(MIN_CALL_S, self._remaining()))
             responder = self.respond
             if responder is None:
                 import terminal_relay           # paresseux : sous-processus fm, jamais au chargement
                 responder = terminal_relay.respond
             raw = responder(CLASSIFY_I, text[:SEG_CHARS], schema_path=SCHEMA, model=self.model,
-                            timeout=self.call_timeout)
-        except Exception as exc:                # noqa: BLE001 — le classement ne casse jamais la compaction
-            self.failures += 1
-            self._stop('échec : %s' % type(exc).__name__)   # jamais le message : il peut citer le tour
+                            timeout=timeout)
+        except Exception as exc:  # noqa: BLE001 — le classement ne casse jamais la compaction
+            self._failed('échec : %s' % type(exc).__name__)     # jamais le message : il peut citer le tour
             return None
+        finally:
+            _SLOTS.release()
         value = parse_answer(raw)
         if value is None:
-            self.failures += 1
-            self._stop('json invalide')
+            self._failed('json invalide')
             return None
+        with self._mu:
+            self._fail_run = 0
         _cache_put(key, value)
         return self._count(value)
+
+    def rank_many(self, texts):
+        """Classe texts (liste) en parallèle ; renvoie les verdicts dans le même ordre."""
+        texts = list(texts)
+        if len(texts) < 2:
+            return [self(t) for t in texts]
+        with ThreadPoolExecutor(max_workers=PARALLEL) as pool:
+            return list(pool.map(self, texts))

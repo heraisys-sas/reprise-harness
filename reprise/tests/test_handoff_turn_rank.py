@@ -146,24 +146,74 @@ class RankerTest(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual((r.classified, r.important), (1, 0))
 
-    def test_disabled_after_first_failure(self):
+    def test_failure_leaves_turn_unknown_and_ranking_continues(self):
         respond, calls = self.responder([RuntimeError('fm absent ' + ORDINARY), YES])
         r = tr.Ranker(respond=respond)
         self.assertIsNone(r(ORDINARY))
-        self.assertIsNone(r(IMPORTANT))
-        self.assertEqual(len(calls), 1)
-        self.assertEqual((r.failures, r.disabled), (1, True))
+        self.assertIs(r(IMPORTANT), True)                                  # complété par l'AFM local
+        self.assertEqual(len(calls), 2)
+        self.assertEqual((r.failures, r.disabled, r.reason), (1, False, None))
+
+    def test_disabled_after_consecutive_failures(self):
+        boom = RuntimeError('fm absent ' + ORDINARY)
+        respond, calls = self.responder([boom, YES, boom, boom, boom, YES])
+        r = tr.Ranker(respond=respond)
+        texts = ['texte numéro %d assez long' % i for i in range(6)]
+        self.assertEqual([r(t) for t in texts], [None, True, None, None, None, None])
+        self.assertEqual(len(calls), 5)                                    # un succès remet le compte à zéro
+        self.assertEqual((r.failures, r.disabled), (4, True))
+        self.assertEqual(r.reason, 'échec : RuntimeError')
         self.assertNotIn('mot1', r.reason)                                 # jamais le tour dans la cause
 
-    def test_invalid_json_disables(self):
+    def test_invalid_json_counts_as_failure(self):
         for bad in ('pas du json', '[]', json.dumps({'interdit': 'oui'}), None):
             tr.clear_cache()
-            respond, calls = self.responder([bad, YES])
+            respond, calls = self.responder([bad, bad, bad, YES])
             r = tr.Ranker(respond=respond)
-            self.assertIsNone(r(ORDINARY))
-            self.assertIsNone(r(IMPORTANT))
-            self.assertEqual(len(calls), 1)
+            self.assertEqual([r('texte numéro %d assez long' % i) for i in range(4)],
+                             [None, None, None, None])
+            self.assertEqual(len(calls), 3)
             self.assertEqual(r.reason, 'json invalide')
+
+    def test_partial_ranking_kept_after_failure(self):
+        respond, _calls = self.responder([YES, RuntimeError('x'), RuntimeError('x'), RuntimeError('x')])
+        r = tr.Ranker(respond=respond)
+        evs = events(IMPORTANT, *['Tour ordinaire %d : %s' % (i, BODY) for i in range(3)])
+        budget = len(hc.build(evs, source='s')) - 300
+        states = turn_states(hc.build(evs, source='s', max_chars=budget, turn_priority=r))
+        self.assertFalse(states[1])                                        # classé important avant l'échec
+        self.assertEqual(r.failures, 3)
+
+    def test_call_timeout_capped_by_remaining_deadline(self):
+        respond, calls = self.responder([])
+        r = tr.Ranker(respond=respond, deadline_s=60, call_timeout=20)
+        with mock.patch.object(tr.time, 'monotonic', return_value=100.0):
+            r(ORDINARY)
+        with mock.patch.object(tr.time, 'monotonic', return_value=152.0):
+            r(IMPORTANT)
+        with mock.patch.object(tr.time, 'monotonic', return_value=159.5):
+            self.assertIsNone(r('texte numéro 9 assez long'))
+        self.assertEqual([c['timeout'] for c in calls], [20, 8.0])
+        self.assertEqual(r.reason, 'deadline')
+
+    def test_parallel_calls_bounded_and_single_flight(self):
+        import threading, time as _t
+        active, peak, seen, mu = [0], [0], [], threading.Lock()
+        def respond(instructions, text, schema_path=None, model=None, timeout=None):
+            with mu:
+                active[0] += 1; peak[0] = max(peak[0], active[0]); seen.append(text)
+            _t.sleep(0.05)
+            with mu:
+                active[0] -= 1
+            return YES
+        texts = ['texte parallèle %d assez long' % i for i in range(6)] + ['texte parallèle 0 assez long'] * 3
+        rankers = [tr.Ranker(respond=respond) for _ in range(3)]
+        threads = [threading.Thread(target=rk.rank_many, args=(texts,)) for rk in rankers]
+        for th in threads: th.start()
+        for th in threads: th.join()
+        self.assertLessEqual(peak[0], tr.PARALLEL)
+        self.assertEqual(len(seen), 6)                                     # un seul calcul par texte
+        self.assertEqual(rankers[0].rank_many(texts), [True] * len(texts))
 
     def test_max_calls(self):
         respond, calls = self.responder([])
@@ -176,8 +226,9 @@ class RankerTest(unittest.TestCase):
     def test_deadline(self):
         respond, calls = self.responder([])
         r = tr.Ranker(respond=respond, deadline_s=10)
-        with mock.patch.object(tr.time, 'monotonic', side_effect=[100.0, 111.0]):
+        with mock.patch.object(tr.time, 'monotonic', return_value=100.0):
             self.assertIs(r(ORDINARY), True)
+        with mock.patch.object(tr.time, 'monotonic', return_value=111.0):
             self.assertIsNone(r(IMPORTANT))
         self.assertEqual((len(calls), r.reason), (1, 'deadline'))
 
