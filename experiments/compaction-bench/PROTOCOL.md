@@ -12,7 +12,9 @@ La v3 reprend cet arbitrage et y ajoute les faits établis depuis (#385, 08/12).
 ## 1. Statut et question
 
 - Le banc est une **étude pilote pré-enregistrée**, jamais un comparatif concluant : avec 5 à 8 sessions, la puissance statistique ne permet pas de conclusion confirmatoire — arbitrage coordinateur 04/12, #352 (choix d'agent, à valider).
-- **Contraste primaire, unique** : `reprise-checkpoint` (B3) contre un résumé LLM libre (B1), à budget égal de tokens d'entrée. Il est jugé sur la réussite de la tâche. Toutes les autres comparaisons sont exploratoires, avec une correction de Holm sur les secondaires — arbitrage coordinateur 04/12, #352 (choix d'agent, à valider).
+- **Contraste primaire, unique** : la compaction native de DSH, avec asi1 comme résumeur (B1), contre `reprise-checkpoint` (B3). Il est jugé sur la réussite de la tâche (décision opérateur 08/12, #352). Toutes les autres comparaisons sont exploratoires, avec une correction de Holm sur les secondaires — arbitrage coordinateur 04/12, #352 (choix d'agent, à valider).
+- **Testeur** : DSH, avec asi1 comme orchestrateur (route `asi-cloud/asi1`). Il reçoit le contexte compacté et exécute la tâche (décision opérateur 08/12, #352).
+- **Seule différence entre B1 et B3** : le `summarizationProvider` de la politique de compaction du profil DSH (asi1 pour B1, `reprise-checkpoint` pour B3). Seuils, route du testeur et version de DSH sont identiques (choix d'agent, à valider).
 - Déclaration d'intérêt : le système testé est développé dans ce dépôt, par les mêmes agents qui exécutent le banc — arbitrage coordinateur 04/12, #352 (choix d'agent, à valider).
 
 ## 2. Gel (pré-enregistrement)
@@ -49,12 +51,16 @@ Le gel attend que cette configuration soit arrêtée par l'opérateur (choix d'a
 
 ### Jeu de développement
 
-Le banc #328 (5 sessions, 84 questions et 15 questions tenues à part) servait au réglage et à la non-régression (93 % de rappel pour PCC). **Ses données (corpus, questions, annotations) sont introuvables au 08/12** : elles étaient tenues hors dépôt et ne figurent nulle part sur le poste. Le critère « non-régression : 93 % PCC rejoué » est donc **suspendu**. Deux options sont soumises à l'opérateur (choix d'agent, à valider) :
+Le banc #328 sert au réglage et à la non-régression (93 % de rappel pour PCC). Il compte 5 sessions, 84 questions, et 15 questions tenues à part.
 
-1. l'opérateur retrouve le corpus #328, et la non-régression est rejouée telle quelle ;
-2. un nouveau jeu de développement est constitué à partir d'autres sessions récentes, **strictement disjoint** du jeu de test. La non-régression se mesure alors sur ce jeu, sans comparaison chiffrée directe avec les 93 % de #328.
+**Reconstitué le 08/12.** Les données du spike avaient disparu avec le dossier temporaire de la session qui l'avait mené. Elles ont été reconstituées, hors dépôt, dans `workspaces/claude/evidence/corpus-328/` (dossier ignoré par Git) :
+- **questions et jeu tenu à part** : 84 et 15 questions, recopiées telles quelles depuis le journal de cette session ;
+- **sessions** : les 5 sessions DSH d'origine, relues en lecture seule dans `~/.dsh/sessions`. Chacune a le même nombre de compactions qu'au 30/11 ;
+- **unités** : reconstruites par `dsh_corpus`, elles sont identiques à l'original sur 5 sessions sur 5 (nombre d'unités et de caractères, comparés à la sortie du 30/11).
 
-Les scripts du spike restent utilisables pour l'une ou l'autre option (`experiments/metta-memory/run_eval.py`, `score_heldout.py`).
+Les caches d'extraction (AFM, PCC) sont perdus. Rejouer le bras PCC coûte donc environ 134 appels de quota.
+
+La non-régression est rejouable telle quelle. Ce jeu reste réservé au développement : il ne sert jamais à la comparaison finale (choix d'agent, à valider).
 
 ### Complément optionnel
 
@@ -65,7 +71,8 @@ Les jeux Compact-Bench, si leur licence et leur reproductibilité le permettent 
 | Bras | Description | Rôle |
 |---|---|---|
 | B0 | Historique complet, non compacté | référence, borne haute (inclus seulement s'il tient dans la fenêtre du modèle de tâche) |
-| B1 | Résumé LLM libre (prompt neutre hashé, modèle fixé) | **contraste primaire** |
+| B1 | Compaction native de DSH, résumeur asi1 (prompt natif de DSH, version de DSH consignée) | **contraste primaire** |
+| B1-libre | Résumé LLM libre (prompt neutre hashé, modèle fixé) | exploratoire |
 | B2 | Troncature (garde la fin) | exploratoire |
 | B3 | `reprise-checkpoint` (commit et options épinglés, §2) | **contraste primaire** |
 | B3-x | Variantes du lot 5 de #385 : PCC seul ; PCC et classement local des tours ; PCC et fenêtre verbatim récente ; micro-questions locales seules (secours) | exploratoire |
@@ -73,6 +80,11 @@ Les jeux Compact-Bench, si leur licence et leur reproductibilité le permettent 
 | B5 | Récupération documentaire (RAG) sur les mêmes sources | exploratoire, si spécifié |
 
 Règles des bras :
+- **Production de B1, à trancher** (choix d'agent, à valider). Deux voies :
+  - (a) **rejouer** : DSH recompacte chaque session au même point de coupure, avec deux profils qui ne diffèrent que par le résumeur. C'est propre, mais ça demande une relance contrôlée de DSH ;
+  - (b) **relire** : on réutilise les résumés natifs déjà présents dans les journaux. C'est réel et gratuit, mais le résumeur de l'époque (asi1 ou asi1-mini) et la version de DSH varient d'une session à l'autre, et il faut les consigner.
+
+  Recommandation : (a) pour le jeu de test ; (b) acceptable sur le jeu de développement, comme pour le natif mesuré au spike (37 % de rappel).
 - **Fiche de configuration par bras**, publiée au gel : versions exactes, prompts hashés, paramètres d'échantillonnage, outils, budgets d'entrée et de sortie, règles de reprise — arbitrage coordinateur 04/12, #352 (choix d'agent, à valider).
 - **Règles d'inclusion** des bras B0 et B4, définies avant l'essai :
   - B0 est exclu pour une session qui dépasse la fenêtre du modèle de tâche ;
@@ -169,9 +181,9 @@ La compaction latente (Cursor, entraînée par apprentissage par renforcement) n
 
 ## 11. Décisions attendues de l'opérateur avant le gel
 
-1. Jeu de développement : retrouver le corpus #328, ou en constituer un nouveau (§3).
+1. Jeu de développement : corpus #328 reconstitué (§3), à confirmer pour la non-régression.
 2. Configuration épinglée de B3, à l'issue des lots 2 à 4 de #385 (§2).
 3. Période de collecte et critères d'inclusion des sessions de test (§3).
-4. Modèle de tâche et modèle de B1 (§4).
+4. Testeur et B1 tranchés : DSH avec asi1 en orchestrateur ; B1 = compaction native de DSH avec asi1 (décision opérateur 08/12, #352). Reste à choisir comment produire B1 (§4).
 5. Validation de la dérogation « quota PCC » (§5).
 6. Nombre de sessions visé : 5 ou 8 (§3).
