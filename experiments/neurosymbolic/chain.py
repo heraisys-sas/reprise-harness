@@ -24,9 +24,11 @@ GOAL_INSTRUCTIONS = (
     "intent=request_plan si on demande un plan ; plan_status si on demande où en est une demande déjà faite "
     "ou de relire un reçu ; stop_follow si on demande d'arrêter le suivi ; summarize_note si on demande de lire, "
     "résumer ou relayer une note ; take_issue si on demande de prendre une issue. "
-    "follow=true seulement si la même phrase demande aussi l'état ou la vérification du reçu. "
-    "named_backend : seulement un harness ou modèle nommé comme destinataire (jamais le projet). "
-    "Le projet et le harness sont des noms distincts."
+    "follow=true uniquement si la phrase demande explicitement de vérifier, suivre ou relire l'état ou le reçu "
+    "après l'envoi ; false sinon ou en cas de doute. "
+    "named_backend : seulement un nom propre explicite d'un harness ou modèle (claude, codex, chatgpt, dsh, "
+    "ironclaw, mistral...), chaîne vide pour des termes génériques (« un harness », « le harness autorisé », "
+    "« le meilleur modèle », « un autre »). Le projet et le harness sont des noms distincts."
 )
 REFORMULATE_INSTRUCTIONS = (
     "Reformule en français, en deux phrases au plus, la réponse du coordinateur ci-dessous pour l'opérateur. "
@@ -85,9 +87,12 @@ class GoldGoals:
 def observe(messages):
     """Reconstitue le tour courant et la mémoire des tours précédents depuis les messages."""
     turns, calls = [], {}
+    checkpoint_text = None
     for m in messages:
         role = m.get('role')
-        if role == 'user':
+        if role == 'system' and '<reprise-checkpoint ' in (m.get('content') or ''):
+            checkpoint_text = m['content']
+        elif role == 'user':
             turns.append({'prompt': m['content'], 'results': []})
         elif role == 'assistant' and m.get('tool_calls'):
             for c in m['tool_calls']:
@@ -96,7 +101,7 @@ def observe(messages):
             turns[-1]['results'].append((calls.get(m.get('tool_call_id')), json.loads(m['content'])))
     cur = turns[-1]
     obs = {'prompt': cur['prompt'], 'routes': None, 'request': None, 'status': None, 'note': None,
-           'prior_keys': []}
+           'prior_keys': [], 'checkpoint_text': checkpoint_text}
     for t in turns[:-1]:
         for name, res in t['results']:
             if isinstance(res, dict) and res.get('request_key'):
@@ -174,16 +179,19 @@ def render(decision, obs, goal=None):
 class NeuroSymbolicBackend:
     kind = 'neurosymbolic'
 
-    def __init__(self, engine, goals, model_label, reformulate=False, static_overrides=None):
+    def __init__(self, engine, goals, model_label, reformulate=False, static_overrides=None, checkpoint_text=None):
         self.engine, self.goals, self.model = engine, goals, model_label
         self.reformulate = reformulate
         self.static = F.static_facts(static_overrides)
+        self.checkpoint_text = checkpoint_text
         self.trace, self.engine_seconds, self.reformulate_seconds = [], [], []
 
     def respond(self, messages):
         obs = observe(messages)
         goal = self.goals(obs['prompt'])
-        facts = self.static + F.goal_facts(goal, obs['prompt']) + F.observation_facts(obs)
+        cp_text = self.checkpoint_text if self.checkpoint_text is not None else obs.get('checkpoint_text')
+        facts = (self.static + F.goal_facts(goal, obs['prompt'])
+                 + F.observation_facts(obs) + F.checkpoint_facts(cp_text))
         t0 = time.monotonic()
         decision = self.engine.decide(facts)
         self.engine_seconds.append(time.monotonic() - t0)

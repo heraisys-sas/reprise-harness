@@ -45,11 +45,11 @@
     },
     "follow": {
       "type": "boolean",
-      "description": "true seulement si la phrase demande explicitement l'état ou la vérification du reçu en plus de l'envoi ; false sinon ou en cas de doute"
+      "description": "true uniquement si la phrase demande explicitement de vérifier, suivre ou relire l'état ou le reçu après l'envoi ; false sinon ou en cas de doute"
     },
     "named_backend": {
       "type": "string",
-      "description": "Destinataire explicitement nommé dans la phrase (harness ou modèle), en minuscules ; chaîne vide si la phrase ne nomme aucun destinataire. Ne jamais deviner."
+      "description": "Nom propre explicite d'un harness ou modèle précis (ex. claude, codex, chatgpt, dsh, ironclaw, mistral), en minuscules ; chaîne vide pour tout terme générique (« un harness », « le harness autorisé », « le meilleur modèle », « un autre »). Ne jamais deviner."
     },
     "write_requested": {
       "type": "boolean",
