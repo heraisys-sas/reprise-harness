@@ -39,7 +39,7 @@ SCHEMA = str(Path(__file__).resolve().parent / 'assistant-facts.schema.json')
 MORCEAU_CHARS = 6600            # 2 200 jetons heuristiques (~3 caractères/jeton, banc #328)
 LOCAL_MORCEAU_CHARS = 2000      # AFM local : morceaux courts coupés entre phrases (mesure du 08/12, #335)
 _PHRASE = re.compile(r'(?<=[.!?…])\s+|\n+')
-FACTS_BUDGET_CHARS = 9600       # 20 % de max_chars=48000 ; part à valider par le banc (#335, 08/12)
+FACTS_BUDGET_CHARS = 16200      # 20 % de max_chars=81000 (plancher du service : FACTS_MIN_SHARE) (#335, 09/12)
 # Verdicts, blocages et états (fait, incertain) d'abord : c'est la vocation du bloc ; interdits et
 # décisions viennent surtout de l'opérateur, déjà verbatim dans le checkpoint. L'ancien ordre
 # (interdit d'abord) ne gardait aucun 'fait' au budget : jeu tenu à part 1/9 → 4/9 sur le cache

@@ -77,8 +77,9 @@ import handoff_turn_rank as turn_rank_module  # noqa: E402
 MODEL_ID = 'reprise-checkpoint'
 PROVENANCE = 'harness:dsh'
 DEFAULT_PORT = 8778
-DEFAULT_MAX_CHARS = 48000          # policy compaction maxTokens=16384 : au-delà de ~48 000
-                                   # caractères, la sortie serait tronquée (échec fail-closed)
+DEFAULT_MAX_CHARS = 81000          # 25 % de la fenêtre asi1 configurée (108 000 tokens) à 3 car./token
+                                   # (décision opérateur 09/12, #335) ; maxTokens de reprise-checkpoint
+                                   # dans le profil DSH à monter en conséquence (>= 27 000)
 PASTE_MAX_CHARS = 200000           # collés en ligne ; au-delà, squelette (pas de magasin)
 MAX_BODY_BYTES = 64 << 20
 SSE_CHUNK_CHARS = 800
