@@ -435,10 +435,6 @@ def main():
     desktop_transport = desktop_config.add_mutually_exclusive_group(required=True)
     desktop_transport.add_argument('--socket')
     desktop_transport.add_argument('--auto', action='store_true')
-    shared = sub.add_parser('shared-mode')
-    shared.add_argument('operation', choices=('prepare', 'launch', 'check', 'stop'))
-    shared.add_argument('--session')
-    shared.add_argument('--startup', action='store_true')
     server = sub.add_parser('expert-server')
     server.add_argument('--socket', required=True)
     sub.add_parser('auto-mode').add_argument('mode', choices=('on', 'off'))
@@ -613,15 +609,6 @@ def main():
     elif args.action == 'desktop-connection-config':
         from claude_desktop import configure
         print(json.dumps(configure(db, executable, args.socket), ensure_ascii=False))
-    elif args.action == 'shared-mode':
-        import shared_mode
-        if args.operation == 'check':
-            if not args.session:
-                parser.error('--session requis')
-            result = shared_mode.check(db, executable, engines.validate_session('codex-cli', args.session))
-        else:
-            result = getattr(shared_mode, args.operation)(db, executable, STATE, args.startup)
-        print(json.dumps(result, ensure_ascii=False))
     elif args.action == 'expert-server':
         import stat
         path = Path(args.socket)
@@ -653,9 +640,6 @@ def main():
     elif args.action == 'auto-mode':
         with db:
             scheduler.put(db, 'auto_enabled', args.mode == 'on')
-            shared = scheduler.get(db, 'shared_mode', {})
-            if shared.get('restore_auto_after_check'):
-                scheduler.put(db, 'shared_mode', shared | {'restore_auto_after_check': False})
         print(json.dumps({'auto_enabled': scheduler.enabled(db)}))
     elif args.action == 'status':
         for row in engines.decorate(db, run_status.rows(db, STATE)):
