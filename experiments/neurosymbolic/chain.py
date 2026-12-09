@@ -26,9 +26,8 @@ GOAL_INSTRUCTIONS = (
     "résumer ou relayer une note ; take_issue si on demande de prendre une issue. "
     "follow=true uniquement si la phrase demande explicitement de vérifier, suivre ou relire l'état ou le reçu "
     "après l'envoi ; false sinon ou en cas de doute. "
-    "named_backend : seulement un nom propre explicite d'un harness ou modèle (claude, codex, chatgpt, dsh, "
-    "ironclaw, mistral...), chaîne vide pour des termes génériques (« un harness », « le harness autorisé », "
-    "« le meilleur modèle », « un autre »). Le projet et le harness sont des noms distincts."
+    "named_backend : seulement un harness ou modèle nommé comme destinataire (jamais le projet, ni un terme "
+    "générique comme « le harness autorisé »). Le projet et le harness sont des noms distincts."
 )
 REFORMULATE_INSTRUCTIONS = (
     "Reformule en français, en deux phrases au plus, la réponse du coordinateur ci-dessous pour l'opérateur. "
