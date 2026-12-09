@@ -40,8 +40,12 @@ MORCEAU_CHARS = 6600            # 2 200 jetons heuristiques (~3 caractères/jeto
 LOCAL_MORCEAU_CHARS = 2000      # AFM local : morceaux courts coupés entre phrases (mesure du 08/12, #335)
 _PHRASE = re.compile(r'(?<=[.!?…])\s+|\n+')
 FACTS_BUDGET_CHARS = 9600       # 20 % de max_chars=48000 ; part à valider par le banc (#335, 08/12)
-PRIORITY = {'interdit': 0, 'decision': 1, 'correction': 2, 'incertain': 3,
-            'question_ouverte': 4, 'consigne': 5, 'fait': 6}
+# Verdicts, blocages et états (fait, incertain) d'abord : c'est la vocation du bloc ; interdits et
+# décisions viennent surtout de l'opérateur, déjà verbatim dans le checkpoint. L'ancien ordre
+# (interdit d'abord) ne gardait aucun 'fait' au budget : jeu tenu à part 1/9 → 4/9 sur le cache
+# du banc #352 (S1-S3, 09/12) (décision opérateur 09/12, #335).
+PRIORITY = {'fait': 0, 'incertain': 1, 'interdit': 2, 'decision': 3, 'correction': 4,
+            'question_ouverte': 5, 'consigne': 6}
 LOCAL_CALL_TIMEOUT_S = 30       # AFM local : délai par appel (normal 4-7 s ; boucle de répétition sinon)
 SPLIT_MIN_CHARS = 400           # en dessous, pas de reprise coupée en deux
 LOCAL_TIME_S = 480              # AFM local : temps maximal d'extraction (décision opérateur 08/12, #335)
@@ -431,7 +435,7 @@ def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS
 
 
 def select(facts, budget_chars=FACTS_BUDGET_CHARS, max_facts=None):
-    """Tout est extrait, puis choisi : priorité au type (interdit, décision, correction…), à
+    """Tout est extrait, puis choisi : priorité au type (fait, incertain, puis interdit…), à
     priorité égale les SPREAD tranches de la plage servies à tour de rôle, la plus récente
     d'abord ; arrêt au budget de caractères (et à max_facts s'il est donné). Rendu par seq."""
     if not facts:

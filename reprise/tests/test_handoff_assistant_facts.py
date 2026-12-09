@@ -284,7 +284,12 @@ class GroupesTest(unittest.TestCase):
         facts = [{'seq': s, 'kind': 'fait', 'text': 'f%d' % s} for s in range(40)]
         facts.append({'seq': 3, 'kind': 'interdit', 'text': 'ne jamais pousser sur main'})
         kept = af.select(facts, budget_chars=16 * 6 + len('ne jamais pousser sur main') + 2)
-        self.assertIn('ne jamais pousser sur main', [f['text'] for f in kept])
+        self.assertNotIn('ne jamais pousser sur main', [f['text'] for f in kept])  # fait d'abord (#335, 09/12)
+        few = [{'seq': 1, 'kind': 'fait', 'text': 'f1'}, facts[-1]]
+        self.assertEqual(len(af.select(few, budget_chars=200)), 2)               # budget suffisant : tout passe
+        incertain = {'seq': 2, 'kind': 'incertain', 'text': 'push non confirmé'}
+        self.assertEqual([f['kind'] for f in af.select([facts[-1], incertain], budget_chars=len('push non confirmé') + 17)],
+                         ['incertain'])                                           # incertain avant interdit
         seqs = [f['seq'] for f in kept if f['kind'] == 'fait']
         self.assertTrue(max(seqs) >= 30 and min(seqs) < 10, seqs)       # toute la plage, récente d'abord
         self.assertEqual([f['seq'] for f in kept], sorted(f['seq'] for f in kept))
