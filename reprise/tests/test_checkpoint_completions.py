@@ -397,5 +397,95 @@ class ResolutionTest(unittest.TestCase):
         self.assertIn(hc.OPEN_TAG, events[3]['text'])
 
 
+
+class FactsRoomTest(unittest.TestCase):
+    """#335 (décision opérateur 08/12) : faits gardés dans la place restante du budget."""
+
+    def run_build(self, max_chars, n=200):
+        facts = [{'seq': 2, 'kind': 'fait', 'text': 'Fait numéro %03d vérifié par le banc.' % i} for i in range(n)]
+        report = {'facts': facts, 'dropped': 0, 'calls': 1, 'model': 'system', 'status': 'ok', 'reason': None}
+        msgs = [{'role': 'user', 'content': 'go'}, {'role': 'assistant', 'content': 'ok'}]
+        with mock.patch.object(cc.facts_module, 'extract', return_value=report):
+            return cc.build_checkpoint(msgs, max_chars, facts_mode='system')
+
+    def test_all_facts_when_room(self):
+        out = self.run_build(48000)
+        self.assertEqual(out.count('Fait numéro'), 200)
+
+    def test_selection_when_tight(self):
+        out = self.run_build(6000)
+        kept = out.count('Fait numéro')
+        self.assertTrue(0 < kept < 200, kept)
+        self.assertIn('gardé(s) dans', out)
+
+
+class OverloadTest(unittest.TestCase):
+    """Revue #392 I-07 : constructions simultanées bornées, 503 avant les en-têtes au-delà."""
+
+    def test_overloaded_server_answers_503(self):
+        import threading as _th, urllib.request, urllib.error
+        srv = cc.CheckpointServer(('127.0.0.1', 0), token='t', max_chars=48000)
+        _th.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        srv.pending = cc.MAX_PENDING_BUILDS
+        body = json.dumps({'model': cc.MODEL_ID, 'messages': [{'role': 'user', 'content': 'x'}]}).encode()
+        req = urllib.request.Request('http://127.0.0.1:%d/v1/chat/completions' % srv.server_address[1],
+                                     data=body, headers={'Authorization': 'Bearer t'})
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(req, timeout=10)
+        self.assertEqual(ctx.exception.code, 503)
+        self.assertEqual(srv.pending, cc.MAX_PENDING_BUILDS)
+
+    def test_pending_released_after_request(self):
+        import threading as _th, urllib.request
+        srv = cc.CheckpointServer(('127.0.0.1', 0), token='t', max_chars=48000)
+        _th.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        body = json.dumps({'model': cc.MODEL_ID, 'messages': [{'role': 'user', 'content': 'x'}]}).encode()
+        req = urllib.request.Request('http://127.0.0.1:%d/v1/chat/completions' % srv.server_address[1],
+                                     data=body, headers={'Authorization': 'Bearer t'})
+        urllib.request.urlopen(req, timeout=10).read()
+        self.assertEqual(srv.pending, 0)
+
+
+class KeepaliveStreamTest(unittest.TestCase):
+    """#335 (08/12) : DSH coupe un flux muet 300 s ; deltas vides pendant la construction."""
+
+    def serve(self, build_delay, fail=False):
+        import threading as _th, time as _t, urllib.request
+        srv = cc.CheckpointServer(('127.0.0.1', 0), token='t', max_chars=48000)
+        _th.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+
+        def slow(*args, **kwargs):
+            _t.sleep(build_delay)
+            if fail:
+                raise ValueError('turn_rank : none ou system')
+            return 'CHECKPOINT'
+        body = json.dumps({'model': cc.MODEL_ID, 'stream': True,
+                           'messages': [{'role': 'user', 'content': 'x'}]}).encode()
+        req = urllib.request.Request('http://127.0.0.1:%d/v1/chat/completions' % srv.server_address[1],
+                                     data=body, headers={'Authorization': 'Bearer t'})
+        with mock.patch.object(cc, 'build_checkpoint', slow), mock.patch.object(cc, 'KEEPALIVE_S', 0.05):
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                return [line.decode().strip() for line in resp if line.strip()]
+
+    def test_empty_deltas_while_building_then_content(self):
+        lines = self.serve(0.3)
+        datas = [json.loads(l[5:]) for l in lines if l.startswith('data: {')]
+        empties = [d for d in datas if d.get('choices') and d['choices'][0]['delta'] == {'content': ''}]
+        self.assertGreaterEqual(len(empties), 2)
+        text = ''.join(d['choices'][0]['delta'].get('content') or '' for d in datas if d.get('choices'))
+        self.assertEqual(text, 'CHECKPOINT')
+        self.assertEqual(lines[-1], 'data: [DONE]')
+
+    def test_build_error_after_headers_is_error_event(self):
+        lines = self.serve(0.1, fail=True)
+        self.assertTrue(any('"error"' in l for l in lines))
+        self.assertEqual(lines[-1], 'data: [DONE]')
+
 if __name__ == '__main__':
     unittest.main()

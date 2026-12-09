@@ -60,6 +60,7 @@ import socket
 import socketserver
 import stat
 import sys
+import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -81,6 +82,11 @@ DEFAULT_MAX_CHARS = 48000          # policy compaction maxTokens=16384 : au-del�
 PASTE_MAX_CHARS = 200000           # collés en ligne ; au-delà, squelette (pas de magasin)
 MAX_BODY_BYTES = 64 << 20
 SSE_CHUNK_CHARS = 800
+FACTS_MIN_SHARE = 0.2              # plancher des faits si le contenu protégé remplit déjà le budget
+BUILD_PARALLEL = 2                 # constructions simultanées (l'AFM sert de toute façon un appel à la fois)
+MAX_PENDING_BUILDS = 4             # au-delà, 503 avant les en-têtes (revue #392 I-07)
+KEEPALIVE_S = 20                   # DSH coupe un flux muet 300 s (« stream idle timeout ») :
+                                   # delta vide pendant la construction (#335, 08/12)
 TOKEN_ENV = 'REPRISE_CHECKPOINT_TOKEN'
 DEFAULT_RUN_ROOT = '~/.reprise/run'
 TRIGGER_MARKER = 'acting as a compaction engine'
@@ -256,7 +262,7 @@ def build_checkpoint(messages, max_chars, facts_mode='none', turn_rank='none'):
     events = messages_to_events(messages)
     facts, note = [], None
     if facts_mode != 'none':
-        report = facts_module.extract(events, model=facts_mode)
+        report = facts_module.extract(events, model=facts_mode, budget_chars=None)   # tout, choisi plus bas
         if report['status'] == 'ok':
             facts = report['facts']
             note = ('%d fait(s) extrait(s), %d énoncé(s) écarté(s), %d appel(s) via %s'
@@ -266,6 +272,12 @@ def build_checkpoint(messages, max_chars, facts_mode='none', turn_rank='none'):
             print(json.dumps({'assistant_facts': {'count': len(facts), 'dropped': report['dropped'],
                                                   'calls': report['calls'], 'model': report['model']}},
                              ensure_ascii=False), file=sys.stderr, flush=True)
+        elif report['facts']:                    # arrêt après échecs répétés : faits partiels gardés
+            facts = report['facts']
+            note = '%d fait(s) partiel(s), extraction arrêtée : %s' % (len(facts), report['reason'])
+            print(json.dumps({'assistant_facts': {'status': 'partial', 'count': len(facts),
+                                                  'reason': report['reason']}}, ensure_ascii=False),
+                  file=sys.stderr, flush=True)
         else:
             note = 'faits indisponibles : %s' % report['reason']
             print(json.dumps({'assistant_facts': {'status': 'failed', 'reason': report['reason']}},
@@ -273,6 +285,17 @@ def build_checkpoint(messages, max_chars, facts_mode='none', turn_rank='none'):
     if turn_rank not in ('none', 'system'):
         raise ValueError('turn_rank : none ou system')
     ranker = turn_rank_module.Ranker() if turn_rank == 'system' else None
+    if facts:                                   # budget des faits = place restante (décision opérateur 08/12, #335)
+        base = hc.build_detailed(events, source=PROVENANCE, max_chars=max_chars,
+                                 paste_max_chars=PASTE_MAX_CHARS, facts_note=note,
+                                 turn_priority=ranker)['checkpoint']
+        room = max(max_chars - len(base), int(max_chars * FACTS_MIN_SHARE))
+        kept = facts_module.select(facts, budget_chars=room)
+        if len(kept) < len(facts):
+            note = '%s ; %d/%d gardé(s) dans %d caractères restants' % (note, len(kept), len(facts), room)
+        print(json.dumps({'assistant_facts': {'room': room, 'kept': len(kept), 'extracted': len(facts)}},
+                         ensure_ascii=False), file=sys.stderr, flush=True)
+        facts = kept
     result = hc.build_detailed(events, source=PROVENANCE, max_chars=max_chars,
                                paste_max_chars=PASTE_MAX_CHARS,
                                assistant_facts=facts_module.to_lines(facts) if facts else (),
@@ -365,15 +388,29 @@ class Handler(BaseHTTPRequestHandler):
         if (not isinstance(messages, list) or not messages
                 or not all(isinstance(m, dict) for m in messages)):
             return self._error(400, 'invalid_request_error', 'messages : liste non vide requise')
-        try:
-            content = build_checkpoint(messages, self.server.max_chars, self.server.facts_mode,
-                                       turn_rank=self.server.turn_rank)
-        except ValueError as exc:
-            return self._error(400, 'invalid_request_error', str(exc))
         self._request = request
-        if request.get('stream') is True:
-            return self._stream_response(content)
-        self._json_response(content)
+        server = self.server
+        with server.pending_lock:
+            if server.pending >= MAX_PENDING_BUILDS:
+                return self._error(503, 'server_error', 'compactions en cours : %d, réessayer plus tard'
+                                   % server.pending, code='overloaded')
+            server.pending += 1
+
+        def build():
+            with server.build_slots:
+                return build_checkpoint(messages, server.max_chars, server.facts_mode,
+                                        turn_rank=server.turn_rank)
+        try:
+            if request.get('stream') is True:
+                return self._stream_response(build=build)
+            try:
+                content = build()
+            except ValueError as exc:
+                return self._error(400, 'invalid_request_error', str(exc))
+            self._json_response(content)
+        finally:
+            with server.pending_lock:
+                server.pending -= 1
 
     # -- réponses ---------------------------------------------------------
 
@@ -395,7 +432,9 @@ class Handler(BaseHTTPRequestHandler):
             'usage': self._usage(self._request, content),
         })
 
-    def _stream_response(self, content):
+    def _stream_response(self, content=None, build=None):
+        """En-têtes et premier chunk envoyés tout de suite ; pendant build(), un delta vide toutes
+        les KEEPALIVE_S secondes garde le flux vivant (DSH : idle timeout 300 s)."""
         request = self._request
         cid = 'chatcmpl-' + uuid.uuid4().hex
         created = int(time.time())
@@ -412,13 +451,6 @@ class Handler(BaseHTTPRequestHandler):
                 item['usage'] = usage
             return 'data: %s\n\n' % json.dumps(item)
 
-        pieces = [content[i:i + SSE_CHUNK_CHARS] for i in range(0, len(content), SSE_CHUNK_CHARS)]
-        out = [chunk({'role': 'assistant', 'content': ''})]
-        for piece in pieces or ['']:
-            out.append(chunk({'content': piece}))
-        out.append(chunk({}, finish='stop'))    # finish_reason OBLIGATOIRE sur le chunk final
-        out.append(chunk(usage=self._usage(request, content)))
-        out.append('data: [DONE]\n\n')
         try:
             self.send_response(200)
             self.send_header('Content-Type', 'text/event-stream; charset=utf-8')
@@ -426,6 +458,41 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Connection', 'close')
             self.end_headers()
             self.close_connection = True
+            self.wfile.write(chunk({'role': 'assistant', 'content': ''}).encode('utf-8'))
+            self.wfile.flush()
+            if build is not None:
+                box = {}
+
+                def run():
+                    try:
+                        box['content'] = build()
+                    except Exception as exc:        # noqa: BLE001 — rendu en événement d'erreur
+                        box['error'] = exc
+                worker = threading.Thread(target=run, daemon=True)
+                worker.start()
+                while True:
+                    worker.join(KEEPALIVE_S)
+                    if not worker.is_alive():
+                        break
+                    self.wfile.write(chunk({'content': ''}).encode('utf-8'))
+                    self.wfile.flush()
+                if 'error' in box:
+                    error = {'error': {'message': str(box['error']), 'type': 'invalid_request_error'}}
+                    self.wfile.write(('data: %s\n\ndata: [DONE]\n\n' % json.dumps(error)).encode('utf-8'))
+                    self.wfile.flush()
+                    return
+                content = box['content']
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
+            return
+        pieces = [content[i:i + SSE_CHUNK_CHARS] for i in range(0, len(content), SSE_CHUNK_CHARS)]
+        out = []
+        for piece in pieces or ['']:
+            out.append(chunk({'content': piece}))
+        out.append(chunk({}, finish='stop'))    # finish_reason OBLIGATOIRE sur le chunk final
+        out.append(chunk(usage=self._usage(request, content)))
+        out.append('data: [DONE]\n\n')
+        try:
             self.wfile.write(''.join(out).encode('utf-8'))
             self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError):
@@ -446,6 +513,9 @@ class CheckpointServer(ThreadingHTTPServer):
         self.max_chars = max_chars
         self.facts_mode = facts_mode
         self.turn_rank = turn_rank
+        self.pending = 0
+        self.pending_lock = threading.Lock()
+        self.build_slots = threading.BoundedSemaphore(BUILD_PARALLEL)
         super().__init__(address, Handler)
 
 
@@ -532,12 +602,22 @@ def main(argv=None):
                         help="faits côté assistant (#335 lot 4) : none = aucune inférence "
                              "(défaut) ; system = AFM local ; pcc = relais #334 ; auto = pcc si "
                              "le relais répond, sinon system")
+    parser.add_argument('--facts-cache', metavar='DOSSIER',
+                        help="réponses du modèle par morceau, réutilisées par les forks et reprises "
+                             "(défaut : état privé quick-state/assistant-facts-cache ; 'none' désactive)")
     parser.add_argument('--turn-rank', choices=('none', 'system'), default='none',
                         help="classement des tours opérateur au-delà du budget (#385) : none = "
                              "aucune inférence (défaut) ; system = AFM local")
     args = parser.parse_args(argv)
     if args.max_chars < 2000:
         parser.error('--max-chars : au moins 2000 caractères')
+    if args.assistant_facts != 'none' and args.facts_cache != 'none':
+        if args.facts_cache:
+            facts_module.CACHE_DIR = Path(args.facts_cache).expanduser()
+        else:
+            import desktop_mode                 # noqa: E402 — état privé de Reprise (0700)
+            facts_module.CACHE_DIR = Path(desktop_mode.DEFAULT_STATE).expanduser() / 'assistant-facts-cache'
+        facts_module.cache_prune()
     try:
         token, token_source = resolve_token(args)
         if args.socket:

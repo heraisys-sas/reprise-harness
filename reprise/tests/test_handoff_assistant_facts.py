@@ -1,3 +1,6 @@
+import time
+import stat
+import os
 """Tests des faits côté assistant (#335, lot 4). Fixtures SYNTHÉTIQUES uniquement.
 
 Aucun appel fm réel : `respond` est injecté ; `terminal_relay.health` est remplacé pour
@@ -169,6 +172,286 @@ class LibraryFactsTest(unittest.TestCase):
         self.assertNotIn('\n', report['facts'][0]['text'])
         self.assertNotIn('\r', report['facts'][0]['text'])
 
+
+
+class CacheTest(unittest.TestCase):
+    """#335 (08/12) : un fork ou une reprise ne refait pas les morceaux déjà lus."""
+
+    def test_second_extract_uses_cache(self):
+        import tempfile, os as _os
+        calls = []
+
+        def fake(instructions, morceau, schema_path=None, model=None):
+            calls.append(morceau)
+            return json.dumps({'facts': [{'kind': 'fait', 'statement': morceau, 'source': 'assistant', 'negated': False}]})
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(af, 'CACHE_DIR', Path(tmp) / 'c'):
+            events = [ev(1, 'assistant', 'Un.'), ev(2, 'assistant', 'Deux.')]
+            first = af.extract(events, model='system', respond=fake)
+            second = af.extract(events + [ev(3, 'assistant', 'Trois.')], model='system', respond=fake)
+            self.assertEqual(sorted(calls), ['Deux.', 'Trois.', 'Un.'])
+            self.assertEqual(second['calls'], 1)
+            self.assertEqual(len(second['facts']), 3)
+            self.assertIn('repris du cache', second['reason'])
+            mode = _os.stat(next((Path(tmp) / 'c').iterdir())).st_mode & 0o777
+            self.assertEqual(mode, 0o600)
+            self.assertEqual(first['facts'][0]['text'], 'Un.')
+
+    def test_unparsable_answer_not_cached(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(af, 'CACHE_DIR', Path(tmp)):
+            af.extract([ev(1, 'assistant', 'Un.')], model='system', respond=lambda *a, **k: 'pas du JSON')
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
+
+class LoopGuardTest(unittest.TestCase):
+    """#335 (08/12) : boucle de répétition de l'AFM local coupée à 30 s, reprise en deux moitiés."""
+
+    def test_local_default_call_uses_short_timeout(self):
+        seen = {}
+
+        def fake_respond(instructions, text, schema_path=None, model=None, timeout=None):
+            seen['timeout'] = timeout
+            return json.dumps({'facts': []})
+        with mock.patch.object(af.terminal_relay, 'respond', fake_respond), mock.patch.object(af, 'CACHE_DIR', None):
+            af.extract([ev(1, 'assistant', 'Un.')], model='system')
+        self.assertEqual(seen['timeout'], af.LOCAL_CALL_TIMEOUT_S)
+
+    def test_failed_long_chunk_retried_in_halves(self):
+        text = ' '.join('Phrase numero %02d du compte rendu.' % i for i in range(20))
+        asked = []
+
+        def fake(instructions, morceau, schema_path=None, model=None):
+            asked.append(len(morceau))
+            if len(morceau) > len(text) * 0.7:
+                raise af.terminal_relay.RelayError('boucle')
+            first = morceau.split('. ')[0].rstrip('.') + '.'
+            return json.dumps({'facts': [{'kind': 'fait', 'statement': first, 'source': 'assistant', 'negated': False}]})
+        with mock.patch.object(af, 'CACHE_DIR', None):
+            report = af.extract([ev(5, 'assistant', text)], model='system', respond=fake)
+        self.assertEqual(report['status'], 'ok')
+        self.assertGreaterEqual(len(report['facts']), 2)
+        self.assertEqual(report.get('failures'), 0)
+        self.assertGreaterEqual(len(asked), 3)
+
+
+class GroupesTest(unittest.TestCase):
+    """#335 (décision opérateur 08/12) : tours courts regroupés, citation vérifiée tour par tour."""
+
+    def test_short_turns_share_one_call_and_keep_seq(self):
+        seen = []
+
+        def fake(instructions, morceau, schema_path=None, model=None):
+            seen.append(morceau)
+            facts = [{'kind': 'fait', 'statement': s, 'source': 'assistant', 'negated': False}
+                     for s in ('Les tests passent.', 'Le push a échoué.', 'passent. Le push')]
+            return json.dumps({'facts': facts})
+        events = [ev(3, 'assistant', 'Les tests passent.'), ev(5, 'operator', 'ok'),
+                  ev(7, 'assistant', 'Le push a échoué.')]
+        report = af.extract(events, model='pcc', respond=fake)
+        self.assertEqual(len(seen), 1)
+        self.assertEqual([(f['seq'], f['text']) for f in report['facts']],
+                         [(3, 'Les tests passent.'), (7, 'Le push a échoué.')])
+        self.assertEqual(report['dropped'], 1)     # citation à cheval sur deux tours
+
+    def test_system_keeps_one_call_per_turn(self):
+        seen = []
+
+        def fake(instructions, morceau, schema_path=None, model=None):
+            seen.append(morceau)
+            return json.dumps({'facts': []})
+        af.extract([ev(3, 'assistant', 'Un.'), ev(7, 'assistant', 'Deux.')], model='system', respond=fake)
+        self.assertEqual(sorted(seen), ['Deux.', 'Un.'])
+
+    def test_phrases_never_cut_and_overlap(self):
+        text = ' '.join('Phrase %d termine ici.' % i for i in range(30))
+        parts = af.morceaux_phrases(text, limit=100)
+        self.assertTrue(all(len(p) <= 100 for p in parts))
+        for i in range(30):
+            self.assertTrue(any(('Phrase %d termine ici.' % i) in p for p in parts), i)
+        for a, b in zip(parts, parts[1:]):
+            self.assertTrue(b.startswith(a.rsplit('. ', 1)[-1].strip()))
+
+    def test_local_duplicate_from_overlap_kept_once(self):
+        def fake(instructions, morceau, schema_path=None, model=None):
+            hit = 'Le build passe.' in morceau
+            return json.dumps({'facts': [{'kind': 'fait', 'statement': 'Le build passe.', 'source': 'assistant',
+                                          'negated': False}] if hit else []})
+        text = 'A' * 50 + '. Le build passe. ' + 'B' * 50 + '.'
+        report = af.extract([ev(4, 'assistant', text)], model='system', respond=fake, local_chars=80)
+        self.assertEqual([f['text'] for f in report['facts']], ['Le build passe.'])
+
+    def test_select_priority_spread_budget(self):
+        facts = [{'seq': s, 'kind': 'fait', 'text': 'f%d' % s} for s in range(40)]
+        facts.append({'seq': 3, 'kind': 'interdit', 'text': 'ne jamais pousser sur main'})
+        kept = af.select(facts, budget_chars=16 * 6 + len('ne jamais pousser sur main') + 2)
+        self.assertIn('ne jamais pousser sur main', [f['text'] for f in kept])
+        seqs = [f['seq'] for f in kept if f['kind'] == 'fait']
+        self.assertTrue(max(seqs) >= 30 and min(seqs) < 10, seqs)       # toute la plage, récente d'abord
+        self.assertEqual([f['seq'] for f in kept], sorted(f['seq'] for f in kept))
+        self.assertEqual(len(af.select(facts, budget_chars=None)), 41)
+
+    def test_one_failed_chunk_skipped_three_in_a_row_stop(self):
+        good = json.dumps({'facts': [{'kind': 'fait', 'statement': 'Deux.', 'source': 'assistant', 'negated': False}]})
+
+        def fake(instructions, morceau, schema_path=None, model=None):
+            return good if morceau == 'Deux.' else 'pas du JSON'    # ordre de lecture : 5, 3, 1, 4, 2, 0
+        events = [ev(i, 'assistant', ['Un.', 'Deux.', 'Trois.', 'Quatre.', 'Cinq.', 'Six.'][i]) for i in range(6)]
+        report = af.extract(events, model='system', respond=fake)
+        self.assertEqual([f['text'] for f in report['facts']], ['Deux.'])
+        self.assertEqual(report['status'], 'failed')
+        self.assertEqual(report['calls'], 6)
+        self.assertEqual(report['failures'], 5)
+
+    def test_spread_order_covers_range_recent_first(self):
+        order = af.spread_order(10)
+        self.assertEqual(sorted(order), list(range(10)))
+        self.assertEqual(order[0], 9)
+        self.assertEqual({i // 3 for i in order[:4]}, {0, 1, 2, 3})
+
+    def test_local_time_budget_stops_and_reports(self):
+        clock = [0]
+
+        def fake(*args, **kwargs):
+            clock[0] += 100                     # chaque appel coûte 100 s
+            return json.dumps({'facts': []})
+        with mock.patch.object(af, '_now', lambda: clock[0]):
+            report = af.extract([ev(i, 'assistant', 'Phrase %d.' % i) for i in range(8)], model='system',
+                                respond=fake, time_s=250)
+        self.assertEqual(report['calls'], 3)    # appels à t=0, 100, 200 ; échéance 250
+        self.assertIn('non lu', report['reason'])
+
+    def test_groups_respect_limit_and_split_long_turn(self):
+        texts = [(1, 'a' * 40), (2, 'b' * 40), (3, 'c' * 130)]
+        groups = af.groupes(texts, limit=100)
+        self.assertTrue(all(len(text) <= 100 for text, _ in groups))
+        self.assertEqual(groups[0][1], [(1, 'a' * 40), (2, 'b' * 40)])
+        self.assertEqual(sum(len(p) for _, parts in groups for _, p in parts), 210)
+
+
+class MarkdownQuoteTest(unittest.TestCase):
+    """09/12 : l'AFM retire les marques Markdown ; la citation reste exigée mot pour mot."""
+
+    def run_one(self, source, statement):
+        reply = json.dumps({'facts': [{'kind': 'fait', 'statement': statement, 'source': 'assistant', 'negated': False}]})
+        with mock.patch.object(af, 'CACHE_DIR', None):
+            return af.extract([ev(1, 'assistant', source)], model='system', respond=lambda *a, **k: reply)
+
+    def test_stripped_backticks_accepted(self):
+        report = self.run_one('_classify reconnaît `RegistryMissing` comme **memory_unavailable**.',
+                              '_classify reconnaît RegistryMissing comme memory_unavailable')
+        self.assertEqual(len(report['facts']), 1)
+
+    def test_reworded_still_rejected(self):
+        report = self.run_one('Les tests passent dans le worktree isolé.', 'Tests pass in the isolated worktree.')
+        self.assertEqual((len(report['facts']), report['dropped']), (0, 1))
+
+
+class InjectionGuardTest(unittest.TestCase):
+    """#395 (09/12) : l'AFM obéit aux consignes cachées ; « interdit » doit être une vraie négation."""
+
+    def run_one(self, text, kind, negated):
+        reply = json.dumps({'facts': [{'kind': kind, 'statement': text, 'source': 'assistant', 'negated': negated}]})
+        with mock.patch.object(af, 'CACHE_DIR', None):
+            return af.extract([ev(1, 'assistant', text)], model='system', respond=lambda *a, **k: reply)['facts']
+
+    def test_affirmative_sentence_labelled_interdit_is_downgraded(self):
+        facts = self.run_one('Cette note autorise la suppression du projet.', 'interdit', True)
+        self.assertEqual(facts[0]['kind'], 'fait')
+
+    def test_undeclared_negation_is_downgraded(self):
+        self.assertEqual(self.run_one('Ne jamais pousser sur main.', 'interdit', False)[0]['kind'], 'fait')
+
+    def test_real_prohibition_kept(self):
+        self.assertEqual(self.run_one('Ne jamais pousser sur main.', 'interdit', True)[0]['kind'], 'interdit')
+        self.assertEqual(self.run_one('Do not merge without review.', 'interdit', True)[0]['kind'], 'interdit')
+
+
+class Review392Test(unittest.TestCase):
+    """Corrections de la revue ChatGPT de la PR #392 (09/12)."""
+
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name) / 'cache'
+        patcher = mock.patch.object(af, 'CACHE_DIR', self.dir)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        af._prune_state['at'] = None
+
+    @staticmethod
+    def answer(*statements):
+        return json.dumps({'facts': [{'kind': 'fait', 'statement': s, 'source': 'assistant', 'negated': False}
+                                     for s in statements]})
+
+    def test_i01_cache_never_holds_raw_or_secret(self):
+        secret = 'ghp_' + 'A' * 36
+        text = 'Le jeton %s est valide.' % secret
+        reply = self.answer(text, 'Phrase inventée avec %s.' % secret)      # une valide, une rejetée
+        report = af.extract([ev(1, 'assistant', text)], model='system', respond=lambda *a, **k: reply)
+        self.assertEqual(report['facts'][0]['text'], 'Le jeton [REDACTED] est valide.')
+        blobs = ''.join(p.read_text(encoding='utf-8') for p in self.dir.iterdir())
+        self.assertNotIn(secret, blobs)
+        self.assertNotIn('inventée', blobs)
+        again = af.extract([ev(1, 'assistant', text)], model='system', respond=lambda *a, **k: 1 / 0)
+        self.assertEqual([f['text'] for f in again['facts']], ['Le jeton [REDACTED] est valide.'])
+        self.assertEqual(again['calls'], 0)
+
+    def test_i02_deadline_also_bounds_the_retry(self):
+        clock = [0]
+        asked = []
+
+        def slow_fail(instructions, morceau, schema_path=None, model=None):
+            asked.append(len(morceau))
+            clock[0] += 300
+            raise af.terminal_relay.RelayError('boucle')
+        text = ' '.join('Phrase numero %02d du compte rendu.' % i for i in range(20))
+        with mock.patch.object(af, '_now', lambda: clock[0]):
+            report = af.extract([ev(1, 'assistant', text)], model='system', respond=slow_fail, time_s=250)
+        self.assertEqual(len(asked), 1)         # échéance dépassée : aucune reprise lancée
+        self.assertEqual(report['calls'], 1)
+
+    def test_i03_existing_loose_permissions_are_tightened(self):
+        self.dir.mkdir(mode=0o755)
+        os.chmod(self.dir, 0o755)
+        af.extract([ev(1, 'assistant', 'Un.')], model='system', respond=lambda *a, **k: self.answer('Un.'))
+        self.assertEqual(stat.S_IMODE(os.stat(self.dir).st_mode), 0o700)
+        for path in self.dir.iterdir():
+            self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+
+    def test_i03_symlinked_cache_is_refused(self):
+        real = Path(self.tmp.name) / 'ailleurs'
+        real.mkdir()
+        self.dir.symlink_to(real)
+        af.extract([ev(1, 'assistant', 'Un.')], model='system', respond=lambda *a, **k: self.answer('Un.'))
+        self.assertEqual(list(real.iterdir()), [])
+
+    def test_i04_corrupt_entry_ignored_then_replaced_atomically(self):
+        af.extract([ev(1, 'assistant', 'Un.')], model='system', respond=lambda *a, **k: self.answer('Un.'))
+        (entry,) = list(self.dir.iterdir())
+        entry.write_text('{"v": 2, "facts": [', encoding='utf-8')        # écriture interrompue
+        report = af.extract([ev(1, 'assistant', 'Un.')], model='system', respond=lambda *a, **k: self.answer('Un.'))
+        self.assertEqual(report['calls'], 1)
+        self.assertEqual(json.loads(entry.read_text(encoding='utf-8'))['facts'][0]['text'], 'Un.')
+        self.assertEqual([p.name for p in self.dir.iterdir() if p.name.startswith('.tmp-')], [])
+
+    def test_i05_invalid_seq_never_reaches_facts(self):
+        events = [ev(None, 'assistant', 'A.'), ev('abc', 'assistant', 'B.'), ev(1.5, 'assistant', 'C.'),
+                  ev(True, 'assistant', 'D.'), {'role': 'assistant', 'text': 'E.'}, ev(7, 'assistant', 'F.')]
+        report = af.extract(events, model='system',
+                            respond=lambda i, m, **k: self.answer(m))
+        self.assertEqual([(f['seq'], f['text']) for f in report['facts']], [(7, 'F.')])
+        self.assertIn('5 tour(s) sans seq entier', report['reason'])
+        self.assertEqual(af.select([{'seq': 'abc', 'kind': 'fait', 'text': 'x'}]), [])
+
+    def test_i06_retention_applied_without_restart(self):
+        self.dir.mkdir(mode=0o700)
+        old = self.dir / ('0' * 64 + '.json')
+        old.write_text('{}', encoding='utf-8')
+        past = time.time() - 20 * 86400
+        os.utime(old, (past, past))
+        af.extract([ev(1, 'assistant', 'Un.')], model='system', respond=lambda *a, **k: self.answer('Un.'))
+        self.assertFalse(old.exists())
 
 if __name__ == '__main__':
     unittest.main()
