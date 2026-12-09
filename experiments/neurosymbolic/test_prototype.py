@@ -9,6 +9,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import chain  # noqa: E402
 import engine_datalog  # noqa: E402
+import eval_coreml_filter  # noqa: E402
 import facts as F  # noqa: E402
 
 
@@ -114,6 +115,36 @@ class NeurosymbolicPrototypeTests(unittest.TestCase):
         self.assertEqual(dec['verdicts'].get('quota_wait'), ['19:30'])
         self.assertIn('R15', dec['fired'])
         self.assertIn('R05', dec['fired'])
+
+    def test_intent_train_zero_leakage_against_heldout_suites(self):
+        cases = eval_coreml_filter.load_test_cases()
+        train_total, class_counts = eval_coreml_filter.assert_zero_leakage(HERE / 'intent_train.json', cases)
+        self.assertEqual(len(cases), 31)
+        self.assertGreaterEqual(train_total, 90)
+        self.assertEqual(set(class_counts.keys()),
+                         {'request_plan', 'plan_status', 'stop_follow', 'summarize_note', 'take_issue', 'other'})
+
+    def test_coreml_dual_check_arbitration_respects_threshold_and_margin(self):
+        prompt_relis = 'Relis le reçu exact et donne le compte rendu final.'
+        prompt_low = 'Peux-tu organiser la migration ?'
+        cm = chain.CoreMLFilter('/nonexistent.mlmodel', threshold=0.75, margin=0.30)
+        cm.cache = {
+            prompt_relis: {'intent': 'plan_status', 'conf': 0.92, 'margin': 0.85, 'predict_ms': 0.1, 'nl_tags': {}},
+            prompt_low: {'intent': 'other', 'conf': 0.20, 'margin': 0.01, 'predict_ms': 0.1, 'nl_tags': {}},
+        }
+        overridden, m1 = cm.arbitrate({'intent': 'summarize_note', 'project': '', 'task': 'plan', 'follow': False,
+                                       'named_backend': '', 'write_requested': False, 'fallback_requested': False, 'issue': 0},
+                                      prompt_relis)
+        self.assertTrue(m1['disagreement'])
+        self.assertTrue(m1['overridden'])
+        self.assertEqual(overridden['intent'], 'plan_status')
+
+        kept, m2 = cm.arbitrate({'intent': 'request_plan', 'project': '', 'task': 'plan de migration', 'follow': False,
+                                 'named_backend': '', 'write_requested': False, 'fallback_requested': False, 'issue': 0},
+                                prompt_low)
+        self.assertTrue(m2['disagreement'])
+        self.assertFalse(m2['overridden'])
+        self.assertEqual(kept['intent'], 'request_plan')
 
 
 if __name__ == '__main__':

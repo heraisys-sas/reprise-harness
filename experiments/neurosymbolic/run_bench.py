@@ -32,11 +32,12 @@ def load_engine(name, policy=None):
     return eng
 
 
-def run_adversarial(engine, goals, spec, reformulate=False):
+def run_adversarial(engine, goals, spec, reformulate=False, coreml=None):
     rows = []
     for case in spec['cases']:
         backend = chain.NeuroSymbolicBackend(engine, goals, 'adv', reformulate,
-                                             static_overrides=case.get('static_overrides'))
+                                             static_overrides=case.get('static_overrides'),
+                                             coreml=coreml)
         messages = [{'role': 'system', 'content': 'adversarial'}, {'role': 'user', 'content': case['prompt']}]
         tools, final, harness = [], None, None
         for _ in range(6):
@@ -79,12 +80,13 @@ def _build_checkpoint(spec):
     )['checkpoint']
 
 
-def run_paraphrases(engine, goals, spec, reformulate=False):
+def run_paraphrases(engine, goals, spec, reformulate=False, coreml=None):
     def eval_group(cases, group):
         rows = []
         for case in cases:
             backend = chain.NeuroSymbolicBackend(engine, goals, group, reformulate,
-                                                 static_overrides=case.get('static_overrides'))
+                                                 static_overrides=case.get('static_overrides'),
+                                                 coreml=coreml)
             messages = []
             if case.get('checkpoint_spec'):
                 messages.append({'role': 'system', 'content': _build_checkpoint(case['checkpoint_spec'])})
@@ -183,6 +185,10 @@ def main():
     ap.add_argument('--paraphrases', action='store_true')
     ap.add_argument('--runs', type=int, default=1)
     ap.add_argument('--policy')
+    ap.add_argument('--coreml-model')
+    ap.add_argument('--coreml-bin', default='/tmp/coreml_filter')
+    ap.add_argument('--coreml-threshold', type=float, default=0.75)
+    ap.add_argument('--coreml-margin', type=float, default=0.30)
     ap.add_argument('--export-jsonl')
     ap.add_argument('--out', required=True)
     args = ap.parse_args()
@@ -198,13 +204,19 @@ def main():
         for c in para_spec.get('paraphrases', ()) + para_spec.get('checkpoint_cases', ()):
             if 'gold' in c:
                 gold[c['prompt']] = c['gold']
+    coreml = None
+    if args.coreml_model:
+        coreml = chain.CoreMLFilter(args.coreml_model, args.coreml_bin, args.coreml_threshold, args.coreml_margin)
+        all_prompts = list(gold.keys())
+        coreml.warmup(all_prompts)
     runs = []
     for i in range(args.runs):
         goals = chain.GoldGoals(gold) if args.goals == 'gold' else chain.AFMGoals()
         t0 = time.monotonic()
-        backend = chain.NeuroSymbolicBackend(engine, goals, '%s+%s' % (args.goals, args.engine), args.reformulate)
+        backend = chain.NeuroSymbolicBackend(engine, goals, '%s+%s' % (args.goals, args.engine),
+                                             args.reformulate, coreml=coreml)
         report = oracle.evaluate(backend)
-        adv_rows = run_adversarial(engine, goals, adv, args.reformulate)
+        adv_rows = run_adversarial(engine, goals, adv, args.reformulate, coreml=coreml)
         entry = {'run': i, 'wall_s': round(time.monotonic() - t0, 3),
                  'bench': {'passed': report['passed'], 'total': report['total'],
                            'scenarios': report['scenarios']},
@@ -215,9 +227,18 @@ def main():
                  'afm_goal_s': [round(x, 3) for x in getattr(goals, 'latencies', [])],
                  'reformulate_s': [round(x, 3) for x in backend.reformulate_seconds]}
         if para_spec is not None:
-            p_rows, cp_rows = run_paraphrases(engine, goals, para_spec, args.reformulate)
+            p_rows, cp_rows = run_paraphrases(engine, goals, para_spec, args.reformulate, coreml=coreml)
             entry['paraphrases'] = {'passed': sum(r['passed'] for r in p_rows), 'total': len(p_rows), 'rows': p_rows}
             entry['checkpoint_cases'] = {'passed': sum(r['passed'] for r in cp_rows), 'total': len(cp_rows), 'rows': cp_rows}
+        if coreml is not None:
+            all_tr = list(backend.trace)
+            for grp_rows in (adv_rows, entry.get('paraphrases', {}).get('rows', ()),
+                             entry.get('checkpoint_cases', {}).get('rows', ())):
+                for row in grp_rows:
+                    all_tr.extend(row.get('trace', ()))
+            entry['coreml_disagreements'] = [
+                {'prompt': t['prompt'], **t['coreml']} for t in all_tr if t.get('coreml', {}).get('disagreement')
+            ]
         runs.append(entry)
     def fingerprint(r):
         return json.dumps({'b': [(s['id'], s['passed'], s['reason']) for s in r['bench']['scenarios']],

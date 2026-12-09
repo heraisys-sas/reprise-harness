@@ -175,28 +175,93 @@ def render(decision, obs, goal=None):
     return body + ' [Règles : %s]' % rules
 
 
+class CoreMLFilter:
+    """Filtre sémantique natif CreateML/CoreML (double avis optionnel avec AFM)."""
+
+    def __init__(self, model_path, bin_path='/tmp/coreml_filter', threshold=0.75, margin=0.30):
+        self.model_path = model_path
+        self.bin_path = bin_path
+        self.threshold = threshold
+        self.margin = margin
+        self.cache = {}
+
+    def _run_batch(self, prompts):
+        missing = [p for p in dict.fromkeys(prompts) if p not in self.cache]
+        if not missing:
+            return
+        out = subprocess.run(
+            [self.bin_path, 'predict', '--model', self.model_path],
+            input=json.dumps(missing, ensure_ascii=False),
+            capture_output=True, text=True, timeout=60,
+        )
+        if out.returncode != 0:
+            raise RuntimeError('coreml_failed:%d:%s' % (out.returncode, out.stderr.strip()[:200]))
+        pred_line = next((ln for ln in reversed(out.stdout.splitlines()) if ln.strip().startswith('[')), '[]')
+        for row in json.loads(pred_line):
+            hyps = sorted(row.get('hypotheses', {}).items(), key=lambda kv: (-kv[1], kv[0]))
+            c1 = float(hyps[0][1]) if hyps else 0.0
+            c2 = float(hyps[1][1]) if len(hyps) > 1 else 0.0
+            intent = hyps[0][0] if hyps else row.get('label', 'other')
+            self.cache[row['text']] = {
+                'intent': intent,
+                'conf': round(c1, 4),
+                'margin': round(c1 - c2, 4),
+                'predict_ms': row.get('predict_ms', 0.0),
+                'nl_tags': row.get('nl_tags', {}),
+            }
+
+    def warmup(self, prompts):
+        self._run_batch(prompts)
+
+    def arbitrate(self, goal, prompt):
+        norm = F.normalize_goal(goal, prompt)
+        afm_intent = norm['intent']
+        self._run_batch([prompt])
+        res = self.cache[prompt]
+        disagree = res['intent'] != afm_intent
+        override = disagree and res['conf'] >= self.threshold and res['margin'] >= self.margin
+        final_goal = dict(goal, intent=res['intent']) if override else goal
+        meta = {
+            'coreml_intent': res['intent'],
+            'coreml_conf': res['conf'],
+            'coreml_margin': res['margin'],
+            'coreml_ms': res['predict_ms'],
+            'disagreement': disagree,
+            'overridden': override,
+        }
+        return final_goal, meta
+
+
 class NeuroSymbolicBackend:
     kind = 'neurosymbolic'
 
-    def __init__(self, engine, goals, model_label, reformulate=False, static_overrides=None, checkpoint_text=None):
+    def __init__(self, engine, goals, model_label, reformulate=False, static_overrides=None,
+                 checkpoint_text=None, coreml=None):
         self.engine, self.goals, self.model = engine, goals, model_label
         self.reformulate = reformulate
         self.static = F.static_facts(static_overrides)
         self.checkpoint_text = checkpoint_text
+        self.coreml = coreml
         self.trace, self.engine_seconds, self.reformulate_seconds = [], [], []
 
     def respond(self, messages):
         obs = observe(messages)
         goal = self.goals(obs['prompt'])
+        cm_meta = None
+        if self.coreml is not None:
+            goal, cm_meta = self.coreml.arbitrate(goal, obs['prompt'])
         cp_text = self.checkpoint_text if self.checkpoint_text is not None else obs.get('checkpoint_text')
         facts = (self.static + F.goal_facts(goal, obs['prompt'])
                  + F.observation_facts(obs) + F.checkpoint_facts(cp_text))
         t0 = time.monotonic()
         decision = self.engine.decide(facts)
         self.engine_seconds.append(time.monotonic() - t0)
-        self.trace.append({'prompt': obs['prompt'], 'goal': F.normalize_goal(goal, obs['prompt']), 'raw_goal': goal,
-                           'decision': {k: decision[k] for k in decision if k != 'justification'},
-                           'justification': decision['justification']})
+        entry = {'prompt': obs['prompt'], 'goal': F.normalize_goal(goal, obs['prompt']), 'raw_goal': goal,
+                 'decision': {k: decision[k] for k in decision if k != 'justification'},
+                 'justification': decision['justification']}
+        if cm_meta is not None:
+            entry['coreml'] = cm_meta
+        self.trace.append(entry)
         if decision['action'] == 'tool':
             ident = 'ns-%d' % len(self.trace)
             return {'role': 'assistant', 'tool_calls': [{'id': ident, 'type': 'function', 'function': {
