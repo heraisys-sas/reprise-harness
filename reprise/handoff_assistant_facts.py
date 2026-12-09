@@ -257,18 +257,27 @@ def _guard_kind(kind, statement, negated):
     return kind
 
 
+_MARKUP = re.compile(r'[*_`]+')
+
+
+def _norm_quote(text):
+    """Comparaison verbatim insensible aux marques Markdown (*, _, `) que l'AFM retire souvent :
+    les mots restent exigés à l'identique (mesure du 09/12 : 1 rejet sur 4 venait de là)."""
+    return _WS.sub(' ', _MARKUP.sub('', text)).strip()
+
+
 def _validate(batch, parts):
     """Faits d'une réponse : type, source, citation exacte d'UN tour (index de partie) ;
     texte aplati puis masqué. Rend ([{'part', 'kind', 'text'}], écartés)."""
     out, dropped = [], 0
-    normed = [_norm(part) for _, part in parts]
+    normed = [_norm_quote(part) for _, part in parts]
     for fact in batch:
         statement, kind = fact.get('statement'), fact.get('kind')
         if kind not in KINDS or fact.get('source') != 'assistant' \
                 or not isinstance(statement, str) or not statement.strip():
             dropped += 1
             continue
-        needle = _norm(statement)
+        needle = _norm_quote(statement)
         index = next((i for i, text in enumerate(normed) if needle in text), None)
         if index is None:                       # garde verbatim mécanique, par tour
             dropped += 1

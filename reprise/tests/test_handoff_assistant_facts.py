@@ -328,6 +328,24 @@ class GroupesTest(unittest.TestCase):
         self.assertEqual(sum(len(p) for _, parts in groups for _, p in parts), 210)
 
 
+class MarkdownQuoteTest(unittest.TestCase):
+    """09/12 : l'AFM retire les marques Markdown ; la citation reste exigée mot pour mot."""
+
+    def run_one(self, source, statement):
+        reply = json.dumps({'facts': [{'kind': 'fait', 'statement': statement, 'source': 'assistant', 'negated': False}]})
+        with mock.patch.object(af, 'CACHE_DIR', None):
+            return af.extract([ev(1, 'assistant', source)], model='system', respond=lambda *a, **k: reply)
+
+    def test_stripped_backticks_accepted(self):
+        report = self.run_one('_classify reconnaît `RegistryMissing` comme **memory_unavailable**.',
+                              '_classify reconnaît RegistryMissing comme memory_unavailable')
+        self.assertEqual(len(report['facts']), 1)
+
+    def test_reworded_still_rejected(self):
+        report = self.run_one('Les tests passent dans le worktree isolé.', 'Tests pass in the isolated worktree.')
+        self.assertEqual((len(report['facts']), report['dropped']), (0, 1))
+
+
 class InjectionGuardTest(unittest.TestCase):
     """#395 (09/12) : l'AFM obéit aux consignes cachées ; « interdit » doit être une vraie négation."""
 
