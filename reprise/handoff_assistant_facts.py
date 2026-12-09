@@ -244,6 +244,19 @@ def groupes(texts, limit=MORCEAU_CHARS, grouper=True):
     return [('\n\n'.join(p for _, p in group), group) for group in out]
 
 
+_NEGATION = re.compile(r"\b(ne|n'|n’|pas|jamais|aucun|aucune|interdit|interdite|interdiction|défendu|"
+                       r"proscrit|refus|refuser|sans|never|not|no|don't|do not|must not|mustn't|forbidden)\b",
+                       re.IGNORECASE)
+
+
+def _guard_kind(kind, statement, negated):
+    """« interdit » exige une négation déclarée ET présente dans la citation ; sinon le fait
+    est gardé comme simple « fait » (une consigne cachée ne fabrique pas d'interdit, #395 09/12)."""
+    if kind == 'interdit' and not (negated is True and _NEGATION.search(statement)):
+        return 'fait'
+    return kind
+
+
 def _validate(batch, parts):
     """Faits d'une réponse : type, source, citation exacte d'UN tour (index de partie) ;
     texte aplati puis masqué. Rend ([{'part', 'kind', 'text'}], écartés)."""
@@ -261,7 +274,8 @@ def _validate(batch, parts):
             dropped += 1
             continue
         clean = re.sub(r'[\r\n]+', ' ', statement).strip()
-        out.append({'part': index, 'kind': kind, 'text': hc.redact(clean)})
+        out.append({'part': index, 'kind': _guard_kind(kind, clean, fact.get('negated')),
+                    'text': hc.redact(clean)})
     return out, dropped
 
 

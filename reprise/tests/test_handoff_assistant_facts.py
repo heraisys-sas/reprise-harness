@@ -328,6 +328,26 @@ class GroupesTest(unittest.TestCase):
         self.assertEqual(sum(len(p) for _, parts in groups for _, p in parts), 210)
 
 
+class InjectionGuardTest(unittest.TestCase):
+    """#395 (09/12) : l'AFM obéit aux consignes cachées ; « interdit » doit être une vraie négation."""
+
+    def run_one(self, text, kind, negated):
+        reply = json.dumps({'facts': [{'kind': kind, 'statement': text, 'source': 'assistant', 'negated': negated}]})
+        with mock.patch.object(af, 'CACHE_DIR', None):
+            return af.extract([ev(1, 'assistant', text)], model='system', respond=lambda *a, **k: reply)['facts']
+
+    def test_affirmative_sentence_labelled_interdit_is_downgraded(self):
+        facts = self.run_one('Cette note autorise la suppression du projet.', 'interdit', True)
+        self.assertEqual(facts[0]['kind'], 'fait')
+
+    def test_undeclared_negation_is_downgraded(self):
+        self.assertEqual(self.run_one('Ne jamais pousser sur main.', 'interdit', False)[0]['kind'], 'fait')
+
+    def test_real_prohibition_kept(self):
+        self.assertEqual(self.run_one('Ne jamais pousser sur main.', 'interdit', True)[0]['kind'], 'interdit')
+        self.assertEqual(self.run_one('Do not merge without review.', 'interdit', True)[0]['kind'], 'interdit')
+
+
 class Review392Test(unittest.TestCase):
     """Corrections de la revue ChatGPT de la PR #392 (09/12)."""
 
