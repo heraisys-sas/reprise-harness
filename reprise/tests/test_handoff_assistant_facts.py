@@ -458,5 +458,66 @@ class Review392Test(unittest.TestCase):
         af.extract([ev(1, 'assistant', 'Un.')], model='system', respond=lambda *a, **k: self.answer('Un.'))
         self.assertFalse(old.exists())
 
+
+class PccSpecificsTest(unittest.TestCase):
+    """PCC : consigne, schéma, morceaux et reprise propres ; l'AFM local inchangé (#335, 09/12)."""
+
+    def run_pcc(self, events, answer):
+        calls = []
+
+        def fake(instructions, text, *, schema_path=None, model='system', **kw):
+            calls.append((instructions, text, schema_path, model))
+            return answer(text) if callable(answer) else answer
+
+        with mock.patch.object(af.terminal_relay, 'health', return_value={'ok': True, 'state': 'running'}):
+            return af.extract(events, model='pcc', respond=fake), calls
+
+    def test_local_instructions_and_schema_unchanged(self):
+        self.assertIn('Rends au plus 12 objets', af.INSTRUCTIONS)
+        self.assertEqual(json.loads(Path(af.SCHEMA).read_text())['properties']['facts']['maxItems'], 12)
+
+    def test_pcc_instructions_schema_and_cap(self):
+        self.assertIn('au plus %d objets' % af.PCC_MAX_ITEMS, af.PCC_INSTRUCTIONS)
+        pcc = json.loads(Path(af.PCC_SCHEMA).read_text())
+        local = json.loads(Path(af.SCHEMA).read_text())
+        self.assertEqual(pcc['properties']['facts']['maxItems'], af.PCC_MAX_ITEMS)
+        pcc['properties']['facts']['maxItems'] = 12
+        self.assertEqual(pcc, local)                     # seule la borne diffère
+        report, calls = self.run_pcc([ev(2, 'assistant', TEXTE)], batch(('fait', 'Les tests passent : ran 3 tests, OK.', False)))
+        self.assertEqual((calls[0][0], calls[0][2], calls[0][3]), (af.PCC_INSTRUCTIONS, af.PCC_SCHEMA, 'pcc'))
+        self.assertEqual(len(report['facts']), 1)
+
+    def test_pcc_groups_turns_up_to_morceau_chars(self):
+        turns = [ev(i, 'assistant', 'Phrase %d. ' % i + 'x' * 2000) for i in range(30)]
+        report, calls = self.run_pcc(turns, batch())
+        self.assertEqual(len(calls), -(-30 * 2012 // af.MORCEAU_CHARS))
+        self.assertTrue(all(len(c[1]) <= af.MORCEAU_CHARS for c in calls))
+
+    def test_pcc_cache_key_differs_local_key_stable(self):
+        parts = [(1, 'abc')]
+        self.assertNotEqual(af._cache_key('pcc', 'abc', parts), af._cache_key('system', 'abc', parts))
+        self.assertEqual(af._instructions('system'), af.INSTRUCTIONS)
+
+    def test_pcc_refusal_split_in_halves(self):
+        text = ' '.join('Phrase numero %d terminee.' % i for i in range(60))
+
+        def answer(chunk):
+            if len(chunk) > len(text) // 2 + 1:
+                raise af.terminal_relay.ActionFailed('fm pcc : code 1', {'exit': 1, 'stderr': ''})
+            return batch(('fait', 'Phrase numero 1 terminee.', False)) if 'numero 1 ' in chunk else batch()
+        report, calls = self.run_pcc([ev(3, 'assistant', text)], answer)
+        self.assertGreater(len(calls), 1)
+        self.assertEqual(report['status'], 'ok')
+        self.assertEqual([f['text'] for f in report['facts']], ['Phrase numero 1 terminee.'])
+
+    def test_pcc_timeout_not_split(self):
+        text = ' '.join('Phrase numero %d terminee.' % i for i in range(60))
+
+        def answer(chunk):
+            raise af.terminal_relay.Timeout('délai')
+        report, calls = self.run_pcc([ev(3, 'assistant', text)], answer)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(report['status'], 'failed')
+
 if __name__ == '__main__':
     unittest.main()

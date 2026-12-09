@@ -14,7 +14,8 @@ Préférence d'autonomie (#324) : modèle local `system` (fm respond, direct) pa
 PCC seulement si le relais Terminal (#334) répond — le relais vivant est le signal de
 consentement de l'opérateur, qui l'a lancé. 'auto' choisit ainsi. Un seul appel par
 morceau, en série ; pas de thread, pas de file. Avec PCC, les tours courts consécutifs
-sont regroupés dans un même morceau (groupes()) ; l'AFM local garde un appel par tour
+sont regroupés dans des morceaux de MORCEAU_CHARS (24 000 car.), consigne et schéma propres
+(PCC_MAX_ITEMS faits, PCC_CALL_TIMEOUT_S) ; l'AFM local garde un appel par tour
 (regrouper y dégrade les citations exactes, mesure du 08/12). La citation reste
 vérifiée tour par tour.
 
@@ -35,8 +36,14 @@ import time
 import handoff_checkpoint as hc
 import terminal_relay
 
-SCHEMA = str(Path(__file__).resolve().parent / 'assistant-facts.schema.json')
-MORCEAU_CHARS = 6600            # 2 200 jetons heuristiques (~3 caractères/jeton, banc #328)
+SCHEMA = str(Path(__file__).resolve().parent / 'assistant-facts.schema.json')          # AFM local : 12 faits
+PCC_SCHEMA = str(Path(__file__).resolve().parent / 'assistant-facts-pcc.schema.json')  # PCC : PCC_MAX_ITEMS
+MORCEAU_CHARS = 24000           # PCC : ~8 000 tokens par appel (fenêtre 32 768 avec consigne, schéma et
+                                # jusqu'à PCC_MAX_ITEMS faits en sortie) ; 6 600 au spike, taille de l'AFM
+                                # gardée par défaut (décision opérateur 09/12, #335)
+PCC_MAX_ITEMS = 100             # PCC : plafond de garde seulement, le tri se fait dans select() ; 84 réponses
+                                # sur 103 touchaient l'ancien plafond de 12 (banc #352, 09/12)
+PCC_CALL_TIMEOUT_S = 240        # PCC : délai par appel, sous le plafond de 300 s du relais (CAPS)
 LOCAL_MORCEAU_CHARS = 2000      # AFM local : morceaux courts coupés entre phrases (mesure du 08/12, #335)
 _PHRASE = re.compile(r'(?<=[.!?…])\s+|\n+')
 FACTS_BUDGET_CHARS = 16200      # 20 % de max_chars=81000 (plancher du service : FACTS_MIN_SHARE) (#335, 09/12)
@@ -64,6 +71,11 @@ INSTRUCTIONS = (
     "negated = true si la phrase énonce une interdiction ou une négation. "
     "Rien d'utile : liste vide. Réponds uniquement avec le JSON du schéma."
 )
+# AFM local : INSTRUCTIONS inchangée (clés de cache et mesures du 08/12 conservées). PCC : tous les
+# faits utiles, sans le plafond de 12 hérité de l'AFM.
+PCC_INSTRUCTIONS = INSTRUCTIONS.replace(
+    "Rends au plus 12 objets", "Rends tous les faits utiles du texte, au plus %d objets" % PCC_MAX_ITEMS)
+assert PCC_INSTRUCTIONS != INSTRUCTIONS
 _WS = re.compile(r'\s+')
 
 
@@ -119,9 +131,13 @@ def _cache_dir():
         return None
 
 
+def _instructions(model):
+    return PCC_INSTRUCTIONS if model == 'pcc' else INSTRUCTIONS
+
+
 def _cache_key(model, morceau, parts):
     shape = ','.join(str(len(part)) for _, part in parts)
-    blob = '%s\0%s\0%s\0%s\0%s' % (CACHE_FORMAT, model, INSTRUCTIONS, shape, morceau)
+    blob = '%s\0%s\0%s\0%s\0%s' % (CACHE_FORMAT, model, _instructions(model), shape, morceau)
     return hashlib.sha256(blob.encode('utf-8')).hexdigest() + '.json'
 
 
@@ -340,12 +356,15 @@ def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS
     pcc = effective == 'pcc'
     _maybe_prune()
 
+    instructions, schema = (PCC_INSTRUCTIONS, PCC_SCHEMA) if pcc else (INSTRUCTIONS, SCHEMA)
+
     def call_model(text, timeout):
         if respond is not None:
-            return respond(INSTRUCTIONS, text, schema_path=SCHEMA, model=effective)
+            return respond(instructions, text, schema_path=schema, model=effective)
         if pcc:
-            return terminal_relay.respond(INSTRUCTIONS, text, schema_path=SCHEMA, model=effective)
-        return terminal_relay.respond(INSTRUCTIONS, text, schema_path=SCHEMA, model=effective, timeout=timeout)
+            return terminal_relay.respond(instructions, text, schema_path=schema, model=effective,
+                                          timeout=PCC_CALL_TIMEOUT_S)
+        return terminal_relay.respond(instructions, text, schema_path=schema, model=effective, timeout=timeout)
 
     # PCC : tours regroupés (quota ; 93 % de rappel au spike #328). AFM local : un appel par tour,
     # le regroupement y fait chuter les citations exactes (mesure du 08/12, #335).
@@ -369,12 +388,17 @@ def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS
             counts['late'] += 1
             return None, 0, 'temps maximal atteint'
         counts['calls'] += 1
+        counts['splittable'] = False
         try:
             raw = call_model(text, LOCAL_CALL_TIMEOUT_S if left is None else max(1.0, min(LOCAL_CALL_TIMEOUT_S, left)))
         except terminal_relay.RelayError as exc:
+            # PCC : seul un refus de fm (garde-fous, code non nul) vaut une reprise en deux moitiés ;
+            # relais absent, délai ou refus du relais coûteraient deux appels de plus pour rien.
+            counts['splittable'] = isinstance(exc, terminal_relay.ActionFailed)
             return None, 0, str(exc)
         batch, why = _parse_batch(raw)
         if batch is None:
+            counts['splittable'] = True
             return None, 0, why
         valid, rejected = _validate(batch, parts)
         _cache_put(effective, text, parts, {'facts': valid, 'dropped': rejected})
@@ -389,8 +413,9 @@ def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS
             break
         processed += 1
         found, rejected, reason = query(morceau, parts)
-        if found is None and not pcc and len(morceau) > SPLIT_MIN_CHARS:
-            # boucle de répétition (greedy) ou délai : une reprise, morceau coupé en deux (#335, 08/12)
+        if found is None and len(morceau) > SPLIT_MIN_CHARS and (not pcc or counts.get('splittable')):
+            # AFM : boucle de répétition (greedy) ou délai ; PCC : refus des garde-fous ou JSON invalide sur
+            # un gros morceau (24 000 car.) — une reprise, morceau coupé en deux (#335, 08/12 et 09/12)
             halves = [query(half, parts) for half in morceaux_phrases(morceau, len(morceau) // 2 + 1)]
             good = [(f, r) for f, r, _ in halves if f is not None]
             if good:
