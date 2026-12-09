@@ -1,3 +1,6 @@
+import time
+import stat
+import os
 """Tests des faits côté assistant (#335, lot 4). Fixtures SYNTHÉTIQUES uniquement.
 
 Aucun appel fm réel : `respond` est injecté ; `terminal_relay.health` est remplacé pour
@@ -306,11 +309,15 @@ class GroupesTest(unittest.TestCase):
         self.assertEqual({i // 3 for i in order[:4]}, {0, 1, 2, 3})
 
     def test_local_time_budget_stops_and_reports(self):
-        clock = iter(range(0, 1000, 100))
-        with mock.patch.object(af, '_now', lambda: next(clock)):
+        clock = [0]
+
+        def fake(*args, **kwargs):
+            clock[0] += 100                     # chaque appel coûte 100 s
+            return json.dumps({'facts': []})
+        with mock.patch.object(af, '_now', lambda: clock[0]):
             report = af.extract([ev(i, 'assistant', 'Phrase %d.' % i) for i in range(8)], model='system',
-                                respond=lambda *a, **k: json.dumps({'facts': []}), time_s=250)
-        self.assertEqual(report['calls'], 2)
+                                respond=fake, time_s=250)
+        self.assertEqual(report['calls'], 3)    # appels à t=0, 100, 200 ; échéance 250
         self.assertIn('non lu', report['reason'])
 
     def test_groups_respect_limit_and_split_long_turn(self):
@@ -319,6 +326,94 @@ class GroupesTest(unittest.TestCase):
         self.assertTrue(all(len(text) <= 100 for text, _ in groups))
         self.assertEqual(groups[0][1], [(1, 'a' * 40), (2, 'b' * 40)])
         self.assertEqual(sum(len(p) for _, parts in groups for _, p in parts), 210)
+
+
+class Review392Test(unittest.TestCase):
+    """Corrections de la revue ChatGPT de la PR #392 (09/12)."""
+
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name) / 'cache'
+        patcher = mock.patch.object(af, 'CACHE_DIR', self.dir)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        af._prune_state['at'] = None
+
+    @staticmethod
+    def answer(*statements):
+        return json.dumps({'facts': [{'kind': 'fait', 'statement': s, 'source': 'assistant', 'negated': False}
+                                     for s in statements]})
+
+    def test_i01_cache_never_holds_raw_or_secret(self):
+        secret = 'ghp_' + 'A' * 36
+        text = 'Le jeton %s est valide.' % secret
+        reply = self.answer(text, 'Phrase inventée avec %s.' % secret)      # une valide, une rejetée
+        report = af.extract([ev(1, 'assistant', text)], model='system', respond=lambda *a, **k: reply)
+        self.assertEqual(report['facts'][0]['text'], 'Le jeton [REDACTED] est valide.')
+        blobs = ''.join(p.read_text(encoding='utf-8') for p in self.dir.iterdir())
+        self.assertNotIn(secret, blobs)
+        self.assertNotIn('inventée', blobs)
+        again = af.extract([ev(1, 'assistant', text)], model='system', respond=lambda *a, **k: 1 / 0)
+        self.assertEqual([f['text'] for f in again['facts']], ['Le jeton [REDACTED] est valide.'])
+        self.assertEqual(again['calls'], 0)
+
+    def test_i02_deadline_also_bounds_the_retry(self):
+        clock = [0]
+        asked = []
+
+        def slow_fail(instructions, morceau, schema_path=None, model=None):
+            asked.append(len(morceau))
+            clock[0] += 300
+            raise af.terminal_relay.RelayError('boucle')
+        text = ' '.join('Phrase numero %02d du compte rendu.' % i for i in range(20))
+        with mock.patch.object(af, '_now', lambda: clock[0]):
+            report = af.extract([ev(1, 'assistant', text)], model='system', respond=slow_fail, time_s=250)
+        self.assertEqual(len(asked), 1)         # échéance dépassée : aucune reprise lancée
+        self.assertEqual(report['calls'], 1)
+
+    def test_i03_existing_loose_permissions_are_tightened(self):
+        self.dir.mkdir(mode=0o755)
+        os.chmod(self.dir, 0o755)
+        af.extract([ev(1, 'assistant', 'Un.')], model='system', respond=lambda *a, **k: self.answer('Un.'))
+        self.assertEqual(stat.S_IMODE(os.stat(self.dir).st_mode), 0o700)
+        for path in self.dir.iterdir():
+            self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+
+    def test_i03_symlinked_cache_is_refused(self):
+        real = Path(self.tmp.name) / 'ailleurs'
+        real.mkdir()
+        self.dir.symlink_to(real)
+        af.extract([ev(1, 'assistant', 'Un.')], model='system', respond=lambda *a, **k: self.answer('Un.'))
+        self.assertEqual(list(real.iterdir()), [])
+
+    def test_i04_corrupt_entry_ignored_then_replaced_atomically(self):
+        af.extract([ev(1, 'assistant', 'Un.')], model='system', respond=lambda *a, **k: self.answer('Un.'))
+        (entry,) = list(self.dir.iterdir())
+        entry.write_text('{"v": 2, "facts": [', encoding='utf-8')        # écriture interrompue
+        report = af.extract([ev(1, 'assistant', 'Un.')], model='system', respond=lambda *a, **k: self.answer('Un.'))
+        self.assertEqual(report['calls'], 1)
+        self.assertEqual(json.loads(entry.read_text(encoding='utf-8'))['facts'][0]['text'], 'Un.')
+        self.assertEqual([p.name for p in self.dir.iterdir() if p.name.startswith('.tmp-')], [])
+
+    def test_i05_invalid_seq_never_reaches_facts(self):
+        events = [ev(None, 'assistant', 'A.'), ev('abc', 'assistant', 'B.'), ev(1.5, 'assistant', 'C.'),
+                  ev(True, 'assistant', 'D.'), {'role': 'assistant', 'text': 'E.'}, ev(7, 'assistant', 'F.')]
+        report = af.extract(events, model='system',
+                            respond=lambda i, m, **k: self.answer(m))
+        self.assertEqual([(f['seq'], f['text']) for f in report['facts']], [(7, 'F.')])
+        self.assertIn('5 tour(s) sans seq entier', report['reason'])
+        self.assertEqual(af.select([{'seq': 'abc', 'kind': 'fait', 'text': 'x'}]), [])
+
+    def test_i06_retention_applied_without_restart(self):
+        self.dir.mkdir(mode=0o700)
+        old = self.dir / ('0' * 64 + '.json')
+        old.write_text('{}', encoding='utf-8')
+        past = time.time() - 20 * 86400
+        os.utime(old, (past, past))
+        af.extract([ev(1, 'assistant', 'Un.')], model='system', respond=lambda *a, **k: self.answer('Un.'))
+        self.assertFalse(old.exists())
 
 if __name__ == '__main__':
     unittest.main()

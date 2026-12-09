@@ -419,6 +419,37 @@ class FactsRoomTest(unittest.TestCase):
         self.assertIn('gardé(s) dans', out)
 
 
+class OverloadTest(unittest.TestCase):
+    """Revue #392 I-07 : constructions simultanées bornées, 503 avant les en-têtes au-delà."""
+
+    def test_overloaded_server_answers_503(self):
+        import threading as _th, urllib.request, urllib.error
+        srv = cc.CheckpointServer(('127.0.0.1', 0), token='t', max_chars=48000)
+        _th.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        srv.pending = cc.MAX_PENDING_BUILDS
+        body = json.dumps({'model': cc.MODEL_ID, 'messages': [{'role': 'user', 'content': 'x'}]}).encode()
+        req = urllib.request.Request('http://127.0.0.1:%d/v1/chat/completions' % srv.server_address[1],
+                                     data=body, headers={'Authorization': 'Bearer t'})
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(req, timeout=10)
+        self.assertEqual(ctx.exception.code, 503)
+        self.assertEqual(srv.pending, cc.MAX_PENDING_BUILDS)
+
+    def test_pending_released_after_request(self):
+        import threading as _th, urllib.request
+        srv = cc.CheckpointServer(('127.0.0.1', 0), token='t', max_chars=48000)
+        _th.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        body = json.dumps({'model': cc.MODEL_ID, 'messages': [{'role': 'user', 'content': 'x'}]}).encode()
+        req = urllib.request.Request('http://127.0.0.1:%d/v1/chat/completions' % srv.server_address[1],
+                                     data=body, headers={'Authorization': 'Bearer t'})
+        urllib.request.urlopen(req, timeout=10).read()
+        self.assertEqual(srv.pending, 0)
+
+
 class KeepaliveStreamTest(unittest.TestCase):
     """#335 (08/12) : DSH coupe un flux muet 300 s ; deltas vides pendant la construction."""
 

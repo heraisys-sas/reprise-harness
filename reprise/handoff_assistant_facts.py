@@ -27,6 +27,9 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import stat
+import tempfile
+import threading
 import time
 
 import handoff_checkpoint as hc
@@ -84,53 +87,111 @@ def morceaux(text, limit=MORCEAU_CHARS):
 
 
 _now = time.monotonic
-CACHE_DIR = None                # réponses du modèle par morceau (forks, reprises) ; posé par le serveur
+CACHE_DIR = None                # faits validés et masqués par morceau (forks, reprises) ; posé par le serveur
 CACHE_DAYS = 14                 # rétention (#335, 08/12)
+CACHE_FORMAT = 2                # v2 : faits déjà validés (verbatim) et masqués, jamais la réponse brute
+PRUNE_EVERY_S = 3600            # purge de rétention aussi en fonctionnement continu (revue #392 I-06)
+_prune_state = {'at': None}
+_prune_lock = threading.Lock()
 
 
-def _cache_path(model, morceau):
+def _cache_dir():
+    """Dossier privé du cache, ou None s'il n'est pas sûr (lien symbolique, autre propriétaire) :
+    créé en 0700 ; un dossier existant est ramené à 0700 (revue #392 I-03)."""
     if CACHE_DIR is None:
         return None
-    key = hashlib.sha256(('%s\0%s\0%s' % (model, INSTRUCTIONS, morceau)).encode('utf-8')).hexdigest()
-    return Path(CACHE_DIR) / (key + '.json')
-
-
-def _cache_get(model, morceau):
-    path = _cache_path(model, morceau)
+    path = Path(CACHE_DIR)
     try:
-        return path.read_text(encoding='utf-8') if path is not None else None
+        if path.is_symlink():
+            return None
+        path.mkdir(parents=True, exist_ok=True, mode=0o700)
+        info = path.stat()
+        if info.st_uid != os.getuid():
+            return None
+        if stat.S_IMODE(info.st_mode) != 0o700:
+            os.chmod(path, 0o700)
+        return path
     except OSError:
         return None
 
 
-def _cache_put(model, morceau, raw):
-    """Écrit une réponse lisible (0600, dossier 0700) ; un échec d'écriture est sans effet."""
-    path = _cache_path(model, morceau)
-    if path is None or not isinstance(raw, str):
-        return
+def _cache_key(model, morceau, parts):
+    shape = ','.join(str(len(part)) for _, part in parts)
+    blob = '%s\0%s\0%s\0%s\0%s' % (CACHE_FORMAT, model, INSTRUCTIONS, shape, morceau)
+    return hashlib.sha256(blob.encode('utf-8')).hexdigest() + '.json'
+
+
+def _cache_get(model, morceau, parts):
+    """Entrée {'facts': [{'part', 'kind', 'text'}], 'dropped'} ou None ; lecture sans suivre de lien."""
+    folder = _cache_dir()
+    if folder is None:
+        return None
     try:
-        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        fd = os.open(str(folder / _cache_key(model, morceau, parts)), os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
+    except OSError:
+        return None
+    try:
+        with os.fdopen(fd, 'r', encoding='utf-8') as handle:
+            entry = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(entry, dict) or entry.get('v') != CACHE_FORMAT or not isinstance(entry.get('facts'), list):
+        return None
+    return entry
+
+
+def _cache_put(model, morceau, parts, entry):
+    """Écriture atomique (fichier temporaire 0600 puis os.replace) ; un échec est sans effet."""
+    folder = _cache_dir()
+    if folder is None:
+        return
+    tmp = None
+    try:
+        fd, tmp = tempfile.mkstemp(dir=str(folder), prefix='.tmp-', suffix='.json')
+        os.fchmod(fd, 0o600)
         with os.fdopen(fd, 'w', encoding='utf-8') as handle:
-            handle.write(raw)
+            json.dump(dict(entry, v=CACHE_FORMAT), handle, ensure_ascii=False)
+        os.replace(tmp, str(folder / _cache_key(model, morceau, parts)))
+        tmp = None
     except OSError:
         pass
+    finally:
+        if tmp is not None:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
 
 
 def cache_prune(now=None):
-    """Retire les réponses plus vieilles que CACHE_DAYS ; rend le nombre retiré."""
-    if CACHE_DIR is None or not Path(CACHE_DIR).is_dir():
+    """Retire les entrées plus vieilles que CACHE_DAYS (et les temporaires orphelins) ; rend le nombre."""
+    folder = _cache_dir()
+    if folder is None:
         return 0
     limit = (now or time.time()) - CACHE_DAYS * 86400
     removed = 0
-    for path in Path(CACHE_DIR).glob('*.json'):
+    for path in list(folder.glob('*.json')) + list(folder.glob('.tmp-*')):
         try:
-            if path.stat().st_mtime < limit:
+            if path.lstat().st_mtime < limit:
                 path.unlink()
                 removed += 1
         except OSError:
             pass
     return removed
+
+
+def _maybe_prune():
+    """Purge au plus une fois par PRUNE_EVERY_S, même sans redémarrage du serveur."""
+    with _prune_lock:
+        now = time.time()
+        if _prune_state['at'] is not None and now - _prune_state['at'] < PRUNE_EVERY_S:
+            return
+        _prune_state['at'] = now
+    cache_prune(now)
+
+
+def _valid_seq(seq):
+    return isinstance(seq, int) and not isinstance(seq, bool) and seq >= 0
 
 
 def spread_order(n, spread=SPREAD):
@@ -183,13 +244,25 @@ def groupes(texts, limit=MORCEAU_CHARS, grouper=True):
     return [('\n\n'.join(p for _, p in group), group) for group in out]
 
 
-def _source_seq(statement, parts):
-    """seq du tour qui contient la citation exacte, None si aucun (citation à cheval écartée)."""
-    needle = _norm(statement)
-    for seq, part in parts:
-        if needle in _norm(part):
-            return seq
-    return None
+def _validate(batch, parts):
+    """Faits d'une réponse : type, source, citation exacte d'UN tour (index de partie) ;
+    texte aplati puis masqué. Rend ([{'part', 'kind', 'text'}], écartés)."""
+    out, dropped = [], 0
+    normed = [_norm(part) for _, part in parts]
+    for fact in batch:
+        statement, kind = fact.get('statement'), fact.get('kind')
+        if kind not in KINDS or fact.get('source') != 'assistant' \
+                or not isinstance(statement, str) or not statement.strip():
+            dropped += 1
+            continue
+        needle = _norm(statement)
+        index = next((i for i, text in enumerate(normed) if needle in text), None)
+        if index is None:                       # garde verbatim mécanique, par tour
+            dropped += 1
+            continue
+        clean = re.sub(r'[\r\n]+', ' ', statement).strip()
+        out.append({'part': index, 'kind': kind, 'text': hc.redact(clean)})
+    return out, dropped
 
 
 def _parse_batch(raw):
@@ -227,60 +300,75 @@ def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS
     """
     if model not in MODELS or model == 'none':
         raise ValueError('model : l un de %s, jamais none' % (', '.join(MODELS[1:]),))
-    texts = [(ev.get('seq'), ev.get('text')) for ev in events or ()
-             if isinstance(ev, dict) and ev.get('role') == 'assistant' and (ev.get('text') or '').strip()]
+    candidates = [ev for ev in events or ()
+                  if isinstance(ev, dict) and ev.get('role') == 'assistant' and (ev.get('text') or '').strip()]
+    texts = [(ev['seq'], ev['text']) for ev in candidates if _valid_seq(ev.get('seq'))]
+    malformed = len(candidates) - len(texts)    # seq absent ou non entier : tour ignoré (revue #392 I-05)
     if not texts:
-        return {'facts': [], 'dropped': 0, 'calls': 0, 'model': 'none',
-                'status': 'ok', 'reason': 'aucun tour assistant'}
+        return {'facts': [], 'dropped': 0, 'calls': 0, 'model': 'none', 'status': 'ok',
+                'reason': 'aucun tour assistant' + (' valide (%d sans seq entier)' % malformed if malformed else '')}
     effective = model
     if model == 'auto':
         effective = 'pcc' if terminal_relay.health()['ok'] else 'system'
-    responder = respond or terminal_relay.respond
-    if respond is None and effective == 'system':     # boucle de répétition coupée vite (#335, 08/12)
-        def responder(instructions, text, schema_path=None, model=None):
-            return terminal_relay.respond(instructions, text, schema_path=schema_path, model=model,
-                                          timeout=LOCAL_CALL_TIMEOUT_S)
-    facts, dropped, calls = [], 0, 0
+    pcc = effective == 'pcc'
+    _maybe_prune()
+
+    def call_model(text, timeout):
+        if respond is not None:
+            return respond(INSTRUCTIONS, text, schema_path=SCHEMA, model=effective)
+        if pcc:
+            return terminal_relay.respond(INSTRUCTIONS, text, schema_path=SCHEMA, model=effective)
+        return terminal_relay.respond(INSTRUCTIONS, text, schema_path=SCHEMA, model=effective, timeout=timeout)
+
     # PCC : tours regroupés (quota ; 93 % de rappel au spike #328). AFM local : un appel par tour,
     # le regroupement y fait chuter les citations exactes (mesure du 08/12, #335).
-    pcc = effective == 'pcc'
-    seen = set()
-    failures, run, last_reason = 0, 0, None
     jobs = groupes(texts, morceau_chars if pcc else local_chars, grouper=pcc)
     if not pcc:                                   # temps borné : toute la plage, la plus récente d'abord
         jobs = [jobs[i] for i in spread_order(len(jobs))]
-    started = _now()
-    skipped = 0
-    counts = {'calls': 0, 'hits': 0}
-    processed = 0
+    deadline = None if pcc or time_s is None else _now() + time_s     # échéance globale (revue #392 I-02)
+    counts = {'calls': 0, 'hits': 0, 'late': 0}
 
-    def query(text):
-        cached = _cache_get(effective, text)
-        if cached is not None:
+    def remaining():
+        return None if deadline is None else deadline - _now()
+
+    def query(text, parts):
+        """([{'part', 'kind', 'text'}], écartés, None) ou (None, 0, cause)."""
+        entry = _cache_get(effective, text, parts)
+        if entry is not None:
             counts['hits'] += 1
-            return _parse_batch(cached)
+            return entry['facts'], int(entry.get('dropped') or 0), None
+        left = remaining()
+        if left is not None and left <= 0:
+            counts['late'] += 1
+            return None, 0, 'temps maximal atteint'
         counts['calls'] += 1
         try:
-            raw = responder(INSTRUCTIONS, text, schema_path=SCHEMA, model=effective)
+            raw = call_model(text, LOCAL_CALL_TIMEOUT_S if left is None else max(1.0, min(LOCAL_CALL_TIMEOUT_S, left)))
         except terminal_relay.RelayError as exc:
-            return None, str(exc)
-        parsed, why = _parse_batch(raw)
-        if parsed is not None:
-            _cache_put(effective, text, raw)
-        return parsed, why
+            return None, 0, str(exc)
+        batch, why = _parse_batch(raw)
+        if batch is None:
+            return None, 0, why
+        valid, rejected = _validate(batch, parts)
+        _cache_put(effective, text, parts, {'facts': valid, 'dropped': rejected})
+        return valid, rejected, None
+
+    facts, dropped, seen = [], 0, set()
+    failures, run, last_reason, processed, skipped = 0, 0, None, 0, 0
     for index, (morceau, parts) in enumerate(jobs):
-        if not pcc and time_s is not None and _now() - started >= time_s:
+        left = remaining()
+        if left is not None and left <= 0:
             skipped = len(jobs) - index
             break
         processed += 1
-        batch, reason = query(morceau)
-        if batch is None and not pcc and len(morceau) > SPLIT_MIN_CHARS:
+        found, rejected, reason = query(morceau, parts)
+        if found is None and not pcc and len(morceau) > SPLIT_MIN_CHARS:
             # boucle de répétition (greedy) ou délai : une reprise, morceau coupé en deux (#335, 08/12)
-            halves = [query(half) for half in morceaux_phrases(morceau, len(morceau) // 2 + 1)]
-            good = [b for b, _ in halves if b is not None]
+            halves = [query(half, parts) for half in morceaux_phrases(morceau, len(morceau) // 2 + 1)]
+            good = [(f, r) for f, r, _ in halves if f is not None]
             if good:
-                batch, reason = [fact for b in good for fact in b], None
-        if batch is None:                       # morceau sauté ; MAX_FAILURES de suite arrêtent
+                found, rejected, reason = [x for f, _ in good for x in f], sum(r for _, r in good), None
+        if found is None:                       # morceau sauté ; MAX_FAILURES de suite arrêtent
             failures += 1
             run += 1
             last_reason = reason
@@ -290,28 +378,26 @@ def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS
                         'status': 'failed', 'reason': reason}
             continue
         run = 0
-        for fact in batch:
-            statement, kind = fact.get('statement'), fact.get('kind')
-            if kind not in KINDS or fact.get('source') != 'assistant' \
-                    or not isinstance(statement, str) or not statement.strip():
+        dropped += rejected
+        for fact in found:
+            part = fact.get('part')
+            if not isinstance(part, int) or isinstance(part, bool) or not 0 <= part < len(parts):
                 dropped += 1
                 continue
-            seq = _source_seq(statement, parts)    # garde verbatim mécanique, par tour
-            if seq is None:
-                dropped += 1
+            key = _norm(fact['text'])
+            if key in seen:                     # phrase répétée entre deux morceaux
                 continue
-            clean_statement = re.sub(r'[\r\n]+', ' ', statement).strip()
-            if _norm(clean_statement) in seen:          # phrase répétée entre deux morceaux
-                continue
-            seen.add(_norm(clean_statement))
-            facts.append({'seq': seq, 'kind': kind, 'text': hc.redact(clean_statement)})
+            seen.add(key)
+            facts.append({'seq': parts[part][0], 'kind': fact['kind'], 'text': fact['text']})
     calls, hits = counts['calls'], counts['hits']
     kept = select(facts, budget_chars=budget_chars, max_facts=max_facts)
     notes = ['%d morceau(x) repris du cache' % hits] if hits else []
-    if skipped:
-        notes.append('%d morceau(x) non lu(s) : temps maximal de %d s' % (skipped, time_s))
+    if skipped or counts['late']:
+        notes.append('%d morceau(x) non lu(s) : temps maximal de %d s' % (skipped + counts['late'], time_s))
     if failures:
         notes.append('%d morceau(x) sauté(s) : %s' % (failures, last_reason))
+    if malformed:
+        notes.append('%d tour(s) sans seq entier ignoré(s)' % malformed)
     if len(kept) < len(facts):
         notes.append('sélection %d/%d' % (len(kept), len(facts)))
     if failures and failures == processed:      # aucun morceau abouti : échec nommé
@@ -327,7 +413,10 @@ def select(facts, budget_chars=FACTS_BUDGET_CHARS, max_facts=None):
     d'abord ; arrêt au budget de caractères (et à max_facts s'il est donné). Rendu par seq."""
     if not facts:
         return []
-    order = sorted(range(len(facts)), key=lambda i: (facts[i]['seq'] if isinstance(facts[i]['seq'], int) else 0, i))
+    facts = [f for f in facts if _valid_seq(f.get('seq'))]     # seq entier obligatoire (revue #392 I-05)
+    if not facts:
+        return []
+    order = sorted(range(len(facts)), key=lambda i: (facts[i]['seq'], i))
     pos = {i: rank for rank, i in enumerate(order)}
     size = -(-len(order) // SPREAD)
     bucket = {i: rank // size for rank, i in enumerate(order)}

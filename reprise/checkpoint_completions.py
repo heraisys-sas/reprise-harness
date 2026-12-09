@@ -83,6 +83,8 @@ PASTE_MAX_CHARS = 200000           # collés en ligne ; au-delà, squelette (pas
 MAX_BODY_BYTES = 64 << 20
 SSE_CHUNK_CHARS = 800
 FACTS_MIN_SHARE = 0.2              # plancher des faits si le contenu protégé remplit déjà le budget
+BUILD_PARALLEL = 2                 # constructions simultanées (l'AFM sert de toute façon un appel à la fois)
+MAX_PENDING_BUILDS = 4             # au-delà, 503 avant les en-têtes (revue #392 I-07)
 KEEPALIVE_S = 20                   # DSH coupe un flux muet 300 s (« stream idle timeout ») :
                                    # delta vide pendant la construction (#335, 08/12)
 TOKEN_ENV = 'REPRISE_CHECKPOINT_TOKEN'
@@ -387,17 +389,28 @@ class Handler(BaseHTTPRequestHandler):
                 or not all(isinstance(m, dict) for m in messages)):
             return self._error(400, 'invalid_request_error', 'messages : liste non vide requise')
         self._request = request
+        server = self.server
+        with server.pending_lock:
+            if server.pending >= MAX_PENDING_BUILDS:
+                return self._error(503, 'server_error', 'compactions en cours : %d, réessayer plus tard'
+                                   % server.pending, code='overloaded')
+            server.pending += 1
 
         def build():
-            return build_checkpoint(messages, self.server.max_chars, self.server.facts_mode,
-                                    turn_rank=self.server.turn_rank)
-        if request.get('stream') is True:
-            return self._stream_response(build=build)
+            with server.build_slots:
+                return build_checkpoint(messages, server.max_chars, server.facts_mode,
+                                        turn_rank=server.turn_rank)
         try:
-            content = build()
-        except ValueError as exc:
-            return self._error(400, 'invalid_request_error', str(exc))
-        self._json_response(content)
+            if request.get('stream') is True:
+                return self._stream_response(build=build)
+            try:
+                content = build()
+            except ValueError as exc:
+                return self._error(400, 'invalid_request_error', str(exc))
+            self._json_response(content)
+        finally:
+            with server.pending_lock:
+                server.pending -= 1
 
     # -- réponses ---------------------------------------------------------
 
@@ -500,6 +513,9 @@ class CheckpointServer(ThreadingHTTPServer):
         self.max_chars = max_chars
         self.facts_mode = facts_mode
         self.turn_rank = turn_rank
+        self.pending = 0
+        self.pending_lock = threading.Lock()
+        self.build_slots = threading.BoundedSemaphore(BUILD_PARALLEL)
         super().__init__(address, Handler)
 
 
