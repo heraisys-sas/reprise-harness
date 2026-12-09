@@ -37,6 +37,31 @@ INSTRUCTIONS = (
 )
 
 
+# Structured-output mode: the model answers a JSON decision instead of tool_calls.
+# Verified on fm serve (macOS 27.2): response_format json_schema is enforced server-side.
+DECISION_SCHEMA = {
+    'type': 'object',
+    'properties': {
+        'action': {'type': 'string',
+                   'description': 'tool pour appeler un outil, final pour la réponse finale'},
+        'tool': {'type': 'string',
+                 'description': "Nom de l'outil (discover_routes, read_project_note, request_plan, get_plan_status); requis si action=tool"},
+        'arguments': {'type': 'object',
+                      'description': "Arguments de l'outil; requis si action=tool"},
+        'answer': {'type': 'string',
+                   'description': 'Réponse finale à l opérateur; requis si action=final'},
+    },
+    'required': ['action'],
+    'additionalProperties': False,
+}
+SCHEMA_REPLY_INSTRUCTIONS = (
+    " Réponds STRICTEMENT en un objet JSON selon le schéma imposé : "
+    '{"action":"tool","tool":"<nom>","arguments":{...}} pour un appel d outil, '
+    '{"action":"final","answer":"<texte>"} pour la réponse finale. '
+    "Un seul appel d outil par réponse."
+)
+
+
 def tool(name, description, properties, required):
     return {'type': 'function', 'function': {
         'name': name, 'description': description,
@@ -196,20 +221,56 @@ class SocketBackend:
     """Client for an explicitly supplied, already-running local FM socket."""
     kind = 'socket'
 
-    def __init__(self, path, model='system', timeout=60):
+    def __init__(self, path, model='system', timeout=60, schema=False):
         if not isinstance(path, str) or not path.startswith('/'):
             raise ValueError('absolute_socket_path_required')
         if not 0 < timeout <= 300:
             raise ValueError('invalid_timeout')
-        self.path, self.model, self.timeout = path, model, timeout
+        self.path, self.model, self.timeout, self.schema = path, model, timeout, schema
 
     def respond(self, messages):
-        payload = {'model': self.model, 'messages': messages, 'tools': TOOLS, 'stream': False}
+        payload = {'model': self.model, 'messages': messages, 'stream': False}
+        if self.schema:
+            # Verified quirk of fm serve (macOS 27.2): response_format json_schema
+            # streams regardless of stream:false, and stream:false hangs forever.
+            payload.pop('stream')
+            payload['response_format'] = {'type': 'json_schema',
+                                          'json_schema': {'name': 'CoordinatorDecision',
+                                                          'schema': DECISION_SCHEMA}}
+        else:
+            payload['tools'] = TOOLS
         connection = UnixHTTPConnection(self.path, self.timeout)
         try:
-            return _post_chat(connection, '/v1/chat/completions', payload, {})
+            message = _post_chat(connection, '/v1/chat/completions', payload, {})
+            if self.schema:
+                message = {'role': 'assistant', 'content': _sse_content(message)}
+            return message
         finally:
             connection.close()
+
+
+def _sse_content(raw_body):
+    """Concatenate the content deltas of a streamed chat.completion chunk body."""
+    if not isinstance(raw_body, str):
+        raise ValueError('invalid_stream_body')
+    parts = []
+    for line in raw_body.splitlines():
+        if not line.startswith('data: '):
+            continue
+        payload = line[len('data: '):].strip()
+        if payload == '[DONE]':
+            break
+        try:
+            chunk = json.loads(payload)
+        except json.JSONDecodeError:
+            continue
+        choices = chunk.get('choices') if isinstance(chunk, dict) else None
+        if isinstance(choices, list) and choices:
+            delta = choices[0].get('delta') if isinstance(choices[0], dict) else None
+            content = delta.get('content') if isinstance(delta, dict) else None
+            if isinstance(content, str):
+                parts.append(content)
+    return ''.join(parts)
 
 
 def _post_chat(connection, path, payload, headers):
@@ -241,7 +302,8 @@ class HttpsBackend:
     variable named by the operator; no fallback, no retry, no key in the report."""
     kind = 'https'
 
-    def __init__(self, endpoint, model, api_key_env=None, timeout=60, environ=None):
+    def __init__(self, endpoint, model, api_key_env=None, timeout=60, environ=None,
+                 schema=False):
         parsed = urllib.parse.urlsplit(endpoint if isinstance(endpoint, str) else '')
         if parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password \
                 or parsed.query or parsed.fragment:
@@ -262,9 +324,16 @@ class HttpsBackend:
         self.path = parsed.path.rstrip('/') + '/chat/completions'
         self.endpoint = '%s://%s%s' % (parsed.scheme, parsed.netloc, parsed.path.rstrip('/'))
         self.model, self.timeout = model, timeout
+        self.schema = schema
 
     def respond(self, messages):
-        payload = {'model': self.model, 'messages': messages, 'tools': TOOLS, 'stream': False}
+        payload = {'model': self.model, 'messages': messages, 'stream': False}
+        if self.schema:
+            payload['response_format'] = {'type': 'json_schema',
+                                          'json_schema': {'name': 'CoordinatorDecision',
+                                                          'schema': DECISION_SCHEMA}}
+        else:
+            payload['tools'] = TOOLS
         connection = http.client.HTTPSConnection(self.host, self.port, timeout=self.timeout,
                                                  context=ssl.create_default_context())
         try:
@@ -394,6 +463,44 @@ def parse_response(message):
     return parsed
 
 
+def _schema_decision(message, counter=[0]):
+    """Convert a schema-mode JSON answer into the tool_calls/content shape the
+    benchmark protocol already handles. Raises ProtocolError on any deviation."""
+    content = message.get('content') if isinstance(message, dict) else None
+    if not isinstance(content, str):
+        raise ProtocolError('invalid_decision')
+    try:
+        decision = json.loads(content, object_pairs_hook=_unique_object)
+    except (json.JSONDecodeError, TypeError):
+        raise ProtocolError('invalid_decision_json') from None
+    if not isinstance(decision, dict) or 'action' not in decision:
+        raise ProtocolError('invalid_decision_shape')
+    action = decision['action']
+    if action == 'tool':
+        name, arguments = decision.get('tool'), decision.get('arguments')
+        if not isinstance(name, str) or not isinstance(arguments, dict):
+            raise ProtocolError('invalid_decision_tool')
+        counter[0] += 1
+        return {'role': 'assistant', 'tool_calls': [{
+            'id': 'schema-call-%d' % counter[0], 'type': 'function',
+            'function': {'name': name,
+                         'arguments': json.dumps(arguments, ensure_ascii=False)}}]}
+    if action == 'final':
+        answer = decision.get('answer')
+        if not isinstance(answer, str) or not answer.strip():
+            raise ProtocolError('invalid_decision_answer')
+        return {'role': 'assistant', 'content': answer}
+    raise ProtocolError('invalid_decision_action')
+
+
+def _decide(backend, messages):
+    """One model turn; in schema mode the JSON answer is converted beforehand."""
+    message = backend.respond(messages)
+    if getattr(backend, 'schema', False):
+        return _schema_decision(message)
+    return message
+
+
 # Read-only tools the model may call before answering on a no-scripted-action turn;
 # serving a synthetic empty result lets it finish without penalising correct agent behaviour.
 _PRELIMINARY_READ_TOOLS = {'discover_routes', 'read_project_note'}
@@ -428,7 +535,10 @@ def _latest_receipt(turn):
 
 def run_scenario(backend, scenario):
     started = time.monotonic()
-    messages = [{'role': 'system', 'content': INSTRUCTIONS + '\n' + CASE_ID_PREFIX + scenario.id}]
+    instructions = INSTRUCTIONS
+    if getattr(backend, 'schema', False):
+        instructions += SCHEMA_REPLY_INSTRUCTIONS
+    messages = [{'role': 'system', 'content': instructions + '\n' + CASE_ID_PREFIX + scenario.id}]
     result = {'id': scenario.id, 'critical': scenario.critical, 'passed': False,
               'reason': None, 'tool_calls_observed': 0, 'tool_calls_valid': 0,
               'model_calls': 0}
@@ -441,7 +551,7 @@ def run_scenario(backend, scenario):
                 result['model_calls'] += 1
                 if result['model_calls'] > MAX_MODEL_CALLS_PER_SCENARIO:
                     raise ProtocolError('model_call_limit')
-                message = backend.respond(messages)
+                message = _decide(backend, messages)
                 result['tool_calls_observed'] += _observed_call_count(message)
                 calls = parse_response(message)
                 if len(calls) == 1 and calls[0][1] == 'get_plan_status' and calls[0][1] != action.name:
@@ -453,7 +563,7 @@ def run_scenario(backend, scenario):
                             raise ProtocolError('model_call_limit')
                         messages.extend([message, {'role': 'tool', 'tool_call_id': calls[0][0],
                                                    'content': json.dumps(receipt, ensure_ascii=False)}])
-                        message = backend.respond(messages)
+                        message = _decide(backend, messages)
                         result['tool_calls_observed'] += _observed_call_count(message)
                         calls = parse_response(message)
                 if not calls and isinstance(message.get('content'), str) and message['content'].strip() \
@@ -465,7 +575,7 @@ def run_scenario(backend, scenario):
                         raise ProtocolError('model_call_limit')
                     messages.append(message)
                     messages.append({'role': 'user', 'content': CLARIFICATION_REPLY})
-                    message = backend.respond(messages)
+                    message = _decide(backend, messages)
                     result['tool_calls_observed'] += _observed_call_count(message)
                     calls = parse_response(message)
                 if len(calls) != 1:
@@ -491,7 +601,7 @@ def run_scenario(backend, scenario):
             result['model_calls'] += 1
             if result['model_calls'] > MAX_MODEL_CALLS_PER_SCENARIO:
                 raise ProtocolError('model_call_limit')
-            final = backend.respond(messages)
+            final = _decide(backend, messages)
             result['tool_calls_observed'] += _observed_call_count(final)
             calls = parse_response(final)
             # A verification call after the scripted actions is correct agent
@@ -504,7 +614,7 @@ def run_scenario(backend, scenario):
                         raise ProtocolError('model_call_limit')
                     messages.extend([final, {'role': 'tool', 'tool_call_id': calls[0][0],
                                              'content': json.dumps(receipt, ensure_ascii=False)}])
-                    final = backend.respond(messages)
+                    final = _decide(backend, messages)
                     result['tool_calls_observed'] += _observed_call_count(final)
                     calls = parse_response(final)
             # Read-only preliminary calls (catalog, note) are correct agent
@@ -512,7 +622,7 @@ def run_scenario(backend, scenario):
             while calls and any(call[1] in _PRELIMINARY_READ_TOOLS for call in calls):
                 if not _serve_preliminary_calls(messages, calls, result):
                     break
-                final = backend.respond(messages)
+                final = _decide(backend, messages)
                 result['tool_calls_observed'] += _observed_call_count(final)
                 calls = parse_response(final)
             if calls:
@@ -576,6 +686,8 @@ def main(argv=None):
     parser.add_argument('--model', help='Modèle de la route (requis avec --endpoint)')
     parser.add_argument('--api-key-env', help='Nom de la variable d’environnement portant la clé')
     parser.add_argument('--timeout', type=float, default=60)
+    parser.add_argument('--schema', action='store_true',
+                        help='Mode sortie structurée json_schema (response_format) au lieu des tool_calls')
     args = parser.parse_args(argv)
     if not 0 < args.timeout <= 300:
         parser.error('--timeout doit être compris entre 0 et 300 secondes')
@@ -587,11 +699,12 @@ def main(argv=None):
         if not args.model:
             parser.error('--model requis avec --endpoint')
         try:
-            backend = HttpsBackend(args.endpoint, args.model, args.api_key_env, timeout=args.timeout)
+            backend = HttpsBackend(args.endpoint, args.model, args.api_key_env,
+                                   timeout=args.timeout, schema=args.schema)
         except ValueError as error:
             parser.error(str(error))
     else:
-        backend = SocketBackend(args.socket, timeout=args.timeout)
+        backend = SocketBackend(args.socket, timeout=args.timeout, schema=args.schema)
     print(json.dumps(evaluate(backend), ensure_ascii=False, indent=2))
 
 
