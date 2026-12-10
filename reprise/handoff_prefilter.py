@@ -44,7 +44,7 @@ _REQ_RE = re.compile(
     r'"?(request_key|thread_id|parent_request_key)"?\s*[:=]\s*"?([A-Za-z0-9][\w.:-]{3,119})"?',
     re.IGNORECASE,
 )
-_SHA_RE = re.compile(r'(?<![0-9A-Za-z/_.-])([0-9a-fA-F]{7,40})(?![0-9A-Za-z_.-])')
+_SHA_RE = re.compile(r'(?<![0-9A-Za-z/_.-])([0-9a-fA-F]{7,40})(?![0-9A-Za-z_-]|\.[A-Za-z0-9])')
 _PATH_RE = re.compile(
     r'(?<![\w.:/~-])'
     r'(?:~(?:/[\w.@~+-]+)+|/(?:[\w.@~+-]+/)+[\w.@~+-]+|(?:[\w.-]+/)+[\w.-]+\.[A-Za-z][A-Za-z0-9]{0,7})'
@@ -256,7 +256,7 @@ def detect_operator_reuse(events, *, candidates=None):
     return reuse_map, reuse_events
 
 
-def _detect_resolutions(items, id_sets, events=None):
+def _detect_resolutions(items, id_sets, word_sets, events=None):
     """Détecte quels indices sont des blocages actifs expirés ou questions résolues."""
     n = len(items)
     blocker_flags = [bool(_BLOCKER_PAT.search(it['masked'])) for it in items]
@@ -265,7 +265,7 @@ def _detect_resolutions(items, id_sets, events=None):
     resolved_question = [False] * n
 
     observations = [
-        (items[k]['seq'], items[k]['role'], items[k]['masked'], id_sets[k])
+        (items[k]['seq'], items[k]['role'], items[k]['masked'], id_sets[k], word_sets[k])
         for k in range(n)
     ]
     for ev in (events or ()):
@@ -273,7 +273,8 @@ def _detect_resolutions(items, id_sets, events=None):
             continue
         masked_ev = secret_patterns.redact(ev.get('text') or '')
         ids_ev = frozenset(key for _, key, _ in extract_normalized_identifiers(masked_ev))
-        observations.append((ev['seq'], ev.get('role', 'assistant'), masked_ev, ids_ev))
+        words_ev = _word_tokens(masked_ev)
+        observations.append((ev['seq'], ev.get('role', 'assistant'), masked_ev, ids_ev, words_ev))
     observations.sort(key=lambda obs: obs[0])
 
     for i in range(n):
@@ -281,15 +282,17 @@ def _detect_resolutions(items, id_sets, events=None):
             continue
         seq_i = items[i]['seq']
         ids_i = id_sets[i]
-        for obs_seq, obs_role, obs_masked, obs_ids in observations:
+        words_i = word_sets[i]
+        for obs_seq, obs_role, obs_masked, obs_ids, obs_words in observations:
             if obs_seq <= seq_i:
                 continue
             shared = bool(ids_i & obs_ids) if (ids_i and obs_ids) else False
+            no_id_match = (not ids_i) and (obs_seq == seq_i + 1 or len(words_i & obs_words) >= 2)
             if blocker_flags[i] and _RESOLUTION_PAT.search(obs_masked):
-                if shared or (not ids_i):
+                if shared or no_id_match:
                     resolved_blocker[i] = True
             if question_flags[i] and obs_role == 'operator':
-                if shared or (not ids_i and _ANSWER_PAT.search(obs_masked)):
+                if shared or (no_id_match and _ANSWER_PAT.search(obs_masked)):
                     resolved_question[i] = True
             if resolved_blocker[i] and resolved_question[i]:
                 break
@@ -361,6 +364,7 @@ def _compute_structural_features(items, events=None, recency_half_life=DEFAULT_R
     blocker_flags, resolved_blockers, question_flags, resolved_questions = _detect_resolutions(
         [items[i] for i in sorted_order],
         [id_sets[i] for i in sorted_order],
+        [word_sets[i] for i in sorted_order],
         events=events,
     )
     blocker_by_idx = {sorted_order[pos]: blocker_flags[pos] for pos in range(n)}

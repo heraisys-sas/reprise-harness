@@ -279,6 +279,7 @@ def run_ablation():
             'noise_kept': 0, 'total_kept': 0,
             'short_hit': 0, 'short_tot': 0,
             'lats_ms': [],
+            'lats_per_sent_ms': [],
         }
         for arm in arms
     }
@@ -348,6 +349,7 @@ def run_ablation():
             dt_ms = (time.perf_counter() - t0) * 1000.0
             st = stats[arm]
             st['lats_ms'].append(dt_ms)
+            st['lats_per_sent_ms'].append(dt_ms / max(len(cands), 1))
             st['total_kept'] += len(kept_ids)
 
             for c in cands:
@@ -406,6 +408,9 @@ def run_ablation():
             'noise_rate': round(st['noise_kept'] / max(st['total_kept'], 1), 3),
             'p50_ms': round(_percentile(st['lats_ms'], 0.50), 3),
             'p95_ms': round(_percentile(st['lats_ms'], 0.95), 3),
+            'p50_ms_session': round(_percentile(st['lats_ms'], 0.50), 3),
+            'p95_ms_session': round(_percentile(st['lats_ms'], 0.95), 3),
+            'p95_ms_per_sentence': round(_percentile(st['lats_per_sent_ms'], 0.95), 4),
         }
     return summary
 

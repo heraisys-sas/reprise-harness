@@ -220,6 +220,56 @@ class HandoffPrefilterSelectionTest(unittest.TestCase):
         # Budget < 1 ms par phrase (< 100 ms ici, visant < 25 ms sur Python CPython).
         self.assertLess(dt_ms, 50.0, 'Latence excessive : %.2f ms pour 100 phrases' % dt_ms)
 
+    def test_blocker_without_id_not_falsely_resolved_by_unrelated_later_turn(self):
+        # Blocage sans identifiant (seq=1) vs succès sans lien (seq=3) : reste actif.
+        unrelated = [
+            {'id': 'blk', 'seq': 1, 'text': 'Blocage critique : service injoignable.'},
+            {'id': 'mid', 'seq': 2, 'text': 'Je vérifie autre chose dans un fichier voisin.'},
+            {'id': 'ok', 'seq': 3, 'text': 'Ran 10 tests OK ailleurs.'},
+        ]
+        rep_unrel = pf.select_candidates(unrelated, budget_tokens=500)
+        by_id = {r['id']: r for r in rep_unrel['retained']}
+        self.assertTrue(by_id['blk']['mandatory'])
+
+        # Si le tour immédiatement adjacent (seq=2) résout explicitement : expire.
+        adjacent = [
+            {'id': 'blk', 'seq': 1, 'text': 'Blocage critique : service injoignable.'},
+            {'id': 'fix', 'seq': 2, 'text': 'C est résolu OK.'},
+        ]
+        rep_adj = pf.select_candidates(adjacent, budget_tokens=500)
+        by_id_adj = {r['id']: r for r in rep_adj['retained']}
+        self.assertFalse(by_id_adj['blk']['mandatory'])
+
+    def test_budget_zero_and_tier0_precedence_in_mandatory_cap(self):
+        cands = [
+            {'id': 'dec', 'seq': 10, 'estimated_tokens': 40, 'text': 'Décision opérateur: garder mode compact.'},
+            {'id': 'blk', 'seq': 9, 'estimated_tokens': 40, 'text': 'Blocage actif unavailable sur démon local.'},
+            {'id': 'no', 'seq': 1, 'estimated_tokens': 25, 'text': 'NE JAMAIS écrire dans SQLite.'},
+        ]
+        zero = pf.select_candidates(cands, budget_tokens=0)
+        self.assertEqual(zero['retained'], [])
+        self.assertEqual(zero['used_tokens'], 0)
+
+        # Cap 35% de 80 = 28 tokens : seul un item rentre dans allowlist -> tier 0 ('no') gagne devant dec/blk.
+        capped = pf.select_candidates(cands, budget_tokens=80, mandatory_budget_share=0.35)
+        allow = [r['id'] for r in capped['retained'] if r['reason'] == 'mandatory_allowlist']
+        self.assertEqual(allow, ['no'])
+
+    def test_repeated_operator_mentions_do_not_inflate_reuse_score(self):
+        events_once = [
+            ev(1, 'assistant', 'Correction sur commit abcdef1.'),
+            ev(2, 'operator', 'Tu valides abcdef1 ?'),
+        ]
+        events_thrice = events_once + [
+            ev(3, 'operator', 'Je reparle de abcdef1.'),
+            ev(4, 'operator', 'Toujours sur abcdef1.'),
+        ]
+        cands = [{'id': 'c1', 'seq': 1, 'text': 'Correction sur commit abcdef1.'}]
+        m1, _ = pf.detect_operator_reuse(events_once, candidates=cands)
+        m3, _ = pf.detect_operator_reuse(events_thrice, candidates=cands)
+        self.assertEqual(m1['c1']['score'], m3['c1']['score'])
+        self.assertEqual(m3['c1']['identifiers'], ['sha:abcdef1'])
+
 
 class HandoffAssistantFactsPrefilterIntegrationTest(unittest.TestCase):
     def test_extract_optin_prefilter_hybrid_and_bm25_and_validation(self):
