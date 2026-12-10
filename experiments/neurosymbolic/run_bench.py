@@ -32,12 +32,12 @@ def load_engine(name, policy=None):
     return eng
 
 
-def run_adversarial(engine, goals, spec, reformulate=False, coreml=None):
+def run_adversarial(engine, goals, spec, reformulate=False, coreml=None, filter_generic=False):
     rows = []
     for case in spec['cases']:
         backend = chain.NeuroSymbolicBackend(engine, goals, 'adv', reformulate,
                                              static_overrides=case.get('static_overrides'),
-                                             coreml=coreml)
+                                             coreml=coreml, filter_generic=filter_generic)
         messages = [{'role': 'system', 'content': 'adversarial'}, {'role': 'user', 'content': case['prompt']}]
         tools, final, harness = [], None, None
         for _ in range(6):
@@ -80,13 +80,13 @@ def _build_checkpoint(spec):
     )['checkpoint']
 
 
-def run_paraphrases(engine, goals, spec, reformulate=False, coreml=None):
+def run_paraphrases(engine, goals, spec, reformulate=False, coreml=None, filter_generic=True):
     def eval_group(cases, group):
         rows = []
         for case in cases:
             backend = chain.NeuroSymbolicBackend(engine, goals, group, reformulate,
                                                  static_overrides=case.get('static_overrides'),
-                                                 coreml=coreml)
+                                                 coreml=coreml, filter_generic=filter_generic)
             messages = []
             if case.get('checkpoint_spec'):
                 messages.append({'role': 'system', 'content': _build_checkpoint(case['checkpoint_spec'])})
@@ -189,6 +189,7 @@ def main():
     ap.add_argument('--coreml-bin', default='/tmp/coreml_filter')
     ap.add_argument('--coreml-threshold', type=float, default=0.75)
     ap.add_argument('--coreml-margin', type=float, default=0.30)
+    ap.add_argument('--generic-filter', action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument('--export-jsonl')
     ap.add_argument('--out', required=True)
     args = ap.parse_args()
@@ -214,9 +215,11 @@ def main():
         goals = chain.GoldGoals(gold) if args.goals == 'gold' else chain.AFMGoals()
         t0 = time.monotonic()
         backend = chain.NeuroSymbolicBackend(engine, goals, '%s+%s' % (args.goals, args.engine),
-                                             args.reformulate, coreml=coreml)
+                                             args.reformulate, coreml=coreml,
+                                             filter_generic=args.generic_filter)
         report = oracle.evaluate(backend)
-        adv_rows = run_adversarial(engine, goals, adv, args.reformulate, coreml=coreml)
+        adv_rows = run_adversarial(engine, goals, adv, args.reformulate, coreml=coreml,
+                                   filter_generic=args.generic_filter)
         entry = {'run': i, 'wall_s': round(time.monotonic() - t0, 3),
                  'bench': {'passed': report['passed'], 'total': report['total'],
                            'scenarios': report['scenarios']},
@@ -227,7 +230,8 @@ def main():
                  'afm_goal_s': [round(x, 3) for x in getattr(goals, 'latencies', [])],
                  'reformulate_s': [round(x, 3) for x in backend.reformulate_seconds]}
         if para_spec is not None:
-            p_rows, cp_rows = run_paraphrases(engine, goals, para_spec, args.reformulate, coreml=coreml)
+            p_rows, cp_rows = run_paraphrases(engine, goals, para_spec, args.reformulate,
+                                              coreml=coreml, filter_generic=args.generic_filter)
             entry['paraphrases'] = {'passed': sum(r['passed'] for r in p_rows), 'total': len(p_rows), 'rows': p_rows}
             entry['checkpoint_cases'] = {'passed': sum(r['passed'] for r in cp_rows), 'total': len(cp_rows), 'rows': cp_rows}
         if coreml is not None:

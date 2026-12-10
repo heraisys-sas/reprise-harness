@@ -106,3 +106,11 @@ MeTTa rend seulement : tool request_plan(("atlas" "claude" "plan_only" "plan de 
     VENV/bin/python -I -B compare_engines.py results/A.json results/B.json
     fm serve --host 127.0.0.1 --port P &   # baseline, arrêter ensuite
     VENV/bin/python -I -B afm_only_baseline.py P
+
+## Suite : pré-filtre CoreML, checkpoint #335 et paraphrases (#400, validation en cours)
+
+Voir [ORCHESTRATOR-ARCHITECTURE.md](../../docs/design/ORCHESTRATOR-ARCHITECTURE.md) pour la synthèse complète des briques et de la compatibilité `sandbox-exec`.
+
+- **`7aa725d` / `723f57c`** : ajout de `GENERIC_BACKEND_NOUNS` et `checkpoint_facts()` dans `facts.py`, règle `R15` dans `policy.dl`, suppression des noms d'exemple de backends dans `chain.py:GOAL_INSTRUCTIONS`, 10 paraphrases + 3 cas checkpoint (`paraphrases.json`), export JSONL `pcc_free: true` (`run_bench.py --export-jsonl`) et tests (`test_prototype.py`, 6/6 OK). En live sur 3 exécutions identiques (`afm system --greedy`) : **7/8** banc v2, **8/8** adverses, **10/10** paraphrases, **3/3** checkpoint (AFM méd. 1,518 s, Datalog méd. 0,755 ms).
+- **`f1f3d2a`** : classifieur natif CreateML + `NLTagger` (`coreml_filter.swift`, `CoreMLFilter`, `intent_train.json` 96 phrases sans fuite sur les 31 prompts de test). Sur macOS 27.2.1 (`eval_coreml_filter.py`), `.maxEnt` atteint **28/31 (90,3 %)** (0,113 ms, 7,9 Ko, compatible `sandbox-exec`) contre 27/31 pour `.dynamicEmbedding` et 25/31 pour `.bertEmbedding`. Couplé à AFM (`threshold=0,75`, `margin=0,30`, choix d'agent à valider), 1 exécution live obtient **8/8** v2, **8/8** adverses, **10/10** paraphrases et **3/3** checkpoint (**29/29**, wall 27,99 s, 55 lignes JSONL `pcc_free: true`).
+- Statut : **tests de validation en cours** (`production_qualified = false`, banc #352 ouvert, répétitions multi-runs avec CoreML et généralisation hors-banc à poursuivre).

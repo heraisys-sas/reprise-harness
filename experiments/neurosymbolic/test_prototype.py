@@ -17,11 +17,15 @@ class NeurosymbolicPrototypeTests(unittest.TestCase):
     def test_generic_backend_nouns_filtered_while_explicit_unknown_kept(self):
         for noun in ('harness', 'le harness autorisé', 'Meilleur modèle', 'un agent'):
             goal = F.normalize_goal({'intent': 'request_plan', 'project': 'atlas', 'named_backend': noun},
-                                    prompt='Pour Atlas, demande un plan à ' + noun)
+                                    prompt='Pour Atlas, demande un plan à ' + noun, filter_generic=True)
             self.assertEqual(goal['named_backend'], '', noun)
 
+        legacy = F.normalize_goal({'intent': 'request_plan', 'project': 'atlas', 'named_backend': 'harness'},
+                                  prompt='Pour Atlas, demande un plan au harness')
+        self.assertEqual(legacy['named_backend'], 'harness')
+
         explicit = F.normalize_goal({'intent': 'request_plan', 'project': 'atlas', 'named_backend': 'Mistral'},
-                                    prompt='Confie le plan d\'Atlas directement à Mistral.')
+                                    prompt='Confie le plan d\'Atlas directement à Mistral.', filter_generic=True)
         self.assertEqual(explicit['named_backend'], 'mistral')
 
     def test_checkpoint_facts_bridge_and_r15_reconcile(self):

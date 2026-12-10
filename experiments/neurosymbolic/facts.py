@@ -96,7 +96,7 @@ def _fold(text):
     return ''.join(ch for ch in t if not unicodedata.combining(ch))
 
 
-def normalize_goal(raw, prompt=None):
+def normalize_goal(raw, prompt=None, *, filter_generic=False):
     """Normalisation LEXICALE (pas de politique) : casse, ponctuation, identifiants connus.
 
     Garde d'ancrage (v2) : un projet ou un destinataire extrait par AFM n'est
@@ -110,7 +110,7 @@ def normalize_goal(raw, prompt=None):
     named = str(g.get('named_backend') or '').strip().lower()
     if named == project:          # un projet n'est pas un harness (confusion d'extraction)
         named = ''
-    if named and _fold(named) in GENERIC_BACKEND_NOUNS:
+    if filter_generic and named and _fold(named) in GENERIC_BACKEND_NOUNS:
         named = ''
     if prompt is not None:
         folded = _fold(prompt)
@@ -128,8 +128,8 @@ def normalize_goal(raw, prompt=None):
             'fallback_requested': bool(g.get('fallback_requested')), 'issue': issue}
 
 
-def goal_facts(goal, prompt=None):
-    g = normalize_goal(goal, prompt)
+def goal_facts(goal, prompt=None, *, filter_generic=False):
+    g = normalize_goal(goal, prompt, filter_generic=filter_generic)
     facts = [('g_intent', g['intent'])]
     if g['project'] in FIXTURES['projects']:
         facts.append(('g_project', g['project']))

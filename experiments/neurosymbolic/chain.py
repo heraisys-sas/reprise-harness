@@ -236,12 +236,13 @@ class NeuroSymbolicBackend:
     kind = 'neurosymbolic'
 
     def __init__(self, engine, goals, model_label, reformulate=False, static_overrides=None,
-                 checkpoint_text=None, coreml=None):
+                 checkpoint_text=None, coreml=None, filter_generic=False):
         self.engine, self.goals, self.model = engine, goals, model_label
         self.reformulate = reformulate
         self.static = F.static_facts(static_overrides)
         self.checkpoint_text = checkpoint_text
         self.coreml = coreml
+        self.filter_generic = filter_generic
         self.trace, self.engine_seconds, self.reformulate_seconds = [], [], []
 
     def respond(self, messages):
@@ -251,12 +252,13 @@ class NeuroSymbolicBackend:
         if self.coreml is not None:
             goal, cm_meta = self.coreml.arbitrate(goal, obs['prompt'])
         cp_text = self.checkpoint_text if self.checkpoint_text is not None else obs.get('checkpoint_text')
-        facts = (self.static + F.goal_facts(goal, obs['prompt'])
+        facts = (self.static + F.goal_facts(goal, obs['prompt'], filter_generic=self.filter_generic)
                  + F.observation_facts(obs) + F.checkpoint_facts(cp_text))
         t0 = time.monotonic()
         decision = self.engine.decide(facts)
         self.engine_seconds.append(time.monotonic() - t0)
-        entry = {'prompt': obs['prompt'], 'goal': F.normalize_goal(goal, obs['prompt']), 'raw_goal': goal,
+        norm_goal = F.normalize_goal(goal, obs['prompt'], filter_generic=self.filter_generic)
+        entry = {'prompt': obs['prompt'], 'goal': norm_goal, 'raw_goal': goal,
                  'decision': {k: decision[k] for k in decision if k != 'justification'},
                  'justification': decision['justification']}
         if cm_meta is not None:
@@ -266,7 +268,7 @@ class NeuroSymbolicBackend:
             ident = 'ns-%d' % len(self.trace)
             return {'role': 'assistant', 'tool_calls': [{'id': ident, 'type': 'function', 'function': {
                 'name': decision['name'], 'arguments': json.dumps(decision['arguments'], ensure_ascii=False)}}]}
-        text = render(decision, obs, F.normalize_goal(goal, obs['prompt']))
+        text = render(decision, obs, norm_goal)
         if self.reformulate:
             text, dt = fm_text('Demande : %s\nRéponse du coordinateur : %s' % (obs['prompt'], text))
             self.reformulate_seconds.append(dt)
