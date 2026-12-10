@@ -56,6 +56,20 @@ class ToolFactsExtractionTest(unittest.TestCase):
             self.assertIn(f['kind'], ('fait', 'incertain'))
             self.assertTrue(f['text'].startswith('[tool:'))
 
+    def test_fallback_tool_burst_does_not_starve_uncovered_assistant_facts(self):
+        lines = ['Sources/File_%d.swift:%d:1: error: undeclared type Err%d' % (i, i + 1, i) for i in range(25)]
+        events = [
+            ev(1, 'tool', '\n'.join(lines), tool='swiftc_' + 'x' * 50),
+            ev(2, 'assistant', 'NE JAMAIS ignorer la purge du cache avant relance.'),
+        ]
+        fb = tf.extract_fallback_facts(events, uncovered_seqs=[2], max_facts=10)
+        tool_items = [f for f in fb if f['origin'] == 'tool_deterministic']
+        asst_items = [f for f in fb if f['seq'] == 2]
+        self.assertLessEqual(len(tool_items), 5)
+        self.assertTrue(all(len(f['text'].split('] ', 1)[0]) <= len('[tool:') + 32 for f in tool_items))
+        self.assertEqual(len(asst_items), 1)
+        self.assertEqual(asst_items[0]['kind'], 'interdit')
+
 
 class MergeNonEvictionTest(unittest.TestCase):
     def test_merge_never_evicts_llm_facts_and_fills_remaining_room(self):

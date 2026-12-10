@@ -138,7 +138,7 @@ def extract_tool_facts(events, *, max_facts=40, max_item_chars=240):
         seq = ev.get('seq')
         if not _valid_seq(seq):
             continue
-        tool_name = str(ev.get('tool') or '').strip()
+        tool_name = _norm(ev.get('tool') or '')[:32]
         if tool_name.startswith('mcp__reprise'):
             continue
         masked = secret_patterns.redact(ev.get('text') or '')
@@ -206,7 +206,8 @@ def extract_fallback_facts(events, *, uncovered_seqs=None, existing_facts=(),
         out.append({'seq': seq, 'kind': kind, 'text': clean, 'origin': origin})
         return True
 
-    for tf in extract_tool_facts(events, max_facts=max_facts, max_item_chars=max_item_chars):
+    tool_cap = max(1, max_facts // 2)
+    for tf in extract_tool_facts(events, max_facts=tool_cap, max_item_chars=max_item_chars):
         push(tf['seq'], tf['kind'], tf['text'], 'tool_deterministic')
 
     target_seqs = None if uncovered_seqs is None else set(uncovered_seqs)
