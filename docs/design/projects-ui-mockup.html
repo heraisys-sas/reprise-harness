@@ -1,0 +1,593 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Reprise · Projets, phases, personas, kanban et Pilote (maquette #411)</title>
+<style>
+:root{
+  color-scheme: light dark;
+  --bg:#f5f5f7; --panel:#fff; --panel2:#fafafa; --line:rgba(0,0,0,.09); --text:#1d1d1f; --muted:#6e6e73;
+  --accent:#0a66d9; --ok:#1a7f37; --warn:#9a5200; --bad:#c62828; --chip:rgba(0,0,0,.05);
+  --r-lg:12px; --r-md:8px; --r-sm:6px;
+  --s1:4px; --s2:8px; --s3:12px; --s4:16px; --s5:24px; --s6:32px;
+  font: 13px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+}
+@media (prefers-color-scheme: dark){
+  :root{ --bg:#1c1c1e; --panel:#2a2a2d; --panel2:#232326; --line:rgba(255,255,255,.10); --text:#f5f5f7; --muted:#a1a1a6;
+    --accent:#4c9bff; --ok:#3fc463; --warn:#ffad47; --bad:#ff6b63; --chip:rgba(255,255,255,.07); }
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text)}
+button,select,input,textarea{font:inherit;color:inherit}
+:focus-visible{outline:3px solid color-mix(in srgb,var(--accent) 55%,transparent);outline-offset:1px;border-radius:var(--r-sm)}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+
+.window{display:grid;grid-template-columns:216px minmax(0,1fr);min-height:100vh}
+aside{padding:var(--s4) var(--s3);border-right:1px solid var(--line);background:var(--panel2)}
+.brand{font-size:16px;font-weight:600;margin:var(--s1) var(--s2) var(--s4)}
+.navsec{font-size:11px;font-weight:600;color:var(--muted);margin:var(--s4) var(--s2) var(--s1)}
+.navsec small{font-weight:400}
+nav ul{list-style:none;margin:0;padding:0}
+.nav{display:flex;justify-content:space-between;align-items:center;gap:var(--s2);width:100%;text-align:left;border:0;background:none;padding:5px var(--s2);border-radius:var(--r-sm);cursor:pointer}
+.nav:hover{background:var(--chip)}
+.nav[aria-current=page]{background:var(--accent);color:#fff}
+.nav .tag{font-size:10px;opacity:.8}
+.privacy{margin-top:var(--s6);padding:0 var(--s2);font-size:11px;color:var(--muted)}
+
+main{padding:var(--s5) var(--s6) var(--s6);min-width:0;max-width:1180px}
+.head{display:flex;align-items:flex-end;justify-content:space-between;gap:var(--s4);flex-wrap:wrap;margin-bottom:var(--s4)}
+h1{font-size:24px;margin:0}
+h2{font-size:15px;margin:0}
+h3{font-size:13px;margin:0}
+.sub{color:var(--muted);margin:var(--s1) 0 0}
+.hint{color:var(--muted);font-size:12px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r-lg);padding:var(--s4) var(--s5);margin-bottom:var(--s4)}
+.card > header{display:flex;justify-content:space-between;align-items:baseline;gap:var(--s3);flex-wrap:wrap;margin-bottom:var(--s2)}
+.btn{border:1px solid var(--line);background:var(--panel);border-radius:var(--r-sm);padding:5px var(--s3);cursor:pointer}
+.btn:hover{border-color:color-mix(in srgb,var(--text) 25%,transparent)}
+.btn.primary{background:var(--accent);border-color:transparent;color:#fff}
+.btn.small{padding:2px var(--s2);font-size:12px}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.row{display:flex;gap:var(--s2);align-items:center;flex-wrap:wrap}
+
+.badge{display:inline-flex;gap:4px;align-items:center;font-size:11.5px;font-weight:600;padding:1px var(--s2);border-radius:999px;white-space:nowrap}
+.badge.ok{color:var(--ok);background:color-mix(in srgb,var(--ok) 13%,transparent)}
+.badge.warn{color:var(--warn);background:color-mix(in srgb,var(--warn) 14%,transparent)}
+.badge.bad{color:var(--bad);background:color-mix(in srgb,var(--bad) 13%,transparent)}
+.badge.neutral{color:var(--muted);background:var(--chip)}
+.badge.self{color:var(--accent);background:color-mix(in srgb,var(--accent) 13%,transparent)}
+.chip{background:var(--chip);border-radius:var(--r-sm);padding:1px 7px;font-size:12px}
+.mono{font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:11.5px}
+
+.banner{display:flex;gap:var(--s3);align-items:flex-start;padding:var(--s3) var(--s4);border-radius:var(--r-md);margin-bottom:var(--s4);border:1px solid var(--line)}
+.banner.warn{background:color-mix(in srgb,var(--warn) 10%,var(--panel))}
+.banner.ok{background:color-mix(in srgb,var(--ok) 9%,var(--panel))}
+.banner .ico{font-size:16px;line-height:1.2}
+.banner b{display:block}
+
+.wire{display:none;margin-left:var(--s2)}
+body.show-wire .wire{display:inline-flex}
+
+/* listes de projets */
+.plist{list-style:none;margin:0;padding:0}
+.plist li{display:grid;grid-template-columns:minmax(200px,1.6fr) 1fr 1fr auto;gap:var(--s3);align-items:center;padding:var(--s3) 0;border-top:1px solid var(--line)}
+.plist li:first-child{border-top:0}
+.plist .name b{display:block;font-size:14px}
+
+/* onglets */
+[role=tablist]{display:inline-flex;background:var(--chip);border-radius:var(--r-md);padding:2px;margin-bottom:var(--s4)}
+[role=tab]{border:0;background:transparent;padding:4px var(--s4);border-radius:var(--r-sm);cursor:pointer}
+[role=tab][aria-selected=true]{background:var(--panel);box-shadow:0 1px 2px rgba(0,0,0,.15)}
+
+/* matrice des rôles */
+.matrix-wrap{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:var(--s4);align-items:start}
+.tablewrap{overflow-x:auto}
+table{width:100%;min-width:720px;border-collapse:collapse}
+th{font-size:11px;font-weight:600;color:var(--muted);text-align:left;padding:6px var(--s2);border-bottom:1px solid var(--line)}
+td{padding:var(--s2);border-bottom:1px solid var(--line);vertical-align:top}
+tbody tr{cursor:pointer}
+tbody tr:hover td{background:color-mix(in srgb,var(--chip) 60%,transparent)}
+tbody tr[aria-selected=true] td{background:color-mix(in srgb,var(--accent) 9%,transparent)}
+tr.changed td:first-child{box-shadow:inset 3px 0 0 var(--accent)}
+.stage b{display:block}
+.stage span{color:var(--muted);font-size:12px}
+td select{width:100%;background:var(--panel);border:1px solid var(--line);border-radius:var(--r-sm);padding:3px 4px}
+.chain{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
+.chain .arrow{color:var(--muted)}
+.guard{color:var(--bad);font-size:12px;margin-top:4px}
+.side{position:sticky;top:var(--s4)}
+.route{display:grid;grid-template-columns:20px minmax(0,1fr) auto;gap:var(--s2);align-items:start;padding:var(--s2) 0;border-top:1px solid var(--line)}
+.route:first-of-type{border-top:0}
+.route .n{color:var(--muted);font-variant-numeric:tabular-nums}
+.route small{display:block;color:var(--muted);margin-bottom:2px}
+.route .badge,.backend .badge{white-space:normal}
+.moves{display:flex;gap:2px}
+
+.diff{font:12px/1.5 ui-monospace,"SF Mono",Menlo,monospace;background:var(--panel2);border:1px solid var(--line);border-radius:var(--r-md);padding:var(--s2) var(--s3);margin:var(--s2) 0;white-space:pre-wrap}
+.diff .del{color:var(--bad)} .diff .add{color:var(--ok)}
+
+/* Pilote */
+.pilot{display:grid;grid-template-columns:260px minmax(0,1fr);gap:var(--s4)}
+.field{display:flex;flex-direction:column;gap:4px;margin-bottom:var(--s3)}
+.field label{font-size:12px;font-weight:600}
+.field select,.field textarea{background:var(--panel);border:1px solid var(--line);border-radius:var(--r-sm);padding:5px var(--s2)}
+.backend{display:flex;gap:var(--s2);align-items:flex-start;padding:6px 0}
+.backend small{display:block;color:var(--muted)}
+.transcript{min-height:220px;max-height:420px;overflow:auto;border:1px solid var(--line);border-radius:var(--r-md);padding:var(--s3);background:var(--panel2)}
+.msg{margin-bottom:var(--s3)}
+.msg .meta{font-size:11px;color:var(--muted);display:flex;gap:var(--s2);flex-wrap:wrap;align-items:center;margin-bottom:2px}
+.msg.me .bubble{background:color-mix(in srgb,var(--accent) 12%,transparent)}
+.bubble{padding:var(--s2) var(--s3);border-radius:var(--r-md);background:var(--panel);border:1px solid var(--line);max-width:68ch}
+.msg.refusal .bubble{border-color:color-mix(in srgb,var(--bad) 45%,transparent)}
+.empty{color:var(--muted);text-align:center;padding:var(--s6) var(--s4)}
+.composer{display:flex;gap:var(--s2);margin-top:var(--s2)}
+.composer textarea{flex:1;resize:vertical;min-height:38px;background:var(--panel);border:1px solid var(--line);border-radius:var(--r-sm);padding:6px var(--s2)}
+
+dialog{border:1px solid var(--line);border-radius:var(--r-lg);background:var(--panel);color:var(--text);max-width:560px;padding:var(--s5)}
+dialog::backdrop{background:rgba(0,0,0,.35)}
+
+details.adv{border:1px solid var(--line);border-radius:var(--r-md);background:var(--panel2);padding:var(--s2) var(--s3);margin-top:var(--s3)}
+details.adv summary{cursor:pointer;font-size:12px;color:var(--muted);font-weight:600}
+footer.note{color:var(--muted);font-size:11px;margin-top:var(--s5)}
+
+@media (max-width: 960px){
+  .matrix-wrap,.pilot{grid-template-columns:1fr}
+  .side{position:static}
+}
+@media (max-width: 720px){
+  .window{grid-template-columns:1fr}
+  aside{border-right:0;border-bottom:1px solid var(--line)}
+  main{padding:var(--s4)}
+  .plist li{grid-template-columns:1fr}
+}
+
+.errors:empty{display:none}
+.errors{position:fixed;bottom:8px;right:8px;max-width:480px;background:var(--bad);color:#fff;padding:var(--s2) var(--s3);border-radius:var(--r-md);font-size:12px;z-index:10}
+.phases{display:flex;gap:0;list-style:none;margin:0 0 var(--s4);padding:0;overflow-x:auto}
+.phases li{flex:1;min-width:150px}
+.phase{width:100%;text-align:left;border:1px solid var(--line);background:var(--panel);padding:var(--s2) var(--s3);cursor:pointer;margin-left:-1px;height:100%}
+.phases li:first-child .phase{border-radius:var(--r-md) 0 0 var(--r-md);margin-left:0}
+.phases li:last-child .phase{border-radius:0 var(--r-md) var(--r-md) 0}
+.phase[aria-pressed=true]{background:color-mix(in srgb,var(--accent) 12%,var(--panel));border-color:var(--accent);position:relative;z-index:1}
+.phase b{display:block}
+.phase small{display:block;color:var(--muted)}
+.inh{font-size:11px;color:var(--muted)}
+.warnlist{list-style:none;margin:var(--s2) 0;padding:0}
+.warnlist li{display:flex;gap:var(--s2);align-items:baseline;padding:3px 0;color:var(--warn)}
+.warnlist code{font-size:11px;color:var(--muted)}
+.board{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(200px,1fr);gap:var(--s3);overflow-x:auto;padding-bottom:var(--s2)}
+.col{background:var(--panel2);border:1px solid var(--line);border-radius:var(--r-md);padding:var(--s2);min-height:180px}
+.col h3{font-size:12px;display:flex;justify-content:space-between;margin:2px 4px var(--s2)}
+.col.over{outline:2px dashed var(--accent)}
+.kcard{background:var(--panel);border:1px solid var(--line);border-radius:var(--r-md);padding:var(--s2);margin-bottom:var(--s2);cursor:grab}
+.kcard.pending{border-style:dashed;border-color:var(--accent)}
+.kcard .t{font-weight:600;display:block;margin-bottom:4px}
+.kcard .sig{display:flex;flex-wrap:wrap;gap:3px;margin:4px 0}
+.kcard select{width:100%;margin-top:4px;background:var(--panel);border:1px solid var(--line);border-radius:var(--r-sm);padding:2px 4px;font-size:12px}
+.verdicts{display:grid;grid-template-columns:1fr 1fr auto;gap:var(--s3);align-items:center;margin:var(--s2) 0}
+.verdict{border:1px solid var(--line);border-radius:var(--r-md);padding:var(--s2) var(--s3);background:var(--panel2)}
+.verdict small{display:block;color:var(--muted)}
+.itin{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--s2);margin:var(--s2) 0}
+.itin div{border:1px solid var(--line);border-radius:var(--r-md);padding:var(--s2);background:var(--panel)}
+.itin small{display:block;color:var(--muted);font-size:11px}
+@media (max-width: 960px){ .itin{grid-template-columns:1fr 1fr} .verdicts{grid-template-columns:1fr} }
+</style>
+</head>
+<body>
+<div class="window">
+  <aside>
+    <div class="brand">⟳ Reprise</div>
+    <nav aria-label="Navigation principale">
+      <div class="navsec" id="ns-suivre">Suivre</div>
+      <ul aria-labelledby="ns-suivre">
+        <li><button class="nav" data-view="stub:Vue d'ensemble">Vue d'ensemble</button></li>
+        <li><button class="nav" data-view="stub:Sessions">Sessions</button></li>
+        <li><button class="nav" data-view="stub:Activité des pairs">Activité des pairs</button></li>
+        <li><button class="nav" data-view="stub:Santé">Santé</button></li>
+      </ul>
+      <div class="navsec" id="ns-projets">Projets</div>
+      <ul aria-labelledby="ns-projets" id="nav-projects"></ul>
+      <div class="navsec" id="ns-modeles">Modèles <small>· réutilisables</small></div>
+      <ul aria-labelledby="ns-modeles">
+        <li><button class="nav" data-view="personas">Personas</button></li>
+        <li><button class="nav" data-view="tpl-phases">Gabarits de phases</button></li>
+        <li><button class="nav" data-view="tpl-cycle">Gabarits de cycle</button></li>
+      </ul>
+      <div class="navsec" id="ns-pilote">Pilote <small>· non qualifié</small></div>
+      <ul aria-labelledby="ns-pilote">
+        <li><button class="nav" data-view="pilot">Aiguillage et chat</button></li>
+      </ul>
+      <div class="navsec" id="ns-reprise">Reprise <small>· réglages de ce Mac</small></div>
+      <ul aria-labelledby="ns-reprise">
+        <li><button class="nav" data-view="stub:Intégrations">Intégrations</button></li>
+        <li><button class="nav" data-view="stub:Services">Services</button></li>
+        <li><button class="nav" data-view="stub:Quotas">Quotas</button></li>
+        <li><button class="nav" data-view="stub:Backends">Backends</button></li>
+      </ul>
+    </nav>
+    <p class="privacy">Privé, sur ce Mac · lecture locale</p>
+    <label class="privacy" style="display:flex;gap:6px;align-items:flex-start;margin-top:var(--s3)"><input type="checkbox" id="wire-toggle"> <span>Afficher l'état des raccordements au code</span></label>
+  </aside>
+  <main id="main" tabindex="-1"></main>
+</div>
+<dialog id="confirm" aria-labelledby="confirm-title">
+  <h2 id="confirm-title">Appliquer cette table de rôles ?</h2>
+  <div id="confirm-body"></div>
+  <div class="row" style="justify-content:flex-end;margin-top:var(--s4)">
+    <button class="btn" id="confirm-cancel">Annuler</button>
+    <button class="btn primary" id="confirm-ok">Appliquer</button>
+  </div>
+</dialog>
+<div id="live" class="sr" aria-live="polite"></div>
+<pre id="errors" class="errors" role="alert"></pre>
+<script>
+"use strict";
+window.onerror = (m, s, l) => { const e = document.getElementById("errors"); if (e) e.textContent += "Erreur JS : " + m + " (l." + l + ")\n"; };
+/* ===== Données fictives (maquette #411) ===== */
+const RIGHTS = {
+  chercheur:{label:"Chercheur", gh:"issues/commentaires recherche", scope:"aucun (option docs/research/**)", local:"recherche web"},
+  architecte:{label:"Architecte", gh:"take/save/finish, créer issues", scope:"docs/contracts/**, ADR, specs", local:"—"},
+  orchestrateur:{label:"Orchestrateur", gh:"issues, relire PR, fusionner vers dev", scope:"aucun", local:"—"},
+  worker:{label:"Worker", gh:"take/save/finish, commenter", scope:"dépôt hors interdits, restreint par l'issue", local:"—"},
+  relecteur:{label:"Relecteur", gh:"relire PR, commenter", scope:"aucun", local:"—"},
+  integrateur:{label:"Intégrateur", gh:"commenter, issue sur recette échouée", scope:"aucun", local:"build, managed_update, recette, retour arrière"},
+  mecanique:{label:"Déterministe", gh:"—", scope:"aucun", local:"tests fixés par l'acceptance"},
+};
+// Routes (harness, modèle) : jamais d'identifiant inventé ; état de preuve affiché.
+const ROUTES = {
+  "chatgpt":{model:"modèle lu dans reprise_backends", state:"ok", note:"admissible"},
+  "claude-desktop":{model:"modèle lu dans reprise_backends", state:"ok", note:"admissible"},
+  "claude-code":{model:"modèle lu dans reprise_backends", state:"ok", note:"admissible"},
+  "asi1":{model:"asi-cloud/asi1", state:"ok", note:"admissible · gratuite"},
+  "codex":{model:"modèle adapté au lot", state:"warn", note:"quota 5 h atteint · reprise 21:41"},
+  "metaai":{model:"modèle lu dans reprise_backends", state:"ok", note:"admissible · sonde étape 0"},
+  "dsh-headless":{model:"morph/morph-dsv41flash-1017", state:"bad", note:"non admissible : profil headless absent"},
+  "autoclaw":{model:"GLM-5.3 (Z.ai Coding Plan)", state:"bad", note:"déclarée, non prouvée"},
+  "runner":{model:"aucun modèle", state:"ok", note:"déterministe"},
+};
+// Personas (Q2) : harness + modèle préféré + spécialité + chaîne de routes. Catalogue transversal.
+const PERSONAS = {
+  "chercheur":{name:"Chercheur", spec:"veille, étude d'opportunité : s'inspirer / intégrer / améliorer", routes:["chatgpt","asi1"]},
+  "documentaliste":{name:"Documentaliste", spec:"contrats, passation, CHANGELOG, fraîcheur des docs", routes:["claude-code","claude-desktop"]},
+  "cartographe":{name:"ASI1-cartographe", spec:"cartographie de l'existant, preuves fichier:ligne", routes:["asi1"]},
+  "architecte":{name:"Claude-architecte", spec:"spécifications et contrats", routes:["claude-desktop","chatgpt"]},
+  "orch-asi1":{name:"ASI1-orchestrateur", spec:"planification, intégration", routes:["asi1","claude-desktop"]},
+  "orch-claude":{name:"Claude-orchestrateur", spec:"planification en stabilisation", routes:["claude-code","asi1"]},
+  "masscode":{name:"Meta AI-mass-code", spec:"lots bornés", routes:["metaai","dsh-headless","autoclaw"]},
+  "codex-impl":{name:"Codex-impl", spec:"code complexe, conflits", routes:["codex","claude-code"]},
+  "runner":{name:"Runner reprise_verify", spec:"tests fixés par l'acceptance", routes:["runner"]},
+  "relecteur":{name:"ChatGPT-relecteur", spec:"revue indépendante (jamais une preuve)", routes:["chatgpt"]},
+};
+// Gabarit de cycle « Logiciel » (Q6 corrigée : pas d'étape ajoutée, opportunité dans Veille, documentation dans Traçabilité).
+const STEPS = [
+  {id:"veille", name:"Veille et opportunité", role:"chercheur"},
+  {id:"carto", name:"Cartographie de l'existant", role:"chercheur"},
+  {id:"spec", name:"Spécification et contrats", role:"architecte"},
+  {id:"plan", name:"Planification", role:"orchestrateur"},
+  {id:"exec", name:"Exécution", role:"worker"},
+  {id:"verif", name:"Vérification", role:"mecanique"},
+  {id:"revue", name:"Revue", role:"relecteur"},
+  {id:"integ", name:"Intégration", role:"orchestrateur"},
+  {id:"trace", name:"Traçabilité et documentation", role:"architecte"},
+];
+// Gabarit de projet « Logiciel » : phases de vie (Q1).
+const PHASES = [
+  {id:"cadrage", name:"Cadrage"}, {id:"proto", name:"Prototype"}, {id:"mvp", name:"MVP"},
+  {id:"stab", name:"Stabilisation"}, {id:"maint", name:"Maintenance"},
+];
+const BASE_STEPS = {veille:"chercheur", carto:"cartographe", spec:"architecte", plan:"orch-asi1", exec:"masscode", verif:"runner", revue:"relecteur", integ:"orch-asi1", trace:"documentaliste"};
+function newProject(id, repo, kind, current, overrides){
+  const assign = {base:{orch:"orch-asi1", steps:{...BASE_STEPS}}, phases:{}};
+  for (const p of PHASES) assign.phases[p.id] = {orch:null, steps:{}};
+  Object.assign(assign.phases, overrides || {});
+  return {id, repo, kind, current, version: kind==="self"?12:3, assign};
+}
+const PROJECTS = [
+  newProject("reprise-harness","heraisys-sas/reprise-harness","self","stab",{stab:{orch:"orch-claude", steps:{exec:"codex-impl"}}}),
+  newProject("remediation-cognitive","heraisys-sas/remediation-cognitive","project","proto",{}),
+];
+const ISSUES = {
+  "reprise-harness":[
+    {n:411, t:"Interface projets : phases, personas, kanban", step:"spec", phase:"stab", agent:"claude", work:"active", sig:{branch:true, claim:true, pr:false, ci:null}},
+    {n:307, t:"Rôles des harness par dépôt", step:"spec", phase:"stab", agent:null, work:null, sig:{branch:false, claim:false, pr:false, ci:null}},
+    {n:405, t:"Compaction : PARALLEL=2, schéma étroit AFM", step:"exec", phase:"stab", agent:"agy", work:"active", sig:{branch:true, claim:true, pr:false, ci:null}},
+    {n:374, t:"Pont ChatGPT : acquittance refusée", step:"spec", phase:"stab", agent:"claude", work:null, sig:{branch:true, claim:true, pr:true, ci:"ok"}},
+    {n:400, t:"Orchestrateur neuro-symbolique : pré-filtre CoreML", step:"veille", phase:"stab", agent:null, work:null, sig:{branch:false, claim:false, pr:false, ci:null}},
+    {n:381, t:"Banc coordinateur sur PCC, asi1, GLM", step:"carto", phase:"stab", agent:"claude", work:"blocked", sig:{branch:true, claim:true, pr:false, ci:null}},
+    {n:368, t:"perf(build) : release_build plus rapide", step:"revue", phase:"stab", agent:"agy", work:"active", sig:{branch:true, claim:true, pr:true, ci:"ok"}},
+    {n:375, t:"Test instable : socket closure", step:"verif", phase:"stab", agent:null, work:"available", sig:{branch:true, claim:false, pr:true, ci:"bad"}},
+    {n:118, t:"Interface : défauts appliqués, mode avancé", step:"plan", phase:"mvp", agent:null, work:"available", sig:{branch:false, claim:false, pr:false, ci:null}},
+  ],
+  "remediation-cognitive":[
+    {n:12, t:"Exemple fictif : protocole d'exercices", step:"veille", phase:"proto", agent:null, work:null, sig:{branch:false, claim:false, pr:false, ci:null}},
+    {n:14, t:"Exemple fictif : export des séances", step:"exec", phase:"proto", agent:"codex", work:"active", sig:{branch:true, claim:true, pr:false, ci:null}},
+  ],
+};
+const UI = {};
+for (const p of PROJECTS) UI[p.id] = {tab:"phases", phase:p.current, applied:structuredClone(p.assign), draft:p.assign, kphase:"all", moves:[]};
+let view = "project:reprise-harness";
+
+/* ===== Utilitaires ===== */
+const $ = (s, r=document) => r.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const badge = (k, t) => '<span class="badge '+k+'">'+({ok:"✓",warn:"⚠",bad:"✗",neutral:"○",self:"↻"}[k]||"")+' '+esc(t)+'</span>';
+const wire = (k, t) => '<span class="wire badge '+k+'" title="État du raccordement au code">⌁ '+esc(t)+'</span>';
+const say = t => { $("#live").textContent = t; };
+const P = id => PROJECTS.find(p=>p.id===id);
+async function sha256(o){ const h = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(o))); return [...new Uint8Array(h)].map(b=>b.toString(16).padStart(2,"0")).join(""); }
+// Héritage : la phase hérite du projet et peut surcharger (choix d'agent, à valider).
+function eff(a, ph){ const o = a.phases[ph]; return {orch:o.orch || a.base.orch, orchOwn:!!o.orch, steps:Object.fromEntries(STEPS.map(s=>[s.id, {p:o.steps[s.id] || a.base.steps[s.id], own:!!o.steps[s.id]}]))}; }
+// Avertissements (Q3) : jamais bloquants, tracés dans le sha256 consenti.
+function warnings(a){
+  const out = [];
+  for (const ph of PHASES){
+    const e = eff(a, ph.id), s = e.steps;
+    if (!e.orch) out.push({code:"phase_sans_orchestrateur", where:ph.name, msg:"aucun orchestrateur"});
+    if (s.exec.p === s.revue.p) out.push({code:"sod_auteur_relecteur", where:ph.name, msg:PERSONAS[s.exec.p].name+" exécute et relit son propre travail"});
+    if (s.exec.p === s.verif.p) out.push({code:"sod_auteur_verificateur", where:ph.name, msg:PERSONAS[s.exec.p].name+" vérifie son propre travail"});
+    if (s.exec.p === s.integ.p) out.push({code:"sod_auteur_integrateur", where:ph.name, msg:PERSONAS[s.exec.p].name+" intègre son propre travail"});
+    for (const st of STEPS){ const per = PERSONAS[s[st.id].p]; if (!per.routes.some(r=>ROUTES[r].state==="ok")) out.push({code:"route_non_prouvee", where:ph.name+" · "+st.name, msg:per.name+" n'a aucune route admissible"}); }
+  }
+  return out;
+}
+function diff(a, b){
+  const out = [];
+  if (a.base.orch !== b.base.orch) out.push(["Projet · orchestrateur", a.base.orch, b.base.orch]);
+  for (const s of STEPS) if (a.base.steps[s.id] !== b.base.steps[s.id]) out.push(["Projet · "+s.name, a.base.steps[s.id], b.base.steps[s.id]]);
+  for (const ph of PHASES){
+    const x = a.phases[ph.id], y = b.phases[ph.id];
+    if (x.orch !== y.orch) out.push([ph.name+" · orchestrateur", x.orch||"(hérité)", y.orch||"(hérité)"]);
+    for (const s of STEPS) if ((x.steps[s.id]||null) !== (y.steps[s.id]||null)) out.push([ph.name+" · "+s.name, x.steps[s.id]||"(hérité)", y.steps[s.id]||"(hérité)"]);
+  }
+  return out;
+}
+const pname = id => PERSONAS[id] ? PERSONAS[id].name : id;
+
+/* ===== Navigation ===== */
+function renderNav(){
+  $("#nav-projects").innerHTML = PROJECTS.map(p => '<li><button class="nav" data-view="project:'+p.id+'"><span>'+esc(p.id)+'</span>'+(p.kind==="self"?'<span class="tag">↻ auto</span>':'')+'</button></li>').join("")
+    + '<li><button class="nav" data-view="projects">Tous les projets…</button></li>';
+  document.querySelectorAll(".nav").forEach(b => { b.setAttribute("aria-current", b.dataset.view===view ? "page" : "false"); b.onclick = () => go(b.dataset.view); });
+}
+function go(v){ view = v; render(); $("#main").focus(); }
+
+/* ===== Écrans ===== */
+function stub(name){
+  const global = ["Intégrations","Services","Quotas","Backends"].includes(name);
+  return '<div class="head"><div><h1>'+esc(name)+'</h1><p class="sub">Écran existant, hors du périmètre de cette maquette.</p></div></div><div class="card"><p class="hint">'
+    + (global ? "Réglages de ce Mac : ils valent pour tous les projets. Une fiche projet y renvoie par lien, sans les dupliquer." : "Suivi transversal des sessions, inchangé (maquette #118).") + '</p></div>';
+}
+function projects(){
+  return '<div class="head"><div><h1>Projets</h1><p class="sub">Chaque projet suit un gabarit de phases et un gabarit de cycle, modifiables. Reprise elle-même est un projet parmi d\'autres.</p></div><button class="btn" disabled title="Parcours #57 non livré">Ajouter un projet…</button></div>'
+   + '<div class="card"><ul class="plist">' + PROJECTS.map(p => {
+      const w = warnings(UI[p.id].applied), e = eff(p.assign, p.current), iss = ISSUES[p.id];
+      return '<li><div class="name"><b>'+esc(p.id)+'</b><span class="hint mono">'+esc(p.repo)+'</span></div>'
+       + '<div>'+(p.kind==="self"?badge("self","auto-amélioration"):badge("neutral","projet"))+'<div class="hint">Phase : <b>'+esc(PHASES.find(x=>x.id===p.current).name)+'</b> · orchestrateur '+esc(pname(e.orch))+'</div></div>'
+       + '<div class="hint">'+iss.length+' issues suivies'+wire("warn","labels etape:* absents")+'<br>'+(w.length? badge("warn", w.length+" avertissement(s)") : badge("ok","aucun avertissement"))+'</div>'
+       + '<button class="btn" data-open="'+p.id+'">Ouvrir</button></li>'; }).join("") + '</ul></div>';
+}
+function project(pid){
+  const p = P(pid), st = UI[pid];
+  const tabs = [["phases","Phases et rôles"],["kanban","Kanban"],["pilot","Pilote"],["summary","Résumé"]];
+  let h = '<div class="head"><div><h1>'+esc(p.id)+' '+(p.kind==="self"?badge("self","auto-amélioration"):badge("neutral","projet"))+'</h1><p class="sub mono">'+esc(p.repo)+' · branche d\'intégration dev · gabarits « Logiciel » (modifiés)</p></div></div>';
+  if (p.kind==="self") h += '<div class="banner warn" role="note"><span class="ico" aria-hidden="true">↻</span><div><b>Ce projet modifie Reprise elle-même.</b><span class="hint">Ses personas gouvernent les agents qui changent ce code ; son intégrateur déploie Reprise.app. Aucun service n\'est relancé implicitement ; main reste à l\'opérateur.</span></div></div>';
+  h += '<div role="tablist" aria-label="Sections du projet">' + tabs.map(([id,l]) => '<button role="tab" id="tab-'+id+'" aria-controls="panel" aria-selected="'+(st.tab===id)+'" tabindex="'+(st.tab===id?0:-1)+'" data-tab="'+id+'">'+l+'</button>').join("") + '</div>';
+  h += '<section id="panel" role="tabpanel" aria-labelledby="tab-'+st.tab+'">';
+  h += st.tab==="phases" ? phasesTab(p) : st.tab==="kanban" ? kanbanTab(p) : st.tab==="pilot" ? pilotTab(p) : summaryTab(p);
+  return h + '</section>';
+}
+function summaryTab(p){
+  return '<div class="card"><header><h2>État</h2>'+wire("warn","#57 non livré")+'</header><p>Table des rôles : version '+p.version+' · phase courante : '+esc(PHASES.find(x=>x.id===p.current).name)+'</p>'
+   + '<details class="adv"><summary>Avancé — diagnostic du dépôt</summary><p class="hint">Consignes agents, conventions branche/issue, labels agent:*, work:*, etape:*, phase:*, protections CI : présent / configuré / vérifié / inconnu (#57). Les réglages de ce Mac restent dans la section Reprise.</p></details></div>';
+}
+function phasesTab(p){
+  const st = UI[p.id], a = st.draft, e = eff(a, st.phase), w = warnings(a), d = diff(st.applied, a);
+  const ph = PHASES.find(x=>x.id===st.phase);
+  let h = '<h2 class="sr">Phases de vie</h2><ol class="phases" aria-label="Phases de vie du projet">' + PHASES.map(x => { const ex = eff(a, x.id);
+     return '<li><button class="phase" aria-pressed="'+(x.id===st.phase)+'" data-phase="'+x.id+'"><b>'+esc(x.name)+(x.id===p.current?' '+badge("ok","en cours"):'')+'</b><small>Orchestrateur : '+esc(pname(ex.orch))+(ex.orchOwn?'':' (hérité)')+'</small></button></li>'; }).join("") + '</ol>';
+  h += '<div class="matrix-wrap"><div class="card"><header><h2>Phase « '+esc(ph.name)+' »</h2>'+wire("bad","gabarits et personas : non implémentés")+'</header>'
+    + '<div class="row" style="margin-bottom:var(--s3)"><label for="orch"><b>Orchestrateur de la phase</b></label><select id="orch" style="max-width:260px">'
+    + '<option value="">(hérité du projet : '+esc(pname(a.base.orch))+')</option>' + Object.entries(PERSONAS).map(([k,v])=>'<option value="'+k+'"'+(a.phases[st.phase].orch===k?' selected':'')+'>'+esc(v.name)+'</option>').join("") + '</select></div>'
+    + '<div class="tablewrap"><table aria-label="Étapes du cycle et personas"><colgroup><col style="width:28%"><col style="width:30%"><col style="width:20%"><col></colgroup><thead><tr><th scope="col">Étape du cycle</th><th scope="col">Persona</th><th scope="col">Rôle requis (droits)</th><th scope="col">Routes du persona</th></tr></thead><tbody>'
+    + STEPS.map(s => { const c = e.steps[s.id], per = PERSONAS[c.p], r = RIGHTS[s.role];
+        return '<tr data-step="'+s.id+'"><td class="stage"><b>'+esc(s.name)+'</b></td>'
+          + '<td><label class="sr" for="s-'+s.id+'">Persona pour '+esc(s.name)+'</label><select id="s-'+s.id+'" data-step-sel="'+s.id+'"><option value="">(hérité : '+esc(pname(a.base.steps[s.id]))+')</option>'
+          + Object.entries(PERSONAS).map(([k,v])=>'<option value="'+k+'"'+(a.phases[st.phase].steps[s.id]===k?' selected':'')+'>'+esc(v.name)+'</option>').join("") + '</select>'
+          + '<div class="inh">'+(c.own? badge("self","surcharge de la phase") : 'hérité du projet')+'</div></td>'
+          + '<td><span class="chip">'+esc(r.label)+'</span><div class="hint">'+esc(r.gh)+'</div></td>'
+          + '<td><div class="chain">'+per.routes.map((x,i)=>(i?'<span class="arrow" aria-hidden="true">→</span>':'')+badge(ROUTES[x].state, x)).join("")+'</div></td></tr>'; }).join("")
+    + '</tbody></table></div><p class="hint">Les droits viennent du rôle requis par l\'étape, pas du persona. Un persona qui tient deux étapes cumule leurs droits et déclenche un avertissement.</p></div>';
+  h += '<div class="card side"><header><h2>Avertissements</h2>'+(w.length?badge("warn", w.length):badge("ok","aucun"))+'</header>'
+    + (w.length ? '<ul class="warnlist">'+w.map(x=>'<li>⚠ <span><b>'+esc(x.where)+'</b> : '+esc(x.msg)+' <code>'+x.code+'</code></span></li>').join("")+'</ul>' : '<p class="hint">Aucune incohérence détectée.</p>')
+    + '<p class="hint">Aucun avertissement ne bloque l\'application (décision Q3). Ils sont repris dans la confirmation et inclus dans le sha256 consenti.</p></div></div>';
+  h += '<div class="card"><header><h2>Proposition</h2>'+(d.length? badge("warn", d.length+" changement(s)") : badge("neutral","aucun changement"))+'</header>'
+    + (d.length ? '<div class="diff" aria-label="Différences avant/après">'+d.map(([k,x,y])=>esc(k)+'\n<span class="del">- '+esc(pname(x))+'</span>\n<span class="add">+ '+esc(pname(y))+'</span>').join("\n")+'</div><p class="hint">Contenu consenti (affectations + avertissements) : sha256 <span class="mono" id="digest">…</span></p>' : '<p class="hint">Modifier ≠ appliquer : chaque changement devient une proposition à confirmer.</p>')
+    + '<div class="row"><button class="btn" id="reset" '+(d.length?'':'disabled')+'>Annuler les changements</button><button class="btn primary" id="apply" '+(d.length?'':'disabled')+'>Confirmer et appliquer…</button>'
+    + (d.length && w.length ? '<span class="hint">'+w.length+' avertissement(s) seront tracés avec l\'application.</span>' : '')+'</div></div>';
+  return h;
+}
+function kanbanTab(p){
+  const st = UI[p.id], iss = ISSUES[p.id].filter(i => st.kphase==="all" || i.phase===st.kphase);
+  const target = i => (st.moves.find(m=>m.n===i.n)||{}).to || i.step;
+  const diverge = i => (i.sig.pr && ["veille","carto","spec","plan"].includes(i.step)) ? "PR ouverte alors que le label indique « "+STEPS.find(s=>s.id===i.step).name+" »" : (i.sig.ci==="bad" && i.step!=="exec" && i.step!=="verif") ? "CI rouge" : null;
+  let h = '<div class="row" style="justify-content:space-between;margin-bottom:var(--s3)"><div class="row"><label for="kphase"><b>Phase</b></label><select id="kphase"><option value="all">Toutes</option>'
+    + PHASES.map(x=>'<option value="'+x.id+'"'+(st.kphase===x.id?' selected':'')+'>'+esc(x.name)+'</option>').join("") + '</select>'
+    + wire("warn","lecture possible (labels agent:*, work:*)")+wire("bad","labels etape:*/phase:* absents")+'</div>'
+    + '<span class="hint">Glisser une carte, ou utiliser « Déplacer vers… » au clavier. Chaque déplacement devient une proposition.</span></div>';
+  h += '<div class="board" role="list" aria-label="Kanban par étape">' + STEPS.map(s => { const cards = iss.filter(i=>target(i)===s.id);
+     return '<section class="col" role="listitem" data-col="'+s.id+'" aria-label="'+esc(s.name)+'"><h3><span>'+esc(s.name)+'</span><span class="hint">'+cards.length+'</span></h3>'
+      + cards.map(i => { const mv = st.moves.find(m=>m.n===i.n), dv = diverge(i);
+        return '<article class="kcard'+(mv?' pending':'')+'" draggable="true" data-issue="'+i.n+'" aria-label="Issue '+i.n+'"><span class="t">#'+i.n+' '+esc(i.t)+'</span>'
+          + '<div class="sig">'+(i.agent?'<span class="chip">agent:'+esc(i.agent)+'</span>':'')+(i.work?'<span class="chip">work:'+esc(i.work)+'</span>':'')+'<span class="chip">phase:'+esc(i.phase)+'</span></div>'
+          + '<div class="sig">'+(i.sig.branch?badge("ok","branche"):badge("neutral","sans branche"))+(i.sig.claim?badge("ok","claim"):'')+(i.sig.pr?badge("ok","PR"):'')+(i.sig.ci==="ok"?badge("ok","CI"):i.sig.ci==="bad"?badge("bad","CI"):'')+'</div>'
+          + (dv? '<div class="guard" style="color:var(--warn)">⚠ '+esc(dv)+' <code class="hint">label_signaux_divergents</code></div>' : '')
+          + (mv? '<div class="hint">Proposé : '+esc(STEPS.find(x=>x.id===mv.from).name)+' → '+esc(STEPS.find(x=>x.id===mv.to).name)+'</div>' : '')
+          + '<label class="sr" for="mv-'+i.n+'">Déplacer l\'issue '+i.n+' vers</label><select id="mv-'+i.n+'" data-move-issue="'+i.n+'"><option value="">Déplacer vers…</option>'+STEPS.filter(x=>x.id!==target(i)).map(x=>'<option value="'+x.id+'">'+esc(x.name)+'</option>').join("")+'</select></article>'; }).join("")
+      + '</section>'; }).join("") + '</div>';
+  h += '<div class="card" style="margin-top:var(--s4)"><header><h2>Proposition de labels</h2>'+(st.moves.length?badge("warn", st.moves.length+" déplacement(s)"):badge("neutral","aucun"))+'</header>'
+    + (st.moves.length ? '<div class="diff">'+st.moves.map(m=>'#'+m.n+'  <span class="del">- etape:'+m.from+'</span>  <span class="add">+ etape:'+m.to+'</span>').join("\n")+'</div>' : '<p class="hint">Les labels etape:* et phase:* sont modifiés par reprise_gh (audité dans gh-audit.jsonl) après confirmation.</p>')
+    + '<div class="row"><button class="btn" id="kreset" '+(st.moves.length?'':'disabled')+'>Annuler</button><button class="btn primary" id="kapply" '+(st.moves.length?'':'disabled')+'>Confirmer et appliquer via reprise_gh…</button></div></div>';
+  return h;
+}
+/* ===== Pilote : aiguillage + chat (Q4) ===== */
+const BACKENDS = [
+  {id:"afm", label:"AFM sur l'appareil", detail:"FoundationModels dans l'app · sans repli cloud", state:"ok", avail:true},
+  {id:"pcc", label:"Private Cloud Compute", detail:"relais Terminal #334 · sonde seulement", state:"warn", avail:false},
+  {id:"next", label:"Modèle suivant (AFM avancé ou autre FM)", detail:"aucun identifiant dans reprise_backends", state:"neutral", avail:false, locked:true},
+];
+const pilot = {backend:"afm", turns:[], route:null, sent:null, busy:false};
+function rules(t){ // reflet de request_rules.py v1 (#314 D3), simplifié pour la maquette
+  const f = t.toLowerCase();
+  if (/(gh[pousr]_|jeton|token|secret|mot de passe)/.test(f)) return {kind:"refus", why:"secret ou jeton dans la demande", rule:"R-secret"};
+  if (/(payant|abonnement|déploie|deploie|supprime)/.test(f)) return {kind:"operateur", why:"action qui engage l'opérateur", rule:"R-operateur"};
+  return {kind:"aucune", why:"aucune règle ne s'applique", rule:"—"};
+}
+function modelGuess(t){
+  const f = t.toLowerCase();
+  if (/(revue|relis|relire|review)/.test(f)) return "revue";
+  if (/(spec|contrat|conçois|architecture)/.test(f)) return "spec";
+  if (/(existe|open source|librairie|bibliothèque|opportunit|veille)/.test(f)) return "veille";
+  if (/(plan|lots|découpe)/.test(f)) return "plan";
+  if (/(doc|changelog|passation)/.test(f)) return "trace";
+  return "exec";
+}
+function pilotTab(p){
+  const proj = p || P($("#pp") ? $("#pp").value : PROJECTS[0].id) || PROJECTS[0];
+  const scope = p ? '<p class="hint" style="margin:0 0 var(--s3)">Projet fixé par la fiche : <b>'+esc(p.id)+'</b> · phase '+esc(PHASES.find(x=>x.id===p.current).name)+'</p>'
+    : '<div class="field"><label for="pp">Projet</label><select id="pp">'+PROJECTS.map(x=>'<option value="'+x.id+'">'+esc(x.id)+'</option>').join("")+'</select></div>';
+  let h = '<div class="banner warn" role="note"><span class="ico" aria-hidden="true">⚠</span><div><b>Non qualifié (production_qualified = false).</b><span class="hint">Banc coordinateur #150 : AFM 0/8 (v2) ; autres routes à mesurer (#381). Chaque envoi demande une confirmation ; aucun routage autonome.</span></div></div>';
+  h += '<div class="pilot"><div class="card"><header><h2>Portée et backend</h2>'+wire("warn","aiguillage : présent dans « Parler à Reprise »")+'</header>' + scope
+    + '<fieldset style="border:0;padding:0;margin:0"><legend style="font-weight:600;font-size:12px">Backend</legend>'
+    + BACKENDS.map(b=>'<label class="backend"><input type="radio" name="be" value="'+b.id+'"'+(pilot.backend===b.id?' checked':'')+(b.locked?' disabled':'')+'><span>'+esc(b.label)+' '+badge(b.state, b.avail?"disponible":(b.locked?"non vérifié":"non raccordé"))+'<small>'+esc(b.detail)+'</small></span></label>').join("")
+    + '</fieldset><p class="hint">La portée est choisie par l\'hôte, jamais par le modèle. Un backend indisponible répond par un refus nommé, sans bascule.</p></div>';
+  h += '<div class="card"><header><h2>Demande</h2><button class="btn small" id="close-session">Effacer</button></header>'
+    + '<div class="transcript" id="transcript" role="log" aria-label="Fil du Pilote">' + (pilot.turns.length ? pilot.turns.map(turn).join("") : '<div class="empty">Décrivez ce que vous voulez faire. Les règles puis le modèle proposent un itinéraire ; vous confirmez avant tout envoi.</div>') + '</div>'
+    + (pilot.route ? itinerary(proj) : '')
+    + '<form class="composer" id="composer"><label class="sr" for="q">Votre demande</label><textarea id="q" rows="2" maxlength="1024" placeholder="Votre demande ou réponse (1 Kio maximum)"></textarea><button class="btn primary" type="submit">Envoyer au Pilote</button></form></div></div>';
+  return h;
+}
+function turn(t){
+  if (t.role==="me") return '<div class="msg me"><div class="meta">Vous · '+t.at+'</div><div class="bubble">'+esc(t.text)+'</div></div>';
+  if (t.role==="refusal") return '<div class="msg refusal"><div class="meta">'+badge("bad","refus nommé")+' <span class="mono">'+esc(t.code)+'</span> · '+t.at+'</div><div class="bubble">'+esc(t.text)+'</div></div>';
+  return '<div class="msg"><div class="meta">'+badge("ok","a répondu : "+t.backend)+' · '+t.ms+' ms · '+t.at+'</div><div class="bubble">'+esc(t.text)+'</div></div>';
+}
+function itinerary(proj){
+  const r = pilot.route, e = eff(proj.assign, proj.current), stepId = r.forced || r.model, step = STEPS.find(s=>s.id===stepId);
+  const per = PERSONAS[e.steps[stepId].p], route = per.routes.find(x=>ROUTES[x].state==="ok");
+  const agree = r.rules.kind==="aucune" ? null : false;
+  let h = '<div class="verdicts"><div class="verdict"><small>Règles (request_rules v1)</small><b>'+esc(r.rules.kind==="aucune"?"Aucune règle":r.rules.kind==="refus"?"Refus":"Opérateur")+'</b><small>'+esc(r.rules.why)+'</small></div>'
+    + '<div class="verdict"><small>Modèle ('+esc(r.backend)+')</small><b>Étape proposée : '+esc(STEPS.find(s=>s.id===r.model).name)+'</b><small>rôle '+esc(RIGHTS[STEPS.find(s=>s.id===r.model).role].label)+'</small></div>'
+    + '<div>'+(agree===null? badge("neutral","pas de règle : proposition du modèle seule") : badge("warn","désaccord : la règle prime, vous décidez"))+'</div></div>';
+  if (r.rules.kind==="refus") return h + '<p class="guard">✗ Demande refusée par la règle '+esc(r.rules.rule)+' : rien n\'est enregistré ni envoyé.</p>';
+  h += '<h3>Itinéraire proposé</h3><div class="itin"><div><small>Phase</small>'+esc(PHASES.find(x=>x.id===proj.current).name)+'</div><div><small>Étape</small>'+esc(step.name)+'</div><div><small>Persona</small>'+esc(per.name)+'</div><div><small>Route</small>'+(route? badge("ok", route)+'<small class="mono">'+esc(ROUTES[route].model)+'</small>' : badge("bad","aucune route admissible"))+'</div></div>'
+    + '<div class="row"><label for="force">Forcer l\'étape</label><select id="force"><option value="">(proposition)</option>'+STEPS.map(s=>'<option value="'+s.id+'"'+(r.forced===s.id?' selected':'')+'>'+esc(s.name)+'</option>').join("")+'</select>'
+    + (pilot.sent ? badge("ok","envoyé · request_key "+pilot.sent) : '<button class="btn primary" id="send" '+(route?'':'disabled')+'>Confirmer et envoyer via reprise_delegate</button>') + '</div>';
+  return h;
+}
+const now = () => new Date().toLocaleTimeString("fr-FR",{hour:"2-digit",minute:"2-digit"});
+function ask(text){
+  pilot.turns.push({role:"me", text, at:now()}); pilot.sent = null;
+  const be = BACKENDS.find(b=>b.id===pilot.backend);
+  if (!be.avail){ pilot.turns.push({role:"refusal", code:"backend_unavailable", at:now(), text:"« "+be.label+" » n'est pas raccordé. Aucune autre route n'a été tentée."}); return render(); }
+  const r = rules(text), m = modelGuess(text);
+  pilot.route = {rules:r, model:m, forced:null, backend:be.label};
+  pilot.turns.push({role:"bot", backend:be.label, ms:1120, at:now(), text: r.kind==="refus" ? "Je ne traite pas cette demande : elle contient un secret. Retirez-le et reformulez." :
+     "Je propose l'étape « "+STEPS.find(s=>s.id===m).name+" ». Précisez si besoin le périmètre (fichiers, critères d'acceptation) ; sinon confirmez l'itinéraire ci-dessous."});
+  render();
+}
+
+/* ===== Catalogue Modèles ===== */
+function personasView(){
+  return '<div class="head"><div><h1>Personas</h1><p class="sub">Rôles types réutilisables dans tous les projets : harness, modèle préféré, spécialité, consignes et chaîne de routes.</p></div><button class="btn" disabled>Nouveau persona…</button></div>'
+   + '<div class="card"><div class="tablewrap"><table aria-label="Personas"><thead><tr><th scope="col">Persona</th><th scope="col">Spécialité</th><th scope="col">Chaîne de routes (harness, modèle)</th><th scope="col">Utilisé par</th></tr></thead><tbody>'
+   + Object.entries(PERSONAS).map(([k,v]) => { const used = PROJECTS.filter(p => Object.values(p.assign.base.steps).includes(k) || p.assign.base.orch===k || Object.values(p.assign.phases).some(x=>x.orch===k || Object.values(x.steps).includes(k))).map(p=>p.id);
+      return '<tr><td><b>'+esc(v.name)+'</b></td><td class="hint">'+esc(v.spec)+'</td><td>'+v.routes.map((r,i)=>(i?' → ':'')+badge(ROUTES[r].state, r)+' <span class="mono hint">'+esc(ROUTES[r].model)+'</span>').join("<br>")+'</td><td class="hint">'+(used.join(", ")||"—")+'</td></tr>'; }).join("")
+   + '</tbody></table></div><p class="hint">Modifier un persona suit le même flux : proposition, avertissements, sha256, confirmation. Le rôle (droits #307) ne s\'attache pas au persona mais à l\'étape qu\'il tient.</p>'+wire("bad","non implémenté")+'</div>';
+}
+function templatesView(kind){
+  const phases = kind==="phases";
+  return '<div class="head"><div><h1>'+(phases?"Gabarits de phases":"Gabarits de cycle")+'</h1><p class="sub">'+(phases?"Phases de vie d'un projet ; chaque phase peut avoir son orchestrateur.":"Étapes que parcourt chaque livrable ; dérivé de docs/specs/WORKFLOW-REPRISE.md.")+'</p></div><button class="btn" disabled>Dupliquer…</button></div>'
+   + '<div class="card"><header><h2>« Logiciel » (défaut, choix d\'agent à valider)</h2>'+wire("bad","non implémenté")+'</header><ol>'
+   + (phases ? PHASES.map(x=>'<li>'+esc(x.name)+'</li>').join("") : STEPS.map(s=>'<li>'+esc(s.name)+' <span class="chip">'+esc(RIGHTS[s.role].label)+'</span></li>').join(""))
+   + '</ol><p class="hint">'+(phases?"":"L'étude d'opportunité fait partie de « Veille » et la documentation de « Traçabilité » (décision Q6). ")+'Un projet copie le gabarit puis peut le modifier sans toucher au modèle.</p></div>';
+}
+
+/* ===== Rendu et événements ===== */
+async function render(){
+  renderNav();
+  const m = $("#main");
+  if (view==="projects") m.innerHTML = projects();
+  else if (view==="pilot") m.innerHTML = '<div class="head"><div><h1>Pilote</h1><p class="sub">Aiguillage et chat avec l\'orchestrateur local. Le même service est accessible depuis chaque fiche projet.</p></div></div>' + pilotTab(null);
+  else if (view==="personas") m.innerHTML = personasView();
+  else if (view==="tpl-phases") m.innerHTML = templatesView("phases");
+  else if (view==="tpl-cycle") m.innerHTML = templatesView("cycle");
+  else if (view.startsWith("project:")) m.innerHTML = project(view.slice(8));
+  else m.innerHTML = stub(view.slice(5));
+  m.insertAdjacentHTML("beforeend", '<footer class="note">Maquette #411 : données, routes et empreintes fictives. Étapes : docs/specs/WORKFLOW-REPRISE.md ; droits : #307 ; Pilote : APPLE-PILOT-CONTRACT et #314 D3. Spec : docs/specs/REPRISE-PROJECTS-UI.md.</footer>');
+  bind();
+  const d = $("#digest"); if (d){ const a = UI[view.slice(8)].draft; d.textContent = (await sha256({assign:a, warnings:warnings(a)})).slice(0,16)+"…"; }
+}
+function bind(){
+  const pid = view.startsWith("project:") ? view.slice(8) : null, st = pid && UI[pid];
+  document.querySelectorAll("[data-open]").forEach(b => b.onclick = () => go("project:"+b.dataset.open));
+  const tabs = [...document.querySelectorAll("[role=tab]")];
+  tabs.forEach((t,i) => {
+    t.onclick = () => { st.tab = t.dataset.tab; render().then(()=>$("#tab-"+st.tab).focus()); };
+    t.onkeydown = e => { const k = {ArrowRight:1, ArrowLeft:-1}[e.key]; if (!k) return; e.preventDefault(); const n = tabs[(i+k+tabs.length)%tabs.length]; st.tab = n.dataset.tab; render().then(()=>$("#tab-"+st.tab).focus()); };
+  });
+  document.querySelectorAll("[data-phase]").forEach(b => b.onclick = () => { st.phase = b.dataset.phase; render().then(()=>$('[data-phase="'+st.phase+'"]').focus()); });
+  const orch = $("#orch"); if (orch) orch.onchange = () => { st.draft.phases[st.phase].orch = orch.value || null; render().then(()=>$("#orch").focus()); say("Orchestrateur de phase modifié : proposition mise à jour."); };
+  document.querySelectorAll("[data-step-sel]").forEach(s => s.onchange = () => { const v = s.value; if (v) st.draft.phases[st.phase].steps[s.dataset.stepSel] = v; else delete st.draft.phases[st.phase].steps[s.dataset.stepSel]; render().then(()=>$("#s-"+s.dataset.stepSel).focus()); say("Persona modifié : proposition mise à jour."); });
+  const reset = $("#reset"); if (reset) reset.onclick = () => { st.draft = structuredClone(st.applied); P(pid).assign = st.draft; render(); say("Changements annulés."); };
+  const apply = $("#apply"); if (apply) apply.onclick = async () => {
+    const p = P(pid), w = warnings(st.draft), digest = await sha256({assign:st.draft, warnings:w});
+    $("#confirm-body").innerHTML = '<p>Effets : règles gh-policy, outils MCP exposés et consignes gérées régénérés pour <b>'+esc(pid)+'</b>. Aucun service n\'est relancé.</p>'
+      + (w.length ? '<p><b>'+w.length+' avertissement(s) tracé(s) avec cette application :</b></p><ul class="warnlist">'+w.map(x=>'<li>⚠ '+esc(x.where)+' : '+esc(x.msg)+'</li>').join("")+'</ul>' : '')
+      + (p.kind==="self" ? '<p class="banner warn" style="margin:0">↻ Ces personas gouvernent les agents qui modifient Reprise elle-même.</p>' : '')
+      + '<p class="hint">Contenu consenti : sha256 <span class="mono">'+digest+'</span></p>';
+    const dlg = $("#confirm"); dlg.showModal(); $("#confirm-cancel").focus();
+    $("#confirm-cancel").onclick = () => dlg.close();
+    $("#confirm-ok").onclick = () => { dlg.close(); st.applied = structuredClone(st.draft); p.version += 1; render(); say("Table appliquée, version "+p.version+", vérifiée par relecture."); };
+  };
+  // Kanban : glisser-déposer + alternative clavier
+  const kp = $("#kphase"); if (kp) kp.onchange = () => { st.kphase = kp.value; render().then(()=>$("#kphase").focus()); };
+  const propose = (n, to) => { const i = ISSUES[pid].find(x=>x.n===n); st.moves = st.moves.filter(m=>m.n!==n); if (to !== i.step) st.moves.push({n, from:i.step, to}); render(); say("Déplacement proposé pour l'issue "+n+"."); };
+  document.querySelectorAll("[data-move-issue]").forEach(s => s.onchange = () => { if (s.value) propose(+s.dataset.moveIssue, s.value); });
+  document.querySelectorAll(".kcard").forEach(c => c.ondragstart = e => e.dataTransfer.setData("text/plain", c.dataset.issue));
+  document.querySelectorAll(".col").forEach(c => { c.ondragover = e => { e.preventDefault(); c.classList.add("over"); }; c.ondragleave = () => c.classList.remove("over"); c.ondrop = e => { e.preventDefault(); propose(+e.dataTransfer.getData("text/plain"), c.dataset.col); }; });
+  const kr = $("#kreset"); if (kr) kr.onclick = () => { st.moves = []; render(); };
+  const ka = $("#kapply"); if (ka) ka.onclick = () => {
+    $("#confirm-title").textContent = "Appliquer ces changements de labels ?";
+    $("#confirm-body").innerHTML = '<p>reprise_gh modifiera '+st.moves.length+' label(s) etape:* ; chaque écriture est auditée dans gh-audit.jsonl.</p>';
+    const dlg = $("#confirm"); dlg.showModal(); $("#confirm-cancel").focus();
+    $("#confirm-cancel").onclick = () => dlg.close();
+    $("#confirm-ok").onclick = () => { dlg.close(); for (const m of st.moves) ISSUES[pid].find(x=>x.n===m.n).step = m.to; st.moves = []; $("#confirm-title").textContent = "Appliquer cette table de rôles ?"; render(); say("Labels appliqués (simulation)."); };
+  };
+  // Pilote
+  document.querySelectorAll("input[name=be]").forEach(r => r.onchange = () => { pilot.backend = r.value; });
+  const form = $("#composer"); if (form) form.onsubmit = e => { e.preventDefault(); const q = $("#q").value.trim(); if (q) ask(q); };
+  const q = $("#q"); if (q) q.onkeydown = e => { if (e.key==="Enter" && (e.metaKey || e.ctrlKey)) form.requestSubmit(); };
+  const force = $("#force"); if (force) force.onchange = () => { pilot.route.forced = force.value || null; pilot.sent = null; render(); };
+  const send = $("#send"); if (send) send.onclick = () => { pilot.sent = "pilote-"+Date.now().toString(36); render(); say("Envoyé via reprise_delegate (simulation)."); };
+  const close = $("#close-session"); if (close) close.onclick = () => { Object.assign(pilot, {turns:[], route:null, sent:null}); render(); };
+}
+$("#wire-toggle").onchange = e => document.body.classList.toggle("show-wire", e.target.checked);
+/* États de démonstration : ?view=… &tab=phases|kanban|pilot|summary &demo=override|warn|moves|route|refusal &wire=1 */
+(() => {
+  const u = new URLSearchParams(location.search);
+  if (u.get("view")) view = u.get("view");
+  const pid = view.startsWith("project:") ? view.slice(8) : null;
+  if (pid && u.get("tab")) UI[pid].tab = u.get("tab");
+  const demo = u.get("demo");
+  if (pid && demo==="override") { UI[pid].phase = "stab"; }
+  if (pid && demo==="warn") { UI[pid].phase = "mvp"; UI[pid].draft.phases.mvp.steps.revue = "masscode"; }
+  if (pid && demo==="moves") { const i = ISSUES[pid][1]; UI[pid].moves.push({n:i.n, from:i.step, to:"plan"}); }
+  if (demo==="route") ask("Est-ce qu'une bibliothèque open source existe déjà pour le pré-filtre CoreML, ou faut-il la coder ?");
+  if (demo==="refusal") { pilot.backend = "pcc"; ask("Où en est le lot de revue ?"); pilot.backend = "afm"; }
+  if (u.get("wire")) { document.body.classList.add("show-wire"); $("#wire-toggle").checked = true; }
+})();
+render();
+</script>
+</body>
+</html>
