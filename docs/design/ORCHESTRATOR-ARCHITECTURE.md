@@ -42,17 +42,22 @@ Le pré-filtre natif résout un échec précis du modèle AFM 3B : sur des formu
 - **Jeu d'entraînement synthétique** ([intent_train.json](../../experiments/neurosymbolic/intent_train.json)) : **96 phrases françaises** réparties équitablement sur 6 classes (`request_plan`, `plan_status`, `stop_follow`, `summarize_note`, `take_issue`, `other` — 16 phrases par classe), utilisant des noms de projets et d'entités entièrement distincts des cas d'évaluation.
 - **Banc comparatif hors-ligne** ([eval_coreml_filter.py](../../experiments/neurosymbolic/eval_coreml_filter.py)) : vérifie par assertion (`assert_zero_leakage`) une **fuite nulle (`zero_leakage: true`)** entre les 96 phrases d'entraînement et les **31 prompts non vus** (`10` banc v2, `8` adversariaux, `10` paraphrases, `3` checkpoint) puis compare les trois algorithmes de `MLTextClassifier`.
 
-#### Mesures comparatives sur macOS 27.2.1 (31 prompts non vus)
+#### Mesures comparatives sur macOS 27.2.1 (31 prompts non vus, 5 variantes `MLTextClassifier`)
 
-| Algorithme (`MLTextClassifier`) | Précision globale | Banc v2 | Adverses | Paraphrases | Checkpoint | Temps d'entraînement | Taille modèle | Latence médiane / max |
-|---|---|---|---|---|---|---|---|---|
-| **`.maxEnt` (`maxent`)** | **28/31 (90,3 %)** | 9/10 | **8/8** | 8/10 | **3/3** | **0,025 s** | **7,9 Ko** | **0,113 ms** / 0,596 ms |
-| `.dynamicEmbedding` (`dynamic`, déprécié macOS 14 → `.elmoEmbedding`) | 27/31 (87,1 %) | 9/10 | **8/8** | 8/10 | 2/3 | 10,776 s | 1 453,8 Ko | 7,591 ms |
-| `.bertEmbedding` (`bert`) | 25/31 (80,6 %) | 7/10 | 7/8 | **9/10** | 2/3 | 12,839 s | 1 325,9 Ko | 15,308 ms |
+Toutes les variantes intégrées de `CreateML.MLTextClassifier` ont été compilées sans avertissement dans [coreml_filter.swift](../../experiments/neurosymbolic/coreml_filter.swift) (`language: .french`) et mesurées dans une même exécution de [eval_coreml_filter.py](../../experiments/neurosymbolic/eval_coreml_filter.py) avec simulation de double avis sur les traces AFM réelles (`covered: 31`) :
 
-Points techniques mesurés sur la calibration :
-- Les 3 erreurs de `.maxEnt` présentent toutes une **confiance faible** et une **marge faible** entre les deux premières classes (`conf = 0,2013 / margin = 0,0063` ; `0,3084 / 0,0101` ; `0,3614 / 0,1385`).
-- À l'inverse, `.dynamicEmbedding` se montre surconfiant sur ses erreurs (`0,9697` sur `P08`, `0,8223` sur `P01`).
+| Algorithme (`MLTextClassifier`) | Précision seul | Double avis AFM (`0,75`/`0,30`) | Banc v2 | Adverses | Paraphrases | Checkpoint | Train | Taille | Latence méd. / max |
+|---|---|---|---|---|---|---|---|---|---|
+| **`.maxEnt`** (`maxent`) | 28/31 (90,3 %) | **31/31** | 9/10 | **8/8** | 8/10 | **3/3** | **0,031 s** | **7,9 Ko** | **0,111 ms** / 0,666 ms |
+| **`.crf`** (`crf`) | **29/31 (93,5 %)** | 29/31 | 9/10 | **8/8** | **9/10** | **3/3** | 0,084 s | 458,7 Ko | 0,298 ms / 3,254 ms |
+| `.transferLearning(.elmoEmbedding)` (`elmo`) | 25/31 (80,6 %) | 30/31 | 8/10 | 6/8 | 8/10 | **3/3** | 10,978 s | 1 453,8 Ko | 7,602 ms / 11,180 ms |
+| `.transferLearning(.staticEmbedding)` (`static`) | 24/31 (77,4 %) | 28/31 | 6/10 | 7/8 | 8/10 | **3/3** | 8,233 s | 1 113,8 Ko | 0,306 ms / 0,908 ms |
+| `.transferLearning(.bertEmbedding)` (`bert`) | 24/31 (77,4 %) | 26/31 | 7/10 | 6/8 | **9/10** | 2/3 | 12,520 s | 1 325,9 Ko | 15,343 ms / 57,735 ms |
+
+Points techniques mesurés sur la calibration et le choix de `.maxEnt` pour le double avis :
+- **`.maxEnt` est le seul à atteindre `31/31` en double avis** : ses 3 erreurs ont toutes une **confiance faible** et une **marge faible** (`conf = 0,2013 / margin = 0,0063` ; `0,3084 / 0,0101` ; `0,3614 / 0,1385`), si bien que `CoreMLFilter` les ignore toutes et corrige uniquement l'erreur d'AFM (`B10`).
+- **`.crf` est meilleur isolément (`29/31`) mais non calibré** : en sortie `NLModel`, ses probabilités sont quasi binaires (`top1 = 1,0`, `top2 = 0,0`, marge `1,0`) y compris sur ses 2 erreurs (`B01` et `P09`), ce qui écrase deux bonnes extractions d'AFM (`29/31` en double avis).
+- **`.staticEmbedding`, `.elmoEmbedding` et `.bertEmbedding` sont surconfiants sur leurs erreurs** : jusqu'à `0,9960` (`P07`) / `0,9927` (`B04`) pour `.staticEmbedding`, `0,8021` (`B01`) pour `.elmoEmbedding` et `0,9647` (`B09`) pour `.bertEmbedding`.
 - **`NLTagger`** (`extractNLTags` dans [coreml_filter.swift](../../experiments/neurosymbolic/coreml_filter.swift)) obtient **`5/5` TP (`0` FP)** sur les noms communs cibles (`harness`, `modele`, `agent`, `route`), mais seulement **`4/17` TP (`13` FN, `0` FP depuis les noms communs)** sur les noms propres techniques (`atlas`, `borealis`, `ironclaw`, `codex`, `mistral`). Il est donc utilisé comme appui morpho-syntaxique (noms communs/lemmes), complété par la liste lexicale `GENERIC_BACKEND_NOUNS` et la garde d'ancrage de [facts.py](../../experiments/neurosymbolic/facts.py) qui conserve les noms de backends explicites inconnus (ex. `mistral`) pour que `R01` reste fail-closed.
 
 #### Arbitrage `CoreMLFilter`
@@ -139,19 +144,20 @@ Les mesures ci-dessous proviennent des exécutions enregistrées dans [experimen
 
 ## 3. Matrice de compatibilité Sandbox (`sandbox-exec`) et confinement de Reprise
 
-L'un des principaux apports architecturaux vérifiés durant cette étude est la compatibilité directe de la chaîne **pré-filtre + moteur Datalog** avec un profil Seatbelt (`sandbox-exec`) sans accès réseau, sans GPU Metal et sans services XPC externes. Les résultats ci-dessous ont été vérifiés empiriquement dans le sandbox de la machine hôte (macOS 27.2.1) :
+L'un des principaux apports architecturaux vérifiés durant cette étude est la compatibilité directe de la chaîne **pré-filtre + moteur Datalog** avec un profil Seatbelt (`sandbox-exec`) sans accès réseau, sans Metal/IOKit GPU (`deny iokit-open`) et sans services XPC `com.apple.NaturalLanguage.*` / `com.apple.generative*`. Les résultats ci-dessous ont été vérifiés empiriquement sous `sandbox-exec` sur macOS 27.2.1 :
 
 | Composant / Opération | Exécution en sandbox (`sandbox-exec`) | Observation exacte en sandbox | Architecture de confinement induite (choix d'agent, à valider) |
 |---|---|---|---|
-| **CreateML `.maxEnt` (`train` + `predict`)** | **OK (`rc=0`)** | Entraînement 0,025 s et inférence 0,113 ms réussissent sans GPU ni XPC (`7,9 Ko`) | Peut vivre à l'intérieur du processus ou profil sandboxé de Reprise |
+| **CreateML `.maxEnt` (`train` + `predict`)** | **OK (`rc=0`)** | Entraînement 0,031 s et inférence 0,111–0,812 ms réussissent sans Metal ni XPC (`7,9 Ko`) | Peut vivre à l'intérieur du processus ou profil sandboxé de Reprise |
+| **CreateML `.crf` (`train` + `predict`)** | **OK (`rc=0`)** | Entraînement 0,084 s (`Finished CRF training in 0.03 seconds`) et inférence 3,04 ms réussissent sans Metal ni XPC (`458,7 Ko`) ; probabilités `1.0/0.0` | Compatible sandbox, utile en classifieur autonome ; moins adapté que `.maxEnt` au double avis pondéré par seuil |
 | **`NLTagger` (`.lexicalClass`, `.nameType`, `.lemma`)** | **OK (`rc=0`)** | Tokenisation et étiquetage complets sans erreur XPC | Peut vivre dans le cœur sandboxé de Reprise |
 | **Moteur Datalog (`policy_engine.py`, `datalog.py`) + `routing.dl`/`policy.dl`** | **OK (`rc=0`)** | Pur Python stdlib, bornes `max_seconds`/`max_facts`, < 1 ms | Peut vivre dans le cœur sandboxé de Reprise |
 | **Collecte `policy_facts.py` + `handoff_checkpoint.py` + `doc_provenance.py`** | **OK (`rc=0`)** | SQLite `URI ?mode=ro`, `PRAGMA query_only = ON`, stdlib pure | Cœur lecture/compaction sandboxable |
 | **Recherche BM25 (`private_search.py` sans binaire `Embedding`)** | **OK (`rc=0`)** | Calcul purement lexical ; repli propre si `Embedding` renvoie `null` | Fonctionne en mode dégradé sans XPC dans le sandbox |
-| **CreateML `.dynamicEmbedding` (`train`)** | **Échec en sandbox** | `Could not find metal device` (GPU Metal bloqué par Seatbelt) | Entraînement hors sandbox uniquement |
-| **CreateML `.dynamicEmbedding` (`predict` sur modèle pré-entraîné)** | **OK (`rc=0`)** | Renvoie bien `label` + `hypotheses` (ex. `plan_status: 0.8637`), mais modèle 1,45 Mo et surconfiance observée | Moins adapté que `.maxEnt` malgré l'inférence possible |
-| **CreateML `.bertEmbedding` (`train` et `predict`)** | **Échec en sandbox** | `train` sans Metal ; `predict` échoue via `NLXPCEmbeddingServerClient` (`NSCocoaErrorDomain Code=4099`) et renvoie `hypotheses: {}` | À exclure d'un cœur sandboxé |
-| **Binaire `Embedding` (`NLContextualEmbedding`)** | **Échec en sandbox** | Même erreur `NLXPCEmbeddingServerClient` (`Code=4099`), retourne `[{"chunks":null}]` | Doit rester derrière un adaptateur IPC dédié hors sandbox (choix d'agent, à valider) |
+| **CreateML `.staticEmbedding` et `.elmoEmbedding` (`train`)** | **Échec (`rc=-6`)** | `NSInternalInconsistencyException: Could not find metal device` (GPU Metal bloqué par Seatbelt) | Entraînement hors sandbox uniquement |
+| **CreateML `.staticEmbedding` et `.elmoEmbedding` (`predict`)** | **OK (`rc=0`)** | Modèle pré-entraîné prédit en sandbox (`static`: 1,03 ms, `0,7409` ; `elmo`: 8,07 ms, `0,8736`), mais 1,1–1,45 Mo et surconfiance observée | Inférence possible en sandbox après entraînement externe, mais inférieure à `.maxEnt` en double avis |
+| **CreateML `.bertEmbedding` (`train` et `predict`)** | **Échec en sandbox** | `train` plante (`rc=-6`, `Could not find metal device`) ; `predict` retourne `rc=0` mais `hypotheses: {}` (`label: "other"`, XPC `NLXPCEmbeddingServerClient` bloqué) | À exclure d'un cœur sandboxé |
+| **Binaire `Embedding` (`NLContextualEmbedding`)** | **Échec en sandbox** | Erreur `NLXPCEmbeddingServerClient` (`Code=4099`), retourne `[{"chunks":null}]` | Doit rester derrière un adaptateur IPC dédié hors sandbox (choix d'agent, à valider) |
 | **`/usr/bin/fm` & `FoundationExplain` (inférence AFM)** | **Échec en sandbox** (`--supervision-contract` OK) | Nécessite XPC vers `TGOnDeviceInferenceProviderService` (compilation `@Generable` nécessite aussi `swift-plugin-server` hors sandbox) | Doit être isolé derrière un adaptateur étroit hors sandbox sans écriture dépôt (choix d'agent, à valider) |
 | **Relais PCC `#334`, `gh` / Git réseau / verrous `.git`** | **Échec en sandbox** | Pas de réseau, Terminal hors sandbox requis pour PCC, verrous `.git/*.lock` refusés selon profil | Couche d'exécution externe auditée séparée du cœur décisionnel (choix d'agent, à valider) |
 
@@ -173,7 +179,7 @@ L'entraînement d'un adaptateur LoRA directement sur AFM n'est pas retenu pour l
 À la place d'un LoRA AFM, le prototype (#400) fournit un export JSONL propre dans [run_bench.py](../../experiments/neurosymbolic/run_bench.py) (`--export-jsonl`) :
 - Chaque exemple exporté porte le marqueur explicite **`"pcc_free": true`** (calculé uniquement sur `fm system` local + `CreateML` local + Datalog).
 - Une exécution complète du banc génère **`55` enregistrements JSONL** (`bench_v2: 25`, `paraphrase: 15`, `adversarial: 12`, `checkpoint: 3`).
-- Ces traces servent immédiatement à enrichir et ré-entraîner en **0,025 s** le classifieur natif `CreateML .maxEnt` (contrôlé par `assert_zero_leakage` dans [eval_coreml_filter.py](../../experiments/neurosymbolic/eval_coreml_filter.py)), et préparent un éventuel **fine-tuning LoRA open-weight 3B–4B sous MLX** sans aucune dépendance ni contamination PCC.
+- Ces traces servent immédiatement à enrichir et ré-entraîner en **0,031 s** le classifieur natif `CreateML .maxEnt` (contrôlé par `assert_zero_leakage` dans [eval_coreml_filter.py](../../experiments/neurosymbolic/eval_coreml_filter.py)), et préparent un éventuel **fine-tuning LoRA open-weight 3B–4B sous MLX** sans aucune dépendance ni contamination PCC.
 
 ---
 
@@ -185,5 +191,5 @@ L'entraînement d'un adaptateur LoRA directement sur AFM n'est pas retenu pour l
 Limites vérifiées et chantiers ouverts :
 1. **Banc comparatif [#352](https://github.com/heraisys-sas/reprise-harness/issues/352)** : le protocole comparatif reste ouvert ; le mode ombre ([policy_shadow.py](../../reprise/policy_shadow.py)) mesure les écarts réels dans `policy-shadow.jsonl` sans modifier les décisions.
 2. **Répétabilité et généralisation du double contrôle AFM + CoreML** : le score **`29/29`** (`8/8` v2, `8/8` adverses, `10/10` paraphrases, `3/3` checkpoint) repose sur **1 exécution live complète** de la chaîne couplée (`f1f3d2a`) après `3` exécutions identiques de la chaîne AFM sans CoreML (`723f57c`) ; des répétitions multi-runs, des paraphrases supplémentaires hors domaine et l'évaluation de sessions DSH complètes restent à mener.
-3. **Évolution des APIs `CreateML`** : [coreml_filter.swift](../../experiments/neurosymbolic/coreml_filter.swift) utilise `.dynamicEmbedding` uniquement pour le benchmark comparatif hors-ligne (symbole déprécié depuis macOS 14 au profit de `.elmoEmbedding`) ; les autres variantes `CreateML` (`.staticEmbedding`, `.crf`) peuvent encore être mesurées sous `sandbox-exec`.
+3. **APIs `CreateML` vérifiées sur les 5 variantes** : toutes les variantes intégrées de `MLTextClassifier` (`.maxEnt`, `.crf`, `.staticEmbedding`, `.elmoEmbedding`, `.bertEmbedding`) ont été évaluées dans [coreml_filter.swift](../../experiments/neurosymbolic/coreml_filter.swift) sans avertissement de dépréciation (`elmo` sélectionné sur macOS 14+ ; seul l'alias CLI `dynamic` conserve un fallback `#available`). La variante `.customEmbedding(URL)` avec plongements externes reste non explorée.
 4. **Intégrations actives sur `dev`** : finalisation de l'extraction côté assistant `#335` (PR `#399`), banc des routes externes `#381`, pont App Intents `#395` et définition d'un profil `sandbox-exec` dédié au cœur Reprise lorsque le passage du mode ombre vers une boucle supervisée sera arbitré par l'opérateur.

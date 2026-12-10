@@ -17,7 +17,7 @@ func runTrain(_ args: [String]) throws {
     guard let algoName = argValue("--algo", in: args),
           let trainPath = argValue("--train", in: args),
           let outPath = argValue("--out", in: args) else {
-        fail("Usage: coreml_filter train --algo maxent|dynamic|bert --train FILE --out MODEL.mlmodel")
+        fail("Usage: coreml_filter train --algo maxent|crf|static|elmo|dynamic|bert --train FILE --out MODEL.mlmodel")
     }
     let data = try Data(contentsOf: URL(fileURLWithPath: trainPath))
     guard let trainingDict = try JSONSerialization.jsonObject(with: data) as? [String: [String]] else {
@@ -27,8 +27,16 @@ func runTrain(_ args: [String]) throws {
     switch algoName {
     case "maxent":
         algorithm = .maxEnt(revision: nil)
-    case "dynamic":
-        algorithm = .transferLearning(.dynamicEmbedding, revision: nil)
+    case "crf":
+        algorithm = .crf(revision: nil)
+    case "static":
+        algorithm = .transferLearning(.staticEmbedding, revision: nil)
+    case "elmo", "dynamic":
+        if #available(macOS 14.0, *) {
+            algorithm = .transferLearning(.elmoEmbedding, revision: nil)
+        } else {
+            algorithm = .transferLearning(.dynamicEmbedding, revision: nil)
+        }
     case "bert":
         algorithm = .transferLearning(.bertEmbedding, revision: nil)
     default:

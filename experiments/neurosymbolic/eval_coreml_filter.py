@@ -91,7 +91,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--bin', default='/tmp/coreml_filter')
     ap.add_argument('--train', default=str(HERE / 'intent_train.json'))
-    ap.add_argument('--algos', nargs='+', default=['maxent', 'dynamic', 'bert'])
+    ap.add_argument('--algos', nargs='+', default=['maxent', 'crf', 'static', 'elmo', 'bert'])
     ap.add_argument('--afm-json', default='/tmp/ns_afm.json')
     ap.add_argument('--threshold', type=float, default=0.75)
     ap.add_argument('--margin', type=float, default=0.30)
