@@ -35,6 +35,7 @@ import threading
 import time
 
 import handoff_checkpoint as hc
+import handoff_prefilter as prefilter_mod
 import terminal_relay
 
 SCHEMA = str(Path(__file__).resolve().parent / 'assistant-facts.schema.json')          # AFM local : 12 faits
@@ -66,6 +67,7 @@ SPREAD = 4                      # tranches de la plage, servies à tour de rôle
 KINDS = ('interdit', 'decision', 'consigne', 'correction', 'question_ouverte', 'incertain', 'fait')
 NARROW_KINDS = ('fait', 'incertain')
 MODELS = ('none', 'system', 'pcc', 'auto')
+PREFILTERS = ('none', 'hybrid', 'bm25_mmr')
 _LOCAL_SLOTS = threading.BoundedSemaphore(LOCAL_PARALLEL)
 INSTRUCTIONS = (
     "Tu extrais des faits d'un extrait de session d'agent de code, pour un checkpoint de "
@@ -378,18 +380,22 @@ def _parse_batch(raw):
 
 def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS, max_facts=None,
             local_chars=None, budget_chars=FACTS_BUDGET_CHARS, time_s=LOCAL_TIME_S,
-            parallel=None, local_narrow=False):
+            parallel=None, local_narrow=False, prefilter='none'):
     """Extraction depuis les tours assistant des événements neutres du checkpoint.
 
     model : 'system' (AFM local), 'pcc' (relais #334), 'auto' (pcc si le relais répond,
     sinon system). respond : injection de test (même signature que terminal_relay.respond).
     parallel : concurrence locale (défaut LOCAL_PARALLEL=2 pour 'system', forcé à 1 pour 'pcc').
     local_narrow : schéma étroit (fait|incertain, max 6) et morceaux courts (LOCAL_SHORT_MORCEAU_CHARS).
+    prefilter : pré-filtre v2 opt-in sur AFM local ('none', 'hybrid', 'bm25_mmr').
     Rend {'facts', 'dropped', 'calls', 'model', 'failures', 'total_chunks', 'processed_chunks',
-    'skipped_chunks', 'unread_chunks', 'incomplete', 'skipped_details', 'status', 'reason'}.
+    'skipped_chunks', 'unread_chunks', 'prefiltered_chunks', 'incomplete', 'skipped_details',
+    'status', 'reason'}.
     """
     if model not in MODELS or model == 'none':
         raise ValueError('model : l un de %s, jamais none' % (', '.join(MODELS[1:]),))
+    if prefilter not in PREFILTERS:
+        raise ValueError('prefilter : l un de %s' % (', '.join(PREFILTERS),))
     if parallel is not None and (isinstance(parallel, bool) or not isinstance(parallel, int) or parallel < 1):
         raise ValueError('parallel : entier >= 1 ou None')
     candidates = [ev for ev in events or ()
@@ -399,7 +405,8 @@ def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS
     if not texts:
         return {'facts': [], 'dropped': 0, 'calls': 0, 'model': 'none', 'failures': 0,
                 'total_chunks': 0, 'processed_chunks': 0, 'skipped_chunks': 0,
-                'unread_chunks': 0, 'incomplete': False, 'skipped_details': [], 'status': 'ok',
+                'unread_chunks': 0, 'prefiltered_chunks': 0, 'incomplete': False,
+                'skipped_details': [], 'status': 'ok',
                 'reason': 'aucun tour assistant' + (' valide (%d sans seq entier)' % malformed if malformed else '')}
     effective = model
     if model == 'auto':
@@ -428,9 +435,15 @@ def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS
 
     # PCC : tours regroupés (quota ; 93 % de rappel au spike #328). AFM local : un appel par tour,
     # le regroupement y fait chuter les citations exactes (mesure du 08/12, #335).
-    jobs = groupes(texts, morceau_chars if pcc else effective_local_chars, grouper=pcc)
-    if not pcc:                                   # temps borné : toute la plage, la plus récente d'abord
-        jobs = [jobs[i] for i in spread_order(len(jobs))]
+    all_jobs = groupes(texts, morceau_chars if pcc else effective_local_chars, grouper=pcc)
+    prefiltered_chunks = 0
+    if pcc:
+        jobs = all_jobs
+    elif prefilter != 'none':
+        jobs, filtered_out = prefilter_mod.prioritize_jobs(all_jobs, events, mode=prefilter)
+        prefiltered_chunks = len(filtered_out)
+    else:                                         # temps borné : toute la plage, la plus récente d'abord
+        jobs = [all_jobs[i] for i in spread_order(len(all_jobs))]
     total_chunks = len(jobs)
     deadline = None if pcc or time_s is None else _now() + time_s     # échéance globale (revue #392 I-02)
     counts = {'calls': 0, 'hits': 0, 'late': 0}
@@ -525,6 +538,7 @@ def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS
             'processed_chunks': processed_chunks,
             'skipped_chunks': failures,
             'unread_chunks': unread,
+            'prefiltered_chunks': prefiltered_chunks,
             'incomplete': bool(failures or unread or partial_deadline_chunks),
             'skipped_details': skipped_details,
         }
@@ -606,6 +620,8 @@ def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS
     unread = integrity['unread_chunks']
     kept = select(facts, budget_chars=budget_chars, max_facts=max_facts)
     notes = ['%d morceau(x) repris du cache' % hits] if hits else []
+    if prefiltered_chunks:
+        notes.append('%d morceau(x) écarté(s) par pré-filtre (%s)' % (prefiltered_chunks, prefilter))
     if unread:
         notes.append('%d morceau(x) non lu(s) : temps maximal de %d s' % (unread, time_s)
                      if time_s is not None else '%d morceau(x) non lu(s)' % unread)
