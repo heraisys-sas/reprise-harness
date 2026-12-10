@@ -405,8 +405,8 @@ def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS
     if not texts:
         return {'facts': [], 'dropped': 0, 'calls': 0, 'model': 'none', 'failures': 0,
                 'total_chunks': 0, 'processed_chunks': 0, 'skipped_chunks': 0,
-                'unread_chunks': 0, 'prefiltered_chunks': 0, 'incomplete': False,
-                'skipped_details': [], 'status': 'ok',
+                'unread_chunks': 0, 'prefiltered_chunks': 0, 'uncovered_seqs': [],
+                'incomplete': False, 'skipped_details': [], 'status': 'ok',
                 'reason': 'aucun tour assistant' + (' valide (%d sans seq entier)' % malformed if malformed else '')}
     effective = model
     if model == 'auto':
@@ -531,7 +531,7 @@ def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS
             detail['partial'] = True
         return detail
 
-    def _integrity(processed_chunks, failures, skipped_details, partial_deadline_chunks=0):
+    def _integrity(processed_chunks, failures, skipped_details, partial_deadline_chunks=0, uncovered_seqs=()):
         unread = total_chunks - processed_chunks
         return {
             'total_chunks': total_chunks,
@@ -539,6 +539,7 @@ def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS
             'skipped_chunks': failures,
             'unread_chunks': unread,
             'prefiltered_chunks': prefiltered_chunks,
+            'uncovered_seqs': sorted(uncovered_seqs),
             'incomplete': bool(failures or unread or partial_deadline_chunks),
             'skipped_details': skipped_details,
         }
@@ -547,10 +548,13 @@ def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS
     failures, run, last_reason, processed = 0, 0, None, 0
     succeeded_any, partial_deadline_chunks = False, 0
     skipped_details = []
+    uncovered_seqs = set()
     index = 0
     while index < total_chunks:
         left = remaining()
         if left is not None and left <= 0:
+            for _, rem_parts in jobs[index:]:
+                uncovered_seqs.update(s for s, _ in rem_parts if _valid_seq(s))
             break
         batch_jobs = jobs[index:index + workers]
         index += len(batch_jobs)
@@ -564,12 +568,14 @@ def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS
         for morceau, parts, found, rejected, reason, pre_deadline, partial_failures, partial_deadline in outcomes:
             if pre_deadline and found is None:
                 stop_deadline = True
+                uncovered_seqs.update(s for s, _ in parts if _valid_seq(s))
                 continue
             processed += 1
             if found is None:                   # morceau sauté ; MAX_FAILURES de suite arrêtent
                 failures += 1
                 run += 1
                 last_reason = _sanitize_reason(reason)
+                uncovered_seqs.update(s for s, _ in parts if _valid_seq(s))
                 if len(skipped_details) < MAX_SKIPPED_DETAILS:
                     skipped_details.append(_chunk_detail(morceau, parts, last_reason))
                 if partial_deadline:
@@ -593,6 +599,7 @@ def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS
                 failures += 1
                 run += 1
                 last_reason = _sanitize_reason(partial_failures[-1][2])
+                uncovered_seqs.update(s for s, _ in parts if _valid_seq(s))
                 for half_text, half_parts, half_reason in partial_failures:
                     if len(skipped_details) < MAX_SKIPPED_DETAILS:
                         skipped_details.append(_chunk_detail(half_text, half_parts, half_reason, partial=True))
@@ -603,20 +610,25 @@ def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS
             if partial_deadline:
                 stop_deadline = True
                 partial_deadline_chunks += 1
+                uncovered_seqs.update(s for s, _ in parts if _valid_seq(s))
                 for half_text, half_parts, half_reason in partial_deadline:
                     if len(skipped_details) < MAX_SKIPPED_DETAILS:
                         skipped_details.append(_chunk_detail(half_text, half_parts, half_reason, partial=True))
         if stop_failures:
+            for _, rem_parts in jobs[index:]:
+                uncovered_seqs.update(s for s, _ in rem_parts if _valid_seq(s))
             return {
                 'facts': select(facts, budget_chars=budget_chars, max_facts=max_facts),
                 'dropped': dropped, 'calls': counts['calls'], 'model': effective,
                 'failures': failures, 'status': 'failed', 'reason': last_reason,
-                **_integrity(processed, failures, skipped_details, partial_deadline_chunks),
+                **_integrity(processed, failures, skipped_details, partial_deadline_chunks, uncovered_seqs),
             }
         if stop_deadline:
+            for _, rem_parts in jobs[index:]:
+                uncovered_seqs.update(s for s, _ in rem_parts if _valid_seq(s))
             break
     calls, hits = counts['calls'], counts['hits']
-    integrity = _integrity(processed, failures, skipped_details, partial_deadline_chunks)
+    integrity = _integrity(processed, failures, skipped_details, partial_deadline_chunks, uncovered_seqs)
     unread = integrity['unread_chunks']
     kept = select(facts, budget_chars=budget_chars, max_facts=max_facts)
     notes = ['%d morceau(x) repris du cache' % hits] if hits else []
