@@ -63,7 +63,8 @@ SKELETON_MAX_LINES = 40
 SKELETON_LINE_CHARS = 200
 ATTACHMENT_IDS_MAX = 60
 DESCRIPTION_MAX_CHARS = 2000
-FACTS_MAX = 60                  # faits côté assistant (lot 4) par checkpoint
+FACTS_MAX = None                # faits côté assistant (lot 4) : le budget est posé par l'appelant
+                                # (place restante, #335 08/12) ; None = sans plafond ici
 _FACT_KINDS = frozenset(('interdit', 'decision', 'consigne', 'correction',
                          'question_ouverte', 'incertain', 'fait'))
 
@@ -968,7 +969,7 @@ def _fact_lines(assistant_facts):
         if line and line not in seen:
             seen.add(line)
             out.append(line)
-    return out[:FACTS_MAX]
+    return out if FACTS_MAX is None else out[:FACTS_MAX]
 
 
 def build_detailed(events, *, source, previous=None, max_chars=None, receipt_chars=DEFAULT_RECEIPT_CHARS,
@@ -978,7 +979,7 @@ def build_detailed(events, *, source, previous=None, max_chars=None, receipt_cha
     """Comme build ; rend {'checkpoint': str, 'attachments': {sha256: texte collé intégral (masqué)}}.
 
     assistant_facts (lot 4) : faits côté assistant déjà extraits (dicts {seq, kind, text}
-    ou lignes prêtes) — masqués, dédupliqués, plafonnés à FACTS_MAX ; jamais raccourcis
+    ou lignes prêtes) — masqués, dédupliqués, plafonnés à FACTS_MAX s'il est fixé ; jamais raccourcis
     par le budget. attachments ne couvre que les collés externalisés depuis les événements
     de CET appel : le module n'écrit rien, le stockage (état privé, 0600, rétention bornée)
     relève du lot 2. facts_note (correctif #335) : cause ou compteur de l'extraction de
