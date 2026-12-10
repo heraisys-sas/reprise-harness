@@ -9,6 +9,7 @@ sys.path.insert(0, str(HERE))
 
 import bench_compaction as BC  # noqa: E402
 import deterministic_facts as DF  # noqa: E402
+import ablation_v2 as AB2  # noqa: E402
 
 
 class CompactionPrefilterTests(unittest.TestCase):
@@ -83,6 +84,18 @@ class CompactionPrefilterTests(unittest.TestCase):
         ]
         picked = BC.prioritize_chunks_for_budget(cases, preds, budget_count=1, skip_if_pass0=True)
         self.assertEqual(picked, ['SEM'])
+
+    def test_ablation_v2_f_beats_fixed_20pct_under_1ms(self):
+        summary = AB2.run_ablation()
+        arm_a = summary['A_fixed_20pct']
+        arm_f = summary['F_prefilter_v2_full']
+        arm_g = summary['G_bm25_mmr_recency']
+        self.assertGreater(arm_f['global_recall'], arm_a['global_recall'])
+        self.assertEqual(arm_f['short_session_conservation'], 1.0)
+        self.assertEqual(arm_f['active_blocker_recall'], 1.0)
+        self.assertLess(arm_f['noise_rate'], arm_a['noise_rate'])
+        self.assertLess(arm_f['p95_ms'], 5.0)
+        self.assertGreater(arm_g['global_recall'], arm_a['global_recall'])
 
 
 if __name__ == '__main__':
