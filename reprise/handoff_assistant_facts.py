@@ -99,6 +99,29 @@ def _norm(text):
     return _WS.sub(' ', text).strip()
 
 
+def _sanitize_reason(reason):
+    if reason is None:
+        return 'inconnu'
+    text = hc.redact(str(reason)).strip()
+    return text[:200] or 'inconnu'
+
+
+def _safe_relay_reason(exc):
+    """Cause normalisée sans exposer stderr ni reason brut du relais (#405, revue #410)."""
+    if isinstance(exc, terminal_relay.Timeout):
+        return 'délai dépassé'
+    if isinstance(exc, terminal_relay.Unavailable):
+        return 'relais injoignable'
+    if isinstance(exc, terminal_relay.Refused):
+        return 'refus du relais'
+    if isinstance(exc, terminal_relay.ActionFailed):
+        code = (exc.response or {}).get('exit')
+        if isinstance(code, int) and not isinstance(code, bool):
+            return 'action échouée (code %d)' % code
+        return 'action échouée'
+    return 'erreur relais'
+
+
 def morceaux(text, limit=MORCEAU_CHARS):
     """Découpe ≤ limit caractères, en fin de ligne quand il en existe une."""
     text = text.strip()
@@ -449,7 +472,7 @@ def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS
             except terminal_relay.RelayError as exc:
                 # PCC : seul un refus de fm (garde-fous, code non nul) vaut une reprise en deux moitiés ;
                 # relais absent, délai ou refus du relais coûteraient deux appels de plus pour rien.
-                return None, 0, str(exc), isinstance(exc, terminal_relay.ActionFailed), False
+                return None, 0, _safe_relay_reason(exc), isinstance(exc, terminal_relay.ActionFailed), False
         finally:
             if acquired:
                 _LOCAL_SLOTS.release()
@@ -463,41 +486,57 @@ def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS
     def run_job(job):
         morceau, parts = job
         found, rejected, reason, splittable, pre_deadline = query(morceau, parts)
+        partial_failures, partial_deadline = [], []
         if found is None and not pre_deadline and len(morceau) > SPLIT_MIN_CHARS and (not pcc or splittable):
             # AFM : boucle de répétition (greedy) ou délai ; PCC : refus des garde-fous ou JSON invalide sur
             # un gros morceau (24 000 car.) — une reprise, morceau coupé en deux (#335, 08/12 et 09/12)
-            halves = [query(half, parts) for half in morceaux_phrases(morceau, len(morceau) // 2 + 1)]
-            good = [(f, r) for f, r, _, _, _ in halves if f is not None]
+            split_pieces = morceaux_phrases(morceau, len(morceau) // 2 + 1)
+            halves = [(half, query(half, parts)) for half in split_pieces]
+            good = [(f, r) for _, (f, r, _, _, _) in halves if f is not None]
+            bad_err = [(half, rsn) for half, (f, _, rsn, _, pd) in halves if f is None and not pd]
+            bad_pd = [(half, rsn) for half, (f, _, rsn, _, pd) in halves if f is None and pd]
             if good:
-                found, rejected, reason = [x for f, _ in good for x in f], sum(r for _, r in good), None
-        return morceau, parts, found, rejected, reason, pre_deadline
+                found = [x for f, _ in good for x in f]
+                rejected = sum(r for _, r in good)
+                reason = None
+                partial_failures = [(half, parts, rsn) for half, rsn in bad_err]
+                partial_deadline = [(half, parts, rsn) for half, rsn in bad_pd]
+            else:
+                if bad_err:
+                    reason = bad_err[-1][1]
+                if bad_pd:
+                    partial_deadline = [(half, parts, rsn) for half, rsn in bad_pd]
+        return morceau, parts, found, rejected, reason, pre_deadline, partial_failures, partial_deadline
 
-    def _chunk_detail(morceau, parts, reason):
-        return {
+    def _chunk_detail(morceau, parts, reason, partial=False):
+        detail = {
             'seqs': sorted({s for s, _ in parts if _valid_seq(s)}),
             'chars': len(morceau),
-            'reason': str(reason)[:200] if reason is not None else 'inconnu',
+            'reason': _sanitize_reason(reason),
         }
+        if partial:
+            detail['partial'] = True
+        return detail
 
-    def _integrity(processed_chunks, failures, skipped_details):
+    def _integrity(processed_chunks, failures, skipped_details, partial_deadline_chunks=0):
         unread = total_chunks - processed_chunks
         return {
             'total_chunks': total_chunks,
             'processed_chunks': processed_chunks,
             'skipped_chunks': failures,
             'unread_chunks': unread,
-            'incomplete': bool(failures or unread),
+            'incomplete': bool(failures or unread or partial_deadline_chunks),
             'skipped_details': skipped_details,
         }
 
     facts, dropped, seen = [], 0, set()
-    failures, run, last_reason, processed, skipped = 0, 0, None, 0, 0
+    failures, run, last_reason, processed = 0, 0, None, 0
+    succeeded_any, partial_deadline_chunks = False, 0
     skipped_details = []
     index = 0
     while index < total_chunks:
         left = remaining()
         if left is not None and left <= 0:
-            skipped = total_chunks - index
             break
         batch_jobs = jobs[index:index + workers]
         index += len(batch_jobs)
@@ -507,26 +546,24 @@ def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS
             with ThreadPoolExecutor(max_workers=len(batch_jobs)) as pool:
                 outcomes = list(pool.map(run_job, batch_jobs))
         stop_deadline = False
-        for morceau, parts, found, rejected, reason, pre_deadline in outcomes:
+        stop_failures = False
+        for morceau, parts, found, rejected, reason, pre_deadline, partial_failures, partial_deadline in outcomes:
             if pre_deadline and found is None:
                 stop_deadline = True
-                break
+                continue
             processed += 1
             if found is None:                   # morceau sauté ; MAX_FAILURES de suite arrêtent
                 failures += 1
                 run += 1
-                last_reason = reason
+                last_reason = _sanitize_reason(reason)
                 if len(skipped_details) < MAX_SKIPPED_DETAILS:
-                    skipped_details.append(_chunk_detail(morceau, parts, reason))
+                    skipped_details.append(_chunk_detail(morceau, parts, last_reason))
+                if partial_deadline:
+                    stop_deadline = True
                 if run >= MAX_FAILURES:
-                    return {
-                        'facts': select(facts, budget_chars=budget_chars, max_facts=max_facts),
-                        'dropped': dropped, 'calls': counts['calls'], 'model': effective,
-                        'failures': failures, 'status': 'failed', 'reason': reason,
-                        **_integrity(processed, failures, skipped_details),
-                    }
+                    stop_failures = True
                 continue
-            run = 0
+            succeeded_any = True
             dropped += rejected
             for fact in found:
                 part = fact.get('part')
@@ -538,22 +575,49 @@ def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS
                     continue
                 seen.add(key)
                 facts.append({'seq': parts[part][0], 'kind': fact['kind'], 'text': fact['text']})
+            if partial_failures:
+                failures += 1
+                run += 1
+                last_reason = _sanitize_reason(partial_failures[-1][2])
+                for half_text, half_parts, half_reason in partial_failures:
+                    if len(skipped_details) < MAX_SKIPPED_DETAILS:
+                        skipped_details.append(_chunk_detail(half_text, half_parts, half_reason, partial=True))
+                if run >= MAX_FAILURES:
+                    stop_failures = True
+            else:
+                run = 0
+            if partial_deadline:
+                stop_deadline = True
+                partial_deadline_chunks += 1
+                for half_text, half_parts, half_reason in partial_deadline:
+                    if len(skipped_details) < MAX_SKIPPED_DETAILS:
+                        skipped_details.append(_chunk_detail(half_text, half_parts, half_reason, partial=True))
+        if stop_failures:
+            return {
+                'facts': select(facts, budget_chars=budget_chars, max_facts=max_facts),
+                'dropped': dropped, 'calls': counts['calls'], 'model': effective,
+                'failures': failures, 'status': 'failed', 'reason': last_reason,
+                **_integrity(processed, failures, skipped_details, partial_deadline_chunks),
+            }
         if stop_deadline:
             break
     calls, hits = counts['calls'], counts['hits']
-    integrity = _integrity(processed, failures, skipped_details)
+    integrity = _integrity(processed, failures, skipped_details, partial_deadline_chunks)
     unread = integrity['unread_chunks']
     kept = select(facts, budget_chars=budget_chars, max_facts=max_facts)
     notes = ['%d morceau(x) repris du cache' % hits] if hits else []
     if unread:
-        notes.append('%d morceau(x) non lu(s) : temps maximal de %d s' % (unread, time_s))
+        notes.append('%d morceau(x) non lu(s) : temps maximal de %d s' % (unread, time_s)
+                     if time_s is not None else '%d morceau(x) non lu(s)' % unread)
+    if partial_deadline_chunks:
+        notes.append('%d morceau(x) partiel(s) : temps maximal atteint' % partial_deadline_chunks)
     if failures:
         notes.append('%d morceau(x) sauté(s) : %s' % (failures, last_reason))
     if malformed:
         notes.append('%d tour(s) sans seq entier ignoré(s)' % malformed)
     if len(kept) < len(facts):
         notes.append('sélection %d/%d' % (len(kept), len(facts)))
-    if failures and failures == processed:      # aucun morceau abouti : échec nommé
+    if failures and not succeeded_any:          # aucun morceau abouti : échec nommé
         return {'facts': [], 'dropped': dropped, 'calls': calls, 'model': effective, 'failures': failures,
                 'status': 'failed', 'reason': last_reason, **integrity}
     return {'facts': kept, 'dropped': dropped, 'calls': calls, 'model': effective, 'failures': failures,

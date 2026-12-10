@@ -674,6 +674,188 @@ class Issue405ParallelNarrowIntegrityTest(unittest.TestCase):
         self.assertEqual(report['skipped_details'][0]['seqs'], [2])
         self.assertNotIn(secret, json.dumps(report['skipped_details']))
 
+    def test_split_half_partial_failure_keeps_valid_fact_and_marks_incomplete(self):
+        long_text = ' '.join('Phrase numero %02d du compte rendu technique.' % i for i in range(20))
+
+        def fake(instructions, morceau, schema_path=None, model=None):
+            if len(morceau) > len(long_text) * 0.7:
+                raise af.terminal_relay.RelayError('boucle')
+            if 'Phrase numero 00' in morceau:
+                return batch(('fait', 'Phrase numero 00 du compte rendu technique.', False))
+            return 'sortie non JSON'
+
+        with mock.patch.object(af, 'CACHE_DIR', None):
+            report = af.extract([ev(5, 'assistant', long_text)], model='system', respond=fake, parallel=1)
+        self.assertEqual(report['status'], 'ok')
+        self.assertEqual([f['text'] for f in report['facts']], ['Phrase numero 00 du compte rendu technique.'])
+        self.assertTrue(report['incomplete'])
+        self.assertEqual(report['total_chunks'], 1)
+        self.assertEqual(report['processed_chunks'], 1)
+        self.assertEqual(report['skipped_chunks'], 1)
+        self.assertEqual(report['unread_chunks'], 0)
+        self.assertEqual(len(report['skipped_details']), 2)
+        self.assertTrue(all(d.get('partial') for d in report['skipped_details']))
+        self.assertEqual(report['skipped_details'][0]['seqs'], [5])
+        self.assertIn('sauté', report['reason'])
+
+        # MAX_FAILURES consécutifs déclenche l'arrêt même sur des échecs partiels répétés.
+        events = [
+            ev(i, 'assistant', ' '.join('Tour %d phrase %02d verifiee.' % (i, j) for j in range(22)))
+            for i in range(1, 5)
+        ]
+
+        def half_fail(instructions, morceau, schema_path=None, model=None):
+            if len(morceau) > 400:
+                return 'sortie non JSON'
+            if 'phrase 00' in morceau:
+                first = morceau.split('. ')[0].rstrip('.') + '.'
+                return batch(('fait', first, False))
+            return 'sortie non JSON'
+
+        with mock.patch.object(af, 'CACHE_DIR', None):
+            stopped = af.extract(events, model='system', respond=half_fail, parallel=1)
+        self.assertEqual(stopped['status'], 'failed')
+        self.assertEqual(stopped['failures'], af.MAX_FAILURES)
+        self.assertGreaterEqual(len(stopped['facts']), 1)
+        self.assertTrue(stopped['incomplete'])
+
+    def test_concurrent_pre_deadline_does_not_discard_completed_sibling(self):
+        import tempfile
+        import threading
+
+        # 1) Ordre exact outcome[0]=pre_deadline, outcome[1]=fait réussi (via cache + slots saturés).
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(af, 'CACHE_DIR', Path(tmp) / 'c'):
+            af.extract(
+                [ev(1, 'assistant', 'Fait en cache.')],
+                model='system',
+                respond=lambda *a, **k: batch(('fait', 'Fait en cache.', False)),
+            )
+            held = threading.Event()
+            release = threading.Event()
+
+            def holder():
+                af._LOCAL_SLOTS.acquire()
+                af._LOCAL_SLOTS.acquire()
+                try:
+                    held.set()
+                    release.wait(timeout=2)
+                finally:
+                    af._LOCAL_SLOTS.release()
+                    af._LOCAL_SLOTS.release()
+
+            t = threading.Thread(target=holder)
+            t.start()
+            self.assertTrue(held.wait(timeout=2))
+            try:
+                # spread_order(2) = [1, 0] : seq=2 (non caché) est outcome[0], seq=1 (caché) est outcome[1].
+                report = af.extract(
+                    [ev(1, 'assistant', 'Fait en cache.'), ev(2, 'assistant', 'Bloque sur slot.')],
+                    model='system',
+                    respond=lambda *a, **k: batch(('fait', 'Bloque sur slot.', False)),
+                    parallel=2,
+                    time_s=0.05,
+                )
+            finally:
+                release.set()
+                t.join(timeout=2)
+
+        self.assertEqual(report['status'], 'ok')
+        self.assertEqual([f['text'] for f in report['facts']], ['Fait en cache.'])
+        self.assertEqual(report['total_chunks'], 2)
+        self.assertEqual(report['processed_chunks'], 1)
+        self.assertEqual(report['skipped_chunks'], 0)
+        self.assertEqual(report['unread_chunks'], 1)
+        self.assertTrue(report['incomplete'])
+
+        # 2) Contention réelle sur _LOCAL_SLOTS entre 2 jobs live : le job réussi reste conservé.
+        held2 = threading.Event()
+        release2 = threading.Event()
+
+        def hold_one():
+            af._LOCAL_SLOTS.acquire()
+            try:
+                held2.set()
+                release2.wait(timeout=2)
+            finally:
+                af._LOCAL_SLOTS.release()
+
+        def slow_ok(instructions, morceau, schema_path=None, model=None):
+            time.sleep(0.08)
+            return batch(('fait', morceau, False))
+
+        t2 = threading.Thread(target=hold_one)
+        t2.start()
+        self.assertTrue(held2.wait(timeout=2))
+        try:
+            with mock.patch.object(af, 'CACHE_DIR', None):
+                live = af.extract(
+                    [ev(1, 'assistant', 'Live un.'), ev(2, 'assistant', 'Live deux.')],
+                    model='system', respond=slow_ok, parallel=2, time_s=0.05,
+                )
+        finally:
+            release2.set()
+            t2.join(timeout=2)
+        self.assertEqual(live['status'], 'ok')
+        self.assertEqual(len(live['facts']), 1)
+        self.assertEqual(live['processed_chunks'], 1)
+        self.assertEqual(live['unread_chunks'], 1)
+        self.assertEqual(live['skipped_chunks'], 0)
+        self.assertTrue(live['incomplete'])
+
+    def test_relay_action_failed_stderr_secret_never_leaks(self):
+        secret = 'ghp_' + 'S' * 36
+
+        def fake(instructions, morceau, schema_path=None, model=None):
+            if 'Boom' in morceau:
+                raise af.terminal_relay.ActionFailed(
+                    'pcc.respond : failed (fuite %s)' % secret,
+                    {'exit': 1, 'stderr': 'stderr=%s' % secret, 'reason': 'reason=%s' % secret},
+                )
+            return batch(('fait', morceau, False))
+
+        with mock.patch.object(af, 'CACHE_DIR', None):
+            partial = af.extract(
+                [ev(1, 'assistant', 'Fait sain.'), ev(2, 'assistant', 'Boom.')],
+                model='system', respond=fake, parallel=1,
+            )
+            failed = af.extract([ev(2, 'assistant', 'Boom.')], model='system', respond=fake, parallel=1)
+
+        for rep in (partial, failed):
+            dumped = json.dumps(rep, ensure_ascii=False)
+            self.assertNotIn(secret, dumped)
+            self.assertEqual(rep['skipped_details'][0]['reason'], 'action échouée (code 1)')
+            self.assertIn('action échouée (code 1)', rep['reason'])
+
+    def test_parallel_and_serial_parity_on_errors_and_counts(self):
+        half_long = ' '.join('Segment numero %02d stable.' % i for i in range(20))
+        events = [
+            ev(1, 'assistant', 'Fait un OK.'),
+            ev(2, 'assistant', 'Echec franc.'),
+            ev(3, 'assistant', half_long),
+            ev(4, 'assistant', 'Fait quatre OK.'),
+        ]
+
+        def fake(instructions, morceau, schema_path=None, model=None):
+            if morceau == 'Echec franc.':
+                raise af.terminal_relay.Timeout('timeout brut')
+            if len(morceau) > len(half_long) * 0.7:
+                raise af.terminal_relay.RelayError('boucle')
+            if 'Segment numero 00' in morceau:
+                return batch(('fait', 'Segment numero 00 stable.', False))
+            if 'Segment numero' in morceau:
+                return 'sortie non JSON'
+            return batch(('fait', morceau, False))
+
+        with mock.patch.object(af, 'CACHE_DIR', None):
+            r1 = af.extract(events, model='system', respond=fake, parallel=1)
+            r2 = af.extract(events, model='system', respond=fake, parallel=2)
+        for key in ('status', 'facts', 'dropped', 'failures', 'total_chunks', 'processed_chunks',
+                    'skipped_chunks', 'unread_chunks', 'incomplete', 'skipped_details'):
+            self.assertEqual(r1[key], r2[key], f'divergence sur {key}')
+        self.assertEqual(r1['status'], 'ok')
+        self.assertTrue(r1['incomplete'])
+        self.assertEqual(r1['skipped_chunks'], 2)
+
 
 if __name__ == '__main__':
     unittest.main()
