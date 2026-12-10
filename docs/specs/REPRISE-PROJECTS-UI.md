@@ -81,7 +81,7 @@ Le contrat #118 s'applique : État → 1 à 3 actions → « Avancé ▸ ». Les
 ## 6. Comportements
 ### 6.1 Propositions et avertissements (Q3)
 - Toute modification de gabarit, d'affectation, de persona ou de label kanban produit une proposition : avant/après, liste d'avertissements, sha256 du contenu **avertissements compris**.
-- « Confirmer et appliquer » est **toujours disponible**. La confirmation reprend les avertissements, et le journal garde la proposition, son sha256 et ses avertissements.
+- « Confirmer et appliquer » est **toujours disponible**. La confirmation reprend les avertissements, et le journal garde la proposition, son sha256 et ses avertissements. (décision opérateur 10/12, #411 [Q3](https://github.com/heraisys-sas/reprise-harness/issues/411#issuecomment-7602851689))
 - Avertissements v1 :
   - `sod_auteur_relecteur`, `sod_auteur_verificateur`, `sod_auteur_integrateur` ;
   - `route_non_prouvee` (aucune route admissible dans la chaîne d'un persona) ;
@@ -104,7 +104,7 @@ Le contrat #118 s'applique : État → 1 à 3 actions → « Avancé ▸ ». Les
 5. **Confirmation unique**, puis envoi via `reprise_delegate`. Le reçu est affiché.
 - Chaque réponse indique le backend qui a réellement répondu : AFM sur l'appareil, puis PCC (relais #334), puis un modèle compatible FM lu dans `reprise_backends`. Un backend indisponible renvoie un refus nommé, sans bascule.
 - Un badge « non qualifié » (`production_qualified = false`) reste affiché jusqu'au seuil du banc #150/#381.
-- La portée (projet, travail, checkpoint) est choisie par l'hôte, jamais par le modèle (APPLE-PILOT-CONTRACT).
+- La portée (projet, travail, checkpoint) est choisie par l'hôte, jamais par le modèle (APPLE-PILOT-CONTRACT ; décision opérateur 10/12, #411 [Q4](https://github.com/heraisys-sas/reprise-harness/issues/411#issuecomment-7602921622))
 
 ## 7. Correspondance avec l'existant
 | Élément | Module ou source | État |
@@ -145,7 +145,7 @@ Le contrat #118 s'applique : État → 1 à 3 actions → « Avancé ▸ ». Les
 - **Interface** : `swiftc -parse`, navigation au clavier (onglets, menu « Déplacer vers… »), VoiceOver sur les éléments clés.
 
 ## 11. Limites
-- **Toujours** :
+- **Toujours** (choix d'agent, à valider) :
   - proposition → confirmation → application → relecture ;
   - provenance et fraîcheur affichées ;
   - avertissements tracés dans le sha256 consenti.
@@ -154,7 +154,7 @@ Le contrat #118 s'applique : État → 1 à 3 actions → « Avancé ▸ ». Les
   - création de labels sur GitHub ;
   - raccordement d'un nouveau backend au Pilote ;
   - routage autonome.
-- **Jamais** :
+- **Jamais** (AGENTS.md, règles d'or 1, 3 et 5 ; décision opérateur 10/12, #411 [Q3](https://github.com/heraisys-sas/reprise-harness/issues/411#issuecomment-7602851689)) :
   - écriture directe dans SQLite ;
   - modification de `main` ;
   - repli de backend implicite ;
