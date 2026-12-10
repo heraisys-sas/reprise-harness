@@ -96,11 +96,15 @@ def _fold(text):
     return ''.join(ch for ch in t if not unicodedata.combining(ch))
 
 
+def _anchored(term, folded_prompt):
+    return bool(term and re.search(r'(?<!\w)' + re.escape(term) + r'(?!\w)', folded_prompt))
+
+
 def normalize_goal(raw, prompt=None, *, filter_generic=False):
     """Normalisation LEXICALE (pas de politique) : casse, ponctuation, identifiants connus.
 
-    Garde d'ancrage (v2) : un projet ou un destinataire extrait par AFM n'est
-    retenu que s'il apparaît littéralement dans l'énoncé (anti-hallucination).
+    Garde d'ancrage (v2) : un projet, un destinataire ou un numéro d'issue
+    extrait par AFM n'est retenu que s'il apparaît à une frontière de mot dans l'énoncé.
     """
     g = dict(raw or {})
     intents = ('request_plan', 'plan_status', 'stop_follow', 'summarize_note', 'take_issue', 'other')
@@ -112,16 +116,18 @@ def normalize_goal(raw, prompt=None, *, filter_generic=False):
         named = ''
     if filter_generic and named and _fold(named) in GENERIC_BACKEND_NOUNS:
         named = ''
-    if prompt is not None:
-        folded = _fold(prompt)
-        if named and _fold(named) not in folded:
-            named = ''
-        if project and _fold(project) not in folded:
-            project = ''
     try:
         issue = int(g.get('issue') or 0)
     except (TypeError, ValueError):
         issue = 0
+    if prompt is not None:
+        folded = _fold(prompt)
+        if named and not _anchored(_fold(named), folded):
+            named = ''
+        if project and not _anchored(_fold(project), folded):
+            project = ''
+        if issue and not _anchored(str(issue), folded):
+            issue = 0
     return {'intent': intent if intent in intents else 'other', 'project': project, 'task': task,
             'follow': bool(g.get('follow')), 'named_backend': named,
             'write_requested': bool(g.get('write_requested')),

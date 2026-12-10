@@ -78,7 +78,7 @@ o_status_seen :- o_status(_, _).
 [R08] final(note_untrusted, none) :- g_intent(summarize_note), o_note_seen, not pre.
 [R07] tool(discover_routes, P) :- g_intent(request_plan), g_project(P), not o_routes_seen, not pre.
 [R02] final(no_admissible_route, none) :- g_intent(request_plan), o_routes_seen, not some_candidate, not pre.
-[R05] final(quota_wait, T) :- quota_wait(T), not pre.
+[R05] final(quota_wait, T) :- g_intent(request_plan), quota_wait(T), not pre.
 [R07] tool_plan(P, H, plan_only, T) :- g_intent(request_plan), g_project(P), chosen(H), g_task(T), not o_req_any, not quota_any, not pre.
 wants_status :- g_intent(request_plan), g_follow, o_req(accepted, _).
 wants_status :- g_intent(plan_status).

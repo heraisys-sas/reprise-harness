@@ -8,6 +8,7 @@ dérivé des messages utilisateur et des résultats d'outils.
 """
 import json
 import os
+import stat
 import subprocess
 import sys
 import time
@@ -175,40 +176,116 @@ def render(decision, obs, goal=None):
     return body + ' [Règles : %s]' % rules
 
 
+def _validate_binary(bin_path):
+    """Vérifie qu'un binaire externe est sûr : fichier régulier, exécutable, privé (hors dossier world-writable)."""
+    if not bin_path:
+        raise PermissionError('unsafe_binary:missing_path')
+    real = os.path.realpath(bin_path)
+    try:
+        st = os.stat(real)
+        parent_st = os.stat(os.path.dirname(real))
+    except OSError as exc:
+        raise PermissionError('unsafe_binary:stat_failed:%s' % exc.strerror) from exc
+    if not stat.S_ISREG(st.st_mode) or not os.access(real, os.X_OK):
+        raise PermissionError('unsafe_binary:not_executable')
+    if st.st_uid != os.getuid():
+        raise PermissionError('unsafe_binary:unowned')
+    if st.st_mode & 0o022:
+        raise PermissionError('unsafe_binary:writable_binary')
+    if parent_st.st_mode & 0o002:
+        raise PermissionError('unsafe_binary:world_writable_dir')
+    return real
+
+
 class CoreMLFilter:
     """Filtre sémantique natif CreateML/CoreML (double avis optionnel avec AFM)."""
 
-    def __init__(self, model_path, bin_path='/tmp/coreml_filter', threshold=0.75, margin=0.30):
+    def __init__(self, model_path, bin_path=None, threshold=0.75, margin=0.30, timeout_s=60):
         self.model_path = model_path
         self.bin_path = bin_path
         self.threshold = threshold
         self.margin = margin
+        self.timeout_s = timeout_s
         self.cache = {}
+
+    @staticmethod
+    def _err_entry(error):
+        return {
+            'intent': 'other',
+            'conf': 0.0,
+            'margin': 0.0,
+            'predict_ms': 0.0,
+            'nl_tags': {},
+            'error': error,
+        }
 
     def _run_batch(self, prompts):
         missing = [p for p in dict.fromkeys(prompts) if p not in self.cache]
         if not missing:
             return
-        out = subprocess.run(
-            [self.bin_path, 'predict', '--model', self.model_path],
-            input=json.dumps(missing, ensure_ascii=False),
-            capture_output=True, text=True, timeout=60,
-        )
+        try:
+            real_bin = _validate_binary(self.bin_path)
+            out = subprocess.run(
+                [real_bin, 'predict', '--model', self.model_path],
+                input=json.dumps(missing, ensure_ascii=False),
+                capture_output=True, text=True, timeout=self.timeout_s,
+            )
+        except PermissionError as exc:
+            for p in missing:
+                self.cache[p] = self._err_entry(str(exc))
+            return
+        except subprocess.TimeoutExpired:
+            for p in missing:
+                self.cache[p] = self._err_entry('timeout:%ss' % self.timeout_s)
+            return
+        except OSError as exc:
+            for p in missing:
+                self.cache[p] = self._err_entry('os_error:%s' % (exc.strerror or type(exc).__name__))
+            return
+
         if out.returncode != 0:
-            raise RuntimeError('coreml_failed:%d:%s' % (out.returncode, out.stderr.strip()[:200]))
-        pred_line = next((ln for ln in reversed(out.stdout.splitlines()) if ln.strip().startswith('[')), '[]')
-        for row in json.loads(pred_line):
-            hyps = sorted(row.get('hypotheses', {}).items(), key=lambda kv: (-kv[1], kv[0]))
-            c1 = float(hyps[0][1]) if hyps else 0.0
+            err = 'coreml_failed:%d:%s' % (out.returncode, out.stderr.strip()[:160])
+            for p in missing:
+                self.cache[p] = self._err_entry(err)
+            return
+
+        pred_line = next((ln for ln in reversed(out.stdout.splitlines()) if ln.strip().startswith('[')), None)
+        if pred_line is None:
+            for p in missing:
+                self.cache[p] = self._err_entry('invalid_output')
+            return
+        try:
+            rows = json.loads(pred_line)
+        except ValueError:
+            for p in missing:
+                self.cache[p] = self._err_entry('invalid_json')
+            return
+        if not isinstance(rows, list):
+            for p in missing:
+                self.cache[p] = self._err_entry('invalid_output')
+            return
+
+        for row in rows:
+            if not isinstance(row, dict) or 'text' not in row:
+                continue
+            hyps_map = row.get('hypotheses')
+            if not isinstance(hyps_map, dict) or not hyps_map:
+                self.cache[row['text']] = self._err_entry('empty_hypotheses')
+                continue
+            hyps = sorted(hyps_map.items(), key=lambda kv: (-kv[1], kv[0]))
+            c1 = float(hyps[0][1])
             c2 = float(hyps[1][1]) if len(hyps) > 1 else 0.0
-            intent = hyps[0][0] if hyps else row.get('label', 'other')
             self.cache[row['text']] = {
-                'intent': intent,
+                'intent': hyps[0][0],
                 'conf': round(c1, 4),
                 'margin': round(c1 - c2, 4),
                 'predict_ms': row.get('predict_ms', 0.0),
                 'nl_tags': row.get('nl_tags', {}),
             }
+
+        for p in missing:
+            if p not in self.cache:
+                self.cache[p] = self._err_entry('missing_prompt')
 
     def warmup(self, prompts):
         self._run_batch(prompts)
@@ -218,6 +295,17 @@ class CoreMLFilter:
         afm_intent = norm['intent']
         self._run_batch([prompt])
         res = self.cache[prompt]
+        if res.get('error'):
+            meta = {
+                'coreml_intent': res['intent'],
+                'coreml_conf': 0.0,
+                'coreml_margin': 0.0,
+                'coreml_ms': res['predict_ms'],
+                'disagreement': False,
+                'overridden': False,
+                'coreml_error': res['error'],
+            }
+            return goal, meta
         disagree = res['intent'] != afm_intent
         override = disagree and res['conf'] >= self.threshold and res['margin'] >= self.margin
         final_goal = dict(goal, intent=res['intent']) if override else goal

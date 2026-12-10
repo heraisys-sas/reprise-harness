@@ -186,7 +186,7 @@ def main():
     ap.add_argument('--runs', type=int, default=1)
     ap.add_argument('--policy')
     ap.add_argument('--coreml-model')
-    ap.add_argument('--coreml-bin', default='/tmp/coreml_filter')
+    ap.add_argument('--coreml-bin', default=None)
     ap.add_argument('--coreml-threshold', type=float, default=0.75)
     ap.add_argument('--coreml-margin', type=float, default=0.30)
     ap.add_argument('--generic-filter', action=argparse.BooleanOptionalAction, default=True)
@@ -207,6 +207,8 @@ def main():
                 gold[c['prompt']] = c['gold']
     coreml = None
     if args.coreml_model:
+        if not args.coreml_bin:
+            ap.error('--coreml-bin requis (chemin dans un répertoire privé 0700) avec --coreml-model')
         coreml = chain.CoreMLFilter(args.coreml_model, args.coreml_bin, args.coreml_threshold, args.coreml_margin)
         all_prompts = list(gold.keys())
         coreml.warmup(all_prompts)

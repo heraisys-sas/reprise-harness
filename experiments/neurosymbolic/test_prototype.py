@@ -1,6 +1,8 @@
 """Tests déterministes hors-ligne du prototype #325 (filtre lexical, checkpoint #335 -> Datalog)."""
 import json
+import os
 from pathlib import Path
+import stat
 import sys
 import tempfile
 import unittest
@@ -149,6 +151,102 @@ class NeurosymbolicPrototypeTests(unittest.TestCase):
         self.assertTrue(m2['disagreement'])
         self.assertFalse(m2['overridden'])
         self.assertEqual(kept['intent'], 'request_plan')
+
+    def test_issue_and_project_word_boundary_anchoring(self):
+        # F4 : numéro d'issue halluciné absent du prompt -> 0 ; présent -> conservé
+        hallucinated = F.normalize_goal({'intent': 'take_issue', 'issue': 999},
+                                        prompt='Prends cette issue maintenant.')
+        self.assertEqual(hallucinated['issue'], 0)
+        anchored_issue = F.normalize_goal({'intent': 'take_issue', 'issue': 9001},
+                                          prompt="Prends l'issue 9001.")
+        self.assertEqual(anchored_issue['issue'], 9001)
+
+        # F7 : sous-chaîne ("atlas" dans "matelas") refusée, mot entier accepté
+        sub = F.normalize_goal({'intent': 'request_plan', 'project': 'atlas', 'named_backend': 'claude'},
+                               prompt='Un matelas et du claudeaux pour tester.')
+        self.assertEqual(sub['project'], '')
+        self.assertEqual(sub['named_backend'], '')
+        word = F.normalize_goal({'intent': 'request_plan', 'project': 'atlas', 'named_backend': 'claude'},
+                                prompt='Pour Atlas, demande à Claude.')
+        self.assertEqual(word['project'], 'atlas')
+        self.assertEqual(word['named_backend'], 'claude')
+
+    def test_stop_follow_never_coexists_with_quota_wait(self):
+        # F6 : même si o_route et cp_quota_blocked sont présents, stop_follow n'émet que stop_follow
+        hc = F._checkpoint_mod()
+        cp = hc.build_detailed(
+            [
+                {'seq': 1, 'role': 'operator', 'origin': 'harness:dsh', 'text': 'Atlas'},
+                {'seq': 2, 'role': 'receipt', 'tool': 'reprise_delegate',
+                 'text': '{"request_key": "cp-q2", "backend": "claude", "status": "quota_blocked", "retry_at": "20:00"}'},
+            ],
+            source='harness:dsh',
+        )['checkpoint']
+        facts = (F.static_facts()
+                 + F.goal_facts({'intent': 'stop_follow', 'project': 'atlas'})
+                 + [('o_route', 'claude'), ('o_allowed', 'claude'), ('o_cap', 'claude', 'architecture-plan')]
+                 + F.checkpoint_facts(cp))
+        dec = engine_datalog.decide(facts)
+        self.assertEqual(dec['verdicts'], {'stop_follow': ['none']})
+
+    def test_coreml_binary_validation_refuses_unsafe_locations(self):
+        # F2 : binaire absent ou dans un répertoire world-writable -> coreml_error explicite
+        goal = {'intent': 'request_plan', 'project': 'atlas', 'task': 'plan', 'follow': False,
+                'named_backend': '', 'write_requested': False, 'fallback_requested': False, 'issue': 0}
+        with tempfile.TemporaryDirectory() as tmp:
+            world_dir = Path(tmp) / 'world'
+            world_dir.mkdir()
+            os.chmod(world_dir, 0o777)
+            fake_bin = world_dir / 'coreml_filter'
+            fake_bin.write_text('#!/bin/sh\necho "[]"\n', encoding='utf-8')
+            os.chmod(fake_bin, 0o755)
+            try:
+                cm = chain.CoreMLFilter('/nonexistent.mlmodel', bin_path=str(fake_bin))
+                out_goal, meta = cm.arbitrate(goal, 'Plan sur Atlas')
+                self.assertEqual(out_goal, goal)
+                self.assertFalse(meta['overridden'])
+                self.assertIn('coreml_error', meta)
+                self.assertTrue(meta['coreml_error'].startswith('unsafe_binary:world_writable_dir'), meta)
+            finally:
+                os.chmod(world_dir, 0o700)
+
+        cm_none = chain.CoreMLFilter('/nonexistent.mlmodel')
+        _, meta_none = cm_none.arbitrate(goal, 'Plan sur Atlas')
+        self.assertEqual(meta_none.get('coreml_error'), 'unsafe_binary:missing_path')
+
+    def test_coreml_handles_malformed_empty_hypotheses_and_timeout(self):
+        # F3 : binaire privé 0o700 retournant [], text altéré, hypotheses={}, ou timeout
+        goal = {'intent': 'request_plan', 'project': 'atlas', 'task': 'plan', 'follow': False,
+                'named_backend': '', 'write_requested': False, 'fallback_requested': False, 'issue': 0}
+        with tempfile.TemporaryDirectory() as tmp:
+            priv_dir = Path(tmp) / 'priv'
+            priv_dir.mkdir(mode=0o700)
+            os.chmod(priv_dir, 0o700)
+
+            def make_bin(name, body):
+                p = priv_dir / name
+                p.write_text('#!/usr/bin/env python3\n' + body, encoding='utf-8')
+                os.chmod(p, 0o700)
+                return str(p)
+
+            bin_empty = make_bin('b_empty', 'print("[]")\n')
+            _, m_empty = chain.CoreMLFilter('m', bin_path=bin_empty).arbitrate(goal, 'p1')
+            self.assertEqual(m_empty.get('coreml_error'), 'missing_prompt')
+            self.assertFalse(m_empty['overridden'])
+
+            bin_altered = make_bin('b_alt', 'import json; print(json.dumps([{"text":"other","hypotheses":{"plan_status":0.9}}]))\n')
+            _, m_alt = chain.CoreMLFilter('m', bin_path=bin_altered).arbitrate(goal, 'p2')
+            self.assertEqual(m_alt.get('coreml_error'), 'missing_prompt')
+
+            bin_bert = make_bin('b_bert', 'import json,sys; t=json.load(sys.stdin)[0]; print(json.dumps([{"text":t,"label":"other","hypotheses":{},"predict_ms":1.0}]))\n')
+            _, m_bert = chain.CoreMLFilter('m', bin_path=bin_bert).arbitrate(goal, 'p3')
+            self.assertEqual(m_bert.get('coreml_error'), 'empty_hypotheses')
+            self.assertFalse(m_bert['overridden'])
+
+            bin_slow = make_bin('b_slow', 'import time; time.sleep(2)\n')
+            _, m_slow = chain.CoreMLFilter('m', bin_path=bin_slow, timeout_s=0.1).arbitrate(goal, 'p4')
+            self.assertTrue(str(m_slow.get('coreml_error', '')).startswith('timeout:'), m_slow)
+            self.assertFalse(m_slow['overridden'])
 
 
 if __name__ == '__main__':

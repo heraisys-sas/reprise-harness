@@ -24,21 +24,37 @@ func runTrain(_ args: [String]) throws {
         fail("Invalid JSON training data: expected [String: [String]]")
     }
     let algorithm: MLTextClassifier.ModelAlgorithmType
+    let effectiveAlgo: String
     switch algoName {
     case "maxent":
         algorithm = .maxEnt(revision: nil)
+        effectiveAlgo = "maxEnt"
     case "crf":
         algorithm = .crf(revision: nil)
+        effectiveAlgo = "crf"
     case "static":
         algorithm = .transferLearning(.staticEmbedding, revision: nil)
-    case "elmo", "dynamic":
+        effectiveAlgo = "staticEmbedding"
+    case "elmo":
+        guard #available(macOS 14.0, *) else {
+            fail("elmo requires macOS 14+")
+        }
+        algorithm = .transferLearning(.elmoEmbedding, revision: nil)
+        effectiveAlgo = "elmoEmbedding"
+    case "dynamic":
         if #available(macOS 14.0, *) {
             algorithm = .transferLearning(.elmoEmbedding, revision: nil)
+            effectiveAlgo = "elmoEmbedding"
         } else {
             algorithm = .transferLearning(.dynamicEmbedding, revision: nil)
+            effectiveAlgo = "dynamicEmbedding"
         }
     case "bert":
+        guard #available(macOS 14.0, *) else {
+            fail("bert requires macOS 14+")
+        }
         algorithm = .transferLearning(.bertEmbedding, revision: nil)
+        effectiveAlgo = "bertEmbedding"
     default:
         fail("Unsupported --algo: \(algoName)")
     }
@@ -55,6 +71,7 @@ func runTrain(_ args: [String]) throws {
     let sizeBytes = (attrs[.size] as? NSNumber)?.intValue ?? 0
     let result: [String: Any] = [
         "algo": algoName,
+        "effective_algo": effectiveAlgo,
         "train_s": round(elapsed * 1000.0) / 1000.0,
         "size_bytes": sizeBytes,
         "classes": trainingDict.keys.sorted(),
