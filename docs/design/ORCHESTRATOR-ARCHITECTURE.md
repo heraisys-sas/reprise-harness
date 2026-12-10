@@ -171,15 +171,14 @@ L'un des principaux apports architecturaux vérifiés durant cette étude est la
 
 L'entraînement d'un adaptateur LoRA directement sur AFM n'est pas retenu pour la spécialisation courante :
 - la boîte à outils `26.x` d'Apple arrive en fin de compatibilité face à macOS 27+ et Apple n'accepte plus de nouvelles demandes d'*Adapter Entitlement* ;
-- chaque mise à jour mineure du modèle de base OS invalide les adaptateurs compilés ;
-- sur le plan contractuel, l'usage de sorties **PCC** pour entraîner ou distiller un modèle entre en conflit avec les restrictions usuelles (Apple Developer Program §3.2(8)).
+- chaque mise à jour mineure du modèle de base OS invalide les adaptateurs compilés.
 
-### 4.2 Chaîne active d'entraînement propre (`pcc_free: true`)
+### 4.2 Chaîne active d'entraînement local (`pcc_free: true`)
 
-À la place d'un LoRA AFM, le prototype (#400) fournit un export JSONL propre dans [run_bench.py](../../experiments/neurosymbolic/run_bench.py) (`--export-jsonl`) :
+À la place d'un LoRA AFM, le prototype (#400) fournit un export JSONL local dans [run_bench.py](../../experiments/neurosymbolic/run_bench.py) (`--export-jsonl`) :
 - Chaque exemple exporté porte le marqueur explicite **`"pcc_free": true`** (calculé uniquement sur `fm system` local + `CreateML` local + Datalog).
 - Une exécution complète du banc génère **`55` enregistrements JSONL** (`bench_v2: 25`, `paraphrase: 15`, `adversarial: 12`, `checkpoint: 3`).
-- Ces traces servent immédiatement à enrichir et ré-entraîner en **0,031 s** le classifieur natif `CreateML .maxEnt` (contrôlé par `assert_zero_leakage` dans [eval_coreml_filter.py](../../experiments/neurosymbolic/eval_coreml_filter.py)), et préparent un éventuel **fine-tuning LoRA open-weight 3B–4B sous MLX** sans aucune dépendance ni contamination PCC.
+- Ces traces servent immédiatement à enrichir et ré-entraîner en **0,031 s** le classifieur natif `CreateML .maxEnt` (contrôlé par `assert_zero_leakage` dans [eval_coreml_filter.py](../../experiments/neurosymbolic/eval_coreml_filter.py)), et préparent un éventuel **fine-tuning LoRA open-weight 3B–4B sous MLX** sans dépendance à PCC (100 % local, hors quota).
 
 ---
 
