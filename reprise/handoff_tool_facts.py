@@ -33,7 +33,10 @@ _WS = re.compile(r'\s+')
 _LINE_SPLIT = re.compile(r'[\r\n]+')
 _SENT_SPLIT = re.compile(r'(?<=[.!?…])\s+|\n+')
 
-_TOOL_ERROR_JSON_KEYS = frozenset({'error', 'stderr', 'status', 'exit', 'returncode', 'failures'})
+_TOOL_ERROR_JSON_KEYS = frozenset({
+    'error', 'errors', 'stderr', 'status', 'exit', 'exitcode', 'exit_code',
+    'returncode', 'return_code', 'failures',
+})
 
 _TEST_VERDICT_PAT = re.compile(
     r'(?:\bRan\s+\d+\s+tests?\b[^\n]{0,80}\b(?:OK|FAILED)\b'
@@ -59,7 +62,7 @@ _SHELL_BUILD_ERR_PAT = re.compile(
     r'(?:\bCommand\s+exited\s+with\s+code\s+[1-9]\d*\b'
     r'|\bexit\s+code\s+[1-9]\d*\b'
     r'|\b(?:PermissionError|Operation\s+not\s+permitted)\b'
-    r'|\bHTTP\s+(?:402|403|429|503)\b'
+    r'|\bHTTP\s+(?:400|401|402|403|404|429|500|502|503)\b'
     r'|^\s*fatal:\s+.+'
     r'|^[^:\n]+\.(?:swift|c|cpp|cc|h|hpp|rs|py):\d+(?::\d+)?:\s+error:\s+.+'
     r'|^[A-Za-z_]\w*(?:Error|Exception)\s*:\s+.+)',
@@ -99,6 +102,22 @@ def _clip(text, limit):
     return text[:limit - 2].rstrip() + ' …'
 
 
+def _has_tool_error_key(obj, depth=0):
+    if depth > 6:
+        return False
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if isinstance(k, str) and k.lower() in _TOOL_ERROR_JSON_KEYS:
+                return True
+            if _has_tool_error_key(v, depth + 1):
+                return True
+    elif isinstance(obj, list):
+        for item in obj:
+            if _has_tool_error_key(item, depth + 1):
+                return True
+    return False
+
+
 def _is_pure_tool_call_args(masked_text):
     """Vrai si l'événement tool n'est qu'un JSON d'arguments d'appel sans verdict/erreur."""
     stripped = masked_text.strip()
@@ -110,7 +129,7 @@ def _is_pure_tool_call_args(masked_text):
         return False
     if not isinstance(parsed, dict):
         return False
-    return not any(k in parsed for k in _TOOL_ERROR_JSON_KEYS)
+    return not _has_tool_error_key(parsed)
 
 
 def _classify_tool_line(line):
@@ -139,7 +158,7 @@ def extract_tool_facts(events, *, max_facts=40, max_item_chars=240):
         if not _valid_seq(seq):
             continue
         tool_name = _norm(ev.get('tool') or '')[:32]
-        if tool_name.startswith('mcp__reprise'):
+        if tool_name == 'mcp__reprise' or tool_name.startswith('mcp__reprise_'):
             continue
         masked = secret_patterns.redact(ev.get('text') or '')
         if not masked.strip() or _is_pure_tool_call_args(masked):

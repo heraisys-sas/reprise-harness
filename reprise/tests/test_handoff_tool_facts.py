@@ -70,6 +70,17 @@ class ToolFactsExtractionTest(unittest.TestCase):
         self.assertEqual(len(asst_items), 1)
         self.assertEqual(asst_items[0]['kind'], 'interdit')
 
+    def test_tool_json_nested_keys_http500_and_exact_mcp_prefix(self):
+        events = [
+            ev(1, 'tool', json.dumps({'Status': 'failed', 'nested': {'error': 'HTTP 500 Internal Server Error'}}), tool='mcp__repriseX'),
+            ev(2, 'tool', json.dumps({'Status': 'failed', 'error': 'HTTP 500'}), tool='mcp__reprise_delegate'),
+            ev(3, 'tool', json.dumps({'command': 'ls -la', 'nested': {'path': '/tmp/a'}}), tool='run_command'),
+        ]
+        facts = tf.extract_tool_facts(events)
+        self.assertEqual(len(facts), 1)
+        self.assertIn('[tool:mcp__repriseX]', facts[0]['text'])
+        self.assertIn('HTTP 500', facts[0]['text'])
+
 
 class MergeNonEvictionTest(unittest.TestCase):
     def test_merge_never_evicts_llm_facts_and_fills_remaining_room(self):
@@ -185,6 +196,36 @@ class CheckpointDegradedFallbackTest(unittest.TestCase):
         with mock.patch.object(af, 'CACHE_DIR', None):
             rep = af.extract(events, model='system', respond=fake, parallel=1)
         self.assertEqual(rep['uncovered_seqs'], [2])
+
+    def test_adaptive_budget_short_sessions_and_saturated_fallback_note(self):
+        for short_ev in ([], [ev(1, 'assistant', 'Seul.')]):
+            b = tf.adaptive_budget(short_ev)
+            self.assertEqual(b['redundancy_ratio'], 0.0)
+            self.assertEqual(b['facts_share'], 0.2)
+
+        llm_text = 'Verdict LLM prioritaire ' + 'x' * 80
+        messages = [
+            {'role': 'user', 'content': 'go ' * 120},
+            {'role': 'assistant', 'content': None,
+             'tool_calls': [{'id': 't1', 'type': 'function', 'function': {'name': 'run', 'arguments': '{}'}}]},
+            {'role': 'tool', 'tool_call_id': 't1', 'content': 'Ran 10 tests OK'},
+            {'role': 'assistant', 'content': llm_text},
+        ]
+        # max_chars=600 -> room plancher 120 car. : llm_text (103 + 16 = 119 car.) tient seul, le repli ne rentre pas.
+        with mock.patch.object(af, 'CACHE_DIR', None), \
+                mock.patch.object(af, 'extract', return_value={
+                    'facts': [{'seq': 4, 'kind': 'fait', 'text': llm_text}],
+                    'dropped': 0, 'calls': 1, 'model': 'system', 'failures': 0,
+                    'total_chunks': 2, 'processed_chunks': 1, 'skipped_chunks': 0,
+                    'unread_chunks': 1, 'prefiltered_chunks': 0,
+                    'uncovered_seqs': [4], 'incomplete': True,
+                    'skipped_details': [], 'status': 'ok', 'reason': '1 non lu',
+                }), \
+                mock.patch('sys.stderr', new_callable=__import__('io').StringIO) as err_buf:
+            out = cc.build_checkpoint(messages, 600, facts_mode='system', fallback_facts=True)
+        self.assertIn('fallback_dropped', err_buf.getvalue())
+        self.assertIn('repli non retenu', out)
+        self.assertIn(llm_text, out)
 
 
 if __name__ == '__main__':

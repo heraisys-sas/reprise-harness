@@ -329,9 +329,6 @@ def build_checkpoint(messages, max_chars, facts_mode='none', turn_rank='none',
         fb_facts = tool_facts_module.extract_fallback_facts(
             events, uncovered_seqs=uncovered_seqs, existing_facts=facts,
         )
-        if fb_facts:
-            note = ('%s ; +%d fait(s) déterministe(s) en repli' % (note, len(fb_facts))
-                    if note else '%d fait(s) déterministe(s) en repli' % len(fb_facts))
 
     if turn_rank not in ('none', 'system'):
         raise ValueError('turn_rank : none ou system')
@@ -347,12 +344,21 @@ def build_checkpoint(messages, max_chars, facts_mode='none', turn_rank='none',
             )
         else:
             kept = facts_module.select(facts, budget_chars=room)
-        total_avail = len(facts) + len(fb_facts)
-        if len(kept) < total_avail:
-            note = '%s ; %d/%d gardé(s) dans %d caractères restants' % (note, len(kept), total_avail, room)
-        if facts:
-            print(json.dumps({'assistant_facts': {'room': room, 'kept': len(kept), 'extracted': len(facts)}},
-                             ensure_ascii=False), file=sys.stderr, flush=True)
+        fallback_dropped = 0
+        if fb_facts:
+            llm_texts = {f['text'] for f in facts}
+            fallback_kept = sum(1 for f in kept if f['text'] not in llm_texts)
+            fallback_dropped = len(fb_facts) - fallback_kept
+            fb_note = ('+%d fait(s) déterministe(s) en repli' % fallback_kept
+                       if fallback_kept else 'repli non retenu faute de place')
+            note = '%s ; %s' % (note, fb_note) if note else fb_note
+        elif len(kept) < len(facts):
+            note = '%s ; %d/%d gardé(s) dans %d caractères restants' % (note, len(kept), len(facts), room)
+        if facts or fallback_dropped:
+            log_budget = {'room': room, 'kept': len(kept), 'extracted': len(facts)}
+            if fallback_dropped:
+                log_budget['fallback_dropped'] = fallback_dropped
+            print(json.dumps({'assistant_facts': log_budget}, ensure_ascii=False), file=sys.stderr, flush=True)
         facts = kept
     result = hc.build_detailed(events, source=PROVENANCE, max_chars=effective_max_chars,
                                paste_max_chars=PASTE_MAX_CHARS,
