@@ -256,7 +256,7 @@ def detect_operator_reuse(events, *, candidates=None):
     return reuse_map, reuse_events
 
 
-def _detect_resolutions(items, id_sets):
+def _detect_resolutions(items, id_sets, events=None):
     """Détecte quels indices sont des blocages actifs expirés ou questions résolues."""
     n = len(items)
     blocker_flags = [bool(_BLOCKER_PAT.search(it['masked'])) for it in items]
@@ -264,20 +264,32 @@ def _detect_resolutions(items, id_sets):
     resolved_blocker = [False] * n
     resolved_question = [False] * n
 
+    observations = [
+        (items[k]['seq'], items[k]['role'], items[k]['masked'], id_sets[k])
+        for k in range(n)
+    ]
+    for ev in (events or ()):
+        if not isinstance(ev, dict) or not _valid_seq(ev.get('seq')):
+            continue
+        masked_ev = secret_patterns.redact(ev.get('text') or '')
+        ids_ev = frozenset(key for _, key, _ in extract_normalized_identifiers(masked_ev))
+        observations.append((ev['seq'], ev.get('role', 'assistant'), masked_ev, ids_ev))
+    observations.sort(key=lambda obs: obs[0])
+
     for i in range(n):
         if not blocker_flags[i] and not question_flags[i]:
             continue
         seq_i = items[i]['seq']
         ids_i = id_sets[i]
-        for j in range(i + 1, n):
-            if items[j]['seq'] <= seq_i:
+        for obs_seq, obs_role, obs_masked, obs_ids in observations:
+            if obs_seq <= seq_i:
                 continue
-            shared = bool(ids_i & id_sets[j]) if (ids_i and id_sets[j]) else False
-            if blocker_flags[i] and _RESOLUTION_PAT.search(items[j]['masked']):
+            shared = bool(ids_i & obs_ids) if (ids_i and obs_ids) else False
+            if blocker_flags[i] and _RESOLUTION_PAT.search(obs_masked):
                 if shared or (not ids_i):
                     resolved_blocker[i] = True
-            if question_flags[i] and items[j]['role'] == 'operator':
-                if shared or _ANSWER_PAT.search(items[j]['masked']):
+            if question_flags[i] and obs_role == 'operator':
+                if shared or (not ids_i and _ANSWER_PAT.search(obs_masked)):
                     resolved_question[i] = True
             if resolved_blocker[i] and resolved_question[i]:
                 break
@@ -343,12 +355,13 @@ def _compute_structural_features(items, events=None, recency_half_life=DEFAULT_R
         for key, freq in df.items()
     }
 
-    sorted_order = sorted(range(n), key=lambda i: (items[i]['seq'], items[i]['orig_idx']))
+    sorted_order = sorted(range(n), key=lambda i: (items[i]['seq'], str(items[i]['id'])))
     rank_from_end = {idx: (n - 1 - pos) for pos, idx in enumerate(sorted_order)}
 
     blocker_flags, resolved_blockers, question_flags, resolved_questions = _detect_resolutions(
         [items[i] for i in sorted_order],
         [id_sets[i] for i in sorted_order],
+        events=events,
     )
     blocker_by_idx = {sorted_order[pos]: blocker_flags[pos] for pos in range(n)}
     res_blocker_by_idx = {sorted_order[pos]: resolved_blockers[pos] for pos in range(n)}
@@ -406,10 +419,10 @@ def _compute_structural_features(items, events=None, recency_half_life=DEFAULT_R
 def _pack_report(items, feats_by_idx, selected_indices, budget_tokens, noise_dropped, weights,
                  *, scorer_version=SCORER_VERSION):
     selected_set = set(selected_indices)
-    chrono_selected = sorted(selected_indices, key=lambda i: (items[i]['seq'], items[i]['orig_idx']))
+    chrono_selected = sorted(selected_indices, key=lambda i: (items[i]['seq'], str(items[i]['id'])))
     chrono_dropped = sorted(
         (i for i in range(len(items)) if i not in selected_set),
-        key=lambda i: (items[i]['seq'], items[i]['orig_idx']),
+        key=lambda i: (items[i]['seq'], str(items[i]['id'])),
     )
 
     def row(i, decision):
@@ -507,7 +520,7 @@ def select_candidates(candidates, *, budget_tokens, events=None, p_text_map=None
 
     mandatory_pool = sorted(
         (i for i in eligible if feats[i]['mandatory_tier'] is not None),
-        key=lambda i: (feats[i]['mandatory_tier'], -items[i]['seq'], -feats[i]['utility'], items[i]['orig_idx']),
+        key=lambda i: (feats[i]['mandatory_tier'], -items[i]['seq'], -feats[i]['utility'], str(items[i]['id'])),
     )
     for i in mandatory_pool:
         cost = items[i]['estimated_tokens']
@@ -536,9 +549,10 @@ def select_candidates(candidates, *, budget_tokens, events=None, p_text_map=None
             red = min(redundancy_cap, sim)
             marg = max(0.0, feats[i]['utility'] - w['redundancy'] * red)
             dens = marg / cost
-            # Départage déterministe par densité puis récence puis index.
-            key = (dens, feats[i]['utility'], items[i]['seq'], -items[i]['orig_idx'])
-            if best_key is None or key > best_key:
+            # Départage déterministe par densité, utilité, récence puis id (invariant par permutation).
+            key = (dens, feats[i]['utility'], items[i]['seq'])
+            cid_i = str(items[i]['id'])
+            if best_key is None or key > best_key or (key == best_key and cid_i < str(items[best_i]['id'])):
                 best_key = key
                 best_i = i
         if best_i is None:
@@ -595,7 +609,7 @@ def rank_bm25_mmr(candidates, *, budget_tokens, query_terms=None, lambda_mmr=0.7
         for tok in ds:
             df[tok] += 1
 
-    sorted_order = sorted(range(n), key=lambda i: (items[i]['seq'], items[i]['orig_idx']))
+    sorted_order = sorted(range(n), key=lambda i: (items[i]['seq'], str(items[i]['id'])))
     if query_terms is None:
         tail_tokens = []
         for idx in sorted_order[-3:]:
@@ -658,8 +672,9 @@ def rank_bm25_mmr(candidates, *, budget_tokens, query_terms=None, lambda_mmr=0.7
                 continue
             mmr = lambda_mmr * feats[i]['utility'] - (1.0 - lambda_mmr) * sim
             dens = max(0.0, mmr) / cost
-            key = (dens, feats[i]['utility'], items[i]['seq'], -items[i]['orig_idx'])
-            if best_key is None or key > best_key:
+            key = (dens, feats[i]['utility'], items[i]['seq'])
+            cid_i = str(items[i]['id'])
+            if best_key is None or key > best_key or (key == best_key and cid_i < str(items[best_i]['id'])):
                 best_key = key
                 best_i = i
         if best_i is None:
@@ -732,7 +747,7 @@ def prioritize_jobs(jobs, events=None, *, mode='hybrid', p_text_map=None, noise_
             -row['density'],
             -row['utility'],
             -row['seq'],
-            idx,
+            str(row['id']),
             job,
         ))
     kept_ranked.sort(key=lambda t: t[:6])

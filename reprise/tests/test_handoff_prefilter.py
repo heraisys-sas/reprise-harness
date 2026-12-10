@@ -152,6 +152,43 @@ class HandoffPrefilterSelectionTest(unittest.TestCase):
         seqs = [r['seq'] for r in r1['retained']]
         self.assertEqual(seqs, sorted(seqs))
 
+    def test_operator_event_resolves_open_question_and_blocker(self):
+        cands = [
+            {'id': 'q_old', 'seq': 1, 'text': 'Question : faut-il activer module_alpha_ctl ?'},
+            {'id': 'blk_old', 'seq': 2, 'text': 'FAILED HTTP 503 sur reprise/alpha_ctl.py.'},
+            {'id': 'q_live', 'seq': 3, 'text': 'Question : quel budget sur module_beta_ctl ?'},
+        ]
+        # Aucune résolution dans cands, mais events contient la réponse et la résolution opérateur.
+        events_unresolved = [ev(1, 'assistant', cands[0]['text']), ev(2, 'assistant', cands[1]['text']), ev(3, 'assistant', cands[2]['text'])]
+        events_resolved = events_unresolved + [
+            ev(4, 'operator', 'Oui retenu pour module_alpha_ctl, et reprise/alpha_ctl.py est résolu OK.'),
+        ]
+        rep_un = pf.select_candidates(cands, budget_tokens=500, events=events_unresolved)
+        rep_res = pf.select_candidates(cands, budget_tokens=500, events=events_resolved)
+        rows_un = {r['id']: r for r in rep_un['retained']}
+        rows_res = {r['id']: r for r in rep_res['retained']}
+
+        self.assertTrue(rows_un['blk_old']['mandatory'])
+        self.assertFalse(rows_res['blk_old']['mandatory'])
+        self.assertLess(rows_res['blk_old']['structural_score'], rows_un['blk_old']['structural_score'])
+        self.assertLess(rows_res['q_old']['structural_score'], rows_un['q_old']['structural_score'])
+        # q_live n'est ni mentionnée ni répondue à seq=4.
+        self.assertEqual(rows_res['q_live']['structural_score'], rows_un['q_live']['structural_score'])
+
+    def test_permutation_invariance_on_tied_candidates(self):
+        # Même à seq égal et avec entrée permutée ([a, b] vs [b, a]), la sélection est strictement identique.
+        a = {'id': 'alpha', 'seq': 5, 'estimated_tokens': 20, 'text': 'Verdict 10/10 OK sur mod_x.py.'}
+        b = {'id': 'beta', 'seq': 5, 'estimated_tokens': 20, 'text': 'Verdict 10/10 OK sur mod_x.py.'}
+        r1 = pf.select_candidates([a, b], budget_tokens=20)
+        r2 = pf.select_candidates([b, a], budget_tokens=20)
+        self.assertEqual(len(r1['retained']), 1)
+        self.assertEqual([r['id'] for r in r1['retained']], [r['id'] for r in r2['retained']])
+
+        bm1 = pf.rank_bm25_mmr([a, b], budget_tokens=20, query_terms=['verdict'])
+        bm2 = pf.rank_bm25_mmr([b, a], budget_tokens=20, query_terms=['verdict'])
+        self.assertEqual(len(bm1['retained']), 1)
+        self.assertEqual([r['id'] for r in bm1['retained']], [r['id'] for r in bm2['retained']])
+
     def test_bm25_mmr_baseline_respects_budget_diversity_and_order(self):
         cands = [
             {'id': 'b1', 'seq': 1, 'text': 'Erreur HTTP 429 quota_blocked sur reprise/expert_mcp.py.'},
