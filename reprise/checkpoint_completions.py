@@ -270,8 +270,23 @@ def build_checkpoint(messages, max_chars, facts_mode='none', turn_rank='none'):
                     % (len(facts), report['dropped'], report['calls'], report['model'])) if facts \
                 else ('aucun fait extrait : %d énoncé(s) écarté(s), %d appel(s) via %s'
                       % (report['dropped'], report['calls'], report['model']))
-            print(json.dumps({'assistant_facts': {'count': len(facts), 'dropped': report['dropped'],
-                                                  'calls': report['calls'], 'model': report['model']}},
+            skipped_c = int(report.get('skipped_chunks') or 0)
+            unread_c = int(report.get('unread_chunks') or 0)
+            incomplete = bool(report.get('incomplete') or skipped_c or unread_c)
+            if incomplete:
+                loss_parts = []
+                if skipped_c:
+                    loss_parts.append('%d morceau(x) sauté(s)' % skipped_c)
+                if unread_c:
+                    loss_parts.append('%d non lu(s)' % unread_c)
+                note = '%s ; extraction incomplète (%s)' % (note, ', '.join(loss_parts) or 'détail indisponible')
+            log_payload = {'count': len(facts), 'dropped': report['dropped'],
+                           'calls': report['calls'], 'model': report['model']}
+            if incomplete:
+                log_payload.update({'incomplete': True, 'skipped_chunks': skipped_c,
+                                    'unread_chunks': unread_c,
+                                    'total_chunks': int(report.get('total_chunks') or 0)})
+            print(json.dumps({'assistant_facts': log_payload},
                              ensure_ascii=False), file=sys.stderr, flush=True)
         elif report['facts']:                    # arrêt après échecs répétés : faits partiels gardés
             facts = report['facts']

@@ -301,6 +301,28 @@ class ServeurTest(unittest.TestCase):
         self.assertIn('facts="1 fait(s) extrait(s)', content)
         self.assertEqual(extract.call_args.kwargs.get('model'), 'system')
 
+    def test_facts_incomplete_reported_in_note_and_stderr(self):
+        import io
+        self.server.facts_mode = 'system'
+        try:
+            report = {
+                'facts': [{'seq': 2, 'kind': 'fait', 'text': 'Ran 3 tests, OK.'}],
+                'dropped': 0, 'calls': 1, 'model': 'system', 'status': 'ok', 'reason': '1 morceau(x) sauté(s)',
+                'total_chunks': 4, 'processed_chunks': 2, 'skipped_chunks': 1, 'unread_chunks': 2,
+                'incomplete': True, 'skipped_details': [{'seqs': [2], 'chars': 120, 'reason': 'sortie fm non JSON'}],
+            }
+            buf = io.StringIO()
+            with mock.patch.object(cc.facts_module, 'extract', return_value=report), \
+                    mock.patch.object(cc.sys, 'stderr', buf):
+                content = self.content_of(ROUND1)
+        finally:
+            self.server.facts_mode = 'none'
+        self.assertIn('extraction incomplète (1 morceau(x) sauté(s), 2 non lu(s))', content)
+        logged = [json.loads(ln) for ln in buf.getvalue().splitlines() if '"assistant_facts"' in ln]
+        self.assertTrue(logged and logged[0]['assistant_facts'].get('incomplete') is True)
+        self.assertEqual(logged[0]['assistant_facts'].get('skipped_chunks'), 1)
+        self.assertEqual(logged[0]['assistant_facts'].get('unread_chunks'), 2)
+
     def test_facts_failure_degrades_without_breaking_compaction(self):
         self.server.facts_mode = 'pcc'
         try:
