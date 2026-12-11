@@ -168,11 +168,16 @@ def delegate(project_root, grant, request, factory=None, now=time.time):
     return result
 
 
-def receipt(project_root, grant, request_key, factory=None):
-    """Lecture non bloquante du reçu (reprise_requests, vue receipt) ; aucune inférence."""
+def receipt(project_root, grant, request_key, factory=None, view='receipt', offset=0):
+    """Lecture non bloquante (reprise_requests) : vue receipt, ou page de la réponse (6000 caractères) ; aucune inférence."""
+    if view not in ('receipt', 'page'):
+        raise Refused('vue_inconnue', 'Vue receipt ou page attendue.')
+    lookup = {'request_key': request_key, 'view': view}
+    if view == 'page':
+        lookup |= {'offset': offset, 'max_chars': 6000}
     bridge, _ = _bridge(project_root, grant, factory)
     try:
-        return bridge.call('reprise_requests', {'request_key': request_key, 'view': 'receipt'})
+        return bridge.call('reprise_requests', lookup)
     finally:
         _close(bridge, factory)
 
@@ -188,6 +193,8 @@ def main(argv):
             command.add_argument('--project-root', required=True)
         if name == 'delegate-receipt':
             command.add_argument('--request-key', required=True)
+            command.add_argument('--view', choices=('receipt', 'page'), default='receipt')
+            command.add_argument('--offset', type=int, default=0)
     args = parser.parse_args(argv)
     try:
         if args.command == 'delegate-profiles':
@@ -204,7 +211,7 @@ def main(argv):
                     raise Refused('requete_invalide', 'JSON illisible sur stdin.')
                 result = delegate(str(root), grant, request)
             else:
-                result = receipt(str(root), grant, args.request_key)
+                result = receipt(str(root), grant, args.request_key, view=args.view, offset=args.offset)
     except Refused as refused:
         print(json.dumps(refused.payload(), ensure_ascii=False))
         return 2

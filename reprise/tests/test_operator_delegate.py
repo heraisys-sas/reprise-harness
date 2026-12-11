@@ -129,6 +129,13 @@ class DelegateTests(unittest.TestCase):
         name, args, harness, _ = FakeBridge.instances[0].calls[0]
         self.assertEqual((name, args, harness), ('reprise_requests', {'request_key': 'pilotage-1', 'view': 'receipt'}, 'operator'))
 
+    def test_page_view_reads_answer_slice(self):
+        od.receipt('/root', self.grant, 'pilotage-1', factory=FakeBridge, view='page', offset=6000)
+        _, args, _, _ = FakeBridge.instances[0].calls[0]
+        self.assertEqual(args, {'request_key': 'pilotage-1', 'view': 'page', 'offset': 6000, 'max_chars': 6000})
+        with self.assertRaises(od.Refused):
+            od.receipt('/root', self.grant, 'pilotage-1', factory=FakeBridge, view='full')
+
 
 class CliTests(unittest.TestCase):
     def test_missing_profile_dir_refused_as_json(self):
