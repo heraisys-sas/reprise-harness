@@ -39,6 +39,7 @@ Succès = exit 0 ET dernière ligne type == "result" (unique) ET sessionId
 valide (égal à celui demandé en reprise) ET response non vide ET
 projection.status final. Aucune relance, aucun repli.
 """
+from delegation_limits import QUESTION_MAX_CHARS
 import hashlib
 import json
 import os
@@ -417,7 +418,7 @@ def outcome(code, stdout, stderr, requested):
 def review(program, root, question, *, route, home, state, thread_id=None, paths_=None, timeout=300):
     """Un tour headless en lecture seule ; reçu {status, thread_id, response, usage, route, billing, config_digest}."""
     root = Path(root).resolve(strict=True)
-    if not root.is_dir() or not isinstance(question, str) or not question.strip() or len(question) > 12000:
+    if not root.is_dir() or not isinstance(question, str) or not question.strip() or len(question) > QUESTION_MAX_CHARS:
         raise ValueError('Project directory and bounded question required')
     provider, model = validate_route(route)
     if thread_id is not None and (not isinstance(thread_id, str) or not SESSION_PATTERN.fullmatch(thread_id)):

@@ -15,6 +15,7 @@ registry and may record an attribution complement, never a loop condition. A
 submission already attempted is never resent: idempotence is absolute,
 recovery goes through reprise_requests or an explicit operator reconciliation.
 """
+from delegation_limits import QUESTION_MAX_CHARS
 import hashlib
 import json
 import sqlite3
@@ -33,7 +34,7 @@ CHATGPT_TASK_INSTRUCTION = ('Reprise consultative question (request_key={key}). 
                             + chatgpt_desktop_pipe.REPLY_SENTINEL + '. '
                             'Question:\n\n')
 
-MAX_QUESTION_CHARS = 12000
+MAX_QUESTION_CHARS = QUESTION_MAX_CHARS
 ALLOWED_SUBMISSION_KEYS = {'question', 'kind', 'level', 'paths', 'request_key', 'before_evidence'}
 
 

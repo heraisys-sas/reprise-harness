@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Project-bound MCP expertise tools; explicit backends, no background inference."""
+from delegation_limits import QUESTION_MAX_CHARS
 from app_paths import VERSION, state_directory, state_location
 import argparse
 import fcntl
@@ -317,7 +318,7 @@ RECONCILE_SCHEMA = {'type': 'object', 'properties': {
     'reason': {'type': 'string', 'enum': list(STOP_REASONS)}},
     'required': ['request_key'], 'additionalProperties': False}
 
-SCHEMA = {'type': 'object', 'properties': {'return_mode': RETURN_MODES, 'question': {'type': 'string', 'maxLength': 12000}, 'request_key': {'type': 'string', 'maxLength': 128}, 'parent_request_key': {'type': 'string', 'maxLength': 128}},
+SCHEMA = {'type': 'object', 'properties': {'return_mode': RETURN_MODES, 'question': {'type': 'string', 'maxLength': QUESTION_MAX_CHARS}, 'request_key': {'type': 'string', 'maxLength': 128}, 'parent_request_key': {'type': 'string', 'maxLength': 128}},
           'required': ['question', 'request_key'], 'additionalProperties': False}
 TOOLS = [
     {'name': 'wait_result', 'description': 'Observe an existing delegated response (claude-desktop, chatgpt, metaai) or a reprise_verify verdict without dispatch. Blocking call for a background job; timeout requires same-key reconciliation, not native Codex reconciliation.',
@@ -1971,7 +1972,7 @@ class Bridge:
             allowed |= {'allow_non_private'}  # #341 lot 4 : opt-in route non privée (Google AI Studio)
         allowed |= set(POLICY_PROPERTIES)
         if (args.keys()-allowed or not isinstance(args.get('question'), str)
-                or not args['question'].strip() or len(args['question']) > 12000):
+                or not args['question'].strip() or len(args['question']) > QUESTION_MAX_CHARS):
             raise ValueError('Invalid question or arguments')
         mode = self.execution_mode(name, args)
         routing = {}
@@ -2054,7 +2055,7 @@ class Bridge:
                 # Contrat de retour v2 par ancres (#194) : jamais de diff unifié
                 # sur le canal clé/valeur Meta AI (compteurs de hunk faux 2/2).
                 question = META_AI_RETURN_CONTRACT + '\n\n' + question
-            if len(question) > 12000:
+            if len(question) > QUESTION_MAX_CHARS:
                 raise ValueError('Task including delegation contract exceeds limit')
         ident = args.get('thread_id')
         if name == 'reprise_followup' and 'backend' not in args:
