@@ -1,6 +1,6 @@
 # Spécification : CI des projets via MCP (#431)
 
-Statut : **proposition à valider**. Aucun code n'est écrit avant l'accord de l'opérateur (décision opérateur 11/12, #431, https://github.com/heraisys-sas/reprise-harness/issues/431).
+Statut : **validée** : instantané APFS avec repli `git archive`, instantané partagé par les lots avec `isolated` en option, ordre instantané → lots → onglet CI (décision opérateur 11/12, #431, https://github.com/heraisys-sas/reprise-harness/issues/431).
 Sources : besoin et options dans l'issue #431 ; revue de conception ASI1 du 11/12 dans le premier commentaire de #431 ; contrat existant dans [VERIFY-CONTRACT](../contracts/VERIFY-CONTRACT.md).
 
 ## 1. Objectif
@@ -28,7 +28,7 @@ Utilisateurs :
 | Commande | Déclarée au registre, jamais fournie par un modèle | **Inchangé** |
 | Sandbox | `sandbox-exec`, réseau loopback, HOME jetable | **Inchangé** ; écriture permise dans l'instantané seulement |
 
-## 3. Instantané (choix d'agent, à valider)
+## 3. Instantané (décision opérateur 11/12, #431)
 
 1. **Clone APFS** du worktree, `.git` compris, dans `rv-<clé>/tree`, avec `clonefile(2)` (équivalent de `cp -c -R`) : copie sur écriture, quasi gratuite.
 2. **Retrait des caches déclarés** du clone. Le champ `snapshot.exclude` liste par exemple `["**/__pycache__", ".pytest_cache"]`. Chacun doit être ignoré par Git, sinon la configuration est refusée : c'est ce qui garde l'égalité `tree_hash = HEAD^{tree}` après `reprise_issue_save` (revue ASI1, point 2).
@@ -48,7 +48,7 @@ Utilisateurs :
 - l'overlay n'existe pas sur macOS ;
 - `git stash create` écrit des objets.
 
-## 4. Lots parallèles (choix d'agent, à valider)
+## 4. Lots parallèles (décision opérateur 11/12, #431)
 
 - Le registre accepte `shards: {"count": N, "argv_suffix": ["--shard", "{i}/{n}", "--durations", "{durations}"]}`, avec N entre 2 et 16.
 - Reprise lance N processus **dans le même instantané** : un seul clone, et les tests ne doivent pas se gêner. Si le projet ne peut pas le garantir, il déclare `"isolated": true`, et Reprise fait alors un clone par lot.
@@ -109,7 +109,7 @@ python3 -m unittest discover -s tools/tests -q
   - importer le code d'un projet pour le découper ;
   - exécuter une commande fournie par un modèle.
 
-## 10. Plan par lots (après validation)
+## 10. Plan par lots (décision opérateur 11/12, #431)
 
 1. **Lot 1, instantané** : clone APFS, exclusions, plan calculé sur le clone, exécution dans le clone, repli `git_archive` et `prepare`, `snapshot` dans le verdict. Contrat mis à jour. Critère : lignes 1 à 5 et 7 du tableau 8.
 2. **Lot 2, lots parallèles** : `shards`, fichier de durées, union des verdicts ; `ci_test.py --shard`. Critère : ligne 6.
@@ -117,8 +117,6 @@ python3 -m unittest discover -s tools/tests -q
 
 Chaque lot fait l'objet de sa propre PR vers `dev`, avec la suite parallèle et `tools/tests`.
 
-## 11. Questions ouvertes pour l'opérateur
+## 11. Décisions
 
-1. Retenez-vous l'instantané **APFS avec repli `git_archive`** (§3) ?
-2. Pour les lots (§4) : l'instantané partagé par défaut, avec `isolated` en option, vous convient-il ?
-3. Acceptez-vous l'ordre des trois lots (§10) ?
+Les trois questions ont été tranchées par l'opérateur le 11/12 en faveur des recommandations : clone APFS avec repli `git archive`, instantané partagé avec `isolated` en option, et l'ordre instantané → lots → onglet CI (décision opérateur 11/12, #431).
