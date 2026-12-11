@@ -11,6 +11,7 @@ import sqlite3
 import sys
 import tempfile
 import time
+import re
 import unittest
 from unittest import mock
 
@@ -275,3 +276,17 @@ class CheckpointStartTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TickTestsNeverStartRealServicesTests(unittest.TestCase):
+    """#423 : un test qui lance `reprise tick` doit neutraliser SERVICES, sinon il ouvre
+    Terminal (relais) et sonde ou lance checkpoint-completions sur le port réel 8778."""
+
+    def test_every_tick_test_module_patches_services(self):
+        tests_dir = Path(__file__).parent
+        offenders = []
+        for path in sorted(tests_dir.glob('test_*.py')):
+            text = path.read_text(encoding='utf-8')
+            if re.search(r"'reprise',\s*'tick'\]", text) and "'SERVICES'" not in text:
+                offenders.append(path.name)
+        self.assertEqual(offenders, [], 'tick sans garde des services réels : ' + ', '.join(offenders))
