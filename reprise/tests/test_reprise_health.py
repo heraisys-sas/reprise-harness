@@ -192,8 +192,11 @@ class HealthIssuesTests(unittest.TestCase):
     """#336 V1.1 : issues structurées, statut discret et tâche de correction."""
 
     def report(self, signatures, liveness, versions=None, log_dir='/nonexistent-reprise-logs'):
+        # codexd est sondé par connect() réel : le simuler comme codex-server, sans dépendre du poste.
+        codexd = 'running' if liveness.get('codex-server') == 'running' else 'arrêté'
         with patch.object(rh, 'log_signatures', return_value=signatures), \
-                patch.object(rh, 'process_liveness', return_value=liveness):
+                patch.object(rh, 'process_liveness', return_value=liveness), \
+                patch.object(rh, 'codexd_state', return_value=codexd):
             return rh.check('.', log_dir=log_dir, versions=versions or {}, signature_since=100)
 
     def unverified(self):
