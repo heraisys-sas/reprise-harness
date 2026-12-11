@@ -443,7 +443,7 @@ def compact_call(message):
 
 def tool_content(result):
     return {'content': [{'type': 'text', 'text': json.dumps(result, ensure_ascii=False)}],
-            'isError': result.get('status') != 'finished'}
+            'isError': result.get('status') not in ('finished', 'admitted')}
 
 
 def bounded_content(result, ident):
@@ -1673,7 +1673,14 @@ class Bridge:
         if backend == 'metaai':
             snapshot = self._metaai_snapshot(key, previous)
             if snapshot is None:
+                if args.get('acknowledge', False):
+                    raise ValueError('cannot_acknowledge: state=running, permitted=wait_result')
                 return self.requests.lookup(args)
+            if args.get('acknowledge', False):
+                if snapshot['state'] != 'recorded':
+                    raise ValueError(f"cannot_acknowledge: state={snapshot['state']}, permitted=none")
+                historic = self.requests.lookup({'request_key': key, 'acknowledge': True})
+            snapshot['acknowledged'] = bool(historic.get('acknowledged', False))
             result_obj = snapshot['result']
             response = result_obj.get('reponse') if isinstance(result_obj, dict) else None
             patch_source = response if isinstance(response, str) else result_obj
