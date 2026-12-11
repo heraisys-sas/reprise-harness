@@ -150,6 +150,20 @@ class CliTests(unittest.TestCase):
         self.assertEqual((code, json.loads(out.getvalue())['profiles']), (0, []))
 
 
+class SignalTests(unittest.TestCase):
+    def test_sigterm_unwinds_instead_of_killing(self):
+        import signal
+        previous = signal.getsignal(signal.SIGTERM)
+        try:
+            with tempfile.TemporaryDirectory() as home, mock.patch('sys.stdout', new=io.StringIO()):
+                od.main(['delegate-profiles', '--home', home])
+            handler = signal.getsignal(signal.SIGTERM)
+            with self.assertRaises(SystemExit):
+                handler(signal.SIGTERM, None)
+        finally:
+            signal.signal(signal.SIGTERM, previous)
+
+
 class BridgeIdentityTests(unittest.TestCase):
     def test_real_bridge_carries_cli_source_to_verify(self):
         import expert_mcp

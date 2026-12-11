@@ -16,6 +16,7 @@ import argparse
 import hashlib
 import json
 import os
+import signal
 import sys
 import time
 from pathlib import Path
@@ -196,6 +197,12 @@ def main(argv):
             command.add_argument('--view', choices=('receipt', 'page'), default='receipt')
             command.add_argument('--offset', type=int, default=0)
     args = parser.parse_args(argv)
+
+    def terminate(signum, frame):
+        # Comme expert_mcp.main : SIGTERM (délai de l'app) déroule les finally du pont,
+        # qui libèrent le créneau partagé et nettoient le processus du backend.
+        raise SystemExit(128 + signum)
+    signal.signal(signal.SIGTERM, terminate)
     try:
         if args.command == 'delegate-profiles':
             result = {'status': 'ok', 'profiles': profiles(args.home)}
