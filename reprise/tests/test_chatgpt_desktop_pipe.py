@@ -1778,7 +1778,10 @@ class TestExtractReplyPromptEchoOnly246(unittest.TestCase):
         self.assertTrue(receipt['attempted'])
         transport.insert_text.assert_called_once_with('synthetic request')
         self.assertEqual(receipt['dispatch_action'], 'enter')
-        harness.terminate.assert_not_called()
+        # Issue #373 : conversation neuve par défaut = une seule relance de
+        # l'instance détenue par le holder, avant la frontière irréversible.
+        harness.terminate.assert_called_once()
+        self.assertEqual(receipt['conversation_mode'], 'new')
         self.assertIsNone(harness.result.get('reason'))
 
     def test_post_boundary_fallback_failure_never_downgrades_to_refused(self):
@@ -1835,7 +1838,8 @@ class TestExtractReplyPromptEchoOnly246(unittest.TestCase):
         popen.assert_not_called()
         self.assertEqual(connect.call_args.kwargs.get('timeout'), 2.0)
         self.assertEqual(exchange.call_args.args[1],
-                         {'prompt': 'synthetic request', 'request_key': 'req-holder-2'})
+                         {'prompt': 'synthetic request', 'request_key': 'req-holder-2',
+                          'conversation': 'new'})
 
     def test_send_spawns_detached_holder_when_socket_is_absent(self):
         receipt = {'status': 'sent', 'click_observed': True, 'attempted': True}

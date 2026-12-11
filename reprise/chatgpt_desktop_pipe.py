@@ -2049,8 +2049,26 @@ def _holder_dispatch(runtime, binary, profile, payload):
     if existing is not None:
         existing['replayed'] = True
         return existing
+    # Issue #373 (décision opérateur 12/12) : conversation neuve par défaut,
+    # continuation seulement sur demande explicite. 'conversation' absent =
+    # comportement historique (conversation courante), conservé pour les
+    # appelants directs ; send() envoie toujours 'new' ou 'continue'.
+    conversation = payload.get('conversation')
+    continue_of = payload.get('continue_of')
+    if conversation not in (None, 'new', 'continue'):
+        return _send_receipt() | {'reason': 'invalid_conversation'}
+    if conversation == 'continue':
+        if not isinstance(continue_of, str) or not REQUEST_KEY.fullmatch(continue_of):
+            return _send_receipt() | {'reason': 'invalid_continue_of'}
+        # La conversation courante n'est celle du tour cité que si ce tour
+        # est le dernier envoyé par CE holder ; sinon refus typé, sans repli
+        # vers une conversation neuve ni vers la conversation courante.
+        if runtime.get('last_request_key') != continue_of:
+            return _send_receipt() | {'reason': 'conversation_moved',
+                                      'continue_of': continue_of}
     # Quick census on the shared transport; one bounded relaunch on trouble.
     transport = runtime.get('transport')
+    relaunched = False
     try:
         state = census(transport)
     except (TimeoutError, EOFError, RuntimeError, OSError, ValueError):
@@ -2060,6 +2078,7 @@ def _holder_dispatch(runtime, binary, profile, payload):
             transport = _holder_relaunch(runtime, binary, profile)
         except (OSError, RuntimeError):
             return _send_receipt() | {'reason': 'holder_not_ready'}
+        relaunched = True
         ready = False
         for _attempt in range(60):
             if runtime['proc'].poll() is not None:
@@ -2074,6 +2093,13 @@ def _holder_dispatch(runtime, binary, profile, payload):
             time.sleep(0.5)
         if not ready:
             return _send_receipt() | {'reason': 'holder_not_ready'}
+    if conversation == 'new' and not relaunched:
+        # Contournement validé le 07/12 (#373), rendu contractuel : relancer
+        # l'instance DÉTENUE par le holder rouvre index.html sur une
+        # conversation vierge. Jamais l'app opérateur.
+        transport = _fresh_conversation(runtime, binary, profile)
+        if transport is None:
+            return _send_receipt() | {'reason': 'fresh_conversation_unavailable'}
     # Issue #248 LOT 2: pure ChatGPT mode is verified (or switched to) before
     # any irreversible send; without a positive re-read, never dispatch.
     receipt = _send_receipt()
@@ -2084,8 +2110,15 @@ def _holder_dispatch(runtime, binary, profile, payload):
         return receipt
     receipt['mode'] = mode['mode']
     receipt['mode_verified'] = True
+    if conversation is not None:
+        receipt['conversation_mode'] = conversation
+        if conversation == 'continue':
+            receipt['continue_of'] = continue_of
     try:
-        return _dispatch(transport, prompt, profile, request_key, receipt)
+        result = _dispatch(transport, prompt, profile, request_key, receipt)
+        if result.get('attempted'):
+            runtime['last_request_key'] = request_key
+        return result
     except (TimeoutError, EOFError, RuntimeError, OSError, ValueError):
         # Revue MAJEUR 1 : une exception CDP en staging (avant la frontière
         # irréversible) sortait de _dispatch et tuait la boucle serve() —
@@ -2093,12 +2126,37 @@ def _holder_dispatch(runtime, binary, profile, payload):
         # défaillance explicite et laisse le holder vivre.
         if receipt.get('attempted'):
             # Frontière déjà franchie : jamais de re-dispatch sur incertain.
+            runtime['last_request_key'] = request_key
             receipt.update(status='incertain',
                            reason='dispatch_exception_post_boundary')
         else:
             receipt.update(status='refused',
                            reason='dispatch_exception_pre_boundary')
         return receipt
+
+
+def _fresh_conversation(runtime, binary, profile):
+    """Relaunch the holder-owned instance and wait for a ready blank page.
+
+    Returns the new transport, or None when the owned instance did not come
+    back ready (the caller refuses before any irreversible step).
+    """
+    try:
+        transport = _holder_relaunch(runtime, binary, profile)
+    except (OSError, RuntimeError):
+        return None
+    runtime.pop('last_request_key', None)
+    for _attempt in range(60):
+        if runtime['proc'].poll() is not None:
+            return None
+        try:
+            state = census(transport)
+        except (TimeoutError, EOFError, RuntimeError, OSError, ValueError):
+            state = None
+        if isinstance(state, dict) and state.get('status') == 'ready':
+            return transport
+        time.sleep(0.5)
+    return None
 
 
 def _close_secondary_pages(transport):
@@ -2270,7 +2328,7 @@ def serve(binary=None, profile_root=DEFAULT_PROFILE_ROOT,
 
 
 def send(prompt, binary=None, profile_root=DEFAULT_PROFILE_ROOT,
-         name='default', request_key=None):
+         name='default', request_key=None, continue_of=None):
     """At-most-once dispatch delegated to the profile's persistent holder.
 
     send owns no transport: it validates locally, then talks to the holder
@@ -2315,7 +2373,13 @@ def send(prompt, binary=None, profile_root=DEFAULT_PROFILE_ROOT,
         if sock is None:
             receipt['reason'] = 'holder_unavailable'
             return receipt
-    response = _holder_exchange(sock, {'prompt': prompt, 'request_key': request_key})
+    # Issue #373 : conversation neuve par défaut ; continue_of (request_key du
+    # tour précédent) demande explicitement de poursuivre sa conversation.
+    payload = {'prompt': prompt, 'request_key': request_key,
+               'conversation': 'new' if continue_of is None else 'continue'}
+    if continue_of is not None:
+        payload['continue_of'] = continue_of
+    response = _holder_exchange(sock, payload)
     if not isinstance(response, dict):
         receipt['reason'] = 'holder_unavailable'
         return receipt
