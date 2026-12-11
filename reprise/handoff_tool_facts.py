@@ -345,3 +345,95 @@ def adaptive_budget(events, *, model_profile=None, base_max_chars=DEFAULT_MAX_CH
         'facts_budget_chars': int(max_chars * share),
         'redundancy_ratio': round(redundancy, 4),
     }
+
+
+def extract_instant_prefilter_facts(events, *, budget_chars, max_sentence_chars=500,
+                                    min_sentence_chars=20, max_facts=None):
+    """Mode secours déterministe instantané (#406/#452, 0 appel LLM) pour build_checkpoint.
+
+    Sélectionne les phrases assistant par score hybride #406 (coût exact en caractères
+    ``len(text) + 16``), masque les secrets, garantit strictement
+    ``sum(len(f['text']) + 16) <= budget_chars``, puis restitue dans l'ordre chronologique.
+    """
+    if max_facts is not None:
+        if isinstance(max_facts, bool) or not isinstance(max_facts, int) or max_facts <= 0:
+            raise ValueError('max_facts : entier > 0 ou None requis')
+    if budget_chars is not None:
+        if isinstance(budget_chars, bool) or not isinstance(budget_chars, int):
+            raise ValueError('budget_chars : entier ou None requis')
+        if budget_chars <= 0:
+            return []
+
+    cands = []
+    idx = 0
+    for ev in (events or ()):
+        if not isinstance(ev, dict) or ev.get('role') != 'assistant':
+            continue
+        seq = ev.get('seq')
+        if not _valid_seq(seq):
+            continue
+        masked = secret_patterns.redact(ev.get('text') or '')
+        for raw_sent in _SENT_SPLIT.split(masked):
+            snt = _norm(raw_sent).strip(' -*•\t\r')
+            if len(snt) < min_sentence_chars:
+                continue
+            clipped = _clip(snt, max_sentence_chars) if len(snt) > max_sentence_chars else snt
+            # Re-masquage avant mesure : évite toute ré-expansion si _clip() coupe un marqueur.
+            safe_text = secret_patterns.redact(clipped)
+            idx += 1
+            cands.append({
+                'id': '%09d:%09d' % (seq, idx),
+                'seq': seq,
+                'role': 'assistant',
+                'text': safe_text,
+                'estimated_tokens': len(safe_text) + 16,
+            })
+    if not cands:
+        return []
+
+    budget_tokens = (
+        sum(c['estimated_tokens'] for c in cands)
+        if budget_chars is None
+        else budget_chars
+    )
+    rep = prefilter_mod.select_candidates(
+        cands, budget_tokens=budget_tokens, events=events,
+        noise_floor=prefilter_mod.DEFAULT_NOISE_FLOOR,
+    )
+    scored = []
+    for pos, row in enumerate(rep['retained']):
+        kind = 'interdit' if row['mandatory_tier'] == 0 else (
+            'decision' if row['mandatory_tier'] == 2 else 'fait'
+        )
+        scored.append((pos, row, {'seq': row['seq'], 'kind': kind, 'text': row['text']}))
+
+    if budget_chars is not None:
+        total_cost = sum(len(item['text']) + 16 for _, _, item in scored)
+        if total_cost > budget_chars:
+            by_low_priority = sorted(
+                scored,
+                key=lambda entry: (1 if entry[1]['mandatory'] else 0,
+                                   entry[1]['density'], entry[1]['utility'], -entry[0]),
+            )
+            drop_positions = set()
+            for pos, _, item in by_low_priority:
+                if total_cost <= budget_chars:
+                    break
+                drop_positions.add(pos)
+                total_cost -= (len(item['text']) + 16)
+            scored = [entry for entry in scored if entry[0] not in drop_positions]
+            scored = [entry for entry in scored if len(entry[2]['text']) + 16 <= budget_chars]
+
+    if max_facts is not None and len(scored) > max_facts:
+        keep_pos = {
+            entry[0]
+            for entry in sorted(
+                scored,
+                key=lambda entry: (1 if entry[1]['mandatory'] else 0,
+                                   entry[1]['density'], entry[1]['utility'], entry[0]),
+                reverse=True,
+            )[:max_facts]
+        }
+        scored = [entry for entry in scored if entry[0] in keep_pos]
+
+    return [item for _, _, item in scored]
