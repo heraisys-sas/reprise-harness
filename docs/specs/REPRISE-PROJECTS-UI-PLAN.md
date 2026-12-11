@@ -1,4 +1,4 @@
-# Plan : interface Projets, phases, personas, kanban et Pilote (#411)
+# Plan : interface Projets, phases, personas, kanban et Pilotage (#411)
 
 Phase 2 du développement guidé par la spec ([REPRISE-PROJECTS-UI.md](REPRISE-PROJECTS-UI.md), décisions Q1 à Q9). Base : `dev@50b7714`, branche `claude/411-projets-workflow-ui`. Ce plan ne déclare rien d'implémenté ; il ordonne les lots et dit comment vérifier chacun.
 
@@ -7,7 +7,7 @@ Chaque lot devient une issue fille de #411, avec sa branche liée vers `dev` (AG
 ## 1. Constats qui orientent le plan
 - `reprise/project_registry.py` (`ProjectRegistry`, `projects.sqlite`) sait déjà ajouter une colonne par migration transactionnelle sans perte de ligne (`verify_command`, #327). Les nouvelles tables suivront ce précédent, derrière une API, jamais par écriture SQLite directe (choix d'agent, à valider), conformément à la règle d'or 5 d'AGENTS.md.
 - `reprise/reprise_gh.py` (#270) n'accepte en `issue.label` que les labels `agent:*` et `work:*` (`_label_refusal`). Le déplacement de cartes du kanban (labels `etape:*`/`phase:*`, Q5) exige donc d'élargir cette politique : c'est un lot à part, soumis à votre accord.
-- `reprise/swift/Dashboard.swift` porte la barre latérale actuelle (sections « Suivre » et « Piloter », Pilote Apple masqué derrière `experimentalPilot`, #336). Le portage SwiftUI la restructure en Suivre / Projets / Modèles / Pilote / Reprise (Q8).
+- `reprise/swift/Dashboard.swift` porte la barre latérale actuelle (sections « Suivre » et « Piloter », Pilote Apple masqué derrière `experimentalPilot`, #336). Le portage SwiftUI la restructure en Suivre / Projets / Modèles / Pilotage / Reprise (Q8).
 - `reprise/external_rankings.py` fournit `route_metrics()` et `route_choice(task_class)` (#310, #300) ; aucune modification n'est prévue, seulement une lecture.
 - L'aiguillage existe (`request_rules.py`, `RequestStructurer.swift`) ; l'itinéraire avec confirmation unique (#268 O3) n'existe pas.
 
@@ -16,7 +16,7 @@ Chaque lot devient une issue fille de #411, avec sa branche liée vers `dev` (AG
 ```
 L1 Contrats ─────────┐
 L2 Données + API ────┼──> L3 Caractéristiques ──┐
-L4a Kanban lecture ──┘                           ├──> L5 SwiftUI ──> L6 Pilote
+L4a Kanban lecture ──┘                           ├──> L5 SwiftUI ──> L6 Pilotage
 L4b Labels etape/phase (accord requis) ─────────┘
 ```
 L1, L2 et L4a peuvent avancer en parallèle ; L2 n'est intégré qu'après L1 (le contrat fait foi). L5 consomme les API de L2/L3/L4a. L6 vient en dernier.
@@ -54,13 +54,13 @@ L1, L2 et L4a peuvent avancer en parallèle ; L2 n'est intégré qu'après L1 (l
 - Limite : création de labels GitHub et changement de politique `reprise_gh` soumis à votre accord (spec §11).
 
 ### L5 — Portage SwiftUI
-- [ ] Barre latérale Suivre / Projets / Modèles / Pilote / Reprise dans `Dashboard.swift`.
+- [ ] Barre latérale Suivre / Projets / Modèles / Pilotage / Reprise dans `Dashboard.swift`.
 - [ ] Nouveaux fichiers `reprise/swift/ProjectsView.swift` (frise des phases, tableau étape → persona, kanban, résumé) et `reprise/swift/ModelsCatalogView.swift` (personas, gabarits), alimentés par la CLI JSON de L2/L3/L4a.
 - Vérification : `swiftc -parse` sur les fichiers modifiés, build selon `docs/runbooks/BUILD-AND-CI.md`, navigation clavier (onglets, menu « Déplacer vers… »), VoiceOver sur les éléments clés ; captures comparées à la maquette.
 - À confirmer en conditions réelles : rendu sur le Mac opérateur (hors sandbox).
 
-### L6 — Pilote
-- [ ] Fusion de l'aiguillage de « Parler à Reprise » et de la page Pilote Apple en une carte Pilote : verdict des règles → proposition du modèle → itinéraire (phase, étape, persona, route) → confirmation unique → `reprise_delegate`.
+### L6 — Pilotage
+- [ ] Fusion de l'aiguillage de « Parler à Reprise » et de la page Pilote Apple en une carte Pilotage : verdict des règles → proposition du modèle → itinéraire (phase, étape, persona, route) → confirmation unique → `reprise_delegate`.
 - [ ] Backend affiché = backend qui a répondu ; refus nommé sans nouvelle tentative ; bandeau « non qualifié » tant que le banc #150/#381 n'a pas qualifié la route.
 - Tests : faux backend ; refus nommé → aucune autre tentative ; aucun envoi sans confirmation.
 - Limite : raccorder un nouveau backend (PCC, autre modèle FM) est soumis à votre accord (spec §11).
@@ -72,7 +72,7 @@ L1, L2 et L4a peuvent avancer en parallèle ; L2 n'est intégré qu'après L1 (l
 | Élargir `reprise_gh` ouvre une surface d'écriture | Liste fermée par projet, audit inchangé, lot séparé et soumis à accord |
 | `Dashboard.swift` volumineux, conflits avec d'autres agents | Nouvelles vues dans des fichiers à part ; seule la barre latérale est modifiée dans `Dashboard.swift` |
 | Métriques externes rares ou en conflit | Affichage « non mesuré » ; aucune estimation |
-| Orchestrateur Apple non qualifié | Pilote déclaratif (Q9), confirmation systématique, bandeau visible |
+| Orchestrateur Apple non qualifié | Pilotage déclaratif (Q9), confirmation systématique, bandeau visible |
 
 ## 4. Points de contrôle
 1. Après L1 : relecture des contrats par l'opérateur avant toute intégration.

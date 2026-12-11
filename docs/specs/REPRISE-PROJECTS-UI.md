@@ -1,4 +1,4 @@
-# Spec : interface Projets de Reprise — phases, cycle, personas, kanban et Pilote
+# Spec : interface Projets de Reprise — phases, cycle, personas, kanban et Pilotage
 
 Statut : **v1, en revue opérateur** (phase 1 du développement guidé par la spec). Issue : #411. Baseline : `dev@50b7714`.
 Maquette : [`docs/design/projects-ui-mockup.html`](../design/projects-ui-mockup.html), fichier autonome avec données fictives.
@@ -9,7 +9,7 @@ L'opérateur pilote, **projet par projet**, qui fait quoi et à quel moment. Deu
 - le projet d'auto-amélioration `reprise-harness` ;
 - les projets réels traités via Reprise, par exemple `heraisys-sas/remediation-cognitive`.
 
-Pour cela, il dispose de gabarits réutilisables (phases de vie, étapes de cycle, personas), d'un kanban des issues et d'une carte Pilote qui aiguille les demandes. Les réglages globaux du Mac (services, quotas, backends, intégrations) restent à part.
+Pour cela, il dispose de gabarits réutilisables (phases de vie, étapes de cycle, personas), d'un kanban des issues et d'une carte Pilotage qui aiguille les demandes. Les réglages globaux du Mac (services, quotas, backends, intégrations) restent à part.
 
 ### Récits utilisateur
 - **R1.** Dans la liste des projets, je vois pour chacun la phase de vie courante, son orchestrateur, la file d'issues par étape et les avertissements ouverts.
@@ -18,7 +18,7 @@ Pour cela, il dispose de gabarits réutilisables (phases de vie, étapes de cycl
 - **R4.** Dans le catalogue, je crée et modifie des **personas** (harness, modèle préféré, spécialité, consignes, chaîne de routes) que j'utilise ensuite dans tous mes projets.
 - **R5.** Toute modification devient une **proposition** : avant/après, avertissements, sha256 du contenu. Je la confirme, puis elle est appliquée et vérifiée par relecture. **Rien ne bloque l'application.**
 - **R6.** Dans le **kanban** du projet, les colonnes sont les étapes et un filtre choisit la phase. Je déplace une carte à la souris ou au clavier, ce qui crée une proposition de changement de label.
-- **R7.** Dans la carte **Pilote**, je formule une demande. Les règles puis le modèle proposent un itinéraire (phase, étape, persona, route). Je clarifie dans le chat, je confirme une fois, et la demande part.
+- **R7.** Dans la carte **Pilotage**, je formule une demande. Les règles puis le modèle proposent un itinéraire (phase, étape, persona, route). Je clarifie dans le chat, je confirme une fois, et la demande part.
 
 ## 2. Décisions de l'opérateur
 | # | Décision | Source |
@@ -26,12 +26,14 @@ Pour cela, il dispose de gabarits réutilisables (phases de vie, étapes de cycl
 | Q1 | Deux niveaux : **phases de vie** du projet (gabarit de projet, un orchestrateur par phase) et **étapes du cycle** de chaque livrable (gabarit de cycle). | (décision opérateur 10/12, #411 [Q1](https://github.com/heraisys-sas/reprise-harness/issues/411#issuecomment-7602694739)) |
 | Q2 | Le rôle est tenu par un **persona** : harness + modèle préféré + spécialité + consignes + chaîne de routes de secours. Les droits restent ceux du rôle (#307). | (décision opérateur 10/12, #411 [Q2](https://github.com/heraisys-sas/reprise-harness/issues/411#issuecomment-7602759871)) |
 | Q3 | **Aucun blocage** : en configuration, les incohérences sont des avertissements tracés. À l'exécution, la séparation auteur ≠ vérificateur ≠ intégrateur devient elle aussi un avertissement tracé. Restent inchangés : garde de périmètre E6, `main` réservée à l'opérateur, consentement nommé pour une route payante, aucun repli silencieux, go de fusion lié au SHA vérifié. | (décision opérateur 10/12, #411 [Q3](https://github.com/heraisys-sas/reprise-harness/issues/411#issuecomment-7602851689)) |
-| Q4 | La carte **Pilote** combine aiguillage et chat : règles (`request_rules.py`), puis proposition du modèle, itinéraire, confirmation unique, envoi via `reprise_delegate`. Le backend réel est affiché à chaque réponse ; le statut « non qualifié » reste affiché tant que le banc #150/#381 n'a pas atteint son seuil. Le routage autonome est hors périmètre. | (décision opérateur 10/12, #411 [Q4](https://github.com/heraisys-sas/reprise-harness/issues/411#issuecomment-7602921622)) |
+| Q4 | La carte **Pilotage** combine aiguillage et chat : règles (`request_rules.py`), puis proposition du modèle, itinéraire, confirmation unique, envoi via `reprise_delegate`. Le backend réel est affiché à chaque réponse ; le statut « non qualifié » reste affiché tant que le banc #150/#381 n'a pas atteint son seuil. Le routage autonome est hors périmètre. | (décision opérateur 10/12, #411 [Q4](https://github.com/heraisys-sas/reprise-harness/issues/411#issuecomment-7602921622)) |
 | Q5 | Kanban par labels `etape:<id>` (colonnes) et `phase:<id>` (filtre). Un déplacement crée une proposition, appliquée via `reprise_gh` (#270, audité). Les écarts avec les signaux observés sont des avertissements. | (décision opérateur 10/12, #411 [Q5](https://github.com/heraisys-sas/reprise-harness/issues/411#issuecomment-7603014508)) |
 | Q6 | **Documentaliste et étude d'opportunité sont des personas, pas des étapes.** L'étude d'opportunité est fusionnée dans « Veille », la documentation dans « Traçabilité ». Le cycle reste proche de WORKFLOW-REPRISE. Cette correction remplace l'option C retenue d'abord. | (décision opérateur 10/12, #411 [Q6 corrigée](https://github.com/heraisys-sas/reprise-harness/issues/411#issuecomment-7603392301)) |
 | Q7 | **Affectations par phase avec héritage** : le projet porte un tableau étape → persona par défaut ; chaque phase en hérite et ne surcharge que ce qui change. L'interface affiche « hérité du projet » ou « surcharge de la phase ». | (décision opérateur 11/12, #411 [Q7](https://github.com/heraisys-sas/reprise-harness/issues/411#issuecomment-7615994978)) |
 | Q8 | Le catalogue **Modèles** (personas, gabarits de phases, gabarits de cycle) est une section transversale de la barre latérale, distincte des réglages du Mac et des projets. Motif : les caractéristiques des modèles récupérées par `external_rankings.py` alimentent le routage automatique et se lisent au niveau du persona. | (décision opérateur 11/12, #411 [Q8](https://github.com/heraisys-sas/reprise-harness/issues/411#issuecomment-7616101968)) |
-| Q9 | **Gabarits déclaratifs en v1** : étapes et personas affichés, étape suivante proposée par le Pilote, chaque envoi confirmé ; aucun enchaînement automatique. La boucle O2 de #268 lira le même format plus tard. | (décision opérateur 11/12, #411 [Q9](https://github.com/heraisys-sas/reprise-harness/issues/411#issuecomment-7616281827)) |
+| Q9 | **Gabarits déclaratifs en v1** : étapes et personas affichés, étape suivante proposée par le Pilotage, chaque envoi confirmé ; aucun enchaînement automatique. La boucle O2 de #268 lira le même format plus tard. | (décision opérateur 11/12, #411 [Q9](https://github.com/heraisys-sas/reprise-harness/issues/411#issuecomment-7616281827)) |
+| R1 | La section et la carte d'aiguillage et de chat s'appellent **Pilotage** (« Pilote Apple » désigne seulement la page existante). | (décision opérateur 11/12, #411 [remarque](https://github.com/heraisys-sas/reprise-harness/issues/411#issuecomment-7618162239)) |
+| R2 | Les questions déléguées (`reprise_delegate`, carte Pilotage) sont limitées à **24 000 caractères** au lieu de 12 000. C'est une hypothèse de travail : la tenue de chaque transport reste à confirmer en conditions réelles. | (décision opérateur 11/12, #411 [remarque](https://github.com/heraisys-sas/reprise-harness/issues/411#issuecomment-7618229798)) |
 
 ## 3. Modèle de données (vue conceptuelle)
 ```
@@ -74,10 +76,10 @@ Projets   : liste → fiche projet
               ├─ Phases et rôles   frise des phases (phase courante, orchestrateur)
               │                     + tableau étape → persona pour la phase choisie
               ├─ Kanban            colonnes = étapes, filtre = phase
-              ├─ Pilote            aiguillage + chat, projet fixé par la fiche
+              ├─ Pilotage            aiguillage + chat, projet fixé par la fiche
               └─ Résumé            dépôt, CI, diagnostic #57
 Modèles   : Personas · Gabarits de phases · Gabarits de cycle              (catalogue transversal, Q2)
-Pilote    : entrée globale (choix du projet)
+Pilotage    : entrée globale (choix du projet)
 Reprise   : Intégrations · Services · Quotas · Backends                     (réglages de ce Mac)
 ```
 Le contrat #118 s'applique : État → 1 à 3 actions → « Avancé ▸ ». Les preuves sont affichées en badges, et « non vérifié » remplace tout faux vert.
@@ -100,7 +102,7 @@ Le contrat #118 s'applique : État → 1 à 3 actions → « Avancé ▸ ». Les
 - Signaux qui contredisent le label (par exemple une PR ouverte alors que le label dit `etape:spec`) : avertissement sur la carte, sans déplacement automatique.
 - Déplacement : glisser-déposer **ou** menu « Déplacer vers… » au clavier. Dans les deux cas, cela crée une proposition, appliquée par `reprise_gh` avec audit.
 
-### 6.3 Pilote (Q4)
+### 6.3 Pilotage (Q4)
 1. Demande, saisie au clavier ou dictée (panneau « Parler à Reprise », #314).
 2. **Règles** `request_rules.py` : opérateur, refus ou aucune règle. **Modèle** : rôle proposé. Accord ou désaccord affiché, sans pourcentage (#314 D3).
 3. **Itinéraire proposé** : phase, étape, persona, route. Les alternatives et la possibilité de forcer une route viennent de l'écran O3 de #268.
@@ -141,12 +143,12 @@ Le contrat #118 s'applique : État → 1 à 3 actions → « Avancé ▸ ». Les
 3. Modèle de données et API (gabarits, personas, affectations, propositions et sha256), en Python, avec tests.
 4. Kanban en lecture seule, puis labels `etape:*`/`phase:*` et déplacement via `reprise_gh`.
 5. Portage SwiftUI : barre latérale, fiche projet, catalogue Modèles.
-6. Pilote : branchement de l'aiguillage existant et de l'écran Itinéraire O3 sur `reprise_delegate`.
+6. Pilotage : branchement de l'aiguillage existant et de l'écran Itinéraire O3 sur `reprise_delegate`.
 
 ## 10. Stratégie de test
 - **Données** : tests unitaires des invariants (sha256 stable avertissements compris, héritage phase → projet, droits dérivés de l'étape, calcul des avertissements) dans `reprise/tests/`.
 - **Kanban** : faux `reprise_gh` ; vérifier que chaque déplacement produit exactement une écriture auditée après confirmation.
-- **Pilote** : faux backend ; le backend affiché est bien celui qui a répondu ; un refus nommé ne déclenche aucune autre tentative.
+- **Pilotage** : faux backend ; le backend affiché est bien celui qui a répondu ; un refus nommé ne déclenche aucune autre tentative.
 - **Interface** : `swiftc -parse`, navigation au clavier (onglets, menu « Déplacer vers… »), VoiceOver sur les éléments clés.
 
 ## 11. Limites
@@ -157,7 +159,7 @@ Le contrat #118 s'applique : État → 1 à 3 actions → « Avancé ▸ ». Les
 - **Demander d'abord** :
   - toute modification de contrat ;
   - création de labels sur GitHub ;
-  - raccordement d'un nouveau backend au Pilote ;
+  - raccordement d'un nouveau backend au Pilotage ;
   - routage autonome.
 - **Jamais** (AGENTS.md, règles d'or 1, 3 et 5 ; décision opérateur 10/12, #411 [Q3](https://github.com/heraisys-sas/reprise-harness/issues/411#issuecomment-7602851689)) :
   - écriture directe dans SQLite ;
@@ -171,7 +173,7 @@ Le contrat #118 s'applique : État → 1 à 3 actions → « Avancé ▸ ». Les
 2. La fiche projet montre la frise des phases avec un orchestrateur par phase, et le tableau étape → persona de la phase choisie (héritage visible).
 3. Une proposition contenant des avertissements peut être appliquée, et ses avertissements figurent dans la confirmation et dans le sha256.
 4. Le kanban propose le filtre par phase, les badges de signaux, l'avertissement d'écart et une alternative au glisser-déposer accessible au clavier.
-5. Le Pilote montre l'enchaînement règles → modèle → itinéraire → confirmation unique, ainsi que le backend réel et le statut « non qualifié ».
+5. Le Pilotage montre l'enchaînement règles → modèle → itinéraire → confirmation unique, ainsi que le backend réel et le statut « non qualifié ».
 6. Chaque élément porte un état dans la table de correspondance (§7).
 
 ## 13. Questions ouvertes

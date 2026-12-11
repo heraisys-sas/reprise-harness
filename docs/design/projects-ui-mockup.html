@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Reprise · Projets, phases, personas, kanban et Pilote (maquette #411)</title>
+<title>Reprise · Projets, phases, personas, kanban et Pilotage (maquette #411)</title>
 <style>
 :root{
   color-scheme: light dark;
@@ -107,7 +107,7 @@ td select{width:100%;background:var(--panel);border:1px solid var(--line);border
 .diff{font:12px/1.5 ui-monospace,"SF Mono",Menlo,monospace;background:var(--panel2);border:1px solid var(--line);border-radius:var(--r-md);padding:var(--s2) var(--s3);margin:var(--s2) 0;white-space:pre-wrap}
 .diff .del{color:var(--bad)} .diff .add{color:var(--ok)}
 
-/* Pilote */
+/* Pilotage */
 .pilot{display:grid;grid-template-columns:260px minmax(0,1fr);gap:var(--s4)}
 .field{display:flex;flex-direction:column;gap:4px;margin-bottom:var(--s3)}
 .field label{font-size:12px;font-weight:600}
@@ -194,7 +194,7 @@ footer.note{color:var(--muted);font-size:11px;margin-top:var(--s5)}
         <li><button class="nav" data-view="tpl-phases">Gabarits de phases</button></li>
         <li><button class="nav" data-view="tpl-cycle">Gabarits de cycle</button></li>
       </ul>
-      <div class="navsec" id="ns-pilote">Pilote <small>· non qualifié</small></div>
+      <div class="navsec" id="ns-pilote">Pilotage <small>· non qualifié</small></div>
       <ul aria-labelledby="ns-pilote">
         <li><button class="nav" data-view="pilot">Aiguillage et chat</button></li>
       </ul>
@@ -369,7 +369,7 @@ function projects(){
 }
 function project(pid){
   const p = P(pid), st = UI[pid];
-  const tabs = [["phases","Phases et rôles"],["kanban","Kanban"],["pilot","Pilote"],["summary","Résumé"]];
+  const tabs = [["phases","Phases et rôles"],["kanban","Kanban"],["pilot","Pilotage"],["summary","Résumé"]];
   let h = '<div class="head"><div><h1>'+esc(p.id)+' '+(p.kind==="self"?badge("self","auto-amélioration"):badge("neutral","projet"))+'</h1><p class="sub mono">'+esc(p.repo)+' · branche d\'intégration dev · gabarits « Logiciel » (modifiés)</p></div></div>';
   if (p.kind==="self") h += '<div class="banner warn" role="note"><span class="ico" aria-hidden="true">↻</span><div><b>Ce projet modifie Reprise elle-même.</b><span class="hint">Ses personas gouvernent les agents qui changent ce code ; son intégrateur déploie Reprise.app. Aucun service n\'est relancé implicitement ; main reste à l\'opérateur.</span></div></div>';
   h += '<div role="tablist" aria-label="Sections du projet">' + tabs.map(([id,l]) => '<button role="tab" id="tab-'+id+'" aria-controls="panel" aria-selected="'+(st.tab===id)+'" tabindex="'+(st.tab===id?0:-1)+'" data-tab="'+id+'">'+l+'</button>').join("") + '</div>';
@@ -430,7 +430,7 @@ function kanbanTab(p){
     + '<div class="row"><button class="btn" id="kreset" '+(st.moves.length?'':'disabled')+'>Annuler</button><button class="btn primary" id="kapply" '+(st.moves.length?'':'disabled')+'>Confirmer et appliquer via reprise_gh…</button></div></div>';
   return h;
 }
-/* ===== Pilote : aiguillage + chat (Q4) ===== */
+/* ===== Pilotage : aiguillage + chat (Q4) ===== */
 const BACKENDS = [
   {id:"afm", label:"AFM sur l'appareil", detail:"FoundationModels dans l'app · sans repli cloud", state:"ok", avail:true},
   {id:"pcc", label:"Private Cloud Compute", detail:"relais Terminal #334 · sonde seulement", state:"warn", avail:false},
@@ -462,9 +462,9 @@ function pilotTab(p){
     + BACKENDS.map(b=>'<label class="backend"><input type="radio" name="be" value="'+b.id+'"'+(pilot.backend===b.id?' checked':'')+(b.locked?' disabled':'')+'><span>'+esc(b.label)+' '+badge(b.state, b.avail?"disponible":(b.locked?"non vérifié":"non raccordé"))+'<small>'+esc(b.detail)+'</small></span></label>').join("")
     + '</fieldset><p class="hint">La portée est choisie par l\'hôte, jamais par le modèle. Un backend indisponible répond par un refus nommé, sans bascule.</p></div>';
   h += '<div class="card"><header><h2>Demande</h2><button class="btn small" id="close-session">Effacer</button></header>'
-    + '<div class="transcript" id="transcript" role="log" aria-label="Fil du Pilote">' + (pilot.turns.length ? pilot.turns.map(turn).join("") : '<div class="empty">Décrivez ce que vous voulez faire. Les règles puis le modèle proposent un itinéraire ; vous confirmez avant tout envoi.</div>') + '</div>'
+    + '<div class="transcript" id="transcript" role="log" aria-label="Fil du Pilotage">' + (pilot.turns.length ? pilot.turns.map(turn).join("") : '<div class="empty">Décrivez ce que vous voulez faire. Les règles puis le modèle proposent un itinéraire ; vous confirmez avant tout envoi.</div>') + '</div>'
     + (pilot.route ? itinerary(proj) : '')
-    + '<form class="composer" id="composer"><label class="sr" for="q">Votre demande</label><textarea id="q" rows="2" maxlength="1024" placeholder="Votre demande ou réponse (1 Kio maximum)"></textarea><button class="btn primary" type="submit">Envoyer au Pilote</button></form></div></div>';
+    + '<form class="composer" id="composer"><label class="sr" for="q">Votre demande</label><textarea id="q" rows="2" maxlength="1024" placeholder="Votre demande ou réponse (1 Kio maximum)"></textarea><button class="btn primary" type="submit">Envoyer au Pilotage</button></form></div></div>';
   return h;
 }
 function turn(t){
@@ -518,13 +518,13 @@ async function render(){
   renderNav();
   const m = $("#main");
   if (view==="projects") m.innerHTML = projects();
-  else if (view==="pilot") m.innerHTML = '<div class="head"><div><h1>Pilote</h1><p class="sub">Aiguillage et chat avec l\'orchestrateur local. Le même service est accessible depuis chaque fiche projet.</p></div></div>' + pilotTab(null);
+  else if (view==="pilot") m.innerHTML = '<div class="head"><div><h1>Pilotage</h1><p class="sub">Aiguillage et chat avec l\'orchestrateur local. Le même service est accessible depuis chaque fiche projet.</p></div></div>' + pilotTab(null);
   else if (view==="personas") m.innerHTML = personasView();
   else if (view==="tpl-phases") m.innerHTML = templatesView("phases");
   else if (view==="tpl-cycle") m.innerHTML = templatesView("cycle");
   else if (view.startsWith("project:")) m.innerHTML = project(view.slice(8));
   else m.innerHTML = stub(view.slice(5));
-  m.insertAdjacentHTML("beforeend", '<footer class="note">Maquette #411 : données, routes et empreintes fictives. Étapes : docs/specs/WORKFLOW-REPRISE.md ; droits : #307 ; Pilote : APPLE-PILOT-CONTRACT et #314 D3. Spec : docs/specs/REPRISE-PROJECTS-UI.md.</footer>');
+  m.insertAdjacentHTML("beforeend", '<footer class="note">Maquette #411 : données, routes et empreintes fictives. Étapes : docs/specs/WORKFLOW-REPRISE.md ; droits : #307 ; Pilotage : APPLE-PILOT-CONTRACT et #314 D3. Spec : docs/specs/REPRISE-PROJECTS-UI.md.</footer>');
   bind();
   const d = $("#digest"); if (d){ const a = UI[view.slice(8)].draft; d.textContent = (await sha256({assign:a, warnings:warnings(a)})).slice(0,16)+"…"; }
 }
@@ -564,7 +564,7 @@ function bind(){
     $("#confirm-cancel").onclick = () => dlg.close();
     $("#confirm-ok").onclick = () => { dlg.close(); for (const m of st.moves) ISSUES[pid].find(x=>x.n===m.n).step = m.to; st.moves = []; $("#confirm-title").textContent = "Appliquer cette table de rôles ?"; render(); say("Labels appliqués (simulation)."); };
   };
-  // Pilote
+  // Pilotage
   document.querySelectorAll("input[name=be]").forEach(r => r.onchange = () => { pilot.backend = r.value; });
   const form = $("#composer"); if (form) form.onsubmit = e => { e.preventDefault(); const q = $("#q").value.trim(); if (q) ask(q); };
   const q = $("#q"); if (q) q.onkeydown = e => { if (e.key==="Enter" && (e.metaKey || e.ctrlKey)) form.requestSubmit(); };
