@@ -1,6 +1,6 @@
 """Quick Apply daemon lifecycle and linked-app launch; never force-quit.
 
-Mirrors shared_mode.py's grammar for Codex. The Quick Entry server
+The Quick Apply server
 (claude_desktop_quick) validates and routes the payload on its own, but
 submitting into a conversation needs Claude Desktop running. This module
 therefore exposes: launch (open the linked app if needed), start/stop (the
