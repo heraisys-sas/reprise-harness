@@ -91,7 +91,9 @@ if len(sys.argv) > 1 and sys.argv[1] == 'verify':
     # #327 : voie opérateur de reprise_verify (submit + wait), même service que l'outil MCP.
     import reprise_verify
     sys.exit(reprise_verify.main(['check'] + sys.argv[2:]))
-if len(sys.argv) > 1 and sys.argv[1] in ('project-list', 'project-create', 'project-rename', 'project-associate', 'project-verify-set'):
+if len(sys.argv) > 1 and sys.argv[1] in ('project-list', 'project-create', 'project-rename', 'project-associate', 'project-verify-set',
+                                          'project-workflow-show', 'project-workflow-propose', 'project-workflow-apply',
+                                          'catalog-list', 'catalog-propose', 'catalog-apply'):
     import project_commands
     sys.exit(project_commands.main(Path(__file__).resolve().parent, sys.argv[1:]))
 

@@ -7,6 +7,16 @@ import sqlite3
 
 from app_paths import state_directory
 from project_registry import ProjectRegistry
+import project_workflow
+
+WORKFLOW_COMMANDS = ('project-workflow-show', 'project-workflow-propose', 'project-workflow-apply',
+                     'catalog-list', 'catalog-propose', 'catalog-apply')
+
+
+def _body(args):
+    if bool(args.body) == bool(args.body_file):
+        raise ValueError('--body ou --body-file attendu')
+    return json.loads(Path(args.body_file).read_text(encoding='utf-8') if args.body_file else args.body)
 
 
 def main(root, argv):
@@ -28,6 +38,26 @@ def main(root, argv):
     verify.add_argument('--project-id', required=True)
     verify.add_argument('--config', help='JSON {full, cwd, base, targeted, timeouts}')
     verify.add_argument('--clear', action='store_true')
+    # #416 : affectations par phase et catalogue (propositions scellées par sha256).
+    show = commands.add_parser('project-workflow-show', help='phases, affectations effectives, avertissements')
+    show.add_argument('--project-id', required=True)
+    for name in ('project-workflow-propose', 'project-workflow-apply'):
+        sub = commands.add_parser(name)
+        sub.add_argument('--project-id', required=True)
+        sub.add_argument('--body')
+        sub.add_argument('--body-file')
+        if name.endswith('apply'):
+            sub.add_argument('--sha256', required=True)
+    listing = commands.add_parser('catalog-list', help='personas et gabarits du catalogue Modèles')
+    listing.add_argument('--kind', choices=project_workflow.KINDS, required=True)
+    for name in ('catalog-propose', 'catalog-apply'):
+        sub = commands.add_parser(name)
+        sub.add_argument('--kind', choices=project_workflow.KINDS, required=True)
+        sub.add_argument('--id', required=True)
+        sub.add_argument('--body')
+        sub.add_argument('--body-file')
+        if name.endswith('apply'):
+            sub.add_argument('--sha256', required=True)
     args = parser.parse_args(argv)
     os.umask(0o077)
     try:
@@ -42,6 +72,18 @@ def main(root, argv):
                     raise ValueError('--config ou --clear attendu')
                 config = None if args.clear else json.loads(args.config)
                 result = {'status': 'ok', 'project': registry.set_verify(args.project_id, config)}
+            elif args.command == 'project-workflow-show':
+                result = {'status': 'ok', **project_workflow.show(registry, args.project_id)}
+            elif args.command == 'project-workflow-propose':
+                result = {'status': 'ok', 'proposal': project_workflow.propose_workflow(registry, args.project_id, _body(args))}
+            elif args.command == 'project-workflow-apply':
+                result = {'status': 'ok', 'applied': project_workflow.apply_workflow(registry, args.project_id, _body(args), args.sha256)}
+            elif args.command == 'catalog-list':
+                result = {'status': 'ok', 'kind': args.kind, 'entries': project_workflow.catalog(registry, args.kind)}
+            elif args.command == 'catalog-propose':
+                result = {'status': 'ok', 'proposal': project_workflow.propose_catalog(registry, args.kind, args.id, _body(args))}
+            elif args.command == 'catalog-apply':
+                result = {'status': 'ok', 'applied': project_workflow.apply_catalog(registry, args.kind, args.id, _body(args), args.sha256)}
             elif args.command == 'project-rename':
                 result = {'status': 'ok', 'project': registry.rename(args.project_id, args.name)}
             else:
