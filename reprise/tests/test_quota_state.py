@@ -19,6 +19,7 @@ import engines
 import private_search
 import reprise_health
 import scheduler
+import service_supervisor
 
 loader = importlib.machinery.SourceFileLoader('reprise', str(Path(__file__).parents[1] / 'reprise'))
 spec = importlib.util.spec_from_loader(loader.name, loader)
@@ -35,6 +36,11 @@ class QuotaStateTests(unittest.TestCase):
         transport = patch('engines.select', return_value='codex-cli')
         transport.start()
         self.addCleanup(transport.stop)
+        # Le tick supervise les services réels (#338) : aucun service réel n'est démarré
+        # par ces tests (sinon Terminal s'ouvre sur le Mac de l'opérateur, #423).
+        services = patch.object(service_supervisor, 'SERVICES', ())
+        services.start()
+        self.addCleanup(services.stop)
 
     def _tick(self, db, run_native_result):
         folder = Path(db.execute('PRAGMA database_list').fetchone()[2]).parent
