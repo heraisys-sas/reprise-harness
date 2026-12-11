@@ -45,7 +45,8 @@ def kanban_board(registry, project_id, phase=None, deep=False, actor='operator')
     return {'project_id': project_id, 'repo': repo, **board}
 
 
-def kanban_move(registry, project_id, number, field, target, sha256=None, actor='operator'):
+def kanban_move(registry, project_id, number, field, target, sha256=None, actor='operator', presence=False,
+                confirmer=None):
     """Proposition (sans sha256) ou application confirmée d'un déplacement, via reprise_gh."""
     import project_registry
     import reprise_gh
@@ -57,11 +58,18 @@ def kanban_move(registry, project_id, number, field, target, sha256=None, actor=
     workflow = project_workflow.show(registry, project_id)['workflow']
     allowed = [item['id'] for item in (workflow['cycle_template']['steps'] if field == 'etape'
                                        else workflow['project_template']['phases'])]
-    # Ecriture operateur : terminal requis (operator_requires_tty), jamais contourne.
+    # Ecriture operateur : terminal, ou presence confirmee pour ce sha256 (#438) ; jamais contourne.
     auth = 'tty' if reprise_gh._isatty() else 'no_tty'
     read = lambda n: reprise_gh.get_issue(actor, repo, n, auth=auth)
     if sha256 is None:
         return {'repo': repo, 'applied': False, **project_kanban.propose_move(read(number), field, target, allowed)}
+    import operator_presence
+    # Proposition relue avant toute demande de confirmation : une empreinte périmée ne déclenche aucun dialogue.
+    if project_kanban.propose_move(read(number), field, target, allowed)['sha256'] != sha256:
+        raise ValueError('proposition périmée : relancer la proposition')
+    auth = operator_presence.write_auth(sha256, f"Reprise : déplacer l'issue #{number} vers {field} « {target} » sur {repo}",
+                                        presence, reprise_gh._isatty,
+                                        confirmer or operator_presence.confirm)
     done = project_kanban.apply_move(read, lambda n, labels: reprise_gh.add_labels(actor, repo, n, labels, auth=auth),
                                      lambda n, name: reprise_gh.remove_label(actor, repo, n, name, auth=auth),
                                      number, field, target, allowed, sha256)
@@ -128,6 +136,8 @@ def main(root, argv):
     move.add_argument('--field', choices=('etape', 'phase'), default='etape')
     move.add_argument('--to', required=True)
     move.add_argument('--sha256', help='confirme la proposition (sinon : proposition seule, aucune écriture)')
+    move.add_argument('--confirm-presence', action='store_true',
+                      help='hors terminal : confirmer par Touch ID / mot de passe macOS (#438)')
     for name in ('pilotage-propose', 'pilotage-send'):
         sub = commands.add_parser(name, help='carte Pilotage (#421) ; demande en JSON {"text": ...} sur stdin')
         sub.add_argument('--project-id', required=True)
@@ -175,7 +185,7 @@ def main(root, argv):
                 result = {'status': 'ok', **kanban_board(registry, args.project_id, args.phase, args.deep)}
             elif args.command == 'project-kanban-move':
                 result = {'status': 'ok', **kanban_move(registry, args.project_id, args.issue, args.field, args.to,
-                                                        args.sha256)}
+                                                        args.sha256, presence=args.confirm_presence)}
             elif args.command in ('pilotage-propose', 'pilotage-send'):
                 import sys
                 import pilotage
@@ -211,7 +221,9 @@ def main(root, argv):
             else:
                 result = {'status': 'ok', 'project': registry.associate_workspace(args.project_id, args.harness, args.workspace)}
     except (OSError, RuntimeError, ValueError, sqlite3.Error, project_kanban_errors()) as error:
-        print(json.dumps({'status': 'refused', 'message': str(error)}, ensure_ascii=False))
+        code = getattr(error, 'code', None)
+        print(json.dumps({'status': 'refused', 'message': str(error), **({'code': code} if isinstance(code, str) else {})},
+                         ensure_ascii=False))
         return 1
     print(json.dumps(result, ensure_ascii=False))
     return 0
