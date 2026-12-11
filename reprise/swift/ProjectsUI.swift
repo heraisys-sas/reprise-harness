@@ -55,6 +55,14 @@ enum RepriseCLI {
     }
 }
 
+extension RepriseCLI {
+    /// Ligne de commande à coller dans Terminal (écritures opérateur : confirmation au terminal, #438).
+    @MainActor static func commandLine(_ args: [String]) -> String {
+        let root = (NSApp.delegate as? App)?.root.appendingPathComponent("reprise").path ?? "reprise"
+        return ([root] + args).map { "'" + $0.replacingOccurrences(of: "'", with: "'\\''") + "'" }.joined(separator: " ")
+    }
+}
+
 /// Résultat d'un chargement : en cours, prêt, ou refus expliqué.
 enum Loaded<Value> {
     case idle, loading, ready(Value), failed(String)
@@ -308,6 +316,9 @@ struct KanbanView: View {
     @State private var state: Loaded<[String: Any]> = .idle
     @State private var phase = ""
     @State private var deep = false
+    @State private var move: [String: Any]?
+    @State private var moveError: String?
+    @State private var copied = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -324,6 +335,8 @@ struct KanbanView: View {
             case .failed(let message):
                 FailureNote(message: message, retry: load)
             case .ready(let board):
+                if let move { moveView(move) }
+                if let moveError { FailureNote(message: moveError) }
                 boardView(board)
             }
         }
@@ -398,14 +411,70 @@ struct KanbanView: View {
                 let warning = (card["warnings"] as? [[String: Any]] ?? [])[index]
                 Label(warning["message"] as? String ?? "", systemImage: StatusTone.attention.symbol).font(.caption).foregroundStyle(.orange)
             }
-            if let url = card["url"] as? String, let link = URL(string: url) {
-                Link("Ouvrir sur GitHub", destination: link).font(.caption)
+            HStack {
+                if let url = card["url"] as? String, let link = URL(string: url) {
+                    Link("Ouvrir sur GitHub", destination: link).font(.caption)
+                }
+                Spacer()
+                if case .ready(let board) = state {
+                    Menu("Déplacer vers…") {
+                        ForEach((board["columns"] as? [[String: Any]] ?? []).filter { $0["id"] as? String != "non-classe" }.indices, id: \.self) { index in
+                            let column = (board["columns"] as? [[String: Any]] ?? []).filter { $0["id"] as? String != "non-classe" }[index]
+                            Button(column["name"] as? String ?? "") { proposeMove(number, to: column["id"] as? String ?? "") }
+                        }
+                    }
+                    .menuStyle(.borderlessButton).fixedSize().font(.caption)
+                    .accessibilityLabel("Déplacer l'issue \(number) vers une autre étape")
+                }
             }
         }
         .padding(8)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.background, in: RoundedRectangle(cornerRadius: 8))
         .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private func moveView(_ move: [String: Any]) -> some View {
+        let number = move["number"] as? Int ?? 0
+        let add = (move["add"] as? [String] ?? []).joined(separator: ", ")
+        let remove = (move["remove"] as? [String] ?? []).joined(separator: ", ")
+        Surface {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Déplacement proposé pour l'issue #\(number)").font(.headline)
+                if add.isEmpty && remove.isEmpty {
+                    Text("L'issue est déjà dans cette étape : rien à faire.").foregroundStyle(.secondary)
+                } else {
+                    Text("Label ajouté : " + (add.isEmpty ? "aucun" : add) + " · retiré : " + (remove.isEmpty ? "aucun" : remove))
+                    Text("Pour appliquer, collez cette commande dans Terminal et validez : les écritures sur GitHub se confirment au terminal (#438). La proposition est refusée si l'issue a changé entre-temps.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Button(copied ? "Commande copiée" : "Copier la commande de confirmation") {
+                            let line = RepriseCLI.commandLine(["project-kanban-move", "--project-id", projectID, "--issue", String(number),
+                                                               "--field", move["field"] as? String ?? "etape", "--to", (move["target"] as? String) ?? "",
+                                                               "--sha256", move["sha256"] as? String ?? ""])
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(line, forType: .string)
+                            copied = true
+                        }
+                        .buttonStyle(.borderedProminent)
+                        Button("Annuler") { self.move = nil }
+                        Button("Actualiser après application", action: load)
+                    }
+                }
+            }
+        }
+    }
+
+    private func proposeMove(_ number: Int, to target: String) {
+        move = nil; moveError = nil; copied = false
+        Task {
+            let result = await RepriseCLI.run(["project-kanban-move", "--project-id", projectID, "--issue", String(number), "--field", "etape", "--to", target])
+            if result["status"] as? String == "ok" {
+                var proposal = result
+                proposal["target"] = target
+                move = proposal
+            } else { moveError = failure(result) }
+        }
     }
 
     private func ciLabel(_ state: String) -> String {
