@@ -29,6 +29,7 @@ Pour cela, il dispose de gabarits réutilisables (phases de vie, étapes de cycl
 | Q4 | La carte **Pilote** combine aiguillage et chat : règles (`request_rules.py`), puis proposition du modèle, itinéraire, confirmation unique, envoi via `reprise_delegate`. Le backend réel est affiché à chaque réponse ; le statut « non qualifié » reste affiché tant que le banc #150/#381 n'a pas atteint son seuil. Le routage autonome est hors périmètre. | (décision opérateur 10/12, #411 [Q4](https://github.com/heraisys-sas/reprise-harness/issues/411#issuecomment-7602921622)) |
 | Q5 | Kanban par labels `etape:<id>` (colonnes) et `phase:<id>` (filtre). Un déplacement crée une proposition, appliquée via `reprise_gh` (#270, audité). Les écarts avec les signaux observés sont des avertissements. | (décision opérateur 10/12, #411 [Q5](https://github.com/heraisys-sas/reprise-harness/issues/411#issuecomment-7603014508)) |
 | Q6 | **Documentaliste et étude d'opportunité sont des personas, pas des étapes.** L'étude d'opportunité est fusionnée dans « Veille », la documentation dans « Traçabilité ». Le cycle reste proche de WORKFLOW-REPRISE. Cette correction remplace l'option C retenue d'abord. | (décision opérateur 10/12, #411 [Q6 corrigée](https://github.com/heraisys-sas/reprise-harness/issues/411#issuecomment-7603392301)) |
+| Q7 | **Affectations par phase avec héritage** : le projet porte un tableau étape → persona par défaut ; chaque phase en hérite et ne surcharge que ce qui change. L'interface affiche « hérité du projet » ou « surcharge de la phase ». | (décision opérateur 11/12, #411 [Q7](https://github.com/heraisys-sas/reprise-harness/issues/411#issuecomment-7615994978)) |
 
 ## 3. Modèle de données (vue conceptuelle)
 ```
@@ -43,7 +44,7 @@ Projet           { id (registre), dépôt, gabaritProjet, gabaritCycle (copiés 
 Avertissement    { code, portée (projet/phase/étape/issue), message, inclus dans le sha256 consenti }
 ```
 - Les **droits viennent du rôle requis par l'étape**, pas du persona. Un persona qui tient Exécution et Revue cumule Worker et Relecteur, ce qui produit l'avertissement `sod_auteur_relecteur` (Q3). (choix d'agent, à valider)
-- **Affectations par phase avec héritage** : la phase hérite des affectations du projet et peut en surcharger certaines (par exemple, un autre orchestrateur en Stabilisation). (choix d'agent, à valider), à confirmer.
+- **Affectations par phase avec héritage** : la phase hérite des affectations du projet et peut en surcharger certaines (par exemple, un autre orchestrateur en Stabilisation). (décision opérateur 11/12, #411 [Q7](https://github.com/heraisys-sas/reprise-harness/issues/411#issuecomment-7615994978))
 - **Gabarits déclaratifs en v1** : une checklist d'étapes et de personas, sans exécution automatique ; la boucle O2 de #268 viendra après. (choix d'agent, à valider) (question ouverte de #153).
 - **Stockage** : données privées de Reprise, à côté du registre de projets (`project_registry.py`). L'écriture passe par les API du module, jamais par SQLite directement. Les gabarits par défaut sont livrés comme données versionnées. (choix d'agent, à valider)
 
@@ -170,6 +171,5 @@ Le contrat #118 s'applique : État → 1 à 3 actions → « Avancé ▸ ». Les
 6. Chaque élément porte un état dans la table de correspondance (§7).
 
 ## 13. Questions ouvertes
-1. Affectations : héritage du projet avec surcharge par phase (proposé), ou tableau complet redéfini pour chaque phase ?
-2. Catalogue Modèles : section transversale de la barre latérale (proposé), ou sous « Reprise · réglages de ce Mac » ?
-3. Gabarits déclaratifs en v1 (proposé), ou déjà partiellement exécutés par la boucle O2 de #268 ?
+1. Catalogue Modèles : section transversale de la barre latérale (proposé), ou sous « Reprise · réglages de ce Mac » ?
+2. Gabarits déclaratifs en v1 (proposé), ou déjà partiellement exécutés par la boucle O2 de #268 ?
