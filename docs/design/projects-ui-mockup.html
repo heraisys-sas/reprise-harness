@@ -248,16 +248,16 @@ const ROUTES = {
 };
 // Personas (Q2) : harness + modèle préféré + spécialité + chaîne de routes. Catalogue transversal.
 const PERSONAS = {
-  "chercheur":{name:"Chercheur", spec:"veille, étude d'opportunité : s'inspirer / intégrer / améliorer", routes:["chatgpt","asi1"]},
+  "chercheur":{name:"Chercheur", spec:"veille, étude d'opportunité : s'inspirer / intégrer / améliorer", routes:["chatgpt","asi1"], cls:"exigeant"},
   "documentaliste":{name:"Documentaliste", spec:"contrats, passation, CHANGELOG, fraîcheur des docs", routes:["claude-code","claude-desktop"]},
   "cartographe":{name:"ASI1-cartographe", spec:"cartographie de l'existant, preuves fichier:ligne", routes:["asi1"]},
   "architecte":{name:"Claude-architecte", spec:"spécifications et contrats", routes:["claude-desktop","chatgpt"]},
   "orch-asi1":{name:"ASI1-orchestrateur", spec:"planification, intégration", routes:["asi1","claude-desktop"]},
   "orch-claude":{name:"Claude-orchestrateur", spec:"planification en stabilisation", routes:["claude-code","asi1"]},
-  "masscode":{name:"Meta AI-mass-code", spec:"lots bornés", routes:["metaai","dsh-headless","autoclaw"]},
+  "masscode":{name:"Meta AI-mass-code", spec:"lots bornés", routes:["metaai","dsh-headless","autoclaw"], cls:"rapide"},
   "codex-impl":{name:"Codex-impl", spec:"code complexe, conflits", routes:["codex","claude-code"]},
   "runner":{name:"Runner reprise_verify", spec:"tests fixés par l'acceptance", routes:["runner"]},
-  "relecteur":{name:"ChatGPT-relecteur", spec:"revue indépendante (jamais une preuve)", routes:["chatgpt"]},
+  "relecteur":{name:"ChatGPT-relecteur", spec:"revue indépendante (jamais une preuve)", routes:["chatgpt"], cls:"exigeant"},
 };
 // Gabarit de cycle « Logiciel » (Q6 corrigée : pas d'étape ajoutée, opportunité dans Veille, documentation dans Traçabilité).
 const STEPS = [
@@ -500,10 +500,10 @@ function ask(text){
 /* ===== Catalogue Modèles ===== */
 function personasView(){
   return '<div class="head"><div><h1>Personas</h1><p class="sub">Rôles types réutilisables dans tous les projets : harness, modèle préféré, spécialité, consignes et chaîne de routes.</p></div><button class="btn" disabled>Nouveau persona…</button></div>'
-   + '<div class="card"><div class="tablewrap"><table aria-label="Personas"><thead><tr><th scope="col">Persona</th><th scope="col">Spécialité</th><th scope="col">Chaîne de routes (harness, modèle)</th><th scope="col">Utilisé par</th></tr></thead><tbody>'
+   + '<div class="card"><div class="tablewrap"><table aria-label="Personas"><thead><tr><th scope="col">Persona</th><th scope="col">Spécialité</th><th scope="col">Chaîne de routes (harness, modèle)</th><th scope="col">Caractéristiques (external_rankings)</th><th scope="col">Routage auto</th><th scope="col">Utilisé par</th></tr></thead><tbody>'
    + Object.entries(PERSONAS).map(([k,v]) => { const used = PROJECTS.filter(p => Object.values(p.assign.base.steps).includes(k) || p.assign.base.orch===k || Object.values(p.assign.phases).some(x=>x.orch===k || Object.values(x.steps).includes(k))).map(p=>p.id);
-      return '<tr><td><b>'+esc(v.name)+'</b></td><td class="hint">'+esc(v.spec)+'</td><td>'+v.routes.map((r,i)=>(i?' → ':'')+badge(ROUTES[r].state, r)+' <span class="mono hint">'+esc(ROUTES[r].model)+'</span>').join("<br>")+'</td><td class="hint">'+(used.join(", ")||"—")+'</td></tr>'; }).join("")
-   + '</tbody></table></div><p class="hint">Modifier un persona suit le même flux : proposition, avertissements, sha256, confirmation. Le rôle (droits #307) ne s\'attache pas au persona mais à l\'étape qu\'il tient.</p>'+wire("bad","non implémenté")+'</div>';
+      return '<tr><td><b>'+esc(v.name)+'</b></td><td class="hint">'+esc(v.spec)+'</td><td>'+v.routes.map((r,i)=>(i?' → ':'')+badge(ROUTES[r].state, r)+' <span class="mono hint">'+esc(ROUTES[r].model)+'</span>').join("<br>")+'</td><td class="hint">'+v.routes.map(()=>'prix · latence · TTFT · qualité : <i>lus par route_metrics()</i>').join("<br>")+'</td><td>'+(v.cls?'<span class="chip">route_choice : '+esc(v.cls)+'</span>':'<span class="hint">chaîne fixe</span>')+'</td><td class="hint">'+(used.join(", ")||"—")+'</td></tr>'; }).join("")
+   + '</tbody></table></div><p class="hint">Modifier un persona suit le même flux : proposition, avertissements, sha256, confirmation. Le rôle (droits #307) ne s\'attache pas au persona mais à l\'étape qu\'il tient. Les caractéristiques viennent du cache external_rankings (artificial-analysis, openrouter, lmarena) : une valeur absente ou en conflit s\'affiche « non mesuré », jamais estimée ; route_choice ne choisit qu\'entre routes admissibles, jamais une route payée à l\'usage (D02, #310). Priorité aux mesures locales et routage thématique : non implémentés.</p>'+wire("bad","non implémenté")+'</div>';
 }
 function templatesView(kind){
   const phases = kind==="phases";

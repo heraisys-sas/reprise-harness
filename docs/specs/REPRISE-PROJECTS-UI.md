@@ -30,6 +30,7 @@ Pour cela, il dispose de gabarits réutilisables (phases de vie, étapes de cycl
 | Q5 | Kanban par labels `etape:<id>` (colonnes) et `phase:<id>` (filtre). Un déplacement crée une proposition, appliquée via `reprise_gh` (#270, audité). Les écarts avec les signaux observés sont des avertissements. | (décision opérateur 10/12, #411 [Q5](https://github.com/heraisys-sas/reprise-harness/issues/411#issuecomment-7603014508)) |
 | Q6 | **Documentaliste et étude d'opportunité sont des personas, pas des étapes.** L'étude d'opportunité est fusionnée dans « Veille », la documentation dans « Traçabilité ». Le cycle reste proche de WORKFLOW-REPRISE. Cette correction remplace l'option C retenue d'abord. | (décision opérateur 10/12, #411 [Q6 corrigée](https://github.com/heraisys-sas/reprise-harness/issues/411#issuecomment-7603392301)) |
 | Q7 | **Affectations par phase avec héritage** : le projet porte un tableau étape → persona par défaut ; chaque phase en hérite et ne surcharge que ce qui change. L'interface affiche « hérité du projet » ou « surcharge de la phase ». | (décision opérateur 11/12, #411 [Q7](https://github.com/heraisys-sas/reprise-harness/issues/411#issuecomment-7615994978)) |
+| Q8 | Le catalogue **Modèles** (personas, gabarits de phases, gabarits de cycle) est une section transversale de la barre latérale, distincte des réglages du Mac et des projets. Motif : les caractéristiques des modèles récupérées par `external_rankings.py` alimentent le routage automatique et se lisent au niveau du persona. | (décision opérateur 11/12, #411 [Q8](https://github.com/heraisys-sas/reprise-harness/issues/411#issuecomment-7616101968)) |
 
 ## 3. Modèle de données (vue conceptuelle)
 ```
@@ -45,6 +46,7 @@ Avertissement    { code, portée (projet/phase/étape/issue), message, inclus da
 ```
 - Les **droits viennent du rôle requis par l'étape**, pas du persona. Un persona qui tient Exécution et Revue cumule Worker et Relecteur, ce qui produit l'avertissement `sod_auteur_relecteur` (Q3). (choix d'agent, à valider)
 - **Affectations par phase avec héritage** : la phase hérite des affectations du projet et peut en surcharger certaines (par exemple, un autre orchestrateur en Stabilisation). (décision opérateur 11/12, #411 [Q7](https://github.com/heraisys-sas/reprise-harness/issues/411#issuecomment-7615994978))
+- **Caractéristiques et routage automatique au niveau du persona** : le catalogue affiche, pour chaque route de la chaîne d'un persona, les métriques de `route_metrics()` avec leur origine et le drapeau `conflict` ; un persona peut porter une classe de tâche (`rapide`, `exigeant`, `interactif`) passée à `route_choice()`, qui choisit seulement parmi les routes admissibles : jamais une route payée à l'usage, les routes gratuites ou incluses dans un abonnement restant éligibles (décision opérateur D02, #310). Une métrique absente s'affiche « non mesuré », jamais estimée. (choix d'agent, à valider) (#411 [Q8](https://github.com/heraisys-sas/reprise-harness/issues/411#issuecomment-7616101968))
 - **Gabarits déclaratifs en v1** : une checklist d'étapes et de personas, sans exécution automatique ; la boucle O2 de #268 viendra après. (choix d'agent, à valider) (question ouverte de #153).
 - **Stockage** : données privées de Reprise, à côté du registre de projets (`project_registry.py`). L'écriture passe par les API du module, jamais par SQLite directement. Les gabarits par défaut sont livrés comme données versionnées. (choix d'agent, à valider)
 
@@ -113,6 +115,7 @@ Le contrat #118 s'applique : État → 1 à 3 actions → « Avancé ▸ ». Les
 | Liste des projets | `project_registry.py` | partiel : pas de réassociation |
 | Gabarits, personas, affectations | — | non implémenté |
 | Droits par rôle, génération des politiques | #307 | non implémenté |
+| Caractéristiques des modèles (prix/Mtok, latence, TTFT, quality_index) et choix automatique entre routes admissibles | `external_rankings.py` (`route_metrics`, `route_choice(task_class)`), `openrouter_adapter.py` (#310, #300) | présent ; priorité au journal local et routage thématique non implémentés |
 | Chaînes de routes, admissibilité | `backend_registry.py`, `expert_router.py`, `routing_events.py`, `route_confidence.py` | présent, sans édition UI |
 | Kanban | labels `agent:*`/`work:*`, `gh issue develop`, `reprise_gh` (#270) | lecture possible ; labels `etape:*`/`phase:*` absents |
 | Règles d'aiguillage | `request_rules.py` (v1) | présent |
@@ -171,5 +174,4 @@ Le contrat #118 s'applique : État → 1 à 3 actions → « Avancé ▸ ». Les
 6. Chaque élément porte un état dans la table de correspondance (§7).
 
 ## 13. Questions ouvertes
-1. Catalogue Modèles : section transversale de la barre latérale (proposé), ou sous « Reprise · réglages de ce Mac » ?
-2. Gabarits déclaratifs en v1 (proposé), ou déjà partiellement exécutés par la boucle O2 de #268 ?
+1. Gabarits déclaratifs en v1 (proposé), ou déjà partiellement exécutés par la boucle O2 de #268 ?
