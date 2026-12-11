@@ -88,5 +88,44 @@ class SendTests(unittest.TestCase):
         self.assertIn('#441', out['message'])
 
 
+class DelegateSenderTests(unittest.TestCase):
+    def setUp(self):
+        self.calls = []
+        self.fresh = pilotage.itinerary(SHOW, PERSONAS, 'Corrige le test', 'execution')
+
+    def fake(self, answer):
+        def call(root, grant, args):
+            self.calls.append((root, grant, args))
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        return call
+
+    def test_route_becomes_one_operator_call_with_stable_key(self):
+        sender = pilotage.delegate_sender('/root', {'state': '/s'}, self.fake(
+            {'status': 'admitted', 'available': True, 'requested_by': {'harness': 'operator', 'harness_source': 'cli'}}))
+        out = pilotage.send(self.fresh, self.fresh['sha256'], 'Corrige le test', sender)
+        self.assertEqual((out['status'], out['backend'], out['calls']), ('sent', 'dsh', 1))
+        (root, _, args), = self.calls
+        self.assertEqual(args['dsh_route'], {'provider': 'asi-cloud', 'model': 'asi1'})
+        self.assertEqual(args['request_key'], 'pilotage-' + self.fresh['sha256'][:16])
+        self.assertEqual(out['receipt']['request_key'], args['request_key'])
+        self.assertEqual(args['question'], 'Corrige le test')
+
+    def test_backend_refusal_is_named_without_retry(self):
+        sender = pilotage.delegate_sender('/root', {}, self.fake(
+            {'status': 'engine_unavailable', 'reason_code': None, 'reason': 'dsh non configuré'}))
+        out = pilotage.send(self.fresh, self.fresh['sha256'], 'Corrige le test', sender)
+        self.assertEqual((out['status'], out['code'], out['retried'], len(self.calls)),
+                         ('refused', 'engine_unavailable', False, 1))
+        self.assertEqual(out['message'], 'dsh non configuré')
+
+    def test_operator_refusal_is_returned(self):
+        import operator_delegate
+        sender = pilotage.delegate_sender('/root', {}, self.fake(operator_delegate.Refused('requete_invalide', 'non')))
+        out = pilotage.send(self.fresh, self.fresh['sha256'], 'Corrige le test', sender)
+        self.assertEqual(out['code'], 'requete_invalide')
+
+
 if __name__ == '__main__':
     unittest.main()

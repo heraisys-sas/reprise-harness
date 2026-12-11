@@ -6,8 +6,9 @@ l'itinéraire (le texte n'y figure que par son empreinte). send() recalcule la
 proposition, refuse une empreinte périmée sans appel, puis appelle l'expéditeur
 exactement une fois ; un refus est rendu nommé, sans nouvelle tentative ni
 bascule de backend (D02, #310). La portée est choisie par l'hôte, jamais par
-le modèle. Aucune voie opérateur de reprise_delegate n'existe encore (#441) :
-l'expéditeur par défaut refuse donc en le nommant.
+le modèle. L'envoi réel passe par la voie opérateur de reprise_delegate (#441,
+operator_delegate : même Bridge, identité operator/cli) ; sans profil Harness
+choisi, l'expéditeur refuse en le nommant.
 """
 import hashlib
 import json
@@ -94,3 +95,40 @@ def send(fresh, sha256, text, sender):
 
 def unavailable_sender(proposal, text):
     return dict(UNAVAILABLE)
+
+
+# Statuts d'un reçu reprise_delegate qui valent « envoyé » (réponse prête, admise ou en cours) ;
+# tout autre statut est rendu comme refus nommé, sans nouvel essai.
+SENT_STATUSES = ('finished', 'admitted', 'running', 'needs_review')
+SEND_WAIT_SECONDS = 600  # attente client seulement : le tour natif continue au-delà (#441)
+
+
+def request_key(proposal):
+    import operator_delegate
+    return operator_delegate.request_key_for(_digest(proposal))
+
+
+def delegate_sender(project_root, grant, delegate=None):
+    """Expéditeur réel (#441) : un appel operator_delegate.delegate, clé stable par proposition."""
+    import operator_delegate as od
+    call = delegate or od.delegate
+
+    def sender(proposal, text):
+        route = proposal.get('route') or {}
+        backend = route.get('harness')
+        try:
+            args = od.route_args(route, text, request_key(proposal))
+            args['wait_seconds'] = SEND_WAIT_SECONDS
+            result = call(project_root, grant, args)
+        except od.Refused as refused:
+            return {'status': 'refused', 'code': refused.code, 'message': refused.message, 'backend': backend}
+        backend = result.get('backend') or backend
+        state = result.get('status')
+        if state in SENT_STATUSES:
+            return {'status': 'ok', 'backend': backend,
+                    'receipt': {'request_key': args['request_key'], 'state': state,
+                                'available': result.get('available'), 'total_length': result.get('total_length'),
+                                'requested_by': result.get('requested_by')}}
+        return {'status': 'refused', 'backend': backend, 'code': result.get('reason_code') or state or 'refus_backend',
+                'message': result.get('reason') or result.get('message') or f'Statut du backend : {state}'}
+    return sender

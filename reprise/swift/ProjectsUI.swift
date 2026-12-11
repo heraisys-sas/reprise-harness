@@ -181,7 +181,7 @@ struct ProjectSheet: View {
             .labelsHidden()
             switch tab {
             case "kanban": KanbanView(projectID: id)
-            case "pilotage": PilotageCard(projectID: id)
+            case "pilotage": PilotageCard(projectID: id, projectRoot: project["root_path"] as? String ?? "")
             case "ci": CIView(project: project)
             case "summary": ProjectSummary(project: project)
             default: PhasesView(projectID: id)
@@ -505,6 +505,11 @@ struct KanbanView: View {
 /// Règles → itinéraire → confirmation unique → envoi. La portée est choisie ici (l'hôte), jamais par un modèle.
 struct PilotageCard: View {
     var projectID: String
+    var projectRoot: String
+    @State private var profiles: Loaded<[[String: Any]]> = .idle
+    @State private var profile = ""
+    @State private var answer: Loaded<String> = .idle
+    @State private var refreshing = false
     @State private var text = ""
     @State private var step = ""
     @State private var scope = "projet"
@@ -546,6 +551,7 @@ struct PilotageCard: View {
             }
             .onChange(of: step) { _, _ in invalidate() }
             .onChange(of: scope) { _, _ in invalidate() }
+            profileRow
             Button("Proposer un itinéraire", action: propose)
                 .keyboardShortcut(.return, modifiers: .command)
                 .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -556,12 +562,12 @@ struct PilotageCard: View {
             case .ready(let result): itinerary(result)
             }
         }
-        .task { await loadSteps() }
+        .task { await loadSteps(); await loadProfiles() }
         .confirmationDialog("Envoyer cette demande ?", isPresented: $confirming) {
             Button("Envoyer une fois", action: send)
             Button("Annuler", role: .cancel) {}
         } message: {
-            Text("La demande part une seule fois sur la route indiquée. Un refus sera affiché sans nouvel essai.")
+            Text("La demande part une seule fois sur la route indiquée, au nom de l'opérateur (profil « \(profile) »). Un refus sera affiché sans nouvel essai.")
         }
     }
 
@@ -596,10 +602,15 @@ struct PilotageCard: View {
                     Label(blocked["message"] as? String ?? "Envoi impossible.", systemImage: "hand.raised").foregroundStyle(.orange)
                 } else if let outcome {
                     outcomeView(outcome)
+                } else if sending {
+                    InlineStatus(busy: true, message: "Envoi en cours. Le backend peut répondre en quelques secondes ou en plusieurs minutes ; la demande continue même si vous quittez cette page (renvoyer la même demande retrouve la même requête).")
                 } else {
-                    Button(sending ? "Envoi…" : "Confirmer et envoyer…") { confirming = true }
+                    Button("Confirmer et envoyer…") { confirming = true }
                         .buttonStyle(.borderedProminent)
-                        .disabled(sending)
+                        .disabled(profile.isEmpty)
+                    if profile.isEmpty {
+                        Text("Choisissez d'abord le profil Harness qui autorise l'envoi (ci-dessus).").font(.caption).foregroundStyle(.secondary)
+                    }
                 }
             }
         }
@@ -607,9 +618,37 @@ struct PilotageCard: View {
 
     @ViewBuilder private func outcomeView(_ outcome: [String: Any]) -> some View {
         if outcome["status"] as? String == "sent" {
-            VStack(alignment: .leading, spacing: 4) {
-                StatusBadge(label: "envoyée", tone: .ok, context: "Demande")
-                Text("Backend qui a répondu : " + (outcome["backend"] as? String ?? "non indiqué")).font(.callout)
+            let receipt = outcome["receipt"] as? [String: Any] ?? [:]
+            let state = receipt["state"] as? String ?? ""
+            let key = receipt["request_key"] as? String ?? ""
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    StatusBadge(label: Self.stateLabel(state), tone: state == "finished" ? .ok : .attention, context: "Demande")
+                    Text("Backend : " + (outcome["backend"] as? String ?? "non indiqué")).font(.callout)
+                }
+                Text(Self.stateHelp(state)).font(.caption).foregroundStyle(.secondary)
+                HStack(spacing: 4) {
+                    Term(text: "Clé de requête", explanation: "Identifiant durable de cette demande dans Reprise. Il permet de relire la réponse plus tard, ici ou depuis un harness (reprise_requests).")
+                    Text(key).font(.caption.monospaced()).textSelection(.enabled)
+                }
+                HStack(spacing: 10) {
+                    Button("Lire la réponse") { readAnswer(key) }
+                        .disabled(key.isEmpty)
+                    Button(refreshing ? "Actualisation…" : "Actualiser l'état") { refresh(key) }
+                        .disabled(key.isEmpty || refreshing)
+                }
+                switch answer {
+                case .idle: EmptyView()
+                case .loading: InlineStatus(busy: true, message: "Lecture de la réponse enregistrée…")
+                case .failed(let message): FailureNote(message: message)
+                case .ready(let body):
+                    ScrollView {
+                        Text(body).font(.callout).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: 320)
+                    .padding(8)
+                    .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: Layout.insetRadius))
+                }
             }
         } else {
             VStack(alignment: .leading, spacing: 4) {
@@ -625,9 +664,115 @@ struct PilotageCard: View {
         [route["harness"], route["provider"], route["model"]].compactMap { $0 as? String }.joined(separator: " / ")
     }
 
+    static func stateLabel(_ state: String) -> String {
+        switch state {
+        case "finished": return "réponse prête"
+        case "admitted": return "admise, réponse à venir"
+        case "running": return "en cours"
+        case "needs_review": return "à relire"
+        default: return state.isEmpty ? "envoyée" : state
+        }
+    }
+
+    static func stateHelp(_ state: String) -> String {
+        switch state {
+        case "finished": return "Le backend a terminé : cliquez « Lire la réponse »."
+        case "admitted": return "Le backend a accepté la demande et répondra plus tard (applications de bureau) : actualisez l'état dans un moment."
+        case "running": return "Le temps d'attente est écoulé mais le backend travaille encore : actualisez l'état plus tard, rien n'est renvoyé automatiquement."
+        case "needs_review": return "Des fichiers ont changé pendant la délégation : relisez la réponse avant de vous en servir."
+        default: return "État transmis par le backend."
+        }
+    }
+
+    @ViewBuilder private var profileRow: some View {
+        switch profiles {
+        case .idle, .loading:
+            InlineStatus(busy: true, message: "Recherche des intégrations Reprise installées…")
+        case .failed(let message):
+            FailureNote(message: message)
+        case .ready(let rows) where rows.isEmpty:
+            Label("Aucune intégration Reprise n'est installée dans un profil Harness : l'envoi est impossible. Installez-la depuis « Intégrations » (Reprise · ce Mac).",
+                  systemImage: "exclamationmark.triangle").foregroundStyle(.orange).font(.callout)
+        case .ready(let rows):
+            HStack(spacing: 6) {
+                Picker("Profil Harness", selection: $profile) {
+                    if rows.count > 1 { Text("Choisir…").tag("") }
+                    ForEach(rows.indices, id: \.self) { index in
+                        let name = rows[index]["profile"] as? String ?? ""
+                        Text(name).tag(name)
+                    }
+                }
+                .fixedSize()
+                Term(text: "pourquoi ?", explanation: "L'envoi utilise les autorisations de l'intégration Reprise installée dans ce profil Harness (backends permis, dossier d'état). Les créneaux sont partagés avec vos agents : si un agent délègue déjà, vous verrez « occupé ».")
+                Spacer()
+            }
+        }
+    }
+
     private func invalidate() {
         if case .ready = proposal { proposal = .idle }
         outcome = nil
+        answer = .idle
+    }
+
+    private func loadProfiles() async {
+        profiles = .loading
+        let result = await RepriseCLI.run(["delegate-profiles"])
+        guard result["status"] as? String == "ok", let rows = result["profiles"] as? [[String: Any]] else {
+            profiles = .failed(failure(result)); return
+        }
+        profiles = .ready(rows)
+        if rows.count == 1, let only = rows.first?["profile"] as? String { profile = only }
+    }
+
+    private var receiptArguments: [String] {
+        ["--profile", profile, "--project-root", projectRoot]
+    }
+
+    private func refresh(_ key: String) {
+        refreshing = true
+        Task {
+            let result = await RepriseCLI.run(["delegate-receipt"] + receiptArguments + ["--request-key", key])
+            refreshing = false
+            guard var current = outcome, var receipt = current["receipt"] as? [String: Any] else { return }
+            if let state = result["status"] as? String, result["code"] == nil {
+                receipt["state"] = state
+                current["receipt"] = receipt
+                outcome = current
+            } else {
+                answer = .failed(failure(result))
+            }
+        }
+    }
+
+    private func readAnswer(_ key: String) {
+        answer = .loading
+        Task {
+            var collected = ""
+            var offset = 0
+            for _ in 0..<10 {
+                let page = await RepriseCLI.run(["delegate-receipt"] + receiptArguments + ["--request-key", key, "--view", "page", "--offset", String(offset)])
+                guard let text = page["text"] as? String else {
+                    answer = collected.isEmpty ? .failed(page["code"] != nil ? failure(page) : "Aucune réponse enregistrée pour l'instant : actualisez l'état plus tard.") : .ready(collected)
+                    return
+                }
+                collected += text
+                guard page["has_more"] as? Bool == true, let next = page["next_offset"] as? Int else { break }
+                offset = next
+            }
+            answer = .ready(Self.readable(collected))
+        }
+    }
+
+    /// Le reçu est un JSON ; on montre la réponse du backend quand elle est lisible, sinon le reçu brut.
+    static func readable(_ raw: String) -> String {
+        guard let data = raw.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return raw }
+        for key in ["response", "result", "answer", "text"] {
+            if let text = object[key] as? String, !text.isEmpty { return text }
+            if let nested = object[key] as? [String: Any], let text = (nested["response"] ?? nested["text"]) as? String { return text }
+        }
+        return raw
     }
 
     private var arguments: [String] {
@@ -656,7 +801,7 @@ struct PilotageCard: View {
         guard case .ready(let result) = proposal, let sha = result["sha256"] as? String else { return }
         sending = true
         Task {
-            let reply = await RepriseCLI.run(["pilotage-send"] + arguments + ["--sha256", sha], timeout: 300, input: ["text": text])
+            let reply = await RepriseCLI.run(["pilotage-send"] + arguments + ["--sha256", sha, "--profile", profile], timeout: 720, input: ["text": text])
             sending = false
             outcome = reply["send"] as? [String: Any] ?? ["status": "refused", "code": "reponse_illisible", "message": failure(reply)]
         }

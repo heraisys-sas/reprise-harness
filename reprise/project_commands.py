@@ -68,6 +68,27 @@ def kanban_move(registry, project_id, number, field, target, sha256=None, actor=
     return {'repo': repo, 'applied': True, **done}
 
 
+def _pilotage_sender(registry, args):
+    """Expéditeur de pilotage-send : voie opérateur #441 si un profil est donné, sinon refus nommé."""
+    import operator_delegate
+    import pilotage
+    if not args.profile:
+        return lambda proposal, text: {'status': 'refused', 'code': 'profil_requis', 'backend': None,
+                                       'message': "Choisissez le profil Harness dont l'intégration autorise l'envoi."}
+    project = next((p for p in registry.list() if p.get('id') == args.project_id), None)
+    root = (project or {}).get('root_path')
+    try:
+        grant = operator_delegate.grants(operator_delegate.load_manifest(args.home, args.profile))
+    except operator_delegate.Refused as refused:
+        payload = refused.payload()
+        return lambda proposal, text: {'status': 'refused', 'code': payload['code'], 'message': payload['message'],
+                                       'backend': None}
+    if not root or not Path(root).is_dir():
+        return lambda proposal, text: {'status': 'refused', 'code': 'projet_absent', 'backend': None,
+                                       'message': 'Dossier du projet introuvable : ' + str(root)}
+    return pilotage.delegate_sender(root, grant)
+
+
 def main(root, argv):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
@@ -115,6 +136,8 @@ def main(root, argv):
         sub.add_argument('--scope', default='projet')
         if name == 'pilotage-send':
             sub.add_argument('--sha256', required=True)
+            sub.add_argument('--profile', help='profil Harness dont l\'intégration fournit les autorisations (#441)')
+            sub.add_argument('--home', default=os.environ.get('DSH_HOME') or str(Path.home() / '.dsh'))
     routes = commands.add_parser('persona-routes', help='caractéristiques des routes et routage automatique (#417)')
     routes.add_argument('--persona', required=True)
     listing = commands.add_parser('catalog-list', help='personas et gabarits du catalogue Modèles')
@@ -162,7 +185,8 @@ def main(root, argv):
                 if args.command == 'pilotage-propose':
                     result = {'status': 'ok', **fresh}
                 else:
-                    result = {'status': 'ok', 'send': pilotage.send(fresh, args.sha256, text, pilotage.unavailable_sender)}
+                    result = {'status': 'ok', 'send': pilotage.send(fresh, args.sha256, text,
+                                                                    _pilotage_sender(registry, args))}
             elif args.command == 'persona-routes':
                 import persona_routing
                 personas = project_workflow.catalog(registry, 'persona')
