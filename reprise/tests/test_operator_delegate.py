@@ -204,6 +204,60 @@ class FollowupTests(unittest.TestCase):
         self.assertIn("'delegate-followup'", script)
 
 
+class BackendsTests(unittest.TestCase):
+    """#468 : routes et facturation déclarée pour le chat."""
+
+    def setUp(self):
+        FakeBridge.instances = []
+        self.tmp = tempfile.TemporaryDirectory()
+        self.grant = od.grants(dict(MANIFEST, state=self.tmp.name))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_reads_backends_once_with_operator_identity(self):
+        class Listing(FakeBridge):
+            def call(self, name, args):
+                super().call(name, args)
+                return {'status': 'finished', 'backends': [{'id': 'codex', 'billing': 'ChatGPT quota'},
+                                                           {'id': 'dsh'}, {'id': 'inconnu'}, 'bruit']}
+        result = od.backends('/root', self.grant, factory=Listing)
+        bridge, = FakeBridge.instances
+        self.assertEqual(bridge.calls, [('reprise_backends', {}, 'operator', 'cli')])
+        self.assertTrue(bridge.closed)
+        rows = {row['id']: row for row in result['backends'] if isinstance(row, dict)}
+        import backend_registry
+        self.assertEqual(rows['codex']['billing_class'], backend_registry.billing('codex'))
+        self.assertEqual(rows['codex']['billing'], 'ChatGPT quota')  # texte d'origine conservé
+        self.assertEqual(rows['inconnu']['billing_class'], 'unknown')
+        self.assertFalse(rows['inconnu']['auto_eligible'])
+        self.assertIn('route_billing', rows['dsh'])
+        self.assertIn('bruit', result['backends'])
+        self.assertEqual(result['billing_classes'], ['free', 'included', 'paid', 'unknown'])
+
+    def test_paid_is_never_auto_eligible(self):
+        import backend_registry
+        for name in backend_registry.BACKENDS:
+            row = od.annotate_backends({'backends': [{'id': name}]})['backends'][0]
+            if row['billing_class'] == 'paid' and not backend_registry.routed(name):
+                self.assertFalse(row['auto_eligible'], name)
+            if row.get('auto_route'):
+                self.assertIn(backend_registry.route_billing_of(name, row['auto_route']), ('free', 'included'))
+
+    def test_refusal_passes_through(self):
+        self.assertEqual(od.annotate_backends({'status': 'refused'}), {'status': 'refused'})
+
+    def test_cli_and_dispatcher(self):
+        with tempfile.TemporaryDirectory() as root, \
+                mock.patch.object(od, 'load_manifest', return_value=dict(MANIFEST, state=self.tmp.name)), \
+                mock.patch.object(od, 'backends', return_value={'status': 'finished', 'backends': []}), \
+                mock.patch('sys.stdout', new=io.StringIO()) as out:
+            code = od.main(['delegate-backends', '--profile', 'desktop', '--project-root', root])
+        self.assertEqual((code, json.loads(out.getvalue())['status']), (0, 'finished'))
+        script = (Path(__file__).resolve().parents[1] / 'reprise').read_text(encoding='utf-8')
+        self.assertIn("'delegate-backends'", script)
+
+
 class CliTests(unittest.TestCase):
     def test_missing_profile_dir_refused_as_json(self):
         with tempfile.TemporaryDirectory() as home, mock.patch('sys.stdout', new=io.StringIO()) as out:
