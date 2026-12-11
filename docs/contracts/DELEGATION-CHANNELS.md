@@ -66,6 +66,7 @@ L'opérateur délègue depuis l'app (carte Pilotage) ou la CLI avec le **même**
 - **Commandes.**
   - `reprise delegate --profile <profil Harness> --project-root <racine>` lit la requête JSON sur stdin ; le mode par défaut est `receipt`.
   - `reprise delegate-receipt … --request-key K [--view page --offset N]` relit le reçu ou la réponse.
+  - `reprise delegate-followup --profile <profil> --project-root <racine>` poursuit un fil existant (`reprise_followup`) : JSON sur stdin avec `question`, `thread_id`, `backend`, `request_key`. Le mode reste celui du fil : `mode` et `paths` sont refusés avant tout appel ; aucun nouvel essai (choix d'agent, à valider, #467).
   - `reprise delegate-profiles` liste les profils qui portent une intégration.
 - **Identité.** `harness=operator`, `harness_source=cli`. Le journal `<state>/operator-delegations.jsonl` (0600) ne contient que l'empreinte de la question (décision opérateur 11/12, #441).
 - **Autorisations.** Elles viennent uniquement du `managed.json` du profil choisi : programmes dsh, claude et autoclaw, socket Quick Apply, état ChatGPT. Aucun profil n'est deviné (choix d'agent, à valider).

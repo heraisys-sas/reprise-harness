@@ -137,6 +137,73 @@ class DelegateTests(unittest.TestCase):
             od.receipt('/root', self.grant, 'pilotage-1', factory=FakeBridge, view='full')
 
 
+class FollowupTests(unittest.TestCase):
+    """#467 : suite d'un fil par la voie opérateur."""
+
+    def setUp(self):
+        FakeBridge.instances = []
+        self.tmp = tempfile.TemporaryDirectory()
+        self.grant = od.grants(dict(MANIFEST, state=self.tmp.name))
+        self.request = {'question': 'Et ensuite ?', 'thread_id': 't-1', 'backend': 'codex', 'request_key': 'chat-1-2'}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_one_followup_call_with_operator_identity(self):
+        result = od.followup('/root', self.grant, self.request, factory=FakeBridge, now=lambda: 7.0)
+        bridge, = FakeBridge.instances
+        self.assertIn('reprise_followup', bridge.kwargs['allowed_tools'])
+        self.assertEqual(len(bridge.calls), 1)
+        name, args, harness, source = bridge.calls[0]
+        self.assertEqual((name, harness, source), ('reprise_followup', 'operator', 'cli'))
+        self.assertEqual(args['thread_id'], 't-1')
+        self.assertEqual(args['return_mode'], 'receipt')
+        self.assertTrue(bridge.closed)
+        self.assertEqual(result['requested_by'], {'harness': 'operator', 'harness_source': 'cli'})
+        audit = [json.loads(line) for line in (Path(self.tmp.name) / od.AUDIT_NAME).read_text().splitlines()]
+        self.assertEqual((audit[0]['tool'], audit[0]['thread_id']), ('reprise_followup', 't-1'))
+        self.assertNotIn('Et ensuite', json.dumps(audit))  # empreinte seulement
+
+    def test_thread_and_backend_required_before_any_call(self):
+        for missing in ('thread_id', 'backend', 'question', 'request_key'):
+            request = {k: v for k, v in self.request.items() if k != missing}
+            with self.assertRaises(od.Refused) as ctx:
+                od.followup('/root', self.grant, request, factory=FakeBridge)
+            self.assertEqual(ctx.exception.code, 'requete_invalide')
+        self.assertEqual(FakeBridge.instances, [])
+
+    def test_mode_and_paths_refused(self):
+        # Le mode est hérité du fil ; aucune écriture de projet ni chemin sur cette voie.
+        for extra in ({'mode': 'implementation'}, {'mode': 'expertise'}, {'paths': ['a']}, {'issue': 3}):
+            with self.assertRaises(od.Refused):
+                od.followup('/root', self.grant, dict(self.request, **extra), factory=FakeBridge)
+        self.assertEqual(FakeBridge.instances, [])
+
+    def test_refusal_returned_without_retry(self):
+        class Refusing(FakeBridge):
+            def call(self, name, args):
+                super().call(name, args)
+                return {'status': 'refused', 'reason_code': 'thread_not_owned'}
+        result = od.followup('/root', self.grant, self.request, factory=Refusing)
+        self.assertEqual(result['status'], 'refused')
+        self.assertEqual(len(FakeBridge.instances[0].calls), 1)
+
+    def test_cli_reads_followup_from_stdin(self):
+        with tempfile.TemporaryDirectory() as root, \
+                mock.patch.object(od, 'load_manifest', return_value=dict(MANIFEST, state=self.tmp.name)), \
+                mock.patch.object(od, 'followup', return_value={'status': 'admitted'}) as call, \
+                mock.patch('sys.stdin', new=io.StringIO(json.dumps(self.request))), \
+                mock.patch('sys.stdout', new=io.StringIO()) as out:
+            code = od.main(['delegate-followup', '--profile', 'desktop', '--project-root', root])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out.getvalue())['status'], 'admitted')
+        self.assertEqual(call.call_args.args[2], self.request)
+
+    def test_cli_dispatcher_routes_followup(self):
+        script = (Path(__file__).resolve().parents[1] / 'reprise').read_text(encoding='utf-8')
+        self.assertIn("'delegate-followup'", script)
+
+
 class CliTests(unittest.TestCase):
     def test_missing_profile_dir_refused_as_json(self):
         with tempfile.TemporaryDirectory() as home, mock.patch('sys.stdout', new=io.StringIO()) as out:

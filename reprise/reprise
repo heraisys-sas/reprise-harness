@@ -87,7 +87,7 @@ if len(sys.argv) > 1 and sys.argv[1] in ('doc-provenance', 'doc-provenance-decid
         provenance_state = None
     sys.exit(doc_provenance.main(Path(__file__).resolve().parent, provenance_state, sys.argv[1:]))
 
-if len(sys.argv) > 1 and sys.argv[1] in ('delegate', 'delegate-receipt', 'delegate-profiles'):
+if len(sys.argv) > 1 and sys.argv[1] in ('delegate', 'delegate-followup', 'delegate-receipt', 'delegate-profiles'):
     # #441 : voie opérateur de reprise_delegate (même Bridge, identité operator/cli).
     import operator_delegate
     sys.exit(operator_delegate.main(sys.argv[1:]))
