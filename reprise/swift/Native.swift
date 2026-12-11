@@ -156,7 +156,25 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     var claudeSessionsGeneration: UInt64 = 0
     @Published var snapshot: [String: Any] = [:]
     @Published var navigationNote = ""
-    @Published var page = "overview"
+    @Published var page = App.initialPage()
+    // #463 : pages navigables de l'extérieur (revue en captures, captures avant/après des PR).
+    // Doit rester aligné sur Dashboard.allSections (test_ui_pages).
+    static let navigablePages: Set<String> = ["overview", "sessions", "stops", "apple-pilot", "personas", "projects", "templates", "integrations"]
+    static let showPageNotification = Notification.Name("local.reprise.native.showPage")
+    static func initialPage() -> String {
+        let requested = ProcessInfo.processInfo.environment["REPRISE_PAGE"] ?? ""
+        guard navigablePages.contains(requested) else { return "overview" }
+        if requested == "apple-pilot" && !UserDefaults.standard.bool(forKey: StartupPreferences.experimentalPilotKey) { return "overview" }
+        return requested
+    }
+    // Navigation seule : un identifiant inconnu, ou le Pilote masqué, est ignoré.
+    @objc func showPageRequested(_ note: Notification) {
+        guard let requested = note.object as? String, App.navigablePages.contains(requested) else { return }
+        DispatchQueue.main.async {
+            if requested == "apple-pilot" && !self.experimentalPilot { return }
+            self.page = requested
+        }
+    }
     // #336 : tableau « À trancher » (audit de provenance des .md).
     @Published var provenance: [String: Any] = [:]
     @Published var provenanceBusy = false
@@ -274,6 +292,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
         if let identifier = Bundle.main.bundleIdentifier {
             for other in NSRunningApplication.runningApplications(withBundleIdentifier: identifier) where other.processIdentifier != ProcessInfo.processInfo.processIdentifier { other.terminate() }
         }
+        DistributedNotificationCenter.default().addObserver(self, selector: #selector(showPageRequested(_:)), name: App.showPageNotification, object: nil, suspensionBehavior: .deliverImmediately)
         let menu = NSMenu()
         let appMenu = NSMenu()
         // #314 L1 (D8) : ⇧⌘D dans l’app ; le raccourci global reste celui que l’utilisateur attribue dans Raccourcis.
