@@ -20,6 +20,7 @@ import claude_quota
 import engines
 import private_search
 import reprise_health
+import service_supervisor
 
 loader = importlib.machinery.SourceFileLoader('reprise', str(Path(__file__).parents[1] / 'reprise'))
 spec = importlib.util.spec_from_loader(loader.name, loader)
@@ -31,6 +32,12 @@ class SchedulerTests(unittest.TestCase):
         transport = patch('engines.select', return_value='codex-cli')
         transport.start()
         self.addCleanup(transport.stop)
+        # Le tick supervise les services réels (#338) : sans ce garde, chaque tick de test
+        # ouvrait Terminal (relais) et lançait un checkpoint-completions détaché sur le
+        # port 8778 de la machine (#423). Aucun service réel n'est démarré par ces tests.
+        services = patch.object(service_supervisor, 'SERVICES', ())
+        services.start()
+        self.addCleanup(services.stop)
 
     def test_due_once_and_failure_does_not_loop(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -287,6 +294,12 @@ class AutomaticSchedulerTests(unittest.TestCase):
         transport = patch('engines.select', return_value='codex-cli')
         transport.start()
         self.addCleanup(transport.stop)
+        # Le tick supervise les services réels (#338) : sans ce garde, chaque tick de test
+        # ouvrait Terminal (relais) et lançait un checkpoint-completions détaché sur le
+        # port 8778 de la machine (#423). Aucun service réel n'est démarré par ces tests.
+        services = patch.object(service_supervisor, 'SERVICES', ())
+        services.start()
+        self.addCleanup(services.stop)
         self.folder = tempfile.TemporaryDirectory()
         self.addCleanup(self.folder.cleanup)
         self.previous_state = module.STATE
