@@ -227,6 +227,31 @@ class CheckpointDegradedFallbackTest(unittest.TestCase):
         self.assertIn('repli non retenu', out)
         self.assertIn(llm_text, out)
 
+    def test_extract_instant_prefilter_facts_respects_budget_secrets_order_and_kinds(self):
+        secret = 'ghp_' + 'Z' * 36
+        events = [
+            ev(1, 'operator', 'Verifie le relais et les tests.'),
+            ev(2, 'assistant', f'Secret temporaire {secret} ignore puis passage au controle.'),
+            ev(3, 'assistant', 'Je regarde les dossiers secondaires sans rien noter.'),
+            ev(4, 'assistant', 'NE JAMAIS modifier SQLite directement dans le store.'),
+            ev(5, 'assistant', 'Blocage actif HTTP 429 sur reprise/relay_mod.py commit 1234abc.'),
+            ev(6, 'assistant', 'Décision opérateur: garder la garde fail-open.'),
+            ev(7, 'operator', 'Confirme le statut de 1234abc et reprise/relay_mod.py.'),
+        ]
+        budget = 210
+        kept = tf.extract_instant_prefilter_facts(events, budget_chars=budget)
+        self.assertGreaterEqual(len(kept), 1)
+        self.assertLessEqual(sum(len(f['text']) + 16 for f in kept), budget)
+        self.assertEqual([f['seq'] for f in kept], sorted(f['seq'] for f in kept))
+        joined = '\n'.join(f['text'] for f in kept)
+        self.assertNotIn(secret, joined)
+        self.assertTrue(any(f['kind'] == 'interdit' for f in kept))
+        self.assertEqual(tf.extract_instant_prefilter_facts(events, budget_chars=0), [])
+        with self.assertRaises(ValueError):
+            tf.extract_instant_prefilter_facts(events, budget_chars=True)
+        capped = tf.extract_instant_prefilter_facts(events, budget_chars=1000, max_facts=2)
+        self.assertLessEqual(len(capped), 2)
+
 
 if __name__ == '__main__':
     unittest.main()

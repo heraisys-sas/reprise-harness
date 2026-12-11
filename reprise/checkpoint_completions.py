@@ -254,7 +254,9 @@ def messages_to_events(messages):
 
 
 def build_checkpoint(messages, max_chars, facts_mode='none', turn_rank='none',
-                     fallback_facts=False, model_profile=None):
+                     fallback_facts=False, model_profile=None,
+                     prefilter='none', local_narrow=False,
+                     fact_ranker='spread', instant_prefilter=False):
     """Contenu de réponse : le checkpoint <reprise-checkpoint> pour ces messages wire.
 
     facts_mode (lot 4) : 'none' (défaut, aucune inférence) ou 'system'/'pcc'/'auto' —
@@ -263,7 +265,12 @@ def build_checkpoint(messages, max_chars, facts_mode='none', turn_rank='none',
     turn_rank (#385) : 'none' (défaut) ou 'system' — un Ranker par requête (cache partagé)
     classe les tours opérateur candidats quand le budget est dépassé ; compteurs en stderr.
     fallback_facts / model_profile (#407, opt-in) : repli déterministe tool/verbatim sans
-    éviction des faits LLM et budget adaptatif par modèle."""
+    éviction des faits LLM et budget adaptatif par modèle.
+    prefilter / local_narrow / fact_ranker / instant_prefilter (#405/#406/#452, opt-in) :
+    fact_ranker='density_quartiles' est réservé aux extractions non-PCC (PCC reste sur 'spread') ;
+    instant_prefilter=True produit sans appel LLM un bloc #406 sous budget quand aucun fait LLM n'est présent."""
+    if fact_ranker not in facts_module.SELECT_RANKERS:
+        raise ValueError('fact_ranker : %s' % (', '.join(facts_module.SELECT_RANKERS),))
     events = messages_to_events(messages)
     if model_profile is not None:
         budget_info = tool_facts_module.adaptive_budget(
@@ -278,8 +285,15 @@ def build_checkpoint(messages, max_chars, facts_mode='none', turn_rank='none',
     facts, note = [], None
     need_fallback = bool(fallback_facts and facts_mode == 'none')
     uncovered_seqs = None
+    extract_model = None
     if facts_mode != 'none':
-        report = facts_module.extract(events, model=facts_mode, budget_chars=None)   # tout, choisi plus bas
+        extract_kw = {}
+        if prefilter != 'none':
+            extract_kw['prefilter'] = prefilter
+        if local_narrow:
+            extract_kw['local_narrow'] = True
+        report = facts_module.extract(events, model=facts_mode, budget_chars=None, **extract_kw)   # tout, choisi plus bas
+        extract_model = report.get('model')
         if report['status'] == 'ok':
             facts = report['facts']
             note = ('%d fait(s) extrait(s), %d énoncé(s) écarté(s), %d appel(s) via %s'
@@ -333,17 +347,32 @@ def build_checkpoint(messages, max_chars, facts_mode='none', turn_rank='none',
     if turn_rank not in ('none', 'system'):
         raise ValueError('turn_rank : none ou system')
     ranker = turn_rank_module.Ranker() if turn_rank == 'system' else None
-    if facts or fb_facts:                       # budget des faits = place restante (décision opérateur 08/12, #335)
+    use_instant = bool(instant_prefilter and not facts)
+    if facts or fb_facts or use_instant:        # budget des faits = place restante (décision opérateur 08/12, #335)
         base = hc.build_detailed(events, source=PROVENANCE, max_chars=effective_max_chars,
                                  paste_max_chars=PASTE_MAX_CHARS, facts_note=note,
                                  turn_priority=ranker)['checkpoint']
         room = max(effective_max_chars - len(base), int(effective_max_chars * facts_share))
+        # Garde anti-régression PCC (#452) : PCC reste toujours sur 'spread'.
+        selected_ranker = 'spread' if extract_model == 'pcc' else fact_ranker
+        select_fn = (
+            facts_module.select if selected_ranker == 'spread'
+            else (lambda fs, budget_chars=room, max_facts=None:
+                  facts_module.select(fs, budget_chars=budget_chars, max_facts=max_facts,
+                                      ranker=selected_ranker, events=events))
+        )
+        if use_instant:
+            instant_fs = tool_facts_module.extract_instant_prefilter_facts(events, budget_chars=room)
+            if instant_fs:
+                facts = instant_fs
+                inst_note = '%d fait(s) pré-filtre #406 (sans LLM)' % len(instant_fs)
+                note = '%s ; %s' % (note, inst_note) if note else inst_note
         if fb_facts:
             kept = tool_facts_module.merge_with_non_eviction(
-                facts, fb_facts, budget_chars=room, select_fn=facts_module.select,
+                facts, fb_facts, budget_chars=room, select_fn=select_fn,
             )
         else:
-            kept = facts_module.select(facts, budget_chars=room)
+            kept = select_fn(facts, budget_chars=room)
         fallback_dropped = 0
         if fb_facts:
             llm_texts = {f['text'] for f in facts}

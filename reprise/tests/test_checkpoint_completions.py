@@ -509,5 +509,54 @@ class KeepaliveStreamTest(unittest.TestCase):
         self.assertTrue(any('"error"' in l for l in lines))
         self.assertEqual(lines[-1], 'data: [DONE]')
 
+
+class InstantPrefilterAndRankerOptInTest(unittest.TestCase):
+    """#452 : mode secours instantané #406 et garde PCC sur fact_ranker='density_quartiles'."""
+
+    def test_instant_prefilter_without_llm_calls(self):
+        msgs = [
+            {'role': 'user', 'content': 'Audite le module alpha et les erreurs.'},
+            {'role': 'assistant', 'content': (
+                'Je consulte quelques commentaires mineurs.\n'
+                'NE JAMAIS fusionner sans revue prealable sur dev.\n'
+                'FAILED sur reprise/alpha_mod.py commit abc1234 : HTTP 503.'
+            )},
+            {'role': 'user', 'content': 'Que donne abc1234 sur reprise/alpha_mod.py ?'},
+        ]
+        with mock.patch.object(cc.facts_module, 'extract', side_effect=AssertionError('aucun appel LLM')):
+            out = cc.build_checkpoint(msgs, 81000, facts_mode='none', instant_prefilter=True)
+        parsed = hc.parse(out)
+        self.assertGreaterEqual(len(parsed['assistant_facts']), 1)
+        joined = '\n'.join(parsed['assistant_facts'])
+        self.assertIn('abc1234', joined)
+        self.assertIn('pré-filtre #406 (sans LLM)', out)
+
+    def test_pcc_forces_spread_while_local_allows_density_quartiles(self):
+        msgs = [
+            {'role': 'user', 'content': 'Fais le bilan.'},
+            {'role': 'assistant', 'content': 'Un fait quelconque.'},
+        ]
+        seen_rankers = []
+
+        def spy_select(facts, budget_chars=cc.facts_module.FACTS_BUDGET_CHARS,
+                       max_facts=None, *, ranker='spread', events=None):
+            seen_rankers.append(ranker)
+            return list(facts)
+
+        with self.assertRaises(ValueError):
+            cc.build_checkpoint(msgs, 81000, fact_ranker='inconnu')
+
+        with mock.patch.object(cc.facts_module, 'select', side_effect=spy_select):
+            for mdl in ('system', 'pcc'):
+                report = {'facts': [{'seq': 2, 'kind': 'fait', 'text': 'Un fait quelconque.'}],
+                          'dropped': 0, 'calls': 1, 'model': mdl, 'failures': 0,
+                          'total_chunks': 1, 'processed_chunks': 1, 'skipped_chunks': 0,
+                          'unread_chunks': 0, 'prefiltered_chunks': 0, 'uncovered_seqs': [],
+                          'incomplete': False, 'skipped_details': [], 'status': 'ok', 'reason': None}
+                with mock.patch.object(cc.facts_module, 'extract', return_value=report):
+                    cc.build_checkpoint(msgs, 81000, facts_mode=mdl, fact_ranker='density_quartiles')
+        self.assertEqual(seen_rankers, ['density_quartiles', 'spread'])
+
+
 if __name__ == '__main__':
     unittest.main()
