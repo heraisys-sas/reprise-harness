@@ -288,7 +288,7 @@ class BundlePromptTests(unittest.TestCase):
             self.assertIn('inbox/tache-9/', prompts[0])
 
     def test_consignes_mention_bundle_folder(self):
-        self.assertEqual(mts.CONSIGNES_VERSION, '2')
+        self.assertEqual(mts.CONSIGNES_VERSION, '3')
         self.assertIn('inbox/<task_id>/', mts.CONSIGNES_ECHANGE)
         self.assertIn('MANIFEST.txt', mts.CONSIGNES_ECHANGE)
         self.assertIn('chemin:ligne', mts.CONSIGNES_ECHANGE)

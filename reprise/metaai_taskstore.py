@@ -45,17 +45,19 @@ def new_task_id() -> str:
 # toute évolution du protocole incrémente CONSIGNES_VERSION (test de
 # régression : présence + contenu dans test_metaai_taskstore.py et
 # test_metaai_consignes.py).
-CONSIGNES_VERSION = "2"
+CONSIGNES_VERSION = "3"
 CONSIGNES_ECHANGE = (
     "Protocole d'échange du pont Reprise <-> Meta AI (version " + CONSIGNES_VERSION + ") :\n"
     "1. Lis la tâche du fichier inbox/<task_id>.json du dossier partagé "
     "(le champ `question` porte la demande ; les autres champs sont du contexte).\n"
     "2. Calcule la réponse à la question posée.\n"
     "3. Écris un fichier outbox/<task_id>.txt dans le dossier partagé, contenant "
-    "exactement trois lignes clé/valeur (pas de JSON) :\n"
+    "les trois champs clé/valeur (pas de JSON ; Markdown multi-lignes et blocs "
+    "de code autorisés dans `reponse`, en plaçant `reponse:` en dernier) :\n"
     "   task_id: <le task_id exact de la tâche>\n"
-    "   reponse: <ta réponse>\n"
     "   confiance: <nombre entre 0 et 1>\n"
+    "   reponse:\n"
+    "   <ta réponse complète en Markdown multi-lignes>\n"
     "4. Si la tâche embarque des pièces (`pieces`) ou pointe un chemin du dossier "
     "partagé, base ton avis sur ce contenu borné avant de répondre ; si une pièce "
     "manque, dis-le dans `reponse` et baisse `confiance`.\n"
