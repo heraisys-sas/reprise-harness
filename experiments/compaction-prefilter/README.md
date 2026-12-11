@@ -65,7 +65,7 @@
 - Concurrence locale bornée par `_LOCAL_SLOTS = BoundedSemaphore(LOCAL_PARALLEL)` avec `LOCAL_PARALLEL = 2`, `LOCAL_CALL_TIMEOUT_S = 30`, `MAX_FAILURES = 3`.
 - Option `local_narrow=True` : découpe courte `LOCAL_SHORT_MORCEAU_CHARS = 800`, schéma 2 classes (`fait | incertain`, `LOCAL_NARROW_SCHEMA`).
 - Option `prefilter` : `'none'` (défaut production actuel), `'hybrid'` (`handoff_prefilter`) ou `'bm25_mmr'`.
-- Option `ranker` dans `select()` : `'spread'` (défaut conservé pour `model='pcc'`, choix d'agent, à valider) ou `'density_quartiles'` (tri intra-tranche `#406` en opt-in local `#452`) ; `extract_instant_prefilter_facts()` / `build_checkpoint(..., instant_prefilter=True)` fournit le mode secours instantané sans appel LLM sous budget exact en caractères (`len(text) + 16`) (`#452`).
+- Option `ranker` dans `select()` : `'spread'` (défaut conservé pour `model='pcc'`) (choix d'agent, à valider) ou `'density_quartiles'` (tri intra-tranche `#406` en opt-in local `#452`) ; `extract_instant_prefilter_facts()` / `build_checkpoint(..., instant_prefilter=True)` fournit le mode secours instantané sans appel LLM sous budget exact en caractères (`len(text) + 16`) (`#452`).
 - Comptabilité explicite des pertes : `total_chunks`, `processed_chunks`, `skipped_chunks`, `unread_chunks`, `prefiltered_chunks`, `uncovered_seqs`, `incomplete`, `skipped_details` (raisons normalisées et masquées).
 
 ---

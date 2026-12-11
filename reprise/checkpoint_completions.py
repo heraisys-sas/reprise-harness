@@ -271,6 +271,8 @@ def build_checkpoint(messages, max_chars, facts_mode='none', turn_rank='none',
     instant_prefilter=True produit sans appel LLM un bloc #406 sous budget quand aucun fait LLM n'est présent."""
     if fact_ranker not in facts_module.SELECT_RANKERS:
         raise ValueError('fact_ranker : %s' % (', '.join(facts_module.SELECT_RANKERS),))
+    if prefilter not in facts_module.PREFILTERS:
+        raise ValueError('prefilter : %s' % (', '.join(facts_module.PREFILTERS),))
     events = messages_to_events(messages)
     if model_profile is not None:
         budget_info = tool_facts_module.adaptive_budget(
@@ -338,23 +340,28 @@ def build_checkpoint(messages, max_chars, facts_mode='none', turn_rank='none',
             print(json.dumps({'assistant_facts': {'status': 'failed', 'reason': report['reason']}},
                              ensure_ascii=False), file=sys.stderr, flush=True)
 
+    use_instant = bool(instant_prefilter and not facts)
     fb_facts = []
     if need_fallback:
-        fb_facts = tool_facts_module.extract_fallback_facts(
-            events, uncovered_seqs=uncovered_seqs, existing_facts=facts,
-        )
+        if use_instant:
+            # Pré-filtre #406 gère déjà les phrases assistant : ne extraire que les faits tool
+            # pour éviter doublons (240 vs 500 car.), faux fallback_dropped et famine des tools.
+            fb_facts = tool_facts_module.extract_tool_facts(events)
+        else:
+            fb_facts = tool_facts_module.extract_fallback_facts(
+                events, uncovered_seqs=uncovered_seqs, existing_facts=facts,
+            )
 
     if turn_rank not in ('none', 'system'):
         raise ValueError('turn_rank : none ou system')
     ranker = turn_rank_module.Ranker() if turn_rank == 'system' else None
-    use_instant = bool(instant_prefilter and not facts)
     if facts or fb_facts or use_instant:        # budget des faits = place restante (décision opérateur 08/12, #335)
         base = hc.build_detailed(events, source=PROVENANCE, max_chars=effective_max_chars,
                                  paste_max_chars=PASTE_MAX_CHARS, facts_note=note,
                                  turn_priority=ranker)['checkpoint']
         room = max(effective_max_chars - len(base), int(effective_max_chars * facts_share))
         # Garde anti-régression PCC (#452) : PCC reste toujours sur 'spread'.
-        selected_ranker = 'spread' if extract_model == 'pcc' else fact_ranker
+        selected_ranker = 'spread' if (extract_model == 'pcc' or facts_mode == 'pcc') else fact_ranker
         select_fn = (
             facts_module.select if selected_ranker == 'spread'
             else (lambda fs, budget_chars=room, max_facts=None:
@@ -362,7 +369,18 @@ def build_checkpoint(messages, max_chars, facts_mode='none', turn_rank='none',
                                       ranker=selected_ranker, events=events))
         )
         if use_instant:
-            instant_fs = tool_facts_module.extract_instant_prefilter_facts(events, budget_chars=room)
+            instant_events = (
+                [ev for ev in events
+                 if ev.get('role') != 'assistant' or ev.get('seq') in set(uncovered_seqs)]
+                if uncovered_seqs else events
+            )
+            tool_reserve = (
+                min(sum(len(f['text']) + 16 for f in fb_facts), int(room * 0.25))
+                if fb_facts else 0
+            )
+            instant_fs = tool_facts_module.extract_instant_prefilter_facts(
+                instant_events, budget_chars=max(0, room - tool_reserve),
+            )
             if instant_fs:
                 facts = instant_fs
                 inst_note = '%d fait(s) pré-filtre #406 (sans LLM)' % len(instant_fs)

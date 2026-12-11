@@ -249,8 +249,25 @@ class CheckpointDegradedFallbackTest(unittest.TestCase):
         self.assertEqual(tf.extract_instant_prefilter_facts(events, budget_chars=0), [])
         with self.assertRaises(ValueError):
             tf.extract_instant_prefilter_facts(events, budget_chars=True)
+        with self.assertRaises(ValueError):
+            tf.extract_instant_prefilter_facts(events, budget_chars=0, max_facts=True)
         capped = tf.extract_instant_prefilter_facts(events, budget_chars=1000, max_facts=2)
         self.assertLessEqual(len(capped), 2)
+
+        # P1 #2 : troncature sur marqueur préfixé [REDACTED] + re-redact ne dépasse jamais budget_chars.
+        secret_ev = [ev(1, 'assistant', 'NE JAMAIS ignorer: ' + 'A' * 471 + ' token=super_secret_token_123456')]
+        clipped_kept = tf.extract_instant_prefilter_facts(secret_ev, budget_chars=516)
+        self.assertLessEqual(sum(len(f['text']) + 16 for f in clipped_kept), 516)
+
+        # P2 #1 : >= 12 phrases dans un même tour restent dans leur ordre exact (pas 10 avant 2).
+        many_sents = '\n'.join(
+            'NE JAMAIS casser la ligne numero %02d du protocole de test.' % i
+            for i in range(1, 13)
+        )
+        ordered = tf.extract_instant_prefilter_facts([ev(2, 'assistant', many_sents)], budget_chars=5000)
+        nums = [int(f['text'].split('numero ')[1][:2]) for f in ordered]
+        self.assertEqual(nums, sorted(nums))
+        self.assertGreaterEqual(len(nums), 10)
 
 
 if __name__ == '__main__':
