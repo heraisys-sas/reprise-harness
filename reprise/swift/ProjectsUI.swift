@@ -537,6 +537,7 @@ struct PilotageCard: View {
     @State private var profile = ""
     @State private var answer: Loaded<String> = .idle
     @State private var refreshing = false
+    @State private var attempt = 1
     @State private var text = ""
     @State private var step = ""
     @State private var scope = "projet"
@@ -682,7 +683,11 @@ struct PilotageCard: View {
                 StatusBadge(label: "refusée · " + (outcome["code"] as? String ?? ""), tone: .problem, context: "Demande")
                 Text(outcome["message"] as? String ?? "").font(.callout).textSelection(.enabled)
                 if let backend = outcome["backend"] as? String { Text("Backend : " + backend).font(.caption).foregroundStyle(.secondary) }
-                Text("Aucun nouvel essai n'a été fait.").font(.caption).foregroundStyle(.secondary)
+                Text("Aucun nouvel essai n'a été fait automatiquement.").font(.caption).foregroundStyle(.secondary)
+                if outcome["calls"] as? Int == 1 {
+                    Button("Renvoyer (tentative \(attempt + 1))…") { attempt += 1; self.outcome = nil; confirming = true }
+                        .help("Après avoir corrigé la cause (backend configuré, quota revenu), renvoie la même demande comme une nouvelle tentative. Rien ne part sans votre confirmation.")
+                }
             }
         }
     }
@@ -705,7 +710,7 @@ struct PilotageCard: View {
         switch state {
         case "finished": return "Le backend a terminé : cliquez « Lire la réponse »."
         case "admitted": return "Le backend a accepté la demande et répondra plus tard (applications de bureau) : actualisez l'état dans un moment."
-        case "running": return "Le temps d'attente est écoulé mais le backend travaille encore : actualisez l'état plus tard, rien n'est renvoyé automatiquement."
+        case "running": return "Codex travaille encore après 10 minutes d'attente ; le tour continue dans codexd. Actualisez l'état plus tard, rien n'est renvoyé automatiquement."
         case "needs_review": return "Des fichiers ont changé pendant la délégation : relisez la réponse avant de vous en servir."
         default: return "État transmis par le backend."
         }
@@ -740,6 +745,7 @@ struct PilotageCard: View {
         if case .ready = proposal { proposal = .idle }
         outcome = nil
         answer = .idle
+        attempt = 1
     }
 
     private func loadProfiles() async {
@@ -828,7 +834,7 @@ struct PilotageCard: View {
         guard case .ready(let result) = proposal, let sha = result["sha256"] as? String else { return }
         sending = true
         Task {
-            let reply = await RepriseCLI.run(["pilotage-send"] + arguments + ["--sha256", sha, "--profile", profile], timeout: 720, input: ["text": text])
+            let reply = await RepriseCLI.run(["pilotage-send"] + arguments + ["--sha256", sha, "--profile", profile, "--attempt", String(attempt)], timeout: 3600, input: ["text": text])
             sending = false
             outcome = reply["send"] as? [String: Any] ?? ["status": "refused", "code": "reponse_illisible", "message": failure(reply)]
         }
