@@ -262,6 +262,32 @@ class QuickApplyShutdownTests(unittest.TestCase):
         self.assertEqual(messages[0]['params'], {'token': self.token})
         self.assertNotIn(self.token, str(result))
 
+    def test_socket_state_and_server_running_respect_patched_default_socket(self):
+        import os
+        import socket
+        import threading
+
+        self.assertEqual(dm.socket_state(), 'stopped')
+        self.assertFalse(dm.server_running())
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        listener.bind(str(self.socket_path))
+        os.chmod(self.socket_path, 0o600)
+        listener.listen(4)
+
+        def accept_loop():
+            while True:
+                try:
+                    conn, _ = listener.accept()
+                    conn.close()
+                except OSError:
+                    break
+
+        thread = threading.Thread(target=accept_loop, daemon=True)
+        thread.start()
+        self.addCleanup(lambda: (listener.close(), thread.join(timeout=2)))
+        self.assertEqual(dm.socket_state(), 'running')
+        self.assertTrue(dm.server_running())
+
     def test_shutdown_rejected_by_daemon_never_reports_stopped(self):
         messages, errors, thread = self._serve_once({'ok': False, 'status': 'unauthenticated'})
         result = dm.daemon_stop(self.state)

@@ -58,9 +58,11 @@ def app_running():
     return app_state() == 'running'
 
 
-def socket_state(socket_path=DEFAULT_SOCKET):
+def socket_state(socket_path=None):
     """A successful connection proves liveness; only absence/refusal proves stopped."""
     import socket
+    if socket_path is None:
+        socket_path = DEFAULT_SOCKET
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     sock.settimeout(1)
     try:
@@ -72,7 +74,7 @@ def socket_state(socket_path=DEFAULT_SOCKET):
         sock.close()
 
 
-def server_running(socket_path=DEFAULT_SOCKET):
+def server_running(socket_path=None):
     return socket_state(socket_path) == 'running'
 
 
