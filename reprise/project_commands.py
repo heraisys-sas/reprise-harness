@@ -97,8 +97,6 @@ def main(root, argv):
         sub.add_argument('--body-file')
         if name.endswith('apply'):
             sub.add_argument('--sha256', required=True)
-    routes = commands.add_parser('persona-routes', help='caractéristiques des routes et routage automatique (#417)')
-    routes.add_argument('--persona', required=True)
     kanban = commands.add_parser('project-kanban', help='kanban des issues, lecture seule (#418)')
     kanban.add_argument('--project-id', required=True)
     kanban.add_argument('--phase')
@@ -109,6 +107,8 @@ def main(root, argv):
     move.add_argument('--field', choices=('etape', 'phase'), default='etape')
     move.add_argument('--to', required=True)
     move.add_argument('--sha256', help='confirme la proposition (sinon : proposition seule, aucune écriture)')
+    routes = commands.add_parser('persona-routes', help='caractéristiques des routes et routage automatique (#417)')
+    routes.add_argument('--persona', required=True)
     listing = commands.add_parser('catalog-list', help='personas et gabarits du catalogue Modèles')
     listing.add_argument('--kind', choices=project_workflow.KINDS, required=True)
     for name in ('catalog-propose', 'catalog-apply'):
@@ -139,6 +139,11 @@ def main(root, argv):
                 result = {'status': 'ok', 'proposal': project_workflow.propose_workflow(registry, args.project_id, _body(args))}
             elif args.command == 'project-workflow-apply':
                 result = {'status': 'ok', 'applied': project_workflow.apply_workflow(registry, args.project_id, _body(args), args.sha256)}
+            elif args.command == 'project-kanban':
+                result = {'status': 'ok', **kanban_board(registry, args.project_id, args.phase, args.deep)}
+            elif args.command == 'project-kanban-move':
+                result = {'status': 'ok', **kanban_move(registry, args.project_id, args.issue, args.field, args.to,
+                                                        args.sha256)}
             elif args.command == 'persona-routes':
                 import persona_routing
                 personas = project_workflow.catalog(registry, 'persona')
@@ -151,11 +156,6 @@ def main(root, argv):
                 finally:
                     if db is not None:
                         db.close()
-            elif args.command == 'project-kanban':
-                result = {'status': 'ok', **kanban_board(registry, args.project_id, args.phase, args.deep)}
-            elif args.command == 'project-kanban-move':
-                result = {'status': 'ok', **kanban_move(registry, args.project_id, args.issue, args.field, args.to,
-                                                        args.sha256)}
             elif args.command == 'catalog-list':
                 result = {'status': 'ok', 'kind': args.kind, 'entries': project_workflow.catalog(registry, args.kind)}
             elif args.command == 'catalog-propose':

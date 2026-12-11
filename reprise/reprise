@@ -93,7 +93,7 @@ if len(sys.argv) > 1 and sys.argv[1] == 'verify':
     sys.exit(reprise_verify.main(['check'] + sys.argv[2:]))
 if len(sys.argv) > 1 and sys.argv[1] in ('project-list', 'project-create', 'project-rename', 'project-associate', 'project-verify-set',
                                           'project-workflow-show', 'project-workflow-propose', 'project-workflow-apply',
-                                          'catalog-list', 'catalog-propose', 'catalog-apply', 'persona-routes', 'project-kanban', 'project-kanban-move'):
+                                          'catalog-list', 'catalog-propose', 'catalog-apply', 'project-kanban', 'project-kanban-move', 'persona-routes'):
     import project_commands
     sys.exit(project_commands.main(Path(__file__).resolve().parent, sys.argv[1:]))
 
@@ -235,7 +235,7 @@ def share_files():
              'native-install', 'restart-chain')
     build = ('package_helpers.py', 'native_contract.py', 'package_runtime.py', 'StateSetup.swift',
              'Integrations.swift', 'SchedulerService.swift', 'IronClawConnection.swift',
-             'ApplePilotUI.swift', 'ApplePilotView.swift', 'EcosystemStatus.swift', 'Intents.swift', 'app_intents_build.py', 'native_build_cache.py',
+             'ApplePilotUI.swift', 'ApplePilotView.swift', 'EcosystemStatus.swift', 'Intents.swift', 'ProjectsUI.swift', 'app_intents_build.py', 'native_build_cache.py',
              'Composer/ComposerCore.swift', 'Composer/ComposerModel.swift', 'Composer/ComposerPanel.swift',
              'Composer/ComposerView.swift', 'Composer/DictationEngine.swift', 'Composer/RequestStructurer.swift',
              'release_build.py', 'relaunch',
