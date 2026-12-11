@@ -13,7 +13,7 @@ if (!file) throw Error('Missing file');
 if (fs.statSync(file).size > 32 * 1024 * 1024) { process.stderr.write('session_too_large'); process.exit(3); }
 const raw = fs.readFileSync(file);
 let bytes = raw;
-if (file.endsWith('.zstd')) {
+if (file.endsWith('.zstd') || file.endsWith('.zst')) {
   if (typeof zlib.zstdDecompressSync !== 'function') { process.stderr.write('zstd_unavailable'); process.exit(4); }
   let offset = 0, size = 0;
   const parts = [];
