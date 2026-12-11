@@ -21,6 +21,8 @@ Points clés :
   non isolée.
 """
 import argparse
+import ctypes
+import errno
 import hashlib
 import json
 import os
@@ -70,6 +72,12 @@ SENSITIVE_HOME_PREFIXES = ('.claude',)  # ~/.claude, ~/.claude.json, ~/.claude-d
 MODULE_RE = re.compile(r'^test_[A-Za-z0-9_]+$')
 TEST_ID_RE = re.compile(r'^[A-Za-z_][A-Za-z0-9_.]*$')
 REF_RE = re.compile(r'^[A-Za-z0-9._/-]{1,200}$')
+SNAPSHOT_PREFIX = 'rvsnap-'
+SNAPSHOT_MARKER = 'owner.json'
+SNAPSHOT_FALLBACK_ERRNOS = (errno.EXDEV, errno.ENOTSUP, errno.EOPNOTSUPP)
+SNAPSHOT_ORPHAN_S = 3600
+CLONE_NOFOLLOW = 0x0001
+MAX_SNAPSHOT_PATTERNS = 32
 
 
 class VerifyRefused(ValueError):
@@ -107,8 +115,9 @@ def validate_config(config):
      "timeouts": {"targeted": 600, "full": 1800}}
     "{python}" (élément argv) désigne l'interpréteur de Reprise.
     """
-    if not isinstance(config, dict) or config.keys() - {'full', 'cwd', 'base', 'targeted', 'timeouts'}:
-        raise VerifyRefused('Configuration de vérification : objet {full, cwd, base, targeted, timeouts} attendu')
+    if not isinstance(config, dict) or config.keys() - {'full', 'cwd', 'base', 'targeted', 'timeouts', 'snapshot'}:
+        raise VerifyRefused('Configuration de vérification : objet {full, cwd, base, targeted, timeouts, snapshot}'
+                            ' attendu')
     result = {'full': _argv(config.get('full'), 'full'), 'cwd': _relative(config.get('cwd', '.'), 'cwd')}
     base = config.get('base', 'dev')
     if not isinstance(base, str) or not REF_RE.match(base) or base.startswith('-') or '..' in base:
@@ -131,6 +140,15 @@ def validate_config(config):
             raise VerifyRefused('timeouts : secondes entre 1 et %d' % MAX_TIMEOUT)
         timeouts[level] = value
     result['timeouts'] = timeouts
+    snapshot = config.get('snapshot', {})
+    if not isinstance(snapshot, dict) or snapshot.keys() - {'exclude', 'deps'}:
+        raise VerifyRefused('snapshot : objet {exclude, deps} attendu')
+    result['snapshot'] = {}
+    for field in ('exclude', 'deps'):
+        values = snapshot.get(field, [])
+        if not isinstance(values, list) or len(values) > MAX_SNAPSHOT_PATTERNS:
+            raise VerifyRefused('snapshot.%s : liste d\'au plus %d chemins relatifs' % (field, MAX_SNAPSHOT_PATTERNS))
+        result['snapshot'][field] = [_relative(v, 'snapshot.' + field) for v in values]
     return result
 
 
@@ -139,6 +157,7 @@ def validate_config(config):
 
 def _git_env(extra=None):
     env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+    env['GIT_OPTIONAL_LOCKS'] = '0'  # #431 : jamais de rafraîchissement opportuniste d'un index
     env.update(extra or {})
     return env
 
@@ -168,30 +187,40 @@ def tree_hash(worktree):
     Index copié (informations stat conservées : seuls les fichiers modifiés
     sont relus) et objets nouveaux écrits dans un magasin temporaire, avec le
     magasin réel en alternate (lecture seule)."""
-    worktree = Path(worktree)
-    objects = _git_path(worktree, 'objects').resolve()
-    index = _git_path(worktree, 'index')
     with tempfile.TemporaryDirectory(prefix='rv-tree-') as tmp:
-        tmp_index = Path(tmp) / 'index'
-        if index.is_file():
-            shutil.copyfile(index, tmp_index)
-        (Path(tmp) / 'objects').mkdir()
-        extra = {'GIT_INDEX_FILE': str(tmp_index), 'GIT_OBJECT_DIRECTORY': str(Path(tmp) / 'objects'),
-                 'GIT_ALTERNATE_OBJECT_DIRECTORIES': str(objects)}
-        if not index.is_file():
-            _git(worktree, 'read-tree', 'HEAD', extra=extra)
-        _git(worktree, 'add', '-A', '--', '.', extra=extra)
-        return _git(worktree, 'write-tree', extra=extra).strip()
+        return _write_tree(worktree, Path(tmp))
 
 
-def merge_base(worktree, base):
+def _write_tree(worktree, store, index=None, head='HEAD'):
+    """Écrit l'arbre de worktree dans le magasin store/objects (index de travail store/index).
+
+    index : copie d'index à reprendre (défaut : l'index du worktree) ; head : commit
+    de départ quand aucun index n'existe. Le dépôt réel ne sert qu'en alternate."""
+    worktree, store = Path(worktree), Path(store)
+    objects = _git_path(worktree, 'objects').resolve()
+    index = Path(index) if index is not None else _git_path(worktree, 'index')
+    work_index = store / 'index'
+    if index.is_file() and index != work_index:
+        # copy2 garde la date de l'index : sans elle, Git croit propres les fichiers
+        # modifiés dans la même seconde que l'index (« racy git ») et lit un contenu périmé.
+        shutil.copy2(index, work_index)
+    (store / 'objects').mkdir(exist_ok=True)
+    extra = {'GIT_INDEX_FILE': str(work_index), 'GIT_OBJECT_DIRECTORY': str(store / 'objects'),
+             'GIT_ALTERNATE_OBJECT_DIRECTORIES': str(objects)}
+    if not work_index.is_file():
+        _git(worktree, 'read-tree', head, extra=extra)
+    _git(worktree, 'add', '-A', '--', '.', extra=extra)
+    return _git(worktree, 'write-tree', extra=extra).strip()
+
+
+def merge_base(worktree, base, head='HEAD'):
     cmd = ['git', '-C', str(worktree), '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null']
     for ref in ('origin/' + base, base):
         try:
             done = subprocess.run([*cmd, 'rev-parse', '--verify', '-q', ref + '^{commit}'],
                                   capture_output=True, text=True, timeout=30, env=_git_env())
             if done.returncode == 0:
-                mb = subprocess.run([*cmd, 'merge-base', 'HEAD', done.stdout.strip()],
+                mb = subprocess.run([*cmd, 'merge-base', head, done.stdout.strip()],
                                     capture_output=True, text=True, timeout=30, env=_git_env())
                 if mb.returncode == 0:
                     return mb.stdout.strip()
@@ -200,11 +229,150 @@ def merge_base(worktree, base):
     return None
 
 
-def changed_files(worktree, mb):
-    """Fichiers modifiés depuis la base : commits, changements non commités, non suivis."""
+def changed_files(worktree, mb, tree=None, extra=None):
+    """Fichiers modifiés depuis la base : commits, changements non commités, non suivis.
+
+    tree : arbre de l'instantané (#431), comparé directement à la base sans
+    lire l'index ni les fichiers du worktree."""
+    if tree:
+        out = _git(worktree, 'diff', '--name-only', '--no-renames', '-z', mb, tree, extra=extra)
+        return sorted({name for name in out.split('\0') if name})
     out = _git(worktree, 'diff', '--name-only', '--no-renames', '-z', mb)
     out += _git(worktree, 'ls-files', '--others', '--exclude-standard', '-z')
     return sorted({name for name in out.split('\0') if name})
+
+
+# --------------------------------------------------------------------------
+# Instantané de l'état testé (#431, docs/specs/SPEC-CI-PROJETS.md §3)
+
+def _clonefile(src, dst):
+    """clonefile(2) : copie sur écriture APFS d'un dossier. OSError(errno) en cas d'échec."""
+    try:
+        func = ctypes.CDLL(None, use_errno=True).clonefile
+    except (OSError, AttributeError):
+        raise OSError(errno.ENOTSUP, 'clonefile indisponible') from None
+    func.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32)
+    func.restype = ctypes.c_int
+    if func(os.fsencode(str(src)), os.fsencode(str(dst)), CLONE_NOFOLLOW) != 0:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code))
+
+
+def _remove_snapshot(root):
+    if root and Path(root).name.startswith(SNAPSHOT_PREFIX):
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def _drop_excluded(source, tree, patterns):
+    """Retire du clone les caches déclarés ; chacun doit être ignoré par Git."""
+    tree = Path(tree)
+    for pattern in patterns:
+        for path in sorted(tree.glob(pattern), key=lambda p: len(p.parts), reverse=True):
+            rel = path.relative_to(tree)
+            if rel.parts and rel.parts[0] == '.git':
+                continue
+            done = subprocess.run(['git', '-C', str(source), '-c', 'core.fsmonitor=false', 'check-ignore', '-q',
+                                   '--', str(rel)], capture_output=True, timeout=30, env=_git_env())
+            if done.returncode != 0:
+                raise VerifyRefused('snapshot.exclude : %s n\'est pas ignoré par Git' % rel)
+            if path.is_symlink() or not path.is_dir():
+                path.unlink(missing_ok=True)
+            else:
+                shutil.rmtree(path)
+
+
+def _extract_tree(source, tree_id, target, extra):
+    archive = subprocess.run(['git', '-C', str(source), '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null',
+                              'archive', '--format=tar', tree_id], capture_output=True, timeout=300,
+                             env=_git_env(extra))
+    if archive.returncode != 0:
+        raise VerifyRefused('git archive a échoué')
+    target.mkdir()
+    tar_path = target.parent / 'tree.tar'
+    tar_path.write_bytes(archive.stdout)
+    try:
+        with tarfile.open(tar_path) as handle:
+            members = [m for m in handle.getmembers() if (m.isfile() or m.isdir() or m.issym())
+                       and not m.name.startswith('/') and '..' not in PurePosixPath(m.name).parts]
+            if hasattr(tarfile, 'data_filter'):
+                handle.extractall(target, members=members, filter='data')
+            else:
+                handle.extractall(target, members=members)
+    except tarfile.TarError as exc:
+        raise VerifyRefused('export git archive illisible (%s)' % type(exc).__name__) from None
+    finally:
+        tar_path.unlink(missing_ok=True)
+
+
+def take_snapshot(state, source, config):
+    """Fige l'état testé hors du worktree : clone APFS, sinon export git archive nommé.
+
+    Retourne {mode, root, tree (id), head, source, env, seconds, fallback_reason?}.
+    Rien n'est écrit dans le dépôt ni dans son index ; l'appelant supprime root."""
+    started = time.monotonic()
+    source = Path(source)
+    parent = Path(_tmp_root())
+    root = Path(tempfile.mkdtemp(prefix=SNAPSHOT_PREFIX, dir=str(parent))).resolve()
+    os.chmod(root, 0o700)
+    (root / SNAPSHOT_MARKER).write_text(json.dumps({'state': str(Path(state).resolve()), 'pid': os.getpid(),
+                                                    'at': time.time()}))
+    snap = {'root': str(root), 'source': str(source)}
+    try:
+        tree = root / 'tree'
+        try:
+            _clonefile(source, tree)
+            snap['mode'] = 'apfs_clone'
+        except OSError as exc:
+            if exc.errno not in SNAPSHOT_FALLBACK_ERRNOS:
+                raise VerifyRefused('instantané impossible (clonefile : %s)' % os.strerror(exc.errno or 0)) from None
+            snap.update(mode='git_archive', fallback_reason='clonefile : %s' % os.strerror(exc.errno))
+        objects = str(_git_path(source, 'objects').resolve())
+        snap['env'] = {'GIT_OBJECT_DIRECTORY': str(root / 'objects'), 'GIT_ALTERNATE_OBJECT_DIRECTORIES': objects}
+        if snap['mode'] == 'apfs_clone':
+            # Index et HEAD relus juste après le clone : pour un worktree lié, ils vivent hors du clone.
+            index = _git_path(tree, 'index')
+            if index.is_file():
+                shutil.copy2(index, root / 'index')
+            snap['head'] = _git(tree, 'rev-parse', 'HEAD').strip()
+            _drop_excluded(source, tree, config.get('snapshot', {}).get('exclude', []))
+            snap['tree'] = _write_tree(tree, root, index=root / 'index', head=snap['head'])
+        else:
+            snap['head'] = _git(source, 'rev-parse', 'HEAD').strip()
+            snap['tree'] = _write_tree(source, root, head=snap['head'])
+            _extract_tree(source, snap['tree'], tree, snap['env'])
+        snap['seconds'] = round(time.monotonic() - started, 3)
+        return snap
+    except BaseException:
+        _remove_snapshot(root)
+        raise
+
+
+def _snapshot_view(plan):
+    snap = plan.get('snapshot')
+    if not snap:
+        return None
+    view = {'mode': snap['mode'], 'seconds': snap.get('seconds')}
+    if snap.get('fallback_reason'):
+        view['fallback_reason'] = snap['fallback_reason']
+    return view
+
+
+def sweep_snapshots(state, active_roots, now=None):
+    """Supprime les instantanés orphelins de CE magasin (marqueur), jamais ceux d'un autre."""
+    now = now or time.time()
+    mine = str(Path(state).resolve())
+    for root in Path(_tmp_root()).glob(SNAPSHOT_PREFIX + '*'):
+        if str(root) in active_roots:
+            continue
+        try:
+            meta = json.loads((root / SNAPSHOT_MARKER).read_text())
+        except (OSError, ValueError):
+            continue
+        if meta.get('state') != mine:
+            continue
+        if _alive(meta.get('pid')) and now - (meta.get('at') or 0) < SNAPSHOT_ORPHAN_S:
+            continue
+        _remove_snapshot(root)
 
 
 # --------------------------------------------------------------------------
@@ -360,7 +528,8 @@ def interpreter_info(program, path_value, cwd=None, worktree=None):
         raise VerifyRefused('programme de la commande déclarée introuvable : ' + program)
     resolved = os.path.realpath(resolved)
     if worktree is not None and (Path(resolved) == Path(worktree) or Path(worktree) in Path(resolved).parents):
-        return {'path': resolved, 'version': 'in-tree'}
+        # Chemin relatif : identique dans la source et dans son instantané (#431).
+        return {'path': os.path.relpath(resolved, str(worktree)), 'version': 'in-tree'}
     try:
         done = subprocess.run([resolved, '--version'], capture_output=True, text=True, timeout=15,
                               env={'PATH': path_value}, stdin=subprocess.DEVNULL)
@@ -392,13 +561,19 @@ def _inside(worktree, relative):
     return path
 
 
-def make_plan(project, worktree, level, config=None):
-    """Plan déterministe : argv résolu, cwd, timeout, sélection, empreintes."""
+def make_plan(project, worktree, level, config=None, snap=None):
+    """Plan déterministe : argv résolu, cwd, timeout, sélection, empreintes.
+
+    snap (#431) : instantané déjà pris ; worktree est alors son arbre, Git est
+    interrogé sur la source avec le commit et l'arbre figés de l'instantané."""
     config = config or validate_config(project.get('verify') or {})
     if level not in LEVELS:
         raise VerifyRefused('level : targeted ou full')
     path_value = os.environ.get('PATH') or DEFAULT_PATH
-    mb = merge_base(worktree, config['base'])
+    if snap:
+        mb = merge_base(snap['source'], config['base'], head=snap['head'])
+    else:
+        mb = merge_base(worktree, config['base'])
     plan = {'requested_level': level, 'level': level, 'reason': None, 'merge_base': mb,
             'selected': None, 'total': None}
     if level == 'targeted':
@@ -408,7 +583,9 @@ def make_plan(project, worktree, level, config=None):
         elif mb is None:
             modules, reason = None, 'base introuvable'
         else:
-            modules, reason = select_targeted(worktree, targeted, changed_files(worktree, mb))
+            files = (changed_files(snap['source'], mb, tree=snap['tree'], extra=snap['env']) if snap
+                     else changed_files(worktree, mb))
+            modules, reason = select_targeted(worktree, targeted, files)
         if modules is None:
             plan.update(level='full', reason=reason)
         else:
@@ -420,12 +597,13 @@ def make_plan(project, worktree, level, config=None):
     run_cwd = _inside(worktree, plan['cwd'])
     plan['timeout'] = config['timeouts'][plan['level']]
     plan['interpreter'] = interpreter_info(plan['argv'][0], path_value, run_cwd, Path(worktree).resolve())
-    plan['tree_hash'] = tree_hash(worktree)
+    plan['tree_hash'] = snap['tree'] if snap else tree_hash(worktree)
     plan['command'] = shlex.join(plan['argv'])
     plan['command_sha'] = hashlib.sha256(json.dumps(
         [plan['argv'], plan['cwd'], plan['level'], plan['interpreter']], ensure_ascii=False).encode()).hexdigest()
     plan['rerun_argv'] = config['targeted']['argv'] if config.get('targeted') else None
     plan['rerun_cwd'] = config['targeted']['cwd'] if config.get('targeted') else None
+    plan['snapshot_deps'] = (config.get('snapshot') or {}).get('deps') or []
     return plan
 
 
@@ -737,6 +915,8 @@ class VerifyStore:
         self.db.execute('DELETE FROM verify_jobs WHERE finished_at IS NOT NULL AND finished_at < ?', (cutoff,))
         self.db.execute('DELETE FROM verify_observations WHERE at < ?', (cutoff,))
         self.db.commit()
+        active = {(json.loads(job['plan_json']).get('snapshot') or {}).get('root') for job in self.active_jobs()}
+        sweep_snapshots(self.state, active, now)
         logs = self.logs_dir
         if not logs.is_dir():
             return
@@ -884,7 +1064,9 @@ def reap_stale(store, job):
         return job
     if job['pgid']:
         _kill_group(job['pgid'])
-    verdict = _base_verdict(json.loads(job['plan_json']), cached=False)
+    plan = json.loads(job['plan_json'])
+    _remove_snapshot((plan.get('snapshot') or {}).get('root'))
+    verdict = _base_verdict(plan, cached=False)
     verdict.update(status='error', reason='deadline_exceeded' if late and not lost else 'runner_lost',
                    imputation='excluded')
     if store.finish(job['request_key'], verdict):
@@ -902,6 +1084,8 @@ def _base_verdict(plan, cached):
                'partial': plan['level'] == 'targeted', 'selected': plan.get('selected'), 'total': plan.get('total')}
     if plan.get('reason'):
         verdict['escalation_reason'] = plan['reason']
+    if plan.get('snapshot'):
+        verdict['snapshot'] = _snapshot_view(plan)
     return verdict
 
 
@@ -963,6 +1147,8 @@ def run_job(state, key, isolation='sandbox-exec'):
             return job
         plan = json.loads(job['plan_json'])
         worktree = Path(job['worktree'])
+        snapshot = plan.get('snapshot') or {}
+        tree = Path(snapshot['root']) / 'tree' if snapshot else worktree
         store.started(key, runner_pid=os.getpid())
         home = os.path.expanduser('~')
         deny = plan.get('deny_paths') or []
@@ -973,7 +1159,15 @@ def run_job(state, key, isolation='sandbox-exec'):
                            isolation=isolation, on_start=on_start)
 
         deadline = time.monotonic() + plan['timeout']
-        raw = run(plan['argv'], worktree / plan['cwd'], worktree, plan['timeout'],
+        missing = [d for d in (plan.get('snapshot_deps') or []) if not (tree / d).exists()]
+        if snapshot.get('mode') == 'git_archive' and missing:
+            verdict = _base_verdict(plan, cached=False)
+            verdict.update(status='error', reason='snapshot_without_deps: ' + ', '.join(missing),
+                           imputation='excluded')
+            store.finish(key, verdict)
+            store.observe(store.job(key), verdict, cached=False)
+            return store.job(key)
+        raw = run(plan['argv'], tree / plan['cwd'], tree, plan['timeout'],
                   on_start=lambda pid: store.started(key, pgid=pid))
         verdict = _base_verdict(plan, cached=False)
         verdict.update(classify(raw, home))
@@ -982,7 +1176,7 @@ def run_job(state, key, isolation='sandbox-exec'):
             rerun = _rerun_argv(plan, verdict['failed_tests'])
             remaining = deadline - time.monotonic()
             if rerun and remaining > 1:
-                second = classify(run(rerun, worktree / plan['rerun_cwd'], worktree, remaining), home)
+                second = classify(run(rerun, tree / plan['rerun_cwd'], tree, remaining), home)
                 if second['status'] == 'passed':
                     verdict['status'] = 'flaky'
                     verdict['flaky_tests'] = verdict['failed_tests']
@@ -1029,6 +1223,11 @@ def run_job(state, key, isolation='sandbox-exec'):
             pass
         raise
     finally:
+        try:
+            plan_root = (json.loads(store.job(key)['plan_json']).get('snapshot') or {}).get('root')
+        except Exception:
+            plan_root = None
+        _remove_snapshot(plan_root)
         store.close()
 
 
@@ -1053,6 +1252,21 @@ def spawn_runner(state, key):
                                close_fds=True)
     # Récolte du lanceur sans bloquer le pont (pas de zombie tant que le pont vit).
     threading.Thread(target=process.wait, daemon=True).start()
+
+
+def _dedup_or_busy(store, project, plan):
+    """Job identique déjà actif (dédupliqué) ou plafond atteint ; None sinon."""
+    current = reap_stale(store, store.active(project['id'], plan['tree_hash'], plan['level'], plan['command_sha']))
+    if current is not None and current['status'] in ACTIVE:
+        return {'status': 'admitted', 'request_key': current['request_key'], 'deduplicated': True,
+                'level': current['level'], 'tree_hash': current['tree_hash'],
+                'next_call': {'tool': 'wait_result', 'request_key': current['request_key']}}
+    for job in store.active_jobs():
+        reap_stale(store, job)
+    if len(store.active_jobs()) >= MAX_CONCURRENT:
+        return {'status': 'busy', 'reason_code': 'verify_busy', 'automatic_retry': False,
+                'reason': 'Vérifications en cours au plafond (%d) ; réessayer plus tard.' % MAX_CONCURRENT}
+    return None
 
 
 def submit(state, default_root, args, *, harness=None, harness_source=None, spawn=None, registry=None):
@@ -1090,21 +1304,37 @@ def submit(state, default_root, args, *, harness=None, harness_source=None, spaw
             store.observe(hit, json.loads(hit['verdict_json']), cached=True,
                           harness=harness, harness_source=harness_source)
             return _response(hit, cached=True)
-        current = reap_stale(store, store.active(project['id'], plan['tree_hash'], plan['level'],
-                                                 plan['command_sha']))
-        if current is not None and current['status'] in ACTIVE:
-            return {'status': 'admitted', 'request_key': current['request_key'], 'deduplicated': True,
-                    'level': current['level'], 'tree_hash': current['tree_hash'],
-                    'next_call': {'tool': 'wait_result', 'request_key': current['request_key']}}
-        for job in store.active_jobs():
-            reap_stale(store, job)
-        if len(store.active_jobs()) >= MAX_CONCURRENT:
-            return {'status': 'busy', 'reason_code': 'verify_busy', 'automatic_retry': False,
-                    'reason': 'Vérifications en cours au plafond (%d) ; réessayer plus tard.' % MAX_CONCURRENT}
-        key = KEY_PREFIX + uuid.uuid4().hex
-        store.create(key, project['id'], worktree, plan, harness, harness_source)
+        early = _dedup_or_busy(store, project, plan)
+        if early is not None:
+            return early
     finally:
         store.close()
+    # Cache manqué : l'état testé est figé hors du worktree, puis replanifié sur l'instantané (#431).
+    snap = take_snapshot(state, worktree, config)
+    key = None
+    try:
+        snap_plan = make_plan(project, Path(snap['root']) / 'tree', level, config, snap=snap)
+        snap_plan.update(git_common=plan['git_common'], deny_paths=plan['deny_paths'],
+                         snapshot={k: snap[k] for k in ('mode', 'root', 'seconds', 'fallback_reason') if k in snap})
+        if 'allow_read' in plan:
+            snap_plan['allow_read'] = plan['allow_read']
+        plan = snap_plan
+        with VerifyStore(state) as store:
+            hit = store.cached(project['id'], plan['tree_hash'], plan['level'], plan['command_sha'])
+            if hit is None and plan['level'] == 'targeted':
+                hit = store.cached_full(project['id'], plan['tree_hash'], plan['interpreter'])
+            if hit is not None:
+                store.observe(hit, json.loads(hit['verdict_json']), cached=True,
+                              harness=harness, harness_source=harness_source)
+                return _response(hit, cached=True)
+            early = _dedup_or_busy(store, project, plan)
+            if early is not None:
+                return early
+            key = KEY_PREFIX + uuid.uuid4().hex
+            store.create(key, project['id'], worktree, plan, harness, harness_source)
+    finally:
+        if key is None:
+            _remove_snapshot(snap['root'])
     try:
         (spawn or spawn_runner)(state, key)
     except OSError:
@@ -1112,6 +1342,7 @@ def submit(state, default_root, args, *, harness=None, harness_source=None, spaw
             verdict = _base_verdict(plan, cached=False)
             verdict.update(status='error', reason='spawn_failed', imputation='excluded')
             store.finish(key, verdict)
+        _remove_snapshot(snap['root'])
     return {'status': 'admitted', 'request_key': key, 'level': plan['level'],
             'requested_level': plan['requested_level'], 'tree_hash': plan['tree_hash'],
             'timeout_s': plan['timeout'], 'next_call': {'tool': 'wait_result', 'request_key': key}}

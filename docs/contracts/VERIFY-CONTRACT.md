@@ -73,11 +73,30 @@ Limite : les importations transitives ne sont pas suivies. Un verdict targeted e
 - **Descendant sorti du groupe** (`setsid`) : non détectable sans `ps`. C'est signalé `isolation.escaped_descendants: unverified`, jamais supposé absent.
 - **Hors slot d'inférence.** `reprise_verify` ne passe ni par le slot d'inférence, ni par le registre de délégation, ni par la substitution de backend.
 
+## Instantané de l'état testé (#431)
+
+- **La commande ne s'exécute jamais dans le worktree.** Après un cache manqué, Reprise fige l'état testé dans `/private/tmp/rvsnap-*` (dossier 0700 avec un marqueur `owner.json` qui nomme le magasin) (décision opérateur 11/12, #431) :
+  - par défaut, un **clone APFS** (`clonefile(2)`, copie sur écriture) du worktree ;
+  - si `clonefile` répond `EXDEV`, `ENOTSUP` ou `EOPNOTSUPP` (autre volume, autre système de fichiers, Linux), un **export `git archive`** de l'arbre calculé. Toute autre erreur est un refus, jamais un repli.
+- **Le mode est toujours nommé** dans le verdict : `snapshot {mode: apfs_clone|git_archive, seconds, fallback_reason?}` (décision opérateur 11/12, #431).
+- **`tree_hash`, la base et la sélection targeted sont recalculés sur l'instantané.** Git est interrogé sur la source, avec le commit et l'arbre figés. L'index et les objets temporaires vivent dans l'instantané, et `GIT_OPTIONAL_LOCKS=0` s'applique à tout appel Git. Ni l'index ni le dépôt de la source ne sont écrits (choix d'agent, à valider).
+- **Le cache est d'abord consulté sur la source**, sans instantané, puis de nouveau sur l'instantané. Un hit ne coûte donc pas de clone (choix d'agent, à valider).
+- **`snapshot.exclude`** (registre) liste des caches à retirer du clone, par exemple `["**/__pycache__"]`. Chaque chemin retiré doit être ignoré par Git, sinon la demande est refusée : `tree_hash` reste égal à `HEAD^{tree}` après `reprise_issue_save` (décision opérateur 11/12, #431).
+- **`snapshot.deps`** (registre) liste les dossiers ignorés indispensables, par exemple `[".venv"]`. En mode `git_archive`, un dossier déclaré absent donne `status: error`, `reason: snapshot_without_deps: <dossiers>`. Un projet sans `deps` s'exécute normalement. Ce champ remplace `snapshot.prepare` de la spécification : sous la sandbox (réseau refusé), une préparation ne pourrait pas installer de dépendances (choix d'agent, à valider).
+- **Cycle de vie.**
+  - L'instantané est supprimé après le verdict, après un hit ou un job dédupliqué découvert sur l'instantané, sur `busy`, sur un échec de lancement et quand un job périmé est récupéré.
+  - Les orphelins de ce magasin seul (lus dans le marqueur) sont balayés par la rétention.
+  - `worktree` reste le chemin de la source : journaux, regroupement et UI.
+- **Limites.**
+  - Pour un worktree lié, l'index et `HEAD` sont relus juste après le clone. Une écriture Git dans cet intervalle n'est pas couverte.
+  - En mode `git_archive`, l'arbre n'a pas de `.git`.
+  - Un programme in-tree est identifié par son chemin relatif, le même dans la source et dans l'instantané.
+
 ## Isolation
 
 - **sandbox-exec obligatoire** (`/usr/bin/sandbox-exec`, profil généré pour chaque exécution) :
   - **Réseau.** Le réseau externe est refusé. Le loopback (`localhost`) et les sockets Unix restent permis pour les tests locaux.
-  - **Écriture.** Elle n'est permise que dans le worktree vérifié, un TMPDIR dédié (`/private/tmp/rv-*`, chemin court pour la limite AF_UNIX) et les périphériques usuels (`/dev/null`, `/dev/fd`, tty).
+  - **Écriture.** Elle n'est permise que dans l'arbre de l'instantané (jamais dans la source ni dans la racine de l'instantané, #431), un TMPDIR dédié (`/private/tmp/rv-*`, chemin court pour la limite AF_UNIX) et les périphériques usuels (`/dev/null`, `/dev/fd`, tty).
   - **Lecture refusée** sous le HOME réel et sous `$HOME` : `~/.dsh`, `~/.claude*`, `~/.codex`, `~/.reprise`, `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config/gh`, `~/.netrc`, `~/Library/Keychains`, `~/Library/Application Support/Reprise`. Elle est aussi refusée pour les **autres workspaces** du projet.
   - **Réautorisations.** Le worktree, le TMPDIR, le `git-common-dir` et le préfixe de l'interpréteur de Reprise restent lisibles.
   - **Trousseau.** Le `mach-lookup` vers `com.apple.SecurityServer`, `securityd`, `secd` et `trustd.agent` est refusé.

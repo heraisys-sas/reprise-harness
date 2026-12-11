@@ -1,4 +1,5 @@
 """Tests de reprise_verify (#327) : faux projet Git, commande déclarée, sandbox-exec réel."""
+import errno
 import json
 import os
 from pathlib import Path
@@ -111,6 +112,21 @@ class FakeProject(unittest.TestCase):
         self.wt = self.repo / 'issues' / '7'
         git(self.repo, 'worktree', 'add', '-q', '-b', 'feature', str(self.wt), 'dev')
 
+    def keep_snapshots(self):
+        """Instantanés conservés jusqu'à la fin du test (#431) : la commande n'écrit plus dans le worktree."""
+        kept = []
+        real = rv._remove_snapshot
+        patcher = mock.patch.object(rv, '_remove_snapshot', lambda root: root and kept.append(root))
+        patcher.start()
+        self.addCleanup(lambda: [real(root) for root in kept])
+        self.addCleanup(patcher.stop)
+        return kept
+
+    def snapshot_file(self, kept, name):
+        roots = [root for root in kept if (Path(root) / 'tree' / name).exists()]
+        self.assertTrue(roots, 'aucun instantané ne contient ' + name)
+        return Path(roots[-1]) / 'tree' / name
+
     def submit(self, level='targeted', inline=True, **args):
         args.setdefault('worktree', str(self.wt))
         spawn = (lambda state, key: rv.run_job(state, key)) if inline else None
@@ -169,10 +185,11 @@ class VerifyRunTests(FakeProject):
         config = dict(self.config, timeouts={'targeted': 3, 'full': 3})
         self.registry.set_verify(self.project['id'], config)
         (self.wt / 'SLOW').write_text('1')
+        kept = self.keep_snapshots()
         verdict = self.verdict('full')
         self.assertEqual(verdict['status'], 'timeout')
         self.assertEqual(verdict['imputation'], 'excluded')
-        pid = int((self.wt / 'child.pid').read_text())
+        pid = int(self.snapshot_file(kept, 'child.pid').read_text())
         for _ in range(50):
             try:
                 os.kill(pid, 0)
@@ -193,10 +210,12 @@ class VerifyRunTests(FakeProject):
     def test_isolation_home_env_network_and_writes(self):
         (self.wt / 'probe.py').write_text(PROBE)
         self.registry.set_verify(self.project['id'], {'full': ['{python}', '-I', 'probe.py']})
+        kept = self.keep_snapshots()
         with mock.patch.dict(os.environ, {'RV_SECRET_TOKEN': 'x'}):
             verdict = self.verdict('full')
         self.assertEqual(verdict['status'], 'passed', verdict)
-        probe = json.loads((self.wt / 'probe.json').read_text())
+        self.assertFalse((self.wt / 'probe.json').exists())  # le worktree n'est jamais écrit (#431)
+        probe = json.loads(self.snapshot_file(kept, 'probe.json').read_text())
         self.assertNotEqual(probe['home'], os.path.expanduser('~'))
         self.assertTrue(probe['home'].startswith(rv._tmp_root()))
         self.assertNotIn('RV_SECRET_TOKEN', probe['env'])
@@ -555,6 +574,11 @@ try:
     res["parent_write"] = "allowed"
 except OSError as e:
     res["parent_write"] = f"denied:{{e.errno}}"
+try:
+    (Path.cwd().parent / "snap_escape.txt").write_text("bad")
+    res["snapshot_root_write"] = "allowed"
+except OSError as e:
+    res["snapshot_root_write"] = f"denied:{{e.errno}}"
 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 try:
     s.bind(str(tmpdir / "ok.sock"))
@@ -574,10 +598,12 @@ with open("sb_probe.json", "w") as f:
 '''
         (self.wt / 'sb_probe.py').write_text(probe)
         self.registry.set_verify(self.project['id'], {'full': ['{python}', '-I', 'sb_probe.py']})
+        kept = self.keep_snapshots()
         verdict = self.verdict('full')
         self.assertEqual(verdict['status'], 'passed', verdict)
-        data = json.loads((self.wt / 'sb_probe.json').read_text())
+        data = json.loads(self.snapshot_file(kept, 'sb_probe.json').read_text())
         self.assertTrue(data['parent_write'].startswith('denied:'), data)
+        self.assertTrue(data['snapshot_root_write'].startswith('denied:'), data)  # hors de l'arbre figé (#431)
         self.assertEqual(data['tmpdir_sock'], 'ok', data)
         self.assertTrue(data['outside_sock'].startswith('denied:'), data)
 
@@ -589,6 +615,147 @@ with open("sb_probe.json", "w") as f:
         self.assertNotIn('path-regex #"^/"', profile)
         proc = subprocess.run([rv.SANDBOX_EXEC, '-p', profile, '/usr/bin/true'], capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stderr)
+
+
+class SnapshotTests(FakeProject):
+    """Instantané de l'état testé (#431, SPEC-CI-PROJETS §3) : sans sandbox pour la part Git."""
+
+    def admin_index(self):
+        return Path(git(self.wt, 'rev-parse', '--git-path', 'index')).read_bytes()
+
+    def snapshots_of_state(self):
+        mine = str(Path(self.state).resolve())
+        found = []
+        for root in Path(rv._tmp_root()).glob(rv.SNAPSHOT_PREFIX + '*'):
+            try:
+                if json.loads((root / rv.SNAPSHOT_MARKER).read_text()).get('state') == mine:
+                    found.append(root)
+            except (OSError, ValueError):
+                pass
+        return found
+
+    def take(self, config=None):
+        snap = rv.take_snapshot(self.state, self.wt, rv.validate_config(config or self.config))
+        self.addCleanup(rv._remove_snapshot, snap['root'])
+        return snap
+
+    def test_snapshot_tree_equals_source_and_leaves_index_and_objects_untouched(self):
+        (self.wt / 'pkg/mod_a.py').write_text('def add(a, b):\n    return a - b\n')
+        (self.wt / 'new.py').write_text('x = 1\n')
+        index_before = self.admin_index()
+        objects_before = git(self.wt, 'count-objects', '-v')
+        snap = self.take()
+        self.assertEqual(snap['tree'], rv.tree_hash(self.wt))
+        self.assertEqual(snap['head'], git(self.wt, 'rev-parse', 'HEAD'))
+        self.assertTrue((Path(snap['root']) / 'tree' / 'new.py').is_file())
+        if snap['mode'] == 'git_archive':
+            self.assertTrue(snap['fallback_reason'])
+        else:
+            self.assertEqual(snap['mode'], 'apfs_clone')
+        mb = rv.merge_base(snap['source'], 'dev', head=snap['head'])
+        self.assertEqual(rv.changed_files(snap['source'], mb, tree=snap['tree'], extra=snap['env']),
+                         ['new.py', 'pkg/mod_a.py'])
+        self.assertEqual(self.admin_index(), index_before)
+        self.assertEqual(git(self.wt, 'count-objects', '-v'), objects_before)
+
+    def test_snapshot_of_main_checkout_matches_source(self):
+        (self.repo / 'README.md').write_text('# changed\n')
+        index_before = rv._git_path(self.repo, 'index').read_bytes()
+        snap = rv.take_snapshot(self.state, self.repo, rv.validate_config(self.config))
+        self.addCleanup(rv._remove_snapshot, snap['root'])
+        self.assertEqual(snap['tree'], rv.tree_hash(self.repo))
+        self.assertEqual(rv._git_path(self.repo, 'index').read_bytes(), index_before)
+
+    def test_snapshot_is_frozen_against_later_source_edits(self):
+        snap = self.take()
+        (self.wt / 'pkg/mod_a.py').write_text('changed = True\n')
+        self.assertEqual((Path(snap['root']) / 'tree/pkg/mod_a.py').read_text(), MOD_A)
+
+    def test_archive_fallback_is_named_and_reproduces_the_tree(self):
+        (self.wt / 'new.py').write_text('x = 1\n')
+        with mock.patch.object(rv, '_clonefile', side_effect=OSError(errno.EXDEV, 'cross-device')):
+            snap = self.take()
+        self.assertEqual(snap['mode'], 'git_archive')
+        self.assertIn('clonefile', snap['fallback_reason'])
+        self.assertEqual(snap['tree'], rv.tree_hash(self.wt))
+        self.assertEqual((Path(snap['root']) / 'tree/new.py').read_text(), 'x = 1\n')
+        self.assertFalse((Path(snap['root']) / 'tree/.git').exists())
+
+    def test_unexpected_clone_error_is_refused_not_degraded(self):
+        with mock.patch.object(rv, '_clonefile', side_effect=OSError(errno.ENOSPC, 'full')):
+            with self.assertRaises(rv.VerifyRefused):
+                self.take()
+        self.assertEqual(self.snapshots_of_state(), [])
+
+    def test_exclude_removes_ignored_caches_and_refuses_tracked_paths(self):
+        cache = self.wt / 'pkg/__pycache__'
+        cache.mkdir()
+        (cache / 'mod_a.cpython.pyc').write_bytes(b'x')
+        (self.wt / '.gitignore').write_text('/issues/\n*.pid\nSLOW\nFLAKY\nprobe.json\n__pycache__/\n')
+        config = dict(self.config, snapshot={'exclude': ['**/__pycache__']})
+        try:
+            snap = self.take(config)
+        except rv.VerifyRefused:
+            raise
+        if snap['mode'] == 'apfs_clone':
+            self.assertFalse((Path(snap['root']) / 'tree/pkg/__pycache__').exists())
+            self.assertTrue(cache.is_dir())  # la source n'est jamais touchée
+            self.assertEqual(snap['tree'], rv.tree_hash(self.wt))
+            with self.assertRaises(rv.VerifyRefused):
+                self.take(dict(self.config, snapshot={'exclude': ['pkg']}))
+
+    def test_config_validates_snapshot_fields(self):
+        for bad in ({'exclude': '/abs'}, {'exclude': ['../x']}, {'deps': [1]}, {'other': []}):
+            with self.assertRaises(rv.VerifyRefused):
+                rv.validate_config(dict(self.config, snapshot=bad))
+        ok = rv.validate_config(dict(self.config, snapshot={'deps': ['.venv']}))
+        self.assertEqual(ok['snapshot'], {'exclude': [], 'deps': ['.venv']})
+
+    def test_sweep_only_removes_this_stores_orphans(self):
+        snap = self.take()
+        other = Path(tempfile.mkdtemp(prefix=rv.SNAPSHOT_PREFIX, dir=rv._tmp_root()))
+        self.addCleanup(shutil.rmtree, other, True)
+        (other / rv.SNAPSHOT_MARKER).write_text(json.dumps({'state': '/elsewhere', 'pid': 1, 'at': 0}))
+        rv.sweep_snapshots(self.state, set())  # pid vivant et récent : conservé
+        self.assertTrue(Path(snap['root']).is_dir())
+        rv.sweep_snapshots(self.state, {snap['root']}, now=time.time() + 2 * rv.SNAPSHOT_ORPHAN_S)
+        self.assertTrue(Path(snap['root']).is_dir())  # référencé par un job actif
+        rv.sweep_snapshots(self.state, set(), now=time.time() + 2 * rv.SNAPSHOT_ORPHAN_S)
+        self.assertFalse(Path(snap['root']).exists())
+        self.assertTrue(other.is_dir())
+
+
+@unittest.skipUnless(SANDBOX, 'sandbox-exec indisponible')
+class SnapshotRunTests(FakeProject):
+    def test_job_runs_in_snapshot_names_mode_and_removes_it(self):
+        index_before = Path(git(self.wt, 'rev-parse', '--git-path', 'index')).read_bytes()
+        verdict = self.verdict('full')
+        self.assertEqual(verdict['status'], 'passed', verdict)
+        self.assertEqual(verdict['snapshot']['mode'], 'apfs_clone')
+        self.assertEqual(verdict['tree_hash'], git(self.wt, 'rev-parse', 'HEAD^{tree}'))
+        self.assertEqual(Path(git(self.wt, 'rev-parse', '--git-path', 'index')).read_bytes(), index_before)
+        self.assertEqual(SnapshotTests.snapshots_of_state(self), [])
+        with rv.VerifyStore(self.state) as store:
+            self.assertEqual(store.db.execute('SELECT worktree FROM verify_jobs').fetchone()[0], str(self.wt))
+
+    def test_cache_hit_takes_no_snapshot(self):
+        self.verdict('full')
+        with mock.patch.object(rv, 'take_snapshot', side_effect=AssertionError('instantané pris')):
+            self.assertTrue(self.verdict('full')['cached'])
+
+    def test_archive_fallback_without_declared_deps_runs_and_with_missing_deps_errors(self):
+        with mock.patch.object(rv, '_clonefile', side_effect=OSError(errno.ENOTSUP, 'no')):
+            verdict = self.verdict('full')
+        self.assertEqual(verdict['status'], 'passed', verdict)
+        self.assertEqual(verdict['snapshot']['mode'], 'git_archive')
+        self.assertIn('fallback_reason', verdict['snapshot'])
+        self.registry.set_verify(self.project['id'], dict(self.config, snapshot={'deps': ['.venv']}))
+        (self.wt / 'touch.py').write_text('')
+        with mock.patch.object(rv, '_clonefile', side_effect=OSError(errno.ENOTSUP, 'no')):
+            verdict = self.verdict('full')
+        self.assertEqual(verdict['status'], 'error')
+        self.assertEqual(verdict['reason'], 'snapshot_without_deps: .venv')
+        self.assertEqual(SnapshotTests.snapshots_of_state(self), [])
 
 
 if __name__ == '__main__':
