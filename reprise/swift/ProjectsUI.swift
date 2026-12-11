@@ -9,7 +9,8 @@ import SwiftUI
 
 enum RepriseCLI {
     /// Lance \`reprise <args>\` hors main actor ; renvoie le JSON même en cas de refus (code ≠ 0).
-    static func run(_ args: [String], timeout: TimeInterval = 90) async -> [String: Any] {
+    /// `input` (JSON) passe par stdin, jamais par argv : une demande peut contenir un secret.
+    static func run(_ args: [String], timeout: TimeInterval = 90, input: [String: Any]? = nil) async -> [String: Any] {
         let context = await MainActor.run { () -> (String, URL, Bool)? in
             guard let app = NSApp.delegate as? App, app.runtimeError == nil, app.stateReady else { return nil }
             return (app.python, app.root, app.usesBundledRuntime)
@@ -18,7 +19,7 @@ enum RepriseCLI {
             return ["status": "failed", "message": "Reprise prépare encore son état local. Réessayez dans un instant."]
         }
         return await Task.detached(priority: .userInitiated) { () -> [String: Any] in
-            let process = Process(), output = Pipe(), errors = Pipe()
+            let process = Process(), output = Pipe(), errors = Pipe(), stdin = Pipe()
             process.executableURL = URL(fileURLWithPath: python)
             process.arguments = (python == "/usr/bin/env" ? ["python3"] : []) + (bundled ? ["-E", "-s", "-B"] : [])
                 + [root.appendingPathComponent("reprise").path] + args
@@ -29,13 +30,19 @@ enum RepriseCLI {
             process.environment = environment
             process.standardOutput = output
             process.standardError = errors
-            process.standardInput = FileHandle.nullDevice
+            process.standardInput = input == nil ? FileHandle.nullDevice : stdin
             do { try process.run() } catch {
                 return ["status": "failed", "message": "Impossible de lancer Reprise : " + error.localizedDescription]
             }
             DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { if process.isRunning { process.terminate() } }
+            if let input, let body = try? JSONSerialization.data(withJSONObject: input) {
+                stdin.fileHandleForWriting.write(body)
+            }
+            try? stdin.fileHandleForWriting.close()
+            // stderr est vidé en parallèle : un enfant bavard ne bloque pas sur un tube plein.
+            let errorData = Task.detached { errors.fileHandleForReading.readDataToEndOfFile() }
             let data = output.fileHandleForReading.readDataToEndOfFile()
-            let diagnostic = String(data: errors.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            let diagnostic = String(data: await errorData.value, encoding: .utf8) ?? ""
             process.waitUntilExit()
             if var object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
                 if object["status"] as? String != "ok", !diagnostic.isEmpty { object["diagnostic"] = String(diagnostic.suffix(1500)) }
@@ -45,6 +52,14 @@ enum RepriseCLI {
                         ? "Délai dépassé : la lecture a été arrêtée."
                         : "Réponse illisible de Reprise.", "diagnostic": String(diagnostic.suffix(1500))]
         }.value
+    }
+}
+
+extension RepriseCLI {
+    /// Ligne de commande à coller dans Terminal (écritures opérateur : confirmation au terminal, #438).
+    @MainActor static func commandLine(_ args: [String]) -> String {
+        let root = (NSApp.delegate as? App)?.root.appendingPathComponent("reprise").path ?? "reprise"
+        return ([root] + args).map { "'" + $0.replacingOccurrences(of: "'", with: "'\\''") + "'" }.joined(separator: " ")
     }
 }
 
@@ -166,7 +181,7 @@ struct ProjectSheet: View {
             .labelsHidden()
             switch tab {
             case "kanban": KanbanView(projectID: id)
-            case "pilotage": PilotageCard()
+            case "pilotage": PilotageCard(projectID: id, projectRoot: project["root_path"] as? String ?? "")
             case "ci": CIView(project: project)
             case "summary": ProjectSummary(project: project)
             default: PhasesView(projectID: id)
@@ -301,6 +316,9 @@ struct KanbanView: View {
     @State private var state: Loaded<[String: Any]> = .idle
     @State private var phase = ""
     @State private var deep = false
+    @State private var move: [String: Any]?
+    @State private var moveError: String?
+    @State private var copied = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -317,6 +335,8 @@ struct KanbanView: View {
             case .failed(let message):
                 FailureNote(message: message, retry: load)
             case .ready(let board):
+                if let move { moveView(move) }
+                if let moveError { FailureNote(message: moveError) }
                 boardView(board)
             }
         }
@@ -391,14 +411,70 @@ struct KanbanView: View {
                 let warning = (card["warnings"] as? [[String: Any]] ?? [])[index]
                 Label(warning["message"] as? String ?? "", systemImage: StatusTone.attention.symbol).font(.caption).foregroundStyle(.orange)
             }
-            if let url = card["url"] as? String, let link = URL(string: url) {
-                Link("Ouvrir sur GitHub", destination: link).font(.caption)
+            HStack {
+                if let url = card["url"] as? String, let link = URL(string: url) {
+                    Link("Ouvrir sur GitHub", destination: link).font(.caption)
+                }
+                Spacer()
+                if case .ready(let board) = state {
+                    Menu("Déplacer vers…") {
+                        ForEach((board["columns"] as? [[String: Any]] ?? []).filter { $0["id"] as? String != "non-classe" }.indices, id: \.self) { index in
+                            let column = (board["columns"] as? [[String: Any]] ?? []).filter { $0["id"] as? String != "non-classe" }[index]
+                            Button(column["name"] as? String ?? "") { proposeMove(number, to: column["id"] as? String ?? "") }
+                        }
+                    }
+                    .menuStyle(.borderlessButton).fixedSize().font(.caption)
+                    .accessibilityLabel("Déplacer l'issue \(number) vers une autre étape")
+                }
             }
         }
         .padding(8)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.background, in: RoundedRectangle(cornerRadius: 8))
         .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private func moveView(_ move: [String: Any]) -> some View {
+        let number = move["number"] as? Int ?? 0
+        let add = (move["add"] as? [String] ?? []).joined(separator: ", ")
+        let remove = (move["remove"] as? [String] ?? []).joined(separator: ", ")
+        Surface {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Déplacement proposé pour l'issue #\(number)").font(.headline)
+                if add.isEmpty && remove.isEmpty {
+                    Text("L'issue est déjà dans cette étape : rien à faire.").foregroundStyle(.secondary)
+                } else {
+                    Text("Label ajouté : " + (add.isEmpty ? "aucun" : add) + " · retiré : " + (remove.isEmpty ? "aucun" : remove))
+                    Text("Pour appliquer, collez cette commande dans Terminal et validez : les écritures sur GitHub se confirment au terminal (#438). La proposition est refusée si l'issue a changé entre-temps.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Button(copied ? "Commande copiée" : "Copier la commande de confirmation") {
+                            let line = RepriseCLI.commandLine(["project-kanban-move", "--project-id", projectID, "--issue", String(number),
+                                                               "--field", move["field"] as? String ?? "etape", "--to", (move["target"] as? String) ?? "",
+                                                               "--sha256", move["sha256"] as? String ?? ""])
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(line, forType: .string)
+                            copied = true
+                        }
+                        .buttonStyle(.borderedProminent)
+                        Button("Annuler") { self.move = nil }
+                        Button("Actualiser après application", action: load)
+                    }
+                }
+            }
+        }
+    }
+
+    private func proposeMove(_ number: Int, to target: String) {
+        move = nil; moveError = nil; copied = false
+        Task {
+            let result = await RepriseCLI.run(["project-kanban-move", "--project-id", projectID, "--issue", String(number), "--field", "etape", "--to", target])
+            if result["status"] as? String == "ok" {
+                var proposal = result
+                proposal["target"] = target
+                move = proposal
+            } else { moveError = failure(result) }
+        }
     }
 
     private func ciLabel(_ state: String) -> String {
@@ -424,18 +500,316 @@ struct KanbanView: View {
     }
 }
 
-// MARK: Pilotage (carte, lot L6)
+// MARK: Pilotage (carte, lot L6, #421)
 
+/// Règles → itinéraire → confirmation unique → envoi. La portée est choisie ici (l'hôte), jamais par un modèle.
 struct PilotageCard: View {
+    var projectID: String
+    var projectRoot: String
+    @State private var profiles: Loaded<[[String: Any]]> = .idle
+    @State private var profile = ""
+    @State private var answer: Loaded<String> = .idle
+    @State private var refreshing = false
+    @State private var attempt = 1
+    @State private var text = ""
+    @State private var step = ""
+    @State private var scope = "projet"
+    @State private var steps: [(String, String)] = []
+    @State private var proposal: Loaded<[String: Any]> = .idle
+    @State private var outcome: [String: Any]?
+    @State private var sending = false
+    @State private var confirming = false
+
+    static let scopes = [("projet", "Projet"), ("travail", "Travail en cours"), ("checkpoint", "Checkpoint")]
+
     var body: some View {
-        Surface {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Pilotage").font(.headline)
-                Text("Décrivez ce que vous voulez faire : des règles puis un modèle proposent un itinéraire (phase, étape, persona, route). Vous confirmez une fois, puis la demande part via reprise_delegate.")
-                    .font(.callout)
-                StatusBadge(label: "à venir · lot L6 (#421)", tone: .neutral)
-                Text("En attendant, la délégation se fait depuis votre harness (outil MCP reprise_delegate).").font(.caption).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 14) {
+            PageIntro(what: "Décrivez ce que vous voulez faire. Reprise vérifie d'abord ses règles (refus, gestes réservés à l'opérateur), puis propose un itinéraire : phase, étape, persona et route. Vous confirmez une seule fois avant tout envoi.",
+                      why: "Rien ne part sans votre confirmation ; un refus est affiché tel quel, sans nouvel essai ni changement de backend.")
+            HStack(spacing: 6) {
+                StatusBadge(label: "non qualifié", tone: .attention, context: "Pilotage")
+                Text("Le banc #150/#381 n'a pas encore qualifié ces routes : vérifiez la réponse.").font(.caption).foregroundStyle(.secondary)
             }
+            TextEditor(text: $text)
+                .font(.body)
+                .frame(minHeight: 90, maxHeight: 160)
+                .padding(6)
+                .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: Layout.insetRadius))
+                .accessibilityLabel("Votre demande")
+                .onChange(of: text) { _, _ in invalidate() }
+            HStack(spacing: 12) {
+                Picker("Étape du cycle", selection: $step) {
+                    Text("Choisir…").tag("")
+                    ForEach(steps, id: \.0) { Text($0.1).tag($0.0) }
+                }
+                .frame(maxWidth: 320)
+                Picker("Portée", selection: $scope) {
+                    ForEach(Self.scopes, id: \.0) { Text($0.1).tag($0.0) }
+                }
+                .frame(maxWidth: 240)
+                Spacer()
+                Text("\(text.count) / 24 000").font(.caption.monospacedDigit()).foregroundStyle(text.count > 24000 ? .red : .secondary)
+            }
+            .onChange(of: step) { _, _ in invalidate() }
+            .onChange(of: scope) { _, _ in invalidate() }
+            profileRow
+            Button("Proposer un itinéraire", action: propose)
+                .keyboardShortcut(.return, modifiers: .command)
+                .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            switch proposal {
+            case .idle: EmptyView()
+            case .loading: InlineStatus(busy: true, message: "Vérification des règles et calcul de l'itinéraire…")
+            case .failed(let message): FailureNote(message: message)
+            case .ready(let result): itinerary(result)
+            }
+        }
+        .task { await loadSteps(); await loadProfiles() }
+        .confirmationDialog("Envoyer cette demande ?", isPresented: $confirming) {
+            Button("Envoyer une fois", action: send)
+            Button("Annuler", role: .cancel) {}
+        } message: {
+            Text("La demande part une seule fois sur la route indiquée, au nom de l'opérateur (profil « \(profile) »). Un refus sera affiché sans nouvel essai.")
+        }
+    }
+
+    @ViewBuilder private func itinerary(_ result: [String: Any]) -> some View {
+        let p = result["proposal"] as? [String: Any] ?? [:]
+        let route = p["route"] as? [String: Any]
+        Surface {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Itinéraire proposé").font(.headline)
+                if let rules = p["rules"] as? [String: Any] {
+                    Label("Règle « \(rules["rule"] as? String ?? "") » : \(rules["reason"] as? String ?? "")",
+                          systemImage: (rules["role"] as? String) == "refus" ? StatusTone.problem.symbol : StatusTone.attention.symbol)
+                        .foregroundStyle((rules["role"] as? String) == "refus" ? StatusTone.problem.color : StatusTone.attention.color)
+                } else {
+                    Label("Aucune règle ne s'applique : la demande peut être déléguée.", systemImage: "checkmark.circle").foregroundStyle(.secondary)
+                }
+                Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 6) {
+                    GridRow { Text("Phase").foregroundStyle(.secondary); Text(p["phase"] as? String ?? "—") }
+                    GridRow { Text("Étape").foregroundStyle(.secondary); Text(steps.first { $0.0 == (p["step"] as? String) }?.1 ?? "à choisir") }
+                    GridRow { Text("Persona").foregroundStyle(.secondary); Text(p["persona"] as? String ?? "—") }
+                    GridRow { Text("Route").foregroundStyle(.secondary); Text(route.map(routeName) ?? "aucune") }
+                    GridRow { Text("Portée").foregroundStyle(.secondary); Text(Self.scopes.first { $0.0 == (p["scope"] as? String) }?.1 ?? "") }
+                }
+                let alternatives = p["alternatives"] as? [[String: Any]] ?? []
+                if !alternatives.isEmpty {
+                    Text("Routes suivantes du persona (non utilisées automatiquement) : " + alternatives.map(routeName).joined(separator: " · "))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Text((p["model"] as? [String: Any])?["message"] as? String ?? "").font(.caption).foregroundStyle(.secondary)
+                Divider()
+                if let blocked = p["blocked"] as? [String: Any] {
+                    Label(blocked["message"] as? String ?? "Envoi impossible.", systemImage: "hand.raised").foregroundStyle(.orange)
+                } else if let outcome {
+                    outcomeView(outcome)
+                } else if sending {
+                    InlineStatus(busy: true, message: "Envoi en cours. Le backend peut répondre en quelques secondes ou en plusieurs minutes ; la demande continue même si vous quittez cette page (renvoyer la même demande retrouve la même requête).")
+                } else {
+                    Button("Confirmer et envoyer…") { confirming = true }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(profile.isEmpty)
+                    if profile.isEmpty {
+                        Text("Choisissez d'abord le profil Harness qui autorise l'envoi (ci-dessus).").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func outcomeView(_ outcome: [String: Any]) -> some View {
+        if outcome["status"] as? String == "sent" {
+            let receipt = outcome["receipt"] as? [String: Any] ?? [:]
+            let state = receipt["state"] as? String ?? ""
+            let key = receipt["request_key"] as? String ?? ""
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    StatusBadge(label: Self.stateLabel(state), tone: state == "finished" ? .ok : .attention, context: "Demande")
+                    Text("Backend : " + (outcome["backend"] as? String ?? "non indiqué")).font(.callout)
+                }
+                Text(Self.stateHelp(state)).font(.caption).foregroundStyle(.secondary)
+                HStack(spacing: 4) {
+                    Term(text: "Clé de requête", explanation: "Identifiant durable de cette demande dans Reprise. Il permet de relire la réponse plus tard, ici ou depuis un harness (reprise_requests).")
+                    Text(key).font(.caption.monospaced()).textSelection(.enabled)
+                }
+                HStack(spacing: 10) {
+                    Button("Lire la réponse") { readAnswer(key) }
+                        .disabled(key.isEmpty)
+                    Button(refreshing ? "Actualisation…" : "Actualiser l'état") { refresh(key) }
+                        .disabled(key.isEmpty || refreshing)
+                }
+                switch answer {
+                case .idle: EmptyView()
+                case .loading: InlineStatus(busy: true, message: "Lecture de la réponse enregistrée…")
+                case .failed(let message): FailureNote(message: message)
+                case .ready(let body):
+                    ScrollView {
+                        Text(body).font(.callout).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: 320)
+                    .padding(8)
+                    .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: Layout.insetRadius))
+                }
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 4) {
+                StatusBadge(label: "refusée · " + (outcome["code"] as? String ?? ""), tone: .problem, context: "Demande")
+                Text(outcome["message"] as? String ?? "").font(.callout).textSelection(.enabled)
+                if let backend = outcome["backend"] as? String { Text("Backend : " + backend).font(.caption).foregroundStyle(.secondary) }
+                Text("Aucun nouvel essai n'a été fait automatiquement.").font(.caption).foregroundStyle(.secondary)
+                if outcome["calls"] as? Int == 1 {
+                    Button("Renvoyer (tentative \(attempt + 1))…") { attempt += 1; self.outcome = nil; confirming = true }
+                        .help("Après avoir corrigé la cause (backend configuré, quota revenu), renvoie la même demande comme une nouvelle tentative. Rien ne part sans votre confirmation.")
+                }
+            }
+        }
+    }
+
+    private func routeName(_ route: [String: Any]) -> String {
+        [route["harness"], route["provider"], route["model"]].compactMap { $0 as? String }.joined(separator: " / ")
+    }
+
+    static func stateLabel(_ state: String) -> String {
+        switch state {
+        case "finished": return "réponse prête"
+        case "admitted": return "admise, réponse à venir"
+        case "running": return "en cours"
+        case "needs_review": return "à relire"
+        default: return state.isEmpty ? "envoyée" : state
+        }
+    }
+
+    static func stateHelp(_ state: String) -> String {
+        switch state {
+        case "finished": return "Le backend a terminé : cliquez « Lire la réponse »."
+        case "admitted": return "Le backend a accepté la demande et répondra plus tard (applications de bureau) : actualisez l'état dans un moment."
+        case "running": return "Codex travaille encore après 10 minutes d'attente ; le tour continue dans codexd. Actualisez l'état plus tard, rien n'est renvoyé automatiquement."
+        case "needs_review": return "Des fichiers ont changé pendant la délégation : relisez la réponse avant de vous en servir."
+        default: return "État transmis par le backend."
+        }
+    }
+
+    @ViewBuilder private var profileRow: some View {
+        switch profiles {
+        case .idle, .loading:
+            InlineStatus(busy: true, message: "Recherche des intégrations Reprise installées…")
+        case .failed(let message):
+            FailureNote(message: message)
+        case .ready(let rows) where rows.isEmpty:
+            Label("Aucune intégration Reprise n'est installée dans un profil Harness : l'envoi est impossible. Installez-la depuis « Intégrations » (Reprise · ce Mac).",
+                  systemImage: "exclamationmark.triangle").foregroundStyle(.orange).font(.callout)
+        case .ready(let rows):
+            HStack(spacing: 6) {
+                Picker("Profil Harness", selection: $profile) {
+                    if rows.count > 1 { Text("Choisir…").tag("") }
+                    ForEach(rows.indices, id: \.self) { index in
+                        let name = rows[index]["profile"] as? String ?? ""
+                        Text(name).tag(name)
+                    }
+                }
+                .fixedSize()
+                Term(text: "pourquoi ?", explanation: "L'envoi utilise les autorisations de l'intégration Reprise installée dans ce profil Harness (backends permis, dossier d'état). Les créneaux sont partagés avec vos agents : si un agent délègue déjà, vous verrez « occupé ».")
+                Spacer()
+            }
+        }
+    }
+
+    private func invalidate() {
+        if case .ready = proposal { proposal = .idle }
+        outcome = nil
+        answer = .idle
+        attempt = 1
+    }
+
+    private func loadProfiles() async {
+        profiles = .loading
+        let result = await RepriseCLI.run(["delegate-profiles"])
+        guard result["status"] as? String == "ok", let rows = result["profiles"] as? [[String: Any]] else {
+            profiles = .failed(failure(result)); return
+        }
+        profiles = .ready(rows)
+        if rows.count == 1, let only = rows.first?["profile"] as? String { profile = only }
+    }
+
+    private var receiptArguments: [String] {
+        ["--profile", profile, "--project-root", projectRoot]
+    }
+
+    private func refresh(_ key: String) {
+        refreshing = true
+        Task {
+            let result = await RepriseCLI.run(["delegate-receipt"] + receiptArguments + ["--request-key", key])
+            refreshing = false
+            guard var current = outcome, var receipt = current["receipt"] as? [String: Any] else { return }
+            if let state = result["status"] as? String, result["code"] == nil {
+                receipt["state"] = state
+                current["receipt"] = receipt
+                outcome = current
+            } else {
+                answer = .failed(failure(result))
+            }
+        }
+    }
+
+    private func readAnswer(_ key: String) {
+        answer = .loading
+        Task {
+            var collected = ""
+            var offset = 0
+            for _ in 0..<10 {
+                let page = await RepriseCLI.run(["delegate-receipt"] + receiptArguments + ["--request-key", key, "--view", "page", "--offset", String(offset)])
+                guard let text = page["text"] as? String else {
+                    answer = collected.isEmpty ? .failed(page["code"] != nil ? failure(page) : "Aucune réponse enregistrée pour l'instant : actualisez l'état plus tard.") : .ready(collected)
+                    return
+                }
+                collected += text
+                guard page["has_more"] as? Bool == true, let next = page["next_offset"] as? Int else { break }
+                offset = next
+            }
+            answer = .ready(Self.readable(collected))
+        }
+    }
+
+    /// Le reçu est un JSON ; on montre la réponse du backend quand elle est lisible, sinon le reçu brut.
+    static func readable(_ raw: String) -> String {
+        guard let data = raw.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return raw }
+        for key in ["response", "result", "answer", "text"] {
+            if let text = object[key] as? String, !text.isEmpty { return text }
+            if let nested = object[key] as? [String: Any], let text = (nested["response"] ?? nested["text"]) as? String { return text }
+        }
+        return raw
+    }
+
+    private var arguments: [String] {
+        var args = ["--project-id", projectID, "--scope", scope]
+        if !step.isEmpty { args += ["--step", step] }
+        return args
+    }
+
+    private func loadSteps() async {
+        let result = await RepriseCLI.run(["project-workflow-show", "--project-id", projectID])
+        let workflow = result["workflow"] as? [String: Any] ?? [:]
+        let list = (workflow["cycle_template"] as? [String: Any])?["steps"] as? [[String: Any]] ?? []
+        steps = list.compactMap { item in (item["id"] as? String).map { ($0, item["name"] as? String ?? $0) } }
+    }
+
+    private func propose() {
+        proposal = .loading
+        outcome = nil
+        Task {
+            let result = await RepriseCLI.run(["pilotage-propose"] + arguments, input: ["text": text])
+            proposal = result["status"] as? String == "ok" ? .ready(result) : .failed(failure(result))
+        }
+    }
+
+    private func send() {
+        guard case .ready(let result) = proposal, let sha = result["sha256"] as? String else { return }
+        sending = true
+        Task {
+            let reply = await RepriseCLI.run(["pilotage-send"] + arguments + ["--sha256", sha, "--profile", profile, "--attempt", String(attempt)], timeout: 3600, input: ["text": text])
+            sending = false
+            outcome = reply["send"] as? [String: Any] ?? ["status": "refused", "code": "reponse_illisible", "message": failure(reply)]
         }
     }
 }

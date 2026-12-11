@@ -68,6 +68,27 @@ def kanban_move(registry, project_id, number, field, target, sha256=None, actor=
     return {'repo': repo, 'applied': True, **done}
 
 
+def _pilotage_sender(registry, args):
+    """Expéditeur de pilotage-send : voie opérateur #441 si un profil est donné, sinon refus nommé."""
+    import operator_delegate
+    import pilotage
+    if not args.profile:
+        return lambda proposal, text: {'status': 'refused', 'code': 'profil_requis', 'backend': None,
+                                       'message': "Choisissez le profil Harness dont l'intégration autorise l'envoi."}
+    project = next((p for p in registry.list() if p.get('id') == args.project_id), None)
+    root = (project or {}).get('root_path')
+    try:
+        grant = operator_delegate.grants(operator_delegate.load_manifest(args.home, args.profile))
+    except operator_delegate.Refused as refused:
+        payload = refused.payload()
+        return lambda proposal, text: {'status': 'refused', 'code': payload['code'], 'message': payload['message'],
+                                       'backend': None}
+    if not root or not Path(root).is_dir():
+        return lambda proposal, text: {'status': 'refused', 'code': 'projet_absent', 'backend': None,
+                                       'message': 'Dossier du projet introuvable : ' + str(root)}
+    return pilotage.delegate_sender(root, grant, attempt=args.attempt)
+
+
 def main(root, argv):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
@@ -107,6 +128,17 @@ def main(root, argv):
     move.add_argument('--field', choices=('etape', 'phase'), default='etape')
     move.add_argument('--to', required=True)
     move.add_argument('--sha256', help='confirme la proposition (sinon : proposition seule, aucune écriture)')
+    for name in ('pilotage-propose', 'pilotage-send'):
+        sub = commands.add_parser(name, help='carte Pilotage (#421) ; demande en JSON {"text": ...} sur stdin')
+        sub.add_argument('--project-id', required=True)
+        sub.add_argument('--step')
+        sub.add_argument('--phase')
+        sub.add_argument('--scope', default='projet')
+        if name == 'pilotage-send':
+            sub.add_argument('--sha256', required=True)
+            sub.add_argument('--profile', help='profil Harness dont l\'intégration fournit les autorisations (#441)')
+            sub.add_argument('--home', default=os.environ.get('DSH_HOME') or str(Path.home() / '.dsh'))
+            sub.add_argument('--attempt', type=int, default=1, help='« Renvoyer » après un refus : tentative suivante')
     routes = commands.add_parser('persona-routes', help='caractéristiques des routes et routage automatique (#417)')
     routes.add_argument('--persona', required=True)
     listing = commands.add_parser('catalog-list', help='personas et gabarits du catalogue Modèles')
@@ -144,6 +176,18 @@ def main(root, argv):
             elif args.command == 'project-kanban-move':
                 result = {'status': 'ok', **kanban_move(registry, args.project_id, args.issue, args.field, args.to,
                                                         args.sha256)}
+            elif args.command in ('pilotage-propose', 'pilotage-send'):
+                import sys
+                import pilotage
+                text = json.load(sys.stdin).get('text')  # jamais en argv : la demande peut contenir un secret
+                fresh = pilotage.itinerary(project_workflow.show(registry, args.project_id),
+                                           project_workflow.catalog(registry, 'persona'), text, args.step,
+                                           args.scope, args.phase)
+                if args.command == 'pilotage-propose':
+                    result = {'status': 'ok', **fresh}
+                else:
+                    result = {'status': 'ok', 'send': pilotage.send(fresh, args.sha256, text,
+                                                                    _pilotage_sender(registry, args))}
             elif args.command == 'persona-routes':
                 import persona_routing
                 personas = project_workflow.catalog(registry, 'persona')
