@@ -20,6 +20,7 @@ sys.path.insert(0, str(ROOT))
 import terminal_relay as tr  # noqa: E402
 
 RELAY = ROOT / 'relay/terminal-relay.zsh'
+HAS_ZSH = Path('/bin/zsh').is_file()
 REFUSAL = 'Private Cloud Compute is not available in this context. Please use the Terminal app.'
 FAKE_FM = f'''#!{sys.executable} -I
 import json, os, sys, time
@@ -82,6 +83,7 @@ class RelayCase(unittest.TestCase):
             return json.loads(s.makefile('rb').readline())
 
 
+@unittest.skipUnless(HAS_ZSH, '/bin/zsh indisponible')
 class RoundTripTests(RelayCase):
     def setUp(self):
         super().setUp()
@@ -190,6 +192,7 @@ class RoundTripTests(RelayCase):
         self.assertEqual(tr.health(self.sock)['state'], 'absent')
 
 
+@unittest.skipUnless(HAS_ZSH, '/bin/zsh indisponible')
 class StartupGuardTests(RelayCase):
     def refused(self):
         proc = self.launch(wait=False)
@@ -237,6 +240,7 @@ class ClientTests(RelayCase):
         with self.assertRaises(tr.Unavailable):
             self.call('fm.quota')
 
+    @unittest.skipUnless(HAS_ZSH, '/bin/zsh indisponible')
     def test_respond_uses_relay_for_pcc_and_local_fm_otherwise(self):
         self.launch()
         self.assertEqual(tr.respond('i', 'via-relais', model='pcc', path=self.sock), 'via-relais')
@@ -245,6 +249,7 @@ class ClientTests(RelayCase):
             self.assertEqual(tr.respond('i', 'local', model='system', path=self.sock), 'local')
             self.assertIn('--model=system', self.fm_call()['argv'])
 
+    @unittest.skipUnless(HAS_ZSH, '/bin/zsh indisponible')
     def test_start_writes_command_and_opens_terminal_only_when_needed(self):
         opened = []
         command = self.root / 'support/terminal-relay.command'
@@ -256,6 +261,7 @@ class ClientTests(RelayCase):
         self.launch()
         self.assertFalse(tr.start(self.sock, command, run=lambda *a, **k: self.fail('open relancé'))['started'])
 
+    @unittest.skipUnless(HAS_ZSH, '/bin/zsh indisponible')
     def test_cli_call_and_status(self):
         self.launch()
         run = lambda *args, data=None: subprocess.run([sys.executable, str(ROOT / 'terminal_relay.py'), '--socket', str(self.sock), *args],

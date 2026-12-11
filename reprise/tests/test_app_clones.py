@@ -12,8 +12,8 @@ import app_clones
 from support_portability import requires_tools
 
 
-def make_fake_app(root, name='FakeSource', bundle_id='com.fake.source', version='1.0'):
-    """Minimal signed Electron-like bundle (no app launch, ad-hoc signature)."""
+def make_fake_app(root, name='FakeSource', bundle_id='com.fake.source', version='1.0', sign=True):
+    """Minimal Electron-like bundle (no app launch, optional ad-hoc signature)."""
     app = root / f'{name}.app'
     (app / 'Contents/MacOS').mkdir(parents=True)
     exe = app / 'Contents/MacOS/Dummy'
@@ -27,8 +27,9 @@ def make_fake_app(root, name='FakeSource', bundle_id='com.fake.source', version=
              'CFBundleExecutable': 'Dummy'}
     with open(app / 'Contents/Info.plist', 'wb') as handle:
         plistlib.dump(plist, handle)
-    subprocess.run(['codesign', '--force', '--deep', '--sign', '-', str(app)],
-                   check=True, capture_output=True, timeout=120)
+    if sign:
+        subprocess.run(['codesign', '--force', '--deep', '--sign', '-', str(app)],
+                       check=True, capture_output=True, timeout=120)
     return app
 
 
@@ -167,16 +168,6 @@ class AppClonesTests(unittest.TestCase):
         self.assertEqual(receipt['testclone']['status'], 'refused')
         self.assertEqual(receipt['testclone']['reason'], 'target_running:4242')
 
-    def test_running_pid_unknown_on_error_and_apply_refuses_refresh_without_rmtree(self):
-        with mock.patch.object(app_clones.subprocess, 'run', side_effect=OSError('pgrep failed')):
-            self.assertEqual(app_clones._running_pid(self.source), 'unknown')
-        with mock.patch.object(app_clones.subprocess, 'run',
-                               return_value=mock.Mock(returncode=2, stdout='')):
-            self.assertEqual(app_clones._running_pid(self.source), 'unknown')
-        with mock.patch.object(app_clones.subprocess, 'run',
-                               return_value=mock.Mock(returncode=1, stdout='')):
-            self.assertIsNone(app_clones._running_pid(self.source))
-
     @requires_tools('codesign')
     def test_apply_refuses_refresh_when_target_state_is_unknown(self):
         self.invoke('apply')
@@ -192,6 +183,22 @@ class AppClonesTests(unittest.TestCase):
             receipt = self.invoke('apply')
         self.assertEqual(receipt['testclone']['status'], 'refused')
         self.assertEqual(receipt['testclone']['reason'], 'target_state_unknown')
+
+
+class RunningPidTests(unittest.TestCase):
+    """Portabilité #447 : _running_pid() n'exige pas codesign dans setUp."""
+
+    def test_running_pid_unknown_on_error_and_apply_refuses_refresh_without_rmtree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = make_fake_app(Path(tmp) / 'src', sign=False)
+            with mock.patch.object(app_clones.subprocess, 'run', side_effect=OSError('pgrep failed')):
+                self.assertEqual(app_clones._running_pid(source), 'unknown')
+            with mock.patch.object(app_clones.subprocess, 'run',
+                                   return_value=mock.Mock(returncode=2, stdout='')):
+                self.assertEqual(app_clones._running_pid(source), 'unknown')
+            with mock.patch.object(app_clones.subprocess, 'run',
+                                   return_value=mock.Mock(returncode=1, stdout='')):
+                self.assertIsNone(app_clones._running_pid(source))
 
 
 if __name__ == '__main__':

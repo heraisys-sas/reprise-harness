@@ -137,6 +137,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(kw.get('timeout'), 3)
         self.assertTrue(FakeClient.last.closed)
 
+    @unittest.skipUnless(sys.platform == 'darwin', 'installation LaunchAgent macOS seulement')
     def test_reprise_service_install_rejects_symlink_and_writes_0600_plist(self):
         import importlib.machinery
         import importlib.util
