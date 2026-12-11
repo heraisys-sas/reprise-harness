@@ -431,3 +431,56 @@ class QuickApplyShutdownTests(unittest.TestCase):
         self.assertTrue(all(s == custom_sock for s in seen_sockets))
         self.assertEqual(len(opened_logs), 1)
         self.assertTrue(opened_logs[0].closed)
+
+
+class AppStateTests(unittest.TestCase):
+    """#457 : app_state() ne confond jamais chrome-native-host ou les helpers avec l'app."""
+
+    def setUp(self):
+        import plistlib
+        import tempfile
+
+        self._temp = tempfile.TemporaryDirectory(prefix='reprise-appstate-')
+        self.addCleanup(self._temp.cleanup)
+        self.bundle = Path(self._temp.name) / 'ReClaude.app'
+        (self.bundle / 'Contents' / 'MacOS').mkdir(parents=True)
+        with (self.bundle / 'Contents' / 'Info.plist').open('wb') as handle:
+            plistlib.dump({'CFBundleExecutable': 'Claude'}, handle)
+        setting = patch.object(dm, 'APP', self.bundle)
+        setting.start()
+        self.addCleanup(setting.stop)
+
+    def test_chrome_native_host_and_helpers_report_absent_and_probe_targets_main_exe(self):
+        native_host = str(self.bundle / 'Contents/Helpers/chrome-native-host --profile')
+        helper = str(self.bundle / 'Contents/Frameworks/Claude Helper.app/Contents/MacOS/Claude Helper')
+        mock_proc = unittest.mock.Mock(returncode=0, stdout=f'101 {native_host}\n102 {helper}\n')
+        with patch('subprocess.run', return_value=mock_proc) as run:
+            self.assertEqual(dm.app_state(), 'absent')
+        argv = run.call_args.args[0]
+        self.assertEqual(argv[:2], ['/usr/bin/pgrep', '-fl'])
+        self.assertIn('Contents/MacOS/Claude', argv[2])
+
+    def test_main_executable_running_exact_and_with_args(self):
+        exe = str(self.bundle / 'Contents/MacOS/Claude')
+        for stdout in (f'201 {exe}\n', f'202 {exe} --flag\n'):
+            with self.subTest(stdout=stdout), \
+                    patch('subprocess.run', return_value=unittest.mock.Mock(returncode=0, stdout=stdout)):
+                self.assertEqual(dm.app_state(), 'running')
+
+    def test_pgrep_returncode_and_oserror_map_to_absent_or_unknown(self):
+        with patch('subprocess.run', return_value=unittest.mock.Mock(returncode=1, stdout='')):
+            self.assertEqual(dm.app_state(), 'absent')
+        with patch('subprocess.run', return_value=unittest.mock.Mock(returncode=2, stdout='')):
+            self.assertEqual(dm.app_state(), 'unknown')
+        with patch('subprocess.run', side_effect=OSError('pgrep missing')):
+            self.assertEqual(dm.app_state(), 'unknown')
+
+    def test_missing_or_invalid_plist_falls_back_to_macos_dir_and_rejects_helpers(self):
+        (self.bundle / 'Contents' / 'Info.plist').unlink()
+        native_host = str(self.bundle / 'Contents/Helpers/chrome-native-host')
+        with patch('subprocess.run', return_value=unittest.mock.Mock(returncode=0, stdout=f'301 {native_host}\n')) as run:
+            self.assertEqual(dm.app_state(), 'absent')
+        self.assertTrue(run.call_args.args[0][2].endswith('Contents/MacOS/'))
+        main_bin = str(self.bundle / 'Contents/MacOS/AnyBinary')
+        with patch('subprocess.run', return_value=unittest.mock.Mock(returncode=0, stdout=f'302 {main_bin}\n')):
+            self.assertEqual(dm.app_state(), 'running')
