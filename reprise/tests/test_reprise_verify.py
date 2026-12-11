@@ -382,6 +382,19 @@ class VerifyUnitTests(unittest.TestCase):
             store.prune()
             self.assertEqual(store.db.execute('SELECT count(*) FROM verify_observations').fetchone()[0], 0)
 
+    def test_tmp_root_uses_tmpdir_under_reprise_verify(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop('REPRISE_VERIFY', None)
+            expected_default = '/private/tmp' if os.path.isdir('/private/tmp') else tempfile.gettempdir()
+            self.assertEqual(rv._tmp_root(), expected_default)
+        tmp = Path(tempfile.mkdtemp(prefix='rvt-env-')).resolve()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        with mock.patch.dict(os.environ, {'REPRISE_VERIFY': '1', 'TMPDIR': str(tmp)}):
+            self.assertEqual(rv._tmp_root(), str(tmp))
+        with mock.patch.dict(os.environ, {'REPRISE_VERIFY': '1', 'TMPDIR': str(tmp / 'absent')}):
+            expected_fallback = '/private/tmp' if os.path.isdir('/private/tmp') else tempfile.gettempdir()
+            self.assertEqual(rv._tmp_root(), expected_fallback)
+
 
 class RequireVerifyTests(finish_tests.FinishBase):
     """require_verify : save (désactivé par défaut), finish done (full exigé par défaut)."""
@@ -589,6 +602,17 @@ with open("sb_probe.json", "w") as f:
         self.assertNotIn('path-regex #"^/"', profile)
         proc = subprocess.run([rv.SANDBOX_EXEC, '-p', profile, '/usr/bin/true'], capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    @unittest.skipUnless(SANDBOX, 'sandbox-exec indisponible')
+    def test_verify_refusal_tests_pass_inside_verify_sandbox(self):
+        result = rv.execute(
+            [os.path.realpath(sys.executable), '-B', '-m', 'unittest', 'test_reprise_verify.VerifyRefusalTests', '-q'],
+            cwd=Path(__file__).resolve().parent,
+            worktree=self.wt,
+            timeout=60,
+        )
+        self.assertEqual(result['exit_code'], 0, result)
+        self.assertIn('OK', result['output'])
 
 
 if __name__ == '__main__':
