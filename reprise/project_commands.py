@@ -8,6 +8,7 @@ import sqlite3
 from app_paths import state_directory
 from project_registry import ProjectRegistry
 import project_workflow
+import project_kanban
 
 WORKFLOW_COMMANDS = ('project-workflow-show', 'project-workflow-propose', 'project-workflow-apply',
                      'catalog-list', 'catalog-propose', 'catalog-apply')
@@ -17,6 +18,31 @@ def _body(args):
     if bool(args.body) == bool(args.body_file):
         raise ValueError('--body ou --body-file attendu')
     return json.loads(Path(args.body_file).read_text(encoding='utf-8') if args.body_file else args.body)
+
+
+def project_kanban_errors():
+    import reprise_gh
+    return reprise_gh.GhError
+
+
+def kanban_board(registry, project_id, phase=None, deep=False, actor='operator'):
+    """Kanban lu via reprise_gh (op read, audité) ; dépôt = origin local du projet, colonnes = son gabarit."""
+    import project_registry
+    import reprise_gh
+    import reprise_gh_pulls
+    project = registry.get(project_id)
+    if project is None:
+        raise ValueError('Unknown project')
+    repo = project_kanban.repo_from_origin(
+        project_registry._git_origin(project['source_repository'], 'Source repository'))
+    workflow = project_workflow.show(registry, project_id)['workflow']
+    who = reprise_gh_pulls.identity(actor, None, None, None)
+    board = project_kanban.read_board(
+        lambda path: reprise_gh.request(actor, 'GET', path, op='read', repo=repo)[1],
+        repo, workflow['cycle_template']['steps'], workflow['project_template']['phases'], phase=phase, deep=deep,
+        ci_state=lambda sha: reprise_gh_pulls.ci_state(who, repo, sha)[0],
+        linked_branches=lambda node: reprise_gh.linked_branches(actor, repo, node))
+    return {'project_id': project_id, 'repo': repo, **board}
 
 
 def main(root, argv):
@@ -48,6 +74,10 @@ def main(root, argv):
         sub.add_argument('--body-file')
         if name.endswith('apply'):
             sub.add_argument('--sha256', required=True)
+    kanban = commands.add_parser('project-kanban', help='kanban des issues, lecture seule (#418)')
+    kanban.add_argument('--project-id', required=True)
+    kanban.add_argument('--phase')
+    kanban.add_argument('--deep', action='store_true', help='lit aussi branches liées et agent-claim (une requête par issue)')
     listing = commands.add_parser('catalog-list', help='personas et gabarits du catalogue Modèles')
     listing.add_argument('--kind', choices=project_workflow.KINDS, required=True)
     for name in ('catalog-propose', 'catalog-apply'):
@@ -78,6 +108,8 @@ def main(root, argv):
                 result = {'status': 'ok', 'proposal': project_workflow.propose_workflow(registry, args.project_id, _body(args))}
             elif args.command == 'project-workflow-apply':
                 result = {'status': 'ok', 'applied': project_workflow.apply_workflow(registry, args.project_id, _body(args), args.sha256)}
+            elif args.command == 'project-kanban':
+                result = {'status': 'ok', **kanban_board(registry, args.project_id, args.phase, args.deep)}
             elif args.command == 'catalog-list':
                 result = {'status': 'ok', 'kind': args.kind, 'entries': project_workflow.catalog(registry, args.kind)}
             elif args.command == 'catalog-propose':
@@ -88,7 +120,7 @@ def main(root, argv):
                 result = {'status': 'ok', 'project': registry.rename(args.project_id, args.name)}
             else:
                 result = {'status': 'ok', 'project': registry.associate_workspace(args.project_id, args.harness, args.workspace)}
-    except (OSError, RuntimeError, ValueError, sqlite3.Error) as error:
+    except (OSError, RuntimeError, ValueError, sqlite3.Error, project_kanban_errors()) as error:
         print(json.dumps({'status': 'refused', 'message': str(error)}, ensure_ascii=False))
         return 1
     print(json.dumps(result, ensure_ascii=False))
