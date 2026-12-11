@@ -71,17 +71,21 @@ Avertissement    { code, portée (projet/phase/étape/issue), message, inclus da
 
 ## 5. Structure de l'interface
 ```
-Suivre    : Vue d'ensemble · Sessions · Activité des pairs · Santé          (inchangé, #118)
-Projets   : liste → fiche projet
-              ├─ Phases et rôles   frise des phases (phase courante, orchestrateur)
-              │                     + tableau étape → persona pour la phase choisie
-              ├─ Kanban            colonnes = étapes, filtre = phase
-              ├─ Pilotage            aiguillage + chat, projet fixé par la fiche
-              └─ Résumé            dépôt, CI, diagnostic #57
-Modèles   : Personas · Gabarits de phases · Gabarits de cycle              (catalogue transversal, Q2)
-Pilotage    : entrée globale (choix du projet)
-Reprise   : Intégrations · Services · Quotas · Backends                     (réglages de ce Mac)
+Hypervision des harness : Vue d'ensemble · Sessions · Arrêts (quota, saturation) · Analyse des logs
+                           · Quotas · Activité des pairs · Santé
+Routage des requêtes     : Aiguillage et chat (Pilotage, entrée globale) · Personas · Backends et routes
+Pilotage des projets     : liste → fiche projet
+  et des dépôts             ├─ Phases et rôles   frise des phases (phase courante, orchestrateur)
+                            │                     + tableau étape → persona pour la phase choisie
+                            ├─ Kanban            colonnes = étapes, filtre = phase
+                            ├─ Pilotage          aiguillage + chat, projet fixé par la fiche
+                            ├─ CI                tests du projet via reprise_verify (MCP)
+                            └─ Résumé            dépôt, diagnostic #57
+                          · Gabarits de phases · Gabarits de cycle
+Reprise                  : Intégrations · Services                       (réglages de ce Mac)
 ```
+- Les trois sections principales résument les fonctions de Reprise : hypervision des harness (le rôle d'origine est la détection des arrêts pour quota épuisé ou saturation du serveur d'inférence), routage des requêtes, pilotage des projets et des dépôts. Le catalogue de Q8 se répartit en conséquence : les personas vont au routage, les gabarits au pilotage. (décision opérateur 11/12, #411 [nav](https://github.com/heraisys-sas/reprise-harness/issues/411#issuecomment-7618489410))
+
 Le contrat #118 s'applique : État → 1 à 3 actions → « Avancé ▸ ». Les preuves sont affichées en badges, et « non vérifié » remplace tout faux vert.
 
 ## 6. Comportements
