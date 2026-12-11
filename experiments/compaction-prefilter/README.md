@@ -14,9 +14,9 @@
 | [reprise/handoff_prefilter.py](../../reprise/handoff_prefilter.py) | Pré-filtre hybride déterministe `#406` (scoreur structurel + réutilisation opérateur + redondance bornée + `BM25+MMR`) | `select_candidates()`, `rank_bm25_mmr()`, `prioritize_jobs()`, `detect_operator_reuse()`, `SCORER_VERSION = 'prefilter-v2'` |
 | [reprise/handoff_tool_facts.py](../../reprise/handoff_tool_facts.py) | Extracteurs déterministes d'outils/verbatim, repli anti-éviction et budget adaptatif `#407` | `extract_tool_facts()`, `extract_fallback_facts()`, `merge_with_non_eviction()`, `adaptive_budget()`, `MODEL_PROFILES` |
 | [reprise/handoff_assistant_facts.py](../../reprise/handoff_assistant_facts.py) | Extraction AFM local (`LOCAL_PARALLEL = 2`, schéma étroit `local_narrow`, intégrité des pertes) `#405` + branchement opt-in `prefilter` | `extract(..., parallel=None, local_narrow=False, prefilter='none')`, `select()`, `to_lines()` |
-| [reprise/assistant-facts-local-narrow.schema.json](../../reprise/assistant-facts-local-narrow.schema.json) | Schéma réduit AFM local à 2 classes (`fait \| incertain`, max 6 objets `{kind, statement, source}`) `#405` | `LOCAL_NARROW_SCHEMA`, `LOCAL_NARROW_INSTRUCTIONS` |
+| [reprise/assistant-facts-local-narrow.schema.json](../../reprise/assistant-facts-local-narrow.schema.json) | Schéma réduit AFM local à 2 classes (`fait \| incertain`, max 6 objets `{kind, statement, source}`) `#405` | `type: object`, `properties.facts` (`LOCAL_NARROW_SCHEMA` / `LOCAL_NARROW_INSTRUCTIONS` dans `handoff_assistant_facts.py`) |
 | [reprise/checkpoint_completions.py](../../reprise/checkpoint_completions.py) | Point d'intégration opt-in dans le serveur de checkpoint (`build_checkpoint`) `#407` | `build_checkpoint(..., facts_mode='none', turn_rank='none', fallback_facts=False, model_profile=None)` |
-| [reprise/secret_patterns.py](../../reprise/secret_patterns.py) | Masquage obligatoire des secrets avant toute extraction, scoring ou transit IPC `#335` | `redact()`, `is_masked()` |
+| [reprise/secret_patterns.py](../../reprise/secret_patterns.py) | Masquage des secrets avant extraction, scoring ou transit IPC (décision opérateur 08/12, #335) | `redact()`, `is_masked()` |
 
 ### Bancs et prototypes 100 % synthétiques (`experiments/compaction-prefilter/`)
 
@@ -40,23 +40,23 @@
 2. **Extraction d'identifiants normalisés (`extract_normalized_identifiers`)** :
    - issues `#NNN`, clés `request_key` / `thread_id` / `parent_request_key`, empreintes SHA (7–40 hex normalisées sur 7 car.), chemins Unix/relatifs, blocs `` `code` `` et identifiants `snake_case`.
 3. **Auto-supervision référentielle (`detect_operator_reuse`)** :
-   - un identifiant introduit par l'assistant puis repris dans un tour `operator` ultérieur (jamais présent avant chez l'opérateur, anti-écho strict) attribue un label faible **`positive_weak`** à la phrase source ;
-   - les phrases sans réutilisation conservent **`not_reused_yet`** (jamais converti en `drop`, pour éviter le biais de censure temporelle).
+   - un identifiant introduit par l'assistant puis repris dans un tour `operator` ultérieur (absent des tours `operator` antérieurs, anti-écho strict) attribue un label faible **`'positive_weak'`** à la phrase source (choix d'agent, à valider) ;
+   - les phrases sans réutilisation conservent **`'unknown'`** (sans être transformées en `drop`, pour éviter le biais de censure temporelle) (choix d'agent, à valider).
 4. **Signaux structurels & résolution (`_compute_structural_features`)** :
    - récence exponentielle (`DEFAULT_RECENCY_HALF_LIFE = 12.0` tours) ;
    - rareté IDF intra-session des identifiants ;
    - verdicts (`PASS`, `FAILED`, `Ran N tests ... OK`), blocages (`HTTP 402/403/429/503`, `PermissionError`, `quota_blocked`, …), questions ouvertes (`?`, `à trancher`, `faut-il`, …) et changement de sujet (`1 - Jaccard`) ;
-   - **expiration** (`_detect_resolutions`) : un blocage résolu par un événement ultérieur partageant un identifiant (ou adjacent/lexical sans identifiant) descend de `1.0` à `0.20` et perd son statut impératif ; une question suivie d'une réponse opérateur descend de `0.85` à `0.15`.
+   - **expiration** (`_detect_resolutions`) : un blocage résolu par un événement ultérieur partageant un identifiant (ou adjacent/lexical sans identifiant) descend de `1,0` à `0,20` et perd son statut impératif ; une question suivie d'une réponse opérateur descend de `0,85` à `0,15`.
 5. **Formule d'utilité et sélection sans `%` fixe (`select_candidates`)** :
    - poids par défaut (`DEFAULT_WEIGHTS`) : `text = 0.35`, `structural = 0.50`, `reuse = 0.30`, `redundancy = 0.45` ;
-   - filtre de bruit (`DEFAULT_NOISE_FLOOR = 0.12`, ignoré si `mandatory_tier` non nul) ;
+   - filtre de bruit (`DEFAULT_NOISE_FLOOR = 0.12`, ignoré si `mandatory_tier is not None`, y compris `tier == 0`) ;
    - si toutes les phrases éligibles tiennent dans `budget_tokens` : **100 % sont conservées** (aucune coupure artificielle à `20 %`) ;
    - sinon : réserve impérative (`DEFAULT_MANDATORY_SHARE = 0.35` du budget) dans l'ordre `interdit (tier 0) → blocage actif (tier 1) → décision (tier 2)`, puis sélection gloutonne par densité marginale `(utility - 0.45 * min(0.35, Jaccard_max)) / estimated_tokens`, avec départage déterministe invariant par permutation, et **restitution dans l'ordre chronologique** (`seq`, `id`).
 
 ### 2.2 Faits déterministes & non-éviction `#407` ([handoff_tool_facts.py](../../reprise/handoff_tool_facts.py))
 
 - `extract_tool_facts()` capture les verdicts de tests, événements Git/GitHub, timeouts et erreurs shell/build dans `role == 'tool'` (en ignorant les reçus `mcp__reprise_*` et les JSON purs d'arguments d'appel via `_is_pure_tool_call_args`).
-- `extract_fallback_facts()` ajoute sur les tours `uncovered_seqs` les faits d'outils (plafonnés à `max_facts // 2`, anti-famine) plus les faits/interdits/décisions déterministes et candidats `#406` retenus (`mandatory` ou `utility >= 0.30`).
+- `extract_fallback_facts()` ajoute sur les tours `uncovered_seqs` les faits d'outils (plafonnés à `max_facts // 2`, anti-famine) plus les faits, consignes restrictives et arbitrages déterministes et candidats `#406` retenus (`mandatory` ou `utility >= 0.30`) (`_extract_verbatim_assistant_line`).
 - `merge_with_non_eviction()` garantit **zéro éviction de fait LLM** : les faits LLM sont sélectionnés jusqu'au budget via `handoff_assistant_facts.select`, et le repli n'occupe que l'espace restant.
 - `adaptive_budget()` ajuste `facts_share` entre `0.20` (`DEFAULT_FACTS_SHARE`) et `0.45` (`MAX_FACTS_SHARE`) selon la redondance lexicale moyenne, pour un plafond dérivé de `MODEL_PROFILES` (`default: 81000`, `asi1: 81000`, `claude-200k: 150000`, `gpt-128k: 96000`, `compact-32k: 24000`).
 
@@ -69,7 +69,7 @@
 
 ---
 
-## 3. Invariants et règles de sécurité à ne jamais casser
+## 3. Invariants et règles de sécurité à préserver (choix d'agent, à valider)
 
 1. **Aucune fuite train/eval** : tout nouvel exemple ou jeu synthétique ajouté dans `experiments/compaction-prefilter/` doit rester disjoint des ensembles d'évaluation (`zero_leakage = true`) (choix d'agent, à valider).
 2. **Confidentialité stricte dans le dépôt** : aucune donnée issue de sessions réelles privées ne doit jamais être ajoutée dans `experiments/` ou `reprise/tests/` (choix d'agent, à valider).
