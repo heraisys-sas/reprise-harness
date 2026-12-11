@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Project-bound MCP expertise tools; explicit backends, no background inference."""
+from delegation_limits import QUESTION_MAX_CHARS
 from app_paths import VERSION, state_directory, state_location
 import argparse
 import fcntl
@@ -317,7 +318,7 @@ RECONCILE_SCHEMA = {'type': 'object', 'properties': {
     'reason': {'type': 'string', 'enum': list(STOP_REASONS)}},
     'required': ['request_key'], 'additionalProperties': False}
 
-SCHEMA = {'type': 'object', 'properties': {'return_mode': RETURN_MODES, 'question': {'type': 'string', 'maxLength': 12000}, 'request_key': {'type': 'string', 'maxLength': 128}, 'parent_request_key': {'type': 'string', 'maxLength': 128}},
+SCHEMA = {'type': 'object', 'properties': {'return_mode': RETURN_MODES, 'question': {'type': 'string', 'maxLength': QUESTION_MAX_CHARS}, 'request_key': {'type': 'string', 'maxLength': 128}, 'parent_request_key': {'type': 'string', 'maxLength': 128}},
           'required': ['question', 'request_key'], 'additionalProperties': False}
 TOOLS = [
     {'name': 'wait_result', 'description': 'Observe an existing delegated response (claude-desktop, chatgpt, metaai) or a reprise_verify verdict without dispatch. Blocking call for a background job; timeout requires same-key reconciliation, not native Codex reconciliation.',
@@ -443,7 +444,7 @@ def compact_call(message):
 
 def tool_content(result):
     return {'content': [{'type': 'text', 'text': json.dumps(result, ensure_ascii=False)}],
-            'isError': result.get('status') != 'finished'}
+            'isError': result.get('status') not in ('finished', 'admitted')}
 
 
 def bounded_content(result, ident):
@@ -779,6 +780,7 @@ class Bridge:
         state.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.owner = 'local:' + str(os.getpid())
         self.client_name = None
+        self.client_source = None  # #441 : 'cli' pour la voie opérateur ; sinon clientInfo MCP
         self.handoff_sessions_dir = None  # #335 lot 2 : défaut ~/.dsh/sessions (DSH_HOME), injecté par les tests
         self.db_path = state / 'expert.sqlite'
         self.lock_path = state/'expert.lock'
@@ -1376,7 +1378,7 @@ class Bridge:
             # #327 : hors slot d'inférence, hors registre de délégation (aucun jeton de modèle).
             return reprise_verify.submit(self.db_path.parent, self.root, args,
                                          harness=getattr(self, 'client_name', None),
-                                         harness_source='clientInfo' if getattr(self, 'client_name', None) else None)
+                                         harness_source=getattr(self, 'client_source', None) or ('clientInfo' if getattr(self, 'client_name', None) else None))
         if name == handoff_service.TOOL:
             # #335 lot 2 : lecture locale du journal, hors slot d'inférence et hors registre de délégation.
             return handoff_service.call(self.db_path.parent, self.root, args,
@@ -1673,7 +1675,14 @@ class Bridge:
         if backend == 'metaai':
             snapshot = self._metaai_snapshot(key, previous)
             if snapshot is None:
+                if args.get('acknowledge', False):
+                    raise ValueError('cannot_acknowledge: state=running, permitted=wait_result')
                 return self.requests.lookup(args)
+            if args.get('acknowledge', False):
+                if snapshot['state'] != 'recorded':
+                    raise ValueError(f"cannot_acknowledge: state={snapshot['state']}, permitted=none")
+                historic = self.requests.lookup({'request_key': key, 'acknowledge': True})
+            snapshot['acknowledged'] = bool(historic.get('acknowledged', False))
             result_obj = snapshot['result']
             response = result_obj.get('reponse') if isinstance(result_obj, dict) else None
             patch_source = response if isinstance(response, str) else result_obj
@@ -1964,7 +1973,7 @@ class Bridge:
             allowed |= {'allow_non_private'}  # #341 lot 4 : opt-in route non privée (Google AI Studio)
         allowed |= set(POLICY_PROPERTIES)
         if (args.keys()-allowed or not isinstance(args.get('question'), str)
-                or not args['question'].strip() or len(args['question']) > 12000):
+                or not args['question'].strip() or len(args['question']) > QUESTION_MAX_CHARS):
             raise ValueError('Invalid question or arguments')
         mode = self.execution_mode(name, args)
         routing = {}
@@ -2047,7 +2056,7 @@ class Bridge:
                 # Contrat de retour v2 par ancres (#194) : jamais de diff unifié
                 # sur le canal clé/valeur Meta AI (compteurs de hunk faux 2/2).
                 question = META_AI_RETURN_CONTRACT + '\n\n' + question
-            if len(question) > 12000:
+            if len(question) > QUESTION_MAX_CHARS:
                 raise ValueError('Task including delegation contract exceeds limit')
         ident = args.get('thread_id')
         if name == 'reprise_followup' and 'backend' not in args:
@@ -2835,6 +2844,48 @@ def serve(bridge, source, output):
                                  max_line_bytes=mcp_transport.CODEX_MAX_LINE_BYTES)
 
 
+def metaai_connection(explicit=None):
+    """Connexion Meta AI du pont : fichier explicite, sinon le fichier par défaut s'il existe.
+    Partagée par main() et la voie opérateur (#441) ; un fichier explicite illisible arrête."""
+    metaai_values = {}
+    metaai_source = explicit
+    if metaai_source is None:
+        default_metaai = Path.home() / 'Library' / 'Application Support' / 'Reprise' / 'connections' / 'metaai.json'
+        if default_metaai.is_file():
+            metaai_source = str(default_metaai)
+    if metaai_source is not None:
+        try:
+            metaai_values = json.loads(Path(metaai_source).read_text())
+            if not isinstance(metaai_values, dict):
+                raise ValueError('objet JSON attendu')
+            if metaai_retired_keys(metaai_values):
+                raise ValueError('clé dav_root supprimée (#276) ; la renommer bridge_root')
+            if metaai_values and not (isinstance(metaai_values.get('taskstore'), str)
+                                      and metaai_values.get('taskstore', '').strip()
+                                      and metaai_bridge_root(metaai_values)):
+                print('Warning: connexion Meta AI sans taskstore ou bridge_root valides, backend metaai non configuré', file=sys.stderr)
+        except (OSError, ValueError) as detail:
+            if explicit is not None:
+                raise SystemExit('--metaai-config doit être un JSON lisible : ' + str(detail))
+            print('Warning: connexion Meta AI illisible, backend metaai non configuré : ' + str(detail), file=sys.stderr)
+            metaai_values = {}
+    return metaai_values
+
+
+def close_bridge(bridge):
+    """Ferme les connexions SQLite du pont (main() et voie opérateur #441)."""
+    bridge.db.close()
+    if bridge.desktop_tasks is not None:
+        bridge.desktop_tasks.close()
+    if bridge.chatgpt_tasks is not None:
+        bridge.chatgpt_tasks.close()
+    if bridge.metaai_tasks is not None:
+        try:
+            bridge.metaai_tasks._conn.close()
+        except sqlite3.Error:
+            pass
+
+
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
@@ -2873,28 +2924,7 @@ def main():
             ironclaw_values = json.loads(Path(args.ironclaw_config).read_text())
         except (OSError, ValueError):
             raise SystemExit('--ironclaw-config doit être un JSON 0600 lisible')
-    metaai_values = {}
-    metaai_source = args.metaai_config
-    if metaai_source is None:
-        default_metaai = Path.home() / 'Library' / 'Application Support' / 'Reprise' / 'connections' / 'metaai.json'
-        if default_metaai.is_file():
-            metaai_source = str(default_metaai)
-    if metaai_source is not None:
-        try:
-            metaai_values = json.loads(Path(metaai_source).read_text())
-            if not isinstance(metaai_values, dict):
-                raise ValueError('objet JSON attendu')
-            if metaai_retired_keys(metaai_values):
-                raise ValueError('clé dav_root supprimée (#276) ; la renommer bridge_root')
-            if metaai_values and not (isinstance(metaai_values.get('taskstore'), str)
-                                      and metaai_values.get('taskstore', '').strip()
-                                      and metaai_bridge_root(metaai_values)):
-                print('Warning: connexion Meta AI sans taskstore ou bridge_root valides, backend metaai non configuré', file=sys.stderr)
-        except (OSError, ValueError) as detail:
-            if args.metaai_config is not None:
-                raise SystemExit('--metaai-config doit être un JSON lisible : ' + str(detail))
-            print('Warning: connexion Meta AI illisible, backend metaai non configuré : ' + str(detail), file=sys.stderr)
-            metaai_values = {}
+    metaai_values = metaai_connection(args.metaai_config)
     chatgpt_state = args.chatgpt_state or str(state_location(Path(__file__).parent, 'chatgpt-state').absolute())
     bridge = Bridge(args.project_root, {'socket': args.socket} if args.socket else {}, args.state or str(state_directory(Path(__file__).parent)),
                     claude_program=args.claude_program, claude_subscription_only=args.claude_included_quota_confirmed,
@@ -2916,16 +2946,7 @@ def main():
     try:
         serve(bridge, sys.stdin.buffer, sys.stdout)
     finally:
-        bridge.db.close()
-        if bridge.desktop_tasks is not None:
-            bridge.desktop_tasks.close()
-        if bridge.chatgpt_tasks is not None:
-            bridge.chatgpt_tasks.close()
-        if bridge.metaai_tasks is not None:
-            try:
-                bridge.metaai_tasks._conn.close()
-            except sqlite3.Error:
-                pass
+        close_bridge(bridge)
         signal.signal(signal.SIGTERM, previous_sigterm)
 
 

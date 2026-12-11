@@ -247,7 +247,12 @@ struct Dashboard: View {
     // Quatre destinations (issue #263 et refonte : Écosystème, Connexions, Santé
     // et Confidentialité vivent dans Intégrations ; Reprises, Analyse locale et
     // les fils Codex vivent dans Sessions ; la Recherche devient une feuille).
-    let allSections = [("overview", "Vue d’ensemble", "square.grid.2x2"), ("sessions", "Sessions", "tray"), ("apple-pilot", "Pilote Apple", "bubble.left.and.text.bubble.right"), ("integrations", "Intégrations", "puzzlepiece.extension")]
+    // #420 (décision opérateur 11/12, #411) : trois fonctions principales — Hypervision des
+    // harness, Routage des requêtes, Pilotage des projets et des dépôts — puis les réglages du Mac.
+    let allSections = [("overview", "Vue d’ensemble", "square.grid.2x2"), ("sessions", "Sessions", "tray"), ("stops", "Arrêts (quota, saturation)", "pause.circle"),
+                       ("apple-pilot", "Aiguillage et chat", "bubble.left.and.text.bubble.right"), ("personas", "Personas", "person.2"),
+                       ("projects", "Projets", "folder"), ("templates", "Gabarits", "list.number"),
+                       ("integrations", "Intégrations", "puzzlepiece.extension")]
     // #336 : le Pilote Apple n’apparaît que si l’interrupteur « Expérimental » est activé.
     var sections: [(String, String, String)] { allSections.filter { $0.0 != "apple-pilot" || app.experimentalPilot } }
     func sidebarEntry(_ entry: (String, String, String)) -> some View {
@@ -321,11 +326,17 @@ struct Dashboard: View {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 10) { Image(systemName: "arrow.clockwise.circle.fill").font(.title2).foregroundStyle(.primary); Text("Reprise").font(.title2.weight(.semibold)) }.padding(20)
                 List(selection: Binding<String?>(get: { app.page }, set: { app.page = $0 ?? "overview" })) {
-                    Section("Suivre") {
-                        ForEach(sections.filter { ["overview", "sessions"].contains($0.0) }, id: \.0) { sidebarEntry($0) }
+                    Section("Hypervision des harness") {
+                        ForEach(sections.filter { ["overview", "sessions", "stops"].contains($0.0) }, id: \.0) { sidebarEntry($0) }
                     }
-                    Section("Piloter") {
-                        ForEach(sections.filter { ["apple-pilot", "integrations"].contains($0.0) }, id: \.0) { sidebarEntry($0) }
+                    Section("Routage des requêtes") {
+                        ForEach(sections.filter { ["apple-pilot", "personas"].contains($0.0) }, id: \.0) { sidebarEntry($0) }
+                    }
+                    Section("Pilotage des projets et des dépôts") {
+                        ForEach(sections.filter { ["projects", "templates"].contains($0.0) }, id: \.0) { sidebarEntry($0) }
+                    }
+                    Section("Reprise · ce Mac") {
+                        ForEach(sections.filter { ["integrations"].contains($0.0) }, id: \.0) { sidebarEntry($0) }
                     }
                 }.listStyle(.sidebar).frame(maxHeight: .infinity)
                 Label("Privé, sur ce Mac", systemImage: "lock").font(.caption).foregroundStyle(.secondary).padding(20)
@@ -357,6 +368,14 @@ struct Dashboard: View {
                                 loadPilotStartupProjects()
                             })
                         } else { overview }
+                    case "stops":
+                        StopsPage(app: app)
+                    case "personas":
+                        PersonasPage()
+                    case "projects":
+                        ProjectsPage(app: app)
+                    case "templates":
+                        TemplatesPage()
                     case "integrations":
                         VStack(alignment: .leading, spacing: Layout.sectionSpacing) {
                             HStack {
@@ -498,6 +517,10 @@ struct Dashboard: View {
         switch app.page {
         case "sessions": return "Interruptions, arrêts et historique."
         case "apple-pilot": return "Assistant local expérimental, sur un contexte choisi."
+        case "stops": return "Sessions arrêtées par un quota épuisé ou un serveur saturé, et quand elles pourront reprendre."
+        case "personas": return "Qui tient chaque rôle, avec quels modèles, et comment la route est choisie."
+        case "projects": return "Phases, rôles, avancement des issues et tests de chaque dépôt suivi."
+        case "templates": return "Modèles réutilisables de phases et d’étapes de travail."
         case "integrations": return "Outils et consignes Harness. Rien n’est activé sans votre accord."
         default: return "L’essentiel de vos sessions, sans les interrompre."
         }
@@ -1119,7 +1142,7 @@ struct Dashboard: View {
                         Button { app.openSession(row) } label: {
                         HStack(spacing: 12) {
                             SessionStateMark(stopped: row["state"] as? String == "stopped")
-                            VStack(alignment: .leading, spacing: 4) { Text(sessionTitle(row)).font(.headline); Text((row["provider"] as? String ?? "") + " · " + ((row["updated"] as? Double).map { localDateTime(Date(timeIntervalSince1970: $0)) } ?? "Date inconnue")).font(.caption).foregroundStyle(.secondary) }
+                            VStack(alignment: .leading, spacing: 4) { Text(sessionTitle(row)).font(.headline); Text((row["provider"] as? String ?? "") + " · " + ((row["updated"] as? Double).map { localDateTime(Date(timeIntervalSince1970: $0)) } ?? "Date inconnue")).font(.caption).foregroundStyle(.secondary); if isExtractiveSubject(row) { Text("auto").font(.caption2).foregroundStyle(.secondary).help("Sujet extractif : modèle on-device indisponible") } }
                             Spacer(); StatusBadge(label: row["state"] as? String == "stopped" ? "Arrêtée" : "À vérifier", tone: row["state"] as? String == "stopped" ? .neutral : .attention, showsSymbol: false)
                         }
                         }.buttonStyle(.plain).help("Afficher l’application de cette session")
@@ -1190,7 +1213,6 @@ struct Dashboard: View {
     }
 
     var connection: some View {
-        let shared = app.connection["shared"] as? [String: Any] ?? [:]
         let customSocket = app.connection["mode"] as? String == "server"
         return VStack(alignment: .leading, spacing: 18) {
             SettingsBanner(
@@ -1198,33 +1220,6 @@ struct Dashboard: View {
                 title: app.connection.isEmpty ? "Configuration indisponible" : "Configuration Codex chargée",
                 detail: app.connection.isEmpty ? "Lancez une actualisation pour lire l’état du service."
                     : customSocket ? "Socket personnalisé enregistré. Testez la connexion pour vérifier le service." : "Détection automatique du socket local ou de la CLI ; la configuration seule ne confirme pas la connexion.")
-            SettingsCard(title: "Partage des sessions avec Codex Desktop",
-                         status: shared["startup_eligible"] as? Bool == true ? "Validé" : "À valider",
-                         ok: shared["startup_eligible"] as? Bool == true) {
-                Text("Vérifie un chat dans le service partagé. Le transport de Desktop et la propriété de ses chats n’en sont pas déduits.")
-                    .font(.caption).foregroundStyle(.secondary)
-                HStack(spacing: 10) {
-                    Button("1. Préparer codexd") { app.sharedAction("prepare") }.disabled(app.sharedBusy)
-                    Button("2. Démarrer ReChatGPT") { app.launchReChatGPT() }
-                        .disabled(app.sharedBusy)
-                    Spacer()
-                    if app.sharedBusy { InlineStatus(busy: true, message: app.sharedNote) }
-                }
-                HStack(spacing: 10) {
-                    TextField("Identifiant ou lien du chat à vérifier", text: $app.sharedSession).textFieldStyle(.roundedBorder)
-                    Button("3. Vérifier le chat") { app.sharedAction("check") }.disabled(app.sharedBusy || app.sharedSession.isEmpty)
-                }
-                if !app.sharedNote.isEmpty { InlineStatus(busy: false, message: app.sharedNote) }
-                SettingsHint(
-                    text: "Après validation, choisissez le socket et réactivez les reprises depuis leur vue.",
-                    detail: "La vérification confirme que le chat est chargé dans le service partagé, sans prouver que Desktop utilise ce même propriétaire. Vérifiez aussi les outils de Desktop avant d’activer le lancement automatique. Contrôlez l’état des reprises après validation.")
-                Divider()
-                HStack(spacing: 10) {
-                    Button("Arrêter codexd") { app.sharedAction("stop") }
-                        .disabled(app.sharedBusy || app.running.contains("com.openai.codex"))
-                    Text("Fermez Desktop d’abord ; une session active empêche l’arrêt.").font(.caption).foregroundStyle(.secondary)
-                }
-            }
             SettingsCard(title: "Socket de codexd",
                          status: app.connectionVerified ? "Testé" : (customSocket ? "Personnalisé" : "Automatique"),
                          ok: app.connectionVerified || !customSocket) {
@@ -1669,8 +1664,15 @@ struct Dashboard: View {
         VStack(spacing: 12) { Image(systemName: icon).font(.system(size: 36, weight: .light)).foregroundStyle(.secondary); Text(title).font(.title3.weight(.semibold)); if !detail.isEmpty { Text(detail).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 380) } }.frame(maxWidth: .infinity).padding(.vertical, 44)
     }
     func sessionTitle(_ row: [String: Any]) -> String {
+        // Sujet on-device (#393) prioritaire s'il est présent ; le titre source reste intact.
+        if let s = row["subject"] as? String, !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return s }
         let title = row["title"] as? String ?? "Session"
         return title.hasPrefix("Session ") ? title + " · " + String((row["id"] as? String ?? "").suffix(6)) : title
+    }
+    // Vrai si le sujet affiché provient du fallback extractif (modèle on-device indisponible).
+    func isExtractiveSubject(_ row: [String: Any]) -> Bool {
+        guard let s = row["subject"] as? String, !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        return (row["subject_source"] as? String) == "extractive"
     }
     // Local time, 24-hour clock, for every timestamp shown in the UI.
     static let localTime: DateFormatter = {

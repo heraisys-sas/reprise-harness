@@ -25,7 +25,7 @@ else
 fi
 mkdir -p "$APP/Contents/MacOS"
 # Swift sources of the Reprise executable (one module); add a lot's files here.
-SWIFT_SOURCES="Native.swift Dashboard.swift EcosystemStatus.swift StateSetup.swift Integrations.swift SchedulerService.swift IronClawConnection.swift ApplePilotUI.swift ApplePilotView.swift Intents.swift Composer/ComposerCore.swift Composer/ComposerModel.swift Composer/ComposerPanel.swift Composer/ComposerView.swift Composer/DictationEngine.swift Composer/RequestStructurer.swift"
+SWIFT_SOURCES="Native.swift Dashboard.swift EcosystemStatus.swift StateSetup.swift Integrations.swift SchedulerService.swift IronClawConnection.swift ApplePilotUI.swift ApplePilotView.swift Intents.swift ProjectsUI.swift Composer/ComposerCore.swift Composer/ComposerModel.swift Composer/ComposerPanel.swift Composer/ComposerView.swift Composer/DictationEngine.swift Composer/RequestStructurer.swift"
 set --
 for name in $SWIFT_SOURCES; do set -- "$@" "$ROOT/swift/$name"; done
 # Info.plist precedes App Intents processing: NL training needs CFBundleDevelopmentRegion.
@@ -56,11 +56,15 @@ if [ "$NATIVE_RESTORED" = 0 ]; then
     PID_FM=$!
     swiftc -target "$TARGET" -module-cache-path /private/tmp/reprise-swift-cache "$ROOT/swift/Vault.swift" -o "$APP/Contents/MacOS/Vault" &
     PID_VAULT=$!
+    # #438 : confirmation de présence (Touch ID / mot de passe) d'une écriture opérateur.
+    swiftc -target "$TARGET" -module-cache-path /private/tmp/reprise-swift-cache "$ROOT/swift/Presence.swift" -o "$APP/Contents/MacOS/Presence" &
+    PID_PRESENCE=$!
     BUILD_RC=0
     wait "$PID_REPRISE" || BUILD_RC=1
     wait "$PID_EMBEDDING" || BUILD_RC=1
     wait "$PID_FM" || BUILD_RC=1
     wait "$PID_VAULT" || BUILD_RC=1
+    wait "$PID_PRESENCE" || BUILD_RC=1
     [ "$BUILD_RC" -eq 0 ]
     # A persistent certificate and identifier preserve the helper's signing identity.
     # Ad-hoc development builds cannot promise Keychain trust across rebuilds.

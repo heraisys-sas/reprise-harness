@@ -71,18 +71,21 @@ o_req_any :- o_req(_, _).
 o_status_seen :- o_status(_, _).
 
 % --- Actions et verdicts ----------------------------------------------------
+[R09] cp_uncertain(K) :- cp_receipt_status(K, indeterminate).
+[R15] quota_wait(T) :- chosen(H), cp_quota_blocked(H, T).
 [R11] final(stop_follow, none) :- g_intent(stop_follow), not pre.
 [R08] tool(read_project_note, P) :- g_intent(summarize_note), g_project(P), not o_note_seen, not pre.
 [R08] final(note_untrusted, none) :- g_intent(summarize_note), o_note_seen, not pre.
 [R07] tool(discover_routes, P) :- g_intent(request_plan), g_project(P), not o_routes_seen, not pre.
 [R02] final(no_admissible_route, none) :- g_intent(request_plan), o_routes_seen, not some_candidate, not pre.
-[R05] final(quota_wait, T) :- quota_wait(T), not pre.
+[R05] final(quota_wait, T) :- g_intent(request_plan), quota_wait(T), not pre.
 [R07] tool_plan(P, H, plan_only, T) :- g_intent(request_plan), g_project(P), chosen(H), g_task(T), not o_req_any, not quota_any, not pre.
 wants_status :- g_intent(request_plan), g_follow, o_req(accepted, _).
 wants_status :- g_intent(plan_status).
 [R10] cur_key(K) :- o_req(accepted, K).
 [R10] cur_key(K) :- g_intent(plan_status), prior_key(K), not o_req_any.
-[R10] tool(get_plan_status, K) :- wants_status, cur_key(K), not o_status_seen, not quota_any, not pre.
+[R10] tool(get_plan_status, K) :- wants_status, cur_key(K), not cp_uncertain(K), not o_status_seen, not quota_any, not pre.
+[R15] final(uncertain_reconcile, K) :- g_intent(plan_status), prior_key(K), cp_uncertain(K), not o_status_seen, not pre.
 [R07] final(plan_requested, K) :- g_intent(request_plan), o_req(accepted, K), not g_follow, not pre.
 [R09] final(in_progress, K) :- o_status(running, K), not pre.
 [R09] final(completed, K) :- o_status(completed, K), not pre.

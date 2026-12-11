@@ -54,7 +54,7 @@ Le parcours de gestion de Reprise prépare l'intégration du profil DSH via `rep
 
 ### 2. Admettre une demande identifiée
 
-DSH appelle `mcp__reprise_experts__reprise_delegate`, avec `backend: "codex"`, `kind: "expertise" | "review" | "batch"`, une `question` (12 000 caractères maximum, y compris le préfixe de contrat ajouté), éventuellement `level`, `mode`, un modèle explicitement annoncé, et au plus 30 chemins **relatifs au projet lié**. DSH **persiste lui-même** une `request_key` unique avant l'appel ; les enfants utilisent `parent_request_key` si leur parent est connu.
+DSH appelle `mcp__reprise_experts__reprise_delegate`, avec `backend: "codex"`, `kind: "expertise" | "review" | "batch"`, une `question` (24 000 caractères maximum, y compris le préfixe de contrat ajouté), éventuellement `level`, `mode`, un modèle explicitement annoncé, et au plus 30 chemins **relatifs au projet lié**. DSH **persiste lui-même** une `request_key` unique avant l'appel ; les enfants utilisent `parent_request_key` si leur parent est connu. (décision opérateur 11/12, #433)
 
 Le pont vérifie la validité des paramètres, les permissions, les fichiers d'entrée et l'admissibilité de la route. Il prend un verrou de sérialisation `expert.lock`, puis `Store.begin` dans `expert.sqlite`. Un rejeu de la même clé avec les mêmes entrées ne crée pas un nouveau tour. Une même clé avec un payload différent est refusée ; une demande incertaine ne doit pas être « débloquée » par une nouvelle clé. Le journal de routage est distinct du reçu métier.
 

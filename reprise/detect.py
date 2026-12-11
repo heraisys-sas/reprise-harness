@@ -1,9 +1,13 @@
 from app_paths import state_directory
 from contextlib import closing
 import datetime as dt
+import io
 import json
 from pathlib import Path
+import shutil
 import sqlite3
+import subprocess
+import sys
 import time
 
 # Ni Harness ni Claude Code ne journalisent d'échéance (Retry-After) pour une
@@ -12,6 +16,38 @@ import time
 # 300 s, soit un cycle du scheduler (POLL) et le milieu de la plage 60 s–10 min de
 # l'issue #9. retry_source='local_backoff' la distingue d'une échéance fournisseur.
 RATE_LIMIT_BACKOFF = 300
+
+# Codex compresse ses anciens journaux en <rollout>.jsonl.zst alors que
+# threads.rollout_path garde le .jsonl (#429) : décodage par le lecteur node
+# existant (zlib.zstdDecompressSync, plafonds 32/64 Mio), jamais de devinette.
+CODEX_DECODER = Path(__file__).with_name('dsh-session-read.cjs')
+BUNDLED_NODE = Path('/Applications/DeepSeek Harness.app/Contents/Resources/runtime/primary-runtime/dependencies/node/bin/node')
+
+
+def _node():
+    return str(BUNDLED_NODE) if BUNDLED_NODE.is_file() else shutil.which('node')
+
+
+def open_rollout(path, node=None):
+    """(chemin réel, flux texte) d'un journal Codex, en clair ou compressé .zst."""
+    plain = Path(path)
+    try:
+        return plain, plain.open(encoding='utf-8', errors='replace')
+    except FileNotFoundError:
+        packed = Path(str(plain) + '.zst')
+        if not packed.exists():
+            raise
+    program = node or _node()
+    if not program:
+        raise OSError('Décodeur zstd indisponible (node introuvable)')
+    try:
+        out = subprocess.run([program, str(CODEX_DECODER), str(packed)], capture_output=True, timeout=30,
+                             env={'PATH': '/usr/bin:/bin'}, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        raise OSError('Décodage du journal Codex trop long')
+    if out.returncode:
+        raise OSError('Décodage du journal Codex impossible : ' + out.stderr.decode('utf-8', 'replace')[:80])
+    return packed, io.StringIO(out.stdout.decode('utf-8', 'replace'))
 
 
 def rate_limited(label, interrupted_at):
@@ -29,7 +65,8 @@ def inspect(path, now=None, details=None):
     measured_at = None
     last_stamp = None
     recognized = unknown = malformed = 0
-    with Path(path).open() as stream:
+    source, stream = open_rollout(path)
+    with stream:
         for line in stream:
             try:
                 record = json.loads(line)
@@ -63,7 +100,7 @@ def inspect(path, now=None, details=None):
     if details is not None:
         details.update(coverage='unreadable' if malformed else 'unknown_format' if unknown or not recognized else 'recognized',
                        unknown_events=unknown, parse_errors=malformed)
-        details.update(active=bool(last and last['type'] == 'task_started' and now - Path(path).stat().st_mtime < 120), rates=rates, measured_at=measured_at)
+        details.update(active=bool(last and last['type'] == 'task_started' and now - source.stat().st_mtime < 120), rates=rates, measured_at=measured_at)
     if last and last['type'] == 'task_complete' and isinstance(last.get('error'), dict):
         error = last['error']
         stamp = last.get('completed_at')
@@ -263,7 +300,14 @@ def scan_all():
     for row in codex['sessions']:
         row['provider'] = 'Codex'
     errors = [r['error'] for r in (codex, harness, claude, cowork, autoclaw) if r['error']]
-    return {'sessions': sorted(codex['sessions'] + harness['sessions'] + claude['sessions'] + autoclaw['sessions'], key=lambda r: r['updated'], reverse=True)[:20], 'error': ' '.join(errors) if errors else None, 'activity': {'Codex': codex.get('active'), 'Harness': harness.get('active'), 'Claude Code': claude.get('active'), 'Cowork': cowork.get('active'), 'AutoClaw': autoclaw.get('active')}, 'coverage': {'Codex': codex.get('coverage')}, 'codex_quota': codex.get('quota'), 'analysis': analysis}
+    sessions = sorted(codex['sessions'] + harness['sessions'] + claude['sessions'] + autoclaw['sessions'], key=lambda r: r['updated'], reverse=True)[:20]
+    # Sujets on-device (#393) : joint subject/subject_source de l'index, jamais bloquant.
+    try:
+        from thread_subject import attach
+        attach(state_directory(Path(__file__).parent), sessions)
+    except Exception as exc:  # non bloquant, mais observable (type seul : aucun contenu privé)
+        print('thread_subject attach failed: %s' % type(exc).__name__, file=sys.stderr)
+    return {'sessions': sessions, 'error': ' '.join(errors) if errors else None, 'activity': {'Codex': codex.get('active'), 'Harness': harness.get('active'), 'Claude Code': claude.get('active'), 'Cowork': cowork.get('active'), 'AutoClaw': autoclaw.get('active')}, 'coverage': {'Codex': codex.get('coverage')}, 'codex_quota': codex.get('quota'), 'analysis': analysis}
 
 
 def inspect_claude(path, now=None):

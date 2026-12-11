@@ -121,7 +121,7 @@ class ChatgptProjectionTests(unittest.TestCase):
         entry = next(b for b in bridge.call('reprise_backends', {})['backends']
                      if b['id'] == 'chatgpt')
         limit = entry['transport_limit']
-        self.assertEqual(limit['question_max_chars'], 12000)
+        self.assertEqual(limit['question_max_chars'], 24000)
         self.assertEqual(limit['holder_prompt_max_chars'], 20000)
         self.assertIsNone(limit['reliable_insert_max_chars'])
         self.assertFalse(limit['measured'])

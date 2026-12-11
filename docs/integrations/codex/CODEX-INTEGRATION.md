@@ -63,6 +63,11 @@ projection always reports `startup_eligible: false` and
 success flags. Use Desktop's native behavior normally; existing explicit
 Codex RPC delegation routes are **not** retired.
 
+Since #397 the refusal-only pathway itself is removed: no `shared_mode.py`
+module, no `shared-mode` command and no UI card remain. Health now only
+probes the `codexd` socket with `connect()` and reports
+`daemon_stopped:codexd`, without starting it (operator decision 09/12, #397).
+
 Future restoration requires an independently verified proof of Desktop's
 actual owner/endpoint through its lifetime, plus controlled post-fallback
 monitoring and a separate operator authorization. A readable thread, socket
@@ -206,7 +211,7 @@ python3 -B reprise/chatgpt_desktop_pipe.py send --profile dedicated \\
 ```
 
 Le prompt doit être non vide et contenir au plus **20 000 caractères Unicode**
-(la limite indépendante **12 000** du bridge n'est pas modifiée).
+(la limite indépendante **24 000** du bridge n'est pas modifiée). (décision opérateur 11/12, #433)
 Sans `--request-key`, son empreinte sert d'identifiant stable : deux demandes
 distinctes portant exactement le même texte devront fournir des clés différentes.
 L'empreinte, et non le prompt, est enregistrée dans le profil privé.

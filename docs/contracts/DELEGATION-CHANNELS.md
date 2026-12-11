@@ -59,3 +59,16 @@ Routes déclarées (facturation déclarée par l'opérateur, 30/11) :
 - `reprise/native-install` ne relance l'app **qu'avec `--open`** (compiler ne perturbe pas la session).
 - Les timestamps de l'UI sont en **heure locale 24h** (helpers `localTime`/`localDateTime` dans `reprise/swift/Dashboard.swift`).
 - `runtime.terminate()` doit être résilient (un `killpg` refusé ne doit pas écraser le retour de l'appelant) — corrigé, source du bug des quotas manquants.
+
+## Voie opérateur : `reprise delegate` (#441)
+
+L'opérateur délègue depuis l'app (carte Pilotage) ou la CLI avec le **même** `expert_mcp.Bridge` que l'intégration installée, sans second chemin (décision opérateur 11/12, #441).
+- **Commandes.**
+  - `reprise delegate --profile <profil Harness> --project-root <racine>` lit la requête JSON sur stdin ; le mode par défaut est `receipt`.
+  - `reprise delegate-receipt … --request-key K [--view page --offset N]` relit le reçu ou la réponse.
+  - `reprise delegate-profiles` liste les profils qui portent une intégration.
+- **Identité.** `harness=operator`, `harness_source=cli`. Le journal `<state>/operator-delegations.jsonl` (0600) ne contient que l'empreinte de la question (décision opérateur 11/12, #441).
+- **Autorisations.** Elles viennent uniquement du `managed.json` du profil choisi : programmes dsh, claude et autoclaw, socket Quick Apply, état ChatGPT. Aucun profil n'est deviné (choix d'agent, à valider).
+- **Créneaux.** La voie opérateur utilise le même dossier d'état que l'intégration, donc les mêmes `expert_active_turns` que les agents (décision opérateur 11/12, #441).
+- **Écritures refusées.** Pas d'écriture de projet : `mode implementation`, `issue` et `filePaths` sont refusés avant tout appel (choix d'agent, à valider).
+- **SIGTERM.** Il déroule le pont, qui libère le créneau, au lieu de tuer le processus (choix d'agent, à valider).

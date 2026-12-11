@@ -33,7 +33,7 @@ result = send_staged(9333, chat_id=chat_id,
                      expected_sha256=staged["detail"]["expected_sha256"])
 ```
 
-`apply` exige l’UUID exact d’une conversation existante ; un identifiant absent est refusé avant connexion. Les nouvelles sessions du parcours Reprise doivent être initiées et armées depuis Claude Desktop, puis associées au suivi. Ce transport ne crée pas de nouveau chat web. Limite : 12 000 caractères. Il n’y a pas de découpage de prompt, de retry ou de repli vers un fournisseur.
+`apply` exige l’UUID exact d’une conversation existante ; un identifiant absent est refusé avant connexion. Les nouvelles sessions du parcours Reprise doivent être initiées et armées depuis Claude Desktop, puis associées au suivi. Ce transport ne crée pas de nouveau chat web. Limite : 24 000 caractères. Il n’y a pas de découpage de prompt, de retry ou de repli vers un fournisseur. (décision opérateur 11/12, #433)
 
 ## Résultats et incertitude
 

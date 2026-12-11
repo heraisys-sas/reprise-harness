@@ -87,11 +87,18 @@ if len(sys.argv) > 1 and sys.argv[1] in ('doc-provenance', 'doc-provenance-decid
         provenance_state = None
     sys.exit(doc_provenance.main(Path(__file__).resolve().parent, provenance_state, sys.argv[1:]))
 
+if len(sys.argv) > 1 and sys.argv[1] in ('delegate', 'delegate-receipt', 'delegate-profiles'):
+    # #441 : voie opérateur de reprise_delegate (même Bridge, identité operator/cli).
+    import operator_delegate
+    sys.exit(operator_delegate.main(sys.argv[1:]))
 if len(sys.argv) > 1 and sys.argv[1] == 'verify':
     # #327 : voie opérateur de reprise_verify (submit + wait), même service que l'outil MCP.
     import reprise_verify
     sys.exit(reprise_verify.main(['check'] + sys.argv[2:]))
-if len(sys.argv) > 1 and sys.argv[1] in ('project-list', 'project-create', 'project-rename', 'project-associate', 'project-verify-set'):
+if len(sys.argv) > 1 and sys.argv[1] in ('project-list', 'project-create', 'project-rename', 'project-associate', 'project-verify-set',
+                                          'project-workflow-show', 'project-workflow-propose', 'project-workflow-apply',
+                                          'catalog-list', 'catalog-propose', 'catalog-apply', 'project-kanban', 'project-kanban-move', 'persona-routes',
+                                          'pilotage-propose', 'pilotage-send'):
     import project_commands
     sys.exit(project_commands.main(Path(__file__).resolve().parent, sys.argv[1:]))
 
@@ -230,10 +237,10 @@ def share_files():
     from yaml_contract import YAML_FILES
     # Sources de l'app native et scripts de build : exportés, jamais embarqués.
     extra = ('README.md', 'Native.swift', 'Dashboard.swift', 'FoundationExplain.swift', 'Embedding.swift', 'Vault.swift',
-             'native-install', 'restart-chain')
+             'Presence.swift', 'native-install', 'restart-chain')
     build = ('package_helpers.py', 'native_contract.py', 'package_runtime.py', 'StateSetup.swift',
              'Integrations.swift', 'SchedulerService.swift', 'IronClawConnection.swift',
-             'ApplePilotUI.swift', 'ApplePilotView.swift', 'EcosystemStatus.swift', 'Intents.swift', 'app_intents_build.py', 'native_build_cache.py',
+             'ApplePilotUI.swift', 'ApplePilotView.swift', 'EcosystemStatus.swift', 'Intents.swift', 'ProjectsUI.swift', 'app_intents_build.py', 'native_build_cache.py',
              'Composer/ComposerCore.swift', 'Composer/ComposerModel.swift', 'Composer/ComposerPanel.swift',
              'Composer/ComposerView.swift', 'Composer/DictationEngine.swift', 'Composer/RequestStructurer.swift',
              'release_build.py', 'relaunch',
@@ -341,11 +348,18 @@ def run_due(db, executable):
                 else:
                     db.execute('UPDATE tasks SET status=? WHERE id=?', (status, task['id']))
 
+def subject_limit(value):
+    n = int(value)
+    if not 0 <= n <= 100:
+        raise argparse.ArgumentTypeError('limit doit être compris entre 0 et 100')
+    return n
+
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description='Reprise explicite par moteur, sans LLM pour le scheduler.')
     sub = parser.add_subparsers(dest='action', required=True)
     sub.add_parser('search').add_argument('query')
+    sub.add_parser('subjects', help='régénère les sujets on-device des fils récents').add_argument('--limit', type=subject_limit, default=10)
     near = sub.add_parser('near', help='« proche de » : JSON {text, candidates:[{id,title,text?,state?}], k?} sur stdin')
     near.add_argument('--no-cache', action='store_true', help='ne pas lire ni écrire le cache chiffré des vecteurs')
     add = sub.add_parser('add')
@@ -428,10 +442,6 @@ def main():
     desktop_transport = desktop_config.add_mutually_exclusive_group(required=True)
     desktop_transport.add_argument('--socket')
     desktop_transport.add_argument('--auto', action='store_true')
-    shared = sub.add_parser('shared-mode')
-    shared.add_argument('operation', choices=('prepare', 'launch', 'check', 'stop'))
-    shared.add_argument('--session')
-    shared.add_argument('--startup', action='store_true')
     server = sub.add_parser('expert-server')
     server.add_argument('--socket', required=True)
     sub.add_parser('auto-mode').add_argument('mode', choices=('on', 'off'))
@@ -606,15 +616,6 @@ def main():
     elif args.action == 'desktop-connection-config':
         from claude_desktop import configure
         print(json.dumps(configure(db, executable, args.socket), ensure_ascii=False))
-    elif args.action == 'shared-mode':
-        import shared_mode
-        if args.operation == 'check':
-            if not args.session:
-                parser.error('--session requis')
-            result = shared_mode.check(db, executable, engines.validate_session('codex-cli', args.session))
-        else:
-            result = getattr(shared_mode, args.operation)(db, executable, STATE, args.startup)
-        print(json.dumps(result, ensure_ascii=False))
     elif args.action == 'expert-server':
         import stat
         path = Path(args.socket)
@@ -646,9 +647,6 @@ def main():
     elif args.action == 'auto-mode':
         with db:
             scheduler.put(db, 'auto_enabled', args.mode == 'on')
-            shared = scheduler.get(db, 'shared_mode', {})
-            if shared.get('restore_auto_after_check'):
-                scheduler.put(db, 'shared_mode', shared | {'restore_auto_after_check': False})
         print(json.dumps({'auto_enabled': scheduler.enabled(db)}))
     elif args.action == 'status':
         for row in engines.decorate(db, run_status.rows(db, STATE)):
@@ -669,6 +667,15 @@ def main():
     elif args.action == 'search':
         from private_search import search
         print(json.dumps(search(STATE, ROOT, args.query[:500]), ensure_ascii=False))
+    elif args.action == 'subjects':
+        # Sujets on-device (#393) : régénère les sujets des N fils détectés les plus récents.
+        from detect import scan_all
+        from private_search import encrypted_index
+        from thread_subject import refresh_subjects
+        recent = [item['provider'] + ':' + item['id'] for item in scan_all()['sessions']][:max(args.limit, 0)]
+        with encrypted_index(STATE) as db:
+            done = refresh_subjects(db, recent, max_n=args.limit, force=True)
+        print(json.dumps(done, ensure_ascii=False))
     elif args.action == 'near':
         from private_search import near
         request = json.load(sys.stdin)

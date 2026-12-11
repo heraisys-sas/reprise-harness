@@ -304,7 +304,7 @@ class ChatgptCrashSafetyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.endpoint.submit({'question': '   ', 'request_key': key})
         with self.assertRaises(ValueError):
-            self.endpoint.submit({'question': 'x' * 12001, 'request_key': key})
+            self.endpoint.submit({'question': 'x' * 24001, 'request_key': key})
         with self.assertRaises(ValueError):
             self.endpoint.submit({'question': 'ok', 'request_key': 'k' * 129})
         with self.assertRaises(ValueError):

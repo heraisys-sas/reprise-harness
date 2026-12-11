@@ -8,18 +8,42 @@ pas signature, notarisation ou confiance dans la provenance du paquet.
 
 ```sh
 python3 -B reprise/managed_update.py inspect
+# Passe 1 : bundle et composants indépendants du socket Quick Apply.
 python3 -B reprise/managed_update.py plan \
   --bundle /chemin/du/build/Reprise.app \
-  --components app,scheduler,harness,claude,codex --profile desktop \
+  --components app,scheduler,claude,codex \
   --codex-entry reprise-harness \
   --activate-scheduler --relaunch-app > /tmp/reprise-update-plan.json
 # Lire le plan. Fermer normalement Reprise avant son remplacement.
 python3 -B reprise/managed_update.py apply --plan /tmp/reprise-update-plan.json
 python3 -B reprise/managed_update.py verify --receipt /chemin/affiché/receipt.json
+# Passe 2, app relancée : socket Quick Apply vivant (connect()), puis pont DSH.
+reprise quick-apply-daemon-status
+python3 -B reprise/managed_update.py plan \
+  --bundle /chemin/du/build/Reprise.app \
+  --components harness --profile desktop > /tmp/reprise-update-harness.json
+python3 -B reprise/managed_update.py apply --plan /tmp/reprise-update-harness.json
+python3 -B reprise/managed_update.py verify --receipt /chemin/affiché/receipt.json
 # Après vérification et observation des nouveaux logs : suppression explicite
-# des seules sauvegardes enregistrées dans ce reçu.
+# des seules sauvegardes enregistrées dans chaque reçu.
 python3 -B reprise/managed_update.py cleanup --receipt /chemin/affiché/receipt.json
 ```
+
+### Ordre : le pont DSH après la relance de l'app (#456)
+
+Le plan du composant `harness` fige les routes du pont au moment du plan :
+`--desktop-socket` n'y figure que si `~/.reprise/run/quick-entry.sock` existe.
+Fermer Reprise arrête `claude-desktopd` et retire ce socket ; il ne revient
+qu'à la relance. Avec `harness` dans la même passe que `app`, un plan fait
+app ouverte devient périmé à l'application (« Plan périmé »), et un plan refait
+app fermée retire la route claude-desktop du pont et de la carte Pilotage, sans
+erreur. D'où deux passes : `harness` est planifié seul, après la relance de
+l'app et un `connect()` réussi sur le socket (`reprise quick-apply-daemon-status`).
+Si le socket ne répond pas, démarrer `claude-desktopd`
+(`reprise quick-apply-daemon-start`) avant ce plan, jamais après (décision opérateur 11/12, #456).
+Contrôle : `reprise delegate-profiles` doit donner `desktop_socket: true` (décision opérateur 11/12, #456).
+Une mise à jour sans `app` (bundle inchangé) peut garder une seule passe,
+pourvu que le socket réponde au moment du plan (décision opérateur 11/12, #456).
 
 Sans `--components`, seul le bundle est installé. `--home`, `--app` et `--state`
 permettent de choisir explicitement une installation ; ils ne déplacent ni
@@ -103,7 +127,8 @@ python3 -B reprise/reprise harness-integration-apply < /chemin/prive/harness-pla
 python3 -B reprise/reprise harness-integration-verify --home ~/.dsh --profile desktop
 ```
 
-Après application, recharger manuellement Harness et confirmer dans le
+Ce plan suit la même règle d'ordre (#456) : socket Quick Apply vivant avant
+`harness-integration-plan`. Après application, recharger manuellement Harness et confirmer dans le
 client `reprise_delegate`, `reprise_followup`, `reprise_reconcile`.
 Le probe des outils ne prouve pas que le profil ouvert les a chargés ;
 seul un aller-retour métier `get_task/submit_result` accepté le prouve.
