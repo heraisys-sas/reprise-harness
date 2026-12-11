@@ -36,19 +36,46 @@ def app_version():
         return None
 
 
-def app_state():
-    """La copie ReClaude est un binaire re-signé dont le nom de process varie
-    selon le bundle ; on cherche sur le chemin du bundle plutôt qu'un nom fixe.
-    Une erreur de sonde n'est pas une preuve que l'application est absente."""
+def _ere_escape(text):
+    """Escape POSIX ERE metacharacters for pgrep -fl."""
+    specials = set(r'\.^$*+?{}[]|()')
+    return ''.join('\\' + ch if ch in specials else ch for ch in text)
+
+
+def _app_executable(app=None):
+    """Retourne (chemin_probe, exact) pour l'exécutable principal du bundle."""
+    bundle = Path(app or APP)
     try:
-        probe = str(APP)
-        result = subprocess.run(['/usr/bin/pgrep', '-f', probe], stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL, timeout=2)
-        if result.returncode == 0:
-            return 'running'
+        plist = plistlib.loads((bundle / 'Contents' / 'Info.plist').read_bytes())
+        executable = plist.get('CFBundleExecutable')
+    except (OSError, KeyError, ValueError, plistlib.InvalidFileException):
+        executable = None
+    if isinstance(executable, str):
+        executable = executable.strip()
+        if executable and '/' not in executable and executable not in ('.', '..'):
+            return str(bundle / 'Contents' / 'MacOS' / executable), True
+    return str(bundle / 'Contents' / 'MacOS') + '/', False
+
+
+def app_state():
+    """Cherche l'exécutable principal du bundle ; exclut helpers et chrome-native-host."""
+    probe, exact = _app_executable()
+    try:
+        result = subprocess.run(
+            ['/usr/bin/pgrep', '-fl', _ere_escape(probe)],
+            capture_output=True, text=True, timeout=2)
         if result.returncode == 1:
             return 'absent'
-        return 'unknown'
+        if result.returncode != 0:
+            return 'unknown'
+        for line in result.stdout.splitlines():
+            parts = line.strip().split(None, 1)
+            if len(parts) != 2 or not parts[0].isdigit():
+                continue
+            command = parts[1]
+            if (command == probe or command.startswith(probe + ' ')) if exact else command.startswith(probe):
+                return 'running'
+        return 'absent'
     except (OSError, subprocess.TimeoutExpired):
         return 'unknown'
 
