@@ -51,6 +51,7 @@ ASSETS += ('handoff_turn_rank.py', 'turn-class.schema.json')  # #385 : classemen
 ASSETS += ('service_supervisor.py',)  # #338 : supervision des services locaux (checkpoint-completions, relais), importé par reprise.
 ASSETS += ('doc_provenance.py',)  # #336 : audit de provenance des .md, tableau « À trancher ».
 ASSETS += ('terminal_relay.py', 'relay/terminal-relay.zsh', 'relay/terminal-relay.manifest', 'relay/pcc-context.zsh')  # #334 : relais Terminal, aplati à côté du client.
+ASSETS += ('operator_presence.py',)  # #438 : confirmation de présence avant une écriture opérateur.
 ASSETS += ('operator_delegate.py',)  # #441 : voie opérateur de reprise_delegate (CLI reprise delegate).
 ASSETS += ('reprise_verify.py',)  # #327 : vérification déterministe, importée par expert_mcp et reprise_issue_save/finish.
 ASSETS += ('antigravity_integration.py', 'antigravity_expert.py', 'antigravity_quota.py')  # #341 : intégration gérée, routes et quotas Antigravity ↔ Reprise.

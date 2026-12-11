@@ -258,11 +258,17 @@ def _op_matches(pattern, op):
     return pattern == op or pattern == '*' or (pattern.endswith('.*') and op.startswith(pattern[:-1]))
 
 
+# #438 (decision operateur 11/12) : presence confirmee par LocalAuthentication pour le sha256
+# de l'ecriture = equivalent du terminal ; tout le reste (no_tty, inconnu) reste refuse.
+OPERATOR_PRESENT = ('tty', 'presence')
+
+
 def decide(policy, actor, op, repo, auth):
     """(decision, reason, rule_id) ; decision ∈ allow | review_required | deny.
 
     auth : pour un acteur a jeton, ok | missing | invalid | revoked ; pour
-    `operator` (CLI), tty | no_tty. `repo` est reserve (pas de restriction par
+    `operator` (CLI), tty | presence | no_tty (presence : Touch ID / mot de passe
+    confirme pour cette ecriture precise, #438). `repo` est reserve (pas de restriction par
     depot dans ce lot). Toute ecriture d'un acteur sans jeton valide est refusee.
     """
     if not policy.get('enabled', False):
@@ -275,7 +281,7 @@ def decide(policy, actor, op, repo, auth):
     if actor in policy.get('deny_actors', []):
         return 'deny', 'deny_actor', 'deny_actors'
     if op != 'read':
-        if actor == OPERATOR and auth != 'tty':
+        if actor == OPERATOR and auth not in OPERATOR_PRESENT:
             return 'deny', 'operator_requires_tty', None
         if actor != OPERATOR and auth != 'ok':
             return 'deny', 'auth_%s' % (auth or 'missing'), None

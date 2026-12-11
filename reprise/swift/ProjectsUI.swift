@@ -319,6 +319,8 @@ struct KanbanView: View {
     @State private var move: [String: Any]?
     @State private var moveError: String?
     @State private var copied = false
+    @State private var applying = false
+    @State private var moved: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -335,6 +337,7 @@ struct KanbanView: View {
             case .failed(let message):
                 FailureNote(message: message, retry: load)
             case .ready(let board):
+                if let moved { Label(moved, systemImage: "checkmark.circle").foregroundStyle(StatusTone.ok.color) }
                 if let move { moveView(move) }
                 if let moveError { FailureNote(message: moveError) }
                 boardView(board)
@@ -445,10 +448,13 @@ struct KanbanView: View {
                     Text("L'issue est déjà dans cette étape : rien à faire.").foregroundStyle(.secondary)
                 } else {
                     Text("Label ajouté : " + (add.isEmpty ? "aucun" : add) + " · retiré : " + (remove.isEmpty ? "aucun" : remove))
-                    Text("Pour appliquer, collez cette commande dans Terminal et validez : les écritures sur GitHub se confirment au terminal (#438). La proposition est refusée si l'issue a changé entre-temps.")
+                    Text("« Appliquer » demande votre Touch ID ou votre mot de passe macOS : la fenêtre système rappelle l'issue, le déplacement et son empreinte. Rien n'est écrit sans cette confirmation, et la proposition est refusée si l'issue a changé entre-temps. Sans Touch ID, copiez la commande et collez-la dans Terminal.")
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     HStack {
-                        Button(copied ? "Commande copiée" : "Copier la commande de confirmation") {
+                        Button(applying ? "Confirmation…" : "Appliquer (Touch ID)") { applyMove(move) }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(applying)
+                        Button(copied ? "Commande copiée" : "Copier la commande Terminal") {
                             let line = RepriseCLI.commandLine(["project-kanban-move", "--project-id", projectID, "--issue", String(number),
                                                                "--field", move["field"] as? String ?? "etape", "--to", (move["target"] as? String) ?? "",
                                                                "--sha256", move["sha256"] as? String ?? ""])
@@ -456,7 +462,6 @@ struct KanbanView: View {
                             NSPasteboard.general.setString(line, forType: .string)
                             copied = true
                         }
-                        .buttonStyle(.borderedProminent)
                         Button("Annuler") { self.move = nil }
                         Button("Actualiser après application", action: load)
                     }
@@ -465,8 +470,30 @@ struct KanbanView: View {
         }
     }
 
+    private func applyMove(_ move: [String: Any]) {
+        let number = move["number"] as? Int ?? 0
+        let target = move["target"] as? String ?? ""
+        applying = true
+        moveError = nil
+        Task {
+            let result = await RepriseCLI.run(["project-kanban-move", "--project-id", projectID, "--issue", String(number),
+                                               "--field", move["field"] as? String ?? "etape", "--to", target,
+                                               "--sha256", move["sha256"] as? String ?? "", "--confirm-presence"], timeout: 180)
+            applying = false
+            if result["status"] as? String == "ok", result["applied"] as? Bool == true {
+                self.move = nil
+                moved = "Issue #\(number) déplacée vers « \(target) »."
+                load()
+            } else if result["code"] as? String == "cancelled" {
+                moveError = "Confirmation annulée : rien n'a été écrit."
+            } else {
+                moveError = failure(result)
+            }
+        }
+    }
+
     private func proposeMove(_ number: Int, to target: String) {
-        move = nil; moveError = nil; copied = false
+        move = nil; moveError = nil; copied = false; moved = nil
         Task {
             let result = await RepriseCLI.run(["project-kanban-move", "--project-id", projectID, "--issue", String(number), "--field", "etape", "--to", target])
             if result["status"] as? String == "ok" {
