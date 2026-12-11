@@ -8,7 +8,7 @@
 ## 1. Protocole et reproductibilité
 
 - **Adaptateur IPC** : [sensor_ipc.py](sensor_ipc.py) (stdlib pure, protocole JSON-newline sur socket Unix privée `0700`/`0600`, borne `MAX_BATCH = 64`, `MAX_TEXT_CHARS = 4096`, masquage `secret_patterns.redact()` avant envoi IPC, repli fail-open `sensor_status = 'fallback_core'`).
-- **Tests unitaires** : [test_sensor_ipc.py](test_sensor_ipc.py) (`9` tests au total dans `experiments/compaction-prefilter`, dont `4` propres au module IPC).
+- **Tests unitaires** : [test_sensor_ipc.py](test_sensor_ipc.py) (`10` tests au total dans `experiments/compaction-prefilter`, dont `4` propres au module IPC et `6` dans [test_prefilter.py](test_prefilter.py)).
 - **Script de mesure** : [bench_sensors_v4.py](bench_sensors_v4.py), compilant dans `/tmp/reprise-embedding-bench` les helpers natifs [Embedding.swift](../../reprise/swift/Embedding.swift) (`0,832 s`) et [coreml_filter.swift](../neurosymbolic/coreml_filter.swift) (`1,295 s`), avec assertion stricte de non-fuite (`zero_leakage = true`) sur tous les jeux.
 - **Environnement mesuré** : macOS 27.2.0 (`arm64`), 11 décembre 2026 :
   - exécution 1 dans `sandbox-exec` (Seatbelt) ;
@@ -44,9 +44,9 @@ Constat :
 
 | Approche | Exactitude | `bench_v2` | `adversarial` | `paraphrase` | `checkpoint` | Train / Modèle | Latence médiane | Sandbox |
 |---|---:|---|---|---|---|---|---|---|
-| **`CreateML .maxEnt`** | **28/31 (0,903)** | **9/10** | **8/8** | 8/10 | **3/3** | `0,042 s` / `7,9 Ko` | **0,124 ms** (`0,682 ms` max) | **Oui** (`rc=0`) |
-| `NLContextualEmbedding` centroïde (IPC) | **28/31 (0,903)** | 8/10 | **8/8** | **9/10** | **3/3** | 96 vecteurs (dim 512) | 12,138 ms / prompt (`376,276 ms` / 31) | **Non** (XPC + `AF_UNIX`) |
-| `NLContextualEmbedding` 3-NN (IPC) | 27/31 (0,871) | 8/10 | 7/8 | **9/10** | **3/3** | 96 vecteurs (dim 512) | 12,138 ms / prompt | **Non** |
+| **`CreateML .maxEnt`** | **28/31 (0,903)** | **9/10** | **8/8** | 8/10 | **3/3** | `0,042 s` / `7,9 Ko` | **0,124 ms** méd. (`0,682 ms` max) | **Oui** (`rc=0`) |
+| `NLContextualEmbedding` centroïde (IPC) | **28/31 (0,903)** | 8/10 | **8/8** | **9/10** | **3/3** | 96 vecteurs (dim 512) | 12,138 ms / prompt (moy. sur 31 : `376,276 ms`) | **Non** (XPC + `AF_UNIX`) |
+| `NLContextualEmbedding` 3-NN (IPC) | 27/31 (0,871) | 8/10 | 7/8 | **9/10** | **3/3** | 96 vecteurs (dim 512) | 12,138 ms / prompt (moy. sur 31) | **Non** |
 
 Constat : `NLContextualEmbedding` améliore légèrement les paraphrases (`9/10` vs `8/10`) mais perd un cas sur `bench_v2` (`8/10` vs `9/10`), pour une exactitude identique à `.maxEnt` (`28/31`) et une latence ~`98×` supérieure par prompt.
 

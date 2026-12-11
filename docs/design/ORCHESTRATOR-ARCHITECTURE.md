@@ -169,7 +169,9 @@ L'issue [#408](https://github.com/heraisys-sas/reprise-harness/issues/408) forma
 
 1. **Canal unique et permissions strictes** : tout capteur hors sandbox doit s'exposer exclusivement derrière une socket Unix locale privée sous `~/.reprise/run/` (dossier `0700`, socket `0600`, chemin vérifié par [runtime_paths.py](../../reprise/runtime_paths.py) < 104 octets) (choix d'agent, à valider).
 2. **Confidentialité et isolation d'état** : `SensorClient` doit toujours appliquer `secret_patterns.redact()` avant envoi IPC et borner taille et durée (`MAX_BATCH = 64`, `MAX_TEXT_CHARS = 4096`, `timeout_s = 1.5`) ; le serveur capteur ne doit conserver aucun état de politique ni accéder en écriture aux bases SQLite de Reprise (choix d'agent, à valider).
-3. **Repli immédiat sans perte (`fail-open`)** : toute indisponibilité (`socket` absente, `PermissionError` Seatbelt, timeout, erreur XPC `Code=4099`) doit renvoyer `sensor_status = 'fallback_core'` sans exception et rabattre le calcul sur le cœur `#406` / `.maxEnt` (choix d'agent, à valider). Dans `sandbox-exec`, il a été vérifié que `AF_UNIX` vers un chemin temporaire non autorisé renvoie `PermissionError` et déclenche ce repli en `1,171 ms` (`bench_v4_sandbox.json`).
+3. **Repli immédiat sans perte (`fail-open`)** : toute indisponibilité (`socket` absente, `PermissionError` Seatbelt, timeout, erreur XPC `Code=4099`) doit renvoyer `sensor_status = 'fallback_core'` sans exception et rabattre le calcul sur le cœur `#406` / `.maxEnt` (choix d'agent, à valider). Dans `sandbox-exec`, il a été vérifié que :
+   - dans `bench_sensors_v4.py`, la compilation Swift échoue (`Operation not permitted` sur le cache Clang) et les bras IPC basculent via `socket_unavailable:FileNotFoundError` vers `#406` (`1,108–1,291 ms` p50, `core_406_hybrid` à `1,171 ms` p50) ;
+   - dans `test_sensor_ipc.py` sous sandbox, la connexion `AF_UNIX` vers un chemin temporaire non autorisé (`/tmp/rep_ipc_*`) lève `ipc_error:PermissionError` et déclenche ce même repli `fallback_core`.
 
 #### Mesures comparatives Vague 4 (`#408`, macOS 27.2.0, 11/12/2026 — [REPORT-V4.md](../../experiments/compaction-prefilter/REPORT-V4.md))
 

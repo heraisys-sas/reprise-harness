@@ -235,24 +235,34 @@ class SensorClient:
 
     def _request(self, payload):
         t0 = time.perf_counter()
+        deadline = time.monotonic() + max(self.timeout_s, 0.0)
         try:
             runtime_paths.check_socket_path(self.socket_path)
             info = os.lstat(self.socket_path)
             if stat.S_ISLNK(info.st_mode) or not stat.S_ISSOCK(info.st_mode):
                 return None, 'invalid_socket_type', (time.perf_counter() - t0) * 1000.0
+            if info.st_uid != os.getuid():
+                return None, 'socket_wrong_owner', (time.perf_counter() - t0) * 1000.0
         except OSError as exc:
             return None, f'socket_unavailable:{type(exc).__name__}', (time.perf_counter() - t0) * 1000.0
         except runtime_paths.RunDirError:
             return None, 'socket_path_too_long', (time.perf_counter() - t0) * 1000.0
 
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        sock.settimeout(self.timeout_s)
+        sock = None
+        buf = bytearray()
         try:
+            if self.timeout_s <= 0:
+                return None, 'invalid_timeout', (time.perf_counter() - t0) * 1000.0
+            wire = (json.dumps(payload, ensure_ascii=False) + '\n').encode('utf-8', errors='replace')
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sock.settimeout(self.timeout_s)
             sock.connect(str(self.socket_path))
-            wire = (json.dumps(payload, ensure_ascii=False) + '\n').encode('utf-8')
             sock.sendall(wire)
-            buf = bytearray()
             while b'\n' not in buf:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return None, 'timeout', (time.perf_counter() - t0) * 1000.0
+                sock.settimeout(remaining)
                 chunk = sock.recv(65536)
                 if not chunk:
                     break
@@ -263,8 +273,11 @@ class SensorClient:
             return None, 'timeout', (time.perf_counter() - t0) * 1000.0
         except OSError as exc:
             return None, f'ipc_error:{type(exc).__name__}', (time.perf_counter() - t0) * 1000.0
+        except (ValueError, TypeError) as exc:
+            return None, f'encode_error:{type(exc).__name__}', (time.perf_counter() - t0) * 1000.0
         finally:
-            sock.close()
+            if sock is not None:
+                sock.close()
 
         dt_ms = (time.perf_counter() - t0) * 1000.0
         if not buf:
@@ -303,6 +316,12 @@ class SensorClient:
         vectors = resp.get('embeddings')
         if not isinstance(vectors, list) or len(vectors) != len(redacted):
             return {'ok': False, 'sensor_status': 'fallback_core', 'reason': 'embedding_count_mismatch', 'embeddings': None, 'latency_ms': round(dt_ms, 3)}
+        for vec in vectors:
+            if not isinstance(vec, list) or not vec or not all(
+                isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+                for x in vec
+            ):
+                return {'ok': False, 'sensor_status': 'fallback_core', 'reason': 'invalid_embedding_vector', 'embeddings': None, 'latency_ms': round(dt_ms, 3)}
         return {
             'ok': True,
             'sensor_status': 'ok',

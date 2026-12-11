@@ -125,6 +125,30 @@ class SensorIpcTests(unittest.TestCase):
         retained_ids = {r['id'] for r in baseline['retained']}
         self.assertIn('2', retained_ids)
 
+    def test_fail_open_handles_surrogates_invalid_timeout_and_non_finite_vectors(self):
+        # 1. Timeout négatif -> invalid_timeout sans exception
+        with ipc.SensorServer(self.sock_path, FakeBackend()):
+            neg = ipc.SensorClient(self.sock_path, timeout_s=-1.0).embed(['bonjour'])
+            self.assertFalse(neg['ok'])
+            self.assertEqual(neg['sensor_status'], 'fallback_core')
+            self.assertEqual(neg['reason'], 'invalid_timeout')
+
+            # 2. Surrogate UTF-16 isolé -> encodé proprement avec remplacement, jamais UnicodeEncodeError
+            surr = ipc.SensorClient(self.sock_path, timeout_s=1.0).embed(['log \ud800 coupe'])
+            self.assertTrue(surr['ok'])
+            self.assertEqual(surr['sensor_status'], 'ok')
+
+        # 3. Vecteur NaN renvoyé par un backend défaillant -> rejeté en fallback_core
+        class BadVecBackend:
+            def embed(self, texts):
+                return [[float('nan'), 1.0] for _ in texts], {}
+
+        with ipc.SensorServer(self.sock_path, BadVecBackend()):
+            nan_res = ipc.SensorClient(self.sock_path, timeout_s=1.0).embed(['bonjour'])
+            self.assertFalse(nan_res['ok'])
+            self.assertEqual(nan_res['sensor_status'], 'fallback_core')
+            self.assertEqual(nan_res['reason'], 'invalid_embedding_vector')
+
 
 if __name__ == '__main__':
     unittest.main()
