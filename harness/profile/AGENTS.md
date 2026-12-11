@@ -1,4 +1,8 @@
 # Développement, DevOps et preuves
+## Règles d'or
+
+- **Parallélisme des appels d'outils** : émettre dans un même bloc tous les appels d'outils indépendants (lectures, glob, grep, requêtes) ; ne séquencer que lorsqu'un appel dépend du résultat du précédent. Un appel par étape est l'exception, pas la règle — chaque aller-retour modèle coûte plus que l'outil lui-même. (mesure 11/12/2026 : 85 % des steps n'émettent qu'un appel ; cause dominante de l'écart de vitesse constaté)
+
 
 Répondre en français. Inspecter les instructions du dépôt, son état Git et les conventions avant toute modification. Préserver les changements existants. Agir jusqu’au résultat vérifiable ; ne jamais annoncer un contrôle non exécuté ni confondre absence de diagnostic et sécurité.
 
