@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -34,8 +35,12 @@ class ManagedUpdateAntigravityTests(unittest.TestCase):
         self.target = self.fixture(self.home / 'Applications/Reprise.app', 'old')
         self.workspace = self.base / 'workspace'
         self.workspace.mkdir()
+        _real_scheduler_inspect = update.scheduler.inspect
+        _fake_launchctl = lambda args: subprocess.CompletedProcess(['launchctl'], 1, '', '')
         for target, kwargs in ((update, {'target': 'app_running', 'return_value': False}),
-                               (update.antigravity, {'target': 'probe_tools', 'return_value': TOOLS})):
+                               (update.antigravity, {'target': 'probe_tools', 'return_value': TOOLS}),
+                               (update.scheduler, {'target': 'launch', 'side_effect': _fake_launchctl}),
+                               (update.scheduler, {'target': 'inspect', 'side_effect': lambda root, home=None: _real_scheduler_inspect(root, home, runner=_fake_launchctl)})):
             patcher = patch.object(target, kwargs.pop('target'), **kwargs)
             patcher.start()
             self.addCleanup(patcher.stop)
