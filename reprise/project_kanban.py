@@ -7,9 +7,13 @@ marqueur agent-claim). Un signal non lu est déclaré non lu, jamais supposé.
 Un écart entre label et signaux est un avertissement `label_signaux_divergents`
 sur la carte ; rien n'est déplacé ni écrit (le déplacement est le lot #419).
 
-Toute lecture GitHub passe par reprise_gh (op `read`, auditée) ; ce module
-n'écrit jamais.
+Toute lecture GitHub passe par reprise_gh (op `read`, auditée). Le déplacement
+(#419, accord opérateur 11/12) est une proposition (avant/après, sha256) puis,
+après confirmation, au plus un ajout et un retrait de label audités via
+reprise_gh (op `issue.label`) ; une proposition périmée est refusée.
 """
+import hashlib
+import json
 import re
 
 UNCLASSIFIED = 'non-classe'
@@ -146,3 +150,38 @@ def read_board(fetch, repo, steps, phases, phase=None, deep=False, ci_state=None
                                       if markers else None)
     return build_board(issues, pulls, steps, phases, phase, ci, linked, claims,
                        truncated=truncated_issues or truncated_pulls)
+
+
+def propose_move(issue, field, target, allowed):
+    """Proposition de déplacement : field 'etape' ou 'phase', target dans la liste fermée du gabarit."""
+    if field not in ('etape', 'phase'):
+        raise ValueError(f'champ inconnu : {field!r}')
+    if target not in allowed:
+        raise ValueError(f'{field}:{target} absent du gabarit du projet')
+    names = [n for n in _names(issue) if isinstance(n, str)]
+    current = sorted(n for n in names if n.startswith(field + ':'))
+    wanted = f'{field}:{target}'
+    add = [] if wanted in current else [wanted]
+    remove = [n for n in current if n != wanted]
+    body = {'number': issue['number'], 'field': field, 'before': current, 'after': [wanted],
+            'add': add, 'remove': remove}
+    body['sha256'] = hashlib.sha256(json.dumps(body, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    return body
+
+
+def apply_move(get_issue, add_label, remove_label, number, field, target, allowed, sha256):
+    """Relit l'issue, recalcule la proposition, refuse si le sha256 diffère ; puis ajout, puis retrait.
+
+    Ordre ajout → retrait : un échec du retrait laisse deux labels, visibles comme
+    label_signaux_divergents, jamais une carte sans étape."""
+    proposal = propose_move(get_issue(number), field, target, allowed)
+    if proposal['sha256'] != sha256:
+        raise ValueError('proposition périmée : relancer la proposition')
+    writes = []
+    if proposal['add']:
+        add_label(number, proposal['add'])
+        writes.append(('add', proposal['add']))
+    for name in proposal['remove']:
+        remove_label(number, name)
+        writes.append(('remove', name))
+    return {**proposal, 'writes': writes}
