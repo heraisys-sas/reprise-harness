@@ -704,6 +704,32 @@ class SnapshotTests(FakeProject):
             with self.assertRaises(rv.VerifyRefused):
                 self.take(dict(self.config, snapshot={'exclude': ['pkg']}))
 
+    def test_exclude_never_follows_symlinks_out_of_the_clone(self):
+        outside = Path(tempfile.mkdtemp(prefix='rv-out-', dir=rv._tmp_root())).resolve()
+        self.addCleanup(shutil.rmtree, outside, True)
+        (outside / '__pycache__').mkdir()
+        (outside / '__pycache__' / 'x.pyc').write_bytes(b'x')
+        os.symlink(outside, self.wt / 'linked')
+        (self.wt / '.gitignore').write_text('/issues/\n*.pid\nSLOW\nFLAKY\nprobe.json\n__pycache__/\nlinked\n')
+        snap = self.take(dict(self.config, snapshot={'exclude': ['**/__pycache__']}))
+        self.assertTrue((outside / '__pycache__' / 'x.pyc').is_file())
+        self.assertTrue(snap['tree'])
+
+    def test_exclude_refuses_ignored_directory_with_tracked_files(self):
+        (self.wt / 'build').mkdir()
+        (self.wt / 'build' / 'keep.txt').write_text('k')
+        (self.wt / '.gitignore').write_text('/issues/\n*.pid\nSLOW\nFLAKY\nprobe.json\nbuild/\n')
+        git(self.wt, 'add', '-f', 'build/keep.txt', '.gitignore')
+        git(self.wt, 'commit', '-qm', 'keep')
+        with mock.patch.object(rv, '_clonefile', wraps=rv._clonefile) as clone:
+            try:
+                self.take(dict(self.config, snapshot={'exclude': ['build']}))
+            except rv.VerifyRefused as exc:
+                self.assertIn('suivis', str(exc))
+            else:
+                self.assertFalse(clone.called and sys.platform == 'darwin', 'exclusion de fichiers suivis acceptée')
+        self.assertTrue((self.wt / 'build' / 'keep.txt').is_file())
+
     def test_config_validates_snapshot_fields(self):
         for bad in ({'exclude': '/abs'}, {'exclude': ['../x']}, {'deps': [1]}, {'other': []}):
             with self.assertRaises(rv.VerifyRefused):

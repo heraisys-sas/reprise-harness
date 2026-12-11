@@ -264,13 +264,19 @@ def _remove_snapshot(root):
 
 
 def _drop_excluded(source, tree, patterns):
-    """Retire du clone les caches déclarés ; chacun doit être ignoré par Git."""
-    tree = Path(tree)
+    """Retire du clone les caches déclarés ; chacun doit être ignoré par Git et ne
+    contenir aucun fichier suivi. Rien n'est jamais supprimé hors de l'arbre du clone."""
+    tree = Path(tree).resolve()
     for pattern in patterns:
         for path in sorted(tree.glob(pattern), key=lambda p: len(p.parts), reverse=True):
             rel = path.relative_to(tree)
             if rel.parts and rel.parts[0] == '.git':
                 continue
+            parent = path.parent.resolve()
+            if parent != tree and tree not in parent.parents:
+                continue  # atteint par un lien symbolique : hors de l'instantané
+            if _git(source, 'ls-files', '-z', '--', str(rel)):
+                raise VerifyRefused('snapshot.exclude : %s contient des fichiers suivis par Git' % rel)
             done = subprocess.run(['git', '-C', str(source), '-c', 'core.fsmonitor=false', 'check-ignore', '-q',
                                    '--', str(rel)], capture_output=True, timeout=30, env=_git_env())
             if done.returncode != 0:
@@ -310,7 +316,9 @@ def take_snapshot(state, source, config):
     Retourne {mode, root, tree (id), head, source, env, seconds, fallback_reason?}.
     Rien n'est écrit dans le dépôt ni dans son index ; l'appelant supprime root."""
     started = time.monotonic()
-    source = Path(source)
+    source = Path(source).resolve()
+    if not source.is_dir():
+        raise VerifyRefused('instantané impossible : worktree absent')
     parent = Path(_tmp_root())
     root = Path(tempfile.mkdtemp(prefix=SNAPSHOT_PREFIX, dir=str(parent))).resolve()
     os.chmod(root, 0o700)
@@ -321,6 +329,8 @@ def take_snapshot(state, source, config):
         tree = root / 'tree'
         try:
             _clonefile(source, tree)
+            if tree.is_symlink() or not tree.is_dir():
+                raise VerifyRefused('instantané impossible : le clone n\'est pas un dossier')
             snap['mode'] = 'apfs_clone'
         except OSError as exc:
             if exc.errno not in SNAPSHOT_FALLBACK_ERRNOS:
