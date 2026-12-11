@@ -247,7 +247,12 @@ struct Dashboard: View {
     // Quatre destinations (issue #263 et refonte : Écosystème, Connexions, Santé
     // et Confidentialité vivent dans Intégrations ; Reprises, Analyse locale et
     // les fils Codex vivent dans Sessions ; la Recherche devient une feuille).
-    let allSections = [("overview", "Vue d’ensemble", "square.grid.2x2"), ("sessions", "Sessions", "tray"), ("apple-pilot", "Pilote Apple", "bubble.left.and.text.bubble.right"), ("integrations", "Intégrations", "puzzlepiece.extension")]
+    // #420 (décision opérateur 11/12, #411) : trois fonctions principales — Hypervision des
+    // harness, Routage des requêtes, Pilotage des projets et des dépôts — puis les réglages du Mac.
+    let allSections = [("overview", "Vue d’ensemble", "square.grid.2x2"), ("sessions", "Sessions", "tray"), ("stops", "Arrêts (quota, saturation)", "pause.circle"),
+                       ("apple-pilot", "Aiguillage et chat", "bubble.left.and.text.bubble.right"), ("personas", "Personas", "person.2"),
+                       ("projects", "Projets", "folder"), ("templates", "Gabarits", "list.number"),
+                       ("integrations", "Intégrations", "puzzlepiece.extension")]
     // #336 : le Pilote Apple n’apparaît que si l’interrupteur « Expérimental » est activé.
     var sections: [(String, String, String)] { allSections.filter { $0.0 != "apple-pilot" || app.experimentalPilot } }
     func sidebarEntry(_ entry: (String, String, String)) -> some View {
@@ -321,11 +326,17 @@ struct Dashboard: View {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 10) { Image(systemName: "arrow.clockwise.circle.fill").font(.title2).foregroundStyle(.primary); Text("Reprise").font(.title2.weight(.semibold)) }.padding(20)
                 List(selection: Binding<String?>(get: { app.page }, set: { app.page = $0 ?? "overview" })) {
-                    Section("Suivre") {
-                        ForEach(sections.filter { ["overview", "sessions"].contains($0.0) }, id: \.0) { sidebarEntry($0) }
+                    Section("Hypervision des harness") {
+                        ForEach(sections.filter { ["overview", "sessions", "stops"].contains($0.0) }, id: \.0) { sidebarEntry($0) }
                     }
-                    Section("Piloter") {
-                        ForEach(sections.filter { ["apple-pilot", "integrations"].contains($0.0) }, id: \.0) { sidebarEntry($0) }
+                    Section("Routage des requêtes") {
+                        ForEach(sections.filter { ["apple-pilot", "personas"].contains($0.0) }, id: \.0) { sidebarEntry($0) }
+                    }
+                    Section("Pilotage des projets et des dépôts") {
+                        ForEach(sections.filter { ["projects", "templates"].contains($0.0) }, id: \.0) { sidebarEntry($0) }
+                    }
+                    Section("Reprise · ce Mac") {
+                        ForEach(sections.filter { ["integrations"].contains($0.0) }, id: \.0) { sidebarEntry($0) }
                     }
                 }.listStyle(.sidebar).frame(maxHeight: .infinity)
                 Label("Privé, sur ce Mac", systemImage: "lock").font(.caption).foregroundStyle(.secondary).padding(20)
@@ -357,6 +368,14 @@ struct Dashboard: View {
                                 loadPilotStartupProjects()
                             })
                         } else { overview }
+                    case "stops":
+                        StopsPage(app: app)
+                    case "personas":
+                        PersonasPage()
+                    case "projects":
+                        ProjectsPage(app: app)
+                    case "templates":
+                        TemplatesPage()
                     case "integrations":
                         VStack(alignment: .leading, spacing: Layout.sectionSpacing) {
                             HStack {
@@ -498,6 +517,10 @@ struct Dashboard: View {
         switch app.page {
         case "sessions": return "Interruptions, arrêts et historique."
         case "apple-pilot": return "Assistant local expérimental, sur un contexte choisi."
+        case "stops": return "Sessions arrêtées par un quota épuisé ou un serveur saturé, et quand elles pourront reprendre."
+        case "personas": return "Qui tient chaque rôle, avec quels modèles, et comment la route est choisie."
+        case "projects": return "Phases, rôles, avancement des issues et tests de chaque dépôt suivi."
+        case "templates": return "Modèles réutilisables de phases et d’étapes de travail."
         case "integrations": return "Outils et consignes Harness. Rien n’est activé sans votre accord."
         default: return "L’essentiel de vos sessions, sans les interrompre."
         }

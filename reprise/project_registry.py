@@ -148,6 +148,37 @@ class ProjectRegistry:
                     common_dir TEXT NOT NULL,
                     PRIMARY KEY(project_id, harness)
                 );
+                -- #416 : catalogue transversal (personas, gabarits), copie par projet
+                -- (gabarits + affectations), journal des propositions appliquées.
+                -- Tables ajoutées : aucune ligne existante n'est touchée.
+                CREATE TABLE IF NOT EXISTS workflow_catalog (
+                    kind TEXT NOT NULL CHECK(kind IN ('persona','project_template','cycle_template')),
+                    id TEXT NOT NULL,
+                    body TEXT NOT NULL,
+                    version INTEGER NOT NULL CHECK(version >= 1),
+                    sha256 TEXT NOT NULL,
+                    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY(kind, id)
+                );
+                CREATE TABLE IF NOT EXISTS project_workflows (
+                    project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+                    body TEXT NOT NULL,
+                    version INTEGER NOT NULL CHECK(version >= 1),
+                    sha256 TEXT NOT NULL,
+                    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                CREATE TABLE IF NOT EXISTS workflow_journal (
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                    scope TEXT NOT NULL,
+                    target TEXT NOT NULL,
+                    version INTEGER NOT NULL,
+                    sha256 TEXT NOT NULL,
+                    warnings TEXT NOT NULL,
+                    unchecked TEXT NOT NULL,
+                    before TEXT,
+                    after TEXT NOT NULL,
+                    applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
             ''')
             # SQLite NOCASE folds ASCII only. Keep a Python Unicode casefold key,
             # and migrate prototype databases transactionally without dropping rows.
@@ -292,6 +323,82 @@ class ProjectRegistry:
             self.db.rollback()
             raise
         return self.get(project_id)
+
+    # ---- #416 : catalogue et affectations (validation dans project_workflow) ----
+
+    def _optional_rows(self, query, params):
+        """Lecture tolérante : une base ouverte en lecture seule avant la migration n'a pas encore
+        les tables #416 ; c'est « rien d'enregistré », pas une erreur."""
+        try:
+            return self.db.execute(query, params).fetchall()
+        except sqlite3.OperationalError as exc:
+            if 'no such table' in str(exc):
+                return []
+            raise
+
+    def workflow_catalog_rows(self, kind):
+        return [{'id': row['id'], 'body': json.loads(row['body']), 'version': row['version'], 'sha256': row['sha256']}
+                for row in self._optional_rows('SELECT id,body,version,sha256 FROM workflow_catalog WHERE kind=? ORDER BY id', (kind,))]
+
+    def project_workflow_row(self, project_id):
+        rows = self._optional_rows('SELECT body,version,sha256 FROM project_workflows WHERE project_id=?', (str(project_id),))
+        if not rows:
+            return None
+        return {'body': json.loads(rows[0]['body']), 'version': rows[0]['version'], 'sha256': rows[0]['sha256']}
+
+    def workflow_journal(self, limit=50):
+        return [dict(row, warnings=json.loads(row['warnings']), unchecked=json.loads(row['unchecked']))
+                for row in self._optional_rows(
+                    'SELECT seq,scope,target,version,sha256,warnings,unchecked,applied_at FROM workflow_journal '
+                    'ORDER BY seq DESC LIMIT ?', (int(limit),))]
+
+    def _journal(self, scope, target, version, sha256, warnings, unchecked, before, after):
+        self.db.execute('INSERT INTO workflow_journal(scope,target,version,sha256,warnings,unchecked,before,after) '
+                        'VALUES(?,?,?,?,?,?,?,?)',
+                        (scope, target, version, sha256, json.dumps(warnings, ensure_ascii=False),
+                         json.dumps(unchecked, ensure_ascii=False),
+                         None if before is None else json.dumps(before, ensure_ascii=False),
+                         json.dumps(after, ensure_ascii=False)))
+
+    def apply_workflow_catalog(self, kind, entry_id, base_version, body, sha256, warnings, unchecked, before):
+        """Écrit une entrée du catalogue si sa version n'a pas bougé depuis la proposition."""
+        try:
+            self.db.execute('BEGIN IMMEDIATE')
+            row = self.db.execute('SELECT version FROM workflow_catalog WHERE kind=? AND id=?', (kind, entry_id)).fetchone()
+            current = row['version'] if row else 0
+            if current != base_version:
+                raise ValueError('Proposition périmée : le catalogue a changé depuis (version %d, attendue %d)' % (current, base_version))
+            self.db.execute('INSERT INTO workflow_catalog(kind,id,body,version,sha256) VALUES(?,?,?,?,?) '
+                            'ON CONFLICT(kind,id) DO UPDATE SET body=excluded.body, version=excluded.version, '
+                            'sha256=excluded.sha256, updated_at=CURRENT_TIMESTAMP',
+                            (kind, entry_id, json.dumps(body, ensure_ascii=False), current + 1, sha256))
+            self._journal('catalog:' + kind, entry_id, current + 1, sha256, warnings, unchecked, before, body)
+            self.db.commit()
+        except BaseException:
+            self.db.rollback()
+            raise
+        return current + 1
+
+    def apply_project_workflow(self, project_id, base_version, body, sha256, warnings, unchecked, before):
+        """Écrit la copie du projet si sa version n'a pas bougé depuis la proposition (anti-TOCTOU)."""
+        try:
+            self.db.execute('BEGIN IMMEDIATE')
+            if self.db.execute('SELECT 1 FROM projects WHERE id=?', (str(project_id),)).fetchone() is None:
+                raise ValueError('Unknown project')
+            row = self.db.execute('SELECT version FROM project_workflows WHERE project_id=?', (str(project_id),)).fetchone()
+            current = row['version'] if row else 0
+            if current != base_version:
+                raise ValueError('Proposition périmée : le projet a changé depuis (version %d, attendue %d)' % (current, base_version))
+            self.db.execute('INSERT INTO project_workflows(project_id,body,version,sha256) VALUES(?,?,?,?) '
+                            'ON CONFLICT(project_id) DO UPDATE SET body=excluded.body, version=excluded.version, '
+                            'sha256=excluded.sha256, updated_at=CURRENT_TIMESTAMP',
+                            (str(project_id), json.dumps(body, ensure_ascii=False), current + 1, sha256))
+            self._journal('project', str(project_id), current + 1, sha256, warnings, unchecked, before, body)
+            self.db.commit()
+        except BaseException:
+            self.db.rollback()
+            raise
+        return current + 1
 
     def associate_workspace(self, project_id, harness, workspace):
         """Record an existing linked worktree or independently cloned workspace.

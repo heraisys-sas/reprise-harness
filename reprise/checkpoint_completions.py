@@ -72,13 +72,15 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 import handoff_checkpoint as hc
 import handoff_assistant_facts as facts_module  # noqa: E402
+import handoff_tool_facts as tool_facts_module  # noqa: E402
 import handoff_turn_rank as turn_rank_module  # noqa: E402
 
 MODEL_ID = 'reprise-checkpoint'
 PROVENANCE = 'harness:dsh'
 DEFAULT_PORT = 8778
-DEFAULT_MAX_CHARS = 48000          # policy compaction maxTokens=16384 : au-delà de ~48 000
-                                   # caractères, la sortie serait tronquée (échec fail-closed)
+DEFAULT_MAX_CHARS = 81000          # 25 % de la fenêtre asi1 configurée (108 000 tokens) à 3 car./token
+                                   # (décision opérateur 09/12, #335) ; maxTokens de reprise-checkpoint
+                                   # dans le profil DSH à monter en conséquence (>= 27 000)
 PASTE_MAX_CHARS = 200000           # collés en ligne ; au-delà, squelette (pas de magasin)
 MAX_BODY_BYTES = 64 << 20
 SSE_CHUNK_CHARS = 800
@@ -251,52 +253,161 @@ def messages_to_events(messages):
     return events
 
 
-def build_checkpoint(messages, max_chars, facts_mode='none', turn_rank='none'):
+def build_checkpoint(messages, max_chars, facts_mode='none', turn_rank='none',
+                     fallback_facts=False, model_profile=None,
+                     prefilter='none', local_narrow=False,
+                     fact_ranker='spread', instant_prefilter=False):
     """Contenu de réponse : le checkpoint <reprise-checkpoint> pour ces messages wire.
 
     facts_mode (lot 4) : 'none' (défaut, aucune inférence) ou 'system'/'pcc'/'auto' —
     extraction des faits côté assistant avant le rendu ; un échec d'extraction ne
     compromet pas la compaction (cause logée en stderr, bloc faits simplement absent).
     turn_rank (#385) : 'none' (défaut) ou 'system' — un Ranker par requête (cache partagé)
-    classe les tours opérateur candidats quand le budget est dépassé ; compteurs en stderr."""
+    classe les tours opérateur candidats quand le budget est dépassé ; compteurs en stderr.
+    fallback_facts / model_profile (#407, opt-in) : repli déterministe tool/verbatim sans
+    éviction des faits LLM et budget adaptatif par modèle.
+    prefilter / local_narrow / fact_ranker / instant_prefilter (#405/#406/#452, opt-in) :
+    fact_ranker='density_quartiles' est réservé aux extractions non-PCC (PCC reste sur 'spread') ;
+    instant_prefilter=True produit sans appel LLM un bloc #406 sous budget quand aucun fait LLM n'est présent."""
+    if fact_ranker not in facts_module.SELECT_RANKERS:
+        raise ValueError('fact_ranker : %s' % (', '.join(facts_module.SELECT_RANKERS),))
+    if prefilter not in facts_module.PREFILTERS:
+        raise ValueError('prefilter : %s' % (', '.join(facts_module.PREFILTERS),))
     events = messages_to_events(messages)
+    if model_profile is not None:
+        budget_info = tool_facts_module.adaptive_budget(
+            events, model_profile=model_profile, base_max_chars=max_chars, min_facts_share=FACTS_MIN_SHARE,
+        )
+        effective_max_chars = budget_info['max_chars']
+        facts_share = budget_info['facts_share']
+    else:
+        effective_max_chars = max_chars
+        facts_share = FACTS_MIN_SHARE
+
     facts, note = [], None
+    need_fallback = bool(fallback_facts and facts_mode == 'none')
+    uncovered_seqs = None
+    extract_model = None
     if facts_mode != 'none':
-        report = facts_module.extract(events, model=facts_mode, budget_chars=None)   # tout, choisi plus bas
+        extract_kw = {}
+        if prefilter != 'none':
+            extract_kw['prefilter'] = prefilter
+        if local_narrow:
+            extract_kw['local_narrow'] = True
+        report = facts_module.extract(events, model=facts_mode, budget_chars=None, **extract_kw)   # tout, choisi plus bas
+        extract_model = report.get('model')
         if report['status'] == 'ok':
             facts = report['facts']
             note = ('%d fait(s) extrait(s), %d énoncé(s) écarté(s), %d appel(s) via %s'
                     % (len(facts), report['dropped'], report['calls'], report['model'])) if facts \
                 else ('aucun fait extrait : %d énoncé(s) écarté(s), %d appel(s) via %s'
                       % (report['dropped'], report['calls'], report['model']))
-            print(json.dumps({'assistant_facts': {'count': len(facts), 'dropped': report['dropped'],
-                                                  'calls': report['calls'], 'model': report['model']}},
+            skipped_c = int(report.get('skipped_chunks') or 0)
+            unread_c = int(report.get('unread_chunks') or 0)
+            incomplete = bool(report.get('incomplete') or skipped_c or unread_c)
+            if incomplete:
+                loss_parts = []
+                if skipped_c:
+                    loss_parts.append('%d morceau(x) sauté(s)' % skipped_c)
+                if unread_c:
+                    loss_parts.append('%d non lu(s)' % unread_c)
+                note = '%s ; extraction incomplète (%s)' % (note, ', '.join(loss_parts) or 'détail indisponible')
+                if fallback_facts:
+                    need_fallback = True
+                    uncovered_seqs = report.get('uncovered_seqs')
+            log_payload = {'count': len(facts), 'dropped': report['dropped'],
+                           'calls': report['calls'], 'model': report['model']}
+            if incomplete:
+                log_payload.update({'incomplete': True, 'skipped_chunks': skipped_c,
+                                    'unread_chunks': unread_c,
+                                    'total_chunks': int(report.get('total_chunks') or 0)})
+            print(json.dumps({'assistant_facts': log_payload},
                              ensure_ascii=False), file=sys.stderr, flush=True)
         elif report['facts']:                    # arrêt après échecs répétés : faits partiels gardés
             facts = report['facts']
             note = '%d fait(s) partiel(s), extraction arrêtée : %s' % (len(facts), report['reason'])
+            if fallback_facts:
+                need_fallback = True
+                uncovered_seqs = report.get('uncovered_seqs')
             print(json.dumps({'assistant_facts': {'status': 'partial', 'count': len(facts),
                                                   'reason': report['reason']}}, ensure_ascii=False),
                   file=sys.stderr, flush=True)
         else:
             note = 'faits indisponibles : %s' % report['reason']
+            if fallback_facts:
+                need_fallback = True
+                uncovered_seqs = None
             print(json.dumps({'assistant_facts': {'status': 'failed', 'reason': report['reason']}},
                              ensure_ascii=False), file=sys.stderr, flush=True)
+
+    use_instant = bool(instant_prefilter and not facts)
+    fb_facts = []
+    if need_fallback:
+        if use_instant:
+            # Pré-filtre #406 gère déjà les phrases assistant : ne extraire que les faits tool
+            # pour éviter doublons (240 vs 500 car.), faux fallback_dropped et famine des tools.
+            fb_facts = tool_facts_module.extract_tool_facts(events)
+        else:
+            fb_facts = tool_facts_module.extract_fallback_facts(
+                events, uncovered_seqs=uncovered_seqs, existing_facts=facts,
+            )
+
     if turn_rank not in ('none', 'system'):
         raise ValueError('turn_rank : none ou system')
     ranker = turn_rank_module.Ranker() if turn_rank == 'system' else None
-    if facts:                                   # budget des faits = place restante (décision opérateur 08/12, #335)
-        base = hc.build_detailed(events, source=PROVENANCE, max_chars=max_chars,
+    if facts or fb_facts or use_instant:        # budget des faits = place restante (décision opérateur 08/12, #335)
+        base = hc.build_detailed(events, source=PROVENANCE, max_chars=effective_max_chars,
                                  paste_max_chars=PASTE_MAX_CHARS, facts_note=note,
                                  turn_priority=ranker)['checkpoint']
-        room = max(max_chars - len(base), int(max_chars * FACTS_MIN_SHARE))
-        kept = facts_module.select(facts, budget_chars=room)
-        if len(kept) < len(facts):
+        room = max(effective_max_chars - len(base), int(effective_max_chars * facts_share))
+        # Garde anti-régression PCC (#452) : PCC reste toujours sur 'spread'.
+        selected_ranker = 'spread' if (extract_model == 'pcc' or facts_mode == 'pcc') else fact_ranker
+        select_fn = (
+            facts_module.select if selected_ranker == 'spread'
+            else (lambda fs, budget_chars=room, max_facts=None:
+                  facts_module.select(fs, budget_chars=budget_chars, max_facts=max_facts,
+                                      ranker=selected_ranker, events=events))
+        )
+        if use_instant:
+            instant_events = (
+                [ev for ev in events
+                 if ev.get('role') != 'assistant' or ev.get('seq') in set(uncovered_seqs)]
+                if uncovered_seqs else events
+            )
+            tool_reserve = (
+                min(sum(len(f['text']) + 16 for f in fb_facts), int(room * 0.25))
+                if fb_facts else 0
+            )
+            instant_fs = tool_facts_module.extract_instant_prefilter_facts(
+                instant_events, budget_chars=max(0, room - tool_reserve),
+            )
+            if instant_fs:
+                facts = instant_fs
+                inst_note = '%d fait(s) pré-filtre #406 (sans LLM)' % len(instant_fs)
+                note = '%s ; %s' % (note, inst_note) if note else inst_note
+        if fb_facts:
+            kept = tool_facts_module.merge_with_non_eviction(
+                facts, fb_facts, budget_chars=room, select_fn=select_fn,
+            )
+        else:
+            kept = select_fn(facts, budget_chars=room)
+        fallback_dropped = 0
+        if fb_facts:
+            llm_texts = {f['text'] for f in facts}
+            fallback_kept = sum(1 for f in kept if f['text'] not in llm_texts)
+            fallback_dropped = len(fb_facts) - fallback_kept
+            fb_note = ('+%d fait(s) déterministe(s) en repli' % fallback_kept
+                       if fallback_kept else 'repli non retenu faute de place')
+            note = '%s ; %s' % (note, fb_note) if note else fb_note
+        elif len(kept) < len(facts):
             note = '%s ; %d/%d gardé(s) dans %d caractères restants' % (note, len(kept), len(facts), room)
-        print(json.dumps({'assistant_facts': {'room': room, 'kept': len(kept), 'extracted': len(facts)}},
-                         ensure_ascii=False), file=sys.stderr, flush=True)
+        if facts or fallback_dropped:
+            log_budget = {'room': room, 'kept': len(kept), 'extracted': len(facts)}
+            if fallback_dropped:
+                log_budget['fallback_dropped'] = fallback_dropped
+            print(json.dumps({'assistant_facts': log_budget}, ensure_ascii=False), file=sys.stderr, flush=True)
         facts = kept
-    result = hc.build_detailed(events, source=PROVENANCE, max_chars=max_chars,
+    result = hc.build_detailed(events, source=PROVENANCE, max_chars=effective_max_chars,
                                paste_max_chars=PASTE_MAX_CHARS,
                                assistant_facts=facts_module.to_lines(facts) if facts else (),
                                facts_note=note, turn_priority=ranker)

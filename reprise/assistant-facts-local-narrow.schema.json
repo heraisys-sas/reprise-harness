@@ -1,0 +1,51 @@
+{
+ "type": "object",
+ "additionalProperties": false,
+ "required": [
+  "facts"
+ ],
+ "properties": {
+  "facts": {
+   "type": "array",
+   "maxItems": 6,
+   "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "kind",
+     "statement",
+     "source"
+    ],
+    "properties": {
+     "kind": {
+      "type": "string",
+      "enum": [
+       "fait",
+       "incertain"
+      ]
+     },
+     "statement": {
+      "type": "string",
+      "description": "Une phrase courte, dans la langue d'origine, termes techniques exacts."
+     },
+     "source": {
+      "type": "string",
+      "enum": [
+       "assistant"
+      ]
+     }
+    },
+    "title": "NarrowFact",
+    "x-order": [
+     "kind",
+     "statement",
+     "source"
+    ]
+   }
+  }
+ },
+ "title": "NarrowFactBatch",
+ "x-order": [
+  "facts"
+ ]
+}

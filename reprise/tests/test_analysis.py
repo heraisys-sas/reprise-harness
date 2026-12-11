@@ -15,6 +15,13 @@ class AnalysisTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             module.validate('{"status":"probable_failure","reason":"Inventé","evidence":"échec"}', 'Tout va bien')
 
+    def test_schema_constrains_status_to_labels(self):
+        # #427 : sans enum, le modèle Apple répondait « success » et bloquait l'analyse une heure.
+        import json
+        schema = json.loads((Path(__file__).parents[1] / 'verdict-schema.json').read_text())
+        self.assertEqual(sorted(schema['properties']['status']['enum']), sorted(module.LABELS))
+        self.assertEqual(sorted(schema['required']), ['evidence', 'reason', 'status'])
+
     def test_invalid_status_and_missing_fields(self):
         for raw in ['{}', '{"status":"restart"}', 'pas du JSON']:
             with self.assertRaises((ValueError, KeyError)):

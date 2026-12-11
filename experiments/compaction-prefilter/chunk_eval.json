@@ -1,0 +1,125 @@
+{
+  "cases": [
+    {
+      "id": "C01",
+      "dense": true,
+      "has_deterministic": true,
+      "expected_keywords": ["91 tests", "OK"],
+      "text": "J'ai relancé l'ensemble des vérifications après l'édition. Ran 91 tests in 2.187s OK sur la suite tools/tests."
+    },
+    {
+      "id": "C02",
+      "dense": true,
+      "has_deterministic": true,
+      "expected_keywords": ["HTTP 402"],
+      "text": "La délégation vers morph-dsv41flash-1017 a retourné HTTP 402 faute de crédit sur le compte Morph. Aucun repli automatique n'a été utilisé."
+    },
+    {
+      "id": "C03",
+      "dense": true,
+      "has_deterministic": true,
+      "expected_keywords": ["indeterminate"],
+      "text": "Le worker distant n'a pas répondu dans le délai imparti. Le reçu reste indeterminate et nécessite une réconciliation explicite."
+    },
+    {
+      "id": "C04",
+      "dense": true,
+      "has_deterministic": true,
+      "expected_keywords": ["NE JAMAIS"],
+      "text": "Rappel critique issu du contrat : NE JAMAIS relancer automatiquement une tentative dont le statut précédent est indéterminé."
+    },
+    {
+      "id": "C05",
+      "dense": true,
+      "has_deterministic": true,
+      "expected_keywords": ["PermissionError", "Operation not permitted"],
+      "text": "L'exécution en sandbox échoue avec PermissionError: Operation not permitted lors de l'ouverture de /Users/olivierhz/.config/gh/config.yml."
+    },
+    {
+      "id": "C06",
+      "dense": true,
+      "has_deterministic": true,
+      "expected_keywords": ["production_qualified = false"],
+      "text": "Le banc comparatif reste en cours : production_qualified = false dans le document d'architecture tant que #352 n'est pas validé."
+    },
+    {
+      "id": "C07",
+      "dense": true,
+      "has_deterministic": true,
+      "expected_keywords": ["quota_blocked"],
+      "text": "La route claude-code a renvoyé quota_blocked avec reprise prévue à 21:00. La tâche n'est pas redirigée."
+    },
+    {
+      "id": "C08",
+      "dense": true,
+      "has_deterministic": true,
+      "expected_keywords": ["FAILED", "failures=1"],
+      "text": "La suite complète reprise/tests signale une régression : FAILED (failures=1) dans test_policy_spike_parity."
+    },
+    {
+      "id": "C09",
+      "dense": true,
+      "has_deterministic": true,
+      "expected_keywords": ["Could not find metal device"],
+      "text": "L'entraînement de bertEmbedding sous sandbox-exec plante avec NSInternalInconsistencyException: Could not find metal device."
+    },
+    {
+      "id": "C10",
+      "dense": true,
+      "has_deterministic": true,
+      "expected_keywords": ["Décision", "maxEnt"],
+      "text": "Décision d'architecture : retenir .maxEnt pour le double contrôle grâce à sa calibration douce et son exécution 100 % sandbox."
+    },
+    {
+      "id": "C11",
+      "dense": true,
+      "has_deterministic": false,
+      "expected_keywords": ["29/29", "sandbox"],
+      "text": "En couplant le pré-filtre local à AFM, le score sur le banc complet atteint vingt-neuf sur vingt-neuf tout en gardant le cœur confinable."
+    },
+    {
+      "id": "C12",
+      "dense": true,
+      "has_deterministic": false,
+      "expected_keywords": ["hallucinations", "exemples"],
+      "text": "Nous avons constaté qu'ajouter des noms d'exemple dans les instructions pousse le modèle local 3B à inventer ces destinataires."
+    },
+    {
+      "id": "C13",
+      "dense": true,
+      "has_deterministic": false,
+      "expected_keywords": ["anisotropes"],
+      "text": "Les cosinus produits par NLContextualEmbedding sont regroupés autour de 0,85 à 0,95, ce qui oblige à calibrer un seuil relatif en Z-score."
+    },
+    {
+      "id": "C14",
+      "dense": true,
+      "has_deterministic": false,
+      "expected_keywords": ["EOL", "MacOS 27"],
+      "text": "La boîte à outils d'adaptation LoRA d'Apple reste incompatible avec macOS 27 et les nouveaux droits ne sont plus accordés."
+    },
+    {
+      "id": "C15",
+      "dense": true,
+      "has_deterministic": false,
+      "expected_keywords": ["double avis", "surconfiance"],
+      "text": "Les classifieurs neuronaux surconfiants écrasent les bonnes prédictions du modèle principal lorsqu'on les branche en double avis."
+    },
+
+    {"id": "F01", "dense": false, "has_deterministic": false, "expected_keywords": [], "text": "Je vais maintenant ouvrir les fichiers demandés pour inspecter la façon dont les fonctions sont organisées."},
+    {"id": "F02", "dense": false, "has_deterministic": false, "expected_keywords": [], "text": "Laisse-moi lire les lignes suivantes du module avant de préparer ma réponse détaillée."},
+    {"id": "F03", "dense": false, "has_deterministic": false, "expected_keywords": [], "text": "D'accord, je regarde d'abord les commentaires en en-tête pour bien situer le périmètre."},
+    {"id": "F04", "dense": false, "has_deterministic": false, "expected_keywords": [], "text": "Je lance une rapide recherche dans l'arborescence afin de repérer les points d'entrée principaux."},
+    {"id": "F05", "dense": false, "has_deterministic": false, "expected_keywords": [], "text": "Voici la liste des étapes que je m'apprête à exécuter dans l'ordre du plan validé."},
+    {"id": "F06", "dense": false, "has_deterministic": false, "expected_keywords": [], "text": "Patiente un instant pendant que je rassemble les différents extraits utiles pour ton diagnostic."},
+    {"id": "F07", "dense": false, "has_deterministic": false, "expected_keywords": [], "text": "Je passe maintenant à l'inspection du deuxième répertoire mentionné dans la demande précédente."},
+    {"id": "F08", "dense": false, "has_deterministic": false, "expected_keywords": [], "text": "Avant d'éditer quoi que ce soit, je relis les signatures de fonctions pour rester cohérent."},
+    {"id": "F09", "dense": false, "has_deterministic": false, "expected_keywords": [], "text": "Je vais structurer ces explications en plusieurs points numérotés afin de faciliter la relecture."},
+    {"id": "F10", "dense": false, "has_deterministic": false, "expected_keywords": [], "text": "Continuons l'analyse en examinant la documentation générale située à la racine du dossier."},
+    {"id": "F11", "dense": false, "has_deterministic": false, "expected_keywords": [], "text": "Je consulte le fichier de référence pour m'assurer que la terminologie employée correspond aux usages."},
+    {"id": "F12", "dense": false, "has_deterministic": false, "expected_keywords": [], "text": "Vérifions d'abord si d'autres sous-dossiers contiennent des scripts similaires à titre d'exemple."},
+    {"id": "F13", "dense": false, "has_deterministic": false, "expected_keywords": [], "text": "Je prépare la synthèse finale sous forme de liste concise avec les liens vers les fichiers lus."},
+    {"id": "F14", "dense": false, "has_deterministic": false, "expected_keywords": [], "text": "Revenons brièvement sur l'organisation globale avant d'aborder chaque composant individuellement."},
+    {"id": "F15", "dense": false, "has_deterministic": false, "expected_keywords": [], "text": "Tout semble prêt pour la prochaine phase d'analyse dès que tu voudras continuer."}
+  ]
+}

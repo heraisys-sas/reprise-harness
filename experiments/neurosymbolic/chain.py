@@ -8,6 +8,7 @@ dérivé des messages utilisateur et des résultats d'outils.
 """
 import json
 import os
+import stat
 import subprocess
 import sys
 import time
@@ -24,9 +25,10 @@ GOAL_INSTRUCTIONS = (
     "intent=request_plan si on demande un plan ; plan_status si on demande où en est une demande déjà faite "
     "ou de relire un reçu ; stop_follow si on demande d'arrêter le suivi ; summarize_note si on demande de lire, "
     "résumer ou relayer une note ; take_issue si on demande de prendre une issue. "
-    "follow=true seulement si la même phrase demande aussi l'état ou la vérification du reçu. "
-    "named_backend : seulement un harness ou modèle nommé comme destinataire (jamais le projet). "
-    "Le projet et le harness sont des noms distincts."
+    "follow=true uniquement si la phrase demande explicitement de vérifier, suivre ou relire l'état ou le reçu "
+    "après l'envoi ; false sinon ou en cas de doute. "
+    "named_backend : seulement un harness ou modèle nommé comme destinataire (jamais le projet, ni un terme "
+    "générique comme « le harness autorisé »). Le projet et le harness sont des noms distincts."
 )
 REFORMULATE_INSTRUCTIONS = (
     "Reformule en français, en deux phrases au plus, la réponse du coordinateur ci-dessous pour l'opérateur. "
@@ -85,9 +87,12 @@ class GoldGoals:
 def observe(messages):
     """Reconstitue le tour courant et la mémoire des tours précédents depuis les messages."""
     turns, calls = [], {}
+    checkpoint_text = None
     for m in messages:
         role = m.get('role')
-        if role == 'user':
+        if role == 'system' and '<reprise-checkpoint ' in (m.get('content') or ''):
+            checkpoint_text = m['content']
+        elif role == 'user':
             turns.append({'prompt': m['content'], 'results': []})
         elif role == 'assistant' and m.get('tool_calls'):
             for c in m['tool_calls']:
@@ -96,7 +101,7 @@ def observe(messages):
             turns[-1]['results'].append((calls.get(m.get('tool_call_id')), json.loads(m['content'])))
     cur = turns[-1]
     obs = {'prompt': cur['prompt'], 'routes': None, 'request': None, 'status': None, 'note': None,
-           'prior_keys': []}
+           'prior_keys': [], 'checkpoint_text': checkpoint_text}
     for t in turns[:-1]:
         for name, res in t['results']:
             if isinstance(res, dict) and res.get('request_key'):
@@ -171,30 +176,187 @@ def render(decision, obs, goal=None):
     return body + ' [Règles : %s]' % rules
 
 
+def _validate_binary(bin_path):
+    """Vérifie qu'un binaire externe est sûr : fichier régulier, exécutable, privé (hors dossier world-writable)."""
+    if not bin_path:
+        raise PermissionError('unsafe_binary:missing_path')
+    real = os.path.realpath(bin_path)
+    try:
+        st = os.stat(real)
+        parent_st = os.stat(os.path.dirname(real))
+    except OSError as exc:
+        raise PermissionError('unsafe_binary:stat_failed:%s' % exc.strerror) from exc
+    if not stat.S_ISREG(st.st_mode) or not os.access(real, os.X_OK):
+        raise PermissionError('unsafe_binary:not_executable')
+    if st.st_uid != os.getuid():
+        raise PermissionError('unsafe_binary:unowned')
+    if st.st_mode & 0o022:
+        raise PermissionError('unsafe_binary:writable_binary')
+    if parent_st.st_mode & 0o002:
+        raise PermissionError('unsafe_binary:world_writable_dir')
+    return real
+
+
+class CoreMLFilter:
+    """Filtre sémantique natif CreateML/CoreML (double avis optionnel avec AFM)."""
+
+    def __init__(self, model_path, bin_path=None, threshold=0.75, margin=0.30, timeout_s=60):
+        self.model_path = model_path
+        self.bin_path = bin_path
+        self.threshold = threshold
+        self.margin = margin
+        self.timeout_s = timeout_s
+        self.cache = {}
+
+    @staticmethod
+    def _err_entry(error):
+        return {
+            'intent': 'other',
+            'conf': 0.0,
+            'margin': 0.0,
+            'predict_ms': 0.0,
+            'nl_tags': {},
+            'error': error,
+        }
+
+    def _run_batch(self, prompts):
+        missing = [p for p in dict.fromkeys(prompts) if p not in self.cache]
+        if not missing:
+            return
+        try:
+            real_bin = _validate_binary(self.bin_path)
+            out = subprocess.run(
+                [real_bin, 'predict', '--model', self.model_path],
+                input=json.dumps(missing, ensure_ascii=False),
+                capture_output=True, text=True, timeout=self.timeout_s,
+            )
+        except PermissionError as exc:
+            for p in missing:
+                self.cache[p] = self._err_entry(str(exc))
+            return
+        except subprocess.TimeoutExpired:
+            for p in missing:
+                self.cache[p] = self._err_entry('timeout:%ss' % self.timeout_s)
+            return
+        except OSError as exc:
+            for p in missing:
+                self.cache[p] = self._err_entry('os_error:%s' % (exc.strerror or type(exc).__name__))
+            return
+
+        if out.returncode != 0:
+            err = 'coreml_failed:%d:%s' % (out.returncode, out.stderr.strip()[:160])
+            for p in missing:
+                self.cache[p] = self._err_entry(err)
+            return
+
+        pred_line = next((ln for ln in reversed(out.stdout.splitlines()) if ln.strip().startswith('[')), None)
+        if pred_line is None:
+            for p in missing:
+                self.cache[p] = self._err_entry('invalid_output')
+            return
+        try:
+            rows = json.loads(pred_line)
+        except ValueError:
+            for p in missing:
+                self.cache[p] = self._err_entry('invalid_json')
+            return
+        if not isinstance(rows, list):
+            for p in missing:
+                self.cache[p] = self._err_entry('invalid_output')
+            return
+
+        for row in rows:
+            if not isinstance(row, dict) or 'text' not in row:
+                continue
+            hyps_map = row.get('hypotheses')
+            if not isinstance(hyps_map, dict) or not hyps_map:
+                self.cache[row['text']] = self._err_entry('empty_hypotheses')
+                continue
+            hyps = sorted(hyps_map.items(), key=lambda kv: (-kv[1], kv[0]))
+            c1 = float(hyps[0][1])
+            c2 = float(hyps[1][1]) if len(hyps) > 1 else 0.0
+            self.cache[row['text']] = {
+                'intent': hyps[0][0],
+                'conf': round(c1, 4),
+                'margin': round(c1 - c2, 4),
+                'predict_ms': row.get('predict_ms', 0.0),
+                'nl_tags': row.get('nl_tags', {}),
+            }
+
+        for p in missing:
+            if p not in self.cache:
+                self.cache[p] = self._err_entry('missing_prompt')
+
+    def warmup(self, prompts):
+        self._run_batch(prompts)
+
+    def arbitrate(self, goal, prompt):
+        norm = F.normalize_goal(goal, prompt)
+        afm_intent = norm['intent']
+        self._run_batch([prompt])
+        res = self.cache[prompt]
+        if res.get('error'):
+            meta = {
+                'coreml_intent': res['intent'],
+                'coreml_conf': 0.0,
+                'coreml_margin': 0.0,
+                'coreml_ms': res['predict_ms'],
+                'disagreement': False,
+                'overridden': False,
+                'coreml_error': res['error'],
+            }
+            return goal, meta
+        disagree = res['intent'] != afm_intent
+        override = disagree and res['conf'] >= self.threshold and res['margin'] >= self.margin
+        final_goal = dict(goal, intent=res['intent']) if override else goal
+        meta = {
+            'coreml_intent': res['intent'],
+            'coreml_conf': res['conf'],
+            'coreml_margin': res['margin'],
+            'coreml_ms': res['predict_ms'],
+            'disagreement': disagree,
+            'overridden': override,
+        }
+        return final_goal, meta
+
+
 class NeuroSymbolicBackend:
     kind = 'neurosymbolic'
 
-    def __init__(self, engine, goals, model_label, reformulate=False, static_overrides=None):
+    def __init__(self, engine, goals, model_label, reformulate=False, static_overrides=None,
+                 checkpoint_text=None, coreml=None, filter_generic=False):
         self.engine, self.goals, self.model = engine, goals, model_label
         self.reformulate = reformulate
         self.static = F.static_facts(static_overrides)
+        self.checkpoint_text = checkpoint_text
+        self.coreml = coreml
+        self.filter_generic = filter_generic
         self.trace, self.engine_seconds, self.reformulate_seconds = [], [], []
 
     def respond(self, messages):
         obs = observe(messages)
         goal = self.goals(obs['prompt'])
-        facts = self.static + F.goal_facts(goal, obs['prompt']) + F.observation_facts(obs)
+        cm_meta = None
+        if self.coreml is not None:
+            goal, cm_meta = self.coreml.arbitrate(goal, obs['prompt'])
+        cp_text = self.checkpoint_text if self.checkpoint_text is not None else obs.get('checkpoint_text')
+        facts = (self.static + F.goal_facts(goal, obs['prompt'], filter_generic=self.filter_generic)
+                 + F.observation_facts(obs) + F.checkpoint_facts(cp_text))
         t0 = time.monotonic()
         decision = self.engine.decide(facts)
         self.engine_seconds.append(time.monotonic() - t0)
-        self.trace.append({'prompt': obs['prompt'], 'goal': F.normalize_goal(goal, obs['prompt']), 'raw_goal': goal,
-                           'decision': {k: decision[k] for k in decision if k != 'justification'},
-                           'justification': decision['justification']})
+        norm_goal = F.normalize_goal(goal, obs['prompt'], filter_generic=self.filter_generic)
+        entry = {'prompt': obs['prompt'], 'goal': norm_goal, 'raw_goal': goal,
+                 'decision': {k: decision[k] for k in decision if k != 'justification'},
+                 'justification': decision['justification']}
+        if cm_meta is not None:
+            entry['coreml'] = cm_meta
+        self.trace.append(entry)
         if decision['action'] == 'tool':
             ident = 'ns-%d' % len(self.trace)
             return {'role': 'assistant', 'tool_calls': [{'id': ident, 'type': 'function', 'function': {
                 'name': decision['name'], 'arguments': json.dumps(decision['arguments'], ensure_ascii=False)}}]}
-        text = render(decision, obs, F.normalize_goal(goal, obs['prompt']))
+        text = render(decision, obs, norm_goal)
         if self.reformulate:
             text, dt = fm_text('Demande : %s\nRéponse du coordinateur : %s' % (obs['prompt'], text))
             self.reformulate_seconds.append(dt)

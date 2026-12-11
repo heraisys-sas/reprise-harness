@@ -74,6 +74,51 @@ class ParseKvTests(unittest.TestCase):
             'confiance': '0.9',
         })
 
+    def test_markdown_colons_and_code_blocks_preserved_in_reponse(self):
+        raw = (
+            'task_id: tache-409-md\n'
+            'confiance: 0.92\n'
+            'reponse:\n'
+            '## Synthese\n'
+            'Docs: https://developer.apple.com/documentation/foundationmodels\n'
+            'Open-source: LangExtract\n'
+            'URL: /Users/test/repo/file.swift\n'
+            '```swift\n'
+            'func respond(to prompt: String) -> Response\n'
+            'confiance: 0.10\n'
+            'task_id: faux-dans-code\n'
+            '```\n'
+            'Rappel dans le texte — task_id: tache-409-md et confiance: 0.5\n'
+        )
+        parsed = watch.parse_kv(raw)
+        self.assertEqual(parsed['task_id'], 'tache-409-md')
+        self.assertEqual(parsed['confiance'], '0.92')
+        self.assertEqual(set(parsed.keys()), {'task_id', 'confiance', 'reponse'})
+        self.assertIn('Docs: https://developer.apple.com/documentation/foundationmodels', parsed['reponse'])
+        self.assertIn('Open-source: LangExtract', parsed['reponse'])
+        self.assertIn('func respond(to prompt: String) -> Response', parsed['reponse'])
+        self.assertIn('task_id: faux-dans-code', parsed['reponse'])
+        self.assertIn('Rappel dans le texte — task_id: tache-409-md et confiance: 0.5', parsed['reponse'])
+
+    def test_v2_order_keeps_unknown_colon_headers_and_code_fence_safe(self):
+        raw = (
+            'task_id: tache-409-v2\n'
+            'reponse:\n'
+            'Docs: reference interne\n'
+            '```inline_code```\n'
+            '```python\n'
+            'confiance: 0.0\n'
+            '```\n'
+            'confiance: 0.85\n'
+        )
+        parsed = watch.parse_kv(raw)
+        self.assertEqual(parsed['task_id'], 'tache-409-v2')
+        self.assertEqual(parsed['confiance'], '0.85')
+        self.assertEqual(
+            parsed['reponse'],
+            'Docs: reference interne\n```inline_code```\n```python\nconfiance: 0.0\n```',
+        )
+
     def test_consume_outbox_handles_multiline_result(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
