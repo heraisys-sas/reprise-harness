@@ -45,6 +45,29 @@ def kanban_board(registry, project_id, phase=None, deep=False, actor='operator')
     return {'project_id': project_id, 'repo': repo, **board}
 
 
+def kanban_move(registry, project_id, number, field, target, sha256=None, actor='operator'):
+    """Proposition (sans sha256) ou application confirmée d'un déplacement, via reprise_gh."""
+    import project_registry
+    import reprise_gh
+    project = registry.get(project_id)
+    if project is None:
+        raise ValueError('Unknown project')
+    repo = project_kanban.repo_from_origin(
+        project_registry._git_origin(project['source_repository'], 'Source repository'))
+    workflow = project_workflow.show(registry, project_id)['workflow']
+    allowed = [item['id'] for item in (workflow['cycle_template']['steps'] if field == 'etape'
+                                       else workflow['project_template']['phases'])]
+    # Ecriture operateur : terminal requis (operator_requires_tty), jamais contourne.
+    auth = 'tty' if reprise_gh._isatty() else 'no_tty'
+    read = lambda n: reprise_gh.get_issue(actor, repo, n, auth=auth)
+    if sha256 is None:
+        return {'repo': repo, 'applied': False, **project_kanban.propose_move(read(number), field, target, allowed)}
+    done = project_kanban.apply_move(read, lambda n, labels: reprise_gh.add_labels(actor, repo, n, labels, auth=auth),
+                                     lambda n, name: reprise_gh.remove_label(actor, repo, n, name, auth=auth),
+                                     number, field, target, allowed, sha256)
+    return {'repo': repo, 'applied': True, **done}
+
+
 def main(root, argv):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
@@ -80,6 +103,12 @@ def main(root, argv):
     kanban.add_argument('--project-id', required=True)
     kanban.add_argument('--phase')
     kanban.add_argument('--deep', action='store_true', help='lit aussi branches liées et agent-claim (une requête par issue)')
+    move = commands.add_parser('project-kanban-move', help='propose puis applique un déplacement de carte (#419)')
+    move.add_argument('--project-id', required=True)
+    move.add_argument('--issue', type=int, required=True)
+    move.add_argument('--field', choices=('etape', 'phase'), default='etape')
+    move.add_argument('--to', required=True)
+    move.add_argument('--sha256', help='confirme la proposition (sinon : proposition seule, aucune écriture)')
     listing = commands.add_parser('catalog-list', help='personas et gabarits du catalogue Modèles')
     listing.add_argument('--kind', choices=project_workflow.KINDS, required=True)
     for name in ('catalog-propose', 'catalog-apply'):
@@ -124,6 +153,9 @@ def main(root, argv):
                         db.close()
             elif args.command == 'project-kanban':
                 result = {'status': 'ok', **kanban_board(registry, args.project_id, args.phase, args.deep)}
+            elif args.command == 'project-kanban-move':
+                result = {'status': 'ok', **kanban_move(registry, args.project_id, args.issue, args.field, args.to,
+                                                        args.sha256)}
             elif args.command == 'catalog-list':
                 result = {'status': 'ok', 'kind': args.kind, 'entries': project_workflow.catalog(registry, args.kind)}
             elif args.command == 'catalog-propose':

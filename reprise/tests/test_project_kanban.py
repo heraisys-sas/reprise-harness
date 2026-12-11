@@ -106,6 +106,48 @@ class ReadTests(unittest.TestCase):
         self.assertTrue(board['truncated'])
 
 
+class MoveTests(unittest.TestCase):
+    ALLOWED = [s['id'] for s in STEPS]
+
+    def test_proposal_lists_add_and_remove_and_refuses_unknown_target(self):
+        proposal = pk.propose_move(issue(4, 'etape:revue', 'agent:claude'), 'etape', 'integration', self.ALLOWED)
+        self.assertEqual((proposal['add'], proposal['remove']), (['etape:integration'], ['etape:revue']))
+        with self.assertRaises(ValueError):
+            pk.propose_move(issue(4), 'etape', 'inconnue', self.ALLOWED)
+
+    def test_confirmed_move_writes_add_then_remove_and_stale_proposal_is_refused(self):
+        state = {'labels': ['etape:revue']}
+        writes = []
+        get = lambda n: issue(n, *state['labels'])
+        proposal = pk.propose_move(get(4), 'etape', 'integration', self.ALLOWED)
+        done = pk.apply_move(get, lambda n, labels: writes.append(('add', labels)),
+                             lambda n, name: writes.append(('remove', name)), 4, 'etape', 'integration',
+                             self.ALLOWED, proposal['sha256'])
+        self.assertEqual(writes, [('add', ['etape:integration']), ('remove', 'etape:revue')])
+        self.assertEqual(done['writes'], writes)
+        state['labels'] = ['etape:verification']
+        with self.assertRaises(ValueError):
+            pk.apply_move(get, None, None, 4, 'etape', 'integration', self.ALLOWED, proposal['sha256'])
+
+    def test_same_target_is_a_no_op(self):
+        get = lambda n: issue(n, 'etape:revue')
+        proposal = pk.propose_move(get(4), 'etape', 'revue', self.ALLOWED)
+        done = pk.apply_move(get, None, None, 4, 'etape', 'revue', self.ALLOWED, proposal['sha256'])
+        self.assertEqual(done['writes'], [])
+
+
+class PolicyTests(unittest.TestCase):
+    def test_reprise_gh_accepts_kanban_labels_and_refuses_others(self):
+        import reprise_gh
+        for good in ('etape:revue', 'phase:mvp', 'agent:claude', 'work:active'):
+            self.assertTrue(reprise_gh.issue_label_ok(good), good)
+        for bad in ('bug', 'etape:', 'etape:Revue', 'phase:../x', 'priority:high'):
+            self.assertFalse(reprise_gh.issue_label_ok(bad), bad)
+        self.assertIsNone(reprise_gh._label_refusal('issue.label', '/repos/o/r/issues/3/labels', {'labels': ['etape:revue']}))
+        self.assertEqual(reprise_gh._label_refusal('issue.label', '/repos/o/r/issues/3/labels', {'labels': ['bug']}),
+                         'label_prefix')
+
+
 class CliTests(unittest.TestCase):
     def test_project_kanban_uses_project_origin_and_reprise_gh_reads(self):
         with tempfile.TemporaryDirectory() as directory:

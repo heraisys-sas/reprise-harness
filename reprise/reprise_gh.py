@@ -399,7 +399,7 @@ OP_PATHS = {
     # #299 L2 : labels agent:/work: d'une issue (ajout, retrait nominatif) ;
     # _label_refusal borne en plus le corps et les noms.
     'issue.label': (('POST', re.compile(r'^/repos/%s/issues/[1-9]\d*/labels$' % _REPO_GROUP)),
-                    ('DELETE', re.compile(r'^/repos/%s/issues/[1-9]\d*/labels/(agent|work):[A-Za-z0-9._-]+$'
+                    ('DELETE', re.compile(r'^/repos/%s/issues/[1-9]\d*/labels/(?:(?:agent|work):[A-Za-z0-9._-]+|(?:etape|phase):[a-z0-9][a-z0-9-]{0,39})$'
                                           % _REPO_GROUP))),
     # #299 L2 : /graphql seul (sans depot dans le chemin) ; _graphql_refusal
     # limite le corps aux documents GRAPHQL_DOCUMENTS.
@@ -508,7 +508,7 @@ def request(
         label_reason = _label_refusal(op, path, body)
         if label_reason:
             extra.update({'decision': 'deny', 'reason': label_reason, 'rule': None})
-            raise GhError('Labels refuses : seuls agent:* et work:* sur /issues/N/labels')
+            raise GhError('Labels refuses : seuls agent:*, work:*, etape:* et phase:* sur /issues/N/labels')
         graphql_reason = _graphql_refusal(op, method, path, body)
         if graphql_reason:
             extra.update({'decision': 'deny', 'reason': graphql_reason, 'rule': None})
@@ -607,6 +607,13 @@ def create_issue(actor, repo, title, body_text, labels=None, **kwargs):
 # ---------------------------------------------------------------- reservation d'issue (#299 L2)
 
 CLAIM_LABEL_RE = re.compile(r'^(agent|work):[A-Za-z0-9._-]+$')
+# #419 (accord operateur 11/12) : labels kanban etape:/phase: ; la liste fermee
+# (gabarit du projet) est verifiee par project_kanban avant tout appel.
+KANBAN_LABEL_RE = re.compile(r'^(etape|phase):[a-z0-9][a-z0-9-]{0,39}$')
+
+
+def issue_label_ok(name):
+    return isinstance(name, str) and bool(CLAIM_LABEL_RE.match(name) or KANBAN_LABEL_RE.match(name))
 _LABELS_PATH_RE = re.compile(r'^/repos/[^/]+/[^/]+/issues/\d+/labels(/(?P<name>[^/?]+))?$')
 _BRANCH_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$')
 ALREADY = 'already'
@@ -625,7 +632,7 @@ def _label_refusal(op, path, body):
         names += body['labels']
     elif body is not None:
         return 'label_body'
-    if not names or not all(isinstance(x, str) and CLAIM_LABEL_RE.match(x) for x in names):
+    if not names or not all(issue_label_ok(x) for x in names):
         return 'label_prefix'
     return None
 
@@ -642,10 +649,10 @@ def _refuse(actor, method, path, op, reason, message, kwargs):
 
 def _check_labels(actor, repo, number, labels, kwargs):
     path = '/repos/%s/issues/%d/labels' % (repo, number)
-    bad = [x for x in labels if not isinstance(x, str) or not CLAIM_LABEL_RE.match(x)]
+    bad = [x for x in labels if not issue_label_ok(x)]
     if bad or not labels:
         _refuse(actor, 'POST', path, 'issue.label', 'label_prefix',
-                'Labels refuses : seuls agent:* et work:* (%s)' % ', '.join(map(str, bad)), kwargs)
+                'Labels refuses : seuls agent:*, work:*, etape:* et phase:* (%s)' % ', '.join(map(str, bad)), kwargs)
     return path
 
 
