@@ -15,6 +15,10 @@ L'écriture de projet (mode implementation, issue) n'est jamais accordée ici.
 #467 : `delegate-followup` poursuit un fil déjà ouvert par cette voie (reprise_followup,
 même pont, même identité, même audit) ; le mode d'exécution hérité du fil n'est jamais
 modifiable ici et aucun nouvel essai n'est fait.
+
+#468 : `delegate-backends` renvoie reprise_backends (lecture seule) annoté de la classe de
+facturation DÉCLARÉE du registre (free/included/paid/unknown) et de l'éligibilité au
+routage automatique, pour que l'app affiche Gratuit / Inclus / Payant sans rien deviner.
 """
 import argparse
 import hashlib
@@ -195,6 +199,35 @@ def followup(project_root, grant, request, factory=None, now=time.time):
     return result
 
 
+def annotate_backends(result):
+    """Ajoute à chaque backend sa facturation déclarée et son éligibilité automatique (#468, #310)."""
+    import backend_registry
+    if not isinstance(result, dict) or not isinstance(result.get('backends'), list):
+        return result
+    annotated = []
+    for item in result['backends']:
+        if not isinstance(item, dict) or not isinstance(item.get('id'), str):
+            annotated.append(item)
+            continue
+        name = item['id']
+        extra = {'billing_class': backend_registry.billing(name),
+                 'auto_eligible': backend_registry.auto_declared(name)}
+        if backend_registry.routed(name):
+            extra['route_billing'] = backend_registry.route_billing_table(name)
+            extra['auto_route'] = backend_registry.auto_route(name)
+        annotated.append(item | extra)
+    return result | {'backends': annotated, 'billing_classes': list(backend_registry.BILLING_CLASSES)}
+
+
+def backends(project_root, grant, factory=None):
+    """#468 : reprise_backends par le pont opérateur, annoté ; lecture seule, aucune inférence."""
+    bridge, _ = _bridge(project_root, grant, factory)
+    try:
+        return annotate_backends(bridge.call('reprise_backends', {}))
+    finally:
+        _close(bridge, factory)
+
+
 def receipt(project_root, grant, request_key, factory=None, view='receipt', offset=0):
     """Lecture non bloquante (reprise_requests) : vue receipt, ou page de la réponse (6000 caractères) ; aucune inférence."""
     if view not in ('receipt', 'page'):
@@ -212,7 +245,7 @@ def receipt(project_root, grant, request_key, factory=None, view='receipt', offs
 def main(argv):
     parser = argparse.ArgumentParser(prog='reprise', description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest='command', required=True)
-    for name in ('delegate', 'delegate-followup', 'delegate-receipt', 'delegate-profiles'):
+    for name in ('delegate', 'delegate-followup', 'delegate-backends', 'delegate-receipt', 'delegate-profiles'):
         command = sub.add_parser(name)
         command.add_argument('--home', default=os.environ.get('DSH_HOME') or str(Path.home() / '.dsh'))
         if name != 'delegate-profiles':
@@ -244,6 +277,8 @@ def main(argv):
                     raise Refused('requete_invalide', 'JSON illisible sur stdin.')
                 call = delegate if args.command == 'delegate' else followup
                 result = call(str(root), grant, request)
+            elif args.command == 'delegate-backends':
+                result = backends(str(root), grant)
             else:
                 result = receipt(str(root), grant, args.request_key, view=args.view, offset=args.offset)
     except Refused as refused:
