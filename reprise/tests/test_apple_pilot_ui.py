@@ -806,7 +806,7 @@ for line in sys.stdin:
     defer { d.removePersistentDomain(forName: suite) }
     d.set(false, forKey: "DesktopLinkedStartup")
     StartupPreferences.migrate(d)
-    precondition(d.bool(forKey: "DesktopLinkedStartup") && d.bool(forKey: "SharedCodexStartup"))
+    precondition(d.bool(forKey: "DesktopLinkedStartup"))
     precondition(d.bool(forKey: StartupPreferences.schedulerStartupKey) && d.bool(forKey: StartupPreferences.quickApplyStartupKey))
     d.set(false, forKey: "DesktopLinkedStartup")
     d.set(false, forKey: StartupPreferences.pilotEnabledKey)

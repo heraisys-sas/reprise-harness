@@ -216,9 +216,6 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var chainNote = ""
     @Published var connectionTab = "codex"  // codex | quickapply | ironclaw
     @Published var desktopNote = ""
-    @Published var sharedBusy = false
-    @Published var sharedNote = ""
-    @Published var sharedSession = ""
     var pilotProjectsRequested = false
     @Published var pilotProjectsLoadFailed = false
     var startupAttempted = false
@@ -346,7 +343,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
         process.standardOutput = pipe; process.standardError = FileHandle.nullDevice
         do {
             try process.run()
-            DispatchQueue.global().asyncAfter(deadline: .now() + (args.first == "vault-authorize" ? 100 : (["analyze", "search", "shared-mode", "rechatgpt-launch", "codex-threads", "doc-provenance", "doc-provenance-decide", "health-task"].contains(args.first ?? "") ? 45 : 15))) { if process.isRunning { process.terminate() } }
+            DispatchQueue.global().asyncAfter(deadline: .now() + (args.first == "vault-authorize" ? 100 : (["analyze", "search", "rechatgpt-launch", "codex-threads", "doc-provenance", "doc-provenance-decide", "health-task"].contains(args.first ?? "") ? 45 : 15))) { if process.isRunning { process.terminate() } }
             let data = pipe.fileHandleForReading.readDataToEndOfFile(); process.waitUntilExit()
             guard process.terminationStatus == 0 else { return nil }
             return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
@@ -775,56 +772,6 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
                 self.desktopNote = linkedApp["reason"] as? String ?? "État de l’application liée indisponible."
                 self.refresh()
             }
-        }
-    }
-    func sharedAction(_ operation: String, startup: Bool = false) {
-        guard !sharedBusy else { return }
-        var args = ["shared-mode", operation]
-        if startup { args.append("--startup") }
-        if operation == "check" {
-            let value = sharedSession.trimmingCharacters(in: .whitespacesAndNewlines)
-            let raw = value.hasPrefix("codex://threads/") ? URL(string: value)?.lastPathComponent ?? "" : value
-            guard let uuid = UUID(uuidString: raw) else { sharedNote = "Collez l’identifiant UUID ou le lien codex://threads/ du chat."; return }
-            args += ["--session", uuid.uuidString.lowercased()]
-        }
-        sharedBusy = true
-        sharedNote = operation == "prepare" ? "Préparation du service codexd…" : operation == "launch" ? "Lancement de Desktop…" : operation == "stop" ? "Arrêt du service…" : "Vérification du chat…"
-        perform(args) { result in
-            self.sharedBusy = false
-            self.sharedNote = result?["reason"] as? String ?? "Opération non confirmée. Aucun nouvel essai automatique."
-            self.refresh()
-            if startup && operation == "launch" && result?["ok"] as? Bool == true {
-                let shared = self.connection["shared"] as? [String: Any] ?? [:]
-                if let session = shared["verified_session"] as? String {
-                    self.sharedSession = session
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 5) { self.sharedAction("check") }
-                }
-            }
-        }
-    }
-    func launchReChatGPT() {
-        guard !sharedBusy else { return }
-        sharedBusy = true
-        sharedNote = "Démarrage de ReChatGPT…"
-        perform(["rechatgpt-launch"]) { result in
-            self.sharedBusy = false
-            let status = result?["status"] as? String
-            let verified = result?["verified"] as? Bool == true
-            self.sharedNote = {
-                switch status {
-                case "launched" where verified:
-                    return "ReChatGPT lancé et écran ChatGPT vérifié."
-                case "launched":
-                    return "ReChatGPT lancé, mais l'écran ChatGPT n'a pas pu être vérifié."
-                case "already_active":
-                    return "ReChatGPT est déjà actif (service de l'application liée à l'écoute)."
-                case "error":
-                    return "Démarrage de ReChatGPT impossible : \(result?["detail"] as? String ?? "cause inconnue")."
-                default:
-                    return "Démarrage de ReChatGPT non confirmé. Aucun nouvel essai automatique."
-                }
-            }()
-            self.refresh()
         }
     }
     func cloneInspect() {

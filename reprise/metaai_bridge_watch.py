@@ -50,14 +50,50 @@ def log(msg: str) -> None:
     print(f"[{datetime.now().strftime('%H:%M:%S')}] {msg}", flush=True)
 
 _KV_KEY_RE = re.compile(r"^\s*([A-Za-z_-]+)\s*:(?!//)\s*(.*)$")
+_PROTOCOL_KEYS = frozenset({"task_id", "reponse", "confiance"})
+_FENCE_OPEN_RE = re.compile(r"^\s*(?:(`{3,})[^`]*|(~{3,}).*)$")
+
+
+def _opening_fence(line: str):
+    m = _FENCE_OPEN_RE.match(line)
+    if not m:
+        return None
+    marker = m.group(1) or m.group(2)
+    return (marker[0], len(marker))
+
+
+def _closing_fence(line: str, fence: tuple[str, int]) -> bool:
+    char, min_len = fence
+    stripped = line.strip()
+    return len(stripped) >= min_len and set(stripped) == {char}
 
 
 def parse_kv(text: str) -> dict:
-    """Parse le format clé/valeur contractuel de l'outbox (tolérant, sans JSON, multi-lignes)."""
+    """Parse le format clé/valeur contractuel de l'outbox (tolérant, sans JSON, multi-lignes Markdown)."""
     chunks = {}
     current = None
+    fence = None
     for raw_line in text.splitlines():
         line = raw_line.rstrip("\r")
+        if current == "reponse":
+            if fence is not None:
+                chunks[current].append(line.rstrip())
+                if _closing_fence(line, fence):
+                    fence = None
+                continue
+            opened = _opening_fence(line)
+            if opened is not None:
+                fence = opened
+                chunks[current].append(line.rstrip())
+                continue
+            m = _KV_KEY_RE.match(line)
+            if m and m.group(1) in _PROTOCOL_KEYS and m.group(1) not in chunks:
+                current = m.group(1)
+                val = m.group(2).strip()
+                chunks[current] = [val] if val else []
+            else:
+                chunks[current].append(line.rstrip())
+            continue
         m = _KV_KEY_RE.match(line)
         if m:
             current = m.group(1)

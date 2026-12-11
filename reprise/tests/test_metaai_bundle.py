@@ -109,7 +109,7 @@ class BundleBridgeTests(unittest.TestCase):
         self.assertEqual(materialized['bundle']['files'], 3)
         self.assertEqual(materialized['consignes']['version'], mts.CONSIGNES_VERSION)
         self.assertIn('MANIFEST.txt', materialized['consignes']['texte'])
-        self.assertLessEqual(len(materialized['question']), 12000)
+        self.assertLessEqual(len(materialized['question']), 24000)
         receipt = self.bridge.requests.lookup({'request_key': result['request_key']})
         self.assertEqual(receipt['state'], 'recorded')
         self.assertIn(result['bundle_sha256'], json.dumps(receipt))
@@ -158,7 +158,7 @@ class BundleBridgeTests(unittest.TestCase):
     def test_question_limit_unchanged(self):
         with self.assertRaises(ValueError):
             self.bridge.call('reprise_delegate', {
-                'request_key': str(uuid.uuid4()), 'question': 'x' * 12001, 'kind': 'review',
+                'request_key': str(uuid.uuid4()), 'question': 'x' * 24001, 'kind': 'review',
                 'backend': 'metaai', 'bundle': {'commit': self.commit, 'paths': ['src']}})
         self.assertEqual(self.bridge.metaai_tasks.list_tasks(), [])
 
@@ -288,7 +288,7 @@ class BundlePromptTests(unittest.TestCase):
             self.assertIn('inbox/tache-9/', prompts[0])
 
     def test_consignes_mention_bundle_folder(self):
-        self.assertEqual(mts.CONSIGNES_VERSION, '2')
+        self.assertEqual(mts.CONSIGNES_VERSION, '3')
         self.assertIn('inbox/<task_id>/', mts.CONSIGNES_ECHANGE)
         self.assertIn('MANIFEST.txt', mts.CONSIGNES_ECHANGE)
         self.assertIn('chemin:ligne', mts.CONSIGNES_ECHANGE)

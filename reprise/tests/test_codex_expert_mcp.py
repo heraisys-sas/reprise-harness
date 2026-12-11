@@ -330,7 +330,7 @@ class BridgeTests(RequestCalls, unittest.TestCase):
         with patch('expert_mcp.review') as codex, patch('expert_mcp.claude_review') as claude:
             for name, extra in [('codex_followup', {}), ('reprise_followup', {'backend':'codex'}),
                                 ('reprise_followup', {'backend':'claude-code'})]:
-                for question in (' '*12000+'x', 'x'+' '*12000):
+                for question in (' '*24000+'x', 'x'+' '*24000):
                     with self.assertRaises(ValueError):
                         self.call(name, {'thread_id':ID, 'question':question, **extra})
             codex.assert_not_called()
@@ -509,9 +509,9 @@ class BridgeTests(RequestCalls, unittest.TestCase):
     def test_explicit_model_keeps_question_limits(self):
         with patch('expert_mcp.review') as review:
             for name, extra, length in [
-                    ('reprise_delegate', {'kind':'review'}, 12000),
-                    ('reprise_delegate', {'kind':'review'}, 12001),
-                    ('reprise_followup', {'thread_id':ID}, 12001)]:
+                    ('reprise_delegate', {'kind':'review'}, 24000),
+                    ('reprise_delegate', {'kind':'review'}, 24001),
+                    ('reprise_followup', {'thread_id':ID}, 24001)]:
                 with self.subTest(name=name, length=length), self.assertRaises(ValueError):
                     self.call(name, dict(extra, backend='codex', model='gpt-6.1-sol', question='x' * length))
             review.assert_not_called()
@@ -523,7 +523,7 @@ class BridgeTests(RequestCalls, unittest.TestCase):
         with patch('expert_mcp.review') as review:
             with self.assertRaisesRegex(ValueError, 'Invalid question or arguments'):
                 self.call('reprise_delegate', {'kind':'review', 'backend':'codex',
-                                               'model':'gpt-6.1-sol', 'question':'x' * 12001})
+                                               'model':'gpt-6.1-sol', 'question':'x' * 24001})
             review.assert_not_called()
         self.assertEqual(self.bridge.db.execute('SELECT count(*) FROM delegation_requests').fetchone()[0], 0)
 

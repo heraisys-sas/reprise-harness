@@ -2452,9 +2452,11 @@ class TestManagedHolderIdentity305(unittest.TestCase):
         with mock.patch.object(adapter.subprocess, 'Popen') as popen:
             adapter._start_holder_daemon(self.binary, self.root, 'dedicated')
         argv = popen.call_args.args[0]
-        self.assertEqual(argv[:3], [sys.executable, str(Path(adapter.__file__).resolve()), 'serve'])
-        self.assertTrue(Path(argv[1]).is_absolute())
-        self.assertEqual(argv[3:], ['--binary', str(self.binary), '--profile', 'dedicated',
+        # #459 : un holder lancé depuis Reprise.app ne doit jamais écrire de .pyc dans le bundle.
+        self.assertEqual(argv[:6], [sys.executable, '-E', '-s', '-B', str(Path(adapter.__file__).resolve()), 'serve'])
+        self.assertIn('-B', argv[1:4])
+        self.assertTrue(Path(argv[4]).is_absolute())
+        self.assertEqual(argv[6:], ['--binary', str(self.binary), '--profile', 'dedicated',
                                     '--profile-root', str(self.root)])
         self.assertTrue(popen.call_args.kwargs['start_new_session'])
 

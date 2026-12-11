@@ -335,6 +335,75 @@ class MetaaiBridgeTests(RequestCalls, unittest.TestCase):
         self.assertFalse(waited['completed'])
         self.assertEqual(waited['task_status'], 'failed')
 
+    def test_admitted_metaai_delegate_is_not_mcp_error_issue_409(self):
+        import expert_mcp
+        self.wire(self.values())
+        content = self.bridge.dispatch({
+            'method': 'tools/call',
+            'id': 'adm-1',
+            'params': {
+                'name': 'reprise_delegate',
+                'arguments': {
+                    'request_key': 'req-admitted-409',
+                    'question': 'Revue #409',
+                    'kind': 'review',
+                    'backend': 'metaai',
+                },
+            },
+        })
+        self.assertFalse(content['isError'])
+        payload = json.loads(content['content'][0]['text'])
+        self.assertEqual(payload['status'], 'admitted')
+        self.assertTrue(expert_mcp.tool_content({'status': 'finished'})['isError'] is False)
+        for err_status in ('return_channel_unavailable', 'failed', 'dispatch_refused', 'needs_review'):
+            self.assertTrue(expert_mcp.tool_content({'status': err_status})['isError'])
+
+    def test_metaai_receipt_acknowledge_persists_and_rejects_invalid_states_issue_409(self):
+        self.wire(self.values())
+        admitted = self.call('reprise_delegate', {'question': 'Revue ack', 'kind': 'review', 'backend': 'metaai'})
+        key = admitted['request_key']
+        task_id = admitted['task_id']
+        # Tant que la tâche Meta AI n'est pas terminée, acknowledge=True est refusé.
+        with self.assertRaisesRegex(ValueError, 'cannot_acknowledge: state=running'):
+            self.call('reprise_requests', {'request_key': key, 'view': 'receipt', 'acknowledge': True})
+
+        self.bridge.metaai_tasks.record_result(
+            task_id,
+            {'task_id': task_id, 'reponse': 'Conclusion Markdown', 'confiance': 0.9},
+            'task_id: ' + task_id,
+            source='metaai',
+        )
+        before = self.call('reprise_requests', {'request_key': key, 'view': 'receipt'})
+        self.assertFalse(before['acknowledged'])
+        self.assertFalse(before['delegation_receipt']['acknowledged'])
+
+        acked = self.call('reprise_requests', {'request_key': key, 'view': 'receipt', 'acknowledge': True})
+        self.assertTrue(acked['acknowledged'])
+        self.assertTrue(acked['delegation_receipt']['acknowledged'])
+
+        after = self.call('reprise_requests', {'request_key': key, 'view': 'receipt'})
+        self.assertTrue(after['acknowledged'])
+        self.assertTrue(after['delegation_receipt']['acknowledged'])
+
+        full = self.call('reprise_requests', {'request_key': key, 'view': 'full'})
+        self.assertTrue(full['acknowledged'])
+        self.assertTrue(full['delegation_receipt']['acknowledged'])
+        self.assertTrue(full['delegation_admission']['acknowledged'])
+
+        with self.assertRaisesRegex(ValueError, 'Pages cannot acknowledge a receipt'):
+            self.call('reprise_requests', {'request_key': key, 'view': 'page', 'acknowledge': True})
+
+    def test_metaai_failed_task_cannot_be_acknowledged_issue_409(self):
+        self.wire(self.values())
+        admitted = self.call('reprise_delegate', {'question': 'Revue ko', 'kind': 'expertise', 'backend': 'metaai'})
+        self.bridge.metaai_tasks._conn.execute(
+            "UPDATE tasks SET status='failed', result=? WHERE id=?",
+            (json.dumps({'error': 'parse_failed'}), admitted['task_id']),
+        )
+        self.bridge.metaai_tasks._conn.commit()
+        with self.assertRaisesRegex(ValueError, 'cannot_acknowledge: state=failed'):
+            self.call('reprise_requests', {'request_key': admitted['request_key'], 'view': 'receipt', 'acknowledge': True})
+
 
 if __name__ == '__main__':
     unittest.main()

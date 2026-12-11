@@ -1939,7 +1939,7 @@ def _start_holder_daemon(binary, profile_root, name):
     script = Path(__file__).resolve()
     try:
         return subprocess.Popen(
-            [sys.executable, str(script), 'serve', '--binary', str(binary),
+            [sys.executable, '-E', '-s', '-B', str(script), 'serve', '--binary', str(binary),
              '--profile', name, '--profile-root', str(profile_root)],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL, start_new_session=True)

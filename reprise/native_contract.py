@@ -8,7 +8,7 @@ import subprocess
 import sys
 
 MINIMUM = '26.0'
-BINARIES = ('Reprise', 'Embedding', 'FoundationExplain', 'Vault')
+BINARIES = ('Reprise', 'Embedding', 'FoundationExplain', 'Vault', 'Presence')  # Presence : #438
 # #314 D6 : actions attendues dans Metadata.appintents, chacune avec un App Shortcut entraîné.
 APP_INTENTS = ('RepriseStatusIntent', 'LastDelegationIntent', 'DepositRequestIntent', 'TalkToRepriseIntent')
 

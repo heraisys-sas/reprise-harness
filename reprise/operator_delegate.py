@@ -1,0 +1,234 @@
+"""Voie opérateur de reprise_delegate (#441) : même pont, même code, autre identité.
+
+Décisions opérateur 11/12 (#441, https://github.com/heraisys-sas/reprise-harness/issues/441#issuecomment-7629387681) :
+- fonction partagée : on construit le même `expert_mcp.Bridge` que l'intégration
+  installée et on appelle `Bridge.call('reprise_delegate', ...)` (aucun second chemin) ;
+- identité `harness='operator'`, `harness_source='cli'` (précédent reprise_verify) ;
+- créneaux partagés : même dossier d'état que l'intégration (`managed.json:state`),
+  donc mêmes lignes `expert_active_turns` que les agents.
+
+Les autorisations (programmes dsh/claude/autoclaw, socket Quick Apply, état ChatGPT)
+viennent uniquement du manifeste de l'intégration Harness choisie par `--profile` :
+rien n'est inventé, aucun profil n'est deviné, aucun repli de backend.
+L'écriture de projet (mode implementation, issue) n'est jamais accordée ici.
+"""
+import argparse
+import hashlib
+import json
+import os
+import signal
+import sys
+import time
+from pathlib import Path
+
+HARNESS, SOURCE = 'operator', 'cli'
+ALLOWED_TOOLS = ['reprise_backends', 'reprise_requests', 'reprise_delegate', 'wait_result']
+REQUEST_KEYS = {'question', 'kind', 'request_key', 'backend', 'dsh_route', 'autoclaw_route', 'model',
+                'level', 'return_mode', 'paths', 'wait_seconds'}
+ROUTE_FIELDS = {'dsh': 'dsh_route', 'autoclaw': 'autoclaw_route'}
+AUDIT_NAME = 'operator-delegations.jsonl'
+
+
+class Refused(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code, self.message = code, message
+
+    def payload(self):
+        return {'status': 'refused', 'code': self.code, 'message': self.message,
+                'automatic_retry': False, 'dispatched': False}
+
+
+def grants(manifest):
+    """kwargs du Bridge depuis managed.json (même correspondance que harness_integration._bridge_entries)."""
+    if not isinstance(manifest, dict) or not manifest:
+        raise Refused('integration_absente',
+                      "Aucune intégration Reprise installée dans ce profil Harness : installez-la (Intégrations) avant d'envoyer.")
+    state = manifest.get('state')
+    if not isinstance(state, str) or not Path(state).is_absolute():
+        raise Refused('integration_incomplete', "Manifeste d'intégration sans dossier d'état absolu ; réappliquez l'intégration.")
+    claude_program = manifest.get('claude_program')
+    return {
+        'state': state,
+        'desktop_socket': manifest.get('desktop_socket'),
+        'chatgpt_state': manifest.get('chatgpt_state'),
+        # La confirmation de quota inclus est indissociable du chemin Claude (#266).
+        'claude_program': claude_program,
+        'claude_subscription_only': bool(claude_program),
+        'dsh_program': manifest.get('dsh_program'),
+        'autoclaw_program': manifest.get('autoclaw_program'),
+    }
+
+
+def load_manifest(home, profile):
+    import harness_integration
+    if not profile:
+        raise Refused('profil_requis', 'Profil Harness requis (--profile) : aucun profil choisi à votre place.')
+    try:
+        _, _, managed = harness_integration.context(home, profile)
+        return harness_integration.manifest(managed)
+    except (OSError, ValueError) as error:
+        raise Refused('profil_illisible', str(error))
+
+
+def profiles(home):
+    """Profils Harness portant une intégration Reprise, avec les backends qu'elle autorise."""
+    import harness_integration
+    home = Path(home).expanduser()
+    if not (home / 'profiles').is_dir():
+        return []
+    found = []
+    for name in harness_integration.inspect(home)['profiles']:
+        try:
+            manifest = load_manifest(home, name)
+        except Refused:
+            continue
+        if not manifest:
+            continue
+        found.append({'profile': name, 'project': manifest.get('project'), 'state': manifest.get('state'),
+                      'backends': {key: bool(manifest.get(key)) for key in
+                                   ('dsh_program', 'claude_program', 'autoclaw_program', 'desktop_socket', 'chatgpt_state')}})
+    return found
+
+
+def route_args(route, question, request_key, kind='expertise'):
+    """Route de persona {harness, provider, model} → arguments reprise_delegate (sans repli)."""
+    if not isinstance(route, dict) or not route.get('harness'):
+        raise Refused('route_absente', 'Aucune route à appeler.')
+    backend = route['harness']
+    args = {'question': question, 'kind': kind, 'request_key': request_key, 'backend': backend,
+            'return_mode': 'receipt'}
+    if backend in ROUTE_FIELDS:
+        if not (route.get('provider') and route.get('model')):
+            raise Refused('route_incomplete', f'Route {backend} : provider et model explicites requis.')
+        args[ROUTE_FIELDS[backend]] = {'provider': route['provider'], 'model': route['model']}
+    elif route.get('model'):
+        args['model'] = route['model']
+    return args
+
+
+def request_key_for(sha256):
+    """Clé stable par proposition : un double envoi retombe sur la même requête (contrôle d'identité du registre)."""
+    if not isinstance(sha256, str) or len(sha256) < 16:
+        raise Refused('empreinte_invalide', 'Empreinte de proposition invalide.')
+    return 'pilotage-' + sha256[:16]
+
+
+def _validate(request):
+    if not isinstance(request, dict):
+        raise Refused('requete_invalide', 'Objet JSON attendu.')
+    extra = set(request) - REQUEST_KEYS
+    if extra:
+        raise Refused('requete_invalide', 'Champs non admis sur la voie opérateur : ' + ', '.join(sorted(extra)))
+    for key in ('question', 'kind', 'request_key'):
+        if not isinstance(request.get(key), str) or not request[key].strip():
+            raise Refused('requete_invalide', f'Champ {key} requis.')
+    return dict({'return_mode': 'receipt'} | request)
+
+
+def _audit(state, entry):
+    path = Path(state) / AUDIT_NAME
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    with os.fdopen(fd, 'a', encoding='utf-8') as handle:
+        handle.write(json.dumps(entry, ensure_ascii=False, sort_keys=True) + '\n')
+
+
+def _bridge(project_root, grant, factory):
+    kwargs = dict(grant)
+    state = kwargs.pop('state')
+    if factory is None:
+        import expert_mcp
+        kwargs['metaai_values'] = expert_mcp.metaai_connection(None)
+        factory = expert_mcp.Bridge
+    bridge = factory(project_root, {}, state, allowed_tools=ALLOWED_TOOLS, **kwargs)
+    bridge.client_name, bridge.client_source = HARNESS, SOURCE
+    return bridge, state
+
+
+def _close(bridge, factory):
+    if factory is None:
+        import expert_mcp
+        expert_mcp.close_bridge(bridge)
+    elif hasattr(bridge, 'close'):
+        bridge.close()
+
+
+def delegate(project_root, grant, request, factory=None, now=time.time):
+    """Un appel Bridge.call('reprise_delegate'), sans nouvel essai ; trace l'identité opérateur."""
+    request = _validate(request)
+    bridge, state = _bridge(project_root, grant, factory)
+    try:
+        result = bridge.call('reprise_delegate', request)
+    finally:
+        _close(bridge, factory)
+    result = dict(result) if isinstance(result, dict) else {'status': 'error', 'result': result}
+    result['requested_by'] = {'harness': HARNESS, 'harness_source': SOURCE}
+    _audit(state, {'ts': now(), 'request_key': request['request_key'], 'backend': request.get('backend'),
+                   'harness': HARNESS, 'harness_source': SOURCE, 'status': result.get('status'),
+                   'question_sha256': hashlib.sha256(request['question'].encode()).hexdigest()})
+    return result
+
+
+def receipt(project_root, grant, request_key, factory=None, view='receipt', offset=0):
+    """Lecture non bloquante (reprise_requests) : vue receipt, ou page de la réponse (6000 caractères) ; aucune inférence."""
+    if view not in ('receipt', 'page'):
+        raise Refused('vue_inconnue', 'Vue receipt ou page attendue.')
+    lookup = {'request_key': request_key, 'view': view}
+    if view == 'page':
+        lookup |= {'offset': offset, 'max_chars': 6000}
+    bridge, _ = _bridge(project_root, grant, factory)
+    try:
+        return bridge.call('reprise_requests', lookup)
+    finally:
+        _close(bridge, factory)
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(prog='reprise', description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest='command', required=True)
+    for name in ('delegate', 'delegate-receipt', 'delegate-profiles'):
+        command = sub.add_parser(name)
+        command.add_argument('--home', default=os.environ.get('DSH_HOME') or str(Path.home() / '.dsh'))
+        if name != 'delegate-profiles':
+            command.add_argument('--profile', required=True)
+            command.add_argument('--project-root', required=True)
+        if name == 'delegate-receipt':
+            command.add_argument('--request-key', required=True)
+            command.add_argument('--view', choices=('receipt', 'page'), default='receipt')
+            command.add_argument('--offset', type=int, default=0)
+    args = parser.parse_args(argv)
+
+    def terminate(signum, frame):
+        # Comme expert_mcp.main : SIGTERM (délai de l'app) déroule les finally du pont,
+        # qui libèrent le créneau partagé et nettoient le processus du backend.
+        raise SystemExit(128 + signum)
+    signal.signal(signal.SIGTERM, terminate)
+    try:
+        if args.command == 'delegate-profiles':
+            result = {'status': 'ok', 'profiles': profiles(args.home)}
+        else:
+            grant = grants(load_manifest(args.home, args.profile))
+            root = Path(args.project_root).expanduser()
+            if not root.is_dir():
+                raise Refused('projet_absent', f'Dossier projet introuvable : {root}')
+            if args.command == 'delegate':
+                try:
+                    request = json.load(sys.stdin)
+                except ValueError:
+                    raise Refused('requete_invalide', 'JSON illisible sur stdin.')
+                result = delegate(str(root), grant, request)
+            else:
+                result = receipt(str(root), grant, args.request_key, view=args.view, offset=args.offset)
+    except Refused as refused:
+        print(json.dumps(refused.payload(), ensure_ascii=False))
+        return 2
+    except ValueError as error:
+        print(json.dumps({'status': 'refused', 'code': 'requete_refusee', 'message': str(error),
+                          'automatic_retry': False}, ensure_ascii=False))
+        return 2
+    print(json.dumps(result, ensure_ascii=False, default=str))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

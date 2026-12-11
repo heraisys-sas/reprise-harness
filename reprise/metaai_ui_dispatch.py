@@ -24,8 +24,9 @@ PROMPT_TEMPLATE = (
     "Traite la tâche du fichier inbox/{task_id}.json du dossier partagé : lis-le "
     "(les consignes complètes d'échange sont dans le champ `consignes` du JSON), "
     "calcule la réponse à la question posée, puis écris un fichier outbox/{task_id}.txt "
-    "dans le dossier partagé, contenant exactement trois lignes clé/valeur (pas de JSON) : "
-    "task_id: {task_id} — reponse: <ta réponse> — confiance: <0 à 1>."
+    "dans le dossier partagé, contenant les trois champs clé/valeur (pas de JSON ; "
+    "Markdown multi-lignes autorisé dans `reponse` en dernier) : "
+    "task_id: {task_id} — confiance: <0 à 1> — reponse: <ta réponse>."
 )
 # #318 : ajouté (même avec un gabarit configuré) quand la tâche porte un paquet
 # de revue inbox/<id>/ ; sans paquet, le prompt reste inchangé.

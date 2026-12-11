@@ -4,6 +4,7 @@ A click is neither admission nor a model result. The adapter changes only the
 explicitly selected page and never launches or stops a browser during apply.
 """
 from __future__ import annotations
+from delegation_limits import QUESTION_MAX_CHARS
 
 import hashlib
 from http.client import HTTPException, HTTPResponse
@@ -20,7 +21,7 @@ from claude_desktop import validate_chat_id
 from websocket_transport import WebSocketTransport
 
 DEFAULT_PORT = int(os.environ.get("CLAUDE_CDP_PORT", "9333"))
-MAX_PROMPT_CHARS = 12000
+MAX_PROMPT_CHARS = QUESTION_MAX_CHARS
 CHROME_BIN = os.environ.get(
     "CHROME_BIN", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
 PROFILE = os.environ.get("CLAUDE_CDP_PROFILE",

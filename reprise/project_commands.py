@@ -7,6 +7,94 @@ import sqlite3
 
 from app_paths import state_directory
 from project_registry import ProjectRegistry
+import project_workflow
+import project_kanban
+
+WORKFLOW_COMMANDS = ('project-workflow-show', 'project-workflow-propose', 'project-workflow-apply',
+                     'catalog-list', 'catalog-propose', 'catalog-apply')
+
+
+def _body(args):
+    if bool(args.body) == bool(args.body_file):
+        raise ValueError('--body ou --body-file attendu')
+    return json.loads(Path(args.body_file).read_text(encoding='utf-8') if args.body_file else args.body)
+
+
+def project_kanban_errors():
+    import reprise_gh
+    return reprise_gh.GhError
+
+
+def kanban_board(registry, project_id, phase=None, deep=False, actor='operator'):
+    """Kanban lu via reprise_gh (op read, audité) ; dépôt = origin local du projet, colonnes = son gabarit."""
+    import project_registry
+    import reprise_gh
+    import reprise_gh_pulls
+    project = registry.get(project_id)
+    if project is None:
+        raise ValueError('Unknown project')
+    repo = project_kanban.repo_from_origin(
+        project_registry._git_origin(project['source_repository'], 'Source repository'))
+    workflow = project_workflow.show(registry, project_id)['workflow']
+    who = reprise_gh_pulls.identity(actor, None, None, None)
+    board = project_kanban.read_board(
+        lambda path: reprise_gh.request(actor, 'GET', path, op='read', repo=repo)[1],
+        repo, workflow['cycle_template']['steps'], workflow['project_template']['phases'], phase=phase, deep=deep,
+        ci_state=lambda sha: reprise_gh_pulls.ci_state(who, repo, sha)[0],
+        linked_branches=lambda node: reprise_gh.linked_branches(actor, repo, node))
+    return {'project_id': project_id, 'repo': repo, **board}
+
+
+def kanban_move(registry, project_id, number, field, target, sha256=None, actor='operator', presence=False,
+                confirmer=None):
+    """Proposition (sans sha256) ou application confirmée d'un déplacement, via reprise_gh."""
+    import project_registry
+    import reprise_gh
+    project = registry.get(project_id)
+    if project is None:
+        raise ValueError('Unknown project')
+    repo = project_kanban.repo_from_origin(
+        project_registry._git_origin(project['source_repository'], 'Source repository'))
+    workflow = project_workflow.show(registry, project_id)['workflow']
+    allowed = [item['id'] for item in (workflow['cycle_template']['steps'] if field == 'etape'
+                                       else workflow['project_template']['phases'])]
+    # Ecriture operateur : terminal, ou presence confirmee pour ce sha256 (#438) ; jamais contourne.
+    auth = 'tty' if reprise_gh._isatty() else 'no_tty'
+    read = lambda n: reprise_gh.get_issue(actor, repo, n, auth=auth)
+    if sha256 is None:
+        return {'repo': repo, 'applied': False, **project_kanban.propose_move(read(number), field, target, allowed)}
+    import operator_presence
+    # Proposition relue avant toute demande de confirmation : une empreinte périmée ne déclenche aucun dialogue.
+    if project_kanban.propose_move(read(number), field, target, allowed)['sha256'] != sha256:
+        raise ValueError('proposition périmée : relancer la proposition')
+    auth = operator_presence.write_auth(sha256, f"Reprise : déplacer l'issue #{number} vers {field} « {target} » sur {repo}",
+                                        presence, reprise_gh._isatty,
+                                        confirmer or operator_presence.confirm)
+    done = project_kanban.apply_move(read, lambda n, labels: reprise_gh.add_labels(actor, repo, n, labels, auth=auth),
+                                     lambda n, name: reprise_gh.remove_label(actor, repo, n, name, auth=auth),
+                                     number, field, target, allowed, sha256)
+    return {'repo': repo, 'applied': True, **done}
+
+
+def _pilotage_sender(registry, args):
+    """Expéditeur de pilotage-send : voie opérateur #441 si un profil est donné, sinon refus nommé."""
+    import operator_delegate
+    import pilotage
+    if not args.profile:
+        return lambda proposal, text: {'status': 'refused', 'code': 'profil_requis', 'backend': None,
+                                       'message': "Choisissez le profil Harness dont l'intégration autorise l'envoi."}
+    project = next((p for p in registry.list() if p.get('id') == args.project_id), None)
+    root = (project or {}).get('root_path')
+    try:
+        grant = operator_delegate.grants(operator_delegate.load_manifest(args.home, args.profile))
+    except operator_delegate.Refused as refused:
+        payload = refused.payload()
+        return lambda proposal, text: {'status': 'refused', 'code': payload['code'], 'message': payload['message'],
+                                       'backend': None}
+    if not root or not Path(root).is_dir():
+        return lambda proposal, text: {'status': 'refused', 'code': 'projet_absent', 'backend': None,
+                                       'message': 'Dossier du projet introuvable : ' + str(root)}
+    return pilotage.delegate_sender(root, grant, attempt=args.attempt)
 
 
 def main(root, argv):
@@ -28,6 +116,51 @@ def main(root, argv):
     verify.add_argument('--project-id', required=True)
     verify.add_argument('--config', help='JSON {full, cwd, base, targeted, timeouts}')
     verify.add_argument('--clear', action='store_true')
+    # #416 : affectations par phase et catalogue (propositions scellées par sha256).
+    show = commands.add_parser('project-workflow-show', help='phases, affectations effectives, avertissements')
+    show.add_argument('--project-id', required=True)
+    for name in ('project-workflow-propose', 'project-workflow-apply'):
+        sub = commands.add_parser(name)
+        sub.add_argument('--project-id', required=True)
+        sub.add_argument('--body')
+        sub.add_argument('--body-file')
+        if name.endswith('apply'):
+            sub.add_argument('--sha256', required=True)
+    kanban = commands.add_parser('project-kanban', help='kanban des issues, lecture seule (#418)')
+    kanban.add_argument('--project-id', required=True)
+    kanban.add_argument('--phase')
+    kanban.add_argument('--deep', action='store_true', help='lit aussi branches liées et agent-claim (une requête par issue)')
+    move = commands.add_parser('project-kanban-move', help='propose puis applique un déplacement de carte (#419)')
+    move.add_argument('--project-id', required=True)
+    move.add_argument('--issue', type=int, required=True)
+    move.add_argument('--field', choices=('etape', 'phase'), default='etape')
+    move.add_argument('--to', required=True)
+    move.add_argument('--sha256', help='confirme la proposition (sinon : proposition seule, aucune écriture)')
+    move.add_argument('--confirm-presence', action='store_true',
+                      help='hors terminal : confirmer par Touch ID / mot de passe macOS (#438)')
+    for name in ('pilotage-propose', 'pilotage-send'):
+        sub = commands.add_parser(name, help='carte Pilotage (#421) ; demande en JSON {"text": ...} sur stdin')
+        sub.add_argument('--project-id', required=True)
+        sub.add_argument('--step')
+        sub.add_argument('--phase')
+        sub.add_argument('--scope', default='projet')
+        if name == 'pilotage-send':
+            sub.add_argument('--sha256', required=True)
+            sub.add_argument('--profile', help='profil Harness dont l\'intégration fournit les autorisations (#441)')
+            sub.add_argument('--home', default=os.environ.get('DSH_HOME') or str(Path.home() / '.dsh'))
+            sub.add_argument('--attempt', type=int, default=1, help='« Renvoyer » après un refus : tentative suivante')
+    routes = commands.add_parser('persona-routes', help='caractéristiques des routes et routage automatique (#417)')
+    routes.add_argument('--persona', required=True)
+    listing = commands.add_parser('catalog-list', help='personas et gabarits du catalogue Modèles')
+    listing.add_argument('--kind', choices=project_workflow.KINDS, required=True)
+    for name in ('catalog-propose', 'catalog-apply'):
+        sub = commands.add_parser(name)
+        sub.add_argument('--kind', choices=project_workflow.KINDS, required=True)
+        sub.add_argument('--id', required=True)
+        sub.add_argument('--body')
+        sub.add_argument('--body-file')
+        if name.endswith('apply'):
+            sub.add_argument('--sha256', required=True)
     args = parser.parse_args(argv)
     os.umask(0o077)
     try:
@@ -42,12 +175,55 @@ def main(root, argv):
                     raise ValueError('--config ou --clear attendu')
                 config = None if args.clear else json.loads(args.config)
                 result = {'status': 'ok', 'project': registry.set_verify(args.project_id, config)}
+            elif args.command == 'project-workflow-show':
+                result = {'status': 'ok', **project_workflow.show(registry, args.project_id)}
+            elif args.command == 'project-workflow-propose':
+                result = {'status': 'ok', 'proposal': project_workflow.propose_workflow(registry, args.project_id, _body(args))}
+            elif args.command == 'project-workflow-apply':
+                result = {'status': 'ok', 'applied': project_workflow.apply_workflow(registry, args.project_id, _body(args), args.sha256)}
+            elif args.command == 'project-kanban':
+                result = {'status': 'ok', **kanban_board(registry, args.project_id, args.phase, args.deep)}
+            elif args.command == 'project-kanban-move':
+                result = {'status': 'ok', **kanban_move(registry, args.project_id, args.issue, args.field, args.to,
+                                                        args.sha256, presence=args.confirm_presence)}
+            elif args.command in ('pilotage-propose', 'pilotage-send'):
+                import sys
+                import pilotage
+                text = json.load(sys.stdin).get('text')  # jamais en argv : la demande peut contenir un secret
+                fresh = pilotage.itinerary(project_workflow.show(registry, args.project_id),
+                                           project_workflow.catalog(registry, 'persona'), text, args.step,
+                                           args.scope, args.phase)
+                if args.command == 'pilotage-propose':
+                    result = {'status': 'ok', **fresh}
+                else:
+                    result = {'status': 'ok', 'send': pilotage.send(fresh, args.sha256, text,
+                                                                    _pilotage_sender(registry, args))}
+            elif args.command == 'persona-routes':
+                import persona_routing
+                personas = project_workflow.catalog(registry, 'persona')
+                if args.persona not in personas:
+                    raise ValueError('Unknown persona')
+                db = persona_routing.connect_ro(state)
+                try:
+                    result = {'status': 'ok', 'persona': args.persona,
+                              **persona_routing.persona_routes(db, personas[args.persona]['body'])}
+                finally:
+                    if db is not None:
+                        db.close()
+            elif args.command == 'catalog-list':
+                result = {'status': 'ok', 'kind': args.kind, 'entries': project_workflow.catalog(registry, args.kind)}
+            elif args.command == 'catalog-propose':
+                result = {'status': 'ok', 'proposal': project_workflow.propose_catalog(registry, args.kind, args.id, _body(args))}
+            elif args.command == 'catalog-apply':
+                result = {'status': 'ok', 'applied': project_workflow.apply_catalog(registry, args.kind, args.id, _body(args), args.sha256)}
             elif args.command == 'project-rename':
                 result = {'status': 'ok', 'project': registry.rename(args.project_id, args.name)}
             else:
                 result = {'status': 'ok', 'project': registry.associate_workspace(args.project_id, args.harness, args.workspace)}
-    except (OSError, RuntimeError, ValueError, sqlite3.Error) as error:
-        print(json.dumps({'status': 'refused', 'message': str(error)}, ensure_ascii=False))
+    except (OSError, RuntimeError, ValueError, sqlite3.Error, project_kanban_errors()) as error:
+        code = getattr(error, 'code', None)
+        print(json.dumps({'status': 'refused', 'message': str(error), **({'code': code} if isinstance(code, str) else {})},
+                         ensure_ascii=False))
         return 1
     print(json.dumps(result, ensure_ascii=False))
     return 0

@@ -1,4 +1,5 @@
 """Bounded, read-only Codex expertise over an explicitly selected local server."""
+from delegation_limits import QUESTION_MAX_CHARS
 from app_paths import VERSION
 from pathlib import Path
 import math
@@ -137,7 +138,7 @@ def review(program, values, project_root, question, paths=None, timeout=None, th
     if type(implementation) is not bool:
         raise ValueError('Explicit implementation capability required')
     root = Path(project_root).resolve(strict=True)
-    if not root.is_dir() or not isinstance(question, str) or not question.strip() or len(question) > 12000:
+    if not root.is_dir() or not isinstance(question, str) or not question.strip() or len(question) > QUESTION_MAX_CHARS:
         raise ValueError('Project directory and bounded question required')
     if timeout is not None:
         wait_timeout = timeout

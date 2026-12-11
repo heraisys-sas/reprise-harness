@@ -27,6 +27,8 @@ Répartition Linux / macOS (#286) :
 | `tests` macOS, sélection | push sur `dev` | `ci_test.py --macos-only` : modules contenant un saut conditionnel (`skipIf`/`skipUnless`/`skipTest`/`support_portability`), puis `test-build` |
 | `tests` macOS, 4 shards | PR vers `main`, nuit (`schedule`), `workflow_dispatch` | `ci_test.py --shard-index i --shard-count 4`, puis `test-build` |
 
+Répartition des shards : `partition_modules` équilibre selon les durées murales par module de `reprise/tests/ci_durations.json` ; un module absent du fichier est estimé (nombre de tests × médiane par test) et listé à chaque run. Après ajout de modules lents, régénérer par `python3 reprise/ci_test.py --record-durations 8`, qui n'écrit rien si un module échoue seul. (choix d'agent, à valider, #423)
+
 Un test propre à macOS se déclare par un saut conditionnel par capacité (`reprise/tests/support_portability.py`) ; un saut levé depuis un module qui n'en contient pas fait échouer le job Linux. La suite macOS complète reste le filet contre les écarts Linux/macOS (interpréteur épinglé, `/private/tmp`, APFS, `AF_UNIX`). Les branches autres que `dev` n'ont que le job Linux par push ; lancer `workflow_dispatch` pour une vérification macOS complète.
 
 Le job livre un ZIP du bundle exact et son SHA256, nommés par commit, rétention sept jours. Ce sont des artefacts de validation non notarialisés ; aucun auto-déploiement, publication GitHub Release ou installation sur la machine réelle. La signature stable, notarisation, compte macOS vierge et validations UI/quotas/reprise métier restent distincts. Les exécutions hébergées consomment les minutes Actions selon le forfait du dépôt.

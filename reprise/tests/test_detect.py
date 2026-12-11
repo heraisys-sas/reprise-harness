@@ -1,8 +1,12 @@
 import importlib.util
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
+
+# Autonome : ne dépend pas d'un autre module de test pour trouver reprise/ (#423).
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 spec = importlib.util.spec_from_file_location('detect', Path(__file__).parents[1] / 'detect.py')
 module = importlib.util.module_from_spec(spec)

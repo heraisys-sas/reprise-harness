@@ -10,6 +10,7 @@ response read. This server owns payload validation, target routing and the
 bounded admission contract so the harness can treat it as an external-expert
 channel.
 """
+from delegation_limits import QUESTION_MAX_CHARS
 from app_paths import VERSION, state_location
 import argparse
 import fcntl
@@ -184,7 +185,7 @@ class Endpoint:
             if payload['images'] or payload['filePaths']:
                 raise ValueError('Scoped Desktop inbox supports text snapshots only; attachments require an explicit adapter')
             from desktop_task_store import bounded
-            bounded(payload['text'], 'prompt', 12000)
+            bounded(payload['text'], 'prompt', QUESTION_MAX_CHARS)
         identity = dict(payload, file_evidence=file_evidence(self.state, file_paths=payload['filePaths']))
         if purpose == 'continuation':
             identity['purpose'] = purpose

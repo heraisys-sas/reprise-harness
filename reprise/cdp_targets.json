@@ -6,7 +6,7 @@
       "origin": "https://claude.ai",
       "chat_url_pattern": "/chat/{chat_id}",
       "profile": "chrome",
-      "max_prompt_chars": 12000,
+      "max_prompt_chars": 24000,
       "selectors": {
         "composer": "[data-testid=\"compose-textarea\"]",
         "send": "[data-testid=\"chat-input-send\"]",
@@ -19,7 +19,7 @@
       "origin": "https://mammouth.ai",
       "chat_url_pattern": "/chat/{chat_id}",
       "profile": "mammouth",
-      "max_prompt_chars": 12000,
+      "max_prompt_chars": 24000,
       "selectors": {
         "composer": "[data-testid=\"composer-input\"]",
         "send": "[data-testid=\"send-button\"]",

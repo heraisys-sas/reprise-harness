@@ -23,7 +23,7 @@ class NativeBuildCacheTests(unittest.TestCase):
         self.base = Path(temporary.name).resolve()
         self.root = self.base / 'src'
         (self.root / 'swift').mkdir(parents=True)
-        for name in ('Native.swift', 'Embedding.swift', 'FoundationExplain.swift', 'Vault.swift'):
+        for name in ('Native.swift', 'Embedding.swift', 'FoundationExplain.swift', 'Vault.swift', 'Presence.swift'):
             (self.root / 'swift' / name).write_text(f'// {name}\n', encoding='utf-8')
         for script in ('app_intents_build.py', 'native_contract.py', 'native_build_cache.py', 'native-install'):
             (self.root / script).write_text(f'# {script}\n', encoding='utf-8')

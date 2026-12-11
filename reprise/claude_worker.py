@@ -106,6 +106,10 @@ def stream(command, cwd, env, prompt, deadline, on_event):
                         if remaining <= 0:
                             raise TimeoutError
                         if not streams.select(min(remaining, .25)):
+                            # Main process gone and nothing left to read: a descendant that
+                            # inherited stdout must not hold the turn open until it exits (#423).
+                            if process.poll() is not None:
+                                break
                             continue
                         chunk = os.read(process.stdout.fileno(), 65536)
                         if not chunk:

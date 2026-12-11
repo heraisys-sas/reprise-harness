@@ -19,9 +19,7 @@ def status(db, state):
         except engines.Unavailable as error:
             detected, reason = False, error.reason
         candidates.append({'path': path, 'label': label, 'detected': detected, 'reason': reason})
-    from shared_mode import state as shared_state
-    return {'configured_socket': configured, 'mode': 'server' if configured else 'auto', 'candidates': candidates,
-            'shared': shared_state(db)}
+    return {'configured_socket': configured, 'mode': 'server' if configured else 'auto', 'candidates': candidates}
 
 
 def probe(program, path, session=None):

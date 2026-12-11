@@ -1,26 +1,32 @@
 {
-  "title" : "Verdict",
-  "type" : "object",
-  "properties" : {
-    "status" : {
-      "type" : "string"
+  "title": "Verdict",
+  "type": "object",
+  "properties": {
+    "status": {
+      "type": "string",
+      "enum": [
+        "probable_failure",
+        "partial",
+        "indeterminate",
+        "no_issue"
+      ]
     },
-    "reason" : {
-      "type" : "string"
+    "reason": {
+      "type": "string"
     },
-    "evidence" : {
-      "type" : "string"
+    "evidence": {
+      "type": "string"
     }
   },
-  "x-order" : [
+  "x-order": [
     "status",
     "reason",
     "evidence"
   ],
-  "required" : [
+  "required": [
     "status",
     "reason",
     "evidence"
   ],
-  "additionalProperties" : false
+  "additionalProperties": false
 }

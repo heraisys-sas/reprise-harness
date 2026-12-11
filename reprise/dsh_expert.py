@@ -24,6 +24,7 @@ Arbitrages #320 (30/11) :
 Succès = exit 0 ET final.reason.kind == 'completed' ET final.sessionId égal à
 l'identité de session ouverte (et demandée, en reprise). Aucune relance.
 """
+from delegation_limits import QUESTION_MAX_CHARS
 import hashlib
 import json
 import os
@@ -293,7 +294,7 @@ def outcome(code, events, invalid, requested, stderr):
 def review(program, root, question, *, route, profile, state, thread_id=None, paths=None, timeout=300):
     """Un tour headless en lecture seule ; reçu {status, thread_id, response, usage, route, billing, overlay_digest}."""
     root = Path(root).resolve(strict=True)
-    if not root.is_dir() or not isinstance(question, str) or not question.strip() or len(question) > 12000:
+    if not root.is_dir() or not isinstance(question, str) or not question.strip() or len(question) > QUESTION_MAX_CHARS:
         raise ValueError('Project directory and bounded question required')
     provider, model, effort = validate_route(route)
     validate_profile(profile)

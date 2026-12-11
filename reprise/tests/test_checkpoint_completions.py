@@ -301,6 +301,28 @@ class ServeurTest(unittest.TestCase):
         self.assertIn('facts="1 fait(s) extrait(s)', content)
         self.assertEqual(extract.call_args.kwargs.get('model'), 'system')
 
+    def test_facts_incomplete_reported_in_note_and_stderr(self):
+        import io
+        self.server.facts_mode = 'system'
+        try:
+            report = {
+                'facts': [{'seq': 2, 'kind': 'fait', 'text': 'Ran 3 tests, OK.'}],
+                'dropped': 0, 'calls': 1, 'model': 'system', 'status': 'ok', 'reason': '1 morceau(x) sauté(s)',
+                'total_chunks': 4, 'processed_chunks': 2, 'skipped_chunks': 1, 'unread_chunks': 2,
+                'incomplete': True, 'skipped_details': [{'seqs': [2], 'chars': 120, 'reason': 'sortie fm non JSON'}],
+            }
+            buf = io.StringIO()
+            with mock.patch.object(cc.facts_module, 'extract', return_value=report), \
+                    mock.patch.object(cc.sys, 'stderr', buf):
+                content = self.content_of(ROUND1)
+        finally:
+            self.server.facts_mode = 'none'
+        self.assertIn('extraction incomplète (1 morceau(x) sauté(s), 2 non lu(s))', content)
+        logged = [json.loads(ln) for ln in buf.getvalue().splitlines() if '"assistant_facts"' in ln]
+        self.assertTrue(logged and logged[0]['assistant_facts'].get('incomplete') is True)
+        self.assertEqual(logged[0]['assistant_facts'].get('skipped_chunks'), 1)
+        self.assertEqual(logged[0]['assistant_facts'].get('unread_chunks'), 2)
+
     def test_facts_failure_degrades_without_breaking_compaction(self):
         self.server.facts_mode = 'pcc'
         try:
@@ -486,6 +508,96 @@ class KeepaliveStreamTest(unittest.TestCase):
         lines = self.serve(0.1, fail=True)
         self.assertTrue(any('"error"' in l for l in lines))
         self.assertEqual(lines[-1], 'data: [DONE]')
+
+
+class InstantPrefilterAndRankerOptInTest(unittest.TestCase):
+    """#452 : mode secours instantané #406 et garde PCC sur fact_ranker='density_quartiles'."""
+
+    def test_instant_prefilter_without_llm_calls(self):
+        msgs = [
+            {'role': 'user', 'content': 'Audite le module alpha et les erreurs.'},
+            {'role': 'assistant', 'content': (
+                'Je consulte quelques commentaires mineurs.\n'
+                'NE JAMAIS fusionner sans revue prealable sur dev.\n'
+                'FAILED sur reprise/alpha_mod.py commit abc1234 : HTTP 503.'
+            )},
+            {'role': 'user', 'content': 'Que donne abc1234 sur reprise/alpha_mod.py ?'},
+        ]
+        with mock.patch.object(cc.facts_module, 'extract', side_effect=AssertionError('aucun appel LLM')):
+            out = cc.build_checkpoint(msgs, 81000, facts_mode='none', instant_prefilter=True)
+        parsed = hc.parse(out)
+        self.assertGreaterEqual(len(parsed['assistant_facts']), 1)
+        joined = '\n'.join(parsed['assistant_facts'])
+        self.assertIn('abc1234', joined)
+        self.assertIn('pré-filtre #406 (sans LLM)', out)
+
+    def test_pcc_forces_spread_while_local_allows_density_quartiles(self):
+        msgs = [
+            {'role': 'user', 'content': 'Fais le bilan.'},
+            {'role': 'assistant', 'content': 'Un fait quelconque.'},
+        ]
+        seen_rankers = []
+
+        def spy_select(facts, budget_chars=cc.facts_module.FACTS_BUDGET_CHARS,
+                       max_facts=None, *, ranker='spread', events=None):
+            if budget_chars is not None:
+                seen_rankers.append(ranker)
+            return list(facts)
+
+        with self.assertRaises(ValueError):
+            cc.build_checkpoint(msgs, 81000, fact_ranker='inconnu')
+        with self.assertRaises(ValueError):
+            cc.build_checkpoint(msgs, 81000, prefilter='invalide')
+
+        with mock.patch.object(cc.facts_module, 'select', side_effect=spy_select):
+            for mdl in ('system', 'pcc'):
+                report = {'facts': [{'seq': 2, 'kind': 'fait', 'text': 'Un fait quelconque.'}],
+                          'dropped': 0, 'calls': 1, 'model': mdl, 'failures': 0,
+                          'total_chunks': 1, 'processed_chunks': 1, 'skipped_chunks': 0,
+                          'unread_chunks': 0, 'prefiltered_chunks': 0, 'uncovered_seqs': [],
+                          'incomplete': False, 'skipped_details': [], 'status': 'ok', 'reason': None}
+                with mock.patch.object(cc.facts_module, 'extract', return_value=report):
+                    cc.build_checkpoint(msgs, 81000, facts_mode=mdl, fact_ranker='density_quartiles')
+            # facts_mode='auto' qui bascule sur 'pcc' via health() doit aussi forcer 'spread'.
+            with mock.patch.object(cc.facts_module.terminal_relay, 'health', return_value={'ok': True}), \
+                    mock.patch.object(cc.facts_module.terminal_relay, 'respond',
+                                      return_value=json.dumps({'facts': [{'kind': 'fait', 'statement': 'Un fait quelconque.', 'source': 'assistant'}]})):
+                with mock.patch.object(cc.facts_module, 'CACHE_DIR', None):
+                    cc.build_checkpoint(msgs, 81000, facts_mode='auto', fact_ranker='density_quartiles')
+        self.assertEqual(seen_rankers, ['density_quartiles', 'spread', 'spread'])
+
+    def test_instant_prefilter_with_fallback_facts_avoids_duplicates_and_keeps_tools(self):
+        long_rule = 'NE JAMAIS contourner le protocole de repli: ' + 'detail ' * 42
+        msgs = [
+            {'role': 'user', 'content': 'Controle le module.'},
+            {'role': 'assistant', 'content': None,
+             'tool_calls': [{'id': 'c1', 'type': 'function', 'function': {'name': 'pytest', 'arguments': '{}'}}]},
+            {'role': 'tool', 'tool_call_id': 'c1', 'content': 'FAILED tests/test_alpha.py — exit code 1'},
+            {'role': 'assistant', 'content': long_rule},
+        ]
+        # 1) Pas de doublon 240 vs 500 car. ; fait tool conservé ; aucun faux 'repli non retenu'.
+        out = cc.build_checkpoint(msgs, 81000, facts_mode='none', fallback_facts=True, instant_prefilter=True)
+        parsed = hc.parse(out)
+        rule_hits = [line for line in parsed['assistant_facts'] if 'NE JAMAIS contourner' in line]
+        self.assertEqual(len(rule_hits), 1)
+        self.assertTrue(any('FAILED tests/test_alpha.py' in line for line in parsed['assistant_facts']))
+        self.assertNotIn('repli non retenu', out)
+
+        # 2) Budget serré : tool_reserve empêche les phrases assistant d'évincer le fait tool.
+        dense_msgs = [
+            {'role': 'user', 'content': 'Vérifie.'},
+            {'role': 'assistant', 'content': None,
+             'tool_calls': [{'id': 'c2', 'type': 'function', 'function': {'name': 'pytest', 'arguments': '{}'}}]},
+            {'role': 'tool', 'tool_call_id': 'c2', 'content': 'FAILED tests/test_alpha.py — exit code 1'},
+            {'role': 'assistant', 'content': '\n'.join(
+                'NE JAMAIS negliger la consigne critique numero %02d sur reprise/mod.py.' % i
+                for i in range(1, 12)
+            )},
+        ]
+        tight = cc.build_checkpoint(dense_msgs, 2400, facts_mode='none', fallback_facts=True, instant_prefilter=True)
+        tight_facts = hc.parse(tight)['assistant_facts']
+        self.assertTrue(any('FAILED tests/test_alpha.py' in line for line in tight_facts))
+
 
 if __name__ == '__main__':
     unittest.main()

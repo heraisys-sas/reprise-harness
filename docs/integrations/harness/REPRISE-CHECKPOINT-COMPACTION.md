@@ -1,6 +1,6 @@
 # Compaction DSH par checkpoint Reprise — pseudo-modèle « reprise-checkpoint » (#335, lot 3)
 
-> Le pseudo-modèle `reprise-checkpoint` remplace le résumé par modèle de la compaction de DeepSeek Harness par le checkpoint déterministe de Reprise (contrat `docs/contracts/HANDOFF-CHECKPOINT-CONTRACT.md`, section « Point d'accès compaction »). Aucune inférence, aucun réseau sortant : le serveur convertit les messages wire et rend le checkpoint balisé `<reprise-checkpoint>`.
+> Le pseudo-modèle `reprise-checkpoint` remplace le résumé par modèle de la compaction de DeepSeek Harness par le checkpoint déterministe de Reprise (contrat `docs/contracts/HANDOFF-CHECKPOINT-CONTRACT.md`, section « Point d'accès compaction »). Aucun réseau sortant. Par défaut, il ne fait aucune inférence : le serveur convertit les messages wire et rend le checkpoint balisé `<reprise-checkpoint>`. Les options `--assistant-facts` et `--turn-rank` ajoutent une inférence locale (AFM) ou passent par le relais PCC.
 
 ## Démarrer le serveur
 
@@ -8,7 +8,14 @@
 reprise checkpoint-completions-serve [--port 8778] [--token JETON | --token-file CHEMIN] [--max-chars N] [--assistant-facts none|system|pcc|auto] [--turn-rank none|system]
 ```
 
-Serveur au premier plan ; il imprime une ligne JSON (`listen`, `token` quand il est généré). Écoute loopback seulement (`--host` refusé hors 127.0.0.1/::1) ou `--socket CHEMIN` sous `~/.reprise/run/` (dossier 0700, socket 0600). `--max-chars` (défaut 24 000) borne le checkpoint : DSH streame avec `maxTokens: 8192`, une sortie plus longue serait tronquée et refusée fail-closed côté DSH.
+Serveur au premier plan ; il imprime une ligne JSON (`listen`, `token` quand il est généré). Écoute loopback seulement (`--host` refusé hors 127.0.0.1/::1) ou `--socket CHEMIN` sous `~/.reprise/run/` (dossier 0700, socket 0600). `--max-chars` (défaut 81 000, décision opérateur 09/12, #335) est la cible de taille du checkpoint. C'est un seuil souple : quand le contenu protégé le dépasse, le checkpoint sort plus gros, avec `over_budget=1`.
+
+**Trois limites distinctes** (constat du 08/12, #335) :
+- **`--max-chars` (Reprise)** : cible souple, décrite ci-dessus. En 4 jours de production, 7 compactions sur 21 l'ont dépassée, toutes acceptées par DSH.
+- **`maxTokens` (DSH)** : il se règle dans le profil (provider et `modelPolicies`) et DSH l'envoie avec chaque demande. Le serveur Reprise **ne le lit pas**. DSH semble ne tronquer que sur un `finish_reason: "length"` du fournisseur, alors que le serveur renvoie toujours `stop`. Vérifié côté serveur le 08/12 : 94 657 caractères (23 664 tokens annoncés) rendus en entier avec `stop`. **L'acceptation par DSH d'une sortie au-delà de 8192 tokens reste à confirmer en conditions réelles** (choix d'agent, à valider).
+- **Règle de DSH « summary is not smaller than the shadowed content »** : DSH refuse un résumé qui n'est pas plus petit que la plage qu'il remplace. Ce cas a été observé une fois ; la compaction suivante a réussi. C'est un report, pas une perte.
+
+Garder `--max-chars` cohérent avec le `maxTokens` du profil : environ 3 caractères par token en français, d'où au moins 27 000 tokens pour 81 000 caractères (décision opérateur 09/12, #335).
 
 ## Ligne de profil DSH (`cordis.patch.yml`)
 
@@ -23,7 +30,7 @@ Dans le bloc `llm-pi-ai` (providers), ajouter le provider local :
         models:
           - id: reprise-checkpoint
             contextWindow: 200000
-            maxTokens: 8192
+            maxTokens: 27000          # >= 81 000 car. / 3 (décision opérateur 09/12, #335)
 ```
 
 Dans la policy du plugin `@deepseek-ai/dsh-compaction-basic` (`modelPolicies`), pointer la synthèse sur ce provider pour la session visée :
@@ -33,7 +40,7 @@ Dans la policy du plugin `@deepseek-ai/dsh-compaction-basic` (`modelPolicies`), 
                       model: asi1
                       summarizationProvider: reprise-checkpoint
                       summarizationModel: reprise-checkpoint
-                      maxTokens: 8192
+                      maxTokens: 27000
 ```
 
 Puis recharger le profil (une nouvelle session DSH suffit). La compaction n'appelle plus de modèle distant : tout passe par le serveur local.

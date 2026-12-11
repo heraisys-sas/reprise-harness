@@ -15,7 +15,6 @@ enum StartupPreferences {
         let version = defaults.integer(forKey: versionKey)
         if version < 1 {
             defaults.set(true, forKey: "DesktopLinkedStartup")
-            defaults.set(true, forKey: "SharedCodexStartup")
             defaults.set(true, forKey: pilotEnabledKey)
         }
         if version < 2 {

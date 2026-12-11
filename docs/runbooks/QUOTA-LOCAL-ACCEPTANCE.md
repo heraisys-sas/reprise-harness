@@ -119,15 +119,14 @@ par des assertions inventées ; consigner le code de retour et
 le diagnostic. Les tests de fixtures prouvent les algorithmes,
 **pas** la reprise réelle d'une session Desktop.
 
-#172 (intégrée à `dev`) retire **à titre conservateur** le mode socket
-Desktop→`codexd` :
-`shared_mode.prepare|launch|check|stop` doivent refuser
-avec `status=unsupported` **sans lancer ni arrêter
-aucun processus**. Vérification ciblée :
+#172 a retiré le mode socket Desktop→`codexd`, et #397 en a supprimé
+le module, la commande `shared-mode` et la carte de l'interface (décision
+opérateur 09/12, #397). Reprise ne lance ni n'arrête jamais `codexd` ; Santé
+signale seulement un socket `codexd` qui ne répond pas. Vérification ciblée :
 
 ```sh
 python3 -m unittest discover -s reprise/tests \
-  -p 'test_shared_mode.py' -q
+  -p 'test_reprise_health.py' -q
 ```
 
 Les autres moteurs Codex explicitement

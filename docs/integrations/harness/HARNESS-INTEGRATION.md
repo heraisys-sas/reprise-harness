@@ -217,6 +217,12 @@ CLI opérateur : `reprise gh …` agit par défaut en acteur réservé `operator
 écrire en `operator` exige un terminal (stdin et stdout), sinon le refus porte le
 motif `operator_requires_tty`. Avec `--token-file`, l'acteur vient du registre et un
 `--actor` contradictoire est refusé. `init` est retiré.
+Hors terminal, une écriture opérateur depuis l'app (déplacement kanban,
+`project-kanban-move --confirm-presence`) est admise avec `auth=presence`. La CLI
+appelle alors elle-même le helper natif `Presence` (LocalAuthentication : Touch ID
+ou mot de passe macOS). La boîte système affiche l'opération et son empreinte, et
+seule une confirmation portant le même sha256 compte. Une annulation, l'absence du
+helper ou une empreinte périmée ne produisent aucune écriture (décision opérateur 11/12, #438).
 
 Politique v2 (`gh-policy.json`, écrite directement par l'opérateur) :
 

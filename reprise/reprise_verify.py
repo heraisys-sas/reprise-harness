@@ -559,6 +559,12 @@ def sandbox_available():
 
 def _tmp_root():
     # Chemin court : la limite AF_UNIX de macOS est de 104 octets.
+    # Sous reprise_verify (REPRISE_VERIFY=1), la sandbox n'autorise l'écriture
+    # que dans le TMPDIR dédié (déjà court, sous /private/tmp/rv-*).
+    if os.environ.get('REPRISE_VERIFY') == '1':
+        tmpdir = os.environ.get('TMPDIR')
+        if tmpdir and os.path.isdir(tmpdir):
+            return str(Path(tmpdir).resolve())
     return '/private/tmp' if os.path.isdir('/private/tmp') else tempfile.gettempdir()
 
 

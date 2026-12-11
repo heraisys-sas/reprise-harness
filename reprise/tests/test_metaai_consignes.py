@@ -76,9 +76,11 @@ class PromptTemplateTests(unittest.TestCase):
         self.assertIn("task_id: tache-x", prompt)
         self.assertIn("confiance", prompt)
         self.assertIn("consignes", prompt)  # renvoie vers le bloc embarqué
-        # Même format de sortie des deux côtés du contrat : 3 lignes clé/valeur.
-        self.assertIn("trois lignes", prompt)
-        self.assertIn("trois lignes", mts.CONSIGNES_ECHANGE)
+        # Même format de sortie des deux côtés du contrat : 3 champs + Markdown multi-lignes.
+        self.assertIn("trois champs", prompt)
+        self.assertIn("trois champs", mts.CONSIGNES_ECHANGE)
+        self.assertIn("Markdown multi-lignes", prompt)
+        self.assertIn("Markdown multi-lignes", mts.CONSIGNES_ECHANGE)
 
 
 class LoadConfigTests(unittest.TestCase):
