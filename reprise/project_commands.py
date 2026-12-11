@@ -86,7 +86,7 @@ def _pilotage_sender(registry, args):
     if not root or not Path(root).is_dir():
         return lambda proposal, text: {'status': 'refused', 'code': 'projet_absent', 'backend': None,
                                        'message': 'Dossier du projet introuvable : ' + str(root)}
-    return pilotage.delegate_sender(root, grant)
+    return pilotage.delegate_sender(root, grant, attempt=args.attempt)
 
 
 def main(root, argv):
@@ -138,6 +138,7 @@ def main(root, argv):
             sub.add_argument('--sha256', required=True)
             sub.add_argument('--profile', help='profil Harness dont l\'intégration fournit les autorisations (#441)')
             sub.add_argument('--home', default=os.environ.get('DSH_HOME') or str(Path.home() / '.dsh'))
+            sub.add_argument('--attempt', type=int, default=1, help='« Renvoyer » après un refus : tentative suivante')
     routes = commands.add_parser('persona-routes', help='caractéristiques des routes et routage automatique (#417)')
     routes.add_argument('--persona', required=True)
     listing = commands.add_parser('catalog-list', help='personas et gabarits du catalogue Modèles')

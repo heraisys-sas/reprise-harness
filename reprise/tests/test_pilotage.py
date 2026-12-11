@@ -111,6 +111,19 @@ class DelegateSenderTests(unittest.TestCase):
         self.assertEqual(args['request_key'], 'pilotage-' + self.fresh['sha256'][:16])
         self.assertEqual(out['receipt']['request_key'], args['request_key'])
         self.assertEqual(args['question'], 'Corrige le test')
+        self.assertNotIn('wait_seconds', args)  # dsh refuse tout budget (BACKEND_BUDGETS)
+
+    def test_codex_gets_wait_and_attempt_changes_key(self):
+        proposal = dict(self.fresh['proposal'], route={'harness': 'codex', 'provider': None, 'model': None})
+        sender = pilotage.delegate_sender('/root', {}, self.fake({'status': 'running'}), attempt=2)
+        out = sender(proposal, 'q')
+        (_, _, args), = self.calls
+        self.assertEqual(args['wait_seconds'], 600)
+        self.assertTrue(args['request_key'].endswith('-2'))
+        self.assertEqual(out['status'], 'ok')
+        self.assertNotEqual(pilotage.request_key(proposal, 1), pilotage.request_key(proposal, 2))
+        with self.assertRaises(ValueError):
+            pilotage.request_key(proposal, 0)
 
     def test_backend_refusal_is_named_without_retry(self):
         sender = pilotage.delegate_sender('/root', {}, self.fake(

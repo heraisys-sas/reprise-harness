@@ -100,16 +100,24 @@ def unavailable_sender(proposal, text):
 # Statuts d'un reçu reprise_delegate qui valent « envoyé » (réponse prête, admise ou en cours) ;
 # tout autre statut est rendu comme refus nommé, sans nouvel essai.
 SENT_STATUSES = ('finished', 'admitted', 'running', 'needs_review')
-SEND_WAIT_SECONDS = 600  # attente client seulement : le tour natif continue au-delà (#441)
+# Attente client admise seulement là où le tour survit à la CLI : Codex (tour tenu par codexd).
+# dsh/claude-code/autoclaw tournent dans le processus de la CLI jusqu'à leur fin ; dsh refuse
+# d'ailleurs tout budget (BACKEND_BUDGETS, #279). Les applications de bureau ne font qu'admettre.
+WAIT_BACKENDS = {'codex': 600}
 
 
-def request_key(proposal):
+def request_key(proposal, attempt=1):
+    """Clé stable par proposition ; « Renvoyer » (décision de l'opérateur) incrémente la tentative,
+    sinon le registre rejouerait le refus déjà enregistré pour la même clé."""
     import operator_delegate
-    return operator_delegate.request_key_for(_digest(proposal))
+    key = operator_delegate.request_key_for(_digest(proposal))
+    if not isinstance(attempt, int) or attempt < 1 or attempt > 99:
+        raise ValueError('Tentative entre 1 et 99')
+    return key if attempt == 1 else f'{key}-{attempt}'
 
 
-def delegate_sender(project_root, grant, delegate=None):
-    """Expéditeur réel (#441) : un appel operator_delegate.delegate, clé stable par proposition."""
+def delegate_sender(project_root, grant, delegate=None, attempt=1):
+    """Expéditeur réel (#441) : un appel operator_delegate.delegate, clé stable par proposition et tentative."""
     import operator_delegate as od
     call = delegate or od.delegate
 
@@ -117,8 +125,9 @@ def delegate_sender(project_root, grant, delegate=None):
         route = proposal.get('route') or {}
         backend = route.get('harness')
         try:
-            args = od.route_args(route, text, request_key(proposal))
-            args['wait_seconds'] = SEND_WAIT_SECONDS
+            args = od.route_args(route, text, request_key(proposal, attempt))
+            if backend in WAIT_BACKENDS:
+                args['wait_seconds'] = WAIT_BACKENDS[backend]
             result = call(project_root, grant, args)
         except od.Refused as refused:
             return {'status': 'refused', 'code': refused.code, 'message': refused.message, 'backend': backend}
