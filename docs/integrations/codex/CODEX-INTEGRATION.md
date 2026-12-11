@@ -63,6 +63,11 @@ projection always reports `startup_eligible: false` and
 success flags. Use Desktop's native behavior normally; existing explicit
 Codex RPC delegation routes are **not** retired.
 
+Since #397 the refusal-only pathway itself is removed: no `shared_mode.py`
+module, no `shared-mode` command and no UI card remain. Health now only
+probes the `codexd` socket with `connect()` and reports
+`daemon_stopped:codexd`, without starting it (operator decision 09/12, #397).
+
 Future restoration requires an independently verified proof of Desktop's
 actual owner/endpoint through its lifetime, plus controlled post-fallback
 monitoring and a separate operator authorization. A readable thread, socket

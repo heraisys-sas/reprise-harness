@@ -1213,7 +1213,6 @@ struct Dashboard: View {
     }
 
     var connection: some View {
-        let shared = app.connection["shared"] as? [String: Any] ?? [:]
         let customSocket = app.connection["mode"] as? String == "server"
         return VStack(alignment: .leading, spacing: 18) {
             SettingsBanner(
@@ -1221,33 +1220,6 @@ struct Dashboard: View {
                 title: app.connection.isEmpty ? "Configuration indisponible" : "Configuration Codex chargée",
                 detail: app.connection.isEmpty ? "Lancez une actualisation pour lire l’état du service."
                     : customSocket ? "Socket personnalisé enregistré. Testez la connexion pour vérifier le service." : "Détection automatique du socket local ou de la CLI ; la configuration seule ne confirme pas la connexion.")
-            SettingsCard(title: "Partage des sessions avec Codex Desktop",
-                         status: shared["startup_eligible"] as? Bool == true ? "Validé" : "À valider",
-                         ok: shared["startup_eligible"] as? Bool == true) {
-                Text("Vérifie un chat dans le service partagé. Le transport de Desktop et la propriété de ses chats n’en sont pas déduits.")
-                    .font(.caption).foregroundStyle(.secondary)
-                HStack(spacing: 10) {
-                    Button("1. Préparer codexd") { app.sharedAction("prepare") }.disabled(app.sharedBusy)
-                    Button("2. Démarrer ReChatGPT") { app.launchReChatGPT() }
-                        .disabled(app.sharedBusy)
-                    Spacer()
-                    if app.sharedBusy { InlineStatus(busy: true, message: app.sharedNote) }
-                }
-                HStack(spacing: 10) {
-                    TextField("Identifiant ou lien du chat à vérifier", text: $app.sharedSession).textFieldStyle(.roundedBorder)
-                    Button("3. Vérifier le chat") { app.sharedAction("check") }.disabled(app.sharedBusy || app.sharedSession.isEmpty)
-                }
-                if !app.sharedNote.isEmpty { InlineStatus(busy: false, message: app.sharedNote) }
-                SettingsHint(
-                    text: "Après validation, choisissez le socket et réactivez les reprises depuis leur vue.",
-                    detail: "La vérification confirme que le chat est chargé dans le service partagé, sans prouver que Desktop utilise ce même propriétaire. Vérifiez aussi les outils de Desktop avant d’activer le lancement automatique. Contrôlez l’état des reprises après validation.")
-                Divider()
-                HStack(spacing: 10) {
-                    Button("Arrêter codexd") { app.sharedAction("stop") }
-                        .disabled(app.sharedBusy || app.running.contains("com.openai.codex"))
-                    Text("Fermez Desktop d’abord ; une session active empêche l’arrêt.").font(.caption).foregroundStyle(.secondary)
-                }
-            }
             SettingsCard(title: "Socket de codexd",
                          status: app.connectionVerified ? "Testé" : (customSocket ? "Personnalisé" : "Automatique"),
                          ok: app.connectionVerified || !customSocket) {
