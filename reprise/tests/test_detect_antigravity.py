@@ -132,7 +132,7 @@ class ScanAntigravityTest(unittest.TestCase):
             self.assertIn('conv1', states)
             self.assertEqual('quota_confirmed', states['conv1'])
             self.assertEqual([], [s for s in result['sessions'] if s['id'] == 'conv3'])
-            conv1 = result['sessions'][0]
+            conv1 = next(s for s in result['sessions'] if s['id'] == 'conv1')
             self.assertGreater(conv1['retry_at'], now)
             self.assertEqual('provider', conv1['retry_source'])
 
