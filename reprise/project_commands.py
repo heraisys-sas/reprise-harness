@@ -107,6 +107,14 @@ def main(root, argv):
     move.add_argument('--field', choices=('etape', 'phase'), default='etape')
     move.add_argument('--to', required=True)
     move.add_argument('--sha256', help='confirme la proposition (sinon : proposition seule, aucune écriture)')
+    for name in ('pilotage-propose', 'pilotage-send'):
+        sub = commands.add_parser(name, help='carte Pilotage (#421) ; demande en JSON {"text": ...} sur stdin')
+        sub.add_argument('--project-id', required=True)
+        sub.add_argument('--step')
+        sub.add_argument('--phase')
+        sub.add_argument('--scope', default='projet')
+        if name == 'pilotage-send':
+            sub.add_argument('--sha256', required=True)
     routes = commands.add_parser('persona-routes', help='caractéristiques des routes et routage automatique (#417)')
     routes.add_argument('--persona', required=True)
     listing = commands.add_parser('catalog-list', help='personas et gabarits du catalogue Modèles')
@@ -144,6 +152,17 @@ def main(root, argv):
             elif args.command == 'project-kanban-move':
                 result = {'status': 'ok', **kanban_move(registry, args.project_id, args.issue, args.field, args.to,
                                                         args.sha256)}
+            elif args.command in ('pilotage-propose', 'pilotage-send'):
+                import sys
+                import pilotage
+                text = json.load(sys.stdin).get('text')  # jamais en argv : la demande peut contenir un secret
+                fresh = pilotage.itinerary(project_workflow.show(registry, args.project_id),
+                                           project_workflow.catalog(registry, 'persona'), text, args.step,
+                                           args.scope, args.phase)
+                if args.command == 'pilotage-propose':
+                    result = {'status': 'ok', **fresh}
+                else:
+                    result = {'status': 'ok', 'send': pilotage.send(fresh, args.sha256, text, pilotage.unavailable_sender)}
             elif args.command == 'persona-routes':
                 import persona_routing
                 personas = project_workflow.catalog(registry, 'persona')

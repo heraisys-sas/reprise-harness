@@ -9,7 +9,8 @@ import SwiftUI
 
 enum RepriseCLI {
     /// Lance \`reprise <args>\` hors main actor ; renvoie le JSON même en cas de refus (code ≠ 0).
-    static func run(_ args: [String], timeout: TimeInterval = 90) async -> [String: Any] {
+    /// `input` (JSON) passe par stdin, jamais par argv : une demande peut contenir un secret.
+    static func run(_ args: [String], timeout: TimeInterval = 90, input: [String: Any]? = nil) async -> [String: Any] {
         let context = await MainActor.run { () -> (String, URL, Bool)? in
             guard let app = NSApp.delegate as? App, app.runtimeError == nil, app.stateReady else { return nil }
             return (app.python, app.root, app.usesBundledRuntime)
@@ -18,7 +19,7 @@ enum RepriseCLI {
             return ["status": "failed", "message": "Reprise prépare encore son état local. Réessayez dans un instant."]
         }
         return await Task.detached(priority: .userInitiated) { () -> [String: Any] in
-            let process = Process(), output = Pipe(), errors = Pipe()
+            let process = Process(), output = Pipe(), errors = Pipe(), stdin = Pipe()
             process.executableURL = URL(fileURLWithPath: python)
             process.arguments = (python == "/usr/bin/env" ? ["python3"] : []) + (bundled ? ["-E", "-s", "-B"] : [])
                 + [root.appendingPathComponent("reprise").path] + args
@@ -29,13 +30,19 @@ enum RepriseCLI {
             process.environment = environment
             process.standardOutput = output
             process.standardError = errors
-            process.standardInput = FileHandle.nullDevice
+            process.standardInput = input == nil ? FileHandle.nullDevice : stdin
             do { try process.run() } catch {
                 return ["status": "failed", "message": "Impossible de lancer Reprise : " + error.localizedDescription]
             }
             DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { if process.isRunning { process.terminate() } }
+            if let input, let body = try? JSONSerialization.data(withJSONObject: input) {
+                stdin.fileHandleForWriting.write(body)
+            }
+            try? stdin.fileHandleForWriting.close()
+            // stderr est vidé en parallèle : un enfant bavard ne bloque pas sur un tube plein.
+            let errorData = Task.detached { errors.fileHandleForReading.readDataToEndOfFile() }
             let data = output.fileHandleForReading.readDataToEndOfFile()
-            let diagnostic = String(data: errors.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            let diagnostic = String(data: await errorData.value, encoding: .utf8) ?? ""
             process.waitUntilExit()
             if var object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
                 if object["status"] as? String != "ok", !diagnostic.isEmpty { object["diagnostic"] = String(diagnostic.suffix(1500)) }
@@ -166,7 +173,7 @@ struct ProjectSheet: View {
             .labelsHidden()
             switch tab {
             case "kanban": KanbanView(projectID: id)
-            case "pilotage": PilotageCard()
+            case "pilotage": PilotageCard(projectID: id)
             case "ci": CIView(project: project)
             case "summary": ProjectSummary(project: project)
             default: PhasesView(projectID: id)
@@ -424,18 +431,165 @@ struct KanbanView: View {
     }
 }
 
-// MARK: Pilotage (carte, lot L6)
+// MARK: Pilotage (carte, lot L6, #421)
 
+/// Règles → itinéraire → confirmation unique → envoi. La portée est choisie ici (l'hôte), jamais par un modèle.
 struct PilotageCard: View {
+    var projectID: String
+    @State private var text = ""
+    @State private var step = ""
+    @State private var scope = "projet"
+    @State private var steps: [(String, String)] = []
+    @State private var proposal: Loaded<[String: Any]> = .idle
+    @State private var outcome: [String: Any]?
+    @State private var sending = false
+    @State private var confirming = false
+
+    static let scopes = [("projet", "Projet"), ("travail", "Travail en cours"), ("checkpoint", "Checkpoint")]
+
     var body: some View {
-        Surface {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Pilotage").font(.headline)
-                Text("Décrivez ce que vous voulez faire : des règles puis un modèle proposent un itinéraire (phase, étape, persona, route). Vous confirmez une fois, puis la demande part via reprise_delegate.")
-                    .font(.callout)
-                StatusBadge(label: "à venir · lot L6 (#421)", tone: .neutral)
-                Text("En attendant, la délégation se fait depuis votre harness (outil MCP reprise_delegate).").font(.caption).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 14) {
+            PageIntro(what: "Décrivez ce que vous voulez faire. Reprise vérifie d'abord ses règles (refus, gestes réservés à l'opérateur), puis propose un itinéraire : phase, étape, persona et route. Vous confirmez une seule fois avant tout envoi.",
+                      why: "Rien ne part sans votre confirmation ; un refus est affiché tel quel, sans nouvel essai ni changement de backend.")
+            HStack(spacing: 6) {
+                StatusBadge(label: "non qualifié", tone: .attention, context: "Pilotage")
+                Text("Le banc #150/#381 n'a pas encore qualifié ces routes : vérifiez la réponse.").font(.caption).foregroundStyle(.secondary)
             }
+            TextEditor(text: $text)
+                .font(.body)
+                .frame(minHeight: 90, maxHeight: 160)
+                .padding(6)
+                .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: Layout.insetRadius))
+                .accessibilityLabel("Votre demande")
+                .onChange(of: text) { _, _ in invalidate() }
+            HStack(spacing: 12) {
+                Picker("Étape du cycle", selection: $step) {
+                    Text("Choisir…").tag("")
+                    ForEach(steps, id: \.0) { Text($0.1).tag($0.0) }
+                }
+                .frame(maxWidth: 320)
+                Picker("Portée", selection: $scope) {
+                    ForEach(Self.scopes, id: \.0) { Text($0.1).tag($0.0) }
+                }
+                .frame(maxWidth: 240)
+                Spacer()
+                Text("\(text.count) / 24 000").font(.caption.monospacedDigit()).foregroundStyle(text.count > 24000 ? .red : .secondary)
+            }
+            .onChange(of: step) { _, _ in invalidate() }
+            .onChange(of: scope) { _, _ in invalidate() }
+            Button("Proposer un itinéraire", action: propose)
+                .keyboardShortcut(.return, modifiers: .command)
+                .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            switch proposal {
+            case .idle: EmptyView()
+            case .loading: InlineStatus(busy: true, message: "Vérification des règles et calcul de l'itinéraire…")
+            case .failed(let message): FailureNote(message: message)
+            case .ready(let result): itinerary(result)
+            }
+        }
+        .task { await loadSteps() }
+        .confirmationDialog("Envoyer cette demande ?", isPresented: $confirming) {
+            Button("Envoyer une fois", action: send)
+            Button("Annuler", role: .cancel) {}
+        } message: {
+            Text("La demande part une seule fois sur la route indiquée. Un refus sera affiché sans nouvel essai.")
+        }
+    }
+
+    @ViewBuilder private func itinerary(_ result: [String: Any]) -> some View {
+        let p = result["proposal"] as? [String: Any] ?? [:]
+        let route = p["route"] as? [String: Any]
+        Surface {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Itinéraire proposé").font(.headline)
+                if let rules = p["rules"] as? [String: Any] {
+                    Label("Règle « \(rules["rule"] as? String ?? "") » : \(rules["reason"] as? String ?? "")",
+                          systemImage: (rules["role"] as? String) == "refus" ? StatusTone.problem.symbol : StatusTone.attention.symbol)
+                        .foregroundStyle((rules["role"] as? String) == "refus" ? StatusTone.problem.color : StatusTone.attention.color)
+                } else {
+                    Label("Aucune règle ne s'applique : la demande peut être déléguée.", systemImage: "checkmark.circle").foregroundStyle(.secondary)
+                }
+                Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 6) {
+                    GridRow { Text("Phase").foregroundStyle(.secondary); Text(p["phase"] as? String ?? "—") }
+                    GridRow { Text("Étape").foregroundStyle(.secondary); Text(steps.first { $0.0 == (p["step"] as? String) }?.1 ?? "à choisir") }
+                    GridRow { Text("Persona").foregroundStyle(.secondary); Text(p["persona"] as? String ?? "—") }
+                    GridRow { Text("Route").foregroundStyle(.secondary); Text(route.map(routeName) ?? "aucune") }
+                    GridRow { Text("Portée").foregroundStyle(.secondary); Text(Self.scopes.first { $0.0 == (p["scope"] as? String) }?.1 ?? "") }
+                }
+                let alternatives = p["alternatives"] as? [[String: Any]] ?? []
+                if !alternatives.isEmpty {
+                    Text("Routes suivantes du persona (non utilisées automatiquement) : " + alternatives.map(routeName).joined(separator: " · "))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Text((p["model"] as? [String: Any])?["message"] as? String ?? "").font(.caption).foregroundStyle(.secondary)
+                Divider()
+                if let blocked = p["blocked"] as? [String: Any] {
+                    Label(blocked["message"] as? String ?? "Envoi impossible.", systemImage: "hand.raised").foregroundStyle(.orange)
+                } else if let outcome {
+                    outcomeView(outcome)
+                } else {
+                    Button(sending ? "Envoi…" : "Confirmer et envoyer…") { confirming = true }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(sending)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func outcomeView(_ outcome: [String: Any]) -> some View {
+        if outcome["status"] as? String == "sent" {
+            VStack(alignment: .leading, spacing: 4) {
+                StatusBadge(label: "envoyée", tone: .ok, context: "Demande")
+                Text("Backend qui a répondu : " + (outcome["backend"] as? String ?? "non indiqué")).font(.callout)
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 4) {
+                StatusBadge(label: "refusée · " + (outcome["code"] as? String ?? ""), tone: .problem, context: "Demande")
+                Text(outcome["message"] as? String ?? "").font(.callout).textSelection(.enabled)
+                if let backend = outcome["backend"] as? String { Text("Backend : " + backend).font(.caption).foregroundStyle(.secondary) }
+                Text("Aucun nouvel essai n'a été fait.").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func routeName(_ route: [String: Any]) -> String {
+        [route["harness"], route["provider"], route["model"]].compactMap { $0 as? String }.joined(separator: " / ")
+    }
+
+    private func invalidate() {
+        if case .ready = proposal { proposal = .idle }
+        outcome = nil
+    }
+
+    private var arguments: [String] {
+        var args = ["--project-id", projectID, "--scope", scope]
+        if !step.isEmpty { args += ["--step", step] }
+        return args
+    }
+
+    private func loadSteps() async {
+        let result = await RepriseCLI.run(["project-workflow-show", "--project-id", projectID])
+        let workflow = result["workflow"] as? [String: Any] ?? [:]
+        let list = (workflow["cycle_template"] as? [String: Any])?["steps"] as? [[String: Any]] ?? []
+        steps = list.compactMap { item in (item["id"] as? String).map { ($0, item["name"] as? String ?? $0) } }
+    }
+
+    private func propose() {
+        proposal = .loading
+        outcome = nil
+        Task {
+            let result = await RepriseCLI.run(["pilotage-propose"] + arguments, input: ["text": text])
+            proposal = result["status"] as? String == "ok" ? .ready(result) : .failed(failure(result))
+        }
+    }
+
+    private func send() {
+        guard case .ready(let result) = proposal, let sha = result["sha256"] as? String else { return }
+        sending = true
+        Task {
+            let reply = await RepriseCLI.run(["pilotage-send"] + arguments + ["--sha256", sha], timeout: 300, input: ["text": text])
+            sending = false
+            outcome = reply["send"] as? [String: Any] ?? ["status": "refused", "code": "reponse_illisible", "message": failure(reply)]
         }
     }
 }

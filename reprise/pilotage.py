@@ -1,0 +1,96 @@
+"""Carte Pilotage (#421, spec §6.3) : règles → itinéraire → confirmation unique → envoi.
+
+propose() ne fait aucun effet de bord : règles request_rules, phase courante du
+projet, persona affecté à l'étape, route déclarée du persona, puis sha256 de
+l'itinéraire (le texte n'y figure que par son empreinte). send() recalcule la
+proposition, refuse une empreinte périmée sans appel, puis appelle l'expéditeur
+exactement une fois ; un refus est rendu nommé, sans nouvelle tentative ni
+bascule de backend (D02, #310). La portée est choisie par l'hôte, jamais par
+le modèle. Aucune voie opérateur de reprise_delegate n'existe encore (#441) :
+l'expéditeur par défaut refuse donc en le nommant.
+"""
+import hashlib
+import json
+
+import request_rules
+try:
+    from delegation_limits import QUESTION_MAX_CHARS  # #433/#434
+except ImportError:  # pile L5/L6 avant fusion de #434 : même valeur (décision opérateur 11/12, #411 R2)
+    QUESTION_MAX_CHARS = 24000
+
+SCOPES = ('projet', 'travail', 'checkpoint')
+UNAVAILABLE = {'status': 'refused', 'code': 'envoi_operateur_indisponible', 'backend': None,
+               'message': "Aucune voie opérateur pour reprise_delegate : l'envoi depuis l'app attend #441. "
+                          "Déléguez depuis votre harness (outil MCP reprise_delegate)."}
+MODEL_PROPOSAL = {'status': 'non_branchee', 'issue': 442,
+                  'message': "Proposition d'étape par le modèle : non branchée (#442) ; l'étape est choisie par vous."}
+
+
+def _digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+
+
+def itinerary(show, personas, text, step, scope='projet', phase=None):
+    """Itinéraire pur, testable : show = project_workflow.show(...), personas = catalogue."""
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError('Demande vide')
+    if len(text) > QUESTION_MAX_CHARS:
+        raise ValueError(f'Demande trop longue : {len(text)} caractères, maximum {QUESTION_MAX_CHARS}')
+    if scope not in SCOPES:
+        raise ValueError('Portée inconnue : ' + ', '.join(SCOPES))
+    workflow = show.get('workflow') or {}
+    phase = phase or workflow.get('current_phase')
+    view = (show.get('effective') or {}).get(phase)
+    if view is None:
+        raise ValueError('Phase inconnue pour ce projet')
+    rules = request_rules.route(text)
+    steps = view.get('steps') or {}
+    persona_id = route = None
+    routes = []
+    if step is not None:
+        if step not in steps:
+            raise ValueError('Étape inconnue dans cette phase')
+        persona_id = steps[step].get('persona')
+        body = (personas.get(persona_id) or {}).get('body') or {}
+        routes = list(body.get('routes') or [])
+        route = routes[0] if routes else None
+    if rules and rules.get('role') == 'refus':
+        blocked = {'code': 'regle_refus', 'message': rules.get('reason')}
+    elif rules and rules.get('role') == 'operateur':
+        blocked = {'code': 'regle_operateur', 'message': rules.get('reason')}
+    elif step is None:
+        blocked = {'code': 'etape_a_choisir', 'message': "Choisissez l'étape du cycle concernée."}
+    elif persona_id is None or persona_id.startswith('@'):
+        blocked = {'code': 'etape_sans_delegation', 'message': "Cette étape n'est pas tenue par un persona délégable."}
+    elif route is None:
+        blocked = {'code': 'persona_sans_route', 'message': "Ce persona n'a aucune route déclarée."}
+    else:
+        blocked = None
+    proposal = {
+        'project_id': show.get('project_id'), 'phase': phase, 'step': step, 'scope': scope,
+        'persona': persona_id, 'route': route, 'alternatives': routes[1:],
+        'rules': None if rules is None else {k: rules.get(k) for k in ('rule', 'role', 'reason', 'version')},
+        'model': MODEL_PROPOSAL, 'blocked': blocked, 'production_qualified': False,
+        'text_sha256': hashlib.sha256(text.encode()).hexdigest(), 'text_chars': len(text),
+        'workflow_sha256': show.get('sha256'),
+    }
+    return {'proposal': proposal, 'sha256': _digest(proposal)}
+
+
+def send(fresh, sha256, text, sender):
+    """fresh = itinerary() recalculé à l'instant ; sender(proposal, text) appelé au plus une fois."""
+    if not isinstance(sha256, str) or sha256 != fresh['sha256']:
+        return {'status': 'refused', 'code': 'proposition_perimee', 'calls': 0,
+                'message': "La proposition a changé depuis votre confirmation : relisez-la puis confirmez de nouveau."}
+    blocked = fresh['proposal']['blocked']
+    if blocked:
+        return {'status': 'refused', 'calls': 0, **blocked}
+    answer = sender(fresh['proposal'], text) or {}
+    if answer.get('status') != 'ok':
+        return {'status': 'refused', 'calls': 1, 'retried': False, 'code': answer.get('code', 'refus_backend'),
+                'message': answer.get('message', 'Le backend a refusé sans motif.'), 'backend': answer.get('backend')}
+    return {'status': 'sent', 'calls': 1, 'backend': answer.get('backend'), 'receipt': answer.get('receipt')}
+
+
+def unavailable_sender(proposal, text):
+    return dict(UNAVAILABLE)
