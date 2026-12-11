@@ -211,7 +211,7 @@ python3 -B reprise/chatgpt_desktop_pipe.py send --profile dedicated \\
 ```
 
 Le prompt doit être non vide et contenir au plus **20 000 caractères Unicode**
-(la limite indépendante **12 000** du bridge n'est pas modifiée).
+(la limite indépendante **24 000** du bridge n'est pas modifiée). (décision opérateur 11/12, #433)
 Sans `--request-key`, son empreinte sert d'identifiant stable : deux demandes
 distinctes portant exactement le même texte devront fournir des clés différentes.
 L'empreinte, et non le prompt, est enregistrée dans le profil privé.

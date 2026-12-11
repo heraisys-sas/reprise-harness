@@ -18,7 +18,7 @@ def _question(proposal):
                 'Respecte les instructions et permissions de ton environnement. '
                 'Planifie le travail ; si le mode autorisé est implementation, réalise-le dans ce cadre. '
                 'Utilise tes propres sous-agents seulement si disponibles et autorisés.\n' + payload)
-    # Bridge adds its own task prefix and caps the combined question at 12000 characters.
+    # Bridge adds its own task prefix and caps the combined question at delegation_limits.QUESTION_MAX_CHARS characters.
     if len(question) > 10000:
         raise ValueError('Proposal too long for bridge')
     return question

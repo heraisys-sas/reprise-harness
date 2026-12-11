@@ -7,6 +7,7 @@ process or a daemon; it only validates a payload and probes an already-running
 local endpoint. UI automation that would open or submit Quick Entry is out of
 scope here and requires separate operator-granted macOS permissions.
 """
+from delegation_limits import QUESTION_MAX_CHARS
 from app_paths import VERSION
 from pathlib import Path
 import hashlib
@@ -340,12 +341,12 @@ def review(root, question, *, kind='expertise', level='standard', paths=None,
     if kind not in ('expertise', 'review', 'batch') or level not in ('standard', 'deep'):
         raise ValueError('Invalid delegation kind or level')
     # Issue #269 : en orchestré la question voyage par l'admission durable
-    # (get_task), pas par le composeur ; la limite de 12 000 caractères ne
+    # (get_task), pas par le composeur ; la limite QUESTION_MAX_CHARS ne
     # lie plus le prompt Quick, seule la borne d'admission gouverne.
     orchestrated = tasks is not None and bool(request_key)
     if not orchestrated and tasks is not None:
         raise ValueError('Durable task admission requires a request_key')
-    if not orchestrated and len(question) > 12000:
+    if not orchestrated and len(question) > QUESTION_MAX_CHARS:
         raise ValueError('Project directory and bounded question required')
     # Attach only explicit project file snapshots, as the CLI backends do.
     snapshots = context_files(root, paths)
