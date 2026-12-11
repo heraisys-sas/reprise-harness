@@ -324,7 +324,7 @@ struct Dashboard: View {
     var normalDashboard: some View {
         NavigationSplitView {
             VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 10) { Image(systemName: "arrow.clockwise.circle.fill").font(.title2).foregroundStyle(.primary); Text("Reprise").font(.title2.weight(.semibold)) }.padding(20)
+                RepriseWordmark(size: 20).foregroundStyle(.primary).padding(20) // #462 : « Re » + marque
                 List(selection: Binding<String?>(get: { app.page }, set: { app.page = $0 ?? "overview" })) {
                     Section("Hypervision des harness") {
                         ForEach(sections.filter { ["overview", "sessions", "stops"].contains($0.0) }, id: \.0) { sidebarEntry($0) }
@@ -587,8 +587,7 @@ struct Dashboard: View {
                 VStack(alignment: .leading, spacing: 16) {
                     HStack(alignment: .center, spacing: 0) {
                         VStack(spacing: 8) {
-                            Image(systemName: "arrow.clockwise.circle.fill").font(.title)
-                            Text("Reprise").font(.headline)
+                            RepriseWordmark(size: 22) // #462 : « Re » + marque
                         }
                         .frame(width: 84).padding(.vertical, 14)
                         .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: Layout.insetRadius))

@@ -287,7 +287,9 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
         let editItem = NSMenuItem(); editItem.submenu = editMenu
         let menuItem = NSMenuItem(); menuItem.submenu = appMenu; menu.addItem(menuItem); menu.addItem(editItem); NSApp.mainMenu = menu
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        item.button?.image = NSImage(systemSymbolName: "arrow.clockwise.circle", accessibilityDescription: "Reprise")
+        // #462 : logo Reprise (cercle + fiche française) en barre de menus et comme icône d'app.
+        item.button?.image = RepriseBrand.menuBarImage()
+        NSApp.applicationIconImage = RepriseBrand.appIconImage()
         item.button?.target = self; item.button?.action = #selector(show)
         // Chantier ① (issue #263) : le menu de l’icône de barre expose l’ouverture
         // de l’interface et l’arrêt propre (le daemon codexd et le scheduler restent en place).
