@@ -33,9 +33,10 @@ HARNESS, SOURCE = 'operator', 'cli'
 ALLOWED_TOOLS = ['reprise_backends', 'reprise_requests', 'reprise_delegate', 'reprise_followup', 'wait_result']
 REQUEST_KEYS = {'question', 'kind', 'request_key', 'backend', 'dsh_route', 'autoclaw_route', 'model',
                 'level', 'return_mode', 'paths', 'wait_seconds'}
-# #467 : suite d'un fil ; ni `mode` (hérité du fil) ni chemins de fichiers.
-FOLLOWUP_KEYS = {'question', 'thread_id', 'backend', 'request_key', 'kind', 'level', 'model',
-                 'dsh_route', 'return_mode', 'wait_seconds'}
+# #467, #485 : suite d'un fil ; ni `mode` (hérité du fil), ni `kind`/`level`
+# (non admis par reprise_followup sur le pont), ni chemins de fichiers.
+FOLLOWUP_KEYS = {'question', 'thread_id', 'backend', 'request_key', 'model',
+                 'dsh_route', 'autoclaw_route', 'return_mode', 'wait_seconds'}
 FOLLOWUP_REQUIRED = ('question', 'thread_id', 'backend', 'request_key')
 ROUTE_FIELDS = {'dsh': 'dsh_route', 'autoclaw': 'autoclaw_route'}
 AUDIT_NAME = 'operator-delegations.jsonl'

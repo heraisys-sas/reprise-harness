@@ -173,11 +173,56 @@ class FollowupTests(unittest.TestCase):
         self.assertEqual(FakeBridge.instances, [])
 
     def test_mode_and_paths_refused(self):
-        # Le mode est hérité du fil ; aucune écriture de projet ni chemin sur cette voie.
-        for extra in ({'mode': 'implementation'}, {'mode': 'expertise'}, {'paths': ['a']}, {'issue': 3}):
-            with self.assertRaises(od.Refused):
-                od.followup('/root', self.grant, dict(self.request, **extra), factory=FakeBridge)
+        # Le mode est hérité du fil ; aucune écriture de projet, ni kind/level, ni chemin sur cette voie.
+        for extra in ({'mode': 'implementation'}, {'mode': 'expertise'},
+                      {'kind': 'expertise'}, {'level': 'standard'},
+                      {'paths': ['a']}, {'issue': 3}):
+            with self.subTest(extra=extra):
+                with self.assertRaises(od.Refused) as ctx:
+                    od.followup('/root', self.grant, dict(self.request, **extra), factory=FakeBridge)
+                self.assertEqual(ctx.exception.code, 'requete_invalide')
         self.assertEqual(FakeBridge.instances, [])
+
+    def test_followup_keys_match_bridge_schema_and_accept_autoclaw_route(self):
+        import expert_mcp
+        tool = next(t for t in expert_mcp.TOOLS if t['name'] == 'reprise_followup')
+        schema_props = set(tool['inputSchema']['properties'])
+        self.assertTrue(od.FOLLOWUP_KEYS <= schema_props,
+                        sorted(od.FOLLOWUP_KEYS - schema_props))
+        self.assertNotIn('kind', od.FOLLOWUP_KEYS)
+        self.assertNotIn('level', od.FOLLOWUP_KEYS)
+        self.assertIn('autoclaw_route', od.FOLLOWUP_KEYS)
+        claw_req = {
+            'question': 'Suite', 'thread_id': 't-claw', 'backend': 'autoclaw',
+            'request_key': 'chat-claw-2',
+            'autoclaw_route': {'provider': 'account:zai-individual-coding-plan', 'model': 'GLM-5.3'},
+        }
+        result = od.followup('/root', self.grant, claw_req, factory=FakeBridge)
+        self.assertEqual(result['requested_by'], {'harness': 'operator', 'harness_source': 'cli'})
+        _, args, _, _ = FakeBridge.instances[0].calls[0]
+        self.assertEqual(args['autoclaw_route'], claw_req['autoclaw_route'])
+
+    def test_real_bridge_followup_accepts_every_non_route_followup_key(self):
+        import expert_mcp
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as state:
+            bridge = expert_mcp.Bridge(root, {}, state, allowed_tools=od.ALLOWED_TOOLS)
+            bridge.db.execute('INSERT INTO expert_threads VALUES (?,?)', (bridge.scope, 't-1'))
+            bridge.db.execute('INSERT INTO expert_thread_modes VALUES (?,?,?)', (bridge.scope, 't-1', 'expertise'))
+            bridge.db.commit()
+            try:
+                with mock.patch.object(bridge, '_codex_catalog', return_value={
+                    'models': [{'model': 'gpt-5-codex', 'default': True}], 'source': 'test', 'updated_at': None, 'error': None
+                }), mock.patch.object(expert_mcp, 'review', return_value={
+                    'status': 'finished', 'thread_id': 't-1', 'resumable': True, 'response': 'ok'
+                }):
+                    res = bridge.call('reprise_followup', {
+                        'question': 'Suite ?', 'thread_id': 't-1', 'backend': 'codex',
+                        'request_key': 'k-real-1', 'model': 'gpt-5-codex',
+                        'return_mode': 'receipt', 'wait_seconds': 30,
+                    })
+            finally:
+                expert_mcp.close_bridge(bridge)
+        self.assertEqual(res['status'], 'finished')
 
     def test_refusal_returned_without_retry(self):
         class Refusing(FakeBridge):
