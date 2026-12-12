@@ -56,9 +56,9 @@ SCALAR_INDICATORS = '!&*|>{[%@\x60,?#:-'
 
 # Liste blanche par chemin. dict = mapping (clés admises), list = séquence dont
 # l'élément suit le schéma donné, str = type de scalaire.
-_SCALAR, _URL, _ENV, _INPUT, _ID = 'scalar', 'url', 'env', 'input', 'entry-id'
+_SCALAR, _INT, _URL, _ENV, _INPUT, _ID = 'scalar', 'int', 'url', 'env', 'input', 'entry-id'
 _MODEL = {'id': _SCALAR, 'name': _SCALAR, 'contextWindow': _SCALAR, 'maxTokens': _SCALAR,
-          'input': [_INPUT],
+          'streamIdleTimeoutMs': _INT, 'input': [_INPUT],
           'reasoningEfforts': {k: _SCALAR for k in ('off', 'low', 'medium', 'high', 'xhigh', 'max')}}
 _PROVIDER = {'displayName': _SCALAR, 'api': _SCALAR, 'baseURL': _URL, 'apiKeyEnv': _ENV,
              'models': [_MODEL],
@@ -72,6 +72,7 @@ _PROVIDERS = {name: _PROVIDER for name in KEPT_PROVIDERS + EXCLUDED_PROVIDERS}
 SCHEMA = {'id': _ID, 'config': {'providers': _PROVIDERS}}
 
 KEY = re.compile(r'([A-Za-z][A-Za-z0-9_-]*):(?: (.*))?')
+INT = re.compile(r'[0-9]+')
 ENV_NAME = re.compile(r'[A-Z][A-Z0-9_]+')
 URL = re.compile(r'https?://[^\s"\'#]+')
 INPUTS = ('text', 'image')  # Valeurs de models[].input (choix d'agent, à valider).
@@ -215,6 +216,8 @@ def _validate(node, schema, where):
         if (secret_patterns.scan(plain) or any(p.search(plain) for p in secret_patterns.SECRET_PATTERNS)
                 or secret_patterns.find_probable(plain) or re.search(r'(?i)\bbearer\s|authorization', plain)):
             raise Refused('Valeur ressemblant à un secret refusée : %s.' % where)
+        if schema == _INT and not INT.fullmatch(plain):
+            raise Refused('Entier positif ou nul attendu : %s.' % where)
         if schema == _URL and (not URL.fullmatch(plain) or _url_has_credentials(plain)):
             raise Refused('baseURL http(s) requis : %s.' % where)
         if schema == _ENV and not ENV_NAME.fullmatch(plain):
