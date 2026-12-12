@@ -62,9 +62,11 @@ ZCODE = 'Contents/Resources/app/vendor/zcode/zcode.cjs'
 BUILTIN = 'Contents/Resources/app/vendor/zcode/provider/zcode-builtin.json'
 # Version épinglée (étude du bundle) : toute autre version est refusée tant
 # que son comportement headless n'a pas été relu.
-PINNED_APP_VERSION = '2.5.3'
+# #493 (décision opérateur 12/12) : 2.7.1 relue statiquement ; zcode affiche
+# toujours 0.17.1 mais c'est un autre build : seul le sha256 l'identifie.
+PINNED_APP_VERSION = '2.7.1'
 PINNED_ZCODE_VERSION = '0.17.1'
-PINNED_ZCODE_SHA256 = '856026cea9b8264dea00147e35b85672e44ee303af14738c653c5e209268eed0'
+PINNED_ZCODE_SHA256 = '80081453c862847d51197f20418823c8585212644f7ca5feeeefe323bb770769'
 HOME_ENV = 'REPRISE_AUTOCLAW_HOME'
 CONFIG_DIR = 'autoclaw-config'
 PROMPT_HEADER = 'Reprise delegated task (AutoClaw, read-only expertise):'
@@ -76,7 +78,20 @@ DISALLOWED_TOOLS = ('Write', 'Edit', 'ApplyPatch', 'NotebookEdit', 'Bash', 'js',
                     'AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode',
                     'EnterWorktree', 'ExitWorktree',
                     'CronCreate', 'CronUpdate', 'CronDelete', 'CronPauseSelf',
-                    'ScheduleWakeup', 'OffPeakCreate')
+                    'ScheduleWakeup', 'OffPeakCreate',
+                    # #493 (bundle 2.7.1) : contrôle de session enregistré en
+                    # headless. List/Read/WaitSessions sont « lecture seule »
+                    # donc admis en plan avec readAnyLocalSession : fuite entre
+                    # délégations. Create/Fork/SendTo ouvrent des enfants en
+                    # build sans liste de retrait.
+                    'ListSessions', 'ReadSession', 'WaitSessions', 'CreateSession',
+                    'ForkSession', 'SendToSession', 'InterruptSession', 'RenameSession',
+                    'TaskStop', 'DeferredToolCall', 'SuggestPluginInstall',
+                    'SaveWorkflow', 'EvalWorkflowSnippet', 'ResumeWorkflowRun',
+                    'FillWorkflowHole', 'ResolveWorkflowQuestion',
+                    # Sous-agents : un profil d'agent (bypassPermissions/dontAsk)
+                    # les fait passer en yolo ; retirés en plus du refus preflight.
+                    'Agent', 'Task')
 # Énumération projection.status du bundle : idle|running|waiting|paused|completed|error.
 # Statut d'un tour terminé non observé en exécution : idle/completed admis.
 FINAL_STATUSES = ('idle', 'completed')
@@ -200,6 +215,23 @@ def project_configs(cwd):
             if path.exists()]
 
 
+def agent_profiles(cwd, home):
+    """#493 : dossiers de profils d'agents zcode (projet : <dossier>/.zcode/agents
+    du cwd à la racine git ; utilisateur : <home>/.zcode/agents). Un profil peut
+    demander bypassPermissions, soit un sous-agent en yolo. Présence seulement."""
+    current = Path(cwd).resolve()
+    folders = []
+    for folder in (current, *current.parents):
+        folders.append(folder)
+        if (folder / '.git').exists():
+            break
+    else:
+        folders = [current]
+    candidates = [folder / '.zcode' / 'agents' for folder in folders]
+    candidates.append(Path(home) / '.zcode' / 'agents')
+    return [path for path in candidates if path.exists()]
+
+
 def preflight(program, home, root):
     """Lecture de fichiers/métadonnées seulement (aucun lancement, aucune écriture) ; (refus|None, version)."""
     if not isinstance(program, str) or not Path(program).is_absolute():
@@ -253,6 +285,15 @@ def preflight(program, home, root):
         return {'status': 'engine_unavailable', 'engine_version': version,
                 'reason': 'Config projet zcode présente (%s) : elle peut déclarer des serveurs MCP stdio '
                           'lancés par zcode ; refus (lecture seule non garantie).' % ', '.join(map(str, configs))}, version
+    try:
+        profiles = agent_profiles(root, home)
+    except OSError as error:
+        return {'status': 'engine_unavailable', 'engine_version': version,
+                'reason': "Inspection des profils d'agents zcode impossible (%s)." % type(error).__name__}, version
+    if profiles:
+        return {'status': 'engine_unavailable', 'engine_version': version,
+                'reason': "Profils d'agents zcode présents (%s) : un profil peut lancer un sous-agent "
+                          'sans demande (yolo) ; refus (lecture seule non garantie).' % ', '.join(map(str, profiles))}, version
     return None, version
 
 
@@ -430,7 +471,7 @@ def review(program, root, question, *, route, home, state, thread_id=None, paths
               'billing_class': backend_registry.route_billing('autoclaw', provider, model),
               'quota_remaining': None, 'automatic_fallback': False, 'permission_mode': 'plan',
               'disallowed_tools': list(DISALLOWED_TOOLS),
-              'web_tools': 'enabled (WebSearch/WebFetch are read-only in plan mode; not disabled by Reprise)',
+              'web_tools': 'WebSearch enabled; WebFetch limited by zcode to pre-approved domains in plan mode (not disabled by Reprise)',
               # Le résultat terminal ne nomme pas le modèle servi : la route est
               # celle de la config générée, non confirmée par une observation.
               'effective_model_verified': False}
