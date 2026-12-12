@@ -229,7 +229,9 @@ def agent_profiles(cwd, home):
         folders = [current]
     candidates = [folder / '.zcode' / 'agents' for folder in folders]
     candidates.append(Path(home) / '.zcode' / 'agents')
-    return [path for path in candidates if path.exists()]
+    # lexists : un lien symbolique (même cassé ou hors arbre) compte comme
+    # présent ; refus plus strict que la résolution de zcode (audit #494).
+    return [path for path in candidates if os.path.lexists(path)]
 
 
 def preflight(program, home, root):

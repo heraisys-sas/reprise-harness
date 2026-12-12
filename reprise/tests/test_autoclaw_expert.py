@@ -281,6 +281,12 @@ class Review(FakeAutoClaw):
                 folder.rmdir()
         self.assertEqual(self.calls(), [])
 
+    def test_agent_profiles_symlink_counts_as_present(self):
+        (self.root / '.zcode').mkdir()
+        (self.root / '.zcode' / 'agents').symlink_to(self.root / 'absent')
+        self.assertEqual(autoclaw_expert.agent_profiles(self.root, self.home),
+                         [self.root.resolve() / '.zcode' / 'agents'])
+
     def test_session_and_subagent_tools_are_withdrawn(self):
         # #493 : outils de contrôle de session (fuite entre délégations) et
         # sous-agents, nouveaux dans le bundle 2.7.1.
