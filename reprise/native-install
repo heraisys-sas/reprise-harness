@@ -45,10 +45,12 @@ if python3 "$ROOT/native_build_cache.py" restore "$NATIVE_KEY" "$APP"; then
 fi
 if [ "$NATIVE_RESTORED" = 0 ]; then
     # App Intents intermediates stay outside the sources and the bundle (build inputs/evidence).
+    # #509 : protocoles passés au frontend ; le driver de l'image macos-26 (swift-driver 1.148.6)
+    # refuse l'option de driver « protocols-list », le frontend accepte -const-gather-protocols-file.
     INTENTS_WORK=$(mktemp -d "${TMPDIR:-/tmp}/reprise-intents.XXXXXX")
     trap 'rm -rf "$INTENTS_WORK"' EXIT
     python3 "$ROOT/app_intents_build.py" prepare "$INTENTS_WORK" "$@"
-    swiftc -target "$TARGET" -module-name Reprise -module-cache-path /private/tmp/reprise-swift-cache -const-gather-protocols-list "$INTENTS_WORK/protocols.json" -emit-const-values -output-file-map "$INTENTS_WORK/ofm.json" "$@" -o "$APP/Contents/MacOS/Reprise" &
+    swiftc -target "$TARGET" -module-name Reprise -module-cache-path /private/tmp/reprise-swift-cache -Xfrontend -const-gather-protocols-file -Xfrontend "$INTENTS_WORK/protocols.json" -emit-const-values -output-file-map "$INTENTS_WORK/ofm.json" "$@" -o "$APP/Contents/MacOS/Reprise" &
     PID_REPRISE=$!
     swiftc -target "$TARGET" -module-cache-path /private/tmp/reprise-swift-cache "$ROOT/swift/Embedding.swift" -o "$APP/Contents/MacOS/Embedding" &
     PID_EMBEDDING=$!
