@@ -33,6 +33,20 @@ extension App {
             if result["status"] as? String == "completed" { self.schedulerServicePlan = nil }
         }
     }
+    // Arrêt demandé depuis le menu Reprise : daemon Quick Apply + scheduler, puis l'app.
+    func shutdownStack() {
+        guard !setupBusy, !shutdownStackBusy else { return }
+        shutdownStackBusy = true
+        setupCommand(["shutdown-stack"]) { result in
+            self.shutdownStackBusy = false
+            self.shutdownStackMessage = result["message"] as? String ?? "Arrêt non confirmé."
+            if result["status"] as? String != "completed" {
+                if let diagnostic = result["diagnostic"] as? String { self.shutdownStackMessage += "\n" + diagnostic }
+            }
+            // L'app s'arrête après les composants ; sinon le message reste consultable au prochain lancement.
+            if result["status"] as? String == "completed" { NSApp.terminate(nil) }
+        }
+    }
 }
 struct SchedulerService: View {
     @ObservedObject var app: App

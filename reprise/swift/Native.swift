@@ -140,6 +140,9 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var schedulerServiceActivate = false
     @Published var schedulerServiceQueueMode = "preserve"
     @Published var schedulerServiceAcknowledged = false
+    @Published var shutdownStackBusy = false
+    @Published var shutdownStackMessage = ""
+    @Published var shutdownConfirm = false
     @Published var scheduler: [String: Any] = [:]
     @Published var quotaKnowledge: [String: Any] = [:]
     @Published var antigravityQuota: [String: Any] = [:]

@@ -510,8 +510,18 @@ struct Dashboard: View {
                     Button { app.refresh() } label: { Label("Actualiser", systemImage: "arrow.clockwise") }.disabled(app.busy).keyboardShortcut("r", modifiers: .command).accessibilityLabel("Actualiser les données")
                     Menu {
                         Button("Relancer Reprise") { app.relaunchApp() }.disabled(app.relaunchBusy)
+                        Divider()
+                        Button("Arrêter Reprise et ses démons en arrière-plan…") { app.shutdownConfirm = true }.disabled(app.shutdownStackBusy || app.setupBusy)
                         Button("Quitter Reprise") { NSApp.terminate(nil) }
                     } label: { Label("Reprise", systemImage: "power") }.help("Arrêt et relance de Reprise")
+                    .confirmationDialog("Arrêter Reprise et ses démons ?",
+                                        isPresented: $app.shutdownConfirm,
+                                        titleVisibility: .visible) {
+                        Button("Arrêter Quick Apply et le scheduler, puis quitter", role: .destructive) { app.shutdownStack() }
+                        Button("Annuler", role: .cancel) {}
+                    } message: {
+                        Text("Le daemon Quick Apply et le scheduler d'arrière-plan seront arrêtés, puis l'app se fermera. codexd n'est pas touché ; le service reste installé et pourra être relancé.")
+                    }
                 }
             }
             .sheet(isPresented: $app.searchSheet) { searchSheetView }
