@@ -1778,7 +1778,10 @@ class TestExtractReplyPromptEchoOnly246(unittest.TestCase):
         self.assertTrue(receipt['attempted'])
         transport.insert_text.assert_called_once_with('synthetic request')
         self.assertEqual(receipt['dispatch_action'], 'enter')
-        harness.terminate.assert_not_called()
+        # Issue #373 : conversation neuve par défaut = une seule relance de
+        # l'instance détenue par le holder, avant la frontière irréversible.
+        harness.terminate.assert_called_once()
+        self.assertEqual(receipt['conversation_mode'], 'new')
         self.assertIsNone(harness.result.get('reason'))
 
     def test_post_boundary_fallback_failure_never_downgrades_to_refused(self):
@@ -1824,7 +1827,8 @@ class TestExtractReplyPromptEchoOnly246(unittest.TestCase):
         receipt = {'status': 'sent', 'click_observed': True, 'attempted': True}
         fake_sock = mock.MagicMock()
         with mock.patch.object(adapter, '_holder_connect', return_value=fake_sock) as connect, \
-             mock.patch.object(adapter, '_holder_exchange', return_value=receipt) as exchange, \
+             mock.patch.object(adapter, '_holder_exchange',
+                               side_effect=[{'status': 'ready', 'conversation_modes': ['new', 'continue']}, receipt]) as exchange, \
              mock.patch.object(adapter, 'launch_cdp_process') as launch, \
              mock.patch.object(adapter.subprocess, 'Popen') as popen, \
              mock.patch.object(adapter.time, 'sleep'):
@@ -1835,14 +1839,16 @@ class TestExtractReplyPromptEchoOnly246(unittest.TestCase):
         popen.assert_not_called()
         self.assertEqual(connect.call_args.kwargs.get('timeout'), 2.0)
         self.assertEqual(exchange.call_args.args[1],
-                         {'prompt': 'synthetic request', 'request_key': 'req-holder-2'})
+                         {'prompt': 'synthetic request', 'request_key': 'req-holder-2',
+                          'conversation': 'new'})
 
     def test_send_spawns_detached_holder_when_socket_is_absent(self):
         receipt = {'status': 'sent', 'click_observed': True, 'attempted': True}
         fake_sock = mock.MagicMock()
         with mock.patch.object(adapter, '_holder_connect',
-                               side_effect=[None, None, None, fake_sock]) as connect, \
-             mock.patch.object(adapter, '_holder_exchange', return_value=receipt), \
+                               side_effect=[None, None, None, fake_sock, fake_sock]) as connect, \
+             mock.patch.object(adapter, '_holder_exchange',
+                               side_effect=[{'status': 'ready', 'conversation_modes': ['new', 'continue']}, receipt]), \
              mock.patch.object(adapter.subprocess, 'Popen') as popen, \
              mock.patch.object(adapter.time, 'sleep') as sleep:
             result = adapter.send('synthetic request', self.binary, self.root,
@@ -1857,7 +1863,8 @@ class TestExtractReplyPromptEchoOnly246(unittest.TestCase):
         self.assertTrue(popen.call_args.kwargs.get('start_new_session'))
         # 1 initial probe + 1 connect per start attempt; the sleep loop skips
         # its final iteration, hence 2 sleeps for 3 post-spawn attempts.
-        self.assertEqual(connect.call_count, 4)
+        # 3 sondes + 1 connexion 'capabilities' + 1 connexion d'envoi (#373).
+        self.assertEqual(connect.call_count, 5)
         self.assertEqual(sleep.call_count, 2)
 
     def test_second_same_request_key_is_replayed_without_redispatch(self):

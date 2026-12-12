@@ -2335,7 +2335,11 @@ class Bridge:
                                           level=args.get('level', 'standard'), paths=args.get('paths'),
                                           state=self.chatgpt_state, request_key=self.requests.active_key)
             if self.chatgpt_dispatch:
-                result = chatgpt_quick.finish_with_holder_dispatch(self.root, self.chatgpt_state, result)
+                # Issue #373 : seul reprise_followup poursuit la conversation
+                # du tour cité (thread_id = request_key de ce tour).
+                result = chatgpt_quick.finish_with_holder_dispatch(
+                    self.root, self.chatgpt_state, result,
+                    continue_of=ident if name == 'reprise_followup' else None)
             routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
             return result | {'backend': backend, 'automatic_fallback': False}
         if backend == 'metaai':
