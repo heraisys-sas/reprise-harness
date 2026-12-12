@@ -1009,10 +1009,17 @@ struct Dashboard: View {
                     Text("Mesure périmée").font(.title.weight(.semibold)).fontDesign(.rounded).foregroundStyle(.secondary)
                         .accessibilityLabel(title + " : reset dépassé, quota actuel inconnu")
                 } else if let remaining, remaining > 0 {
-                    Text("\(Int(remaining)) % restants" + (remaining < 15 ? " · bas" : "")).font(.title.weight(.semibold)).fontDesign(.rounded).monospacedDigit()
-                        .foregroundStyle(remaining < 15 ? Color.orange : Color.primary)
-                        .accessibilityLabel(title + " : " + String(Int(remaining)) + " % restants" + (remaining < 15 ? ", niveau bas" : ""))
-                    ProgressView(value: remaining, total: 100).tint(remaining < 15 ? .orange : .accentColor)
+                    // #509 : expressions découpées, le compilateur du runner macos-26 abandonnait le typage.
+                    let low: Bool = remaining < 15
+                    let percentText: String = String(Int(remaining)) + " % restants"
+                    let shown: String = low ? percentText + " · bas" : percentText
+                    let spoken: String = title + " : " + (low ? percentText + ", niveau bas" : percentText)
+                    let tone: Color = low ? Color.orange : Color.primary
+                    let bar: Color = low ? Color.orange : Color.accentColor
+                    Text(shown).font(.title.weight(.semibold)).fontDesign(.rounded).monospacedDigit()
+                        .foregroundStyle(tone)
+                        .accessibilityLabel(spoken)
+                    ProgressView(value: remaining, total: 100).tint(bar)
                 } else {
                     Text("Reprise n’a pas pu mesurer le quota restant").font(.callout).foregroundStyle(.secondary)
                 }
