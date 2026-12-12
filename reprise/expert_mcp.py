@@ -1896,7 +1896,7 @@ class Bridge:
                  'quota_remaining': None, 'auto_route': True, 'safety': backend_registry.safety('dsh'),
                  'kinds': list(MODES), 'levels': ['standard', 'deep'], 'modes': ['expertise'],
                  'writes': workspace_writes('dsh'),
-                 'context': 'DeepSeek Harness headless CLI, read-only permission preset and approval never; '
+                 'context': 'DeepSeek Harness headless CLI, workspace-write permission preset and approval never; '
                             'profile web tools stay enabled; keys stay in the DSH store (never read by Reprise).'}
                 | ({'reason': self.dsh_program_error} if self.dsh_program_error else
                    {} if self.dsh_program else {'reason': 'Lanceur dsh non configuré (--dsh-program).'}),
