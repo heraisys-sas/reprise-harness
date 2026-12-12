@@ -469,6 +469,11 @@ class OverloadTest(unittest.TestCase):
         req = urllib.request.Request('http://127.0.0.1:%d/v1/chat/completions' % srv.server_address[1],
                                      data=body, headers={'Authorization': 'Bearer t'})
         urllib.request.urlopen(req, timeout=10).read()
+        # #509 : le client peut finir de lire avant le finally du handler (course vue sur linux-tests).
+        import time as _t
+        deadline = _t.monotonic() + 2
+        while srv.pending and _t.monotonic() < deadline:
+            _t.sleep(0.01)
         self.assertEqual(srv.pending, 0)
 
 
@@ -496,7 +501,8 @@ class KeepaliveStreamTest(unittest.TestCase):
                 return [line.decode().strip() for line in resp if line.strip()]
 
     def test_empty_deltas_while_building_then_content(self):
-        lines = self.serve(0.3)
+        # #509 : 0,3 s laissait un seul keepalive sur un runner macOS chargé ; 1 s garde la marge.
+        lines = self.serve(1.0)
         datas = [json.loads(l[5:]) for l in lines if l.startswith('data: {')]
         empties = [d for d in datas if d.get('choices') and d['choices'][0]['delta'] == {'content': ''}]
         self.assertGreaterEqual(len(empties), 2)
