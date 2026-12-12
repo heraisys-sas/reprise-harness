@@ -79,9 +79,9 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var claudeQuotaState: [String: Any] = [:]
     @Published var claudeQuotaSourceObservation: [String: Any] = [:]
     @Published var claudeQuotaSourceStatus = "Aucune lecture du journal Claude effectuée."
-    @Published var integrationOutputResume = false
+    @Published var integrationOutputResume = true  // #496 : coché par défaut
     @Published var integrationOutputResumeProject = ""
-    @Published var integrationAsi1Effort = false
+    @Published var integrationAsi1Effort = false  // #496 : reste décoché, le plan échoue sans route asi-cloud/asi1
     @Published var integrationAgentRole = "standard"
     @Published var integrationAcknowledged = false
     @Published var integrationProfiles: [String] = []
@@ -89,6 +89,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var appClonesMessage = ""
     @Published var cloneActionBusy = ""
     @Published var cloneResult: [String: Any] = [:]
+    @Published var cloneInspection: [String: Any] = [:]  // #496 : dernier clone-inspect, lu par la carte Applications clonées
     @Published var cloneResultAction = ""
     @Published var cloneResultAt: Date? = nil
     @Published var clonePlanShown: [String: Any]? = nil
@@ -330,6 +331,9 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
         show()
         if usesBundledRuntime { checkState() } else { refresh(); analyzeLocal() }
         Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in self.refresh() }
+        // #496 : les jauges vivent 300 s (max_age_seconds) ; on les relit avant
+        // qu'elles ne passent « périmées », au lieu d'attendre « Lire les quotas ».
+        Timer.scheduledTimer(withTimeInterval: 240, repeats: true) { _ in if self.stateReady { self.refreshQuotas() } }
         // The generative synthesis is a slow-changing recap: run it far less
         // often than the lightweight refresh (and it is digest-cached anyway).
         Timer.scheduledTimer(withTimeInterval: 1800, repeats: true) { _ in self.analyzeLocal() }
@@ -819,6 +823,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
             self.cloneResultAction = label
             self.cloneResultAt = Date()
             if action == "plan" { self.clonePlanShown = result }
+            if action == "inspect" { self.cloneInspection = result }
         }
     }
     func cloneApply(names: [String]) {

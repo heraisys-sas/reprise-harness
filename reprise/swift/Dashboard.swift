@@ -839,7 +839,9 @@ struct Dashboard: View {
                     Button(app.quotaBusy ? "Lecture…" : "Lire les quotas") { app.refreshQuotas() }.disabled(app.quotaBusy)
                 }
                 if codexPools.isEmpty {
-                    quotaGaugeRow("Codex CLI", symbol: "terminal", percent: nil, note: "Pas de jauge fiable")
+                    quotaGaugeRow("Codex CLI", symbol: "terminal", percent: nil,
+                                  note: app.quotaKnowledge["failure"] as? String == "source_unavailable"
+                                      ? "Source indisponible · codexd ne répond pas" : "Pas de jauge fiable")
                 } else if codexFresh == "recent_read" {
                     ForEach(Array(codexPools.enumerated()), id: \.offset) { _, gauge in
                         quotaGaugeRow(gauge.1, symbol: "terminal", percent: gauge.0, note: gauge.2)
@@ -857,6 +859,10 @@ struct Dashboard: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
+        // #496 : relecture à l'affichage, puis dès que l'état de l'app est prêt.
+        .onAppear { if app.stateReady { app.refreshQuotas() } }
+        .background(LaunchScrollAnchor(name: "quota-gauges"))
+        .onChange(of: app.stateReady) { _, ready in if ready { app.refreshQuotas() } }
     }
     /// #15 : âge d’un relevé (calculé sur fetchedAtMs côté Python).
     func claudeQuotaAge(_ seconds: Double?) -> String {
