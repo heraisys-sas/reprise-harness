@@ -469,6 +469,11 @@ class OverloadTest(unittest.TestCase):
         req = urllib.request.Request('http://127.0.0.1:%d/v1/chat/completions' % srv.server_address[1],
                                      data=body, headers={'Authorization': 'Bearer t'})
         urllib.request.urlopen(req, timeout=10).read()
+        # #509 : le client peut finir de lire avant le finally du handler (course vue sur linux-tests).
+        import time as _t
+        deadline = _t.monotonic() + 2
+        while srv.pending and _t.monotonic() < deadline:
+            _t.sleep(0.01)
         self.assertEqual(srv.pending, 0)
 
 

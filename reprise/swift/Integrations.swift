@@ -1028,6 +1028,48 @@ extension App {
     }
 }
 
+// #509 : chaîne d'onChange découpée ; Xcode 26.6 (runner macos-26) n'arrivait pas à typer le body.
+private struct HarnessSelectionInvalidation: ViewModifier {
+    @ObservedObject var app: App
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: app.codexIntegrationHarness) { _, _ in app.invalidateCodexIntegrationPlan() }
+            .onChange(of: app.integrationHome) { _, _ in app.invalidateIntegrationPlan() }
+            .onChange(of: app.integrationProject) { _, _ in app.invalidateIntegrationPlan() }
+            .onChange(of: app.integrationProfile) { _, _ in app.invalidateIntegrationPlan() }
+            .onChange(of: app.integrationAsi1Effort) { _, _ in app.invalidateIntegrationPlan() }
+            .onChange(of: app.integrationOutputResumeProject) { _, _ in app.invalidateIntegrationPlan() }
+            .onChange(of: app.integrationOutputResume) { _, _ in app.invalidateIntegrationPlan() }
+            .onChange(of: app.integrationAgentRole) { _, _ in app.invalidateIntegrationPlan() }
+            .onChange(of: app.selectedProjectID) { _, projectID in app.selectProject(projectID) }
+    }
+}
+
+// #509 : chaîne d'onChange découpée ; Xcode 26.6 (runner macos-26) n'arrivait pas à typer le body.
+private struct ConnectorSelectionInvalidation: ViewModifier {
+    @ObservedObject var app: App
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: app.integrationProject) { _, _ in
+                app.invalidateClaudeIntegrationPlan()
+                app.invalidateClaudeInbox()
+            }
+            .onChange(of: app.claudeIntegrationProject) { _, _ in
+                app.invalidateClaudeIntegrationPlan()
+                app.invalidateClaudeInbox()
+            }
+            .onChange(of: app.claudeReplaceProbe) { _, _ in app.invalidateClaudeIntegrationPlan() }
+            .onChange(of: app.antigravityIntegrationScope) { _, _ in
+                app.invalidateAntigravityIntegrationPlan()
+                app.inspectAntigravityIntegration()
+            }
+            .onChange(of: app.antigravityIntegrationWorkspace) { _, _ in app.invalidateAntigravityIntegrationPlan() }
+            .onChange(of: app.antigravityIntegrationProjectRoot) { _, _ in app.invalidateAntigravityIntegrationPlan() }
+            .onChange(of: app.antigravityGhAccess) { _, _ in app.invalidateAntigravityIntegrationPlan() }
+            .onChange(of: app.antigravityAdoptExisting) { _, _ in app.invalidateAntigravityIntegrationPlan() }
+    }
+}
+
 struct Integrations: View {
     @ObservedObject var app: App
     var hasProfile: Bool { !app.integrationProfile.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -1054,32 +1096,8 @@ struct Integrations: View {
             if app.setupBusy { InlineStatus(busy: true, message: "Opération en cours…") }
         }
         .disabled(app.setupBusy || !app.stateReady)
-        .onChange(of: app.codexIntegrationHarness) { _, _ in app.invalidateCodexIntegrationPlan() }
-        .onChange(of: app.integrationHome) { _, _ in app.invalidateIntegrationPlan() }
-        .onChange(of: app.integrationProject) { _, _ in app.invalidateIntegrationPlan() }
-        .onChange(of: app.integrationProfile) { _, _ in app.invalidateIntegrationPlan() }
-        .onChange(of: app.integrationAsi1Effort) { _, _ in app.invalidateIntegrationPlan() }
-        .onChange(of: app.integrationOutputResumeProject) { _, _ in app.invalidateIntegrationPlan() }
-        .onChange(of: app.integrationOutputResume) { _, _ in app.invalidateIntegrationPlan() }
-        .onChange(of: app.integrationAgentRole) { _, _ in app.invalidateIntegrationPlan() }
-        .onChange(of: app.selectedProjectID) { _, projectID in app.selectProject(projectID) }
-        .onChange(of: app.integrationProject) { _, _ in
-            app.invalidateClaudeIntegrationPlan()
-            app.invalidateClaudeInbox()
-        }
-        .onChange(of: app.claudeIntegrationProject) { _, _ in
-            app.invalidateClaudeIntegrationPlan()
-            app.invalidateClaudeInbox()
-        }
-        .onChange(of: app.claudeReplaceProbe) { _, _ in app.invalidateClaudeIntegrationPlan() }
-        .onChange(of: app.antigravityIntegrationScope) { _, _ in
-            app.invalidateAntigravityIntegrationPlan()
-            app.inspectAntigravityIntegration()
-        }
-        .onChange(of: app.antigravityIntegrationWorkspace) { _, _ in app.invalidateAntigravityIntegrationPlan() }
-        .onChange(of: app.antigravityIntegrationProjectRoot) { _, _ in app.invalidateAntigravityIntegrationPlan() }
-        .onChange(of: app.antigravityGhAccess) { _, _ in app.invalidateAntigravityIntegrationPlan() }
-        .onChange(of: app.antigravityAdoptExisting) { _, _ in app.invalidateAntigravityIntegrationPlan() }
+        .modifier(HarnessSelectionInvalidation(app: app))
+        .modifier(ConnectorSelectionInvalidation(app: app))
     }
     // #509 : extrait du body (typage trop long pour le compilateur Xcode 26.6 du runner).
     var projectsBox: some View {
