@@ -66,7 +66,7 @@ L'opérateur délègue depuis l'app (carte Pilotage) ou la CLI avec le **même**
 - **Commandes.**
   - `reprise delegate --profile <profil Harness> --project-root <racine>` lit la requête JSON sur stdin ; le mode par défaut est `receipt`.
   - `reprise delegate-receipt … --request-key K [--view page --offset N]` relit le reçu ou la réponse.
-  - `reprise delegate-followup --profile <profil> --project-root <racine>` poursuit un fil existant (`reprise_followup`) : JSON sur stdin avec `question`, `thread_id`, `backend`, `request_key`. Le mode reste celui du fil : `mode` et `paths` sont refusés avant tout appel ; aucun nouvel essai (choix d'agent, à valider, #467).
+  - `reprise delegate-followup --profile <profil> --project-root <racine>` poursuit un fil existant (`reprise_followup`) : JSON sur stdin avec `question`, `thread_id`, `backend`, `request_key` (options : `model`, `dsh_route`, `autoclaw_route`, `return_mode`, `wait_seconds`). Le mode reste celui du fil : `mode`, `kind`, `level` et `paths` sont refusés avant tout appel ; aucun nouvel essai (choix d'agent, à valider, #467, #485).
   - `reprise delegate-profiles` liste les profils qui portent une intégration.
   - `reprise delegate-backends --profile <profil> --project-root <racine>` renvoie `reprise_backends` (lecture seule) annoté de la facturation déclarée du registre (`billing_class` : free, included, paid, unknown), de `auto_eligible` et, pour les backends à routes, de `route_billing` et `auto_route` (choix d'agent, à valider, #468).
 - **Identité.** `harness=operator`, `harness_source=cli`. Le journal `<state>/operator-delegations.jsonl` (0600) ne contient que l'empreinte de la question (décision opérateur 11/12, #441).
