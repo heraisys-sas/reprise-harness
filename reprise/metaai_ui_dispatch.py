@@ -17,8 +17,16 @@
 
 import json
 import subprocess
+import threading
 import time
 from pathlib import Path
+
+# #489 : relance de la copie quand une tâche attend et que la socket est
+# muette (ReMetaAI peut s'arrêter seul). Au plus une tentative par fenêtre,
+# dans un thread pour ne pas bloquer le watcher (ensure_app attend ~15 s).
+RELAUNCH_INTERVAL_S = 60.0
+_relaunch_lock = threading.Lock()
+_last_relaunch = 0.0
 
 PROMPT_TEMPLATE = (
     "Traite la tâche du fichier inbox/{task_id}.json du dossier partagé : lis-le "
@@ -122,7 +130,24 @@ def ensure_app(socket_path: Path, app_binary: Path, wait_s: float = 15.0) -> boo
     return False
 
 
-def dispatch_pending(bridge_root: Path, socket_path: Path, template=None) -> int:
+def relaunch_if_mute(socket_path: Path, app_binary, now=None) -> bool:
+    """#489 : lance ensure_app en tâche de fond, au plus une fois par
+    RELAUNCH_INTERVAL_S. Retourne True si une tentative a été démarrée."""
+    global _last_relaunch
+    if not app_binary:
+        return False
+    now = time.time() if now is None else now
+    with _relaunch_lock:
+        if now - _last_relaunch < RELAUNCH_INTERVAL_S:
+            return False
+        _last_relaunch = now
+    log("socket muette avec une tâche en attente — relance de la copie ReMetaAI")
+    threading.Thread(target=ensure_app, args=(Path(socket_path), Path(app_binary)),
+                     daemon=True).start()
+    return True
+
+
+def dispatch_pending(bridge_root: Path, socket_path: Path, template=None, app_binary=None) -> int:
     """Injecte toutes les inbox non marquées ; pose le marker .ui-state/<id>."""
     root = Path(bridge_root)
     inbox = root / "inbox"
@@ -150,5 +175,7 @@ def dispatch_pending(bridge_root: Path, socket_path: Path, template=None) -> int
             log(f"prompt UI injecté pour {task_id} (composer vidé: {res.get('composer_cleared')})")
         except Exception as e:
             log(f"⚠ injection UI impossible pour {task_id}: {e}")
+            if app_binary and not ping(socket_path, timeout_s=1.0):
+                relaunch_if_mute(socket_path, app_binary)
             break  # socket muette : inutile d'insister sur les suivantes ce cycle
     return count
