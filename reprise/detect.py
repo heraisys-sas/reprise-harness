@@ -555,7 +555,74 @@ def scan_cowork(home=None):
     return {'active': sum(sessions.values()), 'error': f'{failed} métadonnée(s) Cowork illisible(s).' if failed else None}
 
 
-def autoclaw_session(record, now=None):
+# AutoClaw (#483) : les refus quota du gateway OpenClaw embarqué sont rejoués dans le
+# journal de session (~/.openclaw-autoclaw/agents/*/sessions/<sid>.jsonl), champ
+# errorMessage des messages assistant en échec : « 402 status code (no body) » = crédit
+# épuisé (wallet vide, pas d'échéance fournisseur — reprise non programmable), « 403
+# <autoclaw-403-response>… » = pay-view 810002 (forte demande) ou Forbidden. Les 400
+# « no body » se produisent aussi sur les polls heartbeat, exclus du classement quota.
+AUTOCLAW_SESSION_FILE_MAX = 64 * 1024 * 1024
+AUTOCLAW_HEARTBEAT_MARKERS = ('heartbeat poll',)
+AUTOCLAW_REFUSAL_RE = re.compile(r'^(402|403)\b')
+
+
+def autoclaw_quota(session_path, now=None):
+    """(état, échéance epoch, libellé, timestamp refus) si le journal de session porte un refus 402/403 ayant suivi une vraie requête utilisateur.
+
+    Le dernier message utilisateur non heartbeat avant chaque refus détermine si le
+    refus répond à une demande réelle (heartbeat = sonde automatique, pas un quota
+    subi par l'opérateur). Échéance : aucune côté fournisseur pour un 402 crédit.
+    """
+    path = Path(session_path)
+    try:
+        if path.stat().st_size > AUTOCLAW_SESSION_FILE_MAX:
+            return None
+    except OSError:
+        return None
+    refusal = None
+    real_request_seen = False
+    try:
+        with path.open(errors='replace') as stream:
+            for line in stream:
+                if 'errorMessage' not in line and 'role' not in line:
+                    continue
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                message = event.get('message')
+                if not isinstance(message, dict):
+                    continue
+                if message.get('role') == 'user':
+                    content = message.get('content')
+                    text = content if isinstance(content, str) else json.dumps(content, default=str) if content is not None else ''
+                    if not any(marker in text for marker in AUTOCLAW_HEARTBEAT_MARKERS):
+                        real_request_seen = True
+                    continue
+                error = message.get('errorMessage')
+                if isinstance(error, str) and AUTOCLAW_REFUSAL_RE.match(error):
+                    stamp = event.get('timestamp')
+                    if isinstance(stamp, str):
+                        try:
+                            from datetime import datetime, timezone
+                            stamp = datetime.fromisoformat(stamp.replace('Z', '+00:00')).timestamp()
+                        except ValueError:
+                            stamp = None
+                    if isinstance(stamp, (int, float)):
+                        refusal = (stamp, error)
+    except OSError:
+        return None
+    if refusal is None or not real_request_seen:
+        return None
+    stamp, error = refusal
+    if error.startswith('402'):
+        return 'quota_confirmed', None, 'Crédits AutoClaw épuisés · rechargement requis', stamp
+    if 'pay-view' in error or 'high demand' in error:
+        return 'quota_candidate', None, 'AutoClaw en forte demande (pay-view) · à retenter', stamp
+    return 'quota_candidate', None, 'Refus 403 AutoClaw · à vérifier', stamp
+
+
+def autoclaw_session(record, now=None, quota=None):
     import math
     now = time.time() if now is None else now
     stamp = record.get('updatedAt', record.get('lastInteractionAt'))
@@ -573,11 +640,16 @@ def autoclaw_session(record, now=None):
         state = ('stopped', 'Arrêt volontaire ou session arrêtée')
     elif status == 'failed':
         state = ('failed', 'Exécution en échec · à vérifier')
+        if quota:
+            state = (quota[0], quota[2])
     elif status == 'running' and age >= 900:
         state = ('unfinished', 'Exécution déclarée active mais silencieuse · à vérifier')
     summary = None
     if state or active:
         summary = dict(id=record.get('sessionId', ''), title='Session AutoClaw', provider='AutoClaw', updated=updated, cwd='', state=state[0] if state else 'active', label=state[1] if state else 'Activité récente', retry_at=None)
+        if quota:
+            summary['retry_source'] = 'unknown'
+            summary['interrupted_at'] = quota[3]
         for source, target in [('totalTokens', 'tokens'), ('estimatedCostUsd', 'cost_usd')]:
             value = record.get(source)
             if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0:
@@ -600,11 +672,13 @@ def scan_autoclaw(home=None):
                 errors += 1
                 continue
             index = json.loads(path.read_text())
+            agent_dir = path.parent
             for record in index.values():
                 ident = record.get('sessionId')
                 if not isinstance(ident, str) or not ident:
                     continue
-                result = autoclaw_session(record)
+                quota = autoclaw_quota(agent_dir / f'{ident}.jsonl')
+                result = autoclaw_session(record, quota=quota)
                 if result:
                     old = entries.get(ident)
                     stamp = record.get('updatedAt', record.get('lastInteractionAt', 0))
