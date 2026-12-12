@@ -81,7 +81,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var claudeQuotaSourceStatus = "Aucune lecture du journal Claude effectuée."
     @Published var integrationOutputResume = true  // #496 : coché par défaut
     @Published var integrationOutputResumeProject = ""
-    @Published var integrationAsi1Effort = true  // #496 : coché par défaut
+    @Published var integrationAsi1Effort = false  // #496 : reste décoché, le plan échoue sans route asi-cloud/asi1
     @Published var integrationAgentRole = "standard"
     @Published var integrationAcknowledged = false
     @Published var integrationProfiles: [String] = []

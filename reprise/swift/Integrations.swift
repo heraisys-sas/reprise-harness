@@ -783,7 +783,7 @@ extension App {
             if pending == nil {
                 if let project = result["output_resume_project"] as? String { self.integrationOutputResumeProject = project }
                 if let enabled = result["output_resume"] as? Bool { self.integrationOutputResume = enabled }
-                self.integrationAsi1Effort = result["asi1_effort"] as? Bool ?? true
+                self.integrationAsi1Effort = result["asi1_effort"] as? Bool ?? false
                 if let role = result["agent_role"] as? String { self.integrationAgentRole = role }
                 if self.integrationProject.isEmpty, let project = result["project"] as? String { self.integrationProject = project }
             }
@@ -1104,7 +1104,13 @@ struct Integrations: View {
                 }.padding(6)
             }
             ClonedAppsCard(app: app)  // #496 : ReChatGPT, ReClaude, ReMetaAI regroupées
-            SettingsCard(title: "Profil Harness",
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Connecteurs").font(.title2.weight(.semibold))
+                    .background(LaunchScrollAnchor(name: "connectors"))
+                Text("Même déroulé pour chacun : Vérifier, puis Installer ou mettre à jour… (plan exact, puis votre accord), ou Retirer….")
+                    .font(.callout).foregroundStyle(.secondary)
+            }.padding(.top, 8)
+            SettingsCard(title: "Connecteur Harness",
                          status: hasProfile ? "Profil : " + app.integrationProfile : "Aucun profil",
                          ok: hasProfile) {
                 HStack {
@@ -1120,7 +1126,6 @@ struct Integrations: View {
                         }.labelsHidden().frame(maxWidth: 220)
                     }
                     Spacer()
-                    Button("Relire la configuration") { app.inspectIntegration() }
                 }
                 SettingsHint(
                     text: "Reprise lit ce dossier pour connaître votre configuration ; elle ne l’applique pas.",
@@ -1147,30 +1152,73 @@ struct Integrations: View {
                         detail: missing.isEmpty ? "Aucun outil manquant. Rechargez le profil dans Harness après application." : "Outils manquants : " + missing.joined(separator: ", "),
                         detailLabel: "Contrôle")
                 }
-            }
-            SettingsCard(title: "Clé Artificial Analysis",
-                         status: app.aaNote.contains("empreinte") ? "Enregistrée" : "Non vérifiée",
-                         ok: app.aaNote.contains("empreinte")) {
-                HStack {
-                    SecureField("Clé (masquée)", text: $app.aaKey)
-                    Button("Enregistrer") { app.saveAAKey() }.disabled(app.setupBusy || app.aaKey.trimmingCharacters(in: .whitespaces).isEmpty)
+                // #496 : barre d'actions commune à tous les connecteurs.
+                HStack(spacing: 10) {
+                    Button { app.inspectIntegration { if hasProfile { app.verifyIntegration() } } } label: { Label("Vérifier", systemImage: "checkmark.seal") }
+                    Button("Installer ou mettre à jour…") { app.previewIntegration(action: "install") }
+                        .disabled(!hasProfile || app.integrationProject.isEmpty)
+                    Button("Retirer…") { app.previewIntegration(action: "remove") }
+                        .disabled(!hasProfile || app.integrationProject.isEmpty)
+                    Spacer()
                 }
-                if !app.aaNote.isEmpty { Text(app.aaNote).font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
-                SettingsHint(
-                    text: "Écrite hors dépôt, permissions 0600, sauvegarde avant écrasement.",
-                    detail: "Emplacement : REPRISE_SUPPORT/credentials/artificial-analysis.key. La clé est vérifiée par empreinte SHA-256 et n’est jamais affichée ni journalisée.")
+                if let plan = app.integrationPlan, app.harnessPlanReady {
+                    Divider()
+                    HStack(spacing: 24) {
+                        path("Action", plan["action"] as? String ?? "")
+                        path("Profil", plan["profile"] as? String ?? "")
+                    }
+                    path("Projet du plan", plan["project"] as? String ?? "inconnu")
+                    path("Dossier de configuration", plan["home"] as? String ?? "inconnu")
+                    if app.integrationPlanRecovered {
+                        Text("Plan durable retrouvé après interruption : examinez chaque modification et autorisez de nouveau son application.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Text("Rôle : " + ((plan["agent_role"] as? String == "coordinator") ? "Coordinateur" : "Standard"))
+                    SettingsHint(
+                        text: "Les modifications ci-dessous sont exactes et réversibles.",
+                        detail: planDetail((plan["changes"] as? [[String: Any]] ?? [])), detailLabel: "Fichiers avant / après")
+                    if let project = plan["output_resume_project"] as? String { path("Projet de reprise", project) }
+                    Text("Reprise après limite de sortie : " + ((plan["output_resume"] as? Bool == true) ? "autorisée" : "désactivée"))
+                    Text("Effort ASI1 bas : " + ((plan["asi1_effort"] as? Bool == true) ? "installé" : "non installé"))
+                    Text("Délégation : " + ((plan["delegate"] as? Bool == true) ? "les outils d’action seront exposés" : "observation seule, aucun outil d’action"))
+                    if let release = plan["release"], let state = plan["state"] {
+                        SettingsHint(text: "Version et état utilisés par le connecteur.",
+                                     detail: planDetail(release) + "\n\n" + planDetail(state), detailLabel: "Détail technique")
+                    }
+                    Text("Empreinte du plan : " + (plan["fingerprint"] as? String ?? "indisponible")).font(.caption)
+                    ConfirmApply(title: ConfirmApply.changesTitle(plan), heading: "Appliquer ce plan au profil " + (plan["profile"] as? String ?? app.integrationProfile) + " ?",
+                                 detail: planDetail((plan["changes"] as? [[String: Any]] ?? [])), disabled: !app.harnessPlanReady) {
+                        app.integrationAcknowledged = true
+                        app.applyIntegration()
+                    }
+                }
+                if let result = app.integrationResult {
+                    if let backup = result["backup"] as? String { path("Sauvegarde", backup) }
+                    ForEach(result["backups"] as? [String] ?? [], id: \.self) { path("Sauvegarde", $0) }
+                }
+                if let verification = app.integrationVerification {
+                    let levels = verification["levels"] as? [String: Any] ?? [:]
+                    SettingsHint(
+                        text: "Ce qui est prouvé, et ce qui reste à confirmer.",
+                        detail: [
+                            "Configuration écrite : " + ((levels["configuration_written"] as? Bool == true) ? "vérifiée" : "non confirmée"),
+                            "Intégration chargée par Harness : inconnue",
+                            "Outils découverts par le client : inconnu",
+                            "Échange confirmé avec le client : inconnu",
+                            (verification["bridge_tools"] as? [String]).map { "Outils annoncés : " + $0.joined(separator: ", ") } ?? "",
+                            "Le test de version ne prouve pas le chargement par Harness ni un échange depuis le client. Le profil complet et ses surcharges restent à valider dans Harness."
+                        ].filter { !$0.isEmpty }.joined(separator: "\n"),
+                        detailLabel: "Bornes de preuve")
+                }
             }
-            SchedulerService(app: app)
             SettingsCard(title: "Connecteur Codex", status: "Chargement client inconnu", ok: false) {
                 SettingsHint(text: "La configuration locale peut être vérifiée ; son chargement par Codex reste inconnu.",
                              detail: "La mise à jour conserve les projets et autorisations des entrées reconnues. Elle ne recharge ni ne redémarre Codex. En cas de réponse perdue, vérifiez l’état avant toute nouvelle opération.")
                 Toggle("Mettre à jour reprise-harness", isOn: $app.codexIntegrationHarness)
                 HStack {
-                    Button("Relire l’état") { app.inspectCodexIntegration() }
-                    Button("Prévisualiser…") { app.previewCodexIntegration() }
+                    Button { app.inspectCodexIntegration { if app.codexIntegrationVerificationPlan != nil { app.verifyCodexIntegration() } } } label: { Label("Vérifier", systemImage: "checkmark.seal") }
+                    Button("Installer ou mettre à jour…") { app.previewCodexIntegration() }
                         .disabled(app.codexIntegrationEntries.isEmpty)
-                    Button("Vérifier la configuration") { app.verifyCodexIntegration() }
-                        .disabled(app.codexIntegrationVerificationPlan == nil)
                 }
                 if !app.codexIntegrationOperations.isEmpty {
                     Picker("Opération enregistrée", selection: $app.codexIntegrationOperationID) {
@@ -1218,10 +1266,9 @@ struct Integrations: View {
                     path("Workspace Claude du projet sélectionné", app.claudeIntegrationProject)
                 }
                 HStack(spacing: 10) {
-                    Button("Relire l’état") { app.inspectClaudeIntegration() }
+                    Button { app.inspectClaudeIntegration { if !app.claudeIntegrationProject.isEmpty { app.verifyClaudeIntegration() } } } label: { Label("Vérifier", systemImage: "checkmark.seal") }
                     Button("Installer ou mettre à jour…") { app.previewClaudeIntegration("install") }.disabled(app.claudeIntegrationProject.isEmpty)
                     Button("Retirer…") { app.previewClaudeIntegration("remove") }.disabled(app.claudeIntegrationProject.isEmpty)
-                    Button("Vérifier") { app.verifyClaudeIntegration() }.disabled(app.claudeIntegrationProject.isEmpty)
                 }
                 // #496 : remplace la carte « Reprise après quota Claude Desktop » (cochée par défaut).
                 Toggle("Reprendre le chat après le renouvellement du quota", isOn: Binding(
@@ -1331,68 +1378,21 @@ struct Integrations: View {
                 }
             }.disabled(app.setupBusy)
             AntigravityConnectorCard(app: app)
+            SettingsCard(title: "Clé Artificial Analysis",
+                         status: app.aaNote.contains("empreinte") ? "Enregistrée" : "Non vérifiée",
+                         ok: app.aaNote.contains("empreinte")) {
+                HStack {
+                    SecureField("Clé (masquée)", text: $app.aaKey)
+                    Button("Enregistrer") { app.saveAAKey() }.disabled(app.setupBusy || app.aaKey.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+                if !app.aaNote.isEmpty { Text(app.aaNote).font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
+                SettingsHint(
+                    text: "Écrite hors dépôt, permissions 0600, sauvegarde avant écrasement.",
+                    detail: "Emplacement : REPRISE_SUPPORT/credentials/artificial-analysis.key. La clé est vérifiée par empreinte SHA-256 et n’est jamais affichée ni journalisée.")
+            }
+            SchedulerService(app: app)
 
             if app.setupBusy { InlineStatus(busy: true, message: "Opération en cours…") }
-            SettingsCard(title: "Appliquer la configuration",
-                         status: app.integrationPlan == nil ? "Aucun plan en attente" : "Plan en attente",
-                         ok: app.integrationPlan == nil) {
-                HStack(spacing: 10) {
-                    Button("Prévisualiser l’installation…") { app.previewIntegration(action: "install") }
-                    Button("Prévisualiser le retrait…") { app.previewIntegration(action: "remove") }
-                    Spacer()
-                }.disabled(!hasProfile || app.integrationProject.isEmpty)
-                if let plan = app.integrationPlan, app.harnessPlanReady {
-                    Divider()
-                    HStack(spacing: 24) {
-                        path("Action", plan["action"] as? String ?? "")
-                        path("Profil", plan["profile"] as? String ?? "")
-                    }
-                    path("Projet du plan", plan["project"] as? String ?? "inconnu")
-                    path("Dossier de configuration", plan["home"] as? String ?? "inconnu")
-                    if app.integrationPlanRecovered {
-                        Text("Plan durable retrouvé après interruption : examinez chaque modification et autorisez de nouveau son application.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    Text("Rôle : " + ((plan["agent_role"] as? String == "coordinator") ? "Coordinateur" : "Standard"))
-                    SettingsHint(
-                        text: "Les modifications ci-dessous sont exactes et réversibles.",
-                        detail: planDetail((plan["changes"] as? [[String: Any]] ?? [])), detailLabel: "Fichiers avant / après")
-                    if let project = plan["output_resume_project"] as? String { path("Projet de reprise", project) }
-                    Text("Reprise après limite de sortie : " + ((plan["output_resume"] as? Bool == true) ? "autorisée" : "désactivée"))
-                    Text("Effort ASI1 bas : " + ((plan["asi1_effort"] as? Bool == true) ? "installé" : "non installé"))
-                    Text("Délégation : " + ((plan["delegate"] as? Bool == true) ? "les outils d’action seront exposés" : "observation seule, aucun outil d’action"))
-                    if let release = plan["release"], let state = plan["state"] {
-                        SettingsHint(text: "Version et état utilisés par le connecteur.",
-                                     detail: planDetail(release) + "\n\n" + planDetail(state), detailLabel: "Détail technique")
-                    }
-                    Text("Empreinte du plan : " + (plan["fingerprint"] as? String ?? "indisponible")).font(.caption)
-                    ConfirmApply(title: ConfirmApply.changesTitle(plan), heading: "Appliquer ce plan au profil " + (plan["profile"] as? String ?? app.integrationProfile) + " ?",
-                                 detail: planDetail((plan["changes"] as? [[String: Any]] ?? [])), disabled: !app.harnessPlanReady) {
-                        app.integrationAcknowledged = true
-                        app.applyIntegration()
-                    }
-                }
-                if let result = app.integrationResult {
-                    if let backup = result["backup"] as? String { path("Sauvegarde", backup) }
-                    ForEach(result["backups"] as? [String] ?? [], id: \.self) { path("Sauvegarde", $0) }
-                }
-                Divider()
-                Button("Vérifier la configuration") { app.verifyIntegration() }.disabled(!hasProfile)
-                if let verification = app.integrationVerification {
-                    let levels = verification["levels"] as? [String: Any] ?? [:]
-                    SettingsHint(
-                        text: "Ce qui est prouvé, et ce qui reste à confirmer.",
-                        detail: [
-                            "Configuration écrite : " + ((levels["configuration_written"] as? Bool == true) ? "vérifiée" : "non confirmée"),
-                            "Intégration chargée par Harness : inconnue",
-                            "Outils découverts par le client : inconnu",
-                            "Échange confirmé avec le client : inconnu",
-                            (verification["bridge_tools"] as? [String]).map { "Outils annoncés : " + $0.joined(separator: ", ") } ?? "",
-                            "Le test de version ne prouve pas le chargement par Harness ni un échange depuis le client. Le profil complet et ses surcharges restent à valider dans Harness."
-                        ].filter { !$0.isEmpty }.joined(separator: "\n"),
-                        detailLabel: "Bornes de preuve")
-                }
-            }
         }
         .disabled(app.setupBusy || !app.stateReady)
         .onChange(of: app.codexIntegrationHarness) { _, _ in app.invalidateCodexIntegrationPlan() }
@@ -1688,10 +1688,9 @@ private struct AntigravityConnectorCard: View {
             }
 
             HStack(spacing: 10) {
-                Button("Relire l’état") { app.inspectAntigravityIntegration() }
+                Button { app.inspectAntigravityIntegration { app.verifyAntigravityIntegration() } } label: { Label("Vérifier", systemImage: "checkmark.seal") }
                 Button("Installer ou mettre à jour…") { app.previewAntigravityIntegration("install") }
                 Button("Retirer…") { app.previewAntigravityIntegration("remove") }
-                Button("Vérifier") { app.verifyAntigravityIntegration() }
             }
         }
     }

@@ -202,6 +202,7 @@ struct ClonedAppsCard: View {
             app.previewMetaaiIntegration()
         } else {
             recreateCandidate = spec.key
+            app.clonePlanShown = nil  // un nouveau plan rouvre toujours la confirmation
             app.clonePlan()
         }
     }

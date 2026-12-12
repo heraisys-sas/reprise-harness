@@ -861,6 +861,7 @@ struct Dashboard: View {
         }
         // #496 : relecture à l'affichage, puis dès que l'état de l'app est prêt.
         .onAppear { if app.stateReady { app.refreshQuotas() } }
+        .background(LaunchScrollAnchor(name: "quota-gauges"))
         .onChange(of: app.stateReady) { _, ready in if ready { app.refreshQuotas() } }
     }
     /// #15 : âge d’un relevé (calculé sur fetchedAtMs côté Python).
