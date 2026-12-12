@@ -270,6 +270,36 @@ class Review(FakeAutoClaw):
         self.assertEqual(autoclaw_expert.project_configs(nested), [(self.root / 'zcode.json').resolve()])
         self.assertEqual(self.calls(), [])
 
+    def test_agent_profiles_refused_project_and_home(self):
+        # #493 : un profil d'agent zcode peut lancer un sous-agent en yolo.
+        for folder in (self.root / '.zcode' / 'agents', self.home / '.zcode' / 'agents'):
+            with self.subTest(folder=str(folder)):
+                folder.mkdir(parents=True)
+                result = self.review()
+                self.assertEqual(result['status'], 'engine_unavailable')
+                self.assertIn("Profils d'agents", result['reason'])
+                folder.rmdir()
+        self.assertEqual(self.calls(), [])
+
+    def test_agent_profiles_symlink_counts_as_present(self):
+        (self.root / '.zcode').mkdir()
+        (self.root / '.zcode' / 'agents').symlink_to(self.root / 'absent')
+        self.assertEqual(autoclaw_expert.agent_profiles(self.root, self.home),
+                         [self.root.resolve() / '.zcode' / 'agents'])
+
+    def test_session_and_subagent_tools_are_withdrawn(self):
+        # #493 : outils de contrôle de session (fuite entre délégations) et
+        # sous-agents, nouveaux dans le bundle 2.7.1.
+        for tool in ('ListSessions', 'ReadSession', 'WaitSessions', 'CreateSession', 'ForkSession',
+                     'SendToSession', 'InterruptSession', 'RenameSession', 'TaskStop',
+                     'DeferredToolCall', 'SuggestPluginInstall', 'Agent', 'Task'):
+            self.assertIn(tool, autoclaw_expert.DISALLOWED_TOOLS)
+
+    def test_pin_targets_271_bundle(self):
+        self.assertEqual(autoclaw_expert.PINNED_APP_VERSION, '2.7.1')
+        self.assertEqual(self.pin.temp_original,
+                         '80081453c862847d51197f20418823c8585212644f7ca5feeeefe323bb770769')
+
     def test_auth_failure_carries_operator_command(self):
         self.behave(mode='exit1', error='Not logged in: run zcode login')
         result = self.review()
