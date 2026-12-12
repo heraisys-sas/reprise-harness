@@ -54,9 +54,9 @@ class RelayCase(unittest.TestCase):
         self.sock = self.root / 'run/r.sock'
         self.receipts = self.root / 'receipts.jsonl'
 
-    def launch(self, sock=None, wait=True):
+    def launch(self, sock=None, wait=True, read_s='1'):
         env = {'HOME': str(self.root), 'PATH': f'{self.root}/bin:/usr/bin:/bin', 'FAKE_DIR': str(self.root),
-               'TMPDIR': str(self.root), 'REPRISE_RELAY_RECEIPTS': str(self.receipts), 'REPRISE_RELAY_READ_S': '1'}
+               'TMPDIR': str(self.root), 'REPRISE_RELAY_RECEIPTS': str(self.receipts), 'REPRISE_RELAY_READ_S': read_s}
         log = open(self.root / 'relay.log', 'ab')
         self.addCleanup(log.close)
         proc = subprocess.Popen(['/bin/zsh', '-f', str(RELAY), str(sock or self.sock)], env=env,
@@ -181,6 +181,10 @@ class RoundTripTests(RelayCase):
         self.assertEqual(stat.S_IMODE(os.lstat(self.receipts).st_mode), 0o600)
 
     def test_too_large_request_refused(self):
+        # #487 : 1 Mio à lire ; un délai de 1 s donne read_timeout sous charge. Relais relancé avec un délai réaliste.
+        self.proc.terminate()
+        self.proc.wait(5)
+        self.proc = self.launch(read_s='30')
         with self.assertRaises(tr.Refused) as caught:
             self.call('pcc.respond', text='x' * (1024 * 1024 + 10))
         self.assertEqual(caught.exception.response['reason'], 'too_large')

@@ -147,6 +147,8 @@ class CliTests(unittest.TestCase):
         spec = importlib.util.spec_from_loader(loader.name, loader)
         reprise_cli = importlib.util.module_from_spec(spec)
         loader.exec_module(reprise_cli)
+        # #487 : un moteur disponible est simulé ; sans lui (runner CI), install s'arrête avant le contrôle du plist.
+        self.enterContext(patch.object(reprise_cli.engines, 'capabilities', return_value=[{'available': True}]))
 
         home = self.state / 'home'
         agents_dir = home / 'Library/LaunchAgents'
