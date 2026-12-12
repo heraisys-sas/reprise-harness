@@ -9,6 +9,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import chatgpt_desktop_pipe as adapter  # noqa: E402
 
 
+CAPS = {'status': 'ready', 'conversation_modes': ['new', 'continue']}
+
+
 def _process():
     child = mock.Mock(pid=4242)
     child.poll.return_value = None
@@ -74,6 +77,42 @@ class TestHolderConversation373(unittest.TestCase):
         self.assertEqual(receipt['reason'], 'conversation_moved')
         sent.assert_not_called()
 
+    def test_recovery_relaunch_refuses_continue(self):
+        self.runtime['last_request_key'] = 'k1'
+        calls = {'n': 0}
+
+        def census(_t):
+            calls['n'] += 1
+            return {'status': 'target_missing'} if calls['n'] == 1 else {'status': 'ready', 'ready': True}
+
+        def relaunch(runtime, *_a):
+            runtime.pop('last_request_key', None)
+            return mock.MagicMock()
+
+        with mock.patch.object(adapter, 'census', side_effect=census), \
+             mock.patch.object(adapter, '_holder_relaunch', side_effect=relaunch), \
+             mock.patch.object(adapter, '_dispatch') as sent:
+            receipt = adapter._holder_dispatch(self.runtime, self.binary, self.profile,
+                                               {'prompt': 'p', 'request_key': 'k2',
+                                                'conversation': 'continue', 'continue_of': 'k1'})
+        self.assertEqual(receipt['reason'], 'conversation_moved')
+        sent.assert_not_called()
+
+    def test_relaunch_forgets_last_conversation(self):
+        runtime = {'transport': None, 'proc': None, 'last_request_key': 'k1'}
+        with mock.patch.object(adapter, 'launch_cdp_process', return_value=(mock.MagicMock(), _process())):
+            adapter._holder_relaunch(runtime, self.binary, self.profile)
+        self.assertNotIn('last_request_key', runtime)
+
+    def test_serve_connection_answers_capabilities_without_dispatch(self):
+        conn = mock.MagicMock()
+        with mock.patch.object(adapter, '_read_holder_frame', return_value={'cmd': 'capabilities'}), \
+             mock.patch.object(adapter, '_encode_holder_frame', side_effect=lambda r: b'x') as encode, \
+             mock.patch.object(adapter, '_holder_dispatch') as dispatch:
+            adapter._serve_connection(conn, self.runtime, self.binary, self.profile)
+        dispatch.assert_not_called()
+        self.assertEqual(encode.call_args.args[0]['conversation_modes'], ['new', 'continue'])
+
     def test_invalid_conversation_value_is_refused(self):
         receipt, _, sent = self.dispatch(
             {'prompt': 'p', 'request_key': 'k', 'conversation': 'reuse'})
@@ -110,13 +149,27 @@ class TestSendPayload373(unittest.TestCase):
         with mock.patch.object(adapter, '_holder_connect', return_value=sock), \
              mock.patch.object(adapter, 'resolve_binary', return_value=Path('/x')), \
              mock.patch.object(adapter, 'profile_path', return_value=Path('/tmp/p/dedicated')), \
-             mock.patch.object(adapter, '_holder_exchange', return_value={'status': 'sent'}) as exchange:
+             mock.patch.object(adapter, '_holder_exchange',
+                               side_effect=[CAPS, {'status': 'sent'}]) as exchange:
             adapter.send('hello', request_key='k2', name='dedicated', **kwargs)
+        self.assertEqual(exchange.call_args_list[0].args[1], {'cmd': 'capabilities'})
         return exchange.call_args.args[1]
 
     def test_send_defaults_to_new_conversation(self):
         self.assertEqual(self.payload_for(),
                          {'prompt': 'hello', 'request_key': 'k2', 'conversation': 'new'})
+
+    def test_outdated_holder_is_refused_before_any_prompt(self):
+        sock = mock.MagicMock()
+        with mock.patch.object(adapter, '_holder_connect', return_value=sock), \
+             mock.patch.object(adapter, 'resolve_binary', return_value=Path('/x')), \
+             mock.patch.object(adapter, 'profile_path', return_value=Path('/tmp/p/dedicated')), \
+             mock.patch.object(adapter, '_holder_exchange',
+                               return_value={'status': 'refused', 'reason': 'prompt_required'}) as exchange:
+            receipt = adapter.send('hello', request_key='k2', name='dedicated')
+        self.assertEqual(receipt['reason'], 'holder_outdated')
+        self.assertFalse(receipt.get('attempted'))
+        exchange.assert_called_once()
 
     def test_send_continue_of_requests_explicit_continuation(self):
         self.assertEqual(self.payload_for(continue_of='k1'),

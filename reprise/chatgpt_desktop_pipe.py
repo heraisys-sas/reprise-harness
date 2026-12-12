@@ -1968,6 +1968,9 @@ def _holder_relaunch(runtime, binary, profile):
     """
     old_transport = runtime.get('transport')
     old_proc = runtime.get('proc')
+    # #373 (audit ChatGPT, points 1 et 3) : toute relance ouvre une page
+    # vierge ; la conversation du dernier envoi n'existe plus pour ce holder.
+    runtime.pop('last_request_key', None)
     if old_transport is not None:
         for handle in (old_transport._reader, old_transport._writer):
             try:
@@ -2093,6 +2096,11 @@ def _holder_dispatch(runtime, binary, profile, payload):
             time.sleep(0.5)
         if not ready:
             return _send_receipt() | {'reason': 'holder_not_ready'}
+    if conversation == 'continue' and relaunched:
+        # La relance de récupération a ouvert une page vierge : poursuivre
+        # enverrait le followup hors de sa conversation (audit #492, point 1).
+        return _send_receipt() | {'reason': 'conversation_moved',
+                                  'continue_of': continue_of}
     if conversation == 'new' and not relaunched:
         # Contournement validé le 07/12 (#373), rendu contractuel : relancer
         # l'instance DÉTENUE par le holder rouvre index.html sur une
@@ -2135,6 +2143,9 @@ def _holder_dispatch(runtime, binary, profile, payload):
         return receipt
 
 
+CONVERSATION_MODES = ('new', 'continue')
+
+
 def _fresh_conversation(runtime, binary, profile):
     """Relaunch the holder-owned instance and wait for a ready blank page.
 
@@ -2145,7 +2156,6 @@ def _fresh_conversation(runtime, binary, profile):
         transport = _holder_relaunch(runtime, binary, profile)
     except (OSError, RuntimeError):
         return None
-    runtime.pop('last_request_key', None)
     for _attempt in range(60):
         if runtime['proc'].poll() is not None:
             return None
@@ -2191,6 +2201,11 @@ def _serve_connection(conn, runtime, binary, profile):
     elif isinstance(payload, dict) and payload.get('cmd') == 'diag' \
             and 'prompt' not in payload:
         receipt = _holder_diag(runtime)
+    elif isinstance(payload, dict) and payload.get('cmd') == 'capabilities' \
+            and 'prompt' not in payload:
+        # #373 : un holder antérieur ignore la clé 'conversation' ; send()
+        # exige cette déclaration avant tout envoi (audit #492, point 2).
+        receipt = {'status': 'ready', 'conversation_modes': list(CONVERSATION_MODES)}
     else:
         receipt = _holder_dispatch(runtime, binary, profile, payload)
     try:
@@ -2373,6 +2388,17 @@ def send(prompt, binary=None, profile_root=DEFAULT_PROFILE_ROOT,
         if sock is None:
             receipt['reason'] = 'holder_unavailable'
             return receipt
+    # Issue #373 (audit #492, point 2) : un holder antérieur ignorerait la clé
+    # 'conversation' et enverrait dans la conversation courante. Il répond à
+    # 'capabilities' par un refus prompt_required, sans rien envoyer.
+    caps = _holder_exchange(sock, {'cmd': 'capabilities'})
+    if not isinstance(caps, dict) or 'new' not in (caps.get('conversation_modes') or ()):
+        receipt['reason'] = 'holder_outdated'
+        return receipt
+    sock = _holder_connect(socket_path, timeout=2.0)
+    if sock is None:
+        receipt['reason'] = 'holder_unavailable'
+        return receipt
     # Issue #373 : conversation neuve par défaut ; continue_of (request_key du
     # tour précédent) demande explicitement de poursuivre sa conversation.
     payload = {'prompt': prompt, 'request_key': request_key,
