@@ -206,6 +206,8 @@ class FollowupTests(unittest.TestCase):
         import expert_mcp
         with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as state:
             bridge = expert_mcp.Bridge(root, {}, state, allowed_tools=od.ALLOWED_TOOLS)
+            # #509 : les runners CI n'ont pas d'exécutable codex ; review est simulé, le chemin suffit.
+            bridge.program = '/nonexistent/codex'
             bridge.db.execute('INSERT INTO expert_threads VALUES (?,?)', (bridge.scope, 't-1'))
             bridge.db.execute('INSERT INTO expert_thread_modes VALUES (?,?,?)', (bridge.scope, 't-1', 'expertise'))
             bridge.db.commit()
