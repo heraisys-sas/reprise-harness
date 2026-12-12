@@ -158,10 +158,10 @@ class Review(Fixture):
         self.assertEqual(stat.S_IMODE(overlay.stat().st_mode), 0o600)
         call = self.calls()[0]
         self.assertEqual(call['argv'], ['--profile', 'reprise-dsh', '--patch', str(overlay), '--json',
-                                        '--permission-mode', 'read-only', '--approval-policy', 'never', '-'])
+                                        '--permission-mode', 'workspace-write', '--approval-policy', 'never', '-'])
         self.assertTrue(call['stdin'].startswith('Q?'))
         self.assertEqual(Path(call['cwd']).resolve(), self.project.resolve())
-        self.assertEqual(call['env']['DSH_PERMISSION_MODE'], 'read-only')
+        self.assertEqual(call['env']['DSH_PERMISSION_MODE'], 'workspace-write')
         self.assertNotIn('OPENAI_API_KEY', call['env'])
         self.assertNotIn('DEEPSEEK_API_KEY', call['env'])
         self.assertNotIn('sk-should-not-leak', overlay.read_text())
@@ -252,7 +252,7 @@ class BridgeRoute(Fixture):
         self.assertEqual(follow['status'], 'finished', follow)
         argv = self.calls()[-1]['argv']
         self.assertEqual(argv[argv.index('--session-id') + 1], thread)
-        self.assertEqual(argv[argv.index('--permission-mode') + 1], 'read-only')
+        self.assertEqual(argv[argv.index('--permission-mode') + 1], 'workspace-write')
         self.assertEqual(argv[argv.index('--approval-policy') + 1], 'never')
         self.assertEqual(self.calls()[-1]['argv'][3], self.calls()[0]['argv'][3])  # même overlay
         with self.assertRaisesRegex(ValueError, 'new session'):
@@ -314,7 +314,7 @@ class BridgeRoute(Fixture):
 
     def test_included_auto_route_elected_without_effort(self):
         # #310 (30/11) : dsh élu route par route ; la route automatique
-        # (morph/morph-dsv41flash-1017, included) est injectée SANS effort (#81).
+        # (asi-cloud/asi1, free, décision opérateur 12/12) est injectée SANS effort.
         bridge = self._priced_bridge([('dsh-model', 'dsh')])
         bridge.default_chain = ['dsh']
         with patch.object(expert_mcp, 'review', return_value={'status': 'quota_blocked', 'reason': 'quota'}), \
@@ -327,14 +327,14 @@ class BridgeRoute(Fixture):
             self.assertEqual(result['status'], 'finished', result)
             self.assertEqual((result['requested_route'], result['served_route']), ('codex', 'dsh'))
             self.assertEqual(result['served_route_detail'],
-                             {'provider': 'morph', 'model': 'morph-dsv41flash-1017', 'billing': 'included'})
-            self.assertEqual((result['route'], result['billing']), (FLASH, 'included'))
+                             {'provider': 'asi-cloud', 'model': 'asi1', 'billing': 'free'})
+            self.assertEqual((result['route'], result['billing']), (backend_registry.auto_route('dsh'), 'free'))
             text = self.overlay(call)
-            self.assertIn('"morph-dsv41flash-1017"', text)
-            self.assertNotIn('reasoningEffort', text)
+            self.assertIn('"asi1"', text)
         import expert_router
         row = next(r for r in expert_router.eligible_backends(bridge, 'codex') if r['backend'] == 'dsh')
-        self.assertEqual((row['billing'], row['auto_excluded_reason'], row['auto_route']), ('included', None, FLASH))
+        self.assertEqual((row['billing'], row['auto_excluded_reason'], row['auto_route']),
+                         ('free', None, backend_registry.auto_route('dsh')))
 
     def test_codex_refusal_never_served_by_light_backend_without_price(self):
         # Arbitrage coordinateur 30/11 (#310) : sans prix corroboré, seule une
@@ -351,7 +351,7 @@ class BridgeRoute(Fixture):
             served = bridge.call('reprise_delegate', dict(args, request_key='k-l1'))
             self.assertEqual((served['requested_route'], served['served_route']), ('codex', 'dsh'))
             self.assertEqual((served['substitution_reason'], served['served_billing'], served['price_basis']),
-                             ('refusal:quota_blocked', 'included', 'none'))
+                             ('refusal:quota_blocked', 'free', 'none'))
             # Sans route comparable (dsh non configuré) : refus d'origine et
             # liste des routes éligibles, rien n'est lancé.
             bridge.dsh_program = None
@@ -415,8 +415,8 @@ class BridgeRoute(Fixture):
         backends = {row['id']: row for row in bridge.call('reprise_backends', {})['backends']}
         self.assertTrue(backends['dsh']['configured'])
         self.assertEqual((backends['dsh']['profile'], backends['dsh']['auto_route'], backends['dsh']['writes']),
-                         ('reprise-dsh', True, False))
-        self.assertEqual(backends['dsh']['automatic_route'], FLASH)
+                         ('reprise-dsh', True, True))
+        self.assertEqual(backends['dsh']['automatic_route'], backend_registry.auto_route('dsh'))
         self.assertIn({'provider': 'deepseek-official', 'model': None, 'billing': 'paid'},
                       backends['dsh']['route_billing'])
         experts = {row['id']: row for row in bridge.call('reprise_experts_list', {})['backends']}

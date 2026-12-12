@@ -140,10 +140,11 @@ BACKENDS = {
     # headless). Backend À ROUTES : la facturation se lit par route
     # (ROUTE_BILLING) ; billing='unknown' ici = aucune classe au niveau du
     # backend. Élection automatique (#310, 30/11) seulement via sa route
-    # automatique déclarée (AUTO_ROUTES) si elle est free/included ; lecture seule.
+    # automatique déclarée (AUTO_ROUTES) si elle est free/included ; mode
+    # workspace-write (décision opérateur 12/12 : profil dédié, PTC activé).
     'dsh': {
         'billing': 'unknown', 'modes': ('expertise',), 'workspace_write_default': False,
-        'write_capable': False, 'consent': False, 'memory_snapshot': False,
+        'write_capable': True, 'consent': False, 'memory_snapshot': False,
         'handler': True, 'session': 'stdio_thread', 'auto_route': True, 'async_result': False,
         'safety': 'standard', 'light': False, 'privacy': 'standard',
     },
@@ -232,7 +233,7 @@ ROUTE_BILLING = (
 # le premier modèle du provider dans le builtin 2.5.3 (déclaration Reprise,
 # contrôlée au tour par autoclaw_expert.check_route).
 AUTO_ROUTES = {
-    'dsh': {'provider': 'morph', 'model': 'morph-dsv41flash-1017'},
+    'dsh': {'provider': 'asi-cloud', 'model': 'asi1'},
     'autoclaw': {'provider': 'account:zai-individual-coding-plan', 'model': 'GLM-5.3'},
 }
 
