@@ -301,6 +301,7 @@ class MetaaiBridgeTests(RequestCalls, unittest.TestCase):
         )
         waited = self.call('wait_result', {'request_key': result['request_key'], 'wait_seconds': 5})
         self.assertEqual(waited['status'], 'finished')
+        self.assertTrue(waited['truncated'])
         self.assertEqual(waited['return_mode_effective'], 'receipt')
         self.assertEqual(waited['next_action'], 'reprise_requests')
         self.assertNotIn('result', waited)
