@@ -69,8 +69,10 @@ class AppIntentsContractTests(unittest.TestCase):
         self.assertLess(plist, compile_reprise)
         self.assertLess(compile_reprise, processing)
         self.assertLess(processing, script.index('native_contract.py" "$APP"'))
-        for flag in ('-const-gather-protocols-list', '-emit-const-values', '-output-file-map'):
+        for flag in ('-Xfrontend -const-gather-protocols-file', '-emit-const-values', '-output-file-map'):
             self.assertIn(flag, script)
+        # #509 : option propre aux drivers récents, refusée par celui du runner macos-26.
+        self.assertNotIn('-const-gather-protocols-list', script)
         self.assertNotIn('-emit-const-values-path', script)  # Silent failure without -wmo (Q4).
         body = script[plist:script.index('\nPLIST\n', plist)].split('\n', 1)[1]
         values = plistlib.loads(body.replace('$VERSION', '1').encode('utf-8'))
