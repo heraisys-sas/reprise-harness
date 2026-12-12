@@ -211,7 +211,7 @@ class Endpoint:
         raise ValueError('Delivery is not attempted')
 
 
-def dispatch_to_holder(root, state, request_key, *, profile='dedicated'):
+def dispatch_to_holder(root, state, request_key, *, profile='dedicated', continue_of=None):
     """Push one admitted prompt through the holder client; persist the receipt.
 
     At-most-once is enforced by the holder's durable receipt files keyed on
@@ -240,7 +240,9 @@ def dispatch_to_holder(root, state, request_key, *, profile='dedicated'):
             prior = None
         if isinstance(prior, dict) and prior.get('status') in ('sent', 'confirmed'):
             return dict(prior, replayed=True)
-    receipt = chatgpt_desktop_pipe.send(prompt, request_key=request_key, name=profile)
+    # Issue #373 : conversation neuve sauf continuation explicite (followup).
+    receipt = chatgpt_desktop_pipe.send(prompt, request_key=request_key, name=profile,
+                                        continue_of=continue_of)
     durable = {k: v for k, v in receipt.items() if k != 'response_text'}
     db = sqlite3.connect(state/'chatgpt.sqlite', timeout=2)
     try:
@@ -254,7 +256,7 @@ def dispatch_to_holder(root, state, request_key, *, profile='dedicated'):
     return receipt
 
 
-def finish_with_holder_dispatch(root, state, admission):
+def finish_with_holder_dispatch(root, state, admission, *, continue_of=None):
     """Merge one holder dispatch into an admission receipt (Bridge hook).
 
     A captured response becomes the delegation answer (result['response']):
@@ -267,7 +269,7 @@ def finish_with_holder_dispatch(root, state, admission):
     if not isinstance(request_key, str) or not request_key:
         return result
     try:
-        receipt = dispatch_to_holder(root, state, request_key)
+        receipt = dispatch_to_holder(root, state, request_key, continue_of=continue_of)
     except (sqlite3.Error, OSError, ValueError) as exc:
         result['dispatch_error'] = f'{type(exc).__name__}: {exc}'
         return result

@@ -447,9 +447,12 @@ class PinnedGitTests(unittest.TestCase):
 
     def test_same_content_new_inode_is_refused(self):
         dot = self.tree / '.git'
+        old_ino = dot.lstat().st_ino
         content = dot.read_text()
-        dot.unlink()
-        dot.write_text(content)
+        replacement = self.tree / '.git.reprise-new-inode'
+        replacement.write_text(content)
+        self.assertNotEqual(replacement.lstat().st_ino, old_ino)
+        os.replace(replacement, dot)
         with self.assertRaises(take_mod.WorktreeTampered):
             save_mod.pin(str(self.tree))
 

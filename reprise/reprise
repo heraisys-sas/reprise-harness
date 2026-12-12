@@ -87,7 +87,7 @@ if len(sys.argv) > 1 and sys.argv[1] in ('doc-provenance', 'doc-provenance-decid
         provenance_state = None
     sys.exit(doc_provenance.main(Path(__file__).resolve().parent, provenance_state, sys.argv[1:]))
 
-if len(sys.argv) > 1 and sys.argv[1] in ('delegate', 'delegate-receipt', 'delegate-profiles'):
+if len(sys.argv) > 1 and sys.argv[1] in ('delegate', 'delegate-followup', 'delegate-backends', 'delegate-receipt', 'delegate-profiles'):
     # #441 : voie opérateur de reprise_delegate (même Bridge, identité operator/cli).
     import operator_delegate
     sys.exit(operator_delegate.main(sys.argv[1:]))
@@ -169,6 +169,10 @@ if len(sys.argv) > 1 and sys.argv[1].startswith('scheduler-service-'):
     import scheduler_service
     sys.exit(scheduler_service.main(Path(__file__).resolve().parent, sys.argv[1:]))
 
+if len(sys.argv) > 1 and sys.argv[1] == 'shutdown-stack':
+    import scheduler_service
+    sys.exit(scheduler_service.main(Path(__file__).resolve().parent, sys.argv[1:]))
+
 if len(sys.argv) > 1 and sys.argv[1] in ('harness-integration-inspect', 'harness-integration-plan', 'harness-integration-reconcile-plan', 'harness-integration-apply', 'harness-integration-verify', 'harness-integration-release-diagnose'):
     import harness_integration
     sys.exit(harness_integration.main(Path(__file__).resolve().parent, sys.argv[1:]))
@@ -240,7 +244,7 @@ def share_files():
              'Presence.swift', 'native-install', 'restart-chain')
     build = ('package_helpers.py', 'native_contract.py', 'package_runtime.py', 'StateSetup.swift',
              'Integrations.swift', 'SchedulerService.swift', 'IronClawConnection.swift',
-             'ApplePilotUI.swift', 'ApplePilotView.swift', 'EcosystemStatus.swift', 'Intents.swift', 'ProjectsUI.swift', 'app_intents_build.py', 'native_build_cache.py',
+             'ApplePilotUI.swift', 'ApplePilotView.swift', 'EcosystemStatus.swift', 'Intents.swift', 'ProjectsUI.swift', 'PilotageChat.swift', 'ClonedApps.swift', 'app_intents_build.py', 'native_build_cache.py',
              'Composer/ComposerCore.swift', 'Composer/ComposerModel.swift', 'Composer/ComposerPanel.swift',
              'Composer/ComposerView.swift', 'Composer/DictationEngine.swift', 'Composer/RequestStructurer.swift',
              'release_build.py', 'relaunch',
