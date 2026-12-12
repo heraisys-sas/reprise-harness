@@ -25,7 +25,7 @@ else
 fi
 mkdir -p "$APP/Contents/MacOS"
 # Swift sources of the Reprise executable (one module); add a lot's files here.
-SWIFT_SOURCES="Native.swift Dashboard.swift EcosystemStatus.swift StateSetup.swift Integrations.swift SchedulerService.swift IronClawConnection.swift ApplePilotUI.swift ApplePilotView.swift Intents.swift ProjectsUI.swift Composer/ComposerCore.swift Composer/ComposerModel.swift Composer/ComposerPanel.swift Composer/ComposerView.swift Composer/DictationEngine.swift Composer/RequestStructurer.swift"
+SWIFT_SOURCES="Native.swift Dashboard.swift EcosystemStatus.swift StateSetup.swift Integrations.swift SchedulerService.swift IronClawConnection.swift ApplePilotUI.swift ApplePilotView.swift Intents.swift ProjectsUI.swift PilotageChat.swift Composer/ComposerCore.swift Composer/ComposerModel.swift Composer/ComposerPanel.swift Composer/ComposerView.swift Composer/DictationEngine.swift Composer/RequestStructurer.swift"
 set --
 for name in $SWIFT_SOURCES; do set -- "$@" "$ROOT/swift/$name"; done
 # Info.plist precedes App Intents processing: NL training needs CFBundleDevelopmentRegion.

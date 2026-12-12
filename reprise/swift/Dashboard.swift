@@ -250,7 +250,7 @@ struct Dashboard: View {
     // #420 (décision opérateur 11/12, #411) : trois fonctions principales — Hypervision des
     // harness, Routage des requêtes, Pilotage des projets et des dépôts — puis les réglages du Mac.
     let allSections = [("overview", "Vue d’ensemble", "square.grid.2x2"), ("sessions", "Sessions", "tray"), ("stops", "Arrêts (quota, saturation)", "pause.circle"),
-                       ("apple-pilot", "Aiguillage et chat", "bubble.left.and.text.bubble.right"), ("personas", "Personas", "person.2"),
+                       ("pilotage", "Pilotage", "bubble.left.and.text.bubble.right"), ("apple-pilot", "Pilote Apple (expérimental)", "apple.intelligence"), ("personas", "Personas", "person.2"),
                        ("projects", "Projets", "folder"), ("templates", "Gabarits", "list.number"),
                        ("integrations", "Intégrations", "puzzlepiece.extension")]
     // #336 : le Pilote Apple n’apparaît que si l’interrupteur « Expérimental » est activé.
@@ -330,7 +330,7 @@ struct Dashboard: View {
                         ForEach(sections.filter { ["overview", "sessions", "stops"].contains($0.0) }, id: \.0) { sidebarEntry($0) }
                     }
                     Section("Routage des requêtes") {
-                        ForEach(sections.filter { ["apple-pilot", "personas"].contains($0.0) }, id: \.0) { sidebarEntry($0) }
+                        ForEach(sections.filter { ["pilotage", "apple-pilot", "personas"].contains($0.0) }, id: \.0) { sidebarEntry($0) }
                     }
                     Section("Pilotage des projets et des dépôts") {
                         ForEach(sections.filter { ["projects", "templates"].contains($0.0) }, id: \.0) { sidebarEntry($0) }
@@ -342,6 +342,11 @@ struct Dashboard: View {
                 Label("Privé, sur ce Mac", systemImage: "lock").font(.caption).foregroundStyle(.secondary).padding(20)
             }.navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 260)
         } detail: {
+          Group {
+           // #469 : le chat gère son propre défilement ; la saisie reste en bas.
+           if app.page == "pilotage" {
+            PilotageChatPage()
+           } else {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     VStack(alignment: .leading, spacing: 6) { Text(title).font(.largeTitle.weight(.bold)); Text(subtitle).foregroundStyle(.secondary) }
@@ -495,7 +500,9 @@ struct Dashboard: View {
                     default: overview
                     }
                 }.padding(Layout.pagePadding).frame(maxWidth: 1100, alignment: .leading)
-            }.background(Color(nsColor: .windowBackgroundColor)).navigationTitle(title)
+            }
+           }
+          }.background(Color(nsColor: .windowBackgroundColor)).navigationTitle(title)
             .toolbar {
                 ToolbarItemGroup {
                     if app.busy { ProgressView().controlSize(.small) }
@@ -516,6 +523,7 @@ struct Dashboard: View {
     var subtitle: String {
         switch app.page {
         case "sessions": return "Interruptions, arrêts et historique."
+        case "pilotage": return "Posez votre demande : Reprise l’envoie au bon rôle et affiche la réponse ici."
         case "apple-pilot": return "Assistant local expérimental, sur un contexte choisi."
         case "stops": return "Sessions arrêtées par un quota épuisé ou un serveur saturé, et quand elles pourront reprendre."
         case "personas": return "Qui tient chaque rôle, avec quels modèles, et comment la route est choisie."
