@@ -452,6 +452,22 @@ class BridgeRouteProgramsTests(unittest.TestCase):
                 self.assertEqual(integration.installed_route_programs(),
                                  (str(dsh), '/Applications/AutoClaw2.app'))
 
+    def test_desired_entry_passes_antigravity_app_only_when_given(self):
+        # #511 : route antigravity-app exposée au pont quand l'app est installée.
+        without = integration.desired_entry(Path('/r'), Path('/Users/x'), Path('/p'))['args']
+        self.assertNotIn('--antigravity-app', without)
+        args = integration.desired_entry(Path('/r'), Path('/Users/x'), Path('/p'),
+                                         antigravity_app='/Applications/Antigravity.app')['args']
+        self.assertEqual(args[args.index('--antigravity-app') + 1], '/Applications/Antigravity.app')
+        self.assertNotIn('--agy-program', args)  # antigravity-cli non privé : jamais implicite
+
+    def test_installed_antigravity_app_detects_bundle(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(integration, 'ANTIGRAVITY_APP', Path(directory)):
+                self.assertEqual(integration.installed_antigravity_app(), directory)
+            with patch.object(integration, 'ANTIGRAVITY_APP', Path(directory) / 'absent.app'):
+                self.assertIsNone(integration.installed_antigravity_app())
+
     def test_installed_route_programs_ignores_missing(self):
         with tempfile.TemporaryDirectory() as directory, \
              patch.object(integration.harness_integration, 'DSH_PROGRAM', Path(directory) / 'absent'), \
