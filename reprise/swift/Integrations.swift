@@ -783,7 +783,7 @@ extension App {
             if pending == nil {
                 if let project = result["output_resume_project"] as? String { self.integrationOutputResumeProject = project }
                 if let enabled = result["output_resume"] as? Bool { self.integrationOutputResume = enabled }
-                self.integrationAsi1Effort = result["asi1_effort"] as? Bool ?? false
+                self.integrationAsi1Effort = result["asi1_effort"] as? Bool ?? true
                 if let role = result["agent_role"] as? String { self.integrationAgentRole = role }
                 if self.integrationProject.isEmpty, let project = result["project"] as? String { self.integrationProject = project }
             }
@@ -1030,15 +1030,6 @@ extension App {
 
 struct Integrations: View {
     @ObservedObject var app: App
-    @State private var cloneApplyCandidate = ""
-    @State private var cloneApplyOffered = false
-    var cloneCommandsReady: Bool { app.stateReady && !app.setupBusy && app.runtimeError == nil }
-    var cloneApplyReady: Bool { cloneCommandsReady && app.clonePlanShown != nil && app.cloneActionBusy.isEmpty }
-    func requestCloneApply(_ clone: [String: Any]) {
-        guard let name = clone["name"] as? String, !name.isEmpty else { return }
-        cloneApplyCandidate = name
-        cloneApplyOffered = true
-    }
     var hasProfile: Bool { !app.integrationProfile.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     func path(_ label: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 3) { Text(label).font(.caption).foregroundStyle(.secondary); Text(value.isEmpty ? "Non choisi" : value).textSelection(.enabled) }
@@ -1112,53 +1103,7 @@ struct Integrations: View {
                         .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                 }.padding(6)
             }
-            GroupBox("Clones d’app") {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Button("Actualiser") { app.loadAppClones() }
-                        Button("Inspecter") { app.cloneInspect() }
-                        Button("Plan") { app.clonePlan() }
-                        Button("Vérifier") { app.cloneVerify() }
-                    }.disabled(!cloneCommandsReady || !app.cloneActionBusy.isEmpty)
-                    if !app.cloneActionBusy.isEmpty {
-                        Text("Action clone en cours : \(app.cloneActionBusy)…").font(.caption).foregroundStyle(.secondary)
-                    }
-                    Text(app.appClonesMessage).font(.caption).foregroundStyle(.secondary)
-                    if !app.cloneMessage.isEmpty {
-                        Text(app.cloneMessage).font(.caption).foregroundStyle(.orange)
-                    }
-                    if let plan = app.clonePlanShown {
-                        Text("Plan courant — à relire avant toute application :").font(.caption).foregroundStyle(.secondary)
-                        Text(planDetail(plan)).font(.caption).textSelection(.enabled)
-                    }
-                    if app.appClones.isEmpty {
-                        Text("Aucun manifeste de clone lu (app-clones.json). La CLI gérée : app_clones.py inspect/plan/apply/verify.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    } else {
-                        ForEach(app.appClones.indices, id: \.self) { index in
-                            CloneRow(clone: app.appClones[index],
-                                     applyReady: cloneApplyReady,
-                                     applyPending: app.cloneActionBusy == "apply",
-                                     onApply: { requestCloneApply(app.appClones[index]) })
-                        }
-                        Text("Le clone ne se met pas à jour. L’original reste intact.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    if let at = app.cloneResultAt {
-                        Text("Dernier résultat \(app.cloneResultAction) (\(IntegrationDateTime.string(from: at))) :")
-                            .font(.caption).foregroundStyle(.secondary)
-                        Text(planDetail(app.cloneResult)).font(.caption).textSelection(.enabled)
-                    }
-                }.padding(6)
-                .confirmationDialog("Appliquer le plan à \(cloneApplyCandidate) ?", isPresented: $cloneApplyOffered, titleVisibility: .visible) {
-                    Button("Appliquer \(cloneApplyCandidate)", role: .destructive) {
-                        app.cloneApply(names: [cloneApplyCandidate])
-                    }
-                    Button("Annuler", role: .cancel) {}
-                } message: {
-                    Text("Le clone est recréé depuis l’original. Il ne se met pas à jour. L’original reste intact. Un clone ouvert bloque l’opération.")
-                }
-            }.onAppear { app.loadAppClones() }
+            ClonedAppsCard(app: app)  // #496 : ReChatGPT, ReClaude, ReMetaAI regroupées
             SettingsCard(title: "Profil Harness",
                          status: hasProfile ? "Profil : " + app.integrationProfile : "Aucun profil",
                          ok: hasProfile) {
@@ -1180,44 +1125,12 @@ struct Integrations: View {
                 SettingsHint(
                     text: "Reprise lit ce dossier pour connaître votre configuration ; elle ne l’applique pas.",
                     detail: "L’inspection n’écrit rien et ne lance aucune inférence. Elle relève les profils présents, les outils déjà exposés et le dernier plan éventuellement en attente.")
-            }
-            SettingsCard(title: "Délégation vers un expert externe",
-                         status: "Outils d’action exposés",
-                         ok: true) {
-                SettingsHint(
-                    text: "Outils donnés à Harness : 3 actions, 5 lectures, 2 contrôles.",
-                    detail: "Lectures : reprise_backends, reprise_requests, reprise_quotas, approval_list, wait_result.\nActions : reprise_delegate (confier une tâche), reprise_followup (poursuivre la session), reprise_reconcile (récupérer un résultat tardif).\nContrôles : reprise_verify (tests déclarés du projet), reprise_handoff_checkpoint (checkpoint de passage).\nL’installation copie aussi la compétence reprise-delegation. Rechargez le profil dans Harness après application.",
-                    detailLabel: "Liste")
-                if let verification = app.integrationVerification,
-                   verification["status"] as? String == "verified" {
-                    let capability = (verification["bridge_capabilities"] as? [String: Any])?["delegation"] as? [String: Any] ?? [:]
-                    let needsUpdate = verification["update_required"] as? Bool == true
-                    let modeRaw = capability["mode"] as? String ?? "inconnu"
-                    let modeLabel = modeRaw == "delegate" ? "délégation exposée" : (modeRaw == "observe_only" ? "observation seule" : modeRaw)
-                    SettingsHint(
-                        text: needsUpdate ? "Mise à jour des connecteurs nécessaire" : "Pont de délégation configuré et sondé",
-                        detail: "Mode installé : " + modeLabel
-                            + " · Outils manquants : " + ((verification["missing_delegation_tools"] as? [String] ?? []).joined(separator: ", "))
-                            + ". Le chargement par Harness reste non observé ; rechargez le profil après application.",
-                        detailLabel: "Contrôle de délégation")
-                }
-                SettingsHint(
-                    text: "Les outils de délégation peuvent consommer du quota ; l’exposition n’exécute aucune inférence.",
-                    detail: "C’est le client qui décide d’appeler. Configurer un outil ne vaut pas autorisation de l’utiliser.")
-                SettingsHint(
-                    text: "Le mode implémentation Codex peut écrire dans le projet sélectionné ; le mode expertise reste en lecture seule.",
-                    detail: "En implémentation, reprise_delegate peut modifier et vérifier des fichiers dans le projet affiché, réseau coupé. Les approbations natives restent requises ; rien n’autorise implicitement un push, une fusion ou un déploiement.")
-                Toggle("Reprendre après une limite de tokens de sortie", isOn: $app.integrationOutputResume)
+                // #496 : réglages de l'ex-carte « Délégation vers un expert externe », cochés par défaut.
+                Toggle("Reprendre après une limite de tokens de sortie (2 fois au plus)", isOn: $app.integrationOutputResume)
                 if app.integrationOutputResume {
                     TextField("Projet de reprise (vide : projet du connecteur)", text: $app.integrationOutputResumeProject)
                 }
-                SettingsHint(
-                    text: "Deux reprises consécutives au maximum.",
-                    detail: "Une reprise poursuit le même chat après une limite de tokens de sortie confirmée. La pause automatique de Reprise reste prioritaire et s’applique d’abord.")
                 Toggle("Forcer un effort de raisonnement bas pour asi1", isOn: $app.integrationAsi1Effort)
-                SettingsHint(
-                    text: "Raisonnement bas pour asi1. Rechargez le profil.",
-                    detail: "Profil asi1-orchestrator uniquement. Déclare asi1 comme modèle raisonneur, ajoute les champs de compatibilité et insère le greffon dans le preset asi1-orchestrator pour forcer reasoning_effort=low. La route asi-cloud/asi1 et le preset doivent déjà exister. Le modèle par défaut n’est pas modifié ; rechargez le profil Harness pour charger une nouvelle version du greffon.")
                 HStack(spacing: 10) {
                     Text("Rôle de l’agent").font(.callout)
                     Picker("Rôle de l’agent", selection: $app.integrationAgentRole) {
@@ -1226,9 +1139,14 @@ struct Integrations: View {
                     }.labelsHidden().frame(maxWidth: 200)
                     Spacer()
                 }
-                SettingsHint(
-                    text: "Le rôle est un label que vous attribuez ; il ne change pas le modèle.",
-                    detail: "Coordinateur désigne l’agent qui répartit le travail. Ce rôle est indépendant du modèle utilisé et n’accorde aucun droit de délégation supplémentaire.")
+                if let verification = app.integrationVerification,
+                   verification["status"] as? String == "verified" {
+                    let missing = verification["missing_delegation_tools"] as? [String] ?? []
+                    SettingsHint(
+                        text: verification["update_required"] as? Bool == true ? "Outils de délégation : mise à jour nécessaire" : "Outils de délégation exposés",
+                        detail: missing.isEmpty ? "Aucun outil manquant. Rechargez le profil dans Harness après application." : "Outils manquants : " + missing.joined(separator: ", "),
+                        detailLabel: "Contrôle")
+                }
             }
             SettingsCard(title: "Clé Artificial Analysis",
                          status: app.aaNote.contains("empreinte") ? "Enregistrée" : "Non vérifiée",
@@ -1290,32 +1208,6 @@ struct Integrations: View {
                                  detail: planDetail(app.codexIntegrationResult), detailLabel: "Réponse complète")
                 }
             }
-            SettingsCard(title: "Copie ReMetaAI",
-                         status: app.metaaiIntegrationResult["status_label"] as? String ?? "État inconnu",
-                         ok: app.metaaiIntegrationResult["ok"] as? Bool == true) {
-                SettingsHint(text: "Redéploie la copie patchée après une mise à jour de Meta AI.app.",
-                             detail: "L'opération resynchronise la copie depuis /Applications/Meta AI.app, réapplique le binaire Sparkle, le shim Security et la re-signature. Meta AI doit être quittée pendant l'application ; la copie n'est jamais lancée par Reprise et le lanceur metaaid reprend ensuite le relais.",
-                             detailLabel: "Ce que fait l'opération")
-                HStack(spacing: 10) {
-                    Button("Relire l'état") { app.inspectMetaaiIntegration() }
-                    Button("Préparer le redéploiement…") { app.previewMetaaiIntegration() }
-                    Button("Vérifier") { app.verifyMetaaiIntegration() }
-                        .disabled(app.metaaiIntegrationVerificationPlan == nil)
-                }
-                if let plan = app.metaaiIntegrationPlan {
-                    SettingsHint(text: plan["feasible"] as? Bool == true ? "Un plan de redéploiement est prêt ; il attend votre accord." : "Plan bloqué — lisez le message avant de replanifier.",
-                                 detail: planDetail(plan), detailLabel: "Plan exact")
-                    ConfirmApply(title: ConfirmApply.changesTitle(plan), heading: "Redéployer la copie ReMetaAI ?",
-                                 detail: planDetail(plan), note: "Quittez Meta AI avant d’appliquer.") {
-                        app.metaaiIntegrationAcknowledged = true
-                        app.applyMetaaiIntegration()
-                    }
-                }
-                if !app.metaaiIntegrationResult.isEmpty {
-                    SettingsHint(text: app.metaaiIntegrationResult["message"] as? String ?? "Résultat local.",
-                                 detail: planDetail(app.metaaiIntegrationResult), detailLabel: "Réponse complète")
-                }
-            }
             SettingsCard(title: "Connecteur Claude Desktop",
                          status: app.claudeIntegrationResult["status"] as? String == "verified" ? "Release vérifiée" :
                              app.claudeIntegrationResult["status"] as? String == "completed" ?
@@ -1331,6 +1223,11 @@ struct Integrations: View {
                     Button("Retirer…") { app.previewClaudeIntegration("remove") }.disabled(app.claudeIntegrationProject.isEmpty)
                     Button("Vérifier") { app.verifyClaudeIntegration() }.disabled(app.claudeIntegrationProject.isEmpty)
                 }
+                // #496 : remplace la carte « Reprise après quota Claude Desktop » (cochée par défaut).
+                Toggle("Reprendre le chat après le renouvellement du quota", isOn: Binding(
+                    get: { app.claudeQuotaState["enabled"] as? Bool ?? true },
+                    set: { app.configureClaudeQuota($0) }))
+                    .onAppear { app.refreshClaudeQuota() }
                 SettingsHint(
                     text: "Les autorisations se donnent dans Claude, pas ici.",
                     detail: "Un seul connecteur suffit : il reçoit les tâches, rend les résultats et demande une expertise aux autres harness configurés. L’exécution Python est incluse ; aucun Python système n’est requis. Dans Claude, autorisez les outils du connecteur reprise-harness. Reprise ne peut pas accorder ces autorisations à votre place et n’arrête pas Claude : la nouvelle configuration y est chargée après un rechargement. Une vérification de version ne prouve pas le chargement dans Claude ; le déclenchement Quick Apply reste une capacité distincte.",
@@ -1434,39 +1331,7 @@ struct Integrations: View {
                 }
             }.disabled(app.setupBusy)
             AntigravityConnectorCard(app: app)
-            SettingsCard(title: "Reprise après quota Claude Desktop",
-                         status: app.claudeQuotaState["enabled"] as? Bool == true ? "Active" : "En pause",
-                         ok: true) {
-                Toggle("Poursuivre le chat après le renouvellement gratuit", isOn: Binding(
-                    get: { app.claudeQuotaState["enabled"] as? Bool ?? true },
-                    set: { app.configureClaudeQuota($0) }))
-                Picker("Canal de reprise", selection: Binding(
-                    get: { app.claudeQuotaState["transport"] as? String ?? "quick-apply" },
-                    set: { app.configureClaudeQuota(app.claudeQuotaState["enabled"] as? Bool ?? true, transport: $0) })) {
-                    Text("Quick Apply (claude-desktopd)").tag("quick-apply")
-                }
-                SettingsHint(
-                    text: "La pause globale reste prioritaire.",
-                    detail: "Quick Apply passe par le même service que les autres harness et exige une capacité d’émission vérifiée. Reprise examine le dernier message du chat affiché et son bouton Continuer, sans saisir de texte à votre place.")
-                if let events = app.claudeQuotaState["events"] as? [[String: Any]], let latest = events.first,
-                   let due = latest["due"] as? Double {
-                    HStack(spacing: 16) {
-                        if due > Date().timeIntervalSince1970 {
-                            Text("Prochaine tentative : " + IntegrationDateTime.string(from: Date(timeIntervalSince1970: due)))
-                        } else {
-                            Text("Dernière échéance (passée) : " + IntegrationDateTime.string(from: Date(timeIntervalSince1970: due))).foregroundStyle(.secondary)
-                        }
-                        Text("État : " + (latest["status"] as? String ?? "inconnu")).foregroundStyle(.secondary)
-                    }.font(.caption)
-                }
-                if let observation = app.claudeQuotaState["observation"] as? [String: Any], let state = observation["status"] as? String {
-                    Text("Observation de reprise : " + state).font(.caption).foregroundStyle(.secondary)
-                }
-                ClaudeQuotaRendererObservation(
-                    observation: app.claudeQuotaSourceObservation,
-                    fallbackStatus: app.claudeQuotaSourceStatus)
-                Button("Actualiser le suivi et lire le journal") { app.refreshClaudeQuota() }
-            }.disabled(app.setupBusy).onAppear { app.refreshProjects { app.refreshClaudeQuota() } }
+
             if app.setupBusy { InlineStatus(busy: true, message: "Opération en cours…") }
             SettingsCard(title: "Appliquer la configuration",
                          status: app.integrationPlan == nil ? "Aucun plan en attente" : "Plan en attente",
@@ -1556,59 +1421,6 @@ struct Integrations: View {
         .onChange(of: app.antigravityIntegrationProjectRoot) { _, _ in app.invalidateAntigravityIntegrationPlan() }
         .onChange(of: app.antigravityGhAccess) { _, _ in app.invalidateAntigravityIntegrationPlan() }
         .onChange(of: app.antigravityAdoptExisting) { _, _ in app.invalidateAntigravityIntegrationPlan() }
-    }
-}
-
-private struct CloneRow: View {
-    let clone: [String: Any]
-    let applyReady: Bool
-    let applyPending: Bool
-    let onApply: () -> Void
-    private let name: String
-    private let bundleID: String
-    private let frozenVersion: String
-    private let upstreamVersion: String
-    private let issues: [String]
-
-    init(clone: [String: Any], applyReady: Bool, applyPending: Bool, onApply: @escaping () -> Void) {
-        self.clone = clone
-        self.applyReady = applyReady
-        self.applyPending = applyPending
-        self.onApply = onApply
-        self.name = clone["name"] as? String ?? ""
-        self.bundleID = clone["bundle_id"] as? String ?? ""
-        self.frozenVersion = clone["frozen_version"] as? String ?? ""
-        self.upstreamVersion = clone["upstream_version"] as? String ?? ""
-        self.issues = clone["issues"] as? [String] ?? []
-    }
-
-    func path(_ label: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(label).font(.caption).foregroundStyle(.secondary)
-            Text(value.isEmpty ? "Non choisi" : value).textSelection(.enabled)
-        }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(name).font(.headline)
-            path("Identité", bundleID)
-            path("Version gelée", frozenVersion)
-            path("Version upstream", upstreamVersion)
-            let summary = issues.isEmpty ? "Conforme au contrat." : "À traiter : " + issues.joined(separator: ", ")
-            Text(summary)
-                .font(.caption)
-                .foregroundStyle(issues.isEmpty ? Color.secondary : Color.orange)
-            HStack(spacing: 8) {
-                Button("Appliquer…") { onApply() }
-                    .disabled(!applyReady)
-                if applyPending {
-                    Text("Application en cours…").font(.caption).foregroundStyle(.secondary)
-                } else if !applyReady {
-                    Text("Lancez d’abord Plan, puis appliquez.").font(.caption).foregroundStyle(.secondary)
-                }
-            }
-        }
     }
 }
 
