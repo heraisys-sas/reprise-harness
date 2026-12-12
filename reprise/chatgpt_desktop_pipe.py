@@ -1261,9 +1261,31 @@ def _dispatch_enter(transport):
     return True
 
 
+COMPOSER_SETTLE_S = 5.0
+COMPOSER_SETTLE_POLL_S = 0.5
+
+
+def _settled_composer_status(transport, timeout_s=None, poll_s=None):
+    """#499 : lecture seule de composerStatus, relue tant que le DOM n'est pas
+    stable (selectors_stale juste après un chargement ou une relance).
+
+    Rien n'est écrit ni envoyé ici ; les autres états (draft_conflict,
+    target_changed) sont rendus tout de suite, sans attente.
+    """
+    timeout_s = COMPOSER_SETTLE_S if timeout_s is None else timeout_s
+    poll_s = COMPOSER_SETTLE_POLL_S if poll_s is None else poll_s
+    deadline = time.monotonic() + timeout_s
+    while True:
+        status = _evaluate_send(transport, 'composerStatus', None)
+        stale = not isinstance(status, dict) or status.get('status') == 'selectors_stale'
+        if not stale or time.monotonic() >= deadline:
+            return status
+        time.sleep(poll_s)
+
+
 def _dispatch(transport, prompt, profile, request_key, receipt):
     apply_window_title(transport)
-    before = _evaluate_send(transport, 'composerStatus', None)
+    before = _settled_composer_status(transport)
     if not isinstance(before, dict) or before.get('status') != 'ready':
         receipt['reason'] = before.get('status', 'selectors_stale') if isinstance(before, dict) else 'selectors_stale'
         if isinstance(before, dict):
