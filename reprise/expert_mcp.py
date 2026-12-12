@@ -224,9 +224,9 @@ AUTOCLAW_ROUTE_SCHEMA = {'type': 'object', 'additionalProperties': False, 'requi
 # de routage, PAS un catalogue de modèles ; aucune substitution silencieuse
 # hors catalogue.
 CODEX_ROUTE_PREFERENCES = {
-    'deep': ('gpt-6-astra', 'gpt-5.6-terra', 'gpt-6.1-sol'),
-    'batch': ('gpt-6-luna', 'gpt-5.6-terra', 'gpt-6.1-sol'),
-    'default': ('gpt-6.1-sol', 'gpt-6-luna', 'gpt-5.6-terra'),
+    'deep': ('gpt-6-astra', 'gpt-5.6-terra', 'gpt-6.1-sol', 'gpt-6-luna', 'gpt-5.6-luna'),
+    'batch': ('gpt-6-luna', 'gpt-5.6-luna', 'gpt-5.6-terra', 'gpt-6.1-sol'),
+    'default': ('gpt-6.1-sol', 'gpt-6-luna', 'gpt-5.6-luna', 'gpt-5.6-terra'),
 }
 CODEX_CATALOG_TTL = 30.0
 CODEX_CATALOG_VERSION = 1
@@ -991,8 +991,17 @@ class Bridge:
             catalog = self._codex_catalog(force=True)
             known = {item['model'] for item in catalog['models']}
             if model not in known:
-                raise ValueError(f'Unknown or unsupported model for backend codex: {model!r} not in live catalog'
-                                 + (f' ({catalog["error"]})' if catalog['error'] else ''))
+                if catalog['source'] == 'unavailable':
+                    detail = f"codexd unreachable, {model!r} not in live catalog ({catalog.get('error') or 'model/list failed'})"
+                elif catalog['source'] == 'last_known':
+                    updated = catalog.get('updated_at') or 'unknown'
+                    err = f"; codexd unreachable: {catalog['error']}" if catalog.get('error') else ''
+                    detail = f"{model!r} not in stale last_known catalog (updated_at={updated}{err})"
+                else:
+                    err = f" ({catalog['error']})" if catalog.get('error') else ''
+                    detail = f"{model!r} not in live catalog{err}"
+                raise ValueError(f'Unknown or unsupported model for backend codex: {detail}')
+        return catalog
 
     def _codex_route(self, catalog, preference):
         """Résolution ordonnée d'une route codex contre le catalogue (#242, #253).
@@ -1003,11 +1012,16 @@ class Bridge:
         aucun candidat présent → ValueError, jamais de substitution silencieuse.
         """
         if catalog['source'] not in ('live', 'last_known'):
-            raise ValueError(f'Codex model catalog unavailable: {catalog["error"] or "model/list failed"}')
+            raise ValueError(f'Codex model catalog unavailable (codexd unreachable): {catalog.get("error") or "model/list failed"}')
         available = {item['model']: item for item in catalog['models']}
         for candidate in CODEX_ROUTE_PREFERENCES[preference]:
             if candidate in available:
                 return self._codex_route_effort(available[candidate], preference)
+        if catalog['source'] == 'last_known':
+            updated = catalog.get('updated_at') or 'unknown'
+            err = f", codexd unreachable: {catalog['error']}" if catalog.get('error') else ''
+            raise ValueError(f'No preferred Codex model in stale last_known catalog (updated_at={updated}{err}): '
+                             + ', '.join(CODEX_ROUTE_PREFERENCES[preference]))
         raise ValueError('No preferred Codex model in live catalog: '
                          + ', '.join(CODEX_ROUTE_PREFERENCES[preference]))
 
@@ -1988,11 +2002,12 @@ class Bridge:
         # « sans handler » ci-dessous consulte.
         if not backend_registry.handler(backend):
             raise ValueError('Unknown expertise backend')
+        codex_catalog = None
         if 'model' in args:
             if backend == 'codex':
                 # Admission dynamique (#242, #253) : source de vérité = catalogue
                 # live ou last-known persisté ; jamais de liste figée.
-                self._codex_admit_model(self._codex_catalog(), args['model'])
+                codex_catalog = self._codex_admit_model(self._codex_catalog(), args['model'])
             elif backend == 'antigravity-cli':
                 if not isinstance(args['model'], str) or not args['model'].strip() or any(ch in args['model'] for ch in '\r\n'):
                     raise ValueError('Invalid model identifier for antigravity-cli')
@@ -2042,7 +2057,11 @@ class Bridge:
                 routing = {'model': 'opus' if level == 'deep' else 'sonnet',
                            'effort': 'high' if level == 'deep' else 'medium'}
             elif backend == 'codex':
-                routing = self._codex_route(self._codex_catalog(), preference)
+                if 'model' in args:
+                    available = {item['model']: item for item in codex_catalog['models']}
+                    routing = self._codex_route_effort(available[args['model']], preference)
+                else:
+                    routing = self._codex_route(self._codex_catalog(), preference)
             elif backend == 'foundation-models':
                 routing = {'model': 'system'}
             elif backend == 'dsh':

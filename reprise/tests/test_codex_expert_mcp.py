@@ -696,6 +696,55 @@ class BridgeTests(RequestCalls, unittest.TestCase):
             self.call('reprise_delegate', {'kind':'review', 'question':'Review', 'model':'gpt-6-luna'})
             self.assertEqual(review.call_args.kwargs['model'], 'gpt-6-luna')
 
+    def test_explicit_model_succeeds_even_when_preferred_models_absent_issue_432(self):
+        self.write_catalog_file({'models': [{'model': 'gpt-custom-codex', 'displayName': 'Custom',
+                                             'supportedReasoningEfforts': ['low', 'medium', 'high']}],
+                                 'updated_at': '2026-12-09T20:45:43+00:00', 'version': 1})
+        self.bridge._codex_catalog_cache = None
+        self.bridge._codex_catalog_time = None
+        with patch('expert_mcp.review', return_value={'status': 'finished'}) as review, \
+                patch('expert_mcp.Client', side_effect=ValueError('codexd down')):
+            self.call('reprise_delegate', {'backend': 'codex', 'kind': 'review', 'level': 'deep',
+                                           'question': 'Review', 'model': 'gpt-custom-codex'})
+        self.assertEqual(review.call_args.kwargs['model'], 'gpt-custom-codex')
+        self.assertEqual(review.call_args.kwargs['effort'], 'high')
+
+    def test_deep_route_resolves_luna_catalog_when_astra_absent_issue_432(self):
+        self.write_catalog_file({'models': [{'model': 'gpt-6-luna', 'displayName': 'GPT-6-Luna',
+                                             'supportedReasoningEfforts': ['low', 'medium', 'high', 'xhigh', 'max']},
+                                            {'model': 'gpt-5.6-luna', 'displayName': 'GPT-5.6-Luna',
+                                             'supportedReasoningEfforts': ['low', 'medium', 'high']}],
+                                 'updated_at': '2026-12-09T20:45:43+00:00', 'version': 1})
+        self.bridge._codex_catalog_cache = None
+        self.bridge._codex_catalog_time = None
+        with patch('expert_mcp.review', return_value={'status': 'finished'}) as review, \
+                patch('expert_mcp.Client', side_effect=ValueError('codexd down')):
+            self.call('reprise_delegate', {'backend': 'codex', 'kind': 'review', 'level': 'deep',
+                                           'question': 'Review'})
+        self.assertEqual(review.call_args.kwargs['model'], 'gpt-6-luna')
+        self.assertEqual(review.call_args.kwargs['effort'], 'high')
+
+    def test_refusal_distinguishes_stale_catalog_from_unreachable_codexd_issue_432(self):
+        self.write_catalog_file({'models': [{'model': 'gpt-other', 'displayName': 'Other',
+                                             'supportedReasoningEfforts': ['medium']}],
+                                 'updated_at': '2026-12-09T20:45:43+00:00', 'version': 1})
+        self.bridge._codex_catalog_cache = None
+        self.bridge._codex_catalog_time = None
+        with patch('expert_mcp.Client', side_effect=ValueError('Serveur partagé inaccessible')):
+            with self.assertRaisesRegex(ValueError, 'stale last_known catalog.*2026-12-09T20:45:43\\+00:00.*codexd unreachable'):
+                self.call('reprise_delegate', {'backend': 'codex', 'kind': 'review', 'level': 'deep',
+                                               'question': 'Review'})
+            with self.assertRaisesRegex(ValueError, 'stale last_known catalog.*codexd unreachable'):
+                self.call('reprise_delegate', {'backend': 'codex', 'kind': 'review', 'level': 'deep',
+                                               'question': 'Review', 'model': 'ghost-model'})
+        self.catalog_path.unlink()
+        self.bridge._codex_catalog_cache = None
+        self.bridge._codex_catalog_time = None
+        with patch('expert_mcp.Client', side_effect=ValueError('Serveur partagé inaccessible')):
+            with self.assertRaisesRegex(ValueError, 'Codex model catalog unavailable \\(codexd unreachable\\)'):
+                self.call('reprise_delegate', {'backend': 'codex', 'kind': 'review', 'level': 'deep',
+                                               'question': 'Review'})
+
     def test_nonpersistent_thread_is_not_registered(self):
         with patch('expert_mcp.review', return_value={'status':'blocked_permission','thread_id':ID,'resumable':False}):
             self.call('codex_review', {'question':'review'})
