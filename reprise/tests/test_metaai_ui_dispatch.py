@@ -100,6 +100,32 @@ class UiDispatchTests(unittest.TestCase):
     def test_ensure_app_returns_true_when_socket_answers(self):
         self.assertTrue(uid.ensure_app(self.sock_path, self.root / "nimporte" / "binaire"))
 
+    def test_mute_socket_with_pending_task_relaunches_once_per_window(self):
+        # #489 : ReMetaAI arrêté = socket muette ; la boucle relance la copie,
+        # sans marquer la tâche, au plus une fois par fenêtre.
+        from unittest import mock
+        (self.root / "inbox" / "tache-2.json").write_text(
+            json.dumps({"task_id": "tache-2"}), encoding="utf-8")
+        mute = self.root / "muette.sock"
+        uid._last_relaunch = 0.0
+        with mock.patch.object(uid, "ensure_app") as ensure, \
+             mock.patch.object(uid.threading, "Thread",
+                               side_effect=lambda target, args, daemon: mock.Mock(start=lambda: target(*args))):
+            self.assertEqual(uid.dispatch_pending(self.root, mute, app_binary="/x/ReMetaAI"), 0)
+            self.assertEqual(uid.dispatch_pending(self.root, mute, app_binary="/x/ReMetaAI"), 0)
+        ensure.assert_called_once_with(mute, Path("/x/ReMetaAI"))
+        self.assertFalse((self.root / ".ui-state" / "tache-2.json").exists())
+
+    def test_relaunch_window_and_missing_binary(self):
+        uid._last_relaunch = 0.0
+        from unittest import mock
+        with mock.patch.object(uid.threading, "Thread") as thread:
+            self.assertFalse(uid.relaunch_if_mute(self.sock_path, None, now=1000.0))
+            self.assertTrue(uid.relaunch_if_mute(self.sock_path, "/x/app", now=1000.0))
+            self.assertFalse(uid.relaunch_if_mute(self.sock_path, "/x/app", now=1030.0))
+            self.assertTrue(uid.relaunch_if_mute(self.sock_path, "/x/app", now=1061.0))
+        self.assertEqual(thread.call_count, 2)
+
     def test_watch_loop_once_drives_ui(self):
         (self.root / "inbox" / "tache-9.json").write_text(
             json.dumps({"task_id": "tache-9"}), encoding="utf-8")

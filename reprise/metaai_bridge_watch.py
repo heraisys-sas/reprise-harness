@@ -208,7 +208,8 @@ def watch_loop(root: Path, poll_s: float = POLL_S, once: bool = False, taskstore
             try:
                 import metaai_ui_dispatch as uid
                 uid.dispatch_pending(ROOT, Path(ui["socket_path"]),
-                                     template=ui.get("template"))
+                                     template=ui.get("template"),
+                                     app_binary=ui.get("app"))
             except Exception as e:
                 log(f"⚠ dispatch UI: {e}")
         if once:

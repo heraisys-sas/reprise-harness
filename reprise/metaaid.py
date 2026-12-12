@@ -87,7 +87,7 @@ def main() -> None:
         ui_app = Path(str(CFG["ui_app"])).expanduser()
         # Lanceur : au boot, ping socket → lancement de la copie si muette
         threading.Thread(target=uid.ensure_app, args=(ui_socket, ui_app), daemon=True).start()
-        ui = {"socket_path": str(ui_socket)}
+        ui = {"socket_path": str(ui_socket), "app": str(ui_app)}  # #489 : relance en cours de route
         log(f"pont UI actif — socket={ui_socket}")
     else:
         log("pont UI désactivé (ui_bridge=false) — transport fichiers seul")
