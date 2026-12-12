@@ -496,7 +496,8 @@ class KeepaliveStreamTest(unittest.TestCase):
                 return [line.decode().strip() for line in resp if line.strip()]
 
     def test_empty_deltas_while_building_then_content(self):
-        lines = self.serve(0.3)
+        # #509 : 0,3 s laissait un seul keepalive sur un runner macOS chargé ; 1 s garde la marge.
+        lines = self.serve(1.0)
         datas = [json.loads(l[5:]) for l in lines if l.startswith('data: {')]
         empties = [d for d in datas if d.get('choices') and d['choices'][0]['delta'] == {'content': ''}]
         self.assertGreaterEqual(len(empties), 2)
