@@ -98,6 +98,10 @@ class NativeClient:
 
 
 ENTRIES = {'reprise-harness': 'expert_mcp.py', 'reprise-gh': 'reprise_gh_mcp.py'}
+# #513 : l'entrée reprise-harness vise expert_mcp.py (intégrations génériques)
+# ou claude_mcp.py (pont DSH/Harness) ; les deux helpers sont embarqués et
+# reconnus. Tout autre nom (shim retiré #250, helper inconnu) reste étranger.
+HARNESS_SCRIPTS = frozenset(('expert_mcp.py', 'claude_mcp.py'))
 GH = gh_integration.CONNECTOR
 GH_ACTOR = 'codex'
 MANIFEST_FORMAT = 1
@@ -182,7 +186,25 @@ OPTIONS = {
     # vient toujours de gh_integration.entry, jamais d'une réécriture d'arguments.
     'reprise_gh_mcp.py': ({'--actor', '--token-file', '--registry', '--reviews', '--policy', '--audit'},
                           {'--allow-write'}, {'--actor'}),
+    # #513 : pont DSH/Harness (reprise/claude_mcp.py) — mêmes invariants que
+    # expert_mcp.py : options à valeur, commutateurs, périmètre explicite.
+    'claude_mcp.py': ({'--project-root', '--state', '--expert-state', '--socket',
+                       '--chatgpt-state', '--max-wait', '--progress-interval'},
+                      {'--no-chatgpt-dispatch'},
+                      {'--project-root', '--state'}),
 }
+
+
+def _entry_script(entry):
+    """#513 : script réellement visé par une entrée Reprise reconnue — un
+    helper embarqué prévu pour ce nom d'entrée, jamais un nom retiré."""
+    args = entry.get('args') if isinstance(entry, dict) else None
+    if not isinstance(args, list) or len(args) < 4 or not isinstance(args[3], str):
+        raise ValueError('Helper MCP étranger.')
+    script = Path(args[3]).name
+    if script not in HARNESS_SCRIPTS:
+        raise ValueError('Helper MCP étranger.')
+    return script
 
 
 def _parse(entry, script, release_base):
@@ -391,7 +413,7 @@ def plan(client, config, release_base, target, names, *, source=None, ident=None
         if name not in servers:
             raise ValueError('Entrée MCP sélectionnée absente.')
         before[name] = servers[name]
-        after[name], added = _rewrite_tools(servers[name], ENTRIES[name], base, target)
+        after[name], added = _rewrite_tools(servers[name], _entry_script(servers[name]), base, target)
         if added:
             tools_added[name] = added
     value = {'format': 1, 'id': str(uuid.UUID(ident)) if ident else str(uuid.uuid4()), 'config': str(config), 'release_base': str(base),
