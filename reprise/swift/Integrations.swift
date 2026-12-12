@@ -1028,48 +1028,6 @@ extension App {
     }
 }
 
-// #509 : chaîne d'onChange découpée ; Xcode 26.6 (runner macos-26) n'arrivait pas à typer le body.
-private struct HarnessSelectionInvalidation: ViewModifier {
-    @ObservedObject var app: App
-    func body(content: Content) -> some View {
-        content
-            .onChange(of: app.codexIntegrationHarness) { _, _ in app.invalidateCodexIntegrationPlan() }
-            .onChange(of: app.integrationHome) { _, _ in app.invalidateIntegrationPlan() }
-            .onChange(of: app.integrationProject) { _, _ in app.invalidateIntegrationPlan() }
-            .onChange(of: app.integrationProfile) { _, _ in app.invalidateIntegrationPlan() }
-            .onChange(of: app.integrationAsi1Effort) { _, _ in app.invalidateIntegrationPlan() }
-            .onChange(of: app.integrationOutputResumeProject) { _, _ in app.invalidateIntegrationPlan() }
-            .onChange(of: app.integrationOutputResume) { _, _ in app.invalidateIntegrationPlan() }
-            .onChange(of: app.integrationAgentRole) { _, _ in app.invalidateIntegrationPlan() }
-            .onChange(of: app.selectedProjectID) { _, projectID in app.selectProject(projectID) }
-    }
-}
-
-// #509 : chaîne d'onChange découpée ; Xcode 26.6 (runner macos-26) n'arrivait pas à typer le body.
-private struct ConnectorSelectionInvalidation: ViewModifier {
-    @ObservedObject var app: App
-    func body(content: Content) -> some View {
-        content
-            .onChange(of: app.integrationProject) { _, _ in
-                app.invalidateClaudeIntegrationPlan()
-                app.invalidateClaudeInbox()
-            }
-            .onChange(of: app.claudeIntegrationProject) { _, _ in
-                app.invalidateClaudeIntegrationPlan()
-                app.invalidateClaudeInbox()
-            }
-            .onChange(of: app.claudeReplaceProbe) { _, _ in app.invalidateClaudeIntegrationPlan() }
-            .onChange(of: app.antigravityIntegrationScope) { _, _ in
-                app.invalidateAntigravityIntegrationPlan()
-                app.inspectAntigravityIntegration()
-            }
-            .onChange(of: app.antigravityIntegrationWorkspace) { _, _ in app.invalidateAntigravityIntegrationPlan() }
-            .onChange(of: app.antigravityIntegrationProjectRoot) { _, _ in app.invalidateAntigravityIntegrationPlan() }
-            .onChange(of: app.antigravityGhAccess) { _, _ in app.invalidateAntigravityIntegrationPlan() }
-            .onChange(of: app.antigravityAdoptExisting) { _, _ in app.invalidateAntigravityIntegrationPlan() }
-    }
-}
-
 struct Integrations: View {
     @ObservedObject var app: App
     var hasProfile: Bool { !app.integrationProfile.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -1083,386 +1041,386 @@ struct Integrations: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            projectsBox
+            GroupBox("Projets et workspaces") {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Picker("Projet", selection: $app.selectedProjectID) {
+                            Text("Choisir un projet…").tag("")
+                            ForEach(app.projects.indices, id: \.self) { index in
+                                let project = app.projects[index]
+                                Text(project["name"] as? String ?? "Projet sans nom")
+                                    .tag(project["id"] as? String ?? "")
+                            }
+                        }
+                        Button("Actualiser") { app.refreshProjects() }
+                    }
+                    if let project = app.selectedProject {
+                        path("Identité stable", project["id"] as? String ?? "")
+                        path("Racine choisie", project["root_path"] as? String ?? "")
+                        path("Dépôt source", project["source_repository"] as? String ?? "")
+                        HStack {
+                            TextField("Nom du projet", text: $app.projectRenameDraft)
+                            Button("Renommer") { app.renameProject() }
+                                .disabled(app.projectRenameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                        let workspaces = project["workspaces"] as? [String: String] ?? [:]
+                        path("Workspace Codex", workspaces["codex"] ?? "")
+                        path("Workspace Harness", workspaces["harness"] ?? "")
+                        path("Workspace Claude", workspaces["claude"] ?? "")
+                        HStack {
+                            Picker("Associer pour", selection: $app.projectWorkspaceHarness) {
+                                Text("Codex").tag("codex")
+                                Text("Harness").tag("harness")
+                                Text("Claude").tag("claude")
+                            }
+                            Button("Choisir un dossier existant…") { app.chooseProjectDirectory("workspace") }
+                        }
+                        path("Workspace à associer", app.projectWorkspaceDraft)
+                        Button("Associer le workspace") { app.associateProjectWorkspace() }
+                            .disabled(app.projectWorkspaceDraft.isEmpty)
+                        Text("Une association déjà renseignée n’est pas remplacée automatiquement ; une autre destination sera refusée par le registre.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Divider()
+                    Text("Créer un projet")
+                        .font(.headline)
+                    TextField("Nom du projet", text: $app.projectNameDraft)
+                    HStack {
+                        Button("Choisir la racine…") { app.chooseProjectDirectory("root") }
+                        Text(app.projectRootDraft.isEmpty ? "Racine non choisie" : app.projectRootDraft)
+                            .font(.caption).textSelection(.enabled)
+                    }
+                    HStack {
+                        Button("Choisir le dépôt source…") { app.chooseProjectDirectory("source") }
+                        Text(app.projectSourceDraft.isEmpty ? "Dépôt source non choisi" : app.projectSourceDraft)
+                            .font(.caption).textSelection(.enabled)
+                    }
+                    Button("Créer le projet") { app.createProject() }
+                        .disabled(app.projectNameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                                  app.projectRootDraft.isEmpty || app.projectSourceDraft.isEmpty)
+                    Text(app.projectMessage).font(.caption).textSelection(.enabled)
+                    Text("Le dossier choisi peut être synchronisé avec iCloud. Rendez-le disponible localement avant de créer le projet ou d’associer un workspace. Cette interface ne vérifie pas son état iCloud.")
+                        .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                }.padding(6)
+            }
             ClonedAppsCard(app: app)  // #496 : ReChatGPT, ReClaude, ReMetaAI regroupées
-            connectorsHeader
-            harnessCard
-            codexCard
-            claudeCard
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Connecteurs").font(.title2.weight(.semibold))
+                    .background(LaunchScrollAnchor(name: "connectors"))
+                Text("Même déroulé pour chacun : Vérifier, puis Installer ou mettre à jour… (plan exact, puis votre accord), ou Retirer….")
+                    .font(.callout).foregroundStyle(.secondary)
+            }.padding(.top, 8)
+            SettingsCard(title: "Connecteur Harness",
+                         status: hasProfile ? "Profil : " + app.integrationProfile : "Aucun profil",
+                         ok: hasProfile) {
+                HStack {
+                    path("Dossier Harness", app.integrationHome)
+                    Spacer()
+                    Button("Choisir le dossier…") { app.chooseIntegrationDirectory(project: false) }
+                }
+                HStack(spacing: 10) {
+                    TextField("Profil Harness", text: $app.integrationProfile).frame(maxWidth: 260)
+                    if !app.integrationProfiles.isEmpty {
+                        Picker("Profils détectés", selection: $app.integrationProfile) {
+                            ForEach(app.integrationProfiles, id: \.self) { profile in Text(profile).tag(profile) }
+                        }.labelsHidden().frame(maxWidth: 220)
+                    }
+                    Spacer()
+                }
+                SettingsHint(
+                    text: "Reprise lit ce dossier pour connaître votre configuration ; elle ne l’applique pas.",
+                    detail: "L’inspection n’écrit rien et ne lance aucune inférence. Elle relève les profils présents, les outils déjà exposés et le dernier plan éventuellement en attente.")
+                // #496 : réglages de l'ex-carte « Délégation vers un expert externe », cochés par défaut.
+                Toggle("Reprendre après une limite de tokens de sortie (2 fois au plus)", isOn: $app.integrationOutputResume)
+                if app.integrationOutputResume {
+                    TextField("Projet de reprise (vide : projet du connecteur)", text: $app.integrationOutputResumeProject)
+                }
+                Toggle("Forcer un effort de raisonnement bas pour asi1", isOn: $app.integrationAsi1Effort)
+                HStack(spacing: 10) {
+                    Text("Rôle de l’agent").font(.callout)
+                    Picker("Rôle de l’agent", selection: $app.integrationAgentRole) {
+                        Text("Standard").tag("standard")
+                        Text("Coordinateur").tag("coordinator")
+                    }.labelsHidden().frame(maxWidth: 200)
+                    Spacer()
+                }
+                if let verification = app.integrationVerification,
+                   verification["status"] as? String == "verified" {
+                    let missing = verification["missing_delegation_tools"] as? [String] ?? []
+                    SettingsHint(
+                        text: verification["update_required"] as? Bool == true ? "Outils de délégation : mise à jour nécessaire" : "Outils de délégation exposés",
+                        detail: missing.isEmpty ? "Aucun outil manquant. Rechargez le profil dans Harness après application." : "Outils manquants : " + missing.joined(separator: ", "),
+                        detailLabel: "Contrôle")
+                }
+                // #496 : barre d'actions commune à tous les connecteurs.
+                HStack(spacing: 10) {
+                    Button { app.inspectIntegration { if hasProfile { app.verifyIntegration() } } } label: { Label("Vérifier", systemImage: "checkmark.seal") }
+                    Button("Installer ou mettre à jour…") { app.previewIntegration(action: "install") }
+                        .disabled(!hasProfile || app.integrationProject.isEmpty)
+                    Button("Retirer…") { app.previewIntegration(action: "remove") }
+                        .disabled(!hasProfile || app.integrationProject.isEmpty)
+                    Spacer()
+                }
+                if let plan = app.integrationPlan, app.harnessPlanReady {
+                    Divider()
+                    HStack(spacing: 24) {
+                        path("Action", plan["action"] as? String ?? "")
+                        path("Profil", plan["profile"] as? String ?? "")
+                    }
+                    path("Projet du plan", plan["project"] as? String ?? "inconnu")
+                    path("Dossier de configuration", plan["home"] as? String ?? "inconnu")
+                    if app.integrationPlanRecovered {
+                        Text("Plan durable retrouvé après interruption : examinez chaque modification et autorisez de nouveau son application.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Text("Rôle : " + ((plan["agent_role"] as? String == "coordinator") ? "Coordinateur" : "Standard"))
+                    SettingsHint(
+                        text: "Les modifications ci-dessous sont exactes et réversibles.",
+                        detail: planDetail((plan["changes"] as? [[String: Any]] ?? [])), detailLabel: "Fichiers avant / après")
+                    if let project = plan["output_resume_project"] as? String { path("Projet de reprise", project) }
+                    Text("Reprise après limite de sortie : " + ((plan["output_resume"] as? Bool == true) ? "autorisée" : "désactivée"))
+                    Text("Effort ASI1 bas : " + ((plan["asi1_effort"] as? Bool == true) ? "installé" : "non installé"))
+                    Text("Délégation : " + ((plan["delegate"] as? Bool == true) ? "les outils d’action seront exposés" : "observation seule, aucun outil d’action"))
+                    if let release = plan["release"], let state = plan["state"] {
+                        SettingsHint(text: "Version et état utilisés par le connecteur.",
+                                     detail: planDetail(release) + "\n\n" + planDetail(state), detailLabel: "Détail technique")
+                    }
+                    Text("Empreinte du plan : " + (plan["fingerprint"] as? String ?? "indisponible")).font(.caption)
+                    ConfirmApply(title: ConfirmApply.changesTitle(plan), heading: "Appliquer ce plan au profil " + (plan["profile"] as? String ?? app.integrationProfile) + " ?",
+                                 detail: planDetail((plan["changes"] as? [[String: Any]] ?? [])), disabled: !app.harnessPlanReady) {
+                        app.integrationAcknowledged = true
+                        app.applyIntegration()
+                    }
+                }
+                if let result = app.integrationResult {
+                    if let backup = result["backup"] as? String { path("Sauvegarde", backup) }
+                    ForEach(result["backups"] as? [String] ?? [], id: \.self) { path("Sauvegarde", $0) }
+                }
+                if let verification = app.integrationVerification {
+                    let levels = verification["levels"] as? [String: Any] ?? [:]
+                    SettingsHint(
+                        text: "Ce qui est prouvé, et ce qui reste à confirmer.",
+                        detail: [
+                            "Configuration écrite : " + ((levels["configuration_written"] as? Bool == true) ? "vérifiée" : "non confirmée"),
+                            "Intégration chargée par Harness : inconnue",
+                            "Outils découverts par le client : inconnu",
+                            "Échange confirmé avec le client : inconnu",
+                            (verification["bridge_tools"] as? [String]).map { "Outils annoncés : " + $0.joined(separator: ", ") } ?? "",
+                            "Le test de version ne prouve pas le chargement par Harness ni un échange depuis le client. Le profil complet et ses surcharges restent à valider dans Harness."
+                        ].filter { !$0.isEmpty }.joined(separator: "\n"),
+                        detailLabel: "Bornes de preuve")
+                }
+            }
+            SettingsCard(title: "Connecteur Codex", status: "Chargement client inconnu", ok: false) {
+                SettingsHint(text: "La configuration locale peut être vérifiée ; son chargement par Codex reste inconnu.",
+                             detail: "La mise à jour conserve les projets et autorisations des entrées reconnues. Elle ne recharge ni ne redémarre Codex. En cas de réponse perdue, vérifiez l’état avant toute nouvelle opération.")
+                Toggle("Mettre à jour reprise-harness", isOn: $app.codexIntegrationHarness)
+                HStack {
+                    Button { app.inspectCodexIntegration { if app.codexIntegrationVerificationPlan != nil { app.verifyCodexIntegration() } } } label: { Label("Vérifier", systemImage: "checkmark.seal") }
+                    Button("Installer ou mettre à jour…") { app.previewCodexIntegration() }
+                        .disabled(app.codexIntegrationEntries.isEmpty)
+                }
+                if !app.codexIntegrationOperations.isEmpty {
+                    Picker("Opération enregistrée", selection: $app.codexIntegrationOperationID) {
+                        Text("Choisir une opération…").tag("")
+                        ForEach(app.codexIntegrationOperations.indices, id: \.self) { index in
+                            let operation = app.codexIntegrationOperations[index]
+                            let identifier = operation["id"] as? String ?? ""
+                            let status = operation["status"] as? String ?? "indeterminate"
+                            Text(identifier + " · " + (status == "recorded" ? "reçu enregistré" : "état indéterminé"))
+                                .tag(identifier)
+                        }
+                    }
+                    Button("Vérifier l’opération enregistrée") { app.verifyCodexIntegrationOperation() }
+                        .disabled(app.codexIntegrationOperationID.isEmpty)
+                    SettingsHint(text: "La conformité actuelle ne prouve pas qu’une opération indéterminée a écrit la configuration.")
+                }
+                if let plan = app.codexIntegrationPlan {
+                    let target = plan["target"] as? String ?? "Cible non disponible"
+                    path("Release cible", target)
+                    path("Identité de la release", URL(fileURLWithPath: target).lastPathComponent)
+                    SettingsHint(text: "Vérifiez les entrées et chemins avant application.", detail: planDetail(plan), detailLabel: "Plan exact")
+                    ConfirmApply(title: ConfirmApply.changesTitle(plan), heading: "Appliquer ce plan à Codex ?",
+                                 detail: planDetail(plan)) {
+                        app.codexIntegrationAcknowledged = true
+                        app.applyCodexIntegration()
+                    }
+                }
+                if let operationStatus = app.codexIntegrationResult["operation_status"] as? String {
+                    let proof = operationStatus == "recorded" ? "Reçu de l’opération enregistré." : "Opération indéterminée : écriture non attribuée."
+                    let current = app.codexIntegrationResult["configuration_written"] as? Bool == true ? " Configuration actuelle conforme." : " Configuration actuelle non confirmée."
+                    Text(proof + current).font(.caption)
+                }
+                if !app.codexIntegrationResult.isEmpty {
+                    SettingsHint(text: app.codexIntegrationResult["message"] as? String ?? "Résultat local ; chargement client inconnu.",
+                                 detail: planDetail(app.codexIntegrationResult), detailLabel: "Réponse complète")
+                }
+            }
+            SettingsCard(title: "Connecteur Claude Desktop",
+                         status: app.claudeIntegrationResult["status"] as? String == "verified" ? "Release vérifiée" :
+                             app.claudeIntegrationResult["status"] as? String == "completed" ?
+                                 ((app.claudeIntegrationResult["action"] as? String == "remove") ? "Retrait appliqué" : "Plan appliqué") :
+                             app.claudeIntegrationResult["status"] as? String == "inspected" ? "Inspection relancée" : "État inconnu",
+                         ok: ["completed", "verified", "inspected"].contains(app.claudeIntegrationResult["status"] as? String ?? "")) {
+                HStack {
+                    path("Workspace Claude du projet sélectionné", app.claudeIntegrationProject)
+                }
+                HStack(spacing: 10) {
+                    Button { app.inspectClaudeIntegration { if !app.claudeIntegrationProject.isEmpty { app.verifyClaudeIntegration() } } } label: { Label("Vérifier", systemImage: "checkmark.seal") }
+                    Button("Installer ou mettre à jour…") { app.previewClaudeIntegration("install") }.disabled(app.claudeIntegrationProject.isEmpty)
+                    Button("Retirer…") { app.previewClaudeIntegration("remove") }.disabled(app.claudeIntegrationProject.isEmpty)
+                }
+                // #496 : remplace la carte « Reprise après quota Claude Desktop » (cochée par défaut).
+                Toggle("Reprendre le chat après le renouvellement du quota", isOn: Binding(
+                    get: { app.claudeQuotaState["enabled"] as? Bool ?? true },
+                    set: { app.configureClaudeQuota($0) }))
+                    .onAppear { app.refreshClaudeQuota() }
+                SettingsHint(
+                    text: "Les autorisations se donnent dans Claude, pas ici.",
+                    detail: "Un seul connecteur suffit : il reçoit les tâches, rend les résultats et demande une expertise aux autres harness configurés. L’exécution Python est incluse ; aucun Python système n’est requis. Dans Claude, autorisez les outils du connecteur reprise-harness. Reprise ne peut pas accorder ces autorisations à votre place et n’arrête pas Claude : la nouvelle configuration y est chargée après un rechargement. Une vérification de version ne prouve pas le chargement dans Claude ; le déclenchement Quick Apply reste une capacité distincte.",
+                    detailLabel: "Autorisations et limites")
+                Toggle("Remplacer le connecteur Reprise déjà reconnu (sauvegardé)", isOn: $app.claudeReplaceProbe)
+                SettingsHint(text: "Le connecteur expose toujours await_task et claim_next, en plus de get_task, submit_result et get_result.")
+                if let plan = app.claudeIntegrationPlan {
+                    SettingsHint(text: "Un plan est prêt ; il attend votre accord.",
+                                 detail: planDetail(plan), detailLabel: "Plan exact du connecteur")
+                    if plan["action"] as? String == "remove" {
+                        Text("Aperçu : l’entrée gérée sera retirée.").font(.caption)
+                    }
+                    ConfirmApply(title: ConfirmApply.changesTitle(plan), heading: "Appliquer ce plan au connecteur Claude ?",
+                                 detail: planDetail(plan), note: "Projet : " + app.claudeIntegrationProject) {
+                        app.claudeIntegrationAcknowledged = true
+                        app.applyClaudeIntegration()
+                    }
+                }
+                if app.claudeIntegrationResult["status"] as? String == "completed" {
+                    let changed = app.claudeIntegrationResult["changed"] as? Bool == true
+                    let action = app.claudeIntegrationResult["action"] as? String ?? "install"
+                    if action == "remove" {
+                        SettingsHint(text: changed ? "Connecteur retiré de la configuration locale." : "Le connecteur était déjà retiré.",
+                                     detail: "Chargement par Claude Desktop : non observé.",
+                                     detailLabel: "Dernier résultat")
+                    } else {
+                        SettingsHint(text: changed ? "Configuration locale écrite."
+                                                   : "Configuration locale déjà conforme ; aucune écriture.",
+                                     detail: "Ce résultat concerne le dernier plan appliqué. Chargement par Claude Desktop : non observé ; recharger Claude et vérifier l’outil dans le client.",
+                                     detailLabel: "Dernier résultat")
+                    }
+                } else if app.claudeIntegrationResult["status"] as? String == "verified" {
+                    SettingsHint(text: "Vérification locale : outils du connecteur complets dans la release testée.",
+                                 detail: "La release a répondu à initialize/tools/list sans inférence. Chargement par Claude Desktop : non observé ; recharger Claude et vérifier l’outil dans le client.",
+                                 detailLabel: "Dernière vérification")
+                } else if app.claudeIntegrationResult["status"] as? String == "inspected" {
+                    if app.claudeIntegrationResult["managed"] as? Bool == true {
+                        let retired = app.claudeIntegrationResult["retired_options"] as? [String] ?? []
+                        SettingsHint(text: retired.isEmpty ? "Connecteur géré à jour."
+                                                           : "Connecteur installé avant la mise à jour : préparez un nouveau plan pour retirer " + retired.joined(separator: ", ") + ".",
+                                     detail: "Inspection de la configuration locale ; chargement par Claude Desktop non observé.",
+                                     detailLabel: "Dernière inspection")
+                    } else {
+                        SettingsHint(text: "Aucun connecteur géré actif.",
+                                     detailLabel: "Dernière inspection")
+                    }
+                }
+                if !app.claudeIntegrationResult.isEmpty {
+                    SettingsHint(text: app.claudeIntegrationResult["message"] as? String ?? "Dernier résultat du connecteur.",
+                                 detail: planDetail(app.claudeIntegrationResult), detailLabel: "Réponse complète")
+                }
+                Divider()
+                Text("Collecter un résultat").font(.headline)
+                SettingsHint(
+                    text: "La collecte lit le registre du socket déjà actif ; elle ne démarre ni service ni client Claude.",
+                    detail: "Reprise compare le projet sélectionné et l’empreinte d’état du socket au manifeste géré avant chaque opération. Cela vérifie le rattachement local, pas le chargement du connecteur dans Claude.",
+                    detailLabel: "Portée et preuve")
+                Button("Actualiser les tâches du projet") { app.refreshClaudeInbox() }
+                    .disabled(app.setupBusy || app.claudeIntegrationProject.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                if !app.claudeInboxTasks.isEmpty {
+                    Picker("Tâche", selection: Binding(
+                        get: { app.claudeInboxSelection },
+                        set: { value in
+                            guard value != app.claudeInboxSelection else { return }
+                            app.claudeInboxSelection = value
+                            app.invalidateClaudeInboxSelection()
+                        })) {
+                        Text("Choisir une tâche…").tag("")
+                        ForEach(Array(app.claudeInboxTasks.enumerated()), id: \.offset) { entry in
+                            ClaudeInboxTaskOption(task: entry.element)
+                        }
+                    }
+                    Button("Lire intégralement et vérifier") { app.readClaudeInboxResult() }
+                        .disabled(app.setupBusy || app.claudeInboxSelection.isEmpty ||
+                                  !app.claudeInboxTasks.contains(where: {
+                                      $0["request_key"] as? String == app.claudeInboxSelection && $0["result_available"] as? Bool == true
+                                  }))
+                }
+                Text(app.claudeInboxStatus).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                if app.claudeInboxResultProject == app.claudeIntegrationProject.trimmingCharacters(in: .whitespacesAndNewlines),
+                   app.claudeInboxResultSelection == app.claudeInboxSelection,
+                   let answer = app.claudeInboxResult["answer"] as? String,
+                   let sha = app.claudeInboxResult["result_sha256"] as? String,
+                   let length = app.claudeInboxResult["total_length"] as? Int {
+                    Text("Résultat complet · \(length) caractères dans la représentation vérifiée")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Text("SHA-256 : " + sha).font(.caption.monospaced()).textSelection(.enabled)
+                    ScrollView {
+                        Text(answer).textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: 260)
+                    .padding(8)
+                    .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
+                    if app.claudeInboxResult["acknowledged"] as? Bool == true {
+                        SettingsHint(text: "Ce résultat a été acquitté.")
+                    } else {
+                        Button("Marquer comme lu") { app.acknowledgeClaudeInboxResult() }
+                            .disabled(app.setupBusy)
+                    }
+                }
+            }.disabled(app.setupBusy)
             AntigravityConnectorCard(app: app)
-            analysisKeyCard
+            SettingsCard(title: "Clé Artificial Analysis",
+                         status: app.aaNote.contains("empreinte") ? "Enregistrée" : "Non vérifiée",
+                         ok: app.aaNote.contains("empreinte")) {
+                HStack {
+                    SecureField("Clé (masquée)", text: $app.aaKey)
+                    Button("Enregistrer") { app.saveAAKey() }.disabled(app.setupBusy || app.aaKey.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+                if !app.aaNote.isEmpty { Text(app.aaNote).font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
+                SettingsHint(
+                    text: "Écrite hors dépôt, permissions 0600, sauvegarde avant écrasement.",
+                    detail: "Emplacement : REPRISE_SUPPORT/credentials/artificial-analysis.key. La clé est vérifiée par empreinte SHA-256 et n’est jamais affichée ni journalisée.")
+            }
             SchedulerService(app: app)
 
             if app.setupBusy { InlineStatus(busy: true, message: "Opération en cours…") }
         }
         .disabled(app.setupBusy || !app.stateReady)
-        .modifier(HarnessSelectionInvalidation(app: app))
-        .modifier(ConnectorSelectionInvalidation(app: app))
-    }
-    // #509 : extrait du body (typage trop long pour le compilateur Xcode 26.6 du runner).
-    var projectsBox: some View {
-        GroupBox("Projets et workspaces") {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Picker("Projet", selection: $app.selectedProjectID) {
-                        Text("Choisir un projet…").tag("")
-                        ForEach(app.projects.indices, id: \.self) { index in
-                            let project = app.projects[index]
-                            Text(project["name"] as? String ?? "Projet sans nom")
-                                .tag(project["id"] as? String ?? "")
-                        }
-                    }
-                    Button("Actualiser") { app.refreshProjects() }
-                }
-                if let project = app.selectedProject {
-                    path("Identité stable", project["id"] as? String ?? "")
-                    path("Racine choisie", project["root_path"] as? String ?? "")
-                    path("Dépôt source", project["source_repository"] as? String ?? "")
-                    HStack {
-                        TextField("Nom du projet", text: $app.projectRenameDraft)
-                        Button("Renommer") { app.renameProject() }
-                            .disabled(app.projectRenameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    }
-                    let workspaces = project["workspaces"] as? [String: String] ?? [:]
-                    path("Workspace Codex", workspaces["codex"] ?? "")
-                    path("Workspace Harness", workspaces["harness"] ?? "")
-                    path("Workspace Claude", workspaces["claude"] ?? "")
-                    HStack {
-                        Picker("Associer pour", selection: $app.projectWorkspaceHarness) {
-                            Text("Codex").tag("codex")
-                            Text("Harness").tag("harness")
-                            Text("Claude").tag("claude")
-                        }
-                        Button("Choisir un dossier existant…") { app.chooseProjectDirectory("workspace") }
-                    }
-                    path("Workspace à associer", app.projectWorkspaceDraft)
-                    Button("Associer le workspace") { app.associateProjectWorkspace() }
-                        .disabled(app.projectWorkspaceDraft.isEmpty)
-                    Text("Une association déjà renseignée n’est pas remplacée automatiquement ; une autre destination sera refusée par le registre.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                Divider()
-                Text("Créer un projet")
-                    .font(.headline)
-                TextField("Nom du projet", text: $app.projectNameDraft)
-                HStack {
-                    Button("Choisir la racine…") { app.chooseProjectDirectory("root") }
-                    Text(app.projectRootDraft.isEmpty ? "Racine non choisie" : app.projectRootDraft)
-                        .font(.caption).textSelection(.enabled)
-                }
-                HStack {
-                    Button("Choisir le dépôt source…") { app.chooseProjectDirectory("source") }
-                    Text(app.projectSourceDraft.isEmpty ? "Dépôt source non choisi" : app.projectSourceDraft)
-                        .font(.caption).textSelection(.enabled)
-                }
-                Button("Créer le projet") { app.createProject() }
-                    .disabled(app.projectNameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                              app.projectRootDraft.isEmpty || app.projectSourceDraft.isEmpty)
-                Text(app.projectMessage).font(.caption).textSelection(.enabled)
-                Text("Le dossier choisi peut être synchronisé avec iCloud. Rendez-le disponible localement avant de créer le projet ou d’associer un workspace. Cette interface ne vérifie pas son état iCloud.")
-                    .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-            }.padding(6)
+        .onChange(of: app.codexIntegrationHarness) { _, _ in app.invalidateCodexIntegrationPlan() }
+        .onChange(of: app.integrationHome) { _, _ in app.invalidateIntegrationPlan() }
+        .onChange(of: app.integrationProject) { _, _ in app.invalidateIntegrationPlan() }
+        .onChange(of: app.integrationProfile) { _, _ in app.invalidateIntegrationPlan() }
+        .onChange(of: app.integrationAsi1Effort) { _, _ in app.invalidateIntegrationPlan() }
+        .onChange(of: app.integrationOutputResumeProject) { _, _ in app.invalidateIntegrationPlan() }
+        .onChange(of: app.integrationOutputResume) { _, _ in app.invalidateIntegrationPlan() }
+        .onChange(of: app.integrationAgentRole) { _, _ in app.invalidateIntegrationPlan() }
+        .onChange(of: app.selectedProjectID) { _, projectID in app.selectProject(projectID) }
+        .onChange(of: app.integrationProject) { _, _ in
+            app.invalidateClaudeIntegrationPlan()
+            app.invalidateClaudeInbox()
         }
-    }
-    // #509 : extrait du body (typage trop long pour le compilateur Xcode 26.6 du runner).
-    var connectorsHeader: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("Connecteurs").font(.title2.weight(.semibold))
-                .background(LaunchScrollAnchor(name: "connectors"))
-            Text("Même déroulé pour chacun : Vérifier, puis Installer ou mettre à jour… (plan exact, puis votre accord), ou Retirer….")
-                .font(.callout).foregroundStyle(.secondary)
-        }.padding(.top, 8)
-    }
-    // #509 : extrait du body (typage trop long pour le compilateur Xcode 26.6 du runner).
-    var harnessCard: some View {
-        SettingsCard(title: "Connecteur Harness",
-                     status: hasProfile ? "Profil : " + app.integrationProfile : "Aucun profil",
-                     ok: hasProfile) {
-            HStack {
-                path("Dossier Harness", app.integrationHome)
-                Spacer()
-                Button("Choisir le dossier…") { app.chooseIntegrationDirectory(project: false) }
-            }
-            HStack(spacing: 10) {
-                TextField("Profil Harness", text: $app.integrationProfile).frame(maxWidth: 260)
-                if !app.integrationProfiles.isEmpty {
-                    Picker("Profils détectés", selection: $app.integrationProfile) {
-                        ForEach(app.integrationProfiles, id: \.self) { profile in Text(profile).tag(profile) }
-                    }.labelsHidden().frame(maxWidth: 220)
-                }
-                Spacer()
-            }
-            SettingsHint(
-                text: "Reprise lit ce dossier pour connaître votre configuration ; elle ne l’applique pas.",
-                detail: "L’inspection n’écrit rien et ne lance aucune inférence. Elle relève les profils présents, les outils déjà exposés et le dernier plan éventuellement en attente.")
-            // #496 : réglages de l'ex-carte « Délégation vers un expert externe », cochés par défaut.
-            Toggle("Reprendre après une limite de tokens de sortie (2 fois au plus)", isOn: $app.integrationOutputResume)
-            if app.integrationOutputResume {
-                TextField("Projet de reprise (vide : projet du connecteur)", text: $app.integrationOutputResumeProject)
-            }
-            Toggle("Forcer un effort de raisonnement bas pour asi1", isOn: $app.integrationAsi1Effort)
-            HStack(spacing: 10) {
-                Text("Rôle de l’agent").font(.callout)
-                Picker("Rôle de l’agent", selection: $app.integrationAgentRole) {
-                    Text("Standard").tag("standard")
-                    Text("Coordinateur").tag("coordinator")
-                }.labelsHidden().frame(maxWidth: 200)
-                Spacer()
-            }
-            if let verification = app.integrationVerification,
-               verification["status"] as? String == "verified" {
-                let missing = verification["missing_delegation_tools"] as? [String] ?? []
-                SettingsHint(
-                    text: verification["update_required"] as? Bool == true ? "Outils de délégation : mise à jour nécessaire" : "Outils de délégation exposés",
-                    detail: missing.isEmpty ? "Aucun outil manquant. Rechargez le profil dans Harness après application." : "Outils manquants : " + missing.joined(separator: ", "),
-                    detailLabel: "Contrôle")
-            }
-            // #496 : barre d'actions commune à tous les connecteurs.
-            HStack(spacing: 10) {
-                Button { app.inspectIntegration { if hasProfile { app.verifyIntegration() } } } label: { Label("Vérifier", systemImage: "checkmark.seal") }
-                Button("Installer ou mettre à jour…") { app.previewIntegration(action: "install") }
-                    .disabled(!hasProfile || app.integrationProject.isEmpty)
-                Button("Retirer…") { app.previewIntegration(action: "remove") }
-                    .disabled(!hasProfile || app.integrationProject.isEmpty)
-                Spacer()
-            }
-            if let plan = app.integrationPlan, app.harnessPlanReady {
-                Divider()
-                HStack(spacing: 24) {
-                    path("Action", plan["action"] as? String ?? "")
-                    path("Profil", plan["profile"] as? String ?? "")
-                }
-                path("Projet du plan", plan["project"] as? String ?? "inconnu")
-                path("Dossier de configuration", plan["home"] as? String ?? "inconnu")
-                if app.integrationPlanRecovered {
-                    Text("Plan durable retrouvé après interruption : examinez chaque modification et autorisez de nouveau son application.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                Text("Rôle : " + ((plan["agent_role"] as? String == "coordinator") ? "Coordinateur" : "Standard"))
-                SettingsHint(
-                    text: "Les modifications ci-dessous sont exactes et réversibles.",
-                    detail: planDetail((plan["changes"] as? [[String: Any]] ?? [])), detailLabel: "Fichiers avant / après")
-                if let project = plan["output_resume_project"] as? String { path("Projet de reprise", project) }
-                Text("Reprise après limite de sortie : " + ((plan["output_resume"] as? Bool == true) ? "autorisée" : "désactivée"))
-                Text("Effort ASI1 bas : " + ((plan["asi1_effort"] as? Bool == true) ? "installé" : "non installé"))
-                Text("Délégation : " + ((plan["delegate"] as? Bool == true) ? "les outils d’action seront exposés" : "observation seule, aucun outil d’action"))
-                if let release = plan["release"], let state = plan["state"] {
-                    SettingsHint(text: "Version et état utilisés par le connecteur.",
-                                 detail: planDetail(release) + "\n\n" + planDetail(state), detailLabel: "Détail technique")
-                }
-                Text("Empreinte du plan : " + (plan["fingerprint"] as? String ?? "indisponible")).font(.caption)
-                ConfirmApply(title: ConfirmApply.changesTitle(plan), heading: "Appliquer ce plan au profil " + (plan["profile"] as? String ?? app.integrationProfile) + " ?",
-                             detail: planDetail((plan["changes"] as? [[String: Any]] ?? [])), disabled: !app.harnessPlanReady) {
-                    app.integrationAcknowledged = true
-                    app.applyIntegration()
-                }
-            }
-            if let result = app.integrationResult {
-                if let backup = result["backup"] as? String { path("Sauvegarde", backup) }
-                ForEach(result["backups"] as? [String] ?? [], id: \.self) { path("Sauvegarde", $0) }
-            }
-            if let verification = app.integrationVerification {
-                let levels = verification["levels"] as? [String: Any] ?? [:]
-                SettingsHint(
-                    text: "Ce qui est prouvé, et ce qui reste à confirmer.",
-                    detail: [
-                        "Configuration écrite : " + ((levels["configuration_written"] as? Bool == true) ? "vérifiée" : "non confirmée"),
-                        "Intégration chargée par Harness : inconnue",
-                        "Outils découverts par le client : inconnu",
-                        "Échange confirmé avec le client : inconnu",
-                        (verification["bridge_tools"] as? [String]).map { "Outils annoncés : " + $0.joined(separator: ", ") } ?? "",
-                        "Le test de version ne prouve pas le chargement par Harness ni un échange depuis le client. Le profil complet et ses surcharges restent à valider dans Harness."
-                    ].filter { !$0.isEmpty }.joined(separator: "\n"),
-                    detailLabel: "Bornes de preuve")
-            }
+        .onChange(of: app.claudeIntegrationProject) { _, _ in
+            app.invalidateClaudeIntegrationPlan()
+            app.invalidateClaudeInbox()
         }
-    }
-    // #509 : extrait du body (typage trop long pour le compilateur Xcode 26.6 du runner).
-    var codexCard: some View {
-        SettingsCard(title: "Connecteur Codex", status: "Chargement client inconnu", ok: false) {
-            SettingsHint(text: "La configuration locale peut être vérifiée ; son chargement par Codex reste inconnu.",
-                         detail: "La mise à jour conserve les projets et autorisations des entrées reconnues. Elle ne recharge ni ne redémarre Codex. En cas de réponse perdue, vérifiez l’état avant toute nouvelle opération.")
-            Toggle("Mettre à jour reprise-harness", isOn: $app.codexIntegrationHarness)
-            HStack {
-                Button { app.inspectCodexIntegration { if app.codexIntegrationVerificationPlan != nil { app.verifyCodexIntegration() } } } label: { Label("Vérifier", systemImage: "checkmark.seal") }
-                Button("Installer ou mettre à jour…") { app.previewCodexIntegration() }
-                    .disabled(app.codexIntegrationEntries.isEmpty)
-            }
-            if !app.codexIntegrationOperations.isEmpty {
-                Picker("Opération enregistrée", selection: $app.codexIntegrationOperationID) {
-                    Text("Choisir une opération…").tag("")
-                    ForEach(app.codexIntegrationOperations.indices, id: \.self) { index in
-                        let operation = app.codexIntegrationOperations[index]
-                        let identifier = operation["id"] as? String ?? ""
-                        let status = operation["status"] as? String ?? "indeterminate"
-                        Text(identifier + " · " + (status == "recorded" ? "reçu enregistré" : "état indéterminé"))
-                            .tag(identifier)
-                    }
-                }
-                Button("Vérifier l’opération enregistrée") { app.verifyCodexIntegrationOperation() }
-                    .disabled(app.codexIntegrationOperationID.isEmpty)
-                SettingsHint(text: "La conformité actuelle ne prouve pas qu’une opération indéterminée a écrit la configuration.")
-            }
-            if let plan = app.codexIntegrationPlan {
-                let target = plan["target"] as? String ?? "Cible non disponible"
-                path("Release cible", target)
-                path("Identité de la release", URL(fileURLWithPath: target).lastPathComponent)
-                SettingsHint(text: "Vérifiez les entrées et chemins avant application.", detail: planDetail(plan), detailLabel: "Plan exact")
-                ConfirmApply(title: ConfirmApply.changesTitle(plan), heading: "Appliquer ce plan à Codex ?",
-                             detail: planDetail(plan)) {
-                    app.codexIntegrationAcknowledged = true
-                    app.applyCodexIntegration()
-                }
-            }
-            if let operationStatus = app.codexIntegrationResult["operation_status"] as? String {
-                let proof = operationStatus == "recorded" ? "Reçu de l’opération enregistré." : "Opération indéterminée : écriture non attribuée."
-                let current = app.codexIntegrationResult["configuration_written"] as? Bool == true ? " Configuration actuelle conforme." : " Configuration actuelle non confirmée."
-                Text(proof + current).font(.caption)
-            }
-            if !app.codexIntegrationResult.isEmpty {
-                SettingsHint(text: app.codexIntegrationResult["message"] as? String ?? "Résultat local ; chargement client inconnu.",
-                             detail: planDetail(app.codexIntegrationResult), detailLabel: "Réponse complète")
-            }
+        .onChange(of: app.claudeReplaceProbe) { _, _ in app.invalidateClaudeIntegrationPlan() }
+        .onChange(of: app.antigravityIntegrationScope) { _, _ in
+            app.invalidateAntigravityIntegrationPlan()
+            app.inspectAntigravityIntegration()
         }
-    }
-    // #509 : extrait du body (typage trop long pour le compilateur Xcode 26.6 du runner).
-    var claudeCard: some View {
-        SettingsCard(title: "Connecteur Claude Desktop",
-                     status: app.claudeIntegrationResult["status"] as? String == "verified" ? "Release vérifiée" :
-                         app.claudeIntegrationResult["status"] as? String == "completed" ?
-                             ((app.claudeIntegrationResult["action"] as? String == "remove") ? "Retrait appliqué" : "Plan appliqué") :
-                         app.claudeIntegrationResult["status"] as? String == "inspected" ? "Inspection relancée" : "État inconnu",
-                     ok: ["completed", "verified", "inspected"].contains(app.claudeIntegrationResult["status"] as? String ?? "")) {
-            HStack {
-                path("Workspace Claude du projet sélectionné", app.claudeIntegrationProject)
-            }
-            HStack(spacing: 10) {
-                Button { app.inspectClaudeIntegration { if !app.claudeIntegrationProject.isEmpty { app.verifyClaudeIntegration() } } } label: { Label("Vérifier", systemImage: "checkmark.seal") }
-                Button("Installer ou mettre à jour…") { app.previewClaudeIntegration("install") }.disabled(app.claudeIntegrationProject.isEmpty)
-                Button("Retirer…") { app.previewClaudeIntegration("remove") }.disabled(app.claudeIntegrationProject.isEmpty)
-            }
-            // #496 : remplace la carte « Reprise après quota Claude Desktop » (cochée par défaut).
-            Toggle("Reprendre le chat après le renouvellement du quota", isOn: Binding(
-                get: { app.claudeQuotaState["enabled"] as? Bool ?? true },
-                set: { app.configureClaudeQuota($0) }))
-                .onAppear { app.refreshClaudeQuota() }
-            SettingsHint(
-                text: "Les autorisations se donnent dans Claude, pas ici.",
-                detail: "Un seul connecteur suffit : il reçoit les tâches, rend les résultats et demande une expertise aux autres harness configurés. L’exécution Python est incluse ; aucun Python système n’est requis. Dans Claude, autorisez les outils du connecteur reprise-harness. Reprise ne peut pas accorder ces autorisations à votre place et n’arrête pas Claude : la nouvelle configuration y est chargée après un rechargement. Une vérification de version ne prouve pas le chargement dans Claude ; le déclenchement Quick Apply reste une capacité distincte.",
-                detailLabel: "Autorisations et limites")
-            Toggle("Remplacer le connecteur Reprise déjà reconnu (sauvegardé)", isOn: $app.claudeReplaceProbe)
-            SettingsHint(text: "Le connecteur expose toujours await_task et claim_next, en plus de get_task, submit_result et get_result.")
-            if let plan = app.claudeIntegrationPlan {
-                SettingsHint(text: "Un plan est prêt ; il attend votre accord.",
-                             detail: planDetail(plan), detailLabel: "Plan exact du connecteur")
-                if plan["action"] as? String == "remove" {
-                    Text("Aperçu : l’entrée gérée sera retirée.").font(.caption)
-                }
-                ConfirmApply(title: ConfirmApply.changesTitle(plan), heading: "Appliquer ce plan au connecteur Claude ?",
-                             detail: planDetail(plan), note: "Projet : " + app.claudeIntegrationProject) {
-                    app.claudeIntegrationAcknowledged = true
-                    app.applyClaudeIntegration()
-                }
-            }
-            if app.claudeIntegrationResult["status"] as? String == "completed" {
-                let changed = app.claudeIntegrationResult["changed"] as? Bool == true
-                let action = app.claudeIntegrationResult["action"] as? String ?? "install"
-                if action == "remove" {
-                    SettingsHint(text: changed ? "Connecteur retiré de la configuration locale." : "Le connecteur était déjà retiré.",
-                                 detail: "Chargement par Claude Desktop : non observé.",
-                                 detailLabel: "Dernier résultat")
-                } else {
-                    SettingsHint(text: changed ? "Configuration locale écrite."
-                                               : "Configuration locale déjà conforme ; aucune écriture.",
-                                 detail: "Ce résultat concerne le dernier plan appliqué. Chargement par Claude Desktop : non observé ; recharger Claude et vérifier l’outil dans le client.",
-                                 detailLabel: "Dernier résultat")
-                }
-            } else if app.claudeIntegrationResult["status"] as? String == "verified" {
-                SettingsHint(text: "Vérification locale : outils du connecteur complets dans la release testée.",
-                             detail: "La release a répondu à initialize/tools/list sans inférence. Chargement par Claude Desktop : non observé ; recharger Claude et vérifier l’outil dans le client.",
-                             detailLabel: "Dernière vérification")
-            } else if app.claudeIntegrationResult["status"] as? String == "inspected" {
-                if app.claudeIntegrationResult["managed"] as? Bool == true {
-                    let retired = app.claudeIntegrationResult["retired_options"] as? [String] ?? []
-                    SettingsHint(text: retired.isEmpty ? "Connecteur géré à jour."
-                                                       : "Connecteur installé avant la mise à jour : préparez un nouveau plan pour retirer " + retired.joined(separator: ", ") + ".",
-                                 detail: "Inspection de la configuration locale ; chargement par Claude Desktop non observé.",
-                                 detailLabel: "Dernière inspection")
-                } else {
-                    SettingsHint(text: "Aucun connecteur géré actif.",
-                                 detailLabel: "Dernière inspection")
-                }
-            }
-            if !app.claudeIntegrationResult.isEmpty {
-                SettingsHint(text: app.claudeIntegrationResult["message"] as? String ?? "Dernier résultat du connecteur.",
-                             detail: planDetail(app.claudeIntegrationResult), detailLabel: "Réponse complète")
-            }
-            Divider()
-            Text("Collecter un résultat").font(.headline)
-            SettingsHint(
-                text: "La collecte lit le registre du socket déjà actif ; elle ne démarre ni service ni client Claude.",
-                detail: "Reprise compare le projet sélectionné et l’empreinte d’état du socket au manifeste géré avant chaque opération. Cela vérifie le rattachement local, pas le chargement du connecteur dans Claude.",
-                detailLabel: "Portée et preuve")
-            Button("Actualiser les tâches du projet") { app.refreshClaudeInbox() }
-                .disabled(app.setupBusy || app.claudeIntegrationProject.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            if !app.claudeInboxTasks.isEmpty {
-                Picker("Tâche", selection: Binding(
-                    get: { app.claudeInboxSelection },
-                    set: { value in
-                        guard value != app.claudeInboxSelection else { return }
-                        app.claudeInboxSelection = value
-                        app.invalidateClaudeInboxSelection()
-                    })) {
-                    Text("Choisir une tâche…").tag("")
-                    ForEach(Array(app.claudeInboxTasks.enumerated()), id: \.offset) { entry in
-                        ClaudeInboxTaskOption(task: entry.element)
-                    }
-                }
-                Button("Lire intégralement et vérifier") { app.readClaudeInboxResult() }
-                    .disabled(app.setupBusy || app.claudeInboxSelection.isEmpty ||
-                              !app.claudeInboxTasks.contains(where: {
-                                  $0["request_key"] as? String == app.claudeInboxSelection && $0["result_available"] as? Bool == true
-                              }))
-            }
-            Text(app.claudeInboxStatus).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-            if app.claudeInboxResultProject == app.claudeIntegrationProject.trimmingCharacters(in: .whitespacesAndNewlines),
-               app.claudeInboxResultSelection == app.claudeInboxSelection,
-               let answer = app.claudeInboxResult["answer"] as? String,
-               let sha = app.claudeInboxResult["result_sha256"] as? String,
-               let length = app.claudeInboxResult["total_length"] as? Int {
-                Text("Résultat complet · \(length) caractères dans la représentation vérifiée")
-                    .font(.caption).foregroundStyle(.secondary)
-                Text("SHA-256 : " + sha).font(.caption.monospaced()).textSelection(.enabled)
-                ScrollView {
-                    Text(answer).textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .frame(maxHeight: 260)
-                .padding(8)
-                .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
-                if app.claudeInboxResult["acknowledged"] as? Bool == true {
-                    SettingsHint(text: "Ce résultat a été acquitté.")
-                } else {
-                    Button("Marquer comme lu") { app.acknowledgeClaudeInboxResult() }
-                        .disabled(app.setupBusy)
-                }
-            }
-        }.disabled(app.setupBusy)
-    }
-    // #509 : extrait du body (typage trop long pour le compilateur Xcode 26.6 du runner).
-    var analysisKeyCard: some View {
-        SettingsCard(title: "Clé Artificial Analysis",
-                     status: app.aaNote.contains("empreinte") ? "Enregistrée" : "Non vérifiée",
-                     ok: app.aaNote.contains("empreinte")) {
-            HStack {
-                SecureField("Clé (masquée)", text: $app.aaKey)
-                Button("Enregistrer") { app.saveAAKey() }.disabled(app.setupBusy || app.aaKey.trimmingCharacters(in: .whitespaces).isEmpty)
-            }
-            if !app.aaNote.isEmpty { Text(app.aaNote).font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
-            SettingsHint(
-                text: "Écrite hors dépôt, permissions 0600, sauvegarde avant écrasement.",
-                detail: "Emplacement : REPRISE_SUPPORT/credentials/artificial-analysis.key. La clé est vérifiée par empreinte SHA-256 et n’est jamais affichée ni journalisée.")
-        }
+        .onChange(of: app.antigravityIntegrationWorkspace) { _, _ in app.invalidateAntigravityIntegrationPlan() }
+        .onChange(of: app.antigravityIntegrationProjectRoot) { _, _ in app.invalidateAntigravityIntegrationPlan() }
+        .onChange(of: app.antigravityGhAccess) { _, _ in app.invalidateAntigravityIntegrationPlan() }
+        .onChange(of: app.antigravityAdoptExisting) { _, _ in app.invalidateAntigravityIntegrationPlan() }
     }
 }
 

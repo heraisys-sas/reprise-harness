@@ -33,8 +33,7 @@ class HarnessIntegrationUITests(unittest.TestCase):
             self.assertIn('.onChange(of: app.' + selection + ')', source)
         # #336 : l'accord est donné par la confirmation du bouton unique, jamais par un interrupteur.
         self.assertIn('disabled: !app.harnessPlanReady', source)
-        # #509 : indentation libre (carte extraite du body), mais les deux lignes restent consécutives.
-        self.assertRegex(source, r'app\.integrationAcknowledged = true\n[ \t]*app\.applyIntegration\(\)')
+        self.assertIn('app.integrationAcknowledged = true\n                        app.applyIntegration()', source)
         self.assertNotIn('isOn: $app.integrationAcknowledged', source)
         self.assertIn('path("Projet du plan"', source)
         self.assertIn('path("Dossier de configuration"', source)
