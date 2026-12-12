@@ -1611,7 +1611,7 @@ class Bridge:
                 return wait_status(
                     key, out_status, backend='metaai', state=out_state,
                     result_sha256=digest, task_id=task_id, task_status=task_status,
-                    total_length=len(text), next_action='reprise_requests',
+                    total_length=len(text), truncated=True, next_action='reprise_requests',
                     return_mode_effective='receipt',
                     reason='Result exceeds transport limit; read with reprise_requests view=page or view=full.')
             remaining = deadline - time.monotonic()
@@ -1777,8 +1777,8 @@ class Bridge:
         manifest = self.requests.lookup({'request_key': key, 'view': 'receipt'})
         if not manifest['available']:
             return result
-        return dict(self._tag(manifest, result), return_mode_effective='receipt',
-                    reason='Result exceeds the full-mode delivery limit; read it with reprise_requests view=page or delegation_collect.py.')
+        return dict(self._tag(manifest, result), truncated=True, return_mode_effective='receipt',
+                    reason='Result exceeds the full-mode delivery limit; read it with reprise_requests view=page or view=full (or delegation_collect.py).')
 
     def _call(self, name, args, *, preflight=False, on_turn=None):
         if name not in ('reprise_backends', 'reprise_experts_list', 'reprise_delegate', 'reprise_followup', 'codex_review', 'codex_followup', 'reprise_resume', 'reprise_history', 'reprise_health') or not isinstance(args, dict):
@@ -1823,7 +1823,8 @@ class Bridge:
                                'isolation': 'sandbox-exec', 'command_source': 'project registry'},
                     'result_transport': {
                     'receipt': True, 'pagination': True, 'followup_receipt': True,
-                    'format': 'receipt-json-v1', 'transport_limit': TRANSPORT_LIMIT}, 'backends': [
+                    'format': 'receipt-json-v1', 'transport_limit': TRANSPORT_LIMIT,
+                    'full_result_limit': FULL_RESULT_LIMIT}, 'backends': [
                 codex_entry,
                 {'id': 'foundation-models', 'configured': apple_expert.configured(),
                  'models': ['system'], 'availability': 'unknown', 'inference_verified': False,
