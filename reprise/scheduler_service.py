@@ -623,16 +623,62 @@ def _apply_locked(root, value, runner):
         return {'status': 'completed', 'backup': journal['backup'], 'message': 'Service configuré ; pause automatique conservée. Vérifiez le chargement et le prochain tick.'}
 
 
+def shutdown_stack(root, runner=launch):
+    """Arrêt de la pile Reprise : daemon Quick Apply puis scheduler (LaunchAgent).
+
+    codexd n'est jamais touché : son socket vit hors de ~/.reprise/run et ses
+    chats propriétaires doivent survivre à l'arrêt. Aucune désinstallation :
+    le plist reste en place, seul l'exécution est stoppée (bootout réversible
+    par bootstrap). L'app elle-même est arrêtée par l'appelant (NSApp.terminate).
+    """
+    steps = []
+    # 1. Daemon Quick Apply : arrêt authentifié par jeton (jamais de kill à l'aveugle).
+    try:
+        import desktop_mode
+        daemon = desktop_mode.daemon_stop()
+    except Exception as error:  # journal/état illisible : ne pas bloquer l'arrêt du scheduler
+        daemon = {'ok': False, 'stopped': False, 'status': 'error',
+                  'reason': f'Arrêt Quick Apply en échec : {type(error).__name__}: {error}'}
+    steps.append({'component': 'quick-apply', **daemon})
+    # 2. Scheduler : bootout seulement si le service est chargé (print retourne 0).
+    observed = runner(['print', target() + '/' + LABEL])
+    if observed.returncode == 0:
+        if re.search(r'(?m)^\s*state = running\s*$', observed.stdout):
+            steps.append({'component': 'scheduler', 'ok': False, 'unloaded': False,
+                          'status': 'busy',
+                          'reason': 'Un tick est en cours ; attendre sa fin avant arrêt.'})
+        else:
+            result = runner(['bootout', target() + '/' + LABEL])
+            if result.returncode:
+                steps.append({'component': 'scheduler', 'ok': False, 'unloaded': False,
+                              'status': 'error',
+                              'reason': 'Déchargement non confirmé : ' + result.stderr})
+            else:
+                steps.append({'component': 'scheduler', 'ok': True, 'unloaded': True,
+                              'status': 'stopped',
+                              'reason': 'Scheduler déchargé (rechargement possible par install+activate).'})
+    else:
+        steps.append({'component': 'scheduler', 'ok': True, 'unloaded': False,
+                      'status': 'stopped',
+                      'reason': 'Service non chargé ; aucun déchargement effectué.'})
+    ok = all(step.get('ok') for step in steps)
+    return {'status': 'completed' if ok else 'partial', 'steps': steps,
+            'message': ('Reprise et démons arrêtés ; relancez l\'app ou réactivez le service pour reprendre.'
+                        if ok else 'Arrêt partiel ; consultez les étapes pour la composante non confirmée.')}
+
+
 def main(root, argv):
     parser = argparse.ArgumentParser()
-    parser.add_argument('command', choices=('scheduler-service-inspect', 'scheduler-service-plan', 'scheduler-service-apply', 'scheduler-service-verify', 'scheduler-service-startup'))
+    parser.add_argument('command', choices=('scheduler-service-inspect', 'scheduler-service-plan', 'scheduler-service-apply', 'scheduler-service-verify', 'scheduler-service-startup', 'shutdown-stack'))
     parser.add_argument('--action', choices=('install', 'remove'), default='install')
     parser.add_argument('--activate', action='store_true')
     parser.add_argument('--interval', type=int, default=60)
     parser.add_argument('--queue-channel', choices=('preserve', 'enable', 'disable'), default='preserve')
     args = parser.parse_args(argv)
     try:
-        if args.command.endswith('-startup'):
+        if args.command == 'shutdown-stack':
+            result = shutdown_stack(root)
+        elif args.command.endswith('-startup'):
             result = startup(root)
         elif args.command.endswith('-plan'):
             result = {'plan': plan(root, action=args.action, activate=args.activate,

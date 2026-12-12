@@ -573,3 +573,59 @@ class SchedulerServiceTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ShutdownStackTests(unittest.TestCase):
+    """Arrêt de la pile depuis le menu Reprise (#506)."""
+
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp())
+        self.root = self.home
+
+    def runner(self, calls):
+        def run(args):
+            calls.append(args)
+            class R:
+                returncode = 0
+                stdout = '\tstate = waiting\n'
+                stderr = ''
+            return R()
+        return run
+
+    def test_bootout_scheduler_only_when_loaded_and_reports_steps(self):
+        calls = []
+        result = service.shutdown_stack(self.root, runner=self.runner(calls))
+        # Le daemon Quick Apply (jeton réel absent hors daemon) peut rendre le
+        # statut global partial ; on vérifie ici le comportement scheduler.
+        self.assertEqual(calls, [['print', f'gui/{os.getuid()}/local.agent-reprise'],
+                                 ['bootout', f'gui/{os.getuid()}/local.agent-reprise']])
+        components = {s['component']: s for s in result['steps']}
+        self.assertEqual(components['scheduler']['status'], 'stopped')
+        self.assertTrue(components['scheduler']['ok'])
+        self.assertIn('quick-apply', components)
+
+    def test_skips_bootout_when_service_not_loaded(self):
+        def unloaded(args):
+            class R:
+                returncode = 1 if args[0] == 'print' else 0
+                stdout = ''
+                stderr = ''
+            return R()
+        calls = []
+        result = service.shutdown_stack(self.root, runner=unloaded)
+        components = {s['component']: s for s in result['steps']}
+        self.assertEqual(components['scheduler']['status'], 'stopped')
+        self.assertTrue(components['scheduler']['ok'])
+        self.assertFalse(components['scheduler']['unloaded'])
+
+    def test_refuses_bootout_while_tick_running(self):
+        def running(args):
+            class R:
+                returncode = 0
+                stdout = '\tstate = running\n'
+                stderr = ''
+            return R()
+        result = service.shutdown_stack(self.root, runner=running)
+        self.assertEqual(result['status'], 'partial')
+        components = {s['component']: s for s in result['steps']}
+        self.assertEqual(components['scheduler']['status'], 'busy')
