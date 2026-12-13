@@ -24,7 +24,6 @@ class UIPagesContractTests(unittest.TestCase):
         native = (ROOT / 'reprise/swift/Native.swift').read_text()
         handler = re.search(r'func showPageRequested.*?\n    }\n', native, re.S).group(0)
         self.assertIn('navigablePages.contains', handler)
-        self.assertIn('experimentalPilot', handler)
         self.assertNotRegex(handler, r'run|start|apply|send|delete')
         self.assertIn('"local.reprise.native.showPage"', native)
 

@@ -163,21 +163,17 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var page = App.initialPage()
     // #463 : pages navigables de l'extérieur (revue en captures, captures avant/après des PR).
     // Doit rester aligné sur Dashboard.allSections (test_ui_pages).
-    static let navigablePages: Set<String> = ["overview", "sessions", "stops", "pilotage", "apple-pilot", "personas", "projects", "templates", "integrations"]
+    static let navigablePages: Set<String> = ["overview", "sessions", "stops", "pilotage", "personas", "projects", "templates", "integrations"]
     static let showPageNotification = Notification.Name("local.reprise.native.showPage")
     static func initialPage() -> String {
         let requested = ProcessInfo.processInfo.environment["REPRISE_PAGE"] ?? ""
         guard navigablePages.contains(requested) else { return "overview" }
-        if requested == "apple-pilot" && !UserDefaults.standard.bool(forKey: StartupPreferences.experimentalPilotKey) { return "overview" }
         return requested
     }
-    // Navigation seule : un identifiant inconnu, ou le Pilote masqué, est ignoré.
+    // Navigation seule : un identifiant inconnu est ignoré.
     @objc func showPageRequested(_ note: Notification) {
         guard let requested = note.object as? String, App.navigablePages.contains(requested) else { return }
-        DispatchQueue.main.async {
-            if requested == "apple-pilot" && !self.experimentalPilot { return }
-            self.page = requested
-        }
+        DispatchQueue.main.async { self.page = requested }
     }
     // #336 : tableau « À trancher » (audit de provenance des .md).
     @Published var provenance: [String: Any] = [:]
@@ -189,13 +185,6 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var healthResolving: String? = nil
     @Published var healthResolveFailure: [String: String] = [:]
     @Published var healthTaskResult: [String: Any]? = nil
-    // #336 : le Pilote Apple quitte la barre latérale tant que « Expérimental » est coupé (défaut).
-    @Published var experimentalPilot = UserDefaults.standard.bool(forKey: StartupPreferences.experimentalPilotKey) {
-        didSet {
-            UserDefaults.standard.set(experimentalPilot, forKey: StartupPreferences.experimentalPilotKey)
-            if !experimentalPilot && page == "apple-pilot" { page = "overview" }
-        }
-    }
     @Published var searchSheet = false
     @Published var sessionFilter = "Récentes"
     @Published var resumeFilter = "À examiner"
@@ -238,8 +227,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var chainNote = ""
     @Published var connectionTab = "codex"  // codex | quickapply | ironclaw
     @Published var desktopNote = ""
-    var pilotProjectsRequested = false
-    @Published var pilotProjectsLoadFailed = false
+    var projectsRequested = false
     var startupAttempted = false
     var observerStartupAttempted = false
     @Published var observerStartupFailed = false
@@ -980,5 +968,25 @@ struct RepriseMain {
         let delegate = App()
         application.delegate = delegate
         withExtendedLifetime(delegate) { application.run() }
+    }
+}
+
+/// Application unique de la demande d'activation de l'opérateur ; les changements suivants persistent.
+enum StartupPreferences {
+    static let versionKey = "StartupActivationVersion"
+    static let schedulerStartupKey = "SchedulerServiceStartup"
+    static let quickApplyStartupKey = "QuickApplyDaemonStartup"
+    static func migrate(_ defaults: UserDefaults) {
+        let version = defaults.integer(forKey: versionKey)
+        if version < 1 { defaults.set(true, forKey: "DesktopLinkedStartup") }
+        if version < 2 {
+            defaults.set(true, forKey: schedulerStartupKey)
+            defaults.set(true, forKey: quickApplyStartupKey)
+            defaults.set(2, forKey: versionKey)
+        }
+    }
+    static func startupFlag(_ key: String, defaults: UserDefaults = .standard) -> Bool {
+        migrate(defaults)
+        return defaults.bool(forKey: key)
     }
 }

@@ -108,7 +108,7 @@ class MacosSelectionTests(unittest.TestCase):
     def test_selection_covers_capability_and_darwin_skips(self):
         selected = ci_test.macos_modules()
         self.assertIn('test_siri_inbox_store', selected)  # support_portability
-        self.assertIn('test_apple_pilot_ui', selected)    # saut Darwin
+        self.assertIn('test_composer_core_swift', selected)    # saut Darwin
         self.assertNotIn('test_quota_knowledge', selected)  # aucun saut conditionnel
         self.assertLess(len(selected), len(ci_test.discover_module_weights()))
 

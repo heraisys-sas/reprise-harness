@@ -46,6 +46,8 @@ struct PilotageChatPage: View {
     @State private var refineNote: String?
     @State private var recall: [[String: Any]]?
     @State private var recallNote: String?
+    @State private var accepted = ""  // texte issu d'une fiche : ne se reprécise pas
+    @AppStorage("pilotageRefine") private var refineBeforeSend = false
     @FocusState private var focused: Bool
     static let structurer = RequestStructurer()
 
@@ -240,30 +242,38 @@ struct PilotageChatPage: View {
                 .help("Envoyer (Entrée)")
                 .accessibilityLabel("Envoyer")
             }
+            if draft.hasPrefix("/") && !draft.contains(" ") { slashHelp }
             HStack(spacing: 12) {
-                Button { refine() } label: { Label(refining ? "Précision en cours…" : "Préciser ma demande", systemImage: "wand.and.stars") }
-                    .disabled(refining || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .help("Le modèle Apple local reformule la demande en objectif, critères et contraintes, et propose le type de demande. Gratuit ; rien ne sort du Mac.")
-                Button { lookup() } label: { Label("Déjà traité ?", systemImage: "clock.arrow.circlepath") }
-                    .disabled(projectID.isEmpty || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .help("Cherche dans la mémoire du projet les faits déjà consignés sur ce sujet.")
+                Toggle("Préciser avant l'envoi", isOn: $refineBeforeSend)
+                    .toggleStyle(.checkbox)
+                    .help("Avant l'envoi, le modèle Apple local reformule la demande en fiche (objectif, critères, contraintes) et choisit le type de demande. Gratuit ; rien ne sort du Mac.")
+                if refining { ProgressView().controlSize(.small); Text("Précision…").font(.caption).foregroundStyle(.secondary) }
                 Spacer()
-                Text("Entrée pour envoyer · ⌥ Entrée pour aller à la ligne")
+                Text("Entrée pour envoyer · ⌥ Entrée pour aller à la ligne · / pour les commandes")
                     .font(.caption).foregroundStyle(.tertiary)
             }
-            .buttonStyle(.borderless)
             .controlSize(.small)
         }
         .padding(.horizontal, 24).padding(.vertical, 12)
         .background(.bar)
         .onAppear { focused = true }
+        // « Déjà traité ? » automatique : après une pause de frappe, sans bouton ni bruit si la mémoire est fermée.
+        .task(id: draft) {
+            if recallNote != nil { recallNote = nil }
+            try? await Task.sleep(for: .seconds(1.2))
+            guard !Task.isCancelled else { return }
+            lookup(silent: true)
+        }
     }
 
     // MARK: Envoi
 
     private func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if runSlash(text) { return }
+        if refineBeforeSend && text != accepted && card == nil && !text.isEmpty { refine(); return }
         guard canSend, !text.isEmpty else { return }
+        accepted = ""
         let full = withContext(text)
         messages.append(PilotageMessage(role: .user, text: text))
         draft = ""
@@ -443,7 +453,9 @@ struct PilotageChatPage: View {
                 Label(request.titre, systemImage: "wand.and.stars").font(.headline)
                 Spacer()
                 Button("Ignorer") { card = nil }
-                Button("Utiliser cette fiche") { use(request) }.buttonStyle(.borderedProminent).disabled(role == .refus)
+                Button("Envoyer tel quel") { accepted = draft.trimmingCharacters(in: .whitespacesAndNewlines); card = nil; send() }
+                Button("Modifier la fiche") { use(request) }.disabled(role == .refus)
+                Button("Envoyer la fiche") { use(request); send() }.buttonStyle(.borderedProminent).disabled(role == .refus)
             }
             Text(request.objectif)
             if !request.criteres.isEmpty { Text("Critères : " + request.criteres.joined(separator: " ; ")).font(.callout) }
@@ -469,21 +481,56 @@ struct PilotageChatPage: View {
     @ViewBuilder private var recallView: some View {
         if let recallNote {
             Label(recallNote, systemImage: "info.circle").font(.callout).foregroundStyle(.secondary)
-        } else if let recall {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text(recall.isEmpty ? "Rien de consigné sur ce sujet dans la mémoire du projet." : "Déjà consigné dans la mémoire du projet :")
-                        .font(.callout.weight(.medium))
-                    Spacer()
-                    Button("Masquer") { self.recall = nil }.buttonStyle(.borderless).controlSize(.small)
-                }
+        } else if let recall, !recall.isEmpty {
+            DisclosureGroup {
                 ForEach(recall.indices, id: \.self) { index in
                     Label(recall[index]["text"] as? String ?? "", systemImage: "text.quote").font(.callout).textSelection(.enabled)
                 }
+            } label: {
+                Label(recall.count == 1 ? "Déjà consigné : 1 fait de la mémoire du projet" : "Déjà consigné : \(recall.count) faits de la mémoire du projet",
+                      systemImage: "clock.arrow.circlepath")
+                    .font(.callout)
             }
-            .padding(10)
+            .padding(.horizontal, 10).padding(.vertical, 6)
             .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 10))
         }
+    }
+
+    struct SlashCommand: Hashable { var name: String; var help: String }
+    static let commands = [
+        SlashCommand(name: "/préciser", help: "reformule la demande en fiche avec le modèle local"),
+        SlashCommand(name: "/mémoire", help: "cherche ce qui est déjà consigné dans la mémoire du projet"),
+    ]
+
+    private var slashHelp: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(Self.commands, id: \.self) { command in
+                Button { draft = command.name + " " } label: {
+                    HStack { Text(command.name).font(.callout.monospaced()); Text(command.help).font(.callout).foregroundStyle(.secondary) }
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(10)
+        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    /// Commandes « / » du champ unique ; true si le texte en était une.
+    private func runSlash(_ text: String) -> Bool {
+        guard text.hasPrefix("/") else { return false }
+        let parts = text.split(separator: " ", maxSplits: 1).map(String.init)
+        let rest = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        switch parts[0].folding(options: .diacriticInsensitive, locale: nil).lowercased() {
+        case "/preciser":
+            guard !rest.isEmpty else { refineNote = "Écrivez la demande après /préciser."; return true }
+            draft = rest; refine()
+        case "/memoire":
+            guard !rest.isEmpty else { recallNote = "Écrivez le sujet après /mémoire."; return true }
+            draft = rest; lookup()
+        default:
+            refineNote = "Commande inconnue : " + parts[0] + ". Commandes : " + Self.commands.map(\.name).joined(separator: ", ")
+        }
+        return true
     }
 
     /// Première étape du cycle qui requiert ce rôle et dispose d'une route.
@@ -517,20 +564,26 @@ struct PilotageChatPage: View {
         if !request.contraintes.isEmpty { lines += ["", "Contraintes :"] + request.contraintes.map { "- " + $0 } }
         if !request.questions.isEmpty { lines += ["", "Questions ouvertes :"] + request.questions.map { "- " + $0 } }
         draft = lines.joined(separator: "\n")
+        accepted = draft
         if let id = stepID(for: RepriseRole(rawValue: request.role.rawValue)) { step = id }
         card = nil
         focused = true
     }
 
-    private func lookup() {
-        let text = draft
-        recall = nil; recallNote = "Recherche dans la mémoire du projet…"
+    /// silent : appel automatique pendant la frappe ; rien n'est affiché si la mémoire est fermée ou vide.
+    private func lookup(silent: Bool = false) {
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !projectID.isEmpty, !text.hasPrefix("/"), text.split(separator: " ").filter({ $0.count >= 5 }).count >= (silent ? 2 : 1) else {
+            if silent { recall = nil }
+            return
+        }
+        if !silent { recall = nil; recallNote = "Recherche dans la mémoire du projet…" }
         Task {
             let result = await RepriseCLI.run(["memory-recall", "--project-id", projectID], input: ["text": text])
             if result["status"] as? String == "ok" {
                 recall = result["facts"] as? [[String: Any]] ?? []
-                recallNote = nil
-            } else {
+                recallNote = !silent && (recall ?? []).isEmpty ? "Rien de consigné sur ce sujet dans la mémoire du projet." : nil
+            } else if !silent {
                 recallNote = "Mémoire du projet indisponible : " + Self.failure(result)
             }
         }

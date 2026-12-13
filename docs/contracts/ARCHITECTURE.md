@@ -10,7 +10,7 @@ Reprise est une application macOS qui **observe** les sessions d'agents (Codex, 
 
 | Composant | Rôle | Code principal | Point d'accès |
 |---|---|---|---|
-| Application | Tableau de bord, réglages, connexions, pilote Apple | `reprise/swift/` (`Native.swift`, `Dashboard.swift`, `Integrations.swift`, `ApplePilotUI.swift`) | `Reprise.app` |
+| Application | Tableau de bord, réglages, connexions, Pilotage, projets | `reprise/swift/` (`Native.swift`, `Dashboard.swift`, `Integrations.swift`, `PilotageChat.swift`, `ProjectsUI.swift`, `ProjectsEditors.swift`) | `Reprise.app` |
 | CLI | Opérations explicites (intégrations, état, mises à jour, Quick Apply) | `reprise/reprise` | `reprise <commande>` |
 | Scheduler | Relance des interruptions quota Codex confirmées, une fois par événement | `scheduler.py`, `scheduler_service.py` | LaunchAgent `local.agent-reprise` (`reprise tick`) |
 | Pont MCP de délégation | Outils `reprise_*` pour les harness clients | `expert_mcp.py`, `expert_router.py`, `delegation_*.py` | stdio, entrée gérée `reprise-harness` |
@@ -20,7 +20,7 @@ Reprise est une application macOS qui **observe** les sessions d'agents (Codex, 
 | Pont ChatGPT | Admission durable + holder CDP qui dispatch et capture la réponse | `chatgpt_quick.py`, `chatgpt_desktop_pipe.py` | état `chatgpt-state`, socket du holder `~/.reprise/run/chatgpt-cdp.sock` (#323) |
 | `metaaid` | Pont fichiers Meta AI (inbox/outbox JSON) et injection UI | `metaaid.py`, `metaai_taskstore.py`, `metaai_ui_dispatch.py`, `metaai_mcp_server.py` | LaunchAgent `app.reprise.metaaid`, `connections/metaai.json`, socket ReMetaAI `~/.reprise/run/metaai-reprise-trigger.sock` (#323) |
 | Experts locaux et distants | Foundation Models (local), Claude Code (CLI), IronClaw (SSH, payant, jamais automatique) | `apple_expert.py`, `claude_expert.py`, `ironclaw*.py` | appel explicite |
-| Mémoire projet | Mémoire locale chiffrée, opt-in, sans inférence, propre à Reprise (#324 : plus de partage inter-harness) | `orchestrator_memory*.py`, `memory_admin.py`, `coordinator_recall.py` | pipe privé du Pilote Apple ; CLI `memory-inspect` |
+| Mémoire projet | Mémoire locale chiffrée, opt-in, sans inférence, propre à Reprise (#324 : plus de partage inter-harness) | `orchestrator_memory*.py`, `memory_admin.py`, `coordinator_recall.py` | CLI `memory-inspect`, `memory-recall` (« Déjà traité ? » de Pilotage, #520) |
 | Service gh et travail sur issue | Accès GitHub audité par acteur (`OP_PATHS`, #306) ; `reprise_issue_take`/`save`/`finish` (#299) | `reprise_gh*.py`, `reprise_issue_*.py`, `perimetre_guard.py` | stdio `reprise_gh_mcp.py` ; CLI `reprise gh`, `reprise work gc` |
 | Registre projets | UUID de projet ↔ workspaces de harness | `project_registry.py` | CLI `reprise project-list` / `project-create` / `project-associate` |
 | Mises à jour gérées | Bundle relocalisable, releases d'intégration, plan/apply/verify | `managed_update.py`, `package_helpers.py`, `harness_integration.py`, `claude_integration.py`, `codex_config_update.py` | `~/Library/Application Support/Reprise/integration-releases/<sha256>` |
