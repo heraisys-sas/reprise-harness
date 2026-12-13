@@ -23,11 +23,12 @@
 | Fichier | Rôle | Nature des données |
 |---|---|---|
 | [ablation_v2.py](ablation_v2.py) | Ablation temporelle stricte **A..G** (`S1..S4` train → `S5..S8` eval) `#406` | 100 % synthétique (`zero_leakage` vérifié par assertion) |
+| [bench_real_cold.py](bench_real_cold.py) | Banc à froid sur sessions réelles (corpus #328 hors dépôt), par le chemin de production : sans pré-filtre, `hybrid` de production, `hybrid` + `.maxEnt` statique #402, PCC complet ou pré-filtré, ou aucun modèle | Corpus réel hors dépôt ; résultats hors de l'arbre |
 | [bench_sensors_v4.py](bench_sensors_v4.py) | Banc Vague 4 `#408` : `#406` sandboxé vs `NLContextualEmbedding` via IPC (+ paraphrases `S9..S10` + 31 intentions `#400`) | 100 % synthétique (`zero_leakage` vérifié) |
 | [sensor_ipc.py](sensor_ipc.py) | Adaptateur IPC fail-open sur socket Unix privée `0700`/`0600` (`fallback_core`) `#408` | Code stdlib pure |
 | [bench_compaction.py](bench_compaction.py), [deterministic_facts.py](deterministic_facts.py) | Banc préliminaire `#402` : Passe 0 + `CreateML .maxEnt` sur `turn_*` / `chunk_*` | Fixtures synthétiques JSON |
 | [chunk_train.json](chunk_train.json), [chunk_eval.json](chunk_eval.json), [turn_train.json](turn_train.json), [turn_eval.json](turn_eval.json) | Jeux d'entraînement/évaluation étiquetés pour `MLTextClassifier(.maxEnt)` | 100 % synthétique |
-| [test_prefilter.py](test_prefilter.py), [test_sensor_ipc.py](test_sensor_ipc.py) | Suite unitaire locale des bancs et de la frontière IPC (`10` tests au total) | Tests synthétiques |
+| [test_prefilter.py](test_prefilter.py), [test_sensor_ipc.py](test_sensor_ipc.py), [test_bench_real_cold.py](test_bench_real_cold.py) | Suite unitaire locale des bancs, de la frontière IPC et du banc à froid (corpus synthétique, sans modèle) | Tests synthétiques |
 | [REPORT.md](REPORT.md), [REPORT-V4.md](REPORT-V4.md) | Comptes-rendus expérimentaux `#402` et `#408` | Résultats mesurés |
 
 ---
@@ -110,6 +111,17 @@ Pour ré-exécuter le banc Vague 4 complet avec le binaire natif `Embedding.swif
 ```zsh
 python3 experiments/compaction-prefilter/bench_sensors_v4.py
 ```
+
+Banc à froid sur sessions réelles (Mac, hors sandbox, corpus #328 hors dépôt) : chaque couple (bras, session) part d'un cache vide ; les bras PCC exigent `--i-approve-pcc` et le relais Terminal (décision opérateur 01/12, #324) ; `--out` est refusé dans le dépôt, selon la règle de placement de `USAGE.md` (choix d'agent, à valider).
+
+```zsh
+python3 experiments/compaction-prefilter/bench_real_cold.py --corpus CORPUS --out /tmp/bench-real-cold.json \
+  --arms none-instant,local-none,local-hybrid,local-hybrid-maxent --coreml-bin /tmp/reprise-coreml/coreml_filter
+python3 experiments/compaction-prefilter/bench_real_cold.py --corpus CORPUS --out /tmp/bench-real-pcc.json \
+  --arms pcc-full,pcc-share --pcc-share 0.25 --i-approve-pcc     # depuis Terminal.app
+```
+
+Le binaire `coreml_filter` se compile depuis `experiments/neurosymbolic/coreml_filter.swift` (`swiftc -O … -o /tmp/reprise-coreml/coreml_filter`).
 
 ---
 

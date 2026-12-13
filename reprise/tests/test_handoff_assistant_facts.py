@@ -891,3 +891,70 @@ class Issue405ParallelNarrowIntegrityTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class PccPrefilterTest(unittest.TestCase):
+    """Option pcc_prefilter_share (essai #402 du 10/12) : désactivée par défaut, phrases verbatim, ordre gardé."""
+
+    TURNS = [ev(1, 'assistant', 'Bonjour, je regarde. Je lis le fichier maintenant.'),
+             ev(2, 'assistant', 'Les tests passent : Ran 12 tests OK. Commit ea8ab7c poussé sur claude/335-x.'),
+             ev(3, 'assistant', "D'accord. Je continue."),
+             ev(4, 'assistant', 'Blocage : HTTP 429 sur PCC, quota_blocked jusqu’à 18h. Fichier reprise/x.py.')]
+
+    def run_pcc(self, share):
+        calls = []
+
+        def fake(instructions, text, *, schema_path=None, model='system', **kw):
+            calls.append(text)
+            return batch()
+        with mock.patch.object(af, 'CACHE_DIR', None), \
+                mock.patch.object(af.terminal_relay, 'health', return_value={'ok': True, 'state': 'running'}):
+            report = af.extract(self.TURNS, model='pcc', respond=fake, pcc_prefilter_share=share)
+        return report, calls
+
+    def test_default_sends_everything(self):
+        with mock.patch.object(af, 'CACHE_DIR', None), \
+                mock.patch.object(af.terminal_relay, 'health', return_value={'ok': True, 'state': 'running'}):
+            calls = []
+            af.extract(self.TURNS, model='pcc',
+                       respond=lambda i, t, **kw: calls.append(t) or batch())
+        sent = '\n'.join(calls)
+        for turn in self.TURNS:
+            self.assertIn(turn['text'], sent)
+
+    def test_share_keeps_dense_phrases_verbatim_in_order(self):
+        report, calls = self.run_pcc(0.5)
+        sent = '\n\n'.join(calls)
+        stats = report['pcc_prefilter']
+        self.assertLess(stats['chars_sent'], stats['chars_total'])
+        self.assertLessEqual(stats['chars_sent'], stats['chars_total'])
+        self.assertIn('Ran 12 tests OK', sent)              # verdict et blocage : phrases denses gardées
+        self.assertIn('HTTP 429', sent)
+        self.assertNotIn('Je continue', sent)               # banal écarté
+        source = ' '.join(t['text'] for t in self.TURNS)
+        for line in sent.replace('\n\n', '\n').split('\n'):
+            if line:
+                self.assertIn(line, source)                 # chaque phrase reste une sous-chaîne exacte
+        self.assertLess(sent.index('Ran 12 tests OK'), sent.index('HTTP 429'))
+        self.assertIn('pré-filtre PCC', report['reason'] or '')
+
+    def test_share_one_is_identity(self):
+        texts = [(t['seq'], t['text']) for t in self.TURNS]
+        out, stats = af.pcc_prefilter_texts(texts, self.TURNS, 1)
+        self.assertEqual(out, texts)
+        self.assertEqual(stats['chars_sent'], stats['chars_total'])
+
+    def test_invalid_share_refused(self):
+        for bad in (0, -0.1, 1.5, True, 'x'):
+            with self.assertRaises(ValueError):
+                af.pcc_prefilter_texts([(1, 'a.')], [], bad)
+        with mock.patch.object(af, 'CACHE_DIR', None), self.assertRaises(ValueError):
+            af.extract(self.TURNS, model='system', respond=lambda *a, **k: batch(), pcc_prefilter_share=2)
+
+    def test_local_model_ignores_share(self):
+        calls = []
+        with mock.patch.object(af, 'CACHE_DIR', None):
+            report = af.extract(self.TURNS, model='system', pcc_prefilter_share=0.3,
+                                respond=lambda i, t, **kw: calls.append(t) or batch())
+        self.assertIsNone(report['pcc_prefilter'])
+        self.assertIn("D'accord. Je continue.", '\n'.join(calls))

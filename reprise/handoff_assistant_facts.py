@@ -379,9 +379,43 @@ def _parse_batch(raw):
     return [f for f in facts if isinstance(f, dict)], None
 
 
+def pcc_prefilter_texts(texts, events, share):
+    """Pré-filtre avant PCC (essai #402 du 10/12, option désactivée par défaut) : ne garde que les
+    phrases assistant les mieux notées par le scoreur #406 (hybride, sans modèle), à hauteur de
+    `share` des caractères, dans leur ordre d'origine. Chaque phrase reste une sous-chaîne exacte de
+    son tour, donc la garde verbatim est inchangée. Rend (textes [(seq, texte)], statistiques)."""
+    if isinstance(share, bool) or not isinstance(share, (int, float)) or not 0 < share <= 1:
+        raise ValueError('pcc_prefilter_share : nombre dans ]0, 1]')
+    phrases = []
+    for seq, text in texts:
+        for k, sentence in enumerate(_PHRASE.split(text.strip())):
+            sentence = sentence.strip()
+            if sentence:
+                phrases.append({'id': '%d:%d' % (seq, k), 'seq': seq, 'text': sentence,
+                                'role': 'assistant', 'estimated_tokens': len(sentence)})
+    total = sum(p['estimated_tokens'] for p in phrases)
+    stats = {'share': share, 'phrases': len(phrases), 'chars_total': total,
+             'chars_sent': total, 'phrases_kept': len(phrases)}
+    if share >= 1 or not phrases:
+        return list(texts), stats
+    report = prefilter_mod.select_candidates(phrases, budget_tokens=int(total * share), events=events)
+    kept_ids = {r['id'] for r in report['retained']}
+    by_seq, order = {}, []
+    for p in phrases:                                   # ordre d'origine des tours et des phrases
+        if p['id'] in kept_ids:
+            if p['seq'] not in by_seq:
+                by_seq[p['seq']] = []
+                order.append(p['seq'])
+            by_seq[p['seq']].append(p['text'])
+    out = [(seq, '\n'.join(by_seq[seq])) for seq in order]
+    stats.update(chars_sent=sum(len(t) for _, t in out), phrases_kept=len(kept_ids),
+                 seqs_dropped=sorted({seq for seq, _ in texts} - set(by_seq)))
+    return out, stats
+
+
 def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS, max_facts=None,
             local_chars=None, budget_chars=FACTS_BUDGET_CHARS, time_s=LOCAL_TIME_S,
-            parallel=None, local_narrow=False, prefilter='none'):
+            parallel=None, local_narrow=False, prefilter='none', pcc_prefilter_share=None):
     """Extraction depuis les tours assistant des événements neutres du checkpoint.
 
     model : 'system' (AFM local), 'pcc' (relais #334), 'auto' (pcc si le relais répond,
@@ -389,6 +423,8 @@ def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS
     parallel : concurrence locale (défaut LOCAL_PARALLEL=2 pour 'system', forcé à 1 pour 'pcc').
     local_narrow : schéma étroit (fait|incertain, max 6) et morceaux courts (LOCAL_SHORT_MORCEAU_CHARS).
     prefilter : pré-filtre v2 opt-in sur AFM local ('none', 'hybrid', 'bm25_mmr').
+    pcc_prefilter_share : PCC seulement, part des caractères assistant envoyée, choisie par
+    pcc_prefilter_texts() (défaut None : tout est envoyé, décision opérateur 10/12, #402).
     Rend {'facts', 'dropped', 'calls', 'model', 'failures', 'total_chunks', 'processed_chunks',
     'skipped_chunks', 'unread_chunks', 'prefiltered_chunks', 'incomplete', 'skipped_details',
     'status', 'reason'}.
@@ -418,6 +454,11 @@ def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS
     effective_local_chars = local_chars if local_chars is not None else (
         LOCAL_SHORT_MORCEAU_CHARS if use_narrow else LOCAL_MORCEAU_CHARS)
     _maybe_prune()
+    pcc_prefilter_stats = None
+    if pcc and pcc_prefilter_share is not None:
+        texts, pcc_prefilter_stats = pcc_prefilter_texts(texts, events, pcc_prefilter_share)
+    elif pcc_prefilter_share is not None:
+        pcc_prefilter_texts([], events, pcc_prefilter_share)      # validation seulement
 
     if pcc:
         instructions, schema, allowed_kinds = PCC_INSTRUCTIONS, PCC_SCHEMA, KINDS
@@ -540,6 +581,7 @@ def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS
             'skipped_chunks': failures,
             'unread_chunks': unread,
             'prefiltered_chunks': prefiltered_chunks,
+            'pcc_prefilter': pcc_prefilter_stats,
             'uncovered_seqs': sorted(uncovered_seqs),
             'incomplete': bool(failures or unread or partial_deadline_chunks),
             'skipped_details': skipped_details,
@@ -635,6 +677,9 @@ def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS
     notes = ['%d morceau(x) repris du cache' % hits] if hits else []
     if prefiltered_chunks:
         notes.append('%d morceau(x) écarté(s) par pré-filtre (%s)' % (prefiltered_chunks, prefilter))
+    if pcc_prefilter_stats and pcc_prefilter_stats['chars_sent'] < pcc_prefilter_stats['chars_total']:
+        notes.append('pré-filtre PCC : %d/%d caractères envoyés' % (pcc_prefilter_stats['chars_sent'],
+                                                                   pcc_prefilter_stats['chars_total']))
     if unread:
         notes.append('%d morceau(x) non lu(s) : temps maximal de %d s' % (unread, time_s)
                      if time_s is not None else '%d morceau(x) non lu(s)' % unread)

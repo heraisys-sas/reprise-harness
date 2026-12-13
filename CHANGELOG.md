@@ -1,3 +1,10 @@
+## Non publié
+
+### Compaction : mesurer les pré-filtres sur sessions réelles (#335)
+- Option `--pcc-prefilter-share` du serveur `checkpoint-completions` (`extract(..., pcc_prefilter_share=)`) : n'envoie à PCC que les phrases les mieux notées par le scoreur #406, verbatim et dans l'ordre. Désactivée par défaut, le superviseur ne la passe pas (décision opérateur 10/12, #402).
+- Banc à froid `experiments/compaction-prefilter/bench_real_cold.py` : corpus #328 hors dépôt, chemin de production, bras sans pré-filtre, `hybrid` de production, `hybrid` + `.maxEnt` statique, PCC complet ou pré-filtré, et sans modèle.
+- Documentation : sélection des faits au budget au contrat de checkpoint ; état du lot C (#239) dans `DELEGATION-PERSISTENCE.md`.
+
 ## 0.2.1 — Compaction : activation du pré-filtre et du repli (décision opérateur 13/12, #335)
 
 ### Compaction et délégation

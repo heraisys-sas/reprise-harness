@@ -662,7 +662,8 @@ class BuildOptionsTransmisTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(captured['build_options'],
                          {'prefilter': 'hybrid', 'local_narrow': False, 'fact_ranker': 'density_quartiles',
-                          'instant_prefilter': True, 'fallback_facts': True, 'model_profile': 'asi1'})
+                          'instant_prefilter': True, 'fallback_facts': True, 'model_profile': 'asi1',
+                          'pcc_prefilter_share': None})
         line = json.loads(out.getvalue().splitlines()[0])
         self.assertEqual(line['prefilter'], 'hybrid')
         self.assertEqual(line['model_profile'], 'asi1')
@@ -686,7 +687,8 @@ class BuildOptionsTransmisTest(unittest.TestCase):
             cc.main(['--port', '0', '--token', 'x' * 32])
         self.assertEqual(captured['build_options'],
                          {'prefilter': 'none', 'local_narrow': False, 'fact_ranker': 'spread',
-                          'instant_prefilter': False, 'fallback_facts': False, 'model_profile': None})
+                          'instant_prefilter': False, 'fallback_facts': False, 'model_profile': None,
+                          'pcc_prefilter_share': None})
         # Défauts identiques à ceux de build_checkpoint : comportement antérieur inchangé.
         import inspect
         params = inspect.signature(cc.build_checkpoint).parameters
@@ -703,3 +705,23 @@ class BuildOptionsTransmisTest(unittest.TestCase):
         self.assertTrue(out.startswith('<reprise-checkpoint'))
         self.assertIn('ea8ab7c', out)
         hc.parse(out)
+
+
+class PccPrefilterOptionTest(unittest.TestCase):
+    def test_share_passed_to_extract_only_when_set(self):
+        seen = []
+
+        def fake_extract(events, model, budget_chars=None, **kw):
+            seen.append(kw)
+            return {'status': 'ok', 'facts': [], 'dropped': 0, 'calls': 0, 'model': model}
+        msgs = [{'role': 'assistant', 'content': 'Ran 3 tests OK.'}, {'role': 'user', 'content': 'Résume.'}]
+        with mock.patch.object(cc.facts_module, 'extract', fake_extract):
+            cc.build_checkpoint(msgs, 48000, facts_mode='pcc')
+            cc.build_checkpoint(msgs, 48000, facts_mode='pcc', pcc_prefilter_share=0.25)
+        self.assertNotIn('pcc_prefilter_share', seen[0])
+        self.assertEqual(seen[1]['pcc_prefilter_share'], 0.25)
+
+    def test_cli_rejects_out_of_range_share(self):
+        import io, contextlib
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            cc.main(['--port', '0', '--token', 'x' * 32, '--pcc-prefilter-share', '1.5'])

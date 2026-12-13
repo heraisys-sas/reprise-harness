@@ -260,7 +260,7 @@ def messages_to_events(messages):
 def build_checkpoint(messages, max_chars, facts_mode='none', turn_rank='none',
                      fallback_facts=False, model_profile=None,
                      prefilter='none', local_narrow=False,
-                     fact_ranker='spread', instant_prefilter=False):
+                     fact_ranker='spread', instant_prefilter=False, pcc_prefilter_share=None):
     """Contenu de réponse : le checkpoint <reprise-checkpoint> pour ces messages wire.
 
     facts_mode (lot 4) : 'none' (défaut, aucune inférence) ou 'system'/'pcc'/'auto' —
@@ -298,6 +298,8 @@ def build_checkpoint(messages, max_chars, facts_mode='none', turn_rank='none',
             extract_kw['prefilter'] = prefilter
         if local_narrow:
             extract_kw['local_narrow'] = True
+        if pcc_prefilter_share is not None:
+            extract_kw['pcc_prefilter_share'] = pcc_prefilter_share
         report = facts_module.extract(events, model=facts_mode, budget_chars=None, **extract_kw)   # tout, choisi plus bas
         extract_model = report.get('model')
         if report['status'] == 'ok':
@@ -739,13 +741,19 @@ def main(argv=None):
     parser.add_argument('--fallback-facts', action='store_true',
                         help="extraction incomplète ou échouée : faits déterministes d'outils et "
                              "verbatim en repli, sans évincer de fait LLM (#407)")
+    parser.add_argument('--pcc-prefilter-share', type=float, metavar='PART',
+                        help="PCC seulement : part des caractères assistant envoyée, phrases choisies par "
+                             "le pré-filtre #406 (essai #402) ; défaut : tout envoyer (décision opérateur 10/12)")
     parser.add_argument('--model-profile', choices=sorted(tool_facts_module.MODEL_PROFILES),
                         help="budget adaptatif par modèle (#407) : remplace --max-chars par le plafond "
                              "du profil et ajuste la part des faits selon la redondance")
     args = parser.parse_args(argv)
     build_options = {'prefilter': args.prefilter, 'local_narrow': args.local_narrow,
                      'fact_ranker': args.fact_ranker, 'instant_prefilter': args.instant_prefilter,
-                     'fallback_facts': args.fallback_facts, 'model_profile': args.model_profile}
+                     'fallback_facts': args.fallback_facts, 'model_profile': args.model_profile,
+                     'pcc_prefilter_share': args.pcc_prefilter_share}
+    if args.pcc_prefilter_share is not None and not 0 < args.pcc_prefilter_share <= 1:
+        parser.error('--pcc-prefilter-share : nombre dans ]0, 1]')
     if args.max_chars < 2000:
         parser.error('--max-chars : au moins 2000 caractères')
     if args.assistant_facts != 'none' and args.facts_cache != 'none':

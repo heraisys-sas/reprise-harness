@@ -8,7 +8,7 @@
 ## 1. Protocole et reproductibilité
 
 - **Adaptateur IPC** : [sensor_ipc.py](sensor_ipc.py) (stdlib pure, protocole JSON-newline sur socket Unix privée `0700`/`0600`, borne `MAX_BATCH = 64`, `MAX_TEXT_CHARS = 4096`, masquage `secret_patterns.redact()` avant envoi IPC, repli fail-open `sensor_status = 'fallback_core'`).
-- **Tests unitaires** : [test_sensor_ipc.py](test_sensor_ipc.py) (`10` tests au total dans `experiments/compaction-prefilter`, dont `4` propres au module IPC et `6` dans [test_prefilter.py](test_prefilter.py)).
+- **Tests unitaires** : [test_sensor_ipc.py](test_sensor_ipc.py) (`10` tests au 11/12 dans `experiments/compaction-prefilter`, dont `4` propres au module IPC et `6` dans [test_prefilter.py](test_prefilter.py)).
 - **Script de mesure** : [bench_sensors_v4.py](bench_sensors_v4.py), compilant dans `/tmp/reprise-embedding-bench` les helpers natifs [Embedding.swift](../../reprise/swift/Embedding.swift) (`0,832 s`) et [coreml_filter.swift](../neurosymbolic/coreml_filter.swift) (`1,295 s`), avec assertion stricte de non-fuite (`zero_leakage = true`) sur tous les jeux.
 - **Environnement mesuré** : macOS 27.2.0 (`arm64`), 11 décembre 2026 :
   - exécution 1 dans `sandbox-exec` (Seatbelt) ;

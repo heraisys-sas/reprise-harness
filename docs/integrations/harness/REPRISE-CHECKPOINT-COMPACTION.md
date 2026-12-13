@@ -8,6 +8,7 @@
 reprise checkpoint-completions-serve [--port 8778] [--token JETON | --token-file CHEMIN] [--max-chars N] [--assistant-facts none|system|pcc|auto] [--turn-rank none|system]
     [--prefilter none|hybrid|bm25_mmr] [--local-narrow] [--fact-ranker spread|density_quartiles]
     [--instant-prefilter] [--fallback-facts] [--model-profile default|asi1|claude-200k|gpt-128k|compact-32k]
+    [--pcc-prefilter-share PART]
 ```
 
 Serveur au premier plan ; il imprime une ligne JSON (`listen`, `token` quand il est généré). Écoute loopback seulement (`--host` refusé hors 127.0.0.1/::1) ou `--socket CHEMIN` sous `~/.reprise/run/` (dossier 0700, socket 0600). `--max-chars` (défaut 81 000, décision opérateur 09/12, #335) est la cible de taille du checkpoint. C'est un seuil souple : quand le contenu protégé le dépasse, le checkpoint sort plus gros, avec `over_budget=1`.
@@ -58,5 +59,5 @@ Puis recharger le profil (une nouvelle session DSH suffit). La compaction n'appe
 - Secrets masqués avant tout traitement ; identifiants (chemins, branches, `request_key`, SHA) restitués verbatim au registre ; checkpoint réinjecté fusionné sans perte (idempotent sur 3 compactions).
 - Option `--assistant-facts` (lot 4) : faits côté assistant par AFM local (`system`), PCC par le relais #334 (`pcc`) ou les deux selon la disponibilité (`auto`) ; défaut `none` (aucune inférence). Citations verbatim vérifiées mécaniquement ; échec d'extraction sans effet sur la compaction.
 - Option `--turn-rank` (#385) : au-delà du budget, l'AFM local (`system`) classe les tours opérateur candidats à la réduction ; les tours importants sont raccourcis ou retirés après les autres. Défaut `none` (aucune inférence) ; le superviseur passe `system` ; échec sans effet sur la compaction (décision opérateur 07/12, #385).
-- Options #405–#407 et #452 (`--prefilter`, `--fact-ranker`, `--instant-prefilter`, `--fallback-facts`, `--model-profile`, `--local-narrow`) : ordre des morceaux de l'AFM local, tri des faits au budget, faits sans modèle et repli déterministe, budget adaptatif. Défauts neutres ; le superviseur active tout sauf `--local-narrow`. Règles de sélection : contrat, section « Sélection au budget ».
+- Options #405–#407 et #452 (`--prefilter`, `--fact-ranker`, `--instant-prefilter`, `--fallback-facts`, `--model-profile`, `--local-narrow`) : ordre des morceaux de l'AFM local, tri des faits au budget, faits sans modèle et repli déterministe, budget adaptatif. Défauts neutres ; le superviseur active tout sauf `--local-narrow`. `--pcc-prefilter-share` (essai #402) reste désactivé : le texte envoyé à PCC n'est pas réduit (décision opérateur 10/12, #402). Règles de sélection : contrat, section « Sélection au budget ».
 - Limites : tours wire plafonnés, pas de magasin de pièces jointes (collés en ligne jusqu'à 200 000 caractères), usage estimé. Détail au contrat.
