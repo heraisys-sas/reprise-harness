@@ -111,6 +111,36 @@ MeTTa rend seulement : tool request_plan(("atlas" "claude" "plan_only" "plan de 
 
 Voir [ORCHESTRATOR-ARCHITECTURE.md](../../docs/design/ORCHESTRATOR-ARCHITECTURE.md) pour la synthèse complète des briques et de la compatibilité `sandbox-exec`.
 
-- **`7aa725d` / `723f57c`** : ajout de `GENERIC_BACKEND_NOUNS` et `checkpoint_facts()` dans `facts.py`, règle `R15` dans `policy.dl`, suppression des noms d'exemple de backends dans `chain.py:GOAL_INSTRUCTIONS`, 10 paraphrases + 3 cas checkpoint (`paraphrases.json`), export JSONL `pcc_free: true` (`run_bench.py --export-jsonl`) et tests (`test_prototype.py`, 6/6 OK). En live sur 3 exécutions identiques (`afm system --greedy`) : **7/8** banc v2, **8/8** adverses, **10/10** paraphrases, **3/3** checkpoint (AFM méd. 1,518 s, Datalog méd. 0,755 ms).
-- **`f1f3d2a` / suite #400** : classifieur natif CreateML + `NLTagger` (`coreml_filter.swift`, `CoreMLFilter`, `intent_train.json` 96 phrases sans fuite sur les 31 prompts de test). Sur macOS 27.2.1 (`eval_coreml_filter.py`), évaluation des 5 variantes intégrées : `.maxEnt` (**28/31** seul, **31/31** en double avis AFM, 0,031 s train, 0,111 ms, 7,9 Ko, compatible `sandbox-exec`), `.crf` (**29/31** seul, 29/31 en double avis car probabilités `1.0/0.0` sur ses 2 erreurs, 0,084 s train, 0,298 ms, 458,7 Ko, compatible `sandbox-exec`), `.elmoEmbedding` (25/31, 30/31 en double avis), `.staticEmbedding` (24/31, 28/31 en double avis), `.bertEmbedding` (24/31, 26/31 en double avis). Couplé en live à AFM avec `.maxEnt` (`threshold=0,75`, `margin=0,30`, choix d'agent à valider), 1 exécution obtient **8/8** v2, **8/8** adverses, **10/10** paraphrases et **3/3** checkpoint (**29/29**, wall 27,99 s, 55 lignes JSONL `pcc_free: true`).
-- Statut : **tests de validation en cours** (`production_qualified = false`, banc #352 ouvert, répétitions multi-runs avec CoreML et généralisation hors-banc à poursuivre).
+### Résultats clés
+
+> **Deux briques ajoutées après le spike portent la chaîne AFM → Datalog de 6/8 à 29/29 sur l'ensemble des bancs — en local, sans inférence distante (`pcc_free: true`), décisions justifiées et rejouables.**
+>
+> 1. **Garde de noms génériques + `R15`** (`7aa725d` / `723f57c`) : le faux négatif « au harness autorisé » disparaît. **7/8** banc v2, **8/8** adverses, **10/10** paraphrases jamais vues, **3/3** checkpoint — 3 exécutions live identiques (`afm system --greedy` ; AFM méd. 1,518 s, Datalog méd. 0,755 ms) ; tests `test_prototype.py` 6/6 OK.
+> 2. **Double avis CoreML `.maxEnt`** (`f1f3d2a`, suite #400) : un pré-filtre natif de **7,9 Ko** (0,111 ms en inférence, entraîné en 0,031 s sur 96 phrases sans fuite sur les 31 prompts de test, compatible `sandbox-exec`) → **8/8** banc v2, **8/8** adverses, **10/10** paraphrases, **3/3** checkpoint, soit **29/29** (1 exécution live, wall 27,99 s, 55 lignes JSONL `pcc_free: true`).
+
+Implémentation : `GENERIC_BACKEND_NOUNS`, `checkpoint_facts()` et `R15` (`facts.py`, `policy.dl`), noms d'exemple de backends retirés de `chain.py:GOAL_INSTRUCTIONS`, 10 paraphrases + 3 cas checkpoint dans `paraphrases.json`, export JSONL `pcc_free: true` (`run_bench.py --export-jsonl`) ; pré-filtre natif `coreml_filter.swift` (CreateML + `NLTagger`, `CoreMLFilter`).
+
+### Progression mesurée
+
+| Configuration | Banc v2 | Adverses | Paraphrases | Checkpoint |
+|---|---|---|---|---|
+| AFM seul (oracle inchangé, spike #325) | 0/8 ×3 | — | — | — |
+| AFM → Datalog (spike #325) | 6/8 | 6/8 | — | — |
+| + garde générique et `R15` (`7aa725d`) | 7/8 | 8/8 | 10/10 | 3/3 |
+| **+ double avis CoreML `.maxEnt` (`f1f3d2a`)** | **8/8** | **8/8** | **10/10** | **3/3** |
+
+Détails des variantes CoreML (macOS 27.2.1, `eval_coreml_filter.py`, `intent_train.json` 96 phrases sans fuite sur les 31 prompts de test) :
+
+| Variante | Seule | En double avis AFM | Entraînement | Inférence | Modèle | `sandbox-exec` |
+|---|---|---|---|---|---|---|
+| `.maxEnt` | 28/31 | **31/31** | 0,031 s | 0,111 ms | 7,9 Ko | oui |
+| `.crf` | 29/31 | 29/31 | 0,084 s | 0,298 ms | 458,7 Ko | oui |
+| `.elmoEmbedding` | 25/31 | 30/31 | — | — | — | — |
+| `.staticEmbedding` | 24/31 | 28/31 | — | — | — | — |
+| `.bertEmbedding` | 24/31 | 26/31 | — | — | — | — |
+
+`.crf` atteint 29/31 seul (2 erreurs, probabilités 1.0/0.0 qui bloquent le double avis) ; `.maxEnt` est retenu pour le couplage live (threshold 0,75, margin 0,30, choix d'agent à valider).
+
+### Statut : validation en cours, pas encore qualifié production
+
+`production_qualified = false` ; banc #352 ouvert ; répétitions multi-runs avec CoreML et généralisation hors-banc à poursuivre (le 29/29 CoreML porte sur 1 exécution live, le 7/8+R15 sur 3).
