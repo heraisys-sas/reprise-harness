@@ -64,20 +64,20 @@ DEFAULT_PERSONAS = {
                   'routes': [_route('chatgpt'), dict(ASI1)], 'task_class': 'exigeant'},
     'documentaliste': {'name': 'Documentaliste', 'specialty': 'contrats, passation, CHANGELOG, fraîcheur des docs',
                        'routes': [_route('claude-code'), _route('claude-desktop')]},
-    'cartographe': {'name': 'ASI1-cartographe', 'specialty': "cartographie de l'existant, preuves fichier:ligne",
+    'cartographe': {'name': 'Cartographe (ASI1)', 'specialty': "cartographie de l'existant, preuves fichier:ligne",
                     'routes': [dict(ASI1)]},
-    'architecte': {'name': 'Claude-architecte', 'specialty': 'spécifications et contrats',
+    'architecte': {'name': 'Architecte (Claude)', 'specialty': 'spécifications et contrats',
                    'routes': [_route('claude-desktop'), _route('chatgpt')]},
-    'orch-asi1': {'name': 'ASI1-orchestrateur', 'specialty': 'planification, intégration',
+    'orch-asi1': {'name': 'Orchestrateur (ASI1)', 'specialty': 'planification, intégration',
                   'routes': [dict(ASI1), _route('claude-desktop')]},
-    'orch-claude': {'name': 'Claude-orchestrateur', 'specialty': 'planification en stabilisation',
+    'orch-claude': {'name': 'Orchestrateur (Claude)', 'specialty': 'planification en stabilisation',
                     'routes': [_route('claude-code'), dict(ASI1)]},
-    'masscode': {'name': 'Meta AI-mass-code', 'specialty': 'lots bornés',
+    'masscode': {'name': 'Exécution en lot (Meta AI)', 'specialty': 'lots bornés',
                  'routes': [_route('metaai'), _route('autoclaw', 'account:zai-individual-coding-plan', 'GLM-5.3')],
                  'task_class': 'rapide'},
-    'codex-impl': {'name': 'Codex-impl', 'specialty': 'code complexe, conflits',
+    'codex-impl': {'name': 'Implémentation (Codex)', 'specialty': 'code complexe, conflits',
                    'routes': [_route('codex'), _route('claude-code')]},
-    'relecteur': {'name': 'ChatGPT-relecteur', 'specialty': 'revue indépendante (jamais une preuve)',
+    'relecteur': {'name': 'Relecteur (ChatGPT)', 'specialty': 'revue indépendante (jamais une preuve)',
                   'routes': [_route('chatgpt')], 'task_class': 'exigeant'},
 }
 DEFAULT_BASE = {'orchestrator': 'orch-asi1',
@@ -265,11 +265,42 @@ def apply_reset(registry, kind, entry_id, sha256):
     return proposal
 
 
+# Libellés lisibles (#466 revue à l'écran 12/12, point 4) : l'UI n'affiche jamais un
+# identifiant technique quand un libellé existe (choix d'agent, à valider).
+ROLE_LABELS = {'chercheur': 'Recherche', 'architecte': 'Architecture', 'orchestrateur': 'Orchestration',
+               'worker': 'Exécution', 'deterministe': 'Tests automatiques', 'relecteur': 'Relecture',
+               'integrateur': 'Intégration', 'red_team': 'Attaque (red team)', 'operateur': 'Opérateur'}
+SENTINEL_LABELS = {ORCHESTRATOR: 'Orchestrateur de la phase', RUNNER: 'Tests automatiques'}
+BACKEND_LABELS = {'foundation-models': 'Modèle Apple local', 'codex': 'Codex', 'claude-code': 'Claude Code',
+                  'claude-desktop': 'Claude Desktop', 'chatgpt': 'ChatGPT', 'metaai': 'Meta AI', 'dsh': 'Harness (DSH)',
+                  'autoclaw': 'AutoClaw', 'antigravity-app': 'Antigravity (app)', 'antigravity-cli': 'Antigravity (CLI)',
+                  'ironclaw': 'IronClaw', 'asi1': 'ASI1', 'asi1-mini': 'ASI1 mini'}
+
+
+def usage(registry, kind):
+    """{entrée: [noms de projets]} : qui utilise chaque persona ou gabarit (#477).
+    Un projet sans copie enregistrée utilise les gabarits et affectations par défaut."""
+    used = {}
+    for project in registry.list():
+        row = registry.project_workflow_row(project['id'])
+        workflow = row['body'] if row else default_workflow()
+        if kind in ('project_template', 'cycle_template'):
+            keys = {workflow[kind].get('id')}
+        else:
+            tables = [workflow.get('base', {})] + list((workflow.get('phases') or {}).values())
+            keys = {table.get('orchestrator') for table in tables}
+            keys |= {value for table in tables for value in (table.get('steps') or {}).values()}
+        for key in keys - {None, *SENTINELS}:
+            used.setdefault(key, []).append(project['name'])
+    return used
+
+
 def schema():
     """Listes fermées dont l'UI a besoin pour éditer sans deviner (#516)."""
     return {'roles': list(ROLES), 'task_classes': list(TASK_CLASSES), 'kinds': list(KINDS),
             'backends': sorted(backend_registry.BACKENDS), 'routed_backends': list(backend_registry.ROUTED_BACKENDS),
-            'sentinels': list(SENTINELS), 'limits': {'routes': 10, 'phases': 30, 'steps': 40,
+            'sentinels': list(SENTINELS), 'role_labels': dict(ROLE_LABELS), 'sentinel_labels': dict(SENTINEL_LABELS),
+            'backend_labels': {key: BACKEND_LABELS.get(key, key) for key in backend_registry.BACKENDS}, 'limits': {'routes': 10, 'phases': 30, 'steps': 40,
                                                      'name': 120, 'specialty': 500, 'instructions': 8000}}
 
 

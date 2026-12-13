@@ -320,7 +320,7 @@ struct PilotageChatPage: View {
             guard page["has_more"] as? Bool == true, let next = page["next_offset"] as? Int else { break }
             offset = next
         }
-        let answer = PilotageCard.readable(collected)
+        let answer = Self.readable(collected)
         let finished = state == "finished" || state == "needs_review"
         update(id) {
             $0.pending = false
@@ -443,6 +443,17 @@ struct PilotageChatPage: View {
 
     static func rich(_ text: String) -> AttributedString {
         (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
+    }
+
+    /// Texte lisible d'une réponse déléguée (champ response/result/answer/text), sinon le brut.
+    static func readable(_ raw: String) -> String {
+        guard let data = raw.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return raw }
+        for key in ["response", "result", "answer", "text"] {
+            if let text = object[key] as? String, !text.isEmpty { return text }
+            if let nested = object[key] as? [String: Any], let text = (nested["response"] ?? nested["text"]) as? String { return text }
+        }
+        return raw
     }
 
     static func failure(_ result: [String: Any]) -> String {

@@ -31,6 +31,19 @@ struct EditorSchema {
     var backends: [String] = []
     var routedBackends: [String] = []
     var maxRoutes = 10
+    var roleLabels: [String: String] = [:]
+    var backendLabels: [String: String] = [:]
+    var sentinelLabels: [String: String] = [:]
+
+    func role(_ id: String) -> String { roleLabels[id] ?? id }
+    func backend(_ id: String) -> String { backendLabels[id] ?? id }
+
+    /// « Codex », « AutoClaw · GLM-5.3 » : jamais d'identifiant brut quand un libellé existe.
+    func route(_ route: [String: Any]) -> String {
+        let harness = route["harness"] as? String ?? ""
+        let model = route["model"] as? String
+        return backend(harness) + (model.map { " · " + $0 } ?? "")
+    }
 
     static func load() async -> EditorSchema? {
         let result = await RepriseCLI.run(["catalog-schema"])
@@ -41,6 +54,9 @@ struct EditorSchema {
         schema.backends = result["backends"] as? [String] ?? []
         schema.routedBackends = result["routed_backends"] as? [String] ?? []
         schema.maxRoutes = (result["limits"] as? [String: Any])?["routes"] as? Int ?? 10
+        schema.roleLabels = result["role_labels"] as? [String: String] ?? [:]
+        schema.backendLabels = result["backend_labels"] as? [String: String] ?? [:]
+        schema.sentinelLabels = result["sentinel_labels"] as? [String: String] ?? [:]
         return schema
     }
 }
@@ -310,7 +326,7 @@ struct RouteRow: View {
     var body: some View {
         HStack(spacing: 8) {
             Picker("Backend", selection: $route.harness) {
-                ForEach(options, id: \.self) { Text($0).tag($0) }
+                ForEach(options, id: \.self) { Text(schema?.backend($0) ?? $0).tag($0) }
             }
             .labelsHidden().frame(width: 150)
             TextField("Fournisseur", text: $route.provider).frame(minWidth: 140)
@@ -420,9 +436,9 @@ struct TemplateEditor: View {
     }
 
     private func rolesMenu(_ item: Binding<TemplateItemDraft>) -> some View {
-        Menu(item.wrappedValue.roles.isEmpty ? "Rôles…" : item.wrappedValue.roles.joined(separator: ", ")) {
+        Menu(item.wrappedValue.roles.isEmpty ? "Rôles…" : item.wrappedValue.roles.map { schema?.role($0) ?? $0 }.joined(separator: ", ")) {
             ForEach(schema?.roles ?? [], id: \.self) { role in
-                Toggle(role, isOn: Binding(
+                Toggle(schema?.role(role) ?? role, isOn: Binding(
                     get: { item.wrappedValue.roles.contains(role) },
                     set: { on in
                         if on { if !item.wrappedValue.roles.contains(role) { item.wrappedValue.roles.append(role) } }
@@ -466,6 +482,7 @@ struct WorkflowEditor: View {
     @State private var editingPhase = ""  // "" = affectations de base
     @State private var projectTemplateChoice = ""  // "" = copie actuelle du projet
     @State private var cycleTemplateChoice = ""
+    @State private var schema: EditorSchema?
 
     static let inherit = "__herite__"
 
@@ -542,7 +559,8 @@ struct WorkflowEditor: View {
                     } label: {
                         VStack(alignment: .leading, spacing: 1) {
                             Text(step["name"] as? String ?? sid)
-                            Text("rôle : " + (step["roles"] as? [String] ?? []).joined(separator: ", ")).font(.caption).foregroundStyle(.secondary)
+                            Text("rôle : " + (step["roles"] as? [String] ?? []).map { schema?.role($0) ?? $0 }.joined(separator: ", "))
+                                .font(.caption).foregroundStyle(.secondary)
                         }
                     }
                 }
@@ -652,6 +670,7 @@ struct WorkflowEditor: View {
                 tables[phase] = flat
             }
             overrides = tables
+            schema = await EditorSchema.load()
             loaded = .ready(())
         }
     }

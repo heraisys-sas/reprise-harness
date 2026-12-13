@@ -376,7 +376,7 @@ struct Dashboard: View {
                     case "stops":
                         StopsPage(app: app)
                     case "personas":
-                        PersonasPage()
+                        PersonasPage(app: app)
                     case "projects":
                         ProjectsPage(app: app)
                     case "templates":
