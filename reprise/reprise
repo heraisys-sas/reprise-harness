@@ -102,6 +102,10 @@ if len(sys.argv) > 1 and sys.argv[1] in ('project-list', 'project-create', 'proj
     import project_commands
     sys.exit(project_commands.main(Path(__file__).resolve().parent, sys.argv[1:]))
 
+if len(sys.argv) > 1 and sys.argv[1] == 'memory-recall':
+    import project_recall  # #520 : « Déjà traité ? » du chat Pilotage, lecture seule
+    sys.exit(project_recall.main(Path(__file__).resolve().parent, sys.argv[1:]))
+
 if len(sys.argv) > 1 and sys.argv[1].startswith('rankings-'):
     import rankings_commands  # #436 : classements externes, sur state/expert.sqlite
     sys.exit(rankings_commands.main(Path(__file__).resolve().parent, sys.argv[1:]))

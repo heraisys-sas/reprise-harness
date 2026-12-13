@@ -40,7 +40,14 @@ struct PilotageChatPage: View {
     @State private var setup: String?
     @State private var loading = true
     @State private var paid: PaidSend?
+    // #520 : fonctions reprises du Pilote Apple (modèle local, rien ne sort du Mac).
+    @State private var card: StructuredRequest?
+    @State private var refining = false
+    @State private var refineNote: String?
+    @State private var recall: [[String: Any]]?
+    @State private var recallNote: String?
     @FocusState private var focused: Bool
+    static let structurer = RequestStructurer()
 
     struct PaidSend: Identifiable { let id = UUID(); var text: String; var sha: String; var route: PilotageRoute }
 
@@ -212,6 +219,9 @@ struct PilotageChatPage: View {
 
     private var composer: some View {
         VStack(alignment: .leading, spacing: 6) {
+            if let card { cardView(card) }
+            if let refineNote { Label(refineNote, systemImage: "info.circle").font(.callout).foregroundStyle(.secondary) }
+            recallView
             HStack(alignment: .bottom, spacing: 10) {
                 TextField("Écrivez votre demande…", text: $draft, axis: .vertical)
                     .textFieldStyle(.plain)
@@ -230,8 +240,19 @@ struct PilotageChatPage: View {
                 .help("Envoyer (Entrée)")
                 .accessibilityLabel("Envoyer")
             }
-            Text("Entrée pour envoyer · ⌥ Entrée pour aller à la ligne")
-                .font(.caption).foregroundStyle(.tertiary)
+            HStack(spacing: 12) {
+                Button { refine() } label: { Label(refining ? "Précision en cours…" : "Préciser ma demande", systemImage: "wand.and.stars") }
+                    .disabled(refining || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .help("Le modèle Apple local reformule la demande en objectif, critères et contraintes, et propose le type de demande. Gratuit ; rien ne sort du Mac.")
+                Button { lookup() } label: { Label("Déjà traité ?", systemImage: "clock.arrow.circlepath") }
+                    .disabled(projectID.isEmpty || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .help("Cherche dans la mémoire du projet les faits déjà consignés sur ce sujet.")
+                Spacer()
+                Text("Entrée pour envoyer · ⌥ Entrée pour aller à la ligne")
+                    .font(.caption).foregroundStyle(.tertiary)
+            }
+            .buttonStyle(.borderless)
+            .controlSize(.small)
         }
         .padding(.horizontal, 24).padding(.vertical, 12)
         .background(.bar)
@@ -374,7 +395,10 @@ struct PilotageChatPage: View {
         guard !profile.isEmpty else { setup = "Aucune intégration Reprise installée dans un profil Harness : installez-la depuis « Intégrations »."; return }
         let workflow = await RepriseCLI.run(["project-workflow-show", "--project-id", projectID])
         let list = ((workflow["workflow"] as? [String: Any])?["cycle_template"] as? [String: Any])?["steps"] as? [[String: Any]] ?? []
-        steps = list.compactMap { item in (item["id"] as? String).map { ["id": $0, "name": item["name"] as? String ?? $0] } }
+        steps = list.compactMap { item in
+            (item["id"] as? String).map { ["id": $0, "name": item["name"] as? String ?? $0,
+                                           "roles": (item["roles"] as? [String] ?? []).joined(separator: ",")] }
+        }
         let info = await RepriseCLI.run(["delegate-backends", "--profile", profile, "--project-root", currentRoot])
         backends = info["backends"] as? [[String: Any]] ?? []
         var found: [String: PilotageRoute] = [:]
@@ -408,6 +432,108 @@ struct PilotageChatPage: View {
         }
         let name = Self.harnessNames[harness] ?? harness
         return PilotageRoute(label: model.map { name + " · " + $0 } ?? name, billing: billing, harness: harness)
+    }
+
+    // MARK: Préciser ma demande et « Déjà traité ? » (#520, ex-Pilote Apple)
+
+    @ViewBuilder private func cardView(_ request: StructuredRequest) -> some View {
+        let role = RepriseRole(rawValue: request.role.rawValue)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Label(request.titre, systemImage: "wand.and.stars").font(.headline)
+                Spacer()
+                Button("Ignorer") { card = nil }
+                Button("Utiliser cette fiche") { use(request) }.buttonStyle(.borderedProminent).disabled(role == .refus)
+            }
+            Text(request.objectif)
+            if !request.criteres.isEmpty { Text("Critères : " + request.criteres.joined(separator: " ; ")).font(.callout) }
+            if !request.contraintes.isEmpty { Text("Contraintes : " + request.contraintes.joined(separator: " ; ")).font(.callout) }
+            if !request.questions.isEmpty {
+                Label("À préciser avant d'envoyer : " + request.questions.joined(separator: " ; "), systemImage: "questionmark.circle")
+                    .font(.callout).foregroundStyle(.orange)
+            }
+            HStack(spacing: 6) {
+                if role == .refus {
+                    StatusBadge(label: "Demande à ne pas envoyer : " + request.raison, tone: .problem)
+                } else {
+                    StatusBadge(label: "Type proposé : " + (stepName(for: role) ?? role?.label ?? request.role.rawValue), tone: .neutral, showsSymbol: false)
+                    Text(request.raison).font(.caption).foregroundStyle(.secondary)
+                }
+                if role == .operateur { StatusBadge(label: "engage l'opérateur", tone: .attention) }
+            }
+        }
+        .padding(12)
+        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    @ViewBuilder private var recallView: some View {
+        if let recallNote {
+            Label(recallNote, systemImage: "info.circle").font(.callout).foregroundStyle(.secondary)
+        } else if let recall {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text(recall.isEmpty ? "Rien de consigné sur ce sujet dans la mémoire du projet." : "Déjà consigné dans la mémoire du projet :")
+                        .font(.callout.weight(.medium))
+                    Spacer()
+                    Button("Masquer") { self.recall = nil }.buttonStyle(.borderless).controlSize(.small)
+                }
+                ForEach(recall.indices, id: \.self) { index in
+                    Label(recall[index]["text"] as? String ?? "", systemImage: "text.quote").font(.callout).textSelection(.enabled)
+                }
+            }
+            .padding(10)
+            .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 10))
+        }
+    }
+
+    /// Première étape du cycle qui requiert ce rôle et dispose d'une route.
+    private func stepID(for role: RepriseRole?) -> String? {
+        guard let role else { return nil }
+        return steps.first { ($0["roles"] ?? "").split(separator: ",").map(String.init).contains(role.rawValue) && routes[$0["id"] ?? ""] != nil }?["id"]
+    }
+
+    private func stepName(for role: RepriseRole?) -> String? {
+        guard let id = stepID(for: role) else { return nil }
+        return steps.first { $0["id"] == id }?["name"]
+    }
+
+    private func refine() {
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        refining = true; refineNote = nil; card = nil
+        Task {
+            let result = await Self.structurer.structure(text)
+            refining = false
+            switch result {
+            case .success(let request): card = request
+            case .failure(let issue): refineNote = "Précision impossible : " + issue.title
+            }
+        }
+    }
+
+    private func use(_ request: StructuredRequest) {
+        var lines = [request.titre, "", "Objectif : " + request.objectif]
+        if !request.criteres.isEmpty { lines += ["", "Critères d'acceptation :"] + request.criteres.map { "- " + $0 } }
+        if !request.contraintes.isEmpty { lines += ["", "Contraintes :"] + request.contraintes.map { "- " + $0 } }
+        if !request.questions.isEmpty { lines += ["", "Questions ouvertes :"] + request.questions.map { "- " + $0 } }
+        draft = lines.joined(separator: "\n")
+        if let id = stepID(for: RepriseRole(rawValue: request.role.rawValue)) { step = id }
+        card = nil
+        focused = true
+    }
+
+    private func lookup() {
+        let text = draft
+        recall = nil; recallNote = "Recherche dans la mémoire du projet…"
+        Task {
+            let result = await RepriseCLI.run(["memory-recall", "--project-id", projectID], input: ["text": text])
+            if result["status"] as? String == "ok" {
+                recall = result["facts"] as? [[String: Any]] ?? []
+                recallNote = nil
+            } else {
+                recallNote = "Mémoire du projet indisponible : " + Self.failure(result)
+            }
+        }
     }
 
     // MARK: Textes
