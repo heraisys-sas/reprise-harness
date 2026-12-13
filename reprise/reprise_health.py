@@ -4,7 +4,7 @@ Two layers:
 
 1. Deterministic (this module, no ML): after an update of Claude Desktop,
    Claude Code, Codex or another harness, decide (a) whether a supervised
-   process (e.g. the Codex or Quick Entry server) should be relaunched and
+   process (e.g. the Codex or Quick Apply server) should be relaunched and
    (b) whether the log signatures Reprise parses are still present. This is
    pure evidence: versions, process liveness and log lines.
 
@@ -31,8 +31,6 @@ DEFAULT_LOG_DIR = reprise_logs.DEFAULT_LOG_DIR
 # marked historical rather than shown as current.
 _EXPLANATION_CACHE = {}
 
-STATE_DIR = Path.home() / '.claude-desktop'
-
 # Log signatures Reprise relies on. If one disappears after an update, the
 # parser for it is stale and must be flagged (not silently ignored).
 LOG_SIGNATURES = {
@@ -41,6 +39,29 @@ LOG_SIGNATURES = {
     'quick_entry_guard': '[QuickEntry]',
     'mcp_interaction': 'Message from client',
 }
+
+# Résolution des éléments à examiner (#336, V1.1). Libellés sans nom de daemon :
+# la technique va sous « Détails ». codexd est externe : Reprise ne le démarre
+# jamais (docs/runbooks/FIRST-DEPLOYMENT.md, docs/contracts/ARCHITECTURE.md).
+DAEMON_RESOLUTION = {
+    'quick-entry-server': {'label': 'Socket Quick Apply arrêté',
+                           'detail': 'Le daemon claude-desktopd ne répond pas sur son socket.',
+                           'resolution': {'verb': 'start', 'target': 'quick-entry-server',
+                                          'command': ['quick-apply-daemon-start'],
+                                          'confirm': 'Démarrer le socket Quick Apply ?'}},
+    'codex-server': {'label': 'Socket Codex arrêté',
+                     'detail': 'codexd est externe : ouvrez l’app Codex ou ChatGPT. Reprise ne le démarre jamais.',
+                     'resolution': {'verb': 'open', 'page': 'connections', 'tab': 'codex'}},
+}
+SIGNATURE_SOURCES = {'quick_entry_submitted': 'main.log', 'quick_entry_routing': 'main.log',
+                     'quick_entry_guard': 'main.log', 'mcp_interaction': 'mcp-server-*.log'}
+EVIDENCE_LINES = 5
+EVIDENCE_CHARS = 200
+SIGNATURE_CRITERIA = (
+    'Le parser reconnaît le nouveau format de la ligne de journal.',
+    'Un test reproduit la ligne masquée et vérifie la signature.',
+    'Le contrôle Santé ne signale plus la signature après une activité réelle.',
+)
 
 # Supervised processes Reprise may need to relaunch after an update.
 SUPERVISED = {
@@ -147,7 +168,8 @@ def health_socket(db=None, state=None):
 
 def process_liveness(db=None, state=None):
     """Sonde les sockets effectivement sélectionnés, sans lancer de service."""
-    return {'quick-entry-server': socket_liveness(Path.home() / '.claude-desktop/quick-entry.sock'),
+    import runtime_paths
+    return {'quick-entry-server': socket_liveness(runtime_paths.QUICK_APPLY_SOCKET),
             'codex-server': socket_liveness(health_socket(db, state))}
 
 
@@ -156,6 +178,81 @@ def read_versions(bundle_root):
     import engines
     return {'claude-desktop': engines.bundle_version(CLAUDE_APP),
             'codex': engines.codex_versions()}
+
+
+def signature_evidence(log_dir, name, since=None):
+    """Dernières lignes pertinentes du journal de la signature, masquées et bornées."""
+    import secret_patterns
+    pattern = SIGNATURE_SOURCES.get(name, 'main.log')
+    paths = sorted(Path(log_dir).glob(pattern)) if '*' in pattern else [Path(log_dir) / pattern]
+    relevant = []
+    for path in paths:
+        for line in _read(path).splitlines():
+            timestamp = _log_timestamp(line)
+            if since is not None and (timestamp is None or timestamp <= since):
+                continue
+            keep = ('Message from ' in line) if name == 'mcp_interaction' else ('quick entry' in line.lower() or '[QuickEntry]' in line)
+            if keep:
+                relevant.append(line)
+    excerpt = []
+    for line in relevant[-EVIDENCE_LINES:]:
+        masked = secret_patterns.redact(line)
+        excerpt.append(masked if len(masked) <= EVIDENCE_CHARS else masked[:EVIDENCE_CHARS - 1] + '…')
+    return excerpt
+
+
+def health_issues(signatures, liveness, versions, log_dir=DEFAULT_LOG_DIR, since=None):
+    """Éléments à examiner structurés : un type, un libellé et une résolution.
+
+    Une signature non vérifiée n'est pas un problème : elle va dans
+    `pending_activity`, sans compteur."""
+    issues = []
+    for name, state in liveness.items():
+        if state != 'stopped' or name not in DAEMON_RESOLUTION:
+            continue
+        spec = DAEMON_RESOLUTION[name]
+        issues.append({'id': 'daemon_stopped:' + name, 'kind': 'daemon_stopped', 'label': spec['label'],
+                       'detail': spec['detail'], 'resolution': dict(spec['resolution'])})
+    for name, signature in signatures.items():
+        if signature.get('present') or signature.get('status', 'missing') != 'missing':
+            continue
+        marker = signature['marker']
+        issues.append({
+            'id': 'signature_stale:' + name, 'kind': 'signature_stale',
+            'label': 'Signature « {} » à adapter'.format(marker),
+            'detail': 'La signature « {} » manque après une activité pertinente.'.format(marker),
+            'resolution': {'verb': 'delegate_fix'},
+            'task': {'title': 'Adapter le parsing de la signature « {} »'.format(marker),
+                     'evidence': {'marker': marker, 'signature': name,
+                                  'claude_desktop_version': versions.get('claude-desktop') if isinstance(versions, dict) else None,
+                                  'log_excerpt': signature_evidence(log_dir, name, since)},
+                     'criteria': list(SIGNATURE_CRITERIA)}})
+    pending = [{'id': 'signature_unverified:' + name, 'marker': signature['marker'],
+                'label': 'Signature « {} » : en attente d’activité'.format(signature['marker'])}
+               for name, signature in signatures.items() if signature.get('status') == 'unverified']
+    return issues, pending
+
+
+def anomaly_issues(health):
+    """Anomalies Claude et Codex : « Ouvrir », sans doublon d'un élément déjà résolu."""
+    issues = health.setdefault('issues', [])
+    ids = {issue['id'] for issue in issues}
+    claude = ((health.get('quick_entry_features') or {}).get('anomalies') or {}).get('anomalies') or []
+    codex = health.get('codex_anomalies') or []
+    for source, anomalies, tab in (('claude', claude, 'quickapply'), ('codex', codex, 'codex')):
+        for anomaly in anomalies:
+            component = anomaly.get('component', 'composant')
+            if source == 'claude' and anomaly.get('kind') == 'signature_missing' and any(
+                    issue['kind'] == 'signature_stale' for issue in issues):
+                continue  # Même cause que « Journal Claude : format changé ».
+            if source == 'codex' and component == 'control_socket' and 'daemon_stopped:codex-server' in ids:
+                continue  # Même cause que « Socket Codex arrêté ».
+            issues.append({'id': 'anomaly:{}:{}:{}'.format(source, component, anomaly.get('kind', '')),
+                           'kind': 'anomaly',
+                           'label': ('Claude Desktop' if source == 'claude' else 'Codex') + ' : ' + component,
+                           'detail': anomaly.get('detail') or 'Anomalie à examiner',
+                           'resolution': {'verb': 'open', 'page': 'connections', 'tab': tab}})
+    return issues
 
 
 def check(bundle_root, log_dir=DEFAULT_LOG_DIR, db=None, state=None, versions=None, signature_since=None):
@@ -167,7 +264,14 @@ def check(bundle_root, log_dir=DEFAULT_LOG_DIR, db=None, state=None, versions=No
     liveness = process_liveness(db, state)
     stale = [name for name, s in signatures.items() if not s['present'] and s.get('status', 'missing') == 'missing']
     relaunch = [name for name, state in liveness.items() if state == 'stopped']
+    issues, pending = health_issues(signatures, liveness, versions, log_dir, signature_since)
+    codexd = {'socket': str(CODEXD_SOCKET), 'state': codexd_state()}
+    if codexd['state'] == 'arrêté' and not any(i['id'] == 'daemon_stopped:codex-server' for i in issues):
+        issues.append({'id': 'daemon_stopped:codexd', 'kind': 'daemon_stopped', 'label': 'codexd arrêté',
+                       'detail': 'codexd ne répond pas sur son socket. Reprise ne le démarre, ne l’arrête ni ne le redémarre jamais.',
+                       'resolution': {'verb': 'open', 'page': 'connections', 'tab': 'codex'}})
     return {
+        'codexd': codexd,
         'versions': versions,
         'log_signatures': signatures,
         'process_liveness': liveness,
@@ -178,6 +282,9 @@ def check(bundle_root, log_dir=DEFAULT_LOG_DIR, db=None, state=None, versions=No
                               + [f'Adapter le parsing de la signature « {signatures[s]["marker"]} »' for s in stale]
                               + [f'Signature « {s["marker"]} » : non vérifié depuis la mise à jour ; effectuer une activité pertinente'
                                  for s in signatures.values() if s.get('status') == 'unverified']),
+        # #336 V1.1 : liste structurée (actions_for_human reste pour la compatibilité).
+        'issues': issues,
+        'pending_activity': pending,
         'note': 'Deterministic evidence only; generative explanation is a separate, optional layer.',
     }
 
@@ -297,8 +404,63 @@ def summarize(bundle_root, log_dir=DEFAULT_LOG_DIR, binary=None, db=None, state=
     claude = health['quick_entry_features']['anomalies']
     claude['anomalies'] = merge_retained(claude['anomalies'], events, 'claude')
     claude['clean'] = not claude['anomalies']
+    anomaly_issues(health)
     # The generative explanation lives in local analysis; health stays deterministic.
     return health
+
+
+def find_issue(health, identifier):
+    return next((issue for issue in health.get('issues') or [] if issue.get('id') == identifier), None)
+
+
+def _version_text(value):
+    if isinstance(value, dict):
+        parts = [value.get('desktop_version'), value.get('desktop_build')]
+        value = ' · build '.join(str(part) for part in parts if part)
+    return str(value) if value else 'non lue'
+
+
+def task_text(issue):
+    """Tâche de correction en Markdown : titre, preuves, critères."""
+    task = issue.get('task') or {}
+    evidence = task.get('evidence') or {}
+    lines = ['# ' + task.get('title', issue.get('label', 'Tâche')), '', '## Preuves',
+             '- Marqueur : « {} »'.format(evidence.get('marker', '')),
+             '- Version de Claude Desktop : {}'.format(_version_text(evidence.get('claude_desktop_version'))),
+             '- Extrait de journal (masqué, {} lignes au plus) :'.format(EVIDENCE_LINES), '']
+    excerpt = evidence.get('log_excerpt') or []
+    lines.extend(['    ' + line for line in excerpt] or ['    (aucune ligne pertinente)'])
+    lines.extend(['', '## Critères'] + ['- ' + item for item in task.get('criteria') or []])
+    lines.extend(['', 'Aucune délégation automatique : la délégation reste un geste explicite.'])
+    return '\n'.join(lines) + '\n'
+
+
+def write_task(state, issue, now=None):
+    """Écrit la tâche dans l'état Reprise (health-tasks/, 0600) ; jamais de délégation."""
+    import re
+    import tempfile
+    if issue.get('resolution', {}).get('verb') != 'delegate_fix' or not issue.get('task'):
+        return {'status': 'invalid_request', 'message': 'Cet élément ne propose pas de tâche.'}
+    if state is None:
+        return {'status': 'state_unavailable', 'message': 'État Reprise indisponible.'}
+    folder = Path(state) / 'health-tasks'
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    stamp = (now or datetime.now()).strftime('%Y%m%d-%H%M%S')
+    name = '{}-{}.md'.format(stamp, re.sub(r'[^A-Za-z0-9_-]+', '-', issue['id']).strip('-'))
+    text = task_text(issue)
+    descriptor, temporary = tempfile.mkstemp(dir=folder, prefix='.task-', suffix='.tmp')
+    try:
+        os.fchmod(descriptor, 0o600)
+        with os.fdopen(descriptor, 'w', encoding='utf-8') as sink:
+            sink.write(text)
+        os.replace(temporary, folder / name)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
+    return {'status': 'ok', 'id': issue['id'], 'path': str(folder / name), 'text': text}
 
 
 # --- Update watch: detect a harness update and produce a health report -----
@@ -346,12 +508,12 @@ def watch(db, bundle_root, log_dir=DEFAULT_LOG_DIR):
     return report
 
 
-# --- Deterministic Quick Entry feature check --------------------------------
+# --- Deterministic Quick Apply feature check --------------------------------
 CLAUDE_APP = Path('/Applications/Claude.app')
 FEATURES = {
-    'app_asar': ('Resources/app.asar', 'Bundle principal (routage Quick Entry)'),
+    'app_asar': ('Resources/app.asar', 'Bundle principal (routage Quick Apply)'),
     'native_binding': ('Resources/app.asar.unpacked/node_modules/@ant/claude-native/claude-native-binding.node', 'Additif natif claude-native'),
-    'swift_addon': ('Resources/app.asar.unpacked/node_modules/@ant/claude-swift', 'Additif Swift (overlay Quick Entry)'),
+    'swift_addon': ('Resources/app.asar.unpacked/node_modules/@ant/claude-swift', 'Additif Swift (overlay Quick Apply)'),
 }
 
 
@@ -371,7 +533,7 @@ def _component_meta(path):
 
 
 def quick_entry_anomalies(log_dir=DEFAULT_LOG_DIR, previous=None, since=None, signatures=None):
-    """Detect update-induced breakage in Quick Entry's Claude Desktop support.
+    """Detect update-induced breakage in Quick Apply's Claude Desktop support.
 
     Cross-checks two deterministic signals: (a) a component whose metadata
     changed since the last recorded state (i.e. an update ran) and (b) the
@@ -408,7 +570,7 @@ def quick_entry_anomalies(log_dir=DEFAULT_LOG_DIR, previous=None, since=None, si
 
 
 def quick_entry_features():
-    """Deterministic check of the Claude Desktop features Quick Entry relies on.
+    """Deterministic check of the Claude Desktop features Quick Apply relies on.
 
     Presence and readability only; never launches or automates the app. A
     missing dependency is reported so an update that drops one is caught
@@ -420,7 +582,7 @@ def quick_entry_features():
         checks[name] = {'label': label, 'present': path.exists(),
                         'readable': path.is_file() and os.access(path, os.R_OK) if path.is_file() else path.is_dir(),
                         'path': str(path)}
-    # Quick Entry preference shortcuts live in the Desktop config.
+    # Quick Apply preference shortcuts live in the Desktop config.
     prefs = Path.home() / 'Library/Application Support/Claude/claude_desktop_config.json'
     shortcuts = {}
     try:
@@ -430,7 +592,7 @@ def quick_entry_features():
                      'quickEntryDictationShortcut': p.get('quickEntryDictationShortcut')}
     except (OSError, ValueError):
         shortcuts = {'quickEntryShortcut': None, 'quickEntryDictationShortcut': None}
-    checks['preferences'] = {'label': 'Raccourcis Quick Entry', 'shortcuts': shortcuts,
+    checks['preferences'] = {'label': 'Raccourcis Quick Apply', 'shortcuts': shortcuts,
                              'present': all(v is not None for v in shortcuts.values())}
     missing = [n for n, c in checks.items() if not c.get('present')]
     result = {'checks': checks, 'missing': missing, 'ready': not missing,
@@ -441,6 +603,23 @@ def quick_entry_features():
 
 
 CODEX_APPS = (Path('/Applications/ChatGPT.app'), Path('/Applications/Codex.app'))
+
+
+CODEXD_SOCKET = Path.home() / '.codex/app-server-control/app-server-control.sock'
+
+
+def codexd_state(path=CODEXD_SOCKET):
+    """'running' ou 'arrêté' par connect() seul. Ne démarre, n'arrête ni ne redémarre jamais codexd (ARCHITECTURE.md, « Daemons d'autrui »)."""
+    import socket
+    probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        probe.settimeout(1)
+        probe.connect(str(path))
+        return 'running'
+    except OSError:
+        return 'arrêté'
+    finally:
+        probe.close()
 
 
 def codex_features(db=None, state=None, versions=None):
@@ -469,12 +648,10 @@ def codex_features(db=None, state=None, versions=None):
                       'path': program, 'meta': executable_meta},
         'control_socket': {'label': 'Socket de contrôle local', 'present': socket_usable,
                            'path': str(socket_path), 'state': socket_state, 'meta': socket_meta},
-        'shared_mode': {'label': 'Prérequis du mode partagé', 'present': bool(desktop_version and program),
-                        'desktop_version': desktop_version, 'codex_cli': program is not None},
     }
     missing = [name for name, item in checks.items() if not item['present']]
     return {'checks': checks, 'missing': missing, 'ready': not missing, 'versions': versions,
-            'note': 'Inventaire local, version CLI et écoute du socket ; aucune inférence.'}
+            'desktop_version': desktop_version, 'note': 'Inventaire local, version CLI et écoute du socket ; aucune inférence.'}
 
 
 def codex_anomalies(previous=None, features=None):
@@ -513,14 +690,7 @@ def codex_anomalies(previous=None, features=None):
         anomalies.append({'component': 'control_socket', 'kind': 'missing',
                           'detail': 'Socket de contrôle absent ou inutilisable'})
 
-    old_version = previous.get('desktop_version')
-    version = checks['shared_mode']['desktop_version']
-    if old_version and version and old_version != version:
-        anomalies.append({'component': 'shared_mode', 'kind': 'update_breakage',
-                          'detail': 'Version Codex Desktop modifiée ; mode partagé à revérifier'})
-    if not checks['shared_mode']['present']:
-        anomalies.append({'component': 'shared_mode', 'kind': 'missing',
-                          'detail': 'Prérequis du mode partagé absents'})
+    version = features.get('desktop_version')
 
     if previous.get('codex_cli') is not None and current['codex_cli'] is not None and previous['codex_cli'] != current['codex_cli']:
         anomalies.append({'component': 'codex_cli', 'kind': 'update_breakage',
@@ -536,7 +706,7 @@ def codex_anomalies(previous=None, features=None):
 def local_synthesis(log_dir=DEFAULT_LOG_DIR, binary=None):
     """Generative local analysis: updates, inter-harness relations, recent activity.
 
-    Reads the deterministic facts (health + log history + Quick Entry features)
+    Reads the deterministic facts (health + log history + Quick Apply features)
     and asks Foundation Models for a simplified synthesis. Optional: returns
     {'available': False} without the helper or model. Never a source of truth.
     """
@@ -553,7 +723,7 @@ def local_synthesis(log_dir=DEFAULT_LOG_DIR, binary=None):
         f"Santé post-update — versions: {health['versions']}; "
         f"à relancer: {health['needs_relaunch'] or 'aucun'}; "
         f"signatures de logs obsolètes: {health['stale_log_signatures'] or 'aucune'}. "
-        f"Fonctionnalités Quick Entry: {'prêtes' if features['ready'] else 'manquantes ' + str(features['missing'])}. "
+        f"Fonctionnalités Quick Apply: {'prêtes' if features['ready'] else 'manquantes ' + str(features['missing'])}. "
         f"Conversations actives (pense-bête) : {conv_summary}. "
         f"Activité récente — soumissions: {[s['state'] for s in history['submissions']]}; "
         f"interactions MCP récentes: {[i['method'] for i in history['interactions'][-5:]]}. "

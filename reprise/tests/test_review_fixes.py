@@ -105,8 +105,9 @@ class SourceExportTests(unittest.TestCase):
                          'Integrations.swift', 'SchedulerService.swift', 'IronClawConnection.swift',
                          'state_setup.py', 'state_install.py', 'ux_review_setup.py',
                          'install-ux-review.py'} <= names)
-        required = {n.rsplit('/', 1)[-1] for n in re.findall(r'\$ROOT/((?:swift/)?[A-Za-z0-9_.-]+\.(?:py|swift))',
-                                                             (ROOT / 'native-install').read_text())}
+        script = (ROOT / 'native-install').read_text()
+        required = {n.rsplit('/', 1)[-1] for n in re.findall(r'\$ROOT/((?:swift/)?[A-Za-z0-9_.-]+\.(?:py|swift))', script)}
+        required |= set(re.search(r'^SWIFT_SOURCES="([^"]+)"$', script, re.M)[1].split())
         self.assertTrue(required <= names, required - names)
         for name in names:
             self.assertTrue(namespace['share_source'](name).is_file(), name)
@@ -118,3 +119,14 @@ class SourceExportTests(unittest.TestCase):
                         dependency = module.split('.')[0] + '.py'
                         if (ROOT / dependency).is_file():
                             self.assertIn(dependency, names, (name, dependency))
+
+    def test_export_lists_only_additions_to_bundle_assets_issue_274(self):
+        # #255, #271 : une seule liste des fichiers livrés. Les tuples locaux de
+        # share_files() ne répètent aucun élément d'ASSETS.
+        from package_helpers import ASSETS
+        tree = ast.parse((ROOT / 'reprise').read_text())
+        function = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'share_files')
+        local = [elt.value for node in ast.walk(function) if isinstance(node, ast.Assign)
+                 and isinstance(node.value, ast.Tuple) for elt in node.value.elts if isinstance(elt, ast.Constant)]
+        self.assertTrue(local)
+        self.assertEqual(sorted(set(local) & set(ASSETS)), [])

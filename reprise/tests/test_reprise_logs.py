@@ -145,3 +145,15 @@ class ActiveConversationTests(unittest.TestCase):
         from pathlib import Path
         d = Path(tempfile.mkdtemp())
         self.assertEqual(rl.active_conversations(log_dir=d), [])
+
+    def test_read_main_and_interactions_ignore_oserror(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+
+        d = Path(tempfile.mkdtemp())
+        (d / 'main.log').write_text('x', encoding='utf-8')
+        (d / 'mcp-server-reprise.log').write_text('x', encoding='utf-8')
+        with patch.object(Path, 'read_text', side_effect=PermissionError('denied')):
+            self.assertEqual(rl.read_main(log_dir=d), [])
+            self.assertEqual(rl.read_interactions(log_dir=d), [])

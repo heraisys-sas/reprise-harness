@@ -14,7 +14,8 @@
 #   list_tasks     — liste filtrée par statut
 #
 # Config : --config <chemin connexion> (défaut ~/Library/Application Support/Reprise/
-#          connections/metaai.json ; dav_root → inbox pour dispatch_task ; taskstore → SQLite).
+#          connections/metaai.json ; bridge_root → inbox pour dispatch_task (repli
+#          legacy dav_root) ; taskstore → SQLite).
 # L'argument --config permet aussi aux tests de tourner sur des répertoires temporaires.
 
 import argparse
@@ -23,10 +24,10 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from metaai_taskstore import TaskStore, summary  # noqa: E402
+from metaai_taskstore import TaskStore, summary, validate_task_id  # noqa: E402
 
 CONFIG_DEFAULTS = {
-    "dav_root": "~/MetaAI-bridge-test/webdav",
+    "bridge_root": "~/Library/Application Support/Reprise/metaaid-bridge",
     "taskstore": "~/Library/Application Support/Reprise/metaai-tasks.sqlite",
 }
 
@@ -38,8 +39,11 @@ def load_config(path) -> dict:
     cfg = dict(CONFIG_DEFAULTS)
     if path:
         raw = json.loads(Path(path).expanduser().read_text(encoding="utf-8"))
-        cfg.update({k: v for k, v in raw.items() if k in CONFIG_DEFAULTS and v is not None})
-    cfg["dav_root"] = str(Path(cfg["dav_root"]).expanduser())
+        if "dav_root" in raw:
+            raise ValueError("clé dav_root supprimée (#276) ; la renommer bridge_root dans " + str(path))
+        cfg.update({k: v for k, v in raw.items()
+                    if k in ("bridge_root", "taskstore") and v is not None})
+    cfg["bridge_root"] = str(Path(cfg["bridge_root"]).expanduser())
     cfg["taskstore"] = str(Path(cfg["taskstore"]).expanduser())
     return cfg
 
@@ -60,7 +64,7 @@ TOOLS = [
     },
     {
         "name": "dispatch_task",
-        "description": "Réserver une tâche pending et écrire inbox/<id>.json pour Meta AI (transport webdav). Sans task_id : la plus ancienne pending.",
+        "description": "Réserver une tâche pending et écrire inbox/<id>.json pour Meta AI (pont fichiers). Sans task_id : la plus ancienne pending.",
         "inputSchema": {
             "type": "object",
             "properties": {"task_id": {"type": "string"}},
@@ -97,12 +101,16 @@ TOOLS = [
 
 
 def tool_enqueue(args: dict) -> dict:
-    tid = STORE.enqueue(args.get("type", "question"), args.get("payload") or {}, args.get("task_id"))
+    raw_tid = args.get("task_id")
+    tid_arg = None if raw_tid is None else validate_task_id(raw_tid)
+    tid = STORE.enqueue(args.get("type", "question"), args.get("payload") or {}, tid_arg)
     return {"task_id": tid, "status": "pending"}
 
 
 def tool_dispatch(args: dict) -> dict:
-    task = STORE.claim_next(args.get("task_id"))
+    raw_tid = args.get("task_id")
+    tid_arg = None if raw_tid is None else validate_task_id(raw_tid)
+    task = STORE.claim_next(tid_arg)
     if not task:
         return {"task_id": None, "note": "aucune tâche pending"}
     inbox_path = STORE.dispatch_write_inbox(task, INBOX)
@@ -155,7 +163,7 @@ def main() -> None:
     parsed = parser.parse_args()
     cfg = load_config(parsed.config)
     STORE = TaskStore(cfg["taskstore"])
-    INBOX = Path(cfg["dav_root"]) / "inbox"
+    INBOX = Path(cfg["bridge_root"]) / "inbox"
     for line in sys.stdin:
         line = line.strip()
         if not line:
@@ -164,7 +172,7 @@ def main() -> None:
             msg = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if "id" not in msg:
+        if not isinstance(msg, dict) or "id" not in msg:
             continue  # notification (initialized…) : rien à répondre
         method = msg.get("method")
         mid = msg["id"]
@@ -179,12 +187,23 @@ def main() -> None:
         elif method == "tools/list":
             respond(mid, {"tools": TOOLS})
         elif method == "tools/call":
-            name = (msg.get("params") or {}).get("name")
-            args = (msg.get("params") or {}).get("arguments") or {}
+            params = msg.get("params")
+            if not isinstance(params, dict):
+                if params is None:
+                    respond_error(mid, -32601, "outil inconnu: None")
+                else:
+                    respond_error(mid, -32602, "params invalide: objet JSON attendu")
+                continue
+            name = params.get("name")
+            raw_args = params.get("arguments")
             handler = HANDLERS.get(name)
             if not handler:
                 respond_error(mid, -32601, f"outil inconnu: {name}")
                 continue
+            if raw_args is not None and not isinstance(raw_args, dict):
+                respond_error(mid, -32602, "arguments invalide: objet JSON attendu")
+                continue
+            args = raw_args or {}
             try:
                 respond(mid, {"content": [{"type": "text", "text": json.dumps(handler(args), ensure_ascii=False)}], "isError": False})
             except Exception as e:

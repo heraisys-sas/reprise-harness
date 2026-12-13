@@ -2,11 +2,16 @@
 import json
 from collections import Counter
 import math
+import sqlite3
 from pathlib import Path
 import time
 import uuid
 
-RECENT = 86400
+# Une échéance dépassée reste due (contrat QUOTA-CONTINUATION §3) : l'âge n'écarte
+# plus une interruption après 24 h. La borne suit la fenêtre de detect.scan()
+# (30 jours) ; l'unicité par event_key empêche toute relance d'un événement
+# déjà enregistré ou tenté, et detect ne signale plus une session reprise.
+RECENT = 30 * 86400
 POLL = 300
 PROMPT = ('Ton travail a été interrompu par une limite d’usage. Vérifie où tu en étais dans les derniers échanges. '
           'Vérifie aussi l’état de tes sous-agents et récupère leurs résultats disponibles ; '
@@ -39,24 +44,35 @@ def enabled(db):
     return get(db, 'auto_enabled', True) is True
 
 
-def refresh_external(db, now=None):
-    """Point d'accroche du timer pour le cache externe (tolérance de panne).
+def refresh_external(db, now=None, rankings=None):
+    """Point d'accroche du tick pour le cache de classements externes.
+
+    rankings : chemin de la base où vit le cache, celle que lisent le routeur et
+    les personas (state/expert.sqlite). Sans lui, le cache est écrit dans db :
+    c'était le défaut du tick, qui remplissait tasks.sqlite pendant que les
+    lecteurs consultaient expert.sqlite, restée vide (#436).
 
     Ne lève jamais : refresh_due contient tout échec, garde le cache périmé
     servi et se contente de le tracer. Le TTL (86400 s/source) est la seule
     condition de déclenchement — aucun appel réseau si le cache est frais.
     Le compte-rendu est conservé sous scheduler_meta.external_rankings_last.
-
-    Branchement timer (2 lignes, à faire dans la branche `tick` de `resume`,
-    juste après run_due(db, executable)) : `scheduler.refresh_external(db)`.
-    Non câblé ici : ce fichier n'est pas dans le périmètre d'écriture du lot.
     """
     import external_rankings
+    target = None
     try:
-        external_rankings.setup(db)  # idempotent : la base du tick peut l'ignorer
-        report = external_rankings.refresh_due(db, now=now)
+        if rankings is not None:
+            import routing_events
+            target = sqlite3.connect(rankings, timeout=5)
+            routing_events.setup(target)  # même schéma que expert_mcp, idempotent
+        else:
+            target = db
+            external_rankings.setup(target)
+        report = external_rankings.refresh_due(target, now=now)
     except Exception as error:  # dernier filet : jamais bloquant pour le tick
         report = {'error': type(error).__name__}
+    finally:
+        if target is not None and target is not db:
+            target.close()
     try:
         with db:
             put(db, 'external_rankings_last', report)
@@ -89,7 +105,7 @@ def confirmed(row, now, max_age=RECENT):
 
 
 def same(event, row, now):
-    return (row is not None and confirmed(row, now, max_age=30 * 86400)
+    return (row is not None and confirmed(row, now)
             and row['interrupted_at'] == event['interrupted_at']
             and row['updated'] == event['source_updated'] and row['cwd'] == event['source_cwd'])
 
@@ -168,18 +184,27 @@ def quota_state(db, executable, now=None, probe=None, deadline=None, force=False
         from quota import read_limits, next_retry
         probe = probe or read_limits
         deadline = deadline or next_retry
+    # #14 : une permission absente ou non booléenne (champ renommé, format changé)
+    # n'autorise rien mais devient un état dégradé explicite, pas une attente muette.
+    degraded = None
     try:
         result = probe(executable)
-        allowed = isinstance(result, dict) and result.get('ordinaryUsageAllowed') is True
+        permission = result.get('ordinaryUsageAllowed') if isinstance(result, dict) else None
+        allowed = permission is True
+        if not isinstance(result, dict):
+            degraded = 'Lecture du quota Codex indisponible'
+        elif not isinstance(permission, bool):
+            degraded = 'Permission ordinaryUsageAllowed absente ou illisible · format Codex à vérifier'
         retry = deadline(result, now) if isinstance(result, dict) else None
         if not number(retry):
             retry = None
     except Exception:
-        allowed, retry = False, None
+        allowed, retry, degraded = False, None, 'Lecture du quota Codex indisponible'
     with db:
         put(db, 'quota_checked_at', now)
         put(db, 'quota_allowed', allowed)
         put(db, 'quota_retry_at', retry)
+        put(db, 'quota_degraded', degraded)
     return allowed, retry
 
 
@@ -254,11 +279,14 @@ def status(db, state_dir=None):
     tasks = decorate(db, rows(db, state_dir or Path(".")))
     active_worker = worker_active(state_dir or Path("."))
     automatic = enabled(db)
+    degraded = get(db, 'quota_degraded')
     for task in tasks:
         if task['status'] in ('running', 'launching') and not active_worker:
             task.update(status='needs_review', label='Exécution non confirmée · worker absent', reason='Le processus de reprise n’est plus détecté ; aucun succès déduit.')
         elif task['status'] in ('ready', 'waiting_quota') and not automatic:
             task['label'] = 'Automatisation en pause · aucune relance prévue'
+        elif task['status'] == 'waiting_quota' and degraded:
+            task['label'] = f'Quota non vérifiable · {degraded}'
     import claude_quota
     claude_events = claude_quota.status(db)
     counts = Counter(task['status'] for task in tasks)
@@ -269,4 +297,5 @@ def status(db, state_dir=None):
             'running': counts['running'], 'needs_review': sum(t['status'] in ('needs_review', 'blocked_trust', 'blocked_auth', 'quota_blocked', 'failed', 'timed_out', 'blocked_owner', 'blocked_parent', 'blocked_session', 'blocked_permission', 'needs_input', 'engine_unavailable', 'stopped', 'queued_parent', 'delegated_parent') for t in tasks),
             'next_due': next_due, 'last_tick': get(db, 'last_tick'), 'last_error': get(db, 'last_error'),
             'quota_checked_at': get(db, 'quota_checked_at'), 'quota_allowed': get(db, 'quota_allowed'), 'quota_retry_at': get(db, 'quota_retry_at'),
+            'quota_degraded': degraded,
             'claude_quota_state': get(db, 'claude_quota_state')}

@@ -1,9 +1,13 @@
 import importlib.util
 import json
 from pathlib import Path
+import sys
 import tempfile
 import time
 import unittest
+
+# Autonome : ne dépend pas d'un autre module de test pour trouver reprise/ (#423).
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 spec = importlib.util.spec_from_file_location('quota', Path(__file__).parents[1] / 'quota.py')
 quota = importlib.util.module_from_spec(spec)

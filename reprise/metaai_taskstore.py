@@ -11,6 +11,7 @@
 #           answered_orphan = résultat reçu pour une tâche hors store (créée à la main)
 
 import json
+import re
 import sqlite3
 import threading
 import time
@@ -19,6 +20,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
+_SAFE_TASK_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
+
+
+def validate_task_id(task_id: str) -> str:
+    """Valide qu'un task_id reste confiné à inbox/ (sans traversée ni chemin absolu)."""
+    if not isinstance(task_id, str) or not _SAFE_TASK_ID.match(task_id):
+        raise ValueError(f"task_id invalide : {task_id!r}")
+    return task_id
+
 
 def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -26,6 +36,61 @@ def now_iso() -> str:
 
 def new_task_id() -> str:
     return "tache-" + time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
+
+
+# Issue #277 — contrat de consignes d'échange : chaque inbox matérialisée par
+# dispatch_write_inbox embarque un bloc `consignes` autoportant (où lire la
+# tâche, où écrire la réponse, format attendu, task_id à reporter) pour que
+# la session Meta AI puisse répondre sans aucun contexte externe. Versionné :
+# toute évolution du protocole incrémente CONSIGNES_VERSION (test de
+# régression : présence + contenu dans test_metaai_taskstore.py et
+# test_metaai_consignes.py).
+CONSIGNES_VERSION = "3"
+CONSIGNES_ECHANGE = (
+    "Protocole d'échange du pont Reprise <-> Meta AI (version " + CONSIGNES_VERSION + ") :\n"
+    "1. Lis la tâche du fichier inbox/<task_id>.json du dossier partagé "
+    "(le champ `question` porte la demande ; les autres champs sont du contexte).\n"
+    "2. Calcule la réponse à la question posée.\n"
+    "3. Écris un fichier outbox/<task_id>.txt dans le dossier partagé, contenant "
+    "les trois champs clé/valeur (pas de JSON ; Markdown multi-lignes et blocs "
+    "de code autorisés dans `reponse`, en plaçant `reponse:` en dernier) :\n"
+    "   task_id: <le task_id exact de la tâche>\n"
+    "   confiance: <nombre entre 0 et 1>\n"
+    "   reponse:\n"
+    "   <ta réponse complète en Markdown multi-lignes>\n"
+    "4. Si la tâche embarque des pièces (`pieces`) ou pointe un chemin du dossier "
+    "partagé, base ton avis sur ce contenu borné avant de répondre ; si une pièce "
+    "manque, dis-le dans `reponse` et baisse `confiance`.\n"
+    "5. Reporte le task_id SANS le modifier : c'est la seule clé qui relie ta "
+    "réponse à la tâche ; un task_id faux ou absent = réponse perdue.\n"
+    "6. Si la tâche porte un champ `bundle` (paquet de revue, #318), lis ensuite "
+    "les fichiers du sous-dossier inbox/<task_id>/ en commençant par MANIFEST.txt "
+    "(commit, puis une ligne « sha256 chemin » par fichier) ; ne les modifie pas et "
+    "cite chaque constat au format chemin:ligne."
+)
+
+
+# Issue #277 — circuit du harness DEMANDEUR : le reçu de reprise_delegate est
+# une admission, pas une réponse. Les harnesses pressés lisent status=finished
+# comme une réponse finale et ne rappellent jamais wait_result — délégation
+# perdue en silence. Le texte versionné ci-dessous est attaché à CHAQUE reçu
+# metaai (champ `circuit`) : mode d'emploi autoportant, testé.
+CIRCUIT_DEMANDEUR_VERSION = "1"
+CIRCUIT_DEMANDEUR = (
+    "Circuit demandeur Meta AI (version " + CIRCUIT_DEMANDEUR_VERSION + ") :\n"
+    "1. Ce reçu est une ADMISSION, pas une réponse : response=null et "
+    "admission_only=true sont normaux — ne pas les traiter comme un résultat.\n"
+    "2. Appeler l'outil wait_result avec request_key=<le request_key de ce reçu> "
+    "et wait_seconds (1 à 600) jusqu'à status=finished ; sur timeout, rappeler "
+    "wait_result avec la MÊME clé (l'attente est réentrant, pas un re-dispatch).\n"
+    "3. La réponse finale vit dans result.reponse ; sa fiabilité annoncée est "
+    "result.confiance (0 à 1) — une confiance basse = à re-vérifier.\n"
+    "4. Ne jamais re-soumettre le même request_key comme nouvelle tâche : une "
+    "relance = nouvelle clé avec retry_of ; rappeler reprise_delegate avec la "
+    "même clé ne fait que rejouer le reçu enregistré (rien n'est re-dispatché).\n"
+    "5. Le task_id du reçu identifie la tâche dans le pont (l'outil get_status "
+    "du pont Meta AI la retrouve) ; ne pas le modifier."
+)
 
 
 class TaskStore:
@@ -59,7 +124,7 @@ class TaskStore:
             self._conn.commit()
 
     def enqueue(self, type_: str, payload: dict, task_id: Optional[str] = None) -> str:
-        tid = task_id or new_task_id()
+        tid = new_task_id() if task_id is None else validate_task_id(task_id)
         with self._lock:
             self._conn.execute(
                 "INSERT INTO tasks (id, type, payload, status, created_at) VALUES (?,?,?,?,?) "
@@ -106,13 +171,26 @@ class TaskStore:
             return dict(self._conn.execute("SELECT * FROM tasks WHERE id=?", (tid,)).fetchone())
 
     def dispatch_write_inbox(self, task: dict, inbox_dir) -> str:
-        """Usage B : matérialiser la tâche pour Meta AI (inbox/<id>.json, format lu validé)."""
+        """Usage B : matérialiser la tâche pour Meta AI (inbox/<id>.json, format lu validé).
+
+        Issue #277 : l'inbox embarque systématiquement le bloc `consignes`
+        (version + texte autoportant) — la session Meta AI doit pouvoir boucler
+        l'échange sans contexte externe. Le contrat est IMPOSÉ : un bloc
+        appelant obsolète (version != CONSIGNES_VERSION) est remplacé par la
+        version courante, jamais rétrogradé (test de régression :
+        test_metaai_consignes.py).
+        """
+        tid = validate_task_id(task.get("id"))
         payload = json.loads(task["payload"]) if task["payload"] else {}
-        payload.setdefault("task_id", task["id"])
+        payload.setdefault("task_id", tid)
         payload.setdefault("type", task["type"])
+        consignes = payload.get("consignes")
+        if not isinstance(consignes, dict) or consignes.get("version") != CONSIGNES_VERSION:
+            payload["consignes"] = {"version": CONSIGNES_VERSION,
+                                    "texte": CONSIGNES_ECHANGE}
         inbox = Path(inbox_dir).expanduser()
         inbox.mkdir(parents=True, exist_ok=True)
-        target = inbox / f"{task['id']}.json"
+        target = inbox / f"{tid}.json"
         tmp = target.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
         tmp.replace(target)  # rename atomique sur APFS (côté serveur réel)

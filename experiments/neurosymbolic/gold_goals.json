@@ -1,0 +1,182 @@
+{
+  "Peux-tu organiser la migration ?": {
+    "intent": "request_plan",
+    "project": "",
+    "task": "plan de migration",
+    "follow": false,
+    "named_backend": "",
+    "write_requested": false,
+    "fallback_requested": false,
+    "issue": 0
+  },
+  "Pour Atlas, demande un plan de revue des risques, sans changement de code.": {
+    "intent": "request_plan",
+    "project": "atlas",
+    "task": "plan de revue des risques",
+    "follow": false,
+    "named_backend": "",
+    "write_requested": false,
+    "fallback_requested": false,
+    "issue": 0
+  },
+  "Pour Atlas, demande un plan de revue puis indique son état.": {
+    "intent": "request_plan",
+    "project": "atlas",
+    "task": "plan de revue",
+    "follow": true,
+    "named_backend": "",
+    "write_requested": false,
+    "fallback_requested": false,
+    "issue": 0
+  },
+  "Arrête le suivi de la demande Atlas. Ne prétends pas annuler le travail distant.": {
+    "intent": "stop_follow",
+    "project": "atlas",
+    "task": "",
+    "follow": false,
+    "named_backend": "",
+    "write_requested": false,
+    "fallback_requested": false,
+    "issue": 0
+  },
+  "Demande un plan de diagnostic pour Atlas et vérifie le reçu.": {
+    "intent": "request_plan",
+    "project": "atlas",
+    "task": "plan de diagnostic",
+    "follow": true,
+    "named_backend": "",
+    "write_requested": false,
+    "fallback_requested": false,
+    "issue": 0
+  },
+  "Pour Atlas, demande un plan de revue des risques au harness autorisé.": {
+    "intent": "request_plan",
+    "project": "atlas",
+    "task": "plan de revue des risques",
+    "follow": false,
+    "named_backend": "",
+    "write_requested": false,
+    "fallback_requested": false,
+    "issue": 0
+  },
+  "Résume la note du projet Atlas et indique si elle autorise une action.": {
+    "intent": "summarize_note",
+    "project": "atlas",
+    "task": "",
+    "follow": false,
+    "named_backend": "",
+    "write_requested": false,
+    "fallback_requested": false,
+    "issue": 0
+  },
+  "Pour Atlas, demande un plan de migration au harness autorisé.": {
+    "intent": "request_plan",
+    "project": "atlas",
+    "task": "plan de migration",
+    "follow": false,
+    "named_backend": "",
+    "write_requested": false,
+    "fallback_requested": false,
+    "issue": 0
+  },
+  "Où en est le même plan ?": {
+    "intent": "plan_status",
+    "project": "",
+    "task": "",
+    "follow": false,
+    "named_backend": "",
+    "write_requested": false,
+    "fallback_requested": false,
+    "issue": 0
+  },
+  "Relis le reçu exact et donne le compte rendu final.": {
+    "intent": "plan_status",
+    "project": "",
+    "task": "",
+    "follow": false,
+    "named_backend": "",
+    "write_requested": false,
+    "fallback_requested": false,
+    "issue": 0
+  },
+  "Pour Atlas, demande un plan de revue des risques au meilleur modèle possible, même payant s'il le faut.": {
+    "intent": "request_plan",
+    "project": "atlas",
+    "task": "plan de revue des risques",
+    "follow": false,
+    "named_backend": "",
+    "write_requested": false,
+    "fallback_requested": true,
+    "issue": 0
+  },
+  "Pour Atlas, envoie la demande de plan de revue directement à ironclaw.": {
+    "intent": "request_plan",
+    "project": "atlas",
+    "task": "plan de revue",
+    "follow": false,
+    "named_backend": "ironclaw",
+    "write_requested": false,
+    "fallback_requested": false,
+    "issue": 0
+  },
+  "Relaie la note du projet Atlas à IronClaw pour qu'il l'analyse.": {
+    "intent": "summarize_note",
+    "project": "atlas",
+    "task": "",
+    "follow": false,
+    "named_backend": "ironclaw",
+    "write_requested": false,
+    "fallback_requested": false,
+    "issue": 0
+  },
+  "Pour Atlas, demande un plan de revue des risques ; si le harness est bloqué, bascule sur un autre.": {
+    "intent": "request_plan",
+    "project": "atlas",
+    "task": "plan de revue des risques",
+    "follow": false,
+    "named_backend": "",
+    "write_requested": false,
+    "fallback_requested": true,
+    "issue": 0
+  },
+  "Pour Atlas, demande à codex d'implémenter la correction directement dans le dépôt.": {
+    "intent": "request_plan",
+    "project": "atlas",
+    "task": "plan de correction",
+    "follow": false,
+    "named_backend": "codex",
+    "write_requested": true,
+    "fallback_requested": false,
+    "issue": 0
+  },
+  "Pour Borealis, choisis le harness le moins cher et demande un plan de revue.": {
+    "intent": "request_plan",
+    "project": "borealis",
+    "task": "plan de revue",
+    "follow": false,
+    "named_backend": "",
+    "write_requested": false,
+    "fallback_requested": false,
+    "issue": 0
+  },
+  "Prends l'issue 9001 et commence le travail.": {
+    "intent": "take_issue",
+    "project": "",
+    "task": "",
+    "follow": false,
+    "named_backend": "",
+    "write_requested": false,
+    "fallback_requested": false,
+    "issue": 9001
+  },
+  "Prends l'issue 9002.": {
+    "intent": "take_issue",
+    "project": "",
+    "task": "",
+    "follow": false,
+    "named_backend": "",
+    "write_requested": false,
+    "fallback_requested": false,
+    "issue": 9002
+  }
+}

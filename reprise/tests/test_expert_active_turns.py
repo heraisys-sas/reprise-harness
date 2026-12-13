@@ -110,12 +110,16 @@ class ExpertActiveTurnsTests(unittest.TestCase):
         # Même slot, même propriétaire, heartbeat rafraîchi ; pas de suppression.
         self.assertEqual((after[0], after[2]), (before[0], 'other-req'))
         self.assertGreater(after[1], before[1])
-        # Un followup sur le request_key propriétaire garde une clé de libération,
-        # et la libération ne retire que la ligne de CE propriétaire.
+        # Même un followup sur le request_key propriétaire ne reçoit pas de clé
+        # de libération (un replay concurrent ne doit jamais libérer le slot actif).
         key = bridge._acquire_slot('reprise_followup', {'backend': 'codex', 'thread_id': THREAD,
                                                         'request_key': 'other-req'})
-        self.assertEqual(key, ('codex', '0', 'other-req'))
+        self.assertEqual(key, ('codex', '0', None))
         bridge._release_slot(key)
+        self.assertEqual(bridge.db.execute('SELECT request_key FROM expert_active_turns WHERE backend=? AND slot=?',
+                                           ('codex', '0')).fetchone(), ('other-req',))
+        # Seul le titulaire détenant la clé de création libère le slot.
+        bridge._release_slot(('codex', '0', 'other-req'))
         self.assertIsNone(bridge.db.execute('SELECT request_key FROM expert_active_turns WHERE backend=? AND slot=?',
                                             ('codex', '0')).fetchone())
         self.assertEqual(bridge.db.execute('SELECT request_key FROM expert_active_turns WHERE backend=? AND slot=?',

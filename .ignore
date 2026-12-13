@@ -1,0 +1,8 @@
+# #272 : fichiers sans valeur de lecture pour un agent, exclus des recherches
+# ripgrep (Claude Code, Codex, Harness). Sans effet sur Git ni sur le build.
+pnpm-lock.yaml
+*.tar.gz
+/archive/routing-plugins/embeddings/benchmark-*.json
+/archive/routing-plugins/embeddings/comparison-*.json
+/archive/routing-plugins/embeddings/evaluation*.json
+/archive/routing-plugins/embeddings/latency-*.json

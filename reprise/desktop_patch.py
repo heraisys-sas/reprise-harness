@@ -32,8 +32,10 @@ from pathlib import Path
 
 try:
     from .claude_desktop_rpc import probe_dispatch_socket
+    from .runtime_paths import QUICK_APPLY_SOCKET, QUICK_APPLY_SOCKET_REL, RELAY_DIAG_LOG_REL
 except ImportError:  # import top-level (tests)
     from claude_desktop_rpc import probe_dispatch_socket
+    from runtime_paths import QUICK_APPLY_SOCKET, QUICK_APPLY_SOCKET_REL, RELAY_DIAG_LOG_REL
 
 APP = Path('/Applications/Claude.app')
 COPY_APP = Path.home() / 'Applications' / 'ReClaude.app'  # copie patchée, app par défaut de patch()
@@ -45,11 +47,14 @@ PATCH_DIR = Path.home() / 'Library' / 'Application Support' / 'Reprise' / 'patch
 BACKUP = PATCH_DIR / 'app.asar.reprise-backup'
 PLIST_BACKUP = PATCH_DIR / 'Info.plist.reprise-backup'
 SIDECAR = PATCH_DIR / 'patch.json'
-MARKER = '/* REPRISE-TRIGGER v1 (#124) */'
+# v2 (#323) : socket déplacé dans ~/.reprise/run. Un chunk portant un marqueur
+# antérieur vise l'ancien chemin : patch périmé, restore() puis patch() requis.
+MARKER = '/* REPRISE-TRIGGER v2 (#323) */'
+LEGACY_MARKERS = ('/* REPRISE-TRIGGER v1 (#124) */',)
 CHUNK = '.vite/build/index.chunk-BBUaTQ8d.js'
 ANCHORS = ('requestQuickWindowDismissWithPayload', 'dispatchOnQuickEntrySubmit',
            'stampSubmission', 'activateQuickEntryWindow')
-SOCKET = Path.home() / '.claude-desktop' / 'quick-entry.sock'
+SOCKET = QUICK_APPLY_SOCKET
 TRIGGER_MIN_CHARS = 3  # garde QTi : text.trim().length > 2 (strict)
 BLOCK_SIZE = 4194304
 FRAMEWORK = APP / 'Contents' / 'Frameworks' / 'Electron Framework.framework' / 'Versions' / 'A' / 'Electron Framework'
@@ -59,18 +64,19 @@ SLOT_VERSION_OFFSET = 33
 SLOT_DIGEST_OFFSET = 34
 SLOT_DIGEST_SIZE = 32
 
-INJECTION = """
+_INJECTION_TEMPLATE = """
 ;
 ;(function(){
   try {
     process.umask(0o077);
     var __net = require('net'), __os = require('os');
-    var __p = __os.homedir() + '/.claude-desktop/quick-entry.sock';
+    var __p = __os.homedir() + '/__SOCKET_REL__';
     var __MIN = 3; // garde QTi : text.trim().length > 2 (strict)
-    var __backoff = 1000, __buf = '', __conn = null;
-    var __diag = __os.homedir() + '/.claude-desktop/relay-diag.log';
+    var __backoff = 1000, __buf = '', __conn = null, __pings = 0;
+    var __diag = __os.homedir() + '/__DIAG_REL__';
     function __log(tag, detail) {
       try {
+        require('fs').mkdirSync(require('path').dirname(__diag), {recursive: true, mode: 0o700});
         require('fs').appendFileSync(__diag, new Date().toISOString() + ' ' + tag + ' ' + (detail === undefined ? '' : String(detail)) + '\\n');
       } catch (e) {}
     }
@@ -125,6 +131,7 @@ INJECTION = """
     function __line(raw) {
       var obj;
       try { obj = JSON.parse(raw); } catch (e) { return; }
+      __pings = 0;
       if (obj && obj.method === 'relay/dispatch') { __log('relay_recv', 'id=' + obj.id); __dispatch(obj.id, obj.params || {}); }
     }
     function __connect() {
@@ -132,6 +139,7 @@ INJECTION = """
       c.setEncoding('utf8');
       c.on('connect', function() {
         __backoff = 1000;
+        __pings = 0;
         __conn = c;
         __log('relay_connect', 'ok');
         __send({hello:true, role:'relay', protocol:'reprise-relay-1', version:1});
@@ -145,8 +153,6 @@ INJECTION = """
           if (line.trim()) __line(line);
         }
       });
-      var __pings = 0;
-      c.on('connect', function() { __pings = 0; });
       var __timer = setInterval(function() {
         if (__conn !== c) { clearInterval(__timer); return; }
         __pings += 1;
@@ -165,6 +171,9 @@ INJECTION = """
   } catch (e) {}
 })();
 """
+# Chemins injectés depuis runtime_paths (source unique, relatifs au home de l'app).
+INJECTION = (_INJECTION_TEMPLATE.replace('__SOCKET_REL__', QUICK_APPLY_SOCKET_REL)
+             .replace('__DIAG_REL__', RELAY_DIAG_LOG_REL))
 
 
 class PatchError(ValueError):
@@ -256,9 +265,22 @@ def _chunk_text(raw, header_size, entry):
 
 
 def desktop_running(app=COPY_APP):
-    """L'app CIBLE tourne-t-elle ? (matching par chemin de binaire, pas par nom)."""
-    probe = subprocess.run(['pgrep', '-f', str(Path(app) / 'Contents' / 'MacOS')], capture_output=True)
-    return probe.returncode == 0
+    """L'app CIBLE tourne-t-elle ? True/False si prouvé, None si état inconnu."""
+    try:
+        probe = subprocess.run(['pgrep', '-f', str(Path(app) / 'Contents' / 'MacOS')],
+                               capture_output=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if probe.returncode == 0:
+        return True
+    if probe.returncode == 1:
+        return False
+    return None
+
+
+def stale_marker(chunk_text):
+    """Marqueur d'un patch antérieur (ancien chemin de socket), ou None."""
+    return next((marker for marker in LEGACY_MARKERS if marker in chunk_text), None)
 
 
 def verify_anchors(chunk_text):
@@ -268,6 +290,9 @@ def verify_anchors(chunk_text):
                          ') — version Desktop incompatible ; patch refusé.')
     if MARKER in chunk_text:
         raise PatchError('Le patch REPRISE-TRIGGER est déjà appliqué.')
+    if stale_marker(chunk_text):
+        raise PatchError('Patch REPRISE-TRIGGER périmé (ancien chemin de socket, #323) ; '
+                         'restore() puis patch() requis.')
 
 
 def resolve_qti_identifier(body):
@@ -420,8 +445,11 @@ def patch(app=COPY_APP):
     plist_path = Path(app) / 'Contents' / 'Info.plist'
     paths = _paths(app)
     backup, plist_backup, sidecar_path = paths['backup'], paths['plist_backup'], paths['sidecar']
-    if desktop_running(app):
+    running = desktop_running(app)
+    if running is True:
         raise PatchError('Claude Desktop est lancé ; le quitter avant le patch.')
+    if running is not False:
+        raise PatchError('État de Claude Desktop inconnu ; vérifier qu’il est quitté avant le patch.')
     raw, tree, header_size, json_length = read_asar_raw(asar.read_bytes())
     entry = _chunk_entry(tree)
     chunk = _chunk_text(raw, header_size, entry)
@@ -432,6 +460,9 @@ def patch(app=COPY_APP):
             raise PatchError('Patch marqué présent mais état incohérent (' + str(error) +
                              ') ; restore() requis.') from error
         return {'status': 'already_patched', 'verified': True}
+    if stale_marker(chunk):
+        raise PatchError('Patch REPRISE-TRIGGER périmé (' + stale_marker(chunk) + ', ancien chemin de socket) ; '
+                         'restore() puis patch() requis (docs/runbooks/RUN-SOCKETS-MIGRATION.md).')
     verify_anchors(chunk)
     pristine = asar.read_bytes()
     original_sha = hashlib.sha256(pristine).hexdigest()
@@ -569,8 +600,11 @@ def restore(app=COPY_APP):
     plist_path = Path(app) / 'Contents' / 'Info.plist'
     paths = _paths(app)
     backup, plist_backup, sidecar_path = paths['backup'], paths['plist_backup'], paths['sidecar']
-    if desktop_running(app):
+    running = desktop_running(app)
+    if running is True:
         raise PatchError('Claude Desktop est lancé ; le quitter avant la restauration.')
+    if running is not False:
+        raise PatchError('État de Claude Desktop inconnu ; vérifier qu’il est quitté avant la restauration.')
     if not backup.exists():
         raise PatchError('Aucun backup pristine à restaurer.')
     pristine = backup.read_bytes()
@@ -635,6 +669,7 @@ def status(app=COPY_APP):
     else:
         socket_state = 'stopped' if SOCKET.exists() else 'absent'
     return {'version': _version() if Path(app) == APP else None, 'patched': MARKER in chunk,
+            'stale_patch': stale_marker(chunk) is not None,
             'backup': _paths(app)['backup'].exists(), 'socket': socket_state,
             'socket_path': str(SOCKET), 'desktop_running': desktop_running(app)}
 

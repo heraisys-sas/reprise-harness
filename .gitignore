@@ -21,12 +21,21 @@
 /harness/evaluation-*/
 /harness/ASI-*.json
 
-/routing/embeddings/plugin/lib/
-/routing/embeddings/plugin/native/RouteEmbedding
+/archive/routing-plugins/embeddings/plugin/lib/
+/archive/routing-plugins/embeddings/plugin/native/RouteEmbedding
 
-/routing/embeddings/plugin/native/sentence-prototypes.plist
+/archive/routing-plugins/embeddings/plugin/native/sentence-prototypes.plist
 
-/routing/roles/plugin/lib/
+/archive/routing-plugins/roles/plugin/lib/
+
+# Résultats d'évaluation régénérables (#326) : seuls jeux d'entrée, schémas et rapports sont versionnés
+/archive/routing-plugins/embeddings/benchmark-*.json
+/archive/routing-plugins/embeddings/comparison-*.json
+/archive/routing-plugins/embeddings/evaluation*.json
+/archive/routing-plugins/embeddings/latency-*.json
+/tools/eval/local-routing-eval/results.json
+/experiments/neurosymbolic/results/*
+!/experiments/neurosymbolic/results/goal.schema.v1.json
 
 # Immutable local standalone builds and publication staging
 /reprise/builds/

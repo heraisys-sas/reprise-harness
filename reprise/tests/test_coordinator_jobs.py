@@ -531,6 +531,14 @@ class JobsTests(unittest.TestCase):
         with self.assertRaises(ValueError): self.prepare()
         directory.chmod(0o700)
 
+    def test_prepare_and_prepare_proposal_tolerate_rows_without_operation_id(self):
+        with self.store._store(write=True) as data:
+            data['jobs'].append({'project_id': self.p1, 'job_id': uid(), 'status': 'preparation'})
+        prepared = self.prepare(uid())
+        self.assertEqual(prepared['status'], 'draft')
+        proposal = self.store.prepare_proposal(self.p1, uid(), PROPOSAL)
+        self.assertEqual(proposal['status'], 'preparation')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -87,3 +87,57 @@ class InboxModelTests(unittest.TestCase):
                 self.assertEqual(state, original)
         for timestamp in (0, 0.5, inbox.MAX_TIMESTAMP):
             inbox.validate(inbox.put(inbox.empty(), uid(), 'boundary', now=timestamp)[0])
+
+
+class InboxV2Tests(unittest.TestCase):
+    """#314 D4: bounded optional role/reason/source, v1 states stay readable."""
+
+    def test_plain_entries_keep_a_v1_state_and_digest(self):
+        state, _ = inbox.put(inbox.empty(), uid(), 'texte', now=1)
+        self.assertEqual(state['version'], 1)
+        self.assertEqual(set(state['entries'][0]), inbox.V1_KEYS)
+
+    def test_metadata_migrates_v1_entries_and_is_bound_to_identity(self):
+        old, new = uid(), uid()
+        state, _ = inbox.put(inbox.empty(), old, 'ancienne', now=1)
+        state, _ = inbox.put(state, new, 'nouvelle', now=2, role='chercheur', reason='Étude d’abord.', source='rule')
+        self.assertEqual(state['version'], 2)
+        self.assertEqual(state['entries'][0]['role'], None)
+        inbox.validate(state)
+        again, repeated = inbox.put(state, new, 'nouvelle', now=3, role='chercheur', reason='Étude d’abord.', source='rule')
+        self.assertEqual((again, repeated['status']), (state, 'pending'))
+        for change in ({'role': 'worker'}, {'reason': 'Autre'}, {'source': 'model'}):
+            fields = dict({'role': 'chercheur', 'reason': 'Étude d’abord.', 'source': 'rule'}, **change)
+            with self.subTest(change=change), self.assertRaises(inbox.Conflict):
+                inbox.put(state, new, 'nouvelle', now=4, **fields)
+        page = inbox.list_entries(state)
+        self.assertEqual(set(page[0]), {'id', 'status', 'created_at', 'dismissed_at'})
+        self.assertEqual((page[1]['role'], page[1]['source']), ('chercheur', 'rule'))
+        self.assertNotIn('Étude', repr(page))
+        self.assertEqual(inbox.read(state, new)['reason'], 'Étude d’abord.')
+
+    def test_bounds_and_closed_vocabularies(self):
+        for fields in ({'role': 'refus', 'source': 'rule'}, {'role': 'chef', 'source': 'rule'},
+                       {'role': 'worker', 'source': 'siri'}, {'role': 'worker'}, {'source': 'model'},
+                       {'reason': 'seule'}, {'role': 'worker', 'source': 'model', 'reason': 'x' * 281},
+                       {'role': 'worker', 'source': 'model', 'reason': 'deux\nlignes'},
+                       {'role': 'worker', 'source': 'model', 'reason': ' '}):
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                inbox.put(inbox.empty(), uid(), 'texte', now=1, **fields)
+        with self.assertRaises(ValueError):
+            inbox.put(inbox.empty(), uid(), 'é' * 513, now=1, role='worker', source='model')
+
+    def test_dismiss_erases_reason_with_text_and_tampering_is_refused(self):
+        ident = uid()
+        state, _ = inbox.put(inbox.empty(), ident, 'privé', now=1, role='worker', reason='Raison privée', source='model')
+        tampered = copy.deepcopy(state)
+        tampered['entries'][0]['role'] = 'operateur'
+        with self.assertRaises(ValueError):
+            inbox.validate(tampered)
+        state, _ = inbox.dismiss(state, ident, now=2)
+        self.assertNotIn('Raison privée', repr(state))
+        self.assertEqual(state['entries'][0]['role'], 'worker')
+        mixed = copy.deepcopy(state)
+        mixed['version'] = 1
+        with self.assertRaises(ValueError):
+            inbox.validate(mixed)

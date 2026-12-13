@@ -20,6 +20,7 @@ import claude_quota
 import engines
 import private_search
 import reprise_health
+import service_supervisor
 
 loader = importlib.machinery.SourceFileLoader('reprise', str(Path(__file__).parents[1] / 'reprise'))
 spec = importlib.util.spec_from_loader(loader.name, loader)
@@ -31,6 +32,12 @@ class SchedulerTests(unittest.TestCase):
         transport = patch('engines.select', return_value='codex-cli')
         transport.start()
         self.addCleanup(transport.stop)
+        # Le tick supervise les services réels (#338) : sans ce garde, chaque tick de test
+        # ouvrait Terminal (relais) et lançait un checkpoint-completions détaché sur le
+        # port 8778 de la machine (#423). Aucun service réel n'est démarré par ces tests.
+        services = patch.object(service_supervisor, 'SERVICES', ())
+        services.start()
+        self.addCleanup(services.stop)
 
     def test_due_once_and_failure_does_not_loop(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -157,7 +164,7 @@ class SchedulerTests(unittest.TestCase):
             import os
             import json
             import zipfile
-            env = dict(os.environ, AGENT_RESUME_STATE=folder + '/first')
+            env = dict(os.environ, REPRISE_STATE=folder + '/first')
             script = str(Path(__file__).parents[1] / 'reprise')
             prompt = Path(folder) / 'prompt'
             prompt.write_text('private prompt')
@@ -167,22 +174,22 @@ class SchedulerTests(unittest.TestCase):
             run('enable', out.split()[0])
             archive = folder + '/backup.zip'
             run('backup', archive)
-            env['AGENT_RESUME_STATE'] = folder + '/second'
+            env['REPRISE_STATE'] = folder + '/second'
             run('restore', archive)
             self.assertEqual(json.loads(run('status'))['status'], 'paused')
             self.assertFalse(json.loads(run('scheduler-status'))['auto_enabled'])
             share = run('share').strip()
             with zipfile.ZipFile(share) as z:
                 self.assertFalse(any('state/' in n for n in z.namelist()))
-                self.assertNotIn('private prompt', z.read('agent-resume/prompt.example.txt').decode())
+                self.assertNotIn('private prompt', z.read('reprise/prompt.example.txt').decode())
                 from yaml_contract import YAML_FILES
-                self.assertEqual({name for name in z.namelist() if name.startswith('agent-resume/vendor/yaml/')},
-                                 {'agent-resume/vendor/yaml/' + name for name in YAML_FILES})
+                self.assertEqual({name for name in z.namelist() if name.startswith('reprise/vendor/yaml/')},
+                                 {'reprise/vendor/yaml/' + name for name in YAML_FILES})
                 for name in ('python-runtime.lock.json', 'PYTHON-THIRD-PARTY-NOTICES.txt',
                              'release_build.py', 'relaunch'):
-                    self.assertIn('agent-resume/' + name, z.namelist())
+                    self.assertIn('reprise/' + name, z.namelist())
                 z.extractall(Path(folder) / 'export')
-            extracted = Path(folder) / 'export/agent-resume'
+            extracted = Path(folder) / 'export/reprise'
             code = 'from pathlib import Path; from package_helpers import package; package(Path.cwd(), Path.cwd().parent / "out.app")'
             result = subprocess.run([sys.executable, '-c', code], cwd=extracted, env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -203,7 +210,7 @@ class SchedulerTests(unittest.TestCase):
             script = str(Path(__file__).parents[1] / 'reprise')
             prompt = Path(folder) / 'prompt'
             prompt.write_text('continue')
-            env = dict(os.environ, AGENT_RESUME_STATE=folder + '/state')
+            env = dict(os.environ, REPRISE_STATE=folder + '/state')
             common = ['add', '--session', '12345678-1234-1234-1234-123456789abc',
                       '--cwd', folder, '--prompt-file', str(prompt)]
             for instant in ('2030-01-01T00:00:00Z', '2030-01-01T00:00:00z',
@@ -287,6 +294,12 @@ class AutomaticSchedulerTests(unittest.TestCase):
         transport = patch('engines.select', return_value='codex-cli')
         transport.start()
         self.addCleanup(transport.stop)
+        # Le tick supervise les services réels (#338) : sans ce garde, chaque tick de test
+        # ouvrait Terminal (relais) et lançait un checkpoint-completions détaché sur le
+        # port 8778 de la machine (#423). Aucun service réel n'est démarré par ces tests.
+        services = patch.object(service_supervisor, 'SERVICES', ())
+        services.start()
+        self.addCleanup(services.stop)
         self.folder = tempfile.TemporaryDirectory()
         self.addCleanup(self.folder.cleanup)
         self.previous_state = module.STATE
@@ -433,9 +446,38 @@ class AutomaticSchedulerTests(unittest.TestCase):
         self.assertEqual(self.task()['attempts'], 0)
         probe.assert_not_called()
 
+    def test_overdue_interruption_older_than_a_day_stays_due_once(self):
+        old = self.row | {'interrupted_at': self.now - 30 * 3600, 'updated': self.now - 30 * 3600,
+                          'retry_at': self.now - 29 * 3600}
+        self.enqueue(old)
+        self.assertEqual(self.task()['status'], 'ready')
+        self.assertLessEqual(self.task()['due'], self.now)
+        with patch.object(scheduler, 'snapshot', return_value=self.data(old)), \
+                patch('quota.read_limits') as probe:
+            module.run_due(self.db, str(self.fake))
+        probe.assert_not_called()
+        self.assertEqual(self.task()['attempts'], 1)
+        self.enqueue(old)
+        scheduler.reconcile(self.db, self.data(old), self.now + 86400)
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM tasks').fetchone()[0], 1)
+        self.assertEqual(self.db.execute('SELECT COUNT(*) FROM automation_events').fetchone()[0], 1)
+        self.assertEqual(self.task()['attempts'], 1)
+
+    def test_overdue_interruption_cancelled_when_session_changed(self):
+        old = self.row | {'interrupted_at': self.now - 30 * 3600, 'updated': self.now - 30 * 3600,
+                          'retry_at': self.now - 29 * 3600}
+        self.enqueue(old)
+        moved = old | {'updated': self.now - 60}
+        with patch.object(scheduler, 'snapshot', return_value=self.data(moved)), \
+                patch.object(module.subprocess, 'run') as run:
+            module.run_due(self.db, str(self.fake))
+        run.assert_not_called()
+        self.assertEqual(self.task()['status'], 'cancelled')
+        self.assertEqual(self.task()['attempts'], 0)
+
     def test_only_recent_explicit_quota_is_admitted_once(self):
         for changes in ({'state': 'quota_candidate'}, {'state': 'stopped'}, {'active': True},
-                        {'interrupted_at': self.now - 86401}, {'interrupted_at': self.now + 2},
+                        {'interrupted_at': self.now - 31 * 86400}, {'interrupted_at': self.now + 2},
                         {'retry_at': float('nan')}, {'id': 'not-a-uuid'}):
             self.enqueue(self.row | changes)
             self.assertIsNone(self.task())
@@ -457,6 +499,21 @@ class AutomaticSchedulerTests(unittest.TestCase):
             scheduler.refresh_waiting(self.db, str(self.fake), self.now)
         self.assertEqual(self.task()['status'], 'ready')
         self.assertEqual(self.task()['due'], self.now + 120)
+
+    def test_missing_permission_field_is_explicit_degraded_state(self):
+        self.enqueue(self.row | {'retry_at': None})
+        with patch('quota.read_limits', return_value={'rateLimits': {}}):
+            scheduler.refresh_waiting(self.db, str(self.fake), self.now)
+        self.assertEqual(self.task()['status'], 'waiting_quota')
+        payload = scheduler.status(self.db)
+        self.assertIn('ordinaryUsageAllowed', payload['quota_degraded'])
+        self.assertTrue(payload['tasks'][0]['label'].startswith('Quota non vérifiable'))
+        with self.db:
+            scheduler.put(self.db, 'quota_checked_at', None)
+        with patch('quota.read_limits', return_value={'ordinaryUsageAllowed': False}):
+            scheduler.refresh_waiting(self.db, str(self.fake), self.now)
+        self.assertIsNone(scheduler.status(self.db)['quota_degraded'])
+        self.assertEqual(self.task()['status'], 'waiting_quota')
 
     def test_quota_probe_is_cached_but_new_event_invalidates_it(self):
         self.enqueue(self.row | {'retry_at': None})
@@ -610,6 +667,20 @@ class AutomaticSchedulerTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             data = json.loads(result.stdout)
             self.assertTrue(data['claude_desktop_auto_enabled'])
+
+    def test_task_archive_restore_rejects_oversized_decompressed_manifest(self):
+        import task_archive
+        import zipfile
+        with tempfile.TemporaryDirectory() as folder:
+            zpath = Path(folder) / 'bomb.zip'
+            with zipfile.ZipFile(zpath, 'w', zipfile.ZIP_DEFLATED) as archive:
+                archive.writestr('manifest.json', b'{}')
+            db = sqlite3.connect(':memory:')
+            self.addCleanup(db.close)
+            bomb_stream = io.BytesIO(b'{"version":2,"tasks":[' + b' ' * 10_000_050 + b']}')
+            with patch.object(zipfile.ZipFile, 'open', return_value=bomb_stream):
+                with self.assertRaisesRegex(ValueError, 'Sauvegarde trop volumineuse'):
+                    task_archive.restore(db, str(zpath))
 
 if __name__ == '__main__':
     unittest.main()

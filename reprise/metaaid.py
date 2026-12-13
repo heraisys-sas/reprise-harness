@@ -25,6 +25,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import metaai_bridge_watch as bridge  # noqa: E402
+import runtime_paths  # noqa: E402  (#323 : chemins des sockets, source unique)
 
 # Configuration de la connexion « metaai » — convention Reprise (JSON plat, cf.
 # metaai-config.example.json) ; l'installeur/l'UI de Reprise écrit ce fichier,
@@ -36,7 +37,7 @@ CONFIG_DEFAULTS = {
     "poll_s": 2.0,
     "taskstore": "~/Library/Application Support/Reprise/metaai-tasks.sqlite",
     "ui_bridge": False,
-    "ui_socket": "~/.reprise/metaai-reprise-trigger.sock",
+    "ui_socket": "~/" + runtime_paths.METAAI_TRIGGER_SOCKET_REL,
     "ui_app": "~/Applications/ReMetaAI.app/Contents/MacOS/Meta AI",
 }
 # Clés de l'ère WebDAV : ignorées, avec un mot dans le log pour la migration.
@@ -48,48 +49,63 @@ def log(msg: str) -> None:
     print(f"[metaaid {time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
 
-def load_config() -> dict:
+def load_config(config_path: Path | None = None) -> dict:
+    path = CONFIG_PATH if config_path is None else Path(config_path)
     cfg = dict(CONFIG_DEFAULTS)
     try:
-        raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        raw = json.loads(path.read_text(encoding="utf-8"))
         legacy = [k for k in raw if k in LEGACY_DAV_KEYS]
         if legacy:
-            log(f"⚠ clés WebDAV ignorées (serveur retiré le 24/11) : {', '.join(legacy)}")
+            # Refus net (#276) : jamais de repli sur les défauts avec une config WebDAV.
+            raise SystemExit(f"metaaid : clés WebDAV supprimées à retirer de {path} : {', '.join(legacy)}")
         cfg.update({k: v for k, v in raw.items() if k in CONFIG_DEFAULTS and v is not None})
-        log(f"config chargée: {CONFIG_PATH}")
+        log(f"config chargée: {path}")
     except FileNotFoundError:
         log("config absente — défauts bac à sable")
     except Exception as e:
         log(f"⚠ config illisible ({e}) — défauts")
     cfg["bridge_root"] = str(Path(cfg["bridge_root"]).expanduser())
+    if runtime_paths.is_legacy_socket(cfg.get("ui_socket")):
+        # #323 : la dylib ReMetaAI n'écoute plus l'ancien chemin ; aucune valeur
+        # périmée n'est utilisée. Corriger ui_socket dans la connexion metaai.
+        log(f"⚠ ui_socket périmé ({cfg['ui_socket']}) dans {path} — "
+            f"remplacé par {CONFIG_DEFAULTS['ui_socket']} (#323)")
+        cfg["ui_socket"] = CONFIG_DEFAULTS["ui_socket"]
     return cfg
 
 
-CFG = load_config()
-BRIDGE_ROOT = Path(CFG["bridge_root"])
+# #330 : ne pas lire CONFIG_PATH (vrai metaai.json utilisateur) à l'import du module ;
+# l'initialisation se fait dans main() au démarrage du démon.
+CFG: dict | None = None
+BRIDGE_ROOT: Path | None = None
 
 
 def main() -> None:
-    for p in (BRIDGE_ROOT / "inbox", BRIDGE_ROOT / "outbox"):
+    global CFG, BRIDGE_ROOT
+    cfg = load_config()
+    bridge_root = Path(cfg["bridge_root"])
+    CFG = cfg
+    BRIDGE_ROOT = bridge_root
+    for p in (bridge_root / "inbox", bridge_root / "outbox"):
         p.mkdir(parents=True, exist_ok=True)
     ui = None
-    if CFG.get("ui_bridge"):
+    if cfg.get("ui_bridge"):
         import metaai_ui_dispatch as uid
-        ui_socket = Path(str(CFG["ui_socket"])).expanduser()
-        ui_app = Path(str(CFG["ui_app"])).expanduser()
+        ui_socket = Path(str(cfg["ui_socket"])).expanduser()
+        ui_app = Path(str(cfg["ui_app"])).expanduser()
         # Lanceur : au boot, ping socket → lancement de la copie si muette
         threading.Thread(target=uid.ensure_app, args=(ui_socket, ui_app), daemon=True).start()
-        ui = {"socket_path": str(ui_socket)}
+        ui = {"socket_path": str(ui_socket), "app": str(ui_app)}  # #489 : relance en cours de route
         log(f"pont UI actif — socket={ui_socket}")
     else:
         log("pont UI désactivé (ui_bridge=false) — transport fichiers seul")
     threading.Thread(
         target=bridge.watch_loop,
-        args=(BRIDGE_ROOT, float(CFG["poll_s"]), False, CFG.get("taskstore")),
+        args=(bridge_root, float(cfg["poll_s"]), False, cfg.get("taskstore")),
         kwargs={"ui": ui},
         daemon=True,
     ).start()
-    log(f"metaaid prêt (watcher, root={BRIDGE_ROOT})")
+    log(f"metaaid prêt (watcher, root={bridge_root})")
     while True:
         time.sleep(60)  # le thread principal reste vivant (KeepAlive launchd)
 

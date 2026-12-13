@@ -47,7 +47,7 @@ class HarnessIntegrationTests(unittest.TestCase):
             db.execute('INSERT INTO retained VALUES (?, ?, ?)',
                        ('opaque-fixture-account', 'unclaimed result', 'indeterminate'))
             db.commit()
-        env = patch.dict(os.environ, {'AGENT_RESUME_STATE': str(self.state)})
+        env = patch.dict(os.environ, {'REPRISE_STATE': str(self.state)})
         env.start()
         self.addCleanup(env.stop)
         self.home = self.base / 'harness'
@@ -61,12 +61,12 @@ class HarnessIntegrationTests(unittest.TestCase):
         self.project = self.base / 'project'
         self.project.mkdir()
 
-    def plan(self, action='install', delegate=False):
-        return integration.plan(self.root, self.home, 'desktop', self.project, action, delegate)
+    def plan(self, action='install'):
+        return integration.plan(self.root, self.home, 'desktop', self.project, action)
 
     def test_new_delegate_plan_propagates_chatgpt_state_without_claiming_transport(self):
         files, _, manifest = integration.desired(
-            self.root, self.home, 'desktop', self.project, 'install', delegate=True)
+            self.root, self.home, 'desktop', self.project, 'install')
         self.assertEqual(manifest['chatgpt_state'],
                          str(integration.state_location(self.root, 'chatgpt-state').absolute()))
         self.assertIn('--chatgpt-state', files[self.config])
@@ -205,12 +205,13 @@ class HarnessIntegrationTests(unittest.TestCase):
         small_out = staging / 'small'
         copy(tiny, small_out)
         self.assertEqual(small_out.read_bytes(), tiny.read_bytes())
-        self.assertEqual(calls, [])
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][2], 0)
         cloned = staging / 'cloned'
         copy(source, cloned)
         self.assertEqual(cloned.read_bytes(), source.read_bytes())
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(calls[0][2], 0)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[1][2], 0)
 
         clone.behavior = 'unsupported'
         fallback = staging / 'fallback'
@@ -337,7 +338,7 @@ class HarnessIntegrationTests(unittest.TestCase):
         integration.stage_release(helpers, runtime, release)
         before = integration.tree_files(release)
         env = dict(os.environ, HOME=str(self.base), PYTHONDONTWRITEBYTECODE='1')
-        env.pop('AGENT_RESUME_STATE', None)
+        env.pop('REPRISE_STATE', None)
         proc = subprocess.run(
             [sys.executable, '-B', str(SOURCE / 'reprise'),
              'harness-integration-release-diagnose', '--release', str(release)],
@@ -367,7 +368,7 @@ class HarnessIntegrationTests(unittest.TestCase):
         self.assertFalse(release.exists())
 
     def test_coherent_yaml_change_after_validation_cannot_publish_old_identity(self):
-        proposed = self.plan('install', True)
+        proposed = self.plan('install')
         release = Path(proposed['release'])
         stage_release = integration.stage_release
         def mutate_before_stage(helpers, runtime, target):
@@ -434,33 +435,58 @@ class HarnessIntegrationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'YAML'):
             integration.bundle_info(self.root)
 
-    def install(self, delegate=False, **options):
-        proposed = integration.plan(self.root, self.home, 'desktop', self.project, 'install', delegate, **options)
+    def install(self, **options):
+        proposed = integration.plan(self.root, self.home, 'desktop', self.project, 'install', **options)
         integration.apply(self.root, proposed)
         return proposed
 
     def snapshot(self, root=None):
         return integration.tree_files(root or self.base)
 
-    def test_workspace_write_grant_is_explicit_persisted_and_reversible(self):
-        with self.assertRaises(ValueError):
+    def test_delegation_and_workspace_write_are_always_on_issue_252(self):
+        proposed = self.plan()
+        self.assertNotIn('delegate', proposed)
+        self.assertNotIn('codex_workspace_write', proposed)
+        integration.apply(self.root, proposed)
+        text = self.config.read_text()
+        for switch in integration.RETIRED_SWITCHES:
+            self.assertNotIn(switch, text)
+        self.assertIn('reprise_delegate', text)
+        manifest = json.loads((self.managed / 'managed.json').read_text())
+        self.assertLessEqual(set(integration.DELEGATE), set(manifest['tools']))
+        self.assertFalse(set(integration.RETIRED_MANIFEST_KEYS) & set(manifest))
+        with self.assertRaises(TypeError):
+            integration.plan(self.root, self.home, 'desktop', self.project, delegate=True)
+        with self.assertRaises(TypeError):
             integration.plan(self.root, self.home, 'desktop', self.project, codex_workspace_write=True)
-        granted = integration.plan(self.root, self.home, 'desktop', self.project,
-                                   delegate=True, codex_workspace_write=True)
-        self.assertTrue(granted['codex_workspace_write'])
-        integration.apply(self.root, granted)
-        self.assertIn('--codex-workspace-write', self.config.read_text())
-        self.assertTrue(integration.inspect(self.home, 'desktop')['codex_workspace_write'])
-        self.assertFalse(integration.plan(self.root, self.home, 'desktop', self.project,
-                                        delegate=True, codex_workspace_write=True)['changes'])
-        integration.apply(self.root, self.plan(delegate=True))
-        self.assertNotIn('--codex-workspace-write', self.config.read_text())
-        self.assertFalse(integration.inspect(self.home, 'desktop')['codex_workspace_write'])
+
+    def test_installation_before_252_is_rewritten_without_retired_options(self):
+        self.install()
+        manifest_path = self.managed / 'managed.json'
+        text = self.config.read_text()
+        old_block = text.replace('"--state"', '"--chatgpt-dispatch", "--state"').replace(
+            '"--tools", "', '"--codex-workspace-write", "--tools", "', 1)
+        self.assertNotEqual(old_block, text)
+        self.config.write_text(old_block)
+        manifest = json.loads(manifest_path.read_text())
+        _, block = integration.split_block(old_block)
+        manifest.update(codex_workspace_write=True, chatgpt_dispatch=True,
+                        block_sha256=integration.digest(block.encode()))
+        manifest_path.write_text(json.dumps(manifest))
+        self.assertEqual(integration.inspect(self.home, 'desktop')['retired_options'],
+                         ['chatgpt_dispatch', 'codex_workspace_write'])
+        proposed = self.plan()
+        self.assertTrue(proposed['changes'])
+        integration.apply(self.root, proposed)
+        for switch in integration.RETIRED_SWITCHES:
+            self.assertNotIn(switch, self.config.read_text())
+        self.assertFalse(set(integration.RETIRED_MANIFEST_KEYS) & set(json.loads(manifest_path.read_text())))
+        self.assertEqual(integration.inspect(self.home, 'desktop')['retired_options'], [])
 
     def test_deprecated_bare_names_are_routed_with_warning(self):
         # Issue #160 : les anciens noms nus restent acceptés (avertissement stderr, comportement identique).
         absent = self.base / 'never-initialized-state-alias'
-        environment = dict(os.environ, AGENT_RESUME_STATE=str(absent), PYTHONDONTWRITEBYTECODE='1')
+        environment = dict(os.environ, REPRISE_STATE=str(absent), PYTHONDONTWRITEBYTECODE='1')
         command = [sys.executable, str(SOURCE / 'reprise'), 'integration-inspect', '--home', str(self.home)]
         result = subprocess.run(command, capture_output=True, text=True, env=environment)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -469,21 +495,13 @@ class HarnessIntegrationTests(unittest.TestCase):
         self.assertIn('#160', result.stderr)
         self.assertIn('harness-integration-inspect', result.stderr)
 
-    def test_cli_reinstallation_without_workspace_write_flag_revokes_grant(self):
-        self.install(delegate=True, codex_workspace_write=True)
-        output = io.StringIO()
-        with redirect_stdout(output):
-            status = integration.main(self.root, [
-                'harness-integration-plan', '--home', str(self.home), '--profile', 'desktop',
-                '--project', str(self.project), '--action', 'install', '--delegate'])
-        self.assertEqual(status, 0, output.getvalue())
-        result = json.loads(output.getvalue())
-        proposed = result['plan']
-        self.assertFalse(proposed.get('codex_workspace_write', False))
-        self.assertIn('--codex-workspace-write', self.config.read_text())
-        integration.apply(self.root, proposed)
-        self.assertNotIn('--codex-workspace-write', self.config.read_text())
-        self.assertFalse(integration.inspect(self.home, 'desktop')['codex_workspace_write'])
+    def test_cli_has_no_delegate_or_workspace_write_options(self):
+        for option in ('--delegate', '--no-delegate', '--codex-workspace-write', '--no-codex-workspace-write'):
+            with self.subTest(option=option), redirect_stdout(io.StringIO()), patch('sys.stderr', io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    integration.main(self.root, [
+                        'harness-integration-plan', '--home', str(self.home), '--profile', 'desktop',
+                        '--project', str(self.project), '--action', 'install', option])
 
     def test_public_plan_does_not_expose_personal_configuration(self):
         self.config.write_text('- insert: [{"id":"personal","config":{"token":"fixture-secret"}}]\n')
@@ -611,16 +629,13 @@ class HarnessIntegrationTests(unittest.TestCase):
         self.assertTrue(self.config.read_text().startswith('# personal settings\n'))
         self.assertNotIn('- insert:\n', self.config.read_text())
 
-    def test_reformatted_managed_block_allows_explicit_workspace_write_update(self):
-        self.install(delegate=True)
+    def test_reformatted_managed_block_allows_update(self):
+        self.install(output_resume=True, output_resume_project=str(self.project))
         self.config.write_text(self.reformatted_config())
-        proposed = integration.plan(self.root, self.home, 'desktop', self.project,
-                                   delegate=True, codex_workspace_write=True)
-        self.assertTrue(proposed['codex_workspace_write'])
+        proposed = integration.plan(self.root, self.home, 'desktop', self.project)
         self.assertTrue(proposed['block_reconciled'])
         integration.apply(self.root, proposed)
-        self.assertIn('--codex-workspace-write', self.config.read_text())
-        self.assertTrue(integration.inspect(self.home, 'desktop')['codex_workspace_write'])
+        self.assertNotIn('reprise-output-resume', self.config.read_text())
 
     def legacy_block(self, transform=lambda entries: entries):
         text = self.config.read_text()
@@ -629,22 +644,22 @@ class HarnessIntegrationTests(unittest.TestCase):
         base = text[:text.index(integration.START)]
         return base + integration.START + '\n- insert: ' + json.dumps(entries, ensure_ascii=False) + '\n' + integration.END + '\n'
 
-    def with_legacy_args(self, entries, extra=('--chatgpt-socket', 'chatgpt.sock')):
+    def with_legacy_args(self, entries, extra=('--codex-workspace-write', '--chatgpt-dispatch')):
         return [{**entry, 'config': {**entry['config'],
                  'args': entry['config']['args'] + list(extra)}}
                 if entry.get('id') == 'reprise-codex-expert' else entry for entry in entries]
 
-    def test_legacy_chatgpt_socket_args_are_migrated_explicitly(self):
+    def test_retired_switches_are_migrated_explicitly(self):
         self.install()
         self.config.write_text(self.legacy_block(lambda entries: self.with_legacy_args(entries)))
         proposed = self.plan()
         self.assertTrue(proposed['legacy_migration'])
-        self.assertEqual(proposed['removed_legacy_params'], ['--chatgpt-socket', 'chatgpt.sock'])
+        self.assertEqual(proposed['removed_legacy_params'], ['--codex-workspace-write', '--chatgpt-dispatch'])
         self.assertTrue(proposed['block_reconciled'])
         integration.apply(self.root, proposed)
         text = self.config.read_text()
-        self.assertNotIn('--chatgpt-socket', text)
-        self.assertNotIn('chatgpt.sock', text)
+        self.assertNotIn('--codex-workspace-write', text)
+        self.assertNotIn('--chatgpt-dispatch', text)
         self.assertNotIn('- insert:\n', text)
         manifest = json.loads((self.managed / 'managed.json').read_text())
         self.assertEqual(manifest['legacy_removed_params'], proposed['removed_legacy_params'])
@@ -674,7 +689,7 @@ class HarnessIntegrationTests(unittest.TestCase):
         backup = Path(result['backup']) / 'cordis.patch.yml'
         self.assertTrue(backup.is_file())
         self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
-        self.assertIn('--chatgpt-socket', backup.read_text())
+        self.assertIn('--chatgpt-dispatch', backup.read_text())
 
     def test_real_block_change_is_refused_not_reconciled(self):
         self.install()
@@ -781,7 +796,7 @@ class HarnessIntegrationTests(unittest.TestCase):
         integration.apply(self.root, proposed)
         saved = json.loads((self.managed / 'managed.json').read_text())
         self.assertEqual(saved['agent_role'], 'coordinator')
-        self.assertEqual(saved['tools'], list(integration.OBSERVE))
+        self.assertEqual(saved['tools'], list(integration.OBSERVE + integration.DELEGATE + integration.VERIFY + integration.HANDOFF))
         skill = (self.managed / 'skills/reprise-delegation/SKILL.md').read_text()
         self.assertIn('Active operator-selected role: coordinator', skill)
         self.assertEqual(integration.plan(self.root, self.home, 'desktop', self.project,
@@ -838,9 +853,9 @@ class HarnessIntegrationTests(unittest.TestCase):
 
     def test_delegation_explicitly_selected_without_model_call(self):
         with patch.object(integration.subprocess, 'run', side_effect=AssertionError('no inference')):
-            self.install(delegate=True)
+            self.install()
         manifest = json.loads((self.managed / 'managed.json').read_text())
-        self.assertEqual(manifest['tools'], list(integration.OBSERVE + integration.DELEGATE))
+        self.assertEqual(manifest['tools'], list(integration.OBSERVE + integration.DELEGATE + integration.VERIFY + integration.HANDOFF))
         self.assertNotIn('approval_respond', manifest['tools'])  # #117 T2a : exposition automatique retirée
         self.assertIn('reprise_followup', (self.managed / 'skills/reprise-delegation/SKILL.md').read_text())
         deployed = self.managed / 'skills/reprise-delegation/REPRISE-AGENTS.template.md'
@@ -897,16 +912,16 @@ class HarnessIntegrationTests(unittest.TestCase):
 
     def test_cli_inspect_does_not_initialize_state(self):
         absent = self.base / 'never-initialized-state'
-        environment = dict(os.environ, AGENT_RESUME_STATE=str(absent), PYTHONDONTWRITEBYTECODE='1')
+        environment = dict(os.environ, REPRISE_STATE=str(absent), PYTHONDONTWRITEBYTECODE='1')
         command = [sys.executable, str(SOURCE / 'reprise'), 'harness-integration-inspect', '--home', str(self.home)]
         result = subprocess.run(command, capture_output=True, text=True, env=environment, check=True)
         self.assertEqual(json.loads(result.stdout)['profiles'], ['desktop', 'other'])
         self.assertFalse(absent.exists())
 
-    def bridge_probe(self, delegate=False, legacy=False):
-        self.install(delegate=delegate)
+    def bridge_probe(self, legacy=False):
+        self.install()
         tools = []
-        for name in sorted(integration.OBSERVE + (integration.DELEGATE if delegate else ())):
+        for name in sorted(integration.OBSERVE + integration.DELEGATE + integration.VERIFY + integration.HANDOFF):
             properties = {}
             if not legacy:
                 if name == 'reprise_requests':
@@ -930,7 +945,7 @@ class HarnessIntegrationTests(unittest.TestCase):
         })
 
     def test_verify_reports_probed_capabilities_and_current_selected_bundle(self):
-        probe = self.bridge_probe(delegate=True)
+        probe = self.bridge_probe()
         before = self.snapshot(self.state)
         with patch.object(integration.subprocess, 'run', return_value=probe) as run:
             result = integration.verify(self.home, 'desktop', self.root)
@@ -949,21 +964,32 @@ class HarnessIntegrationTests(unittest.TestCase):
                          ['initialize', 'notifications/initialized', 'tools/list'])
         self.assertEqual(self.snapshot(self.state), before)
 
-    def test_verify_flags_observe_only_bridge_even_with_current_release(self):
-        probe = self.bridge_probe(delegate=False)
+    def test_verify_flags_install_predating_reprise_verify_issue_327(self):
+        with patch.object(integration, 'VERIFY', ()):
+            probe = self.bridge_probe()  # installation antérieure à #327
         with patch.object(integration.subprocess, 'run', return_value=probe):
             result = integration.verify(self.home, 'desktop', self.root)
-        self.assertEqual(result['status'], 'verified')
-        self.assertEqual(result['selected_release']['status'], 'current')
         self.assertTrue(result['update_required'])
-        self.assertEqual(result['bridge_capabilities']['delegation']['mode'], 'observe_only')
-        self.assertFalse(result['bridge_capabilities']['delegation']['configured'])
-        self.assertFalse(result['bridge_capabilities']['delegation']['advertised'])
-        self.assertEqual(set(result['missing_delegation_tools']), set(integration.DELEGATE))
-        self.assertEqual(result['levels']['client_tools_discovered'], 'unknown')
+        self.assertEqual(result['missing_verify_tools'], ['reprise_verify'])
+        self.assertIn('Mise à jour', result['message'])
+        with patch.object(integration.subprocess, 'run', return_value=self.bridge_probe()):
+            current = integration.verify(self.home, 'desktop', self.root)
+        self.assertEqual(current['missing_verify_tools'], [])
+
+    def test_verify_flags_install_predating_handoff_checkpoint_issue_335(self):
+        with patch.object(integration, 'HANDOFF', ()):
+            probe = self.bridge_probe()  # installation antérieure au lot 2 de #335
+        with patch.object(integration.subprocess, 'run', return_value=probe):
+            result = integration.verify(self.home, 'desktop', self.root)
+        self.assertTrue(result['update_required'])
+        self.assertEqual(result['missing_handoff_tools'], ['reprise_handoff_checkpoint'])
+        self.assertEqual(result['missing_verify_tools'], [])
+        with patch.object(integration.subprocess, 'run', return_value=self.bridge_probe()):
+            current = integration.verify(self.home, 'desktop', self.root)
+        self.assertEqual(current['missing_handoff_tools'], [])
 
     def test_verify_detects_legacy_tools_even_with_matching_release_identity(self):
-        probe = self.bridge_probe(delegate=True, legacy=True)
+        probe = self.bridge_probe(legacy=True)
         with patch.object(integration.subprocess, 'run', return_value=probe):
             result = integration.verify(self.home, 'desktop', self.root)
         self.assertTrue(result['update_required'])
@@ -980,7 +1006,7 @@ class HarnessIntegrationTests(unittest.TestCase):
         self.assertTrue(result['update_required'])
         self.assertEqual(result['selected_release']['status'], 'outdated')
         self.assertEqual(result['levels']['client_tools_discovered'], 'unknown')
-        self.assertIsNone(result['bridge_capabilities']['result_transport']['followup_receipt'])
+        self.assertTrue(result['bridge_capabilities']['result_transport']['followup_receipt'])
 
     def test_verify_without_selected_bundle_preserves_unknown_comparison(self):
         probe = self.bridge_probe()
@@ -988,8 +1014,7 @@ class HarnessIntegrationTests(unittest.TestCase):
                 patch.object(integration, 'bundle_info', side_effect=FileNotFoundError('fixture')):
             result = integration.verify(self.home, 'desktop', self.root)
         self.assertEqual(result['selected_release']['status'], 'unknown')
-        self.assertTrue(result['update_required'])
-        self.assertEqual(set(result['missing_delegation_tools']), set(integration.DELEGATE))
+        self.assertEqual(result['missing_delegation_tools'], [])
         self.assertEqual(result['levels']['integration_loaded'], 'unknown')
 
     @unittest.skipUnless(os.environ.get('REPRISE_TEST_RUNTIME_ARCHIVE'), 'Pinned local runtime archive required')
@@ -1008,7 +1033,7 @@ class HarnessIntegrationTests(unittest.TestCase):
         # Probe direct sans -B ni PYTHONDONTWRITEBYTECODE : aucune écriture
         # tolérée dans les encodings/stdlib d'une release déjà publiée.
         probe_env = {key: value for key, value in os.environ.items()
-                     if not key.startswith(('PYTHON', 'DYLD_')) and key != 'AGENT_RESUME_STATE'}
+                     if not key.startswith(('PYTHON', 'DYLD_')) and key != 'REPRISE_STATE'}
         probe_env['HOME'] = str(self.base)
         probe = subprocess.run([str(interpreter), '-I', '-c',
                                 'import encodings,json,sqlite3,tomllib,pathlib,urllib.request; print("ok")'],
@@ -1022,7 +1047,7 @@ class HarnessIntegrationTests(unittest.TestCase):
         self.assertNotIn(str(self.app), config)
         shutil.rmtree(moved)
         result = integration.verify(self.home, 'desktop')
-        self.assertEqual(result['bridge_tools'], sorted(integration.OBSERVE))
+        self.assertEqual(result['bridge_tools'], sorted(integration.OBSERVE + integration.DELEGATE + integration.VERIFY + integration.HANDOFF))
         self.assertIs(result['levels']['configuration_written'], True)
         for level in ('integration_loaded', 'client_tools_discovered', 'exchange_confirmed'):
             self.assertEqual(result['levels'][level], 'unknown')
@@ -1156,6 +1181,29 @@ class HarnessIntegrationTests(unittest.TestCase):
         integration.apply(self.root, integration.plan(self.root, self.home, 'desktop', self.project, 'remove'))
         self.assertNotIn('--desktop-socket', self.config.read_text())
 
+    def test_autoclaw_program_is_generated_when_installed_and_persisted_issue_321(self):
+        app = self.base / 'AutoClaw2.app'
+        node = app / 'Contents/Resources/app/vendor/node/bin/node'
+        zcode = app / 'Contents/Resources/app/vendor/zcode/zcode.cjs'
+        for path in (node, zcode):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('')
+        node.chmod(0o755)
+        with patch.object(integration, 'AUTOCLAW_APP', app):
+            self.install()
+        text = self.config.read_text()
+        self.assertIn('--autoclaw-program', text)
+        manifest = json.loads((self.managed / 'managed.json').read_text())
+        self.assertEqual(manifest['autoclaw_program'], str(app))
+        self.assertEqual(integration.inspect(self.home, 'desktop')['autoclaw_program'], str(app))
+        with patch.object(integration.subprocess, 'run', return_value=self.bridge_probe()):
+            integration.verify(self.home, 'desktop', root=self.root, project=self.project)
+        with patch.object(integration, 'AUTOCLAW_APP', self.base / 'absent.app'):
+            self.assertIsNone(integration._installed_autoclaw())
+        entries = integration._bridge_entries(Path('/release'), '/state', ('reprise_backends',), '/project', 'desktop',
+                                              self.managed)
+        self.assertNotIn('--autoclaw-program', entries[0]['config']['args'])
+
     def test_desktop_socket_is_absent_by_default_and_plan_tracks_the_filesystem(self):
         with patch.object(integration, 'DESKTOP_SOCKET', self.base / 'absent.sock'):
             proposed = self.install()
@@ -1201,7 +1249,7 @@ class HarnessIntegrationTests(unittest.TestCase):
     def test_bridge_entries_non_regression_with_new_options(self):
         entries = integration._bridge_entries(
             Path('/release'), '/state', ('reprise_backends', 'reprise_delegate'), '/project', 'desktop',
-            self.managed, output_resume=True, output_resume_project='/resume', codex_workspace_write=True,
+            self.managed, output_resume=True, output_resume_project='/resume',
             desktop_socket='/tmp/quick.sock', bash_sandbox_disabled=True)
         self.assertEqual([entry['id'] for entry in entries],
                          ['reprise-codex-expert', 'reprise-skill-filesystem', 'reprise-output-resume', 'bash-sandbox'])
@@ -1209,7 +1257,7 @@ class HarnessIntegrationTests(unittest.TestCase):
         self.assertEqual(args[args.index('--desktop-socket') + 1], '/tmp/quick.sock')
         self.assertEqual(args[args.index('--project-root') + 1], '/project')
         self.assertEqual(args[args.index('--state') + 1], '/state')
-        self.assertIn('--codex-workspace-write', args)
+        self.assertFalse(set(integration.RETIRED_SWITCHES) & set(args))
         disabled = entries[-1]
         self.assertTrue(disabled['disabled'])
         self.assertEqual(disabled['config'], {'timeoutMs': 90000, 'maxOutputBytes': 32000})
@@ -1291,7 +1339,7 @@ class HarnessIntegrationTests(unittest.TestCase):
     def _fixture_block(self):
         return self.HARNESS_REFORMATTED_BLOCK.replace('<REPRISE>', str(self.base / 'Reprise')) \
             .replace('<PROJECT>', str(self.project)).replace('<PROFILE>', str(self.folder)) \
-            .replace('<DESKTOP>', str(self.base / '.claude-desktop')) \
+            .replace('<DESKTOP>', str(self.base / '.reprise/run')) \
             .replace('<RESUME>', str(self.base / 'resume'))
 
     def _expected_fixture_entries(self):
@@ -1302,7 +1350,7 @@ class HarnessIntegrationTests(unittest.TestCase):
              'reprise_delegate', 'reprise_followup', 'reprise_reconcile'),
             str(self.project), 'desktop', self.managed,
             output_resume=True, output_resume_project=str(self.base / 'resume'),
-            desktop_socket=str(self.base / '.claude-desktop' / 'quick-entry.sock'),
+            desktop_socket=str(self.base / '.reprise/run' / 'quick-entry.sock'),
             bash_sandbox_disabled=True)
 
     def test_block_entries_parses_harness_reformatted_yaml_fixture(self):
@@ -1327,8 +1375,8 @@ class HarnessIntegrationTests(unittest.TestCase):
                 integration.block_entries(integration.START + '\n' + body + integration.END + '\n')
 
     def test_verify_accepts_harness_reformatted_block_without_rewrite(self):
-        probe = self.bridge_probe(delegate=True)
-        self.install(delegate=True, bash_sandbox_disabled=True)
+        probe = self.bridge_probe()
+        self.install(bash_sandbox_disabled=True)
         _, original_block = integration.split_block(self.config.read_text())
         entries = integration.block_entries(original_block)
         bridge = json.dumps([entry for entry in entries if entry['id'] != 'bash-sandbox'], indent=2)
@@ -1345,6 +1393,284 @@ class HarnessIntegrationTests(unittest.TestCase):
         # verify() ne réécrit pas : le bloc reformatté reste en place.
         self.assertEqual(integration.split_block(self.config.read_text())[1],
                          integration.START + '\n' + body + integration.END + '\n')
+
+
+    # #266 : backend claude-code opt-in (chemin + confirmation de quota déclarative).
+    def fake_claude(self, folder='tools'):
+        directory = self.base / folder
+        directory.mkdir(exist_ok=True)
+        directory.chmod(0o755)
+        program = directory / 'claude'
+        program.write_text('#!/bin/sh\nexit 0\n')
+        program.chmod(0o755)
+        return program
+
+    def claude_args(self):
+        _, block = integration.split_block(self.config.read_text())
+        return integration.block_entries(block)[0]['config']['args']
+
+    def run_main(self, *extra, project=None):
+        output = io.StringIO()
+        with redirect_stdout(output):
+            code = integration.main(self.root, [
+                'harness-integration-plan', '--home', str(self.home), '--profile', 'desktop',
+                '--project', str(project or self.project), '--action', 'install', *extra])
+        return code, json.loads(output.getvalue())
+
+    def test_claude_code_is_absent_by_default(self):
+        proposed = self.install()
+        self.assertNotIn('claude_code', proposed)
+        self.assertNotIn('--claude-program', self.config.read_text())
+        self.assertNotIn('--claude-included-quota-confirmed', self.config.read_text())
+        self.assertNotIn('claude_program', json.loads((self.managed / 'managed.json').read_text()))
+        self.assertIsNone(integration.inspect(self.home, 'desktop')['claude_program'])
+
+    def test_claude_code_opt_in_persisted_verified_idempotent_and_revocable(self):
+        program = self.fake_claude()
+        proposed = self.install(claude_program=str(program), claude_included_quota_confirmed=True)
+        self.assertEqual(proposed['claude_code'], {
+            'program': str(program), 'resolved': str(program.resolve()),
+            'included_quota_confirmed': True, 'message': integration.CLAUDE_QUOTA_MESSAGE})
+        args = self.claude_args()
+        self.assertTrue(args[3].endswith('Contents/Resources/helpers/expert_mcp.py'))
+        position = args.index('--claude-program')
+        self.assertEqual(args[position + 1:position + 3], [str(program), '--claude-included-quota-confirmed'])
+        self.assertLess(args.index('--chatgpt-state'), position)
+        self.assertLess(position, args.index('--state'))
+        manifest = json.loads((self.managed / 'managed.json').read_text())
+        self.assertEqual(manifest['claude_program'], str(program))
+        self.assertEqual(integration.inspect(self.home, 'desktop')['claude_program'], str(program))
+        # bridge_probe() réinstallerait sans claude : sonde construite à part.
+        with patch.object(integration.subprocess, 'run', return_value=self._claude_probe()):
+            self.assertEqual(integration.verify(self.home, 'desktop', root=self.root, project=self.project)['status'], 'verified')
+        # Re-plan sans option : état du manifeste conservé.
+        self.assertEqual(integration.plan(self.root, self.home, 'desktop', self.project)['changes'], [])
+        # Révocation explicite, rejouée par apply depuis le plan public.
+        revoked = integration.plan(self.root, self.home, 'desktop', self.project, claude_program=False)
+        self.assertNotIn('claude_code', revoked)
+        self.assertTrue(revoked['changes'])
+        integration.apply(self.root, revoked)
+        self.assertNotIn('--claude-program', self.config.read_text())
+        self.assertNotIn('claude_program', json.loads((self.managed / 'managed.json').read_text()))
+        self.assertEqual(integration.plan(self.root, self.home, 'desktop', self.project)['changes'], [])
+
+    def test_claude_worker_grant_generated_kept_and_revocable_issue_315(self):
+        program = self.fake_claude()
+        with self.assertRaises(ValueError):
+            integration.plan(self.root, self.home, 'desktop', self.project, claude_workspace_write=True)
+        proposed = self.install(claude_program=str(program), claude_included_quota_confirmed=True,
+                                claude_workspace_write=True)
+        self.assertIs(proposed['claude_code']['workspace_write'], True)
+        args = self.claude_args()
+        self.assertIn('--claude-code-workspace-write', args)
+        self.assertTrue(args[args.index('--claude-worker-token-file') + 1].endswith('gh-tokens/claude-code-worker.token'))
+        self.assertIs(json.loads((self.managed / 'managed.json').read_text())['claude_workspace_write'], True)
+        self.assertIs(integration.inspect(self.home, 'desktop')['claude_workspace_write'], True)
+        with patch.object(integration.subprocess, 'run', return_value=self._claude_probe()):
+            self.assertEqual(integration.verify(self.home, 'desktop', root=self.root, project=self.project)['status'], 'verified')
+        self.assertEqual(integration.plan(self.root, self.home, 'desktop', self.project)['changes'], [])
+        integration.apply(self.root, integration.plan(self.root, self.home, 'desktop', self.project,
+                                                      claude_workspace_write=False))
+        self.assertNotIn('--claude-code-workspace-write', self.claude_args())
+        self.assertIn('--claude-program', self.claude_args())
+
+    def _claude_probe(self):
+        tools = [{'name': name, 'inputSchema': {'properties': (
+            {'view': {'enum': ['receipt', 'page']}} if name == 'reprise_requests' else
+            {'return_mode': {'enum': ['full', 'receipt']}} if name in integration.DELEGATE else {})}}
+            for name in sorted(integration.OBSERVE + integration.DELEGATE + integration.VERIFY + integration.HANDOFF)]
+        stdout = '\n'.join(json.dumps(message) for message in [
+            {'id': 1, 'result': {'serverInfo': {'version': 'fixture-version'}}},
+            {'id': 2, 'result': {'tools': tools}}])
+        return subprocess.CompletedProcess([], 0, stdout=stdout, stderr='')
+
+    def test_claude_code_survives_equivalent_reformatted_block(self):
+        # Sites de reconstruction depuis le manifeste : desired (bloc divergent) et verify.
+        program = self.fake_claude()
+        self.install(claude_program=str(program), claude_included_quota_confirmed=True)
+        self.config.write_text(self.reformatted_config())
+        with patch.object(integration.subprocess, 'run', return_value=self._claude_probe()):
+            result = integration.verify(self.home, 'desktop', root=self.root, project=self.project)
+        self.assertEqual(result['status'], 'verified')
+        self.assertIn('block_reconciled', result)
+        proposed = integration.plan(self.root, self.home, 'desktop', self.project)
+        self.assertTrue(proposed['block_reconciled'])
+        self.assertEqual(proposed['claude_code']['program'], str(program))
+        integration.apply(self.root, proposed)
+        self.assertIn('--claude-included-quota-confirmed', self.claude_args())
+
+    def test_claude_code_symlink_is_kept_as_given(self):
+        program = self.fake_claude()
+        links = self.base / 'links'
+        links.mkdir(mode=0o755)
+        links.chmod(0o755)
+        (links / 'claude').symlink_to(program)
+        proposed = self.install(claude_program=str(links / 'claude'), claude_included_quota_confirmed=True)
+        self.assertEqual(proposed['claude_code']['program'], str(links / 'claude'))
+        self.assertEqual(proposed['claude_code']['resolved'], str(program.resolve()))
+        args = self.claude_args()
+        self.assertEqual(args[args.index('--claude-program') + 1], str(links / 'claude'))
+        self.assertEqual(json.loads((self.managed / 'managed.json').read_text())['claude_program'], str(links / 'claude'))
+
+    def test_claude_code_invalid_choices_are_refused_without_write(self):
+        program = self.fake_claude()
+        plain = self.fake_claude('plain')
+        plain.chmod(0o644)
+        open_file = self.fake_claude('open-file')
+        open_file.chmod(0o757)
+        open_dir = self.fake_claude('open-dir')
+        open_dir.parent.chmod(0o777)
+        self.addCleanup(open_dir.parent.chmod, 0o755)
+        released = self.state.parent / 'integration-releases' / 'claude'
+        released.parent.mkdir(exist_ok=True)
+        shutil.copy(program, released)
+        released.chmod(0o755)
+        in_profile = self.folder / 'claude'
+        shutil.copy(program, in_profile)
+        in_profile.chmod(0o755)
+        before = self.snapshot(self.folder)
+        cases = {'relatif': ('claude', True), 'tilde': ('~/claude', True),
+                 'dossier': (str(program.parent), True), 'non exécutable': (str(plain), True),
+                 'cible world-writable': (str(open_file), True), 'parent world-writable': (str(open_dir), True),
+                 'saut de ligne': (str(program) + '\n--evil', True),
+                 'non canonique': (str(program.parent / '..' / 'tools' / 'claude'), True),
+                 'option': ('--claude', True), 'release': (str(released), True), 'profil': (str(in_profile), True),
+                 'absent': (str(self.base / 'missing' / 'claude'), True),
+                 'quota manquant': (str(program), False), 'quota seul': (None, True),
+                 'révocation et quota': (False, True)}
+        for label, (value, confirmed) in cases.items():
+            with self.subTest(label), self.assertRaises(ValueError):
+                integration.plan(self.root, self.home, 'desktop', self.project,
+                                 claude_program=value, claude_included_quota_confirmed=confirmed)
+        self.assertEqual(self.snapshot(self.folder), before)
+        for extra in (['--claude-program', str(program)], ['--claude-included-quota-confirmed'],
+                      ['--claude-program', str(program), '--claude-included-quota-confirmed', '--no-claude-code'],
+                      ['--no-claude-code', '--claude-included-quota-confirmed']):
+            with self.subTest(extra=extra):
+                code, result = self.run_main(*extra)
+                self.assertEqual(code, 1)
+                self.assertEqual(result['status'], 'refused')
+                self.assertIn('Claude Code', result['message'])
+        code, result = self.run_main('--claude-program', str(program), '--claude-included-quota-confirmed')
+        self.assertEqual(code, 0)
+        self.assertEqual(result['plan']['claude_code']['program'], str(program))
+        self.assertIn('déclarative', result['message'])
+        self.assertEqual(self.snapshot(self.folder), before)
+
+    def test_claude_code_project_change_requires_explicit_choice(self):
+        program = self.fake_claude()
+        self.install(claude_program=str(program), claude_included_quota_confirmed=True)
+        other = self.base / 'other-project'
+        other.mkdir()
+        with self.assertRaisesRegex(ValueError, 'claude-code'):
+            integration.plan(self.root, self.home, 'desktop', other)
+        code, result = self.run_main(project=other)
+        self.assertEqual(code, 1)
+        self.assertIn('claude_program', result['message'])
+        self.assertNotIn('claude_code', integration.plan(self.root, self.home, 'desktop', other, claude_program=False))
+        kept = integration.plan(self.root, self.home, 'desktop', other, claude_program=str(program),
+                                claude_included_quota_confirmed=True)
+        self.assertEqual(kept['claude_code']['program'], str(program))
+        code, _ = self.run_main('--no-claude-code', project=other)
+        self.assertEqual(code, 0)
+
+    def test_claude_code_flags_added_by_hand_are_not_adopted(self):
+        program = self.fake_claude()
+        self.install()
+        text = self.config.read_text()
+        edited = text.replace('"--state"', json.dumps('--claude-program') + ', ' + json.dumps(str(program))
+                              + ', "--claude-included-quota-confirmed", "--state"', 1)
+        self.assertNotEqual(edited, text)
+        self.config.write_text(edited)
+        for options in ({}, {'claude_program': str(program), 'claude_included_quota_confirmed': True}):
+            with self.subTest(options=options), self.assertRaisesRegex(ValueError, 'personnalisé'):
+                integration.plan(self.root, self.home, 'desktop', self.project, **options)
+        with patch.object(integration.subprocess, 'run', return_value=self._claude_probe()), \
+                self.assertRaisesRegex(ValueError, 'modifiée'):
+            integration.verify(self.home, 'desktop', root=self.root, project=self.project)
+        self.assertEqual(self.config.read_text(), edited)
+
+    def test_claude_code_bridge_args_order_non_regression(self):
+        without = integration._bridge_entries(Path('/release'), '/state', ('reprise_backends',), '/project',
+                                              'desktop', self.managed, chatgpt_state='/chatgpt')[0]['config']['args']
+        entries = integration._bridge_entries(Path('/release'), '/state', ('reprise_backends',), '/project',
+                                              'desktop', self.managed, chatgpt_state='/chatgpt',
+                                              claude_program='/opt/claude/bin/claude')
+        args = entries[0]['config']['args']
+        self.assertEqual(args[3], '/release/Contents/Resources/helpers/expert_mcp.py')
+        self.assertEqual(args, without[:without.index('--state')]
+                         + ['--claude-program', '/opt/claude/bin/claude', '--claude-included-quota-confirmed']
+                         + without[without.index('--state'):])
+        self.assertEqual([entry['id'] for entry in entries], ['reprise-codex-expert', 'reprise-skill-filesystem'])
+
+    def test_claude_code_flags_are_preserved_by_codex_config_update(self):
+        # Seuls les drapeaux générés par #266 sont passés : --chatgpt-state n'est pas
+        # dans la liste blanche de codex_config_update (écart préexistant, hors lot).
+        import codex_config_update as update
+        base = self.base / 'codex-releases'
+        old, target = base / ('a' * 64), base / ('b' * 64)
+        for path in (old, target):
+            (path / 'Contents/Resources/helpers').mkdir(parents=True)
+            (path / 'Contents/Resources/runtime/bin').mkdir(parents=True)
+            binary = path / 'Contents/Resources/runtime/bin/python3'
+            binary.write_text('#!/bin/sh\nexit 0\n')
+            binary.chmod(0o700)
+        generated = integration._bridge_entries(Path('/release'), '/state', ('reprise_backends',), '/project',
+                                                'desktop', self.managed, claude_program='/opt/claude/bin/claude')
+        args = generated[0]['config']['args']
+        claude = args[args.index('--claude-program'):args.index('--state')]
+        self.assertEqual(claude, ['--claude-program', '/opt/claude/bin/claude', '--claude-included-quota-confirmed'])
+        entry = {'command': str(old / 'Contents/Resources/runtime/bin/python3'),
+                 'args': ['-E', '-s', '-B', str(old / 'Contents/Resources/helpers/expert_mcp.py'),
+                          '--project-root', '/project', *claude, '--state', '/state']}
+        with patch.object(update, '_release', side_effect=lambda path, release_base: Path(path)):
+            updated = update._rewrite(entry, 'expert_mcp.py', base, target)
+        self.assertEqual(updated['args'][4:], entry['args'][4:])
+
+    def test_operation_cache_memoizes_and_resets(self):
+        helpers, runtime, identity = integration.bundle_info(self.root)
+        release = self.base / 'releases' / identity
+        calls = {'tree': 0, 'sync': 0}
+        original_tree = integration.tree_files
+        original_sync = integration._sync_tree
+
+        def count_tree(path):
+            calls['tree'] += 1
+            return original_tree(path)
+
+        def count_sync(path):
+            calls['sync'] += 1
+            return original_sync(path)
+
+        with patch.object(integration, 'tree_files', side_effect=count_tree), \
+             patch.object(integration, '_sync_tree', side_effect=count_sync):
+            with integration.operation_cache():
+                self.assertEqual(integration.bundle_info(self.root)[2], identity)
+                self.assertEqual(integration.bundle_info(self.root)[2], identity)
+                tree_after_bundle = calls['tree']
+                self.assertEqual(tree_after_bundle, 1)
+                integration.stage_release(helpers, runtime, release)
+                integration.stage_release(helpers, runtime, release)
+                integration.release_check(release)
+                integration.release_check(release)
+                # Fresh stage_release computes stage_files once and runs release_check once;
+                # subsequent stage_release / release_check calls inside operation_cache are O(1).
+                self.assertEqual(calls['sync'], 1)
+                self.assertEqual(calls['tree'] - tree_after_bundle, 2)
+            # Outside operation_cache, release_check performs full verification again.
+            before_outside = calls['tree']
+            integration.release_check(release)
+            self.assertEqual(calls['tree'], before_outside + 1)
+
+    def test_stage_release_hashes_staging_tree_once(self):
+        helpers, runtime, identity = integration.bundle_info(self.root)
+        release = self.base / 'releases' / identity
+        with patch.object(integration, 'bundle_info', wraps=integration.bundle_info) as wrapped_bundle, \
+             patch.object(integration, 'tree_files', wraps=integration.tree_files) as wrapped_tree:
+            integration.stage_release(helpers, runtime, release)
+        self.assertEqual(wrapped_bundle.call_count, 0)
+        # Once for stage_files on staging, once inside final release_check(release).
+        self.assertEqual(wrapped_tree.call_count, 2)
 
 
 if __name__ == '__main__':

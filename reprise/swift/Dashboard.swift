@@ -5,10 +5,68 @@ struct Surface<Content: View>: View {
     @ViewBuilder var content: Content
     var body: some View {
         content
-            .padding(22)
+            .padding(Layout.cardPadding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .glassEffect(.regular, in: .rect(cornerRadius: 18))
-            .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(.primary.opacity(0.07)))
+            .glassEffect(.regular, in: .rect(cornerRadius: Layout.cardRadius))
+            .overlay(RoundedRectangle(cornerRadius: Layout.cardRadius).strokeBorder(.primary.opacity(0.07)))
+    }
+}
+
+// Shared metrics: one card padding, one corner radius per level, one section gap.
+/// Chemins d’exécution des démons Reprise (#323) ; miroir de reprise/runtime_paths.py (test de cohérence).
+enum RuntimePaths {
+    static let quickApplySocket = "~/.reprise/run/quick-entry.sock"
+}
+
+enum Layout {
+    static let pagePadding: CGFloat = 28
+    static let cardPadding: CGFloat = 20
+    static let cardRadius: CGFloat = 16
+    static let insetRadius: CGFloat = 12
+    static let sectionSpacing: CGFloat = 32
+}
+
+// One tone per observed state. Colour is never the only signal: every tone
+// carries a symbol and the badge always shows its text.
+enum StatusTone {
+    case ok, attention, problem, neutral
+    var color: Color {
+        switch self {
+        case .ok: Color.green
+        case .attention: Color.orange
+        case .problem: Color.red
+        case .neutral: Color.secondary
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .ok: "checkmark.circle.fill"
+        case .attention: "exclamationmark.circle.fill"
+        case .problem: "xmark.octagon.fill"
+        case .neutral: "minus.circle"
+        }
+    }
+}
+
+// The single status badge of the app (cards, routes, sessions). The context
+// prefixes the spoken label so VoiceOver says what the state belongs to.
+struct StatusBadge: View {
+    var label: String
+    var tone: StatusTone
+    var context: String? = nil
+    var showsSymbol: Bool = true
+    var body: some View {
+        HStack(spacing: 4) {
+            if showsSymbol { Image(systemName: tone.symbol).imageScale(.small) }
+            Text(label)
+        }
+        .font(.caption.weight(.medium))
+        .foregroundStyle(tone.color)
+        .padding(.horizontal, 8).padding(.vertical, 3)
+        .background(tone.color.opacity(0.12), in: Capsule())
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel((context.map { $0 + " : " } ?? "") + label)
     }
 }
 
@@ -27,12 +85,7 @@ struct SettingsCard<Content: View>: View {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     Text(title).font(.headline)
                     Spacer(minLength: 8)
-                    if let status {
-                        Label(status, systemImage: ok ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(ok ? Color.green : Color.orange)
-                            .accessibilityLabel(title + " : " + status)
-                    }
+                    if let status { StatusBadge(label: status, tone: ok ? .ok : .attention, context: title) }
                 }
                 if let summary { Text(summary).font(.callout).foregroundStyle(.secondary) }
                 content
@@ -78,16 +131,16 @@ struct RouteLine: View {
 
     // Badge derived from the daemon-reported state; no static title ever
     // claims a route is ready (#229).
-    private var badge: (label: String, color: Color) {
+    private var badge: (label: String, tone: StatusTone) {
         let state = route["state"] as? String ?? ""
         if route["enabled"] as? Bool == true {
             switch state {
-            case "prête", "disponible": return ("Prête", Color.green)
-            case "détectée": return ("Détectée · non vérifiée", Color.orange)
-            default: return ("Indisponible", Color.orange)
+            case "prête", "disponible": return ("Prête", .ok)
+            case "détectée": return ("Détectée · non vérifiée", .attention)
+            default: return ("Indisponible", .attention)
             }
         }
-        return ("Désactivée", Color.secondary)
+        return ("Désactivée", .neutral)
     }
 
     var body: some View {
@@ -95,12 +148,7 @@ struct RouteLine: View {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Text(title).font(.callout.weight(.semibold))
                 Spacer(minLength: 8)
-                Text(badge.label)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(badge.color)
-                    .padding(.horizontal, 8).padding(.vertical, 3)
-                    .background(badge.color.opacity(0.12), in: Capsule())
-                    .accessibilityLabel(title + " : " + badge.label)
+                StatusBadge(label: badge.label, tone: badge.tone, context: title)
             }
             Text((route["reason"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? fallbackDetail)
                 .font(.caption).foregroundStyle(.secondary)
@@ -128,7 +176,7 @@ struct SettingsBanner: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background((ok ? Color.green : Color.orange).opacity(0.10), in: RoundedRectangle(cornerRadius: 14))
+        .background((ok ? Color.green : Color.orange).opacity(0.10), in: RoundedRectangle(cornerRadius: Layout.insetRadius))
         .accessibilityElement(children: .combine)
         .accessibilityLabel(title + ". " + detail)
     }
@@ -188,24 +236,29 @@ struct SocketCandidateMark: View {
 }
 struct Dashboard: View {
     @ObservedObject var app: App
-    @StateObject private var applePilot: ApplePilotUI
-    init(app: App) {
-        self.app = app
-        _applePilot = StateObject(wrappedValue: ApplePilotUI.make(app: app))
-    }
+    // #336 V1.1 : « Résoudre » dans Santé (confirmation de démarrage, feuille de tâche).
+    @State private var healthStartIssue: HealthIssue?
+    @State private var healthFixIssue: HealthIssue?
     // Quatre destinations (issue #263 et refonte : Écosystème, Connexions, Santé
     // et Confidentialité vivent dans Intégrations ; Reprises, Analyse locale et
     // les fils Codex vivent dans Sessions ; la Recherche devient une feuille).
-    let sections = [("overview", "Vue d’ensemble", "square.grid.2x2"), ("sessions", "Sessions", "tray"), ("apple-pilot", "Pilote Apple", "bubble.left.and.text.bubble.right"), ("integrations", "Intégrations", "puzzlepiece.extension")]
+    // #420 (décision opérateur 11/12, #411) : trois fonctions principales — Hypervision des
+    // harness, Routage des requêtes, Pilotage des projets et des dépôts — puis les réglages du Mac.
+    let allSections = [("overview", "Vue d’ensemble", "square.grid.2x2"), ("sessions", "Sessions", "tray"), ("stops", "Arrêts (quota, saturation)", "pause.circle"),
+                       ("pilotage", "Pilotage", "bubble.left.and.text.bubble.right"), ("personas", "Personas", "person.2"),
+                       ("projects", "Projets", "folder"), ("templates", "Gabarits", "list.number"),
+                       ("integrations", "Intégrations", "puzzlepiece.extension")]
+    var sections: [(String, String, String)] { allSections }
     func sidebarEntry(_ entry: (String, String, String)) -> some View {
         HStack {
             Label(entry.1, systemImage: entry.2)
             Spacer()
             if let count = sidebarBadge(entry.0), count > 0 {
-                Text("\(count)")
+                // #336 : « À trancher » plafonné à « 10+ » pour rester discret.
+                Text(entry.0 == "overview" && count > 10 ? "10+" : "\(count)")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
-                    .accessibilityLabel("\(entry.1) : \(count) éléments à examiner")
+                    .accessibilityLabel("\(entry.1) : \(count) éléments " + (entry.0 == "overview" ? "à trancher" : "à examiner"))
             }
         }
         .contentShape(Rectangle())
@@ -238,25 +291,16 @@ struct Dashboard: View {
     @ViewBuilder var body: some View {
         if app.stateReady {
             normalDashboard
-                .onAppear { loadPilotStartupProjects() }
-                .onChange(of: app.setupBusy) { _, busy in if !busy { loadPilotStartupProjects() } }
-                .onReceive(app.$projects) { rows in
-                    applePilot.updateKnownProjects(Set(rows.compactMap { $0["id"] as? String }))
-                }
+                .onAppear { loadStartupProjects() }
+                .onChange(of: app.setupBusy) { _, busy in if !busy { loadStartupProjects() } }
         } else { StateSetup(app: app) }
     }
-    private func loadPilotStartupProjects() {
-        guard !app.pilotProjectsRequested, app.stateReady, !app.setupBusy, app.runtimeError == nil else { return }
-        app.pilotProjectsRequested = true
+    private func loadStartupProjects() {
+        guard !app.projectsRequested, app.stateReady, !app.setupBusy, app.runtimeError == nil else { return }
+        app.projectsRequested = true
         app.setupCommand(["project-list"]) { result in
-            guard result["status"] as? String == "ok", let rows = result["projects"] as? [[String: Any]] else {
-                app.pilotProjectsLoadFailed = true
-                return
-            }
-            app.pilotProjectsLoadFailed = false
+            guard result["status"] as? String == "ok", let rows = result["projects"] as? [[String: Any]] else { return }
             app.projects = rows
-            applePilot.updateKnownProjects(Set(rows.compactMap { $0["id"] as? String }))
-            applePilot.openRestoredSessionIfReady()
         }
     }
     var normalDashboard: some View {
@@ -264,24 +308,35 @@ struct Dashboard: View {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 10) { Image(systemName: "arrow.clockwise.circle.fill").font(.title2).foregroundStyle(.primary); Text("Reprise").font(.title2.weight(.semibold)) }.padding(20)
                 List(selection: Binding<String?>(get: { app.page }, set: { app.page = $0 ?? "overview" })) {
-                    Section("Suivre") {
-                        ForEach(sections.prefix(2), id: \.0) { sidebarEntry($0) }
+                    Section("Hypervision des harness") {
+                        ForEach(sections.filter { ["overview", "sessions", "stops"].contains($0.0) }, id: \.0) { sidebarEntry($0) }
                     }
-                    Section("Piloter") {
-                        ForEach(sections.suffix(2), id: \.0) { sidebarEntry($0) }
+                    Section("Routage des requêtes") {
+                        ForEach(sections.filter { ["pilotage", "personas"].contains($0.0) }, id: \.0) { sidebarEntry($0) }
+                    }
+                    Section("Pilotage des projets et des dépôts") {
+                        ForEach(sections.filter { ["projects", "templates"].contains($0.0) }, id: \.0) { sidebarEntry($0) }
+                    }
+                    Section("Reprise · ce Mac") {
+                        ForEach(sections.filter { ["integrations"].contains($0.0) }, id: \.0) { sidebarEntry($0) }
                     }
                 }.listStyle(.sidebar).frame(maxHeight: .infinity)
                 Label("Privé, sur ce Mac", systemImage: "lock").font(.caption).foregroundStyle(.secondary).padding(20)
             }.navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 260)
         } detail: {
+          Group {
+           // #469 : le chat gère son propre défilement ; la saisie reste en bas.
+           if app.page == "pilotage" {
+            PilotageChatPage()
+           } else {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
-                    VStack(alignment: .leading, spacing: 6) { Text(app.page == "overview" ? "Votre activité" : title).font(.system(size: 28, weight: .bold)); Text(subtitle).foregroundStyle(.secondary) }
+                    VStack(alignment: .leading, spacing: 6) { Text(title).font(.largeTitle.weight(.bold)); Text(subtitle).foregroundStyle(.secondary) }
                     if let error = app.snapshot["error"] as? String { Label(error, systemImage: "info.circle").font(.callout).foregroundStyle(.secondary) }
                     if !app.navigationNote.isEmpty { Label(app.navigationNote, systemImage: "info.circle").font(.callout).foregroundStyle(.secondary) }
                     switch app.page {
                     case "sessions":
-                        VStack(alignment: .leading, spacing: 32) {
+                        VStack(alignment: .leading, spacing: Layout.sectionSpacing) {
                             sessions
                             Divider()
                             sectionIntro("Reprises", "Les tentatives sont regroupées par cause ; les détails restent accessibles à la demande.")
@@ -293,12 +348,16 @@ struct Dashboard: View {
                             sectionIntro("Conversations Codex", "Les fils récents du service Codex, lus localement.")
                             CodexThreadsSection(app: app)
                         }
-                    case "apple-pilot": ApplePilotView(app: app, pilot: applePilot, retryStartupProjects: {
-                        app.pilotProjectsRequested = false
-                        loadPilotStartupProjects()
-                    })
+                    case "stops":
+                        StopsPage(app: app)
+                    case "personas":
+                        PersonasPage(app: app)
+                    case "projects":
+                        ProjectsPage(app: app)
+                    case "templates":
+                        TemplatesPage()
                     case "integrations":
-                        VStack(alignment: .leading, spacing: 32) {
+                        VStack(alignment: .leading, spacing: Layout.sectionSpacing) {
                             HStack {
                                 Button { app.verifyEverything() } label: { Label("Vérifier tout", systemImage: "checkmark.seal") }
                                     .disabled(app.busy || app.verifyEverythingBusy).help("Relancer toutes les vérifications de cette page")
@@ -307,6 +366,11 @@ struct Dashboard: View {
                             if !app.verifyEverythingSummary.isEmpty && !app.verifyEverythingBusy {
                                 Text(app.verifyEverythingSummary).font(.callout).foregroundStyle(.secondary)
                             }
+                            Divider()
+                            sectionIntro("Liaisons entre applications", "Comprenez les liaisons et ouvrez leur diagnostic.")
+                            ecosystem
+                            Divider()
+                            sectionIntro("Quotas", "Jauges par fournisseur et reprises après quota.")
                             quotaGauges
                 Surface {
                     VStack(alignment: .leading, spacing: 18) {
@@ -392,9 +456,6 @@ struct Dashboard: View {
                 }
                             Integrations(app: app)
                             Divider()
-                            sectionIntro("Liaisons entre applications", "Comprenez les liaisons et ouvrez leur diagnostic.")
-                            ecosystem
-                            Divider()
                             sectionIntro("Connexions", "Configurez l’accès aux services Codex, Claude Desktop et IronClaw.")
                             connections
                             Divider()
@@ -406,8 +467,10 @@ struct Dashboard: View {
                         }
                     default: overview
                     }
-                }.padding(28).frame(maxWidth: 1100, alignment: .leading)
-            }.background(Color(nsColor: .windowBackgroundColor)).navigationTitle(title)
+                }.padding(Layout.pagePadding).frame(maxWidth: 1100, alignment: .leading)
+            }
+           }
+          }.background(Color(nsColor: .windowBackgroundColor)).navigationTitle(title)
             .toolbar {
                 ToolbarItemGroup {
                     if app.busy { ProgressView().controlSize(.small) }
@@ -415,8 +478,18 @@ struct Dashboard: View {
                     Button { app.refresh() } label: { Label("Actualiser", systemImage: "arrow.clockwise") }.disabled(app.busy).keyboardShortcut("r", modifiers: .command).accessibilityLabel("Actualiser les données")
                     Menu {
                         Button("Relancer Reprise") { app.relaunchApp() }.disabled(app.relaunchBusy)
+                        Divider()
+                        Button("Arrêter Reprise et ses démons en arrière-plan…") { app.shutdownConfirm = true }.disabled(app.shutdownStackBusy || app.setupBusy)
                         Button("Quitter Reprise") { NSApp.terminate(nil) }
                     } label: { Label("Reprise", systemImage: "power") }.help("Arrêt et relance de Reprise")
+                    .confirmationDialog("Arrêter Reprise et ses démons ?",
+                                        isPresented: $app.shutdownConfirm,
+                                        titleVisibility: .visible) {
+                        Button("Arrêter Quick Apply et le scheduler, puis quitter", role: .destructive) { app.shutdownStack() }
+                        Button("Annuler", role: .cancel) {}
+                    } message: {
+                        Text("Le daemon Quick Apply et le scheduler d'arrière-plan seront arrêtés, puis l'app se fermera. codexd n'est pas touché ; le service reste installé et pourra être relancé.")
+                    }
                 }
             }
             .sheet(isPresented: $app.searchSheet) { searchSheetView }
@@ -427,9 +500,13 @@ struct Dashboard: View {
     }
     var subtitle: String {
         switch app.page {
-        case "sessions": return "Voyez les interruptions récentes, les arrêts et l’historique."
-        case "apple-pilot": return "Un assistant local expérimental pour examiner un contexte choisi."
-        case "integrations": return "Préparez les outils et les consignes de votre profil Harness. Rien n’est activé sans votre accord."
+        case "sessions": return "Interruptions, arrêts et historique."
+        case "pilotage": return "Posez votre demande : Reprise l’envoie au bon rôle et affiche la réponse ici."
+        case "stops": return "Sessions arrêtées par un quota épuisé ou un serveur saturé, et quand elles pourront reprendre."
+        case "personas": return "Qui tient chaque rôle, avec quels modèles, et comment la route est choisie."
+        case "projects": return "Phases, rôles, avancement des issues et tests de chaque dépôt suivi."
+        case "templates": return "Modèles réutilisables de phases et d’étapes de travail."
+        case "integrations": return "Outils et consignes Harness. Rien n’est activé sans votre accord."
         default: return "L’essentiel de vos sessions, sans les interrompre."
         }
     }
@@ -445,7 +522,7 @@ struct Dashboard: View {
         let color = ecosystemColor(value.level)
         return HStack(alignment: .center, spacing: 0) {
             Rectangle().fill(color).frame(width: 24, height: 2).accessibilityHidden(true)
-            Image(systemName: symbol).font(.system(size: 15, weight: .medium))
+            Image(systemName: symbol).font(.body.weight(.medium))
                 .foregroundStyle(color).frame(width: 32, height: 32)
                 .background(color.opacity(0.1), in: Circle()).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
@@ -469,7 +546,7 @@ struct Dashboard: View {
     }
     private var ironclawConfigured: Bool {
         let state: URL
-        if let override = ProcessInfo.processInfo.environment["AGENT_RESUME_STATE"], !override.isEmpty {
+        if let override = ProcessInfo.processInfo.environment["REPRISE_STATE"], !override.isEmpty {
             state = URL(fileURLWithPath: (override as NSString).expandingTildeInPath, isDirectory: true)
         } else if app.usesBundledRuntime {
             state = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Reprise/state", isDirectory: true)
@@ -493,15 +570,13 @@ struct Dashboard: View {
         return VStack(alignment: .leading, spacing: 18) {
             Surface {
                 VStack(alignment: .leading, spacing: 16) {
-                    Text("Les couleurs disent ce que Reprise a vu. Elles ne prouvent pas que l’outil est chargé ni que la tâche a réussi.")
-                        .font(.caption).foregroundStyle(.secondary)
                     HStack(alignment: .center, spacing: 0) {
                         VStack(spacing: 8) {
                             Image(systemName: "arrow.clockwise.circle.fill").font(.title)
                             Text("Reprise").font(.headline)
                         }
                         .frame(width: 84).padding(.vertical, 14)
-                        .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                        .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: Layout.insetRadius))
                         .accessibilityElement(children: .combine)
                         Rectangle().fill(Color.secondary.opacity(0.35)).frame(width: 24, height: 2).accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 18) {
@@ -515,7 +590,7 @@ struct Dashboard: View {
                         ecosystemLink("Quick Apply · adaptateur", symbol: "bolt.horizontal", value: quick) { app.connectionTab = "quickapply" }
                     }
                     if applicationPresent("com.anthropic.claudefordesktop") {
-                        ecosystemLink("Claude Desktop", symbol: "bubble.left.and.bubble.right", value: .init(level: .attention, label: app.running.contains("com.anthropic.claudefordesktop") ? "Application ouverte" : "Application présente", detail: "Reprise n’a pas vérifié la connexion ni le chargement des outils.")) { app.connectionTab = "quickapply" }
+                        ecosystemLink("Claude Desktop", symbol: "bubble.left.and.bubble.right", value: quick) { app.connectionTab = "quickapply" }
                     }
                     if FileManager.default.fileExists(atPath: app.root.appendingPathComponent("claude_cdp_pipe.py").path), (routes["cdp_web"] as? [String: Any])?["enabled"] as? Bool == true {
                         ecosystemLink("CDP web · via Quick Apply", symbol: "globe", value: cdp) { app.connectionTab = "quickapply" }
@@ -529,9 +604,6 @@ struct Dashboard: View {
                     if ironclawConfigured && FileManager.default.fileExists(atPath: app.root.appendingPathComponent("ironclaw_connection.py").path) {
                         ecosystemLink("IronClaw · adaptateur local", symbol: "network", value: .init(level: .attention, label: "Distant non vérifié", detail: "L’adaptateur et sa configuration sont présents ; le service distant n’est pas confirmé.")) { app.connectionTab = "ironclaw" }
                     }
-                    if FileManager.default.fileExists(atPath: app.root.appendingPathComponent("apple_pilot_service.py").path) && FileManager.default.fileExists(atPath: "/System/Library/Frameworks/FoundationModels.framework") {
-                        ecosystemLink("Pilote Apple · adaptateur", symbol: "sparkles", value: .init(level: .attention, label: applePilot.sessionOpen ? "Session ouverte" : "Session non ouverte", detail: "La disponibilité du modèle et le résultat d’une analyse sont vérifiés séparément.")) { app.page = "apple-pilot" }
-                    }
                         }
                         .overlay(alignment: .leading) {
                             Rectangle().fill(Color.secondary.opacity(0.35)).frame(width: 1)
@@ -540,13 +612,14 @@ struct Dashboard: View {
                     }
                 }
             }
-            Text("Vert : vu et confirmé · Orange : en attente ou preuve manquante · Rouge : erreur vue. Les tests ne lancent pas de modèle.")
+            Text("Vert : confirmé · Orange : à vérifier · Rouge : erreur.")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
 
     var overview: some View {
         VStack(alignment: .leading, spacing: 20) {
+            ToDecideCard(app: app)
             if app.lastRefresh == nil && app.busy {
                 Surface { InlineStatus(busy: true, message: "Lecture de l’activité locale…") }
             } else {
@@ -598,7 +671,7 @@ struct Dashboard: View {
                             Text(count > 0 ? "\(causes) causes regroupées · aucune nouvelle tentative automatique pour ces incidents." : "Aucune tentative nécessitant un examen.").font(.callout).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Button("Comprendre") { app.page = "sessions"; app.resumeFilter = "À examiner" }
+                        Button("Voir les tentatives") { app.page = "sessions"; app.resumeFilter = "À examiner" }
                     }
                 }
                 HStack {
@@ -625,11 +698,11 @@ struct Dashboard: View {
                 if app.scheduler.isEmpty {
                     Text("État du service indisponible").foregroundStyle(.secondary)
                 } else if app.scheduler["installed"] as? Bool != true || app.scheduler["executable_available"] as? Bool != true {
-                    Label("⚠ Service de reprise indisponible", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                    Label("Service de reprise indisponible", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                 } else if (app.scheduler["running"] as? Int ?? 0) + (app.scheduler["launching"] as? Int ?? 0) == 0 && Date().timeIntervalSince1970 - (app.scheduler["last_tick"] as? Double ?? 0) > 180 {
-                    Label("⚠ Dernière vérification du service trop ancienne", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                    Label("Dernière vérification du service trop ancienne", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                 } else if let error = app.scheduler["last_error"] as? String, !error.isEmpty {
-                    Label("⚠ " + error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                    Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                 } else {
                     let running = app.scheduler["running"] as? Int ?? 0
                     let launching = app.scheduler["launching"] as? Int ?? 0
@@ -723,11 +796,12 @@ struct Dashboard: View {
     var quotaGauges: some View {
         let codexFresh = app.quotaKnowledge["freshness"] as? String ?? "unobserved"
         let codexPools = (app.quotaKnowledge["pools"] as? [[String: Any]] ?? []).flatMap { pool in
-            (pool["windows"] as? [[String: Any]] ?? []).compactMap { window -> (Double, String)? in
+            (pool["windows"] as? [[String: Any]] ?? []).compactMap { window -> (Double, String, String)? in
                 guard let used = window["used_percent"] as? Double, used.isFinite, (0...100).contains(used) else { return nil }
                 let minutes = (window["window_minutes"] ?? window["duration_minutes"]) as? Int ?? 0
-                let label = minutes == 300 ? "Codex CLI · fenêtre de 5 heures" : minutes == 10080 ? "Codex CLI · fenêtre hebdomadaire" : "Codex CLI · fenêtre rapportée"
-                return (100 - used, label)
+                let label = minutes > 0 ? "Codex CLI · fenêtre de " + quotaWindowLabel(minutes) : "Codex CLI · fenêtre rapportée"
+                let reset = (window["resets_at"] as? Double).flatMap { $0.isFinite && $0 > 0 ? " · reset " + localDateTime(Date(timeIntervalSince1970: $0)) : nil } ?? ""
+                return (100 - used, label, "Lu récemment" + reset)
             }
         }
         let claudeState = (app.scheduler["claude_quota_state"] as? [String: Any])?["status"] as? String ?? ""
@@ -736,22 +810,22 @@ struct Dashboard: View {
                 HStack {
                     Text("Jauges de quota").font(.headline)
                     Spacer()
-                    Button(app.quotaBusy ? "Lecture…" : "Actualiser les jauges") { app.refreshQuotas() }.disabled(app.quotaBusy)
+                    Button(app.quotaBusy ? "Lecture…" : "Lire les quotas") { app.refreshQuotas() }.disabled(app.quotaBusy)
                 }
                 if codexPools.isEmpty {
-                    quotaGaugeRow("Codex CLI", symbol: "terminal", percent: nil, note: "Pas de jauge fiable")
+                    quotaGaugeRow("Codex CLI", symbol: "terminal", percent: nil,
+                                  note: app.quotaKnowledge["failure"] as? String == "source_unavailable"
+                                      ? "Source indisponible · codexd ne répond pas" : "Pas de jauge fiable")
                 } else if codexFresh == "recent_read" {
                     ForEach(Array(codexPools.enumerated()), id: \.offset) { _, gauge in
-                        quotaGaugeRow(gauge.1, symbol: "terminal", percent: gauge.0, note: "Lu récemment")
+                        quotaGaugeRow(gauge.1, symbol: "terminal", percent: gauge.0, note: gauge.2)
                     }
                 } else {
                     quotaGaugeRow("Codex CLI", symbol: "terminal", percent: nil,
                                   note: "Pas de jauge fiable · lecture à rafraîchir")
                 }
-                quotaGaugeRow("Claude Desktop", symbol: "bubble.left.and.bubble.right", percent: nil,
-                              note: claudeState == "ok" ? "Aucun blocage de quota observé"
-                                : claudeState == "blocked" ? "Quota bloqué · rétablissement annoncé"
-                                : "Pas de jauge fiable")
+                claudeQuotaRows(claudeState)
+                antigravityQuotaRows
                 quotaGaugeRow("ChatGPT Desktop", symbol: "globe", percent: nil, note: "Pas de jauge fiable")
                 quotaGaugeRow("DeepSeek et autres fournisseurs", symbol: "shippingbox", percent: nil, note: "Pas de jauge fiable")
                 quotaGaugeRow("Pilote Apple", symbol: "sparkles", percent: nil, note: "Sans quota · exécution sur l’appareil")
@@ -759,6 +833,129 @@ struct Dashboard: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
+        // #496 : relecture à l'affichage, puis dès que l'état de l'app est prêt.
+        .onAppear { if app.stateReady { app.refreshQuotas() } }
+        .background(LaunchScrollAnchor(name: "quota-gauges"))
+        .onChange(of: app.stateReady) { _, ready in if ready { app.refreshQuotas() } }
+    }
+    /// #15 : âge d’un relevé (calculé sur fetchedAtMs côté Python).
+    func claudeQuotaAge(_ seconds: Double?) -> String {
+        guard let seconds, seconds.isFinite, seconds >= 0 else { return "âge inconnu" }
+        if seconds < 60 { return "moins d’une minute" }
+        if seconds < 3600 { return "\(Int(seconds / 60)) min" }
+        if seconds < 86400 { return "\(Int(seconds / 3600)) h" }
+        return "\(Int(seconds / 86400)) j"
+    }
+    func claudePlanLabel(_ plan: String?) -> String {
+        switch plan {
+        case "pro": return "Plan Pro"
+        case "max": return "Plan Max"
+        case "team": return "Plan Team"
+        case "enterprise": return "Plan Enterprise"
+        case "subscription": return "Abonnement claude.ai"
+        default: return "Plan inconnu"
+        }
+    }
+    /// #15 : jauges Claude — cache local Claude Code (frais / périmé / réinitialisé),
+    /// puis Claude Desktop (journal). Un refus réel récent l’emporte sur un pourcentage.
+    @ViewBuilder
+    func claudeQuotaRows(_ claudeState: String) -> some View {
+        let summary = app.scheduler["claude_quota_state"] as? [String: Any] ?? [:]
+        let code = summary["claude_code"] as? [String: Any] ?? [:]
+        let windows = code["windows"] as? [[String: Any]] ?? []
+        let display = summary["display"] as? String ?? "unknown"
+        let plan = claudePlanLabel(summary["plan"] as? String)
+        // L’état est calculé au tick (toutes les 5 min) : il est revalidé ici à
+        // l’heure d’affichage pour ne jamais montrer une valeur périmée ou d’avant reset.
+        let now = Date().timeIntervalSince1970
+        let fetched = (code["fetched_at"] as? Double).flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+        let maxAge = code["max_age_seconds"] as? Double ?? 600
+        let age = claudeQuotaAge(fetched.map { now - $0 })
+        let refusal = summary["refusal"] as? [String: Any]
+        if display != "refusal" {
+            ForEach(Array(windows.enumerated()), id: \.offset) { _, window in
+                let minutes = window["duration_minutes"] as? Int ?? 0
+                let title = "Claude Code · cache local · " + (minutes > 0 ? quotaWindowLabel(minutes) : "fenêtre")
+                let resetEpoch = (window["resets_at"] as? Double).flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+                let reset = resetEpoch.map { Date(timeIntervalSince1970: $0) }
+                let tickState = window["state"] as? String ?? "unknown"
+                let lowerBound = (window["used_percent_min"] as? Double) ?? (window["used_percent"] as? Double)
+                let state: String = {
+                    if let resetEpoch, resetEpoch <= now { return "reset_elapsed" }
+                    if tickState == "fresh", fetched.map({ now - $0 > maxAge }) ?? true {
+                        return resetEpoch == nil ? "unknown" : "stale_lower_bound"
+                    }
+                    return tickState
+                }()
+                switch state {
+                case "fresh":
+                    quotaGaugeRow(title, symbol: "terminal", percent: window["remaining_percent"] as? Double,
+                                  note: plan + " · relevé il y a " + age + (reset.map { " · reset " + localDateTime($0) } ?? ""))
+                case "stale_lower_bound":
+                    quotaGaugeRow(title, symbol: "terminal", percent: nil,
+                                  note: "≥ \(Int(lowerBound ?? 0)) % utilisés, relevé il y a " + age
+                                    + (reset.map { " · reset " + localDateTime($0) } ?? ""))
+                case "reset_elapsed":
+                    quotaGaugeRow(title, symbol: "terminal", percent: nil,
+                                  note: "Fenêtre réinitialisée à " + (reset.map { localTime($0) } ?? "?") + ", usage depuis inconnu")
+                default:
+                    quotaGaugeRow(title, symbol: "terminal", percent: nil, note: "Pas de jauge fiable")
+                }
+            }
+        }
+        if code["paid_pool"] as? Bool == true {
+            Text("Claude Code est connecté par clé API : pool payant distinct, non affiché comme quota Claude Desktop.")
+                .font(.caption).foregroundStyle(.secondary)
+        } else if !windows.isEmpty, let correspondence = code["correspondence_label"] as? String {
+            Text(correspondence.prefix(1).uppercased() + correspondence.dropFirst()).font(.caption).foregroundStyle(.secondary)
+        }
+        if let refusal, let resets = refusal["resets_at"] as? Double, resets.isFinite, resets > 0 {
+            quotaGaugeRow("Claude · refus de quota", symbol: "bubble.left.and.bubble.right", percent: nil,
+                          note: (refusal["source_label"] as? String ?? "Source inconnue") + " · réinitialisation annoncée à "
+                            + localDateTime(Date(timeIntervalSince1970: resets)))
+        }
+        quotaGaugeRow("Claude Desktop · journal", symbol: "bubble.left.and.bubble.right", percent: nil,
+                      note: claudeState == "blocked" ? "Quota bloqué · rétablissement annoncé"
+                        : display == "desktop" || claudeState == "ok" ? "Aucun blocage de quota observé · " + plan
+                        : "Pas de jauge fiable · " + plan)
+    }
+
+    @ViewBuilder
+    var antigravityQuotaRows: some View {
+        let agApp = app.antigravityQuota["app"] as? [String: Any] ?? [:]
+        let agCli = app.antigravityQuota["cli"] as? [String: Any] ?? [:]
+        let appFresh = agApp["freshness"] as? String ?? "unobserved"
+        let appModels = agApp["models"] as? [[String: Any]] ?? []
+        let planName = agApp["plan_name"] as? String ?? "Plan Google OAuth"
+        let observedAt = (agApp["observed_at"] as? Double).flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+        let age = claudeQuotaAge(observedAt.map { Date().timeIntervalSince1970 - $0 })
+        if appModels.isEmpty {
+            quotaGaugeRow(
+                "Antigravity.app · OAuth",
+                symbol: "sparkles.rectangle.stack",
+                percent: nil,
+                note: appFresh == "unobserved" ? "Aucun relevé GetUserStatus" : "Pas de jauge fiable · " + planName
+            )
+        } else {
+            ForEach(Array(appModels.enumerated()), id: \.offset) { _, model in
+                let label = model["label"] as? String ?? model["model_id"] as? String ?? "Modèle"
+                let resetEpoch = (model["resets_at"] as? Double).flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+                let expired = resetEpoch.map { $0 <= Date().timeIntervalSince1970 } ?? false
+                let rem = (appFresh == "recent_read" && !expired) ? (model["remaining_percent"] as? Double) : nil
+                let resetText = resetEpoch.map { " · reset " + localDateTime(Date(timeIntervalSince1970: $0)) } ?? ""
+                let note = expired
+                    ? "Fenêtre réinitialisée · lecture à rafraîchir"
+                    : (appFresh == "recent_read" ? "\(planName) · relevé il y a \(age)\(resetText)" : "\(planName) · mesure périmée (\(age))")
+                quotaGaugeRow("Antigravity.app · " + label, symbol: "sparkles.rectangle.stack", percent: rem, note: note)
+            }
+        }
+        let cliBlocked = agCli["blocked"] as? Bool == true
+        let cliKey = agCli["ai_studio_key_configured"] as? Bool == true
+        let cliReset = (agCli["resets_at"] as? Double).flatMap { $0.isFinite && $0 > 0 ? localDateTime(Date(timeIntervalSince1970: $0)) : nil }
+        let cliNote = cliBlocked
+            ? "Gratuit · Non privé · Quota AI Studio bloqué (429)" + (cliReset.map { " · reset " + $0 } ?? "")
+            : "Gratuit · Non privé · Pool AI Studio indépendant (RPM/TPM/RPD) · clé " + (cliKey ? "présente" : "absente")
+        quotaGaugeRow("CLI agy · Google AI Studio", symbol: "key.horizontal", percent: nil, note: cliNote)
     }
     func quotaRow(_ name: String, value: [String: Any]?, attributed: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 7) {
@@ -767,20 +964,18 @@ struct Dashboard: View {
                 let validUsed = used.flatMap { $0.isFinite && (0...100).contains($0) ? $0 : nil }
                 let remaining = validUsed.map { 100 - $0 }
                 let minutes = (value["duration_minutes"] ?? value["window_minutes"]) as? Int
-                let title = minutes == 300 ? "Fenêtre de 5 heures" : minutes == 10080 ? "Fenêtre hebdomadaire" : name
+                let title = minutes.flatMap { $0 > 0 ? "Fenêtre de " + quotaWindowLabel($0) : nil } ?? name
                 let reset = value["resets_at"] as? Double
                 let date = reset.flatMap { $0.isFinite && $0 > 0 ? Date(timeIntervalSince1970: $0) : nil }
                 let expired = date.map { $0 <= Date() } ?? false
                 Text(title).font(.callout.weight(.semibold))
-                if let minutes, minutes > 0 {
-                    Text(minutes == 43200 ? "Valable 30 jours" : minutes == 10080 ? "Valable 7 jours" : "Fenêtre observée : \(minutes) min").font(.caption).foregroundStyle(.secondary)
-                }
                 if expired {
-                    Text("Mesure périmée").font(.system(size: 27, weight: .semibold, design: .rounded)).foregroundStyle(.secondary)
+                    Text("Mesure périmée").font(.title.weight(.semibold)).fontDesign(.rounded).foregroundStyle(.secondary)
                         .accessibilityLabel(title + " : reset dépassé, quota actuel inconnu")
                 } else if let remaining, remaining > 0 {
-                    Text("\(Int(remaining)) % restants" + (remaining < 15 ? " ⚠" : "")).font(.system(size: 27, weight: .semibold, design: .rounded)).monospacedDigit()
-                        .accessibilityLabel(title + " : " + String(Int(remaining)) + " % restants")
+                    Text("\(Int(remaining)) % restants" + (remaining < 15 ? " · bas" : "")).font(.title.weight(.semibold)).fontDesign(.rounded).monospacedDigit()
+                        .foregroundStyle(remaining < 15 ? Color.orange : Color.primary)
+                        .accessibilityLabel(title + " : " + String(Int(remaining)) + " % restants" + (remaining < 15 ? ", niveau bas" : ""))
                     ProgressView(value: remaining, total: 100).tint(remaining < 15 ? .orange : .accentColor)
                 } else {
                     Text("Reprise n’a pas pu mesurer le quota restant").font(.callout).foregroundStyle(.secondary)
@@ -811,7 +1006,7 @@ struct Dashboard: View {
                     Spacer()
                     Button("Configurer") { app.connectionTab = "quickapply" }.buttonStyle(.link)
                 }
-                Toggle("Activer l’observation (opt-in)", isOn: $app.claudeObserverEnabledDraft)
+                Toggle("Observer les chats", isOn: $app.claudeObserverEnabledDraft)
                     .disabled(app.claudeSessionsBusy)
                 HStack(spacing: 12) {
                     Text("Intervalle (s)").font(.caption).foregroundStyle(.secondary)
@@ -838,11 +1033,14 @@ struct Dashboard: View {
                 Divider()
                 Text("Associer un chat déjà ouvert").font(.callout.weight(.semibold))
                 TextField("Identifiant du chat (UUID)", text: $app.claudeSessionChatID).textFieldStyle(.roundedBorder)
-                Toggle("Je confirme que ce chat est ouvert dans Claude Desktop", isOn: $app.claudeSessionConfirmed)
-                    .disabled(app.claudeSessionsBusy)
                 HStack(spacing: 10) {
-                    Button("Associer") { app.registerClaudeSession() }
-                        .disabled(app.claudeSessionsBusy || !app.claudeSessionConfirmed)
+                    ConfirmApply(title: "Associer", heading: "Ce chat est-il ouvert dans Claude Desktop ?",
+                                 detail: app.claudeSessionChatID.trimmingCharacters(in: .whitespacesAndNewlines),
+                                 note: "Associez seulement un chat ouvert.", confirmLabel: "Associer",
+                                 disabled: app.claudeSessionsBusy || app.claudeSessionChatID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+                        app.claudeSessionConfirmed = true
+                        app.registerClaudeSession()
+                    }
                     Button("Retirer l’association") { app.registerClaudeSession(remove: true) }
                         .disabled(app.claudeSessionsBusy)
                 }
@@ -855,7 +1053,7 @@ struct Dashboard: View {
                 if (status["capabilities"] as? [String: Any])?["action_eligible"] as? Bool != true {
                     SettingsHint(
                         text: "Aucune reprise n’est proposée depuis cet écran.",
-                        detail: "La pilotabilité, l’admission du message et le retour MCP sont trois capacités distinctes. L’observation ne les prouve pas ; une reprise n’est donc proposée que lorsqu’elles sont toutes vérifiées.")
+                        detail: "Reprise possible quand les trois contrôles sont verts.")
                 }
             }
         }
@@ -932,8 +1130,8 @@ struct Dashboard: View {
                         Button { app.openSession(row) } label: {
                         HStack(spacing: 12) {
                             SessionStateMark(stopped: row["state"] as? String == "stopped")
-                            VStack(alignment: .leading, spacing: 4) { Text(sessionTitle(row)).font(.headline); Text((row["provider"] as? String ?? "") + " · " + ((row["updated"] as? Double).map { localDateTime(Date(timeIntervalSince1970: $0)) } ?? "Date inconnue")).font(.caption).foregroundStyle(.secondary) }
-                            Spacer(); Text(row["state"] as? String == "stopped" ? "⏸ Arrêtée" : "⚠ À vérifier").font(.callout.weight(.medium)).accessibilityLabel(row["state"] as? String == "stopped" ? "Arrêtée" : "À vérifier")
+                            VStack(alignment: .leading, spacing: 4) { Text(sessionTitle(row)).font(.headline); Text((row["provider"] as? String ?? "") + " · " + ((row["updated"] as? Double).map { localDateTime(Date(timeIntervalSince1970: $0)) } ?? "Date inconnue")).font(.caption).foregroundStyle(.secondary); if isExtractiveSubject(row) { Text("auto").font(.caption2).foregroundStyle(.secondary).help("Sujet extractif : modèle on-device indisponible") } }
+                            Spacer(); StatusBadge(label: row["state"] as? String == "stopped" ? "Arrêtée" : "À vérifier", tone: row["state"] as? String == "stopped" ? .neutral : .attention, showsSymbol: false)
                         }
                         }.buttonStyle(.plain).help("Afficher l’application de cette session")
                     }
@@ -958,19 +1156,19 @@ struct Dashboard: View {
                     Text("Enrichissement facultatif, en lecture seule ; n’autorise aucune action.").font(.caption).foregroundStyle(.secondary)
                 }
             }
-            if app.verdicts.isEmpty { empty("Aucun signalement à afficher", icon: "text.badge.checkmark", detail: "L’absence de signalement ne garantit pas la réussite d’une session. Les vérifications du projet restent la référence.") }
+            if app.verdicts.isEmpty { empty("Aucun signalement.", icon: "text.badge.checkmark", detail: "") }
             ForEach(Array(app.verdicts.enumerated()), id: \.offset) { _, value in Surface { VStack(alignment: .leading, spacing: 10) { Button { app.openSession(value) } label: { Text(value["title"] as? String ?? "Session").font(.headline) }.buttonStyle(.plain).help("Afficher l’application de cette session"); Text(value["reason"] as? String ?? ""); Text(value["evidence"] as? String ?? "").font(.callout).foregroundStyle(.secondary).textSelection(.enabled) } } }
             Text("Codex et Claude Code · un nouveau compte rendu au maximum par minute · aucune relance déclenchée par le modèle.").font(.caption).foregroundStyle(.secondary)
         }
     }
     var search: some View {
         VStack(alignment: .leading, spacing: 18) {
-            HStack(spacing: 12) { Image(systemName: "magnifyingglass").foregroundStyle(.secondary); TextField("Tests Rust, quota, nom de fichier…", text: $app.query).textFieldStyle(.plain).onSubmit { app.search() }; if app.searching { InlineStatus(busy: true, message: app.searchNote) }; Button("Rechercher") { app.search() }.disabled(app.searching || app.query.trimmingCharacters(in: .whitespaces).isEmpty).buttonStyle(.borderedProminent).accessibilityLabel("Lancer la recherche") }.padding(14).background(.background, in: RoundedRectangle(cornerRadius: 14))
+            HStack(spacing: 12) { Image(systemName: "magnifyingglass").foregroundStyle(.secondary); TextField("Tests Rust, quota, nom de fichier…", text: $app.query).textFieldStyle(.plain).onSubmit { app.search() }; if app.searching { InlineStatus(busy: true, message: app.searchNote) }; Button("Rechercher") { app.search() }.disabled(app.searching || app.query.trimmingCharacters(in: .whitespaces).isEmpty).buttonStyle(.borderedProminent).accessibilityLabel("Lancer la recherche") }.padding(14).background(.background, in: RoundedRectangle(cornerRadius: Layout.insetRadius))
             Text(app.searchNote).font(.callout).foregroundStyle(.secondary)
             if app.searchResults.isEmpty && !app.searching {
                 empty(app.searchHasRun ? "Aucun résultat pour cette recherche" : "Retrouvez le fil d’une session", icon: "doc.text.magnifyingglass", detail: app.searchHasRun ? "Essayez un terme plus court ou un code d’erreur exact." : "Recherchez dans les états récents et comptes rendus analysés, toutes applications confondues.")
             }
-            ForEach(Array(app.searchResults.enumerated()), id: \.offset) { _, value in Surface { VStack(alignment: .leading, spacing: 8) { Button { app.openSession(value) } label: { Text(value["title"] as? String ?? "Session").font(.headline) }.buttonStyle(.plain).help("Afficher l’application de cette session"); Text((value["provider"] as? String ?? "") + " · " + String((value["id"] as? String ?? "").suffix(8))).font(.caption).foregroundStyle(.secondary); Text(value["text"] as? String ?? "").textSelection(.enabled) } } }
+            ForEach(Array(app.searchResults.enumerated()), id: \.offset) { _, value in Surface { VStack(alignment: .leading, spacing: 8) { Button { app.openSession(value) } label: { Text(value["title"] as? String ?? "Session").font(.headline) }.buttonStyle(.plain).help("Afficher l’application de cette session"); Text(([value["provider"] as? String ?? "", String((value["id"] as? String ?? "").suffix(8)), value["tier"] as? String ?? ""].filter { !$0.isEmpty }).joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).help(value["reason"] as? String ?? ""); Text(value["text"] as? String ?? "").textSelection(.enabled) } } }
         }
     }
     // Single "Connexions" tab: an internal picker switches between the three
@@ -981,7 +1179,7 @@ struct Dashboard: View {
                verification["status"] as? String == "verified",
                verification["update_required"] as? Bool == true {
                 SettingsBanner(ok: false, title: "Mise à jour des connecteurs nécessaire",
-                               detail: "Le pont Harness manque d'outils de délégation ou sa release est périmée. Ouvrez Intégrations, préparez un plan --delegate, puis rechargez Harness.")
+                               detail: "Le pont Harness manque d'outils de délégation ou sa release est périmée. Ouvrez Intégrations, préparez un nouveau plan d’installation, puis rechargez Harness.")
                 Button("Relancer la vérification") { app.verifyEverything() }
             }
             Picker("Service", selection: Binding(get: { app.connectionTab }, set: { app.connectionTab = $0 })) {
@@ -1003,7 +1201,6 @@ struct Dashboard: View {
     }
 
     var connection: some View {
-        let shared = app.connection["shared"] as? [String: Any] ?? [:]
         let customSocket = app.connection["mode"] as? String == "server"
         return VStack(alignment: .leading, spacing: 18) {
             SettingsBanner(
@@ -1011,33 +1208,6 @@ struct Dashboard: View {
                 title: app.connection.isEmpty ? "Configuration indisponible" : "Configuration Codex chargée",
                 detail: app.connection.isEmpty ? "Lancez une actualisation pour lire l’état du service."
                     : customSocket ? "Socket personnalisé enregistré. Testez la connexion pour vérifier le service." : "Détection automatique du socket local ou de la CLI ; la configuration seule ne confirme pas la connexion.")
-            SettingsCard(title: "Partage des sessions avec Codex Desktop",
-                         status: shared["startup_eligible"] as? Bool == true ? "Validé" : "À valider",
-                         ok: shared["startup_eligible"] as? Bool == true) {
-                Text("Ce parcours vérifie un chat dans le service partagé. Le transport utilisé par Desktop et la propriété de ses chats ne sont pas déduits de ce seul test.")
-                    .font(.caption).foregroundStyle(.secondary)
-                HStack(spacing: 10) {
-                    Button("1. Préparer codexd") { app.sharedAction("prepare") }.disabled(app.sharedBusy)
-                    Button("2. Démarrer ReChatGPT") { app.launchReChatGPT() }
-                        .disabled(app.sharedBusy)
-                    Spacer()
-                    if app.sharedBusy { InlineStatus(busy: true, message: app.sharedNote) }
-                }
-                HStack(spacing: 10) {
-                    TextField("Identifiant ou lien du chat à vérifier", text: $app.sharedSession).textFieldStyle(.roundedBorder)
-                    Button("3. Vérifier le chat") { app.sharedAction("check") }.disabled(app.sharedBusy || app.sharedSession.isEmpty)
-                }
-                if !app.sharedNote.isEmpty { InlineStatus(busy: false, message: app.sharedNote) }
-                SettingsHint(
-                    text: "Après validation, choisissez le socket et réactivez les reprises depuis leur vue.",
-                    detail: "La vérification confirme que le chat est chargé dans le service partagé, sans prouver que Desktop utilise ce même propriétaire. Vérifiez aussi les outils de Desktop avant d’activer le lancement automatique. Contrôlez l’état des reprises après validation.")
-                Divider()
-                HStack(spacing: 10) {
-                    Button("Arrêter codexd") { app.sharedAction("stop") }
-                        .disabled(app.sharedBusy || app.running.contains("com.openai.codex"))
-                    Text("Fermez Desktop d’abord ; une session active empêche l’arrêt.").font(.caption).foregroundStyle(.secondary)
-                }
-            }
             SettingsCard(title: "Socket de codexd",
                          status: app.connectionVerified ? "Testé" : (customSocket ? "Personnalisé" : "Automatique"),
                          ok: app.connectionVerified || !customSocket) {
@@ -1170,16 +1340,31 @@ struct Dashboard: View {
                           route: routes["cdp_web"] as? [String: Any] ?? [:],
                           fallbackDetail: "Aucune cible CDP activée ; activation par configuration uniquement.")
                 SettingsHint(
-                    text: "L’activation de la route CDP externe se fait par configuration ; cette fenêtre reflète seulement l’état réel.",
-                    detail: "Le dispatch natif QTi passe par le socket du daemon claude-desktopd. La route CDP externe n’est proposée que si une cible CDP est activée en configuration ; aucun bouton d’activation ici, l’état affiché est celui lu du daemon. La route ChatGPT CDP pipe est un mécanisme distinct.")
+                    text: "Quick Apply : " + quickApplyState.ready,
+                    detail: "Le dispatch natif QTi passe par le socket du daemon claude-desktopd. La route CDP externe n’est proposée que si une cible CDP est activée en configuration ; aucun bouton d’activation ici, l’état affiché est celui lu du daemon. La route ChatGPT CDP pipe est un mécanisme distinct.",
+                    detailLabel: "Détails")
             }
             SettingsCard(title: "Soumission Quick Apply",
                          status: "Aucune autorisation requise",
                          ok: true) {
                 SettingsHint(
-                    text: "Aucune autorisation macOS n’est requise pour Reprise.",
-                    detail: "Un seul socket Quick Apply : ~/.claude-desktop/quick-entry.sock, tenu par l’app ReClaude patchée (fusion 10/11/2026). Un socket présent + greeting vérifié = ReClaude lancée ; socket orphelin ou absent = ReClaude arrêtée.")
+                    text: "Socket Quick Apply : " + quickApplyState.socket + ".",
+                    detail: "Aucune autorisation macOS n’est requise pour Reprise. Un seul socket Quick Apply : \(RuntimePaths.quickApplySocket), tenu par le daemon claude-desktopd ; l’app ReClaude patchée s’y connecte comme relais (#130, emplacement #323). Un greeting vérifié = daemon actif ; socket orphelin ou absent = daemon arrêté.",
+                    detailLabel: "Détails")
             }
+        }
+    }
+    /// État Quick Apply lu du dernier test du socket ; « à vérifier » sans test.
+    var quickApplyState: (ready: String, socket: String) {
+        let matches = app.desktopTestedSocket == app.desktopSocketPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard matches, app.desktopConnectionTestedAt != nil else { return ("à vérifier", "à vérifier") }
+        return app.desktopConnectionVerified ? ("prêt", "actif") : ("socket inactif", "inactif")
+    }
+    /// Éléments à examiner structurés (#336 V1.1) ; repli sur l’ancien format sans `issues`.
+    var healthIssues: [HealthIssue] {
+        if let issues = app.health["issues"] as? [[String: Any]] { return issues.compactMap(HealthIssue.init) }
+        return healthActions.enumerated().map { index, action in
+            HealthIssue(legacy: "legacy:\(index)", label: action.text, page: action.page, tab: action.tab)
         }
     }
     var healthActions: [(text: String, page: String?, tab: String?)] {
@@ -1211,7 +1396,31 @@ struct Dashboard: View {
     }
 
     var healthReviewItems: [String] {
-        healthActions.map { $0.text }
+        healthIssues.map { $0.label }
+    }
+    @ViewBuilder
+    func healthIssueRow(_ issue: HealthIssue) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Label(issue.label, systemImage: "hand.point.right").font(.callout)
+                    .help(issue.detail)
+                Spacer()
+                if app.healthResolving == issue.id { ProgressView().controlSize(.small) }
+                if issue.resolvable {
+                    Button("Résoudre") {
+                        if issue.verb == "start" { healthStartIssue = issue } else { healthFixIssue = issue }
+                    }
+                    .controlSize(.small)
+                    .disabled(app.healthResolving != nil)
+                } else if let page = issue.page {
+                    Button("Ouvrir") { sectionTarget(page, issue.tab) }
+                        .controlSize(.small)
+                }
+            }
+            if let reason = app.healthResolveFailure[issue.id] {
+                SettingsHint(text: "Échec du démarrage.", detail: reason, detailLabel: "Détails")
+            }
+        }
     }
     var health: some View {
         let versions = app.health["versions"] as? [String: Any] ?? [:]
@@ -1261,21 +1470,19 @@ struct Dashboard: View {
             SettingsCard(title: "Éléments à examiner",
                          status: verified ? (actionCount == 0 ? "Rien à faire" : actionCount == 1 ? "1 point" : "\(actionCount) points") : "Non vérifié",
                          ok: verified && actionCount == 0) {
-                let actions = healthActions
-                if actions.isEmpty {
+                let issues = healthIssues
+                if issues.isEmpty {
                     Text(verified ? "Rien à examiner pour l’instant." : "Aucune conclusion possible sans contrôle vérifié.")
                         .font(.callout).foregroundStyle(.secondary)
                 } else {
-                    ForEach(Array(actions.enumerated()), id: \.offset) { _, action in
-                        HStack(spacing: 8) {
-                            Label(action.text, systemImage: "hand.point.right").font(.callout)
-                            Spacer()
-                            if let page = action.page {
-                                Button("Ouvrir") { sectionTarget(page, action.tab) }
-                                    .controlSize(.small)
-                            }
-                        }
-                    }
+                    ForEach(issues) { issue in healthIssueRow(issue) }
+                }
+                let waiting = app.health["pending_activity"] as? [[String: Any]] ?? []
+                if !waiting.isEmpty {
+                    // #336 V1.1 : statut discret, sans compteur ; ce n’est pas un problème.
+                    Text("Signatures de journaux : en attente d’activité.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .help(waiting.compactMap { $0["marker"] as? String }.joined(separator: "\n"))
                 }
                 if !relaunch.isEmpty || !stale.isEmpty {
                     SettingsHint(
@@ -1286,6 +1493,17 @@ struct Dashboard: View {
                         ].compactMap { $0 }.joined(separator: "\n"),
                         detailLabel: "Détail")
                 }
+            }
+            .alert(healthStartIssue?.confirm ?? "Démarrer ?", isPresented: Binding(
+                get: { healthStartIssue != nil }, set: { if !$0 { healthStartIssue = nil } })) {
+                Button("Démarrer") {
+                    if let issue = healthStartIssue { app.resolveHealth(id: issue.id, command: issue.command) }
+                    healthStartIssue = nil
+                }
+                Button("Annuler", role: .cancel) { healthStartIssue = nil }
+            }
+            .sheet(item: $healthFixIssue) { issue in
+                HealthTaskSheet(app: app, issue: issue) { healthFixIssue = nil }
             }
             SettingsCard(title: "Versions détectées",
                          status: versions.isEmpty ? "Aucune" : (versions.count == 1 ? "1 application" : "\(versions.count) applications"),
@@ -1343,7 +1561,7 @@ struct Dashboard: View {
                 }
                 SettingsHint(
                     text: "La synthèse Apple Intelligence se trouve dans Analyse locale.",
-                    detail: "La présence des composants ne prouve pas qu’une soumission aboutira. Vérifiez la connexion au daemon claude-desktopd, la disponibilité du relais ReClaude et, séparément, les preuves de livraison et de traitement (« arrivé ≠ traité »).")
+                    detail: "Installé ne veut pas dire fonctionnel : lancez Tester.")
             }
             SettingsCard(title: "Codex · interaction avec Reprise",
                          status: codexChecks.isEmpty ? "Aucun relevé" : "Vérifié",
@@ -1424,17 +1642,25 @@ struct Dashboard: View {
                     detail: "En arrière-plan, un refus d’accès au Trousseau met simplement le cache en pause. Ce bouton demande volontairement l’autorisation macOS ; il ne modifie les permissions d’aucune autre application.")
             }
             SettingsHint(
-                text: "Le chiffrement ne couvre ni les journaux du planificateur ni ses archives.",
-                detail: "Les caches de recherche et d’analyse utilisent le mécanisme AES-GCM. La disponibilité d’une clé ne prouve pas qu’un cache particulier soit actuellement chiffré. Les instructions du planificateur, ses journaux et ses archives ZIP ne sont pas couverts ; les sources des applications tierces restent inchangées.")
+                text: "Caches chiffrés. Non couverts : journaux du planificateur.",
+                detail: "Caches de recherche et d’analyse : AES-GCM. Non couverts : instructions, journaux et archives ZIP du planificateur. Les sources des applications tierces restent inchangées.",
+                detailLabel: "Détails")
         }
         .onAppear { app.checkVaultAvailability() }
     }
     func empty(_ title: String, icon: String, detail: String) -> some View {
-        VStack(spacing: 12) { Image(systemName: icon).font(.system(size: 36, weight: .light)).foregroundStyle(.secondary); Text(title).font(.title3.weight(.semibold)); Text(detail).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 380) }.frame(maxWidth: .infinity).padding(.vertical, 44)
+        VStack(spacing: 12) { Image(systemName: icon).font(.system(size: 36, weight: .light)).foregroundStyle(.secondary); Text(title).font(.title3.weight(.semibold)); if !detail.isEmpty { Text(detail).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 380) } }.frame(maxWidth: .infinity).padding(.vertical, 44)
     }
     func sessionTitle(_ row: [String: Any]) -> String {
+        // Sujet on-device (#393) prioritaire s'il est présent ; le titre source reste intact.
+        if let s = row["subject"] as? String, !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return s }
         let title = row["title"] as? String ?? "Session"
         return title.hasPrefix("Session ") ? title + " · " + String((row["id"] as? String ?? "").suffix(6)) : title
+    }
+    // Vrai si le sujet affiché provient du fallback extractif (modèle on-device indisponible).
+    func isExtractiveSubject(_ row: [String: Any]) -> Bool {
+        guard let s = row["subject"] as? String, !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        return (row["subject_source"] as? String) == "extractive"
     }
     // Local time, 24-hour clock, for every timestamp shown in the UI.
     static let localTime: DateFormatter = {
@@ -1453,6 +1679,10 @@ struct Dashboard: View {
     }()
     func localTime(_ date: Date) -> String { Self.localTime.string(from: date) }
     func localDateTime(_ date: Date) -> String { Self.localDateTime.string(from: date) }
+    /// Durée d'une fenêtre quota : 300 → « 5 h », 10080 → « 7 j », 43200 → « 30 j », sinon en minutes.
+    func quotaWindowLabel(_ minutes: Int) -> String {
+        minutes % 1440 == 0 ? "\(minutes / 1440) j" : minutes % 60 == 0 ? "\(minutes / 60) h" : "\(minutes) min"
+    }
     func quotaStatusLabel(_ status: String) -> String {
         switch status {
         case "waiting": return "En attente de quota"
@@ -1469,6 +1699,7 @@ struct Dashboard: View {
     // without visiting every sidebar section.
     func sidebarBadge(_ section: String) -> Int? {
         switch section {
+        case "overview": return app.provenanceLoaded ? app.toDecideCount : nil
         case "sessions": return app.attention.count
         case "resumptions": return app.verdicts.count
         case "health": return app.healthVerified ? healthReviewItems.count : nil
@@ -1479,5 +1710,549 @@ struct Dashboard: View {
     func friendlyDate(_ raw: String) -> String {
         let format = ISO8601DateFormatter(); format.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return format.date(from: raw).map { localDateTime($0) } ?? raw
+    }
+}
+
+
+// MARK: - Confirmation unique (#336)
+
+/// Remplace la double barrière « J’ai vérifié… » + bouton : un seul bouton
+/// ouvre une confirmation qui montre le plan exact. La confirmation reste ;
+/// seule sa forme change.
+struct ConfirmApply: View {
+    var title: String
+    var heading: String
+    var detail: String
+    var note: String? = nil
+    var confirmLabel: String = "Appliquer"
+    var disabled: Bool = false
+    var confirm: () -> Void
+    @State private var shown = false
+
+    static func changesTitle(_ plan: [String: Any]) -> String {
+        guard let count = (plan["changes"] as? [Any])?.count else { return "Appliquer le plan" }
+        return count == 1 ? "Appliquer 1 changement" : "Appliquer \(count) changements"
+    }
+
+    var body: some View {
+        Button(title) { shown = true }
+            .disabled(disabled)
+            .sheet(isPresented: $shown) {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(heading).font(.title3.weight(.semibold))
+                    if let note { Text(note).font(.callout) }
+                    ScrollView {
+                        Text(detail)
+                            .font(.system(.caption, design: .monospaced))
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(minHeight: 160, maxHeight: 420)
+                    HStack {
+                        Spacer()
+                        Button("Annuler") { shown = false }.keyboardShortcut(.cancelAction)
+                        Button(confirmLabel) { shown = false; confirm() }.keyboardShortcut(.defaultAction)
+                    }
+                }
+                .padding(20)
+                .frame(minWidth: 560)
+            }
+    }
+}
+
+// MARK: - Résoudre (Santé, #336 V1.1)
+
+struct HealthIssue: Identifiable {
+    let id: String
+    let kind: String
+    let label: String
+    let detail: String
+    let verb: String
+    let command: [String]
+    let confirm: String?
+    let page: String?
+    let tab: String?
+    let task: [String: Any]
+
+    init?(_ row: [String: Any]) {
+        guard let id = row["id"] as? String, let label = row["label"] as? String else { return nil }
+        let resolution = row["resolution"] as? [String: Any] ?? [:]
+        self.id = id
+        kind = row["kind"] as? String ?? "anomaly"
+        self.label = label
+        detail = row["detail"] as? String ?? ""
+        verb = resolution["verb"] as? String ?? "open"
+        command = resolution["command"] as? [String] ?? []
+        confirm = resolution["confirm"] as? String
+        page = resolution["page"] as? String
+        tab = resolution["tab"] as? String
+        task = row["task"] as? [String: Any] ?? [:]
+    }
+    init(legacy id: String, label: String, page: String?, tab: String?) {
+        self.id = id; kind = "legacy"; self.label = label; detail = ""; verb = "open"
+        command = []; confirm = nil; self.page = page; self.tab = tab; task = [:]
+    }
+    /// Un seul bouton « Résoudre » pour un démarrage confirmé ou une tâche de correction.
+    var resolvable: Bool { (verb == "start" && !command.isEmpty) || (verb == "delegate_fix" && !task.isEmpty) }
+    var evidence: [String: Any] { task["evidence"] as? [String: Any] ?? [:] }
+    var version: String {
+        if let value = evidence["claude_desktop_version"] as? [String: Any] {
+            return [value["desktop_version"] as? String, value["desktop_build"] as? String].compactMap { $0 }.joined(separator: " · build ")
+        }
+        return evidence["claude_desktop_version"] as? String ?? "Non lue"
+    }
+    /// Texte copiable de la tâche, identique en substance au fichier écrit par Reprise.
+    var taskText: String {
+        let excerpt = evidence["log_excerpt"] as? [String] ?? []
+        var lines = ["# " + (task["title"] as? String ?? label), "", "## Preuves",
+                     "- Marqueur : « " + (evidence["marker"] as? String ?? "") + " »",
+                     "- Version de Claude Desktop : " + version, "- Extrait de journal (masqué) :", ""]
+        lines += excerpt.isEmpty ? ["    (aucune ligne pertinente)"] : excerpt.map { "    " + $0 }
+        lines += ["", "## Critères"] + (task["criteria"] as? [String] ?? []).map { "- " + $0 }
+        return lines.joined(separator: "\n") + "\n"
+    }
+}
+
+/// Tâche de correction proposée : aucune délégation automatique dans ce lot.
+struct HealthTaskSheet: View {
+    @ObservedObject var app: App
+    let issue: HealthIssue
+    let close: () -> Void
+
+    private var result: [String: Any]? {
+        guard let value = app.healthTaskResult, value["requested"] as? String == issue.id else { return nil }
+        return value
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(issue.task["title"] as? String ?? issue.label).font(.title3.weight(.semibold))
+            Text("Preuves").font(.headline)
+            Text("Marqueur : « " + (issue.evidence["marker"] as? String ?? "") + " »").font(.callout)
+            Text("Version de Claude Desktop : " + issue.version).font(.callout)
+            let excerpt = issue.evidence["log_excerpt"] as? [String] ?? []
+            ScrollView {
+                Text(excerpt.isEmpty ? "Aucune ligne pertinente." : excerpt.joined(separator: "\n"))
+                    .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }.frame(minHeight: 60, maxHeight: 160)
+            Text("Critères").font(.headline)
+            ForEach(issue.task["criteria"] as? [String] ?? [], id: \.self) { item in
+                Label(item, systemImage: "checkmark.circle").font(.callout)
+            }
+            if let result {
+                if result["status"] as? String == "ok" {
+                    Text("Tâche enregistrée dans Reprise.").font(.callout)
+                        .help(result["path"] as? String ?? "")
+                } else {
+                    Text(result["message"] as? String ?? "Tâche non écrite.").font(.callout).foregroundStyle(.orange)
+                }
+            }
+            HStack {
+                Button("Copier la tâche") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(result?["text"] as? String ?? issue.taskText, forType: .string)
+                }
+                Spacer()
+                if app.healthResolving == issue.id { ProgressView().controlSize(.small) }
+                Button("Fermer") { close() }.keyboardShortcut(.cancelAction)
+                Button("Créer la tâche") { app.createHealthTask(id: issue.id) }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(app.healthResolving != nil || result?["status"] as? String == "ok")
+            }
+        }
+        .padding(20)
+        .frame(minWidth: 560, idealWidth: 640)
+    }
+}
+
+// MARK: - À trancher (#336, #335 lot 6)
+
+/// Types d’éléments à trancher. V1.1 affiche « Sans source » (instructions
+/// d’agents) et « Vous ≠ dépôt » (registre des décisions de l’opérateur).
+enum DecisionKind: String {
+    case sansSource = "sans_source"
+    case vousDepot = "vous_depot"
+    case regleRegle = "regle_regle"
+    var label: String {
+        switch self {
+        case .sansSource: return "Sans source"
+        case .vousDepot: return "Vous ≠ dépôt"
+        case .regleRegle: return "Règle ≠ règle"
+        }
+    }
+    static let shown: Set<DecisionKind> = [.sansSource, .vousDepot]
+}
+
+struct DecisionItem: Identifiable {
+    let id: String
+    let kind: DecisionKind
+    let text: String
+    let file: String
+    let line: Int
+    let date: String?
+    /// « instructions » (file, en-tête, badge) ou « politique » (thèmes).
+    let perimeter: String
+    /// Décisions de l’opérateur contredites (type « Vous ≠ dépôt »).
+    let decisions: [[String: Any]]
+
+    init?(_ row: [String: Any]) {
+        guard let id = row["id"] as? String, let kind = DecisionKind(rawValue: row["type"] as? String ?? ""),
+              let file = row["fichier"] as? String, let line = row["ligne"] as? Int else { return nil }
+        self.id = id; self.kind = kind; self.file = file; self.line = line
+        text = row["texte"] as? String ?? ""
+        date = row["date_commit"] as? String
+        perimeter = row["perimetre"] as? String ?? "politique"
+        decisions = row["decisions"] as? [[String: Any]] ?? []
+    }
+    var location: String { file + ":" + String(line) }
+    var subject: String {
+        var value = text.trimmingCharacters(in: .whitespaces)
+        while let first = value.first, "-*|>#".contains(first) || first.isNumber || first == "." || first == " " {
+            value.removeFirst()
+        }
+        value = value.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "`", with: "")
+        return value.count > 80 ? String(value.prefix(79)) + "…" : value
+    }
+    var day: Date? { DecisionItem.parse(date) }
+    static func parse(_ date: String?) -> Date? {
+        guard let date else { return nil }
+        let parser = DateFormatter()
+        parser.locale = Locale(identifier: "en_US_POSIX")
+        parser.dateFormat = "yyyy-MM-dd"
+        return parser.date(from: date)
+    }
+    static func display(_ date: String?) -> String? {
+        guard let day = parse(date) else { return nil }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "dd/MM/yyyy"
+        return formatter.string(from: day)
+    }
+    var displayDate: String { DecisionItem.display(date) ?? "Non committé" }
+    var age: String {
+        guard let day else { return "Non committé" }
+        let days = max(0, Calendar.current.dateComponents([.day], from: Calendar.current.startOfDay(for: day),
+                                                          to: Calendar.current.startOfDay(for: Date())).day ?? 0)
+        if days == 0 { return "Aujourd’hui" }
+        if days < 60 { return days == 1 ? "1 jour" : "\(days) jours" }
+        return "\(days / 30) mois"
+    }
+}
+
+/// Thème de principes de politique sans source : un seul geste pour tout le thème.
+struct DecisionTheme: Identifiable {
+    let id: String
+    let label: String
+    let count: Int
+    let items: [DecisionItem]
+
+    init?(_ row: [String: Any]) {
+        guard let id = row["id"] as? String, let label = row["label"] as? String else { return nil }
+        self.id = id; self.label = label
+        items = (row["items"] as? [[String: Any]] ?? []).compactMap(DecisionItem.init)
+        count = row["count"] as? Int ?? items.count
+    }
+}
+
+extension App {
+    private var allDecisionItems: [DecisionItem] {
+        (provenance["queue"] as? [[String: Any]] ?? []).compactMap(DecisionItem.init)
+            .filter { DecisionKind.shown.contains($0.kind) }
+    }
+    /// #336 V1.1 : instructions d’agents sans source et contradictions avec l’opérateur.
+    var decisionItems: [DecisionItem] {
+        allDecisionItems.filter { $0.kind == .vousDepot || $0.perimeter == "instructions" }
+    }
+    /// Thèmes non confirmés (un par ligne, compté 1 dans « À trancher »).
+    var decisionThemes: [DecisionTheme] {
+        (provenance["themes"] as? [[String: Any]] ?? []).compactMap(DecisionTheme.init)
+    }
+    /// « À trancher » : instructions + contradictions + 1 par thème non confirmé.
+    var toDecideCount: Int { decisionItems.count + decisionThemes.count }
+    /// Lecture à l’ouverture et après chaque arbitrage, pas au rythme du rafraîchissement.
+    func loadProvenance() {
+        guard stateReady, !provenanceBusy else { return }
+        provenanceBusy = true
+        perform(["doc-provenance", "--json", "--scope", "queue"]) { result in
+            self.provenanceBusy = false
+            self.provenanceLoaded = true
+            self.provenance = result ?? ["status": "unavailable"]
+        }
+    }
+    func decideProvenance(_ id: String, decision: String) {
+        guard stateReady, !provenanceBusy else { return }
+        provenanceBusy = true
+        provenanceDecision = nil
+        perform(["doc-provenance-decide", "--id", id, "--decision", decision]) { result in
+            self.provenanceBusy = false
+            self.provenanceDecision = (result ?? ["status": "unavailable"]).merging(["id": id, "requested": decision]) { current, _ in current }
+            self.loadProvenance()
+        }
+    }
+    /// « Je confirme ces principes » : un arbitrage pour le thème, un diff pour toutes ses lignes.
+    func confirmTheme(_ key: String) {
+        guard stateReady, !provenanceBusy else { return }
+        provenanceBusy = true
+        themeDecision = nil
+        perform(["doc-provenance-decide", "--theme", key, "--decision", "confirm_theme"]) { result in
+            self.provenanceBusy = false
+            self.themeDecision = (result ?? ["status": "unavailable"]).merging(["theme": key]) { current, _ in current }
+            self.loadProvenance()
+        }
+    }
+}
+
+struct ToDecideCard: View {
+    @ObservedObject var app: App
+    @State private var selected: DecisionItem?
+    @State private var showAll = false
+    @State private var browsed: DecisionTheme?
+    @State private var confirmed: String?
+    /// Au-delà d’environ 40 éléments, seuls les 10 plus anciens restent visibles.
+    static let compactThreshold = 40
+    static let compactCount = 10
+
+    var body: some View {
+        let items = app.decisionItems
+        let total = app.toDecideCount
+        Surface {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    let known = app.provenanceLoaded && app.provenance["status"] as? String == "ok"
+                    Text(!known ? "À trancher" : total == 0 ? "Rien à trancher." : "\(total) à trancher")
+                        .font(.headline)
+                    Spacer()
+                    if app.provenanceBusy { ProgressView().controlSize(.small) }
+                }
+                if !app.provenanceLoaded {
+                    InlineStatus(busy: true, message: "Lecture des documents…")
+                } else if app.provenance["status"] as? String != "ok" {
+                    HStack {
+                        Text("Documents du dépôt illisibles.").foregroundStyle(.secondary)
+                        Button("Réessayer") { app.loadProvenance() }.disabled(app.provenanceBusy)
+                    }
+                } else {
+                    let visible = items.count > Self.compactThreshold ? Array(items.prefix(Self.compactCount)) : items
+                    ForEach(visible) { item in row(item) }
+                    if visible.count < items.count {
+                        Button("\(items.count - visible.count) autres") { showAll = true }.buttonStyle(.link)
+                    }
+                    let themes = app.decisionThemes
+                    if !themes.isEmpty {
+                        Divider()
+                        ForEach(themes) { theme in themeRow(theme) }
+                    }
+                }
+            }
+        }
+        .onAppear { if !app.provenanceLoaded { app.loadProvenance() } }
+        .sheet(item: $selected) { item in
+            DecisionSheet(app: app, item: item) { selected = nil }
+        }
+        .sheet(isPresented: $showAll) {
+            listSheet(title: "\(app.decisionItems.count) à trancher", items: app.decisionItems) { showAll = false }
+        }
+        .sheet(item: $browsed) { theme in
+            listSheet(title: theme.label, items: theme.items) { browsed = nil }
+        }
+        .sheet(isPresented: Binding(get: { confirmed != nil }, set: { if !$0 { confirmed = nil } })) {
+            ThemeDiffSheet(app: app, theme: confirmed ?? "") { confirmed = nil }
+        }
+    }
+
+    private func listSheet(title: String, items: [DecisionItem], close: @escaping () -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(title).font(.title3.weight(.semibold))
+                Spacer()
+                Button("Fermer") { close() }.keyboardShortcut(.cancelAction)
+            }
+            List(items) { item in row(item) {
+                close()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { selected = item }
+            } }
+                .frame(minHeight: 360)
+        }
+        .padding(20)
+        .frame(minWidth: 640, minHeight: 460)
+    }
+
+    private func themeRow(_ theme: DecisionTheme) -> some View {
+        HStack(spacing: 12) {
+            Text(theme.label).lineLimit(1)
+            Text("\(theme.count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            Spacer(minLength: 12)
+            Button("Je confirme ces principes") {
+                confirmed = theme.id
+                app.confirmTheme(theme.id)
+            }
+            .disabled(app.provenanceBusy)
+            Button("Voir le détail") { browsed = theme }.buttonStyle(.link)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(theme.label + ", \(theme.count) principes")
+    }
+
+    private func row(_ item: DecisionItem, open: (() -> Void)? = nil) -> some View {
+        Button { if let open { open() } else { selected = item } } label: {
+            HStack(spacing: 12) {
+                Text(item.subject).lineLimit(1)
+                Spacer(minLength: 12)
+                Text(item.kind.label).font(.caption.weight(.medium))
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .background(Color.secondary.opacity(0.12), in: Capsule())
+                Text(item.age).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    .frame(width: 96, alignment: .trailing)
+            }.contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(item.subject + ", " + item.kind.label + ", " + item.age)
+    }
+}
+
+/// Résultat de « Je confirme ces principes » : un seul diff pour tout le thème.
+struct ThemeDiffSheet: View {
+    @ObservedObject var app: App
+    let theme: String
+    let close: () -> Void
+
+    var body: some View {
+        let result = app.themeDecision.flatMap { $0["theme"] as? String == theme ? $0 : nil }
+        VStack(alignment: .leading, spacing: 14) {
+            if let result, result["status"] as? String == "ok", let diff = result["diff"] as? String {
+                Text("Correction proposée").font(.title3.weight(.semibold))
+                Text((result["label"] as? String ?? theme) + " : \(result["count"] as? Int ?? 0) lignes sourcées.")
+                    .font(.callout).foregroundStyle(.secondary)
+                ScrollView {
+                    Text(diff).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(minHeight: 140, maxHeight: 360)
+                Text("Reprise ne commite jamais : appliquez ce diff vous-même.").font(.caption).foregroundStyle(.secondary)
+                HStack {
+                    Spacer()
+                    Button("Copier le diff") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(diff, forType: .string)
+                    }
+                    Button("Fermer") { close() }.keyboardShortcut(.defaultAction)
+                }
+            } else if let result {
+                Text(result["message"] as? String ?? "Choix non enregistré.").foregroundStyle(.orange)
+                HStack { Spacer(); Button("Fermer") { close() }.keyboardShortcut(.defaultAction) }
+            } else {
+                InlineStatus(busy: true, message: "Enregistrement du choix…")
+                HStack { Spacer(); Button("Fermer") { close() }.keyboardShortcut(.cancelAction) }
+            }
+        }
+        .padding(20)
+        .frame(minWidth: 560, idealWidth: 640)
+    }
+}
+
+struct DecisionSheet: View {
+    @ObservedObject var app: App
+    let item: DecisionItem
+    let close: () -> Void
+    @State private var requested: String?
+
+    private var result: [String: Any]? {
+        guard requested != nil, let value = app.provenanceDecision, value["id"] as? String == item.id else { return nil }
+        return value
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if let result, result["status"] as? String == "ok", let diff = result["diff"] as? String, !diff.isEmpty {
+                Text("Correction proposée").font(.title3.weight(.semibold))
+                Text(item.location).font(.callout.monospaced()).foregroundStyle(.secondary)
+                ScrollView {
+                    Text(diff).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(minHeight: 140, maxHeight: 360)
+                Text("Reprise ne commite jamais : appliquez ce diff vous-même.").font(.caption).foregroundStyle(.secondary)
+                HStack {
+                    Spacer()
+                    Button("Copier le diff") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(diff, forType: .string)
+                    }
+                    Button("Fermer") { close() }.keyboardShortcut(.defaultAction)
+                }
+            } else if let result, result["status"] as? String == "ok" {
+                Text(requested == "later" ? "Masqué pendant 7 jours." : requested == "keep_repo" ? "Écart noté." : "Choix enregistré.")
+                    .font(.title3.weight(.semibold))
+                HStack { Spacer(); Button("Fermer") { close() }.keyboardShortcut(.defaultAction) }
+            } else {
+                Text(item.kind.label).font(.title3.weight(.semibold))
+                if item.kind == .vousDepot {
+                    HStack(alignment: .top, spacing: 16) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Vous avez dit").font(.headline)
+                            ForEach(Array(item.decisions.enumerated()), id: \.offset) { _, decision in saidColumn(decision) }
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                        Divider()
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Le dépôt dit").font(.headline)
+                            Text(item.text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                            Text(item.location).font(.callout.monospaced()).textSelection(.enabled)
+                            Text(item.displayDate).font(.callout).foregroundStyle(.secondary)
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                } else {
+                    Text(item.text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 16) {
+                        Text(item.location).font(.callout.monospaced()).textSelection(.enabled)
+                        Text(item.displayDate).font(.callout).foregroundStyle(.secondary)
+                    }
+                }
+                if let result {
+                    Text(result["message"] as? String ?? "Choix non enregistré.").font(.callout).foregroundStyle(.orange)
+                }
+                HStack {
+                    if item.kind == .vousDepot {
+                        Button("Garder ma décision") { decide("keep_decision") }
+                        Button("Garder le dépôt") { decide("keep_repo") }
+                    } else {
+                        Button("C’est ma règle") { decide("mine") }
+                        Button("Ce n’est pas ma règle") { decide("not_mine") }
+                    }
+                    Button("Plus tard") { decide("later") }
+                    Spacer()
+                    if app.provenanceBusy && requested != nil { ProgressView().controlSize(.small) }
+                    Button("Fermer") { close() }.keyboardShortcut(.cancelAction)
+                }.disabled(app.provenanceBusy)
+            }
+        }
+        .padding(20)
+        .frame(minWidth: 560, idealWidth: item.kind == .vousDepot ? 760 : 640)
+    }
+
+    /// Colonne « Vous avez dit » : citation exacte, sinon « Citation à confirmer » et le texte consigné.
+    @ViewBuilder
+    private func saidColumn(_ decision: [String: Any]) -> some View {
+        let quote = decision["quote"] as? String ?? ""
+        VStack(alignment: .leading, spacing: 4) {
+            Text(decision["subject"] as? String ?? "").font(.callout.weight(.semibold))
+            if quote.isEmpty || quote == "citation à confirmer" {
+                Text("Citation à confirmer.").font(.callout).foregroundStyle(.orange)
+                Text(decision["recorded_text"] as? String ?? "").font(.caption).foregroundStyle(.secondary)
+                    .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("« " + quote + " »").textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 12) {
+                Text(DecisionItem.display(decision["date"] as? String) ?? "Date inconnue").font(.callout).foregroundStyle(.secondary)
+                if let link = (decision["quote_url"] as? String) ?? (decision["url"] as? String), let url = URL(string: link) {
+                    Link("Ouvrir la source", destination: url).font(.callout)
+                } else if let source = decision["source"] as? String {
+                    Text(source).font(.callout.monospaced())
+                }
+            }
+        }
+    }
+
+    private func decide(_ decision: String) {
+        requested = decision
+        app.decideProvenance(item.id, decision: decision)
     }
 }

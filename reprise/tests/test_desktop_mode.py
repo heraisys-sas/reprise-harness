@@ -262,6 +262,32 @@ class QuickApplyShutdownTests(unittest.TestCase):
         self.assertEqual(messages[0]['params'], {'token': self.token})
         self.assertNotIn(self.token, str(result))
 
+    def test_socket_state_and_server_running_respect_patched_default_socket(self):
+        import os
+        import socket
+        import threading
+
+        self.assertEqual(dm.socket_state(), 'stopped')
+        self.assertFalse(dm.server_running())
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        listener.bind(str(self.socket_path))
+        os.chmod(self.socket_path, 0o600)
+        listener.listen(4)
+
+        def accept_loop():
+            while True:
+                try:
+                    conn, _ = listener.accept()
+                    conn.close()
+                except OSError:
+                    break
+
+        thread = threading.Thread(target=accept_loop, daemon=True)
+        thread.start()
+        self.addCleanup(lambda: (listener.close(), thread.join(timeout=2)))
+        self.assertEqual(dm.socket_state(), 'running')
+        self.assertTrue(dm.server_running())
+
     def test_shutdown_rejected_by_daemon_never_reports_stopped(self):
         messages, errors, thread = self._serve_once({'ok': False, 'status': 'unauthenticated'})
         result = dm.daemon_stop(self.state)
@@ -338,15 +364,15 @@ class QuickApplyShutdownTests(unittest.TestCase):
 
         home = self.state / 'home'
         home.mkdir()
-        socket_dir = home / '.claude-desktop'
-        socket_dir.mkdir(mode=0o700)
+        socket_dir = home / '.reprise/run'  # runtime_paths.RUN_DIR_REL (#323)
+        socket_dir.mkdir(mode=0o700, parents=True)
         state = self.state / 'cli-state'
         (state / 'quick-state').mkdir(parents=True)
         (state / 'quick-state' / 'quick-apply-shutdown.token').write_text(self.token)
         self.socket_path = socket_dir / 'quick-entry.sock'
         messages, errors, thread = self._serve_once({'ok': True})
         env = os.environ.copy()
-        env.update({'HOME': str(home), 'AGENT_RESUME_STATE': str(state),
+        env.update({'HOME': str(home), 'REPRISE_STATE': str(state),
                     'PYTHONDONTWRITEBYTECODE': '1'})
         result = subprocess.run(
             [sys.executable, '-B', str(Path(__file__).parents[1] / 'reprise'),
@@ -365,3 +391,96 @@ class QuickApplyShutdownTests(unittest.TestCase):
         with patch.object(dm, 'daemon_stop', return_value=result) as stop:
             self.assertEqual(dm.stop(), result)
         stop.assert_called_once_with()
+
+    def test_daemon_start_propagates_custom_socket_and_closes_log(self):
+        custom_sock = self.state / 'custom-quick.sock'
+        seen_sockets = []
+        opened_logs = []
+
+        class RecordingFile:
+            def __init__(self):
+                self.closed = False
+
+            def close(self):
+                self.closed = True
+
+        real_open = open
+
+        def fake_open(path, *args, **kwargs):
+            if str(path).endswith('.log'):
+                handle = RecordingFile()
+                opened_logs.append(handle)
+                return handle
+            return real_open(path, *args, **kwargs)
+
+        def fake_server_running(socket_path=dm.DEFAULT_SOCKET):
+            seen_sockets.append(Path(socket_path))
+            return len(seen_sockets) > 1
+
+        with patch('builtins.open', side_effect=fake_open), \
+                patch.object(dm, 'server_running', side_effect=fake_server_running), \
+                patch('claude_integration.inspect', return_value={'managed': True, 'project': str(self.state)}), \
+                patch.object(dm, 'app_state', return_value='running'), \
+                patch('subprocess.Popen') as popen, \
+                patch('time.sleep'):
+            popen.return_value.pid = 12345
+            result = dm.start(socket=str(custom_sock), state=str(self.state))
+        self.assertTrue(result['ok'])
+        self.assertTrue(result['started'])
+        self.assertGreaterEqual(len(seen_sockets), 2)
+        self.assertTrue(all(s == custom_sock for s in seen_sockets))
+        self.assertEqual(len(opened_logs), 1)
+        self.assertTrue(opened_logs[0].closed)
+
+
+class AppStateTests(unittest.TestCase):
+    """#457 : app_state() ne confond jamais chrome-native-host ou les helpers avec l'app."""
+
+    def setUp(self):
+        import plistlib
+        import tempfile
+
+        self._temp = tempfile.TemporaryDirectory(prefix='reprise-appstate-')
+        self.addCleanup(self._temp.cleanup)
+        self.bundle = Path(self._temp.name) / 'ReClaude.app'
+        (self.bundle / 'Contents' / 'MacOS').mkdir(parents=True)
+        with (self.bundle / 'Contents' / 'Info.plist').open('wb') as handle:
+            plistlib.dump({'CFBundleExecutable': 'Claude'}, handle)
+        setting = patch.object(dm, 'APP', self.bundle)
+        setting.start()
+        self.addCleanup(setting.stop)
+
+    def test_chrome_native_host_and_helpers_report_absent_and_probe_targets_main_exe(self):
+        native_host = str(self.bundle / 'Contents/Helpers/chrome-native-host --profile')
+        helper = str(self.bundle / 'Contents/Frameworks/Claude Helper.app/Contents/MacOS/Claude Helper')
+        mock_proc = unittest.mock.Mock(returncode=0, stdout=f'101 {native_host}\n102 {helper}\n')
+        with patch('subprocess.run', return_value=mock_proc) as run:
+            self.assertEqual(dm.app_state(), 'absent')
+        argv = run.call_args.args[0]
+        self.assertEqual(argv[:2], ['/usr/bin/pgrep', '-fl'])
+        self.assertIn('Contents/MacOS/Claude', argv[2])
+
+    def test_main_executable_running_exact_and_with_args(self):
+        exe = str(self.bundle / 'Contents/MacOS/Claude')
+        for stdout in (f'201 {exe}\n', f'202 {exe} --flag\n'):
+            with self.subTest(stdout=stdout), \
+                    patch('subprocess.run', return_value=unittest.mock.Mock(returncode=0, stdout=stdout)):
+                self.assertEqual(dm.app_state(), 'running')
+
+    def test_pgrep_returncode_and_oserror_map_to_absent_or_unknown(self):
+        with patch('subprocess.run', return_value=unittest.mock.Mock(returncode=1, stdout='')):
+            self.assertEqual(dm.app_state(), 'absent')
+        with patch('subprocess.run', return_value=unittest.mock.Mock(returncode=2, stdout='')):
+            self.assertEqual(dm.app_state(), 'unknown')
+        with patch('subprocess.run', side_effect=OSError('pgrep missing')):
+            self.assertEqual(dm.app_state(), 'unknown')
+
+    def test_missing_or_invalid_plist_falls_back_to_macos_dir_and_rejects_helpers(self):
+        (self.bundle / 'Contents' / 'Info.plist').unlink()
+        native_host = str(self.bundle / 'Contents/Helpers/chrome-native-host')
+        with patch('subprocess.run', return_value=unittest.mock.Mock(returncode=0, stdout=f'301 {native_host}\n')) as run:
+            self.assertEqual(dm.app_state(), 'absent')
+        self.assertTrue(run.call_args.args[0][2].endswith('Contents/MacOS/'))
+        main_bin = str(self.bundle / 'Contents/MacOS/AnyBinary')
+        with patch('subprocess.run', return_value=unittest.mock.Mock(returncode=0, stdout=f'302 {main_bin}\n')):
+            self.assertEqual(dm.app_state(), 'running')

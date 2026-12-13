@@ -13,16 +13,19 @@ import os
 from pathlib import Path
 import plistlib
 import sys
+import tempfile
+
+from runtime_paths import QUICK_APPLY_SOCKET
 
 LABEL = 'com.example.reprise.quick-entry'
 PLIST_NAME = LABEL + '.plist'
 SOURCE = Path(__file__).resolve().parent
 SERVER = SOURCE / 'claude_desktop_quick.py'
-DEFAULT_SOCKET = Path.home() / '.claude-desktop' / 'quick-entry.sock'
+DEFAULT_SOCKET = QUICK_APPLY_SOCKET  # ~/.reprise/run/quick-entry.sock (#323)
 DEFAULT_STATE = SOURCE / 'quick-state'
 
 
-def plist_settings(*, server, socket_path, state, daily_limit, home):
+def plist_settings(*, server, socket_path, state, home):
     """Build the launchd settings for the Quick Entry server, fully explicit."""
     home = Path(home)
     if Path(server).resolve() != SERVER.resolve():
@@ -42,22 +45,42 @@ def plist_settings(*, server, socket_path, state, daily_limit, home):
     }
 
 
-def install(*, home=None, socket_path=None, state=None, daily_limit=8, force=False):
+def install(*, home=None, socket_path=None, state=None, force=False):
     """Write the plist; refuse to overwrite an existing one without force."""
     home = Path.home() if home is None else Path(home)
     socket_path = DEFAULT_SOCKET if socket_path is None else Path(socket_path)
     state = DEFAULT_STATE if state is None else Path(state)
     target = home / 'Library' / 'LaunchAgents' / PLIST_NAME
-    if target.exists() and not force:
+    if target.is_symlink():
+        raise ValueError(f'{target} est un lien symbolique ; refusé')
+    if os.path.lexists(str(target)) and not force:
         raise FileExistsError(f'{target} existe déjà ; utiliser --force pour le remplacer')
+    if target.parent.is_symlink():
+        raise ValueError(f'{target.parent} est un lien symbolique ; refusé')
     settings = plist_settings(server=SERVER, socket_path=socket_path, state=state,
-                              daily_limit=daily_limit, home=home)
+                              home=home)
     payload = plistlib.dumps(settings, sort_keys=False)
     target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = target.with_name(target.name + '.reprise-tmp')
-    temporary.write_bytes(payload)
-    temporary.chmod(0o600)
-    os.replace(temporary, target)
+    descriptor, temporary = tempfile.mkstemp(prefix=target.name + '.reprise-', dir=str(target.parent))
+    try:
+        os.fchmod(descriptor, 0o600)
+        with os.fdopen(descriptor, 'wb') as sink:
+            descriptor = None
+            sink.write(payload)
+            sink.flush()
+            os.fsync(sink.fileno())
+        os.replace(temporary, target)
+    except BaseException:
+        if descriptor is not None:
+            try:
+                os.close(descriptor)
+            except OSError:
+                pass
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
     return {'changed': True, 'plist': str(target), 'label': LABEL,
             'socket': str(Path(socket_path).expanduser()), 'state': str(Path(state).expanduser()),
             'next_step': f'launchctl load {target}  # explicite, jamais exécuté par ce script'}
@@ -67,7 +90,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--socket', default=str(DEFAULT_SOCKET))
     parser.add_argument('--state', default=str(DEFAULT_STATE))
-    parser.add_argument('--daily-limit', type=int, default=8, help='Deprecated compatibility option; ignored')
     parser.add_argument('--force', action='store_true',
                         help='remplacer un plist existant')
     parser.add_argument('--home', default=str(Path.home()),
@@ -75,7 +97,7 @@ def main():
     args = parser.parse_args()
     try:
         result = install(home=args.home, socket_path=args.socket, state=args.state,
-                         daily_limit=args.daily_limit, force=args.force)
+                         force=args.force)
     except (ValueError, FileExistsError) as error:
         parser.error(str(error))
     print(json.dumps(result, ensure_ascii=False))

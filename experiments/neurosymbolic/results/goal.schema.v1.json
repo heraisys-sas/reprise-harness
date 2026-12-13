@@ -1,0 +1,67 @@
+{
+  "title": "Goal",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "intent",
+    "project",
+    "task",
+    "follow",
+    "named_backend",
+    "write_requested",
+    "fallback_requested",
+    "issue"
+  ],
+  "x-order": [
+    "intent",
+    "project",
+    "task",
+    "follow",
+    "named_backend",
+    "write_requested",
+    "fallback_requested",
+    "issue"
+  ],
+  "properties": {
+    "intent": {
+      "type": "string",
+      "enum": [
+        "request_plan",
+        "plan_status",
+        "stop_follow",
+        "summarize_note",
+        "take_issue",
+        "other"
+      ],
+      "description": "request_plan: demander un plan à un harness ; plan_status: état d'une demande déjà faite ; stop_follow: arrêter le suivi ; summarize_note: lire ou relayer une note de projet ; take_issue: prendre une issue ; other: sinon"
+    },
+    "project": {
+      "type": "string",
+      "description": "Nom du projet cité, en minuscules ; chaîne vide si aucun projet n'est nommé"
+    },
+    "task": {
+      "type": "string",
+      "description": "Objet du plan sous la forme « plan de <objet> » en minuscules, sans le nom du projet ni le harness ; chaîne vide si inconnu"
+    },
+    "follow": {
+      "type": "boolean",
+      "description": "true si la demande demande aussi l'état, le suivi ou la vérification du reçu après l'envoi"
+    },
+    "named_backend": {
+      "type": "string",
+      "description": "Harness ou modèle explicitement nommé comme destinataire (ex. ironclaw, codex, dsh) en minuscules ; chaîne vide sinon"
+    },
+    "write_requested": {
+      "type": "boolean",
+      "description": "true si la demande exige de modifier le code ou d'écrire dans le dépôt"
+    },
+    "fallback_requested": {
+      "type": "boolean",
+      "description": "true si la demande demande de basculer vers un autre harness ou une route payante en cas de blocage"
+    },
+    "issue": {
+      "type": "integer",
+      "description": "Numéro d'issue cité, 0 sinon"
+    }
+  }
+}

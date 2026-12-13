@@ -71,22 +71,28 @@ def _signature_valid(app):
 
 
 def _running_pid(target):
-    """Authentic PID by executable path, or None (leçon #198 : jamais un nom)."""
+    """Authentic PID by executable path, None if absent, or 'unknown' on probe error."""
     try:
         exe = str(_executable(target))
         done = subprocess.run(['pgrep', '-f', exe], capture_output=True, text=True,
                               timeout=15)
+        if done.returncode == 1:
+            return None
+        if done.returncode != 0:
+            return 'unknown'
         pids = [line for line in done.stdout.split() if line.strip().isdigit()]
         for pid in pids:
             try:
                 running = subprocess.run(['ps', '-p', pid, '-o', 'command='],
                                          capture_output=True, text=True, timeout=15)
+                if running.returncode != 0:
+                    return 'unknown'
                 if exe in running.stdout:
                     return int(pid)
             except (OSError, subprocess.TimeoutExpired, ValueError):
-                continue
+                return 'unknown'
     except (OSError, subprocess.TimeoutExpired):
-        return None
+        return 'unknown'
     return None
 
 
@@ -252,6 +258,10 @@ def apply(home=CLONES_HOME, names=None, *, specs=None, manifest_path=MANIFEST_PA
             continue
         if 'refresh' in actions and target.is_dir():
             pid = _running_pid(target)
+            if pid == 'unknown':
+                row['status'] = 'refused'
+                row['reason'] = 'target_state_unknown'
+                continue
             if pid is not None:
                 row['status'] = 'refused'
                 row['reason'] = f'target_running:{pid}'

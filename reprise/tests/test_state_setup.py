@@ -262,7 +262,7 @@ class StateSetupTests(unittest.TestCase):
     def test_cli_status_produces_json_without_creating_state(self):
         home = self.root / 'home'
         home.mkdir()
-        env = dict(os.environ, HOME=str(home), AGENT_RESUME_STATE=str(self.target))
+        env = dict(os.environ, HOME=str(home), REPRISE_STATE=str(self.target))
         result = subprocess.run([sys.executable, str(ROOT / 'reprise'), 'state-status'],
                                 cwd=self.root, env=env, text=True, capture_output=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr)

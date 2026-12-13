@@ -9,6 +9,78 @@ import uuid
 from pathlib import Path
 
 
+class ContinuationRequiresSha256(ValueError):
+    """A page offset beyond 0 was requested without the result_sha256 of the first page."""
+
+
+def _read_text_bounded(path, limit=4096):
+    with path.open("r", encoding="utf-8", errors="replace") as handle:
+        return handle.read(limit)
+
+
+def _root_git_context(root):
+    """Best-effort read-only (branch, short_sha) from .git/HEAD without subprocesses."""
+    try:
+        root_path = Path(root)
+        dot_git = root_path / ".git"
+        if dot_git.is_file():
+            raw = _read_text_bounded(dot_git).strip()
+            if not raw.startswith("gitdir:"):
+                return None
+            git_dir = Path(raw[len("gitdir:"):].strip())
+            if not git_dir.is_absolute():
+                git_dir = root_path / git_dir
+            git_dir = git_dir.resolve(strict=True)
+        elif dot_git.is_dir():
+            git_dir = dot_git
+        else:
+            return None
+        common_dir = git_dir
+        commondir_file = git_dir / "commondir"
+        if commondir_file.is_file():
+            common_raw = _read_text_bounded(commondir_file).strip()
+            if common_raw:
+                candidate = Path(common_raw)
+                if not candidate.is_absolute():
+                    candidate = git_dir / candidate
+                common_dir = candidate.resolve(strict=True)
+        head = _read_text_bounded(git_dir / "HEAD").strip()
+        if not head:
+            return None
+        if head.startswith("ref:"):
+            ref = head[4:].strip()
+            if not ref:
+                return None
+            branch = ref[len("refs/heads/"):] if ref.startswith("refs/heads/") else ref
+            sha = None
+            for base in (git_dir, common_dir):
+                base_resolved = base.resolve()
+                ref_path = (base_resolved / ref).resolve()
+                if not ref_path.is_relative_to(base_resolved):
+                    continue
+                if ref_path.is_file():
+                    sha = _read_text_bounded(ref_path).strip()
+                    if sha:
+                        break
+            if not sha:
+                packed = common_dir / "packed-refs"
+                if packed.is_file():
+                    with packed.open("r", encoding="utf-8", errors="replace") as handle:
+                        for line in handle:
+                            line = line.strip()
+                            if not line or line.startswith("#") or line.startswith("^"):
+                                continue
+                            parts = line.split(" ", 1)
+                            if len(parts) == 2 and parts[1] == ref:
+                                sha = parts[0]
+                                break
+            short_sha = sha[:7] if sha else "unborn"
+            return (branch, short_sha)
+        return ("detached", head[:7])
+    except OSError:
+        return None
+
+
 def file_evidence(root, paths=None, file_paths=None):
     evidence = []
     root = Path(root).resolve(strict=True)
@@ -21,7 +93,24 @@ def file_evidence(root, paths=None, file_paths=None):
             if project_relative and Path(name).is_absolute():
                 raise ValueError("Project-relative path required")
             path = (root / name) if project_relative else Path(name)
-            path = path.resolve(strict=True)
+            if project_relative:
+                # Forme vérifiée avant résolution, détail des OSError masqué : un chemin
+                # hors projet ne révèle ni son existence ni un chemin privé (#298).
+                if not Path(os.path.normpath(path)).is_relative_to(root):
+                    raise ValueError("Project-relative path required")
+                try:
+                    path = path.resolve(strict=True)
+                except OSError:
+                    # Diagnostic lisible (#339) : cite project_root résolu, branche et commit
+                    # sans exposer les détails OSError ou cibles hors projet.
+                    git_ctx = _root_git_context(root)
+                    branch, commit = git_ctx if git_ctx else ("unknown", "unknown")
+                    raise ValueError(
+                        "Project file not found (project_root=%s, branch=%s, commit=%s)"
+                        % (root, branch, commit)
+                    ) from None
+            else:
+                path = path.resolve(strict=True)
             if project_relative and not path.is_relative_to(root):
                 raise ValueError("Project-relative path required")
             if not path.is_file() or path.stat().st_size > 31457280:
@@ -84,8 +173,16 @@ def validate_key(key):
 # emitted before the turn is submitted ("no turn submitted"); blocked_permission is not listed
 # because it also covers a human approval requested mid-turn. Anything else stays uncertain.
 # `interrupted` is terminal but the work was not achieved: recorded, never finished.
+# return_channel_unavailable / admissibility_refused : portes de expert_mcp._call, toujours
+# avant tout envoi (#296) ; un refus prouvé avant envoi n'est jamais incertain.
+# admitted (#288) : admission asynchrone prouvée (tâche enfilée, inbox écrite) ;
+# la réponse se lit par wait_result, jamais par un re-dispatch.
+# dispatch_refused (#308) : refus du holder ChatGPT avant la frontière
+# irréversible (attempted false) ; rien n'est parti, next_action 'redelegate'.
 RECORDED_STATUSES = ('finished', 'interrupted', 'quota_blocked', 'blocked_auth', 'billing_unverified',
-                     'engine_unavailable', 'busy', 'blocked_owner', 'blocked_session')
+                     'engine_unavailable', 'busy', 'blocked_owner', 'blocked_session',
+                     'return_channel_unavailable', 'admissibility_refused', 'admitted',
+                     'dispatch_refused')
 # A submitted native turn whose outcome is not captured yet. Not recorded: no acknowledgement,
 # no collection, and no equivalent redispatch before reconciliation.
 RUNNING_STATUSES = ('running', 'awaiting_approval')
@@ -141,8 +238,10 @@ def validate_lookup(args):
         raise ValueError('Invalid receipt view')
     if 'request_key' in args:
         validate_key(args['request_key'])
-    if type(args.get('acknowledge', False)) is not bool:
-        raise ValueError('Boolean acknowledge required')
+    acknowledge = args.get('acknowledge', False)
+    if type(acknowledge) is not bool:
+        raise ValueError('acknowledge must be a JSON boolean (true/false), received '
+                         + type(acknowledge).__name__)
     if (view != 'full' or args.get('acknowledge')) and 'request_key' not in args:
         raise ValueError('A request_key is required')
     if view != 'page':
@@ -162,7 +261,7 @@ def validate_lookup(args):
             or any(c not in '0123456789abcdefABCDEF' for c in expected)):
         raise ValueError('SHA-256 must contain 64 hexadecimal characters')
     if offset and expected is None:
-        raise ValueError('Continuation requires result_sha256')
+        raise ContinuationRequiresSha256('Continuation requires result_sha256: repeat the call with the result_sha256 returned by the first page or receipt')
     return view
 
 
@@ -207,6 +306,9 @@ class Store:
                 updated_at REAL, context TEXT, PRIMARY KEY(scope,request_key))''')
             if 'context' not in {row[1] for row in db.execute('PRAGMA table_info(delegation_turns)')}:
                 db.execute('ALTER TABLE delegation_turns ADD COLUMN context TEXT')
+            if 'admitted_owner' not in {row[1] for row in db.execute('PRAGMA table_info(delegation_requests)')}:
+                # Issue #265 : propriétaire vivant de l'admission ; NULL = ligne héritée.
+                db.execute('ALTER TABLE delegation_requests ADD COLUMN admitted_owner TEXT')
             delegation_notifications.install(db)
             self._reconcile_awaiting_human_locked()
 
@@ -239,7 +341,9 @@ class Store:
         fragment = text[offset:offset + int(args.get('max_chars', 6000))]
         end = offset + len(fragment)
         return dict(manifest, offset=offset, text=fragment, returned_length=len(fragment),
-                    has_more=end < len(text), next_offset=end if end < len(text) else None)
+                    has_more=end < len(text), next_offset=end if end < len(text) else None,
+                    next_call={'request_key': args['request_key'], 'view': 'page', 'offset': end,
+                               'result_sha256': manifest['result_sha256']} if end < len(text) else None)
 
     def _lookup(self, args):
         if not isinstance(args, dict) or args.keys() - {'request_key', 'acknowledge'}:
@@ -248,8 +352,17 @@ class Store:
         if key is None:
             if args.get('acknowledge'):
                 raise ValueError('Acknowledgement requires a request_key')
-            rows = self.db.execute('SELECT request_key,state,parent,acknowledged FROM delegation_requests WHERE scope=? ORDER BY rowid DESC LIMIT 100', (self.scope,)).fetchall()
-            return {'status': 'finished', 'requests': [dict(zip(('request_key', 'state', 'parent_request_key', 'acknowledged'), row)) for row in rows], 'limit': 100}
+            # Issue #22 : thread_id (tour natif, sinon résultat persisté) et
+            # backend permettent de choisir la session à poursuivre via
+            # reprise_followup sans lire expert_threads.
+            rows = self.db.execute('''SELECT r.request_key,r.state,r.parent,r.acknowledged,
+                    COALESCE(t.thread_id, json_extract(r.result,'$.thread_id')),
+                    json_extract(r.result,'$.backend')
+                FROM delegation_requests r LEFT JOIN delegation_turns t
+                  ON t.scope=r.scope AND t.request_key=r.request_key
+                WHERE r.scope=? ORDER BY r.rowid DESC LIMIT 100''', (self.scope,)).fetchall()
+            return {'status': 'finished', 'requests': [dict(zip(('request_key', 'state', 'parent_request_key', 'acknowledged',
+                                                                 'thread_id', 'backend'), row)) for row in rows], 'limit': 100}
         validate_key(key)
         if args.get('acknowledge'):
             # Mutating a receipt is an explicit write, not a read-only lookup.
@@ -270,7 +383,10 @@ class Store:
                 self.db.execute("UPDATE delegation_requests SET state='recorded', acknowledged=1 WHERE scope=? AND request_key=?", (self.scope, key))
                 state = 'recorded'
             elif row[0] != 'recorded':
-                raise ValueError('Only a recorded receipt can be acknowledged')
+                # #374 : nommer l'état réel et l'action permise, pas une erreur d'appel.
+                permitted = ('reconcile' if row[0] == 'indeterminate'
+                             else 'wait_result' if row[0] in ('running', 'pending') else 'none')
+                raise ValueError(f'cannot_acknowledge: state={row[0]}, permitted={permitted}')
             else:
                 self.db.execute('UPDATE delegation_requests SET acknowledged=1 WHERE scope=? AND request_key=?', (self.scope, key))
                 state = row[0]
@@ -294,6 +410,12 @@ class Store:
                            next_action=next_action(receipt['state'], native['phase']))
         else:
             receipt['next_action'] = next_action(receipt['state'], None)
+        result = receipt.get('result')
+        # Issue #308: a recorded pre-send refusal is not something to collect.
+        if (receipt['state'] == 'recorded' and isinstance(result, dict)
+                and result.get('status') == 'dispatch_refused'
+                and isinstance(result.get('next_action'), str)):
+            receipt['next_action'] = result['next_action']
         return receipt
 
     def _events(self, key):
@@ -431,7 +553,7 @@ class Store:
             self.db.execute('UPDATE delegation_turns SET owner=NULL WHERE scope=? AND request_key=? AND owner=?',
                             (self.scope, key, owner))
 
-    def begin(self, key, payload, parent=None):
+    def begin(self, key, payload, parent=None, owner=None):
         validate_key(key)
         if parent is not None:
             validate_key(parent)
@@ -439,8 +561,51 @@ class Store:
         with self.db:
             self.db.execute('BEGIN IMMEDIATE')
             result = self._begin_locked(key, payload, parent)
+            if result is None and owner is not None:
+                self.db.execute('UPDATE delegation_requests SET admitted_owner=? WHERE scope=? AND request_key=?',
+                                (owner, self.scope, key))
         if result is None:
             self.active_key = key
+        return result
+
+    def release_undispatched(self, key, evidence, alive=None):
+        """Issue #265 : sortie documentée d'une admission `indeterminate` sans envoi.
+
+        L'appelant (pont) a établi que la route ne persiste son tour natif
+        qu'AVANT l'envoi (Codex : on_turn « starting » précède turn/start).
+        Ici, dans une seule transaction : la ligne est encore `indeterminate`,
+        aucun tour n'est persisté, et l'admetteur ne peut plus envoyer
+        (propriétaire mort) — ou, ligne héritée sans propriétaire, l'appelant
+        fournit un refus pré-envoi journalisé. Jamais par âge.
+        """
+        alive = alive or owner_alive
+        self._require_fresh_write_transaction()
+        with self.db:
+            self.db.execute('BEGIN IMMEDIATE')
+            row = self.db.execute('SELECT state,attempt,admitted_owner FROM delegation_requests WHERE scope=? AND request_key=?',
+                                  (self.scope, key)).fetchone()
+            if row is None:
+                raise ValueError('Unknown request_key')
+            if row[0] != 'indeterminate':
+                raise ValueError('Only an indeterminate admission can be released')
+            if self.db.execute('SELECT 1 FROM delegation_turns WHERE scope=? AND request_key=?',
+                               (self.scope, key)).fetchone():
+                raise ValueError('A native turn is persisted; reconcile it instead')
+            if row[2] is not None:
+                if alive(row[2]):
+                    raise ValueError('The admitting owner is still alive; it may still dispatch')
+                proof = 'admitting_owner_dead'
+            elif evidence.get('pre_dispatch_refusal'):
+                proof = 'legacy_pre_dispatch_refusal'
+            else:
+                raise ValueError('Legacy admission without owner or pre-dispatch refusal evidence')
+            result = {'status': 'not_dispatched', 'request_key': key, 'attempt_id': row[1],
+                      'work_completed': False, 'proof': proof, 'evidence': evidence,
+                      'reason': 'No native turn was ever started; the admission is released, '
+                                'an equivalent request may be admitted again.'}
+            self.db.execute("UPDATE delegation_requests SET state='recorded',result=? WHERE scope=? AND request_key=?",
+                            (json.dumps(result, ensure_ascii=False), self.scope, key))
+            self._record_notifications(key, 'recorded', result)
         return result
 
     def _begin_locked(self, key, payload, parent=None):
@@ -729,7 +894,9 @@ class Store:
         still deserve attention without claiming a termination."""
         if state == 'recorded':
             kinds = ['turn_terminal']
-            if result.get('status') != 'finished':
+            # Une admission (#288) se signale comme l'ancienne admission
+            # « finished » : pas d'attention requise, wait_result suit.
+            if result.get('status') not in ('finished', 'admitted'):
                 kinds.append('attention_required')
             return kinds
         if state in ('indeterminate', 'awaiting_human'):

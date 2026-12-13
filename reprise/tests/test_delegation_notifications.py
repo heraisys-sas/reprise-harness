@@ -186,7 +186,7 @@ class BridgeNotificationTests(unittest.TestCase):
         self.root.mkdir()
         (self.root/'rollout.jsonl').touch()
         self.state = Path(self.temp.name)/'state'
-        self.bridge = Bridge(self.root, {}, self.state, daily_limit=0)
+        self.bridge = Bridge(self.root, {}, self.state)
         self.addCleanup(self.bridge.close)
         self.bridge.requests.begin('key', {'question': 'A'})
         self.bridge.requests.finish('key', {'status': 'finished', 'phase': 'finished'})
@@ -246,6 +246,60 @@ class ClockBehaviorTests(unittest.TestCase):
         store.finish('key', {'status': 'finished', 'phase': 'finished'})
         created_at, = db.execute('SELECT created_at FROM notification_events').fetchone()
         self.assertEqual(created_at, 2000.0)
+
+    def test_ack_validates_all_ids_before_sql_and_never_leaves_open_transaction(self):
+        clock = FakeClock(2000.0)
+        db = sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        store = Store(db, 'project', now=clock.now)
+        queue = Queue(db, 'project', now=clock.now)
+        store.begin('key', {'question': 'A'})
+        store.finish('key', {'status': 'finished', 'phase': 'finished'})
+        event_id, = db.execute('SELECT event_id FROM notification_events').fetchone()
+        with self.assertRaises(ValueError):
+            queue.ack('consumer-1', [event_id, ''])
+        self.assertFalse(db.in_transaction)
+        self.assertEqual(db.execute('SELECT COUNT(*) FROM notification_acks').fetchone()[0], 0)
+        self.assertEqual(len(queue.read('consumer-1')), 1)
+
+    def test_ack_inside_caller_transaction_uses_savepoint_without_commit_or_rollback(self):
+        clock = FakeClock(2000.0)
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / 'notif.sqlite'
+            db = sqlite3.connect(db_path)
+            reader = sqlite3.connect(db_path)
+            self.addCleanup(db.close)
+            self.addCleanup(reader.close)
+            store = Store(db, 'project', now=clock.now)
+            queue = Queue(db, 'project', now=clock.now)
+            store.begin('key', {'question': 'A'})
+            store.finish('key', {'status': 'finished', 'phase': 'finished'})
+            event_id, = db.execute('SELECT event_id FROM notification_events').fetchone()
+
+            # Transaction appelante ouverte avec une écriture non commitée
+            db.execute('CREATE TABLE caller_scratch(v TEXT)')
+            db.commit()
+            db.execute("INSERT INTO caller_scratch VALUES ('pending-outer')")
+            self.assertTrue(db.in_transaction)
+
+            queue.ack('consumer-1', [event_id])
+            # La transaction appelante reste ouverte et non commitée pour un lecteur externe
+            self.assertTrue(db.in_transaction)
+            self.assertEqual(reader.execute('SELECT v FROM caller_scratch').fetchall(), [])
+            self.assertEqual(reader.execute('SELECT COUNT(*) FROM notification_acks').fetchone()[0], 0)
+
+            # Rollback de l'appelant annule aussi bien l'écriture externe que le SAVEPOINT relâché
+            db.rollback()
+            self.assertEqual(db.execute('SELECT v FROM caller_scratch').fetchall(), [])
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM notification_acks').fetchone()[0], 0)
+
+            # À l'inverse, le commit de l'appelant valide les deux ensemble
+            db.execute("INSERT INTO caller_scratch VALUES ('committed-outer')")
+            queue.ack('consumer-1', [event_id])
+            self.assertTrue(db.in_transaction)
+            db.commit()
+            self.assertEqual(reader.execute('SELECT v FROM caller_scratch').fetchall(), [('committed-outer',)])
+            self.assertEqual(reader.execute('SELECT COUNT(*) FROM notification_acks').fetchone()[0], 1)
 
 
 if __name__ == '__main__':

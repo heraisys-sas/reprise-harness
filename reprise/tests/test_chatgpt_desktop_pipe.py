@@ -586,8 +586,9 @@ class TestGuardedSend(unittest.TestCase):
 
     def fake(self, *, first=None, staged=None, click=None, body=None, after=None,
              sse=None, observer=True, quiet_ms=None, enter=None, mode=None,
-             menu=None):
+             menu=None, clear=None):
         transport = mock.MagicMock()
+        clear = clear if clear is not None else {'status': 'cleared'}
         transport.drain_notifications.return_value = sse if sse is not None else []
         first = first if first is not None else {'status': 'ready'}
         staged = staged if staged is not None else {'status': 'ready'}
@@ -681,6 +682,8 @@ class TestGuardedSend(unittest.TestCase):
             return text
 
         def respond(expression):
+            if 'return clearOwnDraft(' in expression:
+                return clear
             if 'document.title' in expression:
                 return adapter.WINDOW_TITLE
             if 'return composerStatus(null);' in expression:
@@ -793,7 +796,79 @@ class TestGuardedSend(unittest.TestCase):
                 self.assertFalse(result['click_observed'])
                 self.assertFalse(any('return clickUniqueSend(' in c.args[0]
                                      for c in transport.evaluate.call_args_list))
+                # Issue #308: a draft present before insertion is foreign.
+                self.assertFalse(any('return clearOwnDraft(' in c.args[0]
+                                     for c in transport.evaluate.call_args_list))
+                self.assertNotIn('draft_cleared', result)
                 transport.insert_text.assert_not_called()
+
+    def clear_calls(self, transport):
+        return [c.args[0] for c in transport.evaluate.call_args_list
+                if 'return clearOwnDraft(' in c.args[0]]
+
+    def test_own_mismatched_draft_is_cleared_before_returning(self):
+        # Issue #308: the staged text starts with the holder's own prompt.
+        transport = self.fake(staged={'status': 'draft_mismatch',
+                                      'staged_text': 'synthetic  request\n| col |',
+                                      'staged_chars': 30})
+        result = self.invoke(transport)
+        self.assertEqual(result['status'], 'refused')
+        self.assertEqual(result['reason'], 'draft_mismatch')
+        self.assertFalse(result['attempted'])
+        self.assertTrue(result['draft_cleared'])
+        self.assertEqual(result['draft_clear_status'], 'cleared')
+        calls = self.clear_calls(transport)
+        self.assertEqual(len(calls), 1)
+        self.assertIn('return clearOwnDraft("synthetic request");', calls[0])
+        self.assertFalse(any('return clickUniqueSend(' in c.args[0]
+                             for c in transport.evaluate.call_args_list))
+
+    def test_foreign_mismatched_draft_is_never_cleared(self):
+        transport = self.fake(staged={'status': 'draft_mismatch',
+                                      'staged_text': 'brouillon opérateur',
+                                      'staged_chars': 19})
+        result = self.invoke(transport)
+        self.assertEqual(result['reason'], 'draft_mismatch')
+        self.assertFalse(result['draft_cleared'])
+        self.assertEqual(result['draft_clear_status'], 'ownership_unproven')
+        self.assertEqual(self.clear_calls(transport), [])
+
+    def test_clear_refused_by_composer_recheck_is_reported(self):
+        transport = self.fake(staged={'status': 'send_disabled'},
+                              clear={'status': 'foreign_draft'})
+        result = self.invoke(transport)
+        self.assertEqual(result['reason'], 'send_disabled')
+        self.assertFalse(result['draft_cleared'])
+        self.assertEqual(result['draft_clear_status'], 'foreign_draft')
+
+    def test_clear_then_composer_still_busy_is_draft_remaining(self):
+        transport = self.fake(staged={'status': 'send_disabled'})
+        transport.evaluate.side_effect = self._sequenced_first(transport.evaluate.side_effect)
+        result = self.invoke(transport)
+        self.assertFalse(result['draft_cleared'])
+        self.assertEqual(result['draft_clear_status'], 'draft_remaining')
+
+    def _sequenced_first(self, respond):
+        answers = [{'status': 'ready'}, {'status': 'draft_conflict'}]
+
+        def wrapped(expression):
+            if 'return composerStatus(null);' in expression:
+                return answers.pop(0) if len(answers) > 1 else answers[0]
+            return respond(expression)
+        return wrapped
+
+    def test_owned_draft_prefix_rules(self):
+        prompt = 'Reprise consultative question (request_key="k"). ' + 'x' * 200
+        head = adapter._owned_draft_prefix(prompt, {'status': 'send_disabled'})
+        self.assertEqual(len(head), adapter.DRAFT_OWNERSHIP_PREFIX_CHARS)
+        self.assertEqual(adapter._owned_draft_prefix(
+            prompt, {'status': 'draft_mismatch', 'staged_text': prompt[:120]}), head)
+        self.assertIsNone(adapter._owned_draft_prefix(
+            prompt, {'status': 'draft_mismatch', 'staged_text': prompt[:40]}))
+        self.assertIsNone(adapter._owned_draft_prefix(
+            prompt, {'status': 'draft_mismatch', 'staged_text': 'autre ' + prompt}))
+        self.assertIsNone(adapter._owned_draft_prefix(prompt, {'status': 'selectors_stale'}))
+        self.assertIsNone(adapter._owned_draft_prefix(prompt, None))
 
     def test_disabled_draft_never_clicks(self):
         transport = self.fake(staged={'status': 'send_disabled'})
@@ -802,6 +877,7 @@ class TestGuardedSend(unittest.TestCase):
         self.assertEqual(result['reason'], 'send_disabled')
         self.assertFalse(result['attempted'])
         self.assertEqual(transport.insert_text.call_count, 1)
+        self.assertTrue(result['draft_cleared'])
 
     def test_confirmed_requires_click_echo_and_emptied_composer(self):
         transport = self.fake()
@@ -830,15 +906,50 @@ class TestGuardedSend(unittest.TestCase):
         self.assertTrue(replayed['replayed'])
         self.assertEqual(replayed['status'], 'confirmed')
 
-    def test_durable_receipt_never_stores_full_reply(self):
+    def test_durable_receipt_keeps_captured_reply_bounded(self):
+        # Tune (26 nov. 2026): the durable receipt carries the captured reply
+        # text so a captured_incomplete receipt can be reconciled later
+        # without re-reading the conversation. Excerpt kept for diagnosis.
         self.invoke(self.fake(), request='req-receipt-strip')
         path = adapter._receipt_path(self.root / 'dedicated', 'req-receipt-strip')
         data = json.loads(path.read_text())
-        self.assertNotIn('response_text', data)
+        self.assertEqual(data['response_text'], 'Assistant reply body with '
+                                                'enough useful content to pass '
+                                                'the usable-reply threshold of '
+                                                'the capture contract.')
         self.assertEqual(data['response_excerpt'], 'Assistant reply body with '
                                                    'enough useful content to pass '
                                                    'the usable-reply threshold of '
                                                    'the capture contract.')
+
+    def test_durable_receipt_large_reply_roundtrip(self):
+        # Tune (26 nov. 2026): a receipt holding a full-size captured reply
+        # (up to MAX_CAPTURE_CHARS) persists and reloads; the old 32 KiB
+        # loader window is replaced by MAX_RECEIPT_BYTES.
+        reply = 'x' * adapter.MAX_CAPTURE_CHARS
+        receipt = dict(adapter._send_receipt())
+        receipt['prompt_sha256'] = 'a' * 64
+        receipt['response_text'] = reply
+        receipt['response_excerpt'] = reply[:adapter.RESPONSE_EXCERPT_CHARS]
+        path = adapter._receipt_path(self.root / 'dedicated',
+                                     'req-large-roundtrip')
+        path.parent.mkdir(parents=True, exist_ok=True)
+        adapter._persist_receipt(path, receipt, initial=True)
+        reloaded = adapter._load_receipt(path, 'a' * 64)
+        self.assertEqual(reloaded['response_text'], reply)
+        self.assertEqual(reloaded['response_excerpt'],
+                         receipt['response_excerpt'])
+
+    def test_capture_digest_ignores_animated_glyphs(self):
+        # Tune (26 nov. 2026): spinner frames and painted cursors do not
+        # change the digest; real content changes always do.
+        base = 'Réponse complète du délégué.'
+        self.assertEqual(adapter._capture_digest(base + ' ⠋'),
+                         adapter._capture_digest(base + ' ⠙'))
+        self.assertEqual(adapter._capture_digest(base + '\u258d'),
+                         adapter._capture_digest(base))
+        self.assertNotEqual(adapter._capture_digest(base),
+                            adapter._capture_digest(base + ' suite'))
 
     def test_click_transport_loss_is_durable_uncertainty_without_retry(self):
         transport = self.fake(enter=RuntimeError('lost after dispatch'),
@@ -887,6 +998,23 @@ class TestGuardedSend(unittest.TestCase):
         self.assertNotIn('dispatchEvent', source)
         self.assertNotIn('dispatchMouseEvent', source)
         self.assertNotIn('remote-debugging-port', source)
+
+    def test_body_probe_excludes_nav_aside_keeps_slice_replacement_and_detects_work_interstitial(self):
+        source = adapter.SEND_HELPERS
+        self.assertIn('/^(SCRIPT|STYLE|NOSCRIPT|NAV|ASIDE)$/.test(node.tagName)', source)
+        self.assertIn("node.getAttribute('role') === 'navigation'", source)
+        self.assertIn("node.hasAttribute('data-sidebar-cycle-item')", source)
+        self.assertIn("node.hasAttribute('data-sidebar-archive-chatgpt-id')", source)
+        self.assertIn("const mainMatch = mainTexts.find(t => convMarker.test(t));", source)
+        self.assertIn("const rawText = mainMatch || (document.body ? read(document.body) : '');", source)
+        expected_slice = f'slice(-{adapter.MAX_PROBE_CODE_UNITS})'
+        self.assertIn(f'rawText.{expected_slice}', source)
+        self.assertNotIn('slice(-60000)', source)
+        self.assertIn('work_interstitial_dismissed: Boolean(dismissedLabel)', source)
+        self.assertIn('work_interstitial_label: dismissedLabel', source)
+        self.assertIn('rester\\s+(?:sur|dans)\\s+chatgpt', source)
+        raw_source = Path(adapter.__file__).read_text(encoding='utf-8')
+        self.assertIn('rawText.slice(-60000)', raw_source)
 
 class TestRenderedConversationCapture(unittest.TestCase):
     """Issue #226: rendered-conversation capture after a click, offline transports."""
@@ -1147,6 +1275,121 @@ class TestRenderedConversationCapture(unittest.TestCase):
         self.assertFalse(any('return clickUniqueSend(' in (c.args[0] if c.args else '')
                              for c in transport.evaluate.call_args_list))
 
+    def test_turn_completed_with_sentinel_confirms_without_reread_settle_issue_342(self):
+        # Issue #342: when turn-complete + explicit REPRISE-CAPTURE-FIN sentinel
+        # + usable non-truncated reply hold on the first read, confirm cleanly
+        # without waiting for stable_streak >= 2 or failing on reread budget.
+        rendered = ('Vous avez dit : synthetic request ChatGPT a dit : '
+                    + REPLY_FIXTURE_BODY + ' ' + adapter.REPLY_SENTINEL)
+
+        def body(_poll):
+            return {'text': rendered}
+
+        sse = [{'params': {'response': {'payloadData':
+                                         'event: conversation-turn-complete'}}}]
+        transport = self.holder.fake(body=body, quiet_ms=lambda _poll: None,
+                                     sse=sse)
+        with HolderHarness(transport, self.holder.binary, self.holder.root):
+            with mock.patch.object(adapter.time, 'monotonic',
+                                   side_effect=itertools.count(0, 200)):
+                receipt = adapter.send('synthetic request', self.holder.binary,
+                                       self.holder.root, 'dedicated',
+                                       request_key='req-342-sentinel')
+        self.assertEqual(receipt['status'], 'confirmed')
+        self.assertTrue(receipt['response_complete'])
+        self.assertTrue(receipt['turn_completed'])
+        self.assertEqual(receipt['completion'], 'sentinel')
+        self.assertEqual(receipt['response_anchor'], 'sentinel')
+        self.assertTrue(receipt['output_complete'])
+        self.assertNotIn('capture_reread_exhausted', receipt)
+        self.assertEqual(receipt['capture_reread_passes'], 0)
+        self.assertEqual(receipt['response_text'], REPLY_FIXTURE_BODY)
+
+    def test_turn_completed_with_sentinel_but_truncated_never_confirms_issue_342(self):
+        rendered = ('Vous avez dit : synthetic request ChatGPT a dit : '
+                    + REPLY_FIXTURE_BODY + ' ' + adapter.REPLY_SENTINEL)
+
+        def body(_poll):
+            return {'text': rendered}
+
+        sse = [{'params': {'response': {'payloadData':
+                                         'event: conversation-turn-complete'}}}]
+        transport = self.holder.fake(body=body, quiet_ms=lambda _poll: None,
+                                     sse=sse)
+        truncated = (REPLY_FIXTURE_BODY, 'sentinel', len(REPLY_FIXTURE_BODY) + 500)
+        with HolderHarness(transport, self.holder.binary, self.holder.root):
+            with mock.patch.object(adapter, 'extract_reply', return_value=truncated):
+                with mock.patch.object(adapter.time, 'monotonic',
+                                       side_effect=itertools.count(0, 200)):
+                    receipt = adapter.send('synthetic request', self.holder.binary,
+                                           self.holder.root, 'dedicated',
+                                           request_key='req-342-truncated')
+        self.assertEqual(receipt['status'], 'captured_incomplete')
+        self.assertEqual(receipt['reason'], 'capture_truncated')
+        self.assertFalse(receipt['response_complete'])
+        self.assertTrue(receipt['output_truncated'])
+
+    def test_sentinel_complete_capture_confirms_without_ws_or_emptied_composer_issue_374(self):
+        # Issue #374: sentinel-anchored, untruncated, complete capture proves
+        # delivery even when the composer stays full and no ws event arrives.
+        rendered = ('Vous avez dit : synthetic request ChatGPT a dit : '
+                    + REPLY_FIXTURE_BODY + ' ' + adapter.REPLY_SENTINEL)
+
+        def body(_poll):
+            return {'text': rendered}
+
+        # Default quiet_ms: the rendered page is mutation-quiet (settled DOM).
+        transport = self.holder.fake(body=body, sse=[], after={'status': 'send_disabled'})
+        with HolderHarness(transport, self.holder.binary, self.holder.root):
+            with mock.patch.object(adapter.time, 'monotonic',
+                                   side_effect=itertools.count(0, 200)):
+                receipt = adapter.send('synthetic request', self.holder.binary,
+                                       self.holder.root, 'dedicated',
+                                       request_key='req-374-sentinel')
+        self.assertEqual(receipt['status'], 'confirmed')
+        self.assertFalse(receipt['turn_completed'])
+        self.assertFalse(receipt['composer_emptied'])
+        self.assertTrue(receipt['response_complete'])
+        self.assertTrue(receipt['output_complete'])
+
+    def test_sentinel_without_settled_dom_stays_uncertain_issue_374(self):
+        # Meta AI review of #374: a sentinel read while the DOM still mutates
+        # (no quiet window, no rendered end marker, no ws event, composer not
+        # emptied) may be a mid-stream sentinel; it never confirms.
+        rendered = ('Vous avez dit : synthetic request ChatGPT a dit : '
+                    + REPLY_FIXTURE_BODY + ' ' + adapter.REPLY_SENTINEL)
+
+        def body(_poll):
+            return {'text': rendered}
+
+        transport = self.holder.fake(body=body, quiet_ms=lambda _poll: None, sse=[],
+                                     after={'status': 'send_disabled'})
+        with HolderHarness(transport, self.holder.binary, self.holder.root):
+            with mock.patch.object(adapter.time, 'monotonic',
+                                   side_effect=itertools.count(0, 200)):
+                receipt = adapter.send('synthetic request', self.holder.binary,
+                                       self.holder.root, 'dedicated',
+                                       request_key='req-374-streaming')
+        self.assertEqual(receipt['status'], 'incertain')
+
+    def test_unemptied_composer_without_sentinel_stays_uncertain_issue_374(self):
+        rendered = ('Vous avez dit : synthetic request ChatGPT a dit : '
+                    + REPLY_FIXTURE_BODY)
+
+        def body(_poll):
+            return {'text': rendered}
+
+        transport = self.holder.fake(body=body, quiet_ms=lambda _poll: None, sse=[],
+                                     after={'status': 'send_disabled'})
+        with HolderHarness(transport, self.holder.binary, self.holder.root):
+            with mock.patch.object(adapter.time, 'monotonic',
+                                   side_effect=itertools.count(0, 200)):
+                receipt = adapter.send('synthetic request', self.holder.binary,
+                                       self.holder.root, 'dedicated',
+                                       request_key='req-374-no-sentinel')
+        self.assertEqual(receipt['status'], 'incertain')
+        self.assertFalse(receipt['composer_emptied'])
+
     def test_reread_budget_exhausted_keeps_captured_incomplete(self):
         # A usable capture that never settles twice within the re-read budget
         # stays captured_incomplete, with the reason kept on the receipt.
@@ -1185,6 +1428,60 @@ class TestRenderedConversationCapture(unittest.TestCase):
                 for c in transport.call.call_args_list), 2)
         self.assertFalse(any('return clickUniqueSend(' in (c.args[0] if c.args else '')
                              for c in transport.evaluate.call_args_list))
+
+    def test_turn_completed_with_sentinel_confirms_without_reread_settle_issue_342(self):
+        # Issue #342: when turn-complete + explicit REPRISE-CAPTURE-FIN sentinel
+        # + usable non-truncated reply hold on the first read, confirm cleanly
+        # without waiting for stable_streak >= 2 or failing on reread budget.
+        rendered = ('Vous avez dit : synthetic request ChatGPT a dit : '
+                    + REPLY_FIXTURE_BODY + ' ' + adapter.REPLY_SENTINEL)
+
+        def body(_poll):
+            return {'text': rendered}
+
+        sse = [{'params': {'response': {'payloadData':
+                                         'event: conversation-turn-complete'}}}]
+        transport = self.holder.fake(body=body, quiet_ms=lambda _poll: None,
+                                     sse=sse)
+        with HolderHarness(transport, self.holder.binary, self.holder.root):
+            with mock.patch.object(adapter.time, 'monotonic',
+                                   side_effect=itertools.count(0, 200)):
+                receipt = adapter.send('synthetic request', self.holder.binary,
+                                       self.holder.root, 'dedicated',
+                                       request_key='req-342-sentinel')
+        self.assertEqual(receipt['status'], 'confirmed')
+        self.assertTrue(receipt['response_complete'])
+        self.assertTrue(receipt['turn_completed'])
+        self.assertEqual(receipt['completion'], 'sentinel')
+        self.assertEqual(receipt['response_anchor'], 'sentinel')
+        self.assertTrue(receipt['output_complete'])
+        self.assertNotIn('capture_reread_exhausted', receipt)
+        self.assertEqual(receipt['capture_reread_passes'], 0)
+        self.assertEqual(receipt['response_text'], REPLY_FIXTURE_BODY)
+
+    def test_turn_completed_with_sentinel_but_truncated_never_confirms_issue_342(self):
+        rendered = ('Vous avez dit : synthetic request ChatGPT a dit : '
+                    + REPLY_FIXTURE_BODY + ' ' + adapter.REPLY_SENTINEL)
+
+        def body(_poll):
+            return {'text': rendered}
+
+        sse = [{'params': {'response': {'payloadData':
+                                         'event: conversation-turn-complete'}}}]
+        transport = self.holder.fake(body=body, quiet_ms=lambda _poll: None,
+                                     sse=sse)
+        truncated = (REPLY_FIXTURE_BODY, 'sentinel', len(REPLY_FIXTURE_BODY) + 500)
+        with HolderHarness(transport, self.holder.binary, self.holder.root):
+            with mock.patch.object(adapter, 'extract_reply', return_value=truncated):
+                with mock.patch.object(adapter.time, 'monotonic',
+                                       side_effect=itertools.count(0, 200)):
+                    receipt = adapter.send('synthetic request', self.holder.binary,
+                                           self.holder.root, 'dedicated',
+                                           request_key='req-342-truncated')
+        self.assertEqual(receipt['status'], 'captured_incomplete')
+        self.assertEqual(receipt['reason'], 'capture_truncated')
+        self.assertFalse(receipt['response_complete'])
+        self.assertTrue(receipt['output_truncated'])
 
     def test_usable_reply_gate_unchanged(self):
         self.assertEqual(adapter._usable_reply(None, None),
@@ -1266,6 +1563,40 @@ class TestRenderedConversationCapture(unittest.TestCase):
         for key in ('response_sha256', 'response_chars', 'response_excerpt',
                     'response_anchor', 'response_source'):
             self.assertNotIn(key, receipt)
+
+    def test_dispatch_records_work_interstitial_dismissed_only_when_observed_issue_362(self):
+        rendered = ('Vous avez dit : synthetic request ChatGPT a dit : '
+                    + REPLY_FIXTURE_BODY)
+        reads = {'n': 0}
+
+        def body_with_work(_poll):
+            reads['n'] += 1
+            if reads['n'] == 1:
+                return {'text': 'Vous avez dit : synthetic request ChatGPT a dit : ',
+                        'work_interstitial_dismissed': True,
+                        'work_interstitial_label': 'Rester sur ChatGPT'}
+            return {'text': rendered}
+
+        transport = self.holder.fake(body=body_with_work, quiet_ms=None)
+        adapter._receipt_path(self.holder.root, 'req-362-work').parent.mkdir(
+            parents=True, exist_ok=True)
+        receipt = {'status': 'refused', 'attempted': False, 'reason': None}
+        out = adapter._dispatch(transport, 'synthetic request', self.holder.root,
+                                'req-362-work', receipt)
+        self.assertEqual(out['status'], 'confirmed')
+        self.assertEqual(out['work_interstitial_dismissed'], 1)
+        self.assertEqual(out['work_interstitial_label'], 'Rester sur ChatGPT')
+        persisted = json.loads(adapter._receipt_path(self.holder.root, 'req-362-work').read_text(encoding='utf-8'))
+        self.assertEqual(persisted['work_interstitial_dismissed'], 1)
+        self.assertEqual(persisted['work_interstitial_label'], 'Rester sur ChatGPT')
+
+        normal_transport = self.holder.fake(body=lambda _poll: {'text': rendered}, quiet_ms=None)
+        normal_receipt = {'status': 'refused', 'attempted': False, 'reason': None}
+        normal_out = adapter._dispatch(normal_transport, 'synthetic request', self.holder.root,
+                                       'req-362-normal', normal_receipt)
+        self.assertEqual(normal_out['status'], 'confirmed')
+        self.assertNotIn('work_interstitial_dismissed', normal_out)
+        self.assertNotIn('work_interstitial_label', normal_out)
 
 
 PROMPT_246 = ('Question #246 ? Termine ta réponse par la ligne\n'
@@ -1447,14 +1778,57 @@ class TestExtractReplyPromptEchoOnly246(unittest.TestCase):
         self.assertTrue(receipt['attempted'])
         transport.insert_text.assert_called_once_with('synthetic request')
         self.assertEqual(receipt['dispatch_action'], 'enter')
-        harness.terminate.assert_not_called()
+        # Issue #373 : conversation neuve par défaut = une seule relance de
+        # l'instance détenue par le holder, avant la frontière irréversible.
+        harness.terminate.assert_called_once()
+        self.assertEqual(receipt['conversation_mode'], 'new')
         self.assertIsNone(harness.result.get('reason'))
+
+    def test_post_boundary_fallback_failure_never_downgrades_to_refused(self):
+        guarded = self.holder_test_guarded()
+        transport = guarded.fake(
+            enter=TimeoutError('enter reply lost'),
+            click={'clicked': False, 'status': 'draft_mismatch'},
+        )
+        with HolderHarness(transport, self.binary, self.root):
+            result = adapter.send('synthetic request', self.binary, self.root,
+                                  'dedicated', request_key='req-post-boundary')
+            self.assertEqual(result['status'], 'incertain')
+            self.assertTrue(result['attempted'])
+            self.assertEqual(result['reason'], 'draft_mismatch')
+            receipt_path = adapter._receipt_path(self.root / 'dedicated', 'req-post-boundary')
+            persisted = json.loads(receipt_path.read_text(encoding='utf-8'))
+            self.assertEqual(persisted['status'], 'incertain')
+            self.assertTrue(persisted['attempted'])
+            replayed = adapter.send('synthetic request', self.binary, self.root,
+                                    'dedicated', request_key='req-post-boundary')
+        self.assertTrue(replayed['replayed'])
+        self.assertEqual(replayed['status'], 'incertain')
+        self.assertEqual(transport.insert_text.call_count, 1)
+
+    def test_serve_sets_timeout_on_accepted_client_socket(self):
+        seen_timeouts = []
+        orig_serve_conn = adapter._serve_connection
+
+        def spy_serve(conn, runtime, binary, profile):
+            seen_timeouts.append(conn.gettimeout())
+            return orig_serve_conn(conn, runtime, binary, profile)
+
+        transport = self.holder_test_guarded().fake()
+        with mock.patch.object(adapter, '_serve_connection', side_effect=spy_serve):
+            with HolderHarness(transport, self.binary, self.root):
+                sock = adapter._holder_connect(adapter._holder_socket_path(self.root), timeout=2.0)
+                self.assertIsNotNone(sock)
+                adapter._holder_exchange(sock, {'cmd': 'diag'})
+        self.assertGreaterEqual(len(seen_timeouts), 1)
+        self.assertTrue(all(t is not None and t > 0 for t in seen_timeouts))
 
     def test_send_uses_responsive_holder_socket_and_never_launches_chrome(self):
         receipt = {'status': 'sent', 'click_observed': True, 'attempted': True}
         fake_sock = mock.MagicMock()
         with mock.patch.object(adapter, '_holder_connect', return_value=fake_sock) as connect, \
-             mock.patch.object(adapter, '_holder_exchange', return_value=receipt) as exchange, \
+             mock.patch.object(adapter, '_holder_exchange',
+                               side_effect=[{'status': 'ready', 'conversation_modes': ['new', 'continue']}, receipt]) as exchange, \
              mock.patch.object(adapter, 'launch_cdp_process') as launch, \
              mock.patch.object(adapter.subprocess, 'Popen') as popen, \
              mock.patch.object(adapter.time, 'sleep'):
@@ -1465,14 +1839,16 @@ class TestExtractReplyPromptEchoOnly246(unittest.TestCase):
         popen.assert_not_called()
         self.assertEqual(connect.call_args.kwargs.get('timeout'), 2.0)
         self.assertEqual(exchange.call_args.args[1],
-                         {'prompt': 'synthetic request', 'request_key': 'req-holder-2'})
+                         {'prompt': 'synthetic request', 'request_key': 'req-holder-2',
+                          'conversation': 'new'})
 
     def test_send_spawns_detached_holder_when_socket_is_absent(self):
         receipt = {'status': 'sent', 'click_observed': True, 'attempted': True}
         fake_sock = mock.MagicMock()
         with mock.patch.object(adapter, '_holder_connect',
-                               side_effect=[None, None, None, fake_sock]) as connect, \
-             mock.patch.object(adapter, '_holder_exchange', return_value=receipt), \
+                               side_effect=[None, None, None, fake_sock, fake_sock]) as connect, \
+             mock.patch.object(adapter, '_holder_exchange',
+                               side_effect=[{'status': 'ready', 'conversation_modes': ['new', 'continue']}, receipt]), \
              mock.patch.object(adapter.subprocess, 'Popen') as popen, \
              mock.patch.object(adapter.time, 'sleep') as sleep:
             result = adapter.send('synthetic request', self.binary, self.root,
@@ -1487,7 +1863,8 @@ class TestExtractReplyPromptEchoOnly246(unittest.TestCase):
         self.assertTrue(popen.call_args.kwargs.get('start_new_session'))
         # 1 initial probe + 1 connect per start attempt; the sleep loop skips
         # its final iteration, hence 2 sleeps for 3 post-spawn attempts.
-        self.assertEqual(connect.call_count, 4)
+        # 3 sondes + 1 connexion 'capabilities' + 1 connexion d'envoi (#373).
+        self.assertEqual(connect.call_count, 5)
         self.assertEqual(sleep.call_count, 2)
 
     def test_second_same_request_key_is_replayed_without_redispatch(self):
@@ -1943,6 +2320,208 @@ class TestChatGptMode248(TestGuardedSend):
                 sent = self.expressions(transport)
                 self.assertFalse(any('return focusUniqueComposer(' in call
                                      for call in sent))
+
+
+# Issue #280: the review prompt cites the sentinel in its instruction; a
+# clipped or re-rendered echo then escaped every #246 guard and the cited
+# sentinel confirmed the echoed prompt as the reply (cas a2/a3, 27/11/2026).
+PROMPT_280 = ('Revue du commit f959fa0 : vérifie le budget d\'attente et '
+              'réponds par une ligne VERDICT: ACCORD ou VERDICT: REFUS suivie '
+              'de tes motifs, puis termine ta réponse par la ligne\n'
+              + adapter.REPLY_SENTINEL)
+# Rendered echo without its first words (collapsed user message).
+CLIPPED_ECHO_280 = PROMPT_280[len('Revue du commit f959fa0 : '):]
+
+
+class TestCapturePromptEcho280(unittest.TestCase):
+    """Issue #280: an echo of the prompt is never confirmed as the reply."""
+
+    def setUp(self):
+        self.holder = TestGuardedSend()
+        self.holder.setUp()
+        self.addCleanup(self.holder._folder.cleanup)
+
+    def send(self, body, request):
+        transport = self.holder.fake(body=body, quiet_ms=adapter.STREAM_QUIET_MS)
+        with HolderHarness(transport, self.holder.binary, self.holder.root), \
+                mock.patch.object(adapter, 'time', AcceleratedTime()):
+            receipt = adapter.send(PROMPT_280, self.holder.binary,
+                                   self.holder.root, 'dedicated',
+                                   request_key=request)
+        return transport, receipt
+
+    def test_body_text_clipped_echo_after_prior_turn_is_not_confirmed(self):
+        # Body path: the previous reply ends with the sentinel, the current
+        # echo is clipped and carries no «Vous avez dit» label, no reply yet.
+        body = ('ChatGPT a dit :\nRéponse du tour précédent '
+                + adapter.REPLY_SENTINEL + '\n' + CLIPPED_ECHO_280)
+        transport, receipt = self.send(body, 'req-280-body')
+        self.assertEqual(receipt['status'], 'captured_incomplete')
+        self.assertEqual(receipt['reason'], 'capture_is_prompt_echo')
+        self.assertFalse(receipt['response_complete'])
+        transport.insert_text.assert_called_once_with(PROMPT_280)
+
+    def test_assistant_container_echo_is_captured_incomplete(self):
+        # Anchor-independent gate: even a DOM-anchored capture made of the
+        # prompt words fails with the dedicated reason, never re-sent.
+        body = {'text': CLIPPED_ECHO_280, 'assistant_text': CLIPPED_ECHO_280}
+        transport, receipt = self.send(body, 'req-280-assistant')
+        self.assertEqual(receipt['status'], 'captured_incomplete')
+        self.assertEqual(receipt['reason'], 'capture_is_prompt_echo')
+        self.assertFalse(receipt['response_complete'])
+        transport.insert_text.assert_called_once_with(PROMPT_280)
+
+    def test_rendered_reply_is_still_confirmed(self):
+        body = ('Vous avez dit :\n' + PROMPT_280
+                + '\nChatGPT a dit :\nVERDICT: ACCORD\nLe budget est borné '
+                'et le reçu reste explicite en cas de dépassement. '
+                + adapter.REPLY_SENTINEL)
+        _transport, receipt = self.send(body, 'req-280-reply')
+        self.assertEqual(receipt['status'], 'confirmed')
+        self.assertTrue(receipt['response_text'].startswith('VERDICT: ACCORD'))
+
+    def test_is_prompt_echo_thresholds(self):
+        self.assertTrue(adapter.is_prompt_echo(CLIPPED_ECHO_280, PROMPT_280))
+        self.assertTrue(adapter.is_prompt_echo(PROMPT_280, PROMPT_280))
+        # A short verdict repeating proposed words is not judged.
+        self.assertFalse(adapter.is_prompt_echo('VERDICT: ACCORD', PROMPT_280))
+        # A reply quoting part of the prompt but adding its own content.
+        quoting = ('Tu demandes de vérifier le budget d\'attente. VERDICT: '
+                   'REFUS : le délai de 30 s est dépassé sur les longues '
+                   'réponses et le reçu ne signale pas la cause exacte.')
+        self.assertFalse(adapter.is_prompt_echo(quoting, PROMPT_280))
+        self.assertEqual(adapter._usable_reply(CLIPPED_ECHO_280, 'sentinel',
+                                               PROMPT_280),
+                         (False, 'capture_is_prompt_echo'))
+
+
+class TestManagedHolderIdentity305(unittest.TestCase):
+    """Issue #305: holder record, release identity and managed relaunch."""
+
+    RELEASE = 'a' * 64
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.base = Path(folder.name)
+        self.root = self.base / 'profiles'
+        self.binary = self.base / 'ChatGPT'
+        self.binary.write_text('#!/bin/sh\nexit 0\n')
+        self.binary.chmod(0o700)
+
+    def test_identity_is_managed_only_under_release_helpers(self):
+        release = (self.base / 'integration-releases' / self.RELEASE
+                   / 'Contents/Resources/helpers/chatgpt_desktop_pipe.py')
+        managed = adapter.holder_identity(release)
+        self.assertTrue(managed['managed'])
+        self.assertEqual(managed['release_identity'], self.RELEASE)
+        self.assertEqual(managed['python'], sys.executable)
+        for script in (self.base / 'source/reprise/chatgpt_desktop_pipe.py',
+                       self.base / 'integration-releases/short/Contents/Resources/helpers/x.py',
+                       self.base / 'integration-releases' / self.RELEASE / 'other/x.py'):
+            with self.subTest(script=script):
+                observed = adapter.holder_identity(script)
+                self.assertFalse(observed['managed'])
+                self.assertIsNone(observed['release_identity'])
+
+    def test_serve_writes_private_record_and_removes_it_on_stop(self):
+        record_path = adapter._holder_record_path(self.root)
+        with HolderHarness(mock.MagicMock(), self.binary, self.root):
+            record = json.loads(record_path.read_text())
+            self.assertEqual(stat.S_IMODE(record_path.stat().st_mode), 0o600)
+            self.assertEqual(record['pid'], os.getpid())
+            self.assertEqual(record['script'], str(Path(adapter.__file__).resolve()))
+            self.assertEqual(record['python'], sys.executable)
+            self.assertFalse(record['managed'])
+            self.assertIsNone(record['release_identity'])
+            self.assertIsInstance(record['started_at'], float)
+            state, live = adapter.live_holder_record(self.root)
+            self.assertEqual((state, live['pid']), ('live', os.getpid()))
+            self.assertEqual([p.name for p in self.root.iterdir() if p.name.endswith('.tmp')], [])
+        self.assertFalse(record_path.exists())
+        self.assertEqual(adapter.live_holder_record(self.root), ('absent', None))
+
+    def test_record_with_mute_socket_is_stale(self):
+        self.root.mkdir(mode=0o700)
+        adapter._holder_record_path(self.root).write_text(json.dumps({'pid': 1, 'managed': True}))
+        state, record = adapter.live_holder_record(self.root)
+        self.assertEqual(state, 'stale')
+        self.assertEqual(record['pid'], 1)
+
+    def test_foreign_record_is_not_removed(self):
+        self.root.mkdir(mode=0o700)
+        path = adapter._holder_record_path(self.root)
+        path.write_text(json.dumps({'pid': os.getpid() + 1}))
+        adapter._remove_holder_record(self.root)
+        self.assertTrue(path.exists())
+
+    def test_spawn_argv_comes_from_module_file_not_source_cwd(self):
+        with mock.patch.object(adapter.subprocess, 'Popen') as popen:
+            adapter._start_holder_daemon(self.binary, self.root, 'dedicated')
+        argv = popen.call_args.args[0]
+        # #459 : un holder lancé depuis Reprise.app ne doit jamais écrire de .pyc dans le bundle.
+        self.assertEqual(argv[:6], [sys.executable, '-E', '-s', '-B', str(Path(adapter.__file__).resolve()), 'serve'])
+        self.assertIn('-B', argv[1:4])
+        self.assertTrue(Path(argv[4]).is_absolute())
+        self.assertEqual(argv[6:], ['--binary', str(self.binary), '--profile', 'dedicated',
+                                    '--profile-root', str(self.root)])
+        self.assertTrue(popen.call_args.kwargs['start_new_session'])
+
+    def test_managed_start_waits_for_socket_like_send(self):
+        process = mock.Mock(pid=4242)
+        process.poll.return_value = None
+        sock = mock.MagicMock()
+        with mock.patch.object(adapter, '_holder_connect', side_effect=[None, None, sock]), \
+             mock.patch.object(adapter, '_start_holder_daemon', return_value=process) as start, \
+             mock.patch.object(adapter, 'resolve_binary', return_value=self.binary), \
+             mock.patch.object(adapter.time, 'sleep'):
+            result = adapter.start_managed_holder(self.root)
+        start.assert_called_once_with(self.binary, self.root, 'dedicated')
+        self.assertEqual(result['status'], 'started')
+        self.assertEqual(result['pid'], 4242)
+        sock.close.assert_called_once()
+
+    def test_managed_start_refuses_when_holder_answers(self):
+        with HolderHarness(mock.MagicMock(), self.binary, self.root), \
+             mock.patch.object(adapter, '_start_holder_daemon') as start:
+            result = adapter.start_managed_holder(self.root)
+        start.assert_not_called()
+        self.assertEqual(result, {'status': 'refused', 'reason': 'holder_already_running'})
+
+    def test_cli_action_refuses_live_holder_without_spawning(self):
+        cli = Path(adapter.__file__).resolve().parent / 'reprise'
+        self.root.mkdir(mode=0o700)
+        import socket
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.addCleanup(server.close)
+        server.bind(str(adapter._holder_socket_path(self.root)))
+        server.listen(1)
+        result = subprocess.run([sys.executable, str(cli), 'chatgpt-holder-start',
+                                 '--profile-root', str(self.root)],
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(json.loads(result.stdout),
+                         {'reason': 'holder_already_running', 'status': 'refused'})
+
+    def test_serve_refuses_non_socket_path_without_unlinking(self):
+        profile = adapter.profile_path(self.root, 'dedicated')
+        adapter._private_directory(profile.parent)
+        adapter._private_directory(profile)
+        sock_path = adapter._holder_socket_path(profile.parent)
+        adapter.runtime_paths.prepare_socket(sock_path)
+        sock_path.write_text('not-a-socket', encoding='utf-8')
+        self.addCleanup(lambda: sock_path.unlink(missing_ok=True))
+        transport = mock.MagicMock()
+        proc = mock.Mock(pid=91234)
+        proc.poll.return_value = None
+        with mock.patch.object(adapter, 'launch_cdp_process', return_value=(transport, proc)), \
+             mock.patch.object(adapter, 'census', return_value={'status': 'ready', 'ready': True}), \
+             mock.patch.object(adapter, '_close_secondary_pages'), \
+             mock.patch.object(adapter, 'apply_window_title'):
+            result = adapter.serve(binary=self.binary, profile_root=self.root, name='dedicated')
+        self.assertEqual(result, {'status': 'refused', 'reason': 'socket_path_not_socket'})
+        self.assertTrue(sock_path.exists())
+        self.assertEqual(sock_path.read_text(encoding='utf-8'), 'not-a-socket')
 
 
 if __name__ == '__main__':

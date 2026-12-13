@@ -6,9 +6,9 @@ import queue
 import sys
 import threading
 import time
-import uuid
 from pathlib import Path
 
+import identifiers
 import apple_pilot
 import apple_pilot_transport
 import coordinator_recall
@@ -32,9 +32,7 @@ def _unique(pairs):
 
 
 def _uuid(value):
-    if not isinstance(value, str) or str(uuid.UUID(value)) != value:
-        raise ValueError('invalid UUID')
-    return value
+    return identifiers.canonical_uuid(value, 'invalid UUID')
 
 
 class _Backend:

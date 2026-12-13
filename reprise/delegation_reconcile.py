@@ -1,4 +1,5 @@
 """Reconcile a persisted request with the native turn; never submit a new turn."""
+from app_paths import VERSION
 from pathlib import Path
 
 from codex_expert import MAX_RESPONSE_CHARACTERS, STOP_REASONS, stop_turn
@@ -118,7 +119,7 @@ def reconcile(store, root, request_key, *, action='observe', reason=None, progra
             client = (client_factory or Client)(program, values)
             # A completed turn on a long history must be read whole; test doubles ignore it (#243).
             client.RECEIVE_LIMIT = RECEIVE_LIMIT
-            client.call('initialize', {'clientInfo': {'name': 'reprise-reconcile', 'version': '0.1.0'},
+            client.call('initialize', {'clientInfo': {'name': 'reprise-reconcile', 'version': VERSION},
                                        'capabilities': {'experimentalApi': True}})
             client.send({'method': 'initialized'})
         except (OSError, ValueError, TimeoutError, Unavailable):

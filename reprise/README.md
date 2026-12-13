@@ -40,7 +40,7 @@ Les tâches sont créées en pause. `pause ID` suspend une tâche qui n'est pas 
 
 ## Limites actuelles
 
-La commande `codex exec resume` a été vérifiée dans le CLI installé. Aucun appel modèle réel n'a été lancé pour tester cette version. L'heure de reprise est explicite : détection automatique de quota, chaîne de lots validée par outils et connecteur Harness ne sont pas encore implémentés. Pas de basculement payant. Les variables API OpenAI sont retirées du processus ; une configuration Codex personnalisée peut néanmoins sélectionner un autre fournisseur : vérifier votre configuration avant activation. Aucun contournement des approbations ou du sandbox.
+La commande `codex exec resume` a été vérifiée dans le CLI installé. Aucun appel modèle réel n'a été lancé pour tester cette version. Pour une tâche ajoutée par `add`, l'heure de reprise est explicite ; la reprise Codex après quota détecté et le connecteur Harness sont décrits plus bas et dans le [contrat de continuation](../docs/contracts/QUOTA-CONTINUATION-CONTRACT.md). La chaîne de lots validée par outils n'est pas implémentée. Pas de basculement payant. Les variables API OpenAI sont retirées du processus ; une configuration Codex personnalisée peut néanmoins sélectionner un autre fournisseur : vérifier votre configuration avant activation. Aucun contournement des approbations ou du sandbox.
 
 ## Panneau local
 
@@ -50,7 +50,7 @@ La commande `codex exec resume` a été vérifiée dans le CLI installé. Aucun 
 
 `./native-install` compile Reprise.app avec Swift fourni par les outils développeur Apple, puis ouvre une fenêtre native et une icône dans la barre de menus. Aucune permission Accessibilité ou capture d'écran n'est nécessaire. Cliquer sur l'icône affiche les résultats. Le détecteur lit uniquement la base et les événements Codex locaux ; il ne lit pas les credentials et n'analyse pas les messages avec un LLM.
 
-Les sessions non archivées des 30 derniers jours sont examinées (100 maximum). Une fin de tâche exclut la session ; un arrêt explicite est signalé sans reprise ; une étape commencée il y a plus de 15 minutes sans fin est une candidate à vérifier. Un quota enregistré à 100 % permet d'afficher une échéance estimée, pas de prouver la cause d'interruption. Aucun candidat n'est activé automatiquement. Le format interne Codex peut évoluer. La détection Harness et le moteur Rust ne sont pas implémentés.
+Les sessions non archivées des 30 derniers jours sont examinées (100 maximum). Une fin de tâche exclut la session ; un arrêt explicite est signalé sans reprise ; une étape commencée il y a plus de 15 minutes sans fin est une candidate à vérifier. Un quota enregistré à 100 % permet d'afficher une échéance estimée, pas de prouver la cause d'interruption. Aucun candidat n'est activé automatiquement. Le format interne Codex peut évoluer. La détection Harness est décrite ci-dessous ; le moteur Rust n'est pas implémenté.
 
 ### Détection Harness
 
@@ -92,7 +92,7 @@ Le service launchd effectue au premier passage, puis au maximum une fois par jou
 
 ## Chiffrement des données de recherche et d'analyse
 
-L'index est désormais state/search.noindex/index.enc : une base SQLite sérialisée, chiffrée en AES-256-GCM par CryptoKit. Titres, extraits, vecteurs et métadonnées sont chiffrés ensemble. SQLite est utilisé en mémoire, sans base temporaire ni journal en clair. Le cache d'analyse Apple est également chiffré dans state/analysis.enc. Une clé dédiée est créée dans le Trousseau macOS (service local.agent-resume.vault.v1), non synchronisée, disponible lorsque le Trousseau est déverrouillé. La clé n'est jamais retournée au code Python ni incluse dans les exports.
+L'index est désormais state/search.noindex/index.enc : une base SQLite sérialisée, chiffrée en AES-256-GCM par CryptoKit. Titres, extraits, vecteurs et métadonnées sont chiffrés ensemble. SQLite est utilisé en mémoire, sans base temporaire ni journal en clair. Le cache d'analyse Apple est également chiffré dans state/analysis.enc. Une clé dédiée est créée dans le Trousseau macOS (service local.reprise.vault.v1), non synchronisée, disponible lorsque le Trousseau est déverrouillé. La clé n'est jamais retournée au code Python ni incluse dans les exports.
 
 La migration réutilise l'ancien index, écrit le coffre atomiquement puis retire les anciens fichiers de travail. Une erreur de chiffrement conserve l'ancien index ; une erreur de déchiffrement n'entraîne aucune reconstruction en clair ni remplacement silencieux du coffre. Les purges restent opérationnelles. Les formats/caches de test ne constituent pas des sauvegardes.
 
@@ -113,11 +113,11 @@ L'interface native utilise SwiftUI dans une fenêtre AppKit : NavigationSplitVie
 - `runtime.py` centralise l’environnement Codex, le décodage JSONL borné et le nettoyage des processus.
 - `detect.py`, `local_analysis.py`, `private_search.py` et `vault.py` gardent leurs responsabilités distinctes.
 
-Vérification : `python3 -W error::ResourceWarning -m unittest discover -s reprise/tests`. L’installation native compile les deux fichiers de l’interface ; l’export `reprise share` inclut tous les modules nécessaires. Aucune bibliothèque supplémentaire.
+Vérification : `python3 -W error::ResourceWarning -m unittest discover -s reprise/tests`. L’installation native compile les sources `swift/` de l’interface ; l’export `reprise share` inclut tous les modules nécessaires. Aucune bibliothèque supplémentaire.
 
 ### Prérequis du prototype macOS
 
-Reprise cible macOS **26.0+** ; construction avec SDK macOS **26+**, Swift et Python développeur. Le bundle ARM64 peut embarquer son propre CPython (voir [RUNTIME-PACKAGING.md](../docs/runbooks/RUNTIME-PACKAGING.md)). La synthèse locale utilise le framework Swift Foundation Models, sans dépendance au SDK Python Apple FM. Apple Intelligence doit être disponible sur l’appareil pour cette fonction facultative ; son absence conserve les vérifications déterministes. Diagnostic sans génération : `Reprise.app/Contents/MacOS/FoundationExplain --status`. Les versions minimales effectivement produites figurent dans `Contents/Resources/native-manifest.json`.
+macOS 26.0+ sur Apple silicon, SDK macOS 26+ et Python ≥ 3.11 pour le build, archive CPython épinglée pour le runtime embarqué. Apple Intelligence, `container`, GitHub et les harness sont facultatifs et indépendants. Liste complète, vérifications et comportement en cas d'absence : [PREREQUISITES.md](../docs/runbooks/PREREQUISITES.md). Diagnostic sans génération : `Reprise.app/Contents/MacOS/FoundationExplain --status` ; minimums produits dans `Contents/Resources/native-manifest.json`.
 
 ### Préparer les états depuis le bundle
 

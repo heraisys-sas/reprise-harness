@@ -111,6 +111,46 @@ class AdmissionBeforeDispatchTests(Cycle):
         self.assertTrue(result['admission_only'])
         self.assertIsNone(result['response'])
 
+    def test_receipt_carries_versioned_requester_circuit(self):
+        # Issue #277 : le reçu embarque le mode d'emploi du circuit demandeur —
+        # les harnesses prennent des initiatives malheureuses (reçu lu comme
+        # une réponse, re-dispatch de la même clé).
+        observed = {}
+        store = self.store
+
+        class Client:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def call(self, method, params=None):
+                if method == 'quick_entry/submit':
+                    observed['params'] = params
+                    return {'status': 'finished', 'submission_id': 'sub-circuit'}
+                return {}
+
+            def send(self, message):
+                pass
+
+            def close(self):
+                pass
+
+        with patch('claude_desktop_rpc.Client', Client):
+            result = self.review(request_key='cycle-circuit', tasks=store, max_wait=0)
+        self.assertTrue(result['admission_only'])
+        circuit = result['circuit']
+        self.assertIn('version 2', circuit)
+        self.assertIn('ADMISSION', circuit)
+        self.assertIn('wait_result', circuit)
+        self.assertIn('review_started', circuit)
+        self.assertIn('wait_seconds', circuit)
+        self.assertNotIn('timeout_s', circuit)
+        self.assertIn('dispatch_ok=false', circuit)
+        # Cohérence avec la metaai : les deux circuits interdisent le
+        # re-dispatch de la même clé.
+        import metaai_taskstore
+        self.assertIn('nouvelle clé', circuit)
+        self.assertIn('nouvelle clé', metaai_taskstore.CIRCUIT_DEMANDEUR)
+
     def test_prompt_carries_request_key_and_mcp_instruction_without_the_answer(self):
         captured = {}
 
@@ -267,7 +307,7 @@ class BoundedWaitTests(Cycle):
         self.store.admit('pending', 'prompt en attente')
         time = FakeTime()
         facade = ClaudeMCP(self.store, Mock(), max_wait=5, clock=time.clock,
-                           wait=time.wait, enable_await=True)
+                           wait=time.wait)
         before = call(facade, 'get_result', {'request_key': 'pending'})
         result = facade.await_task(self.store, {'request_key': 'absent', 'claim_key': 'w1',
                                                 'wait_seconds': 5})
@@ -281,24 +321,10 @@ class BoundedWaitTests(Cycle):
         self.assertEqual(before['acknowledged'], after['acknowledged'])
         self.assertEqual(after['result_sha256'], before['result_sha256'])
 
-    def test_await_task_is_hidden_and_refused_by_default(self):
-        default = ClaudeMCP(self.store, Mock())
-        self.assertFalse(default.enable_await)
-        names = {item['name'] for item in default.dispatch({'method': 'tools/list'})['tools']}
-        self.assertNotIn('await_task', names)
-        self.store.admit('hidden', 'prompt caché')
-        with self.assertRaises(ValueError):
-            call(default, 'await_task', {'request_key': 'hidden', 'claim_key': 'w1'})
-        row = self.row('hidden')
-        self.assertIsNone(row[2])  # ni réservation ni livraison
-        enabled = ClaudeMCP(self.store, Mock(), enable_await=True)
-        names = {item['name'] for item in enabled.dispatch({'method': 'tools/list'})['tools']}
-        self.assertIn('await_task', names)
-
     def test_late_result_is_collected_after_expiry_without_new_dispatch(self):
         time = FakeTime()
         facade = ClaudeMCP(self.store, Mock(), max_wait=2, clock=time.clock,
-                           wait=time.wait, enable_await=True)
+                           wait=time.wait)
         idle = facade.await_task(self.store, {'request_key': 'late', 'claim_key': 'w1',
                                               'wait_seconds': 2})
         self.assertTrue(json.loads(idle['content'][0]['text'])['idle'])

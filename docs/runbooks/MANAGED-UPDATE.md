@@ -8,18 +8,42 @@ pas signature, notarisation ou confiance dans la provenance du paquet.
 
 ```sh
 python3 -B reprise/managed_update.py inspect
+# Passe 1 : bundle et composants indépendants du socket Quick Apply.
 python3 -B reprise/managed_update.py plan \
   --bundle /chemin/du/build/Reprise.app \
-  --components app,scheduler,harness,claude,codex --profile desktop \
+  --components app,scheduler,claude,codex \
   --codex-entry reprise-harness \
   --activate-scheduler --relaunch-app > /tmp/reprise-update-plan.json
 # Lire le plan. Fermer normalement Reprise avant son remplacement.
 python3 -B reprise/managed_update.py apply --plan /tmp/reprise-update-plan.json
 python3 -B reprise/managed_update.py verify --receipt /chemin/affiché/receipt.json
+# Passe 2, app relancée : socket Quick Apply vivant (connect()), puis pont DSH.
+reprise quick-apply-daemon-status
+python3 -B reprise/managed_update.py plan \
+  --bundle /chemin/du/build/Reprise.app \
+  --components harness --profile desktop > /tmp/reprise-update-harness.json
+python3 -B reprise/managed_update.py apply --plan /tmp/reprise-update-harness.json
+python3 -B reprise/managed_update.py verify --receipt /chemin/affiché/receipt.json
 # Après vérification et observation des nouveaux logs : suppression explicite
-# des seules sauvegardes enregistrées dans ce reçu.
+# des seules sauvegardes enregistrées dans chaque reçu.
 python3 -B reprise/managed_update.py cleanup --receipt /chemin/affiché/receipt.json
 ```
+
+### Ordre : le pont DSH après la relance de l'app (#456)
+
+Le plan du composant `harness` fige les routes du pont au moment du plan :
+`--desktop-socket` n'y figure que si `~/.reprise/run/quick-entry.sock` existe.
+Fermer Reprise arrête `claude-desktopd` et retire ce socket ; il ne revient
+qu'à la relance. Avec `harness` dans la même passe que `app`, un plan fait
+app ouverte devient périmé à l'application (« Plan périmé »), et un plan refait
+app fermée retire la route claude-desktop du pont et de la carte Pilotage, sans
+erreur. D'où deux passes : `harness` est planifié seul, après la relance de
+l'app et un `connect()` réussi sur le socket (`reprise quick-apply-daemon-status`).
+Si le socket ne répond pas, démarrer `claude-desktopd`
+(`reprise quick-apply-daemon-start`) avant ce plan, jamais après (décision opérateur 11/12, #456).
+Contrôle : `reprise delegate-profiles` doit donner `desktop_socket: true` (décision opérateur 11/12, #456).
+Une mise à jour sans `app` (bundle inchangé) peut garder une seule passe,
+pourvu que le socket réponde au moment du plan (décision opérateur 11/12, #456).
 
 Sans `--components`, seul le bundle est installé. `--home`, `--app` et `--state`
 permettent de choisir explicitement une installation ; ils ne déplacent ni
@@ -48,7 +72,10 @@ lot ; les journaux propres aux adaptateurs restent l’autorité de leur reprise
 
 `verify` contrôle la release réellement chargée et exige un tick postérieur au
 début de l’opération lorsqu’un scheduler actif est sélectionné. Si ce tick n’a
-pas encore eu lieu, refaire uniquement `verify` après le passage planifié.
+pas encore eu lieu, refaire uniquement `verify` après le passage planifié, ou
+passer `--wait-tick 65` (entre 0 et 300 s, choix d'agent, à valider) à `verify`
+pour attendre la progression du seul scheduler sans relancer les empreintes ni
+les sondes MCP des autres composants.
 Les ponts sont sondés directement avec initialize/tools/list, sans inférence.
 La vérification Harness signale maintenant `bridge_capabilities.delegation`
 (`configured`, `advertised`, `mode`, outils manquants) et
@@ -64,9 +91,9 @@ Aucun contenu de journal n’est imprimé dans le résultat public.
 ### Redémarrage du daemon Claude après apply
 
 `apply --components scheduler,claude` redémarre le scheduler launchd mais pas le
-daemon `claude-desktopd`, détenteur du socket `~/.claude-desktop/quick-entry.sock` :
+daemon `claude-desktopd`, détenteur du socket `~/.reprise/run/quick-entry.sock` :
 il continue de charger l’ancienne release jusqu’à redémarrage manuel. Preuve de
-chargement : `lsof ~/.claude-desktop/quick-entry.sock` donne le PID du daemon ;
+chargement : `lsof ~/.reprise/run/quick-entry.sock` donne le PID du daemon ;
 `lsof -p <pid> | grep bin/python3` doit citer la nouvelle `integration-releases/<identité>`.
 Relance : SIGTERM de l’ancien PID, puis démarrage avec le runtime de la nouvelle release :
 
@@ -74,14 +101,16 @@ Relance : SIGTERM de l’ancien PID, puis démarrage avec le runtime de la nouve
 python3 -E -s -B <release>/Contents/Resources/helpers/claude_desktop_quick.py --project-root <projet>
 ```
 
-Le socket est recréé au démarrage. Après l’arrêt du daemon, le fichier socket peut
-rester présent sans détenteur et le daemon refuse alors de démarrer
-(« Socket déjà présent ; remplacement interdit sans réconciliation explicite »).
-Un socket dont `connect()` est refusé est orphelin — daemon arrêté ; c’est le
-diagnostic normal, jamais par existence du fichier. Après confirmation qu’aucun
-processus ne tient le socket (`lsof` vide + `connect()` refusé), supprimer le
-fichier socket orphelin est la réparation normale, puis relancer. Ne jamais
-supprimer un socket tenu par un daemon vivant.
+Le daemon ne remplace jamais un fichier socket existant : au démarrage il ne
+bind que si le fichier est absent, sinon il refuse de démarrer
+(« Socket déjà présent ; remplacement interdit sans réconciliation explicite »,
+code `claude_desktop_quick.py`). Le socket n’est donc recréé que
+lorsque le fichier est absent. Un socket dont `connect()` est refusé est
+orphelin — daemon arrêté ; c’est le diagnostic normal, jamais par existence
+du fichier. Preuve d’orphelinat obligatoire avant toute action : `lsof` sans
+détenteur, `connect()` refusé et verrou `<socket>.lock` libre. Dans ce cas,
+supprimer le fichier socket orphelin est la réparation documentée et normale,
+puis relancer. Ne jamais supprimer un socket tenu par un daemon vivant.
 
 ### Contrôle post-déploiement des outils de délégation (#216)
 
@@ -92,17 +121,18 @@ python3 -B reprise/reprise harness-integration-verify --home ~/.dsh --profile de
 # Si update_required=true ou bridge_capabilities.delegation.configured=false :
 python3 -B reprise/reprise harness-integration-plan \
   --home ~/.dsh --profile desktop --project /projet/autorisé \
-  --action install --delegate > /chemin/prive/harness-plan.json
+  --action install > /chemin/prive/harness-plan.json
 # Après examen et consentement explicite :
 python3 -B reprise/reprise harness-integration-apply < /chemin/prive/harness-plan.json
 python3 -B reprise/reprise harness-integration-verify --home ~/.dsh --profile desktop
 ```
 
-Après application, recharger manuellement Harness et confirmer dans le
+Ce plan suit la même règle d'ordre (#456) : socket Quick Apply vivant avant
+`harness-integration-plan`. Après application, recharger manuellement Harness et confirmer dans le
 client `reprise_delegate`, `reprise_followup`, `reprise_reconcile`.
 Le probe des outils ne prouve pas que le profil ouvert les a chargés ;
 seul un aller-retour métier `get_task/submit_result` accepté le prouve.
-Pas d'installation silencieuse ni de repli payant.
+Pas d'installation silencieuse ni de repli payant à l'usage.
 
 Limites explicites : pas de redémarrage de Codex, DSH ou Claude Desktop,
 pas d’arrêt implicite de Reprise, pas d’arrêt d’un daemon à partir d’un simple
@@ -117,9 +147,9 @@ Une réponse perdue laisse l’opération indéterminée ; la conformité actuel
 prouve pas que cette opération a écrit. Les commandes `reprise
 codex-integration-inspect` et `reprise codex-integration-verify-operation --id UUID`
 permettent de retrouver et vérifier l’état courant sans réémettre d’écriture. Le remplacement authentifié de
-l’app Claude (ReClaude, canal dispatch natif QTi depuis #124) demeure séparé (#25/#27). Le reformatage YAML d’un bloc DSH
-peut encore exiger une réconciliation (#76) : cet updater ne contourne pas
-les contrôles de propriété des adaptateurs. Aucun téléchargement, credential
+l’app Claude (ReClaude, canal dispatch natif QTi depuis #124) demeure séparé (#25/#27). Un reformatage YAML sans changement
+sémantique d’un bloc DSH ne bloque plus la mise à jour (#76, fermée) ; cet updater
+ne contourne pas les contrôles de propriété des adaptateurs. Aucun téléchargement, credential
 transféré, nouvelle permission de modèle ou appel payant n’est ajouté.
 
 Les sauvegardes personnalisées après création, chemins symboliques et chemins

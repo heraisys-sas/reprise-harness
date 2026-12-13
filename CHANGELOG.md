@@ -1,6 +1,253 @@
+## 0.2.0 — Projets et Pilotage, délégation opérateur, compaction v2, Antigravity, bouton d'arrêt Reprise
+
+*87 PR fusionnées dans dev depuis la 0.1.30 (détails dans l'historique Git) ; faits saillants :*
+
+### Projets et Pilotage (#411)
+- Modèle déclaratif des projets : personas, gabarits, affectations, propositions sha256 (#425) ; caractéristiques des routes d'un persona et routage automatique (#437).
+- Kanban des issues : lecture seule (#426), labels `etape:`/`phase:` et déplacement audité (#439), application d'un déplacement avec Touch ID lié au sha256 (#445).
+- Interface SwiftUI Hypervision / Routage / Pilotage (#440) ; carte Pilotage L6 — règles, itinéraire, confirmation unique (#443) ; rubrique « Pilotage » en vrai chat (#490).
+- Retrait du « Pilote Apple (expérimental) » : « Préciser ma demande » et « Déjà traité ? » repris dans le chat Pilotage (#520).
+
+### Délégation — voie opérateur
+- `reprise delegate` avec identité operator/cli (#444), questions limitées à 24 000 caractères (#434) ; `reprise delegate-followup` poursuit un fil (#479) ; `reprise delegate-backends` liste routes et facturation (#484).
+
+### Compaction et checkpoint
+- Pré-filtre v2 densité/hybride, provenance stricte, BM25+MMR (#412) ; faits déterministes tool, repli anti-éviction, budget adaptatif (#413) ; `density_quartiles` opt-in et fallback instant (#453).
+- Faits d'assistant au checkpoint : AFM local par tour (#392), classement local des tours (#387). Supervision des services locaux : checkpoint-completions et relais PCC (#344).
+
+### Intégrations
+- **Antigravity** : intégration complète, lots 0 à 5 (#341) ; détection quota 429 individual et 5 h tierce avec échéance (#481).
+- **Codex** : purge du mode partagé, alerte Santé quand codexd ne répond pas (#398) ; catalogue de modèles explicite (#505).
+- **ChatGPT** : conversation neuve par défaut, continuation explicite (#492) ; attente d'un compositeur stable avant refus `selectors_stale` (#500).
+- **Claude** : pont MCP `--dsh-program`/`--autoclaw-program` (#377) ; profil reprise-dsh initialisé par Reprise (#383).
+- **DSH/Harness** : `managed_update` reconnaît l'entrée `reprise-harness` pointant vers `claude_mcp.py` (#513).
+
+### UI et supervision
+- Bouton « Arrêter Reprise et ses démons en arrière-plan » : arrêt authentifié Quick Apply + scheduler + app, codexd préservé, confirmation et gardes (#507).
+- Applications clonées regroupées, cartes inutiles retirées, jauges relues (#497).
+- Détection quota AutoClaw : scan des refus 402 crédit et 403 pay-view dans les journaux de session openclaw (#486).
+
+### Build, CI et déploiement
+- Cache runtime CoW, cache natif, 4 swiftc parallèles (#369) ; cache d'opération `managed_update`, CoW APFS, `verify --wait-tick` (#366).
+- CI : test-build sur image xcode-27 (SDK macOS 27) et tests hermétiques (#510) ; shards équilibrés par durée mesurée (#424, #488).
+
+### Limites connues à la sortie de cette release
+- Le job CI `test-build` exige l'image xcode-27 ; le chemin `/Applications/Xcode_27.2.app` est codé en dur dans le workflow (#509 point 3).
+- `managed_update --components codex` : l'entrée `reprise-harness` vers `claude_mcp.py` est reconnue depuis #513/#514 ; toute autre entrée hors liste blanche reste refusée (« Helper MCP étranger »).
+- Holder ChatGPT démarré hors bande : mise à jour du connecteur à faire via la GUI Intégrations (connector_update_required).
+
 # CHANGELOG — Reprise
 
 Historique des versions, consolidé depuis les notes de release et les notes produit datées (détails complets dans l'historique Git, commits et balises).
+
+## 0.1.30 — faits d'assistant au checkpoint (#335, lot 4), pseudo-modèle de compaction « reprise-checkpoint » (lot 3), relais Terminal PCC (#334)
+
+- **Extraction classée** `reprise/handoff_assistant_facts.py` : les faits côté assistant (verdicts de tests, blocages, effets incertains, décisions et interdits énoncés) entrent au bloc `<assistant-facts>` du checkpoint — le banc #328 passe de 0/15 à 93 % de rappel avec PCC (49 % en AFM local) sur ce bloc.
+- **L'AFM/PCC classe, jamais ne reformule** : chaque fait est une citation exacte d'une phrase du texte source, vérifiée mécaniquement ; un énoncé non verbatim est écarté et compté (`dropped`), jamais stocké. Secrets masqués avant tout retour.
+- **Modèles** : AFM local par défaut (`fm respond`, modèle `system`) ; PCC par le relais Terminal #334 (`pcc.respond`) ; `auto` = PCC si le relais répond, sinon AFM — le relais vivant est le signal de consentement de l'opérateur (#324). Aucun repli implicite. Schéma `reprise/assistant-facts.schema.json` (repris du banc #328), un appel par morceau de 6 600 caractères, en série, plafond 40 faits par checkpoint.
+- **Bibliothèque** : `handoff_checkpoint.build_detailed/build` acceptent `assistant_facts=...` (dicts `{seq, kind, text}` ou lignes) — masqués, dédupliqués, plafonnés, jamais raccourcis par le budget ; format v1/v2 inchangé, `merge` reste idempotent.
+- **Compaction** : le pseudo-modèle `reprise-checkpoint` expose `--assistant-facts {none|system|pcc|auto}` — défaut `none` (zéro inférence, lot 3 inchangé) ; un échec d'extraction (cause nommée, logée en stderr) ne compromet pas la compaction. L'outil MCP `reprise_handoff_checkpoint` reste sans inférence.
+- **Tests** 18 cas synthétiques nouveaux (`test_handoff_assistant_facts.py`) + 4 cas serveur : garde verbatim, masquage, choix `auto`, échec nommé, idempotence sur 3 fusions ; manifestes d'export complétés.
+
+### Pseudo-modèle de compaction « reprise-checkpoint » (#335, lot 3)
+
+- **Serveur local** `reprise/checkpoint_completions.py` : endpoint OpenAI Chat Completions émulé pour `@deepseek-ai/dsh-compaction-basic` ; le pseudo-modèle `reprise-checkpoint` ne fait aucune inférence — il convertit les messages wire en événements neutres et rend le checkpoint déterministe de `handoff_checkpoint`, balisé `<reprise-checkpoint>`. SSE (`finish_reason` sur le chunk final, chunk usage, `data: [DONE]`) et réponse JSON classique ; `GET /v1/models`.
+- **Fail-closed** : écoute loopback seulement (127.0.0.1/::1) ou socket Unix privé sous `~/.reprise/run/` (0700/0600) ; jeton local exigé (`Authorization: Bearer`, comparaison à temps constant ; généré et imprimé au démarrage si absent) ; refus de tout autre modèle (404 `model_not_found`) ; zéro réseau sortant, stdlib seulement.
+- **Autorité** : tout message `user` du fil est une consigne du demandeur (`origin: harness:dsh`, rang 2, plafond 4000 caractères, sans autorité d'interdit ni de décision) — jamais un tour opérateur (rang 1), réservé au lecteur du journal natif (lot 2) et aux arbitrages Reprise (anti « Compaction Laundering »). `system`/`developer` ignorés ; l'instruction de compaction est un déclencheur, pas un tour ; le checkpoint réinjecté est fusionné et les nouveaux tours numérotés après son dernier seq (idempotent sur 3 compactions).
+- **CLI** `reprise checkpoint-completions-serve [--port|--socket|--token|--token-file|--max-chars]` ; ligne de profil DSH dans `docs/integrations/harness/REPRISE-CHECKPOINT-COMPACTION.md` ; section « Point d'accès compaction » au contrat HANDOFF-CHECKPOINT.
+- **Tests** 19 cas synthétiques (`reprise/tests/test_checkpoint_completions.py`) : wire req/resp + SSE, 3 compactions idempotentes, identifiants verbatim, secrets masqués, refus modèle inconnu / jeton absent / écoute hors loopback / socket hors dossier d'exécution.
+
+### Relais Terminal : PCC et actions shell déclarées (#334)
+
+- **Relais `reprise/relay/terminal-relay.zsh`**, sans dépendance : zsh (`zsh/net/socket`) et l'awk du système. Il sert `~/.reprise/run/terminal-relay.sock` (0600, dossier 0700 de #323) depuis Terminal.app, seul contexte où `fm` accepte PCC.
+  - **Liste fermée** : `pcc.respond`, `fm.quota`, `script.run` (noms du manifeste du dépôt).
+  - **Exécution** : une requête à la fois ; délai par action (TERM puis KILL).
+  - **Reçus** : sans contenu.
+  - **Refus PCC** : remonté tel quel au client.
+  - **Remplacement d'un socket** seulement sur preuve d'orphelinat (verrou libre et `connect()` refusé).
+- **Protocole** : une ligne JSON par requête et par réponse, en sous-ensemble strict (objet plat de chaînes) analysé par une seule expression régulière awk. Les données passent par des fichiers 0600 et stdin. Exception imposée par `fm` : les instructions passent par argv, en un seul mot `--instructions=…`.
+- **Client `reprise/terminal_relay.py`** : `health()` (`running`, `busy`, `stopped`, `absent`), `call()` avec erreurs typées et `respond()`, seule voie `fm` : modèle local par défaut, PCC par le relais quand il répond. CLI `reprise terminal-relay {status|call|start}`. `start` ouvre un fichier `.command` (`open -a Terminal`) ; rien n'est installé à l'ouverture de session.
+- **Branchement** : l'extraction PCC de `experiments/metta-memory/extract.py` (#328) passe par `respond()`.
+- **Sondes du lot 1**, à exécuter par l'opérateur : `zsh reprise/relay/probe-pcc-contexts.zsh`.
+- **Tests** : `reprise/tests/test_terminal_relay.py`, vrai relais zsh et faux `fm`. Runbook : [TERMINAL-RELAY](docs/runbooks/TERMINAL-RELAY.md).
+
+## 0.1.29 — checkpoints de passage, audit de provenance, PCC autorisé, reprise_verify, routeur et politique en mode ombre
+
+**Limites connues à la sortie de cette release** :
+- La sandbox de `reprise_verify` (isolation sandbox-exec) n'a été vérifiée qu'en local, pas sur les runners de la CI.
+- Pendant les tests, un test de metaaid lit encore le vrai `metaai.json` au lieu d'une copie de test ; il n'y écrit pas (dernière modification le 24/11), mais le défaut reste à corriger.
+- La provenance de la délégation DSH reste à confirmer en conditions réelles.
+- Une erreur de test intermittente a été observée une fois, non identifiée.
+
+## « À trancher » V1.1 et « Résoudre » dans Santé (#336)
+
+- **Registre des décisions de l'opérateur** : `docs/decisions/OPERATOR-DECISIONS.md`. Un seul fichier : un tableau lisible et un bloc JSON délimité lu par `doc_provenance` (pas d'écart entre deux copies ; l'audit ignore ce fichier). 11 décisions (#310, #320, #324, #328, #336, AGENTS.md). Champs : `id`, `subject`, `quote`, `recorded_text`, `date`, `issue`, `url`, `keywords`, `detection`.
+  - `quote` : texte exact de l'opérateur entre « », sinon « citation à confirmer ». Citations exactes trouvées : D01 (routes payantes nommées), D03 (« je n'ai pas édicté cette règle », #335), D06 (PCC, deux citations). Les autres décisions gardent le passage consigné, copié tel quel.
+  - « ASI1 gratuit sur CUDOS » : absent des issues lues ; seul CHANGELOG.md le rapporte (« déclaration opérateur 25/11 »). Citation à confirmer.
+- **Contradictions « Vous ≠ dépôt »** (`doc_provenance.contradicts`). Heuristique déterministe, par proposition (phrase, cellule, incise) : sujet (ET de OU), motif contraire, neutralisants, puis polarité (`permits` + opposition, `forbids` + permission sans opposition, `classifies` : motifs contraires seuls). Seuls les énoncés non sourcés des instructions et de la politique sont comparés. Limites documentées dans le registre : pas de négation portée par la phrase voisine, double négation lue comme opposition.
+  - Gestes : « Garder ma décision » (diff qui annote la ligne, la rend sourcée et garde son id ; jamais appliqué) · « Garder le dépôt » (écart noté dans le registre d'arbitrages) · « Plus tard » (7 jours).
+  - Dépôt réel (base 435ba9b) : 5 candidats, dont `ROUTEUR-DELEGATION-CONTRACT.md:25` (« jamais de repli payant », D02), `HARNESS-SUPERVISION-ARCHITECTURE.md:155` (« Aucun repli automatique vers un autre abonnement », D02) et le rapport historique `experiments/neurosymbolic/REPORT.md:28` (« auto_route=False (ironclaw, dsh, autoclaw) », D03).
+- **Thèmes** : les énoncés de politique sans source ni contradiction sont classés par expression régulière, par ordre de priorité : pistes à valider, secrets et confidentialité, Git, reçus, quotas et facturation, sandbox et exécution, installation, autres. Dépôt réel : 211 énoncés en 6 thèmes.
+  - « Je confirme ces principes » enregistre un arbitrage par thème (`theme:<clé>`, ids confirmés, état privé 0600) et produit UN diff qui source toutes ses lignes. Un nouvel énoncé rouvre le thème avec ce seul énoncé.
+  - CLI : `reprise doc-provenance-decide --theme KEY --decision confirm_theme` ; `--decision keep_decision|keep_repo` pour une contradiction.
+- **Compteur « À trancher »** (en-tête et badge) : instructions + contradictions + 1 par thème non confirmé. Dépôt réel : 32 + 5 + 6 = 43. La ligne « N règles de politique sans source » disparaît.
+- **Santé, `reprise_health.check()`** : liste `issues: [{id, kind, label, detail, resolution}]`, en plus de `actions_for_human` (inchangé).
+  - `daemon_stopped` : Quick Apply → `{verb: start, command: [quick-apply-daemon-start]}` après confirmation ; codex-server → `{verb: open}`, sans commande (codexd est externe et jamais démarré par Reprise).
+  - `signature_stale` → `{verb: delegate_fix}` avec une tâche : titre, preuves (marqueur, version de Claude Desktop, 5 lignes de journal masquées par `secret_patterns.redact`, 200 caractères au plus) et critères.
+  - Signature non vérifiée : plus un élément ; `pending_activity` l'affiche en statut discret, sans compteur.
+  - `anomaly` (Claude, Codex, ajoutées par `summarize()`) → `{verb: open, page, tab}`, sans doublon d'un socket arrêté ou d'une signature à adapter.
+- **UI Santé** : un bouton « Résoudre » (démarrage confirmé puis nouveau contrôle, deux fois de plus à une seconde d'écart si le socket tarde ; « Échec du démarrage. » et « Détails » sinon) ou « Ouvrir ». Feuille de tâche : « Créer la tâche » écrit `health-tasks/<date>-<id>.md` (0600) dans l'état Reprise via `reprise health-task --id ID` ; « Copier la tâche ». L'app ne crée pas d'issue GitHub et ne délègue rien. Le bandeau, la carte, le badge et « Vérifier tout » ne comptent plus les signatures non vérifiées.
+
+## Interface : « À trancher », rédaction et Pilote Apple expérimental (#336)
+
+- **Audit de provenance des `.md`** (`reprise/doc_provenance.py`, stdlib). Il lit les `.md` suivis par Git, hors `archive/`, `experiments/*/results`, CHANGELOG et fixtures, et ignore le code (blocs et en ligne).
+  - Énoncés normatifs : doit, jamais, interdit, toujours, obligatoire ; MUST, NEVER, SHALL, ALWAYS, REQUIRED en capitales.
+  - Classes : « sourcé » (décision de l'opérateur datée, citation attribuée, lien vers un commentaire de décision, marqueur de convention), « choix d'agent » (`(choix d'agent, à valider)`), « non sourcé ».
+  - Champs : `fichier`, `ligne`, `texte` (240 caractères au plus), `classe`, `date_commit`, `id`. La date vient d'un seul `git blame --porcelain` par fichier (environ 1,5 s pour le dépôt ; `git log -L` par ligne est trop lent) ; une ligne non committée n'a pas de date. L'`id` hache le fichier, le texte normalisé sans marqueur de provenance et le rang d'occurrence : il survit au déplacement des lignes et à l'application du correctif.
+- **File « À trancher » recadrée** (`--scope queue`, défaut et UI) : AGENTS.md, `AGENTS*.md` et `*.template.md` entiers ; ailleurs, seuls les énoncés de politique (facturation, payant, repli, auto, routage, quota, confidentialité ou privé, PCC, Siri, distant, merge, main, push, commit, sandbox, secret). Les invariants techniques restent dans l'audit (`--scope all`, champ `perimetre`). File : 248 éléments (691 en `all`). L'en-tête « N à trancher » et le badge ne comptent que le périmètre `instructions` (32, affichés en entier) ; les 216 énoncés `politique` tiennent sur une ligne repliée « N règles de politique sans source · Parcourir », sans compteur ni badge. Au-delà de 40, l'UI montre les 10 plus anciens et un lien « N autres » ; le badge affiche au plus « 10+ ».
+- **CLI** `reprise doc-provenance [--json] [--scope queue|all] [--path P]`, ou `python3 reprise/doc_provenance.py --json [--scope queue|all] [P]` et `reprise doc-provenance-decide --id ID --decision mine|not_mine|later [--note N]`. Sans `--path` : le dépôt du code Reprise, sinon les dépôts sources des projets enregistrés.
+- **Arbitrages de l'opérateur** (rang 1, #335) dans `doc-provenance-decisions.json` de l'état Reprise (0600, écriture atomique). `mine` et `not_mine` sortent l'élément de la file ; `later` le masque 7 jours.
+  - Correctif proposé en diff unifié, jamais appliqué : « (décision opérateur JJ/MM/AAAA) » pour `mine`, « (choix d'agent, rejeté par l'opérateur JJ/MM) » pour `not_mine`. La marque remplace un « à valider » existant et se place avant la dernière barre d'une ligne de tableau. Retirer la phrase pourrait casser une liste ou un tableau : la marque reste une édition locale et réversible.
+- **Chiffres sur le dépôt** (base 1c37a2a) : 714 énoncés, 23 sourcés, 691 non sourcés, 0 choix d'agent. Après ce lot : 715 énoncés, dont 24 sourcés (la convention d'AGENTS.md porte sa source).
+- **AGENTS.md** : section « Source des règles » (convention de marquage).
+- **Vue d'ensemble** : tableau « À trancher » en tête (type « Sans source » ; « Vous ≠ dépôt » et « Règle ≠ règle » sont prévus pour le lot 6 de #335). Une ligne par élément : sujet, type, ancienneté ; détail avec passage, `fichier:ligne` et date ; « C'est ma règle » · « Ce n'est pas ma règle » · « Plus tard » ; feuille « Correction proposée » avec « Copier le diff ». Même nombre en badge de la barre latérale. « Créer la branche » est reporté : c'est un effet de bord dans un dépôt partagé.
+- **Confirmation unique** : les paires interrupteur « J'ai vérifié… » + bouton (Codex, ReMetaAI, connecteur Claude, profil Harness, association d'un chat Claude Desktop, copies du Pilote Apple, création des dossiers d'état) deviennent un bouton qui ouvre une confirmation montrant le plan. Les gardes des fonctions `apply*` sont inchangées.
+- **Réécritures** de la revue de #336 (légende des couleurs, Quick Apply lié au dernier test du socket, observation, clones, outils Harness, boutons sans parenthèses).
+- **Pilote Apple** masqué tant que l'interrupteur « Expérimental » est coupé (défaut, `ExperimentalApplePilot`) ; le code reste.
+
+## Secrets de format inconnu, étage 2 par entropie (#335)
+
+- **`secret_patterns.find_probable`**, à la suite des motifs connus. Il mesure sur les jetons de 20 caractères ou plus l'entropie de Shannon, les classes de caractères, les changements de classe et la longueur des mots en camelCase. Le seuil est abaissé près d'un mot-clé (`key`, `token`, `password`, `clé`, `mot de passe`…, y compris en `clé=valeur` et `"clé": "valeur"`). Les seuils sont calibrés par mesure et détaillés dans le contrat HANDOFF-CHECKPOINT.
+- **Identifiants gardés intacts** : chemins, hexadécimal de 7 à 64 caractères (SHAs, sha256), UUID, empreintes (`sha512-`, `SHA256:`, `base64,`), données de plus de 200 caractères, URL encodées, valeurs de `request_key`, `thread_id` et autres clés Reprise, identifiants composés (`host-req-…`, noms de modèles, `anticonstitutionnellement-2026`).
+- **Usage par module.**
+  - `handoff_checkpoint` et `reprise_verify` masquent avec le marqueur distinct `[secret-probable]`. Aucune valeur masquée, quel que soit le marqueur, n'entre au registre. Au remasquage d'un checkpoint relu, un `request_key` ou un `thread_id` d'apparence aléatoire est réévalué sous sa forme `clé=valeur` : il reste au registre et `merge(x, []) == x` tient.
+  - `reprise_issue_save` ajoute seulement `warnings: [{path, line, kind}]` au résultat, sans bloquer l'enregistrement. Le blocage de l'étage 1 est inchangé.
+- **Faux positifs.**
+  - Dépôt : 2 lignes sur 171 486 (un secret de test, une constante sentinelle).
+  - Tests : 1 ligne sur 65 696.
+  - Corpus hors dépôt : 67 lignes sur 161 896.
+- **Rappel.** Base62 aléatoire : 92 à 98 % sans contexte, au moins 99,7 % avec un mot-clé. Base36 avec un mot-clé : environ 75 %. Les limites (hexadécimal, `/`, moins de 20 caractères) sont dans le contrat.
+
+## Outil MCP `reprise_handoff_checkpoint` et lecteur DSH, lot 2 (#335)
+
+- **Outil MCP `reprise_handoff_checkpoint`** sur le pont expert, à côté de `reprise_verify`. Il ne prend aucun slot d'inférence et ne fait aucun appel réseau ni modèle.
+  - `harness` vaut `dsh` à ce lot ; les autres valeurs sont refusées avec `unsupported_harness`.
+  - La session est choisie par `session_id`, sinon c'est la plus récente du projet, ou bien celle d'avant `before_session_id` pour un relais.
+  - `max_chars` vaut 40 000 par défaut (80/84 au banc du lot 1).
+  - `attachment=<sha256>` relit une pièce jointe, avec pagination.
+- **Portée.** L'outil ne lit que les sessions du projet du pont : `cwd` ou racine Git identique, après realpath. Sinon il refuse avec `out_of_scope`.
+- **Lecteur `reprise/handoff_readers.py`.** Interface `read_events(harness, session_ref)`, prévue pour le lot 5.
+  - Lecture seule de `~/.dsh/sessions` ; le zstd multi-trames est décodé par `dsh-session-read.cjs` avec le node embarqué de DSH.
+  - Couche dialogue : seuls les tours `source.kind=user` comptent comme tours opérateur. Les reçus `mcp__reprise_*` sont gardés, les autres sorties d'outils exclues.
+  - Un checkpoint réinjecté est fusionné. Le résumé natif est gardé comme référence bornée, jamais réinjecté.
+  - Une session créée par Reprise (`dsh_expert_routes` ou reçu de délégation) voit son premier tour marqué `origin=harness:reprise`, `via=request_key:<clé>`.
+- **Stockage des pièces jointes** dans l'état privé du pont : `handoff-attachments/<projet>/<sha256>`, dossiers 0700, fichiers 0600, 30 jours, plafond de 64 Mio, purge à chaque appel.
+- **Exposition.** Sélection gérée DSH (`HANDOFF`), `--tools` de Codex et `OUTBOUND` de Claude Desktop. Une installation antérieure signale `update_required` et `missing_handoff_tools`.
+- **Résultats élagués.** Ceux de `compaction/prune` ne sont pas comptés une seconde fois.
+- **Motifs de secrets factorisés** dans `reprise/secret_patterns.py`, importé par `handoff_checkpoint`, `reprise_issue_save` et `reprise_verify`. Il n'y a plus de borne de mot à gauche, donc un secret collé (`xxxsk-ant-…`, `abcrgh_…`, `tokenBearer …`) est masqué et détecté. Sur le dépôt, une seule ligne nouvellement masquée : un secret de test.
+- **Contrôle sur 2 sessions DSH réelles** (chiffres seulement) : 22 032 et 35 561 caractères, sans troncature à 40 000. Un journal de 55 Mo est refusé (`session_too_large`).
+
+## Checkpoint de compaction et de passage, lot 1b (#335)
+
+- **Format v2**, émis seulement quand le contenu l'exige : un checkpoint sans contenu nouveau reste v1, octet pour octet, et un checkpoint v1 reste lisible.
+- **Provenance par tour** (`origin` : `operator`, `reprise`, `harness:<nom>`). Seuls les tours de l'opérateur ont autorité d'interdit ou de décision. Les prompts venus d'un harness vont dans `<requester-turns>` (« consigne du demandeur »). `detect_delegation` reconnaît les délégations Reprise par les formats réellement émis (en-tête AutoClaw, instruction de tâche MCP) ou par un `request_key` connu ; dsh et codex n'émettent pas d'en-tête.
+- **Texte collé** (`<pasted_content>`, longs blocs clôturés, heuristique de longueur) séparé du texte rédigé. Ses instructions ne sont jamais promues. Au-delà de `paste_max_chars` (4 000), il est remplacé par une référence `sha256`, un squelette structurel et ses identifiants ; `build_detailed` rend le texte intégral à part.
+- **Fichiers et images** : `<attachment kind=file|image>` avec empreinte et marque `ephemeral=1` ; emplacement pour une description d'image non verbatim.
+- Le budget ne retire jamais les références d'attachement ni les squelettes. Banc #328 inchangé : 82/84, 824/824.
+
+## Checkpoint de compaction et de passage, lot 1 (#335)
+
+- **Bibliothèque `reprise/handoff_checkpoint.py`** : stdlib seulement, déterministe, sans réseau ni modèle.
+  - `build`, `parse` et `merge` produisent un bloc balisé `<reprise-checkpoint v=1>` qui contient : les tours de l'opérateur verbatim, en entrées à longueur préfixée ; le registre des identifiants par regex (SHAs, `request_key`, verdicts, issues, branches, chemins) ; les reçus `mcp__reprise_*` bornés ; `<assistant-facts>`, vide jusqu'au lot 4 ; `<open-items>`, dérivé des statuts non terminaux.
+  - Les secrets sont masqués avant tout traitement. Les motifs sont en parité testée avec `reprise_issue_save` et `reprise_verify`.
+- **Fusion.** Elle est idempotente (`merge(x, []) == x`), sans doublon, avec un ordre stable par `seq`. Un checkpoint réinjecté par DSH en tête de plage est reconnu et fusionné, jamais imbriqué.
+- **Budget `max_chars`.** Sont réduits, dans l'ordre : les plus anciens tours non protégés, puis le texte des reçus, puis ces tours eux-mêmes. Interdits, décisions, corrections et identifiants ne sont jamais réduits. `<truncated>` compte ce qui a été retiré ; `over_budget=1` signale que le contenu protégé dépasse seul le budget.
+- **Banc #328 rejoué hors dépôt.**
+  - `build` : 82/84 en rappel, 824/824 identifiants protégés, 0 inversion.
+  - 3 compactions successives : même score, sortie identique à `build` en une fois.
+- Contrat : [HANDOFF-CHECKPOINT-CONTRACT](docs/contracts/HANDOFF-CHECKPOINT-CONTRACT.md).
+
+## Private Cloud Compute autorisé (#324, décision du 01/12)
+
+- **PCC considéré comme sûr. Préférence d'autonomie : le modèle local reste le défaut, PCC sert quand la tâche le justifie.**
+- **PCC autorisé sans intervention humaine**, y compris pour la mémoire privée et les transcriptions. Cette décision de l'opérateur annule la restriction du 30/11. Aucun autre traitement distant n'est admis pour la mémoire privée.
+- **Limite technique inchangée** : `fm` refuse PCC hors du contexte Terminal. L'usage depuis un démon ou depuis l'application reste à démontrer (voir PREREQUISITES).
+
+## `reprise_verify` : vérification par Reprise à la place des harness (#327)
+
+- **Limites connues de `reprise_verify` (#327)** :
+
+  - La sandbox de reprise_verify (isolation sandbox-exec) n'a été vérifiée qu'en local, pas sur les runners de la CI.
+  - Pendant les tests, un test de metaaid lit encore le vrai metaai.json au lieu d'une copie de test ; il n'y écrit pas (dernière modification le 24/11), mais le défaut reste à corriger.
+
+- **Outil MCP `reprise_verify`** (façade Reprise, à côté de `reprise_delegate`) : exécute la commande de test **déclarée du projet** (registre, colonne `verify_command`, CLI `reprise project-verify-set`), jamais une commande du modèle ; niveaux `targeted` (sélection par fichiers modifiés, escalade documentée vers `full`) et `full`. Job durable, lanceur détaché, verdict lu par `wait_result` (clés `verify-…`), délai par niveau (600/1800 s) et groupe tué.
+- **Isolation sandbox-exec obligatoire** : réseau externe refusé, écriture limitée au worktree et à un TMPDIR dédié, lectures sensibles (`~/.dsh`, `~/.claude*`, `~/.codex`, trousseau, état Reprise, autres workspaces) refusées ; indisponible → `error`/`isolation_unavailable`, jamais d'exécution non isolée.
+- **Cache** par (projet, `tree_hash` réel de l'état testé, niveau, commande résolue, interpréteur) ; verdict compact borné ; flaky (une relance) ; imputation des seules régressions par rapport à la base ; observations `verify_observations` (harness appelant, `notify`) pour #325 ; rétention 90 j / journaux 7 j, 5 par worktree, masqués.
+- **`require_verify`** : `reprise_issue_finish done` contrôle par défaut le verdict full (`--no-finish-verify` opérateur). Sans commande déclarée, `finish` passe (`verify: not_configured`). Sans verdict, il lance lui-même la vérification et refuse avec `verify_pending` et une clé à suivre par `wait_result`. Sur un verdict `failed` ou `flaky` de l'arbre, il refuse avec `verify_failed`, sans relance. `reprise_issue_save` exige le verdict en option (`require_verify`, `--save-require-verify`).
+- Voie opérateur `reprise verify --project-root … [--worktree …] [--level full]` (même service).
+- **Exposition** : sélection gérée DSH, complément `--tools` Codex, `OUTBOUND` Claude Desktop. Les installations existantes dérivent (`update_required`, `missing_verify_tools`) jusqu'au plan/apply. L'entrée gh DSH et Claude Desktop reçoit `--verify-state`, égal à l'état du pont.
+- Contrat : [VERIFY-CONTRACT](docs/contracts/VERIFY-CONTRACT.md).
+
+## Lot routeur : facturation par route, dsh et autoclaw en choix automatique (#310)
+
+- **Décision opérateur du 30/11 appliquée au routeur réel** : choix et repli automatiques pour `free` et `included` (plan à coût fixe), jamais `paid` (à l'usage) ni `unknown` ; route nommée par un harness admise quelle que soit sa classe, classe dans le reçu. `NEVER_AUTO_BACKENDS = ('ironclaw',)`.
+- **Source unique de facturation par route** : `backend_registry.ROUTE_BILLING` (dsh · `morph/*` et `xiaomi-token-plan-ams/*` = `included`, dsh · `deepseek-official/*` = `paid`, autoclaw · `account:zai-individual-coding-plan/*` = `included`, le reste `unknown`). Consultée par `routing_events.admissible`/`vetos` (paramètre `route`, `billing_class`), `expert_router`, `external_rankings.route_choice`, les reçus `dsh_expert`/`autoclaw_expert` et `policy_facts`. Aucune ligne `route_admissibility` pour dsh/autoclaw ; pas de veto `quota-perime` sur une route déclarée.
+- **Routes automatiques** (`AUTO_ROUTES`) : dsh → `morph/morph-dsv41flash-1017` (sans effort, #81), autoclaw → `account:zai-individual-coding-plan/GLM-5.3` (contrôlée dans le builtin installé). `auto_route=True` pour dsh et autoclaw ; sans route automatique `free`/`included`, pas d'élection. `attempt_substitution` injecte la route automatique du backend élu, retire les routes nommées de la cible défaillante et porte `requested_route_detail`/`served_route_detail` (journal `routing_substituted` compris) ; une route nommée défaillante n'est jamais remplacée par une autre route du même backend.
+- **Arbitrages coordinateur (30/11)** : dsh · `asi-cloud/asi1` et `asi-cloud/asi1-mini` = `free` (ASI1 gratuit sur CUDOS, modèles exacts ; les autres modèles asi-cloud restent `unknown`). `route_choice` (chemin automatique sans classe de tâche) sert une route free/included **sans prix corroboré** quand aucun candidat n'a de prix (premier dans l'ordre du manifeste ; un candidat au prix corroboré reste préféré) ; la raison `no_external_price` disparaît de `eligible_backends`. Capacité comparable seulement : champ registre `light` (`foundation-models`), jamais servi sans prix (raison `light_without_price`, pas de dégradation silencieuse) ; `default_chain` inchangée. Reçu de substitution : `substitution_reason: refusal:<cause>`, `served_billing`, `price_basis: none|corroborated`. Ajout de dsh/autoclaw à `default_chain` documenté (FIRST-DEPLOYMENT §3).
+- **Moteur de politique (#325)** : `routed_backend`, `r_route` et `route_billing` émis depuis la même source ; la divergence dsh/autoclaw disparaît (test dédié). `reprise_backends` expose `automatic_route` et `route_billing` pour dsh et autoclaw.
+
+## Rangement du dépôt (#326)
+
+- **`routing/` archivé** vers `archive/routing-plugins/` (`git mv`, historique conservé) : plugins DSH RouteEmbedding et rôles planner/executor, inutilisés par les profils au 30/11, jamais embarqués ; README d'archive ajouté. Imports de `tools/eval/local-routing-eval/{classify,contracts}.mjs` réparés vers l'archive ; références mises à jour (`.gitignore`, `.ignore`, `.claude/settings.json`, README, USAGE, PREREQUISITES, `tools/evaluate_context.py`).
+- **Fichiers racine retirés** : `issue-body.md` (#256) et `REPRISE-RELAY-130-TRAVAIL.md` (règles du relais reportées dans `QUICK-ENTRY-CONTRACT.md`).
+- **Résultats d'évaluation retirés du suivi** (régénérables, ignorés) : JSON de `archive/routing-plugins/embeddings`, `tools/eval/local-routing-eval/results.json`, `experiments/neurosymbolic/results/` (schéma conservé). Charte `USAGE.md` : `experiments/` ajouté.
+
+## Moteur de politique en mode ombre (#325)
+
+- **Datalog stdlib intégré, sans décision** : `policy_engine.py` (durci : stratification, arité et sûreté vérifiées au chargement, bornes faits/itérations/temps, preuve JSON) et `policy/routing.dl` (R01–R14, sources dans la preuve). Parité testée avec le spike : banc v2 et cas adverses, buts gold et AFM en cache, décisions et règles identiques.
+- **Mode ombre** aux points `chain_candidates`, `substitute_for_target` et admission explicite : verdict comparé à la décision réelle, divergences journalisées avec l'arbre de preuve (`policy-shadow.jsonl`, 0600, borné, rotation). Une erreur du moteur ne change jamais la décision. `REPRISE_POLICY_SHADOW=0` le désactive.
+- **Politique cible de l'opérateur (30/11)** : élection automatique `free`/`included`, jamais `paid` ni `unknown` ; seul `ironclaw` exclu ; route nommée admise (#310). Routeur réel inchangé : divergence `dsh`/`autoclaw` attendue jusqu'au lot d'alignement.
+- **Faits incertains** (`route_confidence.py`) : fiabilité Beta avec décroissance (demi-vie 24 h provisoire), borne basse 10 %, hystérésis 0,7/0,6, `unknown` sous 5 observations effectives.
+- **Propositions de règles** (`rule_proposals.py`) : candidates évaluées en ombre dès leur création, approbation, refus mémorisé, expiration à 14 jours, plafond 20, invariants R02/R03/R05/R13 verrouillés. CLI `reprise policy shadow-report | proposals list|generate|approve|reject`, contrat JSON figé pour la future UI.
+- `reprise setup check` : ligne « moteur de politique (ombre) ». Hyperon reste hors de l'application (pas de wheel CPython 3.13) ; contrat [POLICY-ENGINE-CONTRACT](docs/contracts/POLICY-ENGINE-CONTRACT.md).
+
+## Mémoire recentrée sur Reprise, lot L1 (#324)
+
+- Docs : politique de facturation plan/usage (#310, 30/11).
+
+- **Décision opérateur du 30/11/2026** : trois mémoires (état opérationnel, connaissance reconstructible, faits privés approuvés), fin du partage inter-harness. La mémoire privée n'est jamais transmise à un traitement distant (Siri AI ou Private Cloud Compute compris).
+- **Connecteur `reprise-memory` retiré** des installations gérées DSH et Claude Desktop : les options `--memory-access`, `--memory-project-id` et `--memory-scope-id` sont supprimées. Une installation existante apparaît comme dérive (`memory_connector_legacy` à l'inspection, refus de `verify`), et le plan suivant retire l'entrée gérée (`retired_memory_connector`). Une entrée personnalisée reste refusée sans écrasement. Aucune donnée n'est supprimée.
+- **Serveur MCP mémoire retiré** : `reprise_memory_mcp.py` et `reprise_memory_adapter.py` sont supprimés du dépôt et du bundle (aucun appelant interne). `memory_integration.py` ne fait plus que reconnaître l'existant.
+- **Apple Pilot** : le champ UUID du travail et les brouillons de faits et de checkpoints sont retirés (l'identifiant de travail est alloué automatiquement). La vérification d'une opération reste disponible en lecture seule.
+- **Contrats** : ORCHESTRATOR-MEMORY-CONTRACT (décision, migration, rappel v2 désormais documenté comme raccordé), MEMORY-ADMIN, intégrations, ROADMAP. Paramètres consignés pour L2/L3 : expiration des propositions à 14 jours, résumé AFM ≤ 2000 tokens.
+
+## Sockets des démons regroupés dans `~/.reprise/run/` (#323)
+
+- **Migration directe, sans lien ni repli** (décision opérateur du 30/11/2026). Le socket Quick Apply passe de `~/.claude-desktop/quick-entry.sock` à `~/.reprise/run/quick-entry.sock`. Le socket ReMetaAI passe de `~/.reprise/metaai-reprise-trigger.sock` à `~/.reprise/run/metaai-reprise-trigger.sock`. Le socket du holder ChatGPT passe de `chatgpt-cdp-profiles/dedicated.pipe.sock` à `~/.reprise/run/chatgpt-cdp.sock`. Le journal du relais ReClaude va dans `~/Library/Logs/reprise/claude-relay-diag.log`. `codexd` et `fm` ne bougent pas.
+- **Source unique** : `reprise/runtime_paths.py` fournit les constantes et `ensure_run_dir()`. Le dossier est créé en 0700 puis contrôlé par `lstat` (propriétaire, pas de lien, pas de permissions ouvertes) ; les sockets sont créés sous umask 0o077 en 0600, avec une limite `sun_path` explicite. Le JS injecté dans ReClaude est généré depuis la constante, la dylib ReMetaAI reçoit le chemin à la compilation, et Swift utilise `RuntimePaths`.
+- **Patch ReClaude `REPRISE-TRIGGER v2 (#323)`** : un asar portant le marqueur v1 est signalé périmé et `patch()` refuse de l'empiler (restore puis patch). L'outil `tools/claude_quickentry_patch.py` passe à `repriseQE-v2`.
+- **Dérive signalée** : `reprise setup check` signale l'ancien socket (orphelin ou encore tenu), le patch ReClaude périmé, la copie ReMetaAI compilée avec l'ancien chemin, `metaai.json` avec un `ui_socket` périmé et les manifestes DSH/Claude Code qui pointent l'ancien socket. `metaai-integration-inspect` ajoute le contrôle `socket_current`.
+- Procédure opérateur : [RUN-SOCKETS-MIGRATION](docs/runbooks/RUN-SOCKETS-MIGRATION.md). Les entrées ci-dessous gardent les chemins de leur époque.
+
+## 0.1.27 — service gh dans chaque harness, registre unique des backends, retours ChatGPT/Meta AI fiables
+
+- **Service gh branché partout (#270 lots 4a-4c)** : entrée gérée `reprise-gh` pour DSH, Claude Desktop, Codex (`config/batchWrite`, suppression native) et Claude Code (`claude mcp` uniquement) ; accès `off|read|write` (défaut `off`, option omise = choix installé), jeton 0600 émis seulement sur `write` explicite, révocation avant retrait, véto opérateur → repli `read` sans réémission ; acteur par harness, harness `dsh` commun aux profils ; Meta AI réservé en lecture.
+- **Intégration gérée de Claude Code (#295)** : inspect/plan/apply/verify/remove par `claude mcp add-json/remove -s local`, jamais `~/.claude.json` ; entrée vers la release immuable ; adoption d'une entrée manuelle sur `--adopt-existing` ; `verify` signale entrée morte et `project_root` obsolète.
+- **Registre unique des backends (#292)** : champs obligatoires (handler, session, auto_route, write_capable, async_result, safety), tables dérivées, migration versionnée ; ironclaw `paid` + `safety: abliterated`, jamais automatique ; claude-desktop `included`, metaai `free`.
+- **Refus utiles (#288, #301)** : un refus quota/facturation/moteur liste les `eligible_backends` sans rien dispatcher ; pagination avec `next_call` et erreur `continuation_requires_sha256` explicite.
+- **ChatGPT (#288)** : capture sans écho du prompt, `captured_incomplete` → `needs_review`, `wait_result` terminal ; holder relancé depuis la release (`reprise chatgpt-holder-start`), dérive signalée par `verify` (#305).
+- **Meta AI** : admission `admitted` + `next_call: wait_result` ; nom réel de l'outil dans les reçus.
+- **Codex** : `wait_result` et `approval_list` ajoutés à l'entrée gérée, jamais un outil de délégation.
+- **Issues prises par Reprise (#299)** : outils MCP `reprise_issue_take`, `reprise_issue_save`, `reprise_issue_finish` (jeton valide + `--allow-write` + `--workspace`) ; registre `gh-work.sqlite`, worktree `issues/<n>/`, détecteur de secrets, PR vers `dev` uniquement ; `reprise work gc` (dry-run par défaut). Non encore éprouvé contre le vrai GitHub.
+- **Sécurité du service gh (#306)** : chaque opération d'écriture est liée à son chemin d'API (`OP_PATHS`, fail-closed) ; un véto par opération ne peut plus être contourné par un autre chemin.
+- Suite complète sur dev : **2715 tests OK / skipped=5**.
+
+## 0.1.26 — routeur : routes gratuites chatgpt/asi1/asi1-mini ; garde-fou VERSION vs CHANGELOG
+
+- **Routeur de délégation — extension `LOCAL_BILLING` (déclaration opérateur 25/11)** : `chatgpt` gratuit et ouvert même quand la jauge Codex est épuisée ; `asi1` et `asi1-mini` (route ASI:Cloud CUDOS) gratuites. Le routeur `rapide` automatique peut élire `chatgpt` en substitution sur jauge codex épuisée ; le chemin historique `task_class=None` reste inchangé (chatgpt jamais élu sans prix corroboré). Tests `RoutesGratuitesTests` (`test_route_vetos.py`) : admission sans veto + bascule automatique rapide sur chatgpt.
+- **Garde-fou numéro de bundle (#264)** : `reprise/VERSION` (source unique du CFBundleShortVersionString via native-install) doit être ≥ la première entrée `## X.Y.Z` du `CHANGELOG.md` — `test_version_guard.py` (cas synthétiques + garde réel sur l'arbre, skip si fichier absent, chemins résolus depuis `__file__` pour les shards CI).
+- **Fix CI** : imports de `test_chatgpt_desktop_pipe` en top-level dans `test_chatgpt_anchor_regression.py` et `test_chatgpt_conversation_anchor.py` (fin du double `sys.path` provoquant un double run des modules sous certains discover).
+- Suite complète sur dev : **2447 tests OK / skipped=5** (290,8 s).
 
 ## 0.1.25 — routeur de délégation automatique : substitution entre backends sur refus quota/facturation/moteur
 

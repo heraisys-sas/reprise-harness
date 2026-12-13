@@ -6,6 +6,7 @@ and can be overridden per target by ~/.local/share/claude-cdp/targets.json
 explicit operator action, and a disabled or unknown target yields
 route_disabled before any transport is touched.
 """
+from delegation_limits import QUESTION_MAX_CHARS
 import json
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -30,8 +31,8 @@ def _validate(name, entry):
             isinstance(selectors.get(key), str) and selectors[key]
             for key in _REQUIRED_SELECTORS):
         raise ValueError(f"Cible {name} : sélecteurs requis ({', '.join(_REQUIRED_SELECTORS)})")
-    max_chars = entry.get('max_prompt_chars', 12000)
-    if type(max_chars) is not int or not 1 <= max_chars <= 12000:
+    max_chars = entry.get('max_prompt_chars', QUESTION_MAX_CHARS)
+    if type(max_chars) is not int or not 1 <= max_chars <= QUESTION_MAX_CHARS:
         raise ValueError(f"Cible {name} : max_prompt_chars invalide")
     profile = entry.get('profile')
     if not isinstance(profile, str) or not profile or '/' in profile or profile.startswith('.'):

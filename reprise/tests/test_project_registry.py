@@ -236,6 +236,47 @@ class ProjectRegistryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.registry.associate_workspace(project['id'], '', self.repo)
 
+    def test_read_only_mode_opens_existing_db_without_write_or_mkdir(self):
+        project = self.registry.create('Atlas', self.repo, self.repo)
+        self.registry.close()
+        os.chmod(self.registry.path, 0o444)
+        try:
+            ro = ProjectRegistry(self.state, read_only=True)
+            try:
+                self.assertEqual(ro.get(project['id'])['name'], 'Atlas')
+                self.assertEqual(len(ro.list()), 1)
+                with self.assertRaises(sqlite3.OperationalError):
+                    ro.db.execute('CREATE TABLE should_fail (x INT)')
+            finally:
+                ro.close()
+        finally:
+            os.chmod(self.registry.path, 0o600)
+        missing = self.base / 'missing-ro-state'
+        with self.assertRaises(ValueError):
+            ProjectRegistry(missing, read_only=True)
+        self.assertFalse(missing.exists())
+
+    def test_init_failure_closes_db_connection(self):
+        closed = []
+
+        class FailingConn:
+            def execute(self, *args, **kwargs):
+                raise sqlite3.OperationalError('boom')
+
+            def executescript(self, *args, **kwargs):
+                raise sqlite3.OperationalError('boom')
+
+            def close(self):
+                closed.append(True)
+
+        fail_dir = self.base / 'init-fail'
+        fail_dir.mkdir()
+        (fail_dir / 'projects.sqlite').touch()
+        with patch('project_registry.sqlite3.connect', return_value=FailingConn()):
+            with self.assertRaises(sqlite3.OperationalError):
+                ProjectRegistry(fail_dir)
+        self.assertEqual(closed, [True])
+
 
 if __name__ == '__main__':
     unittest.main()

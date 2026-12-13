@@ -7,6 +7,8 @@ process or a daemon; it only validates a payload and probes an already-running
 local endpoint. UI automation that would open or submit Quick Entry is out of
 scope here and requires separate operator-granted macOS permissions.
 """
+from delegation_limits import QUESTION_MAX_CHARS
+from app_paths import VERSION
 from pathlib import Path
 import hashlib
 import json
@@ -17,13 +19,64 @@ import time
 import uuid
 
 import engines
+import runtime_paths
 
 # Quick Entry bundle constants (CLAUDE-QUICK-ENTRY-INTERNALS.md).
 MAX_FILE_BYTES = 31457280  # PCr: 30 MB per attached file
 MIN_TEXT_CHARS = 2          # text.trim().length > 2
 IMAGE_MIME = 'image/jpeg'
 
-DEFAULT_SOCKET = Path.home() / '.claude-desktop/quick-entry.sock'
+DEFAULT_SOCKET = runtime_paths.QUICK_APPLY_SOCKET  # ~/.reprise/run/quick-entry.sock (#323)
+
+# Issue #277 — circuit du harness DEMANDEUR Claude Desktop : le reçu Quick Apply
+# est une admission (admission_only=True, response=None), pas une réponse. Les
+# harnesses prennent des initiatives malheureuses : ils traitent le reçu comme
+# un résultat final ou re-dispatchent la même clé (garde review_started). Le
+# texte versionné ci-dessous est attaché à CHAQUE reçu (champ `circuit`).
+CIRCUIT_DESKTOP_VERSION = "2"
+CIRCUIT_DESKTOP = (
+    "Circuit demandeur Claude Desktop (version " + CIRCUIT_DESKTOP_VERSION + ") :\n"
+    "1. Ce reçu est une ADMISSION, pas une réponse : response=null, "
+    "admission_only=true — ne jamais les traiter comme un résultat.\n"
+    "2. dispatch_ok=false (« Composeur indisponible ») n'est PAS un échec : "
+    "la réponse peut quand même arriver via submit_result ; seuls les états "
+    "quota/billing/manifeste sont des refus définitifs.\n"
+    "3. Appeler l'outil wait_result avec request_key=<celui de ce reçu> et "
+    "wait_seconds (1 à 600) jusqu'à status=finished ; sur timeout, rappeler "
+    "wait_result avec la MÊME clé (attente réentrante, pas un re-dispatch).\n"
+    "4. La réponse finale vit dans response, son empreinte dans result_sha256 "
+    "(admission_only repassé à false).\n"
+    "5. Ne JAMAIS re-soumettre le même request_key : une relance = nouvelle clé "
+    "avec retry_of (sinon garde review_started).\n"
+    "6. delivery (en tête du reçu) est la preuve de livraison : delivered "
+    "(clic observé), not_delivered + delivery_reason (échec certain avant clic, "
+    "une relivraison bornée déjà tentée par Reprise), uncertain (clic possible, "
+    "ne rien renvoyer), not_attempted, answered (submit_result validé)."
+)
+
+# Issue #278 : stages d'échec CERTAIN avant tout clic (le pointeur n'a pas
+# atteint Claude Desktop). Seul « composeur » ouvre une relivraison bornée,
+# gardée côté daemon par desktop_task_store (MAX_COMPOSER_REDELIVERIES).
+_REDELIVERABLE_STAGES = ('composeur',)
+
+
+def _delivery(receipt):
+    """(delivery, reason) from one dispatch receipt (issue #278)."""
+    if receipt.get('dispatch_ok') is True:
+        return 'delivered', None
+    if not receipt.get('dispatch_attempted'):
+        return 'not_attempted', receipt.get('dispatch_error')
+    if receipt.get('stage') in (None, 'incertain') or receipt.get('click_observed') is True:
+        return 'uncertain', receipt.get('dispatch_error')
+    return 'not_delivered', receipt.get('dispatch_error') or receipt.get('stage')
+
+
+def _with_delivery(receipt, delivery, reason=None):
+    """Put the delivery proof at the head of the receipt (issue #278)."""
+    head = {'delivery': delivery}
+    if reason:
+        head['delivery_reason'] = reason
+    return head | {k: v for k, v in receipt.items() if k not in ('delivery', 'delivery_reason')}
 
 
 class Unavailable(engines.Unavailable):
@@ -91,8 +144,7 @@ def open_state(state):
 
 def status(db, state):
     """Read-only connection discovery, mirroring connection.status()."""
-    row = db.execute("SELECT options FROM engine_settings WHERE engine='claude-desktop'").fetchone()
-    configured = json.loads(row[0]).get('socket') if row else None
+    configured = _configured_socket(db)
     paths = [(str(DEFAULT_SOCKET), 'Socket par défaut du démon claude-desktopd')]
     if configured and configured not in {p for p, _ in paths}:
         paths.insert(0, (configured, 'Chemin enregistré'))
@@ -110,7 +162,9 @@ def status(db, state):
 
 def _configured_socket(db):
     row = db.execute("SELECT options FROM engine_settings WHERE engine='claude-desktop'").fetchone()
-    return json.loads(row[0]).get('socket') if row else None
+    configured = json.loads(row[0]).get('socket') if row else None
+    # #323 : un chemin enregistré à l'ancien emplacement est obsolète, jamais utilisé.
+    return None if runtime_paths.is_legacy_socket(configured) else configured
 
 
 def _routes(db, state):
@@ -179,7 +233,7 @@ def probe(program, path, session=None):
         if not program:
             raise engines.Unavailable('engine_unavailable', 'Exécutable de supervision introuvable.')
         client = Client(program, values, timeout=5)
-        client.call('initialize', {'clientInfo': {'name': 'reprise-connection', 'version': '0.1.0'}})
+        client.call('initialize', {'clientInfo': {'name': 'reprise-connection', 'version': VERSION}})
         client.send({'method': 'initialized'})
         result = {'connected': True, 'model_called': False,
                   'reason': 'Connexion confirmée. La propriété des sessions Desktop reste à vérifier.'}
@@ -259,7 +313,11 @@ def _orchestrated_receipt(tasks, request_key, max_wait, clock=None):
         if answer is not None:
             result.update({'status': 'finished', 'response': answer,
                            'result_sha256': _fingerprint(answer), 'admission_only': False})
-    return result
+            return _with_delivery(result, 'answered')
+    stored = tasks.dispatch_receipt(request_key)
+    if stored is None:
+        return _with_delivery(result, 'uncertain', 'Aucun reçu de dispatch enregistré')
+    return _with_delivery(result, *_delivery(stored))
 
 
 def review(root, question, *, kind='expertise', level='standard', paths=None,
@@ -278,20 +336,30 @@ def review(root, question, *, kind='expertise', level='standard', paths=None,
     validated submit_result; max_wait=0 means no wait.
     """
     root = Path(root).resolve(strict=True)
-    if not root.is_dir() or not isinstance(question, str) or not question.strip() or len(question) > 12000:
+    if not root.is_dir() or not isinstance(question, str) or not question.strip():
         raise ValueError('Project directory and bounded question required')
     if kind not in ('expertise', 'review', 'batch') or level not in ('standard', 'deep'):
         raise ValueError('Invalid delegation kind or level')
-    # Attach only explicit project file snapshots, as the CLI backends do.
-    snapshots = context_files(root, paths)
-    prompt_full = question + snapshots
+    # Issue #269 : en orchestré la question voyage par l'admission durable
+    # (get_task), pas par le composeur ; la limite QUESTION_MAX_CHARS ne
+    # lie plus le prompt Quick, seule la borne d'admission gouverne.
     orchestrated = tasks is not None and bool(request_key)
     if not orchestrated and tasks is not None:
         raise ValueError('Durable task admission requires a request_key')
+    if not orchestrated and len(question) > QUESTION_MAX_CHARS:
+        raise ValueError('Project directory and bounded question required')
+    # Attach only explicit project file snapshots, as the CLI backends do.
+    snapshots = context_files(root, paths)
+    prompt_full = question + snapshots
     if orchestrated:
-        prompt = MCP_TASK_INSTRUCTION.format(key=json.dumps(request_key)) + '\n\n' + question + snapshots
-        if len(prompt) > 12000:
-            raise ValueError('Orchestrated Quick prompt exceeds limit; no truncation')
+        # Règle du pointeur (#155) étendue à l'orchestré : le composeur ne
+        # reçoit que l'instruction MCP ; la question complète est admise
+        # durablement (taskPrompt) et lue par get_task. Pas de troncature.
+        from desktop_task_store import MAX_ADMISSION_PROMPT_CHARS
+        prompt = MCP_TASK_INSTRUCTION.format(key=json.dumps(request_key))
+        prompt_admitted = prompt + '\n\n' + question + snapshots
+        if len(prompt_admitted) > MAX_ADMISSION_PROMPT_CHARS:
+            raise ValueError('Orchestrated admission exceeds limit; no truncation')
     else:
         prompt = prompt_full
     result = {'status': 'needs_review', 'resumable': False, 'project_root': str(root),
@@ -302,17 +370,20 @@ def review(root, question, *, kind='expertise', level='standard', paths=None,
         values = values or {}
         values.setdefault('socket', str(DEFAULT_SOCKET))
         client = Client(program, values, timeout=timeout)
-        client.call('initialize', {'clientInfo': {'name': 'reprise-delegation', 'version': '0.1.0'}})
+        client.call('initialize', {'clientInfo': {'name': 'reprise-delegation', 'version': VERSION}})
         if orchestrated:
             # A separate durable barrier protects the outbound submission. MCP
             # delivery state is reserved exclusively for get_task/await_task.
-            tasks.admit(request_key, prompt, chat_id)
+            # Issue #269 : l'admission porte le prompt COMPLET (question +
+            # instantanés) ; le composeur ne voit que l'instruction MCP.
+            tasks.admit(request_key, prompt_admitted, chat_id)
             if not tasks.reserve_review_dispatch(request_key):
                 return _orchestrated_receipt(tasks, request_key, max_wait, clock)
         payload_args = {'prompt': prompt, 'request_key': request_key}
         if orchestrated:
             payload_args['purpose'] = 'delegation'
             payload_args['orchestrated'] = True
+            payload_args['taskPrompt'] = prompt_admitted
         if chat_id:
             payload_args['chatId'] = chat_id
         if file_paths:
@@ -324,6 +395,7 @@ def review(root, question, *, kind='expertise', level='standard', paths=None,
         finished = result | {'status': 'finished', 'thread_id': submitted.get('submission_id'),
                              'resumable': False, 'model': 'claude-desktop', 'dispatch': submitted.get('dispatch'),
                              'response': None, 'admission_only': True,
+                             'circuit': CIRCUIT_DESKTOP,
                              'billing': 'Claude Desktop session; quota not reported'}
         # Capability permits a single attempt, including a cold applyd; it is
         # not proof of a usable browser session or a completed MCP result.
@@ -338,6 +410,14 @@ def review(root, question, *, kind='expertise', level='standard', paths=None,
                 finished['dispatch_attempted'] = True
                 try:
                     dispatched = client.call('quick_entry/dispatch', {'request_key': request_key})
+                    if (dispatched.get('dispatch_ok') is not True
+                            and dispatched.get('stage') in _REDELIVERABLE_STAGES
+                            and dispatched.get('click_observed') is not True):
+                        # Issue #278 : échec certain avant clic — une seule
+                        # relivraison, que le daemon n'accepte qu'une fois
+                        # (sinon il rejoue le reçu enregistré, sans envoi).
+                        finished['redelivery_attempted'] = True
+                        dispatched = client.call('quick_entry/dispatch', {'request_key': request_key})
                     finished['dispatch_ok'] = dispatched.get('dispatch_ok') is True
                     for field in ('stage', 'click_observed', 'dispatch_socket'):
                         if field in dispatched:
@@ -351,8 +431,15 @@ def review(root, question, *, kind='expertise', level='standard', paths=None,
             return finished
         answer = _collect(tasks, request_key, max_wait, clock)
         if answer is None:
-            return finished
-        return finished | {'response': answer, 'result_sha256': _fingerprint(answer)}
+            return _with_delivery(finished, *_delivery(finished))
+        # Issue #269 : une réponse validée par submit_result EST la preuve de
+        # dispatch de bout en bout ; l'observation composeur reste un
+        # diagnostic secondaire et ne doit plus contredire le résultat.
+        finished['dispatch_ok'] = True
+        finished.pop('dispatch_error', None)
+        finished['admission_only'] = False
+        return _with_delivery(finished | {'response': answer, 'result_sha256': _fingerprint(answer)},
+                              'answered')
     except engines.Unavailable as error:
         return result | {'status': error.state, 'reason': error.reason}
     except (OSError, ValueError, TimeoutError):

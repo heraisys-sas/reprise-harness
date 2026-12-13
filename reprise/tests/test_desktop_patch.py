@@ -252,6 +252,15 @@ class QtiAndInjectionTests(unittest.TestCase):
         self.assertIn('trim().length < __MIN', desktop_patch.INJECTION)
         self.assertIn('var __MIN = 3', desktop_patch.INJECTION)
 
+    def test_injection_declares_outer_pings_and_resets_on_line(self):
+        self.assertIn(', __pings = 0;', desktop_patch.INJECTION)
+        self.assertLess(
+            desktop_patch.INJECTION.index(', __pings = 0;'),
+            desktop_patch.INJECTION.index('function __line('),
+        )
+        line_fn = desktop_patch.INJECTION.split('function __line(', 1)[1].split('function __connect(', 1)[0]
+        self.assertIn('__pings = 0;', line_fn)
+
 
 class StateAndClientTests(unittest.TestCase):
     def test_send_trigger_closes_socket_on_server_error(self):
@@ -274,6 +283,35 @@ class DistinctBundleIdTests(unittest.TestCase):
         with self.assertRaises(PatchError) as caught:
             desktop_patch._apply_distinct_bundle_id(desktop_patch.APP)
         self.assertIn('origine', str(caught.exception))
+
+
+class DesktopRunningUnknownTests(unittest.TestCase):
+    def test_desktop_running_returns_none_on_error_or_unexpected_exit_code(self):
+        import subprocess
+        with unittest.mock.patch.object(desktop_patch.subprocess, 'run', side_effect=OSError('pgrep missing')):
+            self.assertIsNone(desktop_patch.desktop_running())
+        with unittest.mock.patch.object(desktop_patch.subprocess, 'run',
+                                        side_effect=subprocess.TimeoutExpired('pgrep', 2)):
+            self.assertIsNone(desktop_patch.desktop_running())
+        with unittest.mock.patch.object(desktop_patch.subprocess, 'run',
+                                        return_value=unittest.mock.Mock(returncode=2)):
+            self.assertIsNone(desktop_patch.desktop_running())
+        with unittest.mock.patch.object(desktop_patch.subprocess, 'run',
+                                        return_value=unittest.mock.Mock(returncode=1)):
+            self.assertFalse(desktop_patch.desktop_running())
+        with unittest.mock.patch.object(desktop_patch.subprocess, 'run',
+                                        return_value=unittest.mock.Mock(returncode=0)):
+            self.assertTrue(desktop_patch.desktop_running())
+
+    def test_patch_and_restore_refuse_unknown_running_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp) / 'ReClaude.app'
+            (app / 'Contents/Resources').mkdir(parents=True)
+            with unittest.mock.patch.object(desktop_patch, 'desktop_running', return_value=None):
+                with self.assertRaises(PatchError):
+                    desktop_patch.patch(app=app)
+                with self.assertRaises(PatchError):
+                    desktop_patch.restore(app=app)
 
 
 if __name__ == '__main__':

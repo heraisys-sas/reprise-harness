@@ -49,7 +49,7 @@ class ClaudeTests(unittest.TestCase):
 
     def test_padded_oversized_question_rejected_without_process(self):
         with patch.object(claude, 'run') as run:
-            for question in (' '*12000+'x', 'x'+' '*12000, ' '*12000):
+            for question in (' '*24000+'x', 'x'+' '*24000, ' '*24000):
                 with self.assertRaises(ValueError):
                     claude.review('/claude', self.root, question, model='sonnet',
                                   thread_id=ID, subscription_only=True)

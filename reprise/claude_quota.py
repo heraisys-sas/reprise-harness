@@ -1,4 +1,5 @@
 """Observed Claude Desktop free-plan pauses; one durable native admission per pause."""
+from app_paths import VERSION
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -308,6 +309,99 @@ def quota_state(db, now=None):
     return {'status': 'ok', 'reason': None, 'resume_at': None}
 
 
+CORRESPONDENCE_LABELS = {
+    'same_organization': 'compte Claude Code ; même organisation que Claude Desktop (compte non prouvé)',
+    'different_organization': 'compte Claude Code ; organisation différente de Claude Desktop',
+    'unproven': 'compte Claude Code ; correspondance avec Desktop non prouvée',
+}
+
+
+def _safe(call, default=None):
+    try:
+        return call()
+    except Exception:  # Une source illisible ne bloque jamais le tick.
+        return default
+
+
+def quota_summary(db, now=None, *, code=None, desktop_log=None, refusal=None):
+    """#15 : état lisible enrichi (plan, source, fenêtres, fraîcheur) ; ne lance aucun CLI.
+
+    Ordre : refus réel récent (journal Desktop, 429 de transcript, échéance
+    enregistrée) > cache local Claude Code (abonnement claude.ai) > journal
+    Desktop > inconnu explicite avec le plan s'il est connu. Une connexion par
+    clé API est un pool payant distinct, jamais affichée comme quota Desktop.
+    Les clés status/reason/resume_at gardent la sémantique de quota_state.
+    """
+    import claude_code_quota
+    import claude_quota_log
+    import quota_knowledge
+    now = time.time() if now is None else now
+    state = quota_state(db, now=now)
+    if code is None:
+        code = _safe(lambda: quota_knowledge.claude_code_status(
+            db, refresh=True, now=now, path=claude_code_quota.CLAUDE_JSON,
+            desktop_plan_usage=claude_code_quota.DESKTOP_PLAN_USAGE), {})
+    if desktop_log is None:
+        desktop_log = _safe(lambda: claude_quota_log.source_observation(claude_quota_log.LOG_PATH, now=now), {})
+    if refusal is None:
+        refusal = _safe(lambda: claude_code_quota.latest_refusal(claude_code_quota.CLAUDE_PROJECTS, now=now))
+    code = code if isinstance(code, dict) else {}
+    desktop_log = desktop_log if isinstance(desktop_log, dict) else {}
+    correspondence = code.get('desktop_correspondence') or 'unproven'
+    refusals = []
+    if state.get('resume_at') is not None:
+        refusals.append({'source': 'claude_desktop.resume', 'source_label': 'Claude Desktop · échéance enregistrée',
+                         'resets_at': state['resume_at']})
+    reset = desktop_log.get('resets_at')
+    if desktop_log.get('deadline_status') == 'current' and isinstance(reset, (int, float)) and reset > now:
+        refusals.append({'source': 'claude_desktop.renderer_log', 'source_label': claude_code_quota.DESKTOP_SOURCE_LABEL,
+                         'resets_at': float(reset), 'observed_at': desktop_log.get('source_observed_at')})
+    if (isinstance(refusal, dict) and isinstance(refusal.get('resets_at'), (int, float)) and refusal['resets_at'] > now
+            and code.get('auth') != 'api_key' and correspondence != 'different_organization'):
+        refusals.append({k: refusal.get(k) for k in ('source', 'source_label', 'resets_at', 'observed_at', 'rate_limit_type')})
+    usable_code = code.get('auth') == 'claude_ai' and code.get('account_status') == 'matched' and any(
+        w.get('state') in ('fresh', 'stale_lower_bound', 'reset_elapsed') for w in code.get('windows') or [])
+    fetched = code.get('source_observed_at')
+    # Un refus plus récent que le relevé Claude Code l'emporte sur son pourcentage.
+    newest_refusal = max(refusals, key=lambda r: r['resets_at']) if refusals else None
+    summary = dict(state)
+    if newest_refusal and state.get('resume_at') is None:
+        summary.update(status='blocked', reason='quota', resume_at=newest_refusal['resets_at'])
+    if newest_refusal and (not usable_code or not isinstance(fetched, (int, float))
+                           or (newest_refusal.get('observed_at') or now) >= fetched
+                           or not any(w.get('state') == 'fresh' for w in code.get('windows') or [])):
+        display = 'refusal'
+    elif usable_code:
+        display = 'claude_code'
+    elif desktop_log.get('event_status') == 'recognized':
+        display = 'desktop'
+    else:
+        display = 'unknown'
+    labels = {'refusal': (newest_refusal or {}).get('source_label'), 'claude_code': claude_code_quota.SOURCE_LABEL,
+              'desktop': claude_code_quota.DESKTOP_SOURCE_LABEL, 'unknown': None}
+    plan = code.get('plan') if code.get('auth') == 'claude_ai' else 'unknown'
+    summary.update(
+        display=display, source_label=labels[display], plan=plan or 'unknown',
+        plan_verified=bool(code.get('plan_verified')) if code.get('auth') == 'claude_ai' else False,
+        refusal=newest_refusal,
+        claude_code={'auth': code.get('auth'), 'account_status': code.get('account_status'),
+                     'freshness': code.get('freshness'), 'knowledge': code.get('knowledge'),
+                     'fetched_at': fetched, 'age_seconds': code.get('age_seconds'),
+                     'max_age_seconds': code.get('max_age_seconds'),
+                     'windows': [{k: w.get(k) for k in ('name', 'duration_minutes', 'state', 'used_percent',
+                                                        'used_percent_min', 'remaining_percent', 'resets_at')}
+                                 for w in (code.get('windows') or [])] if usable_code else [],
+                     'desktop_correspondence': correspondence,
+                     'correspondence_label': CORRESPONDENCE_LABELS.get(correspondence, CORRESPONDENCE_LABELS['unproven']),
+                     'paid_pool': code.get('auth') == 'api_key',
+                     'source_label': claude_code_quota.SOURCE_LABEL},
+        desktop={'source_label': claude_code_quota.DESKTOP_SOURCE_LABEL,
+                 'event_status': desktop_log.get('event_status'),
+                 'deadline_status': desktop_log.get('deadline_status'),
+                 'resets_at': desktop_log.get('resets_at')})
+    return summary
+
+
 def status(db):
     initialize(db)
     return [dict(zip(('event_key', 'chat_id', 'observed_at', 'due', 'fingerprint', 'status'), row))
@@ -387,7 +481,7 @@ def run_quick(db, now, client_factory=None):
     client = None
     try:
         client = (client_factory or Client)(None, {'socket': str(REPRISE_DISPATCH_SOCKET)}, timeout=5)
-        client.call('initialize', {'clientInfo': {'name': 'reprise-scheduler', 'version': '1'}})
+        client.call('initialize', {'clientInfo': {'name': 'reprise-scheduler', 'version': VERSION}})
         capabilities = client.call('quick_entry/capabilities', {})
         if capabilities.get('dispatch_supported') is not True or capabilities.get('resume_validation_supported') is not True:
             return {'status': 'dispatch_driver_unavailable', 'submitted': 0, 'transport': 'quick-apply'}
@@ -455,9 +549,10 @@ def _run_cdp(db, state, now=None):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return {'status': 'busy', 'submitted': 0}
-        client = Client(str(DEFAULT_SOCKET))
+        client = None
         try:
-            client.call('initialize', {'clientInfo': {'name': 'reprise-scheduler', 'version': '1'}})
+            client = Client(None, {'socket': str(DEFAULT_SOCKET)})
+            client.call('initialize', {'clientInfo': {'name': 'reprise-scheduler', 'version': VERSION}})
             status_resp = client.call('cdp/status', {})
             if not isinstance(status_resp, dict) or not status_resp.get('ok'):
                 # A non-dict reply (protocol violation) must not crash into the
@@ -502,4 +597,5 @@ def _run_cdp(db, state, now=None):
             return {'status': 'error', 'submitted': 0, 'transport': 'cdp-pipe',
                     'reason': str(exc)}
         finally:
-            client.close()
+            if client is not None:
+                client.close()

@@ -113,6 +113,7 @@ def setup(db):
             _recreate_rankings(db)
         for statement in SCHEMA:
             db.execute(statement)
+        _seed_model_map(db)
         db.execute(f'PRAGMA user_version = {VERSION}')
     return version
 
@@ -197,17 +198,145 @@ def refresh(db, source, url):
 # déjà normalisés (vendor/model → vendor_model) : c'est la forme que
 # l'adaptateur écrit dans le cache. À affiner avec le journal local.
 CHANNEL_MODEL_MAP = {
-    'codex': ('openai_gpt-6.1-sol-pro', 'gpt-6-1-sol',
+    # openai_gpt-6.2-sol(-pro) : relevés sur openrouter.ai/api/v1/models le
+    # 12/12/2026 (#436). Les 6.1 ne figurent plus au flux ; gardés tant que des
+    # bases peuvent encore en contenir. L'opérateur corrige la table depuis
+    # l'app (rankings-map-set/unset) : ces graines ne sont posées qu'une fois.
+    'codex': ('openai_gpt-6.2-sol', 'openai_gpt-6.2-sol-pro',
+              'openai_gpt-6.1-sol-pro', 'gpt-6-1-sol',
               'openai_gpt-6.1-terra', 'gpt-6-1-terra'),
     'claude-code': ('anthropic_claude-opus-5', 'claude-opus-5',
                     'anthropic_claude-opus-4.8'),
-    'claude-desktop': ('anthropic_claude-opus-5', 'claude-opus-5'),
+    # claude-desktop (#292) : AUCUN prix externe. Il est inclus dans
+    # l'abonnement Claude (facturation déclarée « included » au registre) ; le
+    # prix API d'Opus ne reflète pas son coût et le présentait comme une route
+    # tarifée à l'API. Retiré : un prix absent ne vaut jamais zéro, la route
+    # n'est simplement pas classée par prix.
+    'claude-desktop': (),
     'foundation-models': (),  # local : aucune donnée externe pertinente
     'ironclaw': (),
     'super-decider': (),      # classifieur interne : pas de classement public
     'asi1': (),               # pas de classement public fiable
     'asi1-mini': (),
 }
+
+
+SEEDED_KEY = 'model_map_seeded'
+
+
+def _seed_model_map(db):
+    """Graines posées une seule fois par base (#436) : une correspondance retirée
+    par l'opérateur n'est jamais recréée au démarrage suivant. Appelée dans la
+    transaction de setup()."""
+    if db.execute('SELECT 1 FROM external_rankings_meta WHERE key=?', (SEEDED_KEY,)).fetchone():
+        return 0
+    inserted = 0
+    for channel, externals in CHANNEL_MODEL_MAP.items():
+        for model in externals:
+            inserted += db.execute('INSERT OR IGNORE INTO external_model_map VALUES (?,?)',
+                                   (model, channel)).rowcount
+    db.execute('INSERT OR REPLACE INTO external_rankings_meta VALUES (?,?)', (SEEDED_KEY, '1'))
+    return inserted
+
+
+def canonical_model(model):
+    """Clé de rapprochement entre sources (#436) : minuscules, préfixe fournisseur
+    retiré (OpenRouter « openai_gpt-6.2-sol » → « gpt-6.2-sol »), « . » → « - »
+    (AA écrit « gpt-6-2-sol »). Les variantes (« _batch », « _free ») restent
+    distinctes : elles n'ont pas le même prix."""
+    key = str(model).strip().lower()
+    if '_' in key:
+        key = key.split('_', 1)[1]
+    return key.replace('.', '-')
+
+
+def route_key(channel, model):
+    """Entrée de external_model_map propre au modèle d'une route (« autoclaw/GLM-5.3 »)."""
+    return f'{channel}/{model}'
+
+
+def mapped_models(db, channel, model=None):
+    """Clés canoniques des modèles externes rattachés à un canal ou à une route.
+
+    Avec un modèle de route : ses correspondances propres, plus son propre nom
+    s'il est relevé tel quel par une source (aucune invention : le nom vient de
+    la route, la mesure de la source). Sans modèle : correspondances du canal."""
+    target = route_key(channel, model) if model else channel
+    keys = {canonical_model(row[0]) for row in db.execute(
+        'SELECT external_model FROM external_model_map WHERE channel=?', (target,))}
+    if model:
+        keys.add(canonical_model(model))
+    return keys
+
+
+def map_set(db, target, external_model):
+    """Rattache un modèle relevé à un canal ou une route. Le modèle doit avoir été
+    relevé par au moins une source : jamais d'identifiant inventé."""
+    if not isinstance(target, str) or not re.match(r'^[A-Za-z0-9._-]{1,64}(/[A-Za-z0-9._:-]{1,128})?$', target):
+        raise ValueError(f'cible invalide : {target!r}')
+    if not isinstance(external_model, str) or not _MODEL_RE.match(external_model):
+        raise ValueError(f'modèle externe invalide : {external_model!r}')
+    if not db.execute('SELECT 1 FROM external_rankings WHERE model=? LIMIT 1', (external_model,)).fetchone():
+        raise ValueError(f'modèle jamais relevé par une source : {external_model!r}')
+    with db:
+        db.execute('INSERT OR IGNORE INTO external_model_map VALUES (?,?)', (external_model, target))
+    return {'target': target, 'external_model': external_model}
+
+
+def map_unset(db, target, external_model):
+    with db:
+        removed = db.execute('DELETE FROM external_model_map WHERE channel=? AND external_model=?',
+                             (target, external_model)).rowcount
+    if not removed:
+        raise ValueError('correspondance inexistante')
+    return {'target': target, 'external_model': external_model, 'removed': True}
+
+
+def map_rows(db):
+    return [{'target': target, 'external_model': model, 'measured': bool(measured)}
+            for target, model, measured in db.execute(
+                'SELECT m.channel, m.external_model, '
+                'EXISTS(SELECT 1 FROM external_rankings r WHERE r.model=m.external_model) '
+                'FROM external_model_map m ORDER BY m.channel, m.external_model')]
+
+
+def search_models(db, query='', limit=50):
+    """Modèles relevés, par clé canonique, avec leurs valeurs par source et métrique."""
+    needle = canonical_model(query) if query else ''
+    found = {}
+    for source, model, metric, value, fetched in db.execute(
+            'SELECT source, model, metric, value, fetched_at FROM external_rankings ORDER BY model'):
+        key = canonical_model(model)
+        if needle and needle not in key:
+            continue
+        entry = found.setdefault(key, {'key': key, 'ids': set(), 'metrics': {}, 'fetched_at': 0})
+        entry['ids'].add(model)
+        entry['metrics'].setdefault(metric, {})[source] = value
+        entry['fetched_at'] = max(entry['fetched_at'], fetched)
+    rows = sorted(found.values(), key=lambda item: item['key'])[:max(1, min(int(limit), 500))]
+    return [dict(item, ids=sorted(item['ids'])) for item in rows]
+
+
+def status(db):
+    """État par source pour l'UI : volume, fraîcheur, dernière erreur, échéance."""
+    now = time.time()
+    sources = {}
+    for source in REFRESH_SOURCES:
+        count, newest = db.execute('SELECT COUNT(*), MAX(fetched_at) FROM external_rankings WHERE source=?',
+                                   (source,)).fetchone()
+        meta = refresh_meta(db, source)
+        base = ttl(db, source)
+        due = (newest or 0) + base
+        failures = meta['failures']
+        if failures:
+            try:
+                due = max(due, float(meta['last_attempt'] or 0) + backoff_delay(base, failures))
+            except (TypeError, ValueError):
+                pass
+        sources[source] = {'records': count, 'fetched_at': newest, 'stale': stale(db, source),
+                           'next_attempt_at': due if newest or failures else now, **meta}
+    mapped = db.execute('SELECT COUNT(*) FROM external_model_map').fetchone()[0]
+    return {'sources': sources, 'model_map': mapped, 'checked_at': now}
 
 
 def populate_model_map(db):
@@ -228,13 +357,13 @@ def populate_model_map(db):
     return inserted
 
 
-def refresh_by_source(db, source):
+def refresh_by_source(db, source, force=False):
     """Dispatch par source : stale → fetch (adaptateur) → transform → ingest.
     Le réseau n'écrit jamais directement — ingest revalide tout. Retour :
     (accepted, rejected), ou None si pas stale, ou None en échec réseau."""
     if source not in ('openrouter', 'artificial-analysis'):
         raise ValueError(f'Source inconnue : {source}')
-    if not stale(db, source):
+    if not force and not stale(db, source):
         return None
     try:
         if source == 'openrouter':
@@ -344,7 +473,7 @@ def _record_success(db, source, now):
                    (f'last_error_{source}',))
 
 
-def refresh_due(db, sources=None, now=None):
+def refresh_due(db, sources=None, now=None, force=False):
     """Rafraîchit les sources dues, avec tolérance de panne intégrale.
 
     INVARIANT : aucun échec (réseau, 403, clé absente, timeout, valeur,
@@ -354,9 +483,11 @@ def refresh_due(db, sources=None, now=None):
     une tentative. Retour : {source: {'status': 'ok'|'skipped'|'failed',
     'accepted': int, 'rejected': int, 'failures': int, 'reason': str|None}}.
 
-    Branchement timer (2 lignes, non câblé ici) : appeler refresh_due(db) dans
-    la branche `tick` de `resume`, à côté de run_due(db, executable) ; échec et
-    lenteur sont déjà contenus, l'appel est idempotent et borné par le TTL.
+    Appelé à chaque tick par scheduler.refresh_external, sur state/expert.sqlite
+    (#436) ; échec et lenteur sont contenus, l'appel est borné par le TTL.
+
+    force=True (demande explicite de l'opérateur depuis l'app) ignore le TTL et
+    le backoff, jamais le bail : deux relevés ne se chevauchent pas.
     """
     now = time.time() if now is None else float(now)
     report = {}
@@ -368,17 +499,17 @@ def refresh_due(db, sources=None, now=None):
             entry['reason'] = 'unknown-source'
             continue
         try:
-            if not stale(db, source):
+            if not force and not stale(db, source):
                 entry['reason'] = 'fresh'
                 continue
-            if _wait_seconds(db, source, now) > 0:
+            if not force and _wait_seconds(db, source, now) > 0:
                 entry['reason'] = 'backoff'
                 continue
             if not _claim(db, source, now):
                 entry['reason'] = 'concurrent'
                 continue
             try:
-                result = refresh_by_source(db, source)
+                result = refresh_by_source(db, source, force=force)
             finally:
                 _meta_set(db, f'refresh_lease_{source}', 0)
             if result is None:
@@ -408,63 +539,54 @@ def refresh_meta(db, source):
             'failures': _failures(db, source)}
 
 
-def route_metrics(db, channel):
-    """Métriques par canal : cache externe quand une même métrique est
-    corroborée par ≥2 sources pour un même modèle, None si insuffisant.
+def route_metrics(db, channel, model=None):
+    """Métriques d'un canal, ou du modèle précis d'une route (model), d'après le
+    cache externe. Une clé par entrée de METRICS est toujours présente (dont
+    ttft_ms) ; None = non mesuré, jamais zéro.
 
-    ÉTAT RÉEL : la priorité au journal local routing_events annoncée en tête de
-    module N'EST PAS implémentée ici. Cette fonction ne lit que
-    external_rankings ; routing_events n'expose d'ailleurs aucune colonne de
-    durée ou de TTFT à consommer. Toute valeur non nulle retournée vient donc de
-    l'externe. Le journal local garde son rôle de porte d'admissibilité via
-    admissible(), pas de source de métriques.
+    Les modèles sont rapprochés entre sources par canonical_model (#436) : sans
+    cela, AA (« claude-opus-5 ») et OpenRouter (« anthropic_claude-opus-5 »)
+    n'étaient jamais comparés et aucune valeur n'était corroborée.
 
-    La concordance se juge PAR MODÈLE entre sources : comparer les valeurs de
-    modèles différents n'a pas de sens (AA publie un prix blended 3:1,
-    OpenRouter un prix d'entrée — l'écart est normal, pas un conflit).
+    Le journal local routing_events n'est PAS lu ici (aucune colonne de durée) :
+    toute valeur vient de l'externe ; routing_events reste la porte
+    d'admissibilité via admissible().
 
-    Divergence >50 % sur un même modèle (lot ①) : sur quality_index, seule la
-    valeur divergente est abandonnée (None) et les autres métriques survivent
-    — le prix ne meurt jamais avec la qualité. Sur price_per_mtok,
-    latency_ms, ttft_ms, abandon historique global des valeurs externes :
-    jamais de moyenne, jamais de substitution. conflict=True dès qu'au moins
-    une métrique est en conflit (drapeau d'affichage, ne décide rien).
-
-    Une clé par entrée de METRICS est toujours présente (dont ttft_ms)."""
+    Divergence >50 % entre sources sur un même modèle : sur quality_index, seule
+    la qualité est abandonnée (None) ; sur price_per_mtok, latency_ms, ttft_ms,
+    abandon global des valeurs externes — jamais de moyenne, jamais de
+    substitution. conflict=True signale le désaccord sans rien décider.
+    Plusieurs modèles rattachés : la plus petite valeur l'emporte (inchangé)."""
     result = dict.fromkeys(METRICS)
     result.update(origin=None, conflict=False)
+    keys = mapped_models(db, channel, model)
+    if not keys:
+        return result
     external = {}
     fatal = False
     for metric in METRICS:
-        rows = db.execute(
-            'SELECT r.source, r.model, r.value FROM external_rankings r '
-            'JOIN external_model_map m ON m.external_model=r.model '
-            'WHERE m.channel=? AND r.metric=?', (channel, metric)).fetchall()
         per_model = {}
-        for source, model, value in rows:
-            per_model.setdefault(model, {})[source] = value
-        values = []
+        for source, raw, value in db.execute(
+                'SELECT source, model, value FROM external_rankings WHERE metric=?', (metric,)):
+            key = canonical_model(raw)
+            if key in keys:
+                per_model.setdefault(key, {})[source] = value
         divergent = False
-        for model, by_source in per_model.items():
-            corroborated = [v for v in by_source.values() if v]
-            if len(by_source) >= 2 and corroborated:
-                spread = ((max(corroborated) - min(corroborated))
-                          / min(abs(v) for v in corroborated))
-                if spread > 0.5:
+        for by_source in per_model.values():
+            corroborated = [v for v in by_source.values() if v is not None]
+            if len(corroborated) >= 2:
+                spread = max(corroborated) - min(corroborated)
+                floor = min(abs(v) for v in corroborated)
+                if (floor == 0 and spread > 0) or (floor > 0 and spread / floor > 0.5):
                     divergent = True
                     break
         if divergent:
             result['conflict'] = True
             if metric == 'quality_index':
-                # La qualité divergente est jetée seule : les autres
-                # métriques continuent d'être collectées normalement.
                 continue
-            # Prix, latence, TTFT : abandon historique de toutes les valeurs
-            # externes — jamais de moyenne, jamais de substitution.
             fatal = True
             break
-        for model, by_source in per_model.items():
-            values.extend(by_source.values())
+        values = [v for by_source in per_model.values() for v in by_source.values()]
         if values:
             external[metric] = min(values)
     if not fatal and external:
@@ -475,7 +597,8 @@ def route_metrics(db, channel):
 def route_choice(db, channels, automatic=True, task_class=None):
     """Choix ENTRE routes déjà admissibles uniquement. Pré-filtre par
     routing_events.admissible ; automatic=True ne peut retourner qu'une route
-    free/included. Retourne None si aucune route admissible ou mesurable.
+    free/included. Retourne None si aucune route admissible, ou (hors chemin
+    automatique sans classe de tâche, #310) aucune route mesurable.
 
     task_class (lot ①) :
     - None : comportement historique exact (moins cher parmi les survivants).
@@ -492,23 +615,35 @@ def route_choice(db, channels, automatic=True, task_class=None):
     if task_class is not None and task_class not in TASK_CLASSES:
         raise ValueError(f'Classe de tâche inconnue : {task_class!r}')
     import routing_events
+    import backend_registry
+    # Un candidat peut être un couple (canal, modèle de route) : ses mesures sont
+    # alors celles de ce modèle (#436). Le canal reste la valeur retournée.
+    models = {}
+    names = []
+    for item in channels:
+        name, model = item if isinstance(item, tuple) else (item, None)
+        if name not in models:
+            models[name] = model
+            names.append(name)
+    channels = names
     admissible = [ch for ch in channels if routing_events.admissible(db, ch, automatic)[0]]
     if automatic:
-        # Défense en profondeur : ironclaw jamais élu en auto (les portes du
-        # manifeste restent l'application primaire du contrat).
-        admissible = [ch for ch in admissible if ch != 'ironclaw']
+        # Défense en profondeur : jamais élu en auto (registre, auto_route —
+        # ironclaw) ; les portes du manifeste restent l'application primaire.
+        admissible = [ch for ch in admissible if ch not in backend_registry.NEVER_AUTO_BACKENDS]
         if task_class is not None:
             # Un canal vetôé (disponibilité) disparaît des candidats d'une
             # classe explicite — filtré avant route_metrics (économie de calcul).
             admissible = [ch for ch in admissible if not routing_events.vetos(db, ch)]
-    measured = [(ch, route_metrics(db, ch)) for ch in admissible]
+    measured = [(ch, route_metrics(db, ch, models.get(ch))) for ch in admissible]
     if task_class == 'rapide':
         # Priorité au local free SANS exigence de prix corroboré (synthèse
         # Meta AI : foundation-models n'a aucune cote externe, exiger un prix
         # rendrait la priorité morte). Hors ironclaw (contractuel) ; en auto,
         # les vetos ont déjà retiré les canaux indisponibles de admissible.
         for ch in admissible:
-            if ch != 'ironclaw' and routing_events.admissible(db, ch, True)[1] == 'free':
+            if (ch not in backend_registry.NEVER_AUTO_BACKENDS
+                    and routing_events.admissible(db, ch, True)[1] == 'free'):
                 return ch
     scored = []
     for ch, m in measured:
@@ -525,5 +660,18 @@ def route_choice(db, channels, automatic=True, task_class=None):
             continue
         scored.append((ch, m))
     if not scored:
+        if automatic and task_class is None:
+            # #310 (arbitrage coordinateur 30/11) : une route free/included
+            # (plan à coût fixe) n'a pas besoin d'un prix pour être servie en
+            # substitution. Sans aucun candidat au prix corroboré, le premier
+            # admissible (free/included, ordre des candidats) est retenu. Le
+            # prix absent ne vaut toujours pas zéro : un candidat au prix
+            # corroboré reste préféré ; les classes explicites (exigeant,
+            # interactif) gardent leurs exigences de mesure. Capacité
+            # comparable seulement (arbitrage 30/11) : un backend léger ou
+            # local (registre, light : foundation-models) n'est jamais servi
+            # sans prix — pas de dégradation silencieuse.
+            plans = [ch for ch in admissible if not backend_registry.light(ch)]
+            return plans[0] if plans else None
         return None
     return min(scored, key=lambda item: item[1]['price_per_mtok'])[0]

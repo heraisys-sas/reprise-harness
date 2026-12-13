@@ -184,8 +184,9 @@ class Inbox:
                         raise
             return result
 
-    def put(self, ident, text, *, now):
-        return self._change(lambda state: model.put(state, ident, text, now=now))
+    def put(self, ident, text, *, now, role=None, reason=None, source=None):
+        return self._change(lambda state: model.put(state, ident, text, now=now,
+                                                    role=role, reason=reason, source=source))
 
     def dismiss(self, ident, *, now):
         return self._change(lambda state: model.dismiss(state, ident, now=now))

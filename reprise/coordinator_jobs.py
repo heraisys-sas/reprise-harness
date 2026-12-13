@@ -12,6 +12,8 @@ import sys
 import time
 import uuid
 
+import identifiers
+import backend_registry
 import orchestrator_memory
 import vault
 import registry_marker
@@ -30,15 +32,7 @@ class WriteUncertainError(OSError):
 
 
 def _uuid(value):
-    if not isinstance(value, str):
-        raise ValueError('Canonical UUID required')
-    try:
-        parsed = str(uuid.UUID(value))
-    except ValueError as exc:
-        raise ValueError('Canonical UUID required') from exc
-    if value != parsed:
-        raise ValueError('Canonical UUID required')
-    return value
+    return identifiers.canonical_uuid(value, 'Canonical UUID required')
 
 
 def _json(value):
@@ -287,8 +281,9 @@ class Jobs:
     def consent(self, project_id, operation_id, *, authorization_id, expected_revision,
                 expected_proposal_sha256, host_context, expected_context_sha256, backend="codex"):
         """Record operator consent only, atomically and without an execution authority."""
-        if backend not in ("codex", "foundation-models"):
-            raise ValueError("Explicit supported consent backend required")
+        # Garde portée par le registre unique (pré-lot A0) ; même message que
+        # la garde historique codée en dur, mais une seule source de vérité.
+        backend_registry.require_consent_backend(backend)
         project, operation, authorization = _uuid(project_id), _uuid(operation_id), _uuid(authorization_id)
         if type(expected_revision) is not int or expected_revision < 0:
             raise ValueError('Invalid expected revision')
@@ -311,7 +306,8 @@ class Jobs:
                 if 'clarifications' in row:
                     identity['clarifications_sha256'] = hashlib.sha256(_json(row['clarifications']).encode()).hexdigest()
                 if 'memory_selection' in row:
-                    if backend != 'foundation-models': raise ValueError('Explicit local consent required')
+                    if not backend_registry.entry(backend)['memory_snapshot']:
+                        raise ValueError('Explicit local consent required')
                     memory = row['memory_selection']
                     if memory['work_id'] != host_context['work_id']:
                         raise ValueError('Host context changed')
@@ -400,7 +396,7 @@ class Jobs:
                 return self._public(row), True
             raise ValueError('Job not found')
 
-    def local_update(self, project_id, operation_id, run_id, *, stage=None, receipt=None, stop=False):
+    def local_update(self, project_id, operation_id, run_id, *, stage=None, receipt=None, stop=False, cause=None):
         """Host projection only; never establishes an admission or repeats work."""
         project, operation, run = _uuid(project_id), _uuid(operation_id), _uuid(run_id)
         if stage not in (None, 'admitted', 'running', 'recorded', 'indeterminate'):
@@ -412,6 +408,12 @@ class Jobs:
                 if not execution or execution['run_id'] != run: raise ValueError('Execution identity conflict')
                 if execution['stage'] == 'recorded': return self._public(row)
                 if stop: execution['stop_requested'] = True
+                if cause is not None:
+                    # Issue #149 : diagnostic borné de l'incertitude (stade
+                    # atteint, classe et code d'erreur) ; jamais de contenu.
+                    if stage != 'indeterminate': raise ValueError('Cause only qualifies an indeterminate stage')
+                    execution['indeterminate_cause'] = {'stage_reached': execution['stage'],
+                        'error': str(cause.get('error'))[:80], 'code': str(cause.get('code'))[:80] if cause.get('code') else None}
                 if stage:
                     execution['stage'] = stage
                     row['status'] = 'local_' + stage
@@ -437,7 +439,7 @@ class Jobs:
         request_key = _request_key(project, operation, fingerprint)
         with self._store(write=True) as data:
             for item in data['jobs']:
-                if item['project_id'] == project and item['operation_id'] == operation:
+                if item['project_id'] == project and item.get('operation_id') == operation:
                     if item['fingerprint'] != fingerprint:
                         raise ValueError('Operation ID bound to different draft')
                     return self._public(item)
@@ -458,7 +460,7 @@ class Jobs:
         fingerprint = _fingerprint(proposal, None)
         with self._store(write=True) as data:
             for row in data['jobs']:
-                if row['project_id'] == project and row['operation_id'] == operation:
+                if row['project_id'] == project and row.get('operation_id') == operation:
                     if row['status'] != 'preparation' or row['fingerprint'] != fingerprint:
                         raise ValueError('Operation ID bound to another preparation')
                     return self._public(row)

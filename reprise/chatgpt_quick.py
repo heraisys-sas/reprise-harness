@@ -15,6 +15,7 @@ registry and may record an attribution complement, never a loop condition. A
 submission already attempted is never resent: idempotence is absolute,
 recovery goes through reprise_requests or an explicit operator reconciliation.
 """
+from delegation_limits import QUESTION_MAX_CHARS
 import hashlib
 import json
 import sqlite3
@@ -33,6 +34,7 @@ CHATGPT_TASK_INSTRUCTION = ('Reprise consultative question (request_key={key}). 
                             + chatgpt_desktop_pipe.REPLY_SENTINEL + '. '
                             'Question:\n\n')
 
+MAX_QUESTION_CHARS = QUESTION_MAX_CHARS
 ALLOWED_SUBMISSION_KEYS = {'question', 'kind', 'level', 'paths', 'request_key', 'before_evidence'}
 
 
@@ -119,7 +121,7 @@ class Endpoint:
         if not isinstance(args, dict) or args.keys() - ALLOWED_SUBMISSION_KEYS:
             raise ValueError('Invalid ChatGPT submission arguments')
         question = args.get('question')
-        if not isinstance(question, str) or not question.strip() or len(question) > 12000:
+        if not isinstance(question, str) or not question.strip() or len(question) > MAX_QUESTION_CHARS:
             raise ValueError('Invalid question')
         request_key = args.get('request_key')
         bounded(request_key, 'request_key', 128)
@@ -209,7 +211,7 @@ class Endpoint:
         raise ValueError('Delivery is not attempted')
 
 
-def dispatch_to_holder(root, state, request_key, *, profile='dedicated'):
+def dispatch_to_holder(root, state, request_key, *, profile='dedicated', continue_of=None):
     """Push one admitted prompt through the holder client; persist the receipt.
 
     At-most-once is enforced by the holder's durable receipt files keyed on
@@ -238,7 +240,9 @@ def dispatch_to_holder(root, state, request_key, *, profile='dedicated'):
             prior = None
         if isinstance(prior, dict) and prior.get('status') in ('sent', 'confirmed'):
             return dict(prior, replayed=True)
-    receipt = chatgpt_desktop_pipe.send(prompt, request_key=request_key, name=profile)
+    # Issue #373 : conversation neuve sauf continuation explicite (followup).
+    receipt = chatgpt_desktop_pipe.send(prompt, request_key=request_key, name=profile,
+                                        continue_of=continue_of)
     durable = {k: v for k, v in receipt.items() if k != 'response_text'}
     db = sqlite3.connect(state/'chatgpt.sqlite', timeout=2)
     try:
@@ -252,7 +256,7 @@ def dispatch_to_holder(root, state, request_key, *, profile='dedicated'):
     return receipt
 
 
-def finish_with_holder_dispatch(root, state, admission):
+def finish_with_holder_dispatch(root, state, admission, *, continue_of=None):
     """Merge one holder dispatch into an admission receipt (Bridge hook).
 
     A captured response becomes the delegation answer (result['response']):
@@ -265,7 +269,7 @@ def finish_with_holder_dispatch(root, state, admission):
     if not isinstance(request_key, str) or not request_key:
         return result
     try:
-        receipt = dispatch_to_holder(root, state, request_key)
+        receipt = dispatch_to_holder(root, state, request_key, continue_of=continue_of)
     except (sqlite3.Error, OSError, ValueError) as exc:
         result['dispatch_error'] = f'{type(exc).__name__}: {exc}'
         return result
@@ -304,6 +308,46 @@ def finish_with_holder_dispatch(root, state, admission):
         result['captured_answer_sha256'] = receipt.get('response_sha256')
         if receipt.get('output_complete'):
             result['output_complete'] = True
+    elif receipt.get('status') == 'captured_incomplete':
+        # Issue #288.2: an incomplete capture without truncation (re-read
+        # budget exhausted, too short, cut before the sentinel, echo, chrome)
+        # used to fall through every branch and stay admission_only without
+        # text. The prompt was sent: needs_review with the cause, never a
+        # re-dispatch. The text is kept as review material except when the
+        # cause says it is the prompt echo or UI chrome, which must never be
+        # delivered as the answer.
+        cause = receipt.get('reason') or 'capture_incomplete'
+        text = receipt.get('response_text')
+        if text and cause not in ('capture_is_prompt_echo', 'ui_chrome_capture'):
+            result['response'] = text
+            result['delivery'] = 'captured_incomplete'
+            result['captured_answer_sha256'] = receipt.get('response_sha256')
+        else:
+            result['delivery'] = 'sent_uncaptured'
+        result['admission_only'] = False
+        result['output_complete'] = False
+        result['status'] = 'needs_review'
+        result['work_completed'] = False
+        result['next_action'] = 'reconcile'
+        result['reason'] = (f'ChatGPT capture is incomplete ({cause}); review the '
+                            'stored output or reconcile it manually in ChatGPT. '
+                            'Do not automatically retry.')
+    elif receipt.get('status') == 'refused' and receipt.get('attempted') is False:
+        # Issue #308: a holder refusal proves nothing was sent; it is not a
+        # finished delegation to collect. Named status, explicit next step.
+        # The ledger row stays 'attempted' (replayable admission); the same
+        # request_key replays this recorded refusal, hence a new key.
+        cause = receipt.get('reason') or 'refused'
+        result['status'] = 'dispatch_refused'
+        result['dispatch_reason'] = cause
+        result['delivery'] = 'not_sent'
+        result['work_completed'] = False
+        result['next_action'] = 'redelegate'
+        result['reason'] = (f'ChatGPT holder refused the dispatch before any send ({cause}); '
+                            'nothing was sent to ChatGPT. Fix the cause, then delegate '
+                            'again with a new request_key.')
+        if 'draft_cleared' in receipt:
+            result['draft_cleared'] = receipt['draft_cleared']
     elif receipt.get('status') in ('sent', 'confirmed'):
         # Revue MAJEUR 2 : un envoi réel sans texte capturé ne doit ni rester
         # « admission_only » (le prompt est déjà parti côté ChatGPT), ni taire
@@ -321,11 +365,10 @@ def finish_with_holder_dispatch(root, state, admission):
 
 
 def review(root, question, *, kind='expertise', level='standard', paths=None,
-           socket=None, request_key=None, before_evidence=None):
+           state=None, request_key=None, before_evidence=None):
     """Admit one consultative ChatGPT delegation; returns the durable admission receipt."""
-    # In this integration "socket" is an explicitly configured state directory,
-    # not a network transport. Bridge and Endpoint must share its TaskStore.
-    state = Path(socket).resolve() if socket is not None else _state_location(root)
+    # Bridge and Endpoint must share the TaskStore of this state directory.
+    state = Path(state).resolve() if state is not None else _state_location(root)
     endpoint = Endpoint(state, root)
     try:
         return endpoint.submit({'question': question, 'kind': kind, 'level': level,

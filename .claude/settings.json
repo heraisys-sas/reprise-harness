@@ -1,0 +1,12 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(./**/pnpm-lock.yaml)",
+      "Read(./**/*.tar.gz)",
+      "Read(./archive/routing-plugins/embeddings/benchmark-*.json)",
+      "Read(./archive/routing-plugins/embeddings/comparison-*.json)",
+      "Read(./archive/routing-plugins/embeddings/evaluation*.json)",
+      "Read(./archive/routing-plugins/embeddings/latency-*.json)"
+    ]
+  }
+}

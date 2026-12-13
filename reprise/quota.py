@@ -1,4 +1,5 @@
 """Read account metadata through Codex's local stdio app-server; never start a turn."""
+from app_paths import VERSION
 import json
 import os
 import selectors
@@ -20,7 +21,7 @@ def read_limits(executable, timeout=15):
         process.stdin.write((json.dumps(value) + '\n').encode())
         process.stdin.flush()
     try:
-        send({'id': 1, 'method': 'initialize', 'params': {'clientInfo': {'name': 'reprise', 'version': '0.1.0'}, 'capabilities': None}})
+        send({'id': 1, 'method': 'initialize', 'params': {'clientInfo': {'name': 'reprise', 'version': VERSION}, 'capabilities': None}})
         while time.monotonic() < deadline:
             for key, _ in selector.select(.2):
                 chunk = os.read(key.fileobj.fileno(), 65536)

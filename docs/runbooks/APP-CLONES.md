@@ -35,7 +35,7 @@ python3 reprise/app_clones.py verify
 ReClaude spécifique : le **patch Reprise** (asar/slot/socket, pipeline #124
 via `desktop_patch.py`) reste la référence ; `app_clones apply` finalise
 identité/gel/signature sur un clone déjà patché ou à créer, et ne contourne
-jamais le pipeline.
+jamais le pipeline. Depuis #323, le patch porte le marqueur `REPRISE-TRIGGER v2` et vise `~/.reprise/run/quick-entry.sock` ; un clone patché en v1 se restaure puis se repatche ([RUN-SOCKETS-MIGRATION](RUN-SOCKETS-MIGRATION.md)).
 
 ## verify
 
@@ -57,5 +57,5 @@ dans `issues` (`identity`, `sign`, `update-off`, `refresh`,
 La vue **Intégrations → Clones d'app** lit le manifeste
 `~/Library/Application Support/Reprise/app-clones.json` (lecture seule) :
 identité, versions, dérives. Les actions restent CLI gérées dans cette
-vague ; le branchement natif `managed_update` (composant `app-clones`) est
-planifié avec la release v0.1.20.
+vague ; le branchement natif `managed_update` (composant `app-clones`) n'est
+pas encore livré (aucun composant `app-clones` dans `managed_update.py`).

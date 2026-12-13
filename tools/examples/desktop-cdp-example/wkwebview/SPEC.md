@@ -40,7 +40,7 @@ une fois, dans une fenêtre visible (`--login`).
 
 ## 4. Contrat de retour
 
-Identique à `desktop_apply.py` pour que l'appelant n'ait qu'un seul format :
+Identique à `reprise/claude_desktop_apply.py` pour que l'appelant n'ait qu'un seul format :
 
 | `ok` | `stage` | Sens |
 |---|---|---|

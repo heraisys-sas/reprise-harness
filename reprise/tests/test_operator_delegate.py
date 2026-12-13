@@ -1,0 +1,351 @@
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import operator_delegate as od  # noqa: E402
+
+MANIFEST = {'format': 1, 'state': '/tmp/state', 'project': '/tmp/p', 'dsh_program': '/x/dsh',
+            'claude_program': '/x/claude', 'autoclaw_program': None, 'desktop_socket': '/x/q.sock',
+            'chatgpt_state': '/x/chatgpt'}
+
+
+class FakeBridge:
+    instances = []
+
+    def __init__(self, root, values, state, **kwargs):
+        self.root, self.values, self.state, self.kwargs = root, values, state, kwargs
+        self.calls, self.closed = [], False
+        self.client_name = self.client_source = None
+        self.answer = {'status': 'admitted', 'request_key': 'k'}
+        FakeBridge.instances.append(self)
+
+    def call(self, name, args):
+        self.calls.append((name, args, self.client_name, self.client_source))
+        return self.answer
+
+    def close(self):
+        self.closed = True
+
+
+class GrantTests(unittest.TestCase):
+    def test_grants_follow_manifest_only(self):
+        grant = od.grants(MANIFEST)
+        self.assertEqual(grant['state'], '/tmp/state')
+        self.assertEqual(grant['dsh_program'], '/x/dsh')
+        self.assertIsNone(grant['autoclaw_program'])
+        self.assertTrue(grant['claude_subscription_only'])
+        self.assertNotIn('claude_workspace_write', grant)  # jamais d'écriture de projet ici
+
+    def test_missing_integration_is_named(self):
+        for value in (None, {}):
+            with self.assertRaises(od.Refused) as ctx:
+                od.grants(value)
+            self.assertEqual(ctx.exception.code, 'integration_absente')
+
+    def test_relative_state_refused(self):
+        with self.assertRaises(od.Refused) as ctx:
+            od.grants(dict(MANIFEST, state='relative'))
+        self.assertEqual(ctx.exception.code, 'integration_incomplete')
+
+    def test_profile_required(self):
+        with self.assertRaises(od.Refused) as ctx:
+            od.load_manifest('/tmp', '')
+        self.assertEqual(ctx.exception.code, 'profil_requis')
+
+
+class RouteTests(unittest.TestCase):
+    def test_table(self):
+        dsh = od.route_args({'harness': 'dsh', 'provider': 'asi-cloud', 'model': 'asi1'}, 'q', 'k')
+        self.assertEqual(dsh['dsh_route'], {'provider': 'asi-cloud', 'model': 'asi1'})
+        claw = od.route_args({'harness': 'autoclaw', 'provider': 'p', 'model': 'm'}, 'q', 'k')
+        self.assertEqual(claw['autoclaw_route'], {'provider': 'p', 'model': 'm'})
+        plain = od.route_args({'harness': 'chatgpt', 'provider': None, 'model': None}, 'q', 'k')
+        self.assertEqual(plain, {'question': 'q', 'kind': 'expertise', 'request_key': 'k',
+                                 'backend': 'chatgpt', 'return_mode': 'receipt'})
+        model = od.route_args({'harness': 'codex', 'model': 'gpt-x'}, 'q', 'k')
+        self.assertEqual(model['model'], 'gpt-x')
+
+    def test_routed_backend_needs_provider_and_model(self):
+        with self.assertRaises(od.Refused) as ctx:
+            od.route_args({'harness': 'dsh', 'provider': 'asi-cloud'}, 'q', 'k')
+        self.assertEqual(ctx.exception.code, 'route_incomplete')
+
+    def test_request_key_stable(self):
+        self.assertEqual(od.request_key_for('a' * 64), 'pilotage-' + 'a' * 16)
+        self.assertEqual(od.request_key_for('a' * 64), od.request_key_for('a' * 64))
+
+
+class DelegateTests(unittest.TestCase):
+    def setUp(self):
+        FakeBridge.instances = []
+        self.tmp = tempfile.TemporaryDirectory()
+        self.grant = od.grants(dict(MANIFEST, state=self.tmp.name))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_one_call_with_operator_identity_and_shared_state(self):
+        request = {'question': 'Bonjour', 'kind': 'expertise', 'request_key': 'pilotage-1', 'backend': 'chatgpt'}
+        result = od.delegate('/root', self.grant, request, factory=FakeBridge, now=lambda: 5.0)
+        bridge, = FakeBridge.instances
+        self.assertEqual(bridge.state, self.tmp.name)  # même état que l'intégration : créneaux partagés
+        self.assertEqual(bridge.kwargs['allowed_tools'], od.ALLOWED_TOOLS)
+        self.assertEqual(len(bridge.calls), 1)
+        name, args, harness, source = bridge.calls[0]
+        self.assertEqual((name, harness, source), ('reprise_delegate', 'operator', 'cli'))
+        self.assertEqual(args['return_mode'], 'receipt')
+        self.assertTrue(bridge.closed)
+        self.assertEqual(result['requested_by'], {'harness': 'operator', 'harness_source': 'cli'})
+        audit = [json.loads(line) for line in (Path(self.tmp.name) / od.AUDIT_NAME).read_text().splitlines()]
+        self.assertEqual(audit[0]['harness_source'], 'cli')
+        self.assertNotIn('Bonjour', json.dumps(audit))  # empreinte seulement
+        self.assertEqual(oct(os.stat(Path(self.tmp.name) / od.AUDIT_NAME).st_mode & 0o777), '0o600')
+
+    def test_refusal_is_returned_without_retry(self):
+        class Refusing(FakeBridge):
+            def call(self, name, args):
+                super().call(name, args)
+                return {'status': 'refused', 'reason_code': 'backend_unconfigured'}
+        result = od.delegate('/root', self.grant, {'question': 'q', 'kind': 'expertise', 'request_key': 'k'},
+                             factory=Refusing)
+        self.assertEqual(result['status'], 'refused')
+        self.assertEqual(len(FakeBridge.instances[0].calls), 1)
+
+    def test_implementation_fields_refused_before_any_call(self):
+        for extra in ({'mode': 'implementation'}, {'issue': 3}, {'filePaths': ['a']}):
+            with self.assertRaises(od.Refused):
+                od.delegate('/root', self.grant, dict({'question': 'q', 'kind': 'expertise', 'request_key': 'k'}, **extra),
+                            factory=FakeBridge)
+        self.assertEqual(FakeBridge.instances, [])
+
+    def test_receipt_reads_requests(self):
+        od.receipt('/root', self.grant, 'pilotage-1', factory=FakeBridge)
+        name, args, harness, _ = FakeBridge.instances[0].calls[0]
+        self.assertEqual((name, args, harness), ('reprise_requests', {'request_key': 'pilotage-1', 'view': 'receipt'}, 'operator'))
+
+    def test_page_view_reads_answer_slice(self):
+        od.receipt('/root', self.grant, 'pilotage-1', factory=FakeBridge, view='page', offset=6000)
+        _, args, _, _ = FakeBridge.instances[0].calls[0]
+        self.assertEqual(args, {'request_key': 'pilotage-1', 'view': 'page', 'offset': 6000, 'max_chars': 6000})
+        with self.assertRaises(od.Refused):
+            od.receipt('/root', self.grant, 'pilotage-1', factory=FakeBridge, view='full')
+
+
+class FollowupTests(unittest.TestCase):
+    """#467 : suite d'un fil par la voie opérateur."""
+
+    def setUp(self):
+        FakeBridge.instances = []
+        self.tmp = tempfile.TemporaryDirectory()
+        self.grant = od.grants(dict(MANIFEST, state=self.tmp.name))
+        self.request = {'question': 'Et ensuite ?', 'thread_id': 't-1', 'backend': 'codex', 'request_key': 'chat-1-2'}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_one_followup_call_with_operator_identity(self):
+        result = od.followup('/root', self.grant, self.request, factory=FakeBridge, now=lambda: 7.0)
+        bridge, = FakeBridge.instances
+        self.assertIn('reprise_followup', bridge.kwargs['allowed_tools'])
+        self.assertEqual(len(bridge.calls), 1)
+        name, args, harness, source = bridge.calls[0]
+        self.assertEqual((name, harness, source), ('reprise_followup', 'operator', 'cli'))
+        self.assertEqual(args['thread_id'], 't-1')
+        self.assertEqual(args['return_mode'], 'receipt')
+        self.assertTrue(bridge.closed)
+        self.assertEqual(result['requested_by'], {'harness': 'operator', 'harness_source': 'cli'})
+        audit = [json.loads(line) for line in (Path(self.tmp.name) / od.AUDIT_NAME).read_text().splitlines()]
+        self.assertEqual((audit[0]['tool'], audit[0]['thread_id']), ('reprise_followup', 't-1'))
+        self.assertNotIn('Et ensuite', json.dumps(audit))  # empreinte seulement
+
+    def test_thread_and_backend_required_before_any_call(self):
+        for missing in ('thread_id', 'backend', 'question', 'request_key'):
+            request = {k: v for k, v in self.request.items() if k != missing}
+            with self.assertRaises(od.Refused) as ctx:
+                od.followup('/root', self.grant, request, factory=FakeBridge)
+            self.assertEqual(ctx.exception.code, 'requete_invalide')
+        self.assertEqual(FakeBridge.instances, [])
+
+    def test_mode_and_paths_refused(self):
+        # Le mode est hérité du fil ; aucune écriture de projet, ni kind/level, ni chemin sur cette voie.
+        for extra in ({'mode': 'implementation'}, {'mode': 'expertise'},
+                      {'kind': 'expertise'}, {'level': 'standard'},
+                      {'paths': ['a']}, {'issue': 3}):
+            with self.subTest(extra=extra):
+                with self.assertRaises(od.Refused) as ctx:
+                    od.followup('/root', self.grant, dict(self.request, **extra), factory=FakeBridge)
+                self.assertEqual(ctx.exception.code, 'requete_invalide')
+        self.assertEqual(FakeBridge.instances, [])
+
+    def test_followup_keys_match_bridge_schema_and_accept_autoclaw_route(self):
+        import expert_mcp
+        tool = next(t for t in expert_mcp.TOOLS if t['name'] == 'reprise_followup')
+        schema_props = set(tool['inputSchema']['properties'])
+        self.assertTrue(od.FOLLOWUP_KEYS <= schema_props,
+                        sorted(od.FOLLOWUP_KEYS - schema_props))
+        self.assertNotIn('kind', od.FOLLOWUP_KEYS)
+        self.assertNotIn('level', od.FOLLOWUP_KEYS)
+        self.assertIn('autoclaw_route', od.FOLLOWUP_KEYS)
+        claw_req = {
+            'question': 'Suite', 'thread_id': 't-claw', 'backend': 'autoclaw',
+            'request_key': 'chat-claw-2',
+            'autoclaw_route': {'provider': 'account:zai-individual-coding-plan', 'model': 'GLM-5.3'},
+        }
+        result = od.followup('/root', self.grant, claw_req, factory=FakeBridge)
+        self.assertEqual(result['requested_by'], {'harness': 'operator', 'harness_source': 'cli'})
+        _, args, _, _ = FakeBridge.instances[0].calls[0]
+        self.assertEqual(args['autoclaw_route'], claw_req['autoclaw_route'])
+
+    def test_real_bridge_followup_accepts_every_non_route_followup_key(self):
+        import expert_mcp
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as state:
+            bridge = expert_mcp.Bridge(root, {}, state, allowed_tools=od.ALLOWED_TOOLS)
+            # #509 : les runners CI n'ont pas d'exécutable codex ; review est simulé, le chemin suffit.
+            bridge.program = '/nonexistent/codex'
+            bridge.db.execute('INSERT INTO expert_threads VALUES (?,?)', (bridge.scope, 't-1'))
+            bridge.db.execute('INSERT INTO expert_thread_modes VALUES (?,?,?)', (bridge.scope, 't-1', 'expertise'))
+            bridge.db.commit()
+            try:
+                with mock.patch.object(bridge, '_codex_catalog', return_value={
+                    'models': [{'model': 'gpt-5-codex', 'default': True}], 'source': 'test', 'updated_at': None, 'error': None
+                }), mock.patch.object(expert_mcp, 'review', return_value={
+                    'status': 'finished', 'thread_id': 't-1', 'resumable': True, 'response': 'ok'
+                }):
+                    res = bridge.call('reprise_followup', {
+                        'question': 'Suite ?', 'thread_id': 't-1', 'backend': 'codex',
+                        'request_key': 'k-real-1', 'model': 'gpt-5-codex',
+                        'return_mode': 'receipt', 'wait_seconds': 30,
+                    })
+            finally:
+                expert_mcp.close_bridge(bridge)
+        self.assertEqual(res['status'], 'finished')
+
+    def test_refusal_returned_without_retry(self):
+        class Refusing(FakeBridge):
+            def call(self, name, args):
+                super().call(name, args)
+                return {'status': 'refused', 'reason_code': 'thread_not_owned'}
+        result = od.followup('/root', self.grant, self.request, factory=Refusing)
+        self.assertEqual(result['status'], 'refused')
+        self.assertEqual(len(FakeBridge.instances[0].calls), 1)
+
+    def test_cli_reads_followup_from_stdin(self):
+        with tempfile.TemporaryDirectory() as root, \
+                mock.patch.object(od, 'load_manifest', return_value=dict(MANIFEST, state=self.tmp.name)), \
+                mock.patch.object(od, 'followup', return_value={'status': 'admitted'}) as call, \
+                mock.patch('sys.stdin', new=io.StringIO(json.dumps(self.request))), \
+                mock.patch('sys.stdout', new=io.StringIO()) as out:
+            code = od.main(['delegate-followup', '--profile', 'desktop', '--project-root', root])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out.getvalue())['status'], 'admitted')
+        self.assertEqual(call.call_args.args[2], self.request)
+
+    def test_cli_dispatcher_routes_followup(self):
+        script = (Path(__file__).resolve().parents[1] / 'reprise').read_text(encoding='utf-8')
+        self.assertIn("'delegate-followup'", script)
+
+
+class BackendsTests(unittest.TestCase):
+    """#468 : routes et facturation déclarée pour le chat."""
+
+    def setUp(self):
+        FakeBridge.instances = []
+        self.tmp = tempfile.TemporaryDirectory()
+        self.grant = od.grants(dict(MANIFEST, state=self.tmp.name))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_reads_backends_once_with_operator_identity(self):
+        class Listing(FakeBridge):
+            def call(self, name, args):
+                super().call(name, args)
+                return {'status': 'finished', 'backends': [{'id': 'codex', 'billing': 'ChatGPT quota'},
+                                                           {'id': 'dsh'}, {'id': 'inconnu'}, 'bruit']}
+        result = od.backends('/root', self.grant, factory=Listing)
+        bridge, = FakeBridge.instances
+        self.assertEqual(bridge.calls, [('reprise_backends', {}, 'operator', 'cli')])
+        self.assertTrue(bridge.closed)
+        rows = {row['id']: row for row in result['backends'] if isinstance(row, dict)}
+        import backend_registry
+        self.assertEqual(rows['codex']['billing_class'], backend_registry.billing('codex'))
+        self.assertEqual(rows['codex']['billing'], 'ChatGPT quota')  # texte d'origine conservé
+        self.assertEqual(rows['inconnu']['billing_class'], 'unknown')
+        self.assertFalse(rows['inconnu']['auto_eligible'])
+        self.assertIn('route_billing', rows['dsh'])
+        self.assertIn('bruit', result['backends'])
+        self.assertEqual(result['billing_classes'], ['free', 'included', 'paid', 'unknown'])
+
+    def test_paid_is_never_auto_eligible(self):
+        import backend_registry
+        for name in backend_registry.BACKENDS:
+            row = od.annotate_backends({'backends': [{'id': name}]})['backends'][0]
+            if row['billing_class'] == 'paid' and not backend_registry.routed(name):
+                self.assertFalse(row['auto_eligible'], name)
+            if row.get('auto_route'):
+                self.assertIn(backend_registry.route_billing_of(name, row['auto_route']), ('free', 'included'))
+
+    def test_refusal_passes_through(self):
+        self.assertEqual(od.annotate_backends({'status': 'refused'}), {'status': 'refused'})
+
+    def test_cli_and_dispatcher(self):
+        with tempfile.TemporaryDirectory() as root, \
+                mock.patch.object(od, 'load_manifest', return_value=dict(MANIFEST, state=self.tmp.name)), \
+                mock.patch.object(od, 'backends', return_value={'status': 'finished', 'backends': []}), \
+                mock.patch('sys.stdout', new=io.StringIO()) as out:
+            code = od.main(['delegate-backends', '--profile', 'desktop', '--project-root', root])
+        self.assertEqual((code, json.loads(out.getvalue())['status']), (0, 'finished'))
+        script = (Path(__file__).resolve().parents[1] / 'reprise').read_text(encoding='utf-8')
+        self.assertIn("'delegate-backends'", script)
+
+
+class CliTests(unittest.TestCase):
+    def test_missing_profile_dir_refused_as_json(self):
+        with tempfile.TemporaryDirectory() as home, mock.patch('sys.stdout', new=io.StringIO()) as out:
+            code = od.main(['delegate', '--home', home, '--profile', 'absent', '--project-root', home])
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(out.getvalue())['code'], 'profil_illisible')
+
+    def test_profiles_empty_home(self):
+        with tempfile.TemporaryDirectory() as home, mock.patch('sys.stdout', new=io.StringIO()) as out:
+            code = od.main(['delegate-profiles', '--home', home])
+        self.assertEqual((code, json.loads(out.getvalue())['profiles']), (0, []))
+
+
+class SignalTests(unittest.TestCase):
+    def test_sigterm_unwinds_instead_of_killing(self):
+        import signal
+        previous = signal.getsignal(signal.SIGTERM)
+        try:
+            with tempfile.TemporaryDirectory() as home, mock.patch('sys.stdout', new=io.StringIO()):
+                od.main(['delegate-profiles', '--home', home])
+            handler = signal.getsignal(signal.SIGTERM)
+            with self.assertRaises(SystemExit):
+                handler(signal.SIGTERM, None)
+        finally:
+            signal.signal(signal.SIGTERM, previous)
+
+
+class BridgeIdentityTests(unittest.TestCase):
+    def test_real_bridge_carries_cli_source_to_verify(self):
+        import expert_mcp
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as state:
+            bridge = expert_mcp.Bridge(root, {}, state, allowed_tools=['reprise_verify'])
+            bridge.client_name, bridge.client_source = 'operator', 'cli'
+            try:
+                with mock.patch.object(expert_mcp.reprise_verify, 'submit', return_value={'status': 'x'}) as submit:
+                    bridge.call('reprise_verify', {})
+            finally:
+                expert_mcp.close_bridge(bridge)
+        self.assertEqual(submit.call_args.kwargs['harness_source'], 'cli')
+        self.assertEqual(submit.call_args.kwargs['harness'], 'operator')
+
+
+if __name__ == '__main__':
+    unittest.main()

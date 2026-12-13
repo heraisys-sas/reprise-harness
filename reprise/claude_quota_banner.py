@@ -19,9 +19,10 @@ from datetime import datetime, timedelta
 from pathlib import Path
 import re
 import time
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
-HHMM = re.compile(r'\b([01]?\d|2[0-3]):([0-5]\d)\b')
+HHMM = re.compile(r'\b([01]?\d|2[0-3]):([0-5]\d)\b(?:\s*([AaPp])\.?\s?[Mm]\b\.?)?')
 # Marqueurs issus du DOM réel (11/11) : la bannière sépare « En pause depuis
 # que votre utilisation gratuite est épuisée » et « Vous n'avez plus de
 # messages gratuits jusqu'à 20:10 » — l'heure peut être loin du 1er marqueur
@@ -29,6 +30,18 @@ HHMM = re.compile(r'\b([01]?\d|2[0-3]):([0-5]\d)\b')
 # marqueurs et une fenêtre élargie. Variante « rétabli à » conservée.
 MARKERS = ('en pause', 'jusqu\'à', 'messages gratuits', 'rétabli à',
            'rétablie à', 'réinitialisation')
+# #15 : motifs par locale et par offre. Seul 'fr_free' provient du DOM réel
+# (11/11). Les autres sont des REPLIS NON VÉRIFIÉS (aucun bandeau réel fourni ;
+# voir docs/contracts/QUOTA-KNOWLEDGE.md) ; la garde « au moins deux
+# marqueurs d'une même locale » s'applique à chacun.
+MARKERS_BY_LOCALE = {
+    'fr_free': MARKERS,
+    'fr_paid_unverified': ('limite de 5 heures', 'limite d\'utilisation', 'limite hebdomadaire',
+                           'réinitialisation', 'jusqu\'à'),
+    'en_free_unverified': ('out of free messages', 'free usage', 'until', 'resets at'),
+    'en_paid_unverified': ('5-hour limit', 'usage limit', 'weekly limit', 'resets at', 'until'),
+}
+VERIFIED_LOCALES = frozenset({'fr_free'})
 HHMM_WINDOW = 400
 RAW_TEXT_MAX = 200
 PAGE_TEXT_MAX = 4000
@@ -50,25 +63,34 @@ def banner_hhmm(text):
     """
     if not isinstance(text, str):
         return None
-    lowered = text.lower()
+    # Apostrophe typographique normalisée (même longueur : index inchangés).
+    lowered = text.lower().replace('’', "'")
     # Garde anti-faux positif (revue 11/11) : « le restaurant est ouvert
     # jusqu'à 08:00 » dans la conversation ne doit pas être lu comme une
-    # échéance. La bannière réelle contient au moins deux marqueurs
-    # (ex. « en pause » + « jusqu'à » + « messages gratuits ») ; un seul
-    # marqueur est insuffisant.
-    if sum(marker in lowered for marker in MARKERS) < 2:
-        return None
-    for marker in MARKERS:
-        start = 0
-        while True:
-            index = lowered.find(marker, start)
-            if index < 0:
-                break
-            window = text[index:index + HHMM_WINDOW]
-            match = HHMM.search(window)
-            if match:
-                return int(match.group(1)), int(match.group(2)), text[index:index + RAW_TEXT_MAX]
-            start = index + len(marker)
+    # échéance. La bannière réelle contient au moins deux marqueurs d'une même
+    # locale (ex. « en pause » + « jusqu'à » + « messages gratuits ») ; un seul
+    # marqueur est insuffisant. Les locales vérifiées sont essayées d'abord.
+    for locale in sorted(MARKERS_BY_LOCALE, key=lambda name: name not in VERIFIED_LOCALES):
+        markers = MARKERS_BY_LOCALE[locale]
+        if sum(marker in lowered for marker in markers) < 2:
+            continue
+        for marker in markers:
+            start = 0
+            while True:
+                index = lowered.find(marker, start)
+                if index < 0:
+                    break
+                window = text[index:index + HHMM_WINDOW]
+                match = HHMM.search(window)
+                if match:
+                    hours, minutes = int(match.group(1)), int(match.group(2))
+                    meridiem = (match.group(3) or '').lower()
+                    if meridiem:
+                        if not 1 <= hours <= 12:
+                            return None
+                        hours = hours % 12 + (12 if meridiem == 'p' else 0)
+                    return hours, minutes, text[index:index + RAW_TEXT_MAX]
+                start = index + len(marker)
     return None
 
 
@@ -142,10 +164,23 @@ def parse_banner(text, now, zone):
     return result
 
 
+def _is_claude_page(info):
+    if info.get('type') != 'page':
+        return False
+    url = info.get('url')
+    if not isinstance(url, str):
+        return False
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return False
+    expected = urlsplit(ORIGIN)
+    return parsed.scheme == expected.scheme and parsed.netloc == expected.netloc
+
+
 def _page_urls(transport):
     infos = transport.call('Target.getTargets', {}).get('targetInfos', [])
-    return [info for info in infos
-            if info.get('type') == 'page' and ORIGIN in str(info.get('url', ''))]
+    return [info for info in infos if _is_claude_page(info)]
 
 
 def _page_text(transport, poll_seconds=CREATE_TARGET_POLL_SECONDS):
@@ -210,6 +245,12 @@ def read_banner(profile=None, launcher=None, now=None, zone=None,
     else:
         reason = None
     finally:
+        close = getattr(transport, 'close', None)
+        if callable(close):
+            try:
+                close()
+            except Exception:
+                pass
         terminate(proc)
     if text is None:
         return {'ok': False, 'status': 'no_page_text',

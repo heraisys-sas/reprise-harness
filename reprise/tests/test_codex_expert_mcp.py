@@ -14,12 +14,26 @@ import uuid
 from contextlib import redirect_stdout
 from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).parents[1]))
-from expert_mcp import CODEX_CATALOG_TTL, Bridge, error_payload, main
+from expert_mcp import CODEX_CATALOG_TTL, BudgetNotSupported, Bridge, error_payload, main
 from test_codex_expert import ID
 
 # #253 : BACKEND_MODELS ne porte plus la lineup codex figée — les tests
 # simulent le catalogue live avec une lineup locale équivalente.
 CODEX_TEST_MODELS = ('gpt-6.2-sol', 'gpt-6.1-sol', 'gpt-6-luna', 'gpt-6-astra', 'gpt-5.6-terra')
+
+_APPLE = patch('apple_expert.configured', return_value=False)
+
+
+def setUpModule():
+    # #310 : un repli free/included est servi sans prix corroboré ; sur ce Mac,
+    # foundation-models (free) serait élu et appellerait fm réel. Les tests de
+    # ce module portent sur les refus du pont, pas sur le repli local.
+    _APPLE.start()
+
+
+def tearDownModule():
+    _APPLE.stop()
+
 
 class RequestCalls:
     def call(self, name, args):
@@ -55,49 +69,27 @@ class BridgeTests(RequestCalls, unittest.TestCase):
         catalog_patcher = patch('expert_mcp.CATALOG_PATH', self.catalog_path)
         catalog_patcher.start()
         self.addCleanup(catalog_patcher.stop)
-        self.bridge = Bridge(self.temp.name, {}, Path(self.temp.name)/'state', daily_limit=2)
+        self.bridge = Bridge(self.temp.name, {}, Path(self.temp.name)/'state')
         self.bridge.program = 'codex'
         self.seed_catalog()
         self.addCleanup(self.bridge.close)
-    def test_implementation_requires_installed_grant_before_admission(self):
-        with patch('expert_mcp.review') as review:
-            with self.assertRaises(ValueError):
-                self.call('reprise_delegate', {'question':'Implement', 'kind':'batch', 'mode':'implementation'})
-            review.assert_not_called()
-        self.assertEqual(self.bridge.db.execute('SELECT COUNT(*) FROM delegation_requests').fetchone()[0], 0)
-        # #258 lot 3 : `writes` devient déclaratif (capacité du backend),
-        # le grant CLI reste mesuré par workspace_write_authorized et gate le mode.
-        codex = self.call('reprise_backends', {})['backends'][0]
-        self.assertTrue(codex['writes'])
-        self.assertFalse(codex['workspace_write_authorized'])
-
-    def test_ungranted_implementation_refusal_is_explicit_issue_104(self):
-        with patch('expert_mcp.review') as review:
-            with self.assertRaises(ValueError) as caught:
-                self.call('reprise_delegate', {'question':'Implement', 'kind':'batch', 'mode':'implementation'})
-            review.assert_not_called()
-        payload = error_payload(caught.exception)
-        self.assertIn('workspace_write_authorized=false', payload['message'])
-        self.assertIn("mode 'expertise'", payload['message'])
-        self.assertEqual(payload['data']['kind'], 'workspace_write_not_authorized')
-        self.assertIn('--codex-workspace-write', payload['data']['enable_with'])
-        # Les autres refus gardent le message générique uniforme.
-        self.assertEqual(error_payload(ValueError('x'))['message'], 'Request refused or unavailable; no automatic retry.')
-
-    def test_backends_reports_how_to_enable_writes_and_reflects_grant_issue_104(self):
-        codex = self.call('reprise_backends', {})['backends'][0]
-        self.assertFalse(codex['workspace_write_authorized'])
-        self.assertEqual(codex['implementation_unavailable_reason'], 'workspace_write_not_authorized')
-        self.assertIn('--codex-workspace-write', codex['enable_with'])
-        self.bridge.codex_workspace_write = True
+    def test_backends_reports_project_writes_enabled_by_default_issue_252(self):
         codex = self.call('reprise_backends', {})['backends'][0]
         self.assertTrue(codex['workspace_write_authorized'])
-        self.assertIn('implementation', codex['modes'])
+        self.assertEqual(codex['modes'], ['expertise', 'implementation'])
+        # L'écriture par défaut ne s'étend pas à l'expertise : sans mode ou en
+        # mode expertise, le tour Codex reste en lecture seule.
+        output = {'status': 'finished', 'resumable': True, 'thread_id': ID, 'response': 'Avis'}
+        for extra in ({}, {'mode': 'expertise'}):
+            with patch('expert_mcp.review', return_value=output.copy()) as review:
+                self.call('reprise_delegate', {'question': 'Review', 'kind': 'review', **extra})
+                self.assertFalse(review.call_args.kwargs.get('implementation', False))  # défaut read-only de codex_expert.review
+        self.assertEqual(codex['implementation_scope'], str(Path(self.temp.name).resolve()))
+        self.assertTrue(codex['writes'])
         self.assertNotIn('implementation_unavailable_reason', codex)
         self.assertNotIn('enable_with', codex)
 
     def test_new_implementation_invalid_input_is_rejected_before_admission(self):
-        self.bridge.codex_workspace_write = True
         with patch('expert_mcp.review') as review:
             with self.assertRaises(ValueError):
                 self.call('reprise_delegate', {'question':'Implement','kind':'batch','mode':'implementation','paths':['missing.py']})
@@ -105,12 +97,11 @@ class BridgeTests(RequestCalls, unittest.TestCase):
         self.assertEqual(self.bridge.db.execute('SELECT COUNT(*) FROM delegation_requests').fetchone()[0], 0)
 
     def test_implementation_followup_inherits_mode_after_restart_and_alias_cannot_promote(self):
-        self.bridge.codex_workspace_write = True
         output = {'status':'finished', 'resumable':True, 'thread_id':ID, 'response':'Implemented'}
         with patch('expert_mcp.review', return_value=output.copy()) as review:
             self.call('reprise_delegate', {'question':'Implement', 'kind':'batch', 'mode':'implementation'})
             self.assertTrue(review.call_args.kwargs['implementation'])
-        restarted = Bridge(self.temp.name, {}, Path(self.temp.name)/'state', codex_workspace_write=True)
+        restarted = Bridge(self.temp.name, {}, Path(self.temp.name)/'state')
         self.addCleanup(restarted.close)
         restarted.program = 'codex'
         self.seed_catalog(restarted)
@@ -119,19 +110,14 @@ class BridgeTests(RequestCalls, unittest.TestCase):
             self.assertTrue(review.call_args.kwargs['implementation'])
             with self.assertRaises(ValueError):
                 restarted.call('codex_followup', {'request_key':'legacy-alias', 'thread_id':ID, 'question':'Continue'})
-        restarted.codex_workspace_write = False
-        with self.assertRaises(ValueError):
-            restarted.call('reprise_followup', {'request_key':'revoked', 'thread_id':ID, 'backend':'codex', 'question':'Continue'})
 
     def test_legacy_review_cannot_be_promoted_by_prompt_or_mode(self):
-        self.bridge.codex_workspace_write = True
         with patch('expert_mcp.review', return_value={'status':'finished','resumable':True,'thread_id':ID,'response':'Review'}):
             self.call('codex_review', {'question':'Review'})
         with self.assertRaises(ValueError):
             self.call('reprise_followup', {'thread_id':ID,'backend':'codex','question':'Implement','mode':'implementation'})
 
     def test_expected_implementation_edit_is_not_an_input_integrity_failure(self):
-        self.bridge.codex_workspace_write = True
         target = Path(self.temp.name) / 'source.py'
         target.write_text('before')
         def implementation(*args, **kwargs):
@@ -150,7 +136,7 @@ class BridgeTests(RequestCalls, unittest.TestCase):
 
     def test_protocol_lists_only_bounded_tools(self):
         self.assertIn('tools', self.bridge.dispatch({'method': 'initialize'})['capabilities'])
-        self.assertEqual({item['name'] for item in self.bridge.dispatch({'method': 'tools/list'})['tools']}, {'codex_review','codex_followup','reprise_delegate','reprise_backends','reprise_experts_list','reprise_followup','reprise_resume','reprise_history','reprise_health','reprise_requests','reprise_quotas','reprise_reconcile','reprise_notifications','approval_list','approval_respond','wait_result'})
+        self.assertEqual({item['name'] for item in self.bridge.dispatch({'method': 'tools/list'})['tools']}, {'codex_review','codex_followup','reprise_delegate','reprise_backends','reprise_experts_list','reprise_followup','reprise_resume','reprise_history','reprise_health','reprise_requests','reprise_quotas','reprise_reconcile','reprise_notifications','approval_list','approval_respond','wait_result','reprise_verify','reprise_handoff_checkpoint'})
     def test_selected_tools_are_filtered_and_cannot_be_called_by_name(self):
         restricted = Bridge(self.temp.name, {}, Path(self.temp.name)/'restricted', allowed_tools=['reprise_backends', 'reprise_requests'])
         self.addCleanup(restricted.close)
@@ -187,7 +173,7 @@ class BridgeTests(RequestCalls, unittest.TestCase):
     def test_codex_has_no_local_cap_even_after_restart_and_old_counter(self):
         with patch('expert_mcp.review', return_value={'status': 'quota_blocked'}) as review:
             for _ in range(2): self.call('codex_review', {'question': 'review'})
-            other = Bridge(self.temp.name, {}, Path(self.temp.name)/'state', daily_limit=2)
+            other = Bridge(self.temp.name, {}, Path(self.temp.name)/'state')
             other.program = 'codex'
             self.seed_catalog(other)
             try:
@@ -272,10 +258,35 @@ class BridgeTests(RequestCalls, unittest.TestCase):
         payload = error_payload(ValueError('chatId and filePaths are only valid with backend claude-desktop'))
         self.assertEqual(payload['code'], -32602)
         self.assertEqual(payload['data']['kind'], 'refused')
-        self.assertEqual(payload['message'], 'Request refused or unavailable; no automatic retry.')
+        # Issue #301 : la cause typée figure dans le message de premier niveau.
+        self.assertEqual(payload['message'], 'Request refused or invalid; no automatic retry. '
+                         'Cause: chatId and filePaths are only valid with backend claude-desktop')
         self.assertTrue(payload['data']['error'].startswith('ValueError: '))
         self.assertIn('claude-desktop', payload['data']['error'])
         self.assertLessEqual(len(error_payload(OSError('x' * 500))['data']['error']), 200)
+
+    def test_budget_refusal_is_typed_per_backend_issue_279(self):
+        cases = {'foundation-models': ({'wait_seconds': 120}, ['wait_seconds'], []),
+                 'metaai': ({'wait_seconds': 30, 'execution_seconds': 10}, ['execution_seconds'], ['wait_seconds']),
+                 'chatgpt': ({'inactivity_seconds': 10}, ['inactivity_seconds'], ['wait_seconds']),
+                 'claude-desktop': ({'execution_seconds': 5, 'inactivity_seconds': 9},
+                                    ['execution_seconds', 'inactivity_seconds'], ['wait_seconds', 'stop_on_deadline']),
+                 'ironclaw': ({'stop_on_deadline': False}, ['stop_on_deadline'], [])}
+        for backend, (budgets, refused, allowed) in cases.items():
+            with self.subTest(backend=backend), patch('subprocess.run') as run:
+                with self.assertRaises(BudgetNotSupported) as caught:
+                    self.bridge.call('reprise_delegate', {'request_key': f'budget-{backend}', 'question': 'Q',
+                                                          'kind': 'expertise', 'backend': backend, **budgets})
+                run.assert_not_called()
+                payload = error_payload(caught.exception)
+                self.assertEqual(payload['code'], -32602)
+                self.assertEqual(payload['data']['kind'], 'budget_not_supported')
+                self.assertEqual(payload['data']['backend'], backend)
+                self.assertEqual(payload['data']['budgets'], refused)
+                self.assertEqual(payload['data']['allowed'], allowed)
+                self.assertIn(backend, payload['message'])
+                self.assertIn(refused[0], payload['message'])
+        self.assertEqual(self.bridge.call('reprise_requests', {'request_key': 'budget-metaai'})['status'], 'not_found')
 
     def test_error_payload_distinguishes_busy_from_unavailable(self):
         from engines import Unavailable
@@ -319,7 +330,7 @@ class BridgeTests(RequestCalls, unittest.TestCase):
         with patch('expert_mcp.review') as codex, patch('expert_mcp.claude_review') as claude:
             for name, extra in [('codex_followup', {}), ('reprise_followup', {'backend':'codex'}),
                                 ('reprise_followup', {'backend':'claude-code'})]:
-                for question in (' '*12000+'x', 'x'+' '*12000):
+                for question in (' '*24000+'x', 'x'+' '*24000):
                     with self.assertRaises(ValueError):
                         self.call(name, {'thread_id':ID, 'question':question, **extra})
             codex.assert_not_called()
@@ -361,7 +372,6 @@ class BridgeTests(RequestCalls, unittest.TestCase):
     def test_levels_route_and_followup_preserves_model(self):
         for kind,level,model in [('expertise','standard','gpt-6.1-sol'),('review','deep','gpt-6-astra'),('batch','standard','gpt-6-luna')]:
             with patch('expert_mcp.review', return_value={'status':'finished','resumable':True,'thread_id':ID}) as review:
-                self.bridge.limit=20
                 self.call('reprise_delegate',{'kind':kind,'level':level,'question':'Check this contract'})
                 self.assertEqual(review.call_args.kwargs['model'],model)
                 self.assertEqual(review.call_args.kwargs['effort'], 'high' if level == 'deep' else 'medium')
@@ -446,6 +456,32 @@ class BridgeTests(RequestCalls, unittest.TestCase):
             self.assertEqual(tools[name]['inputSchema']['properties']['model']['type'], 'string')
             self.assertNotIn('model', tools[name]['inputSchema']['required'])
 
+    def test_invalid_claude_program_disables_only_claude_code_issue_266(self):
+        # #266 : un chemin Claude invalide ne bloque plus le démarrage du pont.
+        relative = 'relative/claude'
+        for program in (relative, str(Path(self.temp.name)/'missing-claude'), self.temp.name):
+            with self.subTest(program=program), patch('sys.stderr', io.StringIO()) as stderr:
+                bridge = Bridge(self.temp.name, {}, Path(self.temp.name)/'state-266', claude_program=program,
+                                claude_subscription_only=True)
+                self.addCleanup(bridge.close)
+                bridge.program = 'codex'
+                self.seed_catalog(bridge)
+                self.assertIsNone(bridge.claude_program)
+                self.assertIn(program, bridge.claude_program_error)
+                self.assertIn('claude-code', stderr.getvalue())
+                rows = {row['id']: row for row in bridge.call('reprise_backends', {})['backends']}
+                self.assertFalse(rows['claude-code']['configured'])
+                self.assertFalse(rows['claude-code']['executable_configured'])
+                self.assertEqual(rows['claude-code']['reason'], bridge.claude_program_error)
+                self.assertTrue(rows['codex']['configured'])
+                with patch('expert_mcp.claude_review') as claude:
+                    refused = bridge.call('reprise_delegate', {'request_key': str(uuid.uuid4()), 'backend': 'claude-code',
+                                                               'kind': 'expertise', 'question': 'Review'})
+                claude.assert_not_called()
+                self.assertEqual(refused['status'], 'engine_unavailable')
+        rows = {row['id']: row for row in self.call('reprise_backends', {})['backends']}
+        self.assertNotIn('reason', rows['claude-code'])
+
     def test_followup_preserves_overrides_and_persists_model(self):
         self.bridge.claude_program = '/claude'
         self.bridge.claude_subscription_only = True
@@ -473,9 +509,9 @@ class BridgeTests(RequestCalls, unittest.TestCase):
     def test_explicit_model_keeps_question_limits(self):
         with patch('expert_mcp.review') as review:
             for name, extra, length in [
-                    ('reprise_delegate', {'kind':'review'}, 12000),
-                    ('reprise_delegate', {'kind':'review'}, 12001),
-                    ('reprise_followup', {'thread_id':ID}, 12001)]:
+                    ('reprise_delegate', {'kind':'review'}, 24000),
+                    ('reprise_delegate', {'kind':'review'}, 24001),
+                    ('reprise_followup', {'thread_id':ID}, 24001)]:
                 with self.subTest(name=name, length=length), self.assertRaises(ValueError):
                     self.call(name, dict(extra, backend='codex', model='gpt-6.1-sol', question='x' * length))
             review.assert_not_called()
@@ -487,7 +523,7 @@ class BridgeTests(RequestCalls, unittest.TestCase):
         with patch('expert_mcp.review') as review:
             with self.assertRaisesRegex(ValueError, 'Invalid question or arguments'):
                 self.call('reprise_delegate', {'kind':'review', 'backend':'codex',
-                                               'model':'gpt-6.1-sol', 'question':'x' * 12001})
+                                               'model':'gpt-6.1-sol', 'question':'x' * 24001})
             review.assert_not_called()
         self.assertEqual(self.bridge.db.execute('SELECT count(*) FROM delegation_requests').fetchone()[0], 0)
 
@@ -660,6 +696,55 @@ class BridgeTests(RequestCalls, unittest.TestCase):
             self.call('reprise_delegate', {'kind':'review', 'question':'Review', 'model':'gpt-6-luna'})
             self.assertEqual(review.call_args.kwargs['model'], 'gpt-6-luna')
 
+    def test_explicit_model_succeeds_even_when_preferred_models_absent_issue_432(self):
+        self.write_catalog_file({'models': [{'model': 'gpt-custom-codex', 'displayName': 'Custom',
+                                             'supportedReasoningEfforts': ['low', 'medium', 'high']}],
+                                 'updated_at': '2026-12-09T20:45:43+00:00', 'version': 1})
+        self.bridge._codex_catalog_cache = None
+        self.bridge._codex_catalog_time = None
+        with patch('expert_mcp.review', return_value={'status': 'finished'}) as review, \
+                patch('expert_mcp.Client', side_effect=ValueError('codexd down')):
+            self.call('reprise_delegate', {'backend': 'codex', 'kind': 'review', 'level': 'deep',
+                                           'question': 'Review', 'model': 'gpt-custom-codex'})
+        self.assertEqual(review.call_args.kwargs['model'], 'gpt-custom-codex')
+        self.assertEqual(review.call_args.kwargs['effort'], 'high')
+
+    def test_deep_route_resolves_luna_catalog_when_astra_absent_issue_432(self):
+        self.write_catalog_file({'models': [{'model': 'gpt-6-luna', 'displayName': 'GPT-6-Luna',
+                                             'supportedReasoningEfforts': ['low', 'medium', 'high', 'xhigh', 'max']},
+                                            {'model': 'gpt-5.6-luna', 'displayName': 'GPT-5.6-Luna',
+                                             'supportedReasoningEfforts': ['low', 'medium', 'high']}],
+                                 'updated_at': '2026-12-09T20:45:43+00:00', 'version': 1})
+        self.bridge._codex_catalog_cache = None
+        self.bridge._codex_catalog_time = None
+        with patch('expert_mcp.review', return_value={'status': 'finished'}) as review, \
+                patch('expert_mcp.Client', side_effect=ValueError('codexd down')):
+            self.call('reprise_delegate', {'backend': 'codex', 'kind': 'review', 'level': 'deep',
+                                           'question': 'Review'})
+        self.assertEqual(review.call_args.kwargs['model'], 'gpt-6-luna')
+        self.assertEqual(review.call_args.kwargs['effort'], 'high')
+
+    def test_refusal_distinguishes_stale_catalog_from_unreachable_codexd_issue_432(self):
+        self.write_catalog_file({'models': [{'model': 'gpt-other', 'displayName': 'Other',
+                                             'supportedReasoningEfforts': ['medium']}],
+                                 'updated_at': '2026-12-09T20:45:43+00:00', 'version': 1})
+        self.bridge._codex_catalog_cache = None
+        self.bridge._codex_catalog_time = None
+        with patch('expert_mcp.Client', side_effect=ValueError('Serveur partagé inaccessible')):
+            with self.assertRaisesRegex(ValueError, 'stale last_known catalog.*2026-12-09T20:45:43\\+00:00.*codexd unreachable'):
+                self.call('reprise_delegate', {'backend': 'codex', 'kind': 'review', 'level': 'deep',
+                                               'question': 'Review'})
+            with self.assertRaisesRegex(ValueError, 'stale last_known catalog.*codexd unreachable'):
+                self.call('reprise_delegate', {'backend': 'codex', 'kind': 'review', 'level': 'deep',
+                                               'question': 'Review', 'model': 'ghost-model'})
+        self.catalog_path.unlink()
+        self.bridge._codex_catalog_cache = None
+        self.bridge._codex_catalog_time = None
+        with patch('expert_mcp.Client', side_effect=ValueError('Serveur partagé inaccessible')):
+            with self.assertRaisesRegex(ValueError, 'Codex model catalog unavailable \\(codexd unreachable\\)'):
+                self.call('reprise_delegate', {'backend': 'codex', 'kind': 'review', 'level': 'deep',
+                                               'question': 'Review'})
+
     def test_nonpersistent_thread_is_not_registered(self):
         with patch('expert_mcp.review', return_value={'status':'blocked_permission','thread_id':ID,'resumable':False}):
             self.call('codex_review', {'question':'review'})
@@ -708,9 +793,51 @@ class ClaudeDesktopBridgeTests(RequestCalls, unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.bridge = Bridge(self.temp.name, {}, Path(self.temp.name)/'state', daily_limit=8,
+        self.bridge = Bridge(self.temp.name, {}, Path(self.temp.name)/'state',
                              desktop_socket='/private/tmp/quick.sock')
         self.addCleanup(self.bridge.close)
+
+    def test_return_channel_unavailable_is_recorded_issue_296(self):
+        """Un refus prouvé avant envoi est recorded : il ne bloque pas une demande équivalente."""
+        self.bridge.desktop_tasks = None
+        args = {'question': 'Explique X', 'kind': 'expertise', 'backend': 'claude-desktop'}
+        with patch('expert_mcp.TaskStore', side_effect=sqlite3.OperationalError('down')), \
+                patch.object(self.bridge, '_lazy_claude_start', return_value=None), \
+                patch('claude_desktop.review') as review:
+            first = self.bridge.call('reprise_delegate', {'request_key': 'k296-a', **args})
+            self.bridge.desktop_tasks = None
+            second = self.bridge.call('reprise_delegate', {'request_key': 'k296-b', **args})
+        review.assert_not_called()
+        self.assertEqual((first['status'], second['status']),
+                         ('return_channel_unavailable', 'return_channel_unavailable'))
+        states = dict(self.bridge.db.execute(
+            "SELECT request_key, state FROM delegation_requests WHERE request_key LIKE 'k296-%'"))
+        self.assertEqual(states, {'k296-a': 'recorded', 'k296-b': 'recorded'})
+
+    def test_file_paths_are_project_files_only_issue_297(self):
+        root = Path(self.temp.name).resolve()
+        (root / 'docs').mkdir()
+        (root / 'docs' / 'note.md').write_text('note')
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        secret = Path(outside.name) / 'id_ed25519'
+        secret.write_text('SECRET')
+        (root / 'lien').symlink_to(secret)
+        args = {'question': 'Lis la note', 'kind': 'expertise', 'backend': 'claude-desktop'}
+        reply = {'status': 'finished', 'resumable': False, 'thread_id': ID}
+        for given in (['docs/note.md'], [str(root / 'docs' / 'note.md')]):
+            with self.subTest(given=given), patch('claude_desktop.review', return_value=reply) as review:
+                self.call('reprise_delegate', dict(args, filePaths=given))
+                self.assertEqual(review.call_args.kwargs['file_paths'], [str(root / 'docs' / 'note.md')])
+        messages = set()
+        for given in ([str(secret)], [str(Path(outside.name) / 'absent')], ['../x'], ['lien'], ['docs/../../x']):
+            with self.subTest(given=given), patch('claude_desktop.review') as review:
+                with self.assertRaises(ValueError) as refused:
+                    self.call('reprise_delegate', dict(args, filePaths=given))
+                review.assert_not_called()
+                self.assertNotIn(outside.name, str(refused.exception))
+                messages.add(str(refused.exception))
+        self.assertEqual(len(messages), 1)  # existant ou non : même refus, pas d'oracle
 
     def test_backends_include_claude_desktop(self):
         ids = {b['id'] for b in self.call('reprise_backends', {})['backends']}
@@ -743,7 +870,7 @@ class ClaudeDesktopBridgeTests(RequestCalls, unittest.TestCase):
             self.call('reprise_delegate', {'question': 'Explique', 'kind': 'expertise', 'backend': 'nope'})
 
     def test_delegate_refuses_claude_desktop_without_desktop_socket(self):
-        self.bridge = Bridge(self.temp.name, {}, Path(self.temp.name)/'state-nosock', daily_limit=8)
+        self.bridge = Bridge(self.temp.name, {}, Path(self.temp.name)/'state-nosock')
         self.addCleanup(self.bridge.close)
         with patch('claude_desktop.review') as review:
             result = self.call('reprise_delegate', {'question': 'Explique', 'kind': 'expertise', 'backend': 'claude-desktop'})
@@ -839,7 +966,7 @@ class IronclawBridgeTests(RequestCalls, unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.bridge = Bridge(self.temp.name, {}, Path(self.temp.name)/'state', daily_limit=2)
+        self.bridge = Bridge(self.temp.name, {}, Path(self.temp.name)/'state')
         self.bridge.program = 'codex'
         self.addCleanup(self.bridge.close)
 
@@ -1060,43 +1187,37 @@ class CompactReceiptTests(unittest.TestCase):
             self.dispatch('reprise_requests', {
                 'request_key': 'key', 'view': 'page', 'acknowledge': True})
 
-class ChatGptStateRenameTests(unittest.TestCase):
-    """Issue #217 : le chemin ChatGPT est nommé --chatgpt-state (répertoire
-    d'état, ledger et TaskStore), --chatgpt-socket n'est qu'un alias déprécié."""
+class ChatGptStateTests(unittest.TestCase):
+    """Issue #250 : seul --chatgpt-state nomme le répertoire d'état ChatGPT."""
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.bridge = Bridge(self.temp.name, {}, Path(self.temp.name)/'state', daily_limit=2)
+        self.bridge = Bridge(self.temp.name, {}, Path(self.temp.name)/'state')
         self.bridge.program = 'codex'
         self.bridge._codex_catalog_cache = simulated_codex_catalog(CODEX_TEST_MODELS)
         self.bridge._codex_catalog_time = time.monotonic()
         self.addCleanup(self.bridge.close)
 
     def test_refusal_names_chatgpt_state(self):
-        # Le Bridge est construit sans chatgpt_socket : le refus backend chatgpt
-        # (Bridge.call reprise_delegate, ligne du refus 'non configuré') doit
-        # nommer la nouvelle option, jamais l'alias déprécié.
-        self.assertIsNone(self.bridge.chatgpt_socket)
+        self.assertFalse(self.bridge.chatgpt_configured)
         payload = self.bridge.call('reprise_delegate', {
             'request_key': str(uuid.uuid4()), 'backend': 'chatgpt',
             'kind': 'review', 'question': 'Revue'})
         self.assertEqual(payload['status'], 'engine_unavailable')
         self.assertIn('--chatgpt-state', payload['reason'])
-        self.assertNotIn('--chatgpt-socket', payload['reason'])
 
-    def test_parser_accepts_legacy_alias(self):
-        # L'alias déprécié reste accepté par le parser : --help rend 0 et
-        # documente la nouvelle option (parse_args sort avant de servir).
+    def test_parser_rejects_removed_alias(self):
         # Chemin absolu : les shards CI (#257) lancent les tests avec
         # cwd = reprise/tests/, où le chemin relatif reprise/... est inexistant.
+        # argparse refuse l'option inconnue avant toute ouverture d'état.
         script = str(Path(__file__).parents[1] / 'expert_mcp.py')
         completed = subprocess.run(
             [sys.executable, script, '--project-root', self.temp.name,
-             '--chatgpt-socket', self.temp.name, '--help'],
+             '--chatgpt-socket', self.temp.name],
             capture_output=True, text=True, timeout=30)
-        self.assertEqual(completed.returncode, 0)
-        self.assertIn('--chatgpt-state', completed.stdout + completed.stderr)
+        self.assertEqual(completed.returncode, 2)
+        self.assertIn('--chatgpt-socket', completed.stderr)
 
 
 class BridgeFinalizerTests(unittest.TestCase):
@@ -1108,7 +1229,7 @@ class BridgeFinalizerTests(unittest.TestCase):
         import weakref as weakref_module
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        bridge = Bridge(temp.name, {}, Path(temp.name)/'state', daily_limit=2)
+        bridge = Bridge(temp.name, {}, Path(temp.name)/'state')
         # pre-close sentinel: rexec works now, must fail after collection
         bridge.db.execute('SELECT 1')
         bridge_ref = weakref_module.ref(bridge)
@@ -1142,7 +1263,7 @@ class ChatGptFollowupTests(RequestCalls, unittest.TestCase):
         # partagent le même fichier chatgpt.sqlite.
         self.chatgpt_state = Path(self.temp.name)/'chatgpt-state'
         self.bridge = Bridge(self.temp.name, {}, Path(self.temp.name)/'state',
-                             daily_limit=2, chatgpt_socket=str(self.chatgpt_state))
+                             chatgpt_state=str(self.chatgpt_state))
         self.bridge.program = 'codex'
         self.addCleanup(self.bridge.close)
 

@@ -14,9 +14,35 @@ The exact child environment uses an allowlist, dropping API keys, provider/helpe
 
 There is no local daily call cap. The one-request lock remains, with persistent request identity, uncertain-attempt barriers and ancestry checks; see [the durable delegation contract](../../contracts/DELEGATION-PERSISTENCE.md). Legacy counters/options do not block admission. Claude quota remaining stays unknown.
 
+## Implementation worker (#315)
+
+`mode: "implementation"` with `issue: <n>` runs Claude Code as an agentic worker (`reprise/claude_worker.py`). Reprise first takes the issue for the dedicated gh actor `claude-code-worker` (`reprise_issue_take`), then starts the CLI in that worktree: `--restricted --strict-mcp-config --mcp-config <reprise-gh only> --tools Read,Glob,Grep,Edit,Write --allowedTools <same + reprise_issue_save, reprise_gh_read, reprise_gh_comment> --permission-mode dontAsk --permission-prompts none --disable-slash-commands --no-chrome --output-format stream-json`. There is no shell and no git: the worker records through `reprise_issue_save` (perimeter, secrets, fast-forward push); `finish` stays with the orchestrator. Never `--bare` (API-key only), `--settings` (invalid settings are silently ignored under `-p`), `--add-dir` or permission bypass.
+
+Single gate: the stream-json `system/init` event must show `apiKeySource: "none"`, exactly `reprise-gh` connected, only the file tools (plus three tolerated read-only built-ins, `ListMcpResourcesTool`, `ReadMcpResourceTool`, `ToolSearch`, reported as `observed_mcp_builtins` when actually seen), `permissionMode: "dontAsk"`, the worktree as `cwd` and the pinned model family; otherwise the process group is killed (`blocked_isolation`). Budgets: standard Sonnet/medium 30 turns and 20 min, deep Opus/high 60 turns and 45 min (`CLAUDE_CODE_MAX_TURNS`; Opus refused at standard). The receipt carries session, turns, cost estimate, usage, models, changed files (git, not the model's claims) and the targeted tests (`tests/test_<module>.py`). Those tests execute worker-written code, so they run only in an Apple container (#313): `container run --rm --network none --cpus 2 --memory 2G --read-only --tmpfs /tmp --mount type=bind,source=<worktree>,target=/work,readonly`, image `python:3.13-slim`, 300 s each, no token, keychain or host path. If the container service is absent or stopped, the receipt says `tests: not_run` and nothing runs on the host. The init `model` is stored in the route and the receipt (`effective_model`); `reprise_followup` resumes the same session in the same worktree while the issue is still taken and reports `model_changed` without refusing. A `flock` on `<worktree git-dir>/reprise-worker.lock` keeps one worker per worktree across bridges. Accepted risk (coordinator, 29/11): at most one request may precede the init gate, only after the free checks (native login, filtered environment, never `--bare`) have passed.
+
+Probe of 29 November 2026 (Claude Code 2.1.332, API base URL and proxy on a closed local port, `--no-session-persistence`, total cost 0, `modelUsage: {}`): no init without a prompt; after the prompt, init precedes the first (refused) request, so the gate cannot exclude that the first request started; native login reports `apiKeySource: "none"`; `--safe-mode` drops `--mcp-config` servers (`mcp_servers: []`), hence the worker runs without it and relies on `--restricted` (user, project and local settings ignored). Without `--safe-mode`, CLAUDE.md files load; MCP connection without `--safe-mode` is proven only by the gate at the first real run.
+
+Operator-only activation, never automatic: `reprise harness-integration-plan … --claude-code-workspace-write` (with the claude-code route) generates `--claude-code-workspace-write --claude-worker-token-file <state>/gh-tokens/claude-code-worker.token`; the token is issued by the operator (`reprise gh actors issue --actor claude-code-worker --harness claude-code-worker --out <that path>`).
+
+Hardening after the independent audit (round 3):
+- **Pinned git.** At take, `reprise_issue_take.pin_worktree` records the content and inode of `<worktree>/.git` (an absolute `gitdir:` outside the worktree whose back-reference points to it) (absolute or relative `gitdir:`, `worktree.useRelativePaths`) in `<admin dir>/reprise-pin.json`, before the issue becomes `taken` (a failed pin cancels the take). Every git call of the issue modules goes through the single helper `reprise_issue_take.run_git` (statically tested), including `reprise_issue_save`, `perimetre_guard` and the worker receipt: it re-checks the pin on each call, then runs with explicit `GIT_DIR`/`GIT_WORK_TREE`, `GIT_CONFIG_NOSYSTEM=1`, `-c core.fsmonitor=false -c core.hooksPath=/dev/null`; a change gives `blocked_worktree` and no git runs.
+- **Launch refusal.** No tolerance for `claude-code-worker`, even for files present at take: a worktree with a root `.claude/settings*.json` that is not purely restrictive (strict JSON, read without following links, at most 64 KiB, exactly `{"permissions": {"deny": [strings of at most 512 chars]}}`), any other entry in `.claude/`, a nested `.claude/`, a tracked symlink or a symlink leaving the worktree is refused before the CLI starts (`blocked_worktree`). Billing (`--claude-included-quota-confirmed`) is checked before the take. The offline test uses a trapped settings fixture (SessionStart hook, `apiKeyHelper`, `ANTHROPIC_*`) on the fake binary: it proves the refusal, not how the real CLI would treat such a file.
+- **Fail-closed gate.** Only `system` events may precede an accepted init; any other event, or an oversized line, before init kills the process group. The exposed tools must equal the five file tools plus the three `reprise-gh` tools (tolerated MCP built-ins aside); `reprise_gh_mcp --tools` filters both listing and calls, and the `claude-code-worker` actor is confined to reads under `/repos/<repo>/` and comments on its taken issue. The process group is killed on every exit path.
+- `--disallowedTools` adds `Edit|Write(.git)`, `(**/.git/**)`, `(.claude/**)`: the `Tool(specifier)` syntax comes from `--help`; path-pattern enforcement by the real CLI is not verified (defence in depth only).
+- Tests use `docker.io/library/python@sha256:168d3a5d…` and require it locally (`container image inspect`), with no implicit pull; `--network none` is a network name accepted by `container run` (verified empirically). `writes` in `reprise_backends` reflects the effective grant; the receipt lists `untrusted` fields (`response`, test `tail`).
+
 ## Activation after account checks
 
-Installed binary verified without inference: `/Users/olivierhz/.vscode/extensions/anthropic.claude-code-2.1.299-darwin-arm64/resources/native-binary/claude`, version 2.1.299. Its native authentication check currently reports no logged-in account. No login, credential change or inference was performed.
+**Activated on 30 November 2026** (operator go, DSH profile `desktop`, bundle built from `dev` 36aaf0a, release `5b7269c6…`):
+- the plan was run with `--claude-program /Users/olivierhz/.local/bin/claude` (2.1.332, `auth status`: `claude.ai`, `firstParty`, Pro), `--claude-included-quota-confirmed` and `--claude-code-workspace-write`;
+- `harness-integration-verify` reports `verified`, and the direct probe of `reprise_backends` shows `claude-code` with `configured: true`, `writes: true` and modes `expertise`/`implementation`;
+- the quota confirmation stays declarative: Reprise cannot read the extra-usage setting.
+
+Remaining operator steps:
+- issue the worker token, which requires a terminal (`operator_requires_tty`);
+- reload the DSH client so that it loads the new bridge.
+
+Until the token exists, implementation mode is refused.
 
 1. Sign in to Claude Code using its native subscription login (`claude auth login`, without `--console`) if desired. Do not copy credentials into Reprise.
 2. In Claude Settings → Usage, disable paid usage credits/extra usage. Subscription authentication alone does **not** prove that paid overage is off. Reprise cannot verify this setting through the documented CLI.
@@ -57,10 +83,9 @@ release.
 
 Le helper Accessibilité `ClaudeQuota` (`ClaudeQuota.swift`, binaire du même nom
 dans le bundle) est retiré du projet. Depuis le lot #124, le canal actif est le
-**dispatch natif QTi** (socket `~/.claude-desktop/quick-entry.sock` tenu par
+**dispatch natif QTi** (socket `~/.reprise/run/quick-entry.sock` tenu par
 le daemon `claude-desktopd` ; l'injection ReClaude est client relais, #130 —
-fusion du 10/11/2026, un seul socket ; l'ancien nom
-`quick-entry-reprise.sock` n'est plus créé). Un transport `accessibility` persisté dans
+fusion du 10/11/2026, un seul socket ; emplacement #323). Un transport `accessibility` persisté dans
 le scheduler n’est pas migré automatiquement : `run_native` échoue en fermeture
 (`unknown_transport`, aucune soumission) tant que l’opérateur n’a pas choisi un
 canal supporté. L’observation locale non AX par le journal du renderer
@@ -86,53 +111,69 @@ confirme uniquement le protocole Quick Apply : il n’identifie pas la release q
 sert le socket et ne prouve pas que le relais est chargé. Un socket existant
 n’est jamais remplacé ni reconfiguré automatiquement, même s’il répond au greeting.
 
-## Connecteur mémoire séparé
+## Connecteur mémoire séparé — retiré (#324)
 
-`claude-integration-plan` accepte `--memory-access off|read|write`,
-`--memory-project-id UUID` et le choix facultatif `--memory-scope-id UUID`.
-Sans scope ID, le mode projet historique reste inchangé. Avec un scope ID, le
-processus MCP est lié au démarrage à un scope v2 préexistant. La sélection absente préserve le choix installé ;
-pour une installation ancienne, elle reste `off`. La mémoire utilise une seconde
-entrée `mcpServers.reprise-memory`, sans changer les outils ni les droits du
-connecteur `reprise-harness`, ni sa sélection `enable_await`. Les entrées tierces
-sont conservées ; une entrée `reprise-memory` non gérée ou personnalisée est
-refusée plutôt qu’adoptée ou écrasée.
+Depuis la décision #324 du 30/11/2026, `claude-integration-plan` n'accepte plus `--memory-access`, `--memory-project-id` ni `--memory-scope-id`, et n'écrit plus d'entrée `mcpServers.reprise-memory`.
 
-```sh
-reprise claude-integration-plan --home CLAUDE_HOME --project CLAUDE_WORKSPACE \
-  --memory-access read --memory-project-id REGISTERED_UUID
-```
+Pour une installation antérieure :
+- `claude-integration-inspect` renvoie `memory_connector_legacy`, et `memory_entry_unmanaged` pour une entrée personnalisée ;
+- `claude-integration-verify` refuse l'installation tant que l'entrée ou la sélection mémoire du manifeste subsiste ;
+- le plan suivant porte `retired_memory_connector`. Il retire l'entrée gérée (empreinte `memory_entry_sha256` du manifeste) ainsi que les clés `memory` et `memory_entry_sha256`, puis l'apply publie le résultat avec sauvegarde.
 
-Le projet enregistré doit associer `CLAUDE_WORKSPACE` au harness `claude`, dans le
-même état canonique Reprise que DSH. Le plan et l’application revalident cette
-association en lecture seule. L’UUID ne constitue pas une autorisation ni une
-identité de produit authentifiée. Le manifeste conserve la sélection mémoire et
-l’empreinte propre de l’entrée, toutes deux couvertes par le plan géré et ses
-sauvegardes. La mise à jour utilise la release vérifiée ; le retrait ou `off`
-retire seulement l’entrée possédée et ne supprime pas les faits.
-
-Le plan vérifie aussi en lecture seule que le stockage est déjà v2 et que le scope
-existe. Les scopes projet/travail doivent être liés au même UUID projet que
-`CLAUDE_WORKSPACE` ; un scope user doit être sélectionné explicitement et reste
-attaché au projet hôte, sans authentifier le compte utilisateur. Un scope work
-fixe son UUID travail et refuse les checkpoints d’un autre travail. Aucun scope
-n’est créé ou migré par l’installation. Si une sélection de scope change alors
-que `write` était accordé, `--memory-access write` doit être répété explicitement.
-
-`write` transmet explicitement `--allow-write` au processus MCP ; les demandes de
-capture restent explicites et aucun transcript n’est aspiré. Ce choix persistant
-est un droit du processus configuré, pas une confirmation humaine de chaque fait.
-Les permissions propres à Claude restent à accorder dans son interface.
-Changer la configuration ne révoque pas rétroactivement les arguments d’un
-connecteur déjà chargé : le rechargement doit être coordonné séparément.
-
-`claude-integration-verify` sonde directement le catalogue mémoire sans appel de
-modèle et expose les preuves dans `memory`. Il conserve `client_loaded=unknown`
-et `exchange_confirmed=unknown` : la configuration écrite, son lancement direct,
-le chargement par Claude et une vraie lecture d’un fait sont quatre preuves distinctes.
-Les champs `inspect.memory`, `plan.memory` et `verify.memory` sont les points de
-raccord prévus pour l’interface Reprise, avec le même plan/application gérés.
+Une entrée `reprise-memory` non gérée ou personnalisée reste refusée, jamais supprimée en silence : l'opérateur la retire lui-même. Les entrées tierces sont conservées. Les faits stockés ne sont pas supprimés.
 
 ## Entrées du manifeste : ambiguïté refusée
 
 Si la configuration réelle contient une entrée dont l'empreinte diverge du manifeste géré, l'installateur refuse d'installer ou de retirer sans écrire. Une migration gérée vers l'entrée gérée n'est possible que si l'empreinte de l'entrée historique correspond exactement au manifeste ; sauvegardes, contrôles de concurrence et plans existants sont conservés. Une entrée tierce distincte reste préservée tant que le connecteur géré est présent ; l'inspection expose les noms configuré et déclaré ainsi que leur concordance.
+
+## Claude Code (CLI) : entrée MCP `reprise-harness` gérée (#295)
+
+Module `claude_code_integration.py`, commandes `reprise claude-code-integration-inspect|plan|apply|verify`
+et composant `claude-code` de `managed_update`. Distinct de l'intégration Desktop ci-dessus.
+
+**Contrainte opérateur (28/11/2026)** : le fichier de configuration utilisateur de Claude Code
+n'est jamais lu, parsé ni réécrit par Reprise. Lecture : `claude mcp get reprise-harness` ;
+écriture : `claude mcp add-json reprise-harness '<json>' -s local` et
+`claude mcp remove reprise-harness -s local`, une entrée à la fois. `claude mcp get` n'accepte
+pas d'option `-s` (Claude Code 2.1.332 ; entrée absente : `No MCP server named "reprise-harness"`) : le module exige la ligne
+`Scope: Local config (private to you in this project)` et refuse tout autre scope
+(aucune entrée locale qui masquerait une entrée user/project).
+
+- **Scope local** : les commandes s'exécutent avec `cwd = --workspace` et `HOME = --home` ;
+  la clé projet du scope local est celle que le CLI dérive de ce cwd (à confirmer en conditions réelles
+  pour un worktree).
+- **Binaire** : `--claude-program` absolu ou résolution `PATH`, puis contrôle (fichier existant,
+  exécutable, propriétaire, non modifiable par tous). Le chemin donné est conservé
+  (`~/.local/bin/claude` suit les mises à jour du CLI).
+- **Valeur souhaitée** : `<App Support>/Reprise/integration-releases/<identity>` (release immuable,
+  pas un build purgeable), `expert_mcp.py --project-root --socket --desktop-socket`, plus
+  `--metaai-config` seulement si `connections/metaai.json` existe (un chemin explicite absent
+  arrêterait le serveur). Sans `--state`/`--chatgpt-state` (résolution App Support via
+  `app_paths.bundled()` ; le plan refuse un état non standard), sans `--chatgpt-dispatch` (#282),
+  sans `--tools` (tous les outils, `wait_result` compris).
+- **Manifeste** : `~/Library/Application Support/Reprise/claude-code-integration/managed.json`
+  (valeur souhaitée, origin `reprise-managed`, `updated_at`, release, programme, workspace).
+- **Plan** : sans effet de bord hors `claude mcp get` (qui lance le contrôle de santé du CLI) ;
+  empreinte sur la valeur observée normalisée (statut de santé exclu, variables d'environnement
+  réduites à un condensat), le manifeste et la présence de la release. `apply` refuse un plan périmé.
+- **Propriété** : une entrée locale non gérée ou modifiée n'est remplacée qu'avec `--adopt-existing`
+  (consentement explicite ; la sortie `get` précédente est sauvegardée en 0600 pour restauration
+  manuelle). Le retrait (`--action remove`) n'agit que sur la valeur gérée intacte ; une valeur
+  modifiée par l'utilisateur est préservée (arbitrage #295). Si `add-json` échoue après `remove`,
+  seule une valeur précédemment écrite par Reprise est ré-inscrite.
+- **verify** : présence, scope, commande exécutable (ENOENT d'un build purgé → `command_missing`),
+  statut `Connected`, concordance avec le manifeste, release intègre, sonde `tools/list` directe
+  (`wait_result`, `reprise_delegate`…). En cas d'écart, renvoie `findings` et `next_step` ; `repair_plan`
+  n'est prêt à appliquer que sans adoption (entrée gérée morte, release purgée, entrée absente) —
+  sinon `repair_plan: null` et `requires_consent: adopt_existing`. `apply` renvoie `ok: false`
+  (code 1) si `claude mcp get` ne confirme pas `Connected` après inscription. Contrôle consultatif du `project_root` (#288 point 4) : arbre propre et HEAD contenu
+  dans `refs/remotes/origin` — relatif au dernier fetch, jamais de fetch ni de correction.
+
+```sh
+reprise claude-code-integration-verify --workspace CLAUDE_WORKSPACE
+reprise claude-code-integration-plan --workspace CLAUDE_WORKSPACE [--project-root CLONE] [--adopt-existing] > plan.json
+reprise claude-code-integration-apply < plan.json
+```
+
+À chaque déploiement, `managed_update plan --components app,claude-code` ré-inscrit l'entrée gérée
+vers la release du nouveau bundle (jamais d'adoption implicite) ; `verify` du reçu exige `ok` du module.

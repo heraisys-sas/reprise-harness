@@ -18,7 +18,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from ironclaw_ssh import Endpoint
+from ironclaw_ssh import Endpoint, ProbeError
 from ironclaw_tasks import Tasks, TaskError
 
 ID_FILE = '/run/reprise/id'
@@ -78,6 +78,24 @@ class DispatchErrorTests(unittest.TestCase):
         state, last_error = self.stored()
         self.assertNotEqual(state, 'ambiguous')
         self.assertIsNone(last_error)
+
+    def test_probe_error_pre_post_transitions_to_prepared_not_dispatching(self):
+        def transport(endpoint, method, path, payload=None, **kwargs):
+            raise ProbeError('ssh unreachable')
+
+        with self.assertRaises(TaskError):
+            self.submit(transport)
+        state, last_error = self.stored()
+        self.assertEqual(state, 'prepared')
+        self.assertIn('ProbeError', last_error)
+
+    def test_probe_error_post_attempt_transitions_to_ambiguous_not_dispatching(self):
+        transport, _ = self.transport_failing_after_session(ProbeError('ssh dropped'))
+        with self.assertRaises(TaskError):
+            self.submit(transport)
+        state, last_error = self.stored()
+        self.assertEqual(state, 'ambiguous')
+        self.assertIn('ProbeError', last_error)
 
 
 if __name__ == '__main__':

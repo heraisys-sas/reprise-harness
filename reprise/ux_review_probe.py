@@ -6,6 +6,7 @@ but carries an attached Swift source file and accepts a long analysis instead
 of a 120-char answer. Claude Desktop reads the task + attached code and returns
 its UX/UI analysis through submit_result; Reprise reads it back from SQLite.
 """
+from app_paths import VERSION
 import argparse
 import json
 import os
@@ -130,7 +131,7 @@ class Probe:
         method, params = message.get('method'), message.get('params') or {}
         if method == 'initialize':
             return {'protocolVersion': params.get('protocolVersion', '2024-11-05'),
-                    'capabilities': {'tools': {}}, 'serverInfo': {'name': 'reprise-ux-review', 'version': '0.1.0'}}
+                    'capabilities': {'tools': {}}, 'serverInfo': {'name': 'reprise-ux-review', 'version': VERSION}}
         if method == 'ping':
             return {}
         if method == 'tools/list':

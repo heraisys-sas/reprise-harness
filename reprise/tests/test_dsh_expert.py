@@ -1,0 +1,510 @@
+"""#320 : route Reprise → DeepSeek Harness (CLI headless) avec un faux lanceur dsh.
+
+Aucune inférence réelle, aucune écriture dans ~/.dsh : DSH_HOME pointe vers un
+répertoire temporaire et le lanceur est un script qui rejoue du NDJSON.
+"""
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).parents[1]))
+import backend_registry
+import dsh_expert
+import expert_mcp
+import filesystem_guards
+from expert_mcp import Bridge, ThreadNotOwned
+
+FAKE = Path(__file__).with_name('fixtures') / 'fake_dsh.py'
+FLASH = {'provider': 'morph', 'model': 'morph-dsv41flash-1017'}
+
+
+class Fixture(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        base = Path(self.temp.name)
+        self.bin = base / 'bin'
+        self.bin.mkdir()
+        self.program = self.bin / 'dsh'
+        shutil.copyfile(FAKE, self.program)
+        self.program.chmod(0o700)
+        self.home = base / 'dsh-home'
+        self.project = base / 'project'
+        self.project.mkdir()
+        self.other = base / 'other'
+        self.other.mkdir()
+        self.state = base / 'state'
+        self.scenario('completed')
+        self.profile('reprise-dsh', ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-headless'])
+        env = patch.dict(os.environ, {'DSH_HOME': str(self.home), 'OPENAI_API_KEY': 'sk-should-not-leak',
+                                      'DEEPSEEK_API_KEY': 'sk-should-not-leak'})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def scenario(self, kind, **extra):
+        (self.bin / 'scenario.json').write_text(json.dumps({'kind': kind, **extra}))
+
+    def profile(self, name, bundles):
+        folder = self.home / 'profiles' / name
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / 'package.json').write_text(json.dumps({'dsh': {'profile': {'bundles': bundles}}}))
+
+    def calls(self):
+        path = self.bin / 'calls.jsonl'
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def review(self, root=None, **extra):
+        options = {'route': FLASH, 'profile': 'reprise-dsh', 'state': self.state, 'timeout': 20}
+        options.update(extra)
+        return dsh_expert.review(str(self.program), root or self.project, 'Q?', **options)
+
+
+class Overlay(unittest.TestCase):
+    def test_single_launcher_path(self):
+        import engines
+        import harness_integration
+        self.assertEqual(dsh_expert.DEFAULT_PROGRAM, engines.DSH)
+        self.assertEqual(str(harness_integration.DSH_PROGRAM), engines.DSH)
+        self.assertEqual(harness_integration.DSH_ROUTE_PROFILE, dsh_expert.DEFAULT_PROFILE)
+
+    def test_reprise_integration_refused_in_dsh_route_profile(self):
+        # Cycle DSH → Reprise → DSH : le profil cible de la route est exclu.
+        import harness_integration
+        with tempfile.TemporaryDirectory() as temp:
+            for name in ('reprise-dsh', 'Reprise-DSH'):
+                with self.assertRaisesRegex(ValueError, 'cycle DSH → Reprise → DSH'):
+                    harness_integration.plan(temp, temp, name, temp)
+                with self.assertRaisesRegex(ValueError, 'cycle DSH → Reprise → DSH'):
+                    harness_integration.reconcile_plan(temp, temp, name, temp, temp, '0' * 64)
+
+    def test_overlay_form_has_route_and_credentials_only(self):
+        text = dsh_expert.overlay_text('morph', 'morph-dsv41flash-1017')
+        self.assertNotIn('!!js', text)
+        self.assertEqual(text.splitlines()[1:], [
+            '- id: agent-default-model', '  config:',
+            '    provider: "morph"', '    model: "morph-dsv41flash-1017"',
+            '- id: credentials', '  disabled: false'])
+        self.assertNotIn('authorization', text)
+        self.assertNotIn('deepseek-account', text)
+        self.assertIn('    reasoningEffort: "high"', dsh_expert.overlay_text('asi-cloud', 'asi1', 'high'))
+
+    def test_injection_and_missing_route_refused(self):
+        for route in ({'provider': 'morph'}, {'model': 'm'}, {'provider': '!!js x', 'model': 'm'},
+                      {'provider': 'morph', 'model': 'a b'}, {'provider': 'p', 'model': 'm', 'extra': 1},
+                      {'provider': 'p', 'model': 'm\n- id: x'}, None):
+            with self.assertRaises(ValueError, msg=route):
+                dsh_expert.validate_route(route)
+
+    def test_effort_refused_unless_declared(self):
+        with self.assertRaisesRegex(ValueError, 'does not declare reasoning effort'):
+            dsh_expert.validate_route(FLASH | {'effort': 'low'})
+        with self.assertRaisesRegex(ValueError, 'does not declare reasoning effort'):
+            dsh_expert.validate_route({'provider': 'unknown', 'model': 'route', 'effort': 'low'})
+        self.assertEqual(dsh_expert.validate_route({'provider': 'asi-cloud', 'model': 'asi1', 'effort': 'high'}),
+                         ('asi-cloud', 'asi1', 'high'))
+        # Pas une liste blanche : une route nommée inconnue est admise sans effort.
+        self.assertEqual(dsh_expert.validate_route({'provider': 'unknown', 'model': 'route'}),
+                         ('unknown', 'route', None))
+
+
+class Preflight(Fixture):
+    def test_missing_profile_gives_operator_command_and_writes_nothing(self):
+        result = self.review(profile='absent-profile')
+        self.assertEqual(result['status'], 'engine_unavailable')
+        self.assertIn('--profile absent-profile --from-default-profile headless', result['operator_action'])
+        self.assertFalse((self.home / 'profiles' / 'absent-profile').exists())
+        self.assertEqual(self.calls(), [])
+
+    def test_missing_default_profile_points_to_dsh_profile_plan_apply(self):
+        res = dsh_expert.preflight(str(self.program), 'reprise-dsh', home=self.home / 'empty')
+        self.assertEqual(res['status'], 'engine_unavailable')
+        self.assertEqual(res['operator_action'], dsh_expert.PROFILE_ACTION)  # #380
+        self.assertFalse((self.home / 'empty').exists())
+
+    def test_profile_without_headless_bundle_refused(self):
+        self.profile('reprise-dsh', ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'])
+        result = self.review()
+        self.assertEqual(result['status'], 'engine_unavailable')
+        self.assertIn('dsh-headless', result['reason'])
+        self.assertEqual(self.calls(), [])
+
+    def test_reserved_profiles_refused(self):
+        for name in ('desktop', 'Desktop', 'headless', 'web'):
+            with self.assertRaises(ValueError):
+                self.review(profile=name)
+
+
+class Review(Fixture):
+    def test_completed_receipt(self):
+        result = self.review()
+        self.assertEqual(result['status'], 'finished', result)
+        self.assertEqual(result['thread_id'], 'session-11111111-2222-3333-4444-555555555555')
+        self.assertTrue(result['response'].startswith('ANSWER'))
+        self.assertEqual(len(result['response']), 7 + 9000)  # final.text intégral
+        self.assertEqual(result['usage'], {'inputTokens': 15, 'outputTokens': 5, 'reasoningTokens': 2,
+                                           'steps_with_usage': 2})
+        self.assertEqual((result['route'], result['billing'], result['quota_remaining']), (FLASH, 'included', None))
+        self.assertIs(result['effective_model_verified'], False)
+        overlay = next((self.state / 'dsh-overlays').glob('route-*.yml'))
+        self.assertEqual(hashlib.sha256(overlay.read_bytes()).hexdigest(), result['overlay_digest'])
+        self.assertEqual(stat.S_IMODE(overlay.stat().st_mode), 0o600)
+        call = self.calls()[0]
+        self.assertEqual(call['argv'], ['--profile', 'reprise-dsh', '--patch', str(overlay), '--json',
+                                        '--permission-mode', 'workspace-write', '--approval-policy', 'never', '-'])
+        self.assertTrue(call['stdin'].startswith('Q?'))
+        self.assertEqual(Path(call['cwd']).resolve(), self.project.resolve())
+        self.assertEqual(call['env']['DSH_PERMISSION_MODE'], 'workspace-write')
+        self.assertNotIn('OPENAI_API_KEY', call['env'])
+        self.assertNotIn('DEEPSEEK_API_KEY', call['env'])
+        self.assertNotIn('sk-should-not-leak', overlay.read_text())
+
+    def test_session_identity_mismatch_is_not_success(self):
+        self.scenario('completed', final_session='session-other')
+        result = self.review()
+        self.assertEqual(result['status'], 'needs_review')
+        self.assertFalse(result['resumable'])
+
+    def test_aborted_exit_one(self):
+        self.scenario('aborted')
+        result = self.review()
+        self.assertEqual((result['status'], result['exit_code'], result['final_reason']), ('failed', 1, 'aborted'))
+        self.assertFalse(result['resumable'])
+
+    def test_provider_limit_is_quota_blocked(self):
+        self.scenario('quota')
+        result = self.review()
+        self.assertEqual(result['status'], 'quota_blocked')
+        self.assertIn('429', result['error'])
+
+    def test_error_without_final(self):
+        self.scenario('error_no_final')
+        result = self.review()
+        self.assertEqual(result['status'], 'failed')
+        self.assertIn('permissionPresets', result['error'])
+        self.assertNotIn('response', result)
+
+    def test_timeout_kills_process_group(self):
+        self.scenario('hang')
+        started = time.monotonic()
+        result = self.review(timeout=2)
+        self.assertLess(time.monotonic() - started, 15)
+        self.assertEqual(result['status'], 'timed_out')
+        pid = int((self.bin / 'child.pid').read_text())
+        for _ in range(50):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(.1)
+        else:
+            self.fail('descendant survived the process-group kill')
+
+    def test_followup_from_another_cwd_refused_by_dsh(self):
+        first = self.review()
+        result = self.review(root=self.other, thread_id=first['thread_id'])
+        self.assertEqual(result['status'], 'failed')
+        self.assertIn('was recorded in', result['error'])
+        again = self.review(thread_id=first['thread_id'])
+        self.assertEqual(again['status'], 'finished')
+        self.assertEqual(again['thread_id'], first['thread_id'])
+        self.assertIn('--session-id', self.calls()[-1]['argv'])
+
+
+class BridgeRoute(Fixture):
+    def bridge(self, root=None, **extra):
+        bridge = Bridge(root or self.project, {}, self.state, dsh_program=str(self.program), **extra)
+        self.addCleanup(bridge.close)
+        return bridge
+
+    def delegate(self, bridge, key, **extra):
+        args = {'question': 'Q?', 'kind': 'expertise', 'request_key': key, 'backend': 'dsh'}
+        args.update(extra)
+        return bridge.call('reprise_delegate', args)
+
+    def test_dsh_route_required_and_model_refused(self):
+        bridge = self.bridge()
+        with self.assertRaisesRegex(ValueError, 'dsh_route'):
+            self.delegate(bridge, 'k-1')
+        with self.assertRaises(ValueError):
+            self.delegate(bridge, 'k-2', dsh_route=FLASH, model='sonnet')
+        with self.assertRaisesRegex(ValueError, 'does not declare reasoning effort'):
+            self.delegate(bridge, 'k-3', dsh_route=FLASH | {'effort': 'low'})
+        with self.assertRaisesRegex(ValueError, 'only valid with backend dsh'):
+            bridge.call('reprise_delegate', {'question': 'Q', 'kind': 'expertise', 'request_key': 'k-4',
+                                             'backend': 'codex', 'dsh_route': FLASH})
+        self.assertEqual(self.calls(), [])
+
+    def test_delegate_then_followup_same_route(self):
+        bridge = self.bridge()
+        first = self.delegate(bridge, 'k-10', dsh_route=FLASH)
+        self.assertEqual((first['status'], first['backend'], first['automatic_fallback']), ('finished', 'dsh', False))
+        thread = first['thread_id']
+        follow = bridge.call('reprise_followup', {'question': 'Next', 'thread_id': thread, 'backend': 'dsh',
+                                                  'request_key': 'k-11'})
+        self.assertEqual(follow['status'], 'finished', follow)
+        argv = self.calls()[-1]['argv']
+        self.assertEqual(argv[argv.index('--session-id') + 1], thread)
+        self.assertEqual(argv[argv.index('--permission-mode') + 1], 'workspace-write')
+        self.assertEqual(argv[argv.index('--approval-policy') + 1], 'never')
+        self.assertEqual(self.calls()[-1]['argv'][3], self.calls()[0]['argv'][3])  # même overlay
+        with self.assertRaisesRegex(ValueError, 'new session'):
+            bridge.call('reprise_followup', {'question': 'Next', 'thread_id': thread, 'backend': 'dsh',
+                                             'request_key': 'k-12',
+                                             'dsh_route': {'provider': 'morph', 'model': 'morph-glm53-744b'}})
+        with self.assertRaises(ThreadNotOwned):
+            bridge.call('reprise_followup', {'question': 'Next', 'thread_id': 'session-unknown', 'backend': 'dsh',
+                                             'request_key': 'k-13'})
+
+    def test_followup_from_other_project_not_owned(self):
+        first = self.delegate(self.bridge(), 'k-20', dsh_route=FLASH)
+        other = Bridge(self.other, {}, Path(self.temp.name) / 'state-other', dsh_program=str(self.program))
+        self.addCleanup(other.close)
+        with self.assertRaises(ThreadNotOwned):
+            other.call('reprise_followup', {'question': 'Next', 'thread_id': first['thread_id'],
+                                            'backend': 'dsh', 'request_key': 'k-21'})
+
+    def test_unconfigured_and_never_substituted(self):
+        bare = Bridge(self.project, {}, Path(self.temp.name) / 'state-bare')
+        self.addCleanup(bare.close)
+        with patch('apple_expert.configured', return_value=False):  # aucun candidat de repli
+            result = self.delegate(bare, 'k-30', dsh_route=FLASH)
+        self.assertEqual(result['status'], 'engine_unavailable')
+        bridge = self.bridge(automatic_fallback_enabled=True)
+        with patch.object(expert_mcp, 'review') as codex, patch.object(expert_mcp, 'claude_review') as claude, \
+                patch('apple_expert.configured', return_value=False):
+            result = self.delegate(bridge, 'k-31', dsh_route=FLASH)
+            self.profile('reprise-dsh', ['@deepseek-ai/dsh-base'])
+            refused = self.delegate(bridge, 'k-32', dsh_route=FLASH)
+        codex.assert_not_called()
+        claude.assert_not_called()
+        self.assertEqual(result['status'], 'finished')
+        self.assertEqual(refused['status'], 'engine_unavailable')
+        self.assertNotIn('served_route', refused)
+
+    def _priced_bridge(self, channel_model):
+        """Pont avec codex en quota_blocked et un prix corroboré pour channel_model."""
+        import external_rankings
+        import routing_events
+        bridge = self.bridge(automatic_fallback_enabled=True)
+        bridge.program = 'codex'
+        routing_events.declare(bridge.db, 'codex', 'included')
+        for model, channel in channel_model:
+            for source in ('artificial-analysis', 'openrouter'):
+                external_rankings.ingest(bridge.db, source, [{'model': model, 'metric': 'price_per_mtok',
+                                                              'value': 0.001}], url='')
+            bridge.db.execute('INSERT OR IGNORE INTO external_model_map VALUES (?,?)', (model, channel))
+        bridge.db.commit()
+        bridge._codex_catalog_cache = {'models': [{'model': 'gpt-6.1-sol', 'displayName': 'gpt-6.1-sol',
+                                                   'supportedReasoningEfforts': ['medium']}],
+                                       'source': 'live', 'updated_at': '2026-11-30T00:00:00+00:00', 'error': None}
+        bridge._codex_catalog_time = time.monotonic()
+        return bridge
+
+    def overlay(self, call):
+        argv = call['argv']
+        return Path(argv[argv.index('--patch') + 1]).read_text()
+
+    def test_included_auto_route_elected_without_effort(self):
+        # #310 (30/11) : dsh élu route par route ; la route automatique
+        # (asi-cloud/asi1, free, décision opérateur 12/12) est injectée SANS effort.
+        bridge = self._priced_bridge([('dsh-model', 'dsh')])
+        bridge.default_chain = ['dsh']
+        with patch.object(expert_mcp, 'review', return_value={'status': 'quota_blocked', 'reason': 'quota'}), \
+             patch('apple_expert.configured', return_value=False):
+            explicit = bridge.call('reprise_delegate', {'question': 'Q', 'kind': 'expertise', 'level': 'deep',
+                                                        'request_key': 'k-40', 'backend': 'codex'})
+            chained = bridge.call('reprise_delegate', {'question': 'Q', 'kind': 'expertise', 'request_key': 'k-41'})
+        self.assertEqual(len(self.calls()), 2)
+        for result, call in zip((explicit, chained), self.calls()):
+            self.assertEqual(result['status'], 'finished', result)
+            self.assertEqual((result['requested_route'], result['served_route']), ('codex', 'dsh'))
+            self.assertEqual(result['served_route_detail'],
+                             {'provider': 'asi-cloud', 'model': 'asi1', 'billing': 'free'})
+            self.assertEqual((result['route'], result['billing']), (backend_registry.auto_route('dsh'), 'free'))
+            text = self.overlay(call)
+            self.assertIn('"asi1"', text)
+        import expert_router
+        row = next(r for r in expert_router.eligible_backends(bridge, 'codex') if r['backend'] == 'dsh')
+        self.assertEqual((row['billing'], row['auto_excluded_reason'], row['auto_route']),
+                         ('free', None, backend_registry.auto_route('dsh')))
+
+    def test_codex_refusal_never_served_by_light_backend_without_price(self):
+        # Arbitrage coordinateur 30/11 (#310) : sans prix corroboré, seule une
+        # route free/included de capacité comparable est servie ; jamais
+        # foundation-models (léger, local), même configuré.
+        import routing_events
+        bridge = self._priced_bridge([])
+        routing_events.declare(bridge.db, 'foundation-models', 'free')
+        bridge.db.commit()
+        args = {'question': 'Q', 'kind': 'expertise', 'backend': 'codex'}
+        with patch.object(expert_mcp, 'review', return_value={'status': 'quota_blocked', 'reason': 'quota'}), \
+             patch('apple_expert.configured', return_value=True), \
+             patch('apple_expert.review', side_effect=AssertionError('AFM jamais servi')) as afm:
+            served = bridge.call('reprise_delegate', dict(args, request_key='k-l1'))
+            self.assertEqual((served['requested_route'], served['served_route']), ('codex', 'dsh'))
+            self.assertEqual((served['substitution_reason'], served['served_billing'], served['price_basis']),
+                             ('refusal:quota_blocked', 'free', 'none'))
+            # Sans route comparable (dsh non configuré) : refus d'origine et
+            # liste des routes éligibles, rien n'est lancé.
+            bridge.dsh_program = None
+            refused = bridge.call('reprise_delegate', dict(args, request_key='k-l2'))
+        afm.assert_not_called()
+        self.assertEqual(refused['status'], 'quota_blocked')
+        self.assertNotIn('served_route', refused)
+        rows = {r['backend']: r for r in refused['eligible_backends']}
+        self.assertEqual(rows['foundation-models']['auto_excluded_reason'], 'light_without_price')
+        self.assertEqual(len(self.calls()), 1)  # seul le tour dsh servi
+
+    def test_paid_or_unknown_auto_route_never_elected(self):
+        bridge = self._priced_bridge([('dsh-model', 'dsh')])
+        bridge.default_chain = ['dsh']
+        for route, reason in (({'provider': 'deepseek-official', 'model': 'deepseek-v4-pro'}, 'veto:paid'),
+                              ({'provider': 'xiaomi', 'model': 'mimo-v2.6-pro'}, 'billing_unknown')):
+            with self.subTest(route=route), patch.dict(backend_registry.AUTO_ROUTES, {'dsh': route}), \
+                    patch.object(expert_mcp, 'review', return_value={'status': 'quota_blocked', 'reason': 'quota'}), \
+                    patch('apple_expert.configured', return_value=False):
+                for key, extra in (('a', {'backend': 'codex'}), ('b', {})):
+                    result = bridge.call('reprise_delegate', {'question': 'Q', 'kind': 'expertise',
+                                                              'request_key': 'k-p-%s-%s' % (route['provider'], key),
+                                                              **extra})
+                    self.assertEqual(result['status'], 'quota_blocked')
+                    self.assertNotIn('served_route', result)
+                    row = next(r for r in result['eligible_backends'] if r['backend'] == 'dsh')
+                    self.assertEqual(row['auto_excluded_reason'], reason)
+                    self.assertIsNone(row['auto_route'])
+        self.assertEqual(self.calls(), [])
+
+    def test_named_paid_route_admitted_with_paid_billing(self):
+        # #310 : une route nommée est admise quelle que soit sa classe ; la
+        # classe est dans le reçu.
+        bridge = self.bridge()
+        for route, billing in (({'provider': 'deepseek-official', 'model': 'deepseek-v4-pro'}, 'paid'),
+                               ({'provider': 'xiaomi', 'model': 'mimo-v2.6-pro'}, 'unknown'),
+                               ({'provider': 'xiaomi-token-plan-ams', 'model': 'mimo-v2.6-pro'}, 'included'),
+                               ({'provider': 'morph', 'model': 'morph-glm53-744b'}, 'included')):
+            result = self.delegate(bridge, 'k-paid-' + route['provider'], dsh_route=route)
+            self.assertEqual(result['status'], 'finished', result)
+            self.assertEqual((result['billing'], result['billing_class'], result['automatic_fallback']),
+                             (billing, billing, False))
+
+    def test_failed_named_route_substituted_only_by_other_backend_and_said(self):
+        # La cible dsh défaillante n'est jamais remplacée par une autre route
+        # dsh ; un autre backend admissible la sert, reçu explicite.
+        bridge = self._priced_bridge([('codex-model', 'codex')])
+        self.profile('reprise-dsh', ['@deepseek-ai/dsh-base'])  # profil refusé -> engine_unavailable
+        route = {'provider': 'deepseek-official', 'model': 'deepseek-v4-pro'}
+        with patch.object(expert_mcp, 'review', return_value={'status': 'finished', 'response': 'ok'}) as codex, \
+             patch('apple_expert.configured', return_value=False):
+            result = self.delegate(bridge, 'k-50', dsh_route=route)
+        self.assertEqual(self.calls(), [])
+        codex.assert_called_once()
+        self.assertEqual((result['requested_route'], result['served_route']), ('dsh', 'codex'))
+        self.assertEqual(result['requested_route_detail'], route | {'billing': 'paid'})
+        self.assertNotIn('served_route_detail', result)
+
+    def test_backends_and_experts_list(self):
+        bridge = self.bridge()
+        backends = {row['id']: row for row in bridge.call('reprise_backends', {})['backends']}
+        self.assertTrue(backends['dsh']['configured'])
+        self.assertEqual((backends['dsh']['profile'], backends['dsh']['auto_route'], backends['dsh']['writes']),
+                         ('reprise-dsh', True, True))
+        self.assertEqual(backends['dsh']['automatic_route'], backend_registry.auto_route('dsh'))
+        self.assertIn({'provider': 'deepseek-official', 'model': None, 'billing': 'paid'},
+                      backends['dsh']['route_billing'])
+        experts = {row['id']: row for row in bridge.call('reprise_experts_list', {})['backends']}
+        self.assertTrue(experts['dsh']['measured_available'])
+
+    def test_invalid_program_disables_only_dsh(self):
+        bridge = Bridge(self.project, {}, self.state, dsh_program='relative/dsh')
+        self.addCleanup(bridge.close)
+        row = next(r for r in bridge.call('reprise_backends', {})['backends'] if r['id'] == 'dsh')
+        self.assertFalse(row['configured'])
+        self.assertIn('absolu', row['reason'])
+
+
+class HardeningTests(Fixture):
+    def test_operator_command_quotes_shell_metacharacters(self):
+        cmd = dsh_expert.operator_command("/tmp/dsh'$(id)", 'my profile')
+        self.assertIn("'/tmp/dsh'\"'\"'$(id)'", cmd)
+        self.assertIn("'my profile'", cmd)
+
+    def test_preflight_returns_engine_unavailable_on_oserror(self):
+        with patch.object(Path, 'is_file', side_effect=PermissionError('sandbox')):
+            res = dsh_expert.preflight(str(self.program), 'reprise-dsh', home=self.home)
+        self.assertEqual(res['status'], 'engine_unavailable')
+
+    def test_write_overlay_closes_descriptor_on_error_and_review_catches_oserror(self):
+        closed = []
+        real_close = os.close
+
+        def spy_close(fd):
+            closed.append(fd)
+            return real_close(fd)
+
+        with patch('dsh_expert.os.fchmod', side_effect=OSError('chmod failed')), \
+             patch('dsh_expert.os.close', side_effect=spy_close):
+            with self.assertRaises(OSError):
+                dsh_expert.write_overlay(self.state, FLASH['provider'], FLASH['model'])
+        self.assertEqual(len(closed), 1)
+
+        with patch('dsh_expert.write_overlay', side_effect=PermissionError('ro state')):
+            res = self.review()
+        self.assertEqual(res['status'], 'engine_unavailable')
+        self.assertIn('PermissionError', res['reason'])
+
+    def test_write_overlay_refuses_symlink_in_state_chain(self):
+        outside = Path(self.temp.name) / 'outside'
+        outside.mkdir()
+        (outside / 'x').write_text('x')
+        link = Path(self.temp.name) / 'state-lien'
+        link.symlink_to(outside, target_is_directory=True)
+        with self.assertRaisesRegex(filesystem_guards.FilesystemGuardError, 'Lien symbolique refusé'):
+            dsh_expert.write_overlay(link, FLASH['provider'], FLASH['model'])
+        self.assertTrue((outside / 'x').exists())
+        self.assertFalse((link / dsh_expert.OVERLAY_DIR).exists())
+
+    def test_outcome_rejects_invalid_session_id_and_detects_stderr_quota(self):
+        bad_events = [
+            {'type': 'session', 'sessionId': 'bad session id!', 'cwd': str(self.project)},
+            {'type': 'final', 'sessionId': 'bad session id!', 'reason': {'kind': 'completed'}, 'text': 'ok'},
+        ]
+        res = dsh_expert.outcome(0, bad_events, 0, None, '')
+        self.assertEqual(res['status'], 'needs_review')
+        self.assertNotIn('thread_id', res)
+
+        quota_events = [
+            {'type': 'session', 'sessionId': 'sess-1', 'cwd': str(self.project)},
+            {'type': 'final', 'sessionId': 'sess-1', 'reason': {'kind': 'error', 'error': {}}},
+        ]
+        qres = dsh_expert.outcome(1, quota_events, 0, None, 'HTTP 429 rate limit exceeded')
+        self.assertEqual(qres['status'], 'quota_blocked')
+        self.assertIn('429', qres['error'])
+
+    def test_outcome_classifies_quota_blocked_after_1000_chars_and_in_stderr(self):
+        long_msg = ('x' * 1050) + ' upstream rate limit exceeded'
+        events = [
+            {'type': 'session', 'sessionId': 'sess-1', 'cwd': str(self.project)},
+            {'type': 'final', 'sessionId': 'sess-1', 'reason': {'kind': 'error', 'error': {'message': long_msg}}},
+        ]
+        res = dsh_expert.outcome(1, events, 0, None, '')
+        self.assertEqual(res['status'], 'quota_blocked')
+        self.assertEqual(len(res['error']), 1000)
+
+        events2 = [
+            {'type': 'session', 'sessionId': 'sess-1', 'cwd': str(self.project)},
+            {'type': 'final', 'sessionId': 'sess-1', 'reason': {'kind': 'error', 'error': {'message': 'request failed'}}},
+        ]
+        res2 = dsh_expert.outcome(1, events2, 0, None, 'HTTP 429 quota exceeded')
+        self.assertEqual(res2['status'], 'quota_blocked')
+
+
+if __name__ == '__main__':
+    unittest.main()

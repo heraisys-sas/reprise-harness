@@ -81,7 +81,7 @@ Récupération ciblée par tag : `services` (scheduler + claude-desktopd),
 `integrations` (claude/harness), `metaai` (pont metaaid), `metaai-copy`
 (redéploiement de la copie patchée, double consentement), `update`
 (managed_update avec lecture du plan avant apply). Voir
-[deploy/ansible/README.md](../../../deploy/ansible/README.md) — la carte
+[deploy/ansible/README.md](../../../../deploy/ansible/README.md) — la carte
 symptôme → tag y fait foi ; ce guide reste l'autorité sur les preuves et
 les reçus.
 
@@ -106,6 +106,6 @@ et supprime le retour arrière correspondant. Une sauvegarde dérivée ou un
 reçu d'une version ensuite remplacée peut être refusé : ne pas contourner ce
 refus en effaçant manuellement des dossiers non réconciliés.
 
-Contrats du checkout : `reprise/BUILD-AND-CI.md`, `MANAGED-UPDATE.md`,
-`INSTALLATION-CONTRACT.md`, `SCHEDULER-SERVICE.md`. Les mentions historiques
+Contrats du checkout : `docs/runbooks/BUILD-AND-CI.md`, `docs/runbooks/MANAGED-UPDATE.md`,
+`docs/contracts/INSTALLATION-CONTRACT.md`, `docs/runbooks/SCHEDULER-SERVICE.md`. Les mentions historiques
 « planifié » ou les anciens nombres de tests ne sont pas un inventaire courant.

@@ -1,0 +1,138 @@
+{
+ "note": "Pertinences fixées avant tout calcul. 'main' : requêtes de la sonde q3 (rédigées après lecture des titres, biais pro-lexical) ; sert au calibrage. 'paraphrase' : reformulations sans mot commun avec leurs titres pertinents (vérifié par tools/tests/test_search_eval.py) ; jeu tenu à part, jamais utilisé pour régler.",
+ "main": [
+  {
+   "query": "la sécurité du service GitHub de Reprise et la validation des chemins d'API",
+   "relevant": [
+    306,
+    291,
+    270
+   ]
+  },
+  {
+   "query": "le pont Claude Desktop n'envoie pas vraiment la tâche",
+   "relevant": [
+    278,
+    269,
+    282
+   ]
+  },
+  {
+   "query": "réduire la taille du code et de la documentation pour les LLM",
+   "relevant": [
+    275,
+    273,
+    272,
+    274,
+    276
+   ]
+  },
+  {
+   "query": "une demande déléguée reste bloquée en état indéterminé",
+   "relevant": [
+    296,
+    265
+   ]
+  },
+  {
+   "query": "quota et fenêtre de facturation Codex mal affichés",
+   "relevant": [
+    312
+   ]
+  },
+  {
+   "query": "assistant vocal et Siri dans l'interface",
+   "relevant": [
+    314,
+    313
+   ]
+  },
+  {
+   "query": "les tests cassés à cause de chemins déplacés",
+   "relevant": [
+    311,
+    285,
+    257
+   ]
+  },
+  {
+   "query": "ChatGPT capture une mauvaise réponse",
+   "relevant": [
+    280,
+    308
+   ]
+  }
+ ],
+ "paraphrase": [
+  {
+   "query": "mot de passe qui fuit vers une machine tierce",
+   "relevant": [
+    291
+   ]
+  },
+  {
+   "query": "faire le ménage dans les vieux paquets du logiciel qui remplissent le disque",
+   "relevant": [
+    287
+   ]
+  },
+  {
+   "query": "l'assistant de Facebook et ses transferts de documents",
+   "relevant": [
+    277,
+    294,
+    267
+   ]
+  },
+  {
+   "query": "faire tourner les assistants de programmation dans des bacs à sable séparés de la machine",
+   "relevant": [
+    313
+   ]
+  },
+  {
+   "query": "dicter des consignes oralement à l'ordinateur",
+   "relevant": [
+    314
+   ]
+  },
+  {
+   "query": "les contrôles automatiques lancés à chaque poussée échouent de façon aléatoire",
+   "relevant": [
+    257,
+    286,
+    290
+   ]
+  },
+  {
+   "query": "réduire ce que les modèles de langage doivent lire",
+   "relevant": [
+    272,
+    273,
+    274,
+    275,
+    276
+   ]
+  },
+  {
+   "query": "intégrer des modifications dans la ligne principale alors que les contrôles sont rouges",
+   "relevant": [
+    309
+   ]
+  },
+  {
+   "query": "l'abonnement mensuel du fournisseur OpenAI mal compté",
+   "relevant": [
+    312
+   ]
+  },
+  {
+   "query": "un message confié à l'application de bureau d'Anthropic ne parvient pas à destination",
+   "relevant": [
+    278,
+    269,
+    282
+   ]
+  }
+ ]
+}

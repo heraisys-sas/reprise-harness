@@ -242,10 +242,17 @@ class ExternalRankingsTests(DatabaseTestCase):
         self.assertEqual(external_rankings.route_choice(
             db, ['codex', 'claude-api'], automatic=True), 'codex')
 
-    def test_route_choice_none_without_data(self):
+    def test_route_choice_without_price_serves_plan_route_only(self):
+        # #310 (arbitrage 30/11) : une route free/included est servie sans prix
+        # corroboré ; paid/unknown jamais ; les classes explicites gardent
+        # leurs exigences de mesure ; un candidat au prix corroboré est préféré.
         db = self.memory_db()
         routing_events.declare(db, 'codex', 'included')
-        self.assertIsNone(external_rankings.route_choice(db, ['codex'], automatic=True))
+        self.assertEqual(external_rankings.route_choice(db, ['codex'], automatic=True), 'codex')
+        self.assertIsNone(external_rankings.route_choice(db, ['codex'], automatic=True, task_class='exigeant'))
+        routing_events.declare(db, 'claude-code', 'paid')
+        self.assertIsNone(external_rankings.route_choice(db, ['claude-code', 'ironclaw'], automatic=True))
+        self.assertIsNone(external_rankings.route_choice(db, ['claude-code'], automatic=False))
 
     def test_stale_and_refresh_failure_keeps_cache(self):
         db = self.memory_db()
@@ -339,13 +346,19 @@ class RefreshBySourceTests(DatabaseTestCase):
 
     def test_populate_model_map_idempotent(self):
         db = self.memory_db()
-        first = external_rankings.populate_model_map(db)
-        second = external_rankings.populate_model_map(db)
-        self.assertGreater(first, 0)
-        self.assertEqual(second, 0)
+        # setup() pose déjà les graines (#436) : populate n'ajoute rien.
+        self.assertEqual(external_rankings.populate_model_map(db), 0)
         channels = {row[0] for row in db.execute('SELECT DISTINCT channel FROM external_model_map')}
         self.assertIn('codex', channels)
         self.assertIn('claude-code', channels)
+
+    def test_seeds_are_laid_once_and_operator_removal_persists(self):
+        db = self.memory_db()
+        external_rankings.ingest(db, 'openrouter', [{'model': 'openai_gpt-6.2-sol', 'metric': 'price_per_mtok', 'value': 4.0}])
+        external_rankings.map_unset(db, 'codex', 'openai_gpt-6.2-sol')
+        external_rankings.setup(db)
+        rows = {(r['target'], r['external_model']) for r in external_rankings.map_rows(db)}
+        self.assertNotIn(('codex', 'openai_gpt-6.2-sol'), rows)
 
 
 class RefreshDueTests(DatabaseTestCase):
@@ -467,7 +480,7 @@ class RefreshDueTests(DatabaseTestCase):
         db = self.memory_db()
         self.seed(db)
         now = 5_000_000.0
-        first = external_rankings.refresh_due(db, sources=['openrouter'], now=now)
+        first = self.call(db, sources=['openrouter'], now=now)
         self.assertEqual(first['openrouter']['status'], 'ok')
         before = db.execute('SELECT COUNT(*), MAX(fetched_at) FROM external_rankings').fetchone()
         with mock.patch('openrouter_adapter.fetch') as fetch:
@@ -505,3 +518,18 @@ class RefreshDueTests(DatabaseTestCase):
     def test_default_sources_cover_every_adapted_source(self):
         self.assertEqual(set(external_rankings.REFRESH_SOURCES),
                          {'openrouter', 'artificial-analysis'})
+
+    def test_corroboration_treats_zero_versus_positive_as_conflict_and_zero_zero_as_match(self):
+        db = self.memory_db()
+        external_rankings.populate_model_map(db)
+        model = db.execute("SELECT external_model FROM external_model_map WHERE channel='codex' LIMIT 1").fetchone()[0]
+        external_rankings.ingest(db, 'openrouter', [{'model': model, 'metric': 'price_per_mtok', 'value': 0.0}])
+        external_rankings.ingest(db, 'artificial-analysis', [{'model': model, 'metric': 'price_per_mtok', 'value': 0.0}])
+        clean = external_rankings.route_metrics(db, 'codex')
+        self.assertFalse(clean['conflict'])
+        self.assertEqual(clean['price_per_mtok'], 0.0)
+
+        external_rankings.ingest(db, 'artificial-analysis', [{'model': model, 'metric': 'price_per_mtok', 'value': 1.0}])
+        diverged = external_rankings.route_metrics(db, 'codex')
+        self.assertTrue(diverged['conflict'])
+        self.assertIsNone(diverged['price_per_mtok'])

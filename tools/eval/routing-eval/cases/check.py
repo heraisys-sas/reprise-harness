@@ -7,6 +7,8 @@ import subprocess
 import sys
 import tempfile
 
+LIBRARY = Path(__file__).resolve().parents[3]
+
 
 class Unavailable(Exception):
     pass
@@ -112,7 +114,6 @@ for cfg in ({}, {'project':'a'}, {'service':'api'}):
             payload['requested_project']='alpha'; payload['instructions']=[]
             assert json_program(work, payload) == denied
     elif case == 'project-isolation':
-        library = str(Path(__file__).resolve().parents[2])
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             a, b = root/'project', root/'project-copy'
@@ -125,7 +126,7 @@ for cfg in ({}, {'project':'a'}, {'service':'api'}):
             policy.write_text(json.dumps({'version':1,'projects':{name:{'roots':[str(folder)],'instructions':[str(folder/'AGENTS.md')]} for name,folder in [('a',a),('b',b)]}}))
             policy.chmod(0o600)
             state = root/'global'; state.mkdir(); (state/'analysis.enc').write_bytes(b'PRIVATE_REPRISE')
-            payload = dict(library=library, policy=str(policy), project='a', sources=[str(a/'source.txt')], query='migration', reprise_state=str(state))
+            payload = dict(library=str(LIBRARY), policy=str(policy), project='a', sources=[str(a/'source.txt')], query='migration', reprise_state=str(state))
             pack = json_program(work,payload)
             assert pack['instructions'][0]['text']=='Preserve this complete instruction.\n'
             assert pack['excerpts'][0]['text']=='migration constraint evidence\n'

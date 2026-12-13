@@ -20,7 +20,7 @@ aucun changement de preuve d'admission ou de reçu métier.
 
 ## Contrat utilisable
 
-Avant chaque appel d’inférence (`reprise_delegate`, `reprise_followup`, `codex_review`, `codex_followup`), le demandeur doit **persister une `request_key` non vide, de 128 caractères maximum**. Même clé + mêmes arguments, parent et empreintes des fichiers = même reçu, sans nouvelle exécution. Même clé + contenu différent = refus. Les anciens clients sans clé doivent être adaptés ; aucune clé aléatoire créée côté serveur ne masque un accusé perdu.
+Avant chaque appel d’inférence (`reprise_delegate`, `reprise_followup`, `codex_review`, `codex_followup`), le demandeur doit **persister une `request_key` non vide, de 128 caractères maximum**. Même clé + mêmes arguments, parent et empreintes des fichiers = même reçu, sans nouvelle exécution. Même clé + contenu différent = refus. Les empreintes des fichiers font partie de l’identité : rejouer une clé après modification ou suppression d’un fichier de `paths`/`filePaths` est refusé (`request_key already bound…`) au lieu de rendre le reçu. Ce refus est voulu (décision opérateur du 28/11, #298) : aucun double envoi ni fausse équivalence ; le reçu reste lisible par `reprise_requests({"request_key":"…"})`, qui ne recalcule pas les empreintes. Les anciens clients sans clé doivent être adaptés ; aucune clé aléatoire créée côté serveur ne masque un accusé perdu.
 
 `reprise_requests({"request_key":"…"})` récupère l’état et le retour enregistré. Sans clé, l’outil liste les 100 demandes les plus récentes du projet configuré, avec leur état et acquittement. Les demandes plus anciennes restent accessibles par leur clé. `acknowledge:true` acquitte la consommation d’un reçu enregistré, de manière répétable ; ce n’est pas une validation métier. Les lectures ne prennent pas `expert.lock`.
 
@@ -38,15 +38,15 @@ Le verrou existant conserve **une expertise active par répertoire d’état**, 
 
 ## Dispatch QTi et retour Claude
 
-> Mise à jour 10/11/2026 (lot #124, sockets fusionnés) ; détenteur du socket = daemon `claude-desktopd` depuis #130 : le dispatch actif est le **dispatch natif QTi** — l'app ReClaude se connecte au **socket Quick Apply** `~/.claude-desktop/quick-entry.sock` comme client relais (#130). Fusion du 10/11/2026 : les deux sockets du patch #124 initial ont été fusionnés en un seul (`quick-entry-reprise.sock` n'existe plus). Conserver l'avertissement actualisé : un socket absent ou refusé = daemon `claude-desktopd` arrêté — démarrer le daemon est la réparation normale ; vérifier le détenteur par `connect()` avant toute autre conclusion.
+> Mise à jour 10/11/2026 (lot #124, sockets fusionnés) ; détenteur du socket = daemon `claude-desktopd` depuis #130 : le dispatch actif est le **dispatch natif QTi** — l'app ReClaude se connecte au **socket Quick Apply** `~/.reprise/run/quick-entry.sock` comme client relais (#130 ; emplacement #323). Fusion du 10/11/2026 : les deux sockets du patch #124 initial ont été fusionnés en un seul. Conserver l'avertissement actualisé : un socket absent ou refusé = daemon `claude-desktopd` arrêté — démarrer le daemon est la réparation normale ; vérifier le détenteur par `connect()` avant toute autre conclusion.
 
 `quick_entry/submit` exige également `request_key`. Même clé retrouve la même soumission (déduplication mémoire côté serveur QTi ; perdue au redémarrage de l'app — elle ne justifie jamais un renvoi sans opérateur). Les fichiers joints sont identifiés par contenu au moment de l’admission ; le pilote ne bénéficie pas pour autant d’un fichier matériel immuable. Une panne entre l’admission et le reçu laisse une tentative incertaine, sans nouvel envoi.
 
-Le pont transmet la clé au dispatch et propage `admission_only:true`, `response:null`. Son `finished` signifie seulement reçu de soumission ; **seul `submit_result` accepté et commité vaut résultat Claude**. Le dispatch QTi est fire-and-forget : `dispatch_attempted` ne prouve ni la livraison au chat ni le traitement — preuve d'envoi explicite (compteur de messages, composeur vidé) et preuve de traitement (`claim_key`/`attempt_id` attribués) exigées avant toute conclusion. Aucun pilote Desktop ni repli payant activé.
+Le pont transmet la clé au dispatch et propage `admission_only:true`, `response:null`. Son `finished` signifie seulement reçu de soumission ; **seul `submit_result` accepté et commité vaut résultat Claude**. Le dispatch QTi est fire-and-forget : `dispatch_attempted` ne prouve ni la livraison au chat ni le traitement — preuve d'envoi explicite (compteur de messages, composeur vidé) et preuve de traitement (`claim_key`/`attempt_id` attribués) exigées avant toute conclusion. Aucun pilote Desktop ni repli payant à l'usage activé.
 
 Depuis #155, pour une délégation, le composeur (submit comme dispatch) reçoit un **pointeur court** (`request_key` + instruction `get_task`) ; la consigne complète est livrée uniquement par `get_task` — le TaskStore est la source unique du prompt, sans doublon dans le chat.
 
-Mode orchestré (issue #102) : `reprise_delegate(backend="claude-desktop")` avec `tasks` et `request_key` enchaîne dans un seul appel l’admission durable (`tasks.admit` dans `state/quick.sqlite`, prompt augmenté stocké avec la clé, plafond 12 000 caractères sans troncature), le dispatch (`purpose:'delegation'`, `orchestrated:true`, transport QTi depuis #124), puis la collecte bornée (`max_wait`, plafond 600 s) du `submit_result` validé, avec empreinte SHA-256 canonique. La ligne est marquée `delivery='attempted'` seulement après le succès de `initialize`, sous garde SQL (`delivery IS NULL AND answer IS NULL`) : un rappel avec la même clé ne réémet jamais — il retourne un reçu explicite `admission_only` (ou la réponse collectée si déjà enregistrée). Sans canal de retour disponible, l’appel échoue avant envoi (`return_channel_unavailable`, `automatic_fallback:false`). Voir les tests `test_delegation_desktop_cycle.py`, `test_delegation_desktop_result.py`, `test_delegation_desktop_redispatch.py`.
+Mode orchestré (issue #102) : `reprise_delegate(backend="claude-desktop")` avec `tasks` et `request_key` enchaîne dans un seul appel l’admission durable (`tasks.admit` dans `state/quick.sqlite`, prompt augmenté stocké avec la clé, plafond 24 000 caractères sans troncature), le dispatch (`purpose:'delegation'`, `orchestrated:true`, transport QTi depuis #124), puis la collecte bornée (`max_wait`, plafond 600 s) du `submit_result` validé, avec empreinte SHA-256 canonique. La ligne est marquée `delivery='attempted'` seulement après le succès de `initialize`, sous garde SQL (`delivery IS NULL AND answer IS NULL`) : un rappel avec la même clé ne réémet jamais — il retourne un reçu explicite `admission_only` (ou la réponse collectée si déjà enregistrée). Sans canal de retour disponible, l’appel échoue avant envoi (`return_channel_unavailable`, `automatic_fallback:false`). Ce refus, comme `admissibility_refused`, est enregistré (`recorded`) : prouvé avant tout envoi, il ne bloque pas une demande équivalente (#296). Voir les tests `test_delegation_desktop_cycle.py`, `test_delegation_desktop_result.py`, `test_delegation_desktop_redispatch.py`. (décision opérateur 11/12, #433)
 
 Dans `ux_review_probe.py`, démarrer avec `--request-key` persistée avant le déclenchement. `get_task({"claim_key":"…"})` exige une clé de réservation persistée côté exécutant avant l’appel. Même clé récupère la même tentative et les mêmes entrées, avec `recovered_reservation:true`, sans augmenter le nombre de réservations. Une autre clé ne reçoit pas la tâche. Cette relecture n’autorise pas une deuxième inférence si la première peut continuer.
 
@@ -54,7 +54,7 @@ Dans `ux_review_probe.py`, démarrer avec `--request-key` persistée avant le d�
 
 ## Plafonds et limites conservées
 
-Les plafonds quotidiens Claude Code, Claude Desktop et Quick Apply sont supprimés. `expert_calls` et `quick_calls` hérités restent inertes ; ils ne sont ni lus pour l’admission ni incrémentés. `daily_limit` et `--daily-limit` sont uniquement acceptés comme compatibilité obsolète, sans validation de plage ni effet. Les nouveaux launchers et plists ne les émettent plus.
+Les plafonds quotidiens Claude Code, Claude Desktop et Quick Apply sont supprimés. `expert_calls` et `quick_calls` hérités restent inertes ; ils ne sont ni lus pour l’admission ni incrémentés. `daily_limit` et `--daily-limit` sont supprimés (#276) : l'option est refusée comme argument inconnu.
 
 La garde fournisseur Codex, dont la réserve **5 %** et le refus de quota inconnu, reste inchangée. Aucun budget utilisateur explicite n’est retiré. La connaissance fraîche des quotas par compte/profil/pool et la politique de reprise associée constituent le prochain lot.
 
@@ -175,9 +175,9 @@ La réservation d'une livraison dispatch QTi et la réservation du socket sont i
 - La livraison MCP ne transporte que `delivery`, `attempt_id` et `claim_key`.
 - Les anciens writers doivent être arrêtés ou mis à niveau avant la migration : ils ne respectent pas cette table.
 
-## File d'attente opt-in par projet (`claim_next`)
+## File d'attente par projet (`claim_next`)
 
-Décision d'opérateur par intégration (`--enable-queue` : l'outil est masqué et refusé par défaut, sur le modèle de `--enable-await`) : le connecteur expose `claim_next(claim_key)` — la plus ancienne tâche **fraîche** du scope (jamais réclamée, jamais tentée, sans réponse), dans l'ordre du registre d'insertion. L'autorisation = l'armement explicite d'une conversation par l'opérateur ; le `claim_key` est généré et persisté par la session exécutrice.
+Toujours exposée depuis #252 (décision opérateur du 27/11/2026 ; plus d'option `--enable-queue` ni `--enable-await`) : le connecteur expose `claim_next(claim_key)` — la plus ancienne tâche **fraîche** du scope (jamais réclamée, jamais tentée, sans réponse), dans l'ordre du registre d'insertion. L'autorisation = l'armement explicite d'une conversation par l'opérateur ; le `claim_key` est généré et persisté par la session exécutrice.
 
 Gardes : un seul claim **actif par `claim_key`**, jamais de redelivery d'un envoi incertain — les livraisons incertaines sont **ignorées** par la file et restent à réconcilier par l'opérateur ; scoping par `--project-root` ; file vide = état explicite. La réservation et la sélection sont atomiques dans la même transaction `BEGIN IMMEDIATE`. Si le `claim_key` possède déjà une tâche non soumise, `claim_next` retourne `state="busy"`, sa clé et son `attempt_id` sans `prompt` ; aucun nouveau travail n'est livré. Une soumission validée libère la réservation du `claim_key`. Répéter `claim_next` avec une clé active n'est jamais une autorisation de réexécuter la tentative précédente.
 
@@ -269,14 +269,35 @@ empreinte SHA-256 sont vérifiées, la projection vers `acknowledged` est
 permise directement depuis `admitted` ou `attempted`. Un résultat absent ou
 une tentative différente ne sont pas réparés automatiquement.
 
-Le chemin `chatgpt_socket` utilisé par le pont est, dans ce contrat,
+Le chemin `--chatgpt-state` (`Bridge(chatgpt_state=…)`) utilisé par le pont est, dans ce contrat,
 un **répertoire d'état local**, non un socket réseau. Il est aussi la source
 du `TaskStore` ChatGPT du pont et de l'`Endpoint` de réadmission,
 notamment lors de l'inspection d'une installation isolée. Aucune bascule
 sur un état implicite ou une API facturée n'est permise.
 
-Avec le grant opérateur `--chatgpt-dispatch` (#226), un reçu holder terminal
+Avec le dispatch holder (#226, actif par défaut depuis #282), un reçu holder terminal
 (`sent`/`confirmed`) porte `delivery` à `captured` et le drapeau
 `admission_only` tombe : `reprise_requests` stocke un résultat terminé et
 le reçu borné vit en colonne `dispatch_receipt` — jamais le texte intégral
-dans le ledger durable. Sans le grant, la sémantique ci-dessus est inchangée.
+dans le ledger durable. Avec `--no-chatgpt-dispatch`, la sémantique ci-dessus est inchangée.
+
+## Issue #265 — Sortie prouvée d'une admission `indeterminate` sans envoi
+
+Une admission reste `indeterminate` quand le pont meurt entre l'`INSERT`
+d'admission et le premier tour natif ; sa signature bloquait alors toute
+délégation équivalente sans issue documentée. `reprise_reconcile` accepte
+désormais `action="release_undispatched"` qui passe la ligne à `recorded`
+(`status: not_dispatched`, `work_completed: false`) **uniquement sur preuve** :
+
+1. route Codex (dernier `routing_events` de la clé sur le canal `codex`) :
+   Codex persiste son tour (`on_turn` « starting ») **avant** `turn/start`,
+   donc l'absence de ligne `delegation_turns` prouve qu'aucun prompt n'est parti ;
+2. aucune ligne `delegation_turns` pour la clé ;
+3. l'admetteur ne peut plus envoyer : `admitted_owner` (posé par `begin`) est
+   un processus mort — `proof: admitting_owner_dead` ; pour une ligne héritée
+   sans propriétaire, un refus pré-envoi journalisé (`quota_blocked`,
+   `billing_unverified`…) — `proof: legacy_pre_dispatch_refusal`.
+
+Toute autre situation est refusée (propriétaire vivant, tour persisté, autre
+backend, ligne déjà `recorded`). Jamais de libération par âge, jamais
+d'écriture SQLite directe ; les preuves sont conservées dans `evidence`.

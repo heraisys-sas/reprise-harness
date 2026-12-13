@@ -13,11 +13,13 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
+import claude_code_quota
 import claude_quota
 import engines
 import private_search
 import reprise_health
 import scheduler
+import service_supervisor
 
 loader = importlib.machinery.SourceFileLoader('reprise', str(Path(__file__).parents[1] / 'reprise'))
 spec = importlib.util.spec_from_loader(loader.name, loader)
@@ -34,6 +36,11 @@ class QuotaStateTests(unittest.TestCase):
         transport = patch('engines.select', return_value='codex-cli')
         transport.start()
         self.addCleanup(transport.stop)
+        # Le tick supervise les services réels (#338) : aucun service réel n'est démarré
+        # par ces tests (sinon Terminal s'ouvre sur le Mac de l'opérateur, #423).
+        services = patch.object(service_supervisor, 'SERVICES', ())
+        services.start()
+        self.addCleanup(services.stop)
 
     def _tick(self, db, run_native_result):
         folder = Path(db.execute('PRAGMA database_list').fetchone()[2]).parent
@@ -45,6 +52,10 @@ class QuotaStateTests(unittest.TestCase):
              patch.object(claude_quota, 'run_native', return_value=run_native_result), \
              patch.object(private_search, 'cleanup'), \
              patch.object(reprise_health, 'watch'), \
+             patch.object(claude_code_quota, 'CLAUDE_JSON', folder / 'absent-claude.json'), \
+             patch.object(claude_code_quota, 'CLAUDE_PROJECTS', folder / 'absent-projects'), \
+             patch.object(claude_code_quota, 'DESKTOP_PLAN_USAGE', folder / 'absent-plan-usage.json'), \
+             patch('claude_quota_log.LOG_PATH', str(folder / 'absent.log')), \
              patch.object(sys, 'argv', ['reprise', 'tick']):
             module.main()
         run_due.assert_called_once()
@@ -108,6 +119,9 @@ class QuotaStateTests(unittest.TestCase):
             db = module.database()
             state = self._tick(db, {'status': 'observed', 'submitted': 0})
             self.assertEqual(state['status'], 'ok')
+            # #15 : état enrichi, sources absentes -> inconnu explicite, jamais d'exception.
+            self.assertEqual((state['display'], state['plan']), ('unknown', 'unknown'))
+            self.assertEqual(state['claude_code']['windows'], [])
             self.assertIsNone(state['resume_at'])
             self.assertIsInstance(state['checked_at'], float)
 

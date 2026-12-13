@@ -48,7 +48,7 @@ class WebSocketTransport:
         status = lines[0].split()
         if (len(status) < 2 or status[1] != '101' or headers.get('sec-websocket-accept') != expected
                 or headers.get('upgrade', '').lower() != 'websocket'
-                or 'upgrade' not in headers.get('connection', '').lower().split(', ')):
+                or 'upgrade' not in {token.strip().lower() for token in headers.get('connection', '').split(',')}):
             raise ValueError('Invalid WebSocket handshake')
 
     def _take(self, count, deadline):

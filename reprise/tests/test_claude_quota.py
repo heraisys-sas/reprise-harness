@@ -304,6 +304,26 @@ class ClaudeQuotaTests(unittest.TestCase):
                 self.assertEqual(result['detail'], 'Chrome terminé')
                 self.assertEqual(result['submitted'], 0)
 
+    def test_run_cdp_uses_two_arg_client_inside_try_finally(self):
+        """_run_cdp appelle Client(None, {'socket': str(DEFAULT_SOCKET)}) dans try/finally."""
+        from claude_desktop import DEFAULT_SOCKET
+        with tempfile.TemporaryDirectory() as td:
+            state = Path(td)
+            with mock.patch('claude_desktop_rpc.Client') as mock_client_cls:
+                mock_client = mock.MagicMock()
+                mock_client_cls.return_value = mock_client
+                mock_client.call.return_value = {'ok': True}
+                result = quota._run_cdp(self.db, str(state), now=DUE + 1)
+                self.assertEqual(result['status'], 'observed')
+                mock_client_cls.assert_called_once_with(None, {'socket': str(DEFAULT_SOCKET)})
+                mock_client.close.assert_called_once()
+
+            with mock.patch('claude_desktop_rpc.Client', side_effect=OSError('no socket')) as mock_client_cls:
+                result = quota._run_cdp(self.db, str(state), now=DUE + 1)
+                self.assertEqual(result['status'], 'error')
+                self.assertIn('no socket', result['reason'])
+                mock_client_cls.assert_called_once_with(None, {'socket': str(DEFAULT_SOCKET)})
+
 
 if __name__ == '__main__':
     unittest.main()

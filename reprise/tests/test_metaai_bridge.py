@@ -4,6 +4,7 @@ import tempfile
 import unittest
 import uuid
 from pathlib import Path
+from unittest import mock
 sys.path.insert(0, str(Path(__file__).parents[1]))
 from expert_mcp import Bridge
 from metaai_taskstore import TaskStore
@@ -20,15 +21,19 @@ class MetaaiBridgeTests(RequestCalls, unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.bridge = Bridge(self.temp.name, {}, Path(self.temp.name)/'state', daily_limit=2)
+        self.bridge = Bridge(self.temp.name, {}, Path(self.temp.name)/'state')
         self.bridge.program = 'codex'
         self.addCleanup(self.bridge.close)
+        # #310 : un repli free sans prix (foundation-models) appellerait fm réel.
+        apple = mock.patch('apple_expert.configured', return_value=False)
+        apple.start()
+        self.addCleanup(apple.stop)
 
     def values(self, enabled=True):
         root = Path(self.temp.name)
         return {'enabled': enabled,
                 'taskstore': str(root / 'metaai-tasks.sqlite'),
-                'dav_root': str(root / 'webdav')}
+                'bridge_root': str(root / 'webdav')}
 
     def wire(self, values):
         # Même contrat que Bridge.__init__ : enabled:false laisse le store
@@ -37,7 +42,7 @@ class MetaaiBridgeTests(RequestCalls, unittest.TestCase):
         if values.get('enabled', True) is False:
             return
         self.bridge.metaai_tasks = TaskStore(values['taskstore'])
-        self.bridge.metaai_inbox = Path(values['dav_root']).expanduser() / 'inbox'
+        self.bridge.metaai_inbox = Path(values['bridge_root']).expanduser() / 'inbox'
         self.addCleanup(self._close_metaai)
 
     def _close_metaai(self):
@@ -51,7 +56,7 @@ class MetaaiBridgeTests(RequestCalls, unittest.TestCase):
     def test_backends_lists_metaai_declared_and_unconfigured_by_default(self):
         # #258 lot 3 : metaai est listé systématiquement ; `writes` est la
         # capacité déclarée (table WORKSPACE_WRITE_BACKENDS), configured reflète
-        # la connexion (taskstore + dav_root).
+        # la connexion (taskstore + bridge_root).
         backends = self.call('reprise_backends', {})['backends']
         entry = next(row for row in backends if row['id'] == 'metaai')
         self.assertFalse(entry['configured'])
@@ -86,10 +91,18 @@ class MetaaiBridgeTests(RequestCalls, unittest.TestCase):
         self.wire(self.values())
         result = self.call('reprise_delegate', {'question': 'Revue du module X', 'kind': 'review',
                                                 'backend': 'metaai'})
-        self.assertEqual(result['status'], 'finished')
+        # #288 : admission asynchrone → status 'admitted' + next_call explicite.
+        self.assertEqual(result['status'], 'admitted')
+        self.assertEqual(result['next_call'], {'tool': 'wait_result',
+                                               'request_key': result['request_key']})
+        receipt = self.bridge.requests.lookup({'request_key': result['request_key']})
+        self.assertEqual(receipt['state'], 'recorded')
         self.assertIsNone(result['response'])
         self.assertTrue(result['admission_only'])
-        self.assertEqual(result['dispatch'], 'webdav_inbox')
+        self.assertEqual(result['dispatch'], 'files_inbox')
+        # #277 : le reçu embarque le circuit demandeur (mode d'emploi du wait).
+        self.assertIn('wait_result', result['circuit'])
+        self.assertIn('ADMISSION', result['circuit'])
         row = self.bridge.metaai_tasks.get(result['task_id'])
         self.assertIsNotNone(row)
         self.assertEqual(row['status'], 'dispatched')
@@ -163,6 +176,234 @@ class MetaaiBridgeTests(RequestCalls, unittest.TestCase):
         self.wire(self.values())
         self.bridge.close()
         self.assertIsNone(self.bridge.metaai_tasks)
+
+    # --- Issue #267 : connexion avec bridge_root (format actuel) sans dav_root.
+    # Ces tests construisent le Bridge par le VRAI constructeur (kwarg
+    # metaai_values) : wire() réglait metaai_tasks/metaai_inbox à la main et
+    # court-circuitait __init__, ce qui a laissé passer le défaut (clé
+    # bridge_root seule → store et inbox restés None → TypeError au dispatch,
+    # refus ×2 live le 25/11).
+
+    def bridge_values(self):
+        root = Path(self.temp.name)
+        return {'enabled': True,
+                'taskstore': str(root / 'metaai-tasks.sqlite'),
+                'bridge_root': str(root / 'bridge')}
+
+    def rebuild(self, values):
+        # Nouveau Bridge par __init__ ; le précédent est fermé par son cleanup.
+        self.bridge = Bridge(self.temp.name, {}, Path(self.temp.name)/'state',
+                             metaai_values=values)
+        self.bridge.program = 'codex'
+        self.addCleanup(self.bridge.close)
+        # #310 : un repli free sans prix (foundation-models) appellerait fm réel.
+        apple = mock.patch('apple_expert.configured', return_value=False)
+        apple.start()
+        self.addCleanup(apple.stop)
+
+    def test_bridge_init_accepts_bridge_root_only_config(self):
+        # La connexion Reprise écrite par metaai-install.py porte bridge_root
+        # (pas dav_root) : l'init doit résoudre store ET inbox.
+        self.rebuild(self.bridge_values())
+        self.assertIsInstance(self.bridge.metaai_tasks, TaskStore)
+        self.assertEqual(self.bridge.metaai_inbox, Path(self.temp.name) / 'bridge' / 'inbox')
+        entry = next(row for row in self.bridge.call('reprise_backends', {})['backends']
+                     if row['id'] == 'metaai')
+        self.assertTrue(entry['configured'])
+        self.assertTrue(entry['task_return_supported'])
+
+    def test_bridge_init_refuses_retired_dav_root_issue_276(self):
+        # Ancien format de connexion (dav_root, avant le 24/11) : refus net.
+        values = self.bridge_values()
+        del values['bridge_root']
+        values['dav_root'] = str(Path(self.temp.name) / 'webdav')
+        with self.assertRaisesRegex(ValueError, 'dav_root supprimée'):
+            self.rebuild(values)
+
+    def test_retry_task_store_recreates_inbox_from_bridge_root(self):
+        self.rebuild(self.bridge_values())
+        self.bridge.metaai_tasks, self.bridge.metaai_inbox = None, None
+        self.assertTrue(self.bridge._retry_task_store('metaai'))
+        self.assertIsInstance(self.bridge.metaai_tasks, TaskStore)
+        self.assertEqual(self.bridge.metaai_inbox, Path(self.temp.name) / 'bridge' / 'inbox')
+
+    def test_delegate_metaai_with_bridge_root_only_config_materializes_inbox(self):
+        # Le défaut historique : config bridge_root sans dav_root → inbox None
+        # → TypeError au dispatch. Contracté : admission finished + inbox JSON
+        # avec les ancres du contrat v2, tâche dispatched dans le store.
+        self.rebuild(self.bridge_values())
+        result = self.call('reprise_delegate', {'question': 'Revue du lot A', 'kind': 'review',
+                                                'backend': 'metaai'})
+        self.assertEqual(result['status'], 'admitted')
+        self.assertEqual(result['dispatch'], 'files_inbox')
+        inbox_file = Path(result['inbox_file'])
+        self.assertTrue(inbox_file.is_file())
+        materialized = json.loads(inbox_file.read_text())
+        self.assertEqual(materialized['task_id'], result['task_id'])
+        row = self.bridge.metaai_tasks.get(result['task_id'])
+        self.assertEqual(row['status'], 'dispatched')
+        payload = json.loads(row['payload'])
+        self.assertIn('FICHIER:', payload['question'])
+        self.assertIn('REMPLACER PAR:', payload['question'])
+
+    def test_delegate_metaai_tolerates_wait_seconds_only_issue_293(self):
+        # f959fa0 (#279) : les clients MCP envoient wait_seconds par défaut ;
+        # l'admission metaai est asynchrone et l'ignore. Les autres budgets restent refusés.
+        self.rebuild(self.bridge_values())
+        result = self.call('reprise_delegate', {'question': 'Revue', 'kind': 'review',
+                                                'backend': 'metaai', 'wait_seconds': 30})
+        self.assertEqual(result['status'], 'admitted')
+        for extra in ({'execution_seconds': 10}, {'inactivity_seconds': 10}):
+            with self.subTest(extra=extra), self.assertRaisesRegex(ValueError, r'Only wait_seconds applies to the metaai backend|Budget not supported for backend metaai'):
+                self.call('reprise_delegate', {'question': 'Revue', 'kind': 'review', 'backend': 'metaai',
+                                               'wait_seconds': 30, **extra})
+
+    def test_delegate_metaai_without_bridge_root_refuses_before_enqueue(self):
+        # Config avec taskstore mais aucun répertoire pont : refus
+        # return_channel_unavailable AVANT l'enfilement — aucune ligne
+        # dispatched sans inbox (pas de tâche bloquée), avec ou sans store.
+        values = self.bridge_values()
+        del values['bridge_root']
+        self.rebuild(values)
+        self.assertIsNone(self.bridge.metaai_tasks)
+        payload = self.call('reprise_delegate', {'question': 'Revue', 'kind': 'review',
+                                                 'backend': 'metaai'})
+        self.assertEqual(payload['status'], 'return_channel_unavailable')
+        self.assertIn('répertoire pont', payload['reason'])
+        self.assertFalse(payload['automatic_fallback'])
+        self.assertFalse((Path(self.temp.name) / 'bridge' / 'inbox').exists())
+        store = TaskStore(values['taskstore'])
+        self.addCleanup(store._conn.close)
+        self.assertEqual(store.list_tasks(), [])
+        # Store rétabli mais inbox toujours introuvable : même refus, levé
+        # avant le retry — aucune tâche enfilée, le store reste vide. (Une
+        # demande de même signature serait bloquée par l'anti-replay du
+        # registre, state indeterminate du 1er refus ; d'où une question
+        # distincte pour cette seconde admission.)
+        self.bridge.metaai_tasks = store
+        payload = self.call('reprise_delegate', {'question': 'Revue du lot B', 'kind': 'review',
+                                                 'backend': 'metaai'})
+        self.assertEqual(payload['status'], 'return_channel_unavailable')
+        self.assertIn('répertoire pont', payload['reason'])
+        self.assertEqual(store.list_tasks(), [])
+
+    def test_wait_result_large_metaai_reply_stays_within_transport_limit_and_pages_via_requests(self):
+        import expert_mcp
+        self.wire(self.values())
+        result = self.call('reprise_delegate', {'question': 'Grande revue', 'kind': 'review', 'backend': 'metaai'})
+        task_id = result['task_id']
+        big_text = 'A' * 9000
+        self.bridge.metaai_tasks.record_result(
+            task_id,
+            {'task_id': task_id, 'reponse': big_text, 'confiance': 1},
+            'task_id: ' + task_id,
+            source='metaai',
+        )
+        waited = self.call('wait_result', {'request_key': result['request_key'], 'wait_seconds': 5})
+        self.assertEqual(waited['status'], 'finished')
+        self.assertTrue(waited['truncated'])
+        self.assertEqual(waited['return_mode_effective'], 'receipt')
+        self.assertEqual(waited['next_action'], 'reprise_requests')
+        self.assertNotIn('result', waited)
+        content = expert_mcp.wait_content(waited, 'req-1')
+        self.assertLessEqual(len(json.dumps({'jsonrpc': '2.0', 'id': 'req-1', 'result': content})),
+                             expert_mcp.TRANSPORT_LIMIT)
+
+        receipt = self.call('reprise_requests', {'request_key': result['request_key'], 'view': 'receipt'})
+        self.assertEqual(receipt['source'], 'metaai_tasks')
+        self.assertEqual(receipt['result_sha256'], waited['result_sha256'])
+        page1 = self.call('reprise_requests', {'request_key': result['request_key'], 'view': 'page',
+                                               'offset': 0, 'max_chars': 5000})
+        self.assertTrue(page1['has_more'])
+        page2 = self.call('reprise_requests', {'request_key': result['request_key'], 'view': 'page',
+                                               'offset': page1['next_offset'], 'max_chars': 5000,
+                                               'result_sha256': waited['result_sha256']})
+        self.assertFalse(page2['has_more'])
+        full = self.call('reprise_requests', {'request_key': result['request_key'], 'view': 'full'})
+        self.assertEqual(full['response'], big_text)
+
+    def test_wait_result_failed_metaai_task_is_not_finished(self):
+        self.wire(self.values())
+        result = self.call('reprise_delegate', {'question': 'Q', 'kind': 'expertise', 'backend': 'metaai'})
+        task_id = result['task_id']
+        self.bridge.metaai_tasks._conn.execute(
+            "UPDATE tasks SET status='failed', result=? WHERE id=?",
+            (json.dumps({'error': 'parse_failed'}), task_id),
+        )
+        self.bridge.metaai_tasks._conn.commit()
+        waited = self.call('wait_result', {'request_key': result['request_key'], 'wait_seconds': 5})
+        self.assertEqual(waited['status'], 'failed')
+        self.assertFalse(waited['completed'])
+        self.assertEqual(waited['task_status'], 'failed')
+
+    def test_admitted_metaai_delegate_is_not_mcp_error_issue_409(self):
+        import expert_mcp
+        self.wire(self.values())
+        content = self.bridge.dispatch({
+            'method': 'tools/call',
+            'id': 'adm-1',
+            'params': {
+                'name': 'reprise_delegate',
+                'arguments': {
+                    'request_key': 'req-admitted-409',
+                    'question': 'Revue #409',
+                    'kind': 'review',
+                    'backend': 'metaai',
+                },
+            },
+        })
+        self.assertFalse(content['isError'])
+        payload = json.loads(content['content'][0]['text'])
+        self.assertEqual(payload['status'], 'admitted')
+        self.assertTrue(expert_mcp.tool_content({'status': 'finished'})['isError'] is False)
+        for err_status in ('return_channel_unavailable', 'failed', 'dispatch_refused', 'needs_review'):
+            self.assertTrue(expert_mcp.tool_content({'status': err_status})['isError'])
+
+    def test_metaai_receipt_acknowledge_persists_and_rejects_invalid_states_issue_409(self):
+        self.wire(self.values())
+        admitted = self.call('reprise_delegate', {'question': 'Revue ack', 'kind': 'review', 'backend': 'metaai'})
+        key = admitted['request_key']
+        task_id = admitted['task_id']
+        # Tant que la tâche Meta AI n'est pas terminée, acknowledge=True est refusé.
+        with self.assertRaisesRegex(ValueError, 'cannot_acknowledge: state=running'):
+            self.call('reprise_requests', {'request_key': key, 'view': 'receipt', 'acknowledge': True})
+
+        self.bridge.metaai_tasks.record_result(
+            task_id,
+            {'task_id': task_id, 'reponse': 'Conclusion Markdown', 'confiance': 0.9},
+            'task_id: ' + task_id,
+            source='metaai',
+        )
+        before = self.call('reprise_requests', {'request_key': key, 'view': 'receipt'})
+        self.assertFalse(before['acknowledged'])
+        self.assertFalse(before['delegation_receipt']['acknowledged'])
+
+        acked = self.call('reprise_requests', {'request_key': key, 'view': 'receipt', 'acknowledge': True})
+        self.assertTrue(acked['acknowledged'])
+        self.assertTrue(acked['delegation_receipt']['acknowledged'])
+
+        after = self.call('reprise_requests', {'request_key': key, 'view': 'receipt'})
+        self.assertTrue(after['acknowledged'])
+        self.assertTrue(after['delegation_receipt']['acknowledged'])
+
+        full = self.call('reprise_requests', {'request_key': key, 'view': 'full'})
+        self.assertTrue(full['acknowledged'])
+        self.assertTrue(full['delegation_receipt']['acknowledged'])
+        self.assertTrue(full['delegation_admission']['acknowledged'])
+
+        with self.assertRaisesRegex(ValueError, 'Pages cannot acknowledge a receipt'):
+            self.call('reprise_requests', {'request_key': key, 'view': 'page', 'acknowledge': True})
+
+    def test_metaai_failed_task_cannot_be_acknowledged_issue_409(self):
+        self.wire(self.values())
+        admitted = self.call('reprise_delegate', {'question': 'Revue ko', 'kind': 'expertise', 'backend': 'metaai'})
+        self.bridge.metaai_tasks._conn.execute(
+            "UPDATE tasks SET status='failed', result=? WHERE id=?",
+            (json.dumps({'error': 'parse_failed'}), admitted['task_id']),
+        )
+        self.bridge.metaai_tasks._conn.commit()
+        with self.assertRaisesRegex(ValueError, 'cannot_acknowledge: state=failed'):
+            self.call('reprise_requests', {'request_key': admitted['request_key'], 'view': 'receipt', 'acknowledge': True})
 
 
 if __name__ == '__main__':

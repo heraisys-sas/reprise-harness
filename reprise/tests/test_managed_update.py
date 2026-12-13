@@ -225,16 +225,15 @@ class ManagedUpdateTests(unittest.TestCase):
         helpers=self.source/'Contents/Resources/helpers'
         with update.settings(self.state):
             original=integration.plan(helpers,self.home/'.dsh','desktop',self.base,
-                delegate=True,agent_role='coordinator',output_resume=True,
-                output_resume_project=self.home,codex_workspace_write=True)
+                agent_role='coordinator',output_resume=True,
+                output_resume_project=self.home)
             integration.apply(helpers,original)
         value=self.plan(components=('harness',),profiles=('desktop',))
         selected=value['nested']['harness'][0]
-        self.assertTrue(selected['delegate'])
         self.assertEqual(selected['agent_role'],'coordinator')
         self.assertTrue(selected['output_resume'])
         self.assertEqual(selected['output_resume_project'],str(self.home))
-        self.assertTrue(selected['codex_workspace_write'])
+        self.assertNotIn('codex_workspace_write',selected)
         self.assertEqual(selected['project'],str(self.base))
         self.assertEqual(selected['state'],str(self.state))
 
@@ -246,10 +245,9 @@ class ManagedUpdateTests(unittest.TestCase):
         helpers = self.source / 'Contents/Resources/helpers'
         with update.settings(self.state):
             initial = integration.plan(helpers, self.home / '.dsh', 'desktop',
-                                       self.base, delegate=False)
+                                       self.base)
             integration.apply(helpers, initial)
         value = self.plan(components=('harness',), profiles=('desktop',))
-        self.assertFalse(value['nested']['harness'][0]['delegate'])
         update.apply(value)
         observed = {'status': 'verified', 'update_required': True,
                     'missing_delegation_tools': list(integration.DELEGATE),
@@ -265,17 +263,16 @@ class ManagedUpdateTests(unittest.TestCase):
                              set(integration.DELEGATE))
             with self.assertRaises(ValueError):
                 update.cleanup(self.receipt(value))
-        self.assertFalse(value['nested']['harness'][0]['delegate'])
 
     def test_default_state_does_not_turn_quick_state_into_a_child(self):
         from app_paths import state_location
         with patch.object(Path,'home',return_value=self.home), \
-             patch.dict(os.environ,{'AGENT_RESUME_STATE':str(self.state)}):
+             patch.dict(os.environ,{'REPRISE_STATE':str(self.state)}):
             with update.settings(self.state):
-                self.assertNotIn('AGENT_RESUME_STATE',os.environ)
+                self.assertNotIn('REPRISE_STATE',os.environ)
                 self.assertEqual(state_location(self.source/'Contents/Resources/helpers','quick-state'),
                                  self.state.parent/'quick-state')
-            self.assertEqual(os.environ['AGENT_RESUME_STATE'],str(self.state))
+            self.assertEqual(os.environ['REPRISE_STATE'],str(self.state))
 
     def test_harness_update_preserves_asi1_effort_without_enabling_it(self):
         helpers=self.source/'Contents/Resources/helpers'
@@ -351,6 +348,214 @@ class ManagedUpdateTests(unittest.TestCase):
         with patch.object(update.scheduler,'read',return_value={'status':'pending'}), \
              patch.object(update.scheduler,'launch',return_value=type('Observed',(),{'returncode':0})()):
             self.assertFalse(update.component_complete('scheduler',nested))
+
+
+    def test_verify_reports_chatgpt_holder_drift_without_blocking_issue_305(self):
+        import chatgpt_desktop_pipe as pipe
+        value = self.plan()
+        current = value['bundle']['release_identity']
+        cases = (
+            ('absent', None, {'state': 'unknown'}, None),
+            ('stale', {'pid': 7, 'managed': False}, {'state': 'stale'}, None),
+            ('live', {'pid': 7, 'managed': True, 'release_identity': current,
+                      'script': '/r/integration-releases/x/Contents/Resources/helpers/p.py'},
+             {'state': 'live', 'current': True}, None),
+            ('live', {'pid': 7, 'managed': False, 'release_identity': None,
+                      'script': '/src/reprise/chatgpt_desktop_pipe.py'},
+             {'state': 'live', 'current': False}, 'holder_unmanaged_path'),
+            ('live', {'pid': 7, 'managed': True, 'release_identity': 'b' * 64,
+                      'script': '/r/p.py'},
+             {'state': 'live', 'current': False}, 'holder_release_outdated'),
+        )
+        for state, record, expected, reason in cases:
+            with self.subTest(state=state, reason=reason), \
+                 patch.object(pipe, 'live_holder_record', return_value=(state, record)) as live:
+                observed, entry = update.chatgpt_holder_drift(self.home, current)
+                live.assert_called_once_with(
+                    self.home / 'Library/Application Support/Reprise/chatgpt-cdp-profiles')
+                for key, item in expected.items():
+                    self.assertEqual(observed[key], item)
+                if reason is None:
+                    self.assertIsNone(entry)
+                else:
+                    self.assertEqual(entry['component'], 'chatgpt-holder')
+                    self.assertEqual(entry['reason'], reason)
+                    self.assertEqual(entry['pid'], 7)
+
+    def test_verify_holder_drift_is_outside_ok_issue_305(self):
+        value = self.plan()
+        update.apply(value)
+        drift = ({'state': 'live', 'current': False},
+                 {'component': 'chatgpt-holder', 'reason': 'holder_unmanaged_path'})
+        with patch.object(update, 'chatgpt_holder_drift', return_value=drift) as helper:
+            receipt = update.verify(self.receipt(value))
+        helper.assert_called_once_with(value['home'], value['bundle']['release_identity'])
+        self.assertEqual(receipt['results']['chatgpt-holder'], drift[0])
+        self.assertIn(drift[1], receipt['connector_updates'])
+        others = [u for u in receipt['connector_updates'] if u['component'] != 'chatgpt-holder']
+        with patch.object(update, 'chatgpt_holder_drift', return_value=({'state': 'unknown'}, None)):
+            baseline = update.verify(self.receipt(value))
+        self.assertTrue(baseline['ok'])
+        self.assertTrue(receipt['ok'])
+        self.assertEqual(receipt['status'], 'verified')
+        self.assertEqual(others, baseline['connector_updates'])
+
+    def test_multi_component_operation_cache_deduplicates_bundle_and_release_checks(self):
+        profile = self.home / '.dsh/profiles/desktop'
+        profile.mkdir(parents=True)
+        (profile / 'cordis.patch.yml').write_text('[]\n')
+        (self.state / 'tasks.sqlite').touch()
+        old_helpers = self.target / 'Contents/Resources/helpers'
+        old_payload = json.loads((old_helpers / 'payload-manifest.json').read_text())
+        old_payload['runtime'] = {'fixture': 'old'}
+        (old_helpers / 'payload-manifest.json').write_text(json.dumps(old_payload))
+        old_proof = {'format': 1, 'git_commit': 'fixture', 'bundle': release_build.bundle_files(self.target)}
+        (self.target / 'Contents/Resources/build-evidence.json').write_text(json.dumps(old_proof))
+        with update.settings(self.state):
+            integration.apply(old_helpers, integration.plan(old_helpers, self.home / '.dsh', 'desktop', self.base))
+            update.claude.apply(old_helpers, update.claude.plan(old_helpers, self.home, self.base))
+
+        with patch.object(integration, 'bundle_info', wraps=integration.bundle_info) as bundle_calls, \
+             patch.object(integration, 'tree_files', wraps=integration.tree_files) as tree_calls:
+            value = self.plan(components=('app', 'harness', 'claude'), profiles=('desktop',))
+        # source bundle() uses _bundle_info_from_entries and populates operation_cache;
+        # harness.plan and claude.plan hit cache instead of re-hashing runtime.
+        self.assertEqual(bundle_calls.call_count, 1)
+        # tree_files is called only once for inventory(destination), never for source runtime.
+        self.assertEqual(tree_calls.call_count, 1)
+        with patch.object(integration, 'tree_files', wraps=integration.tree_files) as tree_calls:
+            update.bundle(self.source)
+        self.assertEqual(tree_calls.call_count, 0)
+
+        with patch.object(integration, '_sync_tree', wraps=integration._sync_tree) as sync_calls:
+            applied = update.apply(value)
+        # Release is staged and synced once across harness + claude components.
+        self.assertEqual(sync_calls.call_count, 1)
+
+        harness_tools = sorted(integration.OBSERVE + integration.DELEGATE + integration.VERIFY + integration.HANDOFF)
+        claude_tools = sorted({'get_task', 'submit_result', 'await_task', 'claim_next',
+                               'reprise_backends', 'reprise_requests', 'reprise_delegate', 'reprise_followup'})
+        def fake_probe(command, *args, **kwargs):
+            names = claude_tools if 'claude_mcp.py' in ' '.join(command) else harness_tools
+            tools = []
+            for name in names:
+                schema = {'type': 'object', 'properties': {}}
+                if name == 'reprise_requests':
+                    schema['properties']['view'] = {'enum': ['receipt', 'page']}
+                elif name in ('reprise_delegate', 'reprise_followup'):
+                    schema['properties']['return_mode'] = {'enum': ['receipt']}
+                tools.append({'name': name, 'inputSchema': schema})
+            replies = [
+                {'jsonrpc': '2.0', 'id': 1, 'result': {'serverInfo': {'name': 'reprise', 'version': 'fixture'}}},
+                {'jsonrpc': '2.0', 'id': 2, 'result': {'tools': tools}},
+            ]
+            return type('Proc', (), {'returncode': 0, 'stdout': '\n'.join(json.dumps(r) for r in replies) + '\n', 'stderr': ''})()
+
+        with patch.object(integration.subprocess, 'run', side_effect=fake_probe), \
+             patch.object(update.claude.subprocess, 'run', side_effect=fake_probe), \
+             patch.object(integration, '_release_check_verified', wraps=integration._release_check_verified) as release_verifies:
+            verified = update.verify(applied['receipt'])
+        self.assertTrue(verified['ok'])
+        self.assertEqual(release_verifies.call_count, 1)
+
+    def test_install_app_reuses_backup_inventory_and_cow_copy_function(self):
+        value = self.plan()
+        seen_copy_fn = []
+        inventories = []
+        original_copytree = shutil.copytree
+        original_inventory = update.inventory
+
+        def spy_copytree(*args, **kwargs):
+            if Path(args[0]) == self.source:
+                seen_copy_fn.append(kwargs.get('copy_function'))
+            return original_copytree(*args, **kwargs)
+
+        def spy_inventory(path):
+            inventories.append(Path(path).name)
+            return original_inventory(path)
+
+        with patch.object(update.shutil, 'copytree', side_effect=spy_copytree), \
+             patch.object(update, 'inventory', side_effect=spy_inventory):
+            update.apply(value)
+        self.assertEqual(len(seen_copy_fn), 1)
+        self.assertTrue(callable(seen_copy_fn[0]))
+        self.assertNotIn('app-before.app', inventories)
+
+    def test_verify_wait_tick_polls_scheduler_only_until_tick(self):
+        value = self.plan()
+        applied = update.apply(value)
+        receipt_path = Path(applied['receipt'])
+        receipt = json.loads(receipt_path.read_text())
+        receipt['plan']['components'] = ['app', 'scheduler']
+        receipt['plan']['nested']['scheduler'] = {'activate': True}
+        receipt['steps'] = ['app', 'scheduler']
+        receipt_path.write_text(json.dumps(receipt))
+
+        ticks = iter([receipt['started_at'] - 5, receipt['started_at'] + 1])
+        sleeps = []
+        def fake_scheduler_inspect(helpers, home):
+            return {
+                'runtime_integrity': True,
+                'configured_current': True,
+                'loaded_current': True,
+                'last_error': None,
+                'last_tick': next(ticks),
+                'loaded': True,
+                'loaded_evidence': 'ignored',
+            }
+
+        with patch.object(update, 'validate'), \
+             patch.object(update.scheduler, 'inspect', side_effect=fake_scheduler_inspect) as sched_calls, \
+             patch.object(update, 'bundle', wraps=update.bundle) as bundle_calls:
+            res = update.verify(receipt_path, wait_tick=10, _sleep=lambda d: sleeps.append(d))
+        self.assertTrue(res['ok'])
+        self.assertEqual(res['status'], 'verified')
+        self.assertEqual(sched_calls.call_count, 2)
+        self.assertEqual(bundle_calls.call_count, 1)
+        self.assertEqual(len(sleeps), 1)
+
+    def test_verify_wait_tick_timeout_returns_applied(self):
+        value = self.plan()
+        applied = update.apply(value)
+        receipt_path = Path(applied['receipt'])
+        receipt = json.loads(receipt_path.read_text())
+        receipt['plan']['components'] = ['scheduler']
+        receipt['plan']['nested']['scheduler'] = {'activate': True}
+        receipt['steps'] = ['scheduler']
+        receipt_path.write_text(json.dumps(receipt))
+
+        clock = [100.0]
+        def fake_monotonic():
+            return clock[0]
+        def fake_sleep(dt):
+            clock[0] += dt
+
+        stale_inspect = {
+            'runtime_integrity': True,
+            'configured_current': True,
+            'loaded_current': True,
+            'last_error': None,
+            'last_tick': receipt['started_at'] - 10,
+            'loaded': True,
+        }
+        with patch.object(update, 'validate'), \
+             patch.object(update.time, 'monotonic', side_effect=fake_monotonic), \
+             patch.object(update.scheduler, 'inspect', return_value=dict(stale_inspect)):
+            res = update.verify(receipt_path, wait_tick=3, _sleep=fake_sleep)
+        self.assertFalse(res['ok'])
+        self.assertEqual(res['status'], 'applied')
+
+    def test_verify_wait_tick_validation_and_cli(self):
+        value = self.plan()
+        applied = update.apply(value)
+        for bad in (-1, 301, True, '5'):
+            with self.assertRaisesRegex(ValueError, '--wait-tick'):
+                update.verify(applied['receipt'], wait_tick=bad)
+        import io
+        from contextlib import redirect_stdout
+        with redirect_stdout(io.StringIO()):
+            rc = update.main(['verify', '--receipt', applied['receipt'], '--wait-tick', '5'])
+        self.assertEqual(rc, 0)
 
 
 if __name__ == '__main__':

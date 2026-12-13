@@ -41,6 +41,25 @@ def run(helpers, integration, project, harness_project, harness_profile):
         v = verify(dsh, harness_profile, root=helpers, project=harness_project)
         return {"apply": r.get("status"), "verify": v["status"]}
 
+    if integration == "antigravity":
+        from antigravity_integration import plan, apply, verify, metadata, paths
+
+        where = paths(home)
+        old = metadata(where["managed"]) or {}
+        scope = old.get("scope", "global")
+        workspace = old.get("workspace")
+        p = plan(
+            helpers, home, old.get("project_root") or project,
+            scope=scope, workspace=workspace, action="install",
+        )
+        r = apply(helpers, p)
+        v = verify(helpers, home, project_root=p["project_root"], scope=scope, workspace=workspace)
+        return {
+            "apply": r.get("status"),
+            "verify": v["status"],
+            "client_loaded": v.get("client_loaded", "unknown"),
+        }
+
     raise ValueError("Intégration inconnue : %s" % integration)
 
 
@@ -49,7 +68,7 @@ def main():
         argument_spec={
             "integration": {
                 "type": "str", "required": True,
-                "choices": ["claude", "harness"],
+                "choices": ["claude", "harness", "antigravity"],
             },
             "helpers": {"type": "str", "required": True},
             "project": {"type": "str", "required": True},

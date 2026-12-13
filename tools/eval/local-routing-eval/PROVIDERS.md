@@ -51,7 +51,7 @@ La macro Hugging Face gère téléchargement et tokenizer : ne pas l'exécuter p
 
 #### Prochaine intégration MLX : commande et frontières exactes
 
-Les instructions suivantes sont préparatoires et **n'ont pas été exécutées**. La résolution SwiftPM téléchargerait du code, même sans poids : la faire seulement lors de l'ajout explicite du moteur. Créer un package isolé `tools/local-routing-eval/mlx-probe`, sans modifier celui de Reprise. Son `Package.swift` minimal :
+Les instructions suivantes sont préparatoires et **n'ont pas été exécutées**. La résolution SwiftPM téléchargerait du code, même sans poids : la faire seulement lors de l'ajout explicite du moteur. Créer un package isolé `tools/eval/local-routing-eval/mlx-probe`, sans modifier celui de Reprise. Son `Package.swift` minimal :
 
 ```swift
 // swift-tools-version: 6.2
@@ -81,9 +81,9 @@ print("{\"adapter_linked\":true,\"weights_loaded\":false,\"generation_requested\
 Depuis la racine du dépôt, après création explicite de ces fichiers :
 
 ```sh
-swift package --package-path tools/local-routing-eval/mlx-probe resolve
-swift build --package-path tools/local-routing-eval/mlx-probe -c release
-swift run --package-path tools/local-routing-eval/mlx-probe --skip-build -c release MLXProbe
+swift package --package-path tools/eval/local-routing-eval/mlx-probe resolve
+swift build --package-path tools/eval/local-routing-eval/mlx-probe -c release
+swift run --package-path tools/eval/local-routing-eval/mlx-probe --skip-build -c release MLXProbe
 ```
 
 La documentation principale cite 3.32.3, mais cette recherche n'a pas compilé ce tag : vérifier qu'il exporte bien le bridge avant de figer `Package.resolved`. Si le tag ne le fournit pas, arrêter et épingler après revue une révision officielle qui le fournit ; aucune substitution silencieuse à `main`. Les produits et le trait sont décrits dans le [manifeste officiel MLX](https://github.com/ml-explore/mlx-swift-lm/blob/main/Package.swift).

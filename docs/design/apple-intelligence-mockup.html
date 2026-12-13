@@ -1,0 +1,421 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reprise · Parler à Reprise (maquette #314)</title>
+<style>
+:root{
+  color-scheme: light dark;
+  --bg:#f5f5f7; --panel:#ffffff; --panel2:#fafafa; --line:rgba(0,0,0,.09); --text:#1d1d1f; --muted:#6e6e73;
+  --accent:#0a66d9; --ok:#1a8f3c; --warn:#b25e00; --bad:#c62828; --neutral:#6e6e73;
+  --chip:rgba(0,0,0,.05); --radius:16px; --inset:12px; --glass:rgba(255,255,255,.78); --desk:linear-gradient(135deg,#dfe7f3,#efe6ef 55%,#e9efe6);
+  font: 13px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme=light]){ --bg:#1c1c1e; --panel:#2a2a2d; --panel2:#242427; --line:rgba(255,255,255,.10); --text:#f5f5f7; --muted:#a1a1a6;
+    --accent:#4c9bff; --ok:#3fc463; --warn:#ffad47; --bad:#ff6b63; --neutral:#a1a1a6; --chip:rgba(255,255,255,.07); --glass:rgba(40,40,44,.80); --desk:linear-gradient(135deg,#1d2433,#2a2030 55%,#1f2a22); }
+}
+:root[data-theme=dark]{ --bg:#1c1c1e; --panel:#2a2a2d; --panel2:#242427; --line:rgba(255,255,255,.10); --text:#f5f5f7; --muted:#a1a1a6;
+  --accent:#4c9bff; --ok:#3fc463; --warn:#ffad47; --bad:#ff6b63; --neutral:#a1a1a6; --chip:rgba(255,255,255,.07); --glass:rgba(40,40,44,.80); --desk:linear-gradient(135deg,#1d2433,#2a2030 55%,#1f2a22); }
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text)}
+button,select,input,textarea{font:inherit;color:inherit}
+.btn{border:1px solid var(--line);background:var(--panel);border-radius:7px;padding:5px 12px;cursor:pointer}
+.btn.primary{background:var(--accent);border-color:transparent;color:#fff}
+.btn.plain{border-color:transparent;background:transparent;color:var(--accent)}
+.btn:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-visible,[role=tab]:focus-visible,.mic:focus-visible,summary:focus-visible,.chip:focus-visible{outline:3px solid color-mix(in srgb,var(--accent) 55%,transparent);outline-offset:1px}
+kbd{font:11px ui-monospace,"SF Mono",Menlo,monospace;background:var(--chip);border:1px solid var(--line);border-radius:4px;padding:0 4px;color:var(--muted)}
+.top{max-width:1180px;margin:18px auto 0;padding:0 16px;display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between}
+.top h1{font-size:15px;margin:0}
+.seg{display:inline-flex;flex-wrap:wrap;background:var(--chip);border-radius:8px;padding:2px;gap:1px}
+.seg [role=tab]{border:0;background:transparent;padding:3px 10px;border-radius:6px;cursor:pointer;font-size:12px}
+.seg [aria-selected=true]{background:var(--panel);box-shadow:0 1px 2px rgba(0,0,0,.15)}
+.seg .sep{width:1px;background:var(--line);margin:3px 4px}
+.hint{color:var(--muted);font-size:12px}
+.badge{display:inline-flex;gap:4px;align-items:center;font-size:12px;font-weight:500;padding:2px 8px;border-radius:999px;white-space:nowrap}
+.badge.ok{color:var(--ok);background:color-mix(in srgb,var(--ok) 13%,transparent)}
+.badge.warn{color:var(--warn);background:color-mix(in srgb,var(--warn) 14%,transparent)}
+.badge.bad{color:var(--bad);background:color-mix(in srgb,var(--bad) 13%,transparent)}
+.badge.neutral{color:var(--neutral);background:var(--chip)}
+.chip{display:inline-flex;gap:5px;align-items:center;background:var(--chip);border:1px solid transparent;border-radius:6px;padding:2px 8px;font-size:12px;cursor:pointer}
+.chip{white-space:nowrap}
+td .badge{white-space:normal}
+.chip.strong{background:color-mix(in srgb,var(--accent) 14%,transparent);color:var(--accent);font-weight:600;cursor:default}
+.chip.alt{background:transparent;border-color:var(--line)}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+
+/* Desk + floating panel */
+.desk{max-width:1180px;margin:14px auto;border-radius:14px;background:var(--desk);border:1px solid var(--line);min-height:640px;padding:56px 16px 40px;position:relative;overflow:hidden}
+.desk .ghost{position:absolute;inset:auto 40px 24px 40px;height:180px;border-radius:12px;background:color-mix(in srgb,var(--panel) 55%,transparent);border:1px solid var(--line);filter:blur(.3px)}
+.desk .ghost::after{content:"Éditeur de l’utilisateur · garde le focus (panneau non activant)";position:absolute;left:16px;top:12px;color:var(--muted);font-size:12px}
+.panel{position:relative;z-index:1;width:560px;max-width:100%;margin:0 auto;background:var(--glass);-webkit-backdrop-filter:blur(30px) saturate(1.6);backdrop-filter:blur(30px) saturate(1.6);border:1px solid var(--line);border-radius:var(--radius);box-shadow:0 24px 70px rgba(0,0,0,.28);overflow:hidden}
+.ph{display:flex;align-items:center;gap:10px;padding:12px 14px;border-bottom:1px solid var(--line)}
+.ph b{font-size:14px}
+.ph select{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:2px 6px;font-size:12px}
+.ph .sp{flex:1}
+.x{width:22px;height:22px;border-radius:50%;border:0;background:var(--chip);cursor:pointer;line-height:22px;padding:0}
+.pb{padding:14px 16px;display:flex;flex-direction:column;gap:12px}
+.banner{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border-radius:var(--inset)}
+.banner.warn{background:color-mix(in srgb,var(--warn) 13%,transparent)} .banner.bad{background:color-mix(in srgb,var(--bad) 12%,transparent)} .banner.neutral{background:var(--chip)} .banner.ok{background:color-mix(in srgb,var(--ok) 12%,transparent)}
+.banner .ic{font-weight:700;width:16px;text-align:center}
+.banner.warn .ic{color:var(--warn)} .banner.bad .ic{color:var(--bad)} .banner.ok .ic{color:var(--ok)} .banner.neutral .ic{color:var(--neutral)}
+.banner b{display:block}
+.banner .acts{display:flex;gap:6px;margin-top:6px;flex-wrap:wrap}
+.voice{display:grid;grid-template-columns:52px 1fr auto;gap:12px;align-items:center}
+.mic{width:44px;height:44px;border-radius:50%;border:0;background:var(--chip);cursor:pointer;display:grid;place-items:center;position:relative}
+.mic svg{width:18px;height:18px;fill:currentColor}
+.mic.on{background:var(--accent);color:#fff}
+.mic.on::after{content:"";position:absolute;inset:-4px;border-radius:50%;border:2px solid color-mix(in srgb,var(--accent) 45%,transparent);animation:ring 1.6s ease-out infinite}
+@keyframes ring{from{transform:scale(.92);opacity:1}to{transform:scale(1.18);opacity:0}}
+.wave{height:36px;display:flex;align-items:center;gap:3px}
+.wave i{display:block;width:4px;border-radius:2px;background:var(--accent);opacity:.85;height:4px;transition:height .09s linear}
+.wave.idle i{background:var(--muted);opacity:.35}
+.meter{display:none;height:6px;border-radius:3px;background:var(--chip);overflow:hidden}
+.meter span{display:block;height:100%;background:var(--accent)}
+.clock{font:12px ui-monospace,"SF Mono",Menlo,monospace;color:var(--muted)}
+.transcript{min-height:84px;max-height:150px;overflow:auto;padding:10px 12px;border:1px solid var(--line);border-radius:var(--inset);background:color-mix(in srgb,var(--panel) 70%,transparent);font-size:14px;line-height:1.5}
+.transcript[contenteditable=true]{outline:none}
+.transcript .final{color:var(--text)}
+.transcript .vol{color:var(--muted)}
+.transcript .vol .w{animation:fadein .12s ease-out}
+@keyframes fadein{from{opacity:0}to{opacity:1}}
+.transcript .placeholder{color:var(--muted)}
+.gauge{display:flex;gap:8px;align-items:center;font-size:12px;color:var(--muted)}
+.gauge .bar{flex:1;height:4px;border-radius:2px;background:var(--chip);overflow:hidden}
+.gauge .bar span{display:block;height:100%;background:var(--ok)}
+.gauge.warn .bar span{background:var(--warn)} .gauge.bad .bar span{background:var(--bad)} .gauge.bad{color:var(--bad)}
+.card{border:1px solid var(--line);border-radius:var(--inset);background:var(--panel);padding:12px}
+.field{display:grid;grid-template-columns:92px 1fr;gap:8px;align-items:start;padding:4px 0}
+.field label{color:var(--muted);font-size:12px;padding-top:4px}
+.field input,.field textarea{width:100%;background:transparent;border:1px solid transparent;border-radius:6px;padding:3px 6px;resize:none}
+.field input:hover,.field textarea:hover{border-color:var(--line)}
+.field.proposed input,.field.proposed textarea{border-left:2px solid color-mix(in srgb,var(--accent) 55%,transparent);border-radius:0 6px 6px 0}
+.field ul{margin:0;padding-left:18px}
+.route{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:8px;padding-top:10px;border-top:1px solid var(--line)}
+.route .why{flex-basis:100%;color:var(--muted);font-size:12px}
+.similar summary{cursor:pointer;color:var(--muted);font-size:12px;list-style:none}
+.similar summary::-webkit-details-marker{display:none}
+.similar summary::before{content:"▸ ";} .similar[open] summary::before{content:"▾ ";}
+.hit{display:grid;grid-template-columns:18px 1fr auto;gap:8px;align-items:baseline;padding:6px 0;border-bottom:1px solid var(--line)}
+.hit:last-child{border-bottom:0}
+.hit small{color:var(--muted)}
+.pf{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 14px;border-top:1px solid var(--line);flex-wrap:wrap}
+.caps{display:flex;gap:4px;flex-wrap:wrap}
+.acts{display:flex;gap:6px;align-items:center}
+.overlay{position:absolute;inset:0;background:color-mix(in srgb,var(--bg) 55%,transparent);display:none;align-items:center;justify-content:center;z-index:2}
+.overlay.show{display:flex}
+.sheet{width:440px;max-width:92%;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);box-shadow:0 18px 50px rgba(0,0,0,.25);padding:16px}
+.sheet h3{margin:0 0 4px;font-size:14px}
+.pre{font:12px/1.5 ui-monospace,"SF Mono",Menlo,monospace;background:var(--panel2);border:1px solid var(--line);border-radius:var(--inset);padding:10px;white-space:pre-wrap;max-height:150px;overflow:auto;margin:10px 0}
+.done{display:flex;gap:10px;align-items:center;justify-content:center;padding:28px 0;font-size:15px}
+.done .ic{color:var(--ok);font-size:22px}
+[hidden]{display:none!important}
+
+/* Pilot page excerpt */
+.below{max-width:1180px;margin:0 auto 32px;padding:0 16px;display:grid;grid-template-columns:1fr 1.35fr;gap:16px}
+.surface{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:20px}
+.surface h3{font-size:14px;margin:0 0 4px;display:flex;justify-content:space-between;align-items:baseline;gap:12px}
+.rows{margin-top:10px}
+.row{display:flex;justify-content:space-between;align-items:center;padding:7px 0;border-bottom:1px solid var(--line);gap:12px}
+.row:last-child{border-bottom:0}
+.row small{display:block;color:var(--muted);font-size:12px}
+table{width:100%;border-collapse:collapse;margin-top:10px;table-layout:fixed}
+th{font-size:11px;font-weight:600;color:var(--muted);text-align:left;padding:5px 8px;border-bottom:1px solid var(--line)}
+td{padding:7px 8px;border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:anywhere}
+tr:last-child td{border-bottom:0}
+.legend{color:var(--muted);font-size:12px;margin-top:8px}
+@media (prefers-reduced-motion: reduce){
+  .mic.on::after{animation:none}
+  .transcript .vol .w{animation:none}
+  .wave{display:none} .meter{display:block}
+}
+@media (max-width:900px){.below{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="top">
+  <h1>Parler à Reprise · maquette #314 <span class="hint">données fictives</span></h1>
+  <div class="seg" role="tablist" aria-label="Thème">
+    <button role="tab" data-theme-set="" aria-selected="true">Auto</button><button role="tab" data-theme-set="light" aria-selected="false">Clair</button><button role="tab" data-theme-set="dark" aria-selected="false">Sombre</button>
+  </div>
+</div>
+<div class="top" style="margin-top:8px">
+  <div class="seg" role="tablist" aria-label="État du panneau" id="states"></div>
+</div>
+
+<div class="desk">
+  <div class="ghost" aria-hidden="true"></div>
+  <section class="panel" role="dialog" aria-labelledby="pt" aria-describedby="pdesc">
+    <header class="ph">
+      <span aria-hidden="true">🎙</span><b id="pt">Parler à Reprise</b>
+      <span class="sp"></span>
+      <label class="sr" for="proj">Projet cible</label>
+      <select id="proj"><option>reprise-harness</option><option>autoclaw</option></select>
+      <button class="x" aria-label="Fermer, le brouillon est conservé" title="Fermer (Échap) · brouillon conservé">✕</button>
+    </header>
+    <p id="pdesc" class="sr">Dictez une demande. Elle est structurée puis déposée dans l’inbox après confirmation, sans délégation.</p>
+    <div class="pb">
+      <div id="banner" class="banner" role="status" hidden></div>
+
+      <div class="voice" id="voice">
+        <button class="mic" id="mic" aria-label="Commencer la dictée" title="Espace">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-2.08A7 7 0 0 0 19 12h-2z"/></svg>
+        </button>
+        <div>
+          <div class="wave idle" id="wave" aria-hidden="true"></div>
+          <div class="meter" aria-hidden="true"><span id="meterFill" style="width:0%"></span></div>
+        </div>
+        <span class="clock" id="clock" aria-label="Durée">0:00</span>
+      </div>
+
+      <div id="transcript" class="transcript" aria-label="Transcription" aria-describedby="trHint"><span class="placeholder">Appuyez sur Espace et parlez. Le texte en gris est provisoire.</span></div>
+      <div class="sr" aria-live="polite" id="finals"></div>
+      <div class="gauge" id="ctxGauge"><span>Contexte du modèle local</span><span class="bar"><span id="ctxFill" style="width:4%"></span></span><span id="ctxText">310 / 8 192</span></div>
+      <span id="trHint" class="sr">Le texte provisoire n’est pas annoncé ; seuls les segments finalisés le sont.</span>
+
+      <div class="card" id="card" hidden>
+        <div class="field proposed"><label for="f1">Titre</label><input id="f1" value="Dictée vocale dans le panneau flottant"></div>
+        <div class="field proposed"><label for="f2">Objectif</label><textarea id="f2" rows="2">Étudier la dictée longue en français (SpeechAnalyzer) avant tout code, avec mesures de latence et de ponctuation.</textarea></div>
+        <div class="field proposed"><label>Critères</label><ul><li>Comparatif SpeechTranscriber / DictationTranscriber sur 3 min</li><li>Latence du texte provisoire mesurée</li><li>Recommandation argumentée</li></ul></div>
+        <div class="field"><label>Contraintes</label><ul><li>Aucun audio sur disque</li></ul></div>
+        <div class="field proposed"><label>Questions</label><span class="hint">Aucune : la demande suffit.</span></div>
+        <div class="route" id="route"></div>
+        <div class="gauge" id="byteGauge" style="margin-top:8px"><span>Taille déposée</span><span class="bar"><span style="width:60%"></span></span><span>612 / 1 024 octets</span></div>
+      </div>
+
+      <details class="similar" id="similar" hidden>
+        <summary>Déjà vu ? · 2 travaux proches</summary>
+        <div class="hit"><span aria-hidden="true">◉</span><div><b>#144 · Siri et App Intents : inbox de demandes</b><small>Issue · ouverte · mise à jour le 29/11 · Très proche</small></div><span class="acts"><button class="btn plain">Ouvrir</button><button class="btn plain">Lier</button></span></div>
+        <div class="hit"><span aria-hidden="true">✓</span><div><b>Checkpoint 12/11 · essai SFSpeechRecognizer</b><small>Checkpoint · Proche · « proche de », pas « doublon de »</small></div><span class="acts"><button class="btn plain">Ouvrir</button><button class="btn plain">Lier</button></span></div>
+      </details>
+
+      <div class="done" id="done" hidden><span class="ic" aria-hidden="true">✓</span><div><b>Déposé dans l’inbox</b><div class="hint">a3f2… · reprise-harness · aucune délégation lancée · <a href="#" style="color:var(--accent)">Ouvrir l’inbox</a></div></div></div>
+    </div>
+    <footer class="pf">
+      <div class="caps" aria-label="Apple sur ce Mac">
+        <span class="badge ok" id="capModel">✓ Modèle local prêt</span>
+        <span class="badge ok" id="capDict">✓ Dictée fr-FR</span>
+        <span class="badge neutral" title="Réservé aux apps de l’App Store (#144)">– PCC indisponible</span>
+      </div>
+      <div class="acts" id="acts"></div>
+    </footer>
+    <div class="overlay" id="confirm" role="alertdialog" aria-labelledby="ct" aria-describedby="cd">
+      <div class="sheet">
+        <h3 id="ct">Déposer dans l’inbox de reprise-harness ?</h3>
+        <p id="cd" class="hint" style="margin:0">Aucune délégation n’est lancée. Vous choisirez plus tard qui la traite.</p>
+        <div class="pre">[chercheur · règle « étude avant code »]
+Dictée vocale dans le panneau flottant
+Objectif : Étudier la dictée longue en français (SpeechAnalyzer) avant tout code…
+Critères : comparatif 3 min · latence mesurée · recommandation
+Contraintes : aucun audio sur disque · voir #144</div>
+        <div class="gauge"><span>612 / 1 024 octets</span></div>
+        <div class="acts" style="justify-content:flex-end;margin-top:12px"><button class="btn" id="cBack">Modifier</button><button class="btn primary" id="cOk">Déposer <kbd style="color:inherit;background:transparent;border-color:rgba(255,255,255,.4)">⌘↩</kbd></button></div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<div class="below">
+  <section class="surface" aria-labelledby="a1">
+    <h3 id="a1">Apple sur ce Mac <span class="badge ok">✓ Utilisable</span></h3>
+    <p class="hint" style="margin:0">Disponibilités observées, pas des promesses. Aucun repli automatique.</p>
+    <div class="rows">
+      <div class="row"><div>Modèle local<small>AFM 3 Core Advanced · sans raisonnement</small></div><span class="badge ok">✓ Prêt</span></div>
+      <div class="row"><div>Contexte<small>Dernière demande : 3 120 tokens</small></div><span class="badge neutral">8 192 max</span></div>
+      <div class="row"><div>Dictée française<small>SpeechTranscriber · fr-FR</small></div><span class="badge ok">✓ Installée</span></div>
+      <div class="row"><div>Private Cloud Compute<small>Réservé aux apps de l’App Store</small></div><span class="badge neutral">– Indisponible</span></div>
+      <div class="row"><div>Débit local<small>Observation, pas un quota</small></div><span class="badge neutral">Limité à 14:32</span></div>
+    </div>
+  </section>
+  <section class="surface" aria-labelledby="a2">
+    <h3 id="a2">Décisions de l’aiguilleur <span class="hint">14 décisions · 3 corrigées · 2 désaccords</span></h3>
+    <table>
+      <colgroup><col style="width:11%"><col style="width:35%"><col style="width:22%"><col style="width:32%"></colgroup>
+      <thead><tr><th>Heure</th><th>Demande</th><th>Rôle</th><th>Source</th></tr></thead>
+      <tbody>
+        <tr><td>16:41</td><td>Dictée vocale dans le panneau flottant</td><td><span class="chip strong" style="cursor:default">Chercheur</span></td><td><span class="badge ok">✓ Règle et modèle</span></td></tr>
+        <tr><td>16:12</td><td>Brancher IronClaw payant pour le lot 3</td><td><span class="chip strong">Opérateur</span></td><td><span class="badge warn">! Corrigé · modèle → refus</span></td></tr>
+        <tr><td>15:58</td><td>Relire la PR #311 (périmètre)</td><td><span class="chip strong">Relecteur</span></td><td><span class="badge neutral">Règle « relire PR »</span></td></tr>
+        <tr><td>15:20</td><td>Fusionner codex/299 dans dev</td><td><span class="chip strong">Intégrateur</span></td><td><span class="badge neutral">Modèle seul</span></td></tr>
+      </tbody>
+    </table>
+    <p class="legend">Une correction de l’opérateur devient un cas du banc #150 ; aucune donnée n’est envoyée.</p>
+  </section>
+</div>
+
+<script>
+(function(){
+  var $ = function(s){ return document.querySelector(s); };
+  var reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  // Theme
+  document.querySelectorAll("[data-theme-set]").forEach(function(b){
+    b.onclick = function(){
+      var v = b.getAttribute("data-theme-set");
+      if (v) document.documentElement.setAttribute("data-theme", v); else document.documentElement.removeAttribute("data-theme");
+      document.querySelectorAll("[data-theme-set]").forEach(function(o){ o.setAttribute("aria-selected", o === b ? "true" : "false"); });
+    };
+  });
+  // Waveform bars
+  var wave = $("#wave");
+  for (var i = 0; i < 24; i++) wave.appendChild(document.createElement("i"));
+  var bars = wave.querySelectorAll("i");
+
+  var STATES = [
+    ["ready","Prêt"],["listen","Écoute"],["edit","Transcription"],["card","Fiche"],["disagree","Désaccord"],["refusal","Refus"],["done","Déposé"],
+    ["|"],
+    ["mic","Micro refusé"],["asset","Dictée absente"],["model","Modèle indisponible"],["context","Contexte dépassé"],["guard","Garde-fou"],["uncertain","Envoi incertain"]
+  ];
+  var tabs = $("#states");
+  STATES.forEach(function(s){
+    if (s[0] === "|") { var d = document.createElement("span"); d.className = "sep"; tabs.appendChild(d); return; }
+    var b = document.createElement("button"); b.setAttribute("role","tab"); b.textContent = s[1]; b.dataset.state = s[0];
+    b.onclick = function(){ go(s[0]); }; tabs.appendChild(b);
+  });
+
+  var DICT = "Je voudrais que le chercheur étudie la dictée longue en français avant qu’on code quoi que ce soit . Il faut comparer SpeechTranscriber et DictationTranscriber sur trois minutes de parole technique , mesurer la latence du texte provisoire et la ponctuation , et rendre une recommandation . Aucun audio ne doit être écrit sur disque .".split(" ");
+  var FINAL_TEXT = DICT.join(" ").replace(/ ([.,])/g, "$1");
+  var timer = null, waveTimer = null, clockTimer = null, t0 = 0;
+
+  function stopAll(){ clearInterval(timer); clearInterval(waveTimer); clearInterval(clockTimer); timer = waveTimer = clockTimer = null; }
+  function setWave(active){
+    wave.classList.toggle("idle", !active);
+    if (!active) { bars.forEach(function(b){ b.style.height = "4px"; }); $("#meterFill").style.width = "0%"; return; }
+    var phase = 0;
+    waveTimer = setInterval(function(){
+      phase += 0.35; var lvl = 0;
+      bars.forEach(function(b, k){
+        var v = Math.abs(Math.sin(phase + k * 0.5) * 0.6 + Math.sin(phase * 1.7 + k * 0.23) * 0.4) * (0.5 + Math.random() * 0.5);
+        lvl += v; b.style.height = (4 + v * 30).toFixed(1) + "px";
+      });
+      $("#meterFill").style.width = Math.min(100, lvl / bars.length * 140).toFixed(0) + "%";
+    }, reduce ? 400 : 90);
+  }
+  function ctx(used){
+    var pct = Math.min(100, used / 8192 * 100);
+    var g = $("#ctxGauge"); g.classList.toggle("warn", pct >= 70 && pct <= 100); g.classList.toggle("bad", used > 8192);
+    $("#ctxFill").style.width = pct.toFixed(0) + "%";
+    $("#ctxText").textContent = used.toLocaleString("fr-FR") + " / 8 192";
+  }
+  function banner(tone, icon, title, detail, actions){
+    var el = $("#banner");
+    if (!tone) { el.hidden = true; return; }
+    el.hidden = false; el.className = "banner " + tone;
+    el.innerHTML = '<span class="ic" aria-hidden="true">' + icon + '</span><div><b>' + title + '</b><span class="hint">' + detail + '</span><div class="acts">' +
+      (actions || []).map(function(a, i){ return '<button class="btn' + (i === 0 ? " primary" : "") + '">' + a + '</button>'; }).join("") + '</div></div>';
+  }
+  function actions(list){
+    $("#acts").innerHTML = list.map(function(a){ return '<button class="btn' + (a[1] ? " primary" : "") + '"' + (a[2] ? ' id="' + a[2] + '"' : "") + (a[3] ? " disabled" : "") + '>' + a[0] + '</button>'; }).join("");
+    var dep = $("#deposit"); if (dep) dep.onclick = function(){ $("#confirm").classList.add("show"); $("#cOk").focus(); };
+  }
+  function route(kind){
+    var r = $("#route");
+    var roles = {chercheur:"🔍 Chercheur", architecte:"▦ Architecte", operateur:"🔑 Opérateur"};
+    if (kind === "agree") r.innerHTML =
+      '<span class="hint">Rôle proposé</span><span class="chip strong" aria-label="Rôle proposé : chercheur, par règle et modèle">' + roles.chercheur + '</span>' +
+      '<span class="badge ok">✓ Règle et modèle d’accord</span><span class="badge neutral">Règle « étude avant code »</span>' +
+      '<button class="chip alt" aria-label="Choisir architecte à la place">ou ' + roles.architecte + '</button><button class="chip alt" aria-label="Autre rôle">Autre…</button>' +
+      '<span class="why">Raison (proposée) : la demande réclame une comparaison mesurée et une recommandation, sans implémentation.</span>';
+    if (kind === "disagree") r.innerHTML =
+      '<span class="hint">Choisissez</span><button class="chip alt" aria-pressed="false">' + roles.operateur + ' <small>règle « payant »</small></button>' +
+      '<span class="badge warn">! Désaccord</span><span class="hint">modèle → refus</span>' +
+      '<span class="why">La règle « action payante → opérateur » et le modèle divergent. Rien n’est choisi à votre place.</span>';
+    if (kind === "refusal") r.innerHTML =
+      '<span class="badge warn">! Aucun rôle proposé</span><button class="chip alt">Choisir un rôle…</button>' +
+      '<span class="why">Raison (proposée) : la demande vise un dépôt hors des projets enregistrés.</span>';
+  }
+  function transcriptFinal(){ $("#transcript").innerHTML = '<span class="final">' + FINAL_TEXT + '</span>'; }
+
+  function go(s){
+    stopAll();
+    document.querySelectorAll("#states [role=tab]").forEach(function(b){ b.setAttribute("aria-selected", b.dataset.state === s ? "true" : "false"); });
+    $("#confirm").classList.remove("show");
+    var mic = $("#mic"), tr = $("#transcript");
+    mic.classList.remove("on"); mic.setAttribute("aria-label","Commencer la dictée"); tr.removeAttribute("contenteditable");
+    ["#card","#similar","#done"].forEach(function(q){ $(q).hidden = true; });
+    $("#voice").hidden = false; tr.hidden = false; $("#ctxGauge").hidden = false;
+    $("#capModel").className = "badge ok"; $("#capModel").textContent = "✓ Modèle local prêt";
+    $("#capDict").className = "badge ok"; $("#capDict").textContent = "✓ Dictée fr-FR";
+    banner(null); setWave(false); ctx(310); $("#clock").textContent = "0:00";
+    tr.innerHTML = '<span class="placeholder">Appuyez sur Espace et parlez. Le texte en gris est provisoire.</span>';
+
+    if (s === "ready") actions([["Écrire la demande"],["Commencer",true]]);
+    if (s === "listen") listen();
+    if (s === "edit") {
+      transcriptFinal(); tr.setAttribute("contenteditable","true"); ctx(3120); $("#clock").textContent = "0:41";
+      actions([["Déposer le texte seul"],["Structurer ⌘↩",true]]);
+    }
+    if (s === "card" || s === "disagree" || s === "refusal" || s === "uncertain") {
+      $("#voice").hidden = true; tr.hidden = true; $("#ctxGauge").hidden = true;
+      $("#card").hidden = false; $("#similar").hidden = s === "refusal"; route(s === "card" || s === "uncertain" ? "agree" : s);
+      actions([["Modifier la dictée"],["Déposer… ⌘↩",true,"deposit", s === "disagree" || s === "refusal"]]);
+      if (s === "uncertain") { banner("warn","!","Envoi incertain · doublon possible","La demande a peut-être été enregistrée. Réessayer réutilise la même identité (a3f2…) : aucun doublon possible.",["Réessayer","Ouvrir l’inbox"]); actions([["Modifier la dictée"],["Réessayer",true]]); }
+    }
+    if (s === "done") {
+      $("#voice").hidden = true; tr.hidden = true; $("#ctxGauge").hidden = true; $("#done").hidden = false;
+      actions([["Nouvelle demande"],["Fermer",true]]);
+    }
+    if (s === "mic") {
+      banner("bad","✕","Accès au micro refusé","Reprise n’entend rien tant que l’accès n’est pas autorisé dans Réglages Système.",["Ouvrir Réglages","Écrire la demande"]);
+      actions([["Écrire la demande",true]]); mic.disabled = true;
+    } else mic.disabled = false;
+    if (s === "asset") {
+      $("#capDict").className = "badge warn"; $("#capDict").textContent = "! Dictée fr-FR · 42 %";
+      banner("warn","!","Dictée française à installer","Téléchargement Apple (≈ 140 Mo), une fois. Rien n’est installé sans votre accord.",["Télécharger","Écrire la demande"]);
+      actions([["Annuler le téléchargement"],["Commencer",true,"",true]]);
+    }
+    if (s === "model") {
+      transcriptFinal(); $("#capModel").className = "badge warn"; $("#capModel").textContent = "! Modèle en préparation";
+      banner("warn","!","Modèle local en préparation","Apple prépare le modèle sur ce Mac. La transcription est conservée.",["Réessayer","Déposer le texte seul"]);
+      actions([["Déposer le texte seul"],["Structurer",true,"",true]]);
+    }
+    if (s === "context") {
+      transcriptFinal(); tr.innerHTML += '<span class="final"> … (dictée de 3 min 20)</span>'; ctx(9140); $("#clock").textContent = "3:20";
+      banner("warn","!","Demande trop longue pour le modèle local","9 140 / 8 192 tokens. Rien n’est coupé à votre place.",["Raccourcir","Structurer la dernière minute"]);
+      actions([["Déposer le texte seul","", "", true],["Structurer",true,"",true]]);
+    }
+    if (s === "guard") {
+      transcriptFinal(); ctx(3120);
+      banner("warn","!","Le modèle local a refusé de structurer ce texte","Aucune reformulation automatique. Vous pouvez déposer le texte tel quel.",["Déposer le texte seul","Modifier"]);
+      actions([["Modifier"],["Déposer le texte seul",true]]);
+    }
+  }
+
+  function listen(){
+    var mic = $("#mic"), tr = $("#transcript");
+    mic.classList.add("on"); mic.setAttribute("aria-label","Terminer la dictée");
+    actions([["Pause"],["Terminer · Espace",true]]);
+    setWave(true); t0 = Date.now();
+    clockTimer = setInterval(function(){ var s = Math.floor((Date.now() - t0) / 1000); $("#clock").textContent = Math.floor(s / 60) + ":" + String(s % 60).padStart(2,"0"); }, 500);
+    var finals = [], vol = [], idx = 0;
+    tr.innerHTML = '<span class="final"></span> <span class="vol"></span>';
+    var fEl = tr.querySelector(".final"), vEl = tr.querySelector(".vol");
+    timer = setInterval(function(){
+      if (idx >= DICT.length) { if (vol.length) { finals = finals.concat(vol); vol = []; } render(true); stopAll(); setWave(false); mic.classList.remove("on"); go("edit"); return; }
+      var w = DICT[idx++]; vol.push(w);
+      if (w === "." || w === "," || vol.length >= 7) { finals = finals.concat(vol); var seg = vol.join(" "); vol = []; render(true, seg); } else render(false);
+      ctx(310 + Math.round(idx * 38));
+    }, reduce ? 260 : 170);
+    function fix(s){ return s.replace(/ ([.,])/g, "$1"); }
+    function render(finalized, seg){
+      fEl.textContent = fix(finals.join(" "));
+      vEl.innerHTML = vol.map(function(w){ return '<span class="w">' + w + '</span>'; }).join(" ");
+      tr.scrollTop = tr.scrollHeight;
+      if (finalized && seg) $("#finals").textContent = fix(seg); // only finalized segments reach VoiceOver
+    }
+  }
+
+  $("#mic").onclick = function(){ var on = $("#mic").classList.contains("on"); go(on ? "edit" : "listen"); };
+  $("#cBack").onclick = function(){ $("#confirm").classList.remove("show"); };
+  $("#cOk").onclick = function(){ go("done"); };
+  document.addEventListener("keydown", function(e){
+    var typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName) || document.activeElement.isContentEditable;
+    if (e.key === " " && !typing && document.activeElement.getAttribute("role") !== "tab" && document.activeElement.tagName !== "BUTTON") { e.preventDefault(); $("#mic").click(); }
+    if (e.key === "Escape") { if ($("#confirm").classList.contains("show")) $("#confirm").classList.remove("show"); }
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { var d = $("#deposit"); if ($("#confirm").classList.contains("show")) go("done"); else if (d && !d.disabled) d.click(); }
+  });
+  go("ready");
+})();
+</script>
+</body>
+</html>

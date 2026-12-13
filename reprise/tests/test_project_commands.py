@@ -27,7 +27,7 @@ class ProjectCommandsTests(unittest.TestCase):
         self.home = self.base / 'home'
         self.state = self.base / 'explicit-state'
         self.reprise = SOURCE / 'reprise'
-        self.env = dict(os.environ, HOME=str(self.home), AGENT_RESUME_STATE=str(self.state))
+        self.env = dict(os.environ, HOME=str(self.home), REPRISE_STATE=str(self.state))
         self.env.pop('PYTHONPATH', None)
         self.repo = self._repo(self.base / 'source', commit=True)
 
@@ -165,7 +165,7 @@ class ProjectCommandsTests(unittest.TestCase):
                              manifest['files'][name])
 
         packaged_env = dict(self.env)
-        packaged_env['AGENT_RESUME_STATE'] = str(self.base / 'packaged-state')
+        packaged_env['REPRISE_STATE'] = str(self.base / 'packaged-state')
         packaged_resume = moved_helpers / 'reprise'
         result, listed = self.command('project-list', resume=packaged_resume, env=packaged_env)
         self.assertEqual(result.returncode, 0, result.stderr)

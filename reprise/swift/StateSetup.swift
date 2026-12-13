@@ -150,6 +150,18 @@ struct StateSetup: View {
                         Button("Prévisualiser les opérations") { app.previewSetup() }.disabled(app.setupOperation == "import" && app.setupSource.isEmpty)
                     }
                     if let plan = app.setupPlan {
+                        if operation == "initialize" && !pending {
+                            // #336 : un bouton au-dessus de la liste remplace les deux interrupteurs ;
+                            // la confirmation reprend leurs deux engagements.
+                            ConfirmApply(title: "Créer les dossiers", heading: "Créer les dossiers neufs de ce plan ?",
+                                         detail: (plan["steps"] as? [[String: Any]] ?? []).map { ($0["target"] as? String) ?? "Destination inconnue" }.joined(separator: "\n"),
+                                         note: "Tout état reconnu est conservé. Arrêtez d’abord les services qui écrivent dans ces dossiers.",
+                                         confirmLabel: "Créer") {
+                                app.setupConfirmNew = true
+                                app.setupSourceStopped = true
+                                app.applySetup()
+                            }
+                        }
                         GroupBox(pending ? "Installation interrompue à reprendre" : "Opérations prévues") {
                             VStack(alignment: .leading, spacing: 10) {
                                 ForEach(Array((plan["steps"] as? [[String: Any]] ?? []).enumerated()), id: \.offset) { _, step in
@@ -163,10 +175,12 @@ struct StateSetup: View {
                                 Text("Empreinte : " + (plan["fingerprint"] as? String ?? "Indisponible")).font(.caption)
                             }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
                         }
-                        if operation == "initialize" { Toggle("Je confirme la création des seuls dossiers neufs indiqués dans ce plan ; tout état principal reconnu est conservé.", isOn: $app.setupConfirmNew) }
-                        Toggle("J’ai arrêté tous les services et applications susceptibles d’écrire dans les états source et destination.", isOn: $app.setupSourceStopped)
-                        Button(pending ? "Reprendre la préparation" : "Appliquer ce plan") { app.applySetup() }
-                            .disabled(!app.setupSourceStopped || (operation == "initialize" && !app.setupConfirmNew))
+                        if operation == "initialize" && pending { Toggle("Je confirme la création des seuls dossiers neufs indiqués dans ce plan ; tout état principal reconnu est conservé.", isOn: $app.setupConfirmNew) }
+                        if operation != "initialize" || pending {
+                            Toggle("J’ai arrêté tous les services et applications susceptibles d’écrire dans les états source et destination.", isOn: $app.setupSourceStopped)
+                            Button(pending ? "Reprendre la préparation" : "Appliquer ce plan") { app.applySetup() }
+                                .disabled(!app.setupSourceStopped || (operation == "initialize" && !app.setupConfirmNew))
+                        }
                     }
                 }
                 if let receipt = app.setupReceipt {

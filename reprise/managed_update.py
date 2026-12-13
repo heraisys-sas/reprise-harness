@@ -17,13 +17,15 @@ import time
 import tomllib
 import uuid
 
+import antigravity_integration as antigravity
 import claude_integration as claude
+import claude_code_integration as claude_code
 import codex_config_update as codex_config
 import engines
 import harness_integration as harness
 import scheduler_service as scheduler
 
-COMPONENTS = ('app', 'scheduler', 'harness', 'claude', 'codex')
+COMPONENTS = ('app', 'scheduler', 'harness', 'claude', 'codex', 'claude-code', 'antigravity')
 
 
 def safe(value):
@@ -46,25 +48,28 @@ def inventory(path):
     return harness.tree_files(path)
 
 
-def bundle(app):
+def bundle(app, cache_bundle_info=False):
     app = safe(app)
+    resolved_app = app.resolve()
     evidence = json.loads((app / 'Contents/Resources/build-evidence.json').read_text())
     if evidence.get('format') != 1:
         raise ValueError('Preuve de build incompatible.')
     actual = {}
     for p in sorted(app.rglob('*')):
         if p.is_symlink():
-            if not p.resolve().is_relative_to(app.resolve()):
+            if not p.resolve().is_relative_to(resolved_app):
                 raise ValueError('Lien sortant du bundle.')
             actual[str(p.relative_to(app))] = {'link': os.readlink(p)}
         elif p.is_file():
-            actual[str(p.relative_to(app))] = {'sha256': harness.digest(p.read_bytes()),
+            with p.open('rb') as handle:
+                digest = hashlib.file_digest(handle, 'sha256').hexdigest()
+            actual[str(p.relative_to(app))] = {'sha256': digest,
                                               'executable': bool(p.stat().st_mode & 0o111)}
     actual.pop('Contents/Resources/build-evidence.json', None)
     if actual != evidence.get('bundle'):
         raise ValueError('Bundle modifié ou incomplet ; reconstruire.')
     helpers = app / 'Contents/Resources/helpers'
-    _, _, identity = harness.bundle_info(helpers)
+    _, _, identity = harness._bundle_info_from_entries(helpers, actual, cache_result=cache_bundle_info)
     return {'sha256': fingerprint(actual), 'release_identity': identity,
             'version': (helpers / 'VERSION').read_text().strip(),
             'git_commit': evidence.get('git_commit')}
@@ -72,20 +77,20 @@ def bundle(app):
 
 @contextmanager
 def settings(state, path=None):
-    old_state, old_path = os.environ.get('AGENT_RESUME_STATE'), os.environ.get('PATH')
+    old_state, old_path = os.environ.get('REPRISE_STATE'), os.environ.get('PATH')
     default_state = Path.home() / 'Library/Application Support/Reprise/state'
     if Path(state).absolute() == default_state.absolute():
         # An explicit default override changes quick-state from a sibling to a
         # child in app_paths. Keep standalone layout when selecting that state.
-        os.environ.pop('AGENT_RESUME_STATE', None)
+        os.environ.pop('REPRISE_STATE', None)
     else:
-        os.environ['AGENT_RESUME_STATE'] = str(state)
+        os.environ['REPRISE_STATE'] = str(state)
     if path is not None:
         os.environ['PATH'] = path
     try:
         yield
     finally:
-        for key, value in (('AGENT_RESUME_STATE', old_state), ('PATH', old_path)):
+        for key, value in (('REPRISE_STATE', old_state), ('PATH', old_path)):
             if value is None:
                 os.environ.pop(key, None)
             else:
@@ -127,13 +132,14 @@ def codex_client(home):
         client.close()
 
 
-def codex_plan(root, home, state, names, ident=None):
+def codex_plan(root, home, state, names, ident=None, gh_access=None, adopt_existing=False):
     root, home, state = map(safe, (root, home, state))
     helpers, _, identity = harness.bundle_info(root)
     base = state.parent / 'integration-releases'
     with codex_client(home) as client:
         return codex_config.plan(client, home / '.codex/config.toml', base, base / identity,
-                                 names, source=helpers, ident=ident)
+                                 names, source=helpers, ident=ident, gh_access=gh_access,
+                                 adopt_existing=adopt_existing)
 
 
 def codex_scope(value, root, home, state, *, check_source=True):
@@ -166,7 +172,15 @@ def codex_apply(value, root, home, state):
 def codex_verify(value, root, home, state, *, check_source=True):
     codex_scope(value, root, home, state, check_source=check_source)
     with codex_client(home) as client:
-        return codex_config.verify(client, value)
+        return codex_config.verify(client, value, probe=True)
+
+
+def codex_gh_status(servers, state):
+    """Inspection en lecture seule : un défaut gh n'empêche jamais l'inspection."""
+    try:
+        return codex_config.gh_status(servers, safe(state).parent / 'integration-releases')
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        return {'error': str(error) if isinstance(error, ValueError) else 'État gh illisible.'}
 
 
 def codex_operation(state, ident):
@@ -205,6 +219,22 @@ def codex_operation_read(state, ident):
         except OSError:
             # A visible receipt is not a durable receipt until both syncs succeed.
             return value, 'indeterminate'
+        # #270 lot 4b : émission du jeton et manifeste après le reçu natif ; une
+        # intention sans token_id ou sans reçu de manifeste reste indéterminée.
+        if (value.get('gh_token') or {}).get('action') == 'issue':
+            try:
+                token = json.loads((folder / 'gh-token.json').read_text())
+            except (OSError, ValueError):
+                return value, 'indeterminate'
+            if not isinstance(token, dict) or not token.get('token_id') or token.get('plan_fingerprint') != fingerprint:
+                return value, 'indeterminate'
+        if 'manifest_after' in value:
+            try:
+                manifest = json.loads((folder / 'manifest-receipt.json').read_text())
+            except (OSError, ValueError):
+                return value, 'indeterminate'
+            if not isinstance(manifest, dict) or manifest.get('plan_fingerprint') != fingerprint:
+                return value, 'indeterminate'
         status = 'recorded'
     return value, status
 
@@ -242,6 +272,10 @@ def codex_cli(root, argv):
     sub.add_parser('codex-integration-inspect')
     p = sub.add_parser('codex-integration-plan')
     p.add_argument('--entry', action='append', required=True, choices=tuple(codex_config.ENTRIES))
+    p.add_argument('--gh-access', choices=codex_config.gh_integration.ACCESS, default=None,
+                   help='reprise-gh : off, read, write (jeton émis à l’apply) ; omis = choix conservé')
+    p.add_argument('--adopt-existing', action='store_true',
+                   help='Consentement explicite : remplacer une entrée reprise-gh non gérée reconnue')
     sub.add_parser('codex-integration-apply')
     sub.add_parser('codex-integration-verify')
     p = sub.add_parser('codex-integration-verify-operation')
@@ -257,9 +291,11 @@ def codex_cli(root, argv):
             config = home / '.codex/config.toml'
             servers = tomllib.loads(config.read_text()).get('mcp_servers', {}) if config.is_file() else {}
             result = {'entries': [{'name': name, 'configured': name in servers} for name in codex_config.ENTRIES],
+                      'gh': codex_gh_status(servers, state),
                       'operations': codex_operations(state), 'client_loaded': 'unknown'}
         elif args.action == 'codex-integration-plan':
-            result = {'plan': codex_plan(root, home, state, args.entry), 'client_loaded': 'unknown'}
+            result = {'plan': codex_plan(root, home, state, args.entry, gh_access=args.gh_access,
+                                         adopt_existing=args.adopt_existing), 'client_loaded': 'unknown'}
         elif args.action == 'codex-integration-verify-operation':
             result = codex_verify_operation(root, home, state, args.id)
         else:
@@ -285,11 +321,20 @@ def codex_cli(root, argv):
 
 
 def plan(source, destination, home, state, components=('app',), profiles=(), activate=False,
-         relaunch=False, ident=None, codex_entries=(), no_app_backup=False):
+         relaunch=False, ident=None, codex_entries=(), no_app_backup=False, gh_access=None):
     ident = ident or str(uuid.uuid4())
     source, destination, home, state = map(safe, (source, destination, home, state))
     selected = list(components)
-    if type(no_app_backup) is not bool or (no_app_backup and (selected != ['app'] or profiles or activate or codex_entries)):
+    if gh_access is not None and gh_access not in codex_config.gh_integration.ACCESS:
+        raise ValueError('Droit gh invalide.')
+    if gh_access is not None and not (
+        ('codex' in selected and codex_config.GH in codex_entries)
+        or 'claude-code' in selected
+        or 'antigravity' in selected
+    ):
+        # Sélection explicite : --gh-access s'applique à reprise-gh (codex), claude-code et/ou antigravity.
+        raise ValueError('--gh-access exige --codex-entry reprise-gh (composant codex), claude-code ou antigravity.')
+    if type(no_app_backup) is not bool or (no_app_backup and (selected != ['app'] or profiles or activate or codex_entries or gh_access)):
         raise ValueError('Sans sauvegarde : seul le composant app est permis, sans activation ni intégration.')
     if not selected or len(selected) != len(set(selected)) or set(selected) - set(COMPONENTS):
         raise ValueError('Composants explicites et uniques requis.')
@@ -298,47 +343,74 @@ def plan(source, destination, home, state, components=('app',), profiles=(), act
     if no_app_backup:
         regular_app_tree(source)
         if destination.exists(): regular_app_tree(destination)
-    identity = bundle(source)
-    helpers = source / 'Contents/Resources/helpers'
-    nested = {}
-    with settings(state):
-        if 'codex' in selected:
-            nested['codex'] = codex_plan(helpers, home, state, list(codex_entries), ident=ident)
-        if 'scheduler' in selected:
-            _, plist, _ = scheduler.paths(home)
-            current = plistlib.loads(plist.read_bytes()) if plist.exists() else {}
-            # Preserve the existing environment and interval rather than taking
-            # the interactive shell's PATH as the service's new configuration.
-            env_path = current.get('EnvironmentVariables', {}).get('PATH', os.environ.get('PATH', '/usr/bin:/bin'))
-            with settings(state, env_path):
-                nested['scheduler'] = scheduler.plan(helpers, home, activate=activate,
-                                                     interval=current.get('StartInterval', 60))
-        if 'harness' in selected:
-            if not profiles:
-                raise ValueError('Sélection explicite d’au moins un profil Harness existant requise.')
-            nested['harness'] = []
-            for profile in profiles:
-                dsh = home / '.dsh'
-                _, _, managed = harness.context(dsh, profile)
-                old = harness.manifest(managed)
+    with harness.operation_cache():
+        identity = bundle(source, cache_bundle_info=True)
+        helpers = source / 'Contents/Resources/helpers'
+        nested = {}
+        with settings(state):
+            if 'codex' in selected:
+                gh_option = {'gh_access': gh_access} if gh_access is not None and codex_config.GH in codex_entries else {}
+                names = list(codex_entries)
+                managed_gh = codex_config.read_manifest(codex_config.manifest_path(state.parent / 'integration-releases'))
+                if (codex_config.GH not in names and managed_gh
+                        and (managed_gh['entries'].get(codex_config.GH) or {}).get('access', 'off') != 'off'):
+                    # Entrée reprise-gh gérée : suit la release (choix conservé), visible dans le plan.
+                    names.append(codex_config.GH)
+                nested['codex'] = codex_plan(helpers, home, state, names, ident=ident, **gh_option)
+            if 'scheduler' in selected:
+                _, plist, _ = scheduler.paths(home)
+                current = plistlib.loads(plist.read_bytes()) if plist.exists() else {}
+                # Preserve the existing environment and interval rather than taking
+                # the interactive shell's PATH as the service's new configuration.
+                env_path = current.get('EnvironmentVariables', {}).get('PATH', os.environ.get('PATH', '/usr/bin:/bin'))
+                with settings(state, env_path):
+                    nested['scheduler'] = scheduler.plan(helpers, home, activate=activate,
+                                                         interval=current.get('StartInterval', 60))
+            if 'harness' in selected:
+                if not profiles:
+                    raise ValueError('Sélection explicite d’au moins un profil Harness existant requise.')
+                nested['harness'] = []
+                for profile in profiles:
+                    dsh = home / '.dsh'
+                    _, _, managed = harness.context(dsh, profile)
+                    old = harness.manifest(managed)
+                    if not old or old.get('status') != 'installed':
+                        raise ValueError('Seules les intégrations Harness déjà gérées sont mises à jour.')
+                    nested['harness'].append(harness.plan(helpers, dsh, profile, old['project'],
+                        agent_role=old.get('agent_role', 'standard'),
+                        output_resume=old.get('output_resume', False), output_resume_project=old.get('output_resume_project'),
+                        asi1_effort=old.get('asi1_effort', False)))
+            if 'claude' in selected:
+                old = claude.metadata(claude.paths(home)[2])
                 if not old or old.get('status') != 'installed':
-                    raise ValueError('Seules les intégrations Harness déjà gérées sont mises à jour.')
-                nested['harness'].append(harness.plan(helpers, dsh, profile, old['project'],
-                    delegate='reprise_delegate' in old.get('tools', []), agent_role=old.get('agent_role', 'standard'),
-                    output_resume=old.get('output_resume', False), output_resume_project=old.get('output_resume_project'),
-                    codex_workspace_write=old.get('codex_workspace_write', False),
-                    asi1_effort=old.get('asi1_effort', False)))
-        if 'claude' in selected:
-            old = claude.metadata(claude.paths(home)[2])
-            if not old or old.get('status') != 'installed':
-                raise ValueError('Connecteur Claude géré existant requis.')
-            from app_paths import state_location
-            if (safe(old['state']) != state or safe(old['quick_state']) != safe(state_location(helpers, 'quick-state'))):
-                raise ValueError('Le plan changerait un registre Claude existant ; réconciliation explicite requise.')
-            nested['claude'] = claude.plan(helpers, home, old['project'])
+                    raise ValueError('Connecteur Claude géré existant requis.')
+                from app_paths import state_location
+                if (safe(old['state']) != state or safe(old['quick_state']) != safe(state_location(helpers, 'quick-state'))):
+                    raise ValueError('Le plan changerait un registre Claude existant ; réconciliation explicite requise.')
+                nested['claude'] = claude.plan(helpers, home, old['project'])
+            if 'claude-code' in selected:
+                # #295 : ré-inscription idempotente de l'entrée Claude Code gérée,
+                # uniquement via le CLI claude ; jamais d'adoption implicite.
+                old = claude_code.metadata(claude_code.paths(home)[1])
+                if not old or old.get('status') != 'installed':
+                    raise ValueError('Entrée Claude Code gérée existante requise.')
+                nested['claude-code'] = claude_code.plan(helpers, home, old['workspace'], old['project_root'], old['program'],
+                                                         gh_access=gh_access)
+            if 'antigravity' in selected:
+                old = antigravity.metadata(antigravity.paths(home)['managed'])
+                if not old or old.get('status') != 'installed':
+                    raise ValueError('Intégration Antigravity gérée existante requise.')
+                nested['antigravity'] = antigravity.plan(
+                    helpers, home, old['project_root'],
+                    scope=old.get('scope', 'global'),
+                    workspace=old.get('workspace'),
+                    gh_access=gh_access,
+                )
     value = {'format': 1, 'id': ident or str(uuid.uuid4()), 'source': str(source),
              'destination': str(destination), 'home': str(home), 'state': str(state),
              'components': selected, 'profiles': list(profiles), 'activate': activate, 'relaunch': relaunch, 'codex_entries': list(codex_entries),
+             # Option demandée (pas l'effective) : rejouée telle quelle par apply.
+             'gh_access': gh_access,
              'bundle': identity, 'before_app': fingerprint(inventory(destination)), 'nested': nested,
              'log_offsets': logs(state),
              'manual_actions': ['Codex : aucun client ouvert n’est rechargé.',
@@ -369,7 +441,11 @@ def save(folder, receipt):
 
 def remember_backup(receipt, path):
     if path and Path(path).exists() and str(path) not in {b['path'] for b in receipt['backups']}:
-        receipt['backups'].append({'path': str(safe(path)), 'inventory': fingerprint(inventory(path))})
+        resolved = str(safe(path))
+        cache = harness._OP_CACHE.get()
+        known = cache['backup_inventory'].pop(resolved, None) if cache is not None else None
+        inv = known if known is not None else fingerprint(inventory(path))
+        receipt['backups'].append({'path': resolved, 'inventory': inv})
 
 
 def install_app(value, folder, receipt):
@@ -394,15 +470,20 @@ def install_app(value, folder, receipt):
             raise ValueError('Copie de préparation inconnue ou modifiée.')
     else:
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(source, stage, symlinks=True)
+        shutil.copytree(source, stage, symlinks=True,
+                        copy_function=harness._runtime_copy_function(source, target.parent))
         if bundle(stage) != desired:
             raise ValueError('Bundle changé pendant la copie.')
+    renamed_backup = False
     if target.exists():
         if fingerprint(inventory(target)) != before:
             raise ValueError('Application modifiée pendant la préparation ; aucun remplacement.')
         if backup.exists():
             raise ValueError('Ancienne app et sauvegarde simultanées ; réconciliation requise.')
         target.rename(backup)
+        renamed_backup = True
+    if renamed_backup and (cache := harness._OP_CACHE.get()) is not None:
+        cache['backup_inventory'][str(safe(backup))] = before
     remember_backup(receipt, backup)
     save(folder, receipt)  # Backup ownership is durable before publication.
     stage.rename(target)
@@ -562,7 +643,8 @@ def install_app_without_backup(value, folder, receipt):
             raise ValueError('Application destination modifiée depuis le plan.')
         if not stage.exists():
             target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copytree(source, stage, symlinks=True)
+            shutil.copytree(source, stage, symlinks=True,
+                            copy_function=harness._runtime_copy_function(source, target.parent))
         regular_app_tree(stage)
         if bundle(stage) != desired or fingerprint(app_directories(stage)) != value['new_app_directories']:
             raise ValueError('Bundle changé pendant la copie.')
@@ -610,9 +692,9 @@ def install_app_without_backup(value, folder, receipt):
     progress['phase'] = 'published'; save(folder, receipt)
 
 
-def bundle_if_valid(path):
+def bundle_if_valid(path, cache_bundle_info=False):
     try:
-        return bundle(path)
+        return bundle(path, cache_bundle_info=cache_bundle_info)
     except (OSError, ValueError, KeyError):
         return None
 
@@ -646,8 +728,9 @@ def apply(value):
             raise ValueError('Exécuter l’updater et son Python depuis un bundle/runtime indépendant de la cible supprimée.')
     folder = operation(value)
     folder.mkdir(parents=True, mode=0o700, exist_ok=True)
-    with harness.locked(folder.parent):
+    with harness.locked(folder.parent), harness.operation_cache():
         file = folder / 'receipt.json'
+        source_just_verified = False
         if value.get('app_backup_policy') == 'none': safe(file)
         if file.exists():
             receipt = json.loads(file.read_text())
@@ -661,13 +744,14 @@ def apply(value):
                 raise ValueError('Opération nettoyée ; préparer un nouveau plan.')
         else:
             current = plan(value['source'], value['destination'], value['home'], value['state'],
-                           value['components'], value['profiles'], value['activate'], value['relaunch'], value['id'], value.get('codex_entries', ()), no_app_backup=value.get('app_backup_policy') == 'none')
+                           value['components'], value['profiles'], value['activate'], value['relaunch'], value['id'], value.get('codex_entries', ()), no_app_backup=value.get('app_backup_policy') == 'none', gh_access=value.get('gh_access'))
             if current != value:
                 raise ValueError('Plan périmé ; refaire la prévisualisation.')
             receipt = {'format': 1, 'plan': value, 'status': 'applying', 'steps': [], 'backups': [], 'started_at': time.time()}
             save(folder, receipt)
+            source_just_verified = True
         staged_recovery = value.get('app_backup_policy') == 'none' and (receipt.get('app_replacement') is not None or 'app' in receipt['steps'])
-        if not staged_recovery and bundle(value['source']) != value['bundle']:
+        if not staged_recovery and not source_just_verified and bundle(value['source'], cache_bundle_info=True) != value['bundle']:
             raise ValueError('Bundle source changé ; aucune substitution.')
         helpers = Path(value['source']) / 'Contents/Resources/helpers'
         with settings(value['state']):
@@ -681,7 +765,9 @@ def apply(value):
                         sync_app_tree(Path(value['destination'])); harness._sync_directory(Path(value['destination']).parent)
                     if name == 'codex' and not codex_verify(value['nested']['codex'], helpers, value['home'], value['state'])['ok']:
                         raise ValueError('Configuration Codex publiée modifiée ; reprise suspendue.')
-                    if name != 'app':
+                    if name == 'antigravity' and not antigravity.completed(helpers, value['nested']['antigravity']):
+                        raise ValueError('Intégration Antigravity déjà publiée modifiée ; reprise suspendue.')
+                    if name not in ('app', 'antigravity'):
                         previous = value['nested'][name] if name == 'harness' else [value['nested'][name]]
                         for p in previous:
                             if p.get('changes') and not all(harness.file_hash(Path(c['path'])) == c['after_sha256'] for c in p['changes']):
@@ -694,6 +780,16 @@ def apply(value):
                         install_app_without_backup(value, folder, receipt)
                     else:
                         install_app(value, folder, receipt)
+                elif name == 'claude-code':
+                    nested = value['nested'][name]
+                    if not claude_code.completed(helpers, nested):
+                        remember_backup(receipt, claude_code.apply(helpers, nested).get('backup'))
+                        save(folder, receipt)
+                elif name == 'antigravity':
+                    nested = value['nested'][name]
+                    if not antigravity.completed(helpers, nested):
+                        remember_backup(receipt, antigravity.apply(helpers, nested).get('backup'))
+                        save(folder, receipt)
                 elif name == 'codex':
                     result = codex_apply(value['nested']['codex'], helpers, value['home'], value['state'])
                     receipt['codex_operation'] = result.get('operation')
@@ -751,13 +847,46 @@ def observe_logs(value):
     return result
 
 
-def verify(file, _already_locked=False):
+def chatgpt_holder_drift(home, release_identity):
+    """Issue #305: non-blocking drift of the live ChatGPT holder.
+
+    Returns (observed, connector_update or None). An absent record is
+    'unknown' (not a gap); a record whose socket is mute is stale and ignored.
+    """
+    import chatgpt_desktop_pipe as pipe
+    root = Path(home) / 'Library/Application Support/Reprise/chatgpt-cdp-profiles'
+    state, record = pipe.live_holder_record(root)
+    if state != 'live':
+        return {'state': 'unknown' if state == 'absent' else 'stale'}, None
+    observed = {'state': 'live', 'pid': record.get('pid'), 'script': record.get('script'),
+                'managed': record.get('managed') is True,
+                'release_identity': record.get('release_identity')}
+    if not observed['managed']:
+        reason = 'holder_unmanaged_path'
+    elif observed['release_identity'] != release_identity:
+        reason = 'holder_release_outdated'
+    else:
+        return observed | {'current': True}, None
+    return observed | {'current': False}, {'component': 'chatgpt-holder', 'reason': reason,
+                                           'pid': observed['pid'], 'script': observed['script']}
+
+
+def _scheduler_ok(observed, expected, started_at):
+    return (observed['runtime_integrity'] and observed['configured_current']
+            and (observed['loaded_current'] and observed['last_error'] is None
+                 and (observed['last_tick'] or 0) >= started_at
+                 if expected['activate'] else not observed['loaded']))
+
+
+def verify(file, _already_locked=False, wait_tick=0, _sleep=time.sleep):
+    if isinstance(wait_tick, bool) or not isinstance(wait_tick, int) or wait_tick < 0 or wait_tick > 300:
+        raise ValueError('--wait-tick exige un entier entre 0 et 300 secondes.')
     file = safe(file)
     receipt = json.loads(file.read_text());value = receipt['plan'];validate(value)
     if file != operation(value) / 'receipt.json' or receipt.get('status') not in ('applied', 'verified', 'cleaned'):
         raise ValueError('Reçu incomplet ou hors de son opération.')
     folder = operation(value)
-    with (nullcontext() if _already_locked else harness.locked(folder.parent)), settings(value['state']):
+    with (nullcontext() if _already_locked else harness.locked(folder.parent)), settings(value['state']), harness.operation_cache():
         # Re-read after acquiring the operation lock.
         receipt = json.loads(file.read_text())
         if value.get('app_backup_policy') == 'none':
@@ -773,7 +902,7 @@ def verify(file, _already_locked=False):
         installed = Path(value['destination'])
         helpers = installed / 'Contents/Resources/helpers'
         if 'app' in value['components']:
-            results['app'] = bundle(installed) == value['bundle'];ok &= results['app']
+            results['app'] = bundle(installed, cache_bundle_info=True) == value['bundle'];ok &= results['app']
         else:
             release = Path(value['state']).parent / 'integration-releases' / value['bundle']['release_identity']
             helpers = release / 'Contents/Resources/helpers'
@@ -807,16 +936,52 @@ def verify(file, _already_locked=False):
                 ok &= (configured['release_identity'] == value['bundle']['release_identity']
                        and results[name].get('daemon', {}).get('binding') != 'mismatch'
                        and results[name]['delegation']['advertised'])
+            elif name == 'claude-code':
+                results[name] = claude_code.verify(helpers, value['home'])
+                configured = claude_code.metadata(claude_code.paths(value['home'])[1]) or {}
+                if results[name].get('missing_tools'):
+                    connector_updates.append({'component': 'claude-code', 'missing_tools': results[name]['missing_tools'],
+                                              'reason': 'tools_missing'})
+                ok &= (results[name]['ok'] and configured.get('release_identity') == value['bundle']['release_identity'])
+            elif name == 'antigravity':
+                nested = value['nested'][name]
+                results[name] = antigravity.verify(
+                    helpers, value['home'], nested.get('project_root'),
+                    scope=nested.get('scope', 'global'),
+                    workspace=nested.get('workspace'),
+                )
+                configured = antigravity.metadata(antigravity.paths(value['home'])['managed']) or {}
+                if results[name].get('missing_tools'):
+                    connector_updates.append({'component': 'antigravity', 'missing_tools': results[name]['missing_tools'],
+                                              'reason': 'tools_missing'})
+                ok &= (results[name]['ok'] and configured.get('release_identity') == value['bundle']['release_identity'])
             elif name == 'scheduler':
                 results[name] = scheduler.inspect(helpers, value['home'])
                 results[name].pop('loaded_evidence', None)
-                observed = results[name];expected = value['nested'][name]
-                ok &= (observed['runtime_integrity'] and observed['configured_current']
-                       and (observed['loaded_current'] and observed['last_error'] is None
-                            and (observed['last_tick'] or 0) >= receipt['started_at']
-                            if expected['activate'] else not observed['loaded']))
-        observed_logs = observe_logs(value)
         ok &= not connector_updates
+        if 'scheduler' in value['components']:
+            observed = results['scheduler'];expected = value['nested']['scheduler']
+            if (wait_tick > 0 and ok and expected['activate']
+                    and observed['runtime_integrity'] and observed['configured_current']
+                    and observed['loaded_current'] and observed['last_error'] is None
+                    and (observed['last_tick'] or 0) < receipt['started_at']):
+                deadline = time.monotonic() + wait_tick
+                while time.monotonic() < deadline:
+                    _sleep(min(2.0, max(0.0, deadline - time.monotonic())))
+                    observed = scheduler.inspect(helpers, value['home'])
+                    observed.pop('loaded_evidence', None)
+                    results['scheduler'] = observed
+                    if ((observed['last_tick'] or 0) >= receipt['started_at']
+                            or observed['last_error'] is not None
+                            or not observed['loaded_current']):
+                        break
+            ok &= _scheduler_ok(observed, expected, receipt['started_at'])
+        observed_logs = observe_logs(value)
+        # Informative only (outside ok): relaunch with `reprise chatgpt-holder-start`.
+        results['chatgpt-holder'], holder_update = chatgpt_holder_drift(
+            value['home'], value['bundle']['release_identity'])
+        if holder_update is not None:
+            connector_updates.append(holder_update)
         ok &= all(r['bounded'] and not r.get('errors', 0) for r in observed_logs)
         receipt['verification'] = {'ok': bool(ok), 'checked_at': time.time(), 'results': results,
                                    'connector_update_required': bool(connector_updates),
@@ -845,7 +1010,9 @@ def cleanup(file):
         allowed = [folder / 'app-before.app']
         value = receipt['plan'];home = Path(value['home'])
         roots = [home / 'Library/Application Support/Reprise/claude-integration/backups',
-                 home / 'Library/Application Support/Reprise/scheduler-service']
+                 home / 'Library/Application Support/Reprise/scheduler-service',
+                 home / 'Library/Application Support/Reprise/claude-code-integration/backups',
+                 home / 'Library/Application Support/Reprise/antigravity-integration/backups']
         roots += [Path(p['home']) / 'profiles' / p['profile'] / '.reprise/backups' for p in value['nested'].get('harness', [])]
         for entry in receipt['backups']:
             path = safe(entry['path'])
@@ -867,17 +1034,27 @@ def cleanup(file):
 
 def inspect(destination, home, state):
     home, destination, state = map(safe, (home, destination, state))
-    result = {'app': bundle_if_valid(destination), 'app_present': destination.exists(),
-              'state': str(state), 'harness': harness.inspect(home / '.dsh'), 'client_loaded': 'unknown'}
-    config = home / '.codex/config.toml'
-    if config.exists():
-        servers = tomllib.loads(config.read_text()).get('mcp_servers', {})
-        result['codex'] = {'entries': [{'name': name, 'configured': name in servers} for name in codex_config.ENTRIES],
-                           'update_supported': True, 'client_loaded': 'unknown'}
-    with settings(state):
-        result['claude'] = claude.inspect(destination / 'Contents/Resources/helpers', home)
-        result['scheduler'] = scheduler.inspect(destination / 'Contents/Resources/helpers', home)
-        result['scheduler'].pop('loaded_evidence', None)
+    with harness.operation_cache():
+        result = {'app': bundle_if_valid(destination, cache_bundle_info=True), 'app_present': destination.exists(),
+                  'state': str(state), 'harness': harness.inspect(home / '.dsh'), 'client_loaded': 'unknown'}
+        config = home / '.codex/config.toml'
+        if config.exists():
+            servers = tomllib.loads(config.read_text()).get('mcp_servers', {})
+            result['codex'] = {'entries': [{'name': name, 'configured': name in servers} for name in codex_config.ENTRIES],
+                               'gh': codex_gh_status(servers, state),
+                               'update_supported': True, 'client_loaded': 'unknown'}
+        with settings(state):
+            result['claude'] = claude.inspect(destination / 'Contents/Resources/helpers', home)
+            result['scheduler'] = scheduler.inspect(destination / 'Contents/Resources/helpers', home)
+            # Manifest only: no 'claude mcp get' health check spawned by inspect.
+            code = claude_code.metadata(claude_code.paths(home)[1])
+            result['claude_code'] = {'managed_manifest': code is not None, 'status': (code or {}).get('status'),
+                                     'release_identity': (code or {}).get('release_identity'), 'client_loaded': 'unknown'}
+            ag = antigravity.metadata(antigravity.paths(home)['managed'])
+            result['antigravity'] = {'managed_manifest': ag is not None, 'status': (ag or {}).get('status'),
+                                     'scope': (ag or {}).get('scope'),
+                                     'release_identity': (ag or {}).get('release_identity'), 'client_loaded': 'unknown'}
+            result['scheduler'].pop('loaded_evidence', None)
     return result
 
 
@@ -894,23 +1071,29 @@ def main(argv=None):
             p.add_argument('--components', default='app', help=','.join(COMPONENTS))
             p.add_argument('--profile', action='append', default=[])
             p.add_argument('--codex-entry', action='append', default=[], choices=tuple(codex_config.ENTRIES))
+            p.add_argument('--gh-access', choices=codex_config.gh_integration.ACCESS, default=None,
+                           help='reprise-gh (codex avec --codex-entry reprise-gh, claude-code, antigravity) : off, read, write ; omis = choix conservé')
             p.add_argument('--activate-scheduler', action='store_true')
             p.add_argument('--relaunch-app', action='store_true')
             p.add_argument('--no-app-backup', action='store_true', help='App seule : suppression irréversible de l’ancien bundle, aucun rollback ; état absent/partiel possible après interruption')
     sub.add_parser('apply').add_argument('--plan', required=True)
     for name in ('verify', 'cleanup'):
-        sub.add_parser(name).add_argument('--receipt', required=True)
+        p = sub.add_parser(name)
+        p.add_argument('--receipt', required=True)
+        if name == 'verify':
+            p.add_argument('--wait-tick', type=int, default=0,
+                           help='Attendre jusqu’à N secondes (0-300) un tick scheduler postérieur au début de l’opération.')
     args = parser.parse_args(argv)
     os.umask(0o077)
     try:
         if args.command in ('inspect','plan'):
             state = args.state or str(Path(args.home) / 'Library/Application Support/Reprise/state')
             result = inspect(args.app,args.home,state) if args.command == 'inspect' else {'plan': plan(
-                args.bundle,args.app,args.home,state,args.components.split(','),args.profile,args.activate_scheduler,args.relaunch_app, codex_entries=args.codex_entry, no_app_backup=args.no_app_backup)}
+                args.bundle,args.app,args.home,state,args.components.split(','),args.profile,args.activate_scheduler,args.relaunch_app, codex_entries=args.codex_entry, no_app_backup=args.no_app_backup, gh_access=args.gh_access)}
         elif args.command == 'apply':
             result = apply(json.loads(Path(args.plan).read_text())['plan'])
         else:
-            result = (verify if args.command == 'verify' else cleanup)(args.receipt)
+            result = verify(args.receipt, wait_tick=args.wait_tick) if args.command == 'verify' else cleanup(args.receipt)
         print(json.dumps(result,ensure_ascii=False))
         return 1 if result.get('ok') is False else 0
     except (OSError,ValueError,KeyError,TypeError,EOFError,TimeoutError,subprocess.SubprocessError) as error:

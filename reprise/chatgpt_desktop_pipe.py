@@ -31,6 +31,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 from claude_cdp_pipe import launch_cdp_process, terminate_chrome
+import runtime_paths
 
 DEFAULT_BINARY = Path('/Applications/ChatGPT.app/Contents/MacOS/ChatGPT')
 # Clone gelé à identité propre (contrat APP-CLONES) : préféré pour le profil
@@ -525,6 +526,17 @@ const sendButtons = () => [...document.querySelectorAll('button')].filter(visibl
 // topics socket; the reply text is read from the rendered conversation via
 // bodyProbe below.
 const bodyProbe = () => {
+  const workPromptPattern = /^(?:rester\s+(?:sur|dans)\s+chatgpt|stay\s+(?:in|on)\s+chatgpt|keep\s+(?:in|on)\s+chatgpt)$/i;
+  let dismissedLabel = null;
+  for (const el of document.querySelectorAll('button, [role="button"]')) {
+    if (!visible(el) || el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+    const label = (el.innerText || el.textContent || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+    if (workPromptPattern.test(label)) {
+      el.click();
+      dismissedLabel = label;
+      break;
+    }
+  }
   const chromeLabel = /^(?:afficher plus|afficher la réponse|afficher le raisonnement|réflexion en cours|réfléchit|reasoning|thinking)[\s.:…]*$|^durée d'exécution\s*:\s*\d+(?:[.,]\d+)?\s*(?:ms|s|sec|min)\.?$/i;
   const controls = document.querySelectorAll('button, [role="button"], [role="status"], [role="progressbar"]');
   const chrome = new Set([...controls].filter(element =>
@@ -532,7 +544,10 @@ const bodyProbe = () => {
   const read = node => {
     if (node.nodeType === 3) return node.nodeValue;
     if (node.nodeType !== 1 || chrome.has(node) ||
-        /^(SCRIPT|STYLE|NOSCRIPT)$/.test(node.tagName)) return '';
+        /^(SCRIPT|STYLE|NOSCRIPT|NAV|ASIDE)$/.test(node.tagName) ||
+        (node.getAttribute && node.getAttribute('role') === 'navigation') ||
+        (node.hasAttribute && (node.hasAttribute('data-sidebar-cycle-item') ||
+                               node.hasAttribute('data-sidebar-archive-chatgpt-id')))) return '';
     const style = getComputedStyle(node);
     if (style.display === 'none' || style.visibility === 'hidden') return '';
     if (node.tagName === 'BR') return '\n';
@@ -564,9 +579,15 @@ const bodyProbe = () => {
       '[data-testid^="conversation-turn"] (assistant, last)' : null};
   };
   const assistant = assistantProbe();
+  const mainTexts = [...document.querySelectorAll('main')].map(read).filter(t => t.trim());
+  const convMarker = /vous avez dit|you said|chatgpt a dit|chatgpt said|REPRISE-CAPTURE-FIN/i;
+  const mainMatch = mainTexts.find(t => convMarker.test(t));
+  const rawText = mainMatch || (document.body ? read(document.body) : '');
   return {url: location.href, ready: document.readyState,
-    text: read(document.body).slice(-60000), chrome_seen: chrome.size > 0,
+    text: rawText.slice(-60000), chrome_seen: chrome.size > 0,
     assistant_text: assistant.text, assistant_selector: assistant.selector,
+    work_interstitial_dismissed: Boolean(dismissedLabel),
+    work_interstitial_label: dismissedLabel,
     stream_len: window.__reprise_stream || 0,
     quiet_ms: window.__reprise_last_mutation ? (Date.now() - window.__reprise_last_mutation) : null};
 };
@@ -613,6 +634,25 @@ function selectComposerContent() {
   selection.addRange(range);
   return document.getSelection().rangeCount === 1;
 }
+// Issue #308: erase ONLY the draft this holder inserted. The caller passes
+// the normalized head of its own prompt; the composer is re-read here and a
+// draft that does not start with that head is foreign and left untouched.
+function clearOwnDraft(prefix) {
+  const found = editors();
+  if (found.length !== 1) return {status: 'selectors_stale'};
+  const editor = found[0];
+  const draftText = () => editor.tagName === 'TEXTAREA' ? editor.value : editor.innerText;
+  const squash = (value) => value.replace(/\s+/g, ' ').trim();
+  const current = squash(draftText());
+  if (!current.length) return {status: 'already_empty'};
+  if (!prefix.length || !current.startsWith(prefix)) return {status: 'foreign_draft'};
+  if (!selectComposerContent()) return {status: 'select_failed'};
+  // No synthetic DOM input event (renderer invariant): the editing command
+  // goes through the editor's own input pipeline, textarea or ProseMirror.
+  document.execCommand('delete');
+  const remaining = squash(draftText()).length;
+  return remaining ? {status: 'clear_failed', remaining_chars: remaining} : {status: 'cleared'};
+}
 function clickUniqueSend(expected) {
   const status = composerStatus(expected);
   if (status.status !== 'ready') return {clicked: false, status: status.status};
@@ -622,6 +662,60 @@ function clickUniqueSend(expected) {
   return {clicked: true, status: 'clicked'};
 }
 """
+
+
+# Issue #308: ownership of a staged draft is decided in Python (testable on
+# the fake CDP) and re-checked by clearOwnDraft before any deletion.
+DRAFT_OWNERSHIP_PREFIX_CHARS = 80
+
+
+def _squash(text):
+    return ' '.join(text.split())
+
+
+def _owned_draft_prefix(prompt, staged):
+    """Normalized head of prompt when the staged draft is provably ours, else None.
+
+    send_disabled: composerStatus already matched the full expected text.
+    draft_mismatch: the 120 first staged characters must start with the
+    normalized head of the prompt (Reprise instruction + request_key).
+    """
+    if not isinstance(staged, dict):
+        return None
+    head = _squash(prompt)[:DRAFT_OWNERSHIP_PREFIX_CHARS]
+    if not head:
+        return None
+    if staged.get('status') == 'send_disabled':
+        return head
+    if staged.get('status') == 'draft_mismatch':
+        seen = staged.get('staged_text')
+        if isinstance(seen, str) and _squash(seen).startswith(head):
+            return head
+    return None
+
+
+def _clear_own_draft(transport, prompt, staged, receipt):
+    """Pre-boundary only: erase the draft this holder inserted (issue #308).
+
+    A foreign or unproven draft is never touched; the verdict is recorded in
+    the receipt (draft_cleared, draft_clear_status). Never raises.
+    """
+    head = _owned_draft_prefix(prompt, staged)
+    if head is None:
+        receipt.update(draft_cleared=False, draft_clear_status='ownership_unproven')
+        return
+    try:
+        verdict = _evaluate_send(transport, 'clearOwnDraft', head)
+        status = verdict.get('status') if isinstance(verdict, dict) else None
+        if status not in ('cleared', 'already_empty'):
+            receipt.update(draft_cleared=False, draft_clear_status=status or 'clear_unconfirmed')
+            return
+        after = _evaluate_send(transport, 'composerStatus', None)
+        emptied = isinstance(after, dict) and after.get('status') == 'ready'
+        receipt.update(draft_cleared=emptied,
+                       draft_clear_status=status if emptied else 'draft_remaining')
+    except (TimeoutError, EOFError, RuntimeError, OSError, ValueError):
+        receipt.update(draft_cleared=False, draft_clear_status='clear_exception')
 
 
 def _evaluate_send(transport, function, *args):
@@ -650,7 +744,10 @@ COMPLETION_TIMEOUT_SECONDS = 180
 # spaced by CAPTURE_REREAD_INTERVAL_SECONDS. Stop early once two successive
 # reads are identical AND the read passes _usable_reply; a budget exhausted
 # without that yields captured_incomplete with the cause preserved.
-CAPTURE_REREAD_BUDGET_SECONDS = 8.0
+# Tune (26 nov. 2026): 8 s never saw two identical reads on long replies
+# (digest kept changing while the painted cursor/labels settled); the budget
+# is raised to 30 s and the digest ignores animated glyphs (_capture_digest).
+CAPTURE_REREAD_BUDGET_SECONDS = 30.0
 CAPTURE_REREAD_INTERVAL_SECONDS = 0.5
 RESPONSE_EXCERPT_CHARS = 1500
 MAX_PROMPT_CHARS = 20000
@@ -692,6 +789,10 @@ CONVERSATION_ID_PATTERN = re.compile(r'"conversation_id"\s*:\s*"([0-9a-fA-F-]{8,
 # JSON control characters can expand to six ASCII bytes, even with ensure_ascii=False.
 MAX_REQUEST_BYTES = 6 * MAX_PROMPT_CHARS + 1024
 MAX_RESPONSE_BYTES = 6 * (MAX_CAPTURE_CHARS + RESPONSE_EXCERPT_CHARS) + 16384
+# Tune (26 nov. 2026): durable receipts now carry the captured reply text
+# (bounded by MAX_CAPTURE_CHARS), so the loader accepts receipts up to the
+# same worst-case JSON size instead of the old 32 KiB window.
+MAX_RECEIPT_BYTES = 6 * MAX_CAPTURE_CHARS + 32768
 # Distinct window title for the dedicated instance (visible in Mission Control
 # and window switchers); re-applied at dispatch start — the client resets it.
 WINDOW_TITLE = 'ReChatGPT'
@@ -815,6 +916,30 @@ def install_stream_observer(transport):
 
 def _normalize(text):
     return ' '.join((text or '').split())
+
+
+def _occurrences(text, needle):
+    """Every start index of needle in text (non-overlapping scan)."""
+    index = text.find(needle)
+    while index >= 0:
+        yield index
+        index = text.find(needle, index + len(needle))
+
+
+# Tune (26 nov. 2026): the re-read digest must ignore glyphs the client
+# animates while painting the reply (braille spinner frames, block cursors,
+# zero-width joiners, variation selectors); otherwise a finished reply never
+# shows two identical reads and the budget exhausts with the text in hand.
+_CAPTURE_UNSTABLE_RE = re.compile(
+    '[\u2800-\u28ff\u200b-\u200f\u2060\ufe0e\ufe0f\u258b\u258d]')
+
+
+def _capture_digest(evidence):
+    # Stable digest of one DOM read: whitespace-normalized, animated glyphs
+    # stripped. Any real content change still changes the digest.
+    return hashlib.sha256(
+        _CAPTURE_UNSTABLE_RE.sub('', _normalize(evidence)).encode('utf-8')
+    ).hexdigest()
 
 
 def _cut_chrome_lines(rest):
@@ -965,11 +1090,31 @@ def extract_reply(text, prompt, assistant_text=None):
     rest = rest[:cut]
     if chrome_cut and anchor in ('end', 'assistant_container'):
         anchor = 'chrome_line'
+    labelled = False
     for label in REPLY_LABELS:
         head = rest.lower().find(label)
         if 0 <= head <= 40:
             rest = rest[head + len(label):]
+            labelled = True
             break
+    if position < 0 and not labelled:
+        # Issue #288.2: on the DOM-anchored path the echo may not match the
+        # prompt verbatim (markdown re-render, «Afficher plus» fold, segment
+        # cut after the prompt's own internal sentinel), so the echo stayed at
+        # the head of the capture. Cut after the LAST role label (footer
+        # already removed) whose discarded prefix is itself the prompt echo:
+        # a reply merely quoting «ChatGPT a dit» keeps its beginning, since
+        # its prefix is not covered by the prompt. The #280 gate then judges
+        # the kept tail like any other capture.
+        lower = rest.lower()
+        found = sorted(((index, len(label)) for label in REPLY_LABELS
+                        for index in _occurrences(lower, label)), reverse=True)
+        for index, size in found:
+            if is_prompt_echo(rest[:index], prompt):
+                rest = rest[index + size:]
+                if anchor not in ('sentinel', 'cut_before_sentinel'):
+                    anchor = 'role_label'
+                break
     reply = rest.strip(' :\u00a0-\n\u00a0')
     if not reply:
         return None, anchor, len(rest)
@@ -979,11 +1124,47 @@ def extract_reply(text, prompt, assistant_text=None):
     return reply, anchor, total
 
 
-def _usable_reply(reply, anchor=None):
+# Issue #280: anchor-independent anti-echo gate. A capture whose words are
+# almost all covered by word shingles of the prompt brings nothing the prompt
+# did not already say: it is the echo (whole, clipped or re-rendered), never
+# the reply, whatever the anchor (the cited sentinel bypassed every guard).
+# Captures shorter than one shingle are not judged (a short «VERDICT: …»
+# legitimately repeats words the prompt proposed).
+ECHO_SHINGLE_WORDS = 5
+ECHO_COVERAGE_RATIO = 0.8
+_ECHO_NOISE = (REPLY_SENTINEL.lower(), 'vous avez dit', 'you said') + REPLY_LABELS
+
+
+def _echo_words(text):
+    lowered = _normalize(text).lower()
+    for noise in _ECHO_NOISE:
+        lowered = lowered.replace(noise, ' ')
+    return re.findall(r'\w+', lowered)
+
+
+def is_prompt_echo(reply, prompt):
+    """True when the capture adds no content of its own to the prompt."""
+    words = _echo_words(reply)
+    size = ECHO_SHINGLE_WORDS
+    if len(words) < size or not prompt:
+        return False
+    prompt_words = _echo_words(prompt)
+    shingles = {tuple(prompt_words[i:i + size])
+                for i in range(len(prompt_words) - size + 1)}
+    covered = [False] * len(words)
+    for i in range(len(words) - size + 1):
+        if tuple(words[i:i + size]) in shingles:
+            covered[i:i + size] = [True] * size
+    return sum(covered) >= ECHO_COVERAGE_RATIO * len(words)
+
+
+def _usable_reply(reply, anchor=None, prompt=None):
     if not reply:
         return False, 'no_reply_text'
     if anchor == 'cut_before_sentinel':
         return False, 'capture_cut_before_sentinel'
+    if prompt and is_prompt_echo(reply, prompt):
+        return False, 'capture_is_prompt_echo'
     if anchor != 'sentinel' and sum(not ch.isspace() for ch in reply) < MIN_USEFUL_REPLY_CHARS:
         return False, 'capture_too_short'
     return True, None
@@ -1012,18 +1193,22 @@ def _load_receipt(path, prompt_hash):
     fd = os.open(path, flags)
     with os.fdopen(fd, 'rb') as stored:
         info = os.fstat(stored.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_size > 32768:
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_RECEIPT_BYTES:
             raise ValueError('Invalid receipt type or size')
-        data = json.loads(stored.read(32769))
+        data = json.loads(stored.read(MAX_RECEIPT_BYTES + 1))
     if not isinstance(data, dict) or data.get('prompt_sha256') != prompt_hash:
         raise ValueError('Request key belongs to another prompt or malformed receipt')
     return data
 
 
 def _persist_receipt(path, receipt, *, initial=False):
-    # The durable receipt keeps bounded evidence only: never the full reply
-    # text (response_text is an in-memory field for the synchronous caller).
-    durable = {k: v for k, v in receipt.items() if k != 'response_text'}
+    # Tune (26 nov. 2026): the durable receipt now carries the captured reply
+    # text (bounded by MAX_CAPTURE_CHARS) so a captured_incomplete receipt
+    # can be reconciled later without re-reading the conversation. The
+    # excerpt, the sha256 and every completion gate field are unchanged.
+    durable = dict(receipt)
+    if isinstance(durable.get('response_text'), str):
+        durable['response_text'] = durable['response_text'][:MAX_CAPTURE_CHARS]
     payload = json.dumps(durable, sort_keys=True, ensure_ascii=False).encode('utf-8')
     if initial:
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0)
@@ -1076,9 +1261,31 @@ def _dispatch_enter(transport):
     return True
 
 
+COMPOSER_SETTLE_S = 5.0
+COMPOSER_SETTLE_POLL_S = 0.5
+
+
+def _settled_composer_status(transport, timeout_s=None, poll_s=None):
+    """#499 : lecture seule de composerStatus, relue tant que le DOM n'est pas
+    stable (selectors_stale juste après un chargement ou une relance).
+
+    Rien n'est écrit ni envoyé ici ; les autres états (draft_conflict,
+    target_changed) sont rendus tout de suite, sans attente.
+    """
+    timeout_s = COMPOSER_SETTLE_S if timeout_s is None else timeout_s
+    poll_s = COMPOSER_SETTLE_POLL_S if poll_s is None else poll_s
+    deadline = time.monotonic() + timeout_s
+    while True:
+        status = _evaluate_send(transport, 'composerStatus', None)
+        stale = not isinstance(status, dict) or status.get('status') == 'selectors_stale'
+        if not stale or time.monotonic() >= deadline:
+            return status
+        time.sleep(poll_s)
+
+
 def _dispatch(transport, prompt, profile, request_key, receipt):
     apply_window_title(transport)
-    before = _evaluate_send(transport, 'composerStatus', None)
+    before = _settled_composer_status(transport)
     if not isinstance(before, dict) or before.get('status') != 'ready':
         receipt['reason'] = before.get('status', 'selectors_stale') if isinstance(before, dict) else 'selectors_stale'
         if isinstance(before, dict):
@@ -1123,6 +1330,10 @@ def _dispatch(transport, prompt, profile, request_key, receipt):
         receipt['reason'] = staged.get('status', 'selectors_stale') if isinstance(staged, dict) else 'selectors_stale'
         if isinstance(staged, dict) and 'staged_text' in staged:
             receipt['staged_text'] = staged['staged_text']
+        # Issue #308: a draft left behind blocked every later request in
+        # draft_conflict. Still before the irreversible marker: erase it
+        # only when it is provably the text this holder just inserted.
+        _clear_own_draft(transport, prompt, staged, receipt)
         return receipt
     time.sleep(0.5)
 
@@ -1132,6 +1343,8 @@ def _dispatch(transport, prompt, profile, request_key, receipt):
     receipt.update(status='incertain', attempted=True,
                    prompt_sha256=hashlib.sha256(prompt.encode('utf-8')).hexdigest())
     _persist_receipt(path, receipt, initial=True)
+    work_interstitial_dismissed = 0
+    work_interstitial_label = None
     try:
         # Irreversible boundary already marked. Primary dispatch = the PoC-
         # validated Enter on the focused composer; the send button click is
@@ -1143,8 +1356,13 @@ def _dispatch(transport, prompt, profile, request_key, receipt):
         except (TimeoutError, EOFError, RuntimeError, OSError, ValueError):
             click = _evaluate_send(transport, 'clickUniqueSend', prompt)
             if not isinstance(click, dict) or click.get('clicked') is not True:
-                receipt.update(status='refused', attempted=False,
-                               reason=click.get('status', 'click_unconfirmed') if isinstance(click, dict) else 'click_unconfirmed')
+                # Irreversible boundary already crossed at _persist_receipt(initial=True):
+                # keep status='incertain' and attempted=True so at-most-once is never broken.
+                receipt.update(
+                    status='incertain',
+                    attempted=True,
+                    reason=click.get('status', 'click_unconfirmed') if isinstance(click, dict) else 'click_unconfirmed',
+                )
                 return receipt
             receipt['click_observed'] = True
             receipt['dispatch_action'] = 'button'
@@ -1175,6 +1393,11 @@ def _dispatch(transport, prompt, profile, request_key, receipt):
             _note_conversation(receipt, conversation, divergent)
             probe = transport.evaluate(
                 '(() => {\n' + SEND_HELPERS + '\nreturn bodyProbe();\n})()')
+            if isinstance(probe, dict) and probe.get('work_interstitial_dismissed') is True:
+                work_interstitial_dismissed += 1
+                label = probe.get('work_interstitial_label')
+                if work_interstitial_label is None and isinstance(label, str) and label.strip():
+                    work_interstitial_label = label.strip()
             assistant_text = (probe.get('assistant_text')
                               if isinstance(probe, dict) else None)
             if last is not None:
@@ -1202,6 +1425,10 @@ def _dispatch(transport, prompt, profile, request_key, receipt):
             polls += 1
             if isinstance(text, str) and text:
                 chrome_seen = chrome_seen or probe.get('chrome_seen') is True
+                # Body text stays on the anchor-free path on purpose: the
+                # sentinel segment starts after the echo's own sentinel, so a
+                # missing echo there is expected. The echo case is caught by
+                # the anchor-independent gate of _usable_reply (issue #280).
                 reply, anchor, reply_total = extract_reply(
                     None, prompt, assistant_text=text) if isinstance(text, str) else (None, 'prompt_echo_missing', 0)
                 if reply is not None:
@@ -1215,7 +1442,7 @@ def _dispatch(transport, prompt, profile, request_key, receipt):
                     best = (reply, anchor, reply_total)
                     best_source, best_selector = read_source, read_selector
                 evidence = reply if reply is not None else text
-                digest = hashlib.sha256(_normalize(evidence).encode('utf-8')).hexdigest()
+                digest = _capture_digest(evidence)
                 stable_streak = stable_streak + 1 if previous == digest else 0
                 previous = digest
                 quiet_ms = probe.get('quiet_ms') if isinstance(probe, dict) else None
@@ -1232,8 +1459,15 @@ def _dispatch(transport, prompt, profile, request_key, receipt):
                 # CAPTURE_REREAD_BUDGET_SECONDS, spaced by
                 # CAPTURE_REREAD_INTERVAL_SECONDS; stop once two successive
                 # reads are identical AND the read passes _usable_reply.
-                if _usable_reply(last[0], last[1])[0] and stable_streak >= 2:
-                    capture_reread_passes = max(1, stable_streak - 1)
+                # Issue #342: if the reply already carries the explicit
+                # REPRISE-CAPTURE-FIN sentinel without truncation and passes
+                # _usable_reply, turn-complete + sentinel is sufficient proof
+                # without waiting for a second identical read.
+                capture_truncated_now = anchor_lost or last[2] > len(last[0])
+                sentinel_confirmed = not capture_truncated_now and last[1] == 'sentinel'
+                if _usable_reply(last[0], last[1], prompt)[0] and (stable_streak >= 2 or sentinel_confirmed):
+                    if stable_streak >= 2:
+                        capture_reread_passes = max(1, stable_streak - 1)
                     break
                 if time.monotonic() - completed_at >= CAPTURE_REREAD_BUDGET_SECONDS:
                     reread_exhausted = True
@@ -1252,7 +1486,8 @@ def _dispatch(transport, prompt, profile, request_key, receipt):
         chosen_source = last_source if last is not None else best_source
         chosen_selector = last_selector if last is not None else best_selector
         usable, unusable_reason = _usable_reply(chosen[0] if chosen else None,
-                                                chosen[1] if chosen else None)
+                                                chosen[1] if chosen else None,
+                                                prompt)
         chrome_only = chosen is None and chrome_seen
         if chosen is not None:
             reply, anchor, reply_total = chosen
@@ -1351,8 +1586,16 @@ def _dispatch(transport, prompt, profile, request_key, receipt):
             if receipt['reason'] is None:
                 receipt['reason'] = 'ui_chrome_capture'
         else:
+            # #374 : une capture ancrée sur la sentinelle, non tronquée, complète et
+            # rendue stable (DOM silencieux ou marqueur de fin rendu) prouve la
+            # livraison, même sans vidange du composer ni événement WS. Sans
+            # stabilité, une sentinelle écrite en cours de rédaction ne suffit pas.
+            structurally_complete = (receipt['response_complete']
+                                     and receipt.get('response_anchor') == 'sentinel'
+                                     and receipt.get('output_complete') is True
+                                     and bool(quiet or dom_marker))
             receipt['status'] = ('sent' if receipt['click_observed'] and
-                                 (receipt['composer_emptied'] or completed or
+                                 (receipt['composer_emptied'] or completed or structurally_complete or
                                   bool(chosen and 'réflexion en cours' in chosen[0].lower()))
                                  else 'incertain')
             if receipt['status'] == 'sent' and receipt['response_observed'] \
@@ -1363,6 +1606,10 @@ def _dispatch(transport, prompt, profile, request_key, receipt):
     except (TimeoutError, EOFError, RuntimeError, OSError, ValueError):
         receipt.update(status='incertain', reason='pipe_unavailable')
     finally:
+        if work_interstitial_dismissed > 0:
+            receipt['work_interstitial_dismissed'] = work_interstitial_dismissed
+            if work_interstitial_label is not None:
+                receipt['work_interstitial_label'] = work_interstitial_label
         try:
             _persist_receipt(path, receipt)
         except (OSError, ValueError):
@@ -1506,10 +1753,15 @@ def launch_rechatgpt(*, timeout=30.0, profile_root=DEFAULT_PROFILE_ROOT):
 
 
 def _holder_socket_path(profile_root):
-    return Path(profile_root) / 'dedicated.pipe.sock'
+    # #323 : the default holder socket lives in ~/.reprise/run (runtime_paths);
+    # an explicit profile root (tests, isolated runs) keeps its socket beside it.
+    if Path(profile_root) == DEFAULT_PROFILE_ROOT:
+        return runtime_paths.CHATGPT_PIPE_SOCKET
+    return Path(profile_root) / runtime_paths.CHATGPT_PIPE_SOCKET_NAME
 
 
-# Default holder socket, under the same private folder as the profile lock.
+# Default holder socket: ~/.reprise/run/chatgpt-cdp.sock. The profile lock and
+# holder record stay in the profile root.
 HOLDER_SOCKET_PATH = _holder_socket_path(DEFAULT_PROFILE_ROOT)
 
 _HOLDER_START_ATTEMPTS = 30
@@ -1582,6 +1834,123 @@ def _client_replay(profile, prompt, request_key):
     return existing | {'replayed': True}
 
 
+# Issue #305: a holder records which helpers it runs from, so that a managed
+# verify can tell a release holder from a source/ one or an outdated release.
+_RELEASE_HELPERS = re.compile(
+    r'/integration-releases/([0-9a-f]{64})/Contents/Resources/helpers/[^/]+\Z')
+
+
+def _holder_record_path(profile_root):
+    return Path(profile_root) / 'dedicated.holder.json'
+
+
+def holder_identity(script=None):
+    """Where this holder code runs from: managed only under a release's helpers."""
+    script = Path(script if script is not None else __file__).resolve()
+    match = _RELEASE_HELPERS.search(str(script))
+    return {'script': str(script), 'python': sys.executable,
+            'managed': match is not None,
+            'release_identity': match.group(1) if match else None}
+
+
+def _write_holder_record(profile_root):
+    """Best effort, private (0600), atomic (tmp + rename); None on failure."""
+    path = _holder_record_path(profile_root)
+    record = holder_identity() | {'pid': os.getpid(), 'started_at': time.time()}
+    tmp = path.with_name(f'.{path.name}.{os.getpid()}.tmp')
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    if hasattr(os, 'O_NOFOLLOW'):
+        flags |= os.O_NOFOLLOW
+    try:
+        fd = os.open(tmp, flags, 0o600)
+        try:
+            os.write(fd, json.dumps(record, sort_keys=True).encode('utf-8'))
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        return None
+    return record
+
+
+def _remove_holder_record(profile_root):
+    """Remove the record only when this process wrote it."""
+    path = _holder_record_path(profile_root)
+    try:
+        if path.is_symlink():
+            return
+        record = json.loads(path.read_text())
+        if isinstance(record, dict) and record.get('pid') == os.getpid():
+            path.unlink()
+    except (OSError, ValueError):
+        pass
+
+
+def live_holder_record(profile_root=DEFAULT_PROFILE_ROOT):
+    """('absent'|'stale'|'live', record): live only when the socket answers."""
+    path = _holder_record_path(profile_root)
+    try:
+        if path.is_symlink():
+            return 'stale', None
+        record = json.loads(path.read_text())
+    except FileNotFoundError:
+        return 'absent', None
+    except (OSError, ValueError):
+        return 'stale', None
+    if not isinstance(record, dict):
+        return 'stale', None
+    sock = _holder_connect(_holder_socket_path(profile_root), timeout=0.5)
+    if sock is None:
+        return 'stale', record
+    sock.close()
+    return 'live', record
+
+
+def start_managed_holder(profile_root=DEFAULT_PROFILE_ROOT, name='dedicated'):
+    """Managed relaunch (#305): spawn serve from these helpers, never source/.
+
+    Refuses when a holder already answers; otherwise waits for the socket the
+    same way send() does.
+    """
+    socket_path = _holder_socket_path(profile_root)
+    sock = _holder_connect(socket_path, timeout=2.0)
+    if sock is not None:
+        sock.close()
+        return {'status': 'refused', 'reason': 'holder_already_running'}
+    holder = _start_holder_daemon(resolve_binary(None, name), profile_root, name)
+    if holder is None:
+        return {'status': 'refused', 'reason': 'holder_spawn_failed'}
+    for attempt in range(_HOLDER_START_ATTEMPTS):
+        sock = _holder_connect(socket_path, timeout=0.5)
+        if sock is not None:
+            sock.close()
+            return {'status': 'started', 'pid': holder.pid} | holder_identity()
+        if holder.poll() is not None:
+            return {'status': 'refused', 'reason': 'holder_exited', 'pid': holder.pid}
+        if attempt != _HOLDER_START_ATTEMPTS - 1:
+            time.sleep(0.5)
+    return {'status': 'refused', 'reason': 'holder_unavailable', 'pid': holder.pid}
+
+
+def holder_start_main(argv):
+    """`reprise chatgpt-holder-start [--profile-root DIR]` entrypoint."""
+    parser = argparse.ArgumentParser(prog='reprise chatgpt-holder-start')
+    parser.add_argument('--profile-root', type=Path, default=DEFAULT_PROFILE_ROOT)
+    args = parser.parse_args(argv)
+    os.umask(0o077)
+    try:
+        outcome = start_managed_holder(args.profile_root)
+    except (ValueError, OSError) as exc:
+        outcome = {'status': 'refused', 'reason': type(exc).__name__}
+    print(json.dumps(outcome, sort_keys=True, ensure_ascii=False))
+    return 0 if outcome.get('status') == 'started' else 2
+
+
 def _start_holder_daemon(binary, profile_root, name):
     """Spawn a detached holder process; it owns Chrome and the pipe for good.
 
@@ -1592,7 +1961,7 @@ def _start_holder_daemon(binary, profile_root, name):
     script = Path(__file__).resolve()
     try:
         return subprocess.Popen(
-            [sys.executable, str(script), 'serve', '--binary', str(binary),
+            [sys.executable, '-E', '-s', '-B', str(script), 'serve', '--binary', str(binary),
              '--profile', name, '--profile-root', str(profile_root)],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL, start_new_session=True)
@@ -1621,6 +1990,9 @@ def _holder_relaunch(runtime, binary, profile):
     """
     old_transport = runtime.get('transport')
     old_proc = runtime.get('proc')
+    # #373 (audit ChatGPT, points 1 et 3) : toute relance ouvre une page
+    # vierge ; la conversation du dernier envoi n'existe plus pour ce holder.
+    runtime.pop('last_request_key', None)
     if old_transport is not None:
         for handle in (old_transport._reader, old_transport._writer):
             try:
@@ -1702,8 +2074,26 @@ def _holder_dispatch(runtime, binary, profile, payload):
     if existing is not None:
         existing['replayed'] = True
         return existing
+    # Issue #373 (décision opérateur 12/12) : conversation neuve par défaut,
+    # continuation seulement sur demande explicite. 'conversation' absent =
+    # comportement historique (conversation courante), conservé pour les
+    # appelants directs ; send() envoie toujours 'new' ou 'continue'.
+    conversation = payload.get('conversation')
+    continue_of = payload.get('continue_of')
+    if conversation not in (None, 'new', 'continue'):
+        return _send_receipt() | {'reason': 'invalid_conversation'}
+    if conversation == 'continue':
+        if not isinstance(continue_of, str) or not REQUEST_KEY.fullmatch(continue_of):
+            return _send_receipt() | {'reason': 'invalid_continue_of'}
+        # La conversation courante n'est celle du tour cité que si ce tour
+        # est le dernier envoyé par CE holder ; sinon refus typé, sans repli
+        # vers une conversation neuve ni vers la conversation courante.
+        if runtime.get('last_request_key') != continue_of:
+            return _send_receipt() | {'reason': 'conversation_moved',
+                                      'continue_of': continue_of}
     # Quick census on the shared transport; one bounded relaunch on trouble.
     transport = runtime.get('transport')
+    relaunched = False
     try:
         state = census(transport)
     except (TimeoutError, EOFError, RuntimeError, OSError, ValueError):
@@ -1713,6 +2103,7 @@ def _holder_dispatch(runtime, binary, profile, payload):
             transport = _holder_relaunch(runtime, binary, profile)
         except (OSError, RuntimeError):
             return _send_receipt() | {'reason': 'holder_not_ready'}
+        relaunched = True
         ready = False
         for _attempt in range(60):
             if runtime['proc'].poll() is not None:
@@ -1727,6 +2118,18 @@ def _holder_dispatch(runtime, binary, profile, payload):
             time.sleep(0.5)
         if not ready:
             return _send_receipt() | {'reason': 'holder_not_ready'}
+    if conversation == 'continue' and relaunched:
+        # La relance de récupération a ouvert une page vierge : poursuivre
+        # enverrait le followup hors de sa conversation (audit #492, point 1).
+        return _send_receipt() | {'reason': 'conversation_moved',
+                                  'continue_of': continue_of}
+    if conversation == 'new' and not relaunched:
+        # Contournement validé le 07/12 (#373), rendu contractuel : relancer
+        # l'instance DÉTENUE par le holder rouvre index.html sur une
+        # conversation vierge. Jamais l'app opérateur.
+        transport = _fresh_conversation(runtime, binary, profile)
+        if transport is None:
+            return _send_receipt() | {'reason': 'fresh_conversation_unavailable'}
     # Issue #248 LOT 2: pure ChatGPT mode is verified (or switched to) before
     # any irreversible send; without a positive re-read, never dispatch.
     receipt = _send_receipt()
@@ -1737,8 +2140,15 @@ def _holder_dispatch(runtime, binary, profile, payload):
         return receipt
     receipt['mode'] = mode['mode']
     receipt['mode_verified'] = True
+    if conversation is not None:
+        receipt['conversation_mode'] = conversation
+        if conversation == 'continue':
+            receipt['continue_of'] = continue_of
     try:
-        return _dispatch(transport, prompt, profile, request_key, receipt)
+        result = _dispatch(transport, prompt, profile, request_key, receipt)
+        if result.get('attempted'):
+            runtime['last_request_key'] = request_key
+        return result
     except (TimeoutError, EOFError, RuntimeError, OSError, ValueError):
         # Revue MAJEUR 1 : une exception CDP en staging (avant la frontière
         # irréversible) sortait de _dispatch et tuait la boucle serve() —
@@ -1746,12 +2156,39 @@ def _holder_dispatch(runtime, binary, profile, payload):
         # défaillance explicite et laisse le holder vivre.
         if receipt.get('attempted'):
             # Frontière déjà franchie : jamais de re-dispatch sur incertain.
+            runtime['last_request_key'] = request_key
             receipt.update(status='incertain',
                            reason='dispatch_exception_post_boundary')
         else:
             receipt.update(status='refused',
                            reason='dispatch_exception_pre_boundary')
         return receipt
+
+
+CONVERSATION_MODES = ('new', 'continue')
+
+
+def _fresh_conversation(runtime, binary, profile):
+    """Relaunch the holder-owned instance and wait for a ready blank page.
+
+    Returns the new transport, or None when the owned instance did not come
+    back ready (the caller refuses before any irreversible step).
+    """
+    try:
+        transport = _holder_relaunch(runtime, binary, profile)
+    except (OSError, RuntimeError):
+        return None
+    for _attempt in range(60):
+        if runtime['proc'].poll() is not None:
+            return None
+        try:
+            state = census(transport)
+        except (TimeoutError, EOFError, RuntimeError, OSError, ValueError):
+            state = None
+        if isinstance(state, dict) and state.get('status') == 'ready':
+            return transport
+        time.sleep(0.5)
+    return None
 
 
 def _close_secondary_pages(transport):
@@ -1786,6 +2223,11 @@ def _serve_connection(conn, runtime, binary, profile):
     elif isinstance(payload, dict) and payload.get('cmd') == 'diag' \
             and 'prompt' not in payload:
         receipt = _holder_diag(runtime)
+    elif isinstance(payload, dict) and payload.get('cmd') == 'capabilities' \
+            and 'prompt' not in payload:
+        # #373 : un holder antérieur ignore la clé 'conversation' ; send()
+        # exige cette déclaration avant tout envoi (audit #492, point 2).
+        receipt = {'status': 'ready', 'conversation_modes': list(CONVERSATION_MODES)}
     else:
         receipt = _holder_dispatch(runtime, binary, profile, payload)
     try:
@@ -1816,6 +2258,7 @@ def serve(binary=None, profile_root=DEFAULT_PROFILE_ROOT,
     socket_path = _holder_socket_path(profile.parent)
     lock, fd = _claim_lock(profile.parent, name)
     transport = proc = server = None
+    bound = False
     try:
         try:
             transport, proc = launch_cdp_process(binary, build_args(profile),
@@ -1845,16 +2288,40 @@ def serve(binary=None, profile_root=DEFAULT_PROFILE_ROOT,
             time.sleep(0.5)
         if not ready:
             return {'status': 'refused', 'reason': 'holder_not_ready'}
-        if socket_path.exists() or socket_path.is_symlink():
+        try:
+            st = os.lstat(socket_path)
+        except FileNotFoundError:
+            st = None
+        if st is not None:
+            if not stat.S_ISSOCK(st.st_mode):
+                return {'status': 'refused', 'reason': 'socket_path_not_socket'}
             probe = _holder_connect(socket_path, timeout=0.5)
             if probe is not None:
                 probe.close()
                 return {'status': 'refused', 'reason': 'holder_already_running'}
             # Nobody answers: orphaned socket file, no live holder holds it.
-            socket_path.unlink()
-        server = socket_module.socket(socket_module.AF_UNIX, socket_module.SOCK_STREAM)
-        server.bind(str(socket_path))
+            try:
+                if not stat.S_ISSOCK(os.lstat(socket_path).st_mode):
+                    return {'status': 'refused', 'reason': 'socket_path_not_socket'}
+                socket_path.unlink()
+            except FileNotFoundError:
+                pass
+        try:
+            runtime_paths.prepare_socket(socket_path)
+        except (runtime_paths.RunDirError, OSError):
+            return {'status': 'refused', 'reason': 'run_dir_unsafe'}
+        previous_mask = os.umask(0o077)
+        try:
+            server = socket_module.socket(socket_module.AF_UNIX, socket_module.SOCK_STREAM)
+            server.bind(str(socket_path))
+            bound = True
+        finally:
+            os.umask(previous_mask)
         os.chmod(socket_path, 0o600)
+        # Written once the socket is ours and before listen(): a holder that
+        # answers always has its record, and the holder_already_running path
+        # never overwrites a live holder's record (#305).
+        _write_holder_record(profile.parent)
         server.listen(8)
         server.settimeout(0.5)
         if threading.current_thread() is threading.main_thread():
@@ -1875,6 +2342,7 @@ def serve(binary=None, profile_root=DEFAULT_PROFILE_ROOT,
             except OSError:
                 break
             with conn:
+                conn.settimeout(10.0)
                 _serve_connection(conn, runtime, binary, profile)
         return {'status': 'holder_stopped'}
     finally:
@@ -1883,17 +2351,21 @@ def serve(binary=None, profile_root=DEFAULT_PROFILE_ROOT,
                 server.close()
             except OSError:
                 pass
-        try:
-            socket_path.unlink()
-        except OSError:
-            pass
+        if server is not None:
+            _remove_holder_record(profile.parent)
+        if bound:
+            try:
+                if stat.S_ISSOCK(os.lstat(socket_path).st_mode):
+                    socket_path.unlink()
+            except OSError:
+                pass
         if lock is not None:
             _release_lock(lock, fd)
         # Chrome and the transport stay alive by design (holder contract).
 
 
 def send(prompt, binary=None, profile_root=DEFAULT_PROFILE_ROOT,
-         name='default', request_key=None):
+         name='default', request_key=None, continue_of=None):
     """At-most-once dispatch delegated to the profile's persistent holder.
 
     send owns no transport: it validates locally, then talks to the holder
@@ -1938,7 +2410,24 @@ def send(prompt, binary=None, profile_root=DEFAULT_PROFILE_ROOT,
         if sock is None:
             receipt['reason'] = 'holder_unavailable'
             return receipt
-    response = _holder_exchange(sock, {'prompt': prompt, 'request_key': request_key})
+    # Issue #373 (audit #492, point 2) : un holder antérieur ignorerait la clé
+    # 'conversation' et enverrait dans la conversation courante. Il répond à
+    # 'capabilities' par un refus prompt_required, sans rien envoyer.
+    caps = _holder_exchange(sock, {'cmd': 'capabilities'})
+    if not isinstance(caps, dict) or 'new' not in (caps.get('conversation_modes') or ()):
+        receipt['reason'] = 'holder_outdated'
+        return receipt
+    sock = _holder_connect(socket_path, timeout=2.0)
+    if sock is None:
+        receipt['reason'] = 'holder_unavailable'
+        return receipt
+    # Issue #373 : conversation neuve par défaut ; continue_of (request_key du
+    # tour précédent) demande explicitement de poursuivre sa conversation.
+    payload = {'prompt': prompt, 'request_key': request_key,
+               'conversation': 'new' if continue_of is None else 'continue'}
+    if continue_of is not None:
+        payload['continue_of'] = continue_of
+    response = _holder_exchange(sock, payload)
     if not isinstance(response, dict):
         receipt['reason'] = 'holder_unavailable'
         return receipt

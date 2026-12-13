@@ -14,7 +14,7 @@ ansible-playbook deploy.yml --tags diag
 
 Lecture seule. Sonde : bundle, planificateur (`scheduler-service-inspect` inclus),
 daemon Quick Apply `claude-desktopd` (socket + lsof), codexd (présence), pont Meta AI
-(metaaid launchd, port WebDAV, montage, TaskStore, inbox/outbox), intégrations
+(metaaid launchd, connexion, TaskStore, inbox/outbox du `bridge_root`), intégrations
 (`verify` claude/harness), journaux. Rapport markdown écrit sous
 `~/Library/Application Support/Reprise/diag/diag-<horodatage>.md` — rien d'autre.
 
@@ -23,12 +23,12 @@ daemon Quick Apply `claude-desktopd` (socket + lsof), codexd (présence), pont M
 | Symptôme | Commande | Ce que ça fait | Référence |
 |---|---|---|---|
 | Tout semble cassé, on veut voir | `--tags diag` | état complet lecture seule + rapport | — |
-| Le planificateur ne tick plus | `--tags services` | repointe le plist scheduler + kickstart | [SCHEDULER-SERVICE](../../../docs/runbooks/SCHEDULER-SERVICE.md) |
-| Quick Apply ne répond plus (socket orphelin) | `--tags services` | SIGTERM, retrait socket si `connect()` refusé, relance, attente | [MANAGED-UPDATE](../../../docs/runbooks/MANAGED-UPDATE.md#redémarrage-du-daemon-claude-après-apply) |
+| Le planificateur ne tick plus | `--tags services` | repointe le plist scheduler + kickstart | [SCHEDULER-SERVICE](../../docs/runbooks/SCHEDULER-SERVICE.md) |
+| Quick Apply ne répond plus (socket orphelin) | `--tags services` | SIGTERM, retrait socket si `connect()` refusé, relance, attente | [MANAGED-UPDATE](../../docs/runbooks/MANAGED-UPDATE.md#redémarrage-du-daemon-claude-après-apply) |
 | Intégration claude/harness déréglée | `--tags integrations` | plan → apply → verify par API module | — |
-| Le pont Meta AI ne répond plus | `--tags metaai` | répare modules/plist metaaid, recyle le daemon, attend port + signale montage | [METAI-INTEGRATION](../../../docs/integrations/metaai/METAI-INTEGRATION.md) |
-| Copie Meta AI patchée périmée après update de l'app | `--tags metaai-copy -e reprise_metaai_redeploy=true` | plan lu + confirmé à la volée, apply, verify | [METAI-QUICKINVOKE](../../../docs/integrations/metaai/METAI-QUICKINVOKE.md) |
-| Installer une nouvelle version du bundle | `--tags build,update` | build autonome puis managed_update (plan lu avant apply) | [RUNTIME-PACKAGING](../../../docs/runbooks/RUNTIME-PACKAGING.md), [MANAGED-UPDATE](../../../docs/runbooks/MANAGED-UPDATE.md) |
+| Le pont Meta AI ne répond plus | `--tags metaai` | répare modules/plist metaaid, recycle le daemon, vérifie qu'il tourne (pont fichiers, #277) | [METAI-INTEGRATION](../../docs/integrations/metaai/METAI-INTEGRATION.md) |
+| Copie Meta AI patchée périmée après update de l'app | `--tags metaai-copy -e reprise_metaai_redeploy=true` | plan lu + confirmé à la volée, apply, verify | [METAI-QUICKINVOKE](../../docs/integrations/metaai/METAI-QUICKINVOKE.md) |
+| Installer une nouvelle version du bundle | `--tags build,update` | build autonome puis managed_update (plan lu avant apply) | [RUNTIME-PACKAGING](../../docs/runbooks/RUNTIME-PACKAGING.md), [MANAGED-UPDATE](../../docs/runbooks/MANAGED-UPDATE.md) |
 
 Double consentement sur toute écriture irréversible : variable dédiée (`reprise_auto_approve`,
 `reprise_metaai_redeploy`) **et** confirmation à la volée (`pause`). `cleanup` n'est jamais
@@ -43,8 +43,8 @@ les seules sauvegardes supprimables).
 | `build` | `reprise_build` | construit le bundle via `restart-chain --runtime-archive` |
 | `update` | `reprise_update` | `managed_update` inspect/plan/pause/apply/verify (reçu horodaté) |
 | `services` | `reprise_services` | repointe le LaunchAgent scheduler, recycle `claude-desktopd` |
-| `integrations` | `reprise_integrations` | réapplique claude + harness via les outils propriétaires |
-| `metaai` | `reprise_metaai` | répare/recycle le pont Meta AI (metaaid, port, montage) |
+| `integrations` | `reprise_integrations` | réapplique claude + harness + antigravity via les outils propriétaires |
+| `metaai` | `reprise_metaai` | répare/recycle le pont Meta AI (modules, plist, `metaaid`) |
 | `metaai-copy` | `reprise_metaai` | redéploie la copie patchée (consentement double) |
 | `verify` | `reprise_verify` | preuve par `lsof` + vérification API module des intégrations |
 
@@ -62,12 +62,13 @@ ansible-playbook deploy.yml                             # tout (build + update i
 
 - Aucun fichier managé édité à la main : intégrations via API module, plist via PlistBuddy,
   planificateur par ses opérations gérées, pont Meta AI par `metaai-install.py` et ses CLI.
-- Jamais de stat d'un mount webdavfs zombie : le montage est du ressort de `metaaid`
-  (`ensure_mount`) ; le rôle ne fait que constater et avertir.
+- Pont Meta AI par fichiers (#277) : ni port ni montage ; le rôle recycle `metaaid` et vérifie
+  qu'il tourne. Une clé WebDAV résiduelle dans `connections/metaai.json` est signalée par le
+  diagnostic (metaaid refuse de démarrer avec, #276).
 - Socket orphelin retiré seulement après `connect()` refusé (cas #105).
 - Vérification par connexion/lsof, jamais par existence de fichier.
-- `chatgpt` retiré des intégrations managées : route fermée (#226),
-  `chatgpt_integration.py` supprimé du bundle sur dev.
+- `chatgpt` retiré des intégrations managées (#226) : `chatgpt_integration.py` n'existe plus ;
+  le pont ChatGPT passe par le holder `chatgpt_desktop_pipe.py`.
 - Rôles découplés pour réutilisation Orbstck.
 
 ## Limites connues

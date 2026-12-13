@@ -14,7 +14,7 @@ metaaid (LaunchAgent app.reprise.metaaid — watcher + dispatcher UI + lanceur)
   │ metaai_ui_dispatch.py : prompt → socket insert + send, marker .ui-state/<id>
   ▼
 ReMetaAI.app (copie re-signée, session partagée par trousseau)
-  ├── dylib « fake Sparkle » (metaai_reprise.m) : socket ~/.reprise/metaai-reprise-trigger.sock (0600)
+  ├── dylib « fake Sparkle » (metaai_reprise.m) : socket ~/.reprise/run/metaai-reprise-trigger.sock (0600, dossier 0700, #323)
   │     ping · dump · insert · send · len — composer = MetaAIDesignSystem.MetaAIComposerNSTextView
   ├── shim Security.framework (metaai_sec_shim.m) : ré-export de la vraie Security + émulation
   │     trousseau legacy pour com.meta.prototypes.endo.tokens (session partagée avec l'originale)

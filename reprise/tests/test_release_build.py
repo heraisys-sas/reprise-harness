@@ -17,6 +17,14 @@ SPEC.loader.exec_module(b)
 
 
 class ReleaseBuildTests(unittest.TestCase):
+    def test_inputs_cover_every_packaged_asset_issue_325(self):
+        # Un ASSET absent des entrées du build isolé fait échouer package_helpers (policy/routing.dl, 01/12).
+        import package_helpers
+        root = Path(__file__).parents[1]
+        files = b.inputs(root)
+        missing = [a for a in package_helpers.ASSETS if (root / a).exists() and a not in files]
+        self.assertEqual(missing, [])
+
     def test_inputs_include_swift_sources_required_by_native_install(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -26,6 +34,28 @@ class ReleaseBuildTests(unittest.TestCase):
             (swift / 'ignored.txt').write_text('not a compiler input')
             self.assertIn('swift/Native.swift', b.inputs(root))
             self.assertNotIn('swift/ignored.txt', b.inputs(root))
+
+    def test_inputs_include_swift_subfolders_without_following_links_issue_314(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / 'swift/Composer').mkdir(parents=True)
+            (root / 'swift/Composer/ComposerCore.swift').write_text('swift source')
+            outside = root / 'outside'
+            outside.mkdir()
+            (outside / 'Leak.swift').write_text('not ours')
+            (root / 'swift/Linked').symlink_to(outside, target_is_directory=True)
+            files = b.inputs(root)
+            self.assertIn('swift/Composer/ComposerCore.swift', files)
+            self.assertFalse(any('Leak' in name for name in files))
+
+    def test_every_swift_file_compiled_by_native_install_is_a_build_input(self):
+        import re
+        root = Path(SPEC.origin).parent
+        script = (root / 'native-install').read_text()
+        named = set(re.findall(r'"\$ROOT/(swift/[^"]+\.swift)"', script))
+        named |= {'swift/' + n for n in re.search(r'^SWIFT_SOURCES="([^"]+)"$', script, re.M)[1].split()}
+        self.assertIn('swift/Composer/ComposerPanel.swift', named)
+        self.assertLessEqual(named, set(b.inputs(root)))
 
     def test_docs_inputs_resolve_from_repository_sibling(self):
         with tempfile.TemporaryDirectory() as td:
@@ -119,14 +149,25 @@ class ReleaseBuildTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Lien sortant'):
                 b.check(app, root)
 
-    def test_open_uses_no_development_args_and_no_state_override(self):
+    def launched(self, lsappinfo_stdout):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td);app = self.fixture(root)
-            with patch.dict(os.environ, {'AGENT_RESUME_STATE': '/wrong/clone/state'}), patch.object(b.subprocess, 'run') as run:
+            with patch.dict(os.environ, {'REPRISE_STATE': '/wrong/clone/state'}), patch.object(b.subprocess, 'run') as run:
+                run.return_value.stdout = lsappinfo_stdout
                 b.launch(app, root)
-            argv = run.call_args.args[0]
-            self.assertEqual(argv, ['/usr/bin/open', '-n', '-a', str(app.resolve())])
-            self.assertNotIn('AGENT_RESUME_STATE', run.call_args.kwargs['env'])
+            path = str(app.resolve())
+            self.assertEqual(run.call_args_list[0].args[0], ['/usr/bin/lsappinfo', 'find', 'bundlepath=' + path])
+            self.assertNotIn('REPRISE_STATE', run.call_args.kwargs['env'])
+            return run.call_args.args[0], path
+
+    def test_open_starts_new_bundle_when_this_path_is_not_running(self):
+        # Rien ne tourne, ou un autre build du même bundle id : nouvelle instance (#19).
+        argv, path = self.launched('')
+        self.assertEqual(argv, ['/usr/bin/open', '-n', '-a', path])
+
+    def test_open_activates_instance_already_running_at_same_path(self):
+        argv, path = self.launched('ASN:0x0-0x2e02e-"Reprise":\n')
+        self.assertEqual(argv, ['/usr/bin/open', '-a', path])
 
     def test_invalid_build_never_launches(self):
         with tempfile.TemporaryDirectory() as td:
@@ -152,6 +193,12 @@ class RelaunchScriptTests(unittest.TestCase):
             self.assertIn('release_build.py open', log.read_text())
             self.assertNotIn('daemon', log.read_text())
             self.assertNotIn('--args', log.read_text())
+
+    def test_launch_scripts_activate_same_path_before_new_instance(self):
+        folder = Path(__file__).parents[1]
+        for name in ('restart-chain', 'native-install'):
+            text = (folder / name).read_text()
+            self.assertLess(text.index('lsappinfo find bundlepath='), text.index('open -n -a'), name)
 
 
 class DiffInventoriesTests(unittest.TestCase):
@@ -212,3 +259,50 @@ class VerifyNoDriftTests(unittest.TestCase):
         self.assertIn('assert sys.dont_write_bytecode', b._DRIFT_PROBE)
         probe_source = source.split('def _drift_probe')[1].split('def verify_no_drift')[0]
         self.assertNotIn('PYTHONDONTWRITEBYTECODE', probe_source)
+
+    def test_inputs_include_packaged_docs_and_ignore_unlisted_docs(self):
+        import package_helpers
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            source = repo / 'reprise'
+            source.mkdir()
+            packaged = repo / package_helpers.DOCS[0]
+            packaged.parent.mkdir(parents=True)
+            packaged.write_text('packaged doc')
+            unlisted = repo / 'docs/design/untracked-doc.md'
+            unlisted.parent.mkdir(parents=True)
+            unlisted.write_text('design note v1')
+            first = b.inputs(source)
+            self.assertIn(package_helpers.DOCS[0], first)
+            self.assertNotIn('docs/design/untracked-doc.md', first)
+            unlisted.write_text('design note v2')
+            self.assertEqual(b.identity(first), b.identity(b.inputs(source)))
+
+    def test_verify_no_drift_returns_inventory_without_runtime_rehash(self):
+        lock = json.loads(b.package_runtime.LOCK.read_text())
+        machine = next(iter(lock['targets']))
+        target = lock['targets'][machine]
+        app = self.drift_fixture()
+        runtime = app / 'Contents/Resources/runtime'
+        py = runtime / 'bin/python3'
+        manifest = {
+            'format': 1,
+            'provider': 'astral-sh/python-build-standalone',
+            'release': lock['release'],
+            'target': target['triple'],
+            'archive_sha256': target['sha256'],
+            'source_url': target['url'],
+            'observed': {'version': lock['python_version'], 'machine': machine},
+            'files': {'bin/python3': b.sha(py)},
+        }
+        (runtime / 'runtime-manifest.json').write_text(json.dumps(manifest))
+        with patch.object(b.package_runtime.platform, 'machine', return_value=machine), \
+             patch.object(b.package_runtime, 'inventory', side_effect=AssertionError('runtime inventory unexpected')):
+            after = b.verify_no_drift(app)
+        self.assertEqual(after['Contents/Resources/runtime/bin/python3']['sha256'], b.sha(py))
+
+    def test_native_install_shell_syntax_is_valid(self):
+        import subprocess
+        result = subprocess.run(['/bin/sh', '-n', str(Path(__file__).parents[1] / 'native-install')],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)

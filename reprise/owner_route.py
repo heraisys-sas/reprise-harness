@@ -1,4 +1,5 @@
 """Explicit delegation to a verified parent through Codex's native queue."""
+from app_paths import VERSION
 import json
 import os
 from pathlib import Path
@@ -65,7 +66,7 @@ def execute(db, task, program, values, log, automatic=False, timeout=15):
     run_status.save(db, ident, 'launching', 'Vérification du propriétaire et de la session parente', started_at=time.time())
     try:
         client = Client(program, values, timeout=timeout)
-        client.call('initialize', {'clientInfo': {'name': 'reprise', 'version': '0.1.0'},
+        client.call('initialize', {'clientInfo': {'name': 'reprise', 'version': VERSION},
                                   'capabilities': {'experimentalApi': True}})
         client.send({'method': 'initialized'})
         owner = parent_thread(client, task, parent)
@@ -103,8 +104,19 @@ def execute(db, task, program, values, log, automatic=False, timeout=15):
             except (OSError, subprocess.SubprocessError):
                 pass
         if receipt:
-            with Path(log).open('w') as output:
-                os.chmod(log, 0o600)
-                output.write(json.dumps(receipt) + '\n')
+            fd = None
+            try:
+                flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, 'O_NOFOLLOW', 0)
+                fd = os.open(str(log), flags, 0o600)
+                os.fchmod(fd, 0o600)
+                with os.fdopen(fd, 'w', encoding='utf-8') as output:
+                    fd = None
+                    output.write(json.dumps(receipt) + '\n')
+            except OSError:
+                if fd is not None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
     run_status.save(db, ident, state, reason, ended_at=time.time())
     return 'needs_review'

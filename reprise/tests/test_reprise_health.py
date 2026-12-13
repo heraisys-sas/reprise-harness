@@ -1,4 +1,5 @@
 import json
+import stat
 import tempfile
 import sys
 import unittest
@@ -187,6 +188,104 @@ class ExplainTests(unittest.TestCase):
         self.assertFalse(synth['available'])
 
 
+class HealthIssuesTests(unittest.TestCase):
+    """#336 V1.1 : issues structurées, statut discret et tâche de correction."""
+
+    def report(self, signatures, liveness, versions=None, log_dir='/nonexistent-reprise-logs'):
+        # codexd est sondé par connect() réel : le simuler comme codex-server, sans dépendre du poste.
+        codexd = 'running' if liveness.get('codex-server') == 'running' else 'arrêté'
+        with patch.object(rh, 'log_signatures', return_value=signatures), \
+                patch.object(rh, 'process_liveness', return_value=liveness), \
+                patch.object(rh, 'codexd_state', return_value=codexd):
+            return rh.check('.', log_dir=log_dir, versions=versions or {}, signature_since=100)
+
+    def unverified(self):
+        return {name: {'present': False, 'marker': marker, 'status': 'unverified'}
+                for name, marker in rh.LOG_SIGNATURES.items()}
+
+    def test_issue_structure_and_daemon_resolutions(self):
+        report = self.report(self.unverified(), {'quick-entry-server': 'stopped', 'codex-server': 'stopped'})
+        issues = {issue['id']: issue for issue in report['issues']}
+        self.assertEqual(set(issues), {'daemon_stopped:quick-entry-server', 'daemon_stopped:codex-server'})
+        for issue in issues.values():
+            self.assertEqual(set(issue) - {'task'}, {'id', 'kind', 'label', 'detail', 'resolution'})
+            self.assertEqual(issue['kind'], 'daemon_stopped')
+            self.assertNotIn('codexd', issue['label'])
+            self.assertNotIn('claude-desktopd', issue['label'])
+        quick = issues['daemon_stopped:quick-entry-server']['resolution']
+        self.assertEqual((quick['verb'], quick['command']), ('start', ['quick-apply-daemon-start']))
+        self.assertEqual(quick['confirm'], 'Démarrer le socket Quick Apply ?')
+        # codexd est externe : Reprise ne le démarre jamais, aucune commande.
+        codex = issues['daemon_stopped:codex-server']['resolution']
+        self.assertEqual(codex['verb'], 'open')
+        self.assertNotIn('command', codex)
+        self.assertEqual((codex['page'], codex['tab']), ('connections', 'codex'))
+        # Rétrocompatibilité : actions_for_human inchangé.
+        self.assertTrue(any('Relancer' in action for action in report['actions_for_human']))
+
+    def test_unverified_signatures_leave_issues_for_pending_activity(self):
+        report = self.report(self.unverified(), {'quick-entry-server': 'running', 'codex-server': 'running'})
+        self.assertEqual(report['issues'], [])
+        self.assertEqual({item['marker'] for item in report['pending_activity']}, set(rh.LOG_SIGNATURES.values()))
+        self.assertTrue(all(item['id'].startswith('signature_unverified:') for item in report['pending_activity']))
+        self.assertEqual(len(report['actions_for_human']), len(rh.LOG_SIGNATURES))
+
+    def test_stale_signature_delegates_fix_with_masked_bounded_evidence(self):
+        with tempfile.TemporaryDirectory() as folder:
+            secret = 'sk-ant-api03-' + 'a1B2c3D4e5F6g7H8i9J0' * 3
+            lines = ['2026-12-01 10:00:{:02d} [info] quick entry opened {}'.format(n, 'x' * 300) for n in range(8)]
+            lines.append('2026-12-01 10:00:59 [info] quick entry token=' + secret)
+            (Path(folder) / 'main.log').write_text('\n'.join(lines) + '\n')
+            signatures = self.unverified()
+            signatures['quick_entry_submitted'] = {'present': False, 'marker': 'Quick entry submitted', 'status': 'missing'}
+            report = self.report(signatures, {'quick-entry-server': 'running', 'codex-server': 'running'},
+                                 versions={'claude-desktop': {'desktop_version': '1.2.3'}}, log_dir=folder)
+        issue = report['issues'][0]
+        self.assertEqual((issue['id'], issue['kind']), ('signature_stale:quick_entry_submitted', 'signature_stale'))
+        self.assertEqual(issue['resolution'], {'verb': 'delegate_fix'})
+        evidence = issue['task']['evidence']
+        self.assertEqual(evidence['marker'], 'Quick entry submitted')
+        self.assertEqual(len(evidence['log_excerpt']), rh.EVIDENCE_LINES)
+        self.assertTrue(all(len(line) <= rh.EVIDENCE_CHARS for line in evidence['log_excerpt']))
+        self.assertNotIn(secret, ''.join(evidence['log_excerpt']))
+        self.assertTrue(issue['task']['criteria'])
+        text = rh.task_text(issue)
+        self.assertIn('1.2.3', text)
+        self.assertNotIn(secret, text)
+        self.assertNotIn('quick_entry_submitted', {item['id'].split(':')[1] for item in report['pending_activity']})
+
+    def test_anomalies_open_without_duplicate_causes(self):
+        health = {'issues': [{'id': 'daemon_stopped:codex-server', 'kind': 'daemon_stopped'},
+                             {'id': 'signature_stale:x', 'kind': 'signature_stale'}],
+                  'quick_entry_features': {'anomalies': {'anomalies': [
+                      {'component': 'app_asar', 'kind': 'signature_missing', 'detail': 'd'},
+                      {'component': 'swift_addon', 'kind': 'update_breakage', 'detail': 'u'}]}},
+                  'codex_anomalies': [{'component': 'control_socket', 'kind': 'missing', 'detail': 's'},
+                                      {'component': 'codex_cli', 'kind': 'missing', 'detail': 'c'}]}
+        rh.anomaly_issues(health)
+        anomalies = [issue for issue in health['issues'] if issue['kind'] == 'anomaly']
+        self.assertEqual([issue['id'] for issue in anomalies],
+                         ['anomaly:claude:swift_addon:update_breakage', 'anomaly:codex:codex_cli:missing'])
+        self.assertEqual(anomalies[0]['resolution'], {'verb': 'open', 'page': 'connections', 'tab': 'quickapply'})
+        self.assertEqual(anomalies[1]['resolution']['tab'], 'codex')
+
+    def test_write_task_is_private_and_never_delegates(self):
+        issue = {'id': 'signature_stale:quick_entry_routing', 'kind': 'signature_stale', 'label': 'l',
+                 'resolution': {'verb': 'delegate_fix'},
+                 'task': {'title': 'Adapter', 'evidence': {'marker': 'm', 'log_excerpt': []}, 'criteria': ['c']}}
+        with tempfile.TemporaryDirectory() as state:
+            result = rh.write_task(state, issue)
+            self.assertEqual(result['status'], 'ok')
+            path = Path(result['path'])
+            self.assertEqual(path.parent, Path(state) / 'health-tasks')
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+            self.assertIn('Aucune délégation automatique', path.read_text())
+            refused = rh.write_task(state, {'id': 'daemon_stopped:codex-server', 'resolution': {'verb': 'open'}})
+            self.assertEqual(refused['status'], 'invalid_request')
+        self.assertEqual(rh.write_task(None, issue)['status'], 'state_unavailable')
+        self.assertIsNone(rh.find_issue({'issues': [issue]}, 'absent'))
+
+
 if __name__ == '__main__':
     unittest.main()
 
@@ -309,6 +408,63 @@ class QuickEntryAnomalyTests(unittest.TestCase):
         self.assertTrue(any(a['kind'] == 'missing' for a in rep['anomalies']))
 
 
+class CodexdProbeTests(unittest.TestCase):
+    """codexd : connect() seul ; jamais de démarrage, arrêt ni redémarrage."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix='cxd')
+        self.addCleanup(lambda: __import__('shutil').rmtree(self.dir, ignore_errors=True))
+        self.sock = Path(self.dir) / 'app-server-control.sock'
+
+    def _listen(self):
+        import socket
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.addCleanup(server.close)
+        server.bind(str(self.sock))
+        server.listen(1)
+        return server
+
+    def test_listening_socket_is_running(self):
+        self._listen()
+        self.assertEqual(rh.codexd_state(self.sock), 'running')
+
+    def test_absent_socket_is_arrete(self):
+        self.assertEqual(rh.codexd_state(self.sock), 'arrêté')
+
+    def test_stale_socket_file_without_listener_is_arrete(self):
+        server = self._listen()
+        server.close()  # le fichier de socket reste, sans écouteur : connect() échoue
+        self.assertTrue(self.sock.exists())
+        self.assertEqual(rh.codexd_state(self.sock), 'arrêté')
+
+    def test_probe_never_spawns_stops_or_signals(self):
+        import os, subprocess
+        with patch.object(subprocess, 'Popen') as popen, patch.object(subprocess, 'run') as run, \
+                patch.object(os, 'kill') as kill, patch.object(rh, 'process_liveness', return_value={}):
+            rh.codexd_state(self.sock)
+        popen.assert_not_called()
+        run.assert_not_called()
+        kill.assert_not_called()
+
+    def test_check_reports_codexd_arrete_as_issue_without_relaunch_action(self):
+        with patch.object(rh, 'codexd_state', return_value='arrêté'), \
+                patch.object(rh, 'process_liveness', return_value={'quick-entry-server': 'running', 'codex-server': 'running'}):
+            report = rh.check('.', log_dir=self.dir, versions={}, signature_since=0)
+        self.assertEqual(report['codexd']['state'], 'arrêté')
+        self.assertIn('daemon_stopped:codexd', [i['id'] for i in report['issues']])
+        self.assertEqual(report['needs_relaunch'], [])
+        self.assertFalse(any('codex' in a.lower() and 'relancer' in a.lower() for a in report['actions_for_human']))
+
+
+class SharedModeRetiredTests(unittest.TestCase):
+    """Le mode partagé Codex Desktop est retiré : aucune commande ni module ne doit lancer codexd."""
+
+    def test_shared_mode_module_and_command_are_gone(self):
+        import importlib.util
+        self.assertIsNone(importlib.util.find_spec('shared_mode'))
+        self.assertNotIn("'shared-mode'", (Path(__file__).resolve().parents[1] / 'reprise').read_text())
+
+
 class CodexHealthTests(unittest.TestCase):
     """Verifies the Codex-side health check (patch from Codex, reviewed)."""
 
@@ -317,7 +473,6 @@ class CodexHealthTests(unittest.TestCase):
             'bundles': {'apps': {'ChatGPT.app': {'meta': {'size': 1, 'mtime': 1}}, 'Codex.app': {'meta': None}}},
             'codex_cli': {'present': True, 'meta': {'size': 1, 'mtime': 1}},
             'control_socket': {'present': socket_present, 'meta': None},
-            'shared_mode': {'present': True, 'desktop_version': 'v1'},
         }}
 
     def test_present_socket_without_file_metadata_is_not_missing(self):
@@ -334,7 +489,6 @@ class CodexHealthTests(unittest.TestCase):
 
     def test_update_breakage_when_version_changed_and_socket_gone(self):
         features = self._features(socket_present=False)
-        features['checks']['shared_mode']['desktop_version'] = 'v2'
         prev = {'chatgpt_app': {'size': 0, 'mtime': 0}, 'desktop_version': 'v1'}
         report = rh.codex_anomalies(previous=prev, features=features)
         kinds = {a['kind'] for a in report['anomalies']}
@@ -393,7 +547,6 @@ class SocketAndWatchRegressionTests(unittest.TestCase):
                 return selected_state if str(path) == '/configured.sock' else 'running'
             with self.subTest(state=selected_state), \
                     patch('engines.socket_path', return_value=Path('/configured.sock')), \
-                    patch('shared_mode.state', return_value={}), \
                     patch.object(rh, 'socket_liveness', side_effect=observed), \
                     patch('engines.executable', return_value=None), \
                     patch.object(rh, '_component_meta', return_value=None), \
@@ -490,7 +643,7 @@ class CodexVersionDiscoveryTests(unittest.TestCase):
         self.assertEqual(features['versions'], info)
         self.assertTrue(features['checks']['bundles']['apps']['ChatGPT.app']['present'])
         self.assertFalse(features['checks']['bundles']['apps']['Codex.app']['present'])
-        self.assertEqual(features['checks']['shared_mode']['desktop_version'], '21161')
+        self.assertEqual(features['desktop_version'], '21161')
         run.assert_called_once_with([program, '--version'], capture_output=True, text=True, timeout=3)
 
     def test_missing_bundle_and_unreadable_metadata_are_distinct(self):
@@ -563,11 +716,6 @@ class PersistentHealthAnomalyTests(unittest.TestCase):
         rh.watch(self.db, '.')
         self.assertFalse(any(a.get('event_id') == identity for a in self.pending()))
 
-    def test_build_change_survives_next_tick_and_read_until_reconciled(self):
-        rh.watch(self.db, '.')
-        self.features['checks']['shared_mode']['desktop_version'] = 'v2'
-        self.assert_survives('shared_mode')
-
     def test_cli_metadata_change_survives_with_a_running_socket(self):
         rh.watch(self.db, '.')
         self.features['checks']['codex_cli']['meta'] = {'size': 2, 'mtime': 2}
@@ -575,17 +723,18 @@ class PersistentHealthAnomalyTests(unittest.TestCase):
 
     def test_reconciliation_is_selective_and_future_changes_reappear(self):
         rh.watch(self.db, '.')
-        self.features['checks']['shared_mode']['desktop_version'] = 'v2'
+        self.features['checks']['bundles']['apps']['ChatGPT.app']['meta'] = {'size': 9, 'mtime': 9}
+        self.features['checks']['control_socket']['present'] = False
         self.features['checks']['codex_cli']['meta'] = {'size': 2, 'mtime': 2}
         rh.watch(self.db, '.')
         events = self.pending()
-        shared = next(a['event_id'] for a in events if a['component'] == 'shared_mode')
+        shared = next(a['event_id'] for a in events if a['component'] == 'control_socket' and a['kind'] == 'update_breakage')
         cli = next(a['event_id'] for a in events if a['component'] == 'codex_cli')
         with self.assertRaises(ValueError):
             rh.reconcile_anomalies(self.db, [shared, 'unknown'])
         self.assertEqual(self.pending(), events)
         rh.reconcile_anomalies(self.db, [shared])
-        self.assertEqual([a['event_id'] for a in self.pending()], [cli])
+        self.assertEqual([a['event_id'] for a in self.pending() if a.get('event_id')], [cli])
         rh.reconcile_anomalies(self.db, [cli])
         self.features['checks']['codex_cli']['meta'] = {'size': 3, 'mtime': 3}
         rh.watch(self.db, '.')

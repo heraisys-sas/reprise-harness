@@ -5,7 +5,7 @@ import sys
 import time
 
 from siri_inbox_acl import ACLPresent, ACLUnavailable
-from siri_inbox_model import CapacityExceeded, Conflict, NotFound, _text, _uuid
+from siri_inbox_model import META, CapacityExceeded, Conflict, NotFound, _meta, _text, _uuid
 from siri_inbox_store import Inbox, MissingRegistry, WriteUncertain
 
 MAX_INPUT = 16 * 1024
@@ -29,40 +29,41 @@ def _request(raw):
     action = value.get('action')
     fields = {'put': {'action', 'id', 'text'}, 'list': {'action'},
               'read': {'action', 'id'}, 'dismiss': {'action', 'id'}}
-    if not isinstance(action, str) or action not in fields or set(value) != fields[action]:
+    optional = set(META) if action == 'put' else set()
+    if (not isinstance(action, str) or action not in fields
+            or not fields[action] <= set(value) <= fields[action] | optional):
         raise ValueError('invalid action')
     if action != 'list':
         _uuid(value['id'])
     if action == 'put':
         _text(value['text'])
+        _meta(*(value.get(key) for key in META))  # v2 (#314 D4): bounded, optional
     return value
 
 
-def main(argv=None):
-    args = sys.argv[1:] if argv is None else argv
+def run(state, raw):
+    """One bounded request against an explicit state directory: (exit code, reply)."""
     try:
-        if len(args) != 1 or not os.path.isabs(args[0]):
+        if not isinstance(state, str) or not os.path.isabs(state):
             raise ValueError('absolute state directory required')
-        raw = sys.stdin.read(MAX_INPUT + 1)
         if len(raw) > MAX_INPUT:
             raise ValueError('request too large')
         request = _request(raw)
     except (ValueError, UnicodeError, RecursionError):
-        print(json.dumps({'status': 'invalid_request'}))
-        return 2
+        return 2, {'status': 'invalid_request'}
     try:
-        box = Inbox(args[0])
+        box = Inbox(state)
         action = request['action']
         if action == 'put':
-            result = box.put(request['id'], request['text'], now=time.time())
+            result = box.put(request['id'], request['text'], now=time.time(),
+                             **{key: request[key] for key in META if key in request})
         elif action == 'dismiss':
             result = box.dismiss(request['id'], now=time.time())
         elif action == 'read':
             result = box.read(request['id'])
         else:
             result = box.list()
-        print(json.dumps({'status': 'ok', 'result': result}, ensure_ascii=False))
-        return 0
+        return 0, {'status': 'ok', 'result': result}
     except WriteUncertain:
         status = 'write_uncertain'
     except MissingRegistry:
@@ -79,8 +80,22 @@ def main(argv=None):
         status = 'not_found'
     except (ValueError, OSError, TimeoutError):
         status = 'unavailable'
-    print(json.dumps({'status': status}))
-    return 1
+    return 1, {'status': status}
+
+
+def main(argv=None):
+    args = sys.argv[1:] if argv is None else argv
+    if len(args) != 1 or not os.path.isabs(args[0]):
+        print(json.dumps({'status': 'invalid_request'}))
+        return 2
+    try:
+        raw = sys.stdin.read(MAX_INPUT + 1)
+    except (ValueError, UnicodeError):
+        print(json.dumps({'status': 'invalid_request'}))
+        return 2
+    code, reply = run(args[0], raw)
+    print(json.dumps(reply, ensure_ascii=False))
+    return code
 
 
 if __name__ == '__main__':

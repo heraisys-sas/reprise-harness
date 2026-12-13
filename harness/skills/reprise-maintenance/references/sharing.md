@@ -18,7 +18,7 @@ catalogue du client au repos et vérifier la compétence réellement disponible.
 | Claude Code | Dossier de projet `.claude/skills/reprise-maintenance`, ou emplacement personnel pris en charge par la version installée | Catalogue `/skills` et invocation `/reprise-maintenance` |
 | Claude Desktop / web | ZIP contenant `reprise-maintenance/` à la racine ; importer et activer dans Customize > Skills si cette capacité est disponible pour le compte | Skill activée puis comportement observé ; accès local/outils à vérifier séparément |
 
-Le script historique `harness/install.py` copie récursivement
+Le script historique `harness/profile/install.py` copie récursivement
 les skills **et** AGENTS/profil/outils. Il refuse un profil déjà personnalisé.
 Ne pas le lancer pour ajouter une seule skill à un poste actif. L'intégration
 gérée actuelle distribue `reprise-delegation`, pas automatiquement cette nouvelle
@@ -53,7 +53,7 @@ services chargés, travaux actifs, routes historiques à conserver, vérificatio
 effectuées, limites et prochaine action. Garder chemins personnels et identifiants
 de sessions dans un canal privé autorisé, pas dans l'issue GitHub.
 
-Le contrat du checkout `reprise/HANDOFF-CONTRACT.md` définit les labels
+Le contrat du checkout `docs/contracts/HANDOFF-CONTRACT.md` définit les labels
 `agent:*` et `work:active|available|blocked` et le lien `gh issue develop`.
 Publier les commits autorisés et vérifier leur SHA distant avant de rendre le
 lot disponible ; ne pas voler une réservation active ni traiter un label comme

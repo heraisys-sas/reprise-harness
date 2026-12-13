@@ -1,0 +1,64 @@
+{
+ "type": "object",
+ "additionalProperties": false,
+ "required": [
+  "facts"
+ ],
+ "properties": {
+  "facts": {
+   "type": "array",
+   "maxItems": 100,
+   "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "kind",
+     "statement",
+     "negated",
+     "source"
+    ],
+    "properties": {
+     "kind": {
+      "type": "string",
+      "enum": [
+       "interdit",
+       "decision",
+       "consigne",
+       "correction",
+       "question_ouverte",
+       "incertain",
+       "fait"
+      ]
+     },
+     "statement": {
+      "type": "string",
+      "description": "Une phrase courte, dans la langue d'origine, termes techniques exacts."
+     },
+     "negated": {
+      "type": "boolean",
+      "description": "true si la phrase énonce une interdiction ou une négation."
+     },
+     "source": {
+      "type": "string",
+      "enum": [
+       "operateur",
+       "assistant",
+       "recu"
+      ]
+     }
+    },
+    "title": "Fact",
+    "x-order": [
+     "kind",
+     "statement",
+     "negated",
+     "source"
+    ]
+   }
+  }
+ },
+ "title": "FactBatch",
+ "x-order": [
+  "facts"
+ ]
+}

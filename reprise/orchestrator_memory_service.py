@@ -14,6 +14,7 @@ from pathlib import Path
 import sqlite3
 import uuid
 
+import identifiers
 import orchestrator_memory
 import registry_marker
 
@@ -41,14 +42,7 @@ FIELDS = {
 
 
 def _uuid(value):
-    if not isinstance(value, str):
-        raise ValueError('invalid UUID')
-    try:
-        if str(uuid.UUID(value)) != value:
-            raise ValueError('invalid UUID')
-    except (ValueError, AttributeError):
-        raise ValueError('invalid UUID') from None
-    return value
+    return identifiers.canonical_uuid(value, 'invalid UUID')
 
 
 def _size(value):
@@ -403,7 +397,7 @@ class MemoryService:
                 result = {'status': 'finished', 'item': item}
                 if _size(result) > MAX_OUTPUT_BYTES:
                     return {'status': 'item_too_large', 'fact_id': item['id'],
-                            'revision': item['revision'], 'retrieval': 'reprise_memory_get_chunk'}
+                            'revision': item['revision'], 'retrieval': 'get_fact_chunk'}
             elif op == 'create_fact':
                 result = {'status': 'finished', 'result': mem.create_fact(project, request['operation_id'], request['text'], request['source'])}
             elif op == 'update_fact':

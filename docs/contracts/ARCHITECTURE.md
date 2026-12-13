@@ -1,0 +1,80 @@
+# Architecture de Reprise — état actuel
+
+Référence de l'architecture **livrée**, établie depuis le code de `dev` (`017a7f8`, 28/11/2026) pour #289, recalée sur `fbf0460` (29/11 : #292, #299). La cible multi-harness et ses réserves restent dans [HARNESS-SUPERVISION-ARCHITECTURE](HARNESS-SUPERVISION-ARCHITECTURE.md) ; ce document décrit ce qui existe, ses frontières et ses écarts connus. Il remplace l'ancienne critique d'architecture Astra (retirée de l'arbre le 04/11 ; recommandation A+B conservée ci-dessous).
+
+## En une phrase
+
+Reprise est une application macOS qui **observe** les sessions d'agents (Codex, Harness, Claude, ChatGPT, Meta AI…), **reprend** les travaux interrompus par quota et sert de **service de délégation durable** entre harness, sans inférence propre en arrière-plan ni repli payant à l'usage implicite (les plans à coût fixe, `included`, peuvent être utilisés automatiquement).
+
+## Composants
+
+| Composant | Rôle | Code principal | Point d'accès |
+|---|---|---|---|
+| Application | Tableau de bord, réglages, connexions, Pilotage, projets | `reprise/swift/` (`Native.swift`, `Dashboard.swift`, `Integrations.swift`, `PilotageChat.swift`, `ProjectsUI.swift`, `ProjectsEditors.swift`) | `Reprise.app` |
+| CLI | Opérations explicites (intégrations, état, mises à jour, Quick Apply) | `reprise/reprise` | `reprise <commande>` |
+| Scheduler | Relance des interruptions quota Codex confirmées, une fois par événement | `scheduler.py`, `scheduler_service.py` | LaunchAgent `local.agent-reprise` (`reprise tick`) |
+| Pont MCP de délégation | Outils `reprise_*` pour les harness clients | `expert_mcp.py`, `expert_router.py`, `delegation_*.py` | stdio, entrée gérée `reprise-harness` |
+| Connecteur Claude Desktop | Réception (`get_task`/`await_task`/`submit_result`) + délégation sortante | `claude_mcp.py`, `desktop_task_store.py` | stdio, entrée gérée de `~/Library/Application Support/Claude/claude_desktop_config.json` |
+| `claude-desktopd` | Daemon Quick Apply : déclenche un tour Claude Desktop | `claude_desktop_quick.py`, `desktop_mode.py` | socket `~/.reprise/run/quick-entry.sock` (dossier 0700, #323) |
+| `codexd` | Daemon Codex (`app-server daemon`) — **externe**, jamais redémarré par Reprise | `codex_rpc.py`, `codex_expert.py` (clients) | socket `~/.codex/app-server-control/app-server-control.sock` |
+| Pont ChatGPT | Admission durable + holder CDP qui dispatch et capture la réponse | `chatgpt_quick.py`, `chatgpt_desktop_pipe.py` | état `chatgpt-state`, socket du holder `~/.reprise/run/chatgpt-cdp.sock` (#323) |
+| `metaaid` | Pont fichiers Meta AI (inbox/outbox JSON) et injection UI | `metaaid.py`, `metaai_taskstore.py`, `metaai_ui_dispatch.py`, `metaai_mcp_server.py` | LaunchAgent `app.reprise.metaaid`, `connections/metaai.json`, socket ReMetaAI `~/.reprise/run/metaai-reprise-trigger.sock` (#323) |
+| Experts locaux et distants | Foundation Models (local), Claude Code (CLI), IronClaw (SSH, payant, jamais automatique) | `apple_expert.py`, `claude_expert.py`, `ironclaw*.py` | appel explicite |
+| Mémoire projet | Mémoire locale chiffrée, opt-in, sans inférence, propre à Reprise (#324 : plus de partage inter-harness) | `orchestrator_memory*.py`, `memory_admin.py`, `coordinator_recall.py` | CLI `memory-inspect`, `memory-recall` (« Déjà traité ? » de Pilotage, #520) |
+| Service gh et travail sur issue | Accès GitHub audité par acteur (`OP_PATHS`, #306) ; `reprise_issue_take`/`save`/`finish` (#299) | `reprise_gh*.py`, `reprise_issue_*.py`, `perimetre_guard.py` | stdio `reprise_gh_mcp.py` ; CLI `reprise gh`, `reprise work gc` |
+| Registre projets | UUID de projet ↔ workspaces de harness | `project_registry.py` | CLI `reprise project-list` / `project-create` / `project-associate` |
+| Mises à jour gérées | Bundle relocalisable, releases d'intégration, plan/apply/verify | `managed_update.py`, `package_helpers.py`, `harness_integration.py`, `claude_integration.py`, `codex_config_update.py` | `~/Library/Application Support/Reprise/integration-releases/<sha256>` |
+
+## Délégation : le chemin d'un appel
+
+```text
+Harness client (Codex, DSH, Claude Code, Claude Desktop)
+  → outil MCP reprise_delegate(request_key, question, kind[, backend, model, budgets])
+  → expert_mcp.Bridge : validation, budgets admis (#279), portes manifeste,
+    admission durable (delegation_store) AVANT tout envoi
+  → backend : codex (codexd) | claude-code (CLI) | claude-desktop (Quick Apply + MCP)
+              | chatgpt (holder CDP) | metaai (inbox fichiers) | foundation-models | ironclaw
+  → reçu durable ; résultat lu par wait_result / reprise_requests / reprise_reconcile
+```
+
+Invariants (détail : [DELEGATION-PERSISTENCE](DELEGATION-PERSISTENCE.md)) :
+- **Admission ≠ envoi ≠ résultat.** Aucune transaction ne couvre un appel externe ; un envoi incertain devient `indeterminate` et se réconcilie, il n'est jamais rejoué automatiquement.
+- **`request_key` persistée par l'appelant** : la même clé rend le même reçu après redémarrage ; la lignée passe par `parent_request_key`.
+- **Aucun repli payant à l'usage implicite.** Le routeur (`expert_router`) ne substitue qu'entre routes `free`/`included`, jamais vers une route `paid` ou `unknown`, jamais après un refus de manifeste. #288 exigeait un prix externe corroboré pour la cible explicite ; depuis #310 (30/11), une route `free`/`included` **de capacité comparable** est servie sans prix (un candidat au prix corroboré reste préféré), jamais un backend léger ou local (`light` au registre : `foundation-models`, raison `light_without_price`) ; la `default_chain` de l'opérateur est inchangée. Reçu : `requested_route`, `served_route`, `substitution_reason: refusal:<cause>`, `served_billing`, `price_basis: none|corroborated`. Sans candidat, le refus d'origine porte `eligible_backends`, rien n'est lancé.
+- **Claude Desktop (recommandation Astra A+B, 20/10)** : Quick Apply déclenche, MCP `get_task`/`await_task` remet la demande, SQLite conserve ; seul `submit_result` validé vaut retour.
+- **Backends asynchrones** (metaai, chatgpt) : l'admission rend la main ; la réponse se collecte par `wait_result` sur la même clé.
+
+## Déclarations de backends
+
+| Source | Ce qu'elle déclare |
+|---|---|
+| `reprise/experts-manifest.json` (obligatoire depuis #276) | backends activés, capacité, reprise de session, `default_chain`, `automatic_fallback` |
+| `backend_registry.py` (source unique depuis #292) | facturation déclarée, modes, handler, session, écriture, consentement, snapshot mémoire |
+| `expert_mcp.py` | `EXPERTS_HANDLED_BACKENDS` et `WORKSPACE_WRITE_BACKENDS` dérivés du registre ; budgets admis (`BACKEND_BUDGETS`, #279) |
+
+Registre unifié par #292 (`31b6d58`) : metaai `free`, claude-desktop `included`, ironclaw `paid` (jamais automatique) ; cohérence vérifiée par `test_backend_registry_consistency.py`.
+
+## État durable
+
+Tout l'état vit sous `~/Library/Application Support/Reprise/` (jamais dans le dépôt) : `state/` (SQLite privés : reçus de délégation, tours actifs, journal de routage, quotas, tâches Desktop), `integration-releases/` (bundles immuables adressés par empreinte), `connections/` (configurations explicites, p. ex. `metaai.json` avec `bridge_root`), états propres à ChatGPT et Meta AI. Les registres chiffrés passent par `vault.py` (Trousseau `local.reprise.vault.v1`). Aucune donnée d'état n'est copiée dans un bundle (`package_helpers`).
+
+## Frontières
+
+- **Lecture et action séparées** : les observateurs (`detect.py`, `claude_session_observer.py`, `codex_thread_observer.py`, `quota_knowledge.py`) ne déclenchent jamais de commande.
+- **Pas d'inférence de fond** : Reprise n'appelle un modèle que sur demande explicite (délégation, pilote Apple opt-in).
+- **Daemons d'autrui** : `codexd` et Claude Desktop ne sont jamais tués ni redémarrés ; l'état d'un service se vérifie par `connect()` sur son socket.
+- **Intégrations** : `inspect → plan → apply → verify → remove`, sauvegardes privées, aucune activation implicite du client ([INSTALLATION-CONTRACT](INSTALLATION-CONTRACT.md)).
+- **Écriture déléguée** : `mode=implementation` (Codex) écrit dans le projet du pont, réseau coupé (#252) ; `expertise` reste en lecture seule.
+
+## Modules livrés mais non branchés
+
+`evidence_citations.py` (#268) et `competence_{types,stats,rank}.py` (O1) existent avec leurs tests mais ne sont ni appelés, ni empaquetés, ni exposés (revue #290). `reprise_gh.py` (#270) et `perimetre_guard.py` sont désormais empaquetés et branchés (service gh, #299).
+
+## Écarts connus
+
+| Écart | Suivi |
+|---|---|
+| Substitution automatique : prix externe plus exigé pour une route `free`/`included` comparable (#310) ; metaai reste asynchrone, jamais substitué | #288, #310 |
+| Capture ChatGPT incomplète (écho du prompt) | #288 (#280 fermé) |
+| Identifiants hérités `local.agent-reprise` | ROADMAP, #289 (lot séparé) |
+| Matrice multi-harness et service unifié de réception | [HARNESS-SUPERVISION-ARCHITECTURE](HARNESS-SUPERVISION-ARCHITECTURE.md) |

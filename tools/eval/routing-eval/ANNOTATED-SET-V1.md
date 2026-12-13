@@ -70,7 +70,7 @@ Sinon : **B inutilisé**, bras A priorisé (§7.2 : A est le candidat par défau
 1. **D4** : les cas de reprise réelle datée seront-ils assez nombreux à l'issue de la phase 0 ? (l'inventaire montre 1 seule `delegation_requests` aujourd'hui — probablement non au démarrage).
 2. **Bras A** : guided generation (FoundationModels) expose-t-elle des scores de confiance exploitables, ou faut-il échantillonnage multiple ?
 
-> **Résolu (28/10/2026)** : oui — les tests de fumée (`tools/foundation-models-smoke/RESULTS.md`) montrent que `@Generable` expose `confidence` nativement. L'ECE du bras A est mesurable sans échantillonnage multiple.
+> **Résolu (28/10/2026)** : oui — les tests de fumée ([`tools/probes/foundation-models-smoke/RESULTS.md`](../../probes/foundation-models-smoke/RESULTS.md)) montrent que `@Generable` expose `confidence` nativement. L'ECE du bras A est mesurable sans échantillonnage multiple.
 
 ## 7. Journalisation des décisions (contrat de routage, voir `docs/contracts/HARNESS-ROLES-CONTRACT.md`)
 

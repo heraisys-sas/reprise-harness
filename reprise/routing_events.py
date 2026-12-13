@@ -10,6 +10,7 @@ même fonction de pseudonymisation des deux côtés.
 La substitution de route reste gelée : admissible() définit la règle pour un
 usage futur, aucun remplacement automatique n'est activé ni appelé ici.
 """
+import backend_registry
 import hashlib
 import hmac
 import json
@@ -25,9 +26,16 @@ DEFAULT_RETENTION_DAYS = 180
 # paid (clé API / crédits — jamais admissible en remplacement automatique),
 # unknown (défaut fail-closed).
 BILLING_CLASSES = ('free', 'included', 'paid', 'unknown')
-# Valeurs codées pour les routes locales certaines ; tout le reste = unknown
-# jusqu'à déclaration opérateur (édition directe ou lot dédié — limite notée).
-LOCAL_BILLING = {'foundation-models': 'free', 'ironclaw': 'free'}
+# Valeurs codées pour les routes certaines déclarées par l'opérateur
+# (édition directe ou lot dédié) ; tout le reste = unknown.
+# Pré-lot A0 : dérivé du registre unique des backends (backend_registry) —
+# une seule source de vérité. #292 : toutes les facturations déclarées
+# (free, included, paid), plus seulement free. « codex » n'y figure pas : facturation unknown tant que
+# populate_from_quota n'a pas observé d'inclusion (jamais free par défaut).
+# 25/11/2026 (Olivier) : chatgpt reste ouvert et gratuit même quand la jauge
+# codex est épuisée (limites propres au free tier à affiner plus tard) ;
+# asi1/asi1-mini (route CUDOS) toujours gratuites.
+LOCAL_BILLING = dict(backend_registry.LOCAL_BILLING)
 
 SCHEMA_V2 = ('CREATE TABLE IF NOT EXISTS routing_events ('
              'id INTEGER PRIMARY KEY, ts REAL NOT NULL, '
@@ -167,17 +175,32 @@ def declare(db, channel, billing_class, account_key=None, pool_key=None, identit
                    (channel, account_key, pool_key, billing_class, identity_status, time.time()))
 
 
-def admissible(db, channel, automatic):
-    """Règle d'admissibilité (contrat « aucun repli payant implicite »).
+def billing_class(db, channel, route=None):
+    """Classe de facturation d'un canal, ou de sa route pour un backend à
+    routes (dsh, autoclaw — #310, 30/11) : route nommée -> classe déclarée de
+    cette route (backend_registry.ROUTE_BILLING) ; sans route -> classe de la
+    route automatique (AUTO_ROUTES), « unknown » si aucune. Ces backends ne
+    lisent JAMAIS route_admissibility (aucune ligne seedée). Autres canaux :
+    classe mesurée dans route_admissibility, absente = unknown."""
+    if backend_registry.routed(channel):
+        if route is None:
+            route = backend_registry.AUTO_ROUTES.get(channel)
+        return backend_registry.route_billing_of(channel, route)
+    row = db.execute('SELECT billing_class FROM route_admissibility WHERE channel=?', (channel,)).fetchone()
+    return row[0] if row else 'unknown'
 
-    automatic=True (remplacement futur, aujourd'hui gelé) : seules les classes
+
+def admissible(db, channel, automatic, route=None):
+    """Règle d'admissibilité (contrat « aucun repli payant à l'usage implicite »).
+
+    automatic=True (élection ou repli automatique) : seules les classes
     free/included passent ; paid jamais ; unknown fail-closed.
     automatic=False (route demandée explicitement par l'appel) : unknown est
     toléré — le consentement opérateur est porté par l'appel lui-même ; paid
-    reste explicitement autorisé (l'appelant l'a nommée).
+    reste explicitement autorisé (l'appelant l'a nommée, #310).
+    route : route nommée d'un backend à routes (voir billing_class).
     """
-    row = db.execute('SELECT billing_class FROM route_admissibility WHERE channel=?', (channel,)).fetchone()
-    billing = row[0] if row else 'unknown'
+    billing = billing_class(db, channel, route)
     if automatic:
         return billing in ('free', 'included'), billing
     return True, billing
@@ -194,28 +217,38 @@ def record_refusal(db, channel, reason):
                    (channel, reason.strip(), time.time()))
 
 
-def vetos(db, channel, ttl_s=None):
+def vetos(db, channel, ttl_s=None, now=None):
     """Raisons de veto d'un canal (lot ①) ; liste vide = pas de veto. Jamais
     un passe-droit : un veto ne fait que renforcer le fail-closed.
     - 'paid' / 'unknown' : cohérent avec admissible(automatic=True) ;
     - 'quota-perime' : included sans observation depuis ttl_s (défaut
       DEFAULT_VETO_TTL_S) ; la donnée périmée vaut unknown, jamais extrapolée ;
     - 'refus-recent' : refus enregistré il y a moins de REFUSAL_COOLDOWN_S."""
+    now = time.time() if now is None else now
     reasons = []
-    row = db.execute('SELECT billing_class, updated_at FROM route_admissibility WHERE channel=?',
-                     (channel,)).fetchone()
-    billing = row[0] if row else 'unknown'
+    if backend_registry.routed(channel):
+        # Backend à routes (#310) : classe de la route automatique, déclarée
+        # statiquement par l'opérateur. Une déclaration n'est pas une
+        # observation de quota : pas de veto quota-perime (il exclurait la
+        # route 24 h après tout seed) ; les limites observées passent par
+        # route_refusals (refus-recent ci-dessous).
+        row = None
+        billing = billing_class(db, channel)
+    else:
+        row = db.execute('SELECT billing_class, updated_at FROM route_admissibility WHERE channel=?',
+                         (channel,)).fetchone()
+        billing = row[0] if row else 'unknown'
     if billing in ('paid', 'unknown'):
         reasons.append(billing)
-    if billing == 'included':
+    if billing == 'included' and row is not None:
         if ttl_s is None:
             ttl_s = DEFAULT_VETO_TTL_S
         updated_at = row[1]
-        if updated_at is None or (time.time() - updated_at) > ttl_s:
+        if updated_at is None or (now - updated_at) > ttl_s:
             reasons.append('quota-perime')
     recent = db.execute(
         'SELECT 1 FROM route_refusals WHERE channel=? AND ts > ? LIMIT 1',
-        (channel, time.time() - REFUSAL_COOLDOWN_S)).fetchone()
+        (channel, now - REFUSAL_COOLDOWN_S)).fetchone()
     if recent:
         reasons.append('refus-recent')
     return reasons
@@ -242,11 +275,62 @@ def populate_from_quota(db, quota_status):
 
 
 def seed_local(db):
-    """Valeurs codées des routes locales certaines (appelé par le pont à l'init)."""
+    """Facturations déclarées par le registre (appelé par le pont à l'init).
+
+    N'insère que les lignes absentes (une observation ou déclaration existante
+    n'est jamais écrasée), puis applique les migrations versionnées du
+    registre pour que les bases existantes reçoivent les corrections (#292)."""
     for channel, billing in LOCAL_BILLING.items():
         row = db.execute('SELECT 1 FROM route_admissibility WHERE channel=?', (channel,)).fetchone()
         if not row:
             declare(db, channel, billing, identity_status='known')
+    migrate_declared_billing(db)
+
+
+def _billing_migration_key(version):
+    return f'registry_billing_migration_v{int(version)}'
+
+
+def migrate_declared_billing(db):
+    """Migrations de facturation du registre (backend_registry.BILLING_MIGRATIONS).
+
+    Versionnée (marqueur routing_meta par version, user_version intact car
+    partagé avec external_rankings), idempotente (une version marquée n'est
+    jamais rejouée) et non destructive : seule une ligne portant exactement
+    l'ancienne valeur seedée change ; une ligne absente reçoit la nouvelle
+    valeur ; toute autre valeur (déclaration opérateur, observation) est
+    conservée. Mise à jour et marqueur sont commités ensemble. Retourne les
+    compteurs des versions appliquées par cet appel."""
+    applied = {}
+    versions = sorted({item[0] for item in backend_registry.BILLING_MIGRATIONS})
+    for version in versions:
+        key = _billing_migration_key(version)
+        if _meta_value(db, key) is not None:
+            continue
+        counts = {'updated': 0, 'inserted': 0, 'kept': 0}
+        with db:
+            for item_version, channel, old, new in backend_registry.BILLING_MIGRATIONS:
+                if item_version != version:
+                    continue
+                if old not in BILLING_CLASSES or new not in BILLING_CLASSES:
+                    raise ValueError('Invalid registry billing migration')
+                row = db.execute('SELECT billing_class FROM route_admissibility WHERE channel=?',
+                                 (channel,)).fetchone()
+                if row is None:
+                    db.execute('INSERT INTO route_admissibility VALUES (?,?,?,?,?,?)',
+                               (channel, None, None, new, 'known', time.time()))
+                    counts['inserted'] += 1
+                elif row[0] == old:
+                    db.execute('UPDATE route_admissibility SET billing_class=?, updated_at=? '
+                               'WHERE channel=? AND billing_class=?',
+                               (new, time.time(), channel, old))
+                    counts['updated'] += 1
+                else:
+                    counts['kept'] += 1
+            db.execute('INSERT OR IGNORE INTO routing_meta(key,value) VALUES (?,?)',
+                       (key, json.dumps(counts, sort_keys=True, separators=(',', ':'))))
+        applied[version] = counts
+    return applied
 
 
 def retention_days(db):

@@ -1,4 +1,5 @@
 """Read-only Codex discovery and explicit transport configuration."""
+from app_paths import VERSION
 import json
 from pathlib import Path
 import engines
@@ -18,9 +19,7 @@ def status(db, state):
         except engines.Unavailable as error:
             detected, reason = False, error.reason
         candidates.append({'path': path, 'label': label, 'detected': detected, 'reason': reason})
-    from shared_mode import state as shared_state
-    return {'configured_socket': configured, 'mode': 'server' if configured else 'auto', 'candidates': candidates,
-            'shared': shared_state(db)}
+    return {'configured_socket': configured, 'mode': 'server' if configured else 'auto', 'candidates': candidates}
 
 
 def probe(program, path, session=None):
@@ -39,7 +38,7 @@ def probe(program, path, session=None):
         return {'connected': False, 'model_called': False, 'socket_state': 'unreachable',
                 'reason': 'Serveur Codex injoignable ; aucun tour déclenché.'}
     try:
-        client.call('initialize', {'clientInfo': {'name': 'reprise-connection', 'version': '0.1.0'}})
+        client.call('initialize', {'clientInfo': {'name': 'reprise-connection', 'version': VERSION}})
         client.send({'method': 'initialized'})
         result = {'connected': True, 'model_called': False, 'socket_state': 'responsive',
                   'reason': 'Connexion confirmée. La propriété des sessions Desktop reste à vérifier.'}

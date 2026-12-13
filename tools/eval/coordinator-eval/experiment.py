@@ -9,7 +9,7 @@ import sys
 import time
 
 ROOT = Path(__file__).resolve().parent
-REPO = ROOT.parents[1]
+REPO = ROOT.parents[2]
 spec = importlib.util.spec_from_file_location('local_eval_runner', ROOT.parent/'local-routing-eval/evaluate.py')
 local = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(local)
@@ -133,19 +133,14 @@ def delegate(cases, catalog, advisory):
         if len(question(cases, catalog, supplied)) > 11700:
             raise ValueError('Batch exceeds bridge prompt bound; no calls submitted')
     sys.path.insert(0, str(REPO/'reprise'))
-    from codex_expert_mcp import Bridge
+    from expert_mcp import Bridge
     bridge = Bridge(REPO, {}, REPO/'reprise/state')
     try:
-        # Use existing scope/day counter, never a new ledger to evade its call cap.
-        day = int(time.time()//86400)
-        used = bridge.db.execute('SELECT count FROM expert_calls WHERE scope=? AND day=?', (bridge.scope, day)).fetchone()
-        if (used[0] if used else 0)+2 > bridge.limit:
-            return {'status': 'budget_blocked', 'reason': 'Two existing daily call slots required; no calls submitted.',
-                    'manifest': provenance(cases, catalog) | {'coordinator_contract_sha256': sha(CONTRACT)}}
+        # Plus de plafond quotidien local (#276, #298) : les refus fournisseur remontent tels quels.
         results = {}
         for arm, supplied in (('without', None), ('with', hints)):
             prompt = question(cases, catalog, supplied)
-            if len(prompt)+len(__import__('codex_expert_mcp').MODES['batch'])+2 > 12000:
+            if len(prompt)+len(__import__('expert_mcp').MODES['batch'])+2 > 12000:
                 raise ValueError('Batch exceeds bridge prompt bound')
             start = time.monotonic()
             result = bridge.call('reprise_delegate', {'kind': 'batch', 'level': 'standard', 'question': prompt})
@@ -189,7 +184,7 @@ def main():
     else:
         result = {'status': 'plan', 'cases': len(cases), 'catalog_sha256': sha(catalog), 'dataset_sha256': sha(cases),
                   'contract_sha256': sha(CONTRACT), 'model_calls': 0,
-                  'note': 'Explicit --advice for on-device inference; --delegate uses two existing Reprise/ChatGPT calls and enforces its daily cap.'}
+                  'note': 'Explicit --advice for on-device inference; --delegate uses two existing Reprise/ChatGPT calls.'}
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 

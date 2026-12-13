@@ -12,13 +12,13 @@ Le profil doit déjà posséder `profiles/PROFIL/cordis.patch.yml` ; Reprise n�
 
 Les commandes `reprise harness-integration-inspect`, `harness-integration-plan`, `harness-integration-apply` et `harness-integration-verify` réutilisent le même adaptateur que l’interface. Les trois premières préparent une configuration ; `harness-integration-verify` sonde seulement le pont lui-même avec `initialize` et `tools/list`. Aucune commande ne démarre Harness ni un daemon. `harness-integration-apply` reçoit le plan JSON sur stdin ; le plan ne réserve pas les destinations et est revalidé.
 
-Depuis #160, les anciens noms nus `integration-inspect`, `integration-plan`, `integration-reconcile-plan`, `integration-apply` et `integration-verify` restent acceptés comme alias dépréciés (avertissement sur stderr, comportement identique) ; `harness-integration-reconcile-plan` n’a jamais eu de nom nu et n’a donc pas d’alias.
+Depuis #160, les anciens noms nus `integration-inspect`, `integration-plan`, `integration-reconcile-plan`, `integration-apply` et `integration-verify` restent acceptés comme alias dépréciés (avertissement sur stderr, comportement identique) ; `harness-integration-release-diagnose` n’a pas d’alias.
 
 ## Éléments gérés et portées
 
 - Un bloc délimité dans le patch du profil insère les plugins `@deepseek-ai/dsh-mcp-client` et `@deepseek-ai/dsh-skill-filesystem`.
 - Le provider de skills est propre au profil : `includeDefaultRoots:false`, `customSkillDirs:[PROFIL/.reprise/skills]`, nom de provider distinct. Le provider déjà configuré et les skills globales ne sont pas modifiés.
-- Le skill et ses quatre documents de référence vivent sous `PROFIL/.reprise/skills/reprise-delegation`. Leur contenu est versionné et suivi par empreinte.
+- Le skill et ses documents de référence (liste `DOCS` de `reprise/harness_integration.py`) vivent sous `PROFIL/.reprise/skills/reprise-delegation`. Leur contenu est versionné et suivi par empreinte.
 - Une copie versionnée des helpers, du runtime et des binaires natifs est publiée sous `Application Support/Reprise/integration-releases/EMPREINTE` (ou au voisinage de l’état explicitement sélectionné). Les chemins MCP pointent vers cette copie, sans référence au code du clone ni au bundle mobile. Le chemin du projet reste intentionnellement explicite.
 - Le pont reçoit le chemin d’état Reprise **déjà préparé**. Il conserve ainsi le registre existant, ses identités, résultats non réclamés et barrières incertaines. Aucun état par profil neuf n’est substitué au registre courant. Les scopes par projet restent ceux du pont existant.
 
@@ -26,7 +26,7 @@ Le mode développement reste disponible. Ce nouvel adaptateur exige néanmoins u
 
 ## Capacités et consignes
 
-**Dans le code actuel** (`reprise/harness_integration.py`, constantes `OBSERVE` et `DELEGATE`), l'installation sans délégation expose `reprise_backends`, `reprise_requests`, `reprise_quotas`, `approval_list` et `wait_result`. L'option explicite `--delegate` y ajoute `reprise_delegate`, `reprise_followup` et `reprise_reconcile`. `approval_respond` n'est pas exposé automatiquement. L'allowlist est vérifiée dans `tools/list` **et** avant `tools/call`, pas seulement dans l'affichage. Les alias anciens et les outils d'historique/santé ne sont pas exposés par ce parcours. Une installation plus ancienne peut présenter une allowlist différente : **vérifier les outils du profil DSH effectivement chargé**. Les interfaces des anciens ponts sans allowlist restent compatibles.
+**Dans le code actuel** (`reprise/harness_integration.py`, constantes `OBSERVE` et `DELEGATE`), l'installation expose `reprise_backends`, `reprise_requests`, `reprise_quotas`, `approval_list` et `wait_result`, ainsi que `reprise_delegate`, `reprise_followup` et `reprise_reconcile` (toujours exposés depuis #252 ; l'option `--delegate` n'existe plus). `approval_respond` n'est pas exposé automatiquement. L'allowlist est vérifiée dans `tools/list` **et** avant `tools/call`, pas seulement dans l'affichage. Les alias anciens et les outils d'historique/santé ne sont pas exposés par ce parcours. Une installation plus ancienne peut présenter une allowlist différente : **vérifier les outils du profil DSH effectivement chargé**. Les interfaces des anciens ponts sans allowlist restent compatibles.
 
 Les consignes enseignent découverte effective, projet vérifié, tâche bornée, contexte minimal, récupération d’un reçu avant renvoi, permissions et budgets explicites. Tous les modèles, économiques compris, doivent demander un fait bloquant avant répétition sans progrès ; l’escalade de raisonnement est une action distincte. Deux échecs sur un volet demandent changement d’approche ou d’auteur. Pas de cascade ni de cache partagé promis. Le protocole automatique de clarification durable reste **non implémenté** ; seuls les follow-ups effectivement disponibles et un repli manuel sont décrits. Aucun plafond quotidien ni changement de réserve/routage n’est introduit.
 
@@ -131,87 +131,213 @@ le fichier du plugin et les blocs marqués, puis rapporte
 `asi1_effort.configured` avec `client_loaded: unknown`. Aucun appel d’inférence
 n’est effectué.
 
-## Mémoire de projet partagée, sélection explicite
+## Connecteur mémoire partagé — retiré (#324)
 
-Le parcours géré accepte `--memory-access off|read|write`, `--memory-project-id UUID`
-et, facultativement, `--memory-scope-id UUID` dans `harness-integration-plan`. Sans scope ID,
-le mode projet historique reste inchangé. Avec un scope ID, le plan lie le MCP à un
-scope v2 préexistant (user, project ou work) au démarrage. Il ajoute une entrée distincte
-`reprise-memory` / `serverName: reprise_memory`, sans élargir les outils du pont
-expert. `read` expose recherche/lecture ; `write` ajoute capture explicite,
-correction, suppression du fait courant et checkpoint. Aucun transcript n’est
-capturé automatiquement. Une installation ancienne sans sélection mémoire reste
-`off`. Une option mémoire omise conserve la sélection installée ; changer d’UUID
-depuis un grant `write` exige de sélectionner explicitement `write` à nouveau.
+Depuis la décision #324 du 30/11/2026, la mémoire de Reprise sert Reprise lui-même et n'est plus partagée entre harness. `harness-integration-plan` n'accepte plus `--memory-access`, `--memory-project-id` ni `--memory-scope-id`. Le bloc géré ne contient plus d'entrée `reprise-memory` (`serverName: reprise_memory`), et le skill installé ne mentionne plus d'outils `reprise_memory_*`.
 
-Le projet doit déjà exister dans le registre canonique, et son workspace
-`harness` doit correspondre au `--project` choisi. Le plan consulte le registre
-en lecture seule dans un processus séparé : aucune création, migration ou
-association implicite. Un registre WAL, un journal actif, un lien ou une
-association incohérente est refusé, sans sidecar SQLite créé par la sonde.
-Le scope est aussi vérifié par observation administrative en lecture seule : le
-stockage doit déjà être v2 et le scope doit exister. Les scopes projet/travail
-doivent porter ce même UUID projet ; un scope user est une sélection explicite
-attachée au projet hôte, pas une identité authentifiée. Un changement de scope
-avec un grant `write` conservé exige `--memory-access write` explicite. Le plan
-ne crée ni ne migre de scope.
+Une installation antérieure qui contient encore ce connecteur est traitée comme une dérive :
+- `harness-integration-inspect` renvoie `memory_connector_legacy` (accès antérieur, action `remove`) ;
+- `harness-integration-verify` refuse l'installation avec le message « refaire le plan puis l'apply » ;
+- le plan suivant porte `retired_memory_connector` et régénère le bloc sans l'entrée. L'apply retire aussi la clé `memory` du manifeste.
 
-Exemple de première activation en lecture, après création/association explicite
-du projet par le parcours de registre existant :
-
-```sh
-reprise harness-integration-plan --home DSH_HOME --profile desktop --project WORKSPACE \
-  --action install --memory-access read --memory-project-id REGISTERED_UUID
-```
-
-Pour sélectionner un scope user ou work déjà enregistré, ajouter
-`--memory-scope-id SCOPE_UUID`. Pour un scope projet v2, le même flag sélectionne
-explicitement ses métadonnées de provenance ; sans lui, la compatibilité projet
-v1 est préservée. Choisir l’UUID depuis `reprise memory-scope-list --state STATE`
-et contrôler son champ `kind` avant de préparer le plan ; cette commande admin
-liste les métadonnées sans exposer le texte des faits.
-
-Appliquer le JSON obtenu avec `harness-integration-apply` par le parcours existant. Pour
-accorder l’écriture au processus MCP, remplacer explicitement `read` par `write`
-dans un nouveau plan relu. Pour la désactiver, préparer un plan
-`--memory-access read` ou `off`. Le grant est transmis au lancement du processus
-MCP par `--allow-write` ; ce n’est ni une autorisation d’inférence, ni une
-validation humaine de chaque contenu, ni une preuve de rechargement du client.
-Une configuration persistante réapplique ce choix aux processus qu’elle lance ;
-un processus déjà chargé conserve ses anciens arguments jusqu’à son rechargement.
-
-Les options CLI de délégation, rôle, continuation et permissions déjà gérées sont
-conservées lorsqu’elles sont omises, afin qu’un plan mémoire seul ne les réinitialise
-pas. L’API Python garde ses arguments explicites de contrôle ; les valeurs mémoire
-se retrouvent dans `plan.memory` et le manifeste. L’interface pourra utiliser ces
-mêmes champs et `inspect.memory`, sans autre chemin d’écriture de configuration.
-
-`harness-integration-verify` contrôle la commande mémoire et son association, puis lance
-`initialize`/`tools/list` directement depuis la release vérifiée, sans lire ni écrire
-un fait. `memory.evidence=direct_probe_tools_schema` ne prouve ni chargement DSH,
-ni découverte par le client, ni échange réel : ces états restent `unknown`.
-La capture ne doit être invoquée que pour une information explicitement sélectionnée.
-Le retrait préserve le stockage, les checkpoints, les reçus et les sauvegardes.
+Rien n'est retiré hors du couple plan/apply. Une définition `reprise-memory` non gérée, hors bloc, reste refusée sans écrasement. L'adoption (`harness-integration-reconcile-*`) est refusée tant que le connecteur hérité est actif : il faut passer d'abord par un plan d'installation. Le stockage mémoire, les checkpoints, les reçus et les sauvegardes sont conservés et restent lisibles par `reprise memory-inspect` (voir [ORCHESTRATOR-MEMORY-CONTRACT](../../contracts/ORCHESTRATOR-MEMORY-CONTRACT.md)).
 
 La conservation des options ne transfère pas de permissions vers un autre projet :
-un changement de `--project` avec délégation, écriture workspace, continuation,
-rôle coordinator ou bash-sandbox désactivé exige des choix explicites pour le
-nouveau périmètre. Les inverses CLI, mutuellement exclusifs avec leurs positifs,
-permettent la révocation sans retrait complet : `--no-delegate`,
-`--no-codex-workspace-write`, `--no-output-resume`, `--no-asi1-effort` et
-`--enable-bash-sandbox`. Par exemple, révoquer délégation et écriture ensemble
-respecte la contrainte préexistante selon laquelle un grant workspace nécessite
-la délégation. Une modification de configuration ne révoque pas les processus
+un changement de `--project` avec continuation, rôle coordinator ou bash-sandbox
+désactivé exige des choix explicites pour le nouveau périmètre. Les inverses CLI,
+mutuellement exclusifs avec leurs positifs, permettent la révocation sans retrait
+complet : `--no-output-resume`, `--no-asi1-effort` et `--enable-bash-sandbox`.
+
+### Backend claude-code (#266)
+
+Le backend `claude-code` reste absent par défaut. `harness-integration-plan`
+l’active avec `--claude-program PATH --claude-included-quota-confirmed` : les deux
+options sont requises ensemble. Le plan les reporte dans l’entrée du pont, après
+`--chatgpt-state` : le chemin tel que donné (un lien symbolique est conservé), puis
+la confirmation. Le manifeste enregistre `claude_program` et
+`harness-integration-inspect` l’expose. Le plan expose `claude_code` (`program`,
+`resolved`, `included_quota_confirmed`) dans son empreinte. Sans option, un nouveau
+plan conserve l’état du manifeste. `--no-claude-code` révoque le backend ; il est
+exclusif des deux options positives. Comme pour bash-sandbox, un changement de
+`--project` alors que claude-code est actif exige un choix explicite. Des drapeaux
+claude ajoutés à la main dans le bloc, sans entrée de manifeste, ne sont pas adoptés :
+le plan refuse le bloc comme personnalisé.
+
+La confirmation de quota est **déclarative**. Le CLI Claude ne permet pas de vérifier
+que les crédits payants sont désactivés ; l’opérateur en reste responsable. Le
+chemin est validé à chaque plan, y compris quand il vient du manifeste. Il doit être
+absolu et canonique (sans `~`, `..`, `//`, saut de ligne ni préfixe `--`). La cible
+résolue doit être un fichier exécutable. Elle doit appartenir à l’utilisateur courant
+ou à root. Ni la cible, ni son dossier, ni le dossier du chemin donné ne doivent être
+modifiables par tous. Enfin, la cible doit se trouver hors de `integration-releases`
+et hors du dossier du profil. Une mise à jour de Claude qui change la cible d’un lien
+modifie `resolved` : un plan préparé avant la mise à jour est alors refusé par
+`apply`. L’idempotence se juge sur `changes == []`, pas sur un `resolved` identique.
+Côté pont, un chemin devenu invalide ne bloque plus le démarrage. `reprise_backends`
+affiche `claude-code` avec `configured: false` et la raison, et toute délégation
+`claude-code` est refusée explicitement.
+
+Ce qui reste à l’opérateur, hors sandbox : lancer le plan puis l’apply réels sur son
+profil, ensuite `harness-integration-verify`. Il doit aussi relancer le client DSH,
+seul moyen de recharger le pont MCP, puis vérifier dans `reprise_backends` que
+`claude-code` apparaît `configured: true`. Aucune authentification ni inférence
+Claude n’est vérifiée par l’intégration.
+Délégation et écriture dans le projet ne sont plus des choix (#252) : toujours
+actives, elles suivent le projet du pont. Une modification de configuration ne révoque pas les processus
 MCP déjà chargés ; leur rechargement reste une opération distincte.
+
+## Service gh, pont MCP à acteur fixé (#270)
+
+`reprise/reprise_gh_mcp.py` est un serveur MCP stdio (trames bornées, sans écoute
+réseau) devant le service `reprise_gh.py`. L'intégration le lance avec
+`--actor <harness> --token-file <absolu>` ; `--registry`, `--policy` et `--audit`
+remplacent au besoin les chemins par défaut (`gh-actors.sqlite`, `gh-policy.json`,
+`gh-audit.jsonl`). Il expose `reprise_gh_read` (GET/HEAD sur `api.github.com`) et,
+seulement avec `--allow-write` **et** un jeton d'acteur valide, `reprise_gh_comment`
+et `reprise_gh_create_issue`. Aucun outil ne prend d'argument `actor` : une clé
+inconnue est refusée. Il n'existe ni verbe d'écriture générique, ni `init`, ni
+écriture de politique par ce canal.
+
+Jetons d'acteur (`reprise_gh_actors.py`) : l'opérateur les émet depuis un terminal
+avec `reprise gh actors issue --actor X --harness H --out /chemin/absolu [--replace]`
+(fichier `rgh_<token_id>_<secret>` créé en 0600, dossier 0700 hors dépôt ; seule
+l'empreinte SHA-256 est enregistrée), les révoque avec
+`reprise gh actors revoke --actor X [--token-id ID]` et les liste sans secret avec
+`reprise gh actors list`. `--replace` révoque les autres jetons de l'acteur. Le pont
+exige un fichier de jeton détenu par l'utilisateur, en mode 0600 exact, sans lien
+symbolique, de 100 octets au plus ; sinon il refuse de démarrer, avec un message sans
+secret sur stderr. Si le jeton est absent, invalide, révoqué ou appartient à un autre
+acteur, le pont reste en lecture seule ; la cause (`auth`) figure dans
+`initialize.instructions` et dans la ligne d'audit `START`. Les configs DSH ayant
+`failOnStartupError: False`, un refus de démarrage passerait inaperçu, d'où ce choix.
+Le registre est relu à chaque écriture : une révocation prend effet sans redémarrage.
+`--actor operator` est refusé par le pont.
+
+CLI opérateur : `reprise gh …` agit par défaut en acteur réservé `operator` ;
+écrire en `operator` exige un terminal (stdin et stdout), sinon le refus porte le
+motif `operator_requires_tty`. Avec `--token-file`, l'acteur vient du registre et un
+`--actor` contradictoire est refusé. `init` est retiré.
+Hors terminal, une écriture opérateur depuis l'app (déplacement kanban,
+`project-kanban-move --confirm-presence`) est admise avec `auth=presence`. La CLI
+appelle alors elle-même le helper natif `Presence` (LocalAuthentication : Touch ID
+ou mot de passe macOS). La boîte système affiche l'opération et son empreinte, et
+seule une confirmation portant le même sha256 compte. Une annulation, l'absence du
+helper ou une empreinte périmée ne produisent aucune écriture (décision opérateur 11/12, #438).
+
+Politique v2 (`gh-policy.json`, écrite directement par l'opérateur) :
+
+```json
+{"version": 2, "enabled": true, "default": "deny", "deny_actors": [],
+ "rules": [{"id": "default-read", "op": "read", "decision": "allow"},
+           {"id": "default-issue", "op": "issue.*", "decision": "allow"},
+           {"id": "default-pull-review", "op": "pull.review", "decision": "allow"},
+           {"id": "default-pull-create", "op": "pull.create", "decision": "allow"},
+           {"id": "default-pull-merge", "op": "pull.merge", "decision": "review_required",
+            "review": {"min_reviewers": 1, "min_reviewers_unknown_author": 2,
+                       "distinct_from_author": true},
+            "bases": ["dev"]},
+           {"id": "default-ci-sweep", "op": "ci.sweep", "decision": "allow"},
+           {"id": "default-api-raw", "op": "api.raw", "decision": "allow", "actors": ["operator"]}]}
+```
+
+C'est aussi la politique appliquée en l'absence de fichier. Les opérations forment
+une liste fermée : `read`, `issue.comment`, `issue.create`, `pull.create`,
+`pull.review`, `pull.merge`, `ci.sweep`, `api.raw` (motifs `issue.*`, `pull.*`, `ci.*`,
+`api.*`, `*`). Le filtre
+`actors` est facultatif ; `deny_actors` pose un veto nominatif. La priorité est
+deny > review_required > allow ; une opération inconnue ou un `default` absent
+donne `deny`. Une politique invalide ou illisible refuse tout appel. Toute écriture
+d'un acteur autre qu'`operator` exige un jeton valide. `review_required` renvoie
+à la règle de fusion ci-dessous. Une politique v1 (`write_actors`) est
+traduite en mémoire vers la v2 par défaut, sans réécriture du fichier ;
+`write_actors` est ignoré, avec un avertissement unique.
+
+PR, revue croisée et fusion (lot 3). Ces écritures n'existent que sur un pont
+authentifié avec `--allow-write` et passent par la politique v2 :
+- `reprise_gh_create_pull` {repo, head, base, title, body} enregistre l'auteur et
+  son harness ;
+- `reprise_gh_review` {repo, number, verdict, body} lit le head courant, poste un
+  commentaire balisé `<!-- reprise-review: … -->` et enregistre la revue ;
+- `reprise_gh_merge` {repo, number, method}.
+
+Issues prises par Reprise (#299), même pont (jeton valide, `--allow-write`,
+`--workspace`) : `reprise_issue_take` {number}, `reprise_issue_save` {message},
+`reprise_issue_finish` {summary, outcome} (PR vers `dev`, jamais de fusion) ;
+ménage par `reprise work gc` (dry-run par défaut). Détail : [CHANGELOG](../../../CHANGELOG.md).
+
+Le harness vient toujours du registre des jetons. Aucun outil n'accepte d'acteur,
+d'auteur, de harness ni de sha. Les registres `gh_pulls`, `gh_reviews` et
+`gh_merges` vivent dans `gh-reviews.sqlite` (0600, dossier 0700), à côté de
+`gh-actors.sqlite`. Le pont et la CLI appliquent la même règle de chemin :
+`--reviews`, sinon le fichier voisin de `--registry`, sinon le chemin par défaut.
+La clé de dépôt est le `full_name` renvoyé par GitHub (`base.repo`), en minuscules,
+avec repli sur le dépôt saisi en minuscules : GitHub ignore la casse, et `O/r` ne
+contourne donc plus les revues enregistrées sous `o/r`.
+
+Règle de fusion :
+- seules comptent les revues `approve` sur le head exact ;
+- le harness de l'auteur est exclu, sauf avec `distinct_from_author: false` ;
+- les approbations d'un même harness ne comptent qu'une fois ;
+- tout `request_changes` sur ce head bloque ;
+- minimum : `min_reviewers` si l'auteur est connu, `min_reviewers_unknown_author`
+  (2) sinon ;
+- la base de la PR (`base.ref`) doit figurer dans `bases` de la règle retenue
+  (défaut `["dev"]`) ; sinon refus audité `base_not_allowed` (#309) ;
+- avant le PUT, la CI du head revu doit être `success` ; `pending` refuse
+  (« CI en cours ») ; absente, rouge ou illisible refuse ; refus audité
+  `ci_not_green` (#309) ;
+- la fusion envoie `sha=<head revu>` à GitHub, qui refuse si le head a bougé ;
+- le refus indique les revues manquantes, les harness exclus et la marche à suivre
+  (`reprise_gh_review` depuis une autre route, ou `reprise_delegate` en revue).
+
+Contournement, CLI seulement :
+`reprise gh merge --repo R --number N [--method M] --override-review --reason "…"`.
+Il est réservé à `operator`, exige un terminal et un motif de 10 caractères au
+moins. Le commentaire `<!-- reprise-override: … -->` est posté après la fusion
+réussie. S'il échoue, la fusion reste acquise ; l'échec est tracé dans l'audit
+(`override_comment_failed`) et dans `gh_merges.override_note`. L'audit porte
+`reason: operator_override` et `override_reason`, et `gh_merges` le motif.
+Le contournement lève aussi une base hors politique (`main`) et une CI absente,
+rouge ou illisible, jamais une CI en cours ; l'audit du PUT porte `base` et `ci_before`. Sans
+`--override-review`, l'opérateur suit la même règle. `reprise gh api PUT …/pulls/N/merge`
+(api.raw) est refusé (`merge_via_api_raw`) et renvoie vers `reprise gh merge`.
+
+CI après fusion, non bloquante (en plus de la porte avant fusion). Reprise lit les statuts et les check-runs du commit
+de fusion. Un statut ou un check-run `failure`, `error`, `cancelled` ou `timed_out`
+ouvre une issue « CI rouge après fusion de #N (sha) », avec le label `ci:red`
+seulement s'il existe. Il n'y a qu'une issue par SHA :
+- une réservation atomique `failure_reporting` précède le POST ;
+- avant toute création, Reprise cherche le marqueur `reprise-ci-red` du sha dans
+  les issues ouvertes ;
+- une réservation de plus de 10 minutes est reprise par le sweep.
+
+`reprise gh ci-sweep [--repo R]` (op `ci.sweep`) reprend les CI `pending`, les CI
+illisibles (lecture tracée `ci_read_failed`, fusion acquise) et les CI `none`
+pendant les 7 jours qui suivent la fusion.
+
+Redirections : le client refuse toute redirection HTTP, quel que soit l'hôte. Une
+30x devient une erreur auditée (`redirect_refused`). L'en-tête `Authorization` est
+de plus non redirigeable : le jeton ne quitte jamais `api.github.com` (logs
+d'actions, tarballs, assets).
+
+Chaque ligne d'audit porte l'acteur, `channel` (`mcp` ou `cli`), `op`, `decision`,
+`reason`, `rule`, `auth` et `token_id`, jamais le secret, le jeton GitHub ni le
+corps. Corps et titres sont bornés ; la sortie est tronquée avec mention. Limites :
+le jeton d'acteur sert à l'attribution, à la révocation et à la politique par
+acteur, ce n'est pas une frontière de sécurité. Tout agent qui dispose de Bash
+tourne sous le même compte Unix et peut lire jetons, registre et politique. La
+garde par terminal est un frein contre l'usage involontaire. La lecture couvre tout
+ce que voit le jeton GitHub. Branchement dans l’intégration harness gérée : opt-in par
+`harness-integration-plan --gh-access read|write` (défaut `off`).
 
 
 ## Réconciliation explicite d’un bloc divergent, sans sauvegarde
 
 `harness-integration-reconcile-plan` est un parcours distinct de l’installation ordinaire.
 Il exige l’empreinte du bloc réellement observé, le projet inchangé du pont, un
-projet de continuation existant explicitement choisi et un choix explicite de
-`--codex-workspace-write` ou `--no-codex-workspace-write`. La présence d’un droit
-write dans un bloc divergent ne constitue jamais à elle seule une autorisation.
+projet de continuation existant explicitement choisi. Les interrupteurs retirés
+par #252 (`--codex-workspace-write`, `--chatgpt-dispatch`) présents dans un bloc
+divergent sont supprimés à l’adoption ; ils ne comptent pas comme une divergence.
 Le plan enregistre ces choix et les empreintes de configuration, manifeste,
 journal ordinaire et journal de réconciliation. `harness-integration-apply` applique le
 plan retourné ; aucune commande de chargement du client n’est exécutée.

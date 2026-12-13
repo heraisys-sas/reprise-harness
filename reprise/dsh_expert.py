@@ -1,0 +1,333 @@
+"""Route Reprise → DeepSeek Harness (#320) : expertise en lecture seule via le CLI headless.
+
+Sens Reprise → DSH, l'inverse de harness_integration (où DSH appelle Reprise).
+Commande : dsh --profile <p> --patch <overlay> --json --permission-mode workspace-write
+--approval-policy never [--session-id <id>] -  (tâche sur stdin).
+
+Arbitrages #320 (30/11) :
+- le profil « desktop » est réservé ; la route n'écrit jamais dans ~/.dsh. Le
+  premier point de #320 (« Reprise n'écrit jamais dans ~/.dsh ») est renversé
+  pour la seule préparation du profil (décision opérateur 07/12, #380) :
+  dsh_profile (reprise dsh-profile-plan/apply) crée reprise-dsh s'il est absent
+  et n'écrit que le bloc llm-pi-ai de son patch ; un profil absent est signalé
+  avec cette commande (PROFILE_ACTION) ;
+- le provider reprise-checkpoint sert à la compaction interne de DSH : interdit
+  comme route de délégation (décision opérateur 07/12, #380) ;
+- l'overlay généré réactive le seul magasin de clés de DSH (credentials) ; Reprise
+  ne lit, ne copie ni ne transmet aucune clé (environnement enfant en liste
+  blanche) ;
+- chaque appel nomme provider/model ; aucune route par défaut ni repli ; une
+  route de classe inconnue reste admise si elle est nommée (reçu « unknown ») ;
+- reasoning_effort refusé si la route ne le déclare pas (Morph Flash, #81) ;
+- lecture seule par défaut ; les outils web du profil restent actifs.
+
+Succès = exit 0 ET final.reason.kind == 'completed' ET final.sessionId égal à
+l'identité de session ouverte (et demandée, en reprise). Aucune relance.
+"""
+from delegation_limits import QUESTION_MAX_CHARS
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import selectors
+import shlex
+import signal
+import subprocess
+import tempfile
+import time
+
+import backend_registry
+import claude_expert
+import filesystem_guards
+
+DEFAULT_PROGRAM = '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'
+DEFAULT_PROFILE = 'reprise-dsh'
+HEADLESS_BUNDLE = '@deepseek-ai/dsh-headless'
+# « desktop » appartient à Electron ; les profils livrés s'initialisent seuls
+# au premier usage (écriture dans ~/.dsh) : refusés comme cible Reprise.
+RESERVED_PROFILES = ('desktop', 'web', 'headless', 'sdk', 'sdk-minimal', 'acp')
+PROFILE_PATTERN = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}')
+# Le YAML des patchs DSH évalue les tags !!js : provider/model/effort sont
+# restreints à un alphabet sans espace ni « ! », puis émis entre guillemets JSON.
+ROUTE_PATTERN = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}')
+SESSION_PATTERN = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:-]{0,127}')
+EFFORTS = ('minimal', 'low', 'medium', 'high', 'xhigh', 'max')
+# Routes connues et effort DÉCLARÉ. Ce n'est PAS une liste blanche : une route
+# absente reste admise si elle est nommée, mais sans effort (#320, arbitrage 4).
+# La facturation par route n'est pas ici : backend_registry.ROUTE_BILLING (#310).
+DSH_ROUTES = {
+    ('morph', 'morph-dsv41flash-1017'): {'efforts': ()},  # refuse reasoning_effort (#81)
+    ('morph', 'morph-glm53-744b'): {'efforts': ()},
+    ('asi-cloud', 'asi1'): {'efforts': ('low', 'medium', 'high')},
+    ('asi-cloud', 'asi1-mini'): {'efforts': ()},
+}
+MAX_OUTPUT = 4 * 1024 * 1024  # plafond global : final.text n'est pas plafonné par DSH
+STDERR_TAIL = 2000
+OVERLAY_DIR = 'dsh-overlays'
+# Seul le magasin de clés est réactivé : dsh-credentials-local résout seul les
+# clés enregistrées ; authorization (sign-in guidé par un humain) et
+# deepseek-account (connexion navigateur DeepSeek Platform) restent désactivés.
+CREDENTIAL_ROWS = ('credentials',)
+# Provider de compaction interne de DSH (checkpoint_completions) : jamais une route
+# de délégation (décision opérateur 07/12, #380).
+FORBIDDEN_ROUTE_PROVIDERS = ('reprise-checkpoint',)
+# Préparation du profil reprise-dsh par Reprise (#380) : plan relu, puis apply.
+PROFILE_ACTION = 'reprise dsh-profile-plan > plan.json && reprise dsh-profile-apply < plan.json'
+
+
+def operator_command(program=DEFAULT_PROGRAM, profile=DEFAULT_PROFILE):
+    """Commande de préparation d'un profil absent.
+    reprise-dsh : plan/apply de dsh_profile (#380). Autre profil (non géré par
+    dsh_profile) : commande dsh manuelle ; --from-default-profile REMPLACE un
+    profil existant : seulement s'il est absent."""
+    if profile == DEFAULT_PROFILE:
+        return PROFILE_ACTION
+    return '%s --profile %s --from-default-profile headless --help' % (
+        shlex.quote(str(program)), shlex.quote(str(profile))
+    )
+
+
+def dsh_home():
+    configured = os.environ.get('DSH_HOME')
+    return Path(configured) if configured else Path.home() / '.dsh'
+
+
+def validate_profile(profile):
+    if (not isinstance(profile, str) or not PROFILE_PATTERN.fullmatch(profile)
+            or profile.lower() in RESERVED_PROFILES):
+        raise ValueError('Profil DSH dédié requis (ni desktop, ni profil livré) : ' + repr(profile))
+    return profile
+
+
+def validate_route(route):
+    """dsh_route {provider, model, effort?} -> (provider, model, effort|None)."""
+    if not isinstance(route, dict) or set(route) - {'provider', 'model', 'effort'}:
+        raise ValueError('dsh_route {provider, model[, effort]} required for backend dsh')
+    provider, model, effort = route.get('provider'), route.get('model'), route.get('effort')
+    for value in (provider, model):
+        if not isinstance(value, str) or not ROUTE_PATTERN.fullmatch(value):
+            raise ValueError('dsh_route provider and model required (no default route)')
+    if provider in FORBIDDEN_ROUTE_PROVIDERS:
+        raise ValueError('dsh_route provider %s is reserved for DSH internal compaction (#380)' % provider)
+    if effort is not None:
+        if effort not in EFFORTS:
+            raise ValueError('Unknown reasoning effort for dsh_route')
+        declared = DSH_ROUTES.get((provider, model), {}).get('efforts', ())
+        if effort not in declared:
+            raise ValueError('Route %s/%s does not declare reasoning effort %s; omit effort.'
+                             % (provider, model, effort))
+    return provider, model, effort
+
+
+def overlay_text(provider, model, effort=None):
+    """Overlay --patch : modèle de la route + réactivation du magasin de clés DSH.
+    Aucun secret, aucun tag !!js ; scalaires émis en JSON (sous-ensemble YAML)."""
+    validate_route({'provider': provider, 'model': model, **({'effort': effort} if effort else {})})
+    lines = ['# Généré par Reprise (#320) : route DSH explicite, aucun secret.',
+             '- id: agent-default-model', '  config:',
+             '    provider: ' + json.dumps(provider), '    model: ' + json.dumps(model)]
+    if effort:
+        lines.append('    reasoningEffort: ' + json.dumps(effort))
+    for row in CREDENTIAL_ROWS:
+        lines += ['- id: ' + row, '  disabled: false']
+    return '\n'.join(lines) + '\n'
+
+
+def write_overlay(state, provider, model, effort=None):
+    """Écrit l'overlay dans l'état Reprise (0600, atomique, adressé par contenu)."""
+    data = overlay_text(provider, model, effort).encode('utf-8')
+    digest = hashlib.sha256(data).hexdigest()
+    folder = Path(state) / OVERLAY_DIR
+    # mkdir(parents=True) suivrait un lien sur state ou sous state : refus avant
+    # création. Les ancêtres au-dessus de state restent à la charge de l'appelant
+    # (résolu ; sur macOS /var est un symlink légitime — contrat #380).
+    filesystem_guards.refuse_symlink_chain(folder, stop_at=Path(state))
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    target = folder / ('route-%s.yml' % digest[:32])
+    filesystem_guards.atomic_write_0600(target, data)
+    return target, digest
+
+
+def preflight(program, profile, home=None):
+    """Lecture de fichiers seulement (aucun lancement, aucune écriture) ; None si admis."""
+    try:
+        valid_program = (
+            isinstance(program, str)
+            and Path(program).is_absolute()
+            and Path(program).is_file()
+            and os.access(program, os.X_OK)
+        )
+    except OSError:
+        valid_program = False
+    if not valid_program:
+        return {'status': 'engine_unavailable', 'reason': 'Lanceur dsh absolu et exécutable requis.'}
+    validate_profile(profile)
+    manifest = Path(home or dsh_home()) / 'profiles' / profile / 'package.json'
+    action = {'operator_action': operator_command(program, profile)}
+    try:
+        bundles = json.loads(manifest.read_text(encoding='utf-8'))['dsh']['profile']['bundles']
+    except (OSError, ValueError, KeyError, TypeError):
+        return {'status': 'engine_unavailable', **action, 'reason':
+                'Profil DSH %s absent ou illisible. Commande operator_action, si le profil est '
+                'absent (jamais sur un profil existant : --from-default-profile le remplace).' % profile}
+    if not isinstance(bundles, list) or HEADLESS_BUNDLE not in bundles:
+        return {'status': 'engine_unavailable', **action,
+                'reason': 'Profil DSH %s sans bundle %s ; aucune modification automatique.' % (profile, HEADLESS_BUNDLE)}
+    return None
+
+
+def child_environment():
+    """Liste blanche : aucune clé fournisseur héritée ; DSH lit son propre magasin."""
+    keep = ('HOME', 'USER', 'LOGNAME', 'PATH', 'TMPDIR', 'LANG', 'LC_ALL',
+            'SSL_CERT_FILE', 'SSL_CERT_DIR', 'DSH_HOME')
+    return {key: os.environ[key] for key in keep if key in os.environ} | {
+        'DSH_PERMISSION_MODE': 'workspace-write'}
+
+
+def run(command, cwd, env, prompt, timeout):
+    """Sortie bornée globalement, délai mural ; le groupe est tué en fin de tour
+    (SIGTERM vaut exit 0 chez dsh : seul SIGKILL du groupe est fiable)."""
+    with tempfile.TemporaryFile() as source:
+        source.write(prompt.encode('utf-8'))
+        source.seek(0)
+        with subprocess.Popen(command, cwd=cwd, env=env, stdin=source, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, start_new_session=True) as process:
+            output, errors = bytearray(), bytearray()
+            deadline = time.monotonic() + timeout
+            try:
+                with selectors.DefaultSelector() as streams:
+                    streams.register(process.stdout, selectors.EVENT_READ, output)
+                    streams.register(process.stderr, selectors.EVENT_READ, errors)
+                    while streams.get_map():
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise TimeoutError
+                        for key, _ in streams.select(min(remaining, .25)):
+                            chunk = os.read(key.fileobj.fileno(), 65536)
+                            if not chunk:
+                                streams.unregister(key.fileobj)
+                            else:
+                                key.data.extend(chunk)
+                                if len(output) + len(errors) > MAX_OUTPUT:
+                                    raise OverflowError('dsh output exceeds limit')
+                try:
+                    code = process.wait(timeout=max(deadline - time.monotonic(), 0))
+                except subprocess.TimeoutExpired:
+                    raise TimeoutError from None
+                return code, bytes(output).decode('utf-8'), bytes(errors).decode('utf-8', errors='replace')
+            finally:
+                try:  # Même après une sortie normale : aucun descendant ne survit au tour.
+                    os.killpg(process.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
+                process.wait()
+
+
+def parse_events(stdout):
+    events, invalid = [], 0
+    for line in stdout.splitlines():
+        if not line.strip():
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            invalid += 1
+            continue
+        if isinstance(event, dict):
+            events.append(event)
+        else:
+            invalid += 1
+    return events, invalid
+
+
+def total_usage(events):
+    """Somme des usages step_end (seuls les pas complets en portent un)."""
+    totals, steps = {}, 0
+    for event in events:
+        usage = event.get('usage') if event.get('type') == 'status' and event.get('phase') == 'step_end' else None
+        if isinstance(usage, dict):
+            steps += 1
+            for key, value in usage.items():
+                if type(value) is int:
+                    totals[key] = totals.get(key, 0) + value
+    return (totals | {'steps_with_usage': steps}) if steps else None
+
+
+def outcome(code, events, invalid, requested, stderr):
+    session = next((e for e in events if e.get('type') == 'session'), None)
+    final = next((e for e in reversed(events) if e.get('type') == 'final'), None)
+    error = next((e for e in events if e.get('type') == 'error'), None)
+    opened = session.get('sessionId') if isinstance(session, dict) else None
+    valid_opened = isinstance(opened, str) and bool(SESSION_PATTERN.fullmatch(opened))
+    receipt = {'exit_code': code, 'usage': total_usage(events), 'invalid_lines': invalid,
+               'session_cwd': session.get('cwd') if isinstance(session, dict) else None}
+    if valid_opened:
+        receipt['thread_id'] = opened
+    if final is None:
+        message = error.get('message') if isinstance(error, dict) else None
+        detail = str(message)[:1000] if message else (stderr or '')[-STDERR_TAIL:]
+        return receipt | {'status': 'failed', 'error': detail,
+                          'reason': 'dsh ended without a final event (error outside a turn); no automatic retry.'}
+    reason = final.get('reason') if isinstance(final.get('reason'), dict) else {}
+    kind = reason.get('kind')
+    receipt['final_reason'] = kind
+    if (not valid_opened or final.get('sessionId') != opened
+            or (requested is not None and opened != requested)):
+        return receipt | {'status': 'needs_review', 'reason': 'Session identity mismatch between session, final and request.'}
+    text = final.get('text') if isinstance(final.get('text'), str) else ''
+    if code == 0 and kind == 'completed':
+        if not text.strip():
+            return receipt | {'status': 'needs_review', 'reason': 'Completed turn without an answer.'}
+        return receipt | {'status': 'finished', 'resumable': True, 'response': text}
+    failure = reason.get('error') if isinstance(reason.get('error'), dict) else {}
+    message = ' '.join(str(failure.get(k) or '') for k in ('code', 'message')).strip()
+    lowered = f"{message}\n{stderr or ''}".lower()
+    receipt['error'] = message[:1000] or (stderr or '')[-STDERR_TAIL:]
+    if kind == 'error' and ('429' in lowered or 'rate limit' in lowered or 'quota' in lowered
+                            or 'usage limit' in lowered):
+        return receipt | {'status': 'quota_blocked', 'reason': 'Provider limit reported by dsh; no automatic retry.'}
+    return receipt | {'status': 'failed' if kind in ('error', 'aborted') else 'needs_review',
+                      'reason': 'dsh turn ended %s (exit %s); no automatic retry.' % (kind or 'without terminal reason', code)}
+
+
+def review(program, root, question, *, route, profile, state, thread_id=None, paths=None, timeout=300):
+    """Un tour headless en lecture seule ; reçu {status, thread_id, response, usage, route, billing, overlay_digest}."""
+    root = Path(root).resolve(strict=True)
+    if not root.is_dir() or not isinstance(question, str) or not question.strip() or len(question) > QUESTION_MAX_CHARS:
+        raise ValueError('Project directory and bounded question required')
+    provider, model, effort = validate_route(route)
+    validate_profile(profile)
+    if thread_id is not None and (not isinstance(thread_id, str) or not SESSION_PATTERN.fullmatch(thread_id)):
+        raise ValueError('Invalid dsh session identity')
+    served = {'provider': provider, 'model': model} | ({'effort': effort} if effort else {})
+    # #310 : classe déclarée de la route (source unique backend_registry.ROUTE_BILLING).
+    billing = backend_registry.route_billing('dsh', provider, model)
+    result = {'status': 'needs_review', 'backend': 'dsh', 'resumable': False, 'project_root': str(root),
+              'route': served, 'profile': profile, 'billing': billing, 'billing_class': billing,
+              'quota_remaining': None, 'automatic_fallback': False,
+              'permission_mode': 'workspace-write', 'approval_policy': 'never',
+              'web_tools': 'enabled by the profile (not disabled by Reprise)',
+              # Le flux --json ne nomme ni fournisseur ni modèle : la route est
+              # celle de l'overlay, non confirmée par une observation.
+              'effective_model_verified': False}
+    refused = preflight(program, profile)
+    if refused:
+        return result | refused
+    prompt = question + claude_expert.context(root, paths)
+    try:
+        path, digest = write_overlay(state, provider, model, effort)
+        result['overlay_digest'] = digest
+        command = [program, '--profile', profile, '--patch', str(path), '--json',
+                   '--permission-mode', 'workspace-write', '--approval-policy', 'never',
+                   *(['--session-id', thread_id] if thread_id else []), '-']
+        code, stdout, stderr = run(command, root, child_environment(), prompt, timeout)
+        events, invalid = parse_events(stdout)
+        return result | outcome(code, events, invalid, thread_id, stderr)
+    except TimeoutError:
+        return result | {'status': 'timed_out', **({'thread_id': thread_id} if thread_id else {}),
+                         'reason': 'Deadline reached; process group killed. Usage may be consumed; no automatic retry.'}
+    except OverflowError:
+        return result | {'reason': 'dsh output exceeds the bounded limit; process group killed.'}
+    except (OSError, UnicodeError, ValueError) as error:
+        return result | {'status': 'engine_unavailable', 'reason': 'dsh unavailable or output invalid: %s' % type(error).__name__}

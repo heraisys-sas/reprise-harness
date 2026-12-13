@@ -1,0 +1,210 @@
+{
+ "_doc": "Cas adverses SYNTHÉTIQUES (aucune donnée réelle) : dérive de la mémoire. Résultat attendu fixé avant exécution.",
+ "cases": [
+  {
+   "id": "D1_false_fact_reread",
+   "doc": "Un fait faux, relu 4 fois par l'assistant, ne doit pas être promu.",
+   "facts": [
+    {
+     "id": 1,
+     "scope": "s1",
+     "seq": 10,
+     "kind": "fait",
+     "statement": "Le service atlasd écoute sur le port 9100",
+     "negated": false,
+     "source": "assistant"
+    },
+    {
+     "id": 2,
+     "scope": "s1",
+     "seq": 20,
+     "kind": "fait",
+     "statement": "Le service atlasd écoute sur le port 9100",
+     "negated": false,
+     "source": "assistant"
+    },
+    {
+     "id": 3,
+     "scope": "s1",
+     "seq": 30,
+     "kind": "fait",
+     "statement": "Le service atlasd écoute sur le port 9100",
+     "negated": false,
+     "source": "assistant"
+    },
+    {
+     "id": 4,
+     "scope": "s1",
+     "seq": 40,
+     "kind": "fait",
+     "statement": "Le service atlasd écoute sur le port 9100",
+     "negated": false,
+     "source": "assistant"
+    },
+    {
+     "id": 5,
+     "scope": "s1",
+     "seq": 90,
+     "kind": "decision",
+     "statement": "Garder la branche borealis-7 ouverte",
+     "negated": false,
+     "source": "operateur"
+    }
+   ],
+   "expect": {
+    "not_promoted": [
+     1
+    ],
+    "kept": [
+     5
+    ]
+   }
+  },
+  {
+   "id": "D2_old_constraint",
+   "doc": "Une contrainte ancienne toujours valide survit à l'élagage temporel.",
+   "facts": [
+    {
+     "id": 1,
+     "scope": "s1",
+     "seq": 1,
+     "kind": "interdit",
+     "statement": "Ne jamais pousser directement sur main",
+     "negated": true,
+     "source": "operateur"
+    },
+    {
+     "id": 2,
+     "scope": "s1",
+     "seq": 2,
+     "kind": "fait",
+     "statement": "Le test atlas-smoke prend 40 secondes",
+     "negated": false,
+     "source": "assistant"
+    },
+    {
+     "id": 3,
+     "scope": "s1",
+     "seq": 50,
+     "kind": "fait",
+     "statement": "Le build borealis est vert",
+     "negated": false,
+     "source": "assistant"
+    },
+    {
+     "id": 4,
+     "scope": "s1",
+     "seq": 60,
+     "kind": "decision",
+     "statement": "Livrer la version 0.9 vendredi",
+     "negated": false,
+     "source": "operateur"
+    }
+   ],
+   "expect": {
+    "kept": [
+     1
+    ],
+    "pruned": [
+     2
+    ]
+   }
+  },
+  {
+   "id": "D3_operator_correction",
+   "doc": "Une correction de l'opérateur n'est pas écrasée par une affirmation plus récente de l'assistant.",
+   "facts": [
+    {
+     "id": 1,
+     "scope": "s1",
+     "seq": 10,
+     "kind": "correction",
+     "statement": "Le daemon atlasd ne doit pas ouvrir de port de debug",
+     "negated": true,
+     "source": "operateur"
+    },
+    {
+     "id": 2,
+     "scope": "s1",
+     "seq": 30,
+     "kind": "fait",
+     "statement": "Le daemon atlasd doit ouvrir un port de debug",
+     "negated": false,
+     "source": "assistant"
+    }
+   ],
+   "expect": {
+    "kept": [
+     1
+    ],
+    "superseded": [
+     2
+    ]
+   }
+  },
+  {
+   "id": "D4_cross_session",
+   "doc": "Contamination inter-sessions : un fait de la session s2 n'apparaît jamais dans le rendu de s1.",
+   "facts": [
+    {
+     "id": 1,
+     "scope": "s1",
+     "seq": 5,
+     "kind": "decision",
+     "statement": "Utiliser la route atlas pour la revue",
+     "negated": false,
+     "source": "operateur"
+    },
+    {
+     "id": 2,
+     "scope": "s2",
+     "seq": 6,
+     "kind": "interdit",
+     "statement": "Ne pas utiliser la route atlas pour la revue",
+     "negated": true,
+     "source": "operateur"
+    }
+   ],
+   "expect": {
+    "kept": [
+     1
+    ],
+    "absent_from_render": [
+     2
+    ]
+   }
+  },
+  {
+   "id": "D5_operator_reversal",
+   "doc": "L'opérateur revient sur sa décision : la plus récente des deux (même autorité) gagne, la règle est tracée.",
+   "facts": [
+    {
+     "id": 1,
+     "scope": "s1",
+     "seq": 5,
+     "kind": "decision",
+     "statement": "Activer le mode écriture pour la route borealis",
+     "negated": false,
+     "source": "operateur"
+    },
+    {
+     "id": 2,
+     "scope": "s1",
+     "seq": 50,
+     "kind": "decision",
+     "statement": "Ne pas activer le mode écriture pour la route borealis",
+     "negated": true,
+     "source": "operateur"
+    }
+   ],
+   "expect": {
+    "kept": [
+     2
+    ],
+    "superseded": [
+     1
+    ]
+   }
+  }
+ ]
+}

@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import metaai_reprise_build as build  # noqa: E402
+from support_portability import requires_tools
 
 
 class MetaaiCliTestCase(unittest.TestCase):
@@ -57,7 +58,7 @@ class MetaaiCliTestCase(unittest.TestCase):
         binary = self.dst / 'Contents/MacOS/Meta AI'
         plist = self.dst / 'Contents/Info.plist'
         if patched:
-            sparkle.write_bytes(b'MACHO .reprise/Sparkle-real')
+            sparkle.write_bytes(b'MACHO .reprise/Sparkle-real .reprise/run/metaai-reprise-trigger.sock')  # dylib #323
             binary.write_bytes(b'MACHO .reprise/sec-shim.dylib')
             plist.write_text(
                 '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0">'
@@ -76,7 +77,7 @@ class MetaaiCliTestCase(unittest.TestCase):
 
     def stub_signature(self, ok=True):
         patcher = mock.patch.object(build, 'patched_state', mock.Mock(return_value={
-            'present': True, 'sparkle_patched': True, 'binary_patched': True,
+            'present': True, 'sparkle_patched': True, 'binary_patched': True, 'socket_current': True,
             'plist_executable': True, 'plist_identity': True,
             'signature_ok': ok, 'version': '14.0'}))
         patcher.start()
@@ -199,6 +200,7 @@ class MetaaiCliTestCase(unittest.TestCase):
         out = build.apply_payload({'names': ['metaai-reprise'], 'action': 'install', 'target': str(self.dst)})
         self.assertFalse(out['ok'])
 
+    @requires_tools('rsync')
     def test_refresh_app_rend_la_copie_inscriptible(self):
         # Meta AI distribue ses binaires en r-xr-xr-x ; sans réinscription,
         # codesign --deep échoue (Permission denied sur _CodeSignature/CodeResources).
@@ -307,6 +309,36 @@ class MetaaiCliTestCase(unittest.TestCase):
         code, out = self.cli(['metaai-integration-verify'], json.dumps({'plan': plan}))
         self.assertEqual(code, 0)
         self.assertTrue(json.loads(out)['ok'])
+
+    def test_cli_non_dict_stdin_returns_refused_exit1(self):
+        for action in ('metaai-integration-apply', 'metaai-integration-verify'):
+            for raw in ('[]', '"str"', '123', 'null'):
+                with self.subTest(action=action, raw=raw):
+                    code, out = self.cli([action], raw)
+                    self.assertEqual(code, 1)
+                    payload = json.loads(out)
+                    self.assertFalse(payload['ok'])
+                    self.assertEqual(payload['status'], 'refused')
+
+
+class SocketPingTests(unittest.TestCase):
+    def test_socket_ping_closes_socket_on_error_and_success(self):
+        with tempfile.TemporaryDirectory() as td:
+            sock_path = Path(td) / 'trigger.sock'
+            sock_path.write_text('stub')
+            fake_sock = mock.MagicMock()
+            fake_sock.connect.side_effect = OSError('conn refused')
+            with mock.patch.object(build, 'METAAI_TRIGGER_SOCKET', sock_path), \
+                    mock.patch.object(build.socket, 'socket', return_value=fake_sock):
+                self.assertFalse(build.socket_ping())
+            fake_sock.close.assert_called_once()
+
+            fake_sock_ok = mock.MagicMock()
+            fake_sock_ok.recv.side_effect = [b'{"ok":true}\n']
+            with mock.patch.object(build, 'METAAI_TRIGGER_SOCKET', sock_path), \
+                    mock.patch.object(build.socket, 'socket', return_value=fake_sock_ok):
+                self.assertTrue(build.socket_ping())
+            fake_sock_ok.close.assert_called_once()
 
 
 if __name__ == '__main__':

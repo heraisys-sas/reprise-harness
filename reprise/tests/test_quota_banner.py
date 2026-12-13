@@ -202,6 +202,38 @@ class ReadBannerTests(unittest.TestCase):
         self.assertEqual(out['status'], 'chrome_missing')
         self.assertEqual(launched, [])
 
+    def test_read_banner_closes_transport_in_finally(self):
+        for fail_eval in (False, True):
+            with self.subTest(fail_eval=fail_eval):
+                transport = FakeTransport('Réinitialisation : 14:40')
+                transport.closed = False
+                transport.close = lambda t=transport: setattr(t, 'closed', True)
+                if fail_eval:
+                    transport.evaluate = lambda expr: (_ for _ in ()).throw(RuntimeError('eval failed'))
+                out, _, terminated = self._run(transport)
+                self.assertTrue(transport.closed)
+                self.assertEqual(terminated, [('PROC',)])
+                self.assertEqual(out['ok'], not fail_eval)
+
+    def test_page_urls_rejects_spoofed_claude_ai_origins(self):
+        class StubTransport:
+            def __init__(self, urls):
+                self._urls = urls
+
+            def call(self, method, params=None):
+                return {'targetInfos': [{'type': 'page', 'url': u, 'targetId': f'id-{i}'}
+                                        for i, u in enumerate(self._urls)]}
+
+        stub = StubTransport([
+            'https://evil.test/?https://claude.ai',
+            'https://claude.ai.evil.test/chat/1',
+            'http://claude.ai/chat/1',
+            'https://user@claude.ai/chat/1',
+            'https://claude.ai/chat/abc',
+        ])
+        pages = claude_quota_banner._page_urls(stub)
+        self.assertEqual([p['url'] for p in pages], ['https://claude.ai/chat/abc'])
+
 
 class RefreshFromBannerTests(unittest.TestCase):
     def _db(self):

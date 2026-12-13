@@ -15,7 +15,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).parents[1]))
 from expert_mcp import BACKEND_MODELS, Bridge
 from claude_desktop_quick import Endpoint, serve, _serve_owned
-from delegation_store import Store
+from delegation_store import ContinuationRequiresSha256, Store
 from support_clock import FakeClock
 from ux_review_probe import Probe
 
@@ -41,7 +41,7 @@ class DurableTests(unittest.TestCase):
         self.state = self.root / 'state'
 
     def bridge(self):
-        bridge = Bridge(self.root, {}, self.state, daily_limit=0)
+        bridge = Bridge(self.root, {}, self.state)
         bridge.program = 'codex'
         seed_catalog(bridge)
         self.addCleanup(bridge.close)
@@ -49,6 +49,18 @@ class DurableTests(unittest.TestCase):
 
     def args(self, key='one', question='Inspect contract', **extra):
         return {'request_key': key, 'question': question, 'kind': 'review', **extra}
+
+    def test_same_key_after_file_change_refused_but_receipt_readable_issue_298(self):
+        (self.root / 'a.txt').write_text('v1')
+        args = self.args(key='files', paths=['a.txt'])
+        with patch('expert_mcp.review', return_value={'status': 'finished', 'response': 'answer'}) as run:
+            bridge = self.bridge()
+            original = bridge.call('reprise_delegate', dict(args))
+            (self.root / 'a.txt').write_text('v2')
+            with self.assertRaisesRegex(ValueError, 'already bound'):
+                bridge.call('reprise_delegate', dict(args))
+            self.assertEqual(bridge.call('reprise_requests', {'request_key': 'files'})['result'], original)
+            self.assertEqual(run.call_count, 1)
 
     def test_lost_ack_restart_recovers_result_without_dispatch(self):
         with patch('expert_mcp.review', return_value={'status': 'finished', 'response': 'answer'}) as run:
@@ -61,6 +73,21 @@ class DurableTests(unittest.TestCase):
             for _ in range(2):
                 self.assertTrue(restarted.call('reprise_requests', {'request_key': 'one', 'acknowledge': True})['acknowledged'])
             self.assertEqual(len(restarted.call('reprise_requests', {})['requests']), 1)
+
+    def test_listing_exposes_thread_and_backend_for_followup(self):
+        # Issue #22 : after a lost answer the caller picks the session to
+        # continue from the listing alone, without reading expert_threads.
+        result = {'status': 'finished', 'response': 'answer', 'thread_id': 'thread-22', 'resumable': True}
+        with patch('expert_mcp.review', return_value=result):
+            bridge = self.bridge()
+            bridge.call('reprise_delegate', self.args('listed'))
+        bridge.requests.begin('pending-22', {'question': 'Autre', 'backend': 'codex'})
+        bridge.requests.attach('pending-22', {'phase': 'starting', 'thread_id': 'thread-native', 'turn_id': None})
+        rows = {row['request_key']: row for row in bridge.call('reprise_requests', {})['requests']}
+        self.assertEqual(rows['listed']['thread_id'], 'thread-22')
+        self.assertEqual(rows['listed']['backend'], 'codex')
+        self.assertEqual(rows['pending-22']['thread_id'], 'thread-native')
+        self.assertEqual(rows['pending-22']['state'], 'indeterminate')
 
     def test_crash_leaves_uncertain_even_with_a_new_key(self):
         with patch('expert_mcp.review', side_effect=OSError('lost after send')) as run:
@@ -90,7 +117,6 @@ class DurableTests(unittest.TestCase):
 
     def test_crash_after_native_attach_keeps_mode_route_and_blocks_followup(self):
         bridge = self.bridge()
-        bridge.codex_workspace_write = True
         def crash(*args, **kwargs):
             kwargs['on_turn']({'phase': 'active', 'thread_id': ID, 'turn_id': 'turn-1'})
             raise OSError('MCP client disconnected')
@@ -162,6 +188,9 @@ class DurableTests(unittest.TestCase):
         self.assertEqual(run.call_count, 1)
         for answer in (first, replay):
             self.assertEqual((answer['status'], answer['available'], answer['return_mode_effective']), ('finished', True, 'receipt'))
+            self.assertTrue(answer['truncated'])
+            self.assertIn('view=full', answer['reason'])
+            self.assertIn('view=page', answer['reason'])
             self.assertNotIn('response', answer)
             self.assertLess(len(json.dumps(answer, ensure_ascii=False)), 1500)
             self.assertEqual((answer['total_length'], answer['result_sha256']), (explicit['total_length'], explicit['result_sha256']))
@@ -179,7 +208,15 @@ class DurableTests(unittest.TestCase):
         with patch('expert_mcp.review', return_value={'status': 'needs_review', 'response': 'x' * 60000, 'output_complete': False}):
             result = self.bridge().call('reprise_delegate', self.args())
         self.assertEqual((result['status'], result['state'], result['return_mode_effective']), ('needs_review', 'indeterminate', 'receipt'))
+        self.assertTrue(result['truncated'])
         self.assertNotIn('response', result)
+
+    def test_backends_advertises_both_transport_and_full_result_limits(self):
+        import expert_mcp
+        backends = self.bridge().call('reprise_backends', {})
+        transport = backends['result_transport']
+        self.assertEqual(transport['transport_limit'], expert_mcp.TRANSPORT_LIMIT)
+        self.assertEqual(transport['full_result_limit'], expert_mcp.FULL_RESULT_LIMIT)
 
     def test_receipt_reports_the_delegation_status_not_the_lookup_status(self):
         with patch('expert_mcp.review', return_value={'status': 'needs_review', 'response': 'x' * 60000, 'output_complete': False}):
@@ -205,8 +242,32 @@ class DurableTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 file_evidence(link, [bad])
 
+    def test_outside_paths_give_one_refusal_without_existence_oracle_issue_298(self):
+        project = self.root / 'project'
+        project.mkdir()
+        (self.root / 'present.txt').write_text('x')
+        (project / 'dangling').symlink_to(self.root / 'absent-target')
+        (project / 'dangling-other').symlink_to(self.root / 'other-missing')
+        from delegation_store import file_evidence
+        messages = []
+        for bad in ('../present.txt', '../absent.txt'):
+            with self.subTest(bad=bad), self.assertRaises(ValueError) as refused:
+                file_evidence(project, [bad])
+            self.assertNotIn(str(self.root), str(refused.exception))
+            messages.append(str(refused.exception))
+        self.assertEqual(messages[0], messages[1])
+        dangling_msgs = []
+        for bad, secret in (('dangling', 'absent-target'), ('dangling-other', 'other-missing')):
+            with self.subTest(bad=bad), self.assertRaises(ValueError) as refused:
+                file_evidence(project, [bad])
+            msg = str(refused.exception)
+            self.assertTrue(msg.startswith('Project file not found'))
+            self.assertNotIn(secret, msg)
+            dangling_msgs.append(msg)
+        self.assertEqual(dangling_msgs[0], dangling_msgs[1])
+
     def test_oversized_implementation_result_is_bounded_like_any_full_result(self):
-        bridge = Bridge(self.root, {}, self.state, daily_limit=0, codex_workspace_write=True)
+        bridge = Bridge(self.root, {}, self.state)
         bridge.program = 'codex'
         seed_catalog(bridge)
         self.addCleanup(bridge.close)
@@ -453,13 +514,13 @@ class DurableTests(unittest.TestCase):
             other.begin('child', {'question': 'B'}, 'key')
 
     def test_quick_ack_lost_and_legacy_counter_ignored_after_restart(self):
-        endpoint = Endpoint(self.state, daily_limit=0)
+        endpoint = Endpoint(self.state)
         self.addCleanup(endpoint.close)
         endpoint.db.execute('INSERT INTO quick_calls VALUES (?,?,?)', (endpoint.scope, 0, 999999))
         endpoint.db.commit()
         payload = {'request_key': 'quick', 'prompt': 'Review this contract'}
         receipt = endpoint.submit(payload)
-        other = Endpoint(self.state, daily_limit=-1)
+        other = Endpoint(self.state)
         self.addCleanup(other.close)
         self.assertEqual(other.submit(payload), receipt)
         self.assertTrue(receipt['admission_only'])
@@ -601,7 +662,7 @@ class DurableTests(unittest.TestCase):
         self.assertEqual(db.execute('SELECT count(*) FROM delegation_requests').fetchone()[0], 1)
 
     def test_desktop_receipt_remains_admission_only_after_recovery(self):
-        bridge = Bridge(self.root, {}, self.state, daily_limit=0, desktop_socket='/private/tmp/quick.sock')
+        bridge = Bridge(self.root, {}, self.state, desktop_socket='/private/tmp/quick.sock')
         bridge.program = 'codex'
         seed_catalog(bridge)
         self.addCleanup(bridge.close)
@@ -712,7 +773,7 @@ class ReceiptPaginationTests(unittest.TestCase):
                 self.assertFalse(self.db.in_transaction)
         self.assertEqual(self.store.lookup({}), {'status': 'finished', 'requests': [{
             'request_key': 'key', 'state': 'recorded', 'parent_request_key': None,
-            'acknowledged': 0}], 'limit': 100})
+            'acknowledged': 0, 'thread_id': None, 'backend': None}], 'limit': 100})
         self.assertEqual(self.store.lookup({'request_key': 'missing'}),
                          {'status': 'not_found', 'request_key': 'missing'})
 
@@ -743,6 +804,21 @@ class ReceiptPaginationTests(unittest.TestCase):
         for view in ('receipt', 'page'):
             self.assertEqual(other.lookup({'request_key': 'key', 'view': view})['status'], 'not_found')
         self.assertFalse(self.db.in_transaction)
+
+    def test_next_call_and_continuation_error(self):
+        self.store.finish('key', {'status': 'finished', 'response': 'abc'})
+        manifest = self.lookup(view='receipt')
+        sha, total = manifest['result_sha256'], manifest['total_length']
+        first = self.lookup(view='page', offset=0, max_chars=1)
+        self.assertEqual(first['next_call'], {'request_key': 'key', 'view': 'page', 'offset': 1,
+                                              'result_sha256': sha})
+        last = self.lookup(view='page', offset=total - 1, max_chars=1, result_sha256=sha)
+        self.assertFalse(last['has_more'])
+        self.assertIsNone(last['next_call'])
+        with self.assertRaises(ContinuationRequiresSha256) as caught:
+            self.lookup(view='page', offset=1)
+        self.assertIsInstance(caught.exception, ValueError)
+        self.assertIn('result_sha256', str(caught.exception))
 
     def test_invalid_arguments(self):
         invalid = [None, [], {'unknown': 1}, {'view': 'other'}, {'view': None},

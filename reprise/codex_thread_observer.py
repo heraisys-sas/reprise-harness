@@ -4,6 +4,7 @@ The local index establishes that a thread is stored locally.  An optional
 ``thread/read`` check only establishes readability through the selected Codex
 endpoint; it never establishes ownership or permission to control a thread.
 """
+from app_paths import VERSION
 from contextlib import closing
 import os
 from pathlib import Path
@@ -119,7 +120,7 @@ def _attach_proofs(rows):
             row['rpc_readability'] = 'unavailable'
         return
     try:
-        client.call('initialize', {'clientInfo': {'name': 'reprise-thread-observer', 'version': '0.1.0'}})
+        client.call('initialize', {'clientInfo': {'name': 'reprise-thread-observer', 'version': VERSION}})
         client.send({'method': 'initialized'})
         for row in rows[:MAX_PROOF_ROWS]:
             indexed_row = indexed.get(row['thread_id'])

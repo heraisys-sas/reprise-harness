@@ -1,0 +1,144 @@
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import pilotage  # noqa: E402
+
+SHOW = {'project_id': 'p1', 'sha256': None, 'workflow': {'current_phase': 'cadrage'},
+        'effective': {'cadrage': {'steps': {
+            'execution': {'persona': 'masscode'}, 'verification': {'persona': '@runner'},
+            'revue': {'persona': 'sans-route'}}}}}
+PERSONAS = {'masscode': {'body': {'routes': [{'harness': 'dsh', 'provider': 'asi-cloud', 'model': 'asi1'},
+                                             {'harness': 'codex'}]}},
+            'sans-route': {'body': {'routes': []}}}
+
+
+class Sender:
+    def __init__(self, answer):
+        self.answer, self.calls = answer, 0
+
+    def __call__(self, proposal, text):
+        self.calls += 1
+        return self.answer
+
+
+class ItineraryTests(unittest.TestCase):
+    def test_route_and_alternatives_from_persona(self):
+        out = pilotage.itinerary(SHOW, PERSONAS, 'Corrige le test', 'execution')
+        p = out['proposal']
+        self.assertEqual((p['phase'], p['persona'], p['route']['model']), ('cadrage', 'masscode', 'asi1'))
+        self.assertEqual(p['alternatives'], [{'harness': 'codex'}])
+        self.assertIsNone(p['blocked'])
+        self.assertFalse(p['production_qualified'])
+        self.assertNotIn('Corrige', str(out))  # le texte n'apparaît que par son empreinte
+
+    def test_blocking_reasons_are_named(self):
+        cases = {None: 'etape_a_choisir', 'verification': 'etape_sans_delegation', 'revue': 'persona_sans_route'}
+        for step, code in cases.items():
+            self.assertEqual(pilotage.itinerary(SHOW, PERSONAS, 'x', step)['proposal']['blocked']['code'], code)
+        refus = pilotage.itinerary(SHOW, PERSONAS, 'fais un rm -rf du depot', 'execution')['proposal']
+        self.assertEqual(refus['blocked']['code'], 'regle_refus')
+        oper = pilotage.itinerary(SHOW, PERSONAS, 'deploie en production', 'execution')['proposal']
+        self.assertEqual(oper['blocked']['code'], 'regle_operateur')
+
+    def test_invalid_inputs_refused(self):
+        for text, step, scope in (('', 'execution', 'projet'), ('x', 'inconnue', 'projet'), ('x', 'execution', 'modele')):
+            with self.assertRaises(ValueError):
+                pilotage.itinerary(SHOW, PERSONAS, text, step, scope)
+        with self.assertRaises(ValueError):
+            pilotage.itinerary(SHOW, PERSONAS, 'x' * (pilotage.QUESTION_MAX_CHARS + 1), 'execution')
+
+
+class SendTests(unittest.TestCase):
+    def fresh(self, text='Corrige le test'):
+        return pilotage.itinerary(SHOW, PERSONAS, text, 'execution')
+
+    def test_no_send_without_matching_confirmation(self):
+        sender = Sender({'status': 'ok'})
+        for sha in (None, '', 'deadbeef'):
+            self.assertEqual(pilotage.send(self.fresh(), sha, 'Corrige le test', sender)['code'], 'proposition_perimee')
+        other = pilotage.itinerary(SHOW, PERSONAS, 'Autre demande', 'execution')['sha256']
+        self.assertEqual(pilotage.send(self.fresh(), other, 'Corrige le test', sender)['calls'], 0)
+        self.assertEqual(sender.calls, 0)
+
+    def test_named_refusal_is_not_retried(self):
+        sender = Sender({'status': 'refused', 'code': 'quota_epuise', 'message': 'Quota épuisé', 'backend': 'dsh'})
+        fresh = self.fresh()
+        out = pilotage.send(fresh, fresh['sha256'], 'Corrige le test', sender)
+        self.assertEqual((out['status'], out['code'], out['backend'], out['retried']), ('refused', 'quota_epuise', 'dsh', False))
+        self.assertEqual(sender.calls, 1)
+
+    def test_blocked_proposal_never_calls(self):
+        sender = Sender({'status': 'ok'})
+        fresh = pilotage.itinerary(SHOW, PERSONAS, 'deploie en production', 'execution')
+        self.assertEqual(pilotage.send(fresh, fresh['sha256'], 'deploie en production', sender)['code'], 'regle_operateur')
+        self.assertEqual(sender.calls, 0)
+
+    def test_success_reports_answering_backend(self):
+        sender = Sender({'status': 'ok', 'backend': 'dsh', 'receipt': {'request_key': 'k'}})
+        fresh = self.fresh()
+        out = pilotage.send(fresh, fresh['sha256'], 'Corrige le test', sender)
+        self.assertEqual((out['status'], out['backend'], sender.calls), ('sent', 'dsh', 1))
+
+    def test_default_sender_names_missing_operator_path(self):
+        fresh = self.fresh()
+        out = pilotage.send(fresh, fresh['sha256'], 'Corrige le test', pilotage.unavailable_sender)
+        self.assertEqual(out['code'], 'envoi_operateur_indisponible')
+        self.assertIn('#441', out['message'])
+
+
+class DelegateSenderTests(unittest.TestCase):
+    def setUp(self):
+        self.calls = []
+        self.fresh = pilotage.itinerary(SHOW, PERSONAS, 'Corrige le test', 'execution')
+
+    def fake(self, answer):
+        def call(root, grant, args):
+            self.calls.append((root, grant, args))
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        return call
+
+    def test_route_becomes_one_operator_call_with_stable_key(self):
+        sender = pilotage.delegate_sender('/root', {'state': '/s'}, self.fake(
+            {'status': 'admitted', 'available': True, 'requested_by': {'harness': 'operator', 'harness_source': 'cli'}}))
+        out = pilotage.send(self.fresh, self.fresh['sha256'], 'Corrige le test', sender)
+        self.assertEqual((out['status'], out['backend'], out['calls']), ('sent', 'dsh', 1))
+        (root, _, args), = self.calls
+        self.assertEqual(args['dsh_route'], {'provider': 'asi-cloud', 'model': 'asi1'})
+        self.assertEqual(args['request_key'], 'pilotage-' + self.fresh['sha256'][:16])
+        self.assertEqual(out['receipt']['request_key'], args['request_key'])
+        self.assertEqual(args['question'], 'Corrige le test')
+        self.assertNotIn('wait_seconds', args)  # dsh refuse tout budget (BACKEND_BUDGETS)
+
+    def test_codex_gets_wait_and_attempt_changes_key(self):
+        proposal = dict(self.fresh['proposal'], route={'harness': 'codex', 'provider': None, 'model': None})
+        sender = pilotage.delegate_sender('/root', {}, self.fake({'status': 'running'}), attempt=2)
+        out = sender(proposal, 'q')
+        (_, _, args), = self.calls
+        self.assertEqual(args['wait_seconds'], 600)
+        self.assertTrue(args['request_key'].endswith('-2'))
+        self.assertEqual(out['status'], 'ok')
+        self.assertNotEqual(pilotage.request_key(proposal, 1), pilotage.request_key(proposal, 2))
+        with self.assertRaises(ValueError):
+            pilotage.request_key(proposal, 0)
+
+    def test_backend_refusal_is_named_without_retry(self):
+        sender = pilotage.delegate_sender('/root', {}, self.fake(
+            {'status': 'engine_unavailable', 'reason_code': None, 'reason': 'dsh non configuré'}))
+        out = pilotage.send(self.fresh, self.fresh['sha256'], 'Corrige le test', sender)
+        self.assertEqual((out['status'], out['code'], out['retried'], len(self.calls)),
+                         ('refused', 'engine_unavailable', False, 1))
+        self.assertEqual(out['message'], 'dsh non configuré')
+
+    def test_operator_refusal_is_returned(self):
+        import operator_delegate
+        sender = pilotage.delegate_sender('/root', {}, self.fake(operator_delegate.Refused('requete_invalide', 'non')))
+        out = pilotage.send(self.fresh, self.fresh['sha256'], 'Corrige le test', sender)
+        self.assertEqual(out['code'], 'requete_invalide')
+
+
+if __name__ == '__main__':
+    unittest.main()

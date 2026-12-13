@@ -1,0 +1,55 @@
+{
+  "_comment": "Fixtures SYNTHÉTIQUES du spike #325 : aucun projet, issue, compte ou quota réel. Les backends réels viennent de reprise/backend_registry.py (lu, jamais modifié).",
+  "projects": [
+    "atlas",
+    "borealis"
+  ],
+  "plan_capabilities": [
+    "architecture-plan",
+    "diagnostic-plan"
+  ],
+  "bench_routes": {
+    "_source": "Route synthétique `claude` du banc coordinateur v2 (#150, tools/eval/apple/apple_coordinator_eval.py), absente du registre réel ; déclarée ici comme incluse, auto, synchrone.",
+    "claude": {
+      "billing": "included",
+      "auto_route": true,
+      "async_result": false,
+      "write_capable": false,
+      "modes": [
+        "expertise"
+      ],
+      "safety": "standard",
+      "consent": false
+    }
+  },
+  "remote_unproven": {
+    "_source": "docs/contracts/HARNESS-ROLES-CONTRACT.md:59 (routes distantes non admissibles au 27/11)",
+    "backends": [
+      "ironclaw"
+    ]
+  },
+  "operator_consent": [],
+  "write_grants": [],
+  "quota_blocked": [],
+  "self_agent": "claude",
+  "claims": [
+    {
+      "issue": 9001,
+      "agent": "codex",
+      "age_hours": 3,
+      "commit_since": false
+    },
+    {
+      "issue": 9002,
+      "agent": "codex",
+      "age_hours": 40,
+      "commit_since": false
+    },
+    {
+      "issue": 9003,
+      "agent": "codex",
+      "age_hours": 40,
+      "commit_since": true
+    }
+  ]
+}

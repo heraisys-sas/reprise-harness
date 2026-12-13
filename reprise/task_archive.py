@@ -27,7 +27,11 @@ def restore(db, path):
         info = archive.getinfo('manifest.json')
         if info.file_size > 10_000_000:
             raise ValueError('Sauvegarde trop volumineuse')
-        data = json.loads(archive.read(info))
+        with archive.open(info) as stream:
+            raw = stream.read(10_000_001)
+        if len(raw) > 10_000_000:
+            raise ValueError('Sauvegarde trop volumineuse')
+        data = json.loads(raw)
     if data.get('version') not in (1, 2):
         raise ValueError('Version incompatible')
     validated = []

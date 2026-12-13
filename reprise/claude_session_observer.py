@@ -24,7 +24,10 @@ REFUSAL_PATTERN = (r"\b(?:usage|message) limits? (?:reached|exceeded)\b"
                    r"|\byou(?: have|'ve) (?:reached|exceeded) (?:your|the) (?:usage|message) limit\b"
                    r"|\blimite(?: de messages| d['’](?:utilisation|usage))? (?:a été )?atteinte\b"
                    r"|\bvous avez atteint (?:votre|la) limite\b"
-                   r"|en pause\s*:\s*votre utilisation gratuite sera de nouveau disponible")
+                   r"|en pause\s*:\s*votre utilisation gratuite sera de nouveau disponible"
+                   # #15 : replis Pro/Max FR/EN NON VÉRIFIÉS (aucun bandeau réel fourni).
+                   r"|\blimite de 5 heures\b|\blimite hebdomadaire\b"
+                   r"|\b5-hour limit\b|\bweekly limit\b")
 NEGATED_REFUSAL_PATTERN = (r"\b(?:no|not|never)\b.{0,40}(?:limit|reached|exceeded)"
                            r"|\b(?:aucune|pas|non)\b.{0,40}(?:limite|atteint)"
                            r"|\blimite.{0,30}\b(?:pas|non)\b")
@@ -108,8 +111,7 @@ def resolve_binding(root, project_root=None, quick_state=None, *, home=None):
         if manifest is None:
             return None, 'not_configured'
         settings = claude_integration.read_config(config)
-        name = claude_integration.managed_name(settings.get('mcpServers', {}), manifest)
-        entry = settings.get('mcpServers', {}).get(name)
+        entry = settings.get('mcpServers', {}).get(claude_integration.CONNECTOR_NAME)
         if (manifest.get('status') != 'installed' or not isinstance(entry, dict)
                 or manifest.get('entry_sha256') != claude_integration.entry_hash(entry)):
             return None, 'binding_mismatch'

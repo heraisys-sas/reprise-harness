@@ -1,3 +1,4 @@
+import ast
 import hashlib
 import json
 import os
@@ -53,6 +54,41 @@ class PackageHelpersTests(unittest.TestCase):
         for name in ('registry_marker.py', 'registry_adopt.py'):
             self.assertIn(name, ASSETS)
 
+    def test_gh_service_and_mcp_bridge_are_packaged_issue_270(self):
+        for name in ('reprise_gh.py', 'reprise_gh_mcp.py', 'gh_integration.py'):  # lot 4a : entrée gérée
+            self.assertIn(name, ASSETS)
+
+    def test_issue_work_store_is_packaged_issue_299(self):
+        self.assertIn('reprise_issue_work.py', ASSETS)
+        self.assertIn('reprise_issue_take.py', ASSETS)
+        self.assertIn('reprise_issue_save.py', ASSETS)  # #299 L4
+        self.assertIn('reprise_issue_gc.py', ASSETS)  # #299 L6 (reprise work gc)
+        self.assertIn('perimetre_guard.py', ASSETS)
+
+    def test_bundle_ships_every_local_import(self):
+        """#255, #271 : un import local absent d'ASSETS ne casse qu'en release."""
+        local = {path.stem for path in SOURCE.glob('*.py')}
+        exempt = {'package_helpers'}  # #274 : importé par l'export des sources seul, refusé dans le bundle
+        todo = [name for name in ASSETS if name.endswith('.py') or name == 'reprise']
+        seen, missing = set(), set()
+        while todo:
+            name = todo.pop()
+            if name in seen:
+                continue
+            seen.add(name)
+            for node in ast.walk(ast.parse((SOURCE / name).read_text(encoding='utf-8'))):
+                if isinstance(node, ast.Import):
+                    modules = [alias.name for alias in node.names]
+                elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                    modules = [node.module]
+                else:
+                    continue
+                for module in {module.split('.')[0] for module in modules} & local - exempt:
+                    if module + '.py' not in ASSETS:
+                        missing.add(module + '.py')
+                    todo.append(module + '.py')
+        self.assertEqual(missing, set())
+
     def test_desktop_apply_assets_preserve_current_packaging(self):
         for name in ('claude_desktop_apply.py',
                      'claude_quota_log.py', 'claude_quota_banner.py', 'claude_cdp_pipe.py', 'claude_inbox.py', 'websocket_transport.py', 'claude_session_store.py', 'claude_session_observer.py', 'managed_update.py',
@@ -81,7 +117,7 @@ class PackageHelpersTests(unittest.TestCase):
             root = moved / 'Contents/Resources/helpers'
             manifest = json.loads((root / 'payload-manifest.json').read_text())
             self.assertEqual(manifest['runtime'], 'external-python-required')
-            for name in ('apple_expert.py', 'apple_pilot.py', 'apple_pilot_service.py', 'apple_pilot_transport.py', 'orchestrator_memory.py', 'orchestrator_memory_service.py', 'reprise_memory_adapter.py', 'reprise_memory_mcp.py', 'memory_integration.py', 'memory_admin.py', 'coordinator_jobs.py', 'coordinator_local.py', 'coordinator_candidate.py', 'claude_quota_banner.py'):
+            for name in ('apple_expert.py', 'apple_pilot.py', 'apple_pilot_service.py', 'apple_pilot_transport.py', 'orchestrator_memory.py', 'orchestrator_memory_service.py', 'memory_integration.py', 'memory_admin.py', 'coordinator_jobs.py', 'coordinator_local.py', 'coordinator_candidate.py', 'claude_quota_banner.py'):
                 self.assertTrue((root / name).is_file())
                 self.assertEqual(manifest['files'][name], hashlib.sha256((root / name).read_bytes()).hexdigest())
                 self.assertEqual((root / name).read_bytes(), (SOURCE / name).read_bytes())
@@ -131,16 +167,10 @@ class PackageHelpersTests(unittest.TestCase):
                 "from claude_quota_banner import read_banner; assert callable(read_banner)",
                 str(root)], cwd=folder, capture_output=True, text=True)
             self.assertEqual(imported.returncode, 0, imported.stderr)
-            memory = subprocess.run([sys.executable, '-B', str(root / 'reprise_memory_mcp.py'),
-                '--state', str(folder), '--project-id', '67e17924-f8a5-4144-a239-71625f618c4d',
-                '--harness-id', 'packaged-reader'],
-                input=json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'}) + '\n',
-                cwd=folder, capture_output=True, text=True, timeout=10)
-            self.assertEqual(memory.returncode, 0, memory.stderr)
-            self.assertEqual(memory.stderr, '')
-            names = [tool['name'] for tool in json.loads(memory.stdout)['result']['tools']]
-            self.assertIn('reprise_memory_search', names)
-            self.assertNotIn('reprise_memory_capture', names)
+            # #324 : serveur MCP mémoire partagé retiré du bundle.
+            for name in ('reprise_memory_mcp.py', 'reprise_memory_adapter.py'):
+                self.assertFalse((root / name).exists())
+                self.assertNotIn(name, manifest['files'])
             pilot = subprocess.run([sys.executable, str(root / 'apple_pilot_service.py'), '--state', str(folder)],
                                    input=json.dumps({'id': 'c03aa24b-bdb5-46e1-bca7-16544d55b258', 'op': 'catalog'}) + '\n',
                                    cwd=folder, capture_output=True, text=True, timeout=20)
@@ -151,7 +181,7 @@ class PackageHelpersTests(unittest.TestCase):
             project.mkdir()
             quick_state, expert_state = folder / 'temporary-state/quick', folder / 'temporary-state/expert'
             environment = dict(os.environ)
-            for key in ('AGENT_RESUME_STATE', 'PYTHONPATH', 'REPRISE_ALLOW_NEW_STATE'):
+            for key in ('REPRISE_STATE', 'PYTHONPATH', 'REPRISE_ALLOW_NEW_STATE'):
                 environment.pop(key, None)
             requests = [
                 {'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {}},
@@ -160,7 +190,7 @@ class PackageHelpersTests(unittest.TestCase):
             ]
             launched = subprocess.run([sys.executable, str(root / 'claude_mcp.py'),
                                         '--project-root', str(project), '--state', str(quick_state),
-                                        '--expert-state', str(expert_state), '--enable-await'],
+                                        '--expert-state', str(expert_state)],
                                        cwd=folder, env=environment,
                                        input='\n'.join(json.dumps(message) for message in requests) + '\n',
                                        capture_output=True, text=True, timeout=20)
@@ -179,7 +209,7 @@ class PackageHelpersTests(unittest.TestCase):
             self.assertFalse((root / 'quick-entry-com.example.reprise.plist').exists())
             self.assertFalse((root / 'ROADMAP.md').exists())
             environment = dict(os.environ, HOME=str(folder / 'home'), REPRISE_ALLOW_NEW_STATE='1')
-            environment.pop('AGENT_RESUME_STATE', None)
+            environment.pop('REPRISE_STATE', None)
             environment.pop('PYTHONPATH', None)
             result = subprocess.run([sys.executable, str(root / 'reprise'), 'scheduler-status'],
                                     cwd=folder, env=environment, capture_output=True, text=True)
@@ -202,7 +232,7 @@ class PackageHelpersTests(unittest.TestCase):
             folder = Path(temporary).resolve()
             root = package(SOURCE, folder / 'Reprise.app')
             environment = dict(os.environ, HOME=str(folder / 'home'))
-            for key in ('AGENT_RESUME_STATE', 'REPRISE_ALLOW_NEW_STATE', 'PYTHONPATH'):
+            for key in ('REPRISE_STATE', 'REPRISE_ALLOW_NEW_STATE', 'PYTHONPATH'):
                 environment.pop(key, None)
             target = folder / 'home/Library/Application Support/Reprise/state'
             result = subprocess.run([sys.executable, str(root / 'reprise'), 'state-init', '--target', str(target)],
@@ -219,7 +249,7 @@ class PackageHelpersTests(unittest.TestCase):
             folder = Path(temporary).resolve()
             root = package(SOURCE, folder / 'Reprise.app')
             environment = dict(os.environ, HOME=str(folder / 'home'))
-            for key in ('AGENT_RESUME_STATE', 'REPRISE_ALLOW_NEW_STATE', 'PYTHONPATH'):
+            for key in ('REPRISE_STATE', 'REPRISE_ALLOW_NEW_STATE', 'PYTHONPATH'):
                 environment.pop(key, None)
             def command(*args, input=None):
                 result = subprocess.run([sys.executable, str(root / 'reprise'), *args], env=environment,
@@ -255,10 +285,10 @@ class PackageHelpersTests(unittest.TestCase):
             with patch('pathlib.Path.home', return_value=folder / 'home'):
                 with self.assertRaisesRegex(RuntimeError, 'import sauvegardé'):
                     state_directory(root)
-                os.environ['AGENT_RESUME_STATE'] = str(folder / 'state')
+                os.environ['REPRISE_STATE'] = str(folder / 'state')
                 self.assertEqual(state_directory(root), folder / 'state')
             (folder / 'state/tasks.sqlite').unlink()
-            os.environ.pop('AGENT_RESUME_STATE', None)
+            os.environ.pop('REPRISE_STATE', None)
             with patch('pathlib.Path.home', return_value=folder / 'home'):
                 with self.assertRaisesRegex(RuntimeError, 'Initialisation du prototype bloquée'):
                     state_directory(root)

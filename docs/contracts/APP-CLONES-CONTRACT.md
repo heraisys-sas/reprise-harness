@@ -68,8 +68,19 @@ l'originale, placée dans `~/Applications`, avec :
 - **Respawn du holder après bascule de mode** : si le holder tombe entre
   deux dispatchs, le relancer proprement — SIGTERM du processus `serve`,
   fermeture du Chrome dédié associé (profil `dedicated`), puis relance
-  `python3 chatgpt_desktop_pipe.py serve --profile dedicated`. Jamais de
-  Chrome partagé avec un usage manuel (conflit de verrou singleton).
+  gérée `reprise chatgpt-holder-start` depuis les helpers de la release
+  installée (`…/integration-releases/<id>/Contents/Resources/helpers/reprise`) ;
+  la commande refuse (`holder_already_running`) si un holder répond déjà.
+  Ne jamais lancer `serve` depuis `source/` ni par chemin relatif (#305).
+  Jamais de Chrome partagé avec un usage manuel (conflit de verrou singleton).
+- **Identité du holder (#305)** : `serve` écrit `dedicated.holder.json`
+  (0600, à côté du socket) une fois le socket lié — `pid`, `script`,
+  `python`, `managed` (script sous les helpers d'une release),
+  `release_identity`, `started_at` — et le supprime à l'arrêt. `verify`
+  (mise à jour gérée) le lit : holder hors release →
+  `holder_unmanaged_path`, autre release → `holder_release_outdated` dans
+  `connector_updates` (composant `chatgpt-holder`), **non bloquant** (hors
+  `ok`) ; fichier absent → `unknown` ; socket muet → fichier périmé, ignoré.
 - Divergence de versions admise : si l'originale avance, le clone reste
   gelé ; une refonte DOM peut nécessiter un recalage sélecteurs (leçon
   #226) visible dans les reçus (`selectors_stale`).

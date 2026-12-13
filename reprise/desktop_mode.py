@@ -1,6 +1,6 @@
 """Quick Apply daemon lifecycle and linked-app launch; never force-quit.
 
-Mirrors shared_mode.py's grammar for Codex. The Quick Entry server
+The Quick Apply server
 (claude_desktop_quick) validates and routes the payload on its own, but
 submitting into a conversation needs Claude Desktop running. This module
 therefore exposes: launch (open the linked app if needed), start/stop (the
@@ -36,19 +36,46 @@ def app_version():
         return None
 
 
-def app_state():
-    """La copie ReClaude est un binaire re-signé dont le nom de process varie
-    selon le bundle ; on cherche sur le chemin du bundle plutôt qu'un nom fixe.
-    Une erreur de sonde n'est pas une preuve que l'application est absente."""
+def _ere_escape(text):
+    """Escape POSIX ERE metacharacters for pgrep -fl."""
+    specials = set(r'\.^$*+?{}[]|()')
+    return ''.join('\\' + ch if ch in specials else ch for ch in text)
+
+
+def _app_executable(app=None):
+    """Retourne (chemin_probe, exact) pour l'exécutable principal du bundle."""
+    bundle = Path(app or APP)
     try:
-        probe = str(APP)
-        result = subprocess.run(['/usr/bin/pgrep', '-f', probe], stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL, timeout=2)
-        if result.returncode == 0:
-            return 'running'
+        plist = plistlib.loads((bundle / 'Contents' / 'Info.plist').read_bytes())
+        executable = plist.get('CFBundleExecutable')
+    except (OSError, KeyError, ValueError, plistlib.InvalidFileException):
+        executable = None
+    if isinstance(executable, str):
+        executable = executable.strip()
+        if executable and '/' not in executable and executable not in ('.', '..'):
+            return str(bundle / 'Contents' / 'MacOS' / executable), True
+    return str(bundle / 'Contents' / 'MacOS') + '/', False
+
+
+def app_state():
+    """Cherche l'exécutable principal du bundle ; exclut helpers et chrome-native-host."""
+    probe, exact = _app_executable()
+    try:
+        result = subprocess.run(
+            ['/usr/bin/pgrep', '-fl', _ere_escape(probe)],
+            capture_output=True, text=True, timeout=2)
         if result.returncode == 1:
             return 'absent'
-        return 'unknown'
+        if result.returncode != 0:
+            return 'unknown'
+        for line in result.stdout.splitlines():
+            parts = line.strip().split(None, 1)
+            if len(parts) != 2 or not parts[0].isdigit():
+                continue
+            command = parts[1]
+            if (command == probe or command.startswith(probe + ' ')) if exact else command.startswith(probe):
+                return 'running'
+        return 'absent'
     except (OSError, subprocess.TimeoutExpired):
         return 'unknown'
 
@@ -58,13 +85,15 @@ def app_running():
     return app_state() == 'running'
 
 
-def socket_state():
+def socket_state(socket_path=None):
     """A successful connection proves liveness; only absence/refusal proves stopped."""
     import socket
+    if socket_path is None:
+        socket_path = DEFAULT_SOCKET
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     sock.settimeout(1)
     try:
-        sock.connect(str(DEFAULT_SOCKET))
+        sock.connect(str(socket_path))
         return 'running'
     except OSError as error:
         return 'stopped' if error.errno in (errno.ENOENT, errno.ECONNREFUSED) else 'unknown'
@@ -72,8 +101,8 @@ def socket_state():
         sock.close()
 
 
-def server_running():
-    return socket_state() == 'running'
+def server_running(socket_path=None):
+    return socket_state(socket_path) == 'running'
 
 
 @contextmanager
@@ -121,10 +150,10 @@ def launch():
         return {'ok': False, 'launched': False, 'reason': f'Ouverture impossible : {error}'}
 
 
-def start(socket=None, state=None, daily_limit=8):
+def start(socket=None, state=None):
     """Use the managed daemon launcher for the app's Connections start action."""
     try:
-        return daemon_start(socket=socket, state=state, daily_limit=daily_limit)
+        return daemon_start(socket=socket, state=state)
     except OSError as error:
         return {'ok': False, 'started': False, 'reason': f'Démarrage impossible : {error}'}
 
@@ -151,15 +180,15 @@ def daemon_pid(state=None):
     return None
 
 
-def daemon_start(socket=None, state=None, daily_limit=8, project_root=None, _lock_held=False):
+def daemon_start(socket=None, state=None, project_root=None, _lock_held=False):
     """Serialize manual and startup launches using one Reprise-owned lock."""
     state_path = Path(state or DEFAULT_STATE).expanduser().absolute()
     socket_path = Path(socket or DEFAULT_SOCKET).expanduser().absolute()
     if _lock_held:
-        return _daemon_start_impl(str(socket_path), str(state_path), daily_limit, project_root)
+        return _daemon_start_impl(str(socket_path), str(state_path), project_root)
     try:
         with _startup_locks(state_path, socket_path):
-            return _daemon_start_impl(str(socket_path), str(state_path), daily_limit, project_root)
+            return _daemon_start_impl(str(socket_path), str(state_path), project_root)
     except BlockingIOError:
         return {'ok': False, 'started': False, 'status': 'startup_busy',
                 'reason': 'Un autre démarrage cible ce socket ; aucun second processus lancé.'}
@@ -168,16 +197,16 @@ def daemon_start(socket=None, state=None, daily_limit=8, project_root=None, _loc
                 'reason': f'Chemin d’état non utilisable ({type(error).__name__}).'}
 
 
-def _daemon_start_impl(socket=None, state=None, daily_limit=8, project_root=None):
+def _daemon_start_impl(socket=None, state=None, project_root=None):
     """Start the Quick Apply daemon (detached), independent of Desktop being ready.
 
     The server binds its socket without needing Claude Desktop, so it may start
     first; submissions are delivered whenever Desktop is available.
     """
     state = state or str(DEFAULT_STATE)
-    if server_running():
-        return {'ok': True, 'started': False, 'reason': 'Daemon Quick Apply déjà actif.'}
     socket = socket or str(DEFAULT_SOCKET)
+    if server_running(socket):
+        return {'ok': True, 'started': False, 'reason': 'Daemon Quick Apply déjà actif.'}
     Path(state).mkdir(parents=True, exist_ok=True, mode=0o700)
     if project_root is None:
         try:
@@ -194,9 +223,8 @@ def _daemon_start_impl(socket=None, state=None, daily_limit=8, project_root=None
                                  '--state', str(state)] + (['--project-root', str(project_root)] if project_root else []),
                                 stdout=log, stderr=log, stdin=subprocess.DEVNULL,
                                 start_new_session=True)
-        except BaseException:
+        finally:
             log.close()
-            raise
         _pid_file(state).write_text(str(proc.pid))
         # Write shutdown token (plain hex, verified by SHA-256 in _shutdown)
         shutdown_token = secrets.token_hex(32)
@@ -211,7 +239,7 @@ def _daemon_start_impl(socket=None, state=None, daily_limit=8, project_root=None
         tmp.rename(token_path)
         import time
         time.sleep(1.0)  # let a fast failure (e.g. orphan socket) surface
-        if server_running():
+        if server_running(socket):
             return {'ok': True, 'started': True, 'daemon': DAEMON_NAME, 'pid': proc.pid,
                     'needs_app': not app_running(),
                     'reason': 'Daemon Quick Apply démarré. Admission disponible ; émission native non raccordée.'}

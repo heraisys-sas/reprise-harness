@@ -1,7 +1,7 @@
 # Contrat Quick Entry natif (`QTi`) — pipeline de soumission Desktop
 
 Source : chunk main `.vite/build/index.chunk-BBUaTQ8d.js` de Desktop 4.23118.0
-(Electron 44.9.3), extrait par le recensement (`reprise/quickapply_census.py`).
+(Electron 44.9.3), extrait par le recensement (`tools/probes/quickapply_census.py`).
 Ce contrat décrit le pipeline natif que le patch #124 utilise pour déclencher
 l'exécuteur sans intervention.
 
@@ -62,15 +62,14 @@ let r = !!e.text && e.text.trim().length > 2 || e.images.length > 0
 ## Intégration Reprise (patch #124)
 
 - L'injection (`reprise/desktop_patch.py`, constante `INJECTION`) se connecte au
-  **socket Quick Apply** `~/.claude-desktop/quick-entry.sock` (0600) comme client
+  **socket Quick Apply** `~/.reprise/run/quick-entry.sock` (0600, dossier 0700, #323) comme client
   relais (#130, protocole `reprise-relay-1`) : le socket est bindé par le daemon
   `claude-desktopd`, qui en est l'unique détenteur ; c'est lui que le scheduler
   (`claude_quota.run_quick`) et le backend
   `claude-desktop` de `reprise_delegate` utilisent via `REPRISE_DISPATCH_SOCKET`.
   **Fusion du 10/11/2026 (confirmée par l'opérateur et par sonde live)** : les
-  deux sockets créés par le patch #124 initial (`quick-entry.sock` /
-  `quick-entry-reprise.sock`) ont été fusionnés en un seul, au nom historique
-  `quick-entry.sock` ; l'ancien nom n'est plus créé. Un seul socket = un seul
+  deux sockets créés par le patch #124 initial ont été fusionnés en un seul, au
+  nom historique `quick-entry.sock` ; l'autre nom n'est plus créé. Un seul socket = un seul
   canal de dispatch (natif QTi + CDP par configuration).
 - Protocole (`reprise-dispatch-1`) : à la connexion, le serveur envoie d'abord le
   greeting `{"hello":true}` ; puis JSON-RPC, **une ligne par requête/réponse** :
@@ -82,6 +81,7 @@ let r = !!e.text && e.text.trim().length > 2 || e.images.length > 0
     un nouveau chat est créé), `purpose` ; un `request_key` déjà vu renvoie
     `{duplicate: true}` (déduplication mémoire, perdue au redémarrage de l'app —
     elle ne justifie jamais un renvoi sans opérateur).
+- Relais (#130, `reprise-relay-1`) : le relais s'annonce par `{"hello":true,"role":"relay","protocol":"reprise-relay-1","version":1}` ; sans `role:"relay"`, la connexion reste une requête RPC ordinaire, et un second relais remplace le précédent (le dernier connecté gagne). Le daemon pousse `relay/dispatch` sur la connexion tenue ouverte ; le relais répond avec le même `id`, envoie un `ping` toutes les 30 s et se reconnecte avec backoff (1 s, ×2, plafond 15 s) ; un protocole inconnu est refusé explicitement (`refused:true`), jamais par silence. `resume_validation_supported` vaut `true` si et seulement si un relais est enregistré ; sinon l'admission durable reste le seul résultat. Limite : 1 Mio par ligne.
 - Fragilité QTi : `QTi` est un identifiant minifié du bundle Claude Desktop ;
   l'extraction côté patch dépend de la forme du bundle et peut casser à une mise
   à jour. L'abort reste propre : en cas d'échec, le patch se retire sans laisser
@@ -116,9 +116,10 @@ let r = !!e.text && e.text.trim().length > 2 || e.images.length > 0
    `desktop_patch` (`COPY_APP`). Le nom du bundle n'a pas d'effet sur la
    signature (vérifié : `codesign --verify --deep --strict` OK après
    renommage) ; seule l'identité de signature ad-hoc compte. C'est la copie
-   qui crée le socket `~/.claude-desktop/quick-entry.sock` (fusion 10/11/2026,
-   un seul socket) : un socket présent + greeting `{"hello":true}` prouve que
-   ReClaude (et non l'originale) tourne.
+   qui se connecte comme relais au socket `~/.reprise/run/quick-entry.sock` tenu par
+   `claude-desktopd` (fusion 10/11/2026, un seul socket ; relais #130 ;
+   emplacement #323). Le marqueur du patch est `REPRISE-TRIGGER v2 (#323)` :
+   un chunk portant `v1` vise l'ancien chemin et est refusé (restore puis patch).
 6. **Identité et gel (contrat [APP-CLONES](APP-CLONES-CONTRACT.md), 17/11/2026)** :
    la copie porte désormais son nom affiché propre (`CFBundleName`/
    `CFBundleDisplayName` = « ReClaude » — le dossier ne suffit pas) sur

@@ -15,6 +15,9 @@ import codex_config_update as update
 import managed_update
 from contextlib import contextmanager
 
+# Entrées réécrites (reprise-harness) ; reprise-gh est installée par gh_integration (#270 lot 4b).
+HARNESS_ENTRIES = {'reprise-harness': 'expert_mcp.py'}
+
 
 class Client:
     def __init__(self, config):
@@ -32,7 +35,15 @@ class Client:
                 raise ValueError('configVersionConflict')
             data = tomllib.loads(self.config.read_text())
             for edit in params['edits']:
-                _, name, key = edit['keyPath'].split('.')
+                parts = edit['keyPath'].split('.')
+                if len(parts) == 2:
+                    # Table entière : null supprime (sémantique native, voir test natif).
+                    if edit['value'] is None:
+                        data['mcp_servers'].pop(parts[1], None)
+                    else:
+                        data['mcp_servers'][parts[1]] = edit['value']
+                    continue
+                _, name, key = parts
                 data['mcp_servers'][name][key] = edit['value']
             # Fixture writer only; production writes through app-server.
             lines = ['[mcp_servers.' + name + ']\ncommand = ' + json.dumps(entry['command']) +
@@ -64,7 +75,7 @@ class CodexConfigUpdateTests(unittest.TestCase):
             (binary.parent / 'python3').symlink_to('python3.13')
         self.config = self.root / 'config.toml'
         entries = []
-        for name, script in update.ENTRIES.items():
+        for name, script in HARNESS_ENTRIES.items():
             command = str(self.old / 'Contents/Resources/runtime/bin/python3')
             args = ['-E', '-s', '-B', str(self.old / 'Contents/Resources/helpers' / script),
                     '--project-root', '/tmp/project', '--state', '/tmp/state', '--socket', '/tmp/socket']
@@ -111,12 +122,12 @@ class CodexConfigUpdateTests(unittest.TestCase):
 
     def test_apply_preserves_scope_and_two_entries(self):
         old = tomllib.loads(self.config.read_text())['mcp_servers']
-        value = update.plan(self.client, self.config, self.base, self.target, list(update.ENTRIES))
+        value = update.plan(self.client, self.config, self.base, self.target, list(HARNESS_ENTRIES))
         result = update.apply(self.client, value, self.root / 'operations')
         self.assertEqual(result['client_loaded'], 'unknown')
         self.assertTrue(update.verify(self.client, value)['ok'])
         new = tomllib.loads(self.config.read_text())['mcp_servers']
-        for name in update.ENTRIES:
+        for name in HARNESS_ENTRIES:
             self.assertEqual(old[name]['args'][4:], new[name]['args'][4:])
         request = next(p for m, p in self.client.calls if m == 'config/batchWrite')
         self.assertFalse(request['reloadUserConfig'])
@@ -143,16 +154,26 @@ class CodexConfigUpdateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'étranger'):
             update.plan(self.client, self.config, self.base, self.target, ['reprise-harness'])
 
-    def test_legacy_helper_name_is_rewritten(self):
-        # Installation d'avant renommage #258 : l'entrée pointe vers le shim
-        # codex_expert_mcp.py et doit être réécrite vers expert_mcp.py.
+    def test_removed_shim_helper_name_is_refused_issue_250(self):
+        # Le shim codex_expert_mcp.py (#258) n'est plus embarqué : une entrée
+        # qui le vise est étrangère, jamais réécrite silencieusement.
         legacy = str(self.old / 'Contents/Resources/helpers/codex_expert_mcp.py')
         text = self.config.read_text().replace(
             str(self.old / 'Contents/Resources/helpers/expert_mcp.py'), legacy)
         self.config.write_text(text)
+        with self.assertRaisesRegex(ValueError, 'étranger'):
+            update.plan(self.client, self.config, self.base, self.target, ['reprise-harness'])
+
+    def test_retired_switches_are_dropped_on_rewrite_issue_252(self):
+        # Entrée déployée avant #252 : les drapeaux retirés disparaissent de la
+        # commande mise à jour, le reste est conservé dans l'ordre.
+        text = self.config.read_text().replace(
+            '"--socket", "/tmp/socket"]', '"--socket", "/tmp/socket", "--codex-workspace-write", "--chatgpt-dispatch", "--no-chatgpt-dispatch"]')
+        self.config.write_text(text)
         value = update.plan(self.client, self.config, self.base, self.target, ['reprise-harness'])
-        expected = str(self.target / 'Contents/Resources/helpers/expert_mcp.py')
-        self.assertEqual(value['after']['reprise-harness']['args'][3], expected)
+        self.assertEqual(value['after']['reprise-harness']['args'][4:],
+                         ['--project-root', '/tmp/project', '--state', '/tmp/state', '--socket', '/tmp/socket',
+                          '--no-chatgpt-dispatch'])
 
     def test_unknown_helper_name_refused(self):
         text = self.config.read_text().replace(
@@ -161,6 +182,21 @@ class CodexConfigUpdateTests(unittest.TestCase):
         self.config.write_text(text)
         with self.assertRaisesRegex(ValueError, 'étranger'):
             update.plan(self.client, self.config, self.base, self.target, ['reprise-harness'])
+
+    def test_dsh_bridge_claude_mcp_entry_is_rewritten_issue_513(self):
+        # #513 : le pont DSH/Harness vise claude_mcp.py ; l'entrée est reconnue
+        # et réécrite vers la release cible, options conservées à l'identique.
+        text = self.config.read_text().replace(
+            str(self.old / 'Contents/Resources/helpers/expert_mcp.py'),
+            str(self.old / 'Contents/Resources/helpers/claude_mcp.py'))
+        self.config.write_text(text)
+        value = update.plan(self.client, self.config, self.base, self.target, ['reprise-harness'])
+        self.assertEqual(value['after']['reprise-harness']['args'][3],
+                         str(self.target / 'Contents/Resources/helpers/claude_mcp.py'))
+        self.assertEqual(value['after']['reprise-harness']['args'][4:],
+                         ['--project-root', '/tmp/project', '--state', '/tmp/state', '--socket', '/tmp/socket'])
+        update.apply(self.client, value, self.root / 'operations')
+        self.assertTrue(update.verify(self.client, value)['ok'])
 
     def test_timeout_does_not_replay(self):
         value = update.plan(self.client, self.config, self.base, self.target, ['reprise-harness'])
@@ -442,7 +478,7 @@ class CodexConfigUpdateTests(unittest.TestCase):
         old = self.base / old_id
         harness_integration.stage_release(helpers, runtime, old)
         entries = []
-        for name, script in update.ENTRIES.items():
+        for name, script in HARNESS_ENTRIES.items():
             args = ['-E', '-s', '-B', str(old / 'Contents/Resources/helpers' / script),
                     '--project-root', '/tmp/project', '--state', '/tmp/state']
             entries.append(f'[mcp_servers.{name}]\ncommand = {json.dumps(str(old / "Contents/Resources/runtime/bin/python3"))}\nargs = {json.dumps(args)}\n')
@@ -456,7 +492,7 @@ class CodexConfigUpdateTests(unittest.TestCase):
         self.assertNotEqual(old, target)
         client = update.NativeClient(program, self.root)
         self.addCleanup(client.close)
-        value = update.plan(client, self.config, self.base, target, list(update.ENTRIES), source=helpers)
+        value = update.plan(client, self.config, self.base, target, list(HARNESS_ENTRIES), source=helpers)
         self.assertFalse(target.exists())
         result = update.apply(client, value, self.root / 'operations')
         self.assertEqual(result['status'], 'written')
@@ -468,14 +504,14 @@ class CodexConfigUpdateTests(unittest.TestCase):
             {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call',
              'params': {'name': 'reprise_backends', 'arguments': {}}},
         ]
-        for name, script in update.ENTRIES.items():
+        for name, script in HARNESS_ENTRIES.items():
             project = self.root / ('project-' + name)
             project.mkdir()
             args = [sys.executable, str(target / 'Contents/Resources/helpers' / script),
                     '--project-root', str(project), '--state', str(self.root / ('state-' + name))]
             env = dict(os.environ, HOME=str(self.root))
             env.pop('PYTHONPATH', None)
-            env.pop('AGENT_RESUME_STATE', None)
+            env.pop('REPRISE_STATE', None)
             proc = subprocess.run(args, input='\n'.join(map(json.dumps, messages)) + '\n',
                                   env=env, text=True, capture_output=True, timeout=15)
             self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -484,13 +520,57 @@ class CodexConfigUpdateTests(unittest.TestCase):
             contents = json.loads(reply['result']['content'][0]['text'])
             self.assertIn('foundation-models', [x['id'] for x in contents['backends']])
 
+    def test_tools_allowlist_gains_observation_tools_only_issue_288(self):
+        text = self.config.read_text().replace(
+            '"--socket", "/tmp/socket"]',
+            '"--socket", "/tmp/socket", "--tools", "reprise_backends,reprise_requests,reprise_quotas,reprise_followup"]')
+        self.config.write_text(text)
+        value = update.plan(self.client, self.config, self.base, self.target, ['reprise-harness'])
+        self.assertEqual(value['tools_added'], {'reprise-harness': ['approval_list', 'wait_result', 'reprise_verify', 'reprise_handoff_checkpoint']})
+        args = value['after']['reprise-harness']['args']
+        tools = args[args.index('--tools') + 1].split(',')
+        self.assertEqual(tools, ['reprise_backends', 'reprise_requests', 'reprise_quotas', 'reprise_followup',
+                                 'approval_list', 'wait_result', 'reprise_verify', 'reprise_handoff_checkpoint'])
+        # Jamais d'outil de délégation/écriture ajouté.
+        self.assertNotIn('reprise_delegate', tools)
+        self.assertNotIn('reprise_reconcile', tools)
+        update.apply(self.client, value, self.root / 'operations')
+        again = update.plan(self.client, self.config, self.base, self.target, ['reprise-harness'])
+        self.assertNotIn('tools_added', again)
+        self.assertFalse(again['changed'])
+        self.assertEqual(update.apply(self.client, again, self.root / 'operations')['status'], 'unchanged')
+
+    def test_absent_tools_option_keeps_legacy_default_issue_288(self):
+        value = update.plan(self.client, self.config, self.base, self.target, ['reprise-harness'])
+        self.assertNotIn('tools_added', value)
+        self.assertNotIn('--tools', value['after']['reprise-harness']['args'])
+
+    def test_real_native_server_adds_and_deletes_table_issue_270(self):
+        # Sémantique native établie : table entière par 'replace', suppression par null,
+        # suppression d'une clé absente = no-op. CODEX_HOME temporaire uniquement.
+        program = Path('/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex')
+        if not program.is_file():
+            self.skipTest('Codex CLI absente')
+        client = update.NativeClient(program, self.root)
+        self.addCleanup(client.close)
+        entry = {'command': '/x/python3', 'args': ['-E', '-s', '-B', '/x/reprise_gh_mcp.py', '--actor', 'codex']}
+        for value in (entry, None, None):
+            version = update._layer(client, self.config)['version']
+            result = client.call('config/batchWrite', {'filePath': str(self.config), 'expectedVersion': version,
+                                 'reloadUserConfig': False, 'edits': [{'keyPath': 'mcp_servers.reprise-gh',
+                                 'value': value, 'mergeStrategy': 'replace'}]})
+            self.assertEqual(result['status'], 'ok')
+            servers = tomllib.loads(self.config.read_text())['mcp_servers']
+            self.assertEqual(servers.get('reprise-gh'), value)
+            self.assertIn('reprise-harness', servers)
+
     def test_real_native_server_batch_and_conflict_in_temporary_home(self):
         program = Path('/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex')
         if not program.is_file():
             self.skipTest('Codex CLI absente')
         client = update.NativeClient(program, self.root)
         self.addCleanup(client.close)
-        value = update.plan(client, self.config, self.base, self.target, list(update.ENTRIES))
+        value = update.plan(client, self.config, self.base, self.target, list(HARNESS_ENTRIES))
         result = update.apply(client, value, self.root / 'operations-real')
         self.assertEqual(result['status'], 'written')
         self.assertTrue(update.verify(client, value)['ok'])

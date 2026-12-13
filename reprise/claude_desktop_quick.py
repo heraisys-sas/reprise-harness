@@ -10,7 +10,8 @@ response read. This server owns payload validation, target routing and the
 bounded admission contract so the harness can treat it as an external-expert
 channel.
 """
-from app_paths import state_location
+from delegation_limits import QUESTION_MAX_CHARS
+from app_paths import VERSION, state_location
 import argparse
 import fcntl
 import hashlib
@@ -28,12 +29,12 @@ import uuid
 
 import claude_desktop
 import claude_desktop_apply
+import runtime_paths
 import cdp_targets
 from claude_desktop import build_payload, validate_chat_id
 from delegation_store import Store, file_evidence
 
 SERVER_NAME = 'reprise-claude-desktop-quick'
-VERSION = Path(__file__).with_name('VERSION').read_text().strip()
 RELAY_PROTOCOL = 'reprise-relay-1'
 
 
@@ -110,10 +111,19 @@ def _cdp_pipe():
     return mod
 
 
+def _close_transport(transport):
+    close = getattr(transport, 'close', None)
+    if callable(close):
+        try:
+            close()
+        except Exception:
+            pass
+
+
 class Endpoint:
     """Bounded admission and payload hand-off for Quick Entry submissions."""
 
-    def __init__(self, state, daily_limit=8, project_root=None):
+    def __init__(self, state, project_root=None):
         state = Path(state)
         state.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.state = state
@@ -162,7 +172,7 @@ class Endpoint:
         """Validate, bound and record a submission; returns the routed payload."""
         if not isinstance(args, dict):
             raise ValueError('Objet de soumission requis')
-        allowed = {'prompt', 'images', 'filePaths', 'chatId', 'request_key', 'parent_request_key', 'purpose', 'orchestrated'}
+        allowed = {'prompt', 'images', 'filePaths', 'chatId', 'request_key', 'parent_request_key', 'purpose', 'orchestrated', 'taskPrompt'}
         if args.keys() - allowed:
             raise ValueError('Champs de soumission non pris en charge')
         orchestrated = bool(args.get('orchestrated'))
@@ -175,7 +185,7 @@ class Endpoint:
             if payload['images'] or payload['filePaths']:
                 raise ValueError('Scoped Desktop inbox supports text snapshots only; attachments require an explicit adapter')
             from desktop_task_store import bounded
-            bounded(payload['text'], 'prompt', 12000)
+            bounded(payload['text'], 'prompt', QUESTION_MAX_CHARS)
         identity = dict(payload, file_evidence=file_evidence(self.state, file_paths=payload['filePaths']))
         if purpose == 'continuation':
             identity['purpose'] = purpose
@@ -183,7 +193,10 @@ class Endpoint:
         if existing:
             return existing
         delivery = payload
-        if self.tasks and purpose == 'delegation' and not orchestrated:
+        if self.tasks and purpose == 'delegation':
+            # Règle du pointeur (#155), étendue à l'orchestré (issue #269) :
+            # le composeur/relais ne reçoit JAMAIS le prompt complet, seulement
+            # le pointeur get_task ; l'admission reste la source unique.
             delivery = dict(payload, text=task_pointer(args['request_key']))
         day = int(time.time() // 86400)
         with self.db:
@@ -192,7 +205,13 @@ class Endpoint:
             self.db.execute('INSERT INTO quick_submissions VALUES (?,?,?,?)',
                             (self.scope, ident, json.dumps(delivery, ensure_ascii=False), day))
         if self.tasks and purpose == 'delegation':
-            self.tasks.admit(args['request_key'], payload['text'], payload['chatId'])
+            # Issue #269 : en orchestré, le client admet le prompt COMPLET via
+            # taskPrompt (question + instantanés) ; le texte du composeur n'est
+            # que le pointeur. Sans taskPrompt, comportement inchangé.
+            admitted = payload['text']
+            if orchestrated and isinstance(args.get('taskPrompt'), str) and args['taskPrompt'].strip():
+                admitted = args['taskPrompt']
+            self.tasks.admit(args['request_key'], admitted, payload['chatId'])
         receipt = self.requests.finish(args['request_key'], {'status': 'finished', 'submission_id': ident, 'chatId': payload['chatId'],
                 'images': len(payload['images']), 'files': len(payload['filePaths']),
                 'dispatch': 'dispatchOnQuickEntrySubmit',
@@ -348,6 +367,8 @@ class Endpoint:
                 cdp_mod.terminate_chrome(proc)
             return result | {'dispatch_ok': False, 'stage': 'incertain',
                              'dispatch_error': str(exc) or type(exc).__name__}
+        finally:
+            _close_transport(transport)
 
     def call(self, name, args):
         if not isinstance(args, dict):
@@ -478,6 +499,13 @@ class Endpoint:
         except RuntimeError as exc:
             return {'ok': False, 'status': 'session', 'reason': str(exc)}
 
+        try:
+            return self._cdp_resume_with_transport(
+                transport, proc, config, cdp_mod, chat_uuid, prompt)
+        finally:
+            _close_transport(transport)
+
+    def _cdp_resume_with_transport(self, transport, proc, config, cdp_mod, chat_uuid, prompt):
         origin = config['origin']
         chat_path = config['chat_url_pattern'].replace('{chat_id}', chat_uuid)
         try:
@@ -731,7 +759,10 @@ def _serve(conn, endpoint):
 
 def serve(path, endpoint):
     path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        runtime_paths.prepare_socket(path)  # #323 : ~/.reprise/run en 0700 vérifié, limite sun_path
+    except (runtime_paths.RunDirError, OSError) as error:
+        raise SystemExit(f'Dossier de socket refusé : {error}')
     with Path(str(path) + '.lock').open('a') as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -749,9 +780,9 @@ def _serve_owned(path, endpoint):
         # absent (the owner may still be binding). Startup never replaces a socket.
         raise SystemExit('Socket déjà présent ; remplacement interdit sans réconciliation explicite.')
     try:
-        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    except OSError as error:
-        raise SystemExit(f'Impossible de créer le dossier de socket {path.parent} : {error}')
+        runtime_paths.prepare_socket(path)
+    except (runtime_paths.RunDirError, OSError) as error:
+        raise SystemExit(f'Impossible de préparer le dossier de socket {path.parent} : {error}')
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     os.umask(0o077)
     sock.bind(str(path))
@@ -778,9 +809,8 @@ def main():
     parser.add_argument('--socket', default=str(claude_desktop.DEFAULT_SOCKET))
     parser.add_argument('--state', default=str(state_location(Path(__file__).parent, 'quick-state')))
     parser.add_argument('--project-root', help='Bind the inbox/result channel to this project; legacy admission remains unbound')
-    parser.add_argument('--daily-limit', type=int, help='Deprecated compatibility option; ignored')
     args = parser.parse_args()
-    endpoint = Endpoint(args.state, args.daily_limit, args.project_root)
+    endpoint = Endpoint(args.state, args.project_root)
     def terminate(signum, frame):
         # A profile lock does not establish ownership of a Chrome process.
         raise SystemExit(128 + signum)

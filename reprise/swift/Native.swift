@@ -41,9 +41,6 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var projectWorkspaceHarness = "harness"
     @Published var projectWorkspaceDraft = ""
     @Published var projectMessage = "Choisissez un projet ou créez-en un."
-    @Published var integrationDelegate = false
-    @Published var integrationCodexWorkspaceWrite = false
-    @Published var integrationCodexWorkspaceWriteInstalled = false
     @Published var codexIntegrationHarness = false
     @Published var codexIntegrationPlan: [String: Any]?
     @Published var codexIntegrationVerificationPlan: [String: Any]?
@@ -57,15 +54,21 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var metaaiIntegrationResult: [String: Any] = [:]
     @Published var metaaiIntegrationAcknowledged = false
     var metaaiIntegrationGeneration: UInt64 = 0
-    @Published var claudeIntegrationPlan: [String: Any]?
+        @Published var claudeIntegrationPlan: [String: Any]?
     @Published var claudeIntegrationResult: [String: Any] = [:]
     @Published var claudeIntegrationAcknowledged = false
-    @Published var chatgptIntegrationProject = ""
-    @Published var chatgptIntegrationPlan: [String: Any]?
-    @Published var chatgptIntegrationResult: [String: Any] = [:]
-    @Published var chatgptIntegrationAcknowledged = false
     @Published var claudeReplaceProbe = false
-    @Published var claudeAwaitChoice = "preserve"
+    @Published var antigravityIntegrationScope = "global"
+    @Published var antigravityIntegrationWorkspace = ""
+    @Published var antigravityIntegrationProjectRoot = ""
+    @Published var antigravityGhAccess = "off"
+    @Published var antigravityAdoptExisting = false
+    @Published var antigravityIntegrationPlan: [String: Any]?
+    @Published var antigravityIntegrationResult: [String: Any] = [:]
+        @Published var antigravityIntegrationVerification: [String: Any]?
+    @Published var antigravityIntegrationAcknowledged = false
+    @Published var antigravityCheckedAt: Date? = nil
+    var antigravityIntegrationGeneration: UInt64 = 0
     @Published var claudeInboxTasks: [[String: Any]] = []
     @Published var claudeInboxSelection = ""
     @Published var claudeInboxResult: [String: Any] = [:]
@@ -76,9 +79,9 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var claudeQuotaState: [String: Any] = [:]
     @Published var claudeQuotaSourceObservation: [String: Any] = [:]
     @Published var claudeQuotaSourceStatus = "Aucune lecture du journal Claude effectuée."
-    @Published var integrationOutputResume = false
+    @Published var integrationOutputResume = true  // #496 : coché par défaut
     @Published var integrationOutputResumeProject = ""
-    @Published var integrationAsi1Effort = false
+    @Published var integrationAsi1Effort = false  // #496 : reste décoché, le plan échoue sans route asi-cloud/asi1
     @Published var integrationAgentRole = "standard"
     @Published var integrationAcknowledged = false
     @Published var integrationProfiles: [String] = []
@@ -86,6 +89,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var appClonesMessage = ""
     @Published var cloneActionBusy = ""
     @Published var cloneResult: [String: Any] = [:]
+    @Published var cloneInspection: [String: Any] = [:]  // #496 : dernier clone-inspect, lu par la carte Applications clonées
     @Published var cloneResultAction = ""
     @Published var cloneResultAt: Date? = nil
     @Published var clonePlanShown: [String: Any]? = nil
@@ -136,8 +140,12 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var schedulerServiceActivate = false
     @Published var schedulerServiceQueueMode = "preserve"
     @Published var schedulerServiceAcknowledged = false
+    @Published var shutdownStackBusy = false
+    @Published var shutdownStackMessage = ""
+    @Published var shutdownConfirm = false
     @Published var scheduler: [String: Any] = [:]
     @Published var quotaKnowledge: [String: Any] = [:]
+    @Published var antigravityQuota: [String: Any] = [:]
     @Published var quotaBusy = false
     @Published var claudeSessionsStatus: [String: Any] = [:]
     @Published var claudeSessionsBusy = false
@@ -152,7 +160,31 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     var claudeSessionsGeneration: UInt64 = 0
     @Published var snapshot: [String: Any] = [:]
     @Published var navigationNote = ""
-    @Published var page = "overview"
+    @Published var page = App.initialPage()
+    // #463 : pages navigables de l'extérieur (revue en captures, captures avant/après des PR).
+    // Doit rester aligné sur Dashboard.allSections (test_ui_pages).
+    static let navigablePages: Set<String> = ["overview", "sessions", "stops", "pilotage", "personas", "projects", "templates", "integrations"]
+    static let showPageNotification = Notification.Name("local.reprise.native.showPage")
+    static func initialPage() -> String {
+        let requested = ProcessInfo.processInfo.environment["REPRISE_PAGE"] ?? ""
+        guard navigablePages.contains(requested) else { return "overview" }
+        return requested
+    }
+    // Navigation seule : un identifiant inconnu est ignoré.
+    @objc func showPageRequested(_ note: Notification) {
+        guard let requested = note.object as? String, App.navigablePages.contains(requested) else { return }
+        DispatchQueue.main.async { self.page = requested }
+    }
+    // #336 : tableau « À trancher » (audit de provenance des .md).
+    @Published var provenance: [String: Any] = [:]
+    @Published var provenanceBusy = false
+    @Published var provenanceLoaded = false
+    @Published var provenanceDecision: [String: Any]? = nil
+    // #336 V1.1 : confirmation d’un thème de politique (diff unique) et « Résoudre » en Santé.
+    @Published var themeDecision: [String: Any]? = nil
+    @Published var healthResolving: String? = nil
+    @Published var healthResolveFailure: [String: String] = [:]
+    @Published var healthTaskResult: [String: Any]? = nil
     @Published var searchSheet = false
     @Published var sessionFilter = "Récentes"
     @Published var resumeFilter = "À examiner"
@@ -195,11 +227,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var chainNote = ""
     @Published var connectionTab = "codex"  // codex | quickapply | ironclaw
     @Published var desktopNote = ""
-    @Published var sharedBusy = false
-    @Published var sharedNote = ""
-    @Published var sharedSession = ""
-    var pilotProjectsRequested = false
-    @Published var pilotProjectsLoadFailed = false
+    var projectsRequested = false
     var startupAttempted = false
     var observerStartupAttempted = false
     @Published var observerStartupFailed = false
@@ -256,8 +284,12 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
         if let identifier = Bundle.main.bundleIdentifier {
             for other in NSRunningApplication.runningApplications(withBundleIdentifier: identifier) where other.processIdentifier != ProcessInfo.processInfo.processIdentifier { other.terminate() }
         }
+        DistributedNotificationCenter.default().addObserver(self, selector: #selector(showPageRequested(_:)), name: App.showPageNotification, object: nil, suspensionBehavior: .deliverImmediately)
         let menu = NSMenu()
         let appMenu = NSMenu()
+        // #314 L1 (D8) : ⇧⌘D dans l’app ; le raccourci global reste celui que l’utilisateur attribue dans Raccourcis.
+        let talk = appMenu.addItem(withTitle: "Parler à Reprise…", action: #selector(talkToReprise), keyEquivalent: "d")
+        talk.keyEquivalentModifierMask = [.command, .shift]; talk.target = self
         appMenu.addItem(withTitle: "Quitter Reprise", action: #selector(quit), keyEquivalent: "q").target = self
         let editMenu = NSMenu(title: "Édition")
         editMenu.addItem(withTitle: "Copier", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
@@ -272,6 +304,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
         // de l’interface et l’arrêt propre (le daemon codexd et le scheduler restent en place).
         let statusMenu = NSMenu()
         statusMenu.addItem(withTitle: "Ouvrir Reprise", action: #selector(show), keyEquivalent: "").target = self
+        statusMenu.addItem(withTitle: "Parler à Reprise…", action: #selector(talkToReprise), keyEquivalent: "").target = self
         statusMenu.addItem(.separator())
         statusMenu.addItem(withTitle: "Quitter Reprise", action: #selector(quit), keyEquivalent: "").target = self
         item.menu = statusMenu
@@ -289,12 +322,20 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
         show()
         if usesBundledRuntime { checkState() } else { refresh(); analyzeLocal() }
         Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in self.refresh() }
+        // #496 : les jauges vivent 300 s (max_age_seconds) ; on les relit avant
+        // qu'elles ne passent « périmées », au lieu d'attendre « Lire les quotas ».
+        Timer.scheduledTimer(withTimeInterval: 240, repeats: true) { _ in if self.stateReady { self.refreshQuotas() } }
         // The generative synthesis is a slow-changing recap: run it far less
         // often than the lightweight refresh (and it is digest-cached anyway).
         Timer.scheduledTimer(withTimeInterval: 1800, repeats: true) { _ in self.analyzeLocal() }
+        // App Intent « Parler à Reprise » (#314) : ouvre le panneau, jamais de bascule fermeture.
+        NotificationCenter.default.addObserver(forName: .repriseTalkRequested, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { ComposerController.shared(for: self).show() }
+        }
     }
     @objc func show() { window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true) }
     @objc func quit() { stopAndQuit() }
+    @objc func talkToReprise() { MainActor.assumeIsolated { ComposerController.shared(for: self).toggle() } }
     /// Chantier ① (issue #263) : arrêt propre depuis l’interface — le daemon
     /// codexd et le scheduler restent en place, seule l’interface se ferme.
     /// NSApp.terminate seul : toute note affichée ici ne serait jamais rendue
@@ -316,7 +357,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
         process.standardOutput = pipe; process.standardError = FileHandle.nullDevice
         do {
             try process.run()
-            DispatchQueue.global().asyncAfter(deadline: .now() + (args.first == "vault-authorize" ? 100 : (["analyze", "search", "shared-mode", "rechatgpt-launch", "codex-threads"].contains(args.first ?? "") ? 45 : 15))) { if process.isRunning { process.terminate() } }
+            DispatchQueue.global().asyncAfter(deadline: .now() + (args.first == "vault-authorize" ? 100 : (["analyze", "search", "rechatgpt-launch", "codex-threads", "doc-provenance", "doc-provenance-decide", "health-task"].contains(args.first ?? "") ? 45 : 15))) { if process.isRunning { process.terminate() } }
             let data = pipe.fileHandleForReading.readDataToEndOfFile(); process.waitUntilExit()
             guard process.terminationStatus == 0 else { return nil }
             return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
@@ -376,6 +417,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
             let desktopConnection = self.execute(["desktop-connection-status"])
             let health = self.execute(["reprise-health"])
             let quotaKnowledge = self.execute(["quota-status"])
+            let antigravityQuota = self.execute(["antigravity-quota-status"])
             DispatchQueue.main.async {
                 self.busy = false
                 if restoreObserver {
@@ -391,21 +433,9 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
                 self.connection = connection ?? [:]
                 self.desktopConnection = desktopConnection ?? [:]
                 self.desktopRoutesCheckedAt = desktopConnection == nil ? nil : Date()
-                if let health,
-                   health["versions"] is [String: Any],
-                   health["actions_for_human"] is [String],
-                   health["stale_log_signatures"] is [String],
-                   health["needs_relaunch"] is [String],
-                   health["quick_entry_features"] is [String: Any],
-                   health["codex_features"] is [String: Any],
-                   health["codex_anomalies"] is [[String: Any]] {
-                    self.health = health
-                    self.healthCheckedAt = Date()
-                    self.healthState = "verified"
-                } else {
-                    self.healthState = self.healthCheckedAt == nil ? "unavailable" : "stale"
-                }
+                self.acceptHealth(health)
                 self.quotaKnowledge = quotaKnowledge ?? [:]
+                self.antigravityQuota = antigravityQuota ?? [:]
                 if !self.connectionLoaded, let connection {
                     self.socketPath = connection["configured_socket"] as? String ?? (connection["candidates"] as? [[String: Any]])?.first?["path"] as? String ?? ""
                     self.connectionLoaded = true
@@ -526,9 +556,11 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
         quotaBusy = true
         DispatchQueue.global(qos: .utility).async {
             let result = self.execute(["quota-status", "--refresh"])
+            let agResult = self.execute(["antigravity-quota-status", "--refresh"])
             DispatchQueue.main.async {
                 self.quotaBusy = false
                 self.quotaKnowledge = result ?? [:]
+                self.antigravityQuota = agResult ?? [:]
             }
         }
     }
@@ -558,6 +590,66 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
             NSWorkspace.shared.openApplication(at: application, configuration: configuration) { _, error in
                 if error != nil { DispatchQueue.main.async { self.navigationNote = "Impossible d’afficher l’application." } }
             }
+        }
+    }
+    /// Contrôle Santé reçu : vérifié s’il a la forme attendue, sinon périmé.
+    @discardableResult
+    func acceptHealth(_ health: [String: Any]?) -> Bool {
+        if let health,
+           health["versions"] is [String: Any],
+           health["actions_for_human"] is [String],
+           health["stale_log_signatures"] is [String],
+           health["needs_relaunch"] is [String],
+           health["quick_entry_features"] is [String: Any],
+           health["codex_features"] is [String: Any],
+           health["codex_anomalies"] is [[String: Any]] {
+            self.health = health
+            self.healthCheckedAt = Date()
+            self.healthState = "verified"
+            return true
+        }
+        self.healthState = self.healthCheckedAt == nil ? "unavailable" : "stale"
+        return false
+    }
+    /// Éléments à examiner du contrôle (#336 V1.1) ; anciens contrôles : actions + anomalies.
+    var healthIssueCount: Int {
+        if let issues = health["issues"] as? [[String: Any]] { return issues.count }
+        let claude = ((health["quick_entry_features"] as? [String: Any])?["anomalies"] as? [String: Any])?["anomalies"] as? [[String: Any]] ?? []
+        let codex = health["codex_anomalies"] as? [[String: Any]] ?? []
+        return claude.count + codex.count + (health["actions_for_human"] as? [String] ?? []).count
+    }
+    /// « Résoudre » : commande confirmée, puis nouveau contrôle ; l’élément disparaît ou l’échec s’affiche.
+    func resolveHealth(id: String, command: [String]) {
+        guard healthResolving == nil, !command.isEmpty else { return }
+        healthResolving = id
+        healthResolveFailure[id] = nil
+        DispatchQueue.global(qos: .utility).async {
+            let result = self.execute(command)
+            let ok = result?["ok"] as? Bool ?? (result?["status"] as? String == "ok")
+            var health = self.execute(["reprise-health"])
+            // Socket lent à écouter : deux nouveaux contrôles au plus, une seconde d’écart.
+            for _ in 0..<2 where ok && (health?["issues"] as? [[String: Any]] ?? []).contains(where: { $0["id"] as? String == id }) {
+                Thread.sleep(forTimeInterval: 1)
+                health = self.execute(["reprise-health"])
+            }
+            DispatchQueue.main.async {
+                self.healthResolving = nil
+                let verified = self.acceptHealth(health)
+                let remaining = (self.health["issues"] as? [[String: Any]] ?? []).contains { $0["id"] as? String == id }
+                if !verified || remaining || !ok {
+                    let reason = result?["reason"] as? String ?? result?["message"] as? String ?? "Aucune réponse."
+                    self.healthResolveFailure[id] = reason
+                }
+            }
+        }
+    }
+    func createHealthTask(id: String) {
+        guard healthResolving == nil else { return }
+        healthResolving = id
+        healthTaskResult = nil
+        perform(["health-task", "--id", id]) { result in
+            self.healthResolving = nil
+            self.healthTaskResult = (result ?? ["status": "unavailable", "message": "Tâche non écrite."]).merging(["requested": id]) { current, _ in current }
         }
     }
     func perform(_ args: [String], completion: @escaping ([String: Any]?) -> Void) {
@@ -696,56 +788,6 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
             }
         }
     }
-    func sharedAction(_ operation: String, startup: Bool = false) {
-        guard !sharedBusy else { return }
-        var args = ["shared-mode", operation]
-        if startup { args.append("--startup") }
-        if operation == "check" {
-            let value = sharedSession.trimmingCharacters(in: .whitespacesAndNewlines)
-            let raw = value.hasPrefix("codex://threads/") ? URL(string: value)?.lastPathComponent ?? "" : value
-            guard let uuid = UUID(uuidString: raw) else { sharedNote = "Collez l’identifiant UUID ou le lien codex://threads/ du chat."; return }
-            args += ["--session", uuid.uuidString.lowercased()]
-        }
-        sharedBusy = true
-        sharedNote = operation == "prepare" ? "Préparation du service codexd…" : operation == "launch" ? "Lancement de Desktop…" : operation == "stop" ? "Arrêt du service…" : "Vérification du chat…"
-        perform(args) { result in
-            self.sharedBusy = false
-            self.sharedNote = result?["reason"] as? String ?? "Opération non confirmée. Aucun nouvel essai automatique."
-            self.refresh()
-            if startup && operation == "launch" && result?["ok"] as? Bool == true {
-                let shared = self.connection["shared"] as? [String: Any] ?? [:]
-                if let session = shared["verified_session"] as? String {
-                    self.sharedSession = session
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 5) { self.sharedAction("check") }
-                }
-            }
-        }
-    }
-    func launchReChatGPT() {
-        guard !sharedBusy else { return }
-        sharedBusy = true
-        sharedNote = "Démarrage de ReChatGPT…"
-        perform(["rechatgpt-launch"]) { result in
-            self.sharedBusy = false
-            let status = result?["status"] as? String
-            let verified = result?["verified"] as? Bool == true
-            self.sharedNote = {
-                switch status {
-                case "launched" where verified:
-                    return "ReChatGPT lancé et écran ChatGPT vérifié."
-                case "launched":
-                    return "ReChatGPT lancé, mais l'écran ChatGPT n'a pas pu être vérifié."
-                case "already_active":
-                    return "ReChatGPT est déjà actif (service de l'application liée à l'écoute)."
-                case "error":
-                    return "Démarrage de ReChatGPT impossible : \(result?["detail"] as? String ?? "cause inconnue")."
-                default:
-                    return "Démarrage de ReChatGPT non confirmé. Aucun nouvel essai automatique."
-                }
-            }()
-            self.refresh()
-        }
-    }
     func cloneInspect() {
         cloneReadCommand("clone-inspect", action: "inspect", label: "Inspection")
     }
@@ -772,6 +814,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
             self.cloneResultAction = label
             self.cloneResultAt = Date()
             if action == "plan" { self.clonePlanShown = result }
+            if action == "inspect" { self.cloneInspection = result }
         }
     }
     func cloneApply(names: [String]) {
@@ -793,10 +836,14 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
             self.loadAppClones()
         }
     }
-    /// Chantier ② (issue #263) : « Vérifier tout » — relance toutes les
-    /// vérifications locales et distantes puis résume les conclusions.
+    /// Chantier ② (issue #263) : « Vérifier tout » — relance réellement la
+    /// vérification de chaque composant de la page : connexions, quotas,
+    /// clé de chiffrement, santé, liaisons Codex / Claude Desktop / ReMetaAI,
+    /// profil Harness et échange avec les clones d'app (AutoClaw).
+    /// Les inspections passent par le processus de préparation (une commande
+    /// à la fois) : elles sont chaînées par completion, jamais en parallèle.
     func verifyEverything() {
-        guard stateReady, !verifyEverythingBusy, !busy else { return }
+        guard stateReady, !verifyEverythingBusy, !busy, !setupBusy, cloneActionBusy.isEmpty else { return }
         verifyEverythingBusy = true
         verifyEverythingSummary = "Vérification en cours…"
         refresh()
@@ -804,20 +851,42 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
         testConnection()
         testDesktopConnection()
         checkVaultAvailability()
-        let deadline = Date().addingTimeInterval(20)
+        cloneInspect()
+        inspectCodexIntegration {
+            self.inspectClaudeIntegration {
+                self.inspectMetaaiIntegration {
+                    self.inspectAntigravityIntegration {
+                        self.inspectIntegration()
+                    }
+                }
+            }
+        }
+        let deadline = Date().addingTimeInterval(40)
         Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { timer in
-            let quiet = !self.busy && !self.connectionBusy && !self.desktopConnectionBusy && !self.vaultChecking && !self.quotaBusy
+            let quiet = !self.busy && !self.connectionBusy && !self.desktopConnectionBusy
+                && !self.vaultChecking && !self.quotaBusy && self.cloneActionBusy.isEmpty && !self.setupBusy
             guard quiet || Date() > deadline else { return }
             timer.invalidate()
+            // Une liaison est résumée seulement si sa commande a répondu ;
+            // sans réponse, elle reste absente du résumé plutôt que déclarée bonne.
+            func statutLiaison(_ nom: String, _ result: [String: Any]) -> String? {
+                guard !result.isEmpty, let status = result["status"] as? String, !status.isEmpty else { return nil }
+                if ["verified", "completed", "ok", "inspected", "clean"].contains(status) { return nom + " vérifiée" }
+                if ["failed", "refused", "error", "drift", "unstable"].contains(status) { return nom + " : problème (" + status + ")" }
+                return nom + " : " + status
+            }
             var parts: [String] = []
             if self.connectionVerified { parts.append("Codex connecté") } else if !self.connectionNote.isEmpty { parts.append("Codex : " + self.connectionNote) }
             if self.desktopConnectionVerified { parts.append("Claude Desktop connecté") } else if !self.desktopConnectionNote.isEmpty { parts.append("Claude Desktop : " + self.desktopConnectionNote) }
             if self.vaultAccessVerified { parts.append("Clé de chiffrement accessible") }
+            if let ligne = statutLiaison("Liaison Codex", self.codexIntegrationResult) { parts.append(ligne) }
+            if let ligne = statutLiaison("Liaison Claude Desktop", self.claudeIntegrationResult) { parts.append(ligne) }
+            if let ligne = statutLiaison("Copie ReMetaAI", self.metaaiIntegrationResult) { parts.append(ligne) }
+            if let ligne = statutLiaison("Connecteur Antigravity", self.antigravityIntegrationResult) { parts.append(ligne) }
+            if let ligne = statutLiaison("Profil Harness", self.integrationResult ?? [:]) { parts.append(ligne) }
+            if let ligne = statutLiaison("Clones d'app", self.cloneResult) { parts.append(ligne) }
             if self.healthVerified {
-                let claudeAnomalies = ((self.health["quick_entry_features"] as? [String: Any])?["anomalies"] as? [String: Any])?["anomalies"] as? [[String: Any]] ?? []
-                let codexAnomalies = self.health["codex_anomalies"] as? [[String: Any]] ?? []
-                let humanActions = self.health["actions_for_human"] as? [String] ?? []
-                let healthCount = claudeAnomalies.count + codexAnomalies.count + humanActions.count
+                let healthCount = self.healthIssueCount
                 parts.append(healthCount == 0 ? "Santé : tout est sain" : healthCount == 1 ? "Santé : 1 élément à examiner" : "Santé : \(healthCount) éléments à examiner")
             }
             self.verifyEverythingSummary = parts.isEmpty
@@ -875,9 +944,9 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
             if result["semantic_available"] as? Bool != true {
                 self.searchNote = "Mots-clés · modèle sémantique indisponible"
             } else if result["semantic_partial"] as? Bool == true {
-                self.searchNote = "Mots-clés et recherche sémantique Apple partielle · certains éléments non comparables (langue, révision ou dimensions)"
+                self.searchNote = "Mots-clés et recherche sémantique Apple partielle · certains éléments pas encore indexés avec le modèle actuel"
             } else {
-                self.searchNote = "Mots-clés et recherche sémantique Apple · index chiffré"
+                self.searchNote = "Mots-clés et sens voisin (Apple, sur ce Mac) · index chiffré"
             }
         }
     }
@@ -899,5 +968,25 @@ struct RepriseMain {
         let delegate = App()
         application.delegate = delegate
         withExtendedLifetime(delegate) { application.run() }
+    }
+}
+
+/// Application unique de la demande d'activation de l'opérateur ; les changements suivants persistent.
+enum StartupPreferences {
+    static let versionKey = "StartupActivationVersion"
+    static let schedulerStartupKey = "SchedulerServiceStartup"
+    static let quickApplyStartupKey = "QuickApplyDaemonStartup"
+    static func migrate(_ defaults: UserDefaults) {
+        let version = defaults.integer(forKey: versionKey)
+        if version < 1 { defaults.set(true, forKey: "DesktopLinkedStartup") }
+        if version < 2 {
+            defaults.set(true, forKey: schedulerStartupKey)
+            defaults.set(true, forKey: quickApplyStartupKey)
+            defaults.set(2, forKey: versionKey)
+        }
+    }
+    static func startupFlag(_ key: String, defaults: UserDefaults = .standard) -> Bool {
+        migrate(defaults)
+        return defaults.bool(forKey: key)
     }
 }

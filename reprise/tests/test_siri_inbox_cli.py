@@ -8,6 +8,7 @@ from unittest.mock import patch
 import uuid
 sys.path.insert(0, str(Path(__file__).parents[1]))
 import siri_inbox_cli as cli
+from support_portability import requires_acl
 
 class FakeInbox:
     calls = []
@@ -38,12 +39,33 @@ class InboxCliTests(unittest.TestCase):
             self.assertNotEqual(code, 0)
             self.assertEqual(result['status'], 'invalid_request')
             self.assertFalse(FakeInbox.calls)
+    def test_put_accepts_bounded_v2_fields_only(self):
+        ident = str(uuid.uuid4())
+        FakeInbox.calls.clear()
+        put = {'action': 'put', 'id': ident, 'text': 'demande', 'role': 'worker', 'source': 'operator'}
+        with patch.object(FakeInbox, 'put', lambda self, i, t, *, now, **meta: FakeInbox.calls.append(meta) or {'id': i, 'status': 'pending'}):
+            code, _ = self.run_request(json.dumps(put))
+        self.assertEqual((code, FakeInbox.calls), (0, [{'role': 'worker', 'source': 'operator'}]))
+        for extra in ({'role': 'refus', 'source': 'rule'}, {'role': 'worker'}, {'kind': 'card'}):
+            with self.subTest(extra=extra):
+                code, result = self.run_request(json.dumps(dict({'action': 'put', 'id': ident, 'text': 'demande'}, **extra)))
+                self.assertEqual((code, result), (2, {'status': 'invalid_request'}))
+        code, result = self.run_request(json.dumps({'action': 'list', 'role': 'worker'}))
+        self.assertEqual(result, {'status': 'invalid_request'})
+
+    def test_invalid_utf8_on_stdin_is_an_invalid_request(self):
+        out = io.StringIO()
+        with patch('sys.stdin', io.TextIOWrapper(io.BytesIO(b'\xff'), encoding='utf-8')), patch('sys.stdout', out):
+            code = cli.main(['/private/tmp/explicit-state'])
+        self.assertEqual((code, json.loads(out.getvalue())), (2, {'status': 'invalid_request'}))
+
     def test_store_failure_does_not_disclose_details(self):
         with patch.object(FakeInbox, 'list', side_effect=ValueError('private path and text')):
             code, result = self.run_request('{"action":"list"}')
         self.assertNotEqual(code, 0)
         self.assertNotIn('private', repr(result))
 
+    @requires_acl
     def test_explicit_store_round_trip_without_starting_services(self):
         import os
         import tempfile

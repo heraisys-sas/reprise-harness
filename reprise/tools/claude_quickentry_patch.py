@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Patch app.asar d'une COPIE de Claude.app : injecte le client relais vers le
-socket quick-entry.sock (tenu par le daemon claude-desktopd, #130) apres l'ancre
+socket ~/.reprise/run/quick-entry.sock (tenu par le daemon claude-desktopd, #130 ;
+emplacement #323) apres l'ancre
 KW?.on("quickEntrySubmitted",TYr).
 
 Dry-run par defaut (--apply requis pour ecrire). Python stdlib uniquement.
@@ -21,8 +22,11 @@ from pathlib import Path
 
 CHUNK_PATH = ".vite/build/index.chunk-m4oMImJ-.js"
 ANCHOR = 'KW?.on("quickEntrySubmitted",TYr)'
-PAYLOAD_MARKER = "/*repriseQE-v1*/"
-SOCKET_SENTINEL = "quick-entry.sock"  # socket unique tenu par claude-desktopd (#130)
+# v2 (#323) : socket déplacé dans ~/.reprise/run ; un payload v1 vise l'ancien chemin.
+PAYLOAD_MARKER = "/*repriseQE-v2*/"
+LEGACY_PAYLOAD_MARKERS = ("/*repriseQE-v1*/",)
+# Miroir de runtime_paths.QUICK_APPLY_SOCKET_REL (outil autonome, stdlib seule ; test de cohérence).
+SOCKET_SENTINEL = ".reprise/run/quick-entry.sock"  # socket unique tenu par claude-desktopd (#130)
 
 
 class PatchError(Exception):
@@ -178,6 +182,8 @@ def inject_after_anchor(chunk, payload):
         _fail("ancre %r presente %d fois (refus)" % (ANCHOR, n))
     if PAYLOAD_MARKER in chunk:
         _fail("payload deja injecte (copie deja patchee ?)")
+    if any(marker in chunk for marker in LEGACY_PAYLOAD_MARKERS):
+        _fail("payload perime (ancien chemin de socket, #323) : repartir d'une copie vierge")
     i = chunk.index(ANCHOR) + len(ANCHOR)
     return chunk[:i] + ";" + payload + chunk[i:]
 

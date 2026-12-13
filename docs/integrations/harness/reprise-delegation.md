@@ -86,9 +86,15 @@ Four budgets are separate. `wait_seconds` bounds only this client's wait (defaul
 it expires, `turn/interrupt` is **not** called, the native turn keeps running, and the
 receipt stays `status="running"` with `phase="active"` and `next_action="reconcile"`. The
 native `thread_id` and `turn_id` are persisted before the wait, so a reconnect, restart or
-compaction observes the turn instead of resending it. `inactivity_seconds` only produces a
+compaction observes the turn instead of resending it.
+Budgets accepted per backend: `codex` all four; `claude-desktop` `wait_seconds` and
+`stop_on_deadline`; `metaai` and `chatgpt` only `wait_seconds` (their admission is
+asynchronous, so it is ignored: collect with `wait_result(request_key=..., wait_seconds=240)`,
+re-entrant, never re-dispatch); every other backend none. Any other budget is refused before
+admission with a typed error (#279): JSON-RPC `-32602`, `data.kind="budget_not_supported"`,
+`data.backend`, `data.budgets` (refused) and `data.allowed`; resubmit without them. `inactivity_seconds` only produces a
 diagnostic (`inactivity_observed`, `idle_seconds`, `events_observed`); it never stops the
-turn. An interruption happens only through `reprise_reconcile(action="stop")` with an
+turn. A new ChatGPT conversation for an already-polluted thread has no primitive yet (#373): the validated workaround is stopping the holder-owned app instance (never the operator ChatGPT or a non-holder ReChatGPT) so the holder relaunches it on a fresh `index.html` page at the next dispatch — do not confuse the ephemeral `probe` instance (terminated in its `finally`) with the persistent one. A receipt can be acknowledged only in `state="recorded"`; for any other state the refusal must name the state and the permitted action (#374). An externally-proven complete answer (sentinel + `response_complete: true`) must never be left `incertain` nor reconciled by hand: the registry itself must make such receipts terminal (#374) — manual reconciliation is prohibited by decision of the operator (07/12/2026). An interruption happens only through `reprise_reconcile(action="stop")` with an
 explicit authorized `reason` (`user_stop`, `execution_deadline`, `budget`), journaled and
 tested; `execution_seconds` plus `stop_on_deadline=true` is the in-call variant of that same
 explicit path. A timeout is never proof of failure, stop or completion.
@@ -140,7 +146,7 @@ backend fallback or automatic retry is introduced.
 
 Use `mcp__reprise_experts__reprise_followup` only for an owned returned session, with its thread ID and explicit `backend: "codex"` or `backend: "claude-code"`. It retains the recorded model and effort. For the same subject or project, prefer continuing that session over opening a new one while the required competence level is unchanged: the expert keeps its prior exploration of the project and the stable instructions, which reliably saves turns, cost and latency; remote prefix-cache reuse itself is not guaranteed. Open a new session when the competence level changes, the subject diverges or the remote history has become unwieldy. Send the answer or changed facts rather than full history. Legacy bridges may also expose the Codex-specific `codex_followup` alias; use it only if actually discovered. Follow-ups are not a bidirectional Claude Desktop channel.
 
-Respect `quota_blocked`, `budget_blocked`, `busy`, `running`, `awaiting_approval`, `interrupted`, `owner_unavailable`, `blocked_permission`, `needs_review`, `billing_unverified` and `blocked_auth`. No repeated polling, automatic retry, credential copying, authentication on the user's behalf or paid API fallback. A wait expiry is not a failure, a stop or a completion; it may already have consumed quota and truncated output is incomplete. One request at a time. No backend has a local daily call cap: legacy `--daily-limit` and `expert_calls`/`quick_calls` counters are inert. Provider checks, including the current Codex 5% reserve, remain in force. Explicit user budgets remain separate from provider quotas.
+Respect `quota_blocked`, `budget_blocked`, `busy`, `running`, `awaiting_approval`, `interrupted`, `owner_unavailable`, `blocked_permission`, `needs_review`, `billing_unverified` and `blocked_auth`. No repeated polling, automatic retry, credential copying, authentication on the user's behalf or paid API fallback. A wait expiry is not a failure, a stop or a completion; it may already have consumed quota and truncated output is incomplete. One request at a time. No backend has a local daily call cap: `--daily-limit` was removed (#276) and `expert_calls`/`quick_calls` counters are inert. Provider checks, including the current Codex 5% reserve, remain in force. Explicit user budgets remain separate from provider quotas.
 
 ## Backend and quota limits
 
@@ -151,6 +157,8 @@ Explicit `backend: "claude-desktop"` uses the structured Quick Apply submission 
 Orchestrated round-trip (issue #102): when the caller persists a `request_key` and the bridge exposes its `desktop_tasks` store, one `reprise_delegate` call also admits the durable task before dispatch and collects the answer. The augmented prompt carries the `request_key` and instructs Claude to call back the MCP connector (`get_task`, then a validated `submit_result`). A successful dispatch yields `finished` with `admission_only: true`, `response: null` — an admission receipt, not an answer. The bridge may then run a bounded wait (`max_wait`, capped at 600 s) and, if a validated `submit_result` arrives, returns `response` with its SHA-256 fingerprint (`result_sha256`). Re-calling with the same `request_key` never dispatches twice: the one-attempt barrier returns the recorded answer or an explicit `admission_only` receipt. If no MCP return channel is available, the call fails before dispatch (`return_channel_unavailable`, `automatic_fallback: false`); no implicit second dispatch on ACK loss, wait expiry or restart. Do NOT bypass this route with direct pushes (`cdp/resume` over the quick-entry socket, manual prompt injection into the chat): those leave no durable receipt (`reprise_requests` returns `not_found`), defeat reconciliation and idempotence, and were the observed failure mode on 05/11. Claim attribution (`claim_key`/`attempt_id`) is required before declaring a dispatched task handled — arrival in the chat is not handling.
 
 `reprise_quotas` is read-only quota knowledge, with an explicit engine, cached reads by default and optional metadata refresh. Source, opaque account/pool identity, freshness and unknown states are observations, not routing or admission decisions. Unknown is not zero. Claude and Harness quota sources remain unimplemented. See [QUOTA-KNOWLEDGE.md](../../contracts/QUOTA-KNOWLEDGE.md).
+
+Requester circuit, versioned (issue #277): every Claude Desktop receipt carries a `circuit` field (`claude_desktop.CIRCUIT_DESKTOP`, version 1) and every Meta AI receipt carries `metaai_taskstore.CIRCUIT_DEMANDEUR` — a self-describing usage contract for the requesting harness. Its rules: the receipt is an ADMISSION, never an answer (`response=null`, `admission_only=true` are normal); `dispatch_ok=false` on Desktop is not a failure because the answer can still arrive through `submit_result`; poll `wait_result` with the SAME `request_key` until `finished` (a timeout resumes the wait, it does not re-dispatch); the final answer lives in `response`/`result.reponse` with its fingerprint/`confiance`; a retry is a NEW key with `retry_of` — on Desktop the one-attempt barrier blocks any second dispatch of the same key, on Meta AI re-calling `reprise_delegate` with the same key only replays the recorded receipt (nothing is re-dispatched). Tests of regression: `test_delegation_desktop_cycle.py::test_receipt_carries_versioned_requester_circuit` and `test_metaai_consignes.py::CircuitDemandeurTests`.
 
 ## Target service — not implemented
 
@@ -247,3 +255,16 @@ Cancellation notifications and EOF release workers without changing task state.
 The next managed integration plan grants this tool and a 630000 ms call timeout;
 existing profiles require explicit plan/apply and client reload. Validate a real
 long-lived background call independently; source/schema checks do not prove it.
+
+## Reprise après réponse perdue (issue #22)
+
+- `reprise_requests` sans `request_key` liste les 100 dernières demandes avec
+  `thread_id` (tour natif, sinon résultat persisté) et `backend` : l'appelant
+  choisit la session à poursuivre via `reprise_followup` sans autre lecture.
+- `timed_out` ou une réponse perdue laissent la demande `indeterminate` ; la
+  barrière d'ancêtre et de signature de `begin()` refuse alors toute demande
+  équivalente jusqu'à réconciliation (`reprise_reconcile`, voir aussi
+  `release_undispatched`, #265). C'est voulu : jamais de double exécution.
+- Tactique validée le 23/10 : déléguer en **tranches bornées** (diff d'abord,
+  aucune commande de vérification dans le même tour). Un lot complet a produit
+  `timed_out` à réponse vide là où la même charge en tranches a abouti.

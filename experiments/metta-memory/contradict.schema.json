@@ -1,0 +1,17 @@
+{
+ "title": "Contradiction",
+ "type": "object",
+ "additionalProperties": false,
+ "required": [
+  "contradicts"
+ ],
+ "x-order": [
+  "contradicts"
+ ],
+ "properties": {
+  "contradicts": {
+   "type": "boolean",
+   "description": "true si les deux énoncés ne peuvent pas être vrais en même temps."
+  }
+ }
+}
