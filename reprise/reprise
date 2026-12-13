@@ -102,6 +102,10 @@ if len(sys.argv) > 1 and sys.argv[1] in ('project-list', 'project-create', 'proj
     import project_commands
     sys.exit(project_commands.main(Path(__file__).resolve().parent, sys.argv[1:]))
 
+if len(sys.argv) > 1 and sys.argv[1] == 'memory-recall':
+    import project_recall  # #520 : « Déjà traité ? » du chat Pilotage, lecture seule
+    sys.exit(project_recall.main(Path(__file__).resolve().parent, sys.argv[1:]))
+
 if len(sys.argv) > 1 and sys.argv[1].startswith('rankings-'):
     import rankings_commands  # #436 : classements externes, sur state/expert.sqlite
     sys.exit(rankings_commands.main(Path(__file__).resolve().parent, sys.argv[1:]))
@@ -248,7 +252,7 @@ def share_files():
              'Presence.swift', 'native-install', 'restart-chain')
     build = ('package_helpers.py', 'native_contract.py', 'package_runtime.py', 'StateSetup.swift',
              'Integrations.swift', 'SchedulerService.swift', 'IronClawConnection.swift',
-             'ApplePilotUI.swift', 'ApplePilotView.swift', 'EcosystemStatus.swift', 'Intents.swift', 'ProjectsUI.swift', 'ProjectsEditors.swift', 'PilotageChat.swift', 'ClonedApps.swift', 'app_intents_build.py', 'native_build_cache.py',
+             'EcosystemStatus.swift', 'Intents.swift', 'ProjectsUI.swift', 'ProjectsEditors.swift', 'PilotageChat.swift', 'ClonedApps.swift', 'app_intents_build.py', 'native_build_cache.py',
              'Composer/ComposerCore.swift', 'Composer/ComposerModel.swift', 'Composer/ComposerPanel.swift',
              'Composer/ComposerView.swift', 'Composer/DictationEngine.swift', 'Composer/RequestStructurer.swift',
              'release_build.py', 'relaunch',
