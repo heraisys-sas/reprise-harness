@@ -6,6 +6,7 @@
 - Modèle déclaratif des projets : personas, gabarits, affectations, propositions sha256 (#425) ; caractéristiques des routes d'un persona et routage automatique (#437).
 - Kanban des issues : lecture seule (#426), labels `etape:`/`phase:` et déplacement audité (#439), application d'un déplacement avec Touch ID lié au sha256 (#445).
 - Interface SwiftUI Hypervision / Routage / Pilotage (#440) ; carte Pilotage L6 — règles, itinéraire, confirmation unique (#443) ; rubrique « Pilotage » en vrai chat (#490).
+- Retrait du « Pilote Apple (expérimental) » : « Préciser ma demande » et « Déjà traité ? » repris dans le chat Pilotage (#520).
 
 ### Délégation — voie opérateur
 - `reprise delegate` avec identité operator/cli (#444), questions limitées à 24 000 caractères (#434) ; `reprise delegate-followup` poursuit un fil (#479) ; `reprise delegate-backends` liste routes et facturation (#484).
