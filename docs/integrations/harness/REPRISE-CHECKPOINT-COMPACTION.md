@@ -17,6 +17,8 @@ Serveur au premier plan ; il imprime une ligne JSON (`listen`, `token` quand il 
 
 Garder `--max-chars` cohérent avec le `maxTokens` du profil : environ 3 caractères par token en français, d'où au moins 27 000 tokens pour 81 000 caractères (décision opérateur 09/12, #335).
 
+**Lancement automatique.** Le superviseur de services de Reprise (#338, `reprise/service_supervisor.py`) démarre ce serveur lui-même sur `127.0.0.1:8778`, avec `--assistant-facts auto --turn-rank system` et le jeton `~/.reprise/run/checkpoint-completions.token` (créé en 0600 s'il manque) ; journal : `checkpoint-completions.log` dans l'état privé de Reprise. Il le relance au tick s'il ne répond plus à `connect()` ; un serveur qui répond est laissé en place (docstring du module, #338). Le lancement manuel ci-dessus sert aux essais.
+
 ## Ligne de profil DSH (`cordis.patch.yml`)
 
 Dans le bloc `llm-pi-ai` (providers), ajouter le provider local :
