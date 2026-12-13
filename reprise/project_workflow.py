@@ -218,6 +218,61 @@ def apply_catalog(registry, kind, entry_id, body, sha256, admissible=None):
     return proposal
 
 
+def _persona_users(registry, persona_id):
+    """Projets dont la copie enregistrée affecte ce persona (base ou phase)."""
+    users = []
+    for project in registry.list():
+        row = registry.project_workflow_row(project['id'])
+        if not row:
+            continue
+        body = row['body']
+        tables = [body.get('base', {})] + list((body.get('phases') or {}).values())
+        if any(table.get('orchestrator') == persona_id or persona_id in (table.get('steps') or {}).values()
+               for table in tables):
+            users.append(project['id'])
+    return users
+
+
+def propose_reset(registry, kind, entry_id):
+    """Retrait d'une entrée enregistrée (#516) : retour au défaut livré, ou suppression
+    d'une entrée ajoutée. Jamais bloquant : un persona encore affecté donne un
+    avertissement nommant les projets concernés."""
+    rows = {row['id']: row for row in registry.workflow_catalog_rows(kind)} if kind in KINDS else None
+    if rows is None:
+        raise ValueError(f'type de catalogue inconnu : {kind}')
+    if entry_id not in rows:
+        raise ValueError('rien à retirer : entrée non modifiée (défaut livré) ou inconnue')
+    default = DEFAULTS[kind].get(entry_id)
+    after = VALIDATORS[kind](entry_id, copy.deepcopy(default)) if default is not None else None
+    warnings = []
+    if kind == 'persona' and after is None:
+        users = _persona_users(registry, entry_id)
+        if users:
+            warnings.append({'code': 'persona_encore_affecte', 'projects': users,
+                             'message': 'persona supprimé mais encore affecté : réaffecter ces projets'})
+    payload = {'kind': kind, 'id': entry_id, 'base_version': rows[entry_id]['version'],
+               'action': 'retour_au_defaut' if after is not None else 'suppression', 'after': after,
+               'warnings': warnings}
+    return dict(payload, before=rows[entry_id]['body'], sha256=digest(payload))
+
+
+def apply_reset(registry, kind, entry_id, sha256):
+    proposal = propose_reset(registry, kind, entry_id)
+    if proposal['sha256'] != sha256:
+        raise ValueError('sha256 périmé ou différent : relire la proposition avant de confirmer')
+    registry.remove_workflow_catalog(kind, entry_id, proposal['base_version'], proposal['sha256'],
+                                     proposal['warnings'], proposal['before'])
+    return proposal
+
+
+def schema():
+    """Listes fermées dont l'UI a besoin pour éditer sans deviner (#516)."""
+    return {'roles': list(ROLES), 'task_classes': list(TASK_CLASSES), 'kinds': list(KINDS),
+            'backends': sorted(backend_registry.BACKENDS), 'routed_backends': list(backend_registry.ROUTED_BACKENDS),
+            'sentinels': list(SENTINELS), 'limits': {'routes': 10, 'phases': 30, 'steps': 40,
+                                                     'name': 120, 'specialty': 500, 'instructions': 8000}}
+
+
 # ---- Projet ----------------------------------------------------------------
 
 def default_workflow():

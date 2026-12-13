@@ -117,6 +117,7 @@ struct ProjectsPage: View {
     @ObservedObject var app: App
     @State private var projects: Loaded<[[String: Any]]> = .idle
     @State private var selected: String?
+    @State private var adding = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: Layout.sectionSpacing) {
@@ -131,24 +132,34 @@ struct ProjectsPage: View {
                 Surface {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Aucun projet enregistré").font(.headline)
-                        Text("Enregistrez un dépôt avec : reprise project-create --name NOM --root DOSSIER --source DOSSIER").font(.callout.monospaced()).textSelection(.enabled)
+                        Text("Choisissez un dépôt Git déjà présent sur ce Mac : Reprise le suit sans rien y modifier.").font(.callout)
+                        Button("Ajouter un dépôt…") { adding = true }
                     }
                 }
             case .ready(let rows):
-                Picker("Projet", selection: $selected) {
-                    ForEach(rows.indices, id: \.self) { index in
-                        let row = rows[index]
-                        Text(row["name"] as? String ?? row["id"] as? String ?? "?").tag(row["id"] as? String)
+                HStack {
+                    Picker("Projet", selection: $selected) {
+                        ForEach(rows.indices, id: \.self) { index in
+                            let row = rows[index]
+                            Text(row["name"] as? String ?? row["id"] as? String ?? "?").tag(row["id"] as? String)
+                        }
                     }
+                    .pickerStyle(.menu)
+                    .frame(maxWidth: 360)
+                    Button("Ajouter un dépôt…") { adding = true }
                 }
-                .pickerStyle(.menu)
-                .frame(maxWidth: 360)
                 if let id = selected, let project = rows.first(where: { $0["id"] as? String == id }) {
-                    ProjectSheet(project: project).id(id)
+                    ProjectSheet(project: project, onChanged: load).id(id)
                 }
             }
         }
         .task { if case .idle = projects { load() } }
+        .sheet(isPresented: $adding) {
+            AddRepositorySheet { created in
+                adding = false
+                if let created { selected = created; load() }
+            }
+        }
     }
 
     private func load() {
@@ -165,6 +176,7 @@ struct ProjectsPage: View {
 
 struct ProjectSheet: View {
     var project: [String: Any]
+    var onChanged: () -> Void = {}
     @State private var tab = "phases"
     var id: String { project["id"] as? String ?? "" }
 
@@ -175,7 +187,7 @@ struct ProjectSheet: View {
                 Text("Kanban").tag("kanban")
                 Text("Pilotage").tag("pilotage")
                 Text("CI").tag("ci")
-                Text("Résumé").tag("summary")
+                Text("Réglages").tag("summary")
             }
             .pickerStyle(.segmented)
             .labelsHidden()
@@ -183,7 +195,7 @@ struct ProjectSheet: View {
             case "kanban": KanbanView(projectID: id)
             case "pilotage": PilotageCard(projectID: id, projectRoot: project["root_path"] as? String ?? "")
             case "ci": CIView(project: project)
-            case "summary": ProjectSummary(project: project)
+            case "summary": ProjectSettingsView(project: project, onChanged: onChanged)
             default: PhasesView(projectID: id)
             }
         }
@@ -196,6 +208,7 @@ struct PhasesView: View {
     var projectID: String
     @State private var state: Loaded<[String: Any]> = .idle
     @State private var phase: String?
+    @State private var editing = false
 
     static let warningText: [String: String] = [
         "sod_auteur_relecteur": "Le même persona écrit et relit : la revue perd son indépendance.",
@@ -214,6 +227,12 @@ struct PhasesView: View {
             FailureNote(message: message, retry: load)
         case .ready(let result):
             content(result)
+                .sheet(isPresented: $editing) {
+                    WorkflowEditor(projectID: projectID) { changed in
+                        editing = false
+                        if changed { load() }
+                    }
+                }
         }
     }
 
@@ -224,8 +243,12 @@ struct PhasesView: View {
         let effective = result["effective"] as? [String: Any] ?? [:]
         let current = phase ?? (workflow["current_phase"] as? String) ?? phases.first?["id"] as? String
         VStack(alignment: .leading, spacing: 18) {
-            PageIntro(what: "Un projet traverse des phases (cadrage, prototype…). À chaque phase, chaque étape du cycle est confiée à un persona : un rôle tenu par un modèle précis.",
-                      why: "Une phase hérite des choix de base ; « surchargé » signale un choix propre à la phase.")
+            HStack(alignment: .top) {
+                PageIntro(what: "Un projet traverse des phases (cadrage, prototype…). À chaque phase, chaque étape du cycle est confiée à un persona : un rôle tenu par un modèle précis.",
+                          why: "Une phase hérite des choix de base ; « surchargé » signale un choix propre à la phase.")
+                Spacer()
+                Button("Modifier les affectations…") { editing = true }
+            }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(phases.indices, id: \.self) { index in
@@ -922,41 +945,40 @@ struct CIView: View {
     }
 }
 
-struct ProjectSummary: View {
-    var project: [String: Any]
-    var body: some View {
-        Surface {
-            Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 8) {
-                row("Nom", project["name"] as? String)
-                row("Identifiant", project["id"] as? String)
-                row("Dossier de travail", project["root_path"] as? String)
-                row("Dépôt source", project["source_repository"] as? String)
-            }
-        }
-    }
-    private func row(_ label: String, _ value: String?) -> some View {
-        GridRow {
-            Text(label).foregroundStyle(.secondary)
-            Text(value ?? "non renseigné").textSelection(.enabled)
-        }
-    }
-}
-
 // MARK: - Gabarits (phases et cycle)
 
 struct TemplatesPage: View {
     @State private var kind = "cycle_template"
     @State private var state: Loaded<[String: Any]> = .idle
+    @State private var sheet: TemplateSheet?
+
+    /// Feuille d'édition ouverte (#516).
+    struct TemplateSheet: Identifiable {
+        enum Action { case create, edit, duplicate, reset }
+        var action: Action
+        var key: String
+        var body: [String: Any]
+        var id: String { "\(action)-\(key)" }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             PageIntro(what: "Les gabarits sont des modèles réutilisables : la suite des phases d'un projet, et les étapes du cycle de travail avec le rôle requis à chacune.",
-                      why: "Un projet part d'un gabarit ; ses écarts restent propres au projet.")
-            Picker("Gabarit", selection: $kind) {
-                Text("Cycle de travail").tag("cycle_template")
-                Text("Phases de projet").tag("project_template")
+                      why: "Un projet part d'un gabarit et en garde sa propre copie : modifier un gabarit ici ne change un projet que si vous le lui réappliquez (Projets › Phases et rôles › Modifier les affectations).")
+            HStack {
+                Picker("Gabarit", selection: $kind) {
+                    Text("Cycle de travail").tag("cycle_template")
+                    Text("Phases de projet").tag("project_template")
+                }
+                .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 360)
+                Spacer()
+                Button("Nouveau gabarit") {
+                    let empty: [String: Any] = kind == "cycle_template"
+                        ? ["name": "", "steps": [["id": "etape", "name": "Étape", "roles": ["worker"]]]]
+                        : ["name": "", "phases": [["id": "phase", "name": "Phase"]]]
+                    sheet = TemplateSheet(action: .create, key: "", body: empty)
+                }
             }
-            .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 360)
             switch state {
             case .idle, .loading: InlineStatus(busy: true, message: "Lecture du catalogue…")
             case .failed(let message): FailureNote(message: message, retry: load)
@@ -964,6 +986,21 @@ struct TemplatesPage: View {
             }
         }
         .task(id: kind) { load() }
+        .sheet(item: $sheet) { item in
+            switch item.action {
+            case .reset:
+                CatalogResetSheet(kind: kind, id: item.key, label: item.body["name"] as? String ?? item.key) { changed in
+                    sheet = nil
+                    if changed { load() }
+                }
+            default:
+                TemplateEditor(kind: kind, id: item.action == .duplicate ? item.key + "-copie" : item.key,
+                               body: item.body, isNew: item.action != .edit) { changed in
+                    sheet = nil
+                    if changed { load() }
+                }
+            }
+        }
     }
 
     @ViewBuilder private func entries(_ result: [String: Any]) -> some View {
@@ -972,12 +1009,18 @@ struct TemplatesPage: View {
             let entry = entries[key] as? [String: Any] ?? [:]
             let body = entry["body"] as? [String: Any] ?? [:]
             let items = (body["steps"] as? [[String: Any]]) ?? (body["phases"] as? [[String: Any]]) ?? []
+            let modified = (entry["origin"] as? String) == "catalogue"
             Surface {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         Text(body["name"] as? String ?? key).font(.headline)
+                        StatusBadge(label: modified ? "modifié" : "modèle fourni", tone: .neutral, showsSymbol: false)
                         Spacer()
-                        StatusBadge(label: (entry["origin"] as? String) ?? "défaut", tone: .neutral, showsSymbol: false)
+                        Button("Modifier") { sheet = TemplateSheet(action: .edit, key: key, body: body) }
+                        Button("Dupliquer") { sheet = TemplateSheet(action: .duplicate, key: key, body: body) }
+                        if modified {
+                            Button("Retirer les modifications…") { sheet = TemplateSheet(action: .reset, key: key, body: body) }
+                        }
                     }
                     ForEach(items.indices, id: \.self) { index in
                         let item = items[index]
@@ -1009,11 +1052,25 @@ struct PersonasPage: View {
     @State private var catalog: Loaded<[String: Any]> = .idle
     @State private var selected: String?
     @State private var routes: Loaded<[String: Any]> = .idle
+    @State private var sheet: PersonaSheet?
+
+    /// Feuille d'édition ouverte (#516).
+    enum PersonaSheet: Identifiable {
+        case create, edit(String), duplicate(String), reset(String)
+        var id: String {
+            switch self {
+            case .create: "create"
+            case .edit(let key): "edit:" + key
+            case .duplicate(let key): "duplicate:" + key
+            case .reset(let key): "reset:" + key
+            }
+        }
+    }
 
     static let classText: [String: String] = [
         "rapide": "rapide : priorité à une route locale gratuite, sinon la moins chère.",
         "exigeant": "exigeant : exige un indice de qualité mesuré et suffisant.",
-        "interactif": "interactif : exige une latence et un délai de première réponse mesurés et courts.",
+        "interactif": "interactif : exige une réponse mesurée rapide (premier mot et réponse complète).",
     ]
 
     var body: some View {
@@ -1025,21 +1082,65 @@ struct PersonasPage: View {
             case .failed(let message): FailureNote(message: message, retry: load)
             case .ready(let result):
                 let entries = result["entries"] as? [String: Any] ?? [:]
+                toolbar(entries)
                 HStack(alignment: .top, spacing: 18) {
                     List(entries.keys.sorted(), id: \.self, selection: $selected) { key in
-                        let body = (entries[key] as? [String: Any])?["body"] as? [String: Any] ?? [:]
+                        let entry = entries[key] as? [String: Any] ?? [:]
+                        let body = entry["body"] as? [String: Any] ?? [:]
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(body["name"] as? String ?? key)
+                            HStack(spacing: 6) {
+                                Text(body["name"] as? String ?? key)
+                                if entry["origin"] as? String == "catalogue" { StatusBadge(label: "modifié", tone: .neutral, showsSymbol: false) }
+                            }
                             Text(body["specialty"] as? String ?? "").font(.caption).foregroundStyle(.secondary).lineLimit(2)
                         }.tag(key)
                     }
-                    .frame(width: 260, height: 360)
+                    .frame(minWidth: 240, idealWidth: 280, maxWidth: 320, minHeight: 360)
                     detail
                 }
             }
         }
         .task { if case .idle = catalog { load() } }
         .onChange(of: selected) { _, key in if let key { loadRoutes(key) } }
+        .sheet(item: $sheet) { item in sheetView(item) }
+    }
+
+    @ViewBuilder private func toolbar(_ entries: [String: Any]) -> some View {
+        let entry = selected.flatMap { entries[$0] as? [String: Any] }
+        HStack {
+            Button("Nouveau persona") { sheet = .create }
+            Button("Modifier") { if let selected { sheet = .edit(selected) } }.disabled(entry == nil)
+            Button("Dupliquer") { if let selected { sheet = .duplicate(selected) } }.disabled(entry == nil)
+            Button("Retirer les modifications…") { if let selected { sheet = .reset(selected) } }
+                .disabled(entry?["origin"] as? String != "catalogue")
+                .help("Revenir à la version livrée, ou supprimer un persona ajouté")
+        }
+    }
+
+    @ViewBuilder private func sheetView(_ item: PersonaSheet) -> some View {
+        let entries: [String: Any] = { if case .ready(let result) = catalog { return result["entries"] as? [String: Any] ?? [:] }; return [:] }()
+        let bodyOf: (String) -> [String: Any] = { key in (entries[key] as? [String: Any])?["body"] as? [String: Any] ?? [:] }
+        switch item {
+        case .create:
+            PersonaEditor(mode: .create, id: "", body: ["routes": [["harness": "codex"]]], onDone: closed)
+        case .edit(let key):
+            PersonaEditor(mode: .edit, id: key, body: bodyOf(key), onDone: closed)
+        case .duplicate(let key):
+            PersonaEditor(mode: .duplicate, id: key, body: bodyOf(key), onDone: closed)
+        case .reset(let key):
+            CatalogResetSheet(kind: "persona", id: key, label: bodyOf(key)["name"] as? String ?? key) { changed in
+                sheet = nil
+                if changed { selected = nil; load() }
+            }
+        }
+    }
+
+    private func closed(_ saved: String?) {
+        sheet = nil
+        guard let saved else { return }
+        selected = saved
+        load()
+        loadRoutes(saved)
     }
 
     @ViewBuilder private var detail: some View {
@@ -1050,16 +1151,17 @@ struct PersonasPage: View {
         case .ready(let result):
             VStack(alignment: .leading, spacing: 12) {
                 if result["measured"] as? Bool == false {
-                    Label("Aucune mesure locale disponible : les caractéristiques des modèles n'ont pas encore été récupérées (#436).", systemImage: "info.circle")
+                    Label("Les caractéristiques des modèles n'ont pas encore été relevées.", systemImage: "info.circle")
                         .foregroundStyle(.secondary)
                 }
                 let rows = result["routes"] as? [[String: Any]] ?? []
                 Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 8) {
                     GridRow {
                         Text("Route").font(.caption.weight(.semibold))
-                        Term(text: "Prix", explanation: "Prix par million de jetons, corroboré par au moins deux sources.").font(.caption.weight(.semibold))
-                        Term(text: "Qualité", explanation: "Indice de qualité publié par les classements externes.").font(.caption.weight(.semibold))
-                        Term(text: "Latence", explanation: "Durée médiane d'une réponse, en millisecondes.").font(.caption.weight(.semibold))
+                        Term(text: "Prix", explanation: "Prix pour un million de jetons (3 en entrée pour 1 en sortie), en dollars.").font(.caption.weight(.semibold))
+                        Term(text: "Qualité", explanation: "Indice de qualité publié par les classements externes, sur 100.").font(.caption.weight(.semibold))
+                        Term(text: "Premier mot", explanation: "Délai médian avant le premier mot de la réponse, publié par les classements.").font(.caption.weight(.semibold))
+                        Term(text: "Réponse", explanation: "Durée médiane d'une réponse complète.").font(.caption.weight(.semibold))
                         Text("").font(.caption)
                     }
                     ForEach(rows.indices, id: \.self) { index in
@@ -1067,9 +1169,10 @@ struct PersonasPage: View {
                         let metrics = row["metrics"] as? [String: Any] ?? [:]
                         GridRow {
                             Text(routeName(row["route"] as? [String: Any] ?? [:]))
-                            metric(metrics["price_per_mtok"])
-                            metric(metrics["quality_index"])
-                            metric(metrics["latency_ms"])
+                            metric(metrics["price_per_mtok"], unit: .price)
+                            metric(metrics["quality_index"], unit: .score)
+                            metric(metrics["ttft_ms"], unit: .seconds)
+                            metric(metrics["latency_ms"], unit: .seconds)
                             if row["conflict"] as? Bool == true { StatusBadge(label: "sources en désaccord", tone: .attention) } else { Text("") }
                         }
                     }
@@ -1090,6 +1193,7 @@ struct PersonasPage: View {
                 } else {
                     Text("Pas de classe de tâche : la première route disponible de la liste est utilisée.").font(.caption).foregroundStyle(.secondary)
                 }
+                RankingsPanel(routes: rows) { if let selected { loadRoutes(selected) } }
             }
         }
     }
@@ -1098,10 +1202,16 @@ struct PersonasPage: View {
         [route["harness"], route["provider"], route["model"]].compactMap { $0 as? String }.joined(separator: " / ")
     }
 
-    @ViewBuilder private func metric(_ value: Any?) -> some View {
-        if let number = value as? Double { Text(String(format: "%.2f", number)).monospacedDigit() }
-        else if let number = value as? Int { Text("\(number)").monospacedDigit() }
-        else { Text("non mesuré").foregroundStyle(.secondary) }
+    enum MetricUnit { case price, score, seconds }
+
+    @ViewBuilder private func metric(_ value: Any?, unit: MetricUnit) -> some View {
+        if let number = (value as? Double) ?? (value as? Int).map(Double.init) {
+            switch unit {
+            case .price: Text(String(format: "%.2f $", number)).monospacedDigit()
+            case .score: Text(String(format: "%.0f", number)).monospacedDigit()
+            case .seconds: Text(String(format: "%.1f s", number / 1000)).monospacedDigit()
+            }
+        } else { Text("non mesuré").foregroundStyle(.secondary) }
     }
 
     private func load() {
