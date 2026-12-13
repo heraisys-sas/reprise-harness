@@ -102,6 +102,10 @@ if len(sys.argv) > 1 and sys.argv[1] in ('project-list', 'project-create', 'proj
     import project_commands
     sys.exit(project_commands.main(Path(__file__).resolve().parent, sys.argv[1:]))
 
+if len(sys.argv) > 1 and sys.argv[1].startswith('rankings-'):
+    import rankings_commands  # #436 : classements externes, sur state/expert.sqlite
+    sys.exit(rankings_commands.main(Path(__file__).resolve().parent, sys.argv[1:]))
+
 if len(sys.argv) > 1 and sys.argv[1] == 'aa-key-save':
     if len(sys.argv) != 2:
         sys.exit('Usage: reprise aa-key-save  (cle en JSON sur stdin)')
@@ -728,7 +732,7 @@ def main():
         # si le cache est frais) ; l'échec est tracé sous scheduler_meta sans
         # bloquer le tick.
         try:
-            scheduler.refresh_external(db)
+            scheduler.refresh_external(db, rankings=STATE / 'expert.sqlite')
         except Exception as error:
             with db:
                 scheduler.put(db, 'last_error', "Rafraîchissement des classements indisponible : " + type(error).__name__)

@@ -298,8 +298,9 @@ class NonMergeTests(DatabaseTestCase):
         db = self.memory_db()
         routing_events.declare(db, 'claude-desktop', 'included')
         routing_events.declare(db, 'claude-code', 'included')
-        # Modèles externes distincts par canal, prix distincts.
-        seed_channel(db, 'claude-desktop', 'claude-opus-5', 'price_per_mtok', 1.0)
+        # Modèles externes distincts par canal, prix distincts (hors graines de
+        # setup : claude-opus-5 est rattaché d'office à claude-code, #436).
+        seed_channel(db, 'claude-desktop', 'opus-desktop-test', 'price_per_mtok', 1.0)
         seed_channel(db, 'claude-code', 'claude-opus-5-code', 'price_per_mtok', 3.0)
         m_desktop = external_rankings.route_metrics(db, 'claude-desktop')
         m_code = external_rankings.route_metrics(db, 'claude-code')
