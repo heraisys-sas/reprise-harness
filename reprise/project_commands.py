@@ -219,7 +219,8 @@ def main(root, argv):
                     if db is not None:
                         db.close()
             elif args.command == 'catalog-list':
-                result = {'status': 'ok', 'kind': args.kind, 'entries': project_workflow.catalog(registry, args.kind)}
+                result = {'status': 'ok', 'kind': args.kind, 'entries': project_workflow.catalog(registry, args.kind),
+                          'usage': project_workflow.usage(registry, args.kind)}
             elif args.command == 'catalog-propose':
                 result = {'status': 'ok', 'proposal': project_workflow.propose_catalog(registry, args.kind, args.id, _body(args))}
             elif args.command == 'catalog-apply':

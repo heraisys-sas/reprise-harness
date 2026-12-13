@@ -59,5 +59,23 @@ class PersonaRoutingTests(unittest.TestCase):
         self.assertTrue(result['automatic']['evaluated'])
 
 
+class BillingTests(PersonaRoutingTests):
+    def test_rows_carry_billing_and_vetos(self):
+        db = self.db()
+        routing_events.declare(db, 'codex', 'included')
+        result = pr.persona_routes(db, {'routes': [route('codex'), route('chatgpt'),
+                                                   route('autoclaw', 'account:zai-individual-coding-plan', 'GLM-5.3')]})
+        billing = [row['billing'] for row in result['routes']]
+        self.assertEqual(billing[0], 'included')
+        self.assertEqual(billing[1], 'unknown')
+        self.assertIn(billing[2], ('free', 'included', 'paid', 'unknown'))
+        self.assertIn('unknown', result['routes'][1]['vetos'])
+
+    def test_without_database_billing_is_unknown_except_declared_routes(self):
+        result = pr.persona_routes(None, {'routes': [route('codex')]})
+        self.assertEqual(result['routes'][0]['billing'], 'unknown')
+        self.assertEqual(result['routes'][0]['vetos'], [])
+
+
 if __name__ == '__main__':
     unittest.main()

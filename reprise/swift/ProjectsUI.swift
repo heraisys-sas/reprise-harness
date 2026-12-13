@@ -149,7 +149,7 @@ struct ProjectsPage: View {
                     Button("Ajouter un dépôt…") { adding = true }
                 }
                 if let id = selected, let project = rows.first(where: { $0["id"] as? String == id }) {
-                    ProjectSheet(project: project, onChanged: load).id(id)
+                    ProjectSheet(app: app, project: project, onChanged: load).id(id)
                 }
             }
         }
@@ -175,27 +175,35 @@ struct ProjectsPage: View {
 }
 
 struct ProjectSheet: View {
+    @ObservedObject var app: App
     var project: [String: Any]
     var onChanged: () -> Void = {}
-    @State private var tab = "phases"
+    @State private var tab = "roles"
     var id: String { project["id"] as? String ?? "" }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            Picker("Vue", selection: $tab) {
-                Text("Phases et rôles").tag("phases")
-                Text("Kanban").tag("kanban")
-                Text("Pilotage").tag("pilotage")
-                Text("CI").tag("ci")
-                Text("Réglages").tag("summary")
+            HStack {
+                Picker("Vue", selection: $tab) {
+                    Text("Rôles").tag("roles")
+                    Text("Avancement").tag("kanban")
+                    Text("Tests").tag("ci")
+                    Text("Réglages").tag("settings")
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(maxWidth: 460)
+                Spacer()
+                // #466 (revue 12/12, point 3) : un seul « Pilotage », le chat ; le projet y est présélectionné.
+                Button("Demander quelque chose sur ce projet…") {
+                    UserDefaults.standard.set(id, forKey: "pilotageProject")
+                    app.page = "pilotage"
+                }
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
             switch tab {
             case "kanban": KanbanView(projectID: id)
-            case "pilotage": PilotageCard(projectID: id, projectRoot: project["root_path"] as? String ?? "")
             case "ci": CIView(project: project)
-            case "summary": ProjectSettingsView(project: project, onChanged: onChanged)
+            case "settings": ProjectSettingsView(project: project, onChanged: onChanged)
             default: PhasesView(projectID: id)
             }
         }
@@ -209,6 +217,14 @@ struct PhasesView: View {
     @State private var state: Loaded<[String: Any]> = .idle
     @State private var phase: String?
     @State private var editing = false
+    @State private var names: [String: String] = [:]  // persona → nom lisible
+    @State private var schema: EditorSchema?
+
+    /// Nom lisible d'une affectation : persona du catalogue, sentinelle (@runner…) ou « — ».
+    private func label(_ id: String?) -> String {
+        guard let id, !id.isEmpty else { return "—" }
+        return names[id] ?? schema?.sentinelLabels[id] ?? id
+    }
 
     static let warningText: [String: String] = [
         "sod_auteur_relecteur": "Le même persona écrit et relit : la revue perd son indépendance.",
@@ -245,7 +261,7 @@ struct PhasesView: View {
         VStack(alignment: .leading, spacing: 18) {
             HStack(alignment: .top) {
                 PageIntro(what: "Un projet traverse des phases (cadrage, prototype…). À chaque phase, chaque étape du cycle est confiée à un persona : un rôle tenu par un modèle précis.",
-                          why: "Une phase hérite des choix de base ; « surchargé » signale un choix propre à la phase.")
+                          why: "Une phase reprend les choix de base, sauf ce qui est marqué « propre à cette phase ».")
                 Spacer()
                 Button("Modifier les affectations…") { editing = true }
             }
@@ -274,7 +290,8 @@ struct PhasesView: View {
                         HStack {
                             Text("Orchestrateur de la phase").font(.headline)
                             Spacer()
-                            Text(((view["orchestrator"] as? [String: Any])?["persona"] as? String) ?? (view["orchestrator"] as? String) ?? "aucun").foregroundStyle(.secondary)
+                            Text(label(((view["orchestrator"] as? [String: Any])?["persona"] as? String) ?? (view["orchestrator"] as? String)))
+                                .foregroundStyle(.secondary)
                         }
                         Divider()
                         Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 8) {
@@ -282,7 +299,6 @@ struct PhasesView: View {
                                 Text("Étape").font(.caption.weight(.semibold))
                                 Text("Rôle requis").font(.caption.weight(.semibold))
                                 Text("Persona").font(.caption.weight(.semibold))
-                                Text("Origine").font(.caption.weight(.semibold))
                             }
                             ForEach(steps.indices, id: \.self) { index in
                                 let step = steps[index]
@@ -290,9 +306,12 @@ struct PhasesView: View {
                                 let assigned = (view["steps"] as? [String: Any])?[sid] as? [String: Any] ?? [:]
                                 GridRow {
                                     Text(step["name"] as? String ?? sid)
-                                    Text((step["roles"] as? [String] ?? []).joined(separator: ", ")).foregroundStyle(.secondary)
-                                    Text(assigned["persona"] as? String ?? "—")
-                                    Text((assigned["origin"] as? String) == "phase" ? "surchargé" : "hérité").foregroundStyle(.secondary)
+                                    Text((step["roles"] as? [String] ?? []).map { schema?.role($0) ?? $0 }.joined(separator: ", ")).foregroundStyle(.secondary)
+                                    HStack(spacing: 6) {
+                                        Text(label((assigned["assigned"] as? String) == "@orchestrateur" ? "@orchestrateur" : assigned["persona"] as? String))
+                                        // « Origine » n'apparaît que pour une valeur propre à la phase (#473, revue 12/12).
+                                        if (assigned["origin"] as? String) == "phase" { StatusBadge(label: "propre à cette phase", tone: .neutral, showsSymbol: false) }
+                                    }
                                 }
                             }
                         }
@@ -326,7 +345,13 @@ struct PhasesView: View {
     private func load() {
         state = .loading
         Task {
-            let result = await RepriseCLI.run(["project-workflow-show", "--project-id", projectID])
+            async let shown = RepriseCLI.run(["project-workflow-show", "--project-id", projectID])
+            async let catalog = RepriseCLI.run(["catalog-list", "--kind", "persona"])
+            let (result, people) = await (shown, catalog)
+            names = ((people["entries"] as? [String: Any]) ?? [:]).reduce(into: [:]) { partial, item in
+                partial[item.key] = ((item.value as? [String: Any])?["body"] as? [String: Any])?["name"] as? String ?? item.key
+            }
+            if schema == nil { schema = await EditorSchema.load() }
             state = result["status"] as? String == "ok" ? .ready(result) : .failed(failure(result))
         }
     }
@@ -550,320 +575,6 @@ struct KanbanView: View {
     }
 }
 
-// MARK: Pilotage (carte, lot L6, #421)
-
-/// Règles → itinéraire → confirmation unique → envoi. La portée est choisie ici (l'hôte), jamais par un modèle.
-struct PilotageCard: View {
-    var projectID: String
-    var projectRoot: String
-    @State private var profiles: Loaded<[[String: Any]]> = .idle
-    @State private var profile = ""
-    @State private var answer: Loaded<String> = .idle
-    @State private var refreshing = false
-    @State private var attempt = 1
-    @State private var text = ""
-    @State private var step = ""
-    @State private var scope = "projet"
-    @State private var steps: [(String, String)] = []
-    @State private var proposal: Loaded<[String: Any]> = .idle
-    @State private var outcome: [String: Any]?
-    @State private var sending = false
-    @State private var confirming = false
-
-    static let scopes = [("projet", "Projet"), ("travail", "Travail en cours"), ("checkpoint", "Checkpoint")]
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            PageIntro(what: "Décrivez ce que vous voulez faire. Reprise vérifie d'abord ses règles (refus, gestes réservés à l'opérateur), puis propose un itinéraire : phase, étape, persona et route. Vous confirmez une seule fois avant tout envoi.",
-                      why: "Rien ne part sans votre confirmation ; un refus est affiché tel quel, sans nouvel essai ni changement de backend.")
-            HStack(spacing: 6) {
-                StatusBadge(label: "non qualifié", tone: .attention, context: "Pilotage")
-                Text("Le banc #150/#381 n'a pas encore qualifié ces routes : vérifiez la réponse.").font(.caption).foregroundStyle(.secondary)
-            }
-            TextEditor(text: $text)
-                .font(.body)
-                .frame(minHeight: 90, maxHeight: 160)
-                .padding(6)
-                .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: Layout.insetRadius))
-                .accessibilityLabel("Votre demande")
-                .onChange(of: text) { _, _ in invalidate() }
-            HStack(spacing: 12) {
-                Picker("Étape du cycle", selection: $step) {
-                    Text("Choisir…").tag("")
-                    ForEach(steps, id: \.0) { Text($0.1).tag($0.0) }
-                }
-                .frame(maxWidth: 320)
-                Picker("Portée", selection: $scope) {
-                    ForEach(Self.scopes, id: \.0) { Text($0.1).tag($0.0) }
-                }
-                .frame(maxWidth: 240)
-                Spacer()
-                Text("\(text.count) / 24 000").font(.caption.monospacedDigit()).foregroundStyle(text.count > 24000 ? .red : .secondary)
-            }
-            .onChange(of: step) { _, _ in invalidate() }
-            .onChange(of: scope) { _, _ in invalidate() }
-            profileRow
-            Button("Proposer un itinéraire", action: propose)
-                .keyboardShortcut(.return, modifiers: .command)
-                .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            switch proposal {
-            case .idle: EmptyView()
-            case .loading: InlineStatus(busy: true, message: "Vérification des règles et calcul de l'itinéraire…")
-            case .failed(let message): FailureNote(message: message)
-            case .ready(let result): itinerary(result)
-            }
-        }
-        .task { await loadSteps(); await loadProfiles() }
-        .confirmationDialog("Envoyer cette demande ?", isPresented: $confirming) {
-            Button("Envoyer une fois", action: send)
-            Button("Annuler", role: .cancel) {}
-        } message: {
-            Text("La demande part une seule fois sur la route indiquée, au nom de l'opérateur (profil « \(profile) »). Un refus sera affiché sans nouvel essai.")
-        }
-    }
-
-    @ViewBuilder private func itinerary(_ result: [String: Any]) -> some View {
-        let p = result["proposal"] as? [String: Any] ?? [:]
-        let route = p["route"] as? [String: Any]
-        Surface {
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Itinéraire proposé").font(.headline)
-                if let rules = p["rules"] as? [String: Any] {
-                    Label("Règle « \(rules["rule"] as? String ?? "") » : \(rules["reason"] as? String ?? "")",
-                          systemImage: (rules["role"] as? String) == "refus" ? StatusTone.problem.symbol : StatusTone.attention.symbol)
-                        .foregroundStyle((rules["role"] as? String) == "refus" ? StatusTone.problem.color : StatusTone.attention.color)
-                } else {
-                    Label("Aucune règle ne s'applique : la demande peut être déléguée.", systemImage: "checkmark.circle").foregroundStyle(.secondary)
-                }
-                Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 6) {
-                    GridRow { Text("Phase").foregroundStyle(.secondary); Text(p["phase"] as? String ?? "—") }
-                    GridRow { Text("Étape").foregroundStyle(.secondary); Text(steps.first { $0.0 == (p["step"] as? String) }?.1 ?? "à choisir") }
-                    GridRow { Text("Persona").foregroundStyle(.secondary); Text(p["persona"] as? String ?? "—") }
-                    GridRow { Text("Route").foregroundStyle(.secondary); Text(route.map(routeName) ?? "aucune") }
-                    GridRow { Text("Portée").foregroundStyle(.secondary); Text(Self.scopes.first { $0.0 == (p["scope"] as? String) }?.1 ?? "") }
-                }
-                let alternatives = p["alternatives"] as? [[String: Any]] ?? []
-                if !alternatives.isEmpty {
-                    Text("Routes suivantes du persona (non utilisées automatiquement) : " + alternatives.map(routeName).joined(separator: " · "))
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                Text((p["model"] as? [String: Any])?["message"] as? String ?? "").font(.caption).foregroundStyle(.secondary)
-                Divider()
-                if let blocked = p["blocked"] as? [String: Any] {
-                    Label(blocked["message"] as? String ?? "Envoi impossible.", systemImage: "hand.raised").foregroundStyle(.orange)
-                } else if let outcome {
-                    outcomeView(outcome)
-                } else if sending {
-                    InlineStatus(busy: true, message: "Envoi en cours. Le backend peut répondre en quelques secondes ou en plusieurs minutes ; la demande continue même si vous quittez cette page (renvoyer la même demande retrouve la même requête).")
-                } else {
-                    Button("Confirmer et envoyer…") { confirming = true }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(profile.isEmpty)
-                    if profile.isEmpty {
-                        Text("Choisissez d'abord le profil Harness qui autorise l'envoi (ci-dessus).").font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-            }
-        }
-    }
-
-    @ViewBuilder private func outcomeView(_ outcome: [String: Any]) -> some View {
-        if outcome["status"] as? String == "sent" {
-            let receipt = outcome["receipt"] as? [String: Any] ?? [:]
-            let state = receipt["state"] as? String ?? ""
-            let key = receipt["request_key"] as? String ?? ""
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    StatusBadge(label: Self.stateLabel(state), tone: state == "finished" ? .ok : .attention, context: "Demande")
-                    Text("Backend : " + (outcome["backend"] as? String ?? "non indiqué")).font(.callout)
-                }
-                Text(Self.stateHelp(state)).font(.caption).foregroundStyle(.secondary)
-                HStack(spacing: 4) {
-                    Term(text: "Clé de requête", explanation: "Identifiant durable de cette demande dans Reprise. Il permet de relire la réponse plus tard, ici ou depuis un harness (reprise_requests).")
-                    Text(key).font(.caption.monospaced()).textSelection(.enabled)
-                }
-                HStack(spacing: 10) {
-                    Button("Lire la réponse") { readAnswer(key) }
-                        .disabled(key.isEmpty)
-                    Button(refreshing ? "Actualisation…" : "Actualiser l'état") { refresh(key) }
-                        .disabled(key.isEmpty || refreshing)
-                }
-                switch answer {
-                case .idle: EmptyView()
-                case .loading: InlineStatus(busy: true, message: "Lecture de la réponse enregistrée…")
-                case .failed(let message): FailureNote(message: message)
-                case .ready(let body):
-                    ScrollView {
-                        Text(body).font(.callout).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .frame(maxHeight: 320)
-                    .padding(8)
-                    .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: Layout.insetRadius))
-                }
-            }
-        } else {
-            VStack(alignment: .leading, spacing: 4) {
-                StatusBadge(label: "refusée · " + (outcome["code"] as? String ?? ""), tone: .problem, context: "Demande")
-                Text(outcome["message"] as? String ?? "").font(.callout).textSelection(.enabled)
-                if let backend = outcome["backend"] as? String { Text("Backend : " + backend).font(.caption).foregroundStyle(.secondary) }
-                Text("Aucun nouvel essai n'a été fait automatiquement.").font(.caption).foregroundStyle(.secondary)
-                if outcome["calls"] as? Int == 1 {
-                    Button("Renvoyer (tentative \(attempt + 1))…") { attempt += 1; self.outcome = nil; confirming = true }
-                        .help("Après avoir corrigé la cause (backend configuré, quota revenu), renvoie la même demande comme une nouvelle tentative. Rien ne part sans votre confirmation.")
-                }
-            }
-        }
-    }
-
-    private func routeName(_ route: [String: Any]) -> String {
-        [route["harness"], route["provider"], route["model"]].compactMap { $0 as? String }.joined(separator: " / ")
-    }
-
-    static func stateLabel(_ state: String) -> String {
-        switch state {
-        case "finished": return "réponse prête"
-        case "admitted": return "admise, réponse à venir"
-        case "running": return "en cours"
-        case "needs_review": return "à relire"
-        default: return state.isEmpty ? "envoyée" : state
-        }
-    }
-
-    static func stateHelp(_ state: String) -> String {
-        switch state {
-        case "finished": return "Le backend a terminé : cliquez « Lire la réponse »."
-        case "admitted": return "Le backend a accepté la demande et répondra plus tard (applications de bureau) : actualisez l'état dans un moment."
-        case "running": return "Codex travaille encore après 10 minutes d'attente ; le tour continue dans codexd. Actualisez l'état plus tard, rien n'est renvoyé automatiquement."
-        case "needs_review": return "Des fichiers ont changé pendant la délégation : relisez la réponse avant de vous en servir."
-        default: return "État transmis par le backend."
-        }
-    }
-
-    @ViewBuilder private var profileRow: some View {
-        switch profiles {
-        case .idle, .loading:
-            InlineStatus(busy: true, message: "Recherche des intégrations Reprise installées…")
-        case .failed(let message):
-            FailureNote(message: message)
-        case .ready(let rows) where rows.isEmpty:
-            Label("Aucune intégration Reprise n'est installée dans un profil Harness : l'envoi est impossible. Installez-la depuis « Intégrations » (Reprise · ce Mac).",
-                  systemImage: "exclamationmark.triangle").foregroundStyle(.orange).font(.callout)
-        case .ready(let rows):
-            HStack(spacing: 6) {
-                Picker("Profil Harness", selection: $profile) {
-                    if rows.count > 1 { Text("Choisir…").tag("") }
-                    ForEach(rows.indices, id: \.self) { index in
-                        let name = rows[index]["profile"] as? String ?? ""
-                        Text(name).tag(name)
-                    }
-                }
-                .fixedSize()
-                Term(text: "pourquoi ?", explanation: "L'envoi utilise les autorisations de l'intégration Reprise installée dans ce profil Harness (backends permis, dossier d'état). Les créneaux sont partagés avec vos agents : si un agent délègue déjà, vous verrez « occupé ».")
-                Spacer()
-            }
-        }
-    }
-
-    private func invalidate() {
-        if case .ready = proposal { proposal = .idle }
-        outcome = nil
-        answer = .idle
-        attempt = 1
-    }
-
-    private func loadProfiles() async {
-        profiles = .loading
-        let result = await RepriseCLI.run(["delegate-profiles"])
-        guard result["status"] as? String == "ok", let rows = result["profiles"] as? [[String: Any]] else {
-            profiles = .failed(failure(result)); return
-        }
-        profiles = .ready(rows)
-        if rows.count == 1, let only = rows.first?["profile"] as? String { profile = only }
-    }
-
-    private var receiptArguments: [String] {
-        ["--profile", profile, "--project-root", projectRoot]
-    }
-
-    private func refresh(_ key: String) {
-        refreshing = true
-        Task {
-            let result = await RepriseCLI.run(["delegate-receipt"] + receiptArguments + ["--request-key", key])
-            refreshing = false
-            guard var current = outcome, var receipt = current["receipt"] as? [String: Any] else { return }
-            if let state = result["status"] as? String, result["code"] == nil {
-                receipt["state"] = state
-                current["receipt"] = receipt
-                outcome = current
-            } else {
-                answer = .failed(failure(result))
-            }
-        }
-    }
-
-    private func readAnswer(_ key: String) {
-        answer = .loading
-        Task {
-            var collected = ""
-            var offset = 0
-            for _ in 0..<10 {
-                let page = await RepriseCLI.run(["delegate-receipt"] + receiptArguments + ["--request-key", key, "--view", "page", "--offset", String(offset)])
-                guard let text = page["text"] as? String else {
-                    answer = collected.isEmpty ? .failed(page["code"] != nil ? failure(page) : "Aucune réponse enregistrée pour l'instant : actualisez l'état plus tard.") : .ready(collected)
-                    return
-                }
-                collected += text
-                guard page["has_more"] as? Bool == true, let next = page["next_offset"] as? Int else { break }
-                offset = next
-            }
-            answer = .ready(Self.readable(collected))
-        }
-    }
-
-    /// Le reçu est un JSON ; on montre la réponse du backend quand elle est lisible, sinon le reçu brut.
-    static func readable(_ raw: String) -> String {
-        guard let data = raw.data(using: .utf8),
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return raw }
-        for key in ["response", "result", "answer", "text"] {
-            if let text = object[key] as? String, !text.isEmpty { return text }
-            if let nested = object[key] as? [String: Any], let text = (nested["response"] ?? nested["text"]) as? String { return text }
-        }
-        return raw
-    }
-
-    private var arguments: [String] {
-        var args = ["--project-id", projectID, "--scope", scope]
-        if !step.isEmpty { args += ["--step", step] }
-        return args
-    }
-
-    private func loadSteps() async {
-        let result = await RepriseCLI.run(["project-workflow-show", "--project-id", projectID])
-        let workflow = result["workflow"] as? [String: Any] ?? [:]
-        let list = (workflow["cycle_template"] as? [String: Any])?["steps"] as? [[String: Any]] ?? []
-        steps = list.compactMap { item in (item["id"] as? String).map { ($0, item["name"] as? String ?? $0) } }
-    }
-
-    private func propose() {
-        proposal = .loading
-        outcome = nil
-        Task {
-            let result = await RepriseCLI.run(["pilotage-propose"] + arguments, input: ["text": text])
-            proposal = result["status"] as? String == "ok" ? .ready(result) : .failed(failure(result))
-        }
-    }
-
-    private func send() {
-        guard case .ready(let result) = proposal, let sha = result["sha256"] as? String else { return }
-        sending = true
-        Task {
-            let reply = await RepriseCLI.run(["pilotage-send"] + arguments + ["--sha256", sha, "--profile", profile, "--attempt", String(attempt)], timeout: 3600, input: ["text": text])
-            sending = false
-            outcome = reply["send"] as? [String: Any] ?? ["status": "refused", "code": "reponse_illisible", "message": failure(reply)]
-        }
-    }
-}
-
 // MARK: CI
 
 struct CIView: View {
@@ -950,6 +661,7 @@ struct CIView: View {
 struct TemplatesPage: View {
     @State private var kind = "cycle_template"
     @State private var state: Loaded<[String: Any]> = .idle
+    @State private var schema: EditorSchema?
     @State private var sheet: TemplateSheet?
 
     /// Feuille d'édition ouverte (#516).
@@ -1005,11 +717,13 @@ struct TemplatesPage: View {
 
     @ViewBuilder private func entries(_ result: [String: Any]) -> some View {
         let entries = result["entries"] as? [String: Any] ?? [:]
+        let usage = result["usage"] as? [String: [String]] ?? [:]
         ForEach(entries.keys.sorted(), id: \.self) { key in
             let entry = entries[key] as? [String: Any] ?? [:]
             let body = entry["body"] as? [String: Any] ?? [:]
             let items = (body["steps"] as? [[String: Any]]) ?? (body["phases"] as? [[String: Any]]) ?? []
             let modified = (entry["origin"] as? String) == "catalogue"
+            let users = usage[key] ?? []
             Surface {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
@@ -1022,13 +736,15 @@ struct TemplatesPage: View {
                             Button("Retirer les modifications…") { sheet = TemplateSheet(action: .reset, key: key, body: body) }
                         }
                     }
+                    Text(users.isEmpty ? "Aucun projet ne l'utilise." : "Utilisé par : " + users.joined(separator: ", "))
+                        .font(.caption).foregroundStyle(.secondary)
                     ForEach(items.indices, id: \.self) { index in
                         let item = items[index]
                         HStack(alignment: .firstTextBaseline) {
                             Text("\(index + 1).").font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 22, alignment: .trailing)
                             Text(item["name"] as? String ?? item["id"] as? String ?? "")
                             if let roles = item["roles"] as? [String] {
-                                Text("· " + roles.joined(separator: ", ")).foregroundStyle(.secondary)
+                                Text("· " + roles.map { schema?.role($0) ?? $0 }.joined(separator: ", ")).foregroundStyle(.secondary)
                             }
                         }
                     }
@@ -1040,6 +756,7 @@ struct TemplatesPage: View {
     private func load() {
         state = .loading
         Task {
+            if schema == nil { schema = await EditorSchema.load() }
             let result = await RepriseCLI.run(["catalog-list", "--kind", kind])
             state = result["status"] as? String == "ok" ? .ready(result) : .failed(failure(result))
         }
@@ -1049,7 +766,9 @@ struct TemplatesPage: View {
 // MARK: - Routage des requêtes : personas
 
 struct PersonasPage: View {
+    @ObservedObject var app: App
     @State private var catalog: Loaded<[String: Any]> = .idle
+    @State private var schema: EditorSchema?
     @State private var selected: String?
     @State private var routes: Loaded<[String: Any]> = .idle
     @State private var sheet: PersonaSheet?
@@ -1114,6 +833,9 @@ struct PersonasPage: View {
             Button("Retirer les modifications…") { if let selected { sheet = .reset(selected) } }
                 .disabled(entry?["origin"] as? String != "catalogue")
                 .help("Revenir à la version livrée, ou supprimer un persona ajouté")
+            Spacer()
+            Button("Essayer dans le chat") { app.page = "pilotage" }
+                .help("Ouvrir Pilotage : la demande y est confiée au persona affecté à l'étape choisie")
         }
     }
 
@@ -1155,27 +877,37 @@ struct PersonasPage: View {
                         .foregroundStyle(.secondary)
                 }
                 let rows = result["routes"] as? [[String: Any]] ?? []
+                let measured = rows.contains { row in
+                    (row["metrics"] as? [String: Any] ?? [:]).values.contains { $0 is Double || $0 is Int }
+                }
                 Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 8) {
                     GridRow {
                         Text("Route").font(.caption.weight(.semibold))
-                        Term(text: "Prix", explanation: "Prix pour un million de jetons (3 en entrée pour 1 en sortie), en dollars.").font(.caption.weight(.semibold))
-                        Term(text: "Qualité", explanation: "Indice de qualité publié par les classements externes, sur 100.").font(.caption.weight(.semibold))
-                        Term(text: "Premier mot", explanation: "Délai médian avant le premier mot de la réponse, publié par les classements.").font(.caption.weight(.semibold))
-                        Term(text: "Réponse", explanation: "Durée médiane d'une réponse complète.").font(.caption.weight(.semibold))
-                        Text("").font(.caption)
+                        Term(text: "Facturation", explanation: "Gratuit et Inclus (abonnement) peuvent être choisis automatiquement ; Payant ou Inconnu jamais.").font(.caption.weight(.semibold))
+                        if measured {
+                            Term(text: "Prix", explanation: "Prix pour un million de jetons (3 en entrée pour 1 en sortie), en dollars.").font(.caption.weight(.semibold))
+                            Term(text: "Qualité", explanation: "Indice de qualité publié par les classements externes, sur 100.").font(.caption.weight(.semibold))
+                            Term(text: "Premier mot", explanation: "Délai médian avant le premier mot de la réponse, publié par les classements.").font(.caption.weight(.semibold))
+                        }
+                        Text("État").font(.caption.weight(.semibold))
                     }
                     ForEach(rows.indices, id: \.self) { index in
                         let row = rows[index]
                         let metrics = row["metrics"] as? [String: Any] ?? [:]
                         GridRow {
-                            Text(routeName(row["route"] as? [String: Any] ?? [:]))
-                            metric(metrics["price_per_mtok"], unit: .price)
-                            metric(metrics["quality_index"], unit: .score)
-                            metric(metrics["ttft_ms"], unit: .seconds)
-                            metric(metrics["latency_ms"], unit: .seconds)
-                            if row["conflict"] as? Bool == true { StatusBadge(label: "sources en désaccord", tone: .attention) } else { Text("") }
+                            Text(schema?.route(row["route"] as? [String: Any] ?? [:]) ?? routeName(row["route"] as? [String: Any] ?? [:]))
+                            billingBadge(row["billing"] as? String ?? "unknown")
+                            if measured {
+                                metric(metrics["price_per_mtok"], unit: .price)
+                                metric(metrics["quality_index"], unit: .score)
+                                metric(metrics["ttft_ms"], unit: .seconds)
+                            }
+                            routeState(row)
                         }
                     }
+                }
+                if !measured {
+                    Text("Prix, qualité et délais apparaîtront ici dès qu'un classement aura relevé ces modèles.").font(.caption).foregroundStyle(.secondary)
                 }
                 let automatic = result["automatic"] as? [String: Any] ?? [:]
                 if let taskClass = automatic["task_class"] as? String {
@@ -1198,6 +930,33 @@ struct PersonasPage: View {
         }
     }
 
+    static let billingText: [String: (String, StatusTone)] = [
+        "free": ("Gratuit", .ok), "included": ("Inclus", .ok), "paid": ("Payant", .attention), "unknown": ("Inconnu", .neutral),
+    ]
+
+    @ViewBuilder private func billingBadge(_ billing: String) -> some View {
+        let (label, tone) = Self.billingText[billing] ?? (billing, .neutral)
+        StatusBadge(label: label, tone: tone, context: "Facturation", showsSymbol: false)
+    }
+
+    static let vetoText: [String: String] = [
+        "refus-recent": "refus récent", "quota-perime": "quota non vérifié depuis 24 h",
+    ]
+
+    /// Trois états seulement (revue 12/12, point 6) : OK, À vérifier, Problème.
+    @ViewBuilder private func routeState(_ row: [String: Any]) -> some View {
+        let reasons = (row["vetos"] as? [String] ?? []).filter { $0 != "paid" && $0 != "unknown" }
+        if row["conflict"] as? Bool == true {
+            StatusBadge(label: "À vérifier : sources en désaccord", tone: .attention)
+        } else if reasons.contains("refus-recent") {
+            StatusBadge(label: "Problème : " + (Self.vetoText["refus-recent"] ?? ""), tone: .problem)
+        } else if let first = reasons.first {
+            StatusBadge(label: "À vérifier : " + (Self.vetoText[first] ?? first), tone: .attention)
+        } else {
+            StatusBadge(label: "OK", tone: .ok)
+        }
+    }
+
     private func routeName(_ route: [String: Any]) -> String {
         [route["harness"], route["provider"], route["model"]].compactMap { $0 as? String }.joined(separator: " / ")
     }
@@ -1217,6 +976,7 @@ struct PersonasPage: View {
     private func load() {
         catalog = .loading
         Task {
+            if schema == nil { schema = await EditorSchema.load() }
             let result = await RepriseCLI.run(["catalog-list", "--kind", "persona"])
             catalog = result["status"] as? String == "ok" ? .ready(result) : .failed(failure(result))
             if selected == nil { selected = (result["entries"] as? [String: Any])?.keys.sorted().first }

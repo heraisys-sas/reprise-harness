@@ -24,7 +24,7 @@ class ResetTests(WorkflowTestCase):
         self.assertEqual(proposal['action'], 'retour_au_defaut')
         pw.apply_reset(self.registry, 'persona', 'relecteur', proposal['sha256'])
         entry = pw.catalog(self.registry, 'persona')['relecteur']
-        self.assertEqual((entry['origin'], entry['body']['name']), ('défaut', 'ChatGPT-relecteur'))
+        self.assertEqual((entry['origin'], entry['body']['name']), ('défaut', 'Relecteur (ChatGPT)'))
 
     def test_added_persona_is_deleted_and_warns_when_still_assigned(self):
         self.apply('persona', 'testeur', dict(PERSONA))
@@ -53,6 +53,14 @@ class ResetTests(WorkflowTestCase):
         self.assertIn('codex', schema['backends'])
         self.assertEqual(schema['roles'], list(pw.ROLES))
         self.assertEqual(schema['limits']['routes'], 10)
+        self.assertEqual(set(schema['backend_labels']), set(schema['backends']))
+        self.assertEqual(set(schema['role_labels']), set(schema['roles']))
+
+    def test_usage_names_projects_for_templates_and_personas(self):
+        self.assertEqual(pw.usage(self.registry, 'cycle_template'), {'logiciel': ['Atlas']})
+        personas = pw.usage(self.registry, 'persona')
+        self.assertEqual(personas['relecteur'], ['Atlas'])
+        self.assertNotIn('@runner', personas)
 
 
 if __name__ == '__main__':
