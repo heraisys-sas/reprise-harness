@@ -1,6 +1,6 @@
 ## 0.2.0 — Projets et Pilotage, délégation opérateur, compaction v2, Antigravity, bouton d'arrêt Reprise
 
-*80 PR fusionnées dans dev depuis la 0.1.30 (détails dans l'historique Git) ; faits saillants :*
+*87 PR fusionnées dans dev depuis la 0.1.30 (détails dans l'historique Git) ; faits saillants :*
 
 ### Projets et Pilotage (#411)
 - Modèle déclaratif des projets : personas, gabarits, affectations, propositions sha256 (#425) ; caractéristiques des routes d'un persona et routage automatique (#437).
