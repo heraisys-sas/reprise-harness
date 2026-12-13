@@ -37,7 +37,7 @@ def persona_routes(db, persona):
         metrics = None
         if db is not None:
             try:
-                metrics = external_rankings.route_metrics(db, ch)
+                metrics = external_rankings.route_metrics(db, ch, route.get('model'))
             except sqlite3.Error:
                 metrics = None
         values = {name: (UNMEASURED if metrics is None or metrics.get(name) is None else metrics[name])
@@ -48,8 +48,9 @@ def persona_routes(db, persona):
     automatic = {'task_class': task_class, 'choice': None, 'evaluated': False}
     if task_class and db is not None:
         try:
-            automatic['choice'] = external_rankings.route_choice(db, [r['channel'] for r in rows], automatic=True,
-                                                                 task_class=task_class)
+            automatic['choice'] = external_rankings.route_choice(
+                db, [(r['channel'], r['route'].get('model')) for r in rows], automatic=True,
+                task_class=task_class)
             automatic['evaluated'] = True
         except sqlite3.Error as error:
             automatic['error'] = type(error).__name__
