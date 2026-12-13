@@ -478,28 +478,44 @@ struct PilotageChatPage: View {
         .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
     }
 
+    /// « Déjà traité ? » : question directe, nombre de notes, et la plus proche lisible sans déplier.
     @ViewBuilder private var recallView: some View {
         if let recallNote {
             Label(recallNote, systemImage: "info.circle").font(.callout).foregroundStyle(.secondary)
-        } else if let recall, !recall.isEmpty {
-            DisclosureGroup {
-                ForEach(recall.indices, id: \.self) { index in
-                    Label(recall[index]["text"] as? String ?? "", systemImage: "text.quote").font(.callout).textSelection(.enabled)
+        } else if let recall, let first = recall.first {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .firstTextBaseline) {
+                    Label(recall.count == 1 ? "Déjà traité ? Une note du projet parle de ce sujet"
+                                            : "Déjà traité ? \(recall.count) notes du projet parlent de ce sujet",
+                          systemImage: "exclamationmark.bubble.fill")
+                        .font(.callout.weight(.semibold))
+                        .foregroundStyle(StatusTone.attention.color)
+                    Spacer()
+                    Button("Masquer") { self.recall = nil }.buttonStyle(.borderless).controlSize(.small)
                 }
-            } label: {
-                Label(recall.count == 1 ? "Déjà consigné : 1 fait de la mémoire du projet" : "Déjà consigné : \(recall.count) faits de la mémoire du projet",
-                      systemImage: "clock.arrow.circlepath")
+                Text("« " + (first["text"] as? String ?? "") + " »").font(.callout).lineLimit(3).textSelection(.enabled)
+                if recall.count > 1 {
+                    DisclosureGroup("Voir les \(recall.count - 1) autres") {
+                        ForEach(recall.indices.dropFirst(), id: \.self) { index in
+                            Text("« " + (recall[index]["text"] as? String ?? "") + " »").font(.callout).textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
                     .font(.callout)
+                }
+                Text("Relisez-la avant d'envoyer : la demande a peut-être déjà une réponse.").font(.caption).foregroundStyle(.secondary)
             }
-            .padding(.horizontal, 10).padding(.vertical, 6)
-            .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 10))
+            .padding(10)
+            .background(StatusTone.attention.color.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(StatusTone.attention.color.opacity(0.35)))
+            .accessibilityElement(children: .contain)
         }
     }
 
     struct SlashCommand: Hashable { var name: String; var help: String }
     static let commands = [
         SlashCommand(name: "/préciser", help: "reformule la demande en fiche avec le modèle local"),
-        SlashCommand(name: "/mémoire", help: "cherche ce qui est déjà consigné dans la mémoire du projet"),
+        SlashCommand(name: "/mémoire", help: "vérifie si le projet a déjà traité ce sujet"),
     ]
 
     private var slashHelp: some View {
@@ -582,7 +598,7 @@ struct PilotageChatPage: View {
             let result = await RepriseCLI.run(["memory-recall", "--project-id", projectID], input: ["text": text])
             if result["status"] as? String == "ok" {
                 recall = result["facts"] as? [[String: Any]] ?? []
-                recallNote = !silent && (recall ?? []).isEmpty ? "Rien de consigné sur ce sujet dans la mémoire du projet." : nil
+                recallNote = !silent && (recall ?? []).isEmpty ? "Pas encore traité : aucune note du projet sur ce sujet." : nil
             } else if !silent {
                 recallNote = "Mémoire du projet indisponible : " + Self.failure(result)
             }
