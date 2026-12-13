@@ -343,8 +343,10 @@ class DelegationResumeEngineTests(unittest.TestCase):
         self.assertEqual(summary['claimed'], 0)
         self.assertEqual(job_row(self.db, keys[0])[5], 'scheduled')
 
-    def test_enabled_by_default_and_lazy_start_off(self):
+    def test_enabled_by_default_and_lazy_start_on(self):
         self.assertIs(delegation_resume.enabled(self.db), True)
+        self.assertIs(delegation_resume.lazy_start_enabled(self.db), True)   # #252, décision 13/12
+        scheduler.put(self.db, 'delegation_lazy_start', False)
         self.assertIs(delegation_resume.lazy_start_enabled(self.db), False)
         scheduler.put(self.db, 'delegation_lazy_start', '')
         self.assertIs(delegation_resume.lazy_start_enabled(self.db), False)

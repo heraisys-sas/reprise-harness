@@ -69,7 +69,7 @@ Le même checkpoint apporte deux bénéfices au-delà de la fiabilité :
   - l'outil MCP `reprise_handoff_checkpoint`, avec les lecteurs DSH et Antigravity (lot 2) ;
   - le pseudo-modèle `reprise-checkpoint`, qui remplace le résumeur de DSH sans plugin (lot 3) ; Reprise le lance et le surveille, et il sert dès que le profil DSH le désigne comme résumeur ([guide](docs/integrations/harness/REPRISE-CHECKPOINT-COMPACTION.md)) ;
   - les faits côté assistant (lot 4) et le classement local des tours (#385).
-- Présent dans le code mais non activé : le pré-filtre et le repli déterministe (#405–#407, #452), évalués sur bancs synthétiques.
+  - le pré-filtre, le repli déterministe et le budget adaptatif (#405–#407, #452), activés le 13/12 ; le profil DSH de référence désigne `reprise-checkpoint` comme résumeur d'asi1.
 - À venir :
   - les lecteurs de Codex, Claude Code et AutoClaw (lot 5) ;
   - le registre de projet (lot 6) ;

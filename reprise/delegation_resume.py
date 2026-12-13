@@ -122,8 +122,10 @@ def quota_gate(db, backend, now=None):
 LAZY_START_KEY = 'delegation_lazy_start'
 
 
-def lazy_start_enabled(db, default=False):
-    """Opt-in lazy daemon start (plan lot C #239): scheduler key, default False."""
+def lazy_start_enabled(db, default=True):
+    """Lazy daemon start (plan lot C #239): connect() probe only, never a spawn.
+    On by default (#252 principle: features on by default; operator decision 13/12, #335);
+    the scheduler key delegation_lazy_start=False turns it off."""
     try:
         import scheduler
         value = scheduler.get(db, LAZY_START_KEY, default)

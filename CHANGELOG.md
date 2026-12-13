@@ -1,3 +1,11 @@
+## Non publié
+
+### Compaction et délégation : activation de ce qui fonctionnait (décision opérateur 13/12, #335)
+- Le serveur `checkpoint-completions` expose `--prefilter`, `--local-narrow`, `--fact-ranker`, `--instant-prefilter`, `--fallback-facts` et `--model-profile`. Le superviseur active `--prefilter hybrid --fact-ranker density_quartiles --instant-prefilter --fallback-facts --model-profile asi1` (#405–#407, #452) ; `--local-narrow` reste désactivé.
+- Profil DSH de référence : provider `reprise-checkpoint` et compaction d'asi1 et asi1-mini par ce pseudo-modèle (`maxTokens` 27000).
+- Sonde de départ paresseux du daemon Quick Apply (lot C #239) active par défaut : `connect()` seul, jamais de lancement ; clé `delegation_lazy_start=False` pour la couper.
+- Documentation : `experiments/README.md`, section « État du code » du contrat de checkpoint, états de compaction à jour.
+
 ## 0.2.0 — Projets et Pilotage, délégation opérateur, compaction v2, Antigravity, bouton d'arrêt Reprise
 
 *87 PR fusionnées dans dev depuis la 0.1.30 (détails dans l'historique Git) ; faits saillants :*

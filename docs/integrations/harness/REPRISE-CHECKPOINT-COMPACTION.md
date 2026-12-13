@@ -6,6 +6,8 @@
 
 ```
 reprise checkpoint-completions-serve [--port 8778] [--token JETON | --token-file CHEMIN] [--max-chars N] [--assistant-facts none|system|pcc|auto] [--turn-rank none|system]
+    [--prefilter none|hybrid|bm25_mmr] [--local-narrow] [--fact-ranker spread|density_quartiles]
+    [--instant-prefilter] [--fallback-facts] [--model-profile default|asi1|claude-200k|gpt-128k|compact-32k]
 ```
 
 Serveur au premier plan ; il imprime une ligne JSON (`listen`, `token` quand il est généré). Écoute loopback seulement (`--host` refusé hors 127.0.0.1/::1) ou `--socket CHEMIN` sous `~/.reprise/run/` (dossier 0700, socket 0600). `--max-chars` (défaut 81 000, décision opérateur 09/12, #335) est la cible de taille du checkpoint. C'est un seuil souple : quand le contenu protégé le dépasse, le checkpoint sort plus gros, avec `over_budget=1`.
@@ -17,9 +19,11 @@ Serveur au premier plan ; il imprime une ligne JSON (`listen`, `token` quand il 
 
 Garder `--max-chars` cohérent avec le `maxTokens` du profil : environ 3 caractères par token en français, d'où au moins 27 000 tokens pour 81 000 caractères (décision opérateur 09/12, #335).
 
-**Lancement automatique.** Le superviseur de services de Reprise (#338, `reprise/service_supervisor.py`) démarre ce serveur lui-même sur `127.0.0.1:8778`, avec `--assistant-facts auto --turn-rank system` et le jeton `~/.reprise/run/checkpoint-completions.token` (créé en 0600 s'il manque) ; journal : `checkpoint-completions.log` dans l'état privé de Reprise. Il le relance au tick s'il ne répond plus à `connect()` ; un serveur qui répond est laissé en place (docstring du module, #338). Le lancement manuel ci-dessus sert aux essais.
+**Lancement automatique.** Le superviseur de services de Reprise (#338, `reprise/service_supervisor.py`) démarre ce serveur lui-même sur `127.0.0.1:8778`, avec `--assistant-facts auto --turn-rank system --prefilter hybrid --fact-ranker density_quartiles --instant-prefilter --fallback-facts --model-profile asi1` (détail au contrat, section « État du code ») et le jeton `~/.reprise/run/checkpoint-completions.token` (créé en 0600 s'il manque) ; journal : `checkpoint-completions.log` dans l'état privé de Reprise. Il le relance au tick s'il ne répond plus à `connect()` ; un serveur qui répond est laissé en place (docstring du module, #338). Le lancement manuel ci-dessus sert aux essais.
 
 ## Ligne de profil DSH (`cordis.patch.yml`)
+
+Le profil de référence `harness/profile/cordis.patch.yml` contient déjà ces deux blocs pour le préréglage `asi1-orchestrator`. DSH lit le jeton dans la variable `REPRISE_CHECKPOINT_TOKEN`, à remplir avec le contenu de `~/.reprise/run/checkpoint-completions.token`.
 
 Dans le bloc `llm-pi-ai` (providers), ajouter le provider local :
 
