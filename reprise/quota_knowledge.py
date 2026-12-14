@@ -364,6 +364,8 @@ class Registry:
                 models.append({
                     'model_id': str(item.get('model_id') or ''),
                     'label': str(item.get('label') or item.get('model_id') or ''),
+                    'pool': item.get('pool') if item.get('pool') in ('anthropic', 'gemini', 'other') else None,
+                    'fraction_omitted': item.get('fraction_omitted') is True,
                     'remaining_percent': float(rem),
                     'used_percent': round(100.0 - float(rem), 1),
                     'resets_at': item.get('resets_at') if number(item.get('resets_at'), minimum=1) else None,
@@ -413,7 +415,7 @@ class Registry:
         if row is None:
             return {'engine': 'antigravity-app', 'provider': 'google-oauth', 'privacy': 'standard',
                     'route_key': route, 'knowledge': 'unknown', 'freshness': 'unobserved',
-                    'account_key': None, 'plan_name': None, 'models': [], 'observed_at': None,
+                    'account_key': None, 'plan_name': None, 'models': [], 'pools': [], 'observed_at': None,
                     'max_age_seconds': max_age, 'note': 'Aucun relevé GetUserStatus Antigravity.app.'}
         data = json.loads(row[1])
         age = now - data['observed_at']
@@ -425,7 +427,9 @@ class Registry:
         if freshness == 'recent_read' and any(m['reset_elapsed'] for m in models):
             freshness = 'reset_elapsed'
         knowledge = 'observed' if (data['observation_status'] == 'observed' and freshness == 'recent_read' and models) else 'unknown'
-        return dict(data, models=models, observation_id=row[0], freshness=freshness, age_seconds=age,
+        import antigravity_quota
+        return dict(data, models=models, pools=antigravity_quota.group_pools(models),
+                    observation_id=row[0], freshness=freshness, age_seconds=age,
                     max_age_seconds=max_age, knowledge=knowledge,
                     note='Relevé local Antigravity.app (Google OAuth) ; distinct du pool Google AI Studio CLI.')
 
