@@ -203,8 +203,9 @@ struct AgentMap: View {
         .accessibilityLabel("Relais " + (relay["name"] as? String ?? "") + " : " + (relay["label"] as? String ?? ""))
     }
 
-    /// Libellé court d'un relais : codexd, claude-desktopd, holder, déclencheur.
+    /// Libellé court d'un relais : codexd, Quick Apply, holder, déclencheur.
     static func relayCaption(_ relay: [String: Any]) -> String {
+        if (relay["id"] as? String) == "claude-desktopd" { return "Quick Apply" }
         let name = shortName(relay)
         let words = name.split(separator: " ")
         return words.count > 1 ? String(words[0]).lowercased() : name
