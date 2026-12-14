@@ -869,7 +869,6 @@ struct Dashboard: View {
                 antigravityQuotaRows
                 quotaGaugeRow("ChatGPT Desktop", symbol: "globe", percent: nil, note: "Pas de jauge fiable")
                 quotaGaugeRow("DeepSeek et autres fournisseurs", symbol: "shippingbox", percent: nil, note: "Pas de jauge fiable")
-                quotaGaugeRow("Pilote Apple", symbol: "sparkles", percent: nil, note: "Sans quota · exécution sur l’appareil")
                 Text("Une jauge chiffrée provient d’une lecture locale de l’application concernée ; elle ne prouve pas l’état côté fournisseur.")
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -966,11 +965,12 @@ struct Dashboard: View {
         let agApp = app.antigravityQuota["app"] as? [String: Any] ?? [:]
         let agCli = app.antigravityQuota["cli"] as? [String: Any] ?? [:]
         let appFresh = agApp["freshness"] as? String ?? "unobserved"
-        let appModels = agApp["models"] as? [[String: Any]] ?? []
+        // #536 : un quota par pool partagé (Anthropic, Gemini), pas par modèle.
+        let appPools = agApp["pools"] as? [[String: Any]] ?? []
         let planName = agApp["plan_name"] as? String ?? "Plan Google OAuth"
         let observedAt = (agApp["observed_at"] as? Double).flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
         let age = claudeQuotaAge(observedAt.map { Date().timeIntervalSince1970 - $0 })
-        if appModels.isEmpty {
+        if appPools.isEmpty {
             quotaGaugeRow(
                 "Antigravity.app · OAuth",
                 symbol: "sparkles.rectangle.stack",
@@ -978,16 +978,25 @@ struct Dashboard: View {
                 note: appFresh == "unobserved" ? "Aucun relevé GetUserStatus" : "Pas de jauge fiable · " + planName
             )
         } else {
-            ForEach(Array(appModels.enumerated()), id: \.offset) { _, model in
-                let label = model["label"] as? String ?? model["model_id"] as? String ?? "Modèle"
-                let resetEpoch = (model["resets_at"] as? Double).flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+            ForEach(Array(appPools.enumerated()), id: \.offset) { _, pool in
+                let label = pool["label"] as? String ?? "Modèles"
+                let families = (pool["families"] as? [String] ?? []).joined(separator: ", ")
+                let resetEpoch = (pool["resets_at"] as? Double).flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
                 let expired = resetEpoch.map { $0 <= Date().timeIntervalSince1970 } ?? false
-                let rem = (appFresh == "recent_read" && !expired) ? (model["remaining_percent"] as? Double) : nil
+                let rem = (appFresh == "recent_read" && !expired) ? (pool["remaining_percent"] as? Double) : nil
                 let resetText = resetEpoch.map { " · reset " + localDateTime(Date(timeIntervalSince1970: $0)) } ?? ""
-                let note = expired
+                let exhausted = rem.map { $0 <= 0 } ?? false
+                let coherence = pool["consistent"] as? Bool == false ? " · modèles du pool divergents (minimum affiché)" : ""
+                let status = expired
                     ? "Fenêtre réinitialisée · lecture à rafraîchir"
-                    : (appFresh == "recent_read" ? "\(planName) · relevé il y a \(age)\(resetText)" : "\(planName) · mesure périmée (\(age))")
-                quotaGaugeRow("Antigravity.app · " + label, symbol: "sparkles.rectangle.stack", percent: rem, note: note)
+                    : appFresh == "recent_read"
+                        ? (exhausted ? "Épuisé" : planName) + resetText + " · relevé il y a \(age)"
+                        : "\(planName) · mesure périmée (\(age))"
+                VStack(alignment: .leading, spacing: 4) {
+                    quotaGaugeRow("Antigravity.app · " + label, symbol: "sparkles.rectangle.stack", percent: rem,
+                                  note: status + coherence)
+                    Text("Quota commun à " + families).font(.caption).foregroundStyle(.secondary)
+                }
             }
         }
         let cliBlocked = agCli["blocked"] as? Bool == true
