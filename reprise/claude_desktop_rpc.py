@@ -104,7 +104,7 @@ class Client:
         except OSError as error:
             self.sock.close()
             raise Unavailable('engine_unavailable',
-                              'Endpoint Quick Apply injoignable ; aucun serveur de remplacement lancé.') from error
+                              'Socket Quick Apply injoignable ; aucun démon de remplacement lancé.') from error
         # Le socket de dispatch salue d'abord ({"hello":true}) — miroir de dispatch_turn.
         greeting = self.receive()
         if not (isinstance(greeting, dict) and greeting.get('hello') is True):

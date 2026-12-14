@@ -146,6 +146,9 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var scheduler: [String: Any] = [:]
     @Published var quotaKnowledge: [String: Any] = [:]
     @Published var antigravityQuota: [String: Any] = [:]
+    // #538 : liaisons entre applications (reprise links-status) et cible de configuration.
+    @Published var links: [String: Any] = [:]
+    @Published var integrationFocus: String? = nil
     @Published var quotaBusy = false
     @Published var claudeSessionsStatus: [String: Any] = [:]
     @Published var claudeSessionsBusy = false
@@ -418,6 +421,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
             let health = self.execute(["reprise-health"])
             let quotaKnowledge = self.execute(["quota-status"])
             let antigravityQuota = self.execute(["antigravity-quota-status"])
+            let links = self.execute(["links-status"])
             DispatchQueue.main.async {
                 self.busy = false
                 if restoreObserver {
@@ -436,6 +440,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
                 self.acceptHealth(health)
                 self.quotaKnowledge = quotaKnowledge ?? [:]
                 self.antigravityQuota = antigravityQuota ?? [:]
+                self.links = links ?? [:]
                 if !self.connectionLoaded, let connection {
                     self.socketPath = connection["configured_socket"] as? String ?? (connection["candidates"] as? [[String: Any]])?.first?["path"] as? String ?? ""
                     self.connectionLoaded = true
@@ -549,6 +554,19 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
                     self.claudeSessionsNote = "Commande Claude indisponible ; l’état précédent est conservé."
                 }
             }
+        }
+    }
+    /// #538 : un nom de la vue Liaisons ouvre la configuration qui le concerne.
+    func openConfiguration(_ target: String?) {
+        guard let target, !target.isEmpty else { return }
+        page = "integrations"
+        if target.hasPrefix("connection:") {
+            connectionTab = String(target.dropFirst("connection:".count))
+            integrationFocus = nil
+            DispatchQueue.main.async { self.integrationFocus = "cfg-connections" }
+        } else {
+            integrationFocus = nil
+            DispatchQueue.main.async { self.integrationFocus = target.hasPrefix("connector:") ? "cfg-" + target.replacingOccurrences(of: ":", with: "-") : "cfg-" + target }
         }
     }
     func refreshQuotas() {

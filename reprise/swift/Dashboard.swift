@@ -329,6 +329,7 @@ struct Dashboard: View {
            if app.page == "pilotage" {
             PilotageChatPage()
            } else {
+            ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     VStack(alignment: .leading, spacing: 6) { Text(title).font(.largeTitle.weight(.bold)); Text(subtitle).foregroundStyle(.secondary) }
@@ -367,7 +368,7 @@ struct Dashboard: View {
                                 Text(app.verifyEverythingSummary).font(.callout).foregroundStyle(.secondary)
                             }
                             Divider()
-                            sectionIntro("Liaisons entre applications", "Comprenez les liaisons et ouvrez leur diagnostic.")
+                            sectionIntro("Liaisons entre applications", "Qui appelle Reprise, à qui Reprise délègue et par quel relais. Cliquez un nom pour ouvrir sa configuration.")
                             ecosystem
                             Divider()
                             sectionIntro("Quotas", "Jauges par fournisseur et reprises après quota.")
@@ -456,7 +457,7 @@ struct Dashboard: View {
                 }
                             Integrations(app: app)
                             Divider()
-                            sectionIntro("Connexions", "Configurez l’accès aux services Codex, Claude Desktop et IronClaw.")
+                            sectionIntro("Connexions", "Configurez l’accès aux services Codex, Claude Desktop et IronClaw.").id("cfg-connections")
                             connections
                             Divider()
                             sectionIntro("Après une mise à jour", "Ce qu’il faut relancer et ce que vous devez faire vous-même.")
@@ -468,6 +469,20 @@ struct Dashboard: View {
                     default: overview
                     }
                 }.padding(Layout.pagePadding).frame(maxWidth: 1100, alignment: .leading)
+            }
+            // Outil de dev (comme REPRISE_PAGE) : REPRISE_CONFIG=<cible> rejoue le clic d'un nom.
+            .onAppear {
+                if let target = ProcessInfo.processInfo.environment["REPRISE_CONFIG"], !target.isEmpty {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 8) { app.openConfiguration(target) }
+                }
+            }
+            // #538 : un nom de la vue Liaisons fait défiler jusqu'à sa configuration.
+            .onChange(of: app.integrationFocus) { _, target in
+                guard let target else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                    withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(target, anchor: .top) }
+                }
+            }
             }
            }
           }.background(Color(nsColor: .windowBackgroundColor)).navigationTitle(title)
@@ -510,109 +525,135 @@ struct Dashboard: View {
         default: return "L’essentiel de vos sessions, sans les interrompre."
         }
     }
-    private func ecosystemColor(_ level: EcosystemStatus.Level) -> Color {
+    /// #538 : couleurs du graphe de liaisons (niveaux de links_status).
+    private func linkColor(_ level: String) -> Color {
         switch level {
-        case .ready: return .green
-        case .attention: return .orange
-        case .problem: return .red
+        case "ready": return .green
+        case "configured": return .teal
+        case "todo": return .orange
+        case "problem", "blocked": return .red
+        default: return .secondary
         }
     }
-    private func ecosystemLink(_ target: String, symbol: String, value: EcosystemStatus.Value,
-                               action: @escaping () -> Void) -> some View {
-        let color = ecosystemColor(value.level)
-        return HStack(alignment: .center, spacing: 0) {
-            Rectangle().fill(color).frame(width: 24, height: 2).accessibilityHidden(true)
-            Image(systemName: symbol).font(.body.weight(.medium))
-                .foregroundStyle(color).frame(width: 32, height: 32)
-                .background(color.opacity(0.1), in: Circle()).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Button(target, action: action).buttonStyle(.link).font(.headline)
-                    Spacer(minLength: 8)
-                    Text(value.label).font(.caption.weight(.semibold)).foregroundStyle(color)
-                        .multilineTextAlignment(.trailing)
+    private func linkSymbol(_ id: String) -> String {
+        let key = id.split(separator: ":").dropFirst().first.map(String.init) ?? id
+        switch key {
+        case "codex", "codexd": return "terminal"
+        case "claude-desktop", "claude-desktopd": return "bubble.left.and.bubble.right"
+        case "claude-code": return "chevron.left.forwardslash.chevron.right"
+        case "chatgpt", "chatgpt-holder": return "globe"
+        case "metaai", "metaai-trigger": return "circle.hexagongrid"
+        case "dsh": return "hammer"
+        case "autoclaw": return "bolt"
+        case "antigravity", "antigravity-app", "antigravity-cli": return "sparkles.rectangle.stack"
+        case "foundation-models": return "apple.logo"
+        case "ironclaw": return "network"
+        case "reprise-checkpoint": return "archivebox"
+        case "terminal-relay": return "apple.terminal"
+        default: return "circle"
+        }
+    }
+    /// Nom cliquable quand une configuration existe, texte sinon.
+    @ViewBuilder
+    private func linkName(_ name: String, config: String?, font: Font = .headline) -> some View {
+        if let config, !config.isEmpty {
+            Button(name) { app.openConfiguration(config) }.buttonStyle(.link).font(font)
+                .help("Ouvrir la configuration de " + name)
+        } else {
+            Text(name).font(font)
+        }
+    }
+    /// Un maillon : pastille colorée, nom cliquable, statut.
+    private func linkHop(_ node: [String: Any]) -> some View {
+        let color = linkColor(node["level"] as? String ?? "")
+        return HStack(spacing: 8) {
+            Image(systemName: linkSymbol(node["id"] as? String ?? "")).font(.callout.weight(.medium))
+                .foregroundStyle(color).frame(width: 28, height: 28)
+                .background(color.opacity(0.12), in: Circle()).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                linkName(node["name"] as? String ?? "?", config: node["config"] as? String)
+                Text(node["label"] as? String ?? "").font(.caption.weight(.semibold)).foregroundStyle(color)
+            }
+        }
+    }
+    /// Une ligne : [relais →] composant, puis le détail de l'observation.
+    private func linkRow(_ node: [String: Any], relay: [String: Any]?, lead: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .center, spacing: 10) {
+                Image(systemName: lead).font(.caption).foregroundStyle(.secondary).frame(width: 14).accessibilityHidden(true)
+                if let relay {
+                    linkHop(relay)
+                    Image(systemName: "arrow.right").font(.caption.weight(.bold))
+                        .foregroundStyle(linkColor(relay["level"] as? String ?? "")).accessibilityLabel("puis")
                 }
-                Text(value.detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }.padding(.leading, 10)
+                linkHop(node)
+                Spacer(minLength: 0)
+            }
+            Text(node["detail"] as? String ?? "").font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true).padding(.leading, 24)
         }.accessibilityElement(children: .contain)
     }
-    private func applicationPresent(_ bundleID: String) -> Bool {
-        if app.running.contains(bundleID) { return true }
-        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else { return false }
-        return FileManager.default.fileExists(atPath: url.path)
-    }
-    private func detectedSocket(_ connection: [String: Any]) -> Bool {
-        (connection["candidates"] as? [[String: Any]] ?? []).contains { $0["detected"] as? Bool == true }
-    }
-    private var ironclawConfigured: Bool {
-        let state: URL
-        if let override = ProcessInfo.processInfo.environment["REPRISE_STATE"], !override.isEmpty {
-            state = URL(fileURLWithPath: (override as NSString).expandingTildeInPath, isDirectory: true)
-        } else if app.usesBundledRuntime {
-            state = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Reprise/state", isDirectory: true)
-        } else {
-            state = app.root.appendingPathComponent("state", isDirectory: true)
+    private func linkGroup(_ title: String, _ subtitle: String, symbol: String, @ViewBuilder rows: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: symbol).foregroundStyle(.secondary).accessibilityHidden(true)
+                Text(title).font(.title3.weight(.semibold))
+            }
+            Text(subtitle).font(.callout).foregroundStyle(.secondary)
+            rows()
         }
-        return FileManager.default.fileExists(atPath: state.appendingPathComponent("ironclaw-endpoint.json").path)
     }
     var ecosystem: some View {
-        let codexMatches = app.testedSocket == app.socketPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        let desktopMatches = app.desktopTestedSocket == app.desktopSocketPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        let codex = EcosystemStatus.probe(connected: codexMatches ? app.connectionVerified : nil,
-                                          checkedAt: codexMatches ? app.connectionTestedAt : nil)
-        let quick = EcosystemStatus.probe(connected: desktopMatches ? app.desktopConnectionVerified : nil,
-                                          checkedAt: desktopMatches ? app.desktopConnectionTestedAt : nil)
-        let routes = app.desktopConnection["routes"] as? [String: Any] ?? [:]
-        let engines = app.scheduler["engines"] as? [[String: Any]] ?? []
-        let codexCLI = engines.contains { $0["id"] as? String == "codex-cli" && $0["available"] as? Bool == true }
-        let harnessCLI = engines.contains { $0["id"] as? String == "harness-cli" && $0["available"] as? Bool == true }
-        let cdp = EcosystemStatus.cdp(routes["cdp_web"] as? [String: Any] ?? [:], checkedAt: app.desktopRoutesCheckedAt)
+        let nodes = app.links["nodes"] as? [[String: Any]] ?? []
+        var byID: [String: [String: Any]] = [:]
+        for node in nodes { if let id = node["id"] as? String, byID[id] == nil { byID[id] = node } }
+        let present = nodes.filter { $0["level"] as? String != "absent" }
+        let absent = nodes.filter { $0["level"] as? String == "absent" && $0["group"] as? String != "relays" }
+        let clients = present.filter { $0["group"] as? String == "clients" }
+        let routes = present.filter { $0["group"] as? String == "routes" }
+        let services = present.filter { $0["group"] as? String == "services" }
+        let schedulerValue = EcosystemStatus.scheduler(app.scheduler)
+        let schedulerLevel: String = schedulerValue.level == .ready ? "ready" : schedulerValue.level == .problem ? "problem" : "todo"
+        let schedulerNode: [String: Any] = ["id": "service:scheduler", "name": "Planificateur", "level": schedulerLevel,
+                                            "label": schedulerValue.label, "detail": schedulerValue.detail, "config": "scheduler"]
         return VStack(alignment: .leading, spacing: 18) {
             Surface {
-                VStack(alignment: .leading, spacing: 16) {
-                    HStack(alignment: .center, spacing: 0) {
-                        VStack(spacing: 8) {
-                            Image(systemName: "arrow.clockwise.circle.fill").font(.title)
-                            Text("Reprise").font(.headline)
+                VStack(alignment: .leading, spacing: 22) {
+                    if nodes.isEmpty {
+                        InlineStatus(busy: app.busy, message: app.busy ? "Lecture des liaisons…" : "Liaisons non lues : actualisez la page.")
+                    }
+                    linkGroup("Appellent Reprise", "Applications qui utilisent les outils de Reprise par le pont MCP reprise-harness.", symbol: "arrow.down.right.circle") {
+                        ForEach(Array(clients.enumerated()), id: \.offset) { _, node in
+                            linkRow(node, relay: nil, lead: "arrow.right")
                         }
-                        .frame(width: 84).padding(.vertical, 14)
-                        .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: Layout.insetRadius))
-                        .accessibilityElement(children: .combine)
-                        Rectangle().fill(Color.secondary.opacity(0.35)).frame(width: 24, height: 2).accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: 18) {
-                    if app.scheduler["installed"] as? Bool == true {
-                        ecosystemLink("Planificateur", symbol: "clock.arrow.circlepath", value: EcosystemStatus.scheduler(app.scheduler)) { app.page = "sessions"; app.resumeFilter = "À examiner" }
                     }
-                    if EcosystemStatus.present(installed: applicationPresent("com.openai.codex"), detected: codexCLI || codex.level == .ready) {
-                        ecosystemLink("Codex", symbol: "terminal", value: codex) { app.connectionTab = "codex" }
-                    }
-                    if EcosystemStatus.present(installed: FileManager.default.fileExists(atPath: app.root.appendingPathComponent("claude_desktop_quick.py").path), detected: detectedSocket(app.desktopConnection)) {
-                        ecosystemLink("Quick Apply · adaptateur", symbol: "bolt.horizontal", value: quick) { app.connectionTab = "quickapply" }
-                    }
-                    if applicationPresent("com.anthropic.claudefordesktop") {
-                        ecosystemLink("Claude Desktop", symbol: "bubble.left.and.bubble.right", value: quick) { app.connectionTab = "quickapply" }
-                    }
-                    if FileManager.default.fileExists(atPath: app.root.appendingPathComponent("claude_cdp_pipe.py").path), (routes["cdp_web"] as? [String: Any])?["enabled"] as? Bool == true {
-                        ecosystemLink("CDP web · via Quick Apply", symbol: "globe", value: cdp) { app.connectionTab = "quickapply" }
-                    }
-                    if EcosystemStatus.present(installed: applicationPresent("com.deepseek.dsh"), detected: harnessCLI) {
-                        ecosystemLink("Harness · outils MCP", symbol: "hammer", value: .init(level: .attention, label: "Client non vérifié", detail: "L’installation ou l’ouverture de Harness ne prouve pas que les outils sont chargés.")) { app.verifyEverything() }
-                    }
-                    if applicationPresent("com.zhipuai.autoclaw") {
-                        ecosystemLink("AutoClaw", symbol: "bolt", value: .init(level: .attention, label: "Présent · lien non vérifié", detail: "La présence de l’application ne confirme pas un échange avec Reprise.")) { app.verifyEverything() }
-                    }
-                    if ironclawConfigured && FileManager.default.fileExists(atPath: app.root.appendingPathComponent("ironclaw_connection.py").path) {
-                        ecosystemLink("IronClaw · adaptateur local", symbol: "network", value: .init(level: .attention, label: "Distant non vérifié", detail: "L’adaptateur et sa configuration sont présents ; le service distant n’est pas confirmé.")) { app.connectionTab = "ironclaw" }
-                    }
+                    Divider()
+                    Color.clear.frame(height: 0).background(LaunchScrollAnchor(name: "links-routes"))
+                    linkGroup("Reprise délègue à", "Chaque ligne suit le chemin réel : relais local, puis application ou service. Un relais arrêté bloque ce qui en dépend.", symbol: "arrow.up.right.circle") {
+                        ForEach(Array(routes.enumerated()), id: \.offset) { _, node in
+                            let relayID = (node["depends_on"] as? [String])?.first
+                            linkRow(node, relay: relayID.flatMap { byID[$0] }, lead: "arrow.turn.down.right")
                         }
-                        .overlay(alignment: .leading) {
-                            Rectangle().fill(Color.secondary.opacity(0.35)).frame(width: 1)
-                                .padding(.vertical, 20).accessibilityHidden(true)
+                    }
+                    Divider()
+                    linkGroup("Services de Reprise", "Ce que Reprise fait tourner lui-même sur ce Mac.", symbol: "gearshape.2") {
+                        if app.scheduler["installed"] as? Bool == true {
+                            linkRow(schedulerNode, relay: nil, lead: "circle.fill")
+                        }
+                        ForEach(Array(services.enumerated()), id: \.offset) { _, node in
+                            linkRow(node, relay: nil, lead: "circle.fill")
+                        }
+                    }
+                    if !absent.isEmpty {
+                        Divider()
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text("Non installés :").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                            Text(absent.compactMap { $0["name"] as? String }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
                         }
                     }
                 }
             }
-            Text("Vert : confirmé · Orange : à vérifier · Rouge : erreur.")
+            Text("Vert : joignable · Sarcelle : configuré, non testé · Orange : à faire · Rouge : arrêté ou bloqué en amont.")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }

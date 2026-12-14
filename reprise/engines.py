@@ -143,7 +143,7 @@ def socket_path(values):
         if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
             raise Unavailable('engine_unavailable', 'Socket non privé ou non détenu par cet utilisateur.')
     except OSError as error:
-        raise Unavailable('engine_unavailable', 'Serveur partagé inaccessible ; aucun serveur de remplacement lancé.') from error
+        raise Unavailable('engine_unavailable', 'Socket codexd injoignable ; Reprise ne démarre jamais codexd (ouvrir l’app Codex ou ChatGPT).') from error
     return path
 
 
