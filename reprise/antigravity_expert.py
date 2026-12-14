@@ -10,6 +10,7 @@ Invariants (#310, #341) :
 """
 import datetime as dt
 from email.utils import parsedate_to_datetime
+import http.client
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,7 @@ import re
 import selectors
 import shutil
 import signal
+import socket
 import stat
 import subprocess
 import tempfile
@@ -331,40 +333,182 @@ def review_cli(program, root, question, *, cli_home=None, key_file=None, env=Non
         settings_path.unlink(missing_ok=True)
 
 
-def review_app(app_path, root, question, *, home=None, agy_program=None, thread_id=None, paths=None, timeout=DEFAULT_TIMEOUT):
-    """Route antigravity-app (OAuth Google via Antigravity.app / agentapi) — jamais de clé AI Studio."""
-    refused, daemon = preflight_app(app_path, home)
+AGENTAPI_POLL_S = 1.0
+LS_CALL_TIMEOUT = 10.0
+LS_MAX_BODY = 8 * 1024 * 1024
+RESET_IN_RE = re.compile(r'Resets in (?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?', re.IGNORECASE)
+TERMINAL_STEP_TYPES = ('CORTEX_STEP_TYPE_PLANNER_RESPONSE', 'CORTEX_STEP_TYPE_ERROR_MESSAGE',
+                       'CORTEX_STEP_TYPE_NOTIFY_USER', 'CORTEX_STEP_TYPE_FINISH')
+
+
+def ls_endpoint(home=None):
+    """Language Server local d'Antigravity.app (#530) : {'address', 'csrf'} joignable, sinon None.
+
+    Lit ~/.gemini/antigravity/daemon/hub_<port>.json (httpPort, csrfToken), comme
+    antigravity_integration.probe_daemon_mcp, et vérifie le port par connect()."""
+    daemon_dir = (Path(home).expanduser() if home else Path.home()) / '.gemini/antigravity/daemon'
+    if daemon_dir.is_symlink() or not daemon_dir.is_dir():
+        return None
+    for candidate in sorted(daemon_dir.glob('hub_*.json')):
+        if candidate.is_symlink() or not candidate.is_file():
+            continue
+        try:
+            info = json.loads(candidate.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            continue
+        port, csrf = info.get('httpPort'), info.get('csrfToken')
+        if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535 \
+                or not isinstance(csrf, str) or not csrf:
+            continue
+        try:
+            socket.create_connection(('127.0.0.1', port), timeout=0.4).close()
+        except OSError:
+            continue
+        return {'address': '127.0.0.1:%d' % port, 'csrf': csrf}
+    return None
+
+
+def ls_call(endpoint, path, body):
+    """POST Connect JSON vers le Language Server local ; rend le JSON ou lève OSError/ValueError."""
+    host, _, port = endpoint['address'].rpartition(':')
+    conn = http.client.HTTPConnection(host, int(port), timeout=LS_CALL_TIMEOUT)
+    try:
+        conn.request('POST', path, body=json.dumps(body).encode('utf-8'),
+                     headers={'Content-Type': 'application/json', 'Connect-Protocol-Version': '1',
+                              'x-antigravity-csrf-token': endpoint['csrf']})
+        resp = conn.getresponse()
+        raw = resp.read(LS_MAX_BODY + 1)
+        if len(raw) > LS_MAX_BODY:
+            raise ValueError('réponse Language Server au-delà de la borne')
+        if resp.status != 200:
+            raise ValueError('Language Server HTTP %d' % resp.status)
+        return json.loads(raw.decode('utf-8'))
+    except http.client.HTTPException as exc:
+        raise OSError(str(exc)) from exc
+    finally:
+        conn.close()
+
+
+def _reset_seconds(text):
+    match = RESET_IN_RE.search(text or '')
+    if not match or not any(match.groups()):
+        return None
+    hours, minutes, seconds = (int(g or 0) for g in match.groups())
+    return hours * 3600 + minutes * 60 + seconds
+
+
+def _turn_steps(steps, prompt):
+    """Étapes après la dernière saisie utilisateur égale au prompt (le tour en cours)."""
+    start = None
+    for index, step in enumerate(steps):
+        if step.get('type') == 'CORTEX_STEP_TYPE_USER_INPUT':
+            text = ((step.get('userInput') or {}).get('userResponse')
+                    or ''.join(i.get('text', '') for i in (step.get('userInput') or {}).get('items') or ()))
+            if text == prompt:
+                start = index
+    return None if start is None else steps[start + 1:]
+
+
+def turn_outcome(steps, prompt):
+    """Lecture d'un tour agentapi terminé : (statut, détail) ou None si le tour n'est pas conclu."""
+    turn = _turn_steps(steps, prompt)
+    if not turn or not any(s.get('type') in TERMINAL_STEP_TYPES for s in turn):
+        return None
+    for step in turn:
+        if step.get('type') == 'CORTEX_STEP_TYPE_ERROR_MESSAGE':
+            error = (step.get('errorMessage') or {}).get('error') or {}
+            message = str(error.get('shortError') or error.get('userErrorMessage') or error.get('modelErrorMessage') or '')
+            if QUOTA_ERROR_RE.search(message):
+                return 'quota_blocked', {'message': message[:400], 'retry_after_seconds': _reset_seconds(message)}
+            return 'failed', {'message': message[:400] or 'erreur Antigravity sans message'}
+    texts = []
+    for step in turn:
+        if step.get('type') == 'CORTEX_STEP_TYPE_PLANNER_RESPONSE':
+            planner = step.get('plannerResponse') or {}
+            text = planner.get('modifiedResponse') or planner.get('response')
+            if isinstance(text, str) and text.strip():
+                texts.append(text.strip())
+        elif step.get('type') == 'CORTEX_STEP_TYPE_NOTIFY_USER':
+            text = (step.get('notifyUser') or {}).get('notificationContent')
+            if isinstance(text, str) and text.strip():
+                texts.append(text.strip())
+    if texts:
+        return 'finished', {'response': texts[-1]}
+    return 'failed', {'message': 'tour Antigravity conclu sans réponse texte'}
+
+
+def review_app(app_path, root, question, *, home=None, agy_program=None, thread_id=None, paths=None,
+               timeout=DEFAULT_TIMEOUT, call=None, sleep=time.sleep):
+    """Route antigravity-app (OAuth Google via Antigravity.app / agentapi) — jamais de clé AI Studio.
+
+    Contrat agentapi d'Antigravity 2.40 (#530) : ANTIGRAVITY_LS_ADDRESS et ANTIGRAVITY_CSRF_TOKEN
+    pris du hub local ; `new-conversation <prompt>` (asynchrone) puis lecture bornée des étapes
+    (GetCascadeTrajectorySteps) jusqu'à la conclusion du tour ; suivi par `send-message --as-user`.
+    Un quota épuisé arrive comme étape ERROR_MESSAGE (429) et donne quota_blocked."""
+    refused, _daemon = preflight_app(app_path, home)
     if refused:
         return refused
     base = Path(home).expanduser() if home else Path.home()
     agentapi = base / '.gemini/antigravity/bin/agentapi'
-    if agentapi.is_file() and os.access(agentapi, os.X_OK):
-        prompt = question
-        if paths:
-            prompt = 'Context paths (read-only): ' + ', '.join(str(p) for p in paths) + '\n\n' + question
-        argv = [str(agentapi), 'send-message', '--message', prompt]
-        if thread_id:
-            argv += ['--conversation-id', str(thread_id)]
-        safe_env = {k: os.environ[k] for k in SAFE_ENV_KEYS if k in os.environ}
-        safe_env.pop(AI_STUDIO_ENV, None)
-        safe_env.pop('AUTH_MODE_GEMINI_API_KEY', None)
+    if not (agentapi.is_file() and os.access(agentapi, os.X_OK)):
+        return {'status': 'engine_unavailable',
+                'reason': 'Binaire ~/.gemini/antigravity/bin/agentapi absent ; impossible de piloter Antigravity.app en headless.'}
+    endpoint = ls_endpoint(base)
+    if endpoint is None:
+        return {'status': 'engine_unavailable',
+                'reason': 'Language Server Antigravity.app injoignable (hub_<port>.json sans port ou jeton CSRF valides).'}
+    call = call or ls_call
+    prompt = question
+    if paths:
+        prompt = 'Context paths (read-only): ' + ', '.join(str(p) for p in paths) + '\n\n' + question
+    env = {k: os.environ[k] for k in SAFE_ENV_KEYS if k in os.environ}
+    env.update(ANTIGRAVITY_LS_ADDRESS=endpoint['address'], ANTIGRAVITY_CSRF_TOKEN=endpoint['csrf'])
+    if thread_id:
+        argv = [str(agentapi), 'send-message', '--as-user', str(thread_id), prompt]
+    else:
+        argv = [str(agentapi), 'new-conversation', prompt]
+    deadline = time.monotonic() + min(timeout, MAX_TIMEOUT)
+    try:
+        code, stdout, stderr = _run_bounded(argv, root, env, min(timeout, MAX_TIMEOUT))
+    except (OSError, TimeoutError, OverflowError) as exc:
+        return {'status': 'engine_unavailable', 'reason': 'Canal agentapi indisponible : ' + str(exc)}
+    try:
+        sent = json.loads(stdout) if stdout.strip() else {}
+    except ValueError:
+        sent = {}
+    if code != 0 or not isinstance(sent, dict) or sent.get('error'):
+        detail = (sent.get('error') if isinstance(sent, dict) else None) or stderr[-STDERR_TAIL:]
+        return {'status': 'engine_unavailable', 'reason': 'agentapi a refusé l\'envoi (exit=%s).' % code,
+                'error': str(detail)[:STDERR_TAIL]}
+    conversation = thread_id or ((sent.get('response') or {}).get('newConversation') or {}).get('conversationId')
+    if not isinstance(conversation, str) or not conversation:
+        return {'status': 'engine_unavailable', 'reason': 'agentapi sans identifiant de conversation.',
+                'error': stdout[-STDERR_TAIL:]}
+    receipt = {'thread_id': conversation, 'privacy': 'standard', 'provider': 'google-oauth'}
+    while True:
         try:
-            code, stdout, stderr = _run_bounded(argv, root, safe_env, min(timeout, MAX_TIMEOUT))
-        except (OSError, TimeoutError, OverflowError) as exc:
-            return {'status': 'engine_unavailable', 'reason': 'Canal agentapi indisponible : ' + str(exc)}
-        if code == 0 and stdout.strip():
-            return {
-                'status': 'finished',
-                'response': stdout.strip(),
-                'thread_id': thread_id,
-                'resumable': bool(thread_id),
-                'privacy': 'standard',
-                'provider': 'google-oauth',
-            }
-        if QUOTA_ERROR_RE.search(stdout + '\n' + stderr):
-            return {'status': 'quota_blocked', 'provider': 'google-oauth', 'privacy': 'standard',
-                    'reason': 'Quota Antigravity.app épuisé ; aucune substitution vers Google AI Studio.'}
-        return {'status': 'engine_unavailable', 'reason': 'Réponse agentapi incomplète (exit=%s).' % code,
-                'error': stderr[-STDERR_TAIL:]}
-    return {'status': 'engine_unavailable',
-            'reason': 'Binaire ~/.gemini/antigravity/bin/agentapi absent ; impossible de piloter Antigravity.app en headless.'}
+            state = call(endpoint, '/product.v1.ConversationService/GetConversation',
+                         {'conversationId': conversation})
+            steps = call(endpoint, '/exa.language_server_pb.LanguageServerService/GetCascadeTrajectorySteps',
+                         {'cascadeId': conversation}).get('steps') or []
+        except (OSError, ValueError) as exc:
+            return receipt | {'status': 'engine_unavailable', 'resumable': False,
+                              'reason': 'Lecture du tour Antigravity impossible : ' + str(exc)[:200]}
+        idle = ((state or {}).get('state') or {}).get('runState') == 'RUN_STATE_IDLE'
+        outcome = turn_outcome(steps, prompt) if idle else None
+        if outcome is not None:
+            break
+        if time.monotonic() + AGENTAPI_POLL_S > deadline:
+            return receipt | {'status': 'failed', 'resumable': False,
+                              'reason': 'Tour Antigravity non conclu avant le délai ; conversation conservée.'}
+        sleep(AGENTAPI_POLL_S)
+    status, detail = outcome
+    if status == 'quota_blocked':
+        extra = {'retry_after_seconds': detail['retry_after_seconds']} if detail['retry_after_seconds'] else {}
+        return receipt | extra | {'status': 'quota_blocked', 'resumable': False, 'error': detail['message'],
+                                  'reason': 'Quota Antigravity.app épuisé ; aucune substitution vers Google AI Studio.'}
+    if status == 'failed':
+        return receipt | {'status': 'failed', 'resumable': False, 'reason': detail['message']}
+    # Suivi : send-message --as-user est réservé aux sidecars selon l'aide d'agentapi ; non
+    # vérifié en réel (quota épuisé au 14/12), donc pas annoncé reprenable (#530).
+    return receipt | {'status': 'finished', 'response': detail['response'], 'resumable': False}

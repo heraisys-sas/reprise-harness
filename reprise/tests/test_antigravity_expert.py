@@ -190,5 +190,149 @@ class AntigravityExpertTests(unittest.TestCase):
         self.assertNotIn('AIzaSy', rows2[('antigravity-cli', 'route')]['reason'])
 
 
+
+FAKE_AGENTAPI = '''#!/usr/bin/env python3
+import json, os, sys
+log = os.environ.get("TMPDIR", "/tmp") + "/agentapi-argv.json"
+if not os.environ.get("ANTIGRAVITY_LS_ADDRESS") or not os.environ.get("ANTIGRAVITY_CSRF_TOKEN"):
+    print(json.dumps({"error": "ANTIGRAVITY_LS_ADDRESS is not set"})); sys.exit(1)
+if os.environ.get("GEMINI_API_KEY"):
+    sys.exit(3)
+open(log, "w").write(json.dumps({"argv": sys.argv[1:], "addr": os.environ["ANTIGRAVITY_LS_ADDRESS"]}))
+if sys.argv[1] == "new-conversation":
+    print(json.dumps({"response": {"newConversation": {"prompt": sys.argv[-1], "conversationId": "conv-1"}}}))
+else:
+    print(json.dumps({"response": {}}))
+'''
+
+
+def _step(kind, **payload):
+    return {'type': kind, 'status': 'CORTEX_STEP_STATUS_DONE', **payload}
+
+
+class ReviewAppAgentapiTests(unittest.TestCase):
+    """#530 : contrat agentapi d'Antigravity 2.40 (hub local, new-conversation, étapes, quota 429)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name).resolve()
+        self.home = self.base / 'home'
+        bindir = self.home / '.gemini/antigravity/bin'
+        bindir.mkdir(parents=True)
+        self.agentapi = bindir / 'agentapi'
+        self.agentapi.write_text(FAKE_AGENTAPI, encoding='utf-8')
+        self.agentapi.chmod(0o755)
+        self.app = self.base / 'Antigravity.app'
+        (self.app / 'Contents').mkdir(parents=True)
+        self.project = self.base / 'proj'
+        self.project.mkdir()
+        self.endpoint = {'address': '127.0.0.1:61842', 'csrf': 'csrf-test'}
+        self.env = patch.dict(os.environ, {'TMPDIR': str(self.base)}, clear=False)
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        for target, value in (('preflight_app', (None, {'daemon_alive': True})),
+                              ('ls_endpoint', self.endpoint)):
+            p = patch.object(ag_expert, target, return_value=value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def _fake_ls(self, rounds):
+        """rounds : liste de (runState, steps) rendue appel après appel."""
+        calls = []
+        state = {'i': 0}
+
+        def call(endpoint, path, body):
+            calls.append((path, body))
+            run_state, steps = rounds[min(state['i'], len(rounds) - 1)]
+            if path.endswith('GetConversation'):
+                return {'id': 'conv-1', 'state': {'runState': run_state}}
+            state['i'] += 1
+            return {'steps': steps}
+        return call, calls
+
+    def _argv(self):
+        return json.loads((self.base / 'agentapi-argv.json').read_text(encoding='utf-8'))
+
+    def test_new_conversation_reads_planner_response_after_idle(self):
+        prompt = 'Réponds : alpha'
+        user = _step('CORTEX_STEP_TYPE_USER_INPUT', userInput={'userResponse': prompt})
+        answer = _step('CORTEX_STEP_TYPE_PLANNER_RESPONSE', plannerResponse={'response': 'alpha'})
+        call, calls = self._fake_ls([('RUN_STATE_RUNNING', [user]), ('RUN_STATE_IDLE', [user, answer])])
+        result = ag_expert.review_app(str(self.app), self.project, prompt, home=self.home,
+                                      call=call, sleep=lambda s: None)
+        self.assertEqual(result['status'], 'finished', result)
+        self.assertEqual(result['response'], 'alpha')
+        self.assertEqual(result['thread_id'], 'conv-1')
+        self.assertFalse(result['resumable'])          # suivi non vérifié en réel (#530)
+        argv = self._argv()
+        self.assertEqual(argv['argv'], ['new-conversation', prompt])
+        self.assertEqual(argv['addr'], '127.0.0.1:61842')
+        self.assertTrue(all(body in ({'conversationId': 'conv-1'}, {'cascadeId': 'conv-1'}) for _, body in calls))
+
+    def test_quota_error_step_maps_to_quota_blocked_with_reset(self):
+        prompt = 'question'
+        user = _step('CORTEX_STEP_TYPE_USER_INPUT', userInput={'items': [{'text': prompt}]})
+        error = _step('CORTEX_STEP_TYPE_ERROR_MESSAGE', errorMessage={'error': {
+            'shortError': 'RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 67h7m12s.'}})
+        call, _ = self._fake_ls([('RUN_STATE_IDLE', [user, error])])
+        result = ag_expert.review_app(str(self.app), self.project, prompt, home=self.home,
+                                      call=call, sleep=lambda s: None)
+        self.assertEqual(result['status'], 'quota_blocked', result)
+        self.assertEqual(result['retry_after_seconds'], 67 * 3600 + 7 * 60 + 12)
+        self.assertIn('aucune substitution', result['reason'])
+
+    def test_idle_before_turn_starts_keeps_waiting(self):
+        prompt = 'q'
+        user = _step('CORTEX_STEP_TYPE_USER_INPUT', userInput={'userResponse': prompt})
+        answer = _step('CORTEX_STEP_TYPE_PLANNER_RESPONSE', plannerResponse={'modifiedResponse': 'ok'})
+        call, _ = self._fake_ls([('RUN_STATE_IDLE', []), ('RUN_STATE_IDLE', [user]), ('RUN_STATE_IDLE', [user, answer])])
+        result = ag_expert.review_app(str(self.app), self.project, prompt, home=self.home,
+                                      call=call, sleep=lambda s: None)
+        self.assertEqual((result['status'], result['response']), ('finished', 'ok'))
+
+    def test_deadline_returns_failed_without_response(self):
+        call, _ = self._fake_ls([('RUN_STATE_RUNNING', [])])
+        with patch.object(ag_expert, 'AGENTAPI_POLL_S', 10):
+            result = ag_expert.review_app(str(self.app), self.project, 'q', home=self.home, timeout=5,
+                                          call=call, sleep=lambda s: None)
+        self.assertEqual(result['status'], 'failed')
+        self.assertEqual(result['thread_id'], 'conv-1')
+
+    def test_followup_uses_send_message_as_user(self):
+        prompt = 'suite'
+        user = _step('CORTEX_STEP_TYPE_USER_INPUT', userInput={'userResponse': prompt})
+        answer = _step('CORTEX_STEP_TYPE_PLANNER_RESPONSE', plannerResponse={'response': 'r2'})
+        call, _ = self._fake_ls([('RUN_STATE_IDLE', [user, answer])])
+        result = ag_expert.review_app(str(self.app), self.project, prompt, home=self.home,
+                                      thread_id='conv-9', call=call, sleep=lambda s: None)
+        self.assertEqual(self._argv()['argv'], ['send-message', '--as-user', 'conv-9', prompt])
+        self.assertEqual(result['thread_id'], 'conv-9')
+
+    def test_missing_endpoint_or_refused_send_is_engine_unavailable(self):
+        with patch.object(ag_expert, 'ls_endpoint', return_value=None):
+            result = ag_expert.review_app(str(self.app), self.project, 'q', home=self.home)
+        self.assertEqual(result['status'], 'engine_unavailable')
+        self.assertIn('Language Server', result['reason'])
+        with patch.object(ag_expert, 'ls_endpoint', return_value={'address': '', 'csrf': ''}):
+            result = ag_expert.review_app(str(self.app), self.project, 'q', home=self.home)
+        self.assertEqual(result['status'], 'engine_unavailable')
+        self.assertIn('ANTIGRAVITY_LS_ADDRESS', result['error'])
+
+    def test_ls_endpoint_reads_reachable_hub(self):
+        import socket
+        server = socket.socket()
+        server.bind(('127.0.0.1', 0))
+        server.listen(1)
+        self.addCleanup(server.close)
+        port = server.getsockname()[1]
+        daemon = self.base / 'h2/.gemini/antigravity/daemon'
+        daemon.mkdir(parents=True)
+        (daemon / 'hub_1.json').write_text(json.dumps({'httpPort': port, 'csrfToken': 'tok'}), encoding='utf-8')
+        (daemon / 'hub_0.json').write_text(json.dumps({'httpPort': 'x'}), encoding='utf-8')
+        patch.stopall()
+        self.assertEqual(ag_expert.ls_endpoint(self.base / 'h2'), {'address': '127.0.0.1:%d' % port, 'csrf': 'tok'})
+        self.assertIsNone(ag_expert.ls_endpoint(self.base / 'absent'))
+
 if __name__ == '__main__':
     unittest.main()
