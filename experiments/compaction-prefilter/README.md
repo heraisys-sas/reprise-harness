@@ -128,3 +128,39 @@ Mesures de référence issues d'[ablation_v2.py](ablation_v2.py) (`S1..S4` → `
 | `G_bm25_mmr_recency` | `0,600` | `0,333` | `1,000` | `1,000` | `0,294` | `0,1411` |
 
 Et repères Vague 4 (`#408`, [REPORT-V4.md](REPORT-V4.md)) : sur le banc synthétique structuré, `NLContextualEmbedding` via IPC dégrade les questions ouvertes (`1,000 → 0,750`) avec un surcoût `p95` de `203,7×` (`414,647 ms` vs `2,036 ms`), mais remonte le rappel sur des paraphrases hors domaine pures (sans mots-clés regex) lorsqu'il est normalisé en Z-score intra-session (`0,167 → 0,833` seul, `0,500` hybride). Le cœur sandboxable `#406` + `#407` + `.maxEnt` reste donc le chemin nominal par défaut.
+---
+
+## 6. Repères sur corpus réel (banc à froid #335, 5 sessions, corpus #328)
+
+Contrairement aux bancs synthétiques ci-dessus, ces chiffres viennent d'un banc sur sessions réelles (revue de compaction #328, question-témoin par session + 3 questions de contrôle ; durées incluent les appels `fm` locaux). Le pré-filtre `#406` complet (mode `pcc-full`) est le meilleur bras observé en qualité ; `--pcc-prefilter-share 0.25` (`pcc-share`) est le bras économique au prix d'une chute du contrôle.
+
+| Bras | Questions (84) | Contrôle (15) | Appels | Durée |
+|---|---:|---:|---:|---:|
+| `pcc-full` (`#406` complet côté PCC) | `83` | `11` | `49` | `1389 s` |
+| `local-hybrid-maxent` (local + `.maxEnt`) | `81` | `7` | `941` | `2415 s` |
+| `local-hybrid` (pré-filtre local) | `81` | `7` | `753` | `2408 s` |
+| `local-none` (sans pré-filtre local) | `80` | `5` | `611` | `2405 s` |
+| `pcc-share` (pré-filtre 25 % côté PCC) | `79` | `5` | `14` | `663 s` |
+
+Constats mesurés (14/12/2026) :
+1. Les bras locaux prennent `~480 s` par session **même sans plafond de temps** : la limite est le volume réel, pas un cap artificiel.
+2. `.maxEnt` fondu dans le pré-filtre local n'apporte rien sur corpus réel (`+0` question, `+0` contrôle) malgré `+25 %` d'appels.
+3. `pcc-share 0.25` divise la durée par `2,1` et les appels PCC par `3,5`, mais la perte de contrôle est uniforme (`−6` points) : le pré-filtre à 25 % écarte des passages ciblés par les questions-témoins.
+4. Limites statistiques (revue Meta AI du 14/12, request_key `bench-335-significance-review-20261214-a1`) : les écarts ne sont **pas significatifs** (Fisher p ≈ 0,21 sur les questions, p ≈ 0,066 sur le contrôle ; seulement 5 sessions, grader non aveugle, questions-témoins écrites en connaissant le filtre). Ces repères sont descriptifs ; pour conclure, prévoir ~24 sessions/groupe sur le contrôle et un jeu tenu-out écrit par un auteur indépendant.
+
+## 7. Verdict Z-score `NLContextualEmbedding` (usage humain, à trancher)
+
+Le capteur IPC Z-score (déjà implémenté et testé, [sensor_ipc.py](sensor_ipc.py) + [Embedding.swift](../../reprise/swift/Embedding.swift), commit `d3e7e7d` #314) est **validé uniquement hors chemin critique** (choix d'agent, à valider) :
+
+- **Ce qu'il apporte** : retrouver des contenus formulés en paraphrase sans aucun marqueur regex ni mot-clé (`S9..S10`), où le cœur `#406` échoue (rappel `0,167`). En Z-score intra-session seul : rappel `0,833` (blocages `1,000`, questions ouvertes `1,000`, bruit `0,375`). Le cosinus brut est inutilisable (`0,000`, anisotropie des vecteurs).
+- **Ce qu'il coûte** : `p95 ≈ 185 ms` par session (`~26 ms` par phrase, nouveau sous-processus `Embedding` par requête) contre `~1 ms` pour le cœur — ratio `~230×` (mesures REPORT-V4.md 11/12 et retest 14/12, décision opérateur 14/12, #335). Sortie hors sandbox (`XPC` + `AF_UNIX`), donc repli `fail-open` obligatoire sur `#406`.
+- **Candidat d'usage pour #335** : capteur optionnel en marge du bras `pcc-share` (contrôle à `5/15`), pour re-ranker les passages écartés par le partage à 25 % — jamais en remplacement du cœur, derrière une socket privée `0700`/`0600` avec masquage préalable (`secret_patterns.redact()`) et repli immédiat (`fallback_core`) (choix d'agent, à valider).
+
+Reproductibilité (hors sandbox, `~30 s` en tout) :
+
+```zsh
+python3 experiments/compaction-prefilter/bench_sensors_v4.py --json-out /tmp/bench-v4-retest.json
+# verdict attendu : GO_OPTIONNEL_PARAPHRASE, delta_ood = +0.333, delta_v2 = 0.000
+```
+
+Mesures de retest du 14/12/2026 : verdict `GO_OPTIONNEL_PARAPHRASE` (`delta_ood = +0.333`, `delta_v2 = 0.000`, ratio p95 `231×` : `470,475 ms` vs `2,037 ms`) — cohérent avec [REPORT-V4.md](REPORT-V4.md) (11/12/2026, ratio `203,7×`). Tests unitaires du banc : `10/10 OK`.
