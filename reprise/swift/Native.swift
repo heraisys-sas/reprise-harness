@@ -94,6 +94,8 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var cloneResultAt: Date? = nil
     @Published var clonePlanShown: [String: Any]? = nil
     @Published var cloneMessage = ""
+    /// #543 : résultat lisible de la dernière régénération (succès ou refus et quoi faire).
+    @Published var cloneApplyMessage = ""
     @Published var relaunchNote = ""
     @Published var relaunchBusy = false
 
@@ -817,10 +819,13 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
             if action == "inspect" { self.cloneInspection = result }
         }
     }
+    /// #543 : « Régénérer » = apply --force (copie refaite même conforme ; le holder
+    /// ChatGPT rend puis relance ReChatGPT). Le reçu est toujours affiché.
     func cloneApply(names: [String]) {
         guard cloneActionBusy.isEmpty, !names.isEmpty, clonePlanShown != nil else { return }
         cloneActionBusy = "apply"
-        var args = ["clone-apply"]
+        cloneApplyMessage = ""
+        var args = ["clone-apply", "--force"]
         args.append(contentsOf: names)
         perform(args) { result in
             self.cloneActionBusy = ""
@@ -828,12 +833,40 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
             if let result = result {
                 self.cloneResult = result
                 self.cloneMessage = ""
+                self.cloneApplyMessage = names.map { Self.cloneReceiptText($0, result[$0] as? [String: Any]) }.joined(separator: "\n")
             } else {
                 self.cloneResult = [:]
-                self.cloneMessage = "Application non confirmée. Aucun nouvel essai automatique."
+                self.cloneMessage = "Régénération non confirmée. Aucun nouvel essai automatique."
             }
             self.cloneResultAt = Date()
             self.loadAppClones()
+            self.cloneInspect()
+        }
+    }
+    static func cloneReceiptText(_ key: String, _ row: [String: Any]?) -> String {
+        let name = key == "rechatgpt" ? "ReChatGPT" : key == "reclaude" ? "ReClaude" : key
+        guard let row else { return name + " : aucun reçu." }
+        switch row["status"] as? String ?? "" {
+        case "applied":
+            var text = name + " régénérée"
+            if let version = row["target_version"] as? String { text += " · version gelée " + version }
+            if row["holder_relaunch"] as? String == "not_confirmed" { text += " · relance par le holder ChatGPT non confirmée" }
+            return text + "."
+        case "nothing_to_do":
+            return name + " est déjà conforme."
+        case "refused":
+            let reason = row["reason"] as? String ?? ""
+            if reason.hasPrefix("target_running") {
+                return name + " est encore lancée (fenêtre ou holder ChatGPT) : quittez-la, puis relancez Régénérer."
+            }
+            switch reason {
+            case "target_state_unknown": return "Impossible de savoir si " + name + " est lancée : quittez-la, puis relancez Régénérer."
+            case "source_missing": return name + " : l’application originale est absente de /Applications."
+            case "disk_low": return name + " : espace disque insuffisant (2 Go libres requis)."
+            default: return name + " : régénération refusée (" + reason + ")."
+            }
+        default:
+            return name + " : résultat inattendu."
         }
     }
     /// Chantier ② (issue #263) : « Vérifier tout » — relance réellement la
