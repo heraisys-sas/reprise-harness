@@ -83,21 +83,34 @@ struct AgentMap: View {
         return VStack(alignment: .leading, spacing: 14) {
             GeometryReader { geo in
                 let width = geo.size.width
-                let hubWidth = min(190, max(140, width * 0.24))
-                let nodeWidth = min(340, max(180, width - hubWidth - 110))
+                // Trois colonnes : Reprise · relais locaux (sockets) · applications.
+                let hubWidth = min(190, max(136, width * 0.22))
+                // Relais : petits ronds (diamètre 28) ; la colonne garde la place du libellé.
+                let relayWidth: CGFloat = 28
+                let nodeWidth = min(300, max(190, width - hubWidth - 200))
                 let hub = CGPoint(x: hubWidth / 2, y: height / 2)
                 let rightX = width - nodeWidth / 2
+                let relayX = (hubWidth + (width - nodeWidth)) / 2
                 let rightY = { (i: Int) -> CGFloat in Self.rowY(i, count: routes.count, height: height, rowHeight: rowHeight) }
+                let hubOut = CGPoint(x: hub.x + hubWidth / 2, y: hub.y)
                 ZStack {
                     ForEach(Array(routes.enumerated()), id: \.offset) { i, node in
-                        edge(from: CGPoint(x: hub.x + hubWidth / 2, y: hub.y), to: CGPoint(x: rightX - nodeWidth / 2, y: rightY(i)),
-                             level: node["level"] as? String ?? "")
+                        let level = node["level"] as? String ?? ""
+                        let target = CGPoint(x: rightX - nodeWidth / 2, y: rightY(i))
+                        if let relay = (node["depends_on"] as? [String])?.first.flatMap({ byID[$0] }) {
+                            edge(from: hubOut, to: CGPoint(x: relayX - relayWidth / 2, y: rightY(i)), level: relay["level"] as? String ?? "")
+                            edge(from: CGPoint(x: relayX + relayWidth / 2, y: rightY(i)), to: target, level: level)
+                        } else {
+                            edge(from: hubOut, to: target, level: level)
+                        }
                     }
                     hubView.frame(width: hubWidth).position(hub)
                     ForEach(Array(routes.enumerated()), id: \.offset) { i, node in
-                        let relay = (node["depends_on"] as? [String])?.first.flatMap { byID[$0] }
+                        if let relay = (node["depends_on"] as? [String])?.first.flatMap({ byID[$0] }) {
+                            relayView(relay).position(x: relayX, y: rightY(i) + 7)
+                        }
                         let client = clientByKey[Self.clientKey(node["id"] as? String ?? "")]
-                        nodeView(node, relay: relay, client: client).frame(width: nodeWidth).position(x: rightX, y: rightY(i))
+                        nodeView(node, client: client).frame(width: nodeWidth).position(x: rightX, y: rightY(i))
                     }
                 }
             }
@@ -165,6 +178,36 @@ struct AgentMap: View {
             .font(.caption.weight(.bold)).foregroundStyle(color)
             .frame(width: 22, height: 22).background(color.opacity(0.12), in: Circle())
             .accessibilityHidden(true)
+    }
+
+    /// Composant intermédiaire (socket local) : petit rond à sa couleur d'état,
+    /// libellé court dessous ; le détail passe en infobulle.
+    private func relayView(_ relay: [String: Any]) -> some View {
+        let level = relay["level"] as? String ?? ""
+        let color = Self.color(level)
+        let config = relay["config"] as? String
+        return Button { if let config, !config.isEmpty { open(config) } } label: {
+            VStack(spacing: 3) {
+                Image(systemName: Self.symbol(relay["id"] as? String ?? ""))
+                    .font(.system(size: 11, weight: .semibold)).foregroundStyle(color)
+                    .frame(width: 28, height: 28)
+                    .background(Circle().fill(Color(nsColor: .windowBackgroundColor)))
+                    .background(Circle().fill(color.opacity(0.18)))
+                    .overlay(Circle().strokeBorder(color.opacity(0.8), lineWidth: 1.5))
+                Text(Self.relayCaption(relay)).font(.system(size: 9, weight: .medium)).foregroundStyle(.secondary)
+                    .lineLimit(1).fixedSize()
+            }
+        }
+        .buttonStyle(.plain)
+        .help("Relais local\n" + Self.tooltip(relay))
+        .accessibilityLabel("Relais " + (relay["name"] as? String ?? "") + " : " + (relay["label"] as? String ?? ""))
+    }
+
+    /// Libellé court d'un relais : codexd, claude-desktopd, holder, déclencheur.
+    static func relayCaption(_ relay: [String: Any]) -> String {
+        let name = shortName(relay)
+        let words = name.split(separator: " ")
+        return words.count > 1 ? String(words[0]).lowercased() : name
     }
 
     /// Relais local dont dépend la destination : « via codexd », à sa couleur d'état.
