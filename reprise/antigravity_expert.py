@@ -37,6 +37,11 @@ SIGNAL_EXITS = {130: 'SIGINT', 143: 'SIGTERM', 129: 'SIGHUP'}
 MAX_OUTPUT = 8 * 1024 * 1024
 STDERR_TAIL = 2000
 DEFAULT_TIMEOUT, MAX_TIMEOUT = 300, 600
+# Route par défaut du CLI agy (décision opérateur 15/12, #540) : Gemini 4 Hydrogen,
+# effort medium. agy désigne un modèle par son libellé, effort inclus : c'est la
+# valeur de « model » dans ~/.gemini/antigravity-cli/settings.json et celle que
+# résout model_resolver dans cli.log. Elle passe par --settings, jamais par --model.
+DEFAULT_CLI_MODEL, DEFAULT_CLI_EFFORT = 'Gemini 4 Hydrogen (Medium)', 'medium'
 QUOTA_ERROR_RE = re.compile(r'\b429\b|RESOURCE_EXHAUSTED|QuotaFailure|RATE_LIMIT_EXCEEDED', re.IGNORECASE)
 AUTH_ERROR_RE = re.compile(r'API_KEY_INVALID|unauthori[sz]ed|\b401\b|\b403\b|login required', re.IGNORECASE)
 RETRY_DELAY_RE = re.compile(r'retryDelay\\?["\']?\s*:\s*\\?["\']?(\d+)(?:\.\d+)?s', re.IGNORECASE)
@@ -310,7 +315,10 @@ def review_cli(program, root, question, *, cli_home=None, key_file=None, env=Non
     prompt = question
     if paths:
         prompt = 'Context paths (read-only): ' + ', '.join(str(p) for p in paths) + '\n\n' + question
-    settings_doc = {'modelProvider': 'gemini-api-key', 'telemetry': False}
+    # « gemini » = fournisseur clé AI Studio (GEMINI_API_KEY), d'après le message d'agy.
+    settings_doc = {'modelProvider': 'gemini', 'telemetry': False}
+    if not model:
+        settings_doc['model'] = DEFAULT_CLI_MODEL
     fd, tmp_name = tempfile.mkstemp(dir=isolated, prefix='.agy-settings-', suffix='.json')
     settings_path = Path(tmp_name)
     try:
@@ -326,7 +334,9 @@ def review_cli(program, root, question, *, cli_home=None, key_file=None, env=Non
             return {'status': 'failed', 'reason': 'Timeout CLI agy dépassé.', 'privacy': 'non_private', 'billing': 'free'}
         except OverflowError:
             return {'status': 'failed', 'reason': 'Sortie CLI agy au-delà de la borne.', 'privacy': 'non_private', 'billing': 'free'}
-        return parse_cli_outcome(code, stdout, stderr, requested_thread_id=thread_id)
+        return parse_cli_outcome(code, stdout, stderr, requested_thread_id=thread_id) | {
+            'requested_model': model or DEFAULT_CLI_MODEL,
+            'requested_effort': effort or (None if model else DEFAULT_CLI_EFFORT)}
     finally:
         settings_path.unlink(missing_ok=True)
 

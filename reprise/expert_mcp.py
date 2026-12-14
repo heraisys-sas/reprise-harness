@@ -1940,7 +1940,10 @@ class Bridge:
                  'context': 'Antigravity.app Google OAuth daemon + agentapi headless ; strictement séparé du CLI AI Studio.'}
                 | ({'reason': self.antigravity_app_error} if self.antigravity_app_error else
                    {} if self.antigravity_app else {'reason': 'Antigravity.app non configuré (--antigravity-app).'}),
-                {'id': 'antigravity-cli', 'configured': bool(self.antigravity_cli_program), 'models': [],
+                {'id': 'antigravity-cli', 'configured': bool(self.antigravity_cli_program),
+                 'models': [antigravity_expert.DEFAULT_CLI_MODEL],
+                 'default_route': {'model': antigravity_expert.DEFAULT_CLI_MODEL,
+                                   'effort': antigravity_expert.DEFAULT_CLI_EFFORT},
                  'program': self.antigravity_cli_program, 'home': self.antigravity_cli_home,
                  'billing': 'free (Google AI Studio GEMINI_API_KEY ; quota indépendant d’Antigravity.app)',
                  'privacy': backend_registry.privacy('antigravity-cli'),
