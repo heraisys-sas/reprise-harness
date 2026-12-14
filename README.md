@@ -63,14 +63,19 @@ Le même checkpoint apporte deux bénéfices au-delà de la fiabilité :
 - **Une mémoire de projet longue.** Les checkpoints successifs d'un projet, chaînés et versionnés par Reprise, forment son historique de décisions, sans perte cumulative : un résumé de résumé finit toujours par oublier, un checkpoint fusionné ne perd rien.
 - **Un passage d'un harness à l'autre sans perte de précision.** Le format est neutre vis-à-vis du harness. Un travail commencé dans DeepSeek Harness peut se poursuivre dans Codex, Claude Code ou AutoClaw (outil MCP `reprise_handoff_checkpoint`), avec les mêmes consignes, les mêmes identifiants et le même historique. Le choix du harness devient une question de coût, de quota ou de compétence, plus de mémoire.
 
-**État au 01/12/2026**
-- Livré : la bibliothèque (lot 1).
+**État au 13/12/2026**
+- Livré :
+  - la bibliothèque du checkpoint et son format v2 (lots 1 et 1b) ;
+  - l'outil MCP `reprise_handoff_checkpoint`, avec les lecteurs DSH et Antigravity (lot 2) ;
+  - le pseudo-modèle `reprise-checkpoint`, qui remplace le résumeur de DSH sans plugin (lot 3) ; Reprise le lance et le surveille, et il sert dès que le profil DSH le désigne comme résumeur ([guide](docs/integrations/harness/REPRISE-CHECKPOINT-COMPACTION.md)) ;
+  - les faits côté assistant (lot 4) et le classement local des tours (#385).
+  - le pré-filtre, le repli déterministe et le budget adaptatif (#405–#407, #452), activés le 13/12 ; le profil DSH de référence désigne `reprise-checkpoint` comme résumeur d'asi1.
 - À venir :
-  - l'outil MCP et le lecteur DSH ;
-  - le pseudo-modèle Chat Completions, pour remplacer le résumeur de DSH sans plugin ;
-  - les faits côté assistant ;
-  - les lecteurs des autres harness ;
-  - le registre de projet.
+  - les lecteurs de Codex, Claude Code et AutoClaw (lot 5) ;
+  - le registre de projet (lot 6) ;
+  - le banc comparatif sur la réussite des tâches (#352), dont le protocole n'est pas encore gelé.
+
+Le détail de ce qui tourne réellement est dans la section « État du code » du [contrat](docs/contracts/HANDOFF-CHECKPOINT-CONTRACT.md).
 
 ## Construire et lancer
 
@@ -98,6 +103,7 @@ python3 -m unittest discover -s reprise/tests -q
 | [`harness/`](harness/profile/CONFIGURATION.md) | Configuration et compétences de référence pour DeepSeek Harness ; les modèles déclarés ne garantissent ni disponibilité ni authentification. |
 | [`archive/routing-plugins/`](archive/routing-plugins/README.md) | Plugins DSH de routage (embeddings Apple, rôles planner/executor), archivés : inutilisés par les profils, réinstallables. |
 | [`tools/`](tools/README.md) | Outils de vérification, d'analyse locale et pilotes d'évaluation. |
+| [`experiments/`](experiments/README.md) | Spikes et bancs reproductibles (moteur de règles, compaction, pré-filtre) avec leurs rapports ; ce qui en a été retenu vit dans `reprise/` et `docs/contracts/`. |
 | [`archive/`](archive/) | Composants retirés conservés pour référence (y compris les documents de travail en attente de transfert vers leurs issues). |
 
 L'historique des versions est consolidé dans le [CHANGELOG](CHANGELOG.md) ; les documents datés de session ne vivent pas dans l'arbre.
@@ -107,6 +113,7 @@ L'historique des versions est consolidé dans le [CHANGELOG](CHANGELOG.md) ; les
 - [Architecture cible de supervision multi-harness](docs/contracts/HARNESS-SUPERVISION-ARCHITECTURE.md) — contrat de conception, avec matrice des capacités par adaptateur et réserves de conception consolidées ; ce n'est pas une annonce d'implémentation complète.
 - [Quotas et fraîcheur des observations](docs/contracts/QUOTA-KNOWLEDGE.md) — distingue quota observé, disponibilité actuelle et résultat d'une reprise.
 - [Route opérateur DSH → Reprise → Codex](docs/integrations/harness/DSH-REPRISE-CODEX-ROUTE.md) — distingue le MCP Reprise du fournisseur Codex direct de DSH, avec étapes, permissions et preuves ; [intégration Codex](docs/integrations/codex/CODEX-INTEGRATION.md) (historique/variantes) et [intégration Harness](docs/integrations/harness/HARNESS-INTEGRATION.md).
+- [Checkpoint de compaction et de passage](docs/contracts/HANDOFF-CHECKPOINT-CONTRACT.md) et [compaction DSH par `reprise-checkpoint`](docs/integrations/harness/REPRISE-CHECKPOINT-COMPACTION.md) — garanties, limites et état réel du code ; les mesures d'origine sont dans [`experiments/`](experiments/README.md).
 - [Registre de projets](docs/contracts/PROJECT-REGISTRY-CONTRACT.md) et [mémoire/checkpoints](docs/contracts/ORCHESTRATOR-MEMORY-CONTRACT.md) — prototypes et frontières d'accès.
 - [Pilote Apple](docs/integrations/apple/APPLE-PILOT-SERVICE.md) et [route Apple Intelligence](docs/integrations/apple/APPLE-INTELLIGENCE-INTEGRATION.md) — deux fonctions expérimentales distinctes.
 - [Premier déploiement](docs/runbooks/FIRST-DEPLOYMENT.md) — installation de Reprise puis de chaque harness dans les deux sens, avec `reprise setup check` (lecture seule).

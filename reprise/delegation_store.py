@@ -304,11 +304,23 @@ class Store:
                 deadline_at REAL, last_event_at REAL, last_event TEXT,
                 event_count INTEGER NOT NULL DEFAULT 0, events TEXT NOT NULL DEFAULT '[]',
                 updated_at REAL, context TEXT, PRIMARY KEY(scope,request_key))''')
+            # Migrations additives tolérantes à la course inter-connexions (#525) :
+            # une autre connexion peut poser la colonne entre notre PRAGMA et notre
+            # ALTER ; « duplicate column name » est alors une réussite, pas une erreur.
+            def _add_column(table, column, decl):
+                try:
+                    db.execute(f'ALTER TABLE {table} ADD COLUMN {column} {decl}')
+                except sqlite3.OperationalError as error:
+                    if 'duplicate column name' not in str(error):
+                        raise
+                    present = {row[1] for row in db.execute(f'PRAGMA table_info({table})')}
+                    if column not in present:
+                        raise
             if 'context' not in {row[1] for row in db.execute('PRAGMA table_info(delegation_turns)')}:
-                db.execute('ALTER TABLE delegation_turns ADD COLUMN context TEXT')
+                _add_column('delegation_turns', 'context', 'TEXT')
             if 'admitted_owner' not in {row[1] for row in db.execute('PRAGMA table_info(delegation_requests)')}:
                 # Issue #265 : propriétaire vivant de l'admission ; NULL = ligne héritée.
-                db.execute('ALTER TABLE delegation_requests ADD COLUMN admitted_owner TEXT')
+                _add_column('delegation_requests', 'admitted_owner', 'TEXT')
             delegation_notifications.install(db)
             self._reconcile_awaiting_human_locked()
 

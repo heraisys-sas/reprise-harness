@@ -607,3 +607,99 @@ class InstantPrefilterAndRankerOptInTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class BuildOptionsTransmisTest(unittest.TestCase):
+    """Options #405–#407/#452 exposées par la CLI et transmises par le serveur (décision opérateur 13/12, #335)."""
+
+    def test_server_passes_build_options_to_build_checkpoint(self):
+        import threading as _th, urllib.request
+        options = {'prefilter': 'hybrid', 'local_narrow': False, 'fact_ranker': 'density_quartiles',
+                   'instant_prefilter': True, 'fallback_facts': True, 'model_profile': 'asi1'}
+        srv = cc.CheckpointServer(('127.0.0.1', 0), token='t', max_chars=48000, build_options=options)
+        _th.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        seen = {}
+
+        def fake(messages, max_chars, facts_mode='none', **kwargs):
+            seen.update(kwargs, max_chars=max_chars, facts_mode=facts_mode)
+            return 'CHECKPOINT'
+        body = json.dumps({'model': cc.MODEL_ID, 'messages': [{'role': 'user', 'content': 'x'}]}).encode()
+        req = urllib.request.Request('http://127.0.0.1:%d/v1/chat/completions' % srv.server_address[1],
+                                     data=body, headers={'Authorization': 'Bearer t'})
+        with mock.patch.object(cc, 'build_checkpoint', fake):
+            urllib.request.urlopen(req, timeout=10).read()
+        for key, value in options.items():
+            self.assertEqual(seen[key], value)
+        self.assertEqual(seen['turn_rank'], 'none')
+
+    def test_default_server_keeps_neutral_options(self):
+        srv = cc.CheckpointServer(('127.0.0.1', 0), token='t', max_chars=48000)
+        self.addCleanup(srv.server_close)
+        self.assertEqual(srv.build_options, {})
+
+    def test_cli_parses_options_and_reports_them(self):
+        captured = {}
+
+        class FakeServer:
+            server_address = ('127.0.0.1', 8778)
+
+            def __init__(self, address, **kwargs):
+                captured.update(kwargs)
+
+            def serve_forever(self):
+                raise KeyboardInterrupt
+
+            def server_close(self):
+                pass
+        import io, contextlib
+        out = io.StringIO()
+        with mock.patch.object(cc, 'CheckpointServer', FakeServer), contextlib.redirect_stdout(out):
+            code = cc.main(['--port', '0', '--token', 'x' * 32, '--prefilter', 'hybrid',
+                            '--fact-ranker', 'density_quartiles', '--instant-prefilter',
+                            '--fallback-facts', '--model-profile', 'asi1'])
+        self.assertEqual(code, 0)
+        self.assertEqual(captured['build_options'],
+                         {'prefilter': 'hybrid', 'local_narrow': False, 'fact_ranker': 'density_quartiles',
+                          'instant_prefilter': True, 'fallback_facts': True, 'model_profile': 'asi1'})
+        line = json.loads(out.getvalue().splitlines()[0])
+        self.assertEqual(line['prefilter'], 'hybrid')
+        self.assertEqual(line['model_profile'], 'asi1')
+
+    def test_cli_defaults_are_neutral(self):
+        captured = {}
+
+        class FakeServer:
+            server_address = ('127.0.0.1', 8778)
+
+            def __init__(self, address, **kwargs):
+                captured.update(kwargs)
+
+            def serve_forever(self):
+                raise KeyboardInterrupt
+
+            def server_close(self):
+                pass
+        import io, contextlib
+        with mock.patch.object(cc, 'CheckpointServer', FakeServer), contextlib.redirect_stdout(io.StringIO()):
+            cc.main(['--port', '0', '--token', 'x' * 32])
+        self.assertEqual(captured['build_options'],
+                         {'prefilter': 'none', 'local_narrow': False, 'fact_ranker': 'spread',
+                          'instant_prefilter': False, 'fallback_facts': False, 'model_profile': None})
+        # Défauts identiques à ceux de build_checkpoint : comportement antérieur inchangé.
+        import inspect
+        params = inspect.signature(cc.build_checkpoint).parameters
+        for key, value in captured['build_options'].items():
+            self.assertEqual(params[key].default, value)
+
+    def test_end_to_end_with_supervisor_options(self):
+        msgs = [{'role': 'user', 'content': 'Ne jamais pousser sur main. Branche claude/335-x.'},
+                {'role': 'assistant', 'content': 'Tests : Ran 12 tests OK. Commit ea8ab7c poussé.'},
+                {'role': 'user', 'content': 'Résume.'}]
+        out = cc.build_checkpoint(msgs, 81000, facts_mode='none', prefilter='hybrid',
+                                  fact_ranker='density_quartiles', instant_prefilter=True,
+                                  fallback_facts=True, model_profile='asi1')
+        self.assertTrue(out.startswith('<reprise-checkpoint'))
+        self.assertIn('ea8ab7c', out)
+        hc.parse(out)

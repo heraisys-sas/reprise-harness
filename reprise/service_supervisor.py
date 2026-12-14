@@ -20,6 +20,14 @@ import terminal_relay
 PORT_CHECKPOINT = 8778
 HOST_CHECKPOINT = '127.0.0.1'
 TOKEN = Path.home() / '.reprise' / 'run' / 'checkpoint-completions.token'
+# Pré-filtre et repli de compaction (#405–#407, #452), activés par décision opérateur 13/12 (#335).
+# --local-narrow reste hors de la liste : son schéma ne garde que fait|incertain et n'a pas été
+# mesuré sur corpus réel (choix d'agent, à valider).
+CHECKPOINT_PREFILTER_ARGS = ('--prefilter', 'hybrid',            # #406 : ordre des morceaux AFM local
+                             '--fact-ranker', 'density_quartiles',  # #452 : tri local (PCC garde spread)
+                             '--instant-prefilter',              # #452 : faits sans LLM si aucun fait LLM
+                             '--fallback-facts',                 # #407 : repli déterministe sans éviction
+                             '--model-profile', 'asi1')          # #407 : budget adaptatif (81 000 car.)
 BACKOFF = 300.0  # secondes sans nouvel essai après un échec de démarrage
 
 
@@ -67,7 +75,8 @@ def checkpoint_start(port=PORT_CHECKPOINT, token_path=TOKEN, state=None, runner=
                    '--host', HOST_CHECKPOINT, '--port', str(port),
                    '--token-file', str(token_path),
                    '--assistant-facts', 'auto',   # lot 4 : PCC si le relais répond, sinon AFM local
-                   '--turn-rank', 'system'],      # #385 : AFM local classe les tours opérateur
+                   '--turn-rank', 'system',       # #385 : AFM local classe les tours opérateur
+                   *CHECKPOINT_PREFILTER_ARGS],
                   stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True)
     except OSError as error:
         return {'ok': False, 'reason': f'démarrage impossible : {error}'}

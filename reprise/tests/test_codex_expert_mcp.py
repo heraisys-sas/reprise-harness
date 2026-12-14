@@ -901,6 +901,7 @@ class ClaudeDesktopBridgeTests(RequestCalls, unittest.TestCase):
         store.reset_mock()
         store.side_effect = sqlite3.OperationalError('state unreachable')
         with patch('expert_mcp.TaskStore', store), \
+                patch('delegation_resume.lazy_start', return_value={'status': 'unavailable'}), \
                 patch('claude_desktop.review') as review:
             result = self.call('reprise_delegate', {'question': 'Explique', 'kind': 'expertise',
                                                     'backend': 'claude-desktop'})
@@ -917,25 +918,39 @@ class ClaudeDesktopBridgeTests(RequestCalls, unittest.TestCase):
             self.assertEqual(refused['status'], 'return_channel_unavailable')
             self.assertEqual(refused['backend'], 'claude-desktop')
             self.assertFalse(refused['automatic_fallback'])
-            self.assertIs(refused['lazy_start_attempted'], False)
+            self.assertIs(refused['lazy_start_attempted'], True)   # sonde connect() par défaut (#252)
         self.assertEqual(self.bridge.db.execute(
             "SELECT json_extract(result,'$.status') FROM delegation_requests "
             "WHERE scope=? AND result LIKE '%return_channel_unavailable%' "
             "ORDER BY rowid DESC LIMIT 1",
             (self.bridge.requests.scope,)).fetchone()[0], 'return_channel_unavailable')
 
-    def test_lazy_start_disabled_by_default(self):
-        # Cle delegation_lazy_start absente : AUCUN depart paresseux, le refus
-        # reste inchange ; lazy_start_attempted est present et vaut False.
+    def test_lazy_start_probe_on_by_default(self):
+        # Cle delegation_lazy_start absente : sonde connect() du daemon (#252, decision
+        # operateur 13/12) ; le refus reste un refus, sans dispatch ni repli.
         self.bridge.desktop_tasks = None
+        probe = {'status': 'unavailable', 'socket': 'quick-entry.sock'}
         with patch('expert_mcp.TaskStore', side_effect=sqlite3.OperationalError('down')), \
                 patch('claude_desktop.review') as review, \
-                patch('delegation_resume.lazy_start') as lazy:
+                patch('delegation_resume.lazy_start', return_value=probe) as lazy:
             result = self.call('reprise_delegate', {'question': 'Explique', 'kind': 'expertise',
                                                     'backend': 'claude-desktop'})
         review.assert_not_called()
-        lazy.assert_not_called()
+        lazy.assert_called()
         self.assertEqual(result['status'], 'return_channel_unavailable')
+        self.assertFalse(result['automatic_fallback'])
+        self.assertIs(result['lazy_start_attempted'], True)
+        self.assertEqual(result['lazy_start'], probe)
+
+    def test_lazy_start_off_when_key_false(self):
+        self.bridge.desktop_tasks = None
+        with patch('delegation_resume.lazy_start_enabled', return_value=False), \
+                patch('expert_mcp.TaskStore', side_effect=sqlite3.OperationalError('down')), \
+                patch('claude_desktop.review'), \
+                patch('delegation_resume.lazy_start') as lazy:
+            result = self.call('reprise_delegate', {'question': 'Explique', 'kind': 'expertise',
+                                                    'backend': 'claude-desktop'})
+        lazy.assert_not_called()
         self.assertIs(result['lazy_start_attempted'], False)
         self.assertNotIn('lazy_start', result)
 

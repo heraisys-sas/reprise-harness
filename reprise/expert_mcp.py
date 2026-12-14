@@ -1132,7 +1132,8 @@ class Bridge:
 
     def _lazy_claude_start(self):
         """Départ paresseux optionnel du daemon Quick Apply (lot C #239) :
-        opt-in via la clé scheduler delegation_lazy_start (défaut False) ;
+        actif par défaut (#252, décision opérateur 13/12, #335), désactivable par la clé
+        scheduler delegation_lazy_start=False ;
         sonde connect() seule ≤ 2 s, jamais de spawn (TODO : lancement daemon
         hors contrat pour l'instant). Retourne le dict de delegation_resume.
         lazy_start, ou None quand la sonde est désactivée ou impossible."""
