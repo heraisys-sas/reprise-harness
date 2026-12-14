@@ -244,7 +244,7 @@ struct Dashboard: View {
     // les fils Codex vivent dans Sessions ; la Recherche devient une feuille).
     // #420 (décision opérateur 11/12, #411) : trois fonctions principales — Hypervision des
     // harness, Routage des requêtes, Pilotage des projets et des dépôts — puis les réglages du Mac.
-    let allSections = [("overview", "Vue d’ensemble", "square.grid.2x2"), ("sessions", "Sessions", "tray"), ("stops", "Arrêts (quota, saturation)", "pause.circle"),
+    let allSections = [("overview", "Accueil", "house"), ("sessions", "Sessions", "tray"), ("stops", "Arrêts (quota, saturation)", "pause.circle"),
                        ("pilotage", "Pilotage", "bubble.left.and.text.bubble.right"), ("personas", "Personas", "person.2"),
                        ("projects", "Projets", "folder"), ("templates", "Gabarits", "list.number"),
                        ("integrations", "Intégrations", "puzzlepiece.extension")]
@@ -359,102 +359,6 @@ struct Dashboard: View {
                         TemplatesPage()
                     case "integrations":
                         VStack(alignment: .leading, spacing: Layout.sectionSpacing) {
-                            HStack {
-                                Button { app.verifyEverything() } label: { Label("Vérifier tout", systemImage: "checkmark.seal") }
-                                    .disabled(app.busy || app.verifyEverythingBusy).help("Relancer toutes les vérifications de cette page")
-                                if app.verifyEverythingBusy { InlineStatus(busy: true, message: "Vérification en cours…") }
-                            }
-                            if !app.verifyEverythingSummary.isEmpty && !app.verifyEverythingBusy {
-                                Text(app.verifyEverythingSummary).font(.callout).foregroundStyle(.secondary)
-                            }
-                            Divider()
-                            sectionIntro("Liaisons entre applications", "Qui appelle Reprise, à qui Reprise délègue et par quel relais. Cliquez un nom pour ouvrir sa configuration.")
-                            ecosystem
-                            Divider()
-                            sectionIntro("Quotas", "Jauges par fournisseur et reprises après quota.")
-                            quotaGauges
-                Surface {
-                    VStack(alignment: .leading, spacing: 18) {
-                        HStack {
-                            Text("Suivi des quotas").font(.headline)
-                            Spacer()
-                            Button(app.quotaBusy ? "Lecture…" : "Lire les quotas") { app.refreshQuotas() }.disabled(app.quotaBusy)
-                        }
-                        let knowledge = app.quotaKnowledge
-                        let freshness = knowledge["freshness"] as? String ?? "unobserved"
-                        Text(freshness == "recent_read" ? "Lu récemment · aucune reprise à prévoir" : "Reprise n’a pas lu votre quota récemment").font(.caption).foregroundStyle(.secondary)
-                        if let stamp = knowledge["observed_at"] as? Double { Text("Lu le " + localDateTime(Date(timeIntervalSince1970: stamp))).font(.caption).foregroundStyle(.secondary) }
-                        if let pools = knowledge["pools"] as? [[String: Any]], !pools.isEmpty {
-                            ForEach(Array(pools.enumerated()), id: \.offset) { _, pool in
-                                VStack(alignment: .leading, spacing: 8) {
-                                    Text("Formule de quota : " + (pool["limit_id"] as? String ?? "inconnue")).font(.callout.weight(.semibold))
-                                    if let windows = pool["windows"] as? [[String: Any]] {
-                                        HStack(alignment: .top, spacing: 28) {
-                                            ForEach(Array(windows.enumerated()), id: \.offset) { _, window in
-                                                quotaRow(window["name"] as? String == "secondary" ? "Quota secondaire" : "Quota principal", value: window, attributed: pool["quota_pool_key"] as? String != nil)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        } else { Text("Aucune fenêtre fournisseur connue pour cette route.").foregroundStyle(.secondary) }
-                        if let quota = app.snapshot["codex_quota"] as? [String: Any], let rates = quota["rates"] as? [String: Any] {
-                            DisclosureGroup("Dernier signal lu · sans nom de compte") {
-                                HStack(alignment: .top, spacing: 28) {
-                                    quotaRow("Quota principal", value: rates["primary"] as? [String: Any])
-                                    quotaRow("Quota secondaire", value: rates["secondary"] as? [String: Any])
-                                }
-                                if let stamp = quota["measured_at"] as? String { Text("Événement du " + friendlyDate(stamp)).font(.caption).foregroundStyle(.secondary) }
-                            }
-                        }
-                        Divider()
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("Quotas Claude").font(.headline)
-                            if let quotaState = app.scheduler["claude_quota_state"] as? [String: Any], let stateStatus = quotaState["status"] as? String, !stateStatus.isEmpty {
-                                let stateLabel = { () -> String in
-                                    switch stateStatus {
-                                    case "ok": return "Quota Claude · tout va bien"
-                                    case "blocked": return "Quota Claude · bloqué pour le moment"
-                                    default: return "Quota Claude · Reprise n’a pas pu vérifier"
-                                    }
-                                }()
-                                Text(stateLabel).font(.callout.weight(stateStatus == "blocked" ? .bold : .semibold)).foregroundStyle(stateStatus == "blocked" ? Color.orange : .primary)
-                                if let resumeAt = quotaState["resume_at"] as? Double, resumeAt.isFinite, resumeAt > 0 {
-                                    Text("Quota rétabli à " + localDateTime(Date(timeIntervalSince1970: resumeAt))).font(.caption).foregroundStyle(.secondary)
-                                }
-                                if let checkedAt = quotaState["checked_at"] as? Double, checkedAt.isFinite, checkedAt > 0 {
-                                    Text("Dernier contrôle : " + localDateTime(Date(timeIntervalSince1970: checkedAt))).font(.caption).foregroundStyle(.secondary)
-                                }
-                                Divider()
-                            }
-                            if let claudeQuota = app.scheduler["claude_quota"] as? [String: Any] {
-                                let enabled = claudeQuota["enabled"] as? Bool == true
-                                    && app.scheduler["auto_enabled"] as? Bool == true
-                                Text(enabled ? "Reprise automatique Claude activée" : "Reprise automatique Claude en pause").font(.caption).foregroundStyle(.secondary)
-                                let events = claudeQuota["events"] as? [[String: Any]] ?? []
-                                if events.isEmpty {
-                                    Text("Aucune reprise Claude enregistrée.").foregroundStyle(.secondary)
-                                } else {
-                                    let recent = events.prefix(8).compactMap { event -> (String, [String: Any])? in
-                                        (event["event_key"] as? String).map { ($0, event) }
-                                    }
-                                ForEach(recent, id: \.0) { _, event in
-                                        let status = event["status"] as? String ?? "inconnu"
-                                        HStack {
-                                            Text(quotaStatusLabel(status)).font(.callout.weight(status == "uncertain" ? .bold : .semibold)).foregroundStyle(status == "uncertain" ? Color.orange : .primary)
-                                            Text(String((event["chat_id"] as? String ?? "").prefix(8))).font(.callout).foregroundStyle(.secondary)
-                                            Spacer()
-                                            if let due = event["due"] as? Double, due.isFinite, due > 0 { Text("Échéance : " + localDateTime(Date(timeIntervalSince1970: due))).font(.caption).foregroundStyle(.secondary) }
-                                        }.accessibilityElement(children: .combine)
-                                    }
-                                    if events.count > 8 { Text("+\(events.count - 8) autres reprises").font(.caption).foregroundStyle(.secondary) }
-                                }
-                            } else {
-                                Text("Données indisponibles.").foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                }
                             Integrations(app: app)
                             Divider()
                             sectionIntro("Connexions", "Configurez l’accès aux services Codex, Claude Desktop et IronClaw.").id("cfg-connections")
@@ -525,141 +429,126 @@ struct Dashboard: View {
         default: return "L’essentiel de vos sessions, sans les interrompre."
         }
     }
-    /// #538 : couleurs du graphe de liaisons (niveaux de links_status).
-    private func linkColor(_ level: String) -> Color {
-        switch level {
-        case "ready": return .green
-        case "configured": return .teal
-        case "todo": return .orange
-        case "problem", "blocked": return .red
-        default: return .secondary
-        }
+    private func homeTitle(_ title: String) -> some View {
+        Text(title).font(.title2.weight(.semibold)).padding(.top, 6)
     }
-    private func linkSymbol(_ id: String) -> String {
-        let key = id.split(separator: ":").dropFirst().first.map(String.init) ?? id
-        switch key {
-        case "codex", "codexd": return "terminal"
-        case "claude-desktop", "claude-desktopd": return "bubble.left.and.bubble.right"
-        case "claude-code": return "chevron.left.forwardslash.chevron.right"
-        case "chatgpt", "chatgpt-holder": return "globe"
-        case "metaai", "metaai-trigger": return "circle.hexagongrid"
-        case "dsh": return "hammer"
-        case "autoclaw": return "bolt"
-        case "antigravity", "antigravity-app", "antigravity-cli": return "sparkles.rectangle.stack"
-        case "foundation-models": return "apple.logo"
-        case "ironclaw": return "network"
-        case "reprise-checkpoint": return "archivebox"
-        case "terminal-relay": return "apple.terminal"
-        default: return "circle"
-        }
-    }
-    /// Nom cliquable quand une configuration existe, texte sinon.
-    @ViewBuilder
-    private func linkName(_ name: String, config: String?, font: Font = .headline) -> some View {
-        if let config, !config.isEmpty {
-            Button(name) { app.openConfiguration(config) }.buttonStyle(.link).font(font)
-                .help("Ouvrir la configuration de " + name)
-        } else {
-            Text(name).font(font)
-        }
-    }
-    /// Un maillon : pastille colorée, nom cliquable, statut.
-    private func linkHop(_ node: [String: Any]) -> some View {
-        let color = linkColor(node["level"] as? String ?? "")
-        return HStack(spacing: 8) {
-            Image(systemName: linkSymbol(node["id"] as? String ?? "")).font(.callout.weight(.medium))
-                .foregroundStyle(color).frame(width: 28, height: 28)
-                .background(color.opacity(0.12), in: Circle()).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 1) {
-                linkName(node["name"] as? String ?? "?", config: node["config"] as? String)
-                Text(node["label"] as? String ?? "").font(.caption.weight(.semibold)).foregroundStyle(color)
-            }
-        }
-    }
-    /// Une ligne : [relais →] composant, puis le détail de l'observation.
-    private func linkRow(_ node: [String: Any], relay: [String: Any]?, lead: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .center, spacing: 10) {
-                Image(systemName: lead).font(.caption).foregroundStyle(.secondary).frame(width: 14).accessibilityHidden(true)
-                if let relay {
-                    linkHop(relay)
-                    Image(systemName: "arrow.right").font(.caption.weight(.bold))
-                        .foregroundStyle(linkColor(relay["level"] as? String ?? "")).accessibilityLabel("puis")
-                }
-                linkHop(node)
-                Spacer(minLength: 0)
-            }
-            Text(node["detail"] as? String ?? "").font(.caption).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true).padding(.leading, 24)
-        }.accessibilityElement(children: .contain)
-    }
-    private func linkGroup(_ title: String, _ subtitle: String, symbol: String, @ViewBuilder rows: () -> some View) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Image(systemName: symbol).foregroundStyle(.secondary).accessibilityHidden(true)
-                Text(title).font(.title3.weight(.semibold))
-            }
-            Text(subtitle).font(.callout).foregroundStyle(.secondary)
-            rows()
-        }
-    }
+    /// #538 / #471 : réseau des agents en graphe (AgentMap), sur l'accueil.
     var ecosystem: some View {
         let nodes = app.links["nodes"] as? [[String: Any]] ?? []
-        var byID: [String: [String: Any]] = [:]
-        for node in nodes { if let id = node["id"] as? String, byID[id] == nil { byID[id] = node } }
-        let present = nodes.filter { $0["level"] as? String != "absent" }
-        let absent = nodes.filter { $0["level"] as? String == "absent" && $0["group"] as? String != "relays" }
-        let clients = present.filter { $0["group"] as? String == "clients" }
-        let routes = present.filter { $0["group"] as? String == "routes" }
-        let services = present.filter { $0["group"] as? String == "services" }
         let schedulerValue = EcosystemStatus.scheduler(app.scheduler)
         let schedulerLevel: String = schedulerValue.level == .ready ? "ready" : schedulerValue.level == .problem ? "problem" : "todo"
-        let schedulerNode: [String: Any] = ["id": "service:scheduler", "name": "Planificateur", "level": schedulerLevel,
-                                            "label": schedulerValue.label, "detail": schedulerValue.detail, "config": "scheduler"]
-        return VStack(alignment: .leading, spacing: 18) {
-            Surface {
-                VStack(alignment: .leading, spacing: 22) {
-                    if nodes.isEmpty {
-                        InlineStatus(busy: app.busy, message: app.busy ? "Lecture des liaisons…" : "Liaisons non lues : actualisez la page.")
-                    }
-                    linkGroup("Appellent Reprise", "Applications qui utilisent les outils de Reprise par le pont MCP reprise-harness.", symbol: "arrow.down.right.circle") {
-                        ForEach(Array(clients.enumerated()), id: \.offset) { _, node in
-                            linkRow(node, relay: nil, lead: "arrow.right")
-                        }
-                    }
-                    Divider()
-                    Color.clear.frame(height: 0).background(LaunchScrollAnchor(name: "links-routes"))
-                    linkGroup("Reprise délègue à", "Chaque ligne suit le chemin réel : relais local, puis application ou service. Un relais arrêté bloque ce qui en dépend.", symbol: "arrow.up.right.circle") {
-                        ForEach(Array(routes.enumerated()), id: \.offset) { _, node in
-                            let relayID = (node["depends_on"] as? [String])?.first
-                            linkRow(node, relay: relayID.flatMap { byID[$0] }, lead: "arrow.turn.down.right")
-                        }
-                    }
-                    Divider()
-                    linkGroup("Services de Reprise", "Ce que Reprise fait tourner lui-même sur ce Mac.", symbol: "gearshape.2") {
-                        if app.scheduler["installed"] as? Bool == true {
-                            linkRow(schedulerNode, relay: nil, lead: "circle.fill")
-                        }
-                        ForEach(Array(services.enumerated()), id: \.offset) { _, node in
-                            linkRow(node, relay: nil, lead: "circle.fill")
-                        }
-                    }
-                    if !absent.isEmpty {
-                        Divider()
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text("Non installés :").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                            Text(absent.compactMap { $0["name"] as? String }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                }
+        var services: [[String: Any]] = []
+        if app.scheduler["installed"] as? Bool == true {
+            services.append(["id": "service:scheduler", "name": "Planificateur", "level": schedulerLevel,
+                             "label": schedulerValue.label, "detail": schedulerValue.detail, "config": "scheduler"])
+        }
+        services += nodes.filter { $0["group"] as? String == "services" && $0["level"] as? String != "absent" }
+        return Surface {
+            if nodes.isEmpty {
+                InlineStatus(busy: app.busy, message: app.busy ? "Lecture des liaisons…" : "Liaisons non lues : actualisez la page.")
+            } else {
+                AgentMap(nodes: nodes, services: services) { app.openConfiguration($0) }
             }
-            Text("Vert : joignable · Sarcelle : configuré, non testé · Orange : à faire · Rouge : arrêté ou bloqué en amont.")
-                .font(.caption).foregroundStyle(.secondary)
         }
     }
 
     var overview: some View {
         VStack(alignment: .leading, spacing: 20) {
+            HStack(spacing: 12) {
+                Button { app.verifyEverything() } label: { Label("Vérifier tout", systemImage: "checkmark.seal") }
+                    .disabled(app.busy || app.verifyEverythingBusy).help("Relancer toutes les vérifications (connexions, connecteurs, quotas)")
+                if app.verifyEverythingBusy { InlineStatus(busy: true, message: "Vérification en cours…") }
+                else if !app.verifyEverythingSummary.isEmpty {
+                    Text(app.verifyEverythingSummary).font(.callout).foregroundStyle(.secondary).lineLimit(2).help(app.verifyEverythingSummary)
+                }
+                Spacer()
+            }
+            homeTitle("Réseau des agents").background(LaunchScrollAnchor(name: "home-map"))
+            ecosystem
+            homeTitle("Quotas").background(LaunchScrollAnchor(name: "home-quotas"))
+                quotaGauges
+    Surface {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack {
+                Text("Suivi des quotas").font(.headline)
+                Spacer()
+                Button(app.quotaBusy ? "Lecture…" : "Lire les quotas") { app.refreshQuotas() }.disabled(app.quotaBusy)
+            }
+            let knowledge = app.quotaKnowledge
+            let freshness = knowledge["freshness"] as? String ?? "unobserved"
+            Text(freshness == "recent_read" ? "Lu récemment · aucune reprise à prévoir" : "Reprise n’a pas lu votre quota récemment").font(.caption).foregroundStyle(.secondary)
+            if let stamp = knowledge["observed_at"] as? Double { Text("Lu le " + localDateTime(Date(timeIntervalSince1970: stamp))).font(.caption).foregroundStyle(.secondary) }
+            if let pools = knowledge["pools"] as? [[String: Any]], !pools.isEmpty {
+                ForEach(Array(pools.enumerated()), id: \.offset) { _, pool in
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Formule de quota : " + (pool["limit_id"] as? String ?? "inconnue")).font(.callout.weight(.semibold))
+                        if let windows = pool["windows"] as? [[String: Any]] {
+                            HStack(alignment: .top, spacing: 28) {
+                                ForEach(Array(windows.enumerated()), id: \.offset) { _, window in
+                                    quotaRow(window["name"] as? String == "secondary" ? "Quota secondaire" : "Quota principal", value: window, attributed: pool["quota_pool_key"] as? String != nil)
+                                }
+                            }
+                        }
+                    }
+                }
+            } else { Text("Aucune fenêtre fournisseur connue pour cette route.").foregroundStyle(.secondary) }
+            if let quota = app.snapshot["codex_quota"] as? [String: Any], let rates = quota["rates"] as? [String: Any] {
+                DisclosureGroup("Dernier signal lu · sans nom de compte") {
+                    HStack(alignment: .top, spacing: 28) {
+                        quotaRow("Quota principal", value: rates["primary"] as? [String: Any])
+                        quotaRow("Quota secondaire", value: rates["secondary"] as? [String: Any])
+                    }
+                    if let stamp = quota["measured_at"] as? String { Text("Événement du " + friendlyDate(stamp)).font(.caption).foregroundStyle(.secondary) }
+                }
+            }
+            Divider()
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Quotas Claude").font(.headline)
+                if let quotaState = app.scheduler["claude_quota_state"] as? [String: Any], let stateStatus = quotaState["status"] as? String, !stateStatus.isEmpty {
+                    let stateLabel = { () -> String in
+                        switch stateStatus {
+                        case "ok": return "Quota Claude · tout va bien"
+                        case "blocked": return "Quota Claude · bloqué pour le moment"
+                        default: return "Quota Claude · Reprise n’a pas pu vérifier"
+                        }
+                    }()
+                    Text(stateLabel).font(.callout.weight(stateStatus == "blocked" ? .bold : .semibold)).foregroundStyle(stateStatus == "blocked" ? Color.orange : .primary)
+                    if let resumeAt = quotaState["resume_at"] as? Double, resumeAt.isFinite, resumeAt > 0 {
+                        Text("Quota rétabli à " + localDateTime(Date(timeIntervalSince1970: resumeAt))).font(.caption).foregroundStyle(.secondary)
+                    }
+                    if let checkedAt = quotaState["checked_at"] as? Double, checkedAt.isFinite, checkedAt > 0 {
+                        Text("Dernier contrôle : " + localDateTime(Date(timeIntervalSince1970: checkedAt))).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Divider()
+                }
+                if let claudeQuota = app.scheduler["claude_quota"] as? [String: Any] {
+                    let enabled = claudeQuota["enabled"] as? Bool == true
+                        && app.scheduler["auto_enabled"] as? Bool == true
+                    Text(enabled ? "Reprise automatique Claude activée" : "Reprise automatique Claude en pause").font(.caption).foregroundStyle(.secondary)
+                    let events = claudeQuota["events"] as? [[String: Any]] ?? []
+                    if events.isEmpty {
+                        Text("Aucune reprise Claude enregistrée.").foregroundStyle(.secondary)
+                    } else {
+                        let recent = events.prefix(8).compactMap { event -> (String, [String: Any])? in
+                            (event["event_key"] as? String).map { ($0, event) }
+                        }
+                    ForEach(recent, id: \.0) { _, event in
+                            let status = event["status"] as? String ?? "inconnu"
+                            HStack {
+                                Text(quotaStatusLabel(status)).font(.callout.weight(status == "uncertain" ? .bold : .semibold)).foregroundStyle(status == "uncertain" ? Color.orange : .primary)
+                                Text(String((event["chat_id"] as? String ?? "").prefix(8))).font(.callout).foregroundStyle(.secondary)
+                                Spacer()
+                                if let due = event["due"] as? Double, due.isFinite, due > 0 { Text("Échéance : " + localDateTime(Date(timeIntervalSince1970: due))).font(.caption).foregroundStyle(.secondary) }
+                            }.accessibilityElement(children: .combine)
+                        }
+                        if events.count > 8 { Text("+\(events.count - 8) autres reprises").font(.caption).foregroundStyle(.secondary) }
+                    }
+                } else {
+                    Text("Données indisponibles.").foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
             ToDecideCard(app: app)
             if app.lastRefresh == nil && app.busy {
                 Surface { InlineStatus(busy: true, message: "Lecture de l’activité locale…") }
@@ -688,17 +577,6 @@ struct Dashboard: View {
                                 } else { Text("État indisponible").font(.callout).foregroundStyle(.secondary) }
                             }.accessibilityElement(children: .combine).accessibilityLabel(accessibilityText)
                         }
-                    }
-                }
-                Surface {
-                    HStack(spacing: 16) {
-                        Image(systemName: "gauge.with.needle").font(.title2).foregroundStyle(.secondary).accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text("Quotas").font(.headline)
-                            Text("Jauges par fournisseur et par harness sur la page Intégrations.").font(.callout).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Button("Voir les jauges") { app.page = "integrations" }
                     }
                 }
                 claudeSessionsCard
