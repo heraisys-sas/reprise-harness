@@ -54,47 +54,50 @@ struct AgentMap: View {
             .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
+    /// Client MCP correspondant à une destination (même application) : il dit si
+    /// l'application appelle aussi Reprise (duplex) ou si Reprise lui délègue seulement.
+    static func clientKey(_ routeID: String) -> String {
+        let key = routeID.split(separator: ":").dropFirst().first.map(String.init) ?? routeID
+        return key.hasPrefix("antigravity") ? "antigravity" : key
+    }
+
+    static func duplex(_ client: [String: Any]?) -> Bool {
+        guard let level = client?["level"] as? String else { return false }
+        return level == "ready" || level == "configured"
+    }
+
     var body: some View {
         let present = nodes.filter { $0["level"] as? String != "absent" }
-        let clients = present.filter { $0["group"] as? String == "clients" }
         let routes = present.filter { $0["group"] as? String == "routes" }
         var byID: [String: [String: Any]] = [:]
-        for node in nodes { if let id = node["id"] as? String, byID[id] == nil { byID[id] = node } }
-        let rows = max(clients.count, routes.count, 3)
-        let height = CGFloat(rows) * rowHeight + 8
-        return VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text("Appellent Reprise").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                Spacer()
-                Text("Reprise délègue à").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+        var clientByKey: [String: [String: Any]] = [:]
+        for node in nodes {
+            guard let id = node["id"] as? String else { continue }
+            if byID[id] == nil { byID[id] = node }
+            if node["group"] as? String == "clients" {
+                let key = id.split(separator: ":").dropFirst().first.map(String.init) ?? id
+                if clientByKey[key] == nil { clientByKey[key] = node }
             }
+        }
+        let height = CGFloat(max(routes.count, 3)) * rowHeight + 8
+        return VStack(alignment: .leading, spacing: 14) {
             GeometryReader { geo in
                 let width = geo.size.width
-                // Largeurs adaptées à la fenêtre : un couloir d'au moins 44 pt pour les liens.
-                let hubWidth = min(180, max(124, width * 0.21))
-                let nodeWidth = min(240, max(150, (width - hubWidth - 72) / 2))
-                let leftX = nodeWidth / 2
+                let hubWidth = min(190, max(140, width * 0.24))
+                let nodeWidth = min(340, max(180, width - hubWidth - 110))
+                let hub = CGPoint(x: hubWidth / 2, y: height / 2)
                 let rightX = width - nodeWidth / 2
-                let hub = CGPoint(x: width / 2, y: height / 2)
-                let leftY = { (i: Int) -> CGFloat in Self.rowY(i, count: clients.count, height: height, rowHeight: rowHeight) }
                 let rightY = { (i: Int) -> CGFloat in Self.rowY(i, count: routes.count, height: height, rowHeight: rowHeight) }
                 ZStack {
-                    // Liens : trait plein = joignable, pointillé = non testé ou à faire.
-                    ForEach(Array(clients.enumerated()), id: \.offset) { i, node in
-                        edge(from: CGPoint(x: leftX + nodeWidth / 2, y: leftY(i)), to: CGPoint(x: hub.x - hubWidth / 2, y: hub.y),
-                             level: node["level"] as? String ?? "")
-                    }
                     ForEach(Array(routes.enumerated()), id: \.offset) { i, node in
                         edge(from: CGPoint(x: hub.x + hubWidth / 2, y: hub.y), to: CGPoint(x: rightX - nodeWidth / 2, y: rightY(i)),
                              level: node["level"] as? String ?? "")
                     }
                     hubView.frame(width: hubWidth).position(hub)
-                    ForEach(Array(clients.enumerated()), id: \.offset) { i, node in
-                        nodeView(node).frame(width: nodeWidth).position(x: leftX, y: leftY(i))
-                    }
                     ForEach(Array(routes.enumerated()), id: \.offset) { i, node in
                         let relay = (node["depends_on"] as? [String])?.first.flatMap { byID[$0] }
-                        nodeView(node, relay: relay).frame(width: nodeWidth).position(x: rightX, y: rightY(i))
+                        let client = clientByKey[Self.clientKey(node["id"] as? String ?? "")]
+                        nodeView(node, relay: relay, client: client).frame(width: nodeWidth).position(x: rightX, y: rightY(i))
                     }
                 }
             }
@@ -125,7 +128,7 @@ struct AgentMap: View {
         Circle().fill(Self.color(level)).frame(width: 8, height: 8)
     }
 
-    private func nodeView(_ node: [String: Any], relay: [String: Any]? = nil) -> some View {
+    private func nodeView(_ node: [String: Any], relay: [String: Any]? = nil, client: [String: Any]? = nil) -> some View {
         let level = node["level"] as? String ?? ""
         let color = Self.color(level)
         let config = node["config"] as? String
@@ -140,6 +143,7 @@ struct AgentMap: View {
                 if let relay { relayLine(relay) }
             }
             Spacer(minLength: 0)
+            directionMark(client)
         }
         .padding(.horizontal, 8).padding(.vertical, 7)
         .background(.background.opacity(0.55), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -147,8 +151,20 @@ struct AgentMap: View {
         return Button { if let config, !config.isEmpty { open(config) } } label: { content }
             .buttonStyle(.plain)
             .disabled(config?.isEmpty ?? true)
-            .help(Self.tooltip(node))
-            .accessibilityLabel((node["name"] as? String ?? "") + " : " + (node["label"] as? String ?? ""))
+            .help(Self.tooltip(node) + (client.map { "\n\nAppelle aussi Reprise (pont MCP) : " + ($0["label"] as? String ?? "") } ?? ""))
+            .accessibilityLabel((node["name"] as? String ?? "") + " : " + (node["label"] as? String ?? "")
+                                + (Self.duplex(client) ? ", dans les deux sens" : ", délégation seule"))
+    }
+
+    /// ⇄ : l'application appelle aussi Reprise ; → : Reprise lui délègue seulement.
+    /// Un pont MCP « à faire » s'affiche → en orange : l'intégration reste à finir.
+    private func directionMark(_ client: [String: Any]?) -> some View {
+        let both = Self.duplex(client)
+        let color: Color = both ? Self.color(client?["level"] as? String ?? "") : (client == nil ? .secondary : .orange)
+        return Image(systemName: both ? "arrow.left.arrow.right" : "arrow.right")
+            .font(.caption.weight(.bold)).foregroundStyle(color)
+            .frame(width: 22, height: 22).background(color.opacity(0.12), in: Circle())
+            .accessibilityHidden(true)
     }
 
     /// Relais local dont dépend la destination : « via codexd », à sa couleur d'état.
@@ -196,6 +212,8 @@ struct AgentMap: View {
             ForEach([("ready", "Joignable"), ("configured", "Configuré, non testé"), ("todo", "À faire"), ("blocked", "Arrêté ou bloqué")], id: \.0) { level, label in
                 HStack(spacing: 5) { dot(level); Text(label) }
             }
+            HStack(spacing: 4) { Image(systemName: "arrow.left.arrow.right"); Text("deux sens") }
+            HStack(spacing: 4) { Image(systemName: "arrow.right"); Text("délégation seule") }
             Spacer()
             Text("Clic : configuration")
         }
