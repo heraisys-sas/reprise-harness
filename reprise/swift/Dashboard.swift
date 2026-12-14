@@ -949,10 +949,13 @@ struct Dashboard: View {
                 let status = expired
                     ? "Fenêtre réinitialisée · lecture à rafraîchir"
                     : appFresh == "recent_read"
-                        ? (exhausted ? "Épuisé · " : "") + "\(planName) · relevé il y a \(age)\(resetText)"
+                        ? (exhausted ? "Épuisé" : planName) + resetText + " · relevé il y a \(age)"
                         : "\(planName) · mesure périmée (\(age))"
-                quotaGaugeRow("Antigravity.app · " + label, symbol: "sparkles.rectangle.stack", percent: rem,
-                              note: "Quota commun : " + families + "\n" + status + coherence)
+                VStack(alignment: .leading, spacing: 4) {
+                    quotaGaugeRow("Antigravity.app · " + label, symbol: "sparkles.rectangle.stack", percent: rem,
+                                  note: status + coherence)
+                    Text("Quota commun à " + families).font(.caption).foregroundStyle(.secondary)
+                }
             }
         }
         let cliBlocked = agCli["blocked"] as? Bool == true
