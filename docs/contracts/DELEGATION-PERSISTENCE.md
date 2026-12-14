@@ -301,3 +301,11 @@ désormais `action="release_undispatched"` qui passe la ligne à `recorded`
 Toute autre situation est refusée (propriétaire vivant, tour persisté, autre
 backend, ligne déjà `recorded`). Jamais de libération par âge, jamais
 d'écriture SQLite directe ; les preuves sont conservées dans `evidence`.
+
+## Reprise à échéance et sonde de départ paresseux (lot C, #239) — état au 13/12/2026
+
+Module `reprise/delegation_resume.py`, appelé par le pont `reprise/expert_mcp.py`.
+
+- **Moteur de reprise `run_due`.** Il ne relance aucun tour (décision opérateur 20/11, #239) : son seul effet natif est `delegation_reconcile.reconcile(..., action='observe')`, qui peut recueillir un résultat déjà terminé. À chaque appel admis du pont, il traite au plus 2 jobs dus, dans un budget de 2 s, sans jamais lever d'exception. Un reçu terminal clôt le job ; `owner_unavailable` ou un état inconnu le replanifie avec un délai exponentiel (60 s, doublé, plafonné à 1 h), puis l'abandonne au bout de 8 essais avec une seule notification `attention_required`. Les jobs `claude-desktop` attendent la fin d'une pause de quota enregistrée. Interrupteur : clé `delegation_resume_enabled` (actif si absente).
+- **Aucun job n'est planifié en production.** `delegation_resume.schedule()` n'est appelée que par les tests : le moteur tourne mais trouve une table vide. Brancher la planification (quel reçu, quelle échéance) reste à concevoir, avec la garantie « au plus une fois » de #239.
+- **Sonde de départ paresseux.** Quand le canal de retour Claude Desktop manque, le refus `return_channel_unavailable` porte le résultat d'un `connect()` borné à 2 s sur le socket du daemon (`lazy_start_attempted`, `lazy_start`). Elle est active par défaut depuis le 13/12, selon le principe de #252 (décision opérateur 13/12, #335) ; clé `delegation_lazy_start=False` pour la couper. Elle **ne démarre aucun processus** : le lancement du daemon n'est pas implémenté, et un refus reste un refus, sans repli.

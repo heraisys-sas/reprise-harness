@@ -224,9 +224,9 @@ AUTOCLAW_ROUTE_SCHEMA = {'type': 'object', 'additionalProperties': False, 'requi
 # de routage, PAS un catalogue de modèles ; aucune substitution silencieuse
 # hors catalogue.
 CODEX_ROUTE_PREFERENCES = {
-    'deep': ('gpt-6-astra', 'gpt-5.6-terra', 'gpt-6.1-sol'),
-    'batch': ('gpt-6-luna', 'gpt-5.6-terra', 'gpt-6.1-sol'),
-    'default': ('gpt-6.1-sol', 'gpt-6-luna', 'gpt-5.6-terra'),
+    'deep': ('gpt-6-astra', 'gpt-5.6-terra', 'gpt-6.1-sol', 'gpt-6-luna', 'gpt-5.6-luna'),
+    'batch': ('gpt-6-luna', 'gpt-5.6-luna', 'gpt-5.6-terra', 'gpt-6.1-sol'),
+    'default': ('gpt-6.1-sol', 'gpt-6-luna', 'gpt-5.6-luna', 'gpt-5.6-terra'),
 }
 CODEX_CATALOG_TTL = 30.0
 CODEX_CATALOG_VERSION = 1
@@ -991,8 +991,17 @@ class Bridge:
             catalog = self._codex_catalog(force=True)
             known = {item['model'] for item in catalog['models']}
             if model not in known:
-                raise ValueError(f'Unknown or unsupported model for backend codex: {model!r} not in live catalog'
-                                 + (f' ({catalog["error"]})' if catalog['error'] else ''))
+                if catalog['source'] == 'unavailable':
+                    detail = f"codexd unreachable, {model!r} not in live catalog ({catalog.get('error') or 'model/list failed'})"
+                elif catalog['source'] == 'last_known':
+                    updated = catalog.get('updated_at') or 'unknown'
+                    err = f"; codexd unreachable: {catalog['error']}" if catalog.get('error') else ''
+                    detail = f"{model!r} not in stale last_known catalog (updated_at={updated}{err})"
+                else:
+                    err = f" ({catalog['error']})" if catalog.get('error') else ''
+                    detail = f"{model!r} not in live catalog{err}"
+                raise ValueError(f'Unknown or unsupported model for backend codex: {detail}')
+        return catalog
 
     def _codex_route(self, catalog, preference):
         """Résolution ordonnée d'une route codex contre le catalogue (#242, #253).
@@ -1003,11 +1012,16 @@ class Bridge:
         aucun candidat présent → ValueError, jamais de substitution silencieuse.
         """
         if catalog['source'] not in ('live', 'last_known'):
-            raise ValueError(f'Codex model catalog unavailable: {catalog["error"] or "model/list failed"}')
+            raise ValueError(f'Codex model catalog unavailable (codexd unreachable): {catalog.get("error") or "model/list failed"}')
         available = {item['model']: item for item in catalog['models']}
         for candidate in CODEX_ROUTE_PREFERENCES[preference]:
             if candidate in available:
                 return self._codex_route_effort(available[candidate], preference)
+        if catalog['source'] == 'last_known':
+            updated = catalog.get('updated_at') or 'unknown'
+            err = f", codexd unreachable: {catalog['error']}" if catalog.get('error') else ''
+            raise ValueError(f'No preferred Codex model in stale last_known catalog (updated_at={updated}{err}): '
+                             + ', '.join(CODEX_ROUTE_PREFERENCES[preference]))
         raise ValueError('No preferred Codex model in live catalog: '
                          + ', '.join(CODEX_ROUTE_PREFERENCES[preference]))
 
@@ -1118,7 +1132,8 @@ class Bridge:
 
     def _lazy_claude_start(self):
         """Départ paresseux optionnel du daemon Quick Apply (lot C #239) :
-        opt-in via la clé scheduler delegation_lazy_start (défaut False) ;
+        actif par défaut (#252, décision opérateur 13/12, #335), désactivable par la clé
+        scheduler delegation_lazy_start=False ;
         sonde connect() seule ≤ 2 s, jamais de spawn (TODO : lancement daemon
         hors contrat pour l'instant). Retourne le dict de delegation_resume.
         lazy_start, ou None quand la sonde est désactivée ou impossible."""
@@ -1611,7 +1626,7 @@ class Bridge:
                 return wait_status(
                     key, out_status, backend='metaai', state=out_state,
                     result_sha256=digest, task_id=task_id, task_status=task_status,
-                    total_length=len(text), next_action='reprise_requests',
+                    total_length=len(text), truncated=True, next_action='reprise_requests',
                     return_mode_effective='receipt',
                     reason='Result exceeds transport limit; read with reprise_requests view=page or view=full.')
             remaining = deadline - time.monotonic()
@@ -1777,8 +1792,8 @@ class Bridge:
         manifest = self.requests.lookup({'request_key': key, 'view': 'receipt'})
         if not manifest['available']:
             return result
-        return dict(self._tag(manifest, result), return_mode_effective='receipt',
-                    reason='Result exceeds the full-mode delivery limit; read it with reprise_requests view=page or delegation_collect.py.')
+        return dict(self._tag(manifest, result), truncated=True, return_mode_effective='receipt',
+                    reason='Result exceeds the full-mode delivery limit; read it with reprise_requests view=page or view=full (or delegation_collect.py).')
 
     def _call(self, name, args, *, preflight=False, on_turn=None):
         if name not in ('reprise_backends', 'reprise_experts_list', 'reprise_delegate', 'reprise_followup', 'codex_review', 'codex_followup', 'reprise_resume', 'reprise_history', 'reprise_health') or not isinstance(args, dict):
@@ -1823,7 +1838,8 @@ class Bridge:
                                'isolation': 'sandbox-exec', 'command_source': 'project registry'},
                     'result_transport': {
                     'receipt': True, 'pagination': True, 'followup_receipt': True,
-                    'format': 'receipt-json-v1', 'transport_limit': TRANSPORT_LIMIT}, 'backends': [
+                    'format': 'receipt-json-v1', 'transport_limit': TRANSPORT_LIMIT,
+                    'full_result_limit': FULL_RESULT_LIMIT}, 'backends': [
                 codex_entry,
                 {'id': 'foundation-models', 'configured': apple_expert.configured(),
                  'models': ['system'], 'availability': 'unknown', 'inference_verified': False,
@@ -1895,7 +1911,7 @@ class Bridge:
                  'quota_remaining': None, 'auto_route': True, 'safety': backend_registry.safety('dsh'),
                  'kinds': list(MODES), 'levels': ['standard', 'deep'], 'modes': ['expertise'],
                  'writes': workspace_writes('dsh'),
-                 'context': 'DeepSeek Harness headless CLI, read-only permission preset and approval never; '
+                 'context': 'DeepSeek Harness headless CLI, workspace-write permission preset and approval never; '
                             'profile web tools stay enabled; keys stay in the DSH store (never read by Reprise).'}
                 | ({'reason': self.dsh_program_error} if self.dsh_program_error else
                    {} if self.dsh_program else {'reason': 'Lanceur dsh non configuré (--dsh-program).'}),
@@ -1987,11 +2003,12 @@ class Bridge:
         # « sans handler » ci-dessous consulte.
         if not backend_registry.handler(backend):
             raise ValueError('Unknown expertise backend')
+        codex_catalog = None
         if 'model' in args:
             if backend == 'codex':
                 # Admission dynamique (#242, #253) : source de vérité = catalogue
                 # live ou last-known persisté ; jamais de liste figée.
-                self._codex_admit_model(self._codex_catalog(), args['model'])
+                codex_catalog = self._codex_admit_model(self._codex_catalog(), args['model'])
             elif backend == 'antigravity-cli':
                 if not isinstance(args['model'], str) or not args['model'].strip() or any(ch in args['model'] for ch in '\r\n'):
                     raise ValueError('Invalid model identifier for antigravity-cli')
@@ -2041,7 +2058,11 @@ class Bridge:
                 routing = {'model': 'opus' if level == 'deep' else 'sonnet',
                            'effort': 'high' if level == 'deep' else 'medium'}
             elif backend == 'codex':
-                routing = self._codex_route(self._codex_catalog(), preference)
+                if 'model' in args:
+                    available = {item['model']: item for item in codex_catalog['models']}
+                    routing = self._codex_route_effort(available[args['model']], preference)
+                else:
+                    routing = self._codex_route(self._codex_catalog(), preference)
             elif backend == 'foundation-models':
                 routing = {'model': 'system'}
             elif backend == 'dsh':
@@ -2335,7 +2356,11 @@ class Bridge:
                                           level=args.get('level', 'standard'), paths=args.get('paths'),
                                           state=self.chatgpt_state, request_key=self.requests.active_key)
             if self.chatgpt_dispatch:
-                result = chatgpt_quick.finish_with_holder_dispatch(self.root, self.chatgpt_state, result)
+                # Issue #373 : seul reprise_followup poursuit la conversation
+                # du tour cité (thread_id = request_key de ce tour).
+                result = chatgpt_quick.finish_with_holder_dispatch(
+                    self.root, self.chatgpt_state, result,
+                    continue_of=ident if name == 'reprise_followup' else None)
             routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
             return result | {'backend': backend, 'automatic_fallback': False}
         if backend == 'metaai':

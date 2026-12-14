@@ -79,9 +79,9 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var claudeQuotaState: [String: Any] = [:]
     @Published var claudeQuotaSourceObservation: [String: Any] = [:]
     @Published var claudeQuotaSourceStatus = "Aucune lecture du journal Claude effectuée."
-    @Published var integrationOutputResume = false
+    @Published var integrationOutputResume = true  // #496 : coché par défaut
     @Published var integrationOutputResumeProject = ""
-    @Published var integrationAsi1Effort = false
+    @Published var integrationAsi1Effort = false  // #496 : reste décoché, le plan échoue sans route asi-cloud/asi1
     @Published var integrationAgentRole = "standard"
     @Published var integrationAcknowledged = false
     @Published var integrationProfiles: [String] = []
@@ -89,6 +89,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var appClonesMessage = ""
     @Published var cloneActionBusy = ""
     @Published var cloneResult: [String: Any] = [:]
+    @Published var cloneInspection: [String: Any] = [:]  // #496 : dernier clone-inspect, lu par la carte Applications clonées
     @Published var cloneResultAction = ""
     @Published var cloneResultAt: Date? = nil
     @Published var clonePlanShown: [String: Any]? = nil
@@ -139,6 +140,9 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var schedulerServiceActivate = false
     @Published var schedulerServiceQueueMode = "preserve"
     @Published var schedulerServiceAcknowledged = false
+    @Published var shutdownStackBusy = false
+    @Published var shutdownStackMessage = ""
+    @Published var shutdownConfirm = false
     @Published var scheduler: [String: Any] = [:]
     @Published var quotaKnowledge: [String: Any] = [:]
     @Published var antigravityQuota: [String: Any] = [:]
@@ -156,7 +160,21 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     var claudeSessionsGeneration: UInt64 = 0
     @Published var snapshot: [String: Any] = [:]
     @Published var navigationNote = ""
-    @Published var page = "overview"
+    @Published var page = App.initialPage()
+    // #463 : pages navigables de l'extérieur (revue en captures, captures avant/après des PR).
+    // Doit rester aligné sur Dashboard.allSections (test_ui_pages).
+    static let navigablePages: Set<String> = ["overview", "sessions", "stops", "pilotage", "personas", "projects", "templates", "integrations"]
+    static let showPageNotification = Notification.Name("local.reprise.native.showPage")
+    static func initialPage() -> String {
+        let requested = ProcessInfo.processInfo.environment["REPRISE_PAGE"] ?? ""
+        guard navigablePages.contains(requested) else { return "overview" }
+        return requested
+    }
+    // Navigation seule : un identifiant inconnu est ignoré.
+    @objc func showPageRequested(_ note: Notification) {
+        guard let requested = note.object as? String, App.navigablePages.contains(requested) else { return }
+        DispatchQueue.main.async { self.page = requested }
+    }
     // #336 : tableau « À trancher » (audit de provenance des .md).
     @Published var provenance: [String: Any] = [:]
     @Published var provenanceBusy = false
@@ -167,13 +185,6 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var healthResolving: String? = nil
     @Published var healthResolveFailure: [String: String] = [:]
     @Published var healthTaskResult: [String: Any]? = nil
-    // #336 : le Pilote Apple quitte la barre latérale tant que « Expérimental » est coupé (défaut).
-    @Published var experimentalPilot = UserDefaults.standard.bool(forKey: StartupPreferences.experimentalPilotKey) {
-        didSet {
-            UserDefaults.standard.set(experimentalPilot, forKey: StartupPreferences.experimentalPilotKey)
-            if !experimentalPilot && page == "apple-pilot" { page = "overview" }
-        }
-    }
     @Published var searchSheet = false
     @Published var sessionFilter = "Récentes"
     @Published var resumeFilter = "À examiner"
@@ -216,8 +227,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var chainNote = ""
     @Published var connectionTab = "codex"  // codex | quickapply | ironclaw
     @Published var desktopNote = ""
-    var pilotProjectsRequested = false
-    @Published var pilotProjectsLoadFailed = false
+    var projectsRequested = false
     var startupAttempted = false
     var observerStartupAttempted = false
     @Published var observerStartupFailed = false
@@ -274,6 +284,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
         if let identifier = Bundle.main.bundleIdentifier {
             for other in NSRunningApplication.runningApplications(withBundleIdentifier: identifier) where other.processIdentifier != ProcessInfo.processInfo.processIdentifier { other.terminate() }
         }
+        DistributedNotificationCenter.default().addObserver(self, selector: #selector(showPageRequested(_:)), name: App.showPageNotification, object: nil, suspensionBehavior: .deliverImmediately)
         let menu = NSMenu()
         let appMenu = NSMenu()
         // #314 L1 (D8) : ⇧⌘D dans l’app ; le raccourci global reste celui que l’utilisateur attribue dans Raccourcis.
@@ -311,6 +322,9 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
         show()
         if usesBundledRuntime { checkState() } else { refresh(); analyzeLocal() }
         Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in self.refresh() }
+        // #496 : les jauges vivent 300 s (max_age_seconds) ; on les relit avant
+        // qu'elles ne passent « périmées », au lieu d'attendre « Lire les quotas ».
+        Timer.scheduledTimer(withTimeInterval: 240, repeats: true) { _ in if self.stateReady { self.refreshQuotas() } }
         // The generative synthesis is a slow-changing recap: run it far less
         // often than the lightweight refresh (and it is digest-cached anyway).
         Timer.scheduledTimer(withTimeInterval: 1800, repeats: true) { _ in self.analyzeLocal() }
@@ -800,6 +814,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
             self.cloneResultAction = label
             self.cloneResultAt = Date()
             if action == "plan" { self.clonePlanShown = result }
+            if action == "inspect" { self.cloneInspection = result }
         }
     }
     func cloneApply(names: [String]) {
@@ -953,5 +968,25 @@ struct RepriseMain {
         let delegate = App()
         application.delegate = delegate
         withExtendedLifetime(delegate) { application.run() }
+    }
+}
+
+/// Application unique de la demande d'activation de l'opérateur ; les changements suivants persistent.
+enum StartupPreferences {
+    static let versionKey = "StartupActivationVersion"
+    static let schedulerStartupKey = "SchedulerServiceStartup"
+    static let quickApplyStartupKey = "QuickApplyDaemonStartup"
+    static func migrate(_ defaults: UserDefaults) {
+        let version = defaults.integer(forKey: versionKey)
+        if version < 1 { defaults.set(true, forKey: "DesktopLinkedStartup") }
+        if version < 2 {
+            defaults.set(true, forKey: schedulerStartupKey)
+            defaults.set(true, forKey: quickApplyStartupKey)
+            defaults.set(2, forKey: versionKey)
+        }
+    }
+    static func startupFlag(_ key: String, defaults: UserDefaults = .standard) -> Bool {
+        migrate(defaults)
+        return defaults.bool(forKey: key)
     }
 }

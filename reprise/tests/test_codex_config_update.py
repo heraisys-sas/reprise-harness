@@ -183,6 +183,21 @@ class CodexConfigUpdateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'étranger'):
             update.plan(self.client, self.config, self.base, self.target, ['reprise-harness'])
 
+    def test_dsh_bridge_claude_mcp_entry_is_rewritten_issue_513(self):
+        # #513 : le pont DSH/Harness vise claude_mcp.py ; l'entrée est reconnue
+        # et réécrite vers la release cible, options conservées à l'identique.
+        text = self.config.read_text().replace(
+            str(self.old / 'Contents/Resources/helpers/expert_mcp.py'),
+            str(self.old / 'Contents/Resources/helpers/claude_mcp.py'))
+        self.config.write_text(text)
+        value = update.plan(self.client, self.config, self.base, self.target, ['reprise-harness'])
+        self.assertEqual(value['after']['reprise-harness']['args'][3],
+                         str(self.target / 'Contents/Resources/helpers/claude_mcp.py'))
+        self.assertEqual(value['after']['reprise-harness']['args'][4:],
+                         ['--project-root', '/tmp/project', '--state', '/tmp/state', '--socket', '/tmp/socket'])
+        update.apply(self.client, value, self.root / 'operations')
+        self.assertTrue(update.verify(self.client, value)['ok'])
+
     def test_timeout_does_not_replay(self):
         value = update.plan(self.client, self.config, self.base, self.target, ['reprise-harness'])
         original = self.client.call

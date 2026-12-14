@@ -87,7 +87,7 @@ if len(sys.argv) > 1 and sys.argv[1] in ('doc-provenance', 'doc-provenance-decid
         provenance_state = None
     sys.exit(doc_provenance.main(Path(__file__).resolve().parent, provenance_state, sys.argv[1:]))
 
-if len(sys.argv) > 1 and sys.argv[1] in ('delegate', 'delegate-receipt', 'delegate-profiles'):
+if len(sys.argv) > 1 and sys.argv[1] in ('delegate', 'delegate-followup', 'delegate-backends', 'delegate-receipt', 'delegate-profiles'):
     # #441 : voie opérateur de reprise_delegate (même Bridge, identité operator/cli).
     import operator_delegate
     sys.exit(operator_delegate.main(sys.argv[1:]))
@@ -97,10 +97,18 @@ if len(sys.argv) > 1 and sys.argv[1] == 'verify':
     sys.exit(reprise_verify.main(['check'] + sys.argv[2:]))
 if len(sys.argv) > 1 and sys.argv[1] in ('project-list', 'project-create', 'project-rename', 'project-associate', 'project-verify-set',
                                           'project-workflow-show', 'project-workflow-propose', 'project-workflow-apply',
-                                          'catalog-list', 'catalog-propose', 'catalog-apply', 'project-kanban', 'project-kanban-move', 'persona-routes',
+                                          'catalog-list', 'catalog-propose', 'catalog-apply', 'catalog-reset-propose', 'catalog-reset-apply', 'catalog-schema', 'project-kanban', 'project-kanban-move', 'persona-routes',
                                           'pilotage-propose', 'pilotage-send'):
     import project_commands
     sys.exit(project_commands.main(Path(__file__).resolve().parent, sys.argv[1:]))
+
+if len(sys.argv) > 1 and sys.argv[1] == 'memory-recall':
+    import project_recall  # #520 : « Déjà traité ? » du chat Pilotage, lecture seule
+    sys.exit(project_recall.main(Path(__file__).resolve().parent, sys.argv[1:]))
+
+if len(sys.argv) > 1 and sys.argv[1].startswith('rankings-'):
+    import rankings_commands  # #436 : classements externes, sur state/expert.sqlite
+    sys.exit(rankings_commands.main(Path(__file__).resolve().parent, sys.argv[1:]))
 
 if len(sys.argv) > 1 and sys.argv[1] == 'aa-key-save':
     if len(sys.argv) != 2:
@@ -166,6 +174,10 @@ if len(sys.argv) > 1 and sys.argv[1] in ('claude-inbox-list', 'claude-inbox-read
                                [operation, *sys.argv[2:]]))
 
 if len(sys.argv) > 1 and sys.argv[1].startswith('scheduler-service-'):
+    import scheduler_service
+    sys.exit(scheduler_service.main(Path(__file__).resolve().parent, sys.argv[1:]))
+
+if len(sys.argv) > 1 and sys.argv[1] == 'shutdown-stack':
     import scheduler_service
     sys.exit(scheduler_service.main(Path(__file__).resolve().parent, sys.argv[1:]))
 
@@ -240,7 +252,7 @@ def share_files():
              'Presence.swift', 'native-install', 'restart-chain')
     build = ('package_helpers.py', 'native_contract.py', 'package_runtime.py', 'StateSetup.swift',
              'Integrations.swift', 'SchedulerService.swift', 'IronClawConnection.swift',
-             'ApplePilotUI.swift', 'ApplePilotView.swift', 'EcosystemStatus.swift', 'Intents.swift', 'ProjectsUI.swift', 'app_intents_build.py', 'native_build_cache.py',
+             'EcosystemStatus.swift', 'Intents.swift', 'ProjectsUI.swift', 'ProjectsEditors.swift', 'PilotageChat.swift', 'ClonedApps.swift', 'app_intents_build.py', 'native_build_cache.py',
              'Composer/ComposerCore.swift', 'Composer/ComposerModel.swift', 'Composer/ComposerPanel.swift',
              'Composer/ComposerView.swift', 'Composer/DictationEngine.swift', 'Composer/RequestStructurer.swift',
              'release_build.py', 'relaunch',
@@ -724,7 +736,7 @@ def main():
         # si le cache est frais) ; l'échec est tracé sous scheduler_meta sans
         # bloquer le tick.
         try:
-            scheduler.refresh_external(db)
+            scheduler.refresh_external(db, rankings=STATE / 'expert.sqlite')
         except Exception as error:
             with db:
                 scheduler.put(db, 'last_error', "Rafraîchissement des classements indisponible : " + type(error).__name__)

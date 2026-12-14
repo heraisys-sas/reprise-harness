@@ -11,7 +11,8 @@ import project_workflow
 import project_kanban
 
 WORKFLOW_COMMANDS = ('project-workflow-show', 'project-workflow-propose', 'project-workflow-apply',
-                     'catalog-list', 'catalog-propose', 'catalog-apply')
+                     'catalog-list', 'catalog-propose', 'catalog-apply', 'catalog-reset-propose',
+                     'catalog-reset-apply', 'catalog-schema')
 
 
 def _body(args):
@@ -161,6 +162,13 @@ def main(root, argv):
         sub.add_argument('--body-file')
         if name.endswith('apply'):
             sub.add_argument('--sha256', required=True)
+    for name in ('catalog-reset-propose', 'catalog-reset-apply'):
+        sub = commands.add_parser(name, help="retour au défaut livré, ou suppression d'une entrée ajoutée (#516)")
+        sub.add_argument('--kind', choices=project_workflow.KINDS, required=True)
+        sub.add_argument('--id', required=True)
+        if name.endswith('apply'):
+            sub.add_argument('--sha256', required=True)
+    commands.add_parser('catalog-schema', help="listes fermées pour l'édition : rôles, backends, classes (#516)")
     args = parser.parse_args(argv)
     os.umask(0o077)
     try:
@@ -211,11 +219,18 @@ def main(root, argv):
                     if db is not None:
                         db.close()
             elif args.command == 'catalog-list':
-                result = {'status': 'ok', 'kind': args.kind, 'entries': project_workflow.catalog(registry, args.kind)}
+                result = {'status': 'ok', 'kind': args.kind, 'entries': project_workflow.catalog(registry, args.kind),
+                          'usage': project_workflow.usage(registry, args.kind)}
             elif args.command == 'catalog-propose':
                 result = {'status': 'ok', 'proposal': project_workflow.propose_catalog(registry, args.kind, args.id, _body(args))}
             elif args.command == 'catalog-apply':
                 result = {'status': 'ok', 'applied': project_workflow.apply_catalog(registry, args.kind, args.id, _body(args), args.sha256)}
+            elif args.command == 'catalog-reset-propose':
+                result = {'status': 'ok', 'proposal': project_workflow.propose_reset(registry, args.kind, args.id)}
+            elif args.command == 'catalog-reset-apply':
+                result = {'status': 'ok', 'applied': project_workflow.apply_reset(registry, args.kind, args.id, args.sha256)}
+            elif args.command == 'catalog-schema':
+                result = {'status': 'ok', **project_workflow.schema()}
             elif args.command == 'project-rename':
                 result = {'status': 'ok', 'project': registry.rename(args.project_id, args.name)}
             else:

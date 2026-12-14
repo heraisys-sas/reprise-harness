@@ -82,6 +82,18 @@
           supportsStore: false
           supportsReasoningEffort: true
           supportsDeveloperRole: false
+      # Pseudo-modèle de compaction de Reprise (#335) : serveur local lancé par le
+      # superviseur de Reprise sur 127.0.0.1:8778. Le jeton est celui de
+      # ~/.reprise/run/checkpoint-completions.token, exporté dans l'environnement de DSH.
+      reprise-checkpoint:
+        displayName: Reprise — checkpoint de compaction (local)
+        api: openai-completions
+        baseURL: http://127.0.0.1:8778/v1
+        apiKeyEnv: REPRISE_CHECKPOINT_TOKEN
+        models:
+          - id: reprise-checkpoint
+            contextWindow: 200000
+            maxTokens: 27000
       xiaomi:
         displayName: Xiaomi MiMo — API
         apiKeyEnv: MIMO_API_KEY
@@ -251,26 +263,30 @@
                   # ASI1 — W=108000, O=16384, B=16384 → 64800 tokens.
                   # Morph — W=1048576, O=131072, B=65536 → 838860 tokens.
                   # `maxTokens` ici plafonne la SORTIE DU RÉSUMÉ, distinct du
-                  # plafond de sortie du modèle déclaré dans llm-pi-ai.
-                  # retainRatio 0.5 garde plus d'historique verbatim ; le résumé
-                  # est délégué à asi1-mini (gratuit sur ASI:Cloud, plus rapide).
+                  # plafond de sortie du modèle déclaré dans llm-pi-ai ; c'est lui
+                  # que DSH applique (relevé du 09/12, #335).
+                  # Le résumé est le checkpoint déterministe de Reprise
+                  # (pseudo-modèle reprise-checkpoint, #335) : 81 000 caractères
+                  # au plus, d'où maxTokens 27000 (décision opérateur 09/12, #335).
+                  # asi1 : seuil 0.98 et headroom 0, valeurs du profil live
+                  # relevées le 09/12 (#335).
                   modelPolicies:
                     - provider: asi-cloud
                       model: asi1
-                      thresholdRatio: 0.6
-                      headroomTokens: 16384
+                      thresholdRatio: 0.98
+                      headroomTokens: 0
                       retainRatio: 0.5
-                      summarizationProvider: asi-cloud
-                      summarizationModel: asi1-mini
-                      maxTokens: 8192
+                      summarizationProvider: reprise-checkpoint
+                      summarizationModel: reprise-checkpoint
+                      maxTokens: 27000
                     - provider: asi-cloud
                       model: asi1-mini
                       thresholdRatio: 0.6
                       headroomTokens: 16384
                       retainRatio: 0.5
-                      summarizationProvider: asi-cloud
-                      summarizationModel: asi1-mini
-                      maxTokens: 8192
+                      summarizationProvider: reprise-checkpoint
+                      summarizationModel: reprise-checkpoint
+                      maxTokens: 27000
                     - provider: morph
                       model: morph-dsv41flash-1017
                       thresholdRatio: 0.8
@@ -311,6 +327,8 @@
                   provider: spawn
               - id: tool-workflow
                 name: '@deepseek-ai/dsh-tool-workflow'
+          - id: tool-executor-ptc
+            name: '@deepseek-ai/dsh-tool-executor-ptc'
           - id: tool-ask-user
             name: '@deepseek-ai/dsh-tool-ask-user'
           - id: tool-todo

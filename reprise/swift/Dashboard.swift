@@ -236,25 +236,19 @@ struct SocketCandidateMark: View {
 }
 struct Dashboard: View {
     @ObservedObject var app: App
-    @StateObject private var applePilot: ApplePilotUI
     // #336 V1.1 : « Résoudre » dans Santé (confirmation de démarrage, feuille de tâche).
     @State private var healthStartIssue: HealthIssue?
     @State private var healthFixIssue: HealthIssue?
-    init(app: App) {
-        self.app = app
-        _applePilot = StateObject(wrappedValue: ApplePilotUI.make(app: app))
-    }
     // Quatre destinations (issue #263 et refonte : Écosystème, Connexions, Santé
     // et Confidentialité vivent dans Intégrations ; Reprises, Analyse locale et
     // les fils Codex vivent dans Sessions ; la Recherche devient une feuille).
     // #420 (décision opérateur 11/12, #411) : trois fonctions principales — Hypervision des
     // harness, Routage des requêtes, Pilotage des projets et des dépôts — puis les réglages du Mac.
     let allSections = [("overview", "Vue d’ensemble", "square.grid.2x2"), ("sessions", "Sessions", "tray"), ("stops", "Arrêts (quota, saturation)", "pause.circle"),
-                       ("apple-pilot", "Aiguillage et chat", "bubble.left.and.text.bubble.right"), ("personas", "Personas", "person.2"),
+                       ("pilotage", "Pilotage", "bubble.left.and.text.bubble.right"), ("personas", "Personas", "person.2"),
                        ("projects", "Projets", "folder"), ("templates", "Gabarits", "list.number"),
                        ("integrations", "Intégrations", "puzzlepiece.extension")]
-    // #336 : le Pilote Apple n’apparaît que si l’interrupteur « Expérimental » est activé.
-    var sections: [(String, String, String)] { allSections.filter { $0.0 != "apple-pilot" || app.experimentalPilot } }
+    var sections: [(String, String, String)] { allSections }
     func sidebarEntry(_ entry: (String, String, String)) -> some View {
         HStack {
             Label(entry.1, systemImage: entry.2)
@@ -297,28 +291,16 @@ struct Dashboard: View {
     @ViewBuilder var body: some View {
         if app.stateReady {
             normalDashboard
-                .onAppear { loadPilotStartupProjects() }
-                .onChange(of: app.setupBusy) { _, busy in if !busy { loadPilotStartupProjects() } }
-                .onChange(of: app.experimentalPilot) { _, enabled in
-                    if !enabled && applePilot.hostRunning { applePilot.close() }
-                }
-                .onReceive(app.$projects) { rows in
-                    applePilot.updateKnownProjects(Set(rows.compactMap { $0["id"] as? String }))
-                }
+                .onAppear { loadStartupProjects() }
+                .onChange(of: app.setupBusy) { _, busy in if !busy { loadStartupProjects() } }
         } else { StateSetup(app: app) }
     }
-    private func loadPilotStartupProjects() {
-        guard !app.pilotProjectsRequested, app.stateReady, !app.setupBusy, app.runtimeError == nil else { return }
-        app.pilotProjectsRequested = true
+    private func loadStartupProjects() {
+        guard !app.projectsRequested, app.stateReady, !app.setupBusy, app.runtimeError == nil else { return }
+        app.projectsRequested = true
         app.setupCommand(["project-list"]) { result in
-            guard result["status"] as? String == "ok", let rows = result["projects"] as? [[String: Any]] else {
-                app.pilotProjectsLoadFailed = true
-                return
-            }
-            app.pilotProjectsLoadFailed = false
+            guard result["status"] as? String == "ok", let rows = result["projects"] as? [[String: Any]] else { return }
             app.projects = rows
-            applePilot.updateKnownProjects(Set(rows.compactMap { $0["id"] as? String }))
-            if app.experimentalPilot { applePilot.openRestoredSessionIfReady() }
         }
     }
     var normalDashboard: some View {
@@ -330,7 +312,7 @@ struct Dashboard: View {
                         ForEach(sections.filter { ["overview", "sessions", "stops"].contains($0.0) }, id: \.0) { sidebarEntry($0) }
                     }
                     Section("Routage des requêtes") {
-                        ForEach(sections.filter { ["apple-pilot", "personas"].contains($0.0) }, id: \.0) { sidebarEntry($0) }
+                        ForEach(sections.filter { ["pilotage", "personas"].contains($0.0) }, id: \.0) { sidebarEntry($0) }
                     }
                     Section("Pilotage des projets et des dépôts") {
                         ForEach(sections.filter { ["projects", "templates"].contains($0.0) }, id: \.0) { sidebarEntry($0) }
@@ -342,6 +324,11 @@ struct Dashboard: View {
                 Label("Privé, sur ce Mac", systemImage: "lock").font(.caption).foregroundStyle(.secondary).padding(20)
             }.navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 260)
         } detail: {
+          Group {
+           // #469 : le chat gère son propre défilement ; la saisie reste en bas.
+           if app.page == "pilotage" {
+            PilotageChatPage()
+           } else {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     VStack(alignment: .leading, spacing: 6) { Text(title).font(.largeTitle.weight(.bold)); Text(subtitle).foregroundStyle(.secondary) }
@@ -361,17 +348,10 @@ struct Dashboard: View {
                             sectionIntro("Conversations Codex", "Les fils récents du service Codex, lus localement.")
                             CodexThreadsSection(app: app)
                         }
-                    case "apple-pilot":
-                        if app.experimentalPilot {
-                            ApplePilotView(app: app, pilot: applePilot, retryStartupProjects: {
-                                app.pilotProjectsRequested = false
-                                loadPilotStartupProjects()
-                            })
-                        } else { overview }
                     case "stops":
                         StopsPage(app: app)
                     case "personas":
-                        PersonasPage()
+                        PersonasPage(app: app)
                     case "projects":
                         ProjectsPage(app: app)
                     case "templates":
@@ -484,18 +464,13 @@ struct Dashboard: View {
                             Divider()
                             sectionIntro("Confidentialité", "Vos données restent sous votre contrôle.")
                             privacy
-                            Divider()
-                            sectionIntro("Expérimental", "Fonctions en essai, masquées par défaut.")
-                            Surface {
-                                Toggle("Afficher le Pilote Apple", isOn: $app.experimentalPilot)
-                                    .toggleStyle(.switch)
-                                    .help("Assistant local en essai. Le code reste installé.")
-                            }
                         }
                     default: overview
                     }
                 }.padding(Layout.pagePadding).frame(maxWidth: 1100, alignment: .leading)
-            }.background(Color(nsColor: .windowBackgroundColor)).navigationTitle(title)
+            }
+           }
+          }.background(Color(nsColor: .windowBackgroundColor)).navigationTitle(title)
             .toolbar {
                 ToolbarItemGroup {
                     if app.busy { ProgressView().controlSize(.small) }
@@ -503,8 +478,18 @@ struct Dashboard: View {
                     Button { app.refresh() } label: { Label("Actualiser", systemImage: "arrow.clockwise") }.disabled(app.busy).keyboardShortcut("r", modifiers: .command).accessibilityLabel("Actualiser les données")
                     Menu {
                         Button("Relancer Reprise") { app.relaunchApp() }.disabled(app.relaunchBusy)
+                        Divider()
+                        Button("Arrêter Reprise et ses démons en arrière-plan…") { app.shutdownConfirm = true }.disabled(app.shutdownStackBusy || app.setupBusy)
                         Button("Quitter Reprise") { NSApp.terminate(nil) }
                     } label: { Label("Reprise", systemImage: "power") }.help("Arrêt et relance de Reprise")
+                    .confirmationDialog("Arrêter Reprise et ses démons ?",
+                                        isPresented: $app.shutdownConfirm,
+                                        titleVisibility: .visible) {
+                        Button("Arrêter Quick Apply et le scheduler, puis quitter", role: .destructive) { app.shutdownStack() }
+                        Button("Annuler", role: .cancel) {}
+                    } message: {
+                        Text("Le daemon Quick Apply et le scheduler d'arrière-plan seront arrêtés, puis l'app se fermera. codexd n'est pas touché ; le service reste installé et pourra être relancé.")
+                    }
                 }
             }
             .sheet(isPresented: $app.searchSheet) { searchSheetView }
@@ -516,7 +501,7 @@ struct Dashboard: View {
     var subtitle: String {
         switch app.page {
         case "sessions": return "Interruptions, arrêts et historique."
-        case "apple-pilot": return "Assistant local expérimental, sur un contexte choisi."
+        case "pilotage": return "Posez votre demande : Reprise l’envoie au bon rôle et affiche la réponse ici."
         case "stops": return "Sessions arrêtées par un quota épuisé ou un serveur saturé, et quand elles pourront reprendre."
         case "personas": return "Qui tient chaque rôle, avec quels modèles, et comment la route est choisie."
         case "projects": return "Phases, rôles, avancement des issues et tests de chaque dépôt suivi."
@@ -618,9 +603,6 @@ struct Dashboard: View {
                     }
                     if ironclawConfigured && FileManager.default.fileExists(atPath: app.root.appendingPathComponent("ironclaw_connection.py").path) {
                         ecosystemLink("IronClaw · adaptateur local", symbol: "network", value: .init(level: .attention, label: "Distant non vérifié", detail: "L’adaptateur et sa configuration sont présents ; le service distant n’est pas confirmé.")) { app.connectionTab = "ironclaw" }
-                    }
-                    if app.experimentalPilot && FileManager.default.fileExists(atPath: app.root.appendingPathComponent("apple_pilot_service.py").path) && FileManager.default.fileExists(atPath: "/System/Library/Frameworks/FoundationModels.framework") {
-                        ecosystemLink("Pilote Apple · adaptateur", symbol: "sparkles", value: .init(level: .attention, label: applePilot.sessionOpen ? "Session ouverte" : "Session non ouverte", detail: "La disponibilité du modèle et le résultat d’une analyse sont vérifiés séparément.")) { app.page = "apple-pilot" }
                     }
                         }
                         .overlay(alignment: .leading) {
@@ -831,7 +813,9 @@ struct Dashboard: View {
                     Button(app.quotaBusy ? "Lecture…" : "Lire les quotas") { app.refreshQuotas() }.disabled(app.quotaBusy)
                 }
                 if codexPools.isEmpty {
-                    quotaGaugeRow("Codex CLI", symbol: "terminal", percent: nil, note: "Pas de jauge fiable")
+                    quotaGaugeRow("Codex CLI", symbol: "terminal", percent: nil,
+                                  note: app.quotaKnowledge["failure"] as? String == "source_unavailable"
+                                      ? "Source indisponible · codexd ne répond pas" : "Pas de jauge fiable")
                 } else if codexFresh == "recent_read" {
                     ForEach(Array(codexPools.enumerated()), id: \.offset) { _, gauge in
                         quotaGaugeRow(gauge.1, symbol: "terminal", percent: gauge.0, note: gauge.2)
@@ -849,6 +833,10 @@ struct Dashboard: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
+        // #496 : relecture à l'affichage, puis dès que l'état de l'app est prêt.
+        .onAppear { if app.stateReady { app.refreshQuotas() } }
+        .background(LaunchScrollAnchor(name: "quota-gauges"))
+        .onChange(of: app.stateReady) { _, ready in if ready { app.refreshQuotas() } }
     }
     /// #15 : âge d’un relevé (calculé sur fetchedAtMs côté Python).
     func claudeQuotaAge(_ seconds: Double?) -> String {
