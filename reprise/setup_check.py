@@ -185,7 +185,7 @@ def _base_run_sockets(ctx):
 
 def _route_codex(ctx, clients):
     rows = []
-    # Codex : codexd externe, jamais démarré par Reprise.
+    # Codex : codexd, enfant de Reprise.app (#545).
     if not ctx['codex_program']:
         rows.append(item('codex', 'route', 'absent', 'Aucun exécutable codex (PATH, ChatGPT.app, Codex.app).',
                          'Installer Codex CLI ou l’app ChatGPT/Codex.'))
@@ -196,8 +196,8 @@ def _route_codex(ctx, clients):
             ok = False
         rows.append(item('codex', 'route', 'ok' if ok else 'todo',
                          'codexd joignable (connect).' if ok else
-                         'codexd injoignable ou socket orphelin ; Reprise ne le démarre jamais.',
-                         None if ok else 'Ouvrir l’app Codex/ChatGPT, puis : reprise server-check'))
+                         'codexd injoignable ou socket orphelin ; Reprise le lance à son ouverture.',
+                         None if ok else 'Ouvrir Reprise (ou Intégrations › Codex › « Démarrer codexd »), puis : reprise server-check'))
     return rows
 
 

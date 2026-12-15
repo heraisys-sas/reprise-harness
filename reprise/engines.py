@@ -1,4 +1,4 @@
-"""Explicit resume adapters; no cross-provider fallback or daemon startup."""
+"""Explicit resume adapters; no cross-provider fallback. codexd is Reprise.app's child (#545)."""
 import json
 import os
 from pathlib import Path
@@ -8,7 +8,8 @@ import stat
 import uuid
 
 DSH = '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'
-SOCKET = Path.home() / '.codex/app-server-control/app-server-control.sock'
+import runtime_paths
+SOCKET = runtime_paths.CODEX_APP_SERVER_SOCKET  # codexd, enfant de Reprise.app (#545)
 ENGINES = {
     'codex': ('Codex · sélection du transport', 'Codex'),
     'codex-cli': ('Codex CLI', 'Codex'),

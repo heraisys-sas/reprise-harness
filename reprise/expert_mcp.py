@@ -1940,7 +1940,10 @@ class Bridge:
                  'context': 'Antigravity.app Google OAuth daemon + agentapi headless ; strictement séparé du CLI AI Studio.'}
                 | ({'reason': self.antigravity_app_error} if self.antigravity_app_error else
                    {} if self.antigravity_app else {'reason': 'Antigravity.app non configuré (--antigravity-app).'}),
-                {'id': 'antigravity-cli', 'configured': bool(self.antigravity_cli_program), 'models': [],
+                {'id': 'antigravity-cli', 'configured': bool(self.antigravity_cli_program),
+                 'models': [antigravity_expert.DEFAULT_CLI_MODEL],
+                 'default_route': {'model': antigravity_expert.DEFAULT_CLI_MODEL,
+                                   'effort': antigravity_expert.DEFAULT_CLI_EFFORT},
                  'program': self.antigravity_cli_program, 'home': self.antigravity_cli_home,
                  'billing': 'free (Google AI Studio GEMINI_API_KEY ; quota indépendant d’Antigravity.app)',
                  'privacy': backend_registry.privacy('antigravity-cli'),
@@ -1951,7 +1954,7 @@ class Bridge:
                  'safety': backend_registry.safety('antigravity-cli'),
                  'kinds': list(MODES), 'levels': ['standard', 'deep'], 'modes': ['expertise'],
                  'writes': workspace_writes('antigravity-cli'),
-                 'context': 'CLI agy headless isolé (--gemini-dir dédié, aucune inheritance OAuth) ; non privé par défaut.'}
+                 'context': 'CLI agy headless isolé (HOME dédié : ni OAuth ni plugins globaux hérités) ; non privé par défaut.'}
                 | ({'reason': self.antigravity_cli_error} if self.antigravity_cli_error else
                    {} if self.antigravity_cli_program else {'reason': 'CLI agy non configuré (--agy-program).'})],
                 'automatic_fallback': False}
@@ -2938,7 +2941,7 @@ def main():
     parser.add_argument('--autoclaw-home', help='Reprise-owned zcode home (operator login once); default ~/.reprise/autoclaw-zcode')
     parser.add_argument('--antigravity-app', help='Explicit absolute Antigravity.app path (#341); disabled by default')
     parser.add_argument('--agy-program', help='Explicit absolute agy CLI path (#341, AI Studio non privé); disabled by default')
-    parser.add_argument('--antigravity-cli-home', help='Isolated --gemini-dir for antigravity-cli; never ~/.gemini/antigravity')
+    parser.add_argument('--antigravity-cli-home', help='Isolated HOME for antigravity-cli; never the user home')
     parser.add_argument('--antigravity-ai-studio-key-file', help='0600 file containing GEMINI_API_KEY for antigravity-cli')
     parser.add_argument('--allow-non-private', action='store_true', help='Operator grant for non-private routes such as Google AI Studio free API')
     parser.add_argument('--ironclaw-config', help='JSON 0600: {host,port,user,key} du point d’acceptation IronClaw')

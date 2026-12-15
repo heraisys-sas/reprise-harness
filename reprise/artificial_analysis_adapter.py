@@ -17,9 +17,14 @@ import os
 import re
 import shutil
 import tempfile
+import urllib.error
 import urllib.request
 
-MODELS_URL = 'https://artificialanalysis.ai/api/v2/data/llms/models'
+# #548 : /api/v2/data/llms/models répond 410 Gone depuis le 04/11/2026 (migration V2).
+# La liste complète (/api/v2/language/models) exige l'offre Pro (403) ; la liste
+# gratuite est paginée (200 modèles par page, 100 requêtes par 24 h).
+MODELS_URL = 'https://artificialanalysis.ai/api/v2/language/models/free'
+MAX_PAGES = 20
 _SLUG_RE = re.compile(r'^[A-Za-z0-9._-]{1,128}$')
 
 
@@ -67,22 +72,38 @@ def save_key(value, path=None):
     return {'saved': True, 'fingerprint': fingerprint, 'path': path}
 
 
-def fetch(timeout=30):
-    """Telecharge la liste des modeles avec authentification ; retourne la
-    liste brute. La separation reseau/SQLite reste integrale : rien n'est
-    ecrit ici - ingest() revalide tout."""
+def _get_page(page, key, timeout):
     request = urllib.request.Request(
-        MODELS_URL, headers={'x-api-key': load_key(), 'Accept': 'application/json'})
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        content_type = response.headers.get('Content-Type', '')
-        if 'json' not in content_type:
-            raise ValueError(f'Content-Type inattendu : {content_type!r}')
-        payload = json.loads(response.read().decode('utf-8', errors='replace'))
-    if isinstance(payload, dict) and isinstance(payload.get('data'), list):
-        payload = payload['data']
-    if not isinstance(payload, list):
-        raise ValueError('Structure inattendue : liste attendue')
-    return payload
+        f'{MODELS_URL}?page={int(page)}', headers={'x-api-key': key, 'Accept': 'application/json'})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            content_type = response.headers.get('Content-Type', '')
+            if 'json' not in content_type:
+                raise ValueError(f'Content-Type inattendu : {content_type!r}')
+            return json.loads(response.read().decode('utf-8', errors='replace'))
+    except urllib.error.HTTPError as exc:
+        # Code lisible sans l'URL ni la clé : 401 clé refusée, 403 offre insuffisante,
+        # 410 point d'accès retiré, 429 quota de 24 h épuisé.
+        raise ValueError(f'Artificial Analysis HTTP {exc.code}') from None
+
+
+def fetch(timeout=30, max_pages=MAX_PAGES):
+    """Telecharge toutes les pages de la liste gratuite ; retourne la liste
+    brute. La separation reseau/SQLite reste integrale : rien n'est
+    ecrit ici - ingest() revalide tout."""
+    key = load_key()
+    models = []
+    for page in range(1, max_pages + 1):
+        payload = _get_page(page, key, timeout)
+        if isinstance(payload, list):   # forme ancienne : liste nue
+            return models + payload
+        data = payload.get('data') if isinstance(payload, dict) else None
+        if not isinstance(data, list):
+            raise ValueError('Structure inattendue : liste attendue')
+        models.extend(data)
+        if not (payload.get('pagination') or {}).get('has_more'):
+            return models
+    raise ValueError(f'Pagination non terminée après {max_pages} pages')
 
 
 def _model_id(entry):
@@ -90,6 +111,29 @@ def _model_id(entry):
     None si le slug est absent ou non normalisable."""
     slug = str(entry.get('slug') or (entry.get('name') or '').replace(' ', '_'))
     return slug if _SLUG_RE.match(slug) else None
+
+
+def _blended_price(pricing):
+    """Prix mixte 3:1 publié (offre Pro) ; sinon (3 × entrée + sortie) / 4, la
+    définition d'Artificial Analysis (déjà appliquée à OpenRouter, #436)."""
+    blended = pricing.get('price_1m_blended_3_to_1')
+    if blended not in (None, ''):
+        return float(blended)
+    entree, sortie = pricing.get('price_1m_input_tokens'), pricing.get('price_1m_output_tokens')
+    if entree in (None, '') or sortie in (None, ''):
+        return None
+    return (3 * float(entree) + float(sortie)) / 4
+
+
+def _ttft_seconds(entry):
+    """TTFT : performance_v3 (moyenne, depuis le 10/12/2026), puis l'ancienne
+    médiane (performance.* ou champ de premier niveau des réponses antérieures)."""
+    for value in ((entry.get('performance_v3') or {}).get('mean_time_to_first_token_seconds'),
+                  (entry.get('performance') or {}).get('median_time_to_first_token_seconds'),
+                  entry.get('median_time_to_first_token_seconds')):
+        if value not in (None, ''):
+            return value
+    return None
 
 
 def transform(payload, fetched_at=None):
@@ -102,14 +146,14 @@ def transform(payload, fetched_at=None):
             continue
         stamp = {'fetched_at': fetched_at} if fetched_at else {}
         try:
-            blended = (entry.get('pricing') or {}).get('price_1m_blended_3_to_1')
-            if blended not in (None, ''):
+            blended = _blended_price(entry.get('pricing') or {})
+            if blended is not None:
                 records.append({'model': model, 'metric': 'price_per_mtok',
-                                'value': float(blended), **stamp})
+                                'value': blended, **stamp})
             # TTFT AA -> ttft_ms, jamais latency_ms : le temps jusqu'au premier
             # token n'est pas la latence perçue de la route (un modèle de
             # raisonnement à 139 s de TTFT reste un problème de TTFT).
-            ttft = entry.get('median_time_to_first_token_seconds')
+            ttft = _ttft_seconds(entry)
             if ttft not in (None, ''):
                 records.append({'model': model, 'metric': 'ttft_ms',
                                 'value': float(ttft) * 1000.0, **stamp})

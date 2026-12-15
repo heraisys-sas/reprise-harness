@@ -27,6 +27,23 @@ if len(sys.argv) >= 2 and sys.argv[1] == "acp" and "--help" in sys.argv:
 if any("QUOTA_429_TRIGGER" in arg for arg in sys.argv):
     sys.stderr.write(\'{"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "details": [{"retryDelay": "45s"}]}}\\n\')
     sys.exit(1)
+# Comme le vrai agy (#540, essai du 15/12) : flag inconnu et clé de --settings inconnue refusés.
+KNOWN = {"--mode", "--output-format", "--sandbox", "--disable-slash-commands", "--settings", "--model",
+         "--effort", "--resume", "-p"}
+for arg in sys.argv[1:]:
+    if arg.startswith("-") and arg not in KNOWN:
+        sys.stderr.write("flags provided but not defined: " + arg.lstrip("-") + "\\n")
+        sys.exit(2)
+if "--settings" in sys.argv:
+    doc = json.load(open(sys.argv[sys.argv.index("--settings") + 1]))
+    unknown = set(doc) - {"model", "modelProvider"}
+    if unknown:
+        sys.stderr.write("Error: --settings: unknown setting " + json.dumps(sorted(unknown)[0]) + "\\n")
+        sys.exit(1)
+# Le HOME isolé empêche agy de charger les plugins globaux (dont le connecteur Reprise).
+if not os.environ.get("HOME", "").endswith("isolated-gemini"):
+    sys.stderr.write("HOME_NOT_ISOLATED\\n")
+    sys.exit(2)
 if os.environ.get("ANTIGRAVITY_CSRF_TOKEN") or not os.environ.get("GEMINI_API_KEY"):
     sys.stderr.write("ENV_ISOLATION_FAILURE\\n")
     sys.exit(2)
@@ -94,6 +111,9 @@ class AntigravityExpertTests(unittest.TestCase):
         self.assertEqual(backends['antigravity-cli']['privacy_label'], 'Gratuit · Non privé')
         self.assertIs(backends['antigravity-cli']['auto_route'], False)
         self.assertTrue(backends['antigravity-cli']['acp_supported'])
+        # #540 : route par défaut Gemini 4 Hydrogen, effort medium (décision opérateur 15/12).
+        self.assertEqual(backends['antigravity-cli']['models'], ['Gemini 4 Hydrogen (Medium)'])
+        self.assertEqual(backends['antigravity-cli']['default_route'], {'model': 'Gemini 4 Hydrogen (Medium)', 'effort': 'medium'})
         self.assertEqual(backends['antigravity-app']['privacy'], 'standard')
 
         # Without allow_non_private, antigravity-cli must fail closed and never leak key.
@@ -119,6 +139,7 @@ class AntigravityExpertTests(unittest.TestCase):
         self.assertEqual(res['privacy'], 'non_private')
         self.assertEqual(res['billing'], 'free')
         self.assertEqual(res['thread_id'], 'ag-cli-thread-1')
+        self.assertEqual((res['requested_model'], res['requested_effort']), ('Gemini 4 Hydrogen (Medium)', 'medium'))
         self.assertNotIn('AIzaSy', json.dumps(res))
 
         # Followup preserves owned thread and rejects cross-backend switch to antigravity-app.
@@ -137,6 +158,29 @@ class AntigravityExpertTests(unittest.TestCase):
                 'thread_id': 'ag-cli-thread-1',
                 'question': 'Hijack',
             })
+
+    def test_cli_defaults_to_hydrogen_medium_and_explicit_choice_wins(self):
+        captured = []
+
+        def fake_run(argv, cwd, env, timeout):
+            settings = json.loads(Path(argv[argv.index('--settings') + 1]).read_text())
+            captured.append((argv, settings))
+            return 0, b'', b''
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(ag_expert, 'preflight_cli', return_value=(None, {'cli_home': tmp})), \
+                patch.object(ag_expert, 'read_ai_studio_key', return_value='k'), \
+                patch.object(ag_expert, '_run_bounded', side_effect=fake_run):
+            default = ag_expert.review_cli('/bin/agy', tmp, 'q')
+            ag_expert.review_cli('/bin/agy', tmp, 'q', model='Gemini 4 Neon (High)', effort='high')
+        (argv1, s1), (argv2, s2) = captured
+        # Défaut : libellé agy dans --settings (comme settings.json), aucun --model deviné.
+        self.assertEqual(s1, {'modelProvider': 'gemini', 'model': 'Gemini 4 Hydrogen (Medium)'})
+        self.assertNotIn('--model', argv1)
+        self.assertEqual((default['requested_model'], default['requested_effort']), ('Gemini 4 Hydrogen (Medium)', 'medium'))
+        # Choix explicite : prioritaire, transmis tel quel.
+        self.assertNotIn('model', s2)
+        self.assertEqual(argv2[argv2.index('--model') + 1], 'Gemini 4 Neon (High)')
+        self.assertEqual(argv2[argv2.index('--effort') + 1], 'high')
 
     def test_cli_quota_429_does_not_substitute_to_oauth(self):
         bridge = self._bridge(allow_non_private=True)

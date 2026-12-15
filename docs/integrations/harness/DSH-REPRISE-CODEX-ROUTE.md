@@ -42,7 +42,7 @@ sequenceDiagram
     end
 ```
 
-Le schéma distingue le processus **client** `codex app-server proxy --sock ...` de l'App Server **propriétaire** existant. `codex_rpc.Client` utilise un transport WebSocket RFC 6455 sur le proxy local. L'absence du socket privé, son propriétaire incorrect ou l'indisponibilité du serveur entraînent un refus : Reprise ne crée pas de nouveau serveur pour contourner la propriété des sessions. Ce canal ne nécessite pas de piloter une interface graphique.
+Le schéma distingue le processus **client** `codex app-server proxy --sock ...` de l'App Server **propriétaire** existant (`codexd`, enfant de Reprise.app, socket `~/.reprise/run/codex-app-server.sock` (décision opérateur 15/12, #545)). `codex_rpc.Client` utilise un transport WebSocket RFC 6455 sur le proxy local. L'absence du socket privé, son propriétaire incorrect ou l'indisponibilité du serveur entraînent un refus : Reprise ne crée pas de nouveau serveur pour contourner la propriété des sessions. Ce canal ne nécessite pas de piloter une interface graphique.
 
 ### 1. Exposer le bon outil dans le bon projet
 
