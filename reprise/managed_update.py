@@ -400,12 +400,9 @@ def plan(source, destination, home, state, components=('app',), profiles=(), act
                 old = antigravity.metadata(antigravity.paths(home)['managed'])
                 if not old or old.get('status') != 'installed':
                     raise ValueError('Intégration Antigravity gérée existante requise.')
-                nested['antigravity'] = antigravity.plan(
-                    helpers, home, old['project_root'],
-                    scope=old.get('scope', 'global'),
-                    workspace=old.get('workspace'),
-                    gh_access=gh_access,
-                )
+                # #542 : portée globale native ; une ancienne installation est migrée par ce
+                # plan (seuls les artefacts décrits par le manifeste Reprise sont retirés).
+                nested['antigravity'] = antigravity.plan(helpers, home, old['project_root'], gh_access=gh_access)
     value = {'format': 1, 'id': ident or str(uuid.uuid4()), 'source': str(source),
              'destination': str(destination), 'home': str(home), 'state': str(state),
              'components': selected, 'profiles': list(profiles), 'activate': activate, 'relaunch': relaunch, 'codex_entries': list(codex_entries),
@@ -945,11 +942,7 @@ def verify(file, _already_locked=False, wait_tick=0, _sleep=time.sleep):
                 ok &= (results[name]['ok'] and configured.get('release_identity') == value['bundle']['release_identity'])
             elif name == 'antigravity':
                 nested = value['nested'][name]
-                results[name] = antigravity.verify(
-                    helpers, value['home'], nested.get('project_root'),
-                    scope=nested.get('scope', 'global'),
-                    workspace=nested.get('workspace'),
-                )
+                results[name] = antigravity.verify(helpers, value['home'], nested.get('project_root'))
                 configured = antigravity.metadata(antigravity.paths(value['home'])['managed']) or {}
                 if results[name].get('missing_tools'):
                     connector_updates.append({'component': 'antigravity', 'missing_tools': results[name]['missing_tools'],

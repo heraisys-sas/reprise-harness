@@ -176,7 +176,7 @@ def desired(root, home, project, replace_probe, action='install', gh_access=None
     program = release / 'Contents/Resources/runtime/bin/python3'
     args = ['-E', '-s', '-B', str(release / 'Contents/Resources/helpers/claude_mcp.py'),
             '--project-root', str(project), '--state', str(quick_state), '--expert-state', str(main_state),
-            '--socket', str(home / '.codex/app-server-control/app-server-control.sock'),
+            '--socket', str(home / runtime_paths.CODEX_APP_SERVER_SOCKET_REL),
             '--chatgpt-state', str(chatgpt_state)]
     entry = {'command': str(program), 'args': args}
     servers[CONNECTOR_NAME] = entry
@@ -361,7 +361,7 @@ def verify(root, home=None, project=None):
                 {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/list', 'params': {}}]
     with tempfile.TemporaryDirectory(prefix='reprise-claude-check-') as temporary:
         command += ['--state', str(Path(temporary) / 'quick'), '--expert-state', str(Path(temporary) / 'expert'),
-                    '--socket', str(home / '.codex/app-server-control/app-server-control.sock'),
+                    '--socket', str(home / runtime_paths.CODEX_APP_SERVER_SOCKET_REL),
                     '--chatgpt-state', str(Path(temporary) / 'chatgpt-state')]
         env = {k: v for k, v in os.environ.items() if not k.startswith(('PYTHON', 'DYLD_')) and k != 'REPRISE_STATE'}
         response = subprocess.run(command, input='\n'.join(json.dumps(r) for r in requests) + '\n',

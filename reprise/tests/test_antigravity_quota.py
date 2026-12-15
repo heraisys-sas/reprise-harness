@@ -41,6 +41,31 @@ def _sample_user_status(email='secret@example.invalid', tier_id='tier-secret-123
     }
 
 
+def _real_shape_status(claude_fracs=(1.0, 1.0)):
+    """#536 : forme réelle du relevé du 14/12 — Gemini épuisé (remainingFraction omise
+    en proto3), Claude partagé ; modelId et icône nomment le fournisseur."""
+    gemini_icon = {'uri': 'https://www.gstatic.com/antigravity/logos/gemini-model-icon.png'}
+    claude_icon = {'uri': 'https://www.gstatic.com/vertexaisearch/icons/svg/claude.svg'}
+    configs = [
+        {'label': 'Gemini 4 Neon (High)', 'modelId': 'gemini-4-neon-high', 'iconDetails': gemini_icon,
+         'modelOrAlias': {'model': 'MODEL_PLACEHOLDER_M532'}, 'quotaInfo': {'resetTime': '2026-12-16T20:57:44Z'}},
+        {'label': 'Gemini 4 Carbon (Low)', 'modelId': 'gemini-4-carbon-low', 'iconDetails': gemini_icon,
+         'modelOrAlias': {'model': 'MODEL_PLACEHOLDER_M438'}, 'quotaInfo': {'resetTime': '2026-12-16T20:57:44Z'}},
+        {'label': 'Orchestrator (Neon)', 'modelId': 'gemini-pro-orchestrator-neon', 'iconDetails': gemini_icon,
+         'modelOrAlias': {'model': 'MODEL_PLACEHOLDER_M537'}, 'quotaInfo': {'resetTime': '2026-12-16T20:57:44Z'}},
+        {'label': 'Claude Opus 5.5 (Low)', 'modelId': 'claude-opus-5-5-low', 'iconDetails': claude_icon,
+         'modelOrAlias': {'model': 'MODEL_PLACEHOLDER_M400'},
+         'quotaInfo': {'remainingFraction': claude_fracs[0], 'resetTime': '2026-12-15T02:45:59Z'}},
+        {'label': 'Claude Sonnet 5.5 (High)', 'modelId': 'claude-sonnet-5-5-high', 'iconDetails': claude_icon,
+         'modelOrAlias': {'model': 'MODEL_PLACEHOLDER_M405'},
+         'quotaInfo': {'remainingFraction': claude_fracs[1], 'resetTime': '2026-12-15T02:45:59Z'}},
+        {'label': 'Sans quota', 'modelId': 'gemini-x', 'modelOrAlias': {'model': 'MODEL_X'}, 'quotaInfo': {}},
+    ]
+    return {'userStatus': {'userTier': {'id': 'tier', 'name': 'Google AI Pro'},
+                           'planStatus': {'planInfo': {'planName': 'Pro'}},
+                           'cascadeModelConfigData': {'clientModelConfigs': configs}}}
+
+
 class AntigravityQuotaTests(unittest.TestCase):
     def setUp(self):
         self.db = sqlite3.connect(':memory:')
@@ -169,6 +194,48 @@ class AntigravityQuotaTests(unittest.TestCase):
             ref_again = self.reg.latest_antigravity_cli(now=1250.0, home=home, env={})
             self.assertIs(ref_again['blocked'], True)
             self.assertEqual(ref_again['resets_at'], 1500.0)
+
+
+    def test_omitted_fraction_with_reset_is_exhausted_not_dropped(self):
+        obs = antigravity_quota.normalize_user_status(_real_shape_status(), opaque=self.reg.opaque)
+        by_id = {m['model_id']: m for m in obs['models']}
+        self.assertEqual(len(obs['models']), 5)  # quotaInfo vide : toujours ignoré
+        self.assertEqual(by_id['MODEL_PLACEHOLDER_M532']['remaining_percent'], 0.0)
+        self.assertIs(by_id['MODEL_PLACEHOLDER_M532']['fraction_omitted'], True)
+        self.assertIs(by_id['MODEL_PLACEHOLDER_M400']['fraction_omitted'], False)
+        self.assertEqual(by_id['MODEL_PLACEHOLDER_M537']['pool'], 'gemini')
+        self.assertEqual(by_id['MODEL_PLACEHOLDER_M405']['pool'], 'anthropic')
+
+    def test_one_pool_for_anthropic_and_one_for_all_gemini(self):
+        obs = antigravity_quota.normalize_user_status(_real_shape_status(), opaque=self.reg.opaque)
+        self.reg.record_antigravity_app(obs, observed_at=1797285000.0)
+        latest = self.reg.latest_antigravity_app(now=1797285100.0, max_age=600)
+        pools = {p['pool']: p for p in latest['pools']}
+        self.assertEqual([p['pool'] for p in latest['pools']], ['anthropic', 'gemini'])
+        self.assertEqual(pools['anthropic']['remaining_percent'], 100.0)
+        self.assertEqual(pools['anthropic']['families'], ['Claude Opus 5.5', 'Claude Sonnet 5.5'])
+        self.assertIs(pools['anthropic']['consistent'], True)
+        self.assertEqual(pools['gemini']['remaining_percent'], 0.0)
+        self.assertEqual(pools['gemini']['model_count'], 3)
+        self.assertEqual(pools['gemini']['families'], ['Gemini 4 Neon', 'Gemini 4 Carbon', 'Orchestrator'])
+        self.assertIs(pools['gemini']['fraction_omitted'], True)
+        self.assertIs(pools['gemini']['consistent'], True)
+        self.assertNotEqual(pools['gemini']['resets_at'], pools['anthropic']['resets_at'])
+
+    def test_divergent_pool_members_flagged_and_minimum_shown(self):
+        obs = antigravity_quota.normalize_user_status(_real_shape_status(claude_fracs=(0.8, 0.4)),
+                                                      opaque=self.reg.opaque)
+        anthropic = antigravity_quota.group_pools(obs['models'])[0]
+        self.assertEqual(anthropic['pool'], 'anthropic')
+        self.assertIs(anthropic['consistent'], False)
+        self.assertEqual(anthropic['remaining_percent'], 40.0)
+
+    def test_pool_from_label_for_older_observations(self):
+        pools = antigravity_quota.group_pools([
+            {'label': 'Claude Opus 5.5 (Low)', 'remaining_percent': 50.0, 'resets_at': 10.0},
+            {'label': 'Gemini 4 Neon (High)', 'remaining_percent': 20.0, 'resets_at': 20.0},
+        ])
+        self.assertEqual([p['pool'] for p in pools], ['anthropic', 'gemini'])
 
 
 if __name__ == '__main__':

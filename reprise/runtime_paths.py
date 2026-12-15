@@ -6,8 +6,9 @@ sockets 0600 créés sous umask 0o077). Migration directe décidée par l'opéra
 le 30/11/2026 : aucun lien de compatibilité ni repli sur les anciens chemins,
 qui ne servent plus qu'à la détection (`reprise setup check`) et au nettoyage.
 
-Hors périmètre : le socket de `codexd` (appartient à Codex, `~/.codex/...`) et
-le socket `fm` d'apple_pilot_transport (dossier privé éphémère).
+`codexd` est un enfant de Reprise depuis #545 (décision opérateur 15/12) : son chemin
+`codex-app-server.sock` est ici ; Codex y publie un lien vers son socket privé.
+Hors périmètre : le socket `fm` d'apple_pilot_transport (dossier privé éphémère).
 
 Aucune écriture à l'import : `ensure_run_dir()` est appelé par le démon qui
 `bind()`, juste avant le bind.
@@ -21,11 +22,24 @@ QUICK_APPLY_SOCKET_NAME = 'quick-entry.sock'            # claude-desktopd (Quick
 METAAI_TRIGGER_SOCKET_NAME = 'metaai-reprise-trigger.sock'  # dylib ReMetaAI (metaaid client)
 CHATGPT_PIPE_SOCKET_NAME = 'chatgpt-cdp.sock'           # holder CDP pipe ChatGPT
 TERMINAL_RELAY_SOCKET_NAME = 'terminal-relay.sock'      # relais Terminal (#334), défaut repris par relay/terminal-relay.zsh
+CODEX_APP_SERVER_SOCKET_NAME = 'codex-app-server.sock'  # codexd, enfant de Reprise.app (#545)
 QUICK_APPLY_SOCKET_REL = RUN_DIR_REL + '/' + QUICK_APPLY_SOCKET_NAME
 METAAI_TRIGGER_SOCKET_REL = RUN_DIR_REL + '/' + METAAI_TRIGGER_SOCKET_NAME
 CHATGPT_PIPE_SOCKET_REL = RUN_DIR_REL + '/' + CHATGPT_PIPE_SOCKET_NAME
 TERMINAL_RELAY_SOCKET_REL = RUN_DIR_REL + '/' + TERMINAL_RELAY_SOCKET_NAME
+CODEX_APP_SERVER_SOCKET_REL = RUN_DIR_REL + '/' + CODEX_APP_SERVER_SOCKET_NAME
 # Journal de diagnostic du relais injecté dans ReClaude (autrefois dans ~/.claude-desktop).
+# Réglages de session par harnais (#552) : ~/.reprise/settings/<harnais>/ (0700, fichiers 0600),
+# hors dépôt, sans secret ; agy en premier, extensible aux autres harnais (décision opérateur 15/12, #552).
+SETTINGS_DIR_REL = '.reprise/settings'
+
+
+def harness_settings_dir(harness, home=None):
+    if not harness or not all(c.isalnum() or c in '-_' for c in harness):
+        raise ValueError('Nom de harnais invalide.')
+    return Path(home or Path.home()) / SETTINGS_DIR_REL / harness
+
+
 LOG_DIR_REL = 'Library/Logs/reprise'
 RELAY_DIAG_LOG_REL = LOG_DIR_REL + '/claude-relay-diag.log'
 
@@ -42,6 +56,7 @@ QUICK_APPLY_SOCKET = RUN_DIR / QUICK_APPLY_SOCKET_NAME
 METAAI_TRIGGER_SOCKET = RUN_DIR / METAAI_TRIGGER_SOCKET_NAME
 CHATGPT_PIPE_SOCKET = RUN_DIR / CHATGPT_PIPE_SOCKET_NAME
 TERMINAL_RELAY_SOCKET = RUN_DIR / TERMINAL_RELAY_SOCKET_NAME
+CODEX_APP_SERVER_SOCKET = RUN_DIR / CODEX_APP_SERVER_SOCKET_NAME
 RELAY_DIAG_LOG = Path.home() / RELAY_DIAG_LOG_REL
 
 

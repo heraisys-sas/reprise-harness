@@ -403,7 +403,7 @@ extension App {
         panel.allowsMultipleSelection = false
         panel.showsHiddenFiles = false
         panel.message = workspace
-            ? "Choisissez le workspace Antigravity contenant .agents/plugins.json."
+            ? "Choisissez le workspace Antigravity."
             : "Choisissez le dépôt ou projet exposé au connecteur Reprise Antigravity."
         if panel.runModal() == .OK, let url = panel.url {
             if workspace {
@@ -416,12 +416,8 @@ extension App {
     }
 
     private func antigravityScopeArgs(includeProjectRoot: Bool) -> [String]? {
-        var args = ["--scope", antigravityIntegrationScope]
-        if antigravityIntegrationScope == "project" {
-            let ws = antigravityIntegrationWorkspace.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !ws.isEmpty else { return nil }
-            args += ["--workspace", ws]
-        }
+        // #542 : portée globale native uniquement ; la portée project est refusée par Reprise.
+        var args = ["--scope", "global"]
         if includeProjectRoot, !antigravityEffectiveProjectRoot.isEmpty {
             args += ["--project-root", antigravityEffectiveProjectRoot]
         }
@@ -654,6 +650,40 @@ extension App {
                 self.claudeInboxTasks[index]["acknowledged"] = true
             }
             self.claudeInboxStatus = "Résultat consulté et acquitté explicitement."
+        }
+    }
+
+    // #552 : clé Google AI Studio enregistrée hors dépôt (0600), injectée seulement dans agy.
+    func saveAgyKey() {
+        let value = agyKey
+        guard stateReady, !setupBusy, !value.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+        agyNote = "Écriture de la clé…"
+        setupCommand(["agy-key-save"], input: ["key": value]) { result in
+            self.agyKey = ""
+            if result["saved"] as? Bool == true {
+                self.agyNote = "Clé Google AI Studio enregistrée dans Reprise. Empreinte SHA-256 : \(result["fingerprint"] as? String ?? "indisponible"). Vous pouvez retirer GEMINI_API_KEY de ~/.zshrc."
+                self.inspectAntigravityIntegration()
+            } else {
+                self.agyNote = result["message"] as? String ?? "Enregistrement non confirmé."
+            }
+        }
+    }
+
+    // #552 : ouvre agy dans le projet (Terminal), clé AI Studio et réglages de session du projet.
+    func openAgyInProject() {
+        let root = antigravityEffectiveProjectRoot
+        guard stateReady, !setupBusy, !root.isEmpty else {
+            agyNote = "Choisissez d’abord le projet exposé au connecteur."
+            return
+        }
+        setupCommand(["agy-launcher", "--root", root]) { result in
+            guard result["status"] as? String == "ready", let path = result["path"] as? String else {
+                self.agyNote = result["message"] as? String ?? "Lanceur agy indisponible."
+                return
+            }
+            let model = (result["settings"] as? [String: Any])?["model"] as? String ?? "modèle par défaut"
+            self.agyNote = "agy ouvert dans le Terminal (\(result["project_name"] as? String ?? "hors projet Reprise") · \(model) · clé AI Studio)."
+            NSWorkspace.shared.open(URL(fileURLWithPath: path))
         }
     }
 
@@ -1103,13 +1133,16 @@ struct Integrations: View {
                         .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                 }.padding(6)
             }
+            Color.clear.frame(height: 0).id("cfg-cloned-apps")
             ClonedAppsCard(app: app)  // #496 : ReChatGPT, ReClaude, ReMetaAI regroupées
+            Color.clear.frame(height: 0).id("cfg-connectors")
             VStack(alignment: .leading, spacing: 4) {
                 Text("Connecteurs").font(.title2.weight(.semibold))
                     .background(LaunchScrollAnchor(name: "connectors"))
                 Text("Même déroulé pour chacun : Vérifier, puis Installer ou mettre à jour… (plan exact, puis votre accord), ou Retirer….")
                     .font(.callout).foregroundStyle(.secondary)
             }.padding(.top, 8)
+            Color.clear.frame(height: 0).id("cfg-connector-harness")
             SettingsCard(title: "Connecteur Harness",
                          status: hasProfile ? "Profil : " + app.integrationProfile : "Aucun profil",
                          ok: hasProfile) {
@@ -1211,6 +1244,7 @@ struct Integrations: View {
                         detailLabel: "Bornes de preuve")
                 }
             }
+            Color.clear.frame(height: 0).id("cfg-connector-codex")
             SettingsCard(title: "Connecteur Codex", status: "Chargement client inconnu", ok: false) {
                 SettingsHint(text: "La configuration locale peut être vérifiée ; son chargement par Codex reste inconnu.",
                              detail: "La mise à jour conserve les projets et autorisations des entrées reconnues. Elle ne recharge ni ne redémarre Codex. En cas de réponse perdue, vérifiez l’état avant toute nouvelle opération.")
@@ -1256,6 +1290,7 @@ struct Integrations: View {
                                  detail: planDetail(app.codexIntegrationResult), detailLabel: "Réponse complète")
                 }
             }
+            Color.clear.frame(height: 0).id("cfg-connector-claude-desktop")
             SettingsCard(title: "Connecteur Claude Desktop",
                          status: app.claudeIntegrationResult["status"] as? String == "verified" ? "Release vérifiée" :
                              app.claudeIntegrationResult["status"] as? String == "completed" ?
@@ -1377,7 +1412,14 @@ struct Integrations: View {
                     }
                 }
             }.disabled(app.setupBusy)
+            Color.clear.frame(height: 0).id("cfg-connector-antigravity")
             AntigravityConnectorCard(app: app)
+                .background(LaunchScrollAnchor(name: "antigravity"))
+                .task(id: "\(app.stateReady)-\(app.setupBusy)") {
+                    // #542 : constat lecture seule à l'affichage (et dès que l'état est prêt),
+                    // pour montrer une migration requise sans clic.
+                    if app.antigravityIntegrationResult.isEmpty { app.inspectAntigravityIntegration() }
+                }
             SettingsCard(title: "Clé Artificial Analysis",
                          status: app.aaNote.contains("empreinte") ? "Enregistrée" : "Non vérifiée",
                          ok: app.aaNote.contains("empreinte")) {
@@ -1390,6 +1432,7 @@ struct Integrations: View {
                     text: "Écrite hors dépôt, permissions 0600, sauvegarde avant écrasement.",
                     detail: "Emplacement : REPRISE_SUPPORT/credentials/artificial-analysis.key. La clé est vérifiée par empreinte SHA-256 et n’est jamais affichée ni journalisée.")
             }
+            Color.clear.frame(height: 0).id("cfg-scheduler")
             SchedulerService(app: app)
 
             if app.setupBusy { InlineStatus(busy: true, message: "Opération en cours…") }
@@ -1434,13 +1477,28 @@ private struct AntigravityConnectorCard: View {
         ["inspected", "verified", "completed"].contains(status)
     }
 
-    private var configPathDisplay: String {
-        if let path = result["config_path"] as? String, !path.isEmpty { return path }
-        if app.antigravityIntegrationScope == "project" {
-            let ws = app.antigravityIntegrationWorkspace.trimmingCharacters(in: .whitespacesAndNewlines)
-            return ws.isEmpty ? "(choisissez un workspace)/.agents/plugins.json" : ws + "/.agents/plugins.json"
+    // #542 : agy découvre nativement ~/.gemini/config/plugins/<plugin> ; plus d'entrée plugins.json.
+    private var pluginDirDisplay: String {
+        if let path = result["plugin_dir"] as? String, !path.isEmpty { return path }
+        return "~/.gemini/config/plugins/reprise-harness"
+    }
+
+    private var legacy: [String: Any]? { result["legacy"] as? [String: Any] }
+
+    private var migrationRequired: Bool {
+        if result["migration_required"] as? Bool == true { return true }
+        let findings = result["findings"] as? [String] ?? []
+        return findings.contains { $0.hasPrefix("legacy_") }
+    }
+
+    private func operationLabel(_ op: String) -> String {
+        switch op {
+        case "write_plugin": return "publier le plugin dans ~/.gemini/config/plugins"
+        case "remove_plugin": return "retirer le plugin"
+        case "remove_legacy_entry": return "retirer l’ancienne entrée Reprise de plugins.json"
+        case "remove_legacy_copy": return "supprimer l’ancienne copie du plugin"
+        default: return op
         }
-        return "~/.gemini/config/plugins.json"
     }
 
     private var cardBadge: (label: String, ok: Bool) {
@@ -1455,6 +1513,7 @@ private struct AntigravityConnectorCard: View {
             let action = result["action"] as? String ?? "install"
             return (action == "remove" ? "Retrait appliqué" : "Configuré · non vérifié", action == "remove")
         case "inspected":
+            if migrationRequired { return ("Migration requise", false) }
             if result["managed"] as? Bool == true {
                 let loaded = result["client_loaded"] as? String == "loaded"
                 return (loaded ? "Configuré · chargé" : "Configuré", loaded)
@@ -1476,10 +1535,10 @@ private struct AntigravityConnectorCard: View {
 
     private var configuredBadge: (label: String, tone: StatusTone) {
         guard hasInspectedOrVerified else { return ("Inconnu", .neutral) }
+        if migrationRequired { return ("Ancienne installation ignorée par agy", .problem) }
         if result["managed"] as? Bool == true { return ("Configuré", .ok) }
-        let entryPresent = result["entry_present"] as? Bool == true
         let pluginPresent = result["plugin_present"] as? Bool == true
-        return (entryPresent || pluginPresent) ? ("Non géré", .attention) : ("Non installé", .neutral)
+        return pluginPresent ? ("Non géré", .attention) : ("Non installé", .neutral)
     }
 
     private var loadedBadge: (label: String, tone: StatusTone) {
@@ -1518,13 +1577,13 @@ private struct AntigravityConnectorCard: View {
     var body: some View {
         SettingsCard(
             title: "Connecteur Antigravity",
-            summary: "Plugin géré Reprise (portée globale ou projet), droits reprise-gh distincts et séparation OAuth / CLI agy.",
+            summary: "Plugin géré Reprise découvert nativement par agy, droits reprise-gh distincts et séparation OAuth / CLI agy.",
             status: cardBadge.label,
             ok: cardBadge.ok
         ) {
             Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 6) {
                 GridRow {
-                    Text("Preuve").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                    Text("Preuve").font(.caption.weight(.medium)).foregroundStyle(.secondary).fixedSize()
                     HStack(spacing: 6) {
                         StatusBadge(label: availableBadge.label, tone: availableBadge.tone, context: "Antigravity disponible")
                         StatusBadge(label: configuredBadge.label, tone: configuredBadge.tone, context: "Antigravity configuré")
@@ -1543,18 +1602,17 @@ private struct AntigravityConnectorCard: View {
 
             Divider()
 
-            HStack(spacing: 12) {
-                Text("Portée").font(.callout)
-                Picker("Portée", selection: $app.antigravityIntegrationScope) {
-                    Text("Globale").tag("global")
-                    Text("Projet").tag("project")
-                }.labelsHidden().pickerStyle(.segmented).frame(maxWidth: 220)
-                Spacer()
-            }
             VStack(alignment: .leading, spacing: 3) {
-                Text("Fichier plugins.json (\(app.antigravityIntegrationScope == "project" ? "projet" : "global"))")
+                Text("Dossier du plugin (découvert par agy)")
                     .font(.caption).foregroundStyle(.secondary)
-                Text(configPathDisplay).font(.caption).textSelection(.enabled)
+                Text(pluginDirDisplay).font(.caption).textSelection(.enabled)
+            }
+            if migrationRequired {
+                SettingsHint(
+                    text: "Ancienne installation détectée : agy refuse un plugin situé hors du workspace. « Installer ou mettre à jour… » publie le plugin au bon endroit et retire l’ancienne entrée Reprise.",
+                    detail: "Fichier concerné : \(legacy?["config_path"] as? String ?? "plugins.json"). Seule l’entrée Reprise est retirée ; les autres entrées et inherits sont conservés, avec une sauvegarde.",
+                    detailLabel: "Migration (#542)"
+                )
             }
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {
@@ -1564,17 +1622,6 @@ private struct AntigravityConnectorCard: View {
                 }
                 Spacer()
                 Button("Choisir projet…") { app.chooseAntigravityDirectory(workspace: false) }
-            }
-            if app.antigravityIntegrationScope == "project" {
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("Workspace Antigravity (.agents)").font(.caption).foregroundStyle(.secondary)
-                        Text(app.antigravityIntegrationWorkspace.isEmpty ? "Non choisi" : app.antigravityIntegrationWorkspace)
-                            .font(.caption).textSelection(.enabled)
-                    }
-                    Spacer()
-                    Button("Choisir workspace…") { app.chooseAntigravityDirectory(workspace: true) }
-                }
             }
 
             Divider()
@@ -1607,11 +1654,26 @@ private struct AntigravityConnectorCard: View {
                     }
                     let hasKey = surface["ai_studio_key_configured"] as? Bool == true
                     Text(surface.isEmpty
-                         ? "Clé GEMINI_API_KEY : inconnue"
-                         : (hasKey ? "GEMINI_API_KEY présente (non affichée)" : "GEMINI_API_KEY absente"))
+                         ? "Clé Google AI Studio : inconnue"
+                         : (hasKey ? "Clé Google AI Studio présente (non affichée)" : "Clé Google AI Studio absente"))
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
+            HStack(spacing: 10) {
+                SecureField("Clé Google AI Studio (masquée)", text: $app.agyKey).frame(maxWidth: 320)
+                Button("Enregistrer") { app.saveAgyKey() }
+                    .disabled(app.setupBusy || app.agyKey.trimmingCharacters(in: .whitespaces).isEmpty)
+                Spacer()
+                Button("Ouvrir agy dans ce projet") { app.openAgyInProject() }
+                    .disabled(app.setupBusy || app.antigravityEffectiveProjectRoot.isEmpty)
+            }
+            SettingsHint(
+                text: app.agyNote.isEmpty
+                    ? "agy s’authentifie par clé Google AI Studio (pas OAuth) ; réglages de session propres au projet, sans chemin dans ~/.gemini."
+                    : app.agyNote,
+                detail: "La clé est conservée hors dépôt (Application Support/Reprise/credentials, 0600) et injectée seulement dans le processus agy lancé par Reprise. Les réglages du projet (modèle, fournisseur gemini) sont dans ~/.reprise/settings/agy et passés par --settings : ~/.gemini/antigravity-cli/settings.json et ~/.zshrc ne sont jamais modifiés (#552).",
+                detailLabel: "Clé et réglages"
+            )
 
             Divider()
 
@@ -1640,7 +1702,7 @@ private struct AntigravityConnectorCard: View {
             }
 
             if result["requires_consent"] as? String == "adopt_existing" || app.antigravityAdoptExisting {
-                Toggle("Adopter une entrée ou un plugin déjà présents (consentement explicite)",
+                Toggle("Adopter un plugin déjà présent ou retirer une ancienne entrée modifiée (consentement explicite)",
                        isOn: $app.antigravityAdoptExisting)
             }
 
@@ -1648,19 +1710,18 @@ private struct AntigravityConnectorCard: View {
                 Divider()
                 SettingsHint(text: "Plan calculé en attente d’accord explicite.",
                              detail: planDetail(plan), detailLabel: "Plan exact")
-                let ops = (plan["operations"] as? [String] ?? []).joined(separator: ", ")
-                let entrySha = (plan["entry_sha256"] as? String).map { String($0.prefix(12)) } ?? "aucune"
+                let ops = (plan["operations"] as? [String] ?? []).map(operationLabel).joined(separator: ", ")
                 let filesSha = (plan["files_sha256"] as? String).map { String($0.prefix(12)) } ?? "aucun"
                 let tokenAction = ((plan["gh_token"] as? [String: Any])?["action"] as? String) ?? "none"
                 Text("Opérations : \(ops.isEmpty ? "aucun changement" : ops) · Droit gh : \((plan["gh"] as? [String: Any])?["access"] as? String ?? "off") (jeton : \(tokenAction))")
                     .font(.caption)
-                Text("Empreintes : entry \(entrySha) · files \(filesSha) · plan \(String((plan["fingerprint"] as? String ?? "").prefix(16)))")
+                Text("Empreintes : files \(filesSha) · plan \(String((plan["fingerprint"] as? String ?? "").prefix(16)))")
                     .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                 ConfirmApply(
                     title: planConfirmTitle(plan),
                     heading: "Appliquer ce plan au connecteur Antigravity ?",
                     detail: planDetail(plan),
-                    note: "Portée : \(plan["scope"] as? String ?? "global") · \(plan["config_path"] as? String ?? configPathDisplay)",
+                    note: "Plugin : \(plan["plugin_dir"] as? String ?? pluginDirDisplay)" + (((plan["legacy"] as? [String: Any])?["config_path"] as? String).map { " · migration de \($0)" } ?? ""),
                     disabled: !app.antigravityPlanReady
                 ) {
                     app.antigravityIntegrationAcknowledged = true

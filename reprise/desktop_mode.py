@@ -162,7 +162,7 @@ def stop():
     return daemon_stop()
 
 
-# --- Quick Apply daemon (mirrors the Codex app-server daemon) --------------
+# --- Quick Apply daemon (claude-desktopd) ------------------------------------
 DAEMON_NAME = 'reprise-quick-apply'
 DEFAULT_STATE = state_location(Path(__file__).parent, 'quick-state')
 

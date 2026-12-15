@@ -141,6 +141,12 @@ Détails des variantes CoreML (macOS 27.2.1, `eval_coreml_filter.py`, `intent_tr
 
 `.crf` atteint 29/31 seul (2 erreurs, probabilités 1.0/0.0 qui bloquent le double avis) ; `.maxEnt` est retenu pour le couplage live (threshold 0,75, margin 0,30, choix d'agent à valider).
 
-### Statut : validation en cours, pas encore qualifié production
+### Répétabilité multi-runs (12/12/2026, branche codex/395-apple-coordinator-eval-v2)
 
-`production_qualified = false` ; banc #352 ouvert ; répétitions multi-runs avec CoreML et généralisation hors-banc à poursuivre (le 29/29 CoreML porte sur 1 exécution live, le 7/8+R15 sur 3).
+5 exécutions indépendantes de la chaîne couplée (`run_bench.py --engine datalog --goals afm --paraphrases --coreml-*`) après merge de dev (187cf90) : **29/29 sur les 5 runs** (8/8 v2, 8/8 adverses, 10/10 paraphrases, 3/3 checkpoint), zéro divergence CoreML nuisible (5 désaccords arbitrés par run, tous favorables). Wall 26,9–27,4 s ; AFM méd. 1,47–1,50 s ; Datalog méd. 0,68–0,70 ms. Charge TGOnDevice au départ : 0 % CPU.
+
+**Découverte : régression introduite par le correctif de revue 187cf90.** Le garde-fou `_validate_binary` (sécurité binaire externe) rejette tout binaire dans un répertoire world-writable — or `/tmp` l'est. Le filtre CoreML renvoie alors des entrées d'erreur silencieuses (`unsafe_binary:world_writable_dir`, conf 0,0), l'arbitrage devient inopérant, et le banc retombe à 7/8 (échec stable `multi_turn_plan_continuity` : l'intention AFM `summarize_note` n'est plus corrigée en `plan_status`, verdict R12 `clarify`). Rejeté par 5 runs : 7/8 à chaque fois, reproductible. **Le 29/29 historique ne tient que si le binaire vit dans un répertoire privé (0700)** — comme l'exige d'ailleurs le message d'erreur de `run_bench.py` (« chemin dans un répertoire privé 0700 ») mais sans le vérifier côté exemple. Contournement validé : binaire dans `~/.reprise/bin/` et modèle dans `~/.reprise/models/` (nomenclature runtime_paths.py #323, dossiers 0700) → 29/29 ×5 (re-vérifié aux nouveaux chemins le 10/12 après-midi). La mesure d'origine 29/29 (f1f3d2a, 10/12 00h49) a été prise avec le binaire dans `/tmp`, avant le garde-fou — elle restait valide à ce moment-là.
+
+### Statut : répétabilité établie (5×29/29), qualification production restante
+
+`production_qualified = false` ; banc #352 ouvert. La répétition multi-runs demandée est faite (5×29/29 ci-dessus, à condition du répertoire privé 0700) ; reste la généralisation hors-banc.

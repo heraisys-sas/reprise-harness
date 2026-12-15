@@ -24,7 +24,7 @@ class ClosingClient:
     cwd = '/tmp'
     limits = True
 
-    def __init__(self, *args):
+    def __init__(self, *args, **kwargs):
         self.calls, self.notifications = [], deque()
         self.__class__.last = self
 

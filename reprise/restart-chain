@@ -14,7 +14,7 @@ APP="$ROOT/Reprise.app"
 PYTHON=$(command -v python3)
 
 # Standalone launch is the default. Legacy development and Quick Apply service
-# operations require explicit flags; never restart codexd.
+# operations require explicit flags; codexd follows the GUI (its child, #545).
 legacy=0
 for arg in "$@"; do
     case "$arg" in --development|--server) legacy=1 ;; esac
