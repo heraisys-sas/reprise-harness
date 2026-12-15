@@ -44,16 +44,12 @@ def run(helpers, integration, project, harness_project, harness_profile):
     if integration == "antigravity":
         from antigravity_integration import plan, apply, verify, metadata, paths
 
+        # #542 : portée globale native ; le plan migre une ancienne installation.
         where = paths(home)
         old = metadata(where["managed"]) or {}
-        scope = old.get("scope", "global")
-        workspace = old.get("workspace")
-        p = plan(
-            helpers, home, old.get("project_root") or project,
-            scope=scope, workspace=workspace, action="install",
-        )
+        p = plan(helpers, home, old.get("project_root") or project, action="install")
         r = apply(helpers, p)
-        v = verify(helpers, home, project_root=p["project_root"], scope=scope, workspace=workspace)
+        v = verify(helpers, home, project_root=p["project_root"])
         return {
             "apply": r.get("status"),
             "verify": v["status"],

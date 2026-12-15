@@ -1374,6 +1374,12 @@ struct Integrations: View {
                 }
             }.disabled(app.setupBusy)
             AntigravityConnectorCard(app: app)
+                .background(LaunchScrollAnchor(name: "antigravity"))
+                .task(id: "\(app.stateReady)-\(app.setupBusy)") {
+                    // #542 : constat lecture seule à l'affichage (et dès que l'état est prêt),
+                    // pour montrer une migration requise sans clic.
+                    if app.antigravityIntegrationResult.isEmpty { app.inspectAntigravityIntegration() }
+                }
             SettingsCard(title: "Clé Artificial Analysis",
                          status: app.aaNote.contains("empreinte") ? "Enregistrée" : "Non vérifiée",
                          ok: app.aaNote.contains("empreinte")) {
@@ -1536,7 +1542,7 @@ private struct AntigravityConnectorCard: View {
         ) {
             Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 6) {
                 GridRow {
-                    Text("Preuve").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                    Text("Preuve").font(.caption.weight(.medium)).foregroundStyle(.secondary).fixedSize()
                     HStack(spacing: 6) {
                         StatusBadge(label: availableBadge.label, tone: availableBadge.tone, context: "Antigravity disponible")
                         StatusBadge(label: configuredBadge.label, tone: configuredBadge.tone, context: "Antigravity configuré")

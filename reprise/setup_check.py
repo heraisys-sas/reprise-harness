@@ -486,7 +486,8 @@ def _client_antigravity(ctx, clients):
         rows.append(item('antigravity', 'client', 'absent', 'Antigravity.app et CLI agy absents.', None))
     elif installed and managed.get('format') == 1:
         # #542 : l'ancienne installation (entrée plugins.json hors workspace) est ignorée par agy.
-        rows.append(item('antigravity', 'client', 'todo',
+        # 'blocked' : affiché comme problème (Réseau des agents), pas « Configuré ».
+        rows.append(item('antigravity', 'client', 'blocked',
                          'Ancienne installation Antigravity ignorée par agy (#542) : replanifier pour migrer '
                          'le plugin vers ~/.gemini/config/plugins.',
                          'reprise antigravity-integration-plan > plan.json && '
