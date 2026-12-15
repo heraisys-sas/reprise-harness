@@ -139,14 +139,22 @@ def compile_dylibs() -> dict:
 
 
 def swap_sparkle() -> dict:
+    """Remplace le Sparkle de la copie par la dylib injectrice compilée.
+
+    Le marqueur '.reprise/Sparkle-real' prouve que le fichier est notre dylib,
+    pas qu'elle est à jour (#558 : une recompilation du code injecté doit être
+    redéployée — comparaison par empreinte avec le build courant).
+    """
     target = DST_APP / SPARKLE_REL
-    data = target.read_bytes()
-    if b'.reprise/Sparkle-real' in data:
-        return {'step': 'swap-sparkle', 'changed': False}
+    fake = BUILD_DIR / 'fake_sparkle.dylib'
+    if target.exists() and b'.reprise/Sparkle-real' in target.read_bytes():
+        if (hashlib.sha256(target.read_bytes()).hexdigest()
+                == hashlib.sha256(fake.read_bytes()).hexdigest()):
+            return {'step': 'swap-sparkle', 'changed': False}
     backup = target.parent / 'Sparkle.reprise-real'
     if not backup.exists():
         target.rename(backup)
-    subprocess.run(['cp', str(BUILD_DIR / 'fake_sparkle.dylib'), str(target)], check=True)
+    subprocess.run(['cp', str(fake), str(target)], check=True)
     target.chmod(0o755)
     return {'step': 'swap-sparkle', 'changed': True,
             'note': f'original conservé : {backup}'}
@@ -499,6 +507,7 @@ def main():
         compile_dylibs(),
         swap_sparkle(),
         patch_security_path(),
+        patch_info_plist(),
         sign(identity),
     ]
     result = {
