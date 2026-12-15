@@ -1,4 +1,10 @@
-"""Intégration gérée Antigravity ↔ Reprise (#341) : plugin natif et ponts MCP, sans lancer d'app."""
+"""Intégration gérée Antigravity ↔ Reprise (#341) : plugin natif et ponts MCP, sans lancer d'app.
+
+#542 : agy ignore une entrée plugins.json qui pointe hors du workspace (portée globale
+comme projet). Le plugin est donc publié là où agy le découvre nativement,
+~/.gemini/config/plugins/reprise-harness, sans entrée plugins.json ni chemin du home dans
+un dépôt (décision opérateur 15/12, #542). Une ancienne installation (manifeste format 1 :
+copie gérée + entrée plugins.json) est migrée par le plan, sous consentement."""
 import argparse
 from contextlib import contextmanager
 import fcntl
@@ -26,7 +32,15 @@ CONNECTOR_NAME = 'reprise-harness'
 GH_CONNECTOR = gh_integration.CONNECTOR
 GH_ACTOR = 'antigravity'
 DEFAULT_APP = '/Applications/Antigravity.app'
-SCOPES = ('global', 'project')
+SCOPES = ('global',)
+PROJECT_SCOPE_RETIRED = (
+    'Portée project retirée (#542) : agy refuse un plugin situé hors du workspace. '
+    'Planifier en portée global : le plugin est publié dans ~/.gemini/config/plugins, '
+    'où agy le découvre, et l’ancienne installation est migrée.')
+MANIFEST_FORMAT = 2
+PLAN_FORMAT = 2
+AGY_TIMEOUT = 15
+CARRIED = ('project_root', 'gh', 'gh_entry', 'gh_token_id', 'dsh_program', 'autoclaw_program', 'adopted')
 REQUIRED_TOOLS = (
     'wait_result', 'reprise_delegate', 'reprise_followup', 'reprise_backends',
     'reprise_requests', 'reprise_verify', 'reprise_handoff_checkpoint',
@@ -56,30 +70,21 @@ def _directory(path, label):
 
 
 def paths(home, scope='global', workspace=None):
-    """Chemins canoniques du manifeste, du plugin géré et du plugins.json cible."""
+    """Chemins canoniques : manifeste et sauvegardes Reprise, plugin natif d'agy."""
+    if scope == 'project':
+        raise ValueError(PROJECT_SCOPE_RETIRED)
     if scope not in SCOPES:
-        raise ValueError('Portée Antigravity invalide : global ou project attendu.')
+        raise ValueError('Portée Antigravity invalide : global attendu.')
     home = _directory(home, 'Dossier utilisateur')
     managed = home / 'Library/Application Support/Reprise/antigravity-integration'
-    plugin_root = managed / 'plugins'
-    plugin_dir = plugin_root / PLUGIN_NAME
-    for target in (managed / 'managed.json', managed / 'lock', plugin_dir):
+    plugins = home / '.gemini/config/plugins'
+    plugin_dir = plugins / PLUGIN_NAME
+    legacy_plugin_dir = managed / 'plugins' / PLUGIN_NAME
+    for target in (managed / 'managed.json', managed / 'lock', plugin_dir, legacy_plugin_dir):
         safe_path(target, home)
-    target_workspace = None
-    if scope == 'global':
-        config = home / '.gemini/config/plugins.json'
-        safe_path(config, home)
-        if workspace is not None:
-            target_workspace = _directory(workspace, 'Projet Antigravity')
-    else:
-        if workspace is None:
-            raise ValueError('Projet Antigravity requis (--workspace) pour la portée project.')
-        target_workspace = _directory(workspace, 'Projet Antigravity')
-        config = target_workspace / '.agents/plugins.json'
-        safe_path(config, target_workspace)
-    return {'home': home, 'scope': scope, 'workspace': target_workspace,
-            'config': config, 'managed': managed,
-            'plugin_root': plugin_root, 'plugin_dir': plugin_dir}
+    target_workspace = _directory(workspace, 'Projet Antigravity') if workspace is not None else None
+    return {'home': home, 'scope': 'global', 'workspace': target_workspace, 'managed': managed,
+            'plugins': plugins, 'plugin_dir': plugin_dir, 'legacy_plugin_dir': legacy_plugin_dir}
 
 
 def metadata(managed):
@@ -88,17 +93,13 @@ def metadata(managed):
     if not target.exists():
         return None
     value = json.loads(target.read_text(encoding='utf-8'))
-    if not isinstance(value, dict) or value.get('format') != 1:
+    if not isinstance(value, dict) or value.get('format') not in (1, MANIFEST_FORMAT):
         raise ValueError('Manifeste Antigravity incompatible.')
     return value
 
 
 def _durable(manifest):
     return {k: v for k, v in (manifest or {}).items() if k != 'updated_at'}
-
-
-def _entry_spec(plugin_root):
-    return {'path': str(plugin_root), 'include_only': [PLUGIN_NAME]}
 
 
 def _read_plugins_json(config):
@@ -212,21 +213,120 @@ def probe_daemon_mcp(home):
 
 def observe(home, scope='global', workspace=None, *, probe_daemon=False):
     where = paths(home, scope, workspace)
-    doc = _read_plugins_json(where['config'])
-    matches = _matching_entries(doc, where['plugin_root'])
     files = _plugin_files_state(where['plugin_dir'])
     daemon = probe_daemon_mcp(where['home']) if probe_daemon else {'daemon_alive': False, 'client_loaded': 'unknown'}
     return {
-        'config_exists': where['config'].exists(),
-        'config': doc,
-        'entry_present': bool(matches),
-        'entry_count': len(matches),
-        'entry': matches[0][1] if len(matches) == 1 else None,
         'plugin_present': bool(files),
         'files': files,
         'daemon_alive': daemon['daemon_alive'],
         'client_loaded': daemon['client_loaded'],
     }
+
+
+def _legacy_source(old):
+    """Description de l'ancienne installation : manifeste format 1 encore actif, ou
+    migration interrompue (legacy_pending d'un manifeste format 2 'applying')."""
+    if not old:
+        return None
+    if old.get('format') == 1:
+        return old if old.get('status') in ('installed', 'applying') else None
+    return old.get('legacy_pending')
+
+
+def _legacy(where, old):
+    """Ancienne installation (#542) : entrée plugins.json hors workspace + copie gérée.
+    Seuls les artefacts décrits par le manifeste Reprise sont considérés."""
+    source = _legacy_source(old)
+    if not source:
+        return None
+    entry = source.get('entry')
+    plugin_root = where['legacy_plugin_dir'].parent
+    if not isinstance(entry, dict) or entry.get('path') != str(plugin_root):
+        raise ValueError('Ancien manifeste Antigravity inattendu : plugin hors du dossier Reprise.')
+    if source.get('scope') == 'project':
+        workspace = source.get('workspace')
+        if not isinstance(workspace, str) or not workspace:
+            raise ValueError('Ancien manifeste Antigravity incompatible : workspace absent.')
+        root = Path(workspace)
+        expected = root / '.agents/plugins.json'
+    else:
+        root = where['home']
+        expected = root / '.gemini/config/plugins.json'
+    config = Path(source.get('config_path') or '')
+    if config != expected:
+        raise ValueError('Ancien manifeste Antigravity inattendu : plugins.json hors des emplacements gérés.')
+    safe_path(config, root)
+    doc = _read_plugins_json(config) if root.is_dir() else {}
+    matches = _matching_entries(doc, plugin_root)
+    return {
+        'scope': source.get('scope', 'global'),
+        'workspace': source.get('workspace'),
+        'config': config,
+        'config_path': str(config),
+        'plugin_root': plugin_root,
+        'entry': entry,
+        'files': source.get('files') or {},
+        'entry_count': len(matches),
+        'observed_entry': matches[0][1] if len(matches) == 1 else None,
+        'copy_files': _plugin_files_state(where['legacy_plugin_dir']),
+    }
+
+
+def _legacy_ops(legacy, adopt_existing):
+    if not legacy:
+        return []
+    ops = []
+    if legacy['entry_count'] > 1:
+        raise ValueError('Plusieurs entrées plugins.json ciblent l’ancien plugin Reprise ; résolution manuelle requise.')
+    if legacy['entry_count']:
+        if legacy['observed_entry'] != legacy['entry'] and not adopt_existing:
+            raise ValueError('Ancienne entrée plugins.json modifiée ; --adopt-existing requis pour la retirer.')
+        ops.append('remove_legacy_entry')
+    if legacy['copy_files']:
+        if legacy['copy_files'] != legacy['files'] and not adopt_existing:
+            raise ValueError('Ancienne copie du plugin Reprise modifiée ; --adopt-existing requis pour la retirer.')
+        ops.append('remove_legacy_copy')
+    return ops
+
+
+def _legacy_public(legacy):
+    if not legacy:
+        return None
+    return {
+        'scope': legacy['scope'],
+        'workspace': legacy['workspace'],
+        'config_path': legacy['config_path'],
+        'config_sha256': file_hash(legacy['config']) if legacy['config'].parent.is_dir() else None,
+        'entry_present': bool(legacy['entry_count']),
+        'copy_present': bool(legacy['copy_files']),
+        'copy_sha256': digest(encoded(legacy['copy_files']).encode('utf-8')),
+    }
+
+
+def _legacy_pending(legacy):
+    """Trace conservée pendant 'applying' : une migration interrompue reste rejouable."""
+    if not legacy:
+        return None
+    return {'scope': legacy['scope'], 'workspace': legacy['workspace'], 'config_path': legacy['config_path'],
+            'entry': legacy['entry'], 'files': legacy['files']}
+
+
+def probe_agy_plugin(home, agy_program):
+    """`agy plugin list` en lecture seule (HOME de la cible) : listed, disabled, unlisted ou unknown."""
+    if not agy_program:
+        return 'unknown'
+    try:
+        out = subprocess.run([str(agy_program), 'plugin', 'list'], capture_output=True, text=True,
+                             timeout=AGY_TIMEOUT, cwd=str(home), stdin=subprocess.DEVNULL,
+                             env=dict(os.environ, HOME=str(home)))
+    except (OSError, subprocess.SubprocessError):
+        return 'unknown'
+    if out.returncode != 0:
+        return 'unknown'
+    for line in out.stdout.splitlines():
+        if PLUGIN_NAME in line:
+            return 'disabled' if 'disabled' in line.lower() else 'listed'
+    return 'unlisted'
 
 
 def _release(root, home):
@@ -409,54 +509,40 @@ def _desired_files(helpers, release, home, project_root, scope, gh, dsh_program=
     return files
 
 
-def _same_scope(old, scope, workspace):
-    if not old or old.get('scope') != scope:
-        return False
-    if scope == 'global':
-        return True
-    return old.get('workspace') == (str(workspace) if workspace is not None else None)
+def _native(old):
+    return old if old and old.get('format') == MANIFEST_FORMAT else None
 
 
-def _decide(action, observed, old, entry, files_hashes, scope, workspace, adopt_existing):
-    if observed['entry_count'] > 1:
-        raise ValueError('Plusieurs entrées plugins.json ciblent le plugin Reprise ; résolution manuelle requise.')
-    same = _same_scope(old, scope, workspace)
-    if action == 'remove':
-        if not old or old.get('status') not in ('installed', 'applying', 'removed') or not same:
-            raise ValueError('Aucune intégration Antigravity gérée à retirer pour cette portée.')
-        if observed['entry_present'] and observed['entry'] != old.get('entry'):
-            raise ValueError('Entrée plugins.json modifiée par l’utilisateur ; préservée, aucun retrait.')
-        if observed['plugin_present'] and observed['files'] != old.get('files'):
-            raise ValueError('Fichiers du plugin Antigravity modifiés ; préservés, aucun retrait.')
-        ops = []
-        if observed['entry_present']:
-            ops.append('remove_entry')
-        if observed['plugin_present']:
-            ops.append('remove_plugin')
-        return ops
-    managed = bool(old and old.get('status') in ('installed', 'applying') and same)
-    entry_owned = managed and observed['entry'] == old.get('entry')
-    files_owned = managed and observed['files'] == old.get('files')
-    if observed['entry_present'] and not entry_owned and observed['entry'] != entry and not adopt_existing:
-        raise ValueError('Entrée plugins.json non gérée ou personnalisée ; --adopt-existing requis pour la remplacer.')
-    if observed['plugin_present'] and not files_owned and observed['files'] != files_hashes and not adopt_existing:
-        raise ValueError('Dossier plugin Antigravity non géré ou modifié ; --adopt-existing requis pour le remplacer.')
+def _decide(action, observed, old, files_hashes, legacy, adopt_existing):
+    native = _native(old)
     ops = []
+    if action == 'remove':
+        if observed['plugin_present']:
+            if not native or observed['files'] != native.get('files'):
+                raise ValueError('Fichiers du plugin Antigravity modifiés ou non gérés ; préservés, aucun retrait.')
+            ops.append('remove_plugin')
+        return ops + _legacy_ops(legacy, False)
+    managed = bool(native and native.get('status') in ('installed', 'applying'))
+    owned = managed and observed['files'] == native.get('files')
+    if observed['plugin_present'] and not owned and observed['files'] != files_hashes and not adopt_existing:
+        raise ValueError('Dossier plugin Antigravity non géré ou modifié ; --adopt-existing requis pour le remplacer.')
     if observed['files'] != files_hashes:
         ops.append('write_plugin')
-    if not observed['entry_present'] or observed['entry'] != entry:
-        ops.append('write_entry')
-    return ops
+    return ops + _legacy_ops(legacy, adopt_existing)
 
 
-def _resolve_project_root(project_root, workspace, old, scope):
+def _resolve_project_root(project_root, workspace, old):
     if project_root is not None:
         return _directory(project_root, 'Projet Reprise (--project-root)')
     if workspace is not None:
         return workspace
-    if old and _same_scope(old, scope, workspace) and old.get('project_root'):
+    if old and old.get('project_root'):
         return _directory(old['project_root'], 'Projet Reprise du manifeste')
     raise ValueError('Projet Reprise requis (--project-root ou --workspace).')
+
+
+def _carried(old):
+    return {k: old[k] for k in CARRIED if old and k in old}
 
 
 def desired(root, home, project_root=None, scope='global', workspace=None, action='install',
@@ -467,40 +553,36 @@ def desired(root, home, project_root=None, scope='global', workspace=None, actio
         raise ValueError('Droit gh invalide.')
     where = paths(home, scope, workspace)
     old = metadata(where['managed'])
+    legacy = _legacy(where, old)
+    observed = observe(where['home'])
     if action == 'remove':
-        if not old:
+        if not old or old.get('status') not in ('installed', 'applying', 'removed'):
             raise ValueError('Aucune intégration Antigravity gérée à retirer.')
-        observed = observe(where['home'], scope, where['workspace'])
-        operations = _decide('remove', observed, old, None, None, scope, where['workspace'], False)
-        manifest = dict(_durable(old), status='removed')
+        operations = _decide('remove', observed, old, None, legacy, False)
+        manifest = dict(_carried(old), format=MANIFEST_FORMAT, status='removed', origin='reprise-managed',
+                        plugin_name=PLUGIN_NAME, scope='global', plugin_dir=str(where['plugin_dir']))
         gh = _gh_desired('remove', old, gh_access, where['home'], None)
         if gh:
             manifest.update(gh=gh['gh'], gh_entry=None, gh_token_id=None)
-        return where, observed, operations, manifest, None, gh, None
-    resolved_project = _resolve_project_root(project_root, where['workspace'], old, scope)
+        return where, observed, operations, manifest, None, gh, None, legacy
+    resolved_project = _resolve_project_root(project_root, where['workspace'], old)
     resolved_dsh = _resolve_dsh_program(dsh_program)
     resolved_autoclaw = _resolve_autoclaw_program(autoclaw_program)
     helpers, runtime, identity, release = _release(root, where['home'])
-    scoped_old = old if _same_scope(old, scope, where['workspace']) else None
-    gh = _gh_desired('install', scoped_old, gh_access, where['home'], release)
+    gh = _gh_desired('install', old, gh_access, where['home'], release)
     if gh and gh['gh']['access'] != 'off' and not (helpers / 'reprise_gh_mcp.py').is_file():
         raise ValueError('Reconstruire le bundle avec le connecteur gh.')
-    files = _desired_files(helpers, release, where['home'], resolved_project, scope, gh,
+    files = _desired_files(helpers, release, where['home'], resolved_project, 'global', gh,
                            dsh_program=resolved_dsh, autoclaw_program=resolved_autoclaw)
     files_hashes = {rel: digest(text.encode('utf-8')) for rel, text in files.items()}
-    entry = _entry_spec(where['plugin_root'])
-    observed = observe(where['home'], scope, where['workspace'])
-    operations = _decide('install', observed, old, entry, files_hashes, scope, where['workspace'], adopt_existing)
+    operations = _decide('install', observed, old, files_hashes, legacy, adopt_existing)
     manifest = {
-        'format': 1, 'status': 'installed', 'origin': 'reprise-managed',
+        'format': MANIFEST_FORMAT, 'status': 'installed', 'origin': 'reprise-managed',
         'plugin_name': PLUGIN_NAME, 'connector_name': CONNECTOR_NAME,
-        'scope': scope,
+        'scope': 'global',
         'workspace': str(where['workspace']) if where['workspace'] is not None else None,
         'project_root': str(resolved_project),
-        'config_path': str(where['config']),
         'plugin_dir': str(where['plugin_dir']),
-        'entry': entry,
-        'entry_sha256': digest(encoded(entry).encode('utf-8')),
         'files': files_hashes,
         'release': str(release),
         'release_identity': identity,
@@ -509,48 +591,46 @@ def desired(root, home, project_root=None, scope='global', workspace=None, actio
         manifest['dsh_program'] = resolved_dsh
     if resolved_autoclaw:
         manifest['autoclaw_program'] = resolved_autoclaw
-    if adopt_existing and (observed['entry_present'] or observed['plugin_present']) and operations:
+    adopting = observed['plugin_present'] or (legacy and any(op.startswith('remove_legacy') for op in operations))
+    if adopt_existing and adopting and operations:
         manifest['adopted'] = {
-            'entry_sha256': digest(encoded(observed['entry']).encode('utf-8')) if observed['entry'] else None,
             'files_sha256': digest(encoded(observed['files']).encode('utf-8')),
+            'legacy': _legacy_public(legacy),
         }
-    elif scoped_old and scoped_old.get('adopted'):
-        manifest['adopted'] = scoped_old['adopted']
+    elif old and old.get('adopted'):
+        manifest['adopted'] = old['adopted']
     if gh:
         manifest.update(
             gh=gh['gh'], gh_entry=gh['entry'],
             gh_token_id=gh['token']['token_id'] if gh['token']['action'] == 'reuse' else None,
         )
-    return where, observed, operations, manifest, (helpers, runtime, release), gh, files
+    return where, observed, operations, manifest, (helpers, runtime, release), gh, files, legacy
 
 
 def plan(root, home, project_root=None, scope='global', workspace=None, action='install',
          adopt_existing=False, gh_access=None, dsh_program=None, autoclaw_program=None):
     """Planification lecture seule signée par empreinte SHA-256."""
-    where, observed, operations, manifest, staged, gh, _ = desired(
+    where, observed, operations, manifest, staged, gh, _, legacy = desired(
         root, home, project_root, scope, workspace, action, adopt_existing, gh_access,
         dsh_program=dsh_program, autoclaw_program=autoclaw_program)
     release_present = staged is None or (staged[2] / 'release.json').is_file()
     manifest_change = _durable(metadata(where['managed'])) != _durable(manifest)
     public = {
-        'format': 1, 'action': action, 'home': str(where['home']), 'scope': scope,
+        'format': PLAN_FORMAT, 'action': action, 'home': str(where['home']), 'scope': 'global',
         'workspace': str(where['workspace']) if where['workspace'] is not None else None,
         'project_root': manifest.get('project_root'),
-        'config_path': str(where['config']),
         'plugin_dir': str(where['plugin_dir']),
         'plugin_name': PLUGIN_NAME,
         'adopt_existing': adopt_existing,
         'release': manifest.get('release'),
         'release_identity': manifest.get('release_identity'),
         'release_present': release_present,
-        'entry_sha256': manifest.get('entry_sha256') if action == 'install' else None,
         'files_sha256': digest(encoded(manifest.get('files', {})).encode('utf-8')) if action == 'install' else None,
         'observed': {
-            'config_exists': observed['config_exists'],
-            'entry_present': observed['entry_present'],
             'plugin_present': observed['plugin_present'],
             'files_sha256': digest(encoded(observed['files']).encode('utf-8')),
         },
+        'legacy': _legacy_public(legacy),
         'manifest_sha256': file_hash(where['managed'] / 'managed.json'),
         'operations': operations,
         'manifest_change': manifest_change,
@@ -573,14 +653,14 @@ def completed(root, public):
     current = plan(
         root, public['home'],
         public['project_root'] if public['action'] == 'install' else None,
-        public.get('scope', 'global'), public.get('workspace'),
+        'global', public.get('workspace'),
         public['action'], False, _gh_replay(public),
         dsh_program=public.get('dsh_program'),
         autoclaw_program=public.get('autoclaw_program'),
     )
     if current['changed']:
         return False
-    where = paths(public['home'], public.get('scope', 'global'), public.get('workspace'))
+    where = paths(public['home'], 'global', public.get('workspace'))
     old = metadata(where['managed']) or {}
     return public['action'] != 'install' or old.get('release_identity') == public['release_identity']
 
@@ -640,25 +720,31 @@ def _gh_replay(public):
     return (public.get('gh') or {}).get('requested')
 
 
-def _backup_existing(where, observed):
-    if not observed['config_exists'] and not observed['plugin_present']:
+def _backup_existing(where, observed, legacy):
+    legacy_config = bool(legacy and legacy['config'].is_file())
+    legacy_copy = bool(legacy and legacy['copy_files'])
+    if not observed['plugin_present'] and not legacy_config and not legacy_copy:
         return None
     backup = where['managed'] / 'backups' / str(uuid.uuid4())
     safe_path(backup, where['home'])
     backup.mkdir(parents=True, mode=0o700)
-    if observed['config_exists']:
-        copy = backup / 'plugins.json'
-        copy.write_bytes(where['config'].read_bytes())
-        copy.chmod(0o600)
     if observed['plugin_present']:
         shutil.copytree(where['plugin_dir'], backup / PLUGIN_NAME, symlinks=False)
+    if legacy_config:
+        copy = backup / 'plugins.json'
+        copy.write_bytes(legacy['config'].read_bytes())
+        copy.chmod(0o600)
+    if legacy_copy:
+        shutil.copytree(where['legacy_plugin_dir'], backup / 'legacy' / PLUGIN_NAME, symlinks=False)
     return backup
 
 
-def _write_plugin(plugin_dir, files, home):
-    safe_path(plugin_dir, home)
-    staging = plugin_dir.parent / ('.' + PLUGIN_NAME + '-' + uuid.uuid4().hex[:8])
-    safe_path(staging, home)
+def _write_plugin(where, files):
+    """Publication atomique : préparation hors du dossier découvert par agy, puis rename."""
+    plugin_dir = where['plugin_dir']
+    staging = where['managed'] / ('.staging-' + uuid.uuid4().hex[:8])
+    safe_path(staging, where['home'])
+    safe_path(plugin_dir, where['home'])
     staging.mkdir(parents=True, mode=0o700)
     try:
         for rel, content in files.items():
@@ -666,6 +752,7 @@ def _write_plugin(plugin_dir, files, home):
             target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             target.write_text(content, encoding='utf-8')
             target.chmod(0o600)
+        plugin_dir.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         if plugin_dir.exists():
             shutil.rmtree(plugin_dir)
         staging.replace(plugin_dir)
@@ -674,30 +761,27 @@ def _write_plugin(plugin_dir, files, home):
         raise
 
 
-def _update_plugins_json(config_path, plugin_root, entry, *, remove=False):
-    doc = _read_plugins_json(config_path)
-    entries = list(doc.get('entries') or [])
-    target = str(plugin_root)
-    filtered = [item for item in entries if item.get('path') != target]
-    if not remove:
-        filtered.append(entry)
-    if filtered:
-        doc['entries'] = filtered
+def _remove_legacy_entry(legacy):
+    """Retire la seule entrée Reprise ; les autres entrées et inherits sont préservés."""
+    doc = _read_plugins_json(legacy['config'])
+    target = str(legacy['plugin_root'])
+    entries = [item for item in (doc.get('entries') or []) if item.get('path') != target]
+    if entries:
+        doc['entries'] = entries
     else:
         doc.pop('entries', None)
-    atomic(config_path, encoded(doc))
+    atomic(legacy['config'], encoded(doc))
 
 
-def _restore_on_failure(where, observed, backup, previous_config_bytes, previous_manifest_bytes):
-    if previous_config_bytes is None:
-        where['config'].unlink(missing_ok=True)
-    else:
-        atomic(where['config'], previous_config_bytes.decode('utf-8'))
-    if not observed['plugin_present']:
-        shutil.rmtree(where['plugin_dir'], ignore_errors=True)
-    elif backup and (backup / PLUGIN_NAME).is_dir():
-        shutil.rmtree(where['plugin_dir'], ignore_errors=True)
+def _restore_on_failure(where, observed, backup, legacy, legacy_config_bytes, previous_manifest_bytes):
+    shutil.rmtree(where['plugin_dir'], ignore_errors=True)
+    if observed['plugin_present'] and backup and (backup / PLUGIN_NAME).is_dir():
         shutil.copytree(backup / PLUGIN_NAME, where['plugin_dir'], symlinks=False)
+    if legacy and legacy_config_bytes is not None:
+        atomic(legacy['config'], legacy_config_bytes.decode('utf-8'))
+    if legacy and legacy['copy_files'] and backup and (backup / 'legacy' / PLUGIN_NAME).is_dir() \
+            and not where['legacy_plugin_dir'].exists():
+        shutil.copytree(backup / 'legacy' / PLUGIN_NAME, where['legacy_plugin_dir'], symlinks=False)
     if previous_manifest_bytes is None:
         (where['managed'] / 'managed.json').unlink(missing_ok=True)
     else:
@@ -705,8 +789,8 @@ def _restore_on_failure(where, observed, backup, previous_config_bytes, previous
 
 
 def apply(root, public):
-    if not isinstance(public, dict) or public.get('format') != 1:
-        raise ValueError('Plan incompatible.')
+    if not isinstance(public, dict) or public.get('format') != PLAN_FORMAT:
+        raise ValueError('Plan incompatible ; refaire la prévisualisation.')
     unsigned = {k: v for k, v in public.items() if k != 'fingerprint'}
     if digest(encoded(unsigned).encode('utf-8')) != public.get('fingerprint'):
         raise ValueError('Plan modifié ; refaire la prévisualisation.')
@@ -715,7 +799,7 @@ def apply(root, public):
         args = (
             root, where['home'],
             public['project_root'] if public['action'] == 'install' else None,
-            where['scope'], where['workspace'],
+            'global', where['workspace'],
             public['action'], public['adopt_existing'], _gh_replay(public),
         )
         kwargs = {
@@ -726,42 +810,44 @@ def apply(root, public):
             raise ValueError('Configuration, manifeste ou bundle modifié ; refaire le plan.')
         if not public['changed']:
             return {'status': 'completed', 'changed': False, 'client_loaded': 'unknown'}
-        _, observed, operations, manifest, staged, gh, files = desired(*args, **kwargs)
-        old = metadata(where['managed'])
-        was_managed = bool(old and _same_scope(old, where['scope'], where['workspace']) and old.get('status') == 'installed')
+        _, observed, operations, manifest, staged, gh, files, legacy = desired(*args, **kwargs)
         token = (gh or {}).get('token')
         gh_dir = None
         if token and token['action'] in ('issue', 'revoke'):
             gh_dir = _gh_dir(where['home'], 'read')
             if token['path'] != str(gh_integration.token_path(gh_dir, GH_ACTOR)):
                 raise ValueError('Chemin de jeton gh inattendu.')
-        previous_manifest_bytes = (where['managed'] / 'managed.json').read_bytes() if (where['managed'] / 'managed.json').exists() else None
-        previous_config_bytes = where['config'].read_bytes() if observed['config_exists'] else None
-        backup = _backup_existing(where, observed)
+        manifest_path = where['managed'] / 'managed.json'
+        previous_manifest_bytes = manifest_path.read_bytes() if manifest_path.exists() else None
+        legacy_config_bytes = legacy['config'].read_bytes() if legacy and legacy['config'].is_file() else None
+        backup = _backup_existing(where, observed, legacy)
+        pending = _legacy_pending(legacy)
         if public['action'] == 'install':
             helpers, runtime, release = staged
             stage_release(helpers, runtime, release)
             release_check(release)
-            _write_manifest(where['managed'], dict(manifest, status='applying'))
+        if public['action'] == 'install':
+            _write_manifest(where['managed'], dict(manifest, status='applying', legacy_pending=pending))
         if gh_dir is not None:
             gh_integration.before_publication(token, gh_dir, GH_ACTOR)
         try:
+            if 'write_plugin' in operations:
+                _write_plugin(where, files)
+            if 'remove_plugin' in operations:
+                shutil.rmtree(where['plugin_dir'], ignore_errors=True)
+            if 'remove_legacy_entry' in operations:
+                _remove_legacy_entry(legacy)
+            if 'remove_legacy_copy' in operations:
+                shutil.rmtree(where['legacy_plugin_dir'], ignore_errors=True)
+            after = observe(where['home'], probe_daemon=public['action'] == 'install')
             if public['action'] == 'install':
-                if 'write_plugin' in operations:
-                    _write_plugin(where['plugin_dir'], files, where['home'])
-                if 'write_entry' in operations:
-                    _update_plugins_json(where['config'], where['plugin_root'], manifest['entry'], remove=False)
-                after = observe(where['home'], where['scope'], where['workspace'], probe_daemon=True)
-                if not after['entry_present'] or after['entry'] != manifest['entry'] or after['files'] != manifest['files']:
-                    raise ValueError('Plugin ou plugins.json publié différent de la valeur souhaitée.')
-            else:
-                if 'remove_entry' in operations:
-                    _update_plugins_json(where['config'], where['plugin_root'], None, remove=True)
-                if 'remove_plugin' in operations:
-                    shutil.rmtree(where['plugin_dir'], ignore_errors=True)
-                after = observe(where['home'], where['scope'], where['workspace'], probe_daemon=False)
-                if after['entry_present'] or after['plugin_present']:
-                    raise ValueError('Artefacts Antigravity toujours présents après retrait.')
+                if after['files'] != manifest['files']:
+                    raise ValueError('Plugin publié différent de la valeur souhaitée.')
+            elif after['plugin_present']:
+                raise ValueError('Plugin Antigravity toujours présent après retrait.')
+            residue = _legacy(where, dict(manifest, format=MANIFEST_FORMAT, legacy_pending=pending))
+            if residue and (residue['entry_count'] or residue['copy_files']):
+                raise ValueError('Ancienne installation Antigravity toujours présente après migration.')
             if gh and gh_dir is not None:
                 if token['action'] == 'issue':
                     manifest['gh_token_id'] = gh_integration.issue(gh_dir, GH_ACTOR)
@@ -769,22 +855,23 @@ def apply(root, public):
                     gh_integration.after_publication(token, gh_dir, GH_ACTOR)
             _write_manifest(where['managed'], manifest)
         except BaseException:
-            if public['action'] == 'install' and (was_managed or (not public['adopt_existing'] and not observed['entry_present'])):
-                _restore_on_failure(where, observed, backup, previous_config_bytes, previous_manifest_bytes)
+            _restore_on_failure(where, observed, backup, legacy, legacy_config_bytes, previous_manifest_bytes)
             raise
     install = public['action'] == 'install'
     result = {
         'status': 'completed',
         'changed': True,
+        'action': public['action'],
         'operations': operations,
-        'scope': where['scope'],
-        'config_path': str(where['config']),
+        'scope': 'global',
         'plugin_dir': str(where['plugin_dir']),
         'client_loaded': after.get('client_loaded', 'unknown'),
         'ok': True,
         'message': ('Plugin Antigravity reprise-harness installé.' if install
                     else 'Plugin Antigravity reprise-harness retiré.'),
     }
+    if legacy:
+        result['legacy_config_path'] = legacy['config_path']
     if backup:
         result['backup'] = str(backup)
     return result
@@ -812,42 +899,50 @@ def probe_tools(release, project_root, home):
 
 
 def verify(root, home=None, project_root=None, scope='global', workspace=None):
-    """Diagnostic lecture seule : manifeste, fichiers, release, sonde MCP et état daemon."""
+    """Diagnostic lecture seule : manifeste, fichiers, release, sonde MCP, agy et ancienne installation."""
     where = paths(home or Path.home(), scope, workspace)
     old = metadata(where['managed'])
-    observed = observe(where['home'], scope, where['workspace'], probe_daemon=True)
-    managed_here = bool(old and _same_scope(old, scope, where['workspace']) and old.get('status') == 'installed')
+    legacy = _legacy(where, old)
+    observed = observe(where['home'], probe_daemon=True)
+    native = _native(old)
+    managed_here = bool(native and native.get('status') == 'installed')
+    surface = surface_status(where['home'])
     findings = []
-    if not observed['entry_present']:
-        findings.append('entry_absent')
     if not observed['plugin_present']:
         findings.append('plugin_absent')
-    if observed['entry_count'] > 1:
-        findings.append('duplicate_entries')
     if managed_here:
-        if observed['entry_present'] and observed['entry'] != old.get('entry'):
-            findings.append('entry_modified')
-        if observed['plugin_present'] and observed['files'] != old.get('files'):
+        if observed['plugin_present'] and observed['files'] != native.get('files'):
             findings.append('files_modified')
-    elif observed['entry_present'] or observed['plugin_present']:
+    elif observed['plugin_present']:
         findings.append('unmanaged')
+    if old and old.get('format') == 1 and old.get('status') == 'installed':
+        findings.append('legacy_install')
+    if legacy and legacy['entry_count']:
+        findings.append('legacy_entry')
+    if legacy and legacy['copy_files']:
+        findings.append('legacy_copy')
+    agy_plugin = probe_agy_plugin(where['home'], surface['agy_program']) if observed['plugin_present'] else 'unknown'
+    if agy_plugin == 'unlisted':
+        findings.append('agy_unlisted')
+    elif agy_plugin == 'disabled':
+        findings.append('agy_disabled')
 
     result = {
-        'status': 'verified', 'scope': scope,
+        'status': 'verified', 'scope': 'global',
         'workspace': str(where['workspace']) if where['workspace'] is not None else None,
-        'config_path': str(where['config']),
         'plugin_dir': str(where['plugin_dir']),
         'managed': managed_here,
-        'entry_present': observed['entry_present'],
         'plugin_present': observed['plugin_present'],
+        'legacy': _legacy_public(legacy),
         'daemon_alive': observed['daemon_alive'],
         'client_loaded': observed['client_loaded'],
-        'surface': surface_status(where['home']),
+        'agy_plugin': agy_plugin,
+        'surface': surface,
         'findings': findings,
         'inference_executed': False,
     }
     if managed_here:
-        release = Path(old['release'])
+        release = Path(native['release'])
         try:
             release_check(release)
         except (OSError, ValueError, KeyError):
@@ -855,7 +950,7 @@ def verify(root, home=None, project_root=None, scope='global', workspace=None):
         else:
             if 'files_modified' not in findings and 'plugin_absent' not in findings:
                 try:
-                    tools = probe_tools(release, old['project_root'], where['home'])
+                    tools = probe_tools(release, native['project_root'], where['home'])
                     missing = sorted(set(REQUIRED_TOOLS) - set(tools))
                     result['tools'] = tools
                     if missing:
@@ -863,15 +958,15 @@ def verify(root, home=None, project_root=None, scope='global', workspace=None):
                         result['missing_tools'] = missing
                 except (OSError, ValueError, KeyError, StopIteration, subprocess.SubprocessError):
                     findings.append('tools_unverified')
-        result['release_identity'] = old['release_identity']
-        result['project_root'] = old['project_root']
-        result['freshness'] = claude_code_integration.freshness(old['project_root'])
-        if 'gh' in old:
+        result['release_identity'] = native['release_identity']
+        result['project_root'] = native['project_root']
+        result['freshness'] = claude_code_integration.freshness(native['project_root'])
+        if 'gh' in native:
             try:
-                status = gh_status(old, where['home'], probe=True)
+                status = gh_status(native, where['home'], probe=True)
             except (OSError, ValueError, KeyError, StopIteration, subprocess.SubprocessError):
-                status = {'gh_access': gh_integration.selected(old)['access'],
-                          'token_id': old.get('gh_token_id'), 'actor': GH_ACTOR, 'unverified': True}
+                status = {'gh_access': gh_integration.selected(native)['access'],
+                          'token_id': native.get('gh_token_id'), 'actor': GH_ACTOR, 'unverified': True}
                 findings.append('gh_unverified')
             else:
                 probe = status.get('probe') or {}
@@ -879,58 +974,60 @@ def verify(root, home=None, project_root=None, scope='global', workspace=None):
                     findings.append('gh_update_required')
                 if probe.get('residual_token_file') or status.get('residual_token_file'):
                     findings.append('gh_residual_token')
-                if old['gh']['access'] == 'write' and probe.get('token_id') != old.get('gh_token_id'):
+                if native['gh']['access'] == 'write' and probe.get('token_id') != native.get('gh_token_id'):
                     findings.append('gh_token_mismatch')
             result['gh'] = status
 
     result['ok'] = managed_here and not findings
     if not result['ok']:
-        adopt = (not managed_here and (observed['entry_present'] or observed['plugin_present'])) or any(
-            f in findings for f in ('entry_modified', 'files_modified'))
         result['repair_plan'] = None
-        if adopt:
+        if 'unmanaged' in findings or 'files_modified' in findings:
             result['requires_consent'] = 'adopt_existing'
             return result
-        target_project = project_root or ((old or {}).get('project_root') if managed_here else None) or where['workspace']
+        target_project = project_root or (old or {}).get('project_root') or where['workspace']
         if target_project is not None:
             try:
                 result['repair_plan'] = plan(
-                    root, where['home'], target_project, scope, where['workspace'], 'install', False,
-                    dsh_program=old.get('dsh_program') if managed_here else None,
-                    autoclaw_program=old.get('autoclaw_program') if managed_here else None,
+                    root, where['home'], target_project, 'global', where['workspace'], 'install', False,
+                    dsh_program=(old or {}).get('dsh_program'),
+                    autoclaw_program=(old or {}).get('autoclaw_program'),
                 )
             except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
                 result['repair_refused'] = str(exc) if isinstance(exc, ValueError) else REFUSED
+                if isinstance(exc, ValueError) and 'adopt-existing' in str(exc):
+                    result['requires_consent'] = 'adopt_existing'
     return result
 
 
 def inspect(root, home=None, scope='global', workspace=None):
     where = paths(home or Path.home(), scope, workspace)
     old = metadata(where['managed'])
-    observed = observe(where['home'], scope, where['workspace'], probe_daemon=True)
-    same = _same_scope(old, scope, where['workspace'])
+    legacy = _legacy(where, old)
+    observed = observe(where['home'], probe_daemon=True)
+    native = _native(old)
     result = {
-        'status': 'inspected', 'home': str(where['home']), 'scope': scope,
+        'status': 'inspected', 'home': str(where['home']), 'scope': 'global',
         'workspace': str(where['workspace']) if where['workspace'] is not None else None,
-        'config_path': str(where['config']),
         'plugin_dir': str(where['plugin_dir']),
         'managed_manifest': old is not None,
+        'manifest_format': (old or {}).get('format'),
         'manifest_status': (old or {}).get('status'),
-        'project_root': (old or {}).get('project_root') if same else None,
-        'release_identity': (old or {}).get('release_identity') if same else None,
-        'updated_at': (old or {}).get('updated_at') if same else None,
-        'entry_present': observed['entry_present'],
+        'project_root': (old or {}).get('project_root'),
+        'release_identity': (old or {}).get('release_identity'),
+        'updated_at': (old or {}).get('updated_at'),
         'plugin_present': observed['plugin_present'],
-        'managed': bool(old and same and old.get('status') == 'installed'
-                        and observed['entry'] == old.get('entry')
-                        and observed['files'] == old.get('files')),
+        'legacy': _legacy_public(legacy),
+        'migration_required': bool(legacy and (legacy['entry_count'] or legacy['copy_files']))
+                              or bool(old and old.get('format') == 1 and old.get('status') == 'installed'),
+        'managed': bool(native and native.get('status') == 'installed'
+                        and observed['files'] == native.get('files')),
         'daemon_alive': observed['daemon_alive'],
         'client_loaded': observed['client_loaded'],
         'surface': surface_status(where['home']),
     }
-    if old and same and 'gh' in old:
+    if old and 'gh' in old:
         result['gh'] = gh_status(old, where['home'])
-    if old and same:
+    if old:
         if old.get('dsh_program'):
             result['dsh_program'] = old['dsh_program']
         if old.get('autoclaw_program'):
@@ -945,13 +1042,14 @@ def main(root, argv=None):
                  'antigravity-integration-verify'):
         command = sub.add_parser(name)
         command.add_argument('--home', default=str(Path.home()))
-        command.add_argument('--scope', choices=SCOPES, default='global')
-        command.add_argument('--workspace', help='Projet Antigravity (requis si --scope project)')
+        # 'project' reste accepté par argparse pour renvoyer un refus explicite (#542).
+        command.add_argument('--scope', choices=('global', 'project'), default='global')
+        command.add_argument('--workspace', help='Projet par défaut si --project-root est omis')
         command.add_argument('--project-root', help='Clone lu par les outils MCP ; défaut : --workspace')
         if name.endswith('-plan'):
             command.add_argument('--action', choices=('install', 'remove'), default='install')
             command.add_argument('--adopt-existing', action='store_true',
-                                 help='Consentement explicite : remplacer une entrée ou des fichiers non gérés')
+                                 help='Consentement explicite : remplacer un plugin non géré ou retirer une ancienne installation modifiée')
             command.add_argument('--gh-access', choices=gh_integration.ACCESS, default=None,
                                  help='Entrée reprise-gh : off (défaut), read, write ; omis = choix conservé')
             command.add_argument('--dsh-program', default=None,

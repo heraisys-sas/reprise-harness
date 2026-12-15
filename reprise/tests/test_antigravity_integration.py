@@ -115,8 +115,9 @@ class AntigravityIntegrationTests(unittest.TestCase):
         observed = integration.inspect(self.root, self.home)
         self.assertEqual(observed['status'], 'inspected')
         self.assertFalse(observed['managed_manifest'])
-        self.assertFalse(observed['entry_present'])
         self.assertFalse(observed['plugin_present'])
+        self.assertIsNone(observed['legacy'])
+        self.assertFalse(observed['migration_required'])
         self.assertEqual(observed['client_loaded'], 'unknown')
         self.assertFalse((self.home / '.gemini').exists())
         self.assertFalse(self.where['managed'].exists())
@@ -124,7 +125,8 @@ class AntigravityIntegrationTests(unittest.TestCase):
     def test_global_plan_apply_verify_and_idempotence(self):
         preview = self._plan()
         self.assertTrue(preview['changed'])
-        self.assertEqual(preview['operations'], ['write_plugin', 'write_entry'])
+        self.assertEqual(preview['operations'], ['write_plugin'])
+        self.assertIsNone(preview['legacy'])
         result = integration.apply(self.root, preview)
         self.assertEqual(result['status'], 'completed')
         self.assertTrue(result['changed'])
@@ -150,45 +152,121 @@ class AntigravityIntegrationTests(unittest.TestCase):
         self.assertIn('integration-releases', entry['command'])
         self.assertNotIn(str(SOURCE), entry['command'])
         self.assertNotIn(str(SOURCE), ' '.join(entry['args']))
-        plugins_doc = json.loads(self.where['config'].read_text())
-        self.assertEqual(plugins_doc['entries'], [integration._entry_spec(self.where['plugin_root'])])
+        # #542 : découverte native par agy, sans entrée plugins.json.
+        self.assertEqual(plugin_dir, self.home / '.gemini/config/plugins/reprise-harness')
+        self.assertFalse((self.home / '.gemini/config/plugins.json').exists())
+        self.assertEqual(integration.metadata(self.where['managed'])['format'], 2)
+        self.assertEqual(list(self.where['managed'].glob('.staging-*')), [])
 
-    def test_project_scope_install_and_remove(self):
-        res = self._install(scope='project', workspace=self.workspace, project_root=None)
-        self.assertTrue(res['changed'])
-        cfg = self.workspace / '.agents/plugins.json'
-        self.assertTrue(cfg.is_file())
-        verified = integration.verify(self.root, self.home, scope='project', workspace=self.workspace)
-        self.assertTrue(verified['ok'], verified)
-        self.assertEqual(verified['project_root'], str(self.workspace))
-
-        rem_plan = self._plan(scope='project', workspace=self.workspace, project_root=None, action='remove')
-        self.assertEqual(rem_plan['operations'], ['remove_entry', 'remove_plugin'])
-        rem_res = integration.apply(self.root, rem_plan)
-        self.assertTrue(rem_res['changed'])
-        self.assertFalse(self.where['plugin_dir'].exists())
-        self.assertEqual(json.loads(cfg.read_text()), {})
-
-    def test_preserves_existing_plugins_json_entries_and_inherits(self):
-        cfg = self.where['config']
+    def _legacy_install(self, scope='project'):
+        """Ancienne installation #341 (manifeste format 1) : copie gérée + entrée plugins.json."""
+        copy = self.where['legacy_plugin_dir']
+        copy.mkdir(parents=True, mode=0o700)
+        (copy / 'plugin.json').write_text('{"name": "reprise-harness"}\n')
+        entry = {'path': str(copy.parent), 'include_only': ['reprise-harness']}
+        cfg = (self.workspace / '.agents/plugins.json' if scope == 'project'
+               else self.home / '.gemini/config/plugins.json')
         cfg.parent.mkdir(parents=True, exist_ok=True)
-        existing = {
-            'inherits': [{'path': '~/shared/plugins.json'}],
-            'entries': [{'path': '~/custom-plugins', 'exclude': ['beta-.*']}],
-        }
-        cfg.write_text(json.dumps(existing))
-        self._install()
-        after = json.loads(cfg.read_text())
-        self.assertEqual(after['inherits'], existing['inherits'])
-        self.assertEqual(after['entries'][0], existing['entries'][0])
-        self.assertEqual(after['entries'][1], integration._entry_spec(self.where['plugin_root']))
+        foreign = {'inherits': [{'path': '~/shared/plugins.json'}],
+                   'entries': [{'path': '~/custom-plugins', 'exclude': ['beta-.*']}]}
+        cfg.write_text(json.dumps(dict(foreign, entries=foreign['entries'] + [entry])))
+        manifest = {'format': 1, 'status': 'installed', 'origin': 'reprise-managed', 'scope': scope,
+                    'workspace': str(self.workspace) if scope == 'project' else None,
+                    'project_root': str(self.project), 'config_path': str(cfg), 'plugin_dir': str(copy),
+                    'entry': entry, 'files': integration._plugin_files_state(copy),
+                    'release': str(self.base / 'old-release'), 'release_identity': 'old'}
+        (self.where['managed'] / 'managed.json').write_text(json.dumps(manifest))
+        return cfg, foreign
 
-        rem = integration.apply(self.root, self._plan(action='remove'))
-        self.assertTrue(rem['changed'])
-        after_remove = json.loads(cfg.read_text())
-        self.assertEqual(after_remove, existing)
-        self.assertIn('backup', rem)
-        self.assertTrue((Path(rem['backup']) / 'plugins.json').is_file())
+    def test_project_scope_is_refused_with_migration_hint(self):
+        with self.assertRaisesRegex(ValueError, '#542'):
+            self._plan(scope='project', workspace=self.workspace)
+
+    def test_migrates_legacy_project_install_and_preserves_foreign_entries(self):
+        cfg, foreign = self._legacy_install('project')
+        inspected = integration.inspect(self.root, self.home)
+        self.assertTrue(inspected['migration_required'])
+        self.assertTrue(inspected['legacy']['entry_present'])
+        verified = integration.verify(self.root, self.home)
+        self.assertFalse(verified['ok'])
+        for finding in ('plugin_absent', 'legacy_install', 'legacy_entry', 'legacy_copy'):
+            self.assertIn(finding, verified['findings'])
+        repair = verified['repair_plan']
+        self.assertEqual(repair['operations'], ['write_plugin', 'remove_legacy_entry', 'remove_legacy_copy'])
+        self.assertEqual(repair['project_root'], str(self.project))
+
+        result = integration.apply(self.root, repair)
+        self.assertTrue(result['ok'])
+        self.assertEqual(json.loads(cfg.read_text()), foreign)
+        self.assertFalse(self.where['legacy_plugin_dir'].exists())
+        self.assertTrue((self.where['plugin_dir'] / 'mcp_config.json').is_file())
+        self.assertFalse((self.home / '.gemini/config/plugins.json').exists())
+        self.assertTrue((Path(result['backup']) / 'plugins.json').is_file())
+        self.assertTrue((Path(result['backup']) / 'legacy/reprise-harness/plugin.json').is_file())
+        manifest = integration.metadata(self.where['managed'])
+        self.assertEqual(manifest['format'], 2)
+        self.assertNotIn('legacy_pending', manifest)
+        self.assertTrue(integration.verify(self.root, self.home)['ok'])
+        self.assertFalse(self._plan()['changed'])
+
+    def test_migrates_legacy_global_entry(self):
+        cfg, foreign = self._legacy_install('global')
+        integration.apply(self.root, self._plan())
+        self.assertEqual(json.loads(cfg.read_text()), foreign)
+        self.assertTrue(integration.verify(self.root, self.home)['ok'])
+
+    def test_modified_legacy_entry_requires_consent(self):
+        cfg, _ = self._legacy_install('project')
+        doc = json.loads(cfg.read_text())
+        doc['entries'][-1]['include_only'] = ['reprise-harness', 'other']
+        cfg.write_text(json.dumps(doc))
+        with self.assertRaisesRegex(ValueError, '--adopt-existing'):
+            self._plan()
+        self.assertEqual(integration.verify(self.root, self.home).get('requires_consent'), 'adopt_existing')
+        integration.apply(self.root, self._plan(adopt_existing=True))
+        self.assertEqual(len(json.loads(cfg.read_text())['entries']), 1)
+
+    def test_failed_migration_restores_legacy_state(self):
+        cfg, _ = self._legacy_install('project')
+        before_cfg = cfg.read_bytes()
+        before_manifest = (self.where['managed'] / 'managed.json').read_bytes()
+        preview = self._plan()
+        with patch.object(integration, '_remove_legacy_entry', side_effect=OSError('disque')):
+            with self.assertRaises(OSError):
+                integration.apply(self.root, preview)
+        self.assertEqual(cfg.read_bytes(), before_cfg)
+        self.assertEqual((self.where['managed'] / 'managed.json').read_bytes(), before_manifest)
+        self.assertFalse(self.where['plugin_dir'].exists())
+        self.assertTrue((self.where['legacy_plugin_dir'] / 'plugin.json').is_file())
+
+    def test_remove_also_clears_legacy_install(self):
+        cfg, foreign = self._legacy_install('project')
+        removal = self._plan(action='remove', project_root=None)
+        self.assertEqual(removal['operations'], ['remove_legacy_entry', 'remove_legacy_copy'])
+        integration.apply(self.root, removal)
+        self.assertEqual(json.loads(cfg.read_text()), foreign)
+        self.assertEqual(integration.metadata(self.where['managed'])['status'], 'removed')
+
+    def test_agy_plugin_probe_reads_plugin_list_with_target_home(self):
+        agy = self.base / 'agy'
+        agy.write_text('#!/bin/sh\n[ "$HOME" = "%s" ] || exit 3\n'
+                       'echo "chrome-devtools-plugin (enabled)"\necho "reprise-harness (enabled) · 2 MCP servers"\n'
+                       % self.home)
+        agy.chmod(0o755)
+        self.assertEqual(integration.probe_agy_plugin(self.home, str(agy)), 'listed')
+        agy.write_text('#!/bin/sh\necho "reprise-harness (disabled)"\n')
+        self.assertEqual(integration.probe_agy_plugin(self.home, str(agy)), 'disabled')
+        agy.write_text('#!/bin/sh\necho "gemini-api (enabled)"\n')
+        self.assertEqual(integration.probe_agy_plugin(self.home, str(agy)), 'unlisted')
+        agy.write_text('#!/bin/sh\nexit 2\n')
+        self.assertEqual(integration.probe_agy_plugin(self.home, str(agy)), 'unknown')
+        self.assertEqual(integration.probe_agy_plugin(self.home, None), 'unknown')
+
+        self._install()
+        with patch.object(integration, 'probe_agy_plugin', return_value='unlisted'):
+            verified = integration.verify(self.root, self.home)
+        self.assertFalse(verified['ok'])
+        self.assertIn('agy_unlisted', verified['findings'])
 
     def test_refuses_unmanaged_or_modified_without_adopt_existing(self):
         self.where['plugin_dir'].mkdir(parents=True)
@@ -214,26 +292,27 @@ class AntigravityIntegrationTests(unittest.TestCase):
             self._plan(action='remove')
 
     def test_refuses_symlinks_and_tampered_plan(self):
-        cfg = self.where['config']
-        cfg.parent.mkdir(parents=True, exist_ok=True)
-        outside = self.base / 'outside.json'
-        outside.write_text('{}')
-        cfg.symlink_to(outside)
+        plugins = self.home / '.gemini/config/plugins'
+        plugins.parent.mkdir(parents=True)
+        outside = self.base / 'outside'
+        outside.mkdir()
+        plugins.symlink_to(outside)
         with self.assertRaisesRegex(ValueError, 'symbolique'):
             self._plan()
-        cfg.unlink()
+        plugins.unlink()
 
         preview = self._plan()
-        tampered = dict(preview, scope='project')
+        tampered = dict(preview, project_root=str(self.workspace))
         with self.assertRaisesRegex(ValueError, 'modifié'):
             integration.apply(self.root, tampered)
 
-    def test_verify_provides_repair_plan_when_entry_or_release_lost(self):
+    def test_verify_provides_repair_plan_when_plugin_lost(self):
         self._install()
-        self.where['config'].unlink()
+        import shutil
+        shutil.rmtree(self.where['plugin_dir'])
         drifted = integration.verify(self.root, self.home)
         self.assertFalse(drifted['ok'])
-        self.assertIn('entry_absent', drifted['findings'])
+        self.assertIn('plugin_absent', drifted['findings'])
         self.assertIsNotNone(drifted['repair_plan'])
         integration.apply(self.root, drifted['repair_plan'])
         self.assertTrue(integration.verify(self.root, self.home)['ok'])
