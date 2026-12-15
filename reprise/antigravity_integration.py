@@ -605,6 +605,12 @@ def surface_status(home, app_path=None, agy_path=None, env=None):
                 agy_target = Path(found)
     environ = os.environ if env is None else env
     key_present = bool(str(environ.get('GEMINI_API_KEY', '')).strip())
+    if env is None and not key_present:
+        import agy_session  # #552 : clé enregistrée dans Reprise
+        try:
+            key_present = bool(agy_session.read_key(home=home_path))
+        except ValueError:
+            key_present = False
     return {
         'app_present': app_ok,
         'app_path': str(app_target),

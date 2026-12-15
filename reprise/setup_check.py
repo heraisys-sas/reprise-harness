@@ -362,7 +362,7 @@ def _route_antigravity_cli(ctx, clients):
     if not surface['ai_studio_key_configured']:
         return [item('antigravity-cli', 'route', 'todo',
                      'CLI agy présent (Gratuit · Non privé) mais clé Google AI Studio GEMINI_API_KEY absente.',
-                     'Définir GEMINI_API_KEY ou passer --antigravity-ai-studio-key-file <fichier 0600>.')]
+                     'Enregistrer la clé dans Reprise (carte Antigravity ou reprise agy-key-save, #552).')]
     return [item('antigravity-cli', 'route', 'ok',
                  'CLI agy + GEMINI_API_KEY présents (Gratuit · Non privé, home isolé).', None)]
 

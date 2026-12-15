@@ -110,6 +110,10 @@ if len(sys.argv) > 1 and sys.argv[1].startswith('rankings-'):
     import rankings_commands  # #436 : classements externes, sur state/expert.sqlite
     sys.exit(rankings_commands.main(Path(__file__).resolve().parent, sys.argv[1:]))
 
+if len(sys.argv) > 1 and sys.argv[1] in ('agy', 'agy-key-save', 'agy-key-status', 'agy-launcher', 'agy-settings'):
+    import agy_session  # #552 : agy sur clé Google AI Studio, réglages de session par projet
+    sys.exit(agy_session.main(Path(__file__).resolve().parent, sys.argv[1:]))
+
 if len(sys.argv) > 1 and sys.argv[1] == 'aa-key-save':
     if len(sys.argv) != 2:
         sys.exit('Usage: reprise aa-key-save  (cle en JSON sur stdin)')

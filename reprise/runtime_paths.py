@@ -26,6 +26,17 @@ METAAI_TRIGGER_SOCKET_REL = RUN_DIR_REL + '/' + METAAI_TRIGGER_SOCKET_NAME
 CHATGPT_PIPE_SOCKET_REL = RUN_DIR_REL + '/' + CHATGPT_PIPE_SOCKET_NAME
 TERMINAL_RELAY_SOCKET_REL = RUN_DIR_REL + '/' + TERMINAL_RELAY_SOCKET_NAME
 # Journal de diagnostic du relais injecté dans ReClaude (autrefois dans ~/.claude-desktop).
+# Réglages de session par harnais (#552) : ~/.reprise/settings/<harnais>/ (0700, fichiers 0600),
+# hors dépôt, sans secret ; agy en premier, extensible aux autres harnais (décision opérateur 15/12, #552).
+SETTINGS_DIR_REL = '.reprise/settings'
+
+
+def harness_settings_dir(harness, home=None):
+    if not harness or not all(c.isalnum() or c in '-_' for c in harness):
+        raise ValueError('Nom de harnais invalide.')
+    return Path(home or Path.home()) / SETTINGS_DIR_REL / harness
+
+
 LOG_DIR_REL = 'Library/Logs/reprise'
 RELAY_DIAG_LOG_REL = LOG_DIR_REL + '/claude-relay-diag.log'
 
