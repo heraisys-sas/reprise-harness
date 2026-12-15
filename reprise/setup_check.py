@@ -484,17 +484,24 @@ def _client_antigravity(ctx, clients):
     installed = managed.get('status') == 'installed'
     if not app_ok and not agy_ok and not installed:
         rows.append(item('antigravity', 'client', 'absent', 'Antigravity.app et CLI agy absents.', None))
+    elif installed and managed.get('format') == 1:
+        # #542 : l'ancienne installation (entrée plugins.json hors workspace) est ignorée par agy.
+        # 'blocked' : affiché comme problème (Réseau des agents), pas « Configuré ».
+        rows.append(item('antigravity', 'client', 'blocked',
+                         'Ancienne installation Antigravity ignorée par agy (#542) : replanifier pour migrer '
+                         'le plugin vers ~/.gemini/config/plugins.',
+                         'reprise antigravity-integration-plan > plan.json && '
+                         'reprise antigravity-integration-apply < plan.json'))
     elif installed:
-        scope = managed.get('scope', 'global')
         suffix = ' ; CLI agy présent (Gratuit · Non privé).' if agy_ok else '.'
         rows.append(item('antigravity', 'client', 'ok',
-                         'Plugin Antigravity géré (%s) installé' % scope + suffix,
-                         'reprise antigravity-integration-verify --scope ' + scope))
+                         'Plugin Antigravity géré installé dans ~/.gemini/config/plugins' + suffix,
+                         'reprise antigravity-integration-verify'))
     else:
         surface = 'Antigravity.app + CLI agy' if (app_ok and agy_ok) else ('Antigravity.app' if app_ok else 'CLI agy')
         rows.append(item('antigravity', 'client', 'todo',
                          '%s détecté sans plugin Reprise géré.' % surface,
-                         'reprise antigravity-integration-plan --scope global --project-root <workspace> > plan.json && '
+                         'reprise antigravity-integration-plan --project-root <workspace> > plan.json && '
                          'reprise antigravity-integration-apply < plan.json'))
     return rows
 
