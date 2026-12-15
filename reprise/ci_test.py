@@ -201,13 +201,26 @@ def pinned_interpreter():
     return str(binary), {'REPRISE_TEST_RUNTIME_ARCHIVE': str(archive_path)}
 
 
-def run_shard(index, count, python, extra_env, home):
+SKIP_LINE = re.compile(r"\(([A-Za-z0-9_]+)\.[A-Za-z0-9_.]+\)(?: \([^)]*\))? \.\.\. skipped '(.*)'$")
+
+
+def stray_skips(output, selected):
+    """Sauts lus dans une sortie unittest -v, hors sélection macOS (#286, #547)."""
+    found = set()
+    for line in output.splitlines():
+        match = SKIP_LINE.search(line.strip())
+        if match and match.group(1) not in selected:
+            found.add(f'{match.group(1)}: {match.group(2)}')
+    return sorted(found)
+
+
+def run_shard(index, count, python, extra_env, home, verbose=False):
     modules = partition_modules(count)[index]
     if not modules:
         return index, 2, ''
     env = dict(os.environ, HOME=home, PYTHONDONTWRITEBYTECODE='1', **extra_env)
     env.pop('REPRISE_STATE', None)
-    command = [python, '-B', '-m', 'unittest', *modules, '-q',
+    command = [python, '-B', '-m', 'unittest', *modules, '-v' if verbose else '-q',
                '--durations', str(TOP_DURATIONS)]
     proc = subprocess.run(command, env=env, cwd=str(TESTS_DIR),
                           capture_output=True, text=True)
@@ -262,7 +275,7 @@ def _temp_home():
     return tempfile.TemporaryDirectory(prefix='reprise-test-home-', dir=parent)
 
 
-def run_parallel(count, python, extra_env):
+def run_parallel(count, python, extra_env, guard=False):
     """Même partition et mêmes tests que les shards CI, exécutés en parallèle.
 
     Sortie complète écrasée à chaque run dans .runtime-py/test-parallel.log ;
@@ -270,11 +283,12 @@ def run_parallel(count, python, extra_env):
     """
     log_path = INTERP_CACHE / 'test-parallel.log'
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    failures = []
+    failures, stray = [], []
+    selected = set(macos_modules(TESTS_DIR)) if guard else set()
     report_estimated()
     with _temp_home() as home:
         with concurrent.futures.ThreadPoolExecutor(max_workers=count) as pool:
-            futures = [pool.submit(run_shard, i, count, python, extra_env, home)
+            futures = [pool.submit(run_shard, i, count, python, extra_env, home, guard)
                        for i in range(count)]
             with open(log_path, 'w') as log:
                 for index, code, output in (f.result() for f in futures):
@@ -282,9 +296,13 @@ def run_parallel(count, python, extra_env):
                     print(f'Shard {index}/{count}: exit={code} — {tail}')
                     if code != 0:
                         failures.append(index)
+                    if guard:
+                        for line in stray_skips(output, selected):
+                            print(f'Test sauté hors de la sélection macOS : {line}')
+                            stray.append(line)
                     log.write(f'===== Shard {index}/{count} exit={code} =====\n{output}\n')
-    if failures:
-        print(f'Échec des shards {failures} — analyser le log avant toute relance : {log_path}')
+    if failures or stray:
+        print(f'Échec des shards {failures}, {len(stray)} saut(s) hors sélection macOS — analyser le log : {log_path}')
         return 1
     print(f'OK — {count} shards en parallèle (log : {log_path}).')
     return 0
@@ -319,6 +337,10 @@ def main():
         python, extra_env = pinned_interpreter()
         print(f'Interpréteur tests : {python}')
         return record_durations(args.record_durations, python, extra_env)
+    if args.guard_skips and args.parallel:
+        # #547 : job Linux parallèle ; mêmes shards, garde des sauts lue en sortie -v.
+        python, extra_env = pinned_interpreter()
+        return run_parallel(args.parallel, python, extra_env, guard=True)
     if args.guard_skips:
         with _temp_home() as home:
             os.environ.update(HOME=home, PYTHONDONTWRITEBYTECODE='1')

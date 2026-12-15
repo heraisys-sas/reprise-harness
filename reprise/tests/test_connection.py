@@ -29,21 +29,16 @@ class ConnectionTests(unittest.TestCase):
         self.assertFalse(result['model_called'])
         self.assertEqual(FakeClient.last.calls,['initialize','initialized'])
         self.assertTrue(FakeClient.last.closed)
-    def test_failed_probe_is_structured_and_does_not_change_configuration(self):
+    def test_stored_custom_socket_is_ignored_never_erased(self):
+        # #547 : codexd est l'enfant de Reprise ; un ancien chemin enregistré n'est plus suivi.
         self.db.execute('INSERT INTO engine_settings VALUES (?,?)',('codex',json.dumps({'socket':'/old.sock'})))
         self.db.commit()
-        with patch('codex_rpc.Client', side_effect=engines.Unavailable('engine_unavailable','Unavailable')):
-            result=connection.configure(self.db,'codex','/new.sock')
-        self.assertFalse(result['saved'])
+        info=connection.status(self.db,'/private/tmp')
+        self.assertEqual([c['path'] for c in info['candidates']],[str(engines.SOCKET)])
+        self.assertIsNone(info['configured_socket'])
+        self.assertEqual(engines.route(self.db,'missing-task'),('codex',{}))
         self.assertEqual(json.loads(self.db.execute('SELECT options FROM engine_settings').fetchone()[0])['socket'],'/old.sock')
-    def test_verified_endpoint_saved_then_auto_restored(self):
-        with patch('codex_rpc.Client', FakeClient):
-            self.assertTrue(connection.configure(self.db,'codex','/chosen.sock')['saved'])
-        self.assertEqual(connection.status(self.db,'/private/tmp')['configured_socket'],'/chosen.sock')
-        with patch('codex_rpc.Client') as client:
-            self.assertTrue(connection.configure(self.db,'codex')['saved'])
-            client.assert_not_called()
-        self.assertEqual(connection.status(self.db,'/private/tmp')['mode'],'auto')
+        self.assertFalse(hasattr(connection,'configure'))
     def test_missing_binary_or_bad_path_cannot_connect(self):
         self.assertFalse(connection.probe(None,'/chosen.sock')['connected'])
         self.assertFalse(connection.probe('codex','relative.sock')['connected'])
