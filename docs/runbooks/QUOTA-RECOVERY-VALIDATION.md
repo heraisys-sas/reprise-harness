@@ -64,7 +64,7 @@ indéterminée peut en revanche empêcher un envoi sûr.
 
 ## Garde-fous et conditions d'arrêt
 
-- Ne jamais redémarrer/arrêter `codexd`, fermer Desktop, effacer les
+- Ne jamais redémarrer/arrêter `codexd` (enfant de Reprise, #545) hors de Reprise, fermer Desktop, effacer les
   locks ou modifier le bundle signé pour « réparer » une expérience.
 - Ne jamais déduire le droit d'écriture d'un `thread/read` réussi,
   d'une connexion socket ou d'une UUID dans `state_5.sqlite`.

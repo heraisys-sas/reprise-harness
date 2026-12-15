@@ -388,7 +388,7 @@ class AutomaticSchedulerTests(unittest.TestCase):
         task = self.row
         class Owner:
             starts = 0
-            def __init__(self, *args):
+            def __init__(self, *args, **kwargs):
                 self.status = 'notLoaded'
                 self.notifications = deque([{'method':'turn/completed','params':{
                     'threadId':task['id'],'turn':{'id':'resumed-turn','status':'completed'}}}])

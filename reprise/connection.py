@@ -1,16 +1,12 @@
 """Read-only Codex discovery and explicit transport configuration."""
 from app_paths import VERSION
-import json
 from pathlib import Path
 import engines
 
 
 def status(db, state):
-    row = db.execute("SELECT options FROM engine_settings WHERE engine='codex'").fetchone()
-    configured = json.loads(row[0]).get('socket') if row else None
-    paths = [(str(engines.SOCKET), 'Socket du démon codexd')]
-    if configured and configured not in {p for p, _ in paths}:
-        paths.insert(0, (configured, 'Chemin enregistré'))
+    """Socket de codexd, imposé par Reprise (#545) ; aucun chemin personnalisé (#547)."""
+    paths = [(str(engines.SOCKET), 'Socket de codexd (enfant de Reprise)')]
     candidates = []
     for path, label in paths:
         try:
@@ -19,7 +15,7 @@ def status(db, state):
         except engines.Unavailable as error:
             detected, reason = False, error.reason
         candidates.append({'path': path, 'label': label, 'detected': detected, 'reason': reason})
-    return {'configured_socket': configured, 'mode': 'server' if configured else 'auto', 'candidates': candidates}
+    return {'configured_socket': None, 'mode': 'reprise', 'candidates': candidates}
 
 
 def probe(program, path, session=None):
@@ -65,15 +61,3 @@ def probe(program, path, session=None):
             except OSError:
                 pass
 
-
-def configure(db, program, path=None):
-    if path is None:
-        result = {'saved': True, 'reason': 'Détection automatique restaurée : socket Codex local ou CLI.'}
-    else:
-        result = probe(program, path)
-        if not result['connected']:
-            return result | {'saved': False}
-        result |= {'saved': True, 'reason': 'Socket enregistré pour les reprises Codex sans transport explicite. Propriété des sessions non vérifiée.'}
-    with db:
-        db.execute('INSERT OR REPLACE INTO engine_settings VALUES (?,?)', ('codex', json.dumps({'socket': path} if path else {})))
-    return result

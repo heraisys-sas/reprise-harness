@@ -41,8 +41,8 @@ LOG_SIGNATURES = {
 }
 
 # Résolution des éléments à examiner (#336, V1.1). Libellés sans nom de daemon :
-# la technique va sous « Détails ». codexd est externe : Reprise ne le démarre
-# jamais (docs/runbooks/FIRST-DEPLOYMENT.md, docs/contracts/ARCHITECTURE.md).
+# la technique va sous « Détails ». codexd est un enfant de Reprise.app (#545) :
+# Reprise le lance à son ouverture et le relance s'il s'arrête.
 DAEMON_RESOLUTION = {
     'quick-entry-server': {'label': 'Socket Quick Apply arrêté',
                            'detail': 'Le daemon claude-desktopd ne répond pas sur son socket.',
@@ -50,7 +50,7 @@ DAEMON_RESOLUTION = {
                                           'command': ['quick-apply-daemon-start'],
                                           'confirm': 'Démarrer le socket Quick Apply ?'}},
     'codex-server': {'label': 'Socket Codex arrêté',
-                     'detail': 'codexd est externe : ouvrez l’app Codex ou ChatGPT. Reprise ne le démarre jamais.',
+                     'detail': 'codexd est lancé par Reprise : Intégrations › Codex › « Démarrer codexd ».',
                      'resolution': {'verb': 'open', 'page': 'connections', 'tab': 'codex'}},
 }
 SIGNATURE_SOURCES = {'quick_entry_submitted': 'main.log', 'quick_entry_routing': 'main.log',
@@ -151,18 +151,8 @@ def socket_liveness(path):
 
 
 def health_socket(db=None, state=None):
-    """Suit le socket enregistré dans Connexions, sans repli silencieux."""
+    """Socket de codexd, enfant de Reprise (#545) ; un chemin enregistré autrefois est ignoré (#547)."""
     import engines
-    if db is not None:
-        import sqlite3
-        import connection
-        try:
-            from app_paths import state_directory
-            configured = connection.status(db, state or state_directory(Path(__file__).parent))['configured_socket']
-        except sqlite3.Error:
-            configured = None  # schéma de configuration absent : sondes par défaut
-        if configured:
-            return Path(configured)
     return engines.SOCKET
 
 
@@ -268,7 +258,7 @@ def check(bundle_root, log_dir=DEFAULT_LOG_DIR, db=None, state=None, versions=No
     codexd = {'socket': str(CODEXD_SOCKET), 'state': codexd_state()}
     if codexd['state'] == 'arrêté' and not any(i['id'] == 'daemon_stopped:codex-server' for i in issues):
         issues.append({'id': 'daemon_stopped:codexd', 'kind': 'daemon_stopped', 'label': 'codexd arrêté',
-                       'detail': 'codexd ne répond pas sur son socket. Reprise ne le démarre, ne l’arrête ni ne le redémarre jamais.',
+                       'detail': 'codexd ne répond pas sur son socket. Reprise le lance à son ouverture : Intégrations › Codex › « Démarrer codexd ».',
                        'resolution': {'verb': 'open', 'page': 'connections', 'tab': 'codex'}})
     return {
         'codexd': codexd,
@@ -602,14 +592,15 @@ def quick_entry_features():
 
 
 
-CODEX_APPS = (Path('/Applications/ChatGPT.app'), Path('/Applications/Codex.app'))
+CODEX_APPS = (Path('/Applications/ChatGPT.app'),)  # Codex intégré à ChatGPT.app (#547)
 
 
-CODEXD_SOCKET = Path.home() / '.codex/app-server-control/app-server-control.sock'
+import runtime_paths
+CODEXD_SOCKET = runtime_paths.CODEX_APP_SERVER_SOCKET  # enfant de Reprise.app (#545)
 
 
 def codexd_state(path=CODEXD_SOCKET):
-    """'running' ou 'arrêté' par connect() seul. Ne démarre, n'arrête ni ne redémarre jamais codexd (ARCHITECTURE.md, « Daemons d'autrui »)."""
+    """'running' ou 'arrêté' par connect() seul ; le démarrage appartient à Reprise.app (#545)."""
     import socket
     probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
@@ -664,7 +655,6 @@ def codex_anomalies(previous=None, features=None):
     checks = features['checks']
     current = {
         'chatgpt_app': checks['bundles']['apps']['ChatGPT.app']['meta'],
-        'codex_app': checks['bundles']['apps']['Codex.app']['meta'],
         'codex_cli': checks['codex_cli']['meta'],
         'control_socket': checks['control_socket']['meta'],
     }
@@ -676,7 +666,7 @@ def codex_anomalies(previous=None, features=None):
     anomalies = []
 
     for name, meta in current.items():
-        if name in ('chatgpt_app', 'codex_app') and meta is None:
+        if name == 'chatgpt_app' and meta is None:
             continue
         if name == 'control_socket':
             continue  # handled by presence logic below, not file metadata

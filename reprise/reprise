@@ -256,7 +256,7 @@ def share_files():
              'Presence.swift', 'native-install', 'restart-chain')
     build = ('package_helpers.py', 'native_contract.py', 'package_runtime.py', 'StateSetup.swift',
              'Integrations.swift', 'SchedulerService.swift', 'IronClawConnection.swift',
-             'EcosystemStatus.swift', 'Intents.swift', 'ProjectsUI.swift', 'ProjectsEditors.swift', 'PilotageChat.swift', 'ClonedApps.swift', 'app_intents_build.py', 'native_build_cache.py',
+             'EcosystemStatus.swift', 'AgentMap.swift', 'CodexDaemon.swift', 'Intents.swift', 'ProjectsUI.swift', 'ProjectsEditors.swift', 'PilotageChat.swift', 'ClonedApps.swift', 'app_intents_build.py', 'native_build_cache.py',
              'Composer/ComposerCore.swift', 'Composer/ComposerModel.swift', 'Composer/ComposerPanel.swift',
              'Composer/ComposerView.swift', 'Composer/DictationEngine.swift', 'Composer/RequestStructurer.swift',
              'release_build.py', 'relaunch',
@@ -397,10 +397,6 @@ def main():
     check = sub.add_parser('server-check')
     check.add_argument('--socket')
     check.add_argument('--session')
-    connection_config = sub.add_parser('connection-config')
-    transport = connection_config.add_mutually_exclusive_group(required=True)
-    transport.add_argument('--socket')
-    transport.add_argument('--auto', action='store_true')
     desktop_check = sub.add_parser('desktop-server-check')
     desktop_check.add_argument('--socket')
     desktop_check.add_argument('--session')
@@ -415,6 +411,7 @@ def main():
     claude_auto = sub.add_parser('claude-quota-config')
     claude_auto.add_argument('--transport', choices=('quick-apply', 'cdp'))
     claude_auto.add_argument('--enabled', choices=('true', 'false'), required=True)
+    sub.add_parser('links-status', help='Liaisons entre applications : graphe de dépendances, lecture seule (#538)')
     ag_quota = sub.add_parser('antigravity-quota-status')
     ag_quota.add_argument('--refresh', action='store_true',
                           help='Read local Antigravity.app GetUserStatus and agy/AI Studio surface; no inference')
@@ -468,7 +465,10 @@ def main():
     args = parser.parse_args()
     db = database()
     executable = codex_executable()
-    if args.action == 'antigravity-quota-status':
+    if args.action == 'links-status':
+        import links_status
+        print(json.dumps(links_status.status(ROOT, STATE), ensure_ascii=False))
+    elif args.action == 'antigravity-quota-status':
         import quota_knowledge
         print(json.dumps(quota_knowledge.antigravity_overview(db, refresh=args.refresh), ensure_ascii=False))
     elif args.action == 'quota-status':
@@ -534,9 +534,6 @@ def main():
     elif args.action == 'connection-status':
         from connection import status
         print(json.dumps(status(db, STATE), ensure_ascii=False))
-    elif args.action == 'connection-config':
-        from connection import configure
-        print(json.dumps(configure(db, executable, args.socket), ensure_ascii=False))
     elif args.action == 'desktop-server-check':
         from claude_desktop import probe
         from runtime_paths import QUICK_APPLY_SOCKET
@@ -589,7 +586,7 @@ def main():
         # --no-build, --server, --development) et refuse sans argument (exit 2),
         # ce qui rendait l'action et le bouton GUI « Redémarrage groupé » inertes.
         # En checkout non bundled, le mode correspondant à l'action est la chaîne
-        # de développement : rebuild + daemon Quick Entry + GUI, jamais codexd.
+        # de développement : rebuild + daemon Quick Apply + GUI (codexd suit la GUI, #545).
         try:
             result = subprocess.run(['/bin/sh', str(script), '--development'], capture_output=True, text=True, timeout=120)
         except subprocess.TimeoutExpired:

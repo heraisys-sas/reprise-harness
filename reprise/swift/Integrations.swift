@@ -1133,13 +1133,16 @@ struct Integrations: View {
                         .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                 }.padding(6)
             }
+            Color.clear.frame(height: 0).id("cfg-cloned-apps")
             ClonedAppsCard(app: app)  // #496 : ReChatGPT, ReClaude, ReMetaAI regroupées
+            Color.clear.frame(height: 0).id("cfg-connectors")
             VStack(alignment: .leading, spacing: 4) {
                 Text("Connecteurs").font(.title2.weight(.semibold))
                     .background(LaunchScrollAnchor(name: "connectors"))
                 Text("Même déroulé pour chacun : Vérifier, puis Installer ou mettre à jour… (plan exact, puis votre accord), ou Retirer….")
                     .font(.callout).foregroundStyle(.secondary)
             }.padding(.top, 8)
+            Color.clear.frame(height: 0).id("cfg-connector-harness")
             SettingsCard(title: "Connecteur Harness",
                          status: hasProfile ? "Profil : " + app.integrationProfile : "Aucun profil",
                          ok: hasProfile) {
@@ -1241,6 +1244,7 @@ struct Integrations: View {
                         detailLabel: "Bornes de preuve")
                 }
             }
+            Color.clear.frame(height: 0).id("cfg-connector-codex")
             SettingsCard(title: "Connecteur Codex", status: "Chargement client inconnu", ok: false) {
                 SettingsHint(text: "La configuration locale peut être vérifiée ; son chargement par Codex reste inconnu.",
                              detail: "La mise à jour conserve les projets et autorisations des entrées reconnues. Elle ne recharge ni ne redémarre Codex. En cas de réponse perdue, vérifiez l’état avant toute nouvelle opération.")
@@ -1286,6 +1290,7 @@ struct Integrations: View {
                                  detail: planDetail(app.codexIntegrationResult), detailLabel: "Réponse complète")
                 }
             }
+            Color.clear.frame(height: 0).id("cfg-connector-claude-desktop")
             SettingsCard(title: "Connecteur Claude Desktop",
                          status: app.claudeIntegrationResult["status"] as? String == "verified" ? "Release vérifiée" :
                              app.claudeIntegrationResult["status"] as? String == "completed" ?
@@ -1407,6 +1412,7 @@ struct Integrations: View {
                     }
                 }
             }.disabled(app.setupBusy)
+            Color.clear.frame(height: 0).id("cfg-connector-antigravity")
             AntigravityConnectorCard(app: app)
                 .background(LaunchScrollAnchor(name: "antigravity"))
                 .task(id: "\(app.stateReady)-\(app.setupBusy)") {
@@ -1426,6 +1432,7 @@ struct Integrations: View {
                     text: "Écrite hors dépôt, permissions 0600, sauvegarde avant écrasement.",
                     detail: "Emplacement : REPRISE_SUPPORT/credentials/artificial-analysis.key. La clé est vérifiée par empreinte SHA-256 et n’est jamais affichée ni journalisée.")
             }
+            Color.clear.frame(height: 0).id("cfg-scheduler")
             SchedulerService(app: app)
 
             if app.setupBusy { InlineStatus(busy: true, message: "Opération en cours…") }
