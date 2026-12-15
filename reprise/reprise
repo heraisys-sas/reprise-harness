@@ -252,7 +252,7 @@ def share_files():
              'Presence.swift', 'native-install', 'restart-chain')
     build = ('package_helpers.py', 'native_contract.py', 'package_runtime.py', 'StateSetup.swift',
              'Integrations.swift', 'SchedulerService.swift', 'IronClawConnection.swift',
-             'EcosystemStatus.swift', 'CodexDaemon.swift', 'Intents.swift', 'ProjectsUI.swift', 'ProjectsEditors.swift', 'PilotageChat.swift', 'ClonedApps.swift', 'app_intents_build.py', 'native_build_cache.py',
+             'EcosystemStatus.swift', 'AgentMap.swift', 'CodexDaemon.swift', 'Intents.swift', 'ProjectsUI.swift', 'ProjectsEditors.swift', 'PilotageChat.swift', 'ClonedApps.swift', 'app_intents_build.py', 'native_build_cache.py',
              'Composer/ComposerCore.swift', 'Composer/ComposerModel.swift', 'Composer/ComposerPanel.swift',
              'Composer/ComposerView.swift', 'Composer/DictationEngine.swift', 'Composer/RequestStructurer.swift',
              'release_build.py', 'relaunch',
@@ -411,6 +411,7 @@ def main():
     claude_auto = sub.add_parser('claude-quota-config')
     claude_auto.add_argument('--transport', choices=('quick-apply', 'cdp'))
     claude_auto.add_argument('--enabled', choices=('true', 'false'), required=True)
+    sub.add_parser('links-status', help='Liaisons entre applications : graphe de dépendances, lecture seule (#538)')
     ag_quota = sub.add_parser('antigravity-quota-status')
     ag_quota.add_argument('--refresh', action='store_true',
                           help='Read local Antigravity.app GetUserStatus and agy/AI Studio surface; no inference')
@@ -464,7 +465,10 @@ def main():
     args = parser.parse_args()
     db = database()
     executable = codex_executable()
-    if args.action == 'antigravity-quota-status':
+    if args.action == 'links-status':
+        import links_status
+        print(json.dumps(links_status.status(ROOT, STATE), ensure_ascii=False))
+    elif args.action == 'antigravity-quota-status':
         import quota_knowledge
         print(json.dumps(quota_knowledge.antigravity_overview(db, refresh=args.refresh), ensure_ascii=False))
     elif args.action == 'quota-status':
