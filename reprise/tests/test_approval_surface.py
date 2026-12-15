@@ -31,7 +31,7 @@ class ReviewFake:
     responses = ['Finding: unchecked input']
     last = None
 
-    def __init__(self, *args):
+    def __init__(self, *args, **kwargs):
         self.calls = []
         ReviewFake.last = self
         from collections import deque

@@ -488,7 +488,7 @@ struct Dashboard: View {
                         Button("Arrêter Quick Apply et le scheduler, puis quitter", role: .destructive) { app.shutdownStack() }
                         Button("Annuler", role: .cancel) {}
                     } message: {
-                        Text("Le daemon Quick Apply et le scheduler d'arrière-plan seront arrêtés, puis l'app se fermera. codexd n'est pas touché ; le service reste installé et pourra être relancé.")
+                        Text("Le daemon Quick Apply et le scheduler d'arrière-plan seront arrêtés, puis l'app se fermera avec codexd, son processus enfant. Le service reste installé et pourra être relancé.")
                     }
                 }
             }
@@ -1208,6 +1208,19 @@ struct Dashboard: View {
                 title: app.connection.isEmpty ? "Configuration indisponible" : "Configuration Codex chargée",
                 detail: app.connection.isEmpty ? "Lancez une actualisation pour lire l’état du service."
                     : customSocket ? "Socket personnalisé enregistré. Testez la connexion pour vérifier le service." : "Détection automatique du socket local ou de la CLI ; la configuration seule ne confirme pas la connexion.")
+            SettingsCard(title: "codexd, lancé par Reprise",
+                         status: app.codexdStartupEnabled ? "Activation au démarrage" : "Manuel",
+                         ok: true) {
+                HStack(spacing: 10) {
+                    Button("Démarrer codexd") { app.codexdAction("start") }
+                    Button("Arrêter codexd") { app.codexdAction("stop") }
+                    if !app.codexdStatus.isEmpty { InlineStatus(busy: false, message: "codexd : \(app.codexdStatus)") }
+                }
+                Toggle("Démarrer codexd à l’ouverture de Reprise", isOn: Binding(get: { app.codexdStartupEnabled }, set: { app.setCodexdStartup($0) }))
+                SettingsHint(text: "Reprise lance codexd comme processus enfant, le relance s’il s’arrête et l’arrête en se fermant.",
+                             detail: "Socket : ~/.reprise/run/codex-app-server.sock. Une délégation Codex qui le trouve arrêté ouvre Reprise. ChatGPT garde son propre moteur Codex.")
+            }
+            .background(LaunchScrollAnchor(name: "codexd"))
             SettingsCard(title: "Socket de codexd",
                          status: app.connectionVerified ? "Testé" : (customSocket ? "Personnalisé" : "Automatique"),
                          ok: app.connectionVerified || !customSocket) {
@@ -1464,7 +1477,7 @@ struct Dashboard: View {
                 if !app.relaunchNote.isEmpty { InlineStatus(busy: false, message: app.relaunchNote) }
                 if app.chainSupported && !app.chainNote.isEmpty { InlineStatus(busy: false, message: app.chainNote) }
                 SettingsHint(
-                    text: "L’interface redémarre ; les applications liées, codexd et le scheduler ne sont pas arrêtés.",
+                    text: "L’interface redémarre et relance codexd ; les applications liées et le scheduler ne sont pas arrêtés.",
                     detail: "La relance recrée le processus de l’app depuis son bundle — disponible dans toutes les distributions. La relance par script reste réservée aux lancements de développement (archive runtime).")
             }
             SettingsCard(title: "Éléments à examiner",

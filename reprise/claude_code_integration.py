@@ -191,7 +191,7 @@ def desired_entry(release, home, project_root, dsh_program=None, autoclaw_progra
     # Application Support. No --chatgpt-dispatch (default since #282). No
     # --tools: every tool, wait_result included, stays exposed.
     args = ['-E', '-s', '-B', str(helpers / 'expert_mcp.py'), '--project-root', str(project_root),
-            '--socket', str(home / '.codex/app-server-control/app-server-control.sock'),
+            '--socket', str(home / runtime_paths.CODEX_APP_SERVER_SOCKET_REL),
             '--desktop-socket', str(home / runtime_paths.QUICK_APPLY_SOCKET_REL)]
     metaai = home / 'Library/Application Support/Reprise/connections/metaai.json'
     # An explicit but missing --metaai-config stops expert_mcp at startup.

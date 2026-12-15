@@ -18,7 +18,7 @@ class Fake:
     phase = 'final_answer'
     mcp_status = 'disabled'
     responses = ['Finding: unchecked input']
-    def __init__(self, *args):
+    def __init__(self, *args, **kwargs):
         self.calls = []
         Fake.last = self
         self.notifications = deque()

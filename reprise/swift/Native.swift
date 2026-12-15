@@ -223,6 +223,8 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var desktopStartup = StartupPreferences.startupFlag("DesktopLinkedStartup")
     @Published var quickApplyStartupResult: [String: Any] = [:]
     @Published var quickApplyStartupEnabled = StartupPreferences.startupFlag(StartupPreferences.quickApplyStartupKey)
+    @Published var codexdStartupEnabled = StartupPreferences.startupFlag(StartupPreferences.codexdStartupKey)
+    @Published var codexdStatus = ""
     @Published var chainBusy = false
     @Published var chainNote = ""
     @Published var connectionTab = "codex"  // codex | quickapply | ironclaw
@@ -280,6 +282,9 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
             return running.contains(bundle) || cli ? (name, short, icon, count) : nil
         }
     }
+    func applicationWillTerminate(_ notification: Notification) {
+        CodexDaemon.shared.stop()   // #545 : Reprise est le père de codexd
+    }
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let identifier = Bundle.main.bundleIdentifier {
             for other in NSRunningApplication.runningApplications(withBundleIdentifier: identifier) where other.processIdentifier != ProcessInfo.processInfo.processIdentifier { other.terminate() }
@@ -301,7 +306,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
         item.button?.image = NSImage(systemSymbolName: "arrow.clockwise.circle", accessibilityDescription: "Reprise")
         item.button?.target = self; item.button?.action = #selector(show)
         // Chantier ① (issue #263) : le menu de l’icône de barre expose l’ouverture
-        // de l’interface et l’arrêt propre (le daemon codexd et le scheduler restent en place).
+        // de l’interface et l’arrêt propre (codexd, enfant de Reprise, s’arrête avec elle ; #545).
         let statusMenu = NSMenu()
         statusMenu.addItem(withTitle: "Ouvrir Reprise", action: #selector(show), keyEquivalent: "").target = self
         statusMenu.addItem(withTitle: "Parler à Reprise…", action: #selector(talkToReprise), keyEquivalent: "").target = self
@@ -336,8 +341,8 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     @objc func show() { window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true) }
     @objc func quit() { stopAndQuit() }
     @objc func talkToReprise() { MainActor.assumeIsolated { ComposerController.shared(for: self).toggle() } }
-    /// Chantier ① (issue #263) : arrêt propre depuis l’interface — le daemon
-    /// codexd et le scheduler restent en place, seule l’interface se ferme.
+    /// Chantier ① (issue #263) : arrêt propre depuis l’interface — le scheduler reste
+    /// en place ; codexd, enfant de Reprise (#545), est arrêté par applicationWillTerminate.
     /// NSApp.terminate seul : toute note affichée ici ne serait jamais rendue
     /// (la boucle d’événements se ferme aussitôt).
     func stopAndQuit() {
@@ -764,10 +769,23 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
         quickApplyStartupEnabled = enabled
         UserDefaults.standard.set(enabled, forKey: StartupPreferences.quickApplyStartupKey)
     }
+    func setCodexdStartup(_ enabled: Bool) {
+        codexdStartupEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: StartupPreferences.codexdStartupKey)
+    }
+    /// codexd (#545) : enfant de Reprise ; démarrage ou arrêt de cet enfant seulement.
+    func codexdAction(_ operation: String) {
+        DispatchQueue.global(qos: .utility).async {
+            if operation == "stop" { CodexDaemon.shared.stop() } else { CodexDaemon.shared.start() }
+            let status = CodexDaemon.shared.status
+            DispatchQueue.main.async { self.codexdStatus = status; self.refresh() }
+        }
+    }
     func startManagedServices() {
         let schedulerEnabled = schedulerServiceStartupEnabled
         let quickApplyEnabled = quickApplyStartupEnabled
         let appEnabled = desktopStartup
+        if codexdStartupEnabled { codexdAction("start") }
         DispatchQueue.global(qos: .utility).async {
             let scheduler = schedulerEnabled
                 ? (self.execute(["scheduler-service-startup"]) ?? ["status": "unavailable", "message": "État du planificateur indisponible."])
@@ -976,6 +994,7 @@ enum StartupPreferences {
     static let versionKey = "StartupActivationVersion"
     static let schedulerStartupKey = "SchedulerServiceStartup"
     static let quickApplyStartupKey = "QuickApplyDaemonStartup"
+    static let codexdStartupKey = "CodexdStartup"   // #545 : codexd enfant de Reprise
     static func migrate(_ defaults: UserDefaults) {
         let version = defaults.integer(forKey: versionKey)
         if version < 1 { defaults.set(true, forKey: "DesktopLinkedStartup") }
@@ -983,6 +1002,10 @@ enum StartupPreferences {
             defaults.set(true, forKey: schedulerStartupKey)
             defaults.set(true, forKey: quickApplyStartupKey)
             defaults.set(2, forKey: versionKey)
+        }
+        if defaults.integer(forKey: versionKey) < 3 {
+            defaults.set(true, forKey: codexdStartupKey)
+            defaults.set(3, forKey: versionKey)
         }
     }
     static func startupFlag(_ key: String, defaults: UserDefaults = .standard) -> Bool {
