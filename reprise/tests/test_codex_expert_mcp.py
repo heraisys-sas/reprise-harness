@@ -330,7 +330,7 @@ class BridgeTests(RequestCalls, unittest.TestCase):
         with patch('expert_mcp.review') as codex, patch('expert_mcp.claude_review') as claude:
             for name, extra in [('codex_followup', {}), ('reprise_followup', {'backend':'codex'}),
                                 ('reprise_followup', {'backend':'claude-code'})]:
-                for question in (' '*12000+'x', 'x'+' '*12000):
+                for question in (' '*24000+'x', 'x'+' '*24000):
                     with self.assertRaises(ValueError):
                         self.call(name, {'thread_id':ID, 'question':question, **extra})
             codex.assert_not_called()
@@ -509,9 +509,9 @@ class BridgeTests(RequestCalls, unittest.TestCase):
     def test_explicit_model_keeps_question_limits(self):
         with patch('expert_mcp.review') as review:
             for name, extra, length in [
-                    ('reprise_delegate', {'kind':'review'}, 12000),
-                    ('reprise_delegate', {'kind':'review'}, 12001),
-                    ('reprise_followup', {'thread_id':ID}, 12001)]:
+                    ('reprise_delegate', {'kind':'review'}, 24000),
+                    ('reprise_delegate', {'kind':'review'}, 24001),
+                    ('reprise_followup', {'thread_id':ID}, 24001)]:
                 with self.subTest(name=name, length=length), self.assertRaises(ValueError):
                     self.call(name, dict(extra, backend='codex', model='gpt-6.1-sol', question='x' * length))
             review.assert_not_called()
@@ -523,7 +523,7 @@ class BridgeTests(RequestCalls, unittest.TestCase):
         with patch('expert_mcp.review') as review:
             with self.assertRaisesRegex(ValueError, 'Invalid question or arguments'):
                 self.call('reprise_delegate', {'kind':'review', 'backend':'codex',
-                                               'model':'gpt-6.1-sol', 'question':'x' * 12001})
+                                               'model':'gpt-6.1-sol', 'question':'x' * 24001})
             review.assert_not_called()
         self.assertEqual(self.bridge.db.execute('SELECT count(*) FROM delegation_requests').fetchone()[0], 0)
 
@@ -696,6 +696,55 @@ class BridgeTests(RequestCalls, unittest.TestCase):
             self.call('reprise_delegate', {'kind':'review', 'question':'Review', 'model':'gpt-6-luna'})
             self.assertEqual(review.call_args.kwargs['model'], 'gpt-6-luna')
 
+    def test_explicit_model_succeeds_even_when_preferred_models_absent_issue_432(self):
+        self.write_catalog_file({'models': [{'model': 'gpt-custom-codex', 'displayName': 'Custom',
+                                             'supportedReasoningEfforts': ['low', 'medium', 'high']}],
+                                 'updated_at': '2026-12-09T20:45:43+00:00', 'version': 1})
+        self.bridge._codex_catalog_cache = None
+        self.bridge._codex_catalog_time = None
+        with patch('expert_mcp.review', return_value={'status': 'finished'}) as review, \
+                patch('expert_mcp.Client', side_effect=ValueError('codexd down')):
+            self.call('reprise_delegate', {'backend': 'codex', 'kind': 'review', 'level': 'deep',
+                                           'question': 'Review', 'model': 'gpt-custom-codex'})
+        self.assertEqual(review.call_args.kwargs['model'], 'gpt-custom-codex')
+        self.assertEqual(review.call_args.kwargs['effort'], 'high')
+
+    def test_deep_route_resolves_luna_catalog_when_astra_absent_issue_432(self):
+        self.write_catalog_file({'models': [{'model': 'gpt-6-luna', 'displayName': 'GPT-6-Luna',
+                                             'supportedReasoningEfforts': ['low', 'medium', 'high', 'xhigh', 'max']},
+                                            {'model': 'gpt-5.6-luna', 'displayName': 'GPT-5.6-Luna',
+                                             'supportedReasoningEfforts': ['low', 'medium', 'high']}],
+                                 'updated_at': '2026-12-09T20:45:43+00:00', 'version': 1})
+        self.bridge._codex_catalog_cache = None
+        self.bridge._codex_catalog_time = None
+        with patch('expert_mcp.review', return_value={'status': 'finished'}) as review, \
+                patch('expert_mcp.Client', side_effect=ValueError('codexd down')):
+            self.call('reprise_delegate', {'backend': 'codex', 'kind': 'review', 'level': 'deep',
+                                           'question': 'Review'})
+        self.assertEqual(review.call_args.kwargs['model'], 'gpt-6-luna')
+        self.assertEqual(review.call_args.kwargs['effort'], 'high')
+
+    def test_refusal_distinguishes_stale_catalog_from_unreachable_codexd_issue_432(self):
+        self.write_catalog_file({'models': [{'model': 'gpt-other', 'displayName': 'Other',
+                                             'supportedReasoningEfforts': ['medium']}],
+                                 'updated_at': '2026-12-09T20:45:43+00:00', 'version': 1})
+        self.bridge._codex_catalog_cache = None
+        self.bridge._codex_catalog_time = None
+        with patch('expert_mcp.Client', side_effect=ValueError('Serveur partagé inaccessible')):
+            with self.assertRaisesRegex(ValueError, 'stale last_known catalog.*2026-12-09T20:45:43\\+00:00.*codexd unreachable'):
+                self.call('reprise_delegate', {'backend': 'codex', 'kind': 'review', 'level': 'deep',
+                                               'question': 'Review'})
+            with self.assertRaisesRegex(ValueError, 'stale last_known catalog.*codexd unreachable'):
+                self.call('reprise_delegate', {'backend': 'codex', 'kind': 'review', 'level': 'deep',
+                                               'question': 'Review', 'model': 'ghost-model'})
+        self.catalog_path.unlink()
+        self.bridge._codex_catalog_cache = None
+        self.bridge._codex_catalog_time = None
+        with patch('expert_mcp.Client', side_effect=ValueError('Serveur partagé inaccessible')):
+            with self.assertRaisesRegex(ValueError, 'Codex model catalog unavailable \\(codexd unreachable\\)'):
+                self.call('reprise_delegate', {'backend': 'codex', 'kind': 'review', 'level': 'deep',
+                                               'question': 'Review'})
+
     def test_nonpersistent_thread_is_not_registered(self):
         with patch('expert_mcp.review', return_value={'status':'blocked_permission','thread_id':ID,'resumable':False}):
             self.call('codex_review', {'question':'review'})
@@ -852,6 +901,7 @@ class ClaudeDesktopBridgeTests(RequestCalls, unittest.TestCase):
         store.reset_mock()
         store.side_effect = sqlite3.OperationalError('state unreachable')
         with patch('expert_mcp.TaskStore', store), \
+                patch('delegation_resume.lazy_start', return_value={'status': 'unavailable'}), \
                 patch('claude_desktop.review') as review:
             result = self.call('reprise_delegate', {'question': 'Explique', 'kind': 'expertise',
                                                     'backend': 'claude-desktop'})
@@ -868,25 +918,39 @@ class ClaudeDesktopBridgeTests(RequestCalls, unittest.TestCase):
             self.assertEqual(refused['status'], 'return_channel_unavailable')
             self.assertEqual(refused['backend'], 'claude-desktop')
             self.assertFalse(refused['automatic_fallback'])
-            self.assertIs(refused['lazy_start_attempted'], False)
+            self.assertIs(refused['lazy_start_attempted'], True)   # sonde connect() par défaut (#252)
         self.assertEqual(self.bridge.db.execute(
             "SELECT json_extract(result,'$.status') FROM delegation_requests "
             "WHERE scope=? AND result LIKE '%return_channel_unavailable%' "
             "ORDER BY rowid DESC LIMIT 1",
             (self.bridge.requests.scope,)).fetchone()[0], 'return_channel_unavailable')
 
-    def test_lazy_start_disabled_by_default(self):
-        # Cle delegation_lazy_start absente : AUCUN depart paresseux, le refus
-        # reste inchange ; lazy_start_attempted est present et vaut False.
+    def test_lazy_start_probe_on_by_default(self):
+        # Cle delegation_lazy_start absente : sonde connect() du daemon (#252, decision
+        # operateur 13/12) ; le refus reste un refus, sans dispatch ni repli.
         self.bridge.desktop_tasks = None
+        probe = {'status': 'unavailable', 'socket': 'quick-entry.sock'}
         with patch('expert_mcp.TaskStore', side_effect=sqlite3.OperationalError('down')), \
                 patch('claude_desktop.review') as review, \
-                patch('delegation_resume.lazy_start') as lazy:
+                patch('delegation_resume.lazy_start', return_value=probe) as lazy:
             result = self.call('reprise_delegate', {'question': 'Explique', 'kind': 'expertise',
                                                     'backend': 'claude-desktop'})
         review.assert_not_called()
-        lazy.assert_not_called()
+        lazy.assert_called()
         self.assertEqual(result['status'], 'return_channel_unavailable')
+        self.assertFalse(result['automatic_fallback'])
+        self.assertIs(result['lazy_start_attempted'], True)
+        self.assertEqual(result['lazy_start'], probe)
+
+    def test_lazy_start_off_when_key_false(self):
+        self.bridge.desktop_tasks = None
+        with patch('delegation_resume.lazy_start_enabled', return_value=False), \
+                patch('expert_mcp.TaskStore', side_effect=sqlite3.OperationalError('down')), \
+                patch('claude_desktop.review'), \
+                patch('delegation_resume.lazy_start') as lazy:
+            result = self.call('reprise_delegate', {'question': 'Explique', 'kind': 'expertise',
+                                                    'backend': 'claude-desktop'})
+        lazy.assert_not_called()
         self.assertIs(result['lazy_start_attempted'], False)
         self.assertNotIn('lazy_start', result)
 

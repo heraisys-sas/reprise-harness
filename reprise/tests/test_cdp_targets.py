@@ -85,7 +85,7 @@ class ValidationTests(unittest.TestCase):
         self._invalid('selectors', {'composer': ''})
 
     def test_max_prompt_chars_bounds(self):
-        for value in (0, -1, 12001, '5000', 1.5, True):
+        for value in (0, -1, 24001, '5000', 1.5, True):
             self._invalid('max_prompt_chars', value)
         self.assertEqual(cdp_targets._validate(
             'x', dict(VALID, max_prompt_chars=1))['max_prompt_chars'], 1)

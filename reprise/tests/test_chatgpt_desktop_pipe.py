@@ -1778,7 +1778,10 @@ class TestExtractReplyPromptEchoOnly246(unittest.TestCase):
         self.assertTrue(receipt['attempted'])
         transport.insert_text.assert_called_once_with('synthetic request')
         self.assertEqual(receipt['dispatch_action'], 'enter')
-        harness.terminate.assert_not_called()
+        # Issue #373 : conversation neuve par défaut = une seule relance de
+        # l'instance détenue par le holder, avant la frontière irréversible.
+        harness.terminate.assert_called_once()
+        self.assertEqual(receipt['conversation_mode'], 'new')
         self.assertIsNone(harness.result.get('reason'))
 
     def test_post_boundary_fallback_failure_never_downgrades_to_refused(self):
@@ -1824,7 +1827,8 @@ class TestExtractReplyPromptEchoOnly246(unittest.TestCase):
         receipt = {'status': 'sent', 'click_observed': True, 'attempted': True}
         fake_sock = mock.MagicMock()
         with mock.patch.object(adapter, '_holder_connect', return_value=fake_sock) as connect, \
-             mock.patch.object(adapter, '_holder_exchange', return_value=receipt) as exchange, \
+             mock.patch.object(adapter, '_holder_exchange',
+                               side_effect=[{'status': 'ready', 'conversation_modes': ['new', 'continue']}, receipt]) as exchange, \
              mock.patch.object(adapter, 'launch_cdp_process') as launch, \
              mock.patch.object(adapter.subprocess, 'Popen') as popen, \
              mock.patch.object(adapter.time, 'sleep'):
@@ -1835,14 +1839,16 @@ class TestExtractReplyPromptEchoOnly246(unittest.TestCase):
         popen.assert_not_called()
         self.assertEqual(connect.call_args.kwargs.get('timeout'), 2.0)
         self.assertEqual(exchange.call_args.args[1],
-                         {'prompt': 'synthetic request', 'request_key': 'req-holder-2'})
+                         {'prompt': 'synthetic request', 'request_key': 'req-holder-2',
+                          'conversation': 'new'})
 
     def test_send_spawns_detached_holder_when_socket_is_absent(self):
         receipt = {'status': 'sent', 'click_observed': True, 'attempted': True}
         fake_sock = mock.MagicMock()
         with mock.patch.object(adapter, '_holder_connect',
-                               side_effect=[None, None, None, fake_sock]) as connect, \
-             mock.patch.object(adapter, '_holder_exchange', return_value=receipt), \
+                               side_effect=[None, None, None, fake_sock, fake_sock]) as connect, \
+             mock.patch.object(adapter, '_holder_exchange',
+                               side_effect=[{'status': 'ready', 'conversation_modes': ['new', 'continue']}, receipt]), \
              mock.patch.object(adapter.subprocess, 'Popen') as popen, \
              mock.patch.object(adapter.time, 'sleep') as sleep:
             result = adapter.send('synthetic request', self.binary, self.root,
@@ -1857,7 +1863,8 @@ class TestExtractReplyPromptEchoOnly246(unittest.TestCase):
         self.assertTrue(popen.call_args.kwargs.get('start_new_session'))
         # 1 initial probe + 1 connect per start attempt; the sleep loop skips
         # its final iteration, hence 2 sleeps for 3 post-spawn attempts.
-        self.assertEqual(connect.call_count, 4)
+        # 3 sondes + 1 connexion 'capabilities' + 1 connexion d'envoi (#373).
+        self.assertEqual(connect.call_count, 5)
         self.assertEqual(sleep.call_count, 2)
 
     def test_second_same_request_key_is_replayed_without_redispatch(self):
@@ -2010,6 +2017,30 @@ class TestHolderDiag248(unittest.TestCase):
         dispatch.assert_not_called()
         frame = json.loads(conn.sendall.call_args.args[0].decode('utf-8'))
         self.assertEqual(frame, diag)
+
+    def test_serve_connection_release_stops_only_the_owned_child(self):
+        """#543 : la régénération de ReChatGPT demande au holder de rendre la copie."""
+        conn = mock.MagicMock()
+        proc = mock.MagicMock()
+        proc.poll.side_effect = [None, 0, 0]
+        transport = mock.MagicMock()
+        runtime = {'transport': transport, 'proc': proc, 'last_request_key': 'k'}
+        with mock.patch.object(adapter, '_read_holder_frame', return_value={'cmd': 'release'}), \
+             mock.patch.object(adapter, 'terminate_chrome') as terminate, \
+             mock.patch.object(adapter, '_holder_dispatch') as dispatch:
+            adapter._serve_connection(conn, runtime, self.binary, self.root)
+        terminate.assert_called_once_with(proc, timeout=5)
+        dispatch.assert_not_called()
+        transport._reader.close.assert_called_once_with()
+        self.assertNotIn('last_request_key', runtime)
+        frame = json.loads(conn.sendall.call_args.args[0].decode('utf-8'))
+        self.assertEqual(frame, {'status': 'released'})
+
+    def test_holder_command_without_listener_returns_none(self):
+        with mock.patch.object(adapter, '_holder_connect', return_value=None):
+            self.assertIsNone(adapter.holder_command('release', profile_root=self.root))
+        with self.assertRaises(ValueError):
+            adapter.holder_command('send', profile_root=self.root)
 
     def test_census_refusal_does_not_evaluate(self):
         transport = mock.MagicMock()
@@ -2452,9 +2483,11 @@ class TestManagedHolderIdentity305(unittest.TestCase):
         with mock.patch.object(adapter.subprocess, 'Popen') as popen:
             adapter._start_holder_daemon(self.binary, self.root, 'dedicated')
         argv = popen.call_args.args[0]
-        self.assertEqual(argv[:3], [sys.executable, str(Path(adapter.__file__).resolve()), 'serve'])
-        self.assertTrue(Path(argv[1]).is_absolute())
-        self.assertEqual(argv[3:], ['--binary', str(self.binary), '--profile', 'dedicated',
+        # #459 : un holder lancé depuis Reprise.app ne doit jamais écrire de .pyc dans le bundle.
+        self.assertEqual(argv[:6], [sys.executable, '-E', '-s', '-B', str(Path(adapter.__file__).resolve()), 'serve'])
+        self.assertIn('-B', argv[1:4])
+        self.assertTrue(Path(argv[4]).is_absolute())
+        self.assertEqual(argv[6:], ['--binary', str(self.binary), '--profile', 'dedicated',
                                     '--profile-root', str(self.root)])
         self.assertTrue(popen.call_args.kwargs['start_new_session'])
 

@@ -294,7 +294,11 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(result['status'], 'finished', result)
 
     def test_process_group_killed_after_normal_exit(self):
+        # The orphan sleeps 60 s holding the inherited stdout: the turn must end with the
+        # main process, and the orphan must be killed, not merely outlived (#423).
+        started = time.monotonic()
         result, _, _ = self.run_worker({'orphan': True})
+        self.assertLess(time.monotonic() - started, 15)
         self.assertEqual(result['status'], 'finished', result)
         pid = int((self.bin / 'orphan.pid').read_text())
         for _ in range(50):
@@ -443,9 +447,12 @@ class PinnedGitTests(unittest.TestCase):
 
     def test_same_content_new_inode_is_refused(self):
         dot = self.tree / '.git'
+        old_ino = dot.lstat().st_ino
         content = dot.read_text()
-        dot.unlink()
-        dot.write_text(content)
+        replacement = self.tree / '.git.reprise-new-inode'
+        replacement.write_text(content)
+        self.assertNotEqual(replacement.lstat().st_ino, old_ino)
+        os.replace(replacement, dot)
         with self.assertRaises(take_mod.WorktreeTampered):
             save_mod.pin(str(self.tree))
 

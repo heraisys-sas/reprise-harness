@@ -469,6 +469,11 @@ class OverloadTest(unittest.TestCase):
         req = urllib.request.Request('http://127.0.0.1:%d/v1/chat/completions' % srv.server_address[1],
                                      data=body, headers={'Authorization': 'Bearer t'})
         urllib.request.urlopen(req, timeout=10).read()
+        # #509 : le client peut finir de lire avant le finally du handler (course vue sur linux-tests).
+        import time as _t
+        deadline = _t.monotonic() + 2
+        while srv.pending and _t.monotonic() < deadline:
+            _t.sleep(0.01)
         self.assertEqual(srv.pending, 0)
 
 
@@ -496,7 +501,8 @@ class KeepaliveStreamTest(unittest.TestCase):
                 return [line.decode().strip() for line in resp if line.strip()]
 
     def test_empty_deltas_while_building_then_content(self):
-        lines = self.serve(0.3)
+        # #509 : 0,3 s laissait un seul keepalive sur un runner macOS chargé ; 1 s garde la marge.
+        lines = self.serve(1.0)
         datas = [json.loads(l[5:]) for l in lines if l.startswith('data: {')]
         empties = [d for d in datas if d.get('choices') and d['choices'][0]['delta'] == {'content': ''}]
         self.assertGreaterEqual(len(empties), 2)
@@ -509,5 +515,191 @@ class KeepaliveStreamTest(unittest.TestCase):
         self.assertTrue(any('"error"' in l for l in lines))
         self.assertEqual(lines[-1], 'data: [DONE]')
 
+
+class InstantPrefilterAndRankerOptInTest(unittest.TestCase):
+    """#452 : mode secours instantané #406 et garde PCC sur fact_ranker='density_quartiles'."""
+
+    def test_instant_prefilter_without_llm_calls(self):
+        msgs = [
+            {'role': 'user', 'content': 'Audite le module alpha et les erreurs.'},
+            {'role': 'assistant', 'content': (
+                'Je consulte quelques commentaires mineurs.\n'
+                'NE JAMAIS fusionner sans revue prealable sur dev.\n'
+                'FAILED sur reprise/alpha_mod.py commit abc1234 : HTTP 503.'
+            )},
+            {'role': 'user', 'content': 'Que donne abc1234 sur reprise/alpha_mod.py ?'},
+        ]
+        with mock.patch.object(cc.facts_module, 'extract', side_effect=AssertionError('aucun appel LLM')):
+            out = cc.build_checkpoint(msgs, 81000, facts_mode='none', instant_prefilter=True)
+        parsed = hc.parse(out)
+        self.assertGreaterEqual(len(parsed['assistant_facts']), 1)
+        joined = '\n'.join(parsed['assistant_facts'])
+        self.assertIn('abc1234', joined)
+        self.assertIn('pré-filtre #406 (sans LLM)', out)
+
+    def test_pcc_forces_spread_while_local_allows_density_quartiles(self):
+        msgs = [
+            {'role': 'user', 'content': 'Fais le bilan.'},
+            {'role': 'assistant', 'content': 'Un fait quelconque.'},
+        ]
+        seen_rankers = []
+
+        def spy_select(facts, budget_chars=cc.facts_module.FACTS_BUDGET_CHARS,
+                       max_facts=None, *, ranker='spread', events=None):
+            if budget_chars is not None:
+                seen_rankers.append(ranker)
+            return list(facts)
+
+        with self.assertRaises(ValueError):
+            cc.build_checkpoint(msgs, 81000, fact_ranker='inconnu')
+        with self.assertRaises(ValueError):
+            cc.build_checkpoint(msgs, 81000, prefilter='invalide')
+
+        with mock.patch.object(cc.facts_module, 'select', side_effect=spy_select):
+            for mdl in ('system', 'pcc'):
+                report = {'facts': [{'seq': 2, 'kind': 'fait', 'text': 'Un fait quelconque.'}],
+                          'dropped': 0, 'calls': 1, 'model': mdl, 'failures': 0,
+                          'total_chunks': 1, 'processed_chunks': 1, 'skipped_chunks': 0,
+                          'unread_chunks': 0, 'prefiltered_chunks': 0, 'uncovered_seqs': [],
+                          'incomplete': False, 'skipped_details': [], 'status': 'ok', 'reason': None}
+                with mock.patch.object(cc.facts_module, 'extract', return_value=report):
+                    cc.build_checkpoint(msgs, 81000, facts_mode=mdl, fact_ranker='density_quartiles')
+            # facts_mode='auto' qui bascule sur 'pcc' via health() doit aussi forcer 'spread'.
+            with mock.patch.object(cc.facts_module.terminal_relay, 'health', return_value={'ok': True}), \
+                    mock.patch.object(cc.facts_module.terminal_relay, 'respond',
+                                      return_value=json.dumps({'facts': [{'kind': 'fait', 'statement': 'Un fait quelconque.', 'source': 'assistant'}]})):
+                with mock.patch.object(cc.facts_module, 'CACHE_DIR', None):
+                    cc.build_checkpoint(msgs, 81000, facts_mode='auto', fact_ranker='density_quartiles')
+        self.assertEqual(seen_rankers, ['density_quartiles', 'spread', 'spread'])
+
+    def test_instant_prefilter_with_fallback_facts_avoids_duplicates_and_keeps_tools(self):
+        long_rule = 'NE JAMAIS contourner le protocole de repli: ' + 'detail ' * 42
+        msgs = [
+            {'role': 'user', 'content': 'Controle le module.'},
+            {'role': 'assistant', 'content': None,
+             'tool_calls': [{'id': 'c1', 'type': 'function', 'function': {'name': 'pytest', 'arguments': '{}'}}]},
+            {'role': 'tool', 'tool_call_id': 'c1', 'content': 'FAILED tests/test_alpha.py — exit code 1'},
+            {'role': 'assistant', 'content': long_rule},
+        ]
+        # 1) Pas de doublon 240 vs 500 car. ; fait tool conservé ; aucun faux 'repli non retenu'.
+        out = cc.build_checkpoint(msgs, 81000, facts_mode='none', fallback_facts=True, instant_prefilter=True)
+        parsed = hc.parse(out)
+        rule_hits = [line for line in parsed['assistant_facts'] if 'NE JAMAIS contourner' in line]
+        self.assertEqual(len(rule_hits), 1)
+        self.assertTrue(any('FAILED tests/test_alpha.py' in line for line in parsed['assistant_facts']))
+        self.assertNotIn('repli non retenu', out)
+
+        # 2) Budget serré : tool_reserve empêche les phrases assistant d'évincer le fait tool.
+        dense_msgs = [
+            {'role': 'user', 'content': 'Vérifie.'},
+            {'role': 'assistant', 'content': None,
+             'tool_calls': [{'id': 'c2', 'type': 'function', 'function': {'name': 'pytest', 'arguments': '{}'}}]},
+            {'role': 'tool', 'tool_call_id': 'c2', 'content': 'FAILED tests/test_alpha.py — exit code 1'},
+            {'role': 'assistant', 'content': '\n'.join(
+                'NE JAMAIS negliger la consigne critique numero %02d sur reprise/mod.py.' % i
+                for i in range(1, 12)
+            )},
+        ]
+        tight = cc.build_checkpoint(dense_msgs, 2400, facts_mode='none', fallback_facts=True, instant_prefilter=True)
+        tight_facts = hc.parse(tight)['assistant_facts']
+        self.assertTrue(any('FAILED tests/test_alpha.py' in line for line in tight_facts))
+
+
 if __name__ == '__main__':
     unittest.main()
+
+
+class BuildOptionsTransmisTest(unittest.TestCase):
+    """Options #405–#407/#452 exposées par la CLI et transmises par le serveur (décision opérateur 13/12, #335)."""
+
+    def test_server_passes_build_options_to_build_checkpoint(self):
+        import threading as _th, urllib.request
+        options = {'prefilter': 'hybrid', 'local_narrow': False, 'fact_ranker': 'density_quartiles',
+                   'instant_prefilter': True, 'fallback_facts': True, 'model_profile': 'asi1'}
+        srv = cc.CheckpointServer(('127.0.0.1', 0), token='t', max_chars=48000, build_options=options)
+        _th.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        seen = {}
+
+        def fake(messages, max_chars, facts_mode='none', **kwargs):
+            seen.update(kwargs, max_chars=max_chars, facts_mode=facts_mode)
+            return 'CHECKPOINT'
+        body = json.dumps({'model': cc.MODEL_ID, 'messages': [{'role': 'user', 'content': 'x'}]}).encode()
+        req = urllib.request.Request('http://127.0.0.1:%d/v1/chat/completions' % srv.server_address[1],
+                                     data=body, headers={'Authorization': 'Bearer t'})
+        with mock.patch.object(cc, 'build_checkpoint', fake):
+            urllib.request.urlopen(req, timeout=10).read()
+        for key, value in options.items():
+            self.assertEqual(seen[key], value)
+        self.assertEqual(seen['turn_rank'], 'none')
+
+    def test_default_server_keeps_neutral_options(self):
+        srv = cc.CheckpointServer(('127.0.0.1', 0), token='t', max_chars=48000)
+        self.addCleanup(srv.server_close)
+        self.assertEqual(srv.build_options, {})
+
+    def test_cli_parses_options_and_reports_them(self):
+        captured = {}
+
+        class FakeServer:
+            server_address = ('127.0.0.1', 8778)
+
+            def __init__(self, address, **kwargs):
+                captured.update(kwargs)
+
+            def serve_forever(self):
+                raise KeyboardInterrupt
+
+            def server_close(self):
+                pass
+        import io, contextlib
+        out = io.StringIO()
+        with mock.patch.object(cc, 'CheckpointServer', FakeServer), contextlib.redirect_stdout(out):
+            code = cc.main(['--port', '0', '--token', 'x' * 32, '--prefilter', 'hybrid',
+                            '--fact-ranker', 'density_quartiles', '--instant-prefilter',
+                            '--fallback-facts', '--model-profile', 'asi1'])
+        self.assertEqual(code, 0)
+        self.assertEqual(captured['build_options'],
+                         {'prefilter': 'hybrid', 'local_narrow': False, 'fact_ranker': 'density_quartiles',
+                          'instant_prefilter': True, 'fallback_facts': True, 'model_profile': 'asi1'})
+        line = json.loads(out.getvalue().splitlines()[0])
+        self.assertEqual(line['prefilter'], 'hybrid')
+        self.assertEqual(line['model_profile'], 'asi1')
+
+    def test_cli_defaults_are_neutral(self):
+        captured = {}
+
+        class FakeServer:
+            server_address = ('127.0.0.1', 8778)
+
+            def __init__(self, address, **kwargs):
+                captured.update(kwargs)
+
+            def serve_forever(self):
+                raise KeyboardInterrupt
+
+            def server_close(self):
+                pass
+        import io, contextlib
+        with mock.patch.object(cc, 'CheckpointServer', FakeServer), contextlib.redirect_stdout(io.StringIO()):
+            cc.main(['--port', '0', '--token', 'x' * 32])
+        self.assertEqual(captured['build_options'],
+                         {'prefilter': 'none', 'local_narrow': False, 'fact_ranker': 'spread',
+                          'instant_prefilter': False, 'fallback_facts': False, 'model_profile': None})
+        # Défauts identiques à ceux de build_checkpoint : comportement antérieur inchangé.
+        import inspect
+        params = inspect.signature(cc.build_checkpoint).parameters
+        for key, value in captured['build_options'].items():
+            self.assertEqual(params[key].default, value)
+
+    def test_end_to_end_with_supervisor_options(self):
+        msgs = [{'role': 'user', 'content': 'Ne jamais pousser sur main. Branche claude/335-x.'},
+                {'role': 'assistant', 'content': 'Tests : Ran 12 tests OK. Commit ea8ab7c poussé.'},
+                {'role': 'user', 'content': 'Résume.'}]
+        out = cc.build_checkpoint(msgs, 81000, facts_mode='none', prefilter='hybrid',
+                                  fact_ranker='density_quartiles', instant_prefilter=True,
+                                  fallback_facts=True, model_profile='asi1')
+        self.assertTrue(out.startswith('<reprise-checkpoint'))
+        self.assertIn('ea8ab7c', out)
+        hc.parse(out)

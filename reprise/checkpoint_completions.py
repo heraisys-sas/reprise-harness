@@ -11,6 +11,10 @@ effet sur la compaction.
 Option --turn-rank (#385) : classement des tours opérateur par AFM local
 (handoff_turn_rank) pour ordonner le budget ; appelé seulement au-delà du budget,
 échec sans effet sur la compaction (ordre actuel conservé).
+Options #405–#407/#452 (--prefilter, --local-narrow, --fact-ranker, --instant-prefilter,
+--fallback-facts, --model-profile) : transmises telles quelles à build_checkpoint ; défauts
+neutres (comportement antérieur). Le superviseur active le pré-filtre (décision opérateur
+13/12, #335).
 
 Chaîne côté DSH (investigation du 1er déc. 2026, extraits asar lecture seule) :
   plugin @deepseek-ai/dsh-compaction-basic (src/summarizer.ts)
@@ -254,7 +258,9 @@ def messages_to_events(messages):
 
 
 def build_checkpoint(messages, max_chars, facts_mode='none', turn_rank='none',
-                     fallback_facts=False, model_profile=None):
+                     fallback_facts=False, model_profile=None,
+                     prefilter='none', local_narrow=False,
+                     fact_ranker='spread', instant_prefilter=False):
     """Contenu de réponse : le checkpoint <reprise-checkpoint> pour ces messages wire.
 
     facts_mode (lot 4) : 'none' (défaut, aucune inférence) ou 'system'/'pcc'/'auto' —
@@ -263,7 +269,14 @@ def build_checkpoint(messages, max_chars, facts_mode='none', turn_rank='none',
     turn_rank (#385) : 'none' (défaut) ou 'system' — un Ranker par requête (cache partagé)
     classe les tours opérateur candidats quand le budget est dépassé ; compteurs en stderr.
     fallback_facts / model_profile (#407, opt-in) : repli déterministe tool/verbatim sans
-    éviction des faits LLM et budget adaptatif par modèle."""
+    éviction des faits LLM et budget adaptatif par modèle.
+    prefilter / local_narrow / fact_ranker / instant_prefilter (#405/#406/#452, opt-in) :
+    fact_ranker='density_quartiles' est réservé aux extractions non-PCC (PCC reste sur 'spread') ;
+    instant_prefilter=True produit sans appel LLM un bloc #406 sous budget quand aucun fait LLM n'est présent."""
+    if fact_ranker not in facts_module.SELECT_RANKERS:
+        raise ValueError('fact_ranker : %s' % (', '.join(facts_module.SELECT_RANKERS),))
+    if prefilter not in facts_module.PREFILTERS:
+        raise ValueError('prefilter : %s' % (', '.join(facts_module.PREFILTERS),))
     events = messages_to_events(messages)
     if model_profile is not None:
         budget_info = tool_facts_module.adaptive_budget(
@@ -278,8 +291,15 @@ def build_checkpoint(messages, max_chars, facts_mode='none', turn_rank='none',
     facts, note = [], None
     need_fallback = bool(fallback_facts and facts_mode == 'none')
     uncovered_seqs = None
+    extract_model = None
     if facts_mode != 'none':
-        report = facts_module.extract(events, model=facts_mode, budget_chars=None)   # tout, choisi plus bas
+        extract_kw = {}
+        if prefilter != 'none':
+            extract_kw['prefilter'] = prefilter
+        if local_narrow:
+            extract_kw['local_narrow'] = True
+        report = facts_module.extract(events, model=facts_mode, budget_chars=None, **extract_kw)   # tout, choisi plus bas
+        extract_model = report.get('model')
         if report['status'] == 'ok':
             facts = report['facts']
             note = ('%d fait(s) extrait(s), %d énoncé(s) écarté(s), %d appel(s) via %s'
@@ -324,26 +344,57 @@ def build_checkpoint(messages, max_chars, facts_mode='none', turn_rank='none',
             print(json.dumps({'assistant_facts': {'status': 'failed', 'reason': report['reason']}},
                              ensure_ascii=False), file=sys.stderr, flush=True)
 
+    use_instant = bool(instant_prefilter and not facts)
     fb_facts = []
     if need_fallback:
-        fb_facts = tool_facts_module.extract_fallback_facts(
-            events, uncovered_seqs=uncovered_seqs, existing_facts=facts,
-        )
+        if use_instant:
+            # Pré-filtre #406 gère déjà les phrases assistant : ne extraire que les faits tool
+            # pour éviter doublons (240 vs 500 car.), faux fallback_dropped et famine des tools.
+            fb_facts = tool_facts_module.extract_tool_facts(events)
+        else:
+            fb_facts = tool_facts_module.extract_fallback_facts(
+                events, uncovered_seqs=uncovered_seqs, existing_facts=facts,
+            )
 
     if turn_rank not in ('none', 'system'):
         raise ValueError('turn_rank : none ou system')
     ranker = turn_rank_module.Ranker() if turn_rank == 'system' else None
-    if facts or fb_facts:                       # budget des faits = place restante (décision opérateur 08/12, #335)
+    if facts or fb_facts or use_instant:        # budget des faits = place restante (décision opérateur 08/12, #335)
         base = hc.build_detailed(events, source=PROVENANCE, max_chars=effective_max_chars,
                                  paste_max_chars=PASTE_MAX_CHARS, facts_note=note,
                                  turn_priority=ranker)['checkpoint']
         room = max(effective_max_chars - len(base), int(effective_max_chars * facts_share))
+        # Garde anti-régression PCC (#452) : PCC reste toujours sur 'spread'.
+        selected_ranker = 'spread' if (extract_model == 'pcc' or facts_mode == 'pcc') else fact_ranker
+        select_fn = (
+            facts_module.select if selected_ranker == 'spread'
+            else (lambda fs, budget_chars=room, max_facts=None:
+                  facts_module.select(fs, budget_chars=budget_chars, max_facts=max_facts,
+                                      ranker=selected_ranker, events=events))
+        )
+        if use_instant:
+            instant_events = (
+                [ev for ev in events
+                 if ev.get('role') != 'assistant' or ev.get('seq') in set(uncovered_seqs)]
+                if uncovered_seqs else events
+            )
+            tool_reserve = (
+                min(sum(len(f['text']) + 16 for f in fb_facts), int(room * 0.25))
+                if fb_facts else 0
+            )
+            instant_fs = tool_facts_module.extract_instant_prefilter_facts(
+                instant_events, budget_chars=max(0, room - tool_reserve),
+            )
+            if instant_fs:
+                facts = instant_fs
+                inst_note = '%d fait(s) pré-filtre #406 (sans LLM)' % len(instant_fs)
+                note = '%s ; %s' % (note, inst_note) if note else inst_note
         if fb_facts:
             kept = tool_facts_module.merge_with_non_eviction(
-                facts, fb_facts, budget_chars=room, select_fn=facts_module.select,
+                facts, fb_facts, budget_chars=room, select_fn=select_fn,
             )
         else:
-            kept = facts_module.select(facts, budget_chars=room)
+            kept = select_fn(facts, budget_chars=room)
         fallback_dropped = 0
         if fb_facts:
             llm_texts = {f['text'] for f in facts}
@@ -463,7 +514,7 @@ class Handler(BaseHTTPRequestHandler):
         def build():
             with server.build_slots:
                 return build_checkpoint(messages, server.max_chars, server.facts_mode,
-                                        turn_rank=server.turn_rank)
+                                        turn_rank=server.turn_rank, **server.build_options)
         try:
             if request.get('stream') is True:
                 return self._stream_response(build=build)
@@ -570,13 +621,15 @@ class CheckpointServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(self, address, token, max_chars, facts_mode='none', turn_rank='none'):
+    def __init__(self, address, token, max_chars, facts_mode='none', turn_rank='none',
+                 build_options=None):
         if isinstance(address, tuple):
             address = (resolve_host(address[0]), address[1])
         self.token = token
         self.max_chars = max_chars
         self.facts_mode = facts_mode
         self.turn_rank = turn_rank
+        self.build_options = dict(build_options or {})   # options #405–#407/#452 de build_checkpoint
         self.pending = 0
         self.pending_lock = threading.Lock()
         self.build_slots = threading.BoundedSemaphore(BUILD_PARALLEL)
@@ -672,7 +725,27 @@ def main(argv=None):
     parser.add_argument('--turn-rank', choices=('none', 'system'), default='none',
                         help="classement des tours opérateur au-delà du budget (#385) : none = "
                              "aucune inférence (défaut) ; system = AFM local")
+    parser.add_argument('--prefilter', choices=facts_module.PREFILTERS, default='none',
+                        help="pré-filtre des morceaux avant l'AFM local (#406) : none (défaut), "
+                             "hybrid ou bm25_mmr ; sans effet sur PCC")
+    parser.add_argument('--local-narrow', action='store_true',
+                        help="AFM local : morceaux de %d caractères et schéma étroit fait|incertain (#405)"
+                             % facts_module.LOCAL_SHORT_MORCEAU_CHARS)
+    parser.add_argument('--fact-ranker', choices=facts_module.SELECT_RANKERS, default='spread',
+                        help="tri des faits au budget (#452) : spread (défaut) ou density_quartiles ; "
+                             "PCC reste toujours sur spread")
+    parser.add_argument('--instant-prefilter', action='store_true',
+                        help="sans fait LLM, bloc de faits par le pré-filtre #406, sans appel de modèle (#452)")
+    parser.add_argument('--fallback-facts', action='store_true',
+                        help="extraction incomplète ou échouée : faits déterministes d'outils et "
+                             "verbatim en repli, sans évincer de fait LLM (#407)")
+    parser.add_argument('--model-profile', choices=sorted(tool_facts_module.MODEL_PROFILES),
+                        help="budget adaptatif par modèle (#407) : remplace --max-chars par le plafond "
+                             "du profil et ajuste la part des faits selon la redondance")
     args = parser.parse_args(argv)
+    build_options = {'prefilter': args.prefilter, 'local_narrow': args.local_narrow,
+                     'fact_ranker': args.fact_ranker, 'instant_prefilter': args.instant_prefilter,
+                     'fallback_facts': args.fallback_facts, 'model_profile': args.model_profile}
     if args.max_chars < 2000:
         parser.error('--max-chars : au moins 2000 caractères')
     if args.assistant_facts != 'none' and args.facts_cache != 'none':
@@ -687,18 +760,20 @@ def main(argv=None):
         if args.socket:
             path = unix_socket_path(args.socket, args.run_root)
             server = UnixCheckpointServer(str(path), token=token, max_chars=args.max_chars,
-                                          facts_mode=args.assistant_facts, turn_rank=args.turn_rank)
+                                          facts_mode=args.assistant_facts, turn_rank=args.turn_rank,
+                                          build_options=build_options)
             listen = 'unix:%s' % path
         else:
             server = CheckpointServer((args.host, args.port), token=token, max_chars=args.max_chars,
-                                      facts_mode=args.assistant_facts, turn_rank=args.turn_rank)
+                                      facts_mode=args.assistant_facts, turn_rank=args.turn_rank,
+                                      build_options=build_options)
             listen = 'http://%s:%d/v1' % tuple(server.server_address[:2])
     except (OSError, ValueError) as exc:
         print('refus : %s' % exc, file=sys.stderr)
         return 2
     line = {'listen': listen, 'model': MODEL_ID, 'endpoint': 'POST /v1/chat/completions',
             'max_chars': args.max_chars, 'assistant_facts': args.assistant_facts,
-            'turn_rank': args.turn_rank,
+            'turn_rank': args.turn_rank, **build_options,
             'token_source': token_source}
     if token_source == 'généré':
         line['token'] = token

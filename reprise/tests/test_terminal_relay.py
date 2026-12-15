@@ -20,6 +20,7 @@ sys.path.insert(0, str(ROOT))
 import terminal_relay as tr  # noqa: E402
 
 RELAY = ROOT / 'relay/terminal-relay.zsh'
+HAS_ZSH = Path('/bin/zsh').is_file()
 REFUSAL = 'Private Cloud Compute is not available in this context. Please use the Terminal app.'
 FAKE_FM = f'''#!{sys.executable} -I
 import json, os, sys, time
@@ -53,9 +54,9 @@ class RelayCase(unittest.TestCase):
         self.sock = self.root / 'run/r.sock'
         self.receipts = self.root / 'receipts.jsonl'
 
-    def launch(self, sock=None, wait=True):
+    def launch(self, sock=None, wait=True, read_s='1'):
         env = {'HOME': str(self.root), 'PATH': f'{self.root}/bin:/usr/bin:/bin', 'FAKE_DIR': str(self.root),
-               'TMPDIR': str(self.root), 'REPRISE_RELAY_RECEIPTS': str(self.receipts), 'REPRISE_RELAY_READ_S': '1'}
+               'TMPDIR': str(self.root), 'REPRISE_RELAY_RECEIPTS': str(self.receipts), 'REPRISE_RELAY_READ_S': read_s}
         log = open(self.root / 'relay.log', 'ab')
         self.addCleanup(log.close)
         proc = subprocess.Popen(['/bin/zsh', '-f', str(RELAY), str(sock or self.sock)], env=env,
@@ -82,6 +83,7 @@ class RelayCase(unittest.TestCase):
             return json.loads(s.makefile('rb').readline())
 
 
+@unittest.skipUnless(HAS_ZSH, '/bin/zsh indisponible')
 class RoundTripTests(RelayCase):
     def setUp(self):
         super().setUp()
@@ -179,6 +181,10 @@ class RoundTripTests(RelayCase):
         self.assertEqual(stat.S_IMODE(os.lstat(self.receipts).st_mode), 0o600)
 
     def test_too_large_request_refused(self):
+        # #487 : 1 Mio à lire ; un délai de 1 s donne read_timeout sous charge. Relais relancé avec un délai réaliste.
+        self.proc.terminate()
+        self.proc.wait(5)
+        self.proc = self.launch(read_s='30')
         with self.assertRaises(tr.Refused) as caught:
             self.call('pcc.respond', text='x' * (1024 * 1024 + 10))
         self.assertEqual(caught.exception.response['reason'], 'too_large')
@@ -190,6 +196,7 @@ class RoundTripTests(RelayCase):
         self.assertEqual(tr.health(self.sock)['state'], 'absent')
 
 
+@unittest.skipUnless(HAS_ZSH, '/bin/zsh indisponible')
 class StartupGuardTests(RelayCase):
     def refused(self):
         proc = self.launch(wait=False)
@@ -237,6 +244,7 @@ class ClientTests(RelayCase):
         with self.assertRaises(tr.Unavailable):
             self.call('fm.quota')
 
+    @unittest.skipUnless(HAS_ZSH, '/bin/zsh indisponible')
     def test_respond_uses_relay_for_pcc_and_local_fm_otherwise(self):
         self.launch()
         self.assertEqual(tr.respond('i', 'via-relais', model='pcc', path=self.sock), 'via-relais')
@@ -245,6 +253,7 @@ class ClientTests(RelayCase):
             self.assertEqual(tr.respond('i', 'local', model='system', path=self.sock), 'local')
             self.assertIn('--model=system', self.fm_call()['argv'])
 
+    @unittest.skipUnless(HAS_ZSH, '/bin/zsh indisponible')
     def test_start_writes_command_and_opens_terminal_only_when_needed(self):
         opened = []
         command = self.root / 'support/terminal-relay.command'
@@ -256,6 +265,7 @@ class ClientTests(RelayCase):
         self.launch()
         self.assertFalse(tr.start(self.sock, command, run=lambda *a, **k: self.fail('open relancé'))['started'])
 
+    @unittest.skipUnless(HAS_ZSH, '/bin/zsh indisponible')
     def test_cli_call_and_status(self):
         self.launch()
         run = lambda *args, data=None: subprocess.run([sys.executable, str(ROOT / 'terminal_relay.py'), '--socket', str(self.sock), *args],

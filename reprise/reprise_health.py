@@ -4,7 +4,7 @@ Two layers:
 
 1. Deterministic (this module, no ML): after an update of Claude Desktop,
    Claude Code, Codex or another harness, decide (a) whether a supervised
-   process (e.g. the Codex or Quick Entry server) should be relaunched and
+   process (e.g. the Codex or Quick Apply server) should be relaunched and
    (b) whether the log signatures Reprise parses are still present. This is
    pure evidence: versions, process liveness and log lines.
 
@@ -41,8 +41,8 @@ LOG_SIGNATURES = {
 }
 
 # Résolution des éléments à examiner (#336, V1.1). Libellés sans nom de daemon :
-# la technique va sous « Détails ». codexd est externe : Reprise ne le démarre
-# jamais (docs/runbooks/FIRST-DEPLOYMENT.md, docs/contracts/ARCHITECTURE.md).
+# la technique va sous « Détails ». codexd est un enfant de Reprise.app (#545) :
+# Reprise le lance à son ouverture et le relance s'il s'arrête.
 DAEMON_RESOLUTION = {
     'quick-entry-server': {'label': 'Socket Quick Apply arrêté',
                            'detail': 'Le daemon claude-desktopd ne répond pas sur son socket.',
@@ -50,7 +50,7 @@ DAEMON_RESOLUTION = {
                                           'command': ['quick-apply-daemon-start'],
                                           'confirm': 'Démarrer le socket Quick Apply ?'}},
     'codex-server': {'label': 'Socket Codex arrêté',
-                     'detail': 'codexd est externe : ouvrez l’app Codex ou ChatGPT. Reprise ne le démarre jamais.',
+                     'detail': 'codexd est lancé par Reprise : Intégrations › Codex › « Démarrer codexd ».',
                      'resolution': {'verb': 'open', 'page': 'connections', 'tab': 'codex'}},
 }
 SIGNATURE_SOURCES = {'quick_entry_submitted': 'main.log', 'quick_entry_routing': 'main.log',
@@ -151,18 +151,8 @@ def socket_liveness(path):
 
 
 def health_socket(db=None, state=None):
-    """Suit le socket enregistré dans Connexions, sans repli silencieux."""
+    """Socket de codexd, enfant de Reprise (#545) ; un chemin enregistré autrefois est ignoré (#547)."""
     import engines
-    if db is not None:
-        import sqlite3
-        import connection
-        try:
-            from app_paths import state_directory
-            configured = connection.status(db, state or state_directory(Path(__file__).parent))['configured_socket']
-        except sqlite3.Error:
-            configured = None  # schéma de configuration absent : sondes par défaut
-        if configured:
-            return Path(configured)
     return engines.SOCKET
 
 
@@ -265,7 +255,13 @@ def check(bundle_root, log_dir=DEFAULT_LOG_DIR, db=None, state=None, versions=No
     stale = [name for name, s in signatures.items() if not s['present'] and s.get('status', 'missing') == 'missing']
     relaunch = [name for name, state in liveness.items() if state == 'stopped']
     issues, pending = health_issues(signatures, liveness, versions, log_dir, signature_since)
+    codexd = {'socket': str(CODEXD_SOCKET), 'state': codexd_state()}
+    if codexd['state'] == 'arrêté' and not any(i['id'] == 'daemon_stopped:codex-server' for i in issues):
+        issues.append({'id': 'daemon_stopped:codexd', 'kind': 'daemon_stopped', 'label': 'codexd arrêté',
+                       'detail': 'codexd ne répond pas sur son socket. Reprise le lance à son ouverture : Intégrations › Codex › « Démarrer codexd ».',
+                       'resolution': {'verb': 'open', 'page': 'connections', 'tab': 'codex'}})
     return {
+        'codexd': codexd,
         'versions': versions,
         'log_signatures': signatures,
         'process_liveness': liveness,
@@ -502,12 +498,12 @@ def watch(db, bundle_root, log_dir=DEFAULT_LOG_DIR):
     return report
 
 
-# --- Deterministic Quick Entry feature check --------------------------------
+# --- Deterministic Quick Apply feature check --------------------------------
 CLAUDE_APP = Path('/Applications/Claude.app')
 FEATURES = {
-    'app_asar': ('Resources/app.asar', 'Bundle principal (routage Quick Entry)'),
+    'app_asar': ('Resources/app.asar', 'Bundle principal (routage Quick Apply)'),
     'native_binding': ('Resources/app.asar.unpacked/node_modules/@ant/claude-native/claude-native-binding.node', 'Additif natif claude-native'),
-    'swift_addon': ('Resources/app.asar.unpacked/node_modules/@ant/claude-swift', 'Additif Swift (overlay Quick Entry)'),
+    'swift_addon': ('Resources/app.asar.unpacked/node_modules/@ant/claude-swift', 'Additif Swift (overlay Quick Apply)'),
 }
 
 
@@ -527,7 +523,7 @@ def _component_meta(path):
 
 
 def quick_entry_anomalies(log_dir=DEFAULT_LOG_DIR, previous=None, since=None, signatures=None):
-    """Detect update-induced breakage in Quick Entry's Claude Desktop support.
+    """Detect update-induced breakage in Quick Apply's Claude Desktop support.
 
     Cross-checks two deterministic signals: (a) a component whose metadata
     changed since the last recorded state (i.e. an update ran) and (b) the
@@ -564,7 +560,7 @@ def quick_entry_anomalies(log_dir=DEFAULT_LOG_DIR, previous=None, since=None, si
 
 
 def quick_entry_features():
-    """Deterministic check of the Claude Desktop features Quick Entry relies on.
+    """Deterministic check of the Claude Desktop features Quick Apply relies on.
 
     Presence and readability only; never launches or automates the app. A
     missing dependency is reported so an update that drops one is caught
@@ -576,7 +572,7 @@ def quick_entry_features():
         checks[name] = {'label': label, 'present': path.exists(),
                         'readable': path.is_file() and os.access(path, os.R_OK) if path.is_file() else path.is_dir(),
                         'path': str(path)}
-    # Quick Entry preference shortcuts live in the Desktop config.
+    # Quick Apply preference shortcuts live in the Desktop config.
     prefs = Path.home() / 'Library/Application Support/Claude/claude_desktop_config.json'
     shortcuts = {}
     try:
@@ -586,7 +582,7 @@ def quick_entry_features():
                      'quickEntryDictationShortcut': p.get('quickEntryDictationShortcut')}
     except (OSError, ValueError):
         shortcuts = {'quickEntryShortcut': None, 'quickEntryDictationShortcut': None}
-    checks['preferences'] = {'label': 'Raccourcis Quick Entry', 'shortcuts': shortcuts,
+    checks['preferences'] = {'label': 'Raccourcis Quick Apply', 'shortcuts': shortcuts,
                              'present': all(v is not None for v in shortcuts.values())}
     missing = [n for n, c in checks.items() if not c.get('present')]
     result = {'checks': checks, 'missing': missing, 'ready': not missing,
@@ -596,7 +592,25 @@ def quick_entry_features():
 
 
 
-CODEX_APPS = (Path('/Applications/ChatGPT.app'), Path('/Applications/Codex.app'))
+CODEX_APPS = (Path('/Applications/ChatGPT.app'),)  # Codex intégré à ChatGPT.app (#547)
+
+
+import runtime_paths
+CODEXD_SOCKET = runtime_paths.CODEX_APP_SERVER_SOCKET  # enfant de Reprise.app (#545)
+
+
+def codexd_state(path=CODEXD_SOCKET):
+    """'running' ou 'arrêté' par connect() seul ; le démarrage appartient à Reprise.app (#545)."""
+    import socket
+    probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        probe.settimeout(1)
+        probe.connect(str(path))
+        return 'running'
+    except OSError:
+        return 'arrêté'
+    finally:
+        probe.close()
 
 
 def codex_features(db=None, state=None, versions=None):
@@ -625,12 +639,10 @@ def codex_features(db=None, state=None, versions=None):
                       'path': program, 'meta': executable_meta},
         'control_socket': {'label': 'Socket de contrôle local', 'present': socket_usable,
                            'path': str(socket_path), 'state': socket_state, 'meta': socket_meta},
-        'shared_mode': {'label': 'Prérequis du mode partagé', 'present': bool(desktop_version and program),
-                        'desktop_version': desktop_version, 'codex_cli': program is not None},
     }
     missing = [name for name, item in checks.items() if not item['present']]
     return {'checks': checks, 'missing': missing, 'ready': not missing, 'versions': versions,
-            'note': 'Inventaire local, version CLI et écoute du socket ; aucune inférence.'}
+            'desktop_version': desktop_version, 'note': 'Inventaire local, version CLI et écoute du socket ; aucune inférence.'}
 
 
 def codex_anomalies(previous=None, features=None):
@@ -643,7 +655,6 @@ def codex_anomalies(previous=None, features=None):
     checks = features['checks']
     current = {
         'chatgpt_app': checks['bundles']['apps']['ChatGPT.app']['meta'],
-        'codex_app': checks['bundles']['apps']['Codex.app']['meta'],
         'codex_cli': checks['codex_cli']['meta'],
         'control_socket': checks['control_socket']['meta'],
     }
@@ -655,7 +666,7 @@ def codex_anomalies(previous=None, features=None):
     anomalies = []
 
     for name, meta in current.items():
-        if name in ('chatgpt_app', 'codex_app') and meta is None:
+        if name == 'chatgpt_app' and meta is None:
             continue
         if name == 'control_socket':
             continue  # handled by presence logic below, not file metadata
@@ -669,14 +680,7 @@ def codex_anomalies(previous=None, features=None):
         anomalies.append({'component': 'control_socket', 'kind': 'missing',
                           'detail': 'Socket de contrôle absent ou inutilisable'})
 
-    old_version = previous.get('desktop_version')
-    version = checks['shared_mode']['desktop_version']
-    if old_version and version and old_version != version:
-        anomalies.append({'component': 'shared_mode', 'kind': 'update_breakage',
-                          'detail': 'Version Codex Desktop modifiée ; mode partagé à revérifier'})
-    if not checks['shared_mode']['present']:
-        anomalies.append({'component': 'shared_mode', 'kind': 'missing',
-                          'detail': 'Prérequis du mode partagé absents'})
+    version = features.get('desktop_version')
 
     if previous.get('codex_cli') is not None and current['codex_cli'] is not None and previous['codex_cli'] != current['codex_cli']:
         anomalies.append({'component': 'codex_cli', 'kind': 'update_breakage',
@@ -692,7 +696,7 @@ def codex_anomalies(previous=None, features=None):
 def local_synthesis(log_dir=DEFAULT_LOG_DIR, binary=None):
     """Generative local analysis: updates, inter-harness relations, recent activity.
 
-    Reads the deterministic facts (health + log history + Quick Entry features)
+    Reads the deterministic facts (health + log history + Quick Apply features)
     and asks Foundation Models for a simplified synthesis. Optional: returns
     {'available': False} without the helper or model. Never a source of truth.
     """
@@ -709,7 +713,7 @@ def local_synthesis(log_dir=DEFAULT_LOG_DIR, binary=None):
         f"Santé post-update — versions: {health['versions']}; "
         f"à relancer: {health['needs_relaunch'] or 'aucun'}; "
         f"signatures de logs obsolètes: {health['stale_log_signatures'] or 'aucune'}. "
-        f"Fonctionnalités Quick Entry: {'prêtes' if features['ready'] else 'manquantes ' + str(features['missing'])}. "
+        f"Fonctionnalités Quick Apply: {'prêtes' if features['ready'] else 'manquantes ' + str(features['missing'])}. "
         f"Conversations actives (pense-bête) : {conv_summary}. "
         f"Activité récente — soumissions: {[s['state'] for s in history['submissions']]}; "
         f"interactions MCP récentes: {[i['method'] for i in history['interactions'][-5:]]}. "

@@ -26,7 +26,12 @@ class Client(WebSocketTransport):
     """Bounded RFC 6455 transport over the official local proxy."""
     LIMIT = 1024 * 1024
 
-    def __init__(self, program, values, timeout=15):
+    def __init__(self, program, values, timeout=15, start_daemon=False):
+        if start_daemon:
+            # #545 : une sollicitation (délégation, reprise) qui trouve codexd arrêté ouvre
+            # Reprise, son père, puis attend le socket. Les lectures (modèles, quotas) non.
+            import codex_daemon
+            codex_daemon.ensure_for(values)
         self.process = subprocess.Popen([program, 'app-server', 'proxy', '--sock', str(socket_path(values))],
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                         env=codex_environment(), start_new_session=True)
@@ -115,7 +120,7 @@ def execute(db, task, program, values, log, automatic=False, timeout=7200):
     dispatch_attempted = False
     run_status.save(db, ident, 'launching', 'Connexion au serveur propriétaire', started_at=time.time())
     try:
-        client = Client(program, values)
+        client = Client(program, values, start_daemon=True)   # #545 : sollicitation
         client.call('initialize', {'clientInfo': {'name': 'reprise', 'version': VERSION}, 'capabilities': None})
         client.send({'method': 'initialized'})
         thread = checked_thread(client, task, before_resume=True)

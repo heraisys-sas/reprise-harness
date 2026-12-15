@@ -68,6 +68,7 @@ KINDS = ('interdit', 'decision', 'consigne', 'correction', 'question_ouverte', '
 NARROW_KINDS = ('fait', 'incertain')
 MODELS = ('none', 'system', 'pcc', 'auto')
 PREFILTERS = ('none', 'hybrid', 'bm25_mmr')
+SELECT_RANKERS = ('spread', 'density_quartiles')
 _LOCAL_SLOTS = threading.BoundedSemaphore(LOCAL_PARALLEL)
 INSTRUCTIONS = (
     "Tu extrais des faits d'un extrait de session d'agent de code, pour un checkpoint de "
@@ -652,10 +653,29 @@ def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS
             'status': 'ok', 'reason': ' ; '.join(notes) or None, **integrity}
 
 
-def select(facts, budget_chars=FACTS_BUDGET_CHARS, max_facts=None):
+def _density_scores(facts, order, events):
+    """Score (density, utility) via #406 pour trier à l'intérieur des tranches SPREAD."""
+    cands = [
+        {'id': str(i), 'seq': facts[i]['seq'], 'role': 'assistant',
+         'text': facts[i]['text'], 'estimated_tokens': len(facts[i]['text']) + 16}
+        for i in order
+    ]
+    total_cost = max(1, sum(c['estimated_tokens'] for c in cands))
+    rep = prefilter_mod.select_candidates(
+        cands, budget_tokens=total_cost, events=events, p_text_map=None, noise_floor=0.0,
+    )
+    return {int(r['id']): (r['density'], r['utility']) for r in rep['retained']}
+
+
+def select(facts, budget_chars=FACTS_BUDGET_CHARS, max_facts=None, *, ranker='spread', events=None):
     """Tout est extrait, puis choisi : priorité au type (fait, incertain, puis interdit…), à
     priorité égale les SPREAD tranches de la plage servies à tour de rôle, la plus récente
-    d'abord ; arrêt au budget de caractères (et à max_facts s'il est donné). Rendu par seq."""
+    d'abord ; arrêt au budget de caractères (et à max_facts s'il est donné). Rendu par seq.
+
+    ranker : 'spread' (défaut historique, recommandé pour PCC) ou 'density_quartiles'
+    (#406/#452, tri par densité intra-tranche validé pour AFM local)."""
+    if ranker not in SELECT_RANKERS:
+        raise ValueError('ranker : l un de %s' % (', '.join(SELECT_RANKERS),))
     if not facts:
         return []
     facts = [f for f in facts if _valid_seq(f.get('seq'))]     # seq entier obligatoire (revue #392 I-05)
@@ -665,12 +685,29 @@ def select(facts, budget_chars=FACTS_BUDGET_CHARS, max_facts=None):
     pos = {i: rank for rank, i in enumerate(order)}
     size = -(-len(order) // SPREAD)
     bucket = {i: rank // size for rank, i in enumerate(order)}
+    dens_map = _density_scores(facts, order, events) if ranker == 'density_quartiles' else None
     rounds, seen_per = {}, {}
-    for i in sorted(order, key=lambda i: (PRIORITY.get(facts[i]['kind'], 9), -pos[i])):
+    iter_order = sorted(
+        order,
+        key=(lambda i: (PRIORITY.get(facts[i]['kind'], 9),
+                        -dens_map.get(i, (0.0, 0.0))[0],
+                        -dens_map.get(i, (0.0, 0.0))[1],
+                        -pos[i]))
+        if dens_map is not None
+        else (lambda i: (PRIORITY.get(facts[i]['kind'], 9), -pos[i])),
+    )
+    for i in iter_order:
         key = (PRIORITY.get(facts[i]['kind'], 9), bucket[i])
         seen_per[key] = seen_per.get(key, 0) + 1
         rounds[i] = seen_per[key]
-    ranked = sorted(order, key=lambda i: (PRIORITY.get(facts[i]['kind'], 9), rounds[i], -bucket[i]))
+    if dens_map is not None:
+        ranked = sorted(
+            order,
+            key=lambda i: (PRIORITY.get(facts[i]['kind'], 9), rounds[i], -bucket[i],
+                           -dens_map.get(i, (0.0, 0.0))[0]),
+        )
+    else:
+        ranked = sorted(order, key=lambda i: (PRIORITY.get(facts[i]['kind'], 9), rounds[i], -bucket[i]))
     kept, used = [], 0
     for i in ranked:
         cost = len(facts[i]['text']) + 16

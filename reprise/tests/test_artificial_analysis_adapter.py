@@ -97,6 +97,50 @@ class AATests(unittest.TestCase):
         self.assertEqual(by_metric['quality_index'], 59.4)
         self.assertNotIn('latency_ms', by_metric)
 
+    def test_free_tier_blends_input_output_and_reads_performance_v3(self):
+        # #548 : forme de /api/v2/language/models/free (pas de prix mixte publié).
+        records = aa.transform([{
+            'slug': 'glm-5-3',
+            'pricing': {'price_1m_input_tokens': 1.4, 'price_1m_output_tokens': 4.4},
+            'performance': {'median_time_to_first_token_seconds': None},
+            'performance_v3': {'mean_time_to_first_token_seconds': 3.45},
+            'evaluations': {'artificial_analysis_intelligence_index': 32},
+        }])
+        by_metric = {r['metric']: r['value'] for r in records}
+        self.assertAlmostEqual(by_metric['price_per_mtok'], (3 * 1.4 + 4.4) / 4)
+        self.assertAlmostEqual(by_metric['ttft_ms'], 3450.0)
+        self.assertEqual(by_metric['quality_index'], 32.0)
+
+    def _pages(self, *pages):
+        responses = []
+        for body in pages:
+            response = mock.MagicMock()
+            response.__enter__.return_value = response
+            response.headers = {'Content-Type': 'application/json'}
+            response.read.return_value = __import__('json').dumps(body).encode()
+            responses.append(response)
+        return responses
+
+    def test_fetch_follows_pagination_on_free_endpoint(self):
+        pages = self._pages(
+            {'tier': 'free', 'pagination': {'page': 1, 'has_more': True}, 'data': [{'slug': 'a'}]},
+            {'tier': 'free', 'pagination': {'page': 2, 'has_more': False}, 'data': [{'slug': 'b'}]})
+        with mock.patch.object(aa, 'load_key', return_value='k'), \
+             mock.patch('artificial_analysis_adapter.urllib.request.urlopen', side_effect=pages) as urlopen:
+            self.assertEqual([m['slug'] for m in aa.fetch()], ['a', 'b'])
+        urls = [call.args[0].full_url for call in urlopen.call_args_list]
+        self.assertEqual(urls, [aa.MODELS_URL + '?page=1', aa.MODELS_URL + '?page=2'])
+        self.assertTrue(aa.MODELS_URL.endswith('/api/v2/language/models/free'))
+
+    def test_http_error_is_readable_without_url_or_key(self):
+        import urllib.error
+        error = urllib.error.HTTPError(aa.MODELS_URL, 410, 'Gone', {}, None)
+        with mock.patch.object(aa, 'load_key', return_value='secret-key'), \
+             mock.patch('artificial_analysis_adapter.urllib.request.urlopen', side_effect=error):
+            with self.assertRaises(ValueError) as caught:
+                aa.fetch()
+        self.assertEqual(str(caught.exception), 'Artificial Analysis HTTP 410')
+
     def test_end_to_end_ingest(self):
         db = self.memory_db()
         records = aa.transform([{

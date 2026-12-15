@@ -7,6 +7,7 @@ A private key is never kept in clear on disk: bytes are materialized in a 0600
 temporary file for one invocation and removed afterwards, or a plain path is
 used as-is. No fallback and no automatic retry.
 """
+from delegation_limits import QUESTION_MAX_CHARS
 from pathlib import Path
 import os
 import re
@@ -106,7 +107,7 @@ def _clean_answer(stdout):
 def _submit_prompt(program, values, prompt, *, timeout=180):
     """Transport commun : le prompt complet voyage sur stdin (il n'apparaît
     jamais dans une liste de processus). Sans borne de longueur : la borne
-    12000 est celle de la QUESTION (cf. codex_expert.review / claude_expert.review,
+    QUESTION_MAX_CHARS est celle de la QUESTION (cf. codex_expert.review / claude_expert.review,
     où le contexte attaché vit sur un budget séparé) — review() compose
     question + contexte et ne doit pas reporter la borne de question sur
     l'ensemble (revue MAJEUR 4)."""
@@ -143,7 +144,7 @@ def submit(program, values, question, *, timeout=180):
     Returns {'status': 'finished', 'response': answer, 'model': ...}.
     Raises engines.Unavailable for refused auth, expiry or non-zero exit.
     """
-    if not isinstance(question, str) or not question.strip() or len(question) > 12000:
+    if not isinstance(question, str) or not question.strip() or len(question) > QUESTION_MAX_CHARS:
         raise ValueError('Question bornée requise')
     return _submit_prompt(program, values, question, timeout=timeout)
 
@@ -214,12 +215,12 @@ def review(program, values, root, question, *, kind='expertise', level='standard
     automatic_fallback}. No fallback and no retry.
     """
     root = Path(root).resolve(strict=True)
-    if not root.is_dir() or not isinstance(question, str) or not question.strip() or len(question) > 12000:
+    if not root.is_dir() or not isinstance(question, str) or not question.strip() or len(question) > QUESTION_MAX_CHARS:
         raise ValueError('Project directory and bounded question required')
     if kind not in ('expertise', 'review', 'batch') or level not in ('standard', 'deep'):
         raise ValueError('Invalid delegation kind or level')
     from claude_desktop import context_files
-    # La borne 12000 porte sur la question ; le contexte est un budget séparé
+    # La borne QUESTION_MAX_CHARS porte sur la question ; le contexte est un budget séparé
     # (revue MAJEUR 4) — le prompt combiné part sans revalidation de question.
     prompt = question + context_files(root, paths)
     result = {'status': 'needs_review', 'resumable': False, 'project_root': str(root),

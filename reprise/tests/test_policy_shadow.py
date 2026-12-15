@@ -105,7 +105,7 @@ class MatrixTests(ShadowBase):
         elected = [e for e in entries if e['actual']['choice']]
         self.assertEqual(sorted(e['engine']['choice'] for e in elected), ['autoclaw', 'dsh'])
         facts = {tuple(f) for e in elected for f in e['facts']}
-        self.assertIn(('route_billing', 'dsh', 'morph/morph-dsv41flash-1017', 'included'), facts)
+        self.assertIn(('route_billing', 'dsh', 'asi-cloud/asi1', 'free'), facts)
 
     def test_named_paid_dsh_route_admitted_and_logged(self):
         route = {'provider': 'deepseek-official', 'model': 'deepseek-v4-pro'}

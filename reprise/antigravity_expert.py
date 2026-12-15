@@ -3,8 +3,8 @@
 Invariants (#310, #341) :
 - antigravity-app (OAuth Google) et antigravity-cli (clé Google AI Studio
   GEMINI_API_KEY, billing=free, privacy=non_private) sont strictement isolés ;
-- antigravity-cli s'exécute avec un répertoire --gemini-dir / --app_data_dir dédié
-  et une liste blanche d'environnement afin de n'hériter d'aucun jeton OAuth ;
+- antigravity-cli s'exécute avec un HOME dédié (agy n'a pas de --gemini-dir) et une
+  liste blanche d'environnement : aucun jeton OAuth, aucun plugin global hérité ;
 - jamais de substitution silencieuse entre OAuth et Google AI Studio ;
 - jamais d'affichage ni de journalisation de la clé API.
 """
@@ -37,6 +37,11 @@ SIGNAL_EXITS = {130: 'SIGINT', 143: 'SIGTERM', 129: 'SIGHUP'}
 MAX_OUTPUT = 8 * 1024 * 1024
 STDERR_TAIL = 2000
 DEFAULT_TIMEOUT, MAX_TIMEOUT = 300, 600
+# Route par défaut du CLI agy (décision opérateur 15/12, #540) : Gemini 4 Hydrogen,
+# effort medium. agy désigne un modèle par son libellé, effort inclus : c'est la
+# valeur de « model » dans ~/.gemini/antigravity-cli/settings.json et celle que
+# résout model_resolver dans cli.log. Elle passe par --settings, jamais par --model.
+DEFAULT_CLI_MODEL, DEFAULT_CLI_EFFORT = 'Gemini 4 Hydrogen (Medium)', 'medium'
 QUOTA_ERROR_RE = re.compile(r'\b429\b|RESOURCE_EXHAUSTED|QuotaFailure|RATE_LIMIT_EXCEEDED', re.IGNORECASE)
 AUTH_ERROR_RE = re.compile(r'API_KEY_INVALID|unauthori[sz]ed|\b401\b|\b403\b|login required', re.IGNORECASE)
 RETRY_DELAY_RE = re.compile(r'retryDelay\\?["\']?\s*:\s*\\?["\']?(\d+)(?:\.\d+)?s', re.IGNORECASE)
@@ -83,7 +88,7 @@ def default_agy_program(home=None):
 
 
 def read_ai_studio_key(key_file=None, env=None):
-    """Lit la clé GEMINI_API_KEY depuis un fichier 0600 ou l'env ; None si absente."""
+    """Clé GEMINI_API_KEY : fichier explicite, puis fichier géré par Reprise (#552), puis env ; None si absente."""
     if key_file:
         path = Path(key_file).expanduser().absolute()
         if path.is_symlink() or not path.is_file():
@@ -95,6 +100,12 @@ def read_ai_studio_key(key_file=None, env=None):
         if not secret:
             raise ValueError('Fichier clé AI Studio vide.')
         return secret
+    if env is None:
+        # #552 : fichier 0600 géré par Reprise, prioritaire sur l'environnement (~/.zshrc).
+        import agy_session
+        managed = agy_session.read_key()
+        if managed:
+            return managed
     source = os.environ if env is None else env
     value = str(source.get(AI_STUDIO_ENV, '')).strip()
     return value or None
@@ -159,6 +170,10 @@ def cli_environment(cli_home, api_key, env=None):
     """Liste blanche stricte : aucun jeton OAuth ni var Antigravity.app hérité."""
     source = os.environ if env is None else env
     clean = {k: source[k] for k in SAFE_ENV_KEYS if k in source and k not in DISALLOWED_ENV_KEYS}
+    # agy n'a pas de --gemini-dir (« flags provided but not defined », essai du 15/12) :
+    # l'isolement passe par HOME, qui sépare aussi les plugins globaux de
+    # ~/.gemini/config/plugins (dont le connecteur Reprise : pas de boucle de délégation).
+    clean['HOME'] = str(cli_home)
     clean['ANTIGRAVITY_GEMINI_DIR'] = str(cli_home)
     clean['AUTH_MODE_GEMINI_API_KEY'] = '1'
     clean[AI_STUDIO_ENV] = api_key
@@ -173,7 +188,6 @@ def cli_command(program, prompt, cli_home, settings_path, *, model=None, effort=
         '--sandbox',
         '--disable-slash-commands',
         '--settings', str(settings_path),
-        '--gemini-dir', str(cli_home),
     ]
     if model:
         argv += ['--model', str(model)]
@@ -310,7 +324,11 @@ def review_cli(program, root, question, *, cli_home=None, key_file=None, env=Non
     prompt = question
     if paths:
         prompt = 'Context paths (read-only): ' + ', '.join(str(p) for p in paths) + '\n\n' + question
-    settings_doc = {'modelProvider': 'gemini-api-key', 'telemetry': False}
+    # « gemini » = fournisseur clé AI Studio (GEMINI_API_KEY), d'après le message d'agy.
+    # agy refuse toute clé inconnue de --settings (« telemetry » faisait échouer la route).
+    settings_doc = {'modelProvider': 'gemini'}
+    if not model:
+        settings_doc['model'] = DEFAULT_CLI_MODEL
     fd, tmp_name = tempfile.mkstemp(dir=isolated, prefix='.agy-settings-', suffix='.json')
     settings_path = Path(tmp_name)
     try:
@@ -326,7 +344,9 @@ def review_cli(program, root, question, *, cli_home=None, key_file=None, env=Non
             return {'status': 'failed', 'reason': 'Timeout CLI agy dépassé.', 'privacy': 'non_private', 'billing': 'free'}
         except OverflowError:
             return {'status': 'failed', 'reason': 'Sortie CLI agy au-delà de la borne.', 'privacy': 'non_private', 'billing': 'free'}
-        return parse_cli_outcome(code, stdout, stderr, requested_thread_id=thread_id)
+        return parse_cli_outcome(code, stdout, stderr, requested_thread_id=thread_id) | {
+            'requested_model': model or DEFAULT_CLI_MODEL,
+            'requested_effort': effort or (None if model else DEFAULT_CLI_EFFORT)}
     finally:
         settings_path.unlink(missing_ok=True)
 

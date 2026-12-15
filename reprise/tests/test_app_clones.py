@@ -12,8 +12,8 @@ import app_clones
 from support_portability import requires_tools
 
 
-def make_fake_app(root, name='FakeSource', bundle_id='com.fake.source', version='1.0'):
-    """Minimal signed Electron-like bundle (no app launch, ad-hoc signature)."""
+def make_fake_app(root, name='FakeSource', bundle_id='com.fake.source', version='1.0', sign=True):
+    """Minimal Electron-like bundle (no app launch, optional ad-hoc signature)."""
     app = root / f'{name}.app'
     (app / 'Contents/MacOS').mkdir(parents=True)
     exe = app / 'Contents/MacOS/Dummy'
@@ -27,8 +27,9 @@ def make_fake_app(root, name='FakeSource', bundle_id='com.fake.source', version=
              'CFBundleExecutable': 'Dummy'}
     with open(app / 'Contents/Info.plist', 'wb') as handle:
         plistlib.dump(plist, handle)
-    subprocess.run(['codesign', '--force', '--deep', '--sign', '-', str(app)],
-                   check=True, capture_output=True, timeout=120)
+    if sign:
+        subprocess.run(['codesign', '--force', '--deep', '--sign', '-', str(app)],
+                       check=True, capture_output=True, timeout=120)
     return app
 
 
@@ -167,15 +168,64 @@ class AppClonesTests(unittest.TestCase):
         self.assertEqual(receipt['testclone']['status'], 'refused')
         self.assertEqual(receipt['testclone']['reason'], 'target_running:4242')
 
-    def test_running_pid_unknown_on_error_and_apply_refuses_refresh_without_rmtree(self):
-        with mock.patch.object(app_clones.subprocess, 'run', side_effect=OSError('pgrep failed')):
-            self.assertEqual(app_clones._running_pid(self.source), 'unknown')
-        with mock.patch.object(app_clones.subprocess, 'run',
-                               return_value=mock.Mock(returncode=2, stdout='')):
-            self.assertEqual(app_clones._running_pid(self.source), 'unknown')
-        with mock.patch.object(app_clones.subprocess, 'run',
-                               return_value=mock.Mock(returncode=1, stdout='')):
-            self.assertIsNone(app_clones._running_pid(self.source))
+    @requires_tools('codesign')
+    def test_force_regenerates_a_conforming_clone(self):
+        """#543 : « Régénérer » refait la copie même quand le plan est vide."""
+        self.invoke('apply')
+        receipt = app_clones.apply(self.home, specs=self.specs, manifest_path=self.manifest_path,
+                                   defaults_writer=self.writer, force=True)['testclone']
+        self.assertEqual(receipt['status'], 'applied')
+        self.assertTrue(receipt['forced'])
+        self.assertEqual(receipt['actions'], app_clones.FULL_REGENERATION)
+        self.assertIn('old_clone_removed', receipt['steps'])
+        self.assertIn('clone', receipt['steps'])
+        self.assertEqual(self.invoke('verify')['ok'], True)
+
+    @requires_tools('codesign')
+    def test_force_refuses_while_clone_is_open(self):
+        self.invoke('apply')
+        with mock.patch.object(app_clones, '_running_pid', return_value=4242):
+            receipt = app_clones.apply(self.home, specs=self.specs, manifest_path=self.manifest_path,
+                                       defaults_writer=self.writer, force=True)['testclone']
+        self.assertEqual((receipt['status'], receipt['reason']), ('refused', 'target_running:4242'))
+        self.assertTrue(self.target.is_dir())
+
+    @requires_tools('codesign')
+    def test_force_asks_the_holder_to_release_then_relaunches_it(self):
+        """#543 : copie lancée par le holder ChatGPT, fenêtre fermée côté opérateur."""
+        self.invoke('apply')
+        self.specs['testclone']['holder'] = 'chatgpt'
+        calls = []
+
+        def holder(name, cmd):
+            calls.append((name, cmd))
+            return {'status': 'released'} if cmd == 'release' else {'status': 'ready'}
+        # La copie tourne tant que le holder ne l'a pas rendue.
+        running = lambda _t: None if ('chatgpt', 'release') in calls else 4242
+        with mock.patch.object(app_clones, '_running_pid', side_effect=running):
+            receipt = app_clones.apply(self.home, specs=self.specs, manifest_path=self.manifest_path,
+                                       defaults_writer=self.writer, force=True, holder_call=holder)['testclone']
+        self.assertEqual(receipt['status'], 'applied', receipt)
+        self.assertEqual(calls, [('chatgpt', 'release'), ('chatgpt', 'ensure')])
+        self.assertEqual(receipt['steps'][0], 'holder_released')
+        self.assertEqual(receipt['steps'][-1], 'holder_relaunched')
+
+    @requires_tools('codesign')
+    def test_holder_is_relaunched_even_when_regeneration_is_refused(self):
+        self.invoke('apply')
+        self.specs['testclone']['holder'] = 'chatgpt'
+        calls = []
+
+        def holder(name, cmd):
+            calls.append(cmd)
+            return {'status': 'released'} if cmd == 'release' else {'status': 'ready'}
+        with mock.patch.object(app_clones, '_running_pid', return_value=4242), \
+                mock.patch.object(app_clones.time, 'sleep'):
+            receipt = app_clones.apply(self.home, specs=self.specs, manifest_path=self.manifest_path,
+                                       defaults_writer=self.writer, force=True, holder_call=holder)['testclone']
+        self.assertEqual(receipt['status'], 'refused')
+        self.assertEqual(calls, ['release', 'ensure'])
+        self.assertTrue(self.target.is_dir())
 
     @requires_tools('codesign')
     def test_apply_refuses_refresh_when_target_state_is_unknown(self):
@@ -192,6 +242,49 @@ class AppClonesTests(unittest.TestCase):
             receipt = self.invoke('apply')
         self.assertEqual(receipt['testclone']['status'], 'refused')
         self.assertEqual(receipt['testclone']['reason'], 'target_state_unknown')
+
+
+class RunningPidTests(unittest.TestCase):
+    """Portabilité #447 : _running_pid() n'exige pas codesign dans setUp."""
+
+    def test_running_pid_ignores_a_process_that_only_names_the_binary(self):
+        """Le holder (python … --binary <copie>) n'est pas la copie."""
+        with tempfile.TemporaryDirectory() as tmp:
+            source = make_fake_app(Path(tmp) / 'src', sign=False)
+            self._check_running_pid(source)
+
+    def _check_running_pid(self, source):
+        exe = str(app_clones._executable(source))
+        def run(argv, **_kw):
+            if argv[0] == 'pgrep':
+                return subprocess.CompletedProcess(argv, 0, stdout='111\n', stderr='')
+            return subprocess.CompletedProcess(argv, 0, stdout='/usr/bin/python3 pipe.py serve --binary ' + exe, stderr='')
+        with mock.patch.object(app_clones.subprocess, 'run', side_effect=run):
+            self.assertIsNone(app_clones._running_pid(source))
+        def run_child(argv, **_kw):
+            if argv[0] == 'pgrep':
+                return subprocess.CompletedProcess(argv, 0, stdout='222\n', stderr='')
+            return subprocess.CompletedProcess(argv, 0, stdout=exe + ' --remote-debugging-pipe', stderr='')
+        with mock.patch.object(app_clones.subprocess, 'run', side_effect=run_child):
+            self.assertEqual(app_clones._running_pid(source), 222)
+
+    def test_plan_has_each_action_once(self):
+        self.assertEqual(app_clones._dedupe_keep_last(
+            ['update-off', 'refresh', 'clone', 'identity', 'sign', 'update-off', 'freeze-record']),
+            app_clones.FULL_REGENERATION)
+
+
+    def test_running_pid_unknown_on_error_and_apply_refuses_refresh_without_rmtree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = make_fake_app(Path(tmp) / 'src', sign=False)
+            with mock.patch.object(app_clones.subprocess, 'run', side_effect=OSError('pgrep failed')):
+                self.assertEqual(app_clones._running_pid(source), 'unknown')
+            with mock.patch.object(app_clones.subprocess, 'run',
+                                   return_value=mock.Mock(returncode=2, stdout='')):
+                self.assertEqual(app_clones._running_pid(source), 'unknown')
+            with mock.patch.object(app_clones.subprocess, 'run',
+                                   return_value=mock.Mock(returncode=1, stdout='')):
+                self.assertIsNone(app_clones._running_pid(source))
 
 
 if __name__ == '__main__':

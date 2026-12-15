@@ -182,6 +182,19 @@ class Extraction(Base):
         self.refused(LLM.replace('        api: openai-completions\n', '        api: openai-completions\n'
                                  '        extraBody: x\n', 1), 'extraBody')
 
+    def test_accepts_stream_idle_timeout_ms_and_refuses_non_integer(self):
+        with_timeout = LLM.replace('            maxTokens: 8192\n',
+                                   '            maxTokens: 8192\n'
+                                   '            streamIdleTimeoutMs: 120000\n', 1)
+        block, _, kept = dsh_profile.expected_block(BEFORE + with_timeout + AFTER)
+        self.assertIn('streamIdleTimeoutMs: 120000\n', block)
+        self.assertIn('reprise-checkpoint', kept)
+        for bad in ('abc', '-1', '12.5', '60s'):
+            with self.subTest(bad=bad):
+                self.refused(LLM.replace('            maxTokens: 8192\n',
+                                         f'            maxTokens: 8192\n'
+                                         f'            streamIdleTimeoutMs: {bad}\n', 1))
+
     def test_refuses_unknown_provider(self):
         self.refused(LLM.replace('      xiaomi:\n', '      mystery:\n'), 'Provider non admis : mystery')
 

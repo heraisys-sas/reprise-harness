@@ -137,6 +137,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(kw.get('timeout'), 3)
         self.assertTrue(FakeClient.last.closed)
 
+    @unittest.skipUnless(sys.platform == 'darwin', 'installation LaunchAgent macOS seulement')
     def test_reprise_service_install_rejects_symlink_and_writes_0600_plist(self):
         import importlib.machinery
         import importlib.util
@@ -146,6 +147,8 @@ class CliTests(unittest.TestCase):
         spec = importlib.util.spec_from_loader(loader.name, loader)
         reprise_cli = importlib.util.module_from_spec(spec)
         loader.exec_module(reprise_cli)
+        # #487 : un moteur disponible est simulé ; sans lui (runner CI), install s'arrête avant le contrôle du plist.
+        self.enterContext(patch.object(reprise_cli.engines, 'capabilities', return_value=[{'available': True}]))
 
         home = self.state / 'home'
         agents_dir = home / 'Library/LaunchAgents'

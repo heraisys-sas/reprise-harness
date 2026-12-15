@@ -1,4 +1,4 @@
-"""Explicit resume adapters; no cross-provider fallback or daemon startup."""
+"""Explicit resume adapters; no cross-provider fallback. codexd is Reprise.app's child (#545)."""
 import json
 import os
 from pathlib import Path
@@ -8,7 +8,8 @@ import stat
 import uuid
 
 DSH = '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'
-SOCKET = Path.home() / '.codex/app-server-control/app-server-control.sock'
+import runtime_paths
+SOCKET = runtime_paths.CODEX_APP_SERVER_SOCKET  # codexd, enfant de Reprise.app (#545)
 ENGINES = {
     'codex': ('Codex · sélection du transport', 'Codex'),
     'codex-cli': ('Codex CLI', 'Codex'),
@@ -63,14 +64,24 @@ def assign(db, ident, engine, values=None):
 def route(db, ident):
     row = db.execute('SELECT engine,options FROM task_engines WHERE task_id=?', (ident,)).fetchone()
     engine, values = (row[0], json.loads(row[1])) if row else ('codex', {})
+    return engine, options(engine, stored_options(db, engine) | values)
+
+
+def stored_options(db, engine):
+    """Réglages enregistrés d'un moteur. Le socket Codex personnalisé est retiré (#547) :
+    codexd est l'enfant de Reprise et son socket est imposé ; une valeur déjà stockée est
+    ignorée (jamais effacée de SQLite)."""
     configured = db.execute('SELECT options FROM engine_settings WHERE engine=?', (engine,)).fetchone()
-    return engine, options(engine, (json.loads(configured[0]) if configured else {}) | values)
+    values = json.loads(configured[0]) if configured else {}
+    if engine.startswith('codex'):
+        values.pop('socket', None)
+    return values
 
 
 def executable(engine):
     if engine.startswith('codex'):
-        candidates = [shutil.which('codex'), '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex',
-                      '/Applications/Codex.app/Contents/Resources/codex', '/Applications/ChatGPT.app/Contents/Resources/codex']
+        # Codex est intégré à ChatGPT.app (#547) : plus de Codex.app ni de Resources/codex.
+        candidates = [shutil.which('codex'), '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex']
     elif engine == 'harness-cli':
         candidates = [shutil.which('dsh'), DSH]
     else:
@@ -78,7 +89,7 @@ def executable(engine):
     return next((str(Path(p).resolve()) for p in candidates if p and Path(p).is_file() and os.access(p, os.X_OK)), None)
 
 
-CODEX_APPS = (Path('/Applications/ChatGPT.app'), Path('/Applications/Codex.app'))
+CODEX_APPS = (Path('/Applications/ChatGPT.app'),)
 
 
 def bundle_version(app):
@@ -143,7 +154,7 @@ def socket_path(values):
         if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
             raise Unavailable('engine_unavailable', 'Socket non privé ou non détenu par cet utilisateur.')
     except OSError as error:
-        raise Unavailable('engine_unavailable', 'Serveur partagé inaccessible ; aucun serveur de remplacement lancé.') from error
+        raise Unavailable('engine_unavailable', 'Socket codexd injoignable ; Reprise ne démarre jamais codexd (ouvrir l’app Codex ou ChatGPT).') from error
     return path
 
 
@@ -194,8 +205,7 @@ def command(engine, task, program, values=None, automatic=False):
 def capabilities(db):
     result = []
     for engine, (label, provider) in ENGINES.items():
-        configured = db.execute('SELECT options FROM engine_settings WHERE engine=?', (engine,)).fetchone()
-        values = json.loads(configured[0]) if configured else {}
+        values = stored_options(db, engine)
         program = executable(engine)
         reason = None if program else 'Exécutable absent'
         if program and engine in ('codex', 'codex-server', 'codex-parent', 'claude-desktop'):

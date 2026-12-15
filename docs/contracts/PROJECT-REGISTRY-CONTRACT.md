@@ -19,3 +19,14 @@ Ported from the local registry prototype onto dev `f7d5ec1`: registry and CLI mo
 ## Commande de vérification déclarée (#327)
 
 Colonne `projects.verify_command` (JSON, NULL par défaut), ajoutée par migration transactionnelle sans perte de ligne ; exposée comme champ `verify` des projets. `ProjectRegistry.set_verify(project_id, config)` valide la configuration (`reprise_verify.validate_config`) ; CLI `reprise project-verify-set --project-id <id> --config <json>|--clear`. Voir [VERIFY-CONTRACT](VERIFY-CONTRACT.md).
+
+## Gabarits, personas et affectations (#411, lot #416)
+
+Contrat de conception, non implémenté. Les décisions viennent de #411 (Q1, Q2, Q7, Q8, Q9) et sont détaillées dans `docs/specs/REPRISE-PROJECTS-UI.md` §3.
+
+- **Catalogue transversal** : personas, gabarits de projet (phases) et gabarits de cycle (étapes) sont communs à tous les projets (décision opérateur 11/12, #411 [Q8](https://github.com/heraisys-sas/reprise-harness/issues/411#issuecomment-7616101968)).
+- **Par projet** : une copie du gabarit choisi, une table étape → persona par défaut, et pour chaque phase un orchestrateur et ses seules surcharges (décision opérateur 11/12, #411 [Q7](https://github.com/heraisys-sas/reprise-harness/issues/411#issuecomment-7615994978)). Modifier la copie d'un projet ne modifie jamais le modèle du catalogue.
+- **Stockage** : tables ajoutées à `projects.sqlite` par migration transactionnelle sans perte de ligne, comme `verify_command` (#327), et lues ou écrites uniquement par l'API de `ProjectRegistry` ; aucune écriture SQLite directe (choix d'agent, à valider).
+- **Écriture explicite** : toute modification est une proposition (avant/après, avertissements, sha256) appliquée seulement si l'opérateur confirme ce sha256 ; un sha256 périmé est refusé. Les avertissements n'empêchent pas l'application (décision opérateur 10/12, #411 [Q3](https://github.com/heraisys-sas/reprise-harness/issues/411#issuecomment-7602851689)).
+- **Gabarits déclaratifs** : le registre décrit les étapes et les affectations ; il ne lance aucune délégation (décision opérateur 11/12, #411 [Q9](https://github.com/heraisys-sas/reprise-harness/issues/411#issuecomment-7616281827)).
+- Les règles existantes restent : aucune réassociation silencieuse de workspace, aucun service démarré, aucune inférence.

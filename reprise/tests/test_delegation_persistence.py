@@ -188,6 +188,9 @@ class DurableTests(unittest.TestCase):
         self.assertEqual(run.call_count, 1)
         for answer in (first, replay):
             self.assertEqual((answer['status'], answer['available'], answer['return_mode_effective']), ('finished', True, 'receipt'))
+            self.assertTrue(answer['truncated'])
+            self.assertIn('view=full', answer['reason'])
+            self.assertIn('view=page', answer['reason'])
             self.assertNotIn('response', answer)
             self.assertLess(len(json.dumps(answer, ensure_ascii=False)), 1500)
             self.assertEqual((answer['total_length'], answer['result_sha256']), (explicit['total_length'], explicit['result_sha256']))
@@ -205,7 +208,15 @@ class DurableTests(unittest.TestCase):
         with patch('expert_mcp.review', return_value={'status': 'needs_review', 'response': 'x' * 60000, 'output_complete': False}):
             result = self.bridge().call('reprise_delegate', self.args())
         self.assertEqual((result['status'], result['state'], result['return_mode_effective']), ('needs_review', 'indeterminate', 'receipt'))
+        self.assertTrue(result['truncated'])
         self.assertNotIn('response', result)
+
+    def test_backends_advertises_both_transport_and_full_result_limits(self):
+        import expert_mcp
+        backends = self.bridge().call('reprise_backends', {})
+        transport = backends['result_transport']
+        self.assertEqual(transport['transport_limit'], expert_mcp.TRANSPORT_LIMIT)
+        self.assertEqual(transport['full_result_limit'], expert_mcp.FULL_RESULT_LIMIT)
 
     def test_receipt_reports_the_delegation_status_not_the_lookup_status(self):
         with patch('expert_mcp.review', return_value={'status': 'needs_review', 'response': 'x' * 60000, 'output_complete': False}):

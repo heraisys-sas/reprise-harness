@@ -46,7 +46,7 @@ Cycle : `pending → dispatched → answered` (+ `answered_orphan`). Aller : `di
 
 ## Paquet de revue (#318)
 
-`reprise_delegate` (backend `metaai` seulement) accepte `bundle = {commit: <sha hex complet>, paths: [≤ 60 chemins relatifs]}`. La question reste limitée à 12 000 caractères ; les fichiers du paquet ne comptent pas dans cette limite.
+`reprise_delegate` (backend `metaai` seulement) accepte `bundle = {commit: <sha hex complet>, paths: [≤ 60 chemins relatifs]}`. La question reste limitée à 24 000 caractères ; les fichiers du paquet ne comptent pas dans cette limite. (décision opérateur 11/12, #433)
 
 - **Contenu** : `git archive <commit> -- <paths>` lancé dans le `project_root` du pont (`metaai_bundle.py`). Seuls les fichiers suivis de ce commit sont pris, jamais la copie de travail. Les appels git passent par `GIT_CONFIG_NOSYSTEM=1`, `GIT_LITERAL_PATHSPECS=1`, `-c core.fsmonitor=false` et `-c core.hooksPath=/dev/null`.
 - **Refus, avant toute tâche ou écriture dans l'inbox** :

@@ -1,3 +1,49 @@
+## 0.2.1 — Compaction : activation du pré-filtre et du repli (décision opérateur 13/12, #335)
+
+### Compaction et délégation
+- Le serveur `checkpoint-completions` expose `--prefilter`, `--local-narrow`, `--fact-ranker`, `--instant-prefilter`, `--fallback-facts` et `--model-profile`. Le superviseur active `--prefilter hybrid --fact-ranker density_quartiles --instant-prefilter --fallback-facts --model-profile asi1` (#405–#407, #452) ; `--local-narrow` reste désactivé.
+- Profil DSH de référence : provider `reprise-checkpoint` et compaction d'asi1 et asi1-mini par ce pseudo-modèle (`maxTokens` 27000).
+- Sonde de départ paresseux du daemon Quick Apply (lot C #239) active par défaut : `connect()` seul, jamais de lancement ; clé `delegation_lazy_start=False` pour la couper.
+- Documentation : `experiments/README.md`, section « État du code » du contrat de checkpoint, états de compaction à jour.
+
+## 0.2.0 — Projets et Pilotage, délégation opérateur, compaction v2, Antigravity, bouton d'arrêt Reprise
+
+*87 PR fusionnées dans dev depuis la 0.1.30 (détails dans l'historique Git) ; faits saillants :*
+
+### Projets et Pilotage (#411)
+- Modèle déclaratif des projets : personas, gabarits, affectations, propositions sha256 (#425) ; caractéristiques des routes d'un persona et routage automatique (#437).
+- Kanban des issues : lecture seule (#426), labels `etape:`/`phase:` et déplacement audité (#439), application d'un déplacement avec Touch ID lié au sha256 (#445).
+- Interface SwiftUI Hypervision / Routage / Pilotage (#440) ; carte Pilotage L6 — règles, itinéraire, confirmation unique (#443) ; rubrique « Pilotage » en vrai chat (#490).
+- Retrait du « Pilote Apple (expérimental) » : « Préciser ma demande » et « Déjà traité ? » repris dans le chat Pilotage (#520).
+
+### Délégation — voie opérateur
+- `reprise delegate` avec identité operator/cli (#444), questions limitées à 24 000 caractères (#434) ; `reprise delegate-followup` poursuit un fil (#479) ; `reprise delegate-backends` liste routes et facturation (#484).
+
+### Compaction et checkpoint
+- Pré-filtre v2 densité/hybride, provenance stricte, BM25+MMR (#412) ; faits déterministes tool, repli anti-éviction, budget adaptatif (#413) ; `density_quartiles` opt-in et fallback instant (#453).
+- Faits d'assistant au checkpoint : AFM local par tour (#392), classement local des tours (#387). Supervision des services locaux : checkpoint-completions et relais PCC (#344).
+
+### Intégrations
+- **Antigravity** : intégration complète, lots 0 à 5 (#341) ; détection quota 429 individual et 5 h tierce avec échéance (#481).
+- **Codex** : purge du mode partagé, alerte Santé quand codexd ne répond pas (#398) ; catalogue de modèles explicite (#505).
+- **ChatGPT** : conversation neuve par défaut, continuation explicite (#492) ; attente d'un compositeur stable avant refus `selectors_stale` (#500).
+- **Claude** : pont MCP `--dsh-program`/`--autoclaw-program` (#377) ; profil reprise-dsh initialisé par Reprise (#383).
+- **DSH/Harness** : `managed_update` reconnaît l'entrée `reprise-harness` pointant vers `claude_mcp.py` (#513).
+
+### UI et supervision
+- Bouton « Arrêter Reprise et ses démons en arrière-plan » : arrêt authentifié Quick Apply + scheduler + app, codexd préservé, confirmation et gardes (#507).
+- Applications clonées regroupées, cartes inutiles retirées, jauges relues (#497).
+- Détection quota AutoClaw : scan des refus 402 crédit et 403 pay-view dans les journaux de session openclaw (#486).
+
+### Build, CI et déploiement
+- Cache runtime CoW, cache natif, 4 swiftc parallèles (#369) ; cache d'opération `managed_update`, CoW APFS, `verify --wait-tick` (#366).
+- CI : test-build sur image xcode-27 (SDK macOS 27) et tests hermétiques (#510) ; shards équilibrés par durée mesurée (#424, #488).
+
+### Limites connues à la sortie de cette release
+- Le job CI `test-build` exige l'image xcode-27 ; le chemin `/Applications/Xcode_27.2.app` est codé en dur dans le workflow (#509 point 3).
+- `managed_update --components codex` : l'entrée `reprise-harness` vers `claude_mcp.py` est reconnue depuis #513/#514 ; toute autre entrée hors liste blanche reste refusée (« Helper MCP étranger »).
+- Holder ChatGPT démarré hors bande : mise à jour du connecteur à faire via la GUI Intégrations (connector_update_required).
+
 # CHANGELOG — Reprise
 
 Historique des versions, consolidé depuis les notes de release et les notes produit datées (détails complets dans l'historique Git, commits et balises).

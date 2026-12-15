@@ -11,6 +11,7 @@ import sqlite3
 import sys
 import tempfile
 import time
+import re
 import unittest
 from unittest import mock
 
@@ -224,8 +225,24 @@ class CheckpointStartTests(unittest.TestCase):
             cmd = recorded['cmd']
             for expected in ('-E', '-s', '-B', '--token-file', str(token),
                              '--assistant-facts', 'auto',   # lot 4 : faits côté assistant
-                             '--turn-rank', 'system'):      # #385 : classement local des tours
+                             '--turn-rank', 'system',       # #385 : classement local des tours
+                             '--prefilter', 'hybrid', '--fact-ranker', 'density_quartiles',
+                             '--instant-prefilter', '--fallback-facts',
+                             '--model-profile', 'asi1'):    # #405–#407/#452 (décision opérateur 13/12)
                 self.assertIn(expected, cmd)
+            self.assertNotIn('--local-narrow', cmd)
+            # La ligne de commande du superviseur est acceptée par le parseur du serveur.
+            import checkpoint_completions as cc
+            server_args = cmd[cmd.index(str(Path(cmd[4]))) + 1:]   # après le chemin du script
+            with mock.patch.object(cc, 'CheckpointServer') as fake_server:
+                fake_server.return_value.server_address = ('127.0.0.1', 8778)
+                fake_server.return_value.serve_forever.side_effect = KeyboardInterrupt
+                with mock.patch('sys.stdout'):
+                    # --facts-cache none : ne pas réorienter le cache global de faits vers l'état réel.
+                    self.assertEqual(cc.main(server_args + ['--facts-cache', 'none']), 0)
+            options = fake_server.call_args.kwargs['build_options']
+            self.assertEqual(options['prefilter'], 'hybrid')
+            self.assertTrue(options['fallback_facts'])
             self.assertIn('--port', cmd)
             self.assertTrue(token.is_file())
             mode = token.stat().st_mode & 0o777
@@ -275,3 +292,17 @@ class CheckpointStartTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TickTestsNeverStartRealServicesTests(unittest.TestCase):
+    """#423 : un test qui lance `reprise tick` doit neutraliser SERVICES, sinon il ouvre
+    Terminal (relais) et sonde ou lance checkpoint-completions sur le port réel 8778."""
+
+    def test_every_tick_test_module_patches_services(self):
+        tests_dir = Path(__file__).parent
+        offenders = []
+        for path in sorted(tests_dir.glob('test_*.py')):
+            text = path.read_text(encoding='utf-8')
+            if re.search(r"'reprise',\s*'tick'\]", text) and "'SERVICES'" not in text:
+                offenders.append(path.name)
+        self.assertEqual(offenders, [], 'tick sans garde des services réels : ' + ', '.join(offenders))

@@ -29,7 +29,7 @@ la GUI Reprise elle-même (l'exécuteur doit survivre à sa terminaison).
   `daemon_stop()` retourne `unsupported` sans arrêt authentifié.
 - `runtime.py` (`killpg` puis `SIGKILL`) = nettoyage d'enfants possédés, pas un contrat sûr pour un
   processus externe.
-- `restart-chain` actuel **préserve `codexd`** (contrainte : relance ciblée, pas relance de chaîne).
+- `restart-chain` relance l'application, donc `codexd`, son enfant (décision opérateur 15/12, #545) ; il ne relance pas de chaîne au-delà.
 - `reprise_backends` ne retourne aucune liste `tools` : la découverte effective passe par MCP
   `tools/list` (une extension avec champ `tools` filtré par droits effectifs est proposée).
 

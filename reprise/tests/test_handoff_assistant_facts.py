@@ -856,6 +856,38 @@ class Issue405ParallelNarrowIntegrityTest(unittest.TestCase):
         self.assertTrue(r1['incomplete'])
         self.assertEqual(r1['skipped_chunks'], 2)
 
+    def test_select_density_quartiles_respects_budget_order_and_validation(self):
+        with self.assertRaises(ValueError):
+            af.select([ev(1, 'assistant', 'Test.')], budget_chars=200, ranker='invalide')
+
+        facts = [
+            {'seq': 1, 'kind': 'fait', 'text': 'Blocage HTTP 429 reprise/relay_alpha.py commit deadbeef.'},
+            {'seq': 2, 'kind': 'fait', 'text': 'Je regarde simplement les fichiers voisins du module.'},
+            {'seq': 3, 'kind': 'fait', 'text': 'Autre lecture de verification sans identifiant.'},
+            {'seq': 4, 'kind': 'fait', 'text': 'Note neutre sur une boucle de test banale.'},
+            {'seq': 5, 'kind': 'fait', 'text': 'Encore un commentaire banal sur les dossiers.'},
+            {'seq': 6, 'kind': 'fait', 'text': 'Continuation de lecture ordinaire sans fait concret.'},
+            {'seq': 7, 'kind': 'fait', 'text': 'Dernier commentaire neutre sur la presentation generale.'},
+            {'seq': 8, 'kind': 'fait', 'text': 'Ran 24 tests in 0.2s OK sur reprise/worker_beta.py.'},
+        ]
+        events = [{'seq': f['seq'], 'role': 'assistant', 'text': f['text']} for f in facts]
+        events.append({'seq': 9, 'role': 'operator', 'text': 'Que donne deadbeef sur reprise/relay_alpha.py ?'})
+
+        # Bucket 0 contient seq 1 (deadbeef, plus ancien) et seq 2 (filler, plus recent) :
+        # spread prend seq 2 (plus recent) ; density_quartiles prend seq 1 (plus dense) dans le meme quartile.
+        spread_default = af.select(facts, budget_chars=300)
+        self.assertEqual(spread_default, af.select(facts, budget_chars=300, ranker='spread'))
+        self.assertFalse(any('deadbeef' in f['text'] for f in spread_default))
+        dense_four = af.select(facts, budget_chars=300, ranker='density_quartiles', events=events)
+        self.assertLessEqual(sum(len(f['text']) + 16 for f in dense_four), 300)
+        self.assertTrue(any('deadbeef' in f['text'] for f in dense_four))
+
+        # Plusieurs faits sous budget : ordre chronologique strict, max_facts et cout <= budget_chars.
+        dense_multi = af.select(facts, budget_chars=400, max_facts=3, ranker='density_quartiles', events=events)
+        self.assertLessEqual(len(dense_multi), 3)
+        self.assertLessEqual(sum(len(f['text']) + 16 for f in dense_multi), 400)
+        self.assertEqual([f['seq'] for f in dense_multi], sorted(f['seq'] for f in dense_multi))
+
 
 if __name__ == '__main__':
     unittest.main()

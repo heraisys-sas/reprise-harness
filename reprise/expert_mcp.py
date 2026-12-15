@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Project-bound MCP expertise tools; explicit backends, no background inference."""
+from delegation_limits import QUESTION_MAX_CHARS
 from app_paths import VERSION, state_directory, state_location
 import argparse
 import fcntl
@@ -223,9 +224,9 @@ AUTOCLAW_ROUTE_SCHEMA = {'type': 'object', 'additionalProperties': False, 'requi
 # de routage, PAS un catalogue de modèles ; aucune substitution silencieuse
 # hors catalogue.
 CODEX_ROUTE_PREFERENCES = {
-    'deep': ('gpt-6-astra', 'gpt-5.6-terra', 'gpt-6.1-sol'),
-    'batch': ('gpt-6-luna', 'gpt-5.6-terra', 'gpt-6.1-sol'),
-    'default': ('gpt-6.1-sol', 'gpt-6-luna', 'gpt-5.6-terra'),
+    'deep': ('gpt-6-astra', 'gpt-5.6-terra', 'gpt-6.1-sol', 'gpt-6-luna', 'gpt-5.6-luna'),
+    'batch': ('gpt-6-luna', 'gpt-5.6-luna', 'gpt-5.6-terra', 'gpt-6.1-sol'),
+    'default': ('gpt-6.1-sol', 'gpt-6-luna', 'gpt-5.6-luna', 'gpt-5.6-terra'),
 }
 CODEX_CATALOG_TTL = 30.0
 CODEX_CATALOG_VERSION = 1
@@ -317,7 +318,7 @@ RECONCILE_SCHEMA = {'type': 'object', 'properties': {
     'reason': {'type': 'string', 'enum': list(STOP_REASONS)}},
     'required': ['request_key'], 'additionalProperties': False}
 
-SCHEMA = {'type': 'object', 'properties': {'return_mode': RETURN_MODES, 'question': {'type': 'string', 'maxLength': 12000}, 'request_key': {'type': 'string', 'maxLength': 128}, 'parent_request_key': {'type': 'string', 'maxLength': 128}},
+SCHEMA = {'type': 'object', 'properties': {'return_mode': RETURN_MODES, 'question': {'type': 'string', 'maxLength': QUESTION_MAX_CHARS}, 'request_key': {'type': 'string', 'maxLength': 128}, 'parent_request_key': {'type': 'string', 'maxLength': 128}},
           'required': ['question', 'request_key'], 'additionalProperties': False}
 TOOLS = [
     {'name': 'wait_result', 'description': 'Observe an existing delegated response (claude-desktop, chatgpt, metaai) or a reprise_verify verdict without dispatch. Blocking call for a background job; timeout requires same-key reconciliation, not native Codex reconciliation.',
@@ -990,8 +991,17 @@ class Bridge:
             catalog = self._codex_catalog(force=True)
             known = {item['model'] for item in catalog['models']}
             if model not in known:
-                raise ValueError(f'Unknown or unsupported model for backend codex: {model!r} not in live catalog'
-                                 + (f' ({catalog["error"]})' if catalog['error'] else ''))
+                if catalog['source'] == 'unavailable':
+                    detail = f"codexd unreachable, {model!r} not in live catalog ({catalog.get('error') or 'model/list failed'})"
+                elif catalog['source'] == 'last_known':
+                    updated = catalog.get('updated_at') or 'unknown'
+                    err = f"; codexd unreachable: {catalog['error']}" if catalog.get('error') else ''
+                    detail = f"{model!r} not in stale last_known catalog (updated_at={updated}{err})"
+                else:
+                    err = f" ({catalog['error']})" if catalog.get('error') else ''
+                    detail = f"{model!r} not in live catalog{err}"
+                raise ValueError(f'Unknown or unsupported model for backend codex: {detail}')
+        return catalog
 
     def _codex_route(self, catalog, preference):
         """Résolution ordonnée d'une route codex contre le catalogue (#242, #253).
@@ -1002,11 +1012,16 @@ class Bridge:
         aucun candidat présent → ValueError, jamais de substitution silencieuse.
         """
         if catalog['source'] not in ('live', 'last_known'):
-            raise ValueError(f'Codex model catalog unavailable: {catalog["error"] or "model/list failed"}')
+            raise ValueError(f'Codex model catalog unavailable (codexd unreachable): {catalog.get("error") or "model/list failed"}')
         available = {item['model']: item for item in catalog['models']}
         for candidate in CODEX_ROUTE_PREFERENCES[preference]:
             if candidate in available:
                 return self._codex_route_effort(available[candidate], preference)
+        if catalog['source'] == 'last_known':
+            updated = catalog.get('updated_at') or 'unknown'
+            err = f", codexd unreachable: {catalog['error']}" if catalog.get('error') else ''
+            raise ValueError(f'No preferred Codex model in stale last_known catalog (updated_at={updated}{err}): '
+                             + ', '.join(CODEX_ROUTE_PREFERENCES[preference]))
         raise ValueError('No preferred Codex model in live catalog: '
                          + ', '.join(CODEX_ROUTE_PREFERENCES[preference]))
 
@@ -1117,7 +1132,8 @@ class Bridge:
 
     def _lazy_claude_start(self):
         """Départ paresseux optionnel du daemon Quick Apply (lot C #239) :
-        opt-in via la clé scheduler delegation_lazy_start (défaut False) ;
+        actif par défaut (#252, décision opérateur 13/12, #335), désactivable par la clé
+        scheduler delegation_lazy_start=False ;
         sonde connect() seule ≤ 2 s, jamais de spawn (TODO : lancement daemon
         hors contrat pour l'instant). Retourne le dict de delegation_resume.
         lazy_start, ou None quand la sonde est désactivée ou impossible."""
@@ -1610,7 +1626,7 @@ class Bridge:
                 return wait_status(
                     key, out_status, backend='metaai', state=out_state,
                     result_sha256=digest, task_id=task_id, task_status=task_status,
-                    total_length=len(text), next_action='reprise_requests',
+                    total_length=len(text), truncated=True, next_action='reprise_requests',
                     return_mode_effective='receipt',
                     reason='Result exceeds transport limit; read with reprise_requests view=page or view=full.')
             remaining = deadline - time.monotonic()
@@ -1776,8 +1792,8 @@ class Bridge:
         manifest = self.requests.lookup({'request_key': key, 'view': 'receipt'})
         if not manifest['available']:
             return result
-        return dict(self._tag(manifest, result), return_mode_effective='receipt',
-                    reason='Result exceeds the full-mode delivery limit; read it with reprise_requests view=page or delegation_collect.py.')
+        return dict(self._tag(manifest, result), truncated=True, return_mode_effective='receipt',
+                    reason='Result exceeds the full-mode delivery limit; read it with reprise_requests view=page or view=full (or delegation_collect.py).')
 
     def _call(self, name, args, *, preflight=False, on_turn=None):
         if name not in ('reprise_backends', 'reprise_experts_list', 'reprise_delegate', 'reprise_followup', 'codex_review', 'codex_followup', 'reprise_resume', 'reprise_history', 'reprise_health') or not isinstance(args, dict):
@@ -1822,7 +1838,8 @@ class Bridge:
                                'isolation': 'sandbox-exec', 'command_source': 'project registry'},
                     'result_transport': {
                     'receipt': True, 'pagination': True, 'followup_receipt': True,
-                    'format': 'receipt-json-v1', 'transport_limit': TRANSPORT_LIMIT}, 'backends': [
+                    'format': 'receipt-json-v1', 'transport_limit': TRANSPORT_LIMIT,
+                    'full_result_limit': FULL_RESULT_LIMIT}, 'backends': [
                 codex_entry,
                 {'id': 'foundation-models', 'configured': apple_expert.configured(),
                  'models': ['system'], 'availability': 'unknown', 'inference_verified': False,
@@ -1894,7 +1911,7 @@ class Bridge:
                  'quota_remaining': None, 'auto_route': True, 'safety': backend_registry.safety('dsh'),
                  'kinds': list(MODES), 'levels': ['standard', 'deep'], 'modes': ['expertise'],
                  'writes': workspace_writes('dsh'),
-                 'context': 'DeepSeek Harness headless CLI, read-only permission preset and approval never; '
+                 'context': 'DeepSeek Harness headless CLI, workspace-write permission preset and approval never; '
                             'profile web tools stay enabled; keys stay in the DSH store (never read by Reprise).'}
                 | ({'reason': self.dsh_program_error} if self.dsh_program_error else
                    {} if self.dsh_program else {'reason': 'Lanceur dsh non configuré (--dsh-program).'}),
@@ -1923,7 +1940,10 @@ class Bridge:
                  'context': 'Antigravity.app Google OAuth daemon + agentapi headless ; strictement séparé du CLI AI Studio.'}
                 | ({'reason': self.antigravity_app_error} if self.antigravity_app_error else
                    {} if self.antigravity_app else {'reason': 'Antigravity.app non configuré (--antigravity-app).'}),
-                {'id': 'antigravity-cli', 'configured': bool(self.antigravity_cli_program), 'models': [],
+                {'id': 'antigravity-cli', 'configured': bool(self.antigravity_cli_program),
+                 'models': [antigravity_expert.DEFAULT_CLI_MODEL],
+                 'default_route': {'model': antigravity_expert.DEFAULT_CLI_MODEL,
+                                   'effort': antigravity_expert.DEFAULT_CLI_EFFORT},
                  'program': self.antigravity_cli_program, 'home': self.antigravity_cli_home,
                  'billing': 'free (Google AI Studio GEMINI_API_KEY ; quota indépendant d’Antigravity.app)',
                  'privacy': backend_registry.privacy('antigravity-cli'),
@@ -1934,7 +1954,7 @@ class Bridge:
                  'safety': backend_registry.safety('antigravity-cli'),
                  'kinds': list(MODES), 'levels': ['standard', 'deep'], 'modes': ['expertise'],
                  'writes': workspace_writes('antigravity-cli'),
-                 'context': 'CLI agy headless isolé (--gemini-dir dédié, aucune inheritance OAuth) ; non privé par défaut.'}
+                 'context': 'CLI agy headless isolé (HOME dédié : ni OAuth ni plugins globaux hérités) ; non privé par défaut.'}
                 | ({'reason': self.antigravity_cli_error} if self.antigravity_cli_error else
                    {} if self.antigravity_cli_program else {'reason': 'CLI agy non configuré (--agy-program).'})],
                 'automatic_fallback': False}
@@ -1972,7 +1992,7 @@ class Bridge:
             allowed |= {'allow_non_private'}  # #341 lot 4 : opt-in route non privée (Google AI Studio)
         allowed |= set(POLICY_PROPERTIES)
         if (args.keys()-allowed or not isinstance(args.get('question'), str)
-                or not args['question'].strip() or len(args['question']) > 12000):
+                or not args['question'].strip() or len(args['question']) > QUESTION_MAX_CHARS):
             raise ValueError('Invalid question or arguments')
         mode = self.execution_mode(name, args)
         routing = {}
@@ -1986,11 +2006,12 @@ class Bridge:
         # « sans handler » ci-dessous consulte.
         if not backend_registry.handler(backend):
             raise ValueError('Unknown expertise backend')
+        codex_catalog = None
         if 'model' in args:
             if backend == 'codex':
                 # Admission dynamique (#242, #253) : source de vérité = catalogue
                 # live ou last-known persisté ; jamais de liste figée.
-                self._codex_admit_model(self._codex_catalog(), args['model'])
+                codex_catalog = self._codex_admit_model(self._codex_catalog(), args['model'])
             elif backend == 'antigravity-cli':
                 if not isinstance(args['model'], str) or not args['model'].strip() or any(ch in args['model'] for ch in '\r\n'):
                     raise ValueError('Invalid model identifier for antigravity-cli')
@@ -2040,7 +2061,11 @@ class Bridge:
                 routing = {'model': 'opus' if level == 'deep' else 'sonnet',
                            'effort': 'high' if level == 'deep' else 'medium'}
             elif backend == 'codex':
-                routing = self._codex_route(self._codex_catalog(), preference)
+                if 'model' in args:
+                    available = {item['model']: item for item in codex_catalog['models']}
+                    routing = self._codex_route_effort(available[args['model']], preference)
+                else:
+                    routing = self._codex_route(self._codex_catalog(), preference)
             elif backend == 'foundation-models':
                 routing = {'model': 'system'}
             elif backend == 'dsh':
@@ -2055,7 +2080,7 @@ class Bridge:
                 # Contrat de retour v2 par ancres (#194) : jamais de diff unifié
                 # sur le canal clé/valeur Meta AI (compteurs de hunk faux 2/2).
                 question = META_AI_RETURN_CONTRACT + '\n\n' + question
-            if len(question) > 12000:
+            if len(question) > QUESTION_MAX_CHARS:
                 raise ValueError('Task including delegation contract exceeds limit')
         ident = args.get('thread_id')
         if name == 'reprise_followup' and 'backend' not in args:
@@ -2334,7 +2359,11 @@ class Bridge:
                                           level=args.get('level', 'standard'), paths=args.get('paths'),
                                           state=self.chatgpt_state, request_key=self.requests.active_key)
             if self.chatgpt_dispatch:
-                result = chatgpt_quick.finish_with_holder_dispatch(self.root, self.chatgpt_state, result)
+                # Issue #373 : seul reprise_followup poursuit la conversation
+                # du tour cité (thread_id = request_key de ce tour).
+                result = chatgpt_quick.finish_with_holder_dispatch(
+                    self.root, self.chatgpt_state, result,
+                    continue_of=ident if name == 'reprise_followup' else None)
             routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
             return result | {'backend': backend, 'automatic_fallback': False}
         if backend == 'metaai':
@@ -2912,7 +2941,7 @@ def main():
     parser.add_argument('--autoclaw-home', help='Reprise-owned zcode home (operator login once); default ~/.reprise/autoclaw-zcode')
     parser.add_argument('--antigravity-app', help='Explicit absolute Antigravity.app path (#341); disabled by default')
     parser.add_argument('--agy-program', help='Explicit absolute agy CLI path (#341, AI Studio non privé); disabled by default')
-    parser.add_argument('--antigravity-cli-home', help='Isolated --gemini-dir for antigravity-cli; never ~/.gemini/antigravity')
+    parser.add_argument('--antigravity-cli-home', help='Isolated HOME for antigravity-cli; never the user home')
     parser.add_argument('--antigravity-ai-studio-key-file', help='0600 file containing GEMINI_API_KEY for antigravity-cli')
     parser.add_argument('--allow-non-private', action='store_true', help='Operator grant for non-private routes such as Google AI Studio free API')
     parser.add_argument('--ironclaw-config', help='JSON 0600: {host,port,user,key} du point d’acceptation IronClaw')

@@ -105,8 +105,22 @@ def call(action, *, path=SOCKET, timeout=None, **fields):
         s.settimeout(wait)
         try:
             _connect(s, path, time.monotonic() + wait)
-            s.sendall(line)
-            data = s.makefile('rb').readline()
+            try:
+                s.sendall(line)
+            except (BrokenPipeError, ConnectionResetError) as e:
+                # The relay may answer (e.g. too_large) and close before the whole request is
+                # written: read that answer instead of hiding it behind "unreachable" (#423).
+                interrupted = e
+            else:
+                interrupted = None
+            try:
+                data = s.makefile('rb').readline()
+            except OSError:
+                if interrupted is None:
+                    raise
+                data = b''
+            if interrupted is not None and not data.endswith(b'\n'):
+                raise interrupted
         except socket.timeout as e:
             raise Timeout(f'{action} : pas de réponse du relais dans le délai') from e
         except OSError as e:

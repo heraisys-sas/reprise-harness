@@ -32,7 +32,7 @@ LEGACY_HANDLED = {'codex', 'ironclaw', 'claude-code', 'claude-desktop',
 LEGACY_HANDLED |= {'autoclaw'}  # #321 : route Reprise → AutoClaw v2 (élue en auto via sa route automatique, #310)
 LEGACY_HANDLED |= {'antigravity-app', 'antigravity-cli'}  # #341 lot 4 : OAuth app et CLI Google AI Studio non privé
 # #315 : claude-code déclaré capable d'écrire (worker agentique, grant explicite).
-LEGACY_WRITES = {'codex', 'chatgpt', 'claude-desktop', 'metaai', 'claude-code'}
+LEGACY_WRITES = {'codex', 'chatgpt', 'claude-desktop', 'metaai', 'claude-code', 'dsh'}
 
 
 class Derivations(unittest.TestCase):
@@ -347,7 +347,7 @@ class RouteBilling(unittest.TestCase):
             self.assertEqual(registry.route_billing(*key), expected, key)
 
     def test_auto_routes_and_eligibility(self):
-        self.assertEqual(registry.auto_route('dsh'), {'provider': 'morph', 'model': 'morph-dsv41flash-1017'})
+        self.assertEqual(registry.auto_route('dsh'), {'provider': 'asi-cloud', 'model': 'asi1'})
         self.assertEqual(registry.auto_route('autoclaw'),
                          {'provider': 'account:zai-individual-coding-plan', 'model': 'GLM-5.3'})
         self.assertIsNone(registry.auto_route('ironclaw'))
@@ -369,7 +369,7 @@ class RouteBilling(unittest.TestCase):
         routing_events.setup(db)
         routing_events.seed_local(db)
         self.assertIsNone(db.execute("SELECT 1 FROM route_admissibility WHERE channel IN ('dsh','autoclaw')").fetchone())
-        self.assertEqual(routing_events.admissible(db, 'dsh', True), (True, 'included'))
+        self.assertEqual(routing_events.admissible(db, 'dsh', True), (True, 'free'))
         self.assertEqual(routing_events.admissible(db, 'dsh', True, {'provider': 'deepseek-official', 'model': 'x'}),
                          (False, 'paid'))
         self.assertEqual(routing_events.admissible(db, 'dsh', False, {'provider': 'deepseek-official', 'model': 'x'}),

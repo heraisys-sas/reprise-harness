@@ -117,6 +117,11 @@ def normalize_user_status(payload, *, opaque):
         if not isinstance(quota, dict) or not quota:
             continue
         frac = quota.get('remainingFraction')
+        # #536 : en JSON proto3, un float nul est omis. quotaInfo avec resetTime
+        # mais sans remainingFraction = 0 % restant (quota épuisé), pas « inconnu ».
+        omitted = 'remainingFraction' not in quota and _parse_iso_epoch(quota.get('resetTime')) is not None
+        if omitted:
+            frac = 0.0
         if isinstance(frac, bool) or not isinstance(frac, (int, float)) or not (0.0 <= float(frac) <= 1.0):
             continue
         label = cfg.get('label') if isinstance(cfg.get('label'), str) and cfg.get('label').strip() else None
@@ -129,6 +134,8 @@ def normalize_user_status(payload, *, opaque):
         models.append({
             'model_id': model_id,
             'label': label or model_id,
+            'pool': model_pool(cfg),
+            'fraction_omitted': omitted,
             'remaining_percent': remaining,
             'used_percent': round(100.0 - remaining, 1),
             'resets_at': _parse_iso_epoch(quota.get('resetTime')),
@@ -147,6 +154,80 @@ def normalize_user_status(payload, *, opaque):
         if isinstance(plan_status.get('availableFlowCredits'), (int, float)) else None,
         'models': models,
     }
+
+
+# #536 : dans Antigravity.app, les modèles Anthropic partagent un même quota et
+# tous les modèles Gemini (Orchestrator compris) en partagent un autre
+# (décision opérateur 14/12). Le fournisseur se lit dans modelId, puis dans
+# l'icône, puis dans le libellé ; jamais deviné au-delà.
+POOL_ORDER = ('anthropic', 'gemini', 'other')
+POOL_LABELS = {'anthropic': 'Modèles Anthropic', 'gemini': 'Modèles Gemini', 'other': 'Autres modèles'}
+
+
+def _provider_hint(text):
+    text = text.lower() if isinstance(text, str) else ''
+    if text.startswith('claude') or '/claude' in text or 'claude.svg' in text:
+        return 'anthropic'
+    if text.startswith('gemini') or '/gemini' in text or 'gemini-model-icon' in text:
+        return 'gemini'
+    return None
+
+
+def model_pool(cfg):
+    """Pool de quota d'un modèle Antigravity.app : anthropic, gemini ou other."""
+    if not isinstance(cfg, dict):
+        return 'other'
+    icon = cfg.get('iconDetails') if isinstance(cfg.get('iconDetails'), dict) else {}
+    for hint in (cfg.get('modelId'), icon.get('uri'), cfg.get('label')):
+        pool = _provider_hint(hint)
+        if pool:
+            return pool
+    return 'other'
+
+
+def _family(label):
+    label = label if isinstance(label, str) else ''
+    head = label.split(' (', 1)[0].strip()
+    return head or label
+
+
+def group_pools(models):
+    """Regroupe les modèles par pool partagé ; une divergence entre membres est
+    signalée (consistent=False), jamais moyennée : la jauge prend le minimum."""
+    buckets = {}
+    for model in models or []:
+        if not isinstance(model, dict):
+            continue
+        pool = model.get('pool') if model.get('pool') in POOL_ORDER else None
+        if pool is None:
+            pool = _provider_hint(model.get('label')) or 'other'
+        buckets.setdefault(pool, []).append(model)
+    pools = []
+    for key in POOL_ORDER:
+        members = buckets.get(key)
+        if not members:
+            continue
+        remaining = [m['remaining_percent'] for m in members if isinstance(m.get('remaining_percent'), (int, float))]
+        resets = [m.get('resets_at') for m in members]
+        known_resets = sorted({r for r in resets if isinstance(r, (int, float))})
+        families = []
+        for m in members:
+            family = _family(m.get('label'))
+            if family and family not in families:
+                families.append(family)
+        pools.append({
+            'pool': key,
+            'label': POOL_LABELS[key],
+            'families': families,
+            'model_count': len(members),
+            'remaining_percent': min(remaining) if remaining else None,
+            'used_percent': round(100.0 - min(remaining), 1) if remaining else None,
+            'resets_at': known_resets[0] if known_resets else None,
+            'consistent': len(set(remaining)) <= 1 and len(known_resets) <= 1,
+            'fraction_omitted': any(m.get('fraction_omitted') for m in members),
+            'reset_elapsed': any(m.get('reset_elapsed') for m in members),
+        })
+    return pools
 
 
 def fetch_agy_usage(program, *, timeout=USAGE_TIMEOUT):

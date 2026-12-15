@@ -13,6 +13,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+# Autonome : ne dépend pas d'un autre module de test pour trouver reprise/ (#423).
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 
 class TestPipeBidirectional(unittest.TestCase):
     """Vérifier que le framing NUL fonctionne avec un enfant simulé."""
