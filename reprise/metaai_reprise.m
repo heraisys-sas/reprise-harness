@@ -251,6 +251,12 @@ static void metaai_reprise_init(void) {
     mlog(@"dylib injectée dans pid=%d bundle=%@ main=%d", (int)getpid(),
          [[NSBundle mainBundle] bundleIdentifier] ?: @"(aucun)", isMainAppProcess());
     if (!isMainAppProcess()) return;  // helpers : rien à faire
+    // #558 : l'app inactive est éligible à la terminaison automatique AppKit
+    // (mesuré 15/12 : mort silencieuse en quelques minutes, relance = ~20-25 s
+    // avant injection). On demande explicitement la résidence : le listener
+    // doit rester prêt en permanence, et la relance de secours reste assurée
+    // par le chien de garde metaaid en cas de mort réelle.
+    [[NSProcessInfo processInfo] disableAutomaticTermination:@"metaai-trigger-listener"];
     void (^fire)(void) = ^{ mlog(@"app prête (pid=%d) — lancement listener", (int)getpid()); startListener(); };
     if ([NSThread isMainThread] && NSApp && NSApp.running) {
         dispatch_async(dispatch_get_main_queue(), fire);
