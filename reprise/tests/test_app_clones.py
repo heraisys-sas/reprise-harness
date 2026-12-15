@@ -227,27 +227,6 @@ class AppClonesTests(unittest.TestCase):
         self.assertEqual(calls, ['release', 'ensure'])
         self.assertTrue(self.target.is_dir())
 
-    def test_running_pid_ignores_a_process_that_only_names_the_binary(self):
-        """Le holder (python … --binary <copie>) n'est pas la copie."""
-        exe = str(app_clones._executable(self.source))
-        def run(argv, **_kw):
-            if argv[0] == 'pgrep':
-                return subprocess.CompletedProcess(argv, 0, stdout='111\n', stderr='')
-            return subprocess.CompletedProcess(argv, 0, stdout='/usr/bin/python3 pipe.py serve --binary ' + exe, stderr='')
-        with mock.patch.object(app_clones.subprocess, 'run', side_effect=run):
-            self.assertIsNone(app_clones._running_pid(self.source))
-        def run_child(argv, **_kw):
-            if argv[0] == 'pgrep':
-                return subprocess.CompletedProcess(argv, 0, stdout='222\n', stderr='')
-            return subprocess.CompletedProcess(argv, 0, stdout=exe + ' --remote-debugging-pipe', stderr='')
-        with mock.patch.object(app_clones.subprocess, 'run', side_effect=run_child):
-            self.assertEqual(app_clones._running_pid(self.source), 222)
-
-    def test_plan_has_each_action_once(self):
-        self.assertEqual(app_clones._dedupe_keep_last(
-            ['update-off', 'refresh', 'clone', 'identity', 'sign', 'update-off', 'freeze-record']),
-            app_clones.FULL_REGENERATION)
-
     @requires_tools('codesign')
     def test_apply_refuses_refresh_when_target_state_is_unknown(self):
         self.invoke('apply')
@@ -267,6 +246,33 @@ class AppClonesTests(unittest.TestCase):
 
 class RunningPidTests(unittest.TestCase):
     """Portabilité #447 : _running_pid() n'exige pas codesign dans setUp."""
+
+    def test_running_pid_ignores_a_process_that_only_names_the_binary(self):
+        """Le holder (python … --binary <copie>) n'est pas la copie."""
+        with tempfile.TemporaryDirectory() as tmp:
+            source = make_fake_app(Path(tmp) / 'src', sign=False)
+            self._check_running_pid(source)
+
+    def _check_running_pid(self, source):
+        exe = str(app_clones._executable(source))
+        def run(argv, **_kw):
+            if argv[0] == 'pgrep':
+                return subprocess.CompletedProcess(argv, 0, stdout='111\n', stderr='')
+            return subprocess.CompletedProcess(argv, 0, stdout='/usr/bin/python3 pipe.py serve --binary ' + exe, stderr='')
+        with mock.patch.object(app_clones.subprocess, 'run', side_effect=run):
+            self.assertIsNone(app_clones._running_pid(source))
+        def run_child(argv, **_kw):
+            if argv[0] == 'pgrep':
+                return subprocess.CompletedProcess(argv, 0, stdout='222\n', stderr='')
+            return subprocess.CompletedProcess(argv, 0, stdout=exe + ' --remote-debugging-pipe', stderr='')
+        with mock.patch.object(app_clones.subprocess, 'run', side_effect=run_child):
+            self.assertEqual(app_clones._running_pid(source), 222)
+
+    def test_plan_has_each_action_once(self):
+        self.assertEqual(app_clones._dedupe_keep_last(
+            ['update-off', 'refresh', 'clone', 'identity', 'sign', 'update-off', 'freeze-record']),
+            app_clones.FULL_REGENERATION)
+
 
     def test_running_pid_unknown_on_error_and_apply_refuses_refresh_without_rmtree(self):
         with tempfile.TemporaryDirectory() as tmp:
