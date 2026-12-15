@@ -38,7 +38,7 @@ Utilisateurs :
 
 **Repli `git_archive`** : il s'applique si `clonefile` échoue (`EXDEV`, `EOPNOTSUPP`, volume non APFS).
 - On exporte par `git archive` l'arbre calculé avec l'index temporaire. C'est le mécanisme déjà utilisé par `_base_failures`, et il n'écrit aucun objet dans le dépôt partagé (revue ASI1, point 4).
-- Cet export ne contient pas les dépendances ignorées (venv, node_modules). Le projet déclare alors `snapshot.prepare`, une commande argv du registre exécutée sous la même sandbox. Sans elle, le verdict est `error: snapshot_without_deps`.
+- Cet export ne contient pas les dépendances ignorées (venv, node_modules). **Amendement du lot 1** : le projet déclare dans `snapshot.deps` les dossiers ignorés indispensables, par exemple `[".venv"]`. Si l'un d'eux manque à l'export, le verdict est `error: snapshot_without_deps`. Un projet sans `deps` s'exécute normalement. `snapshot.prepare` est abandonné : sous la sandbox (réseau refusé), une préparation ne pourrait rien installer, et le repli Linux de la CI échouerait toujours (choix d'agent, à valider).
 - Le mode d'instantané est **toujours nommé** dans le verdict. Le repli n'est jamais silencieux.
 
 **Options écartées** (issue #431) :
