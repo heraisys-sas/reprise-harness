@@ -393,10 +393,6 @@ def main():
     check = sub.add_parser('server-check')
     check.add_argument('--socket')
     check.add_argument('--session')
-    connection_config = sub.add_parser('connection-config')
-    transport = connection_config.add_mutually_exclusive_group(required=True)
-    transport.add_argument('--socket')
-    transport.add_argument('--auto', action='store_true')
     desktop_check = sub.add_parser('desktop-server-check')
     desktop_check.add_argument('--socket')
     desktop_check.add_argument('--session')
@@ -534,9 +530,6 @@ def main():
     elif args.action == 'connection-status':
         from connection import status
         print(json.dumps(status(db, STATE), ensure_ascii=False))
-    elif args.action == 'connection-config':
-        from connection import configure
-        print(json.dumps(configure(db, executable, args.socket), ensure_ascii=False))
     elif args.action == 'desktop-server-check':
         from claude_desktop import probe
         from runtime_paths import QUICK_APPLY_SOCKET

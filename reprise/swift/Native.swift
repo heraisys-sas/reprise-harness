@@ -449,7 +449,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
                 self.antigravityQuota = antigravityQuota ?? [:]
                 self.links = links ?? [:]
                 if !self.connectionLoaded, let connection {
-                    self.socketPath = connection["configured_socket"] as? String ?? (connection["candidates"] as? [[String: Any]])?.first?["path"] as? String ?? ""
+                    self.socketPath = (connection["candidates"] as? [[String: Any]])?.first?["path"] as? String ?? ""
                     self.connectionLoaded = true
                 }
                 if !self.desktopConnectionLoaded, let desktopConnection {
@@ -686,29 +686,18 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     func setAutomatic(_ enabled: Bool) {
         perform(["auto-mode", enabled ? "on" : "off"]) { _ in self.refresh() }
     }
-    func testConnection(save: Bool = false) {
+    /// #547 : socket de codexd imposé par Reprise ; test seul, plus d'enregistrement de chemin.
+    func testConnection() {
         let path = socketPath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !path.isEmpty, !connectionBusy else { return }
         connectionBusy = true
-        connectionNote = save ? "Vérification et enregistrement…" : "Vérification du service…"
-        perform([save ? "connection-config" : "server-check", "--socket", path]) { result in
+        connectionNote = "Vérification du service…"
+        perform(["server-check", "--socket", path]) { result in
             self.connectionBusy = false
             self.testedSocket = path
             self.connectionVerified = result?["connected"] as? Bool == true
             self.connectionTestedAt = result?["connected"] is Bool ? Date() : nil
-            self.connectionNote = result?["reason"] as? String ?? "Vérification indisponible. Configuration conservée."
-            if save && result?["saved"] as? Bool == true { self.refresh() }
-        }
-    }
-    func restoreConnectionDetection() {
-        guard !connectionBusy else { return }
-        connectionBusy = true
-        perform(["connection-config", "--auto"]) { result in
-            self.connectionBusy = false
-            self.connectionVerified = false
-            self.testedSocket = ""
-            self.connectionNote = result?["reason"] as? String ?? "Configuration indisponible."
-            self.refresh()
+            self.connectionNote = result?["reason"] as? String ?? "Vérification indisponible."
         }
     }
     func testDesktopConnection(save: Bool = false) {

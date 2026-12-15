@@ -151,18 +151,8 @@ def socket_liveness(path):
 
 
 def health_socket(db=None, state=None):
-    """Suit le socket enregistré dans Connexions, sans repli silencieux."""
+    """Socket de codexd, enfant de Reprise (#545) ; un chemin enregistré autrefois est ignoré (#547)."""
     import engines
-    if db is not None:
-        import sqlite3
-        import connection
-        try:
-            from app_paths import state_directory
-            configured = connection.status(db, state or state_directory(Path(__file__).parent))['configured_socket']
-        except sqlite3.Error:
-            configured = None  # schéma de configuration absent : sondes par défaut
-        if configured:
-            return Path(configured)
     return engines.SOCKET
 
 
@@ -602,7 +592,7 @@ def quick_entry_features():
 
 
 
-CODEX_APPS = (Path('/Applications/ChatGPT.app'), Path('/Applications/Codex.app'))
+CODEX_APPS = (Path('/Applications/ChatGPT.app'),)  # Codex intégré à ChatGPT.app (#547)
 
 
 import runtime_paths
@@ -665,7 +655,6 @@ def codex_anomalies(previous=None, features=None):
     checks = features['checks']
     current = {
         'chatgpt_app': checks['bundles']['apps']['ChatGPT.app']['meta'],
-        'codex_app': checks['bundles']['apps']['Codex.app']['meta'],
         'codex_cli': checks['codex_cli']['meta'],
         'control_socket': checks['control_socket']['meta'],
     }
@@ -677,7 +666,7 @@ def codex_anomalies(previous=None, features=None):
     anomalies = []
 
     for name, meta in current.items():
-        if name in ('chatgpt_app', 'codex_app') and meta is None:
+        if name == 'chatgpt_app' and meta is None:
             continue
         if name == 'control_socket':
             continue  # handled by presence logic below, not file metadata

@@ -1129,13 +1129,15 @@ struct Dashboard: View {
     }
 
     var connection: some View {
-        let customSocket = app.connection["mode"] as? String == "server"
+        // #547 : socket de codexd imposé par Reprise (enfant, #545) ; plus de chemin personnalisé.
+        let candidate = (app.connection["candidates"] as? [[String: Any]])?.first ?? [:]
+        let detected = candidate["detected"] as? Bool == true
         return VStack(alignment: .leading, spacing: 18) {
             SettingsBanner(
                 ok: !app.connection.isEmpty,
                 title: app.connection.isEmpty ? "Configuration indisponible" : "Configuration Codex chargée",
                 detail: app.connection.isEmpty ? "Lancez une actualisation pour lire l’état du service."
-                    : customSocket ? "Socket personnalisé enregistré. Testez la connexion pour vérifier le service." : "Détection automatique du socket local ou de la CLI ; la configuration seule ne confirme pas la connexion.")
+                    : "Reprise lance codexd et impose son socket ; testez la connexion pour confirmer le service.")
             SettingsCard(title: "codexd, lancé par Reprise",
                          status: app.codexdStartupEnabled ? "Activation au démarrage" : "Manuel",
                          ok: true) {
@@ -1146,52 +1148,28 @@ struct Dashboard: View {
                 }
                 Toggle("Démarrer codexd à l’ouverture de Reprise", isOn: Binding(get: { app.codexdStartupEnabled }, set: { app.setCodexdStartup($0) }))
                 SettingsHint(text: "Reprise lance codexd comme processus enfant, le relance s’il s’arrête et l’arrête en se fermant.",
-                             detail: "Socket : ~/.reprise/run/codex-app-server.sock. Une délégation Codex qui le trouve arrêté ouvre Reprise. ChatGPT garde son propre moteur Codex.")
+                             detail: "Une délégation Codex qui le trouve arrêté ouvre Reprise. ChatGPT garde son propre moteur Codex.")
             }
             .background(LaunchScrollAnchor(name: "codexd"))
             SettingsCard(title: "Socket de codexd",
-                         status: app.connectionVerified ? "Testé" : (customSocket ? "Personnalisé" : "Automatique"),
-                         ok: app.connectionVerified || !customSocket) {
-                if let path = app.connection["configured_socket"] as? String {
-                    Text(path).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
-                }
-                ForEach(Array((app.connection["candidates"] as? [[String: Any]] ?? []).enumerated()), id: \.offset) { _, candidate in
-                    HStack(alignment: .top, spacing: 12) {
-                        SocketCandidateMark(detected: candidate["detected"] as? Bool == true)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(candidate["label"] as? String ?? "Socket").font(.callout.weight(.semibold))
-                            Text(candidate["path"] as? String ?? "").font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
-                        }
-                        Spacer()
-                        if candidate["detected"] as? Bool == true {
-                            Button("Utiliser") {
-                                app.socketPath = candidate["path"] as? String ?? ""
-                                app.connectionVerified = false
-                                app.connectionNote = "Chemin sélectionné. Testez la connexion avant de l’enregistrer."
-                            }.disabled(app.connectionBusy)
-                        } else {
-                            Text("Indisponible").font(.caption).foregroundStyle(.secondary)
-                        }
+                         status: app.connectionVerified ? "Testé" : (detected ? "Détecté" : "Absent"),
+                         ok: app.connectionVerified || detected) {
+                HStack(alignment: .top, spacing: 12) {
+                    SocketCandidateMark(detected: detected)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(candidate["label"] as? String ?? "Socket").font(.callout.weight(.semibold))
+                        Text(candidate["path"] as? String ?? "").font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
                     }
                 }
-                if (app.connection["candidates"] as? [[String: Any]] ?? []).isEmpty {
-                    Text("Aucun socket détecté sur ce Mac.").font(.callout).foregroundStyle(.secondary)
-                }
-                Divider()
-                TextField("Chemin absolu du socket", text: $app.socketPath).textFieldStyle(.roundedBorder).disabled(app.connectionBusy)
                 HStack(spacing: 10) {
-                    Button("Tester") { app.testConnection() }.disabled(app.connectionBusy || app.socketPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    Button("Enregistrer") { app.testConnection(save: true) }
-                        .disabled(app.connectionBusy || !app.connectionVerified || app.testedSocket != app.socketPath.trimmingCharacters(in: .whitespacesAndNewlines))
+                    Button("Tester") { app.testConnection() }.disabled(app.connectionBusy || app.socketPath.isEmpty)
                     Spacer()
                     if app.connectionBusy { InlineStatus(busy: true, message: app.connectionNote) }
                 }
                 if !app.connectionNote.isEmpty { InlineStatus(busy: false, message: app.connectionNote) }
                 SettingsHint(
                     text: "Un test réussi confirme le service, pas la reprise des sessions ouvertes dans Desktop.",
-                    detail: "Le test initialise uniquement le protocole du socket : aucun appel au modèle, aucune reprise de session. La capacité à reprendre un chat ouvert dans Desktop dépend d’un contrôle distinct.")
-                Button("Rétablir la détection automatique") { app.restoreConnectionDetection() }
-                    .disabled(app.connectionBusy || !customSocket)
+                    detail: "Le test initialise uniquement le protocole du socket : aucun appel au modèle, aucune reprise de session.")
             }
         }
     }
