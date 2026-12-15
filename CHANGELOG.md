@@ -1,3 +1,31 @@
+## 0.2.2 — codexd re-père, intégration Antigravity (agy), accueil graphe des agents
+
+*11 PR fusionnées dans dev depuis la 0.2.1 (14-15/12) ; faits saillants :*
+
+### Architecture
+- codexd redevient un processus enfant de Reprise.app, lancé à son ouverture ; socket `codex-app-server.sock` déplacé dans `~/.reprise/run/` (#545, décision opérateur 15/12).
+- Nettoyage Codex obsolète (Codex.app, socket personnalisé) et CI : tests Linux en parallèle, macOS sur xcode-27, durées bornées (#547).
+
+### Antigravity (agy)
+- Plugin Reprise découvert nativement par agy, migration de l'ancienne installation (#542).
+- Clé Google AI Studio gérée par Reprise, réglages de session par projet sous `~/.reprise/settings/agy` (#552).
+- Jauges Antigravity : un quota par pool (Anthropic / Gemini), quota Gemini épuisé visible (#536).
+- antigravity-cli : route par défaut Gemini 4 Hydrogen (Medium) (#540).
+- Pont claude-code : `--antigravity-app` passé quand l'app est installée (#511).
+
+### Interface
+- Accueil : réseau des agents en graphe, « Vérifier tout » et quotas, liaisons complètes et cliquables (#538, #471).
+- Applications clonées : « Régénérer » régénère ReChatGPT et le holder ChatGPT (#543).
+
+### Corrections
+- Artificial Analysis : migration vers `/api/v2/language/models/free` (l'ancienne API renvoie 410) (#548).
+- delegation_store : migration idempotente sous concurrence (#525).
+- Caches natifs : restauration atomique — staging + vérification de manifeste avant bascule, rollback complet (#533).
+
+### Documentation et expérimentation
+- Interface Projets (#411) : récupération de la spec (décisions Q1–Q9), du plan de lots et de la maquette, avec bandeaux de statut.
+- Rapport neurosymbolique (#400) : résultats clés mis en valeur ; répétabilité 5×29/29 de la chaîne AFM+CoreML→Datalog et régression 187cf90 documentée (#395).
+
 ## 0.2.1 — Compaction : activation du pré-filtre et du repli (décision opérateur 13/12, #335)
 
 ### Compaction et délégation
