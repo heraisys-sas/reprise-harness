@@ -95,7 +95,27 @@ DIAG_PROBE = r"""(() => {
     });
     if (candidates.length >= 200) break;
   }
-  return {href: location.href, title: document.title, candidates};
+  // #556 : boutons du composer (libellé, data-testid, id), sans texte de
+  // conversation, pour prouver le repérage du bouton d'envoi.
+  const composer_buttons = [];
+  const editors = [...document.querySelectorAll(
+    'textarea, [contenteditable="true"], [role="textbox"]')]
+    .filter(e => e.getBoundingClientRect().width >= 80);
+  const scope = editors.length === 1
+    ? (editors[0].closest('form') || editors[0].parentElement?.parentElement?.parentElement)
+    : null;
+  for (const b of scope ? [...scope.querySelectorAll('button')] : []) {
+    const r = b.getBoundingClientRect();
+    composer_buttons.push({
+      aria_label: (b.getAttribute('aria-label') || '').slice(0, 80),
+      title: (b.getAttribute('title') || '').slice(0, 80),
+      testid: (b.getAttribute('data-testid') || '').slice(0, 80),
+      id: (b.id || '').slice(0, 80), disabled: !!b.disabled,
+      visible: r.width > 0 && r.height > 0});
+    if (composer_buttons.length >= 20) break;
+  }
+  return {href: location.href, title: document.title, candidates,
+          editor_count: editors.length, composer_buttons};
 })()"""
 
 DIAG_MAX_BYTES = 8 * 1024
@@ -110,6 +130,11 @@ def _bounded_diag(result):
             'candidates': result.get('candidates')
             if isinstance(result.get('candidates'), list) else [],
             'truncated': False}
+    # #556 : preuve du repérage du bouton d'envoi (bornée, sans conversation).
+    if isinstance(result.get('composer_buttons'), list):
+        diag['composer_buttons'] = result['composer_buttons'][:20]
+    if isinstance(result.get('editor_count'), int):
+        diag['editor_count'] = result['editor_count']
     while len(json.dumps(diag, ensure_ascii=False,
                          separators=(',', ':')).encode('utf-8')) > DIAG_MAX_BYTES:
         if diag['candidates']:
@@ -516,9 +541,14 @@ const visible = (element) => {
 };
 const editors = () => [...document.querySelectorAll('textarea, [contenteditable="true"], [role="textbox"]')]
   .filter(e => visible(e) && e.getBoundingClientRect().width >= 80 && !e.disabled);
+// #556 : le client actuel n'affiche le bouton d'envoi qu'une fois du texte
+// saisi, et son libellé a évolué ; data-testid / id stables d'abord, libellé
+// (anglais ou français) en repli.
+const sendLabel = /^(send|envoyer)(\s+(message|prompt|le message|le prompt|la requête|l'invite))?$/i;
 const sendButtons = () => [...document.querySelectorAll('button')].filter(visible)
-  .filter(e => /^(send|envoyer)(\s+(message|le message))?$/i
-    .test((e.getAttribute('aria-label') || e.getAttribute('title') || '').trim()));
+  .filter(e => e.getAttribute('data-testid') === 'send-button'
+    || e.id === 'composer-submit-button'
+    || sendLabel.test((e.getAttribute('aria-label') || e.getAttribute('title') || '').trim()));
 // Issue #226 (live evidence, 17 nov. 2026): the owl Electron client exposes
 // neither turn selector family, and the conversation token stream is invisible
 // to CDP (no EventSource, renderer JS issues no conversation fetch). Completion
@@ -596,7 +626,12 @@ function composerStatus(expected) {
   const found = editors();
   if (found.length !== 1) return {status: 'selectors_stale', composer_count: found.length};
   const buttons = sendButtons();
-  if (buttons.length !== 1) return {status: 'selectors_stale', send_button_count: buttons.length};
+  // #556 : avant insertion (expected === null), le composer vide n'a pas
+  // forcément de bouton d'envoi ; seul un bouton ambigu (plusieurs) refuse.
+  // Après insertion, exactement un bouton reste exigé avant tout envoi.
+  if (expected === null ? buttons.length > 1 : buttons.length !== 1) {
+    return {status: 'selectors_stale', send_button_count: buttons.length};
+  }
   const editor = found[0];
   const text = editor.tagName === 'TEXTAREA' ? editor.value : editor.innerText;
   if (expected === null && text.trim().length) return {status: 'draft_conflict', draft_text: text.slice(0, 200)};
