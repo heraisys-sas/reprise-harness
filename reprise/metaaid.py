@@ -106,6 +106,18 @@ def main() -> None:
         daemon=True,
     ).start()
     log(f"metaaid prêt (watcher, root={bridge_root})")
+    # #558 : chien de garde — ensure_app() n'était appelé qu'au boot et au
+    # dispatch (dispatch_pending) : une app morte hors dispatch restait morte
+    # jusqu'à la tâche suivante (~20-25 s de latence à froid). La boucle 60 s
+    # du thread principal relance la copie hors chemin critique (launchd
+    # KeepAlive assume déjà la survie du démon lui-même).
+    if ui is not None:
+        import metaai_ui_dispatch as uid
+        def watchdog() -> None:
+            while True:
+                uid.ensure_app(ui_socket, ui_app)
+                time.sleep(60)
+        threading.Thread(target=watchdog, daemon=True).start()
     while True:
         time.sleep(60)  # le thread principal reste vivant (KeepAlive launchd)
 
