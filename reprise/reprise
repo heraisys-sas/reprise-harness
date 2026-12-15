@@ -252,7 +252,7 @@ def share_files():
              'Presence.swift', 'native-install', 'restart-chain')
     build = ('package_helpers.py', 'native_contract.py', 'package_runtime.py', 'StateSetup.swift',
              'Integrations.swift', 'SchedulerService.swift', 'IronClawConnection.swift',
-             'EcosystemStatus.swift', 'Intents.swift', 'ProjectsUI.swift', 'ProjectsEditors.swift', 'PilotageChat.swift', 'ClonedApps.swift', 'app_intents_build.py', 'native_build_cache.py',
+             'EcosystemStatus.swift', 'CodexDaemon.swift', 'Intents.swift', 'ProjectsUI.swift', 'ProjectsEditors.swift', 'PilotageChat.swift', 'ClonedApps.swift', 'app_intents_build.py', 'native_build_cache.py',
              'Composer/ComposerCore.swift', 'Composer/ComposerModel.swift', 'Composer/ComposerPanel.swift',
              'Composer/ComposerView.swift', 'Composer/DictationEngine.swift', 'Composer/RequestStructurer.swift',
              'release_build.py', 'relaunch',
@@ -585,7 +585,7 @@ def main():
         # --no-build, --server, --development) et refuse sans argument (exit 2),
         # ce qui rendait l'action et le bouton GUI « Redémarrage groupé » inertes.
         # En checkout non bundled, le mode correspondant à l'action est la chaîne
-        # de développement : rebuild + daemon Quick Entry + GUI, jamais codexd.
+        # de développement : rebuild + daemon Quick Apply + GUI (codexd suit la GUI, #545).
         try:
             result = subprocess.run(['/bin/sh', str(script), '--development'], capture_output=True, text=True, timeout=120)
         except subprocess.TimeoutExpired:

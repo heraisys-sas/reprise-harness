@@ -41,8 +41,8 @@ LOG_SIGNATURES = {
 }
 
 # Résolution des éléments à examiner (#336, V1.1). Libellés sans nom de daemon :
-# la technique va sous « Détails ». codexd est externe : Reprise ne le démarre
-# jamais (docs/runbooks/FIRST-DEPLOYMENT.md, docs/contracts/ARCHITECTURE.md).
+# la technique va sous « Détails ». codexd est un enfant de Reprise.app (#545) :
+# Reprise le lance à son ouverture et le relance s'il s'arrête.
 DAEMON_RESOLUTION = {
     'quick-entry-server': {'label': 'Socket Quick Apply arrêté',
                            'detail': 'Le daemon claude-desktopd ne répond pas sur son socket.',
@@ -50,7 +50,7 @@ DAEMON_RESOLUTION = {
                                           'command': ['quick-apply-daemon-start'],
                                           'confirm': 'Démarrer le socket Quick Apply ?'}},
     'codex-server': {'label': 'Socket Codex arrêté',
-                     'detail': 'codexd est externe : ouvrez l’app Codex ou ChatGPT. Reprise ne le démarre jamais.',
+                     'detail': 'codexd est lancé par Reprise : Intégrations › Codex › « Démarrer codexd ».',
                      'resolution': {'verb': 'open', 'page': 'connections', 'tab': 'codex'}},
 }
 SIGNATURE_SOURCES = {'quick_entry_submitted': 'main.log', 'quick_entry_routing': 'main.log',
@@ -268,7 +268,7 @@ def check(bundle_root, log_dir=DEFAULT_LOG_DIR, db=None, state=None, versions=No
     codexd = {'socket': str(CODEXD_SOCKET), 'state': codexd_state()}
     if codexd['state'] == 'arrêté' and not any(i['id'] == 'daemon_stopped:codex-server' for i in issues):
         issues.append({'id': 'daemon_stopped:codexd', 'kind': 'daemon_stopped', 'label': 'codexd arrêté',
-                       'detail': 'codexd ne répond pas sur son socket. Reprise ne le démarre, ne l’arrête ni ne le redémarre jamais.',
+                       'detail': 'codexd ne répond pas sur son socket. Reprise le lance à son ouverture : Intégrations › Codex › « Démarrer codexd ».',
                        'resolution': {'verb': 'open', 'page': 'connections', 'tab': 'codex'}})
     return {
         'codexd': codexd,
@@ -605,11 +605,12 @@ def quick_entry_features():
 CODEX_APPS = (Path('/Applications/ChatGPT.app'), Path('/Applications/Codex.app'))
 
 
-CODEXD_SOCKET = Path.home() / '.codex/app-server-control/app-server-control.sock'
+import runtime_paths
+CODEXD_SOCKET = runtime_paths.CODEX_APP_SERVER_SOCKET  # enfant de Reprise.app (#545)
 
 
 def codexd_state(path=CODEXD_SOCKET):
-    """'running' ou 'arrêté' par connect() seul. Ne démarre, n'arrête ni ne redémarre jamais codexd (ARCHITECTURE.md, « Daemons d'autrui »)."""
+    """'running' ou 'arrêté' par connect() seul ; le démarrage appartient à Reprise.app (#545)."""
     import socket
     probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:

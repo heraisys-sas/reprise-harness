@@ -626,8 +626,8 @@ def _apply_locked(root, value, runner):
 def shutdown_stack(root, runner=launch):
     """Arrêt de la pile Reprise : daemon Quick Apply puis scheduler (LaunchAgent).
 
-    codexd n'est jamais touché : son socket vit hors de ~/.reprise/run et ses
-    chats propriétaires doivent survivre à l'arrêt. Aucune désinstallation :
+    codexd n'est pas arrêté ici : enfant de Reprise.app (#545), il s'arrête avec
+    l'app (applicationWillTerminate) quand l'appelant la ferme. Aucune désinstallation :
     le plist reste en place, seul l'exécution est stoppée (bootout réversible
     par bootstrap). L'app elle-même est arrêtée par l'appelant (NSApp.terminate).
     """

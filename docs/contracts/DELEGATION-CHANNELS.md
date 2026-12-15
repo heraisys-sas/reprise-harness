@@ -7,7 +7,7 @@ Référence des canaux résumés dans [AGENTS.md](../../AGENTS.md). Les faits ci
 
 | Canal | Sens | Limite |
 |---|---|---|
-| **Codex** (`reprise_delegate`) | aller-retour, vérifiable | opérationnel ; aucun plafond local quotidien Codex ; contrôles fournisseur existants (`quota_blocked`) conservés |
+| **Codex** (`reprise_delegate`) | aller-retour, vérifiable | opérationnel ; transport : `codexd`, enfant de Reprise.app sur `~/.reprise/run/codex-app-server.sock` ; socket absent → Reprise est ouverte puis le socket attendu 30 s (décision opérateur 15/12, #545) ; aucun plafond local quotidien Codex ; contrôles fournisseur existants (`quota_blocked`) conservés |
 | **Claude — dispatch natif QTi** | Reprise → Claude Desktop | push unique : socket `~/.reprise/run/quick-entry.sock` tenu par claude-desktopd ; l'injection ReClaude est client relais (#130) (`initialize` → `quick_entry/capabilities` → `quick_entry/submit`) ; `dispatch_attempted` est fire-and-forget, preuve d'arrivée ET de traitement requises avant de conclure |
 | **Claude — bridge MCP orchestration** | aller-retour durable | backend `claude-desktop` de `reprise_delegate` : admission + collecte `submit_result` ; peut renvoyer `engine_unavailable` à tort (état stale du bridge alors que le socket répond) → diagnostic par `connect()` direct avant toute autre conclusion |
 | **MCP `get_task`/`submit_result`** | aller-retour via SQLite | 1 fichier joint, 1 réponse/tâche ; Claude doit invoquer l'outil (pas push) |
