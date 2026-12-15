@@ -456,21 +456,12 @@ class CodexdProbeTests(unittest.TestCase):
         self.assertFalse(any('codex' in a.lower() and 'relancer' in a.lower() for a in report['actions_for_human']))
 
 
-class SharedModeRetiredTests(unittest.TestCase):
-    """Le mode partagé Codex Desktop est retiré : aucune commande ni module ne doit lancer codexd."""
-
-    def test_shared_mode_module_and_command_are_gone(self):
-        import importlib.util
-        self.assertIsNone(importlib.util.find_spec('shared_mode'))
-        self.assertNotIn("'shared-mode'", (Path(__file__).resolve().parents[1] / 'reprise').read_text())
-
-
 class CodexHealthTests(unittest.TestCase):
     """Verifies the Codex-side health check (patch from Codex, reviewed)."""
 
     def _features(self, socket_present=True):
         return {'checks': {
-            'bundles': {'apps': {'ChatGPT.app': {'meta': {'size': 1, 'mtime': 1}}, 'Codex.app': {'meta': None}}},
+            'bundles': {'apps': {'ChatGPT.app': {'meta': {'size': 1, 'mtime': 1}}}},
             'codex_cli': {'present': True, 'meta': {'size': 1, 'mtime': 1}},
             'control_socket': {'present': socket_present, 'meta': None},
         }}
@@ -537,27 +528,13 @@ class SocketAndWatchRegressionTests(unittest.TestCase):
                 factory.return_value.__enter__.return_value.connect.side_effect = error
                 self.assertEqual(rh.socket_liveness('/private.sock'), 'indeterminate')
 
-    def test_health_follows_configured_socket_without_default_fallback(self):
-        import connection
+    def test_health_ignores_stored_socket_and_probes_codexd(self):
+        # #547 : codexd est l'enfant de Reprise ; un ancien chemin enregistré n'est plus suivi.
+        import engines
         self.db.execute('INSERT INTO engine_settings VALUES (?,?)',
                         ('codex', json.dumps({'socket': '/configured.sock'})))
         self.db.commit()
-        for selected_state in ('running', 'stopped'):
-            def observed(path):
-                return selected_state if str(path) == '/configured.sock' else 'running'
-            with self.subTest(state=selected_state), \
-                    patch('engines.socket_path', return_value=Path('/configured.sock')), \
-                    patch.object(rh, 'socket_liveness', side_effect=observed), \
-                    patch('engines.executable', return_value=None), \
-                    patch.object(rh, '_component_meta', return_value=None), \
-                    patch.object(Path, 'is_dir', return_value=False), \
-                    patch.object(Path, 'read_bytes', side_effect=FileNotFoundError):
-                info = connection.status(self.db, '/state')
-                self.assertIn('/configured.sock', [c['path'] for c in info['candidates']])
-                self.assertEqual(rh.process_liveness(self.db, '/state')['codex-server'], selected_state)
-                control = rh.codex_features(self.db, '/state')['checks']['control_socket']
-                self.assertEqual(control['path'], '/configured.sock')
-                self.assertEqual(control['present'], selected_state == 'running')
+        self.assertEqual(rh.health_socket(self.db, '/state'), engines.SOCKET)
 
     def test_failed_report_or_commit_does_not_advance_components(self):
         import scheduler
@@ -642,7 +619,7 @@ class CodexVersionDiscoveryTests(unittest.TestCase):
         self.assertEqual(info['desktop_status'], 'available')
         self.assertEqual(features['versions'], info)
         self.assertTrue(features['checks']['bundles']['apps']['ChatGPT.app']['present'])
-        self.assertFalse(features['checks']['bundles']['apps']['Codex.app']['present'])
+        self.assertNotIn('Codex.app', features['checks']['bundles']['apps'])   # #547
         self.assertEqual(features['desktop_version'], '21161')
         run.assert_called_once_with([program, '--version'], capture_output=True, text=True, timeout=3)
 

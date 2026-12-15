@@ -10,7 +10,7 @@ Procédure ordonnée de l'opérateur pour passer à une release qui contient #32
 | Relais Terminal (#334, nouveau) | — | `~/.reprise/run/terminal-relay.sock` (+ `.lock`) |
 | Journal du relais ReClaude | `~/.claude-desktop/relay-diag.log` | `~/Library/Logs/reprise/claude-relay-diag.log` |
 
-Restent en place : le socket de `codexd` (`~/.codex/app-server-control/…`, il appartient à Codex) et celui de `fm` (dossier privé éphémère). Le profil ChatGPT dédié, son verrou et `dedicated.holder.json` restent dans `chatgpt-cdp-profiles` : seul le socket du holder se déplace.
+Reste en place : le socket de `fm`. Celui de `codexd` est passé de `~/.codex/app-server-control/app-server-control.sock` (démon officiel) à `~/.reprise/run/codex-app-server.sock` quand Reprise est devenue son père (décision opérateur 15/12, #545) : réappliquer les intégrations Claude Desktop, Claude Code et DSH pour que leurs connecteurs pointent vers le nouveau socket. Le socket `fm` reste (dossier privé éphémère). Le profil ChatGPT dédié, son verrou et `dedicated.holder.json` restent dans `chatgpt-cdp-profiles` : seul le socket du holder se déplace.
 
 **Règles du dossier.** Source unique : [`reprise/runtime_paths.py`](../../reprise/runtime_paths.py) (Swift : `RuntimePaths` dans `Dashboard.swift` ; dylib : macro passée à la compilation par `metaai_reprise_build.py`). Le démon qui `bind()` crée `~/.reprise/run` en 0700 s'il manque, puis le contrôle par `lstat` : il refuse un lien symbolique, un propriétaire autre que l'utilisateur ou des permissions ouvertes, et ne corrige jamais ces permissions en silence. Les sockets sont créés sous umask 0o077 puis passés en 0600. Un chemin trop long pour `sun_path` (104 octets) est refusé avec un message explicite.
 

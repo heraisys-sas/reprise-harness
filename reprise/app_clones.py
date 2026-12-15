@@ -29,6 +29,8 @@ CLONES = {
         'bundle_id': 'com.reprise.rechatgpt',
         'display_name': 'ReChatGPT',
         'kind': 'clone',
+        # Le holder ChatGPT (socket CDP) garde la copie lancée en arrière-plan (#543).
+        'holder': 'chatgpt',
     },
     'reclaude': {
         'source': Path('/Applications/Claude.app'),
@@ -87,7 +89,9 @@ def _running_pid(target):
                                          capture_output=True, text=True, timeout=15)
                 if running.returncode != 0:
                     return 'unknown'
-                if exe in running.stdout:
+                # argv[0] seulement : le holder ChatGPT porte ce chemin en
+                # argument (--binary) sans être la copie elle-même (#543).
+                if running.stdout.strip().startswith(exe):
                     return int(pid)
             except (OSError, subprocess.TimeoutExpired, ValueError):
                 return 'unknown'
@@ -132,6 +136,14 @@ def _set_identity(app, spec):
     plist['CFBundleIdentifier'] = spec['bundle_id']
     with open(path, 'wb') as handle:
         plistlib.dump(plist, handle)
+
+
+def _holder_call(holder, cmd):
+    """Relais qui garde une copie lancée : seul 'chatgpt' existe (#543)."""
+    if holder != 'chatgpt':
+        return None
+    import chatgpt_desktop_pipe
+    return chatgpt_desktop_pipe.holder_command(cmd)
 
 
 def _clone_source(source, target):
@@ -232,13 +244,27 @@ def plan(home=CLONES_HOME, *, specs=None, manifest_path=MANIFEST_PATH):
                 actions += ['refresh', 'clone', 'identity', 'sign', 'update-off']
             if issue in ('clone', 'refresh') or not row['frozen_version']:
                 actions.append('freeze-record')
-        out[name] = actions
+        out[name] = _dedupe_keep_last(actions)
     return out
 
 
+def _dedupe_keep_last(actions):
+    """Une action par étape, à sa dernière place (update-off après refresh, #543)."""
+    last = {action: index for index, action in enumerate(actions)}
+    return [action for index, action in enumerate(actions) if last[action] == index]
+
+
+FULL_REGENERATION = ['refresh', 'clone', 'identity', 'sign', 'update-off', 'freeze-record']
+
+
 def apply(home=CLONES_HOME, names=None, *, specs=None, manifest_path=MANIFEST_PATH,
-          defaults_writer=_defaults_writer):
-    """Exécute les actions planifiées ; ne touche jamais l'originale."""
+          defaults_writer=_defaults_writer, force=False, holder_call=_holder_call):
+    """Exécute les actions planifiées ; ne touche jamais l'originale.
+
+    force (#543, bouton « Régénérer ») : une copie kind='clone' est régénérée
+    entièrement, même conforme. Une copie 'patched' (ReClaude) garde son plan de
+    réparation : la régénérer sans desktop_patch casserait Quick Apply.
+    """
     specs = specs if specs is not None else CLONES
     names = list(specs) if names is None else list(names)
     planned = plan(home, specs=specs, manifest_path=manifest_path)
@@ -247,24 +273,40 @@ def apply(home=CLONES_HOME, names=None, *, specs=None, manifest_path=MANIFEST_PA
     for name in names:
         spec = specs[name]
         actions = planned.get(name, [])
+        if force and spec['kind'] == 'clone':
+            actions = list(FULL_REGENERATION) if Path(spec['target']).is_dir() else FULL_REGENERATION[1:]
         if not actions:
             receipt[name] = {'actions': [], 'status': 'nothing_to_do'}
             continue
         source, target = Path(spec['source']), Path(spec['target'])
-        row = receipt[name] = {'actions': actions, 'status': 'applied', 'steps': []}
+        row = receipt[name] = {'actions': actions, 'status': 'applied', 'steps': [], 'forced': bool(force and spec['kind'] == 'clone')}
         if not source.is_dir():
             row['status'] = 'refused'
             row['reason'] = 'source_missing'
             continue
+        released = False
         if 'refresh' in actions and target.is_dir():
             pid = _running_pid(target)
+            if isinstance(pid, int) and spec.get('holder'):
+                # La copie tourne sous le holder : il la rend, puis la relancera.
+                reply = holder_call(spec['holder'], 'release')
+                if isinstance(reply, dict) and reply.get('status') == 'released':
+                    released = True
+                    row['steps'].append('holder_released')
+                    for _ in range(20):
+                        pid = _running_pid(target)
+                        if pid is None:
+                            break
+                        time.sleep(0.5)
             if pid == 'unknown':
                 row['status'] = 'refused'
                 row['reason'] = 'target_state_unknown'
+                _relaunch_holder(row, spec, released, holder_call)
                 continue
             if pid is not None:
                 row['status'] = 'refused'
                 row['reason'] = f'target_running:{pid}'
+                _relaunch_holder(row, spec, released, holder_call)
                 continue
             shutil.rmtree(target)
             row['steps'].append('old_clone_removed')
@@ -275,6 +317,7 @@ def apply(home=CLONES_HOME, names=None, *, specs=None, manifest_path=MANIFEST_PA
         if free < MIN_FREE_BYTES:
             row['status'] = 'refused'
             row['reason'] = 'disk_low'
+            _relaunch_holder(row, spec, released, holder_call)
             continue
         for action in actions:
             if action == 'clone':
@@ -300,7 +343,18 @@ def apply(home=CLONES_HOME, names=None, *, specs=None, manifest_path=MANIFEST_PA
                 row['steps'].append('freeze-record')
         _save_manifest(manifest, manifest_path)
         row['target_version'] = _version(target) if target.is_dir() else None
+        _relaunch_holder(row, spec, released, holder_call)
     return receipt
+
+
+def _relaunch_holder(row, spec, released, holder_call):
+    if not released:
+        return
+    reply = holder_call(spec['holder'], 'ensure')
+    if isinstance(reply, dict) and reply.get('status') == 'ready':
+        row['steps'].append('holder_relaunched')
+    else:
+        row['holder_relaunch'] = 'not_confirmed'
 
 
 def verify(home=CLONES_HOME, *, specs=None, manifest_path=MANIFEST_PATH,
@@ -333,13 +387,14 @@ def main(argv=None):
         sub.add_parser(cmd)
     apply_parser = sub.add_parser('apply')
     apply_parser.add_argument('names', nargs='*', help='clones ciblés (défaut: tous)')
+    apply_parser.add_argument('--force', action='store_true', help='régénère entièrement une copie, même conforme (#543)')
     args = parser.parse_args(argv)
     if args.action == 'inspect':
         out = inventory()
     elif args.action == 'plan':
         out = plan()
     elif args.action == 'apply':
-        out = apply(names=args.names or None)
+        out = apply(names=args.names or None, force=args.force)
     else:
         out = verify()
     print(json.dumps(out, sort_keys=True, ensure_ascii=False, indent=1))

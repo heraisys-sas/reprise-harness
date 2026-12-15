@@ -1671,6 +1671,20 @@ def _holder_ensure_result(response):
             'detail': 'holder_unavailable'}
 
 
+def holder_command(cmd, *, profile_root=DEFAULT_PROFILE_ROOT):
+    """#543 : 'release' ou 'ensure' auprès du holder ; None si aucun n'écoute.
+
+    Un holder antérieur à 'release' répond prompt_required (aucun effet).
+    """
+    if cmd not in ('release', 'ensure'):
+        raise ValueError('holder command must be release or ensure')
+    profile = dedicated_profile(profile_root)
+    sock = _holder_connect(_holder_socket_path(profile.parent), timeout=2.0)
+    if sock is None:
+        return None
+    return _holder_exchange(sock, {'cmd': cmd})
+
+
 def launch_rechatgpt(*, timeout=30.0, profile_root=DEFAULT_PROFILE_ROOT):
     """Launch the ReChatGPT clone on the ChatGPT screen, or report the holder.
 
@@ -2015,6 +2029,27 @@ def _holder_relaunch(runtime, binary, profile):
     return transport
 
 
+def _holder_release(runtime):
+    """#543 : rend la copie ReChatGPT possédée (régénération par app_clones).
+
+    Seul l'enfant du holder est arrêté ; le holder reste à l'écoute et
+    ensure/dispatch relancent la copie (relance bornée existante).
+    """
+    runtime.pop('last_request_key', None)
+    transport, proc = runtime.get('transport'), runtime.get('proc')
+    if transport is not None:
+        for handle in (transport._reader, transport._writer):
+            try:
+                handle.close()
+            except OSError:
+                pass
+    if proc is not None and proc.poll() is None:
+        terminate_chrome(proc, timeout=5)
+    if proc is not None and proc.poll() is None:
+        return {'status': 'refused', 'reason': 'child_still_running'}
+    return {'status': 'released'}
+
+
 def _holder_ensure(runtime, binary, profile):
     """Answer the 'ensure' command: is the owned Chrome actually alive?
 
@@ -2223,6 +2258,9 @@ def _serve_connection(conn, runtime, binary, profile):
     elif isinstance(payload, dict) and payload.get('cmd') == 'diag' \
             and 'prompt' not in payload:
         receipt = _holder_diag(runtime)
+    elif isinstance(payload, dict) and payload.get('cmd') == 'release' \
+            and 'prompt' not in payload:
+        receipt = _holder_release(runtime)
     elif isinstance(payload, dict) and payload.get('cmd') == 'capabilities' \
             and 'prompt' not in payload:
         # #373 : un holder antérieur ignore la clé 'conversation' ; send()

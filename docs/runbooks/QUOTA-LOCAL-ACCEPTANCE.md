@@ -26,7 +26,7 @@ Ne pas annoncer de scénario testé lorsque seules des fixtures ont été exécu
 
 ## Précautions impératives
 
-- **Ne jamais arrêter, redémarrer ni reconfigurer `codexd`**.
+- **Ne pas arrêter ni reconfigurer `codexd` pendant un test** : c'est l'enfant de Reprise (décision opérateur 15/12, #545) ; il s'arrête et redémarre avec elle.
   Ne pas fermer ni relancer ChatGPT Desktop ou ReClaude sauf permission
   **explicite et spécifique** de l'opérateur pour une étape de test.
 - Pas d'API Accessibilité macOS, de modification de bundle signé, de
@@ -121,8 +121,8 @@ le diagnostic. Les tests de fixtures prouvent les algorithmes,
 
 #172 a retiré le mode socket Desktop→`codexd`, et #397 en a supprimé
 le module, la commande `shared-mode` et la carte de l'interface (décision
-opérateur 09/12, #397). Reprise ne lance ni n'arrête jamais `codexd` ; Santé
-signale seulement un socket `codexd` qui ne répond pas. Vérification ciblée :
+opérateur 09/12, #397). Depuis #545, Reprise lance `codexd` comme processus enfant à son ouverture (décision opérateur 15/12, #545) ; Santé
+signale un socket `codexd` qui ne répond pas. Vérification ciblée :
 
 ```sh
 python3 -m unittest discover -s reprise/tests \

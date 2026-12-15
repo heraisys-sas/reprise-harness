@@ -16,7 +16,7 @@ class TestMetaaiMcpServer(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
-        dav = self.root / 'webdav'
+        dav = self.root / 'bridge'
         (dav / 'inbox').mkdir(parents=True)
         (dav / 'outbox').mkdir(parents=True)
         self.config = self.root / 'metaai.json'
@@ -85,7 +85,7 @@ class TestMetaaiMcpServer(unittest.TestCase):
         self.call('enqueue_task', {'type': 'question', 'payload': {'q': 'x'}})
         claimed = self.call('get_task')
         self.assertIsNotNone(claimed['task_id'])
-        self.assertEqual(list((self.root / 'webdav' / 'inbox').glob('*.json')), [])
+        self.assertEqual(list((self.root / 'bridge' / 'inbox').glob('*.json')), [])
 
     def test_dispatch_without_pending_returns_none(self):
         result = self.call('dispatch_task')
@@ -102,7 +102,7 @@ class TestMetaaiMcpServer(unittest.TestCase):
                                          'arguments': {'task_id': bad}})
                 resp_d = self.recv()
                 self.assertTrue(resp_d['result']['isError'])
-        self.assertFalse((self.root / 'webdav' / 'escape.json').exists())
+        self.assertFalse((self.root / 'bridge' / 'escape.json').exists())
 
     def test_non_dict_params_returns_error_without_crashing(self):
         for bad_params in (['not', 'a', 'dict'], 'bad', 123):

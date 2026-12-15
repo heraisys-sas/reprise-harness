@@ -175,7 +175,7 @@ def review(program, values, project_root, question, paths=None, timeout=None, th
               if implementation else {'type': 'readOnly', 'networkAccess': False})
     client, created, submitted = None, False, False
     try:
-        client = Client(program, values)
+        client = Client(program, values, start_daemon=True)   # #545 : sollicitation
         client.call('initialize', {'clientInfo': {'name': 'reprise-expert', 'version': VERSION},
                                    'capabilities': {'experimentalApi': True}})
         client.send({'method': 'initialized'})

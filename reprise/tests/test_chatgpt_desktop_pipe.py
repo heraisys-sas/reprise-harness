@@ -2018,6 +2018,30 @@ class TestHolderDiag248(unittest.TestCase):
         frame = json.loads(conn.sendall.call_args.args[0].decode('utf-8'))
         self.assertEqual(frame, diag)
 
+    def test_serve_connection_release_stops_only_the_owned_child(self):
+        """#543 : la régénération de ReChatGPT demande au holder de rendre la copie."""
+        conn = mock.MagicMock()
+        proc = mock.MagicMock()
+        proc.poll.side_effect = [None, 0, 0]
+        transport = mock.MagicMock()
+        runtime = {'transport': transport, 'proc': proc, 'last_request_key': 'k'}
+        with mock.patch.object(adapter, '_read_holder_frame', return_value={'cmd': 'release'}), \
+             mock.patch.object(adapter, 'terminate_chrome') as terminate, \
+             mock.patch.object(adapter, '_holder_dispatch') as dispatch:
+            adapter._serve_connection(conn, runtime, self.binary, self.root)
+        terminate.assert_called_once_with(proc, timeout=5)
+        dispatch.assert_not_called()
+        transport._reader.close.assert_called_once_with()
+        self.assertNotIn('last_request_key', runtime)
+        frame = json.loads(conn.sendall.call_args.args[0].decode('utf-8'))
+        self.assertEqual(frame, {'status': 'released'})
+
+    def test_holder_command_without_listener_returns_none(self):
+        with mock.patch.object(adapter, '_holder_connect', return_value=None):
+            self.assertIsNone(adapter.holder_command('release', profile_root=self.root))
+        with self.assertRaises(ValueError):
+            adapter.holder_command('send', profile_root=self.root)
+
     def test_census_refusal_does_not_evaluate(self):
         transport = mock.MagicMock()
         state = {'status': 'target_ambiguous'}

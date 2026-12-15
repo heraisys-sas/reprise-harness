@@ -326,6 +326,17 @@ class SetupCheckTests(unittest.TestCase):
         self.assertEqual(row['state'], 'blocked')
         self.assertIn('non épinglée', row['reason'])
 
+    def test_542_legacy_antigravity_install_is_blocked_not_configured(self):
+        managed = self.home / 'Library/Application Support/Reprise/antigravity-integration'
+        managed.mkdir(parents=True)
+        manifest = {'format': 1, 'status': 'installed', 'scope': 'project'}
+        (managed / 'managed.json').write_text(json.dumps(manifest))
+        row = self.rows()[('antigravity', 'client')]
+        self.assertEqual(row['state'], 'blocked')
+        self.assertIn('#542', row['reason'])
+        (managed / 'managed.json').write_text(json.dumps(dict(manifest, format=2, scope='global')))
+        self.assertEqual(self.rows()[('antigravity', 'client')]['state'], 'ok')
+
     def test_failing_probe_becomes_blocked_row(self):
         with patch.object(setup_check.chatgpt_desktop_pipe, 'inspect', side_effect=ValueError('Profil symbolique')):
             rows = setup_check.check(self.ctx)['items']

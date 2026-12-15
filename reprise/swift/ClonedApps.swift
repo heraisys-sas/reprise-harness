@@ -26,7 +26,7 @@ struct LaunchScrollAnchor: NSViewRepresentable {
 /// #496 : les trois applications clonées (ReChatGPT, ReClaude, ReMetaAI)
 /// regroupées dans une seule carte homogène. Une seule action de lecture,
 /// « Vérifier » (clone-inspect + état de la copie ReMetaAI), lancée aussi à
-/// l'ouverture ; « Recréer… » passe toujours par un plan puis une confirmation.
+/// l'ouverture ; « Régénérer… » passe toujours par un plan puis une confirmation.
 struct ClonedAppsCard: View {
     @ObservedObject var app: App
     @State private var recreateCandidate = ""
@@ -72,10 +72,13 @@ struct ClonedAppsCard: View {
             if !app.cloneMessage.isEmpty {
                 InlineStatus(busy: false, message: app.cloneMessage)
             }
+            if !app.cloneApplyMessage.isEmpty {
+                InlineStatus(busy: false, message: app.cloneApplyMessage)
+            }
             if let plan = app.metaaiIntegrationPlan {
-                SettingsHint(text: plan["feasible"] as? Bool == true ? "Recréation de ReMetaAI prête ; elle attend votre accord." : "Recréation de ReMetaAI bloquée — lisez le détail.",
+                SettingsHint(text: plan["feasible"] as? Bool == true ? "Régénération de ReMetaAI prête ; elle attend votre accord." : "Régénération de ReMetaAI bloquée — lisez le détail.",
                              detail: Self.detail(plan), detailLabel: "Plan exact")
-                ConfirmApply(title: ConfirmApply.changesTitle(plan), heading: "Recréer la copie ReMetaAI ?",
+                ConfirmApply(title: ConfirmApply.changesTitle(plan), heading: "Régénérer la copie ReMetaAI ?",
                              detail: Self.detail(plan), note: "Quittez Meta AI avant d’appliquer.") {
                     app.metaaiIntegrationAcknowledged = true
                     app.applyMetaaiIntegration()
@@ -89,14 +92,14 @@ struct ClonedAppsCard: View {
         .onChange(of: app.clonePlanShown != nil) { _, shown in
             if shown && !recreateCandidate.isEmpty { recreateOffered = true }
         }
-        .confirmationDialog("Recréer \(recreateCandidate) ?", isPresented: $recreateOffered, titleVisibility: .visible) {
-            Button("Recréer \(recreateCandidate)", role: .destructive) {
+        .confirmationDialog("Régénérer \(recreateCandidate) ?", isPresented: $recreateOffered, titleVisibility: .visible) {
+            Button("Régénérer \(recreateCandidate)", role: .destructive) {
                 app.cloneApply(names: [recreateCandidate])
                 recreateCandidate = ""
             }
             Button("Annuler", role: .cancel) { recreateCandidate = "" }
         } message: {
-            Text("La copie est recréée depuis l’application originale, puis gelée (pas de mise à jour automatique). L’original reste intact. Fermez la copie avant d’appliquer.")
+            Text("La copie est refaite depuis l’application originale, ré-identifiée, signée puis gelée (pas de mise à jour automatique). L’original reste intact. Si le holder ChatGPT garde ReChatGPT ouverte, Reprise la lui reprend puis la relance.")
         }
     }
 
@@ -127,7 +130,7 @@ struct ClonedAppsCard: View {
             HStack(spacing: 8) {
                 Button("Ouvrir") { open(spec) }
                     .disabled(state.present == false)
-                Button("Recréer…") { recreate(spec) }
+                Button("Régénérer…") { recreate(spec) }
                     .disabled(!ready || busy)
             }
         }
@@ -166,14 +169,14 @@ struct ClonedAppsCard: View {
         if info["upstream_newer"] as? Bool == true, !source.isEmpty { parts.append("original plus récent : " + source) }
         parts.append(contentsOf: issues.map(Self.issueLabel))
         let tone: StatusTone = !present ? .problem : (issues.isEmpty ? .ok : .attention)
-        let label = !present ? "Absente" : (issues.isEmpty ? "Conforme" : "À recréer")
+        let label = !present ? "Absente" : (issues.isEmpty ? "Conforme" : "À régénérer")
         return RowState(label: label, tone: tone, detail: parts.joined(separator: " · "), running: running, present: present)
     }
 
     static func issueLabel(_ code: String) -> String {
         switch code {
         case "update-off": return "mises à jour automatiques non coupées"
-        case "refresh": return "recréation conseillée"
+        case "refresh": return "régénération conseillée"
         case "signature": return "signature invalide"
         case "identity": return "identité de l’app incorrecte"
         default: return code
@@ -213,7 +216,7 @@ struct ClonedAppsCard: View {
         switch app.cloneActionBusy {
         case "inspect": return "Vérification…"
         case "plan": return "Préparation du plan…"
-        case "apply": return "Recréation en cours…"
+        case "apply": return "Régénération en cours…"
         default: return "En cours…"
         }
     }

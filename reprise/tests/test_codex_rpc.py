@@ -64,7 +64,7 @@ class FakeClient:
     provider = 'openai'
     closed = False
 
-    def __init__(self, *args):
+    def __init__(self, *args, **kwargs):
         self.calls, self.notifications = [], deque(self.notifications_template or [])
         self.__class__.last = self
 
