@@ -653,6 +653,40 @@ extension App {
         }
     }
 
+    // #552 : clé Google AI Studio enregistrée hors dépôt (0600), injectée seulement dans agy.
+    func saveAgyKey() {
+        let value = agyKey
+        guard stateReady, !setupBusy, !value.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+        agyNote = "Écriture de la clé…"
+        setupCommand(["agy-key-save"], input: ["key": value]) { result in
+            self.agyKey = ""
+            if result["saved"] as? Bool == true {
+                self.agyNote = "Clé Google AI Studio enregistrée dans Reprise. Empreinte SHA-256 : \(result["fingerprint"] as? String ?? "indisponible"). Vous pouvez retirer GEMINI_API_KEY de ~/.zshrc."
+                self.inspectAntigravityIntegration()
+            } else {
+                self.agyNote = result["message"] as? String ?? "Enregistrement non confirmé."
+            }
+        }
+    }
+
+    // #552 : ouvre agy dans le projet (Terminal), clé AI Studio et réglages de session du projet.
+    func openAgyInProject() {
+        let root = antigravityEffectiveProjectRoot
+        guard stateReady, !setupBusy, !root.isEmpty else {
+            agyNote = "Choisissez d’abord le projet exposé au connecteur."
+            return
+        }
+        setupCommand(["agy-launcher", "--root", root]) { result in
+            guard result["status"] as? String == "ready", let path = result["path"] as? String else {
+                self.agyNote = result["message"] as? String ?? "Lanceur agy indisponible."
+                return
+            }
+            let model = (result["settings"] as? [String: Any])?["model"] as? String ?? "modèle par défaut"
+            self.agyNote = "agy ouvert dans le Terminal (\(result["project_name"] as? String ?? "hors projet Reprise") · \(model) · clé AI Studio)."
+            NSWorkspace.shared.open(URL(fileURLWithPath: path))
+        }
+    }
+
     func saveAAKey() {
         let value = aaKey
         guard stateReady, !setupBusy, !value.trimmingCharacters(in: .whitespaces).isEmpty else { return }
@@ -1620,11 +1654,26 @@ private struct AntigravityConnectorCard: View {
                     }
                     let hasKey = surface["ai_studio_key_configured"] as? Bool == true
                     Text(surface.isEmpty
-                         ? "Clé GEMINI_API_KEY : inconnue"
-                         : (hasKey ? "GEMINI_API_KEY présente (non affichée)" : "GEMINI_API_KEY absente"))
+                         ? "Clé Google AI Studio : inconnue"
+                         : (hasKey ? "Clé Google AI Studio présente (non affichée)" : "Clé Google AI Studio absente"))
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
+            HStack(spacing: 10) {
+                SecureField("Clé Google AI Studio (masquée)", text: $app.agyKey).frame(maxWidth: 320)
+                Button("Enregistrer") { app.saveAgyKey() }
+                    .disabled(app.setupBusy || app.agyKey.trimmingCharacters(in: .whitespaces).isEmpty)
+                Spacer()
+                Button("Ouvrir agy dans ce projet") { app.openAgyInProject() }
+                    .disabled(app.setupBusy || app.antigravityEffectiveProjectRoot.isEmpty)
+            }
+            SettingsHint(
+                text: app.agyNote.isEmpty
+                    ? "agy s’authentifie par clé Google AI Studio (pas OAuth) ; réglages de session propres au projet, sans chemin dans ~/.gemini."
+                    : app.agyNote,
+                detail: "La clé est conservée hors dépôt (Application Support/Reprise/credentials, 0600) et injectée seulement dans le processus agy lancé par Reprise. Les réglages du projet (modèle, fournisseur gemini) sont dans ~/.reprise/settings/agy et passés par --settings : ~/.gemini/antigravity-cli/settings.json et ~/.zshrc ne sont jamais modifiés (#552).",
+                detailLabel: "Clé et réglages"
+            )
 
             Divider()
 

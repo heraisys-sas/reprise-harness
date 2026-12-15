@@ -88,7 +88,7 @@ def default_agy_program(home=None):
 
 
 def read_ai_studio_key(key_file=None, env=None):
-    """Lit la clé GEMINI_API_KEY depuis un fichier 0600 ou l'env ; None si absente."""
+    """Clé GEMINI_API_KEY : fichier explicite, puis fichier géré par Reprise (#552), puis env ; None si absente."""
     if key_file:
         path = Path(key_file).expanduser().absolute()
         if path.is_symlink() or not path.is_file():
@@ -100,6 +100,12 @@ def read_ai_studio_key(key_file=None, env=None):
         if not secret:
             raise ValueError('Fichier clé AI Studio vide.')
         return secret
+    if env is None:
+        # #552 : fichier 0600 géré par Reprise, prioritaire sur l'environnement (~/.zshrc).
+        import agy_session
+        managed = agy_session.read_key()
+        if managed:
+            return managed
     source = os.environ if env is None else env
     value = str(source.get(AI_STUDIO_ENV, '')).strip()
     return value or None
