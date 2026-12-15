@@ -192,6 +192,13 @@ def patch_info_plist() -> dict:
     if payload.get('CFBundleDisplayName') != 'ReMetaAI':
         payload['CFBundleDisplayName'] = 'ReMetaAI'
         changes.append('CFBundleDisplayName')
+    # #558 : sans cette clé, disableAutomaticTermination (dylib) est sans
+    # effet — l'app reste éligible à la terminaison automatique AppKit quand
+    # inactive (mort silencieuse mesurée 15/12). Condition préalable
+    # documentée : automaticTerminationSupportEnabled / NSSupportsAutomaticTermination.
+    if payload.get('NSSupportsAutomaticTermination') is not True:
+        payload['NSSupportsAutomaticTermination'] = True
+        changes.append('NSSupportsAutomaticTermination')
     if not changes:
         return {'step': 'patch-info-plist', 'changed': False}
     with plist_path.open('wb') as handle:
