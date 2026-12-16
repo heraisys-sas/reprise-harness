@@ -186,6 +186,16 @@ class TestHolderConversation373(unittest.TestCase):
     def test_unreadable_probe_is_refused_568(self):
         self.refused_with_page(RuntimeError('cdp lost'))
 
+    def test_previous_turn_frames_are_dropped_before_new_turn_568(self):
+        stale = [{'params': {'response': {'payloadData': adapter.TURN_COMPLETE_MARKER}}}]
+        transport = self.runtime['transport']
+        transport.drain_notifications.side_effect = [stale, []]
+        with mock.patch.object(adapter, 'census', return_value={'status': 'ready', 'ready': True}):
+            fresh, reason = adapter._fresh_conversation(self.runtime, self.binary, self.profile)
+        self.assertIsNone(reason)
+        self.assertIs(fresh, transport)
+        self.assertEqual(adapter.drain_lifecycle(transport), (False, None, False))
+
     def test_fresh_conversation_has_no_relaunch_path_568(self):
         import inspect
         source = inspect.getsource(adapter._fresh_conversation)

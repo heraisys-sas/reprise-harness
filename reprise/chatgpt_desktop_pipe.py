@@ -2340,6 +2340,14 @@ def _fresh_conversation(runtime, binary, profile):
         return None, 'fresh_conversation_not_ready'
     for _attempt in range(FRESH_VERIFY_ATTEMPTS):
         if _blank_conversation(transport):
+            # Le transport a porté le tour précédent : ses trames ws en file
+            # (conversation-turn-complete, conversation-created) ne doivent pas
+            # clore ni ancrer le nouveau tour. Avec la relance, le transport
+            # était neuf ; ici on vide la file explicitement.
+            try:
+                transport.drain_notifications()
+            except (AttributeError, OSError, RuntimeError):
+                pass
             return transport, None
         time.sleep(0.5)
     return None, 'fresh_conversation_unverified'
