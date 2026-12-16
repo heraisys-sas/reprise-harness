@@ -91,16 +91,23 @@ Aucun contenu de journal n’est imprimé dans le résultat public.
 
 ### Services enfants de Reprise après apply
 
-`claude-desktopd` (Quick Apply), `checkpoint-completions` (compaction DSH) et `codexd`
-sont des processus enfants de Reprise.app (décision opérateur 16/12, #564 ; codexd :
+`claude-desktopd` (Quick Apply), `checkpoint-completions` (compaction DSH), le holder
+ChatGPT (et sa copie ReChatGPT) et `codexd` sont des processus enfants de Reprise.app (décision opérateur 16/12, #564 ; codexd :
 décision opérateur 15/12, #545). Reprise les lance à son ouverture avec **son propre
-runtime** (`reprise service-run quick-apply`, `reprise service-run checkpoint-completions`),
+runtime** (`reprise service-run quick-apply`, `reprise service-run checkpoint-completions`,
+`reprise service-run chatgpt-holder`),
 les relance s'ils s'arrêtent et les arrête en se fermant ; ils sortent d'eux-mêmes si elle
 plante (garde-fou kqueue `REPRISE_PARENT_PID`), sauf codexd (écart suivi sur #564).
 
 - **Leur code suit celui de l'app** : seul un apply qui inclut `app`, suivi de la relance
   de Reprise (`--relaunch-app`), les fait tourner sur la nouvelle release. Un apply
   `scheduler,claude` sans `app` ne change pas leur code (décision opérateur 16/12, #564).
+- **Connecteurs MCP à réappliquer pour le holder ChatGPT** : `send()` (dispatch ChatGPT) s'exécute
+  dans les ponts `expert_mcp`/`claude_mcp`, servis depuis `integration-releases/<id>`. Tant qu'un
+  client garde un pont d'avant le lot 2, ce pont peut encore lancer un holder détaché (ppid 1)
+  quand Reprise est fermée : réappliquer les intégrations Claude, Claude Code, Codex et DSH (passe
+  `harness` séparée, #456), recharger les clients, puis vérifier qu'aucun
+  `chatgpt_desktop_pipe.py serve` de père `launchd` ne subsiste (choix d'agent, à valider, #564).
 - **`app` et `scheduler` dans le même plan** : tant que le scheduler est un LaunchAgent
   (lot 4 de #564), un tick d'une release antérieure à #564 relancerait checkpoint-completions
   hors de Reprise (décision opérateur 16/12, #564).
@@ -115,7 +122,9 @@ plante (garde-fou kqueue `REPRISE_PARENT_PID`), sauf codexd (écart suivi sur #5
 - **Bascule depuis une version d'avant #564** : un daemon détaché (père `launchd`, ppid 1)
   apparaît « actif hors de Reprise ». « Arrêter » dans la page Quick Apply l'arrête par jeton,
   « Démarrer » lance l'enfant de Reprise. checkpoint-completions détaché est repris par
-  Reprise à son prochain arrêt.
+  Reprise à son prochain arrêt. Un holder ChatGPT détaché (`chatgpt_desktop_pipe.py serve`,
+  ppid 1) aussi : un SIGTERM l'arrête, Reprise lance le sien et ferme l'ancienne instance
+  ReChatGPT restée sans père (décision opérateur 16/12, #564).
 
 Preuve de chargement : `lsof -t ~/.reprise/run/quick-entry.sock` donne le PID du daemon ;
 `ps -o ppid= -p <pid>` doit donner le PID de Reprise, et `lsof -p <pid> | grep bin/python3`

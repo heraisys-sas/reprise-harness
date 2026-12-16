@@ -844,7 +844,7 @@ def observe_logs(value):
     return result
 
 
-def chatgpt_holder_drift(home, release_identity):
+def chatgpt_holder_drift(home, release_identity, started_at=None):
     """Issue #305: non-blocking drift of the live ChatGPT holder.
 
     Returns (observed, connector_update or None). An absent record is
@@ -858,7 +858,15 @@ def chatgpt_holder_drift(home, release_identity):
     observed = {'state': 'live', 'pid': record.get('pid'), 'script': record.get('script'),
                 'managed': record.get('managed') is True,
                 'release_identity': record.get('release_identity')}
-    if not observed['managed']:
+    if record.get('app_bundle') is True:
+        # #564 lot 2 : holder enfant de Reprise, servi depuis le bundle de l'app ; il est à
+        # jour s'il a démarré après le début de l'opération (relance de Reprise).
+        observed['app_bundle'] = True
+        started = record.get('started_at')
+        if started_at is None or (isinstance(started, (int, float)) and started >= started_at):
+            return observed | {'current': True}, None
+        reason = 'holder_app_not_relaunched'
+    elif not observed['managed']:
         reason = 'holder_unmanaged_path'
     elif observed['release_identity'] != release_identity:
         reason = 'holder_release_outdated'
@@ -970,9 +978,10 @@ def verify(file, _already_locked=False, wait_tick=0, _sleep=time.sleep):
                         break
             ok &= _scheduler_ok(observed, expected, receipt['started_at'])
         observed_logs = observe_logs(value)
-        # Informative only (outside ok): relaunch with `reprise chatgpt-holder-start`.
+        # Informative only (outside ok): the holder is a child of Reprise.app (#564 lot 2);
+        # relaunching Reprise (or Intégrations › Services enfants › Relancer) updates it.
         results['chatgpt-holder'], holder_update = chatgpt_holder_drift(
-            value['home'], value['bundle']['release_identity'])
+            value['home'], value['bundle']['release_identity'], receipt.get('started_at'))
         if holder_update is not None:
             connector_updates.append(holder_update)
         ok &= all(r['bounded'] and not r.get('errors', 0) for r in observed_logs)

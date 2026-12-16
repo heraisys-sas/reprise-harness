@@ -190,7 +190,9 @@ struct ClonedAppsCard: View {
         case "reclaude":
             app.desktopAction("launch")
         case "rechatgpt":
-            // Le holder possède l’instance dédiée : on passe par la commande prévue.
+            // Le holder (enfant de Reprise, #564) possède l’instance dédiée : on le démarre s’il
+            // est arrêté, puis on passe par la commande prévue, qui attend son socket.
+            app.childServiceAction("chatgpt-holder", "start")
             app.perform(["rechatgpt-launch"]) { _ in }
         default:
             let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/\(spec.name).app")

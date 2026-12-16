@@ -16,6 +16,7 @@ struct Surface<Content: View>: View {
 /// Chemins d’exécution des démons Reprise (#323) ; miroir de reprise/runtime_paths.py (test de cohérence).
 enum RuntimePaths {
     static let quickApplySocket = "~/.reprise/run/quick-entry.sock"
+    static let chatgptHolderSocket = "~/.reprise/run/chatgpt-cdp.sock"
 }
 
 enum Layout {
@@ -1132,7 +1133,8 @@ struct Dashboard: View {
     var childServicesCard: some View {
         let rows: [(name: String, role: String)] = [("codexd", "experts Codex"),
                                                     ("claude-desktopd", "Quick Apply"),
-                                                    ("checkpoint-completions", "compaction DSH")]
+                                                    ("checkpoint-completions", "compaction DSH"),
+                                                    ("chatgpt-holder", "holder ChatGPT et copie ReChatGPT")]
         let failed = rows.contains { app.childStatuses[$0.name] == "failed" }
         return SettingsCard(title: "Services enfants de Reprise",
                             status: failed ? "En échec" : "Supervisés",
@@ -1147,13 +1149,13 @@ struct Dashboard: View {
                         Text(row.role + " · " + App.childStatusLabel(status)).font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    if ["failed", "stopped", "launch_failed"].contains(status) {
+                    if ["failed", "stopped", "launch_failed", "runtime_absent"].contains(status) {
                         Button("Relancer") { app.childServiceAction(row.name, "start") }
                     }
                 }
             }
             SettingsHint(text: "Reprise lance ces services comme processus enfants, est prévenue par macOS dès qu’un service s’arrête et le relance avec un délai croissant. Après trop d’arrêts rapprochés, elle s’arrête et affiche « en échec ».",
-                         detail: "claude-desktopd et checkpoint-completions se terminent d’eux-mêmes si Reprise se ferme ou plante (décision opérateur 16/12, #564). codexd s’arrête avec Reprise, mais peut survivre à un plantage : écart suivi sur #564. Un service lancé avant cette version reste « actif hors de Reprise » jusqu’à son arrêt ; « Arrêter » puis « Démarrer » le fait passer sous Reprise.")
+                         detail: "claude-desktopd, checkpoint-completions et le holder ChatGPT se terminent d’eux-mêmes si Reprise se ferme ou plante (décision opérateur 16/12, #564) ; le holder ferme alors aussi ReChatGPT. codexd s’arrête avec Reprise, mais peut survivre à un plantage : écart suivi sur #564. Un service lancé avant cette version reste « actif hors de Reprise » jusqu’à son arrêt ; « Arrêter » puis « Démarrer » le fait passer sous Reprise.")
         }
     }
 

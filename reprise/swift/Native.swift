@@ -238,7 +238,11 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
                                                     bundled: usesBundledRuntime, alive: { ChildService.unixAlive(NSString(string: RuntimePaths.quickApplySocket).expandingTildeInPath) })
     lazy var checkpointService = ChildService.python(name: "checkpoint-completions", service: "checkpoint-completions", python: python, root: root,
                                                     bundled: usesBundledRuntime, alive: { ChildService.tcpLoopbackAlive(port: 8778) })
-    var childServices: [ChildService] { [CodexDaemon.shared, quickApplyService, checkpointService] }
+    /// #564 lot 2 : holder ChatGPT, propriétaire de ReChatGPT (pipe CDP), enfant de Reprise.
+    lazy var chatgptHolderService = ChildService.python(name: "chatgpt-holder", service: "chatgpt-holder", python: python, root: root,
+                                                       bundled: usesBundledRuntime, stopGrace: 8,
+                                                       alive: { ChildService.unixAlive(NSString(string: RuntimePaths.chatgptHolderSocket).expandingTildeInPath) })
+    var childServices: [ChildService] { [CodexDaemon.shared, quickApplyService, checkpointService, chatgptHolderService] }
     private var childObserversInstalled = false
     @Published var chainBusy = false
     @Published var chainNote = ""
@@ -300,6 +304,9 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     func applicationWillTerminate(_ notification: Notification) {
         // #545, #564 : Reprise est le père de ses services ; ils s'arrêtent avec elle.
         for service in childServices { service.stop() }
+        // #564 lot 2 : ReClaude (relais Quick Apply, ouverte par LaunchServices, père launchd)
+        // est fermée avec Reprise : demande de fermeture normale, jamais forcée (décision opérateur 16/12, #564).
+        for copy in NSRunningApplication.runningApplications(withBundleIdentifier: "com.anthropic.claudefordesktop.reprise") { copy.terminate() }
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
         installChildObservers()   // #564 : crée les superviseurs sur la file principale, avant tout accès concurrent
@@ -379,7 +386,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
         process.standardOutput = pipe; process.standardError = FileHandle.nullDevice
         do {
             try process.run()
-            DispatchQueue.global().asyncAfter(deadline: .now() + (args.first == "vault-authorize" ? 100 : (["analyze", "search", "rechatgpt-launch", "codex-threads", "doc-provenance", "doc-provenance-decide", "health-task"].contains(args.first ?? "") ? 45 : 15))) { if process.isRunning { process.terminate() } }
+            DispatchQueue.global().asyncAfter(deadline: .now() + (args.first == "vault-authorize" ? 100 : args.first == "rechatgpt-launch" ? 100 : (["analyze", "search", "codex-threads", "doc-provenance", "doc-provenance-decide", "health-task"].contains(args.first ?? "") ? 45 : 15))) { if process.isRunning { process.terminate() } }
             let data = pipe.fileHandleForReading.readDataToEndOfFile(); process.waitUntilExit()
             guard process.terminationStatus == 0 else { return nil }
             return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
@@ -863,6 +870,8 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
         if codexdStartupEnabled { codexdAction("start") }
         // #564 : checkpoint-completions (compaction DSH) est un enfant de Reprise, lancé à son ouverture.
         if runtimeError == nil { childServiceAction("checkpoint-completions", "start") }
+        // #564 lot 2 : holder ChatGPT (et sa copie ReChatGPT) lancé par Reprise, plus jamais à la demande d'un client.
+        if runtimeError == nil { childServiceAction("chatgpt-holder", "start") }
         DispatchQueue.global(qos: .utility).async {
             let scheduler = schedulerEnabled
                 ? (self.execute(["scheduler-service-startup"]) ?? ["status": "unavailable", "message": "État du planificateur indisponible."])

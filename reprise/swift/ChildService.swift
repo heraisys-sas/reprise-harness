@@ -28,6 +28,8 @@ final class ChildService {
         var absentStatus = "absent"
         /// Préparation juste avant le lancement (dossiers, lien orphelin…), file du service.
         var prepare: () -> Void = {}
+        /// Délai laissé à l'enfant après SIGTERM avant SIGKILL (le holder ChatGPT ferme sa copie).
+        var stopGrace: TimeInterval = 3
     }
 
     static let breakerWindow: TimeInterval = 600
@@ -38,6 +40,9 @@ final class ChildService {
     /// Code de sortie d'un enfant dont le socket est tenu par un autre processus (verrou occupé) :
     /// pas un plantage, ne compte pas au disjoncteur (claude_desktop_quick.LOCK_HELD_EXIT).
     static let lockHeldExit: Int32 = 73
+    /// Programme cible absent (EX_CONFIG, ex. ni ReChatGPT ni ChatGPT installée) : « absent »,
+    /// sans relance ni disjoncteur, jusqu'à un démarrage manuel.
+    static let unavailableExit: Int32 = 78
 
     let spec: Spec
     private let queue: DispatchQueue
@@ -82,7 +87,7 @@ final class ChildService {
             externalWatch?.cancel(); externalWatch = nil
             if let process, process.isRunning {
                 process.terminate()
-                let deadline = Date().addingTimeInterval(3)
+                let deadline = Date().addingTimeInterval(spec.stopGrace)
                 while process.isRunning && Date() < deadline { usleep(50_000) }
                 if process.isRunning {
                     kill(process.processIdentifier, SIGKILL)
@@ -159,6 +164,10 @@ final class ChildService {
             scheduleRetryLocked(status: "running_external")
             return
         }
+        if child.terminationReason == .exit && child.terminationStatus == Self.unavailableExit {
+            setStatus(spec.absentStatus)
+            return
+        }
         recordExitLocked()
         if currentStatus == "failed" { return }
         scheduleRetryLocked()
@@ -228,7 +237,7 @@ final class ChildService {
     /// Service Python de Reprise servi au premier plan : `reprise service-run <service>`,
     /// même interpréteur, mêmes drapeaux et même environnement assaini que App.execute.
     static func python(name: String, service: String, python: String, root: URL, bundled: Bool,
-                       alive: @escaping () -> Bool) -> ChildService {
+                       stopGrace: TimeInterval = 3, alive: @escaping () -> Bool) -> ChildService {
         let logPath = NSString(string: "~/Library/Logs/reprise/\(name).log").expandingTildeInPath
         return ChildService(Spec(name: name, logPath: logPath, launch: {
             guard FileManager.default.isExecutableFile(atPath: python) else { return nil }
@@ -239,6 +248,6 @@ final class ChildService {
             let arguments = (python == "/usr/bin/env" ? ["python3"] : []) + (bundled ? ["-E", "-s", "-B"] : [])
                 + [root.appendingPathComponent("reprise").path, "service-run", service]
             return Launch(executable: python, arguments: arguments, environment: environment)
-        }, alive: alive, absentStatus: "runtime_absent"))
+        }, alive: alive, absentStatus: "runtime_absent", stopGrace: stopGrace))
     }
 }

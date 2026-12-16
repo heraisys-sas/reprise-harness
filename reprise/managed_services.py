@@ -6,11 +6,14 @@ arme le garde-fou d'orphelin (parent_guard, kqueue NOTE_EXIT) puis sert au premi
 plan dans ce même processus : aucun Popen détaché, aucun start_new_session.
 Reprise observe sa fin et le relance elle-même (délai croissant, disjoncteur).
 """
+import json
 import sys
 
 import parent_guard
 
-SERVICES = ('quick-apply', 'checkpoint-completions')
+SERVICES = ('quick-apply', 'checkpoint-completions', 'chatgpt-holder')
+LOCK_HELD_EXIT = 73     # service déjà tenu par un autre processus (ChildService : running_external)
+UNAVAILABLE_EXIT = 78   # programme absent (ChildService : absent, sans relance)
 
 
 def _quick_apply():
@@ -30,7 +33,29 @@ def _checkpoint():
     return checkpoint_completions.main(service_supervisor.checkpoint_args())
 
 
-RUNNERS = {'quick-apply': _quick_apply, 'checkpoint-completions': _checkpoint}
+def _chatgpt_holder():
+    # Holder ChatGPT (#564, lot 2) : possède ReChatGPT (pipe CDP), qui devient petit-enfant
+    # de Reprise. Un holder détaché d'avant #564 encore vivant → 73, repris à son arrêt.
+    import chatgpt_desktop_pipe
+    outcome = chatgpt_desktop_pipe.serve(name='dedicated', supervised=True)
+    print(json.dumps(outcome, sort_keys=True, ensure_ascii=False), file=sys.stderr)
+    reason = outcome.get('reason')
+    if reason == 'holder_already_running':
+        return LOCK_HELD_EXIT
+    if reason == 'binary_unavailable':
+        return UNAVAILABLE_EXIT
+    return 0 if outcome.get('status') == 'holder_stopped' else 1
+
+
+def _holder_guard_exit():
+    import chatgpt_desktop_pipe
+    chatgpt_desktop_pipe.guard_exit()
+
+
+RUNNERS = {'quick-apply': _quick_apply, 'checkpoint-completions': _checkpoint,
+           'chatgpt-holder': _chatgpt_holder}
+# Sortie du garde-fou propre au service : le holder ferme d'abord sa copie ReChatGPT.
+GUARD_EXITS = {'chatgpt-holder': _holder_guard_exit}
 
 
 def main(argv, environ=None, install=parent_guard.install):
@@ -41,5 +66,8 @@ def main(argv, environ=None, install=parent_guard.install):
         print('refus : %s est lancé par Reprise.app (%s absent) ; ouvrez Reprise (#564).'
               % (argv[0], parent_guard.ENV), file=sys.stderr)
         return 2
-    install(environ)
+    if argv[0] in GUARD_EXITS:
+        install(environ, on_exit=GUARD_EXITS[argv[0]])
+    else:
+        install(environ)
     return RUNNERS[argv[0]]() or 0

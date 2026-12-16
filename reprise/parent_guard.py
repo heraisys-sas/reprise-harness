@@ -27,6 +27,30 @@ def _exit():
     os._exit(EXIT_CODE)
 
 
+_LOW_FDS = 20
+
+
+def _kqueue():
+    """kqueue sur un descripteur >= 20 (#564 lot 2).
+
+    Le holder ChatGPT réaffecte les fd 3/4 au pipe CDP de ReChatGPT
+    (launch_cdp_process) : un kqueue créé sur 3 ou 4 serait écrasé, et le garde-fou
+    sortirait à tort. Les descripteurs bas libres sont occupés le temps de la création.
+    """
+    placeholders = []
+    try:
+        while True:
+            fd = os.open(os.devnull, os.O_RDONLY)
+            if fd >= _LOW_FDS:
+                os.close(fd)
+                break
+            placeholders.append(fd)
+        return select.kqueue()
+    finally:
+        for fd in placeholders:
+            os.close(fd)
+
+
 def install(environ=None, on_exit=_exit, getppid=os.getppid):
     """Arme le garde-fou ; retourne le pid surveillé, ou None si rien n'est armé.
 
@@ -42,7 +66,7 @@ def install(environ=None, on_exit=_exit, getppid=os.getppid):
             on_exit()
         return pid
     try:
-        queue = select.kqueue()
+        queue = _kqueue()
         event = select.kevent(pid, filter=select.KQ_FILTER_PROC,
                               flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
                               fflags=select.KQ_NOTE_EXIT)
