@@ -633,9 +633,15 @@ def shutdown_stack(root, runner=launch):
     """
     steps = []
     # 1. Daemon Quick Apply : arrêt authentifié par jeton (jamais de kill à l'aveugle).
+    # #564 : Reprise arrête d'abord son enfant claude-desktopd ; un socket qui refuse
+    # alors la connexion n'a plus rien à arrêter (étape réussie, jeton laissé intact).
     try:
         import desktop_mode
-        daemon = desktop_mode.daemon_stop()
+        if desktop_mode.socket_state() == 'stopped':
+            daemon = {'ok': True, 'stopped': False, 'status': 'stopped',
+                      'reason': 'Daemon Quick Apply déjà arrêté (enfant de Reprise, #564) ; aucun arrêt envoyé.'}
+        else:
+            daemon = desktop_mode.daemon_stop()
     except Exception as error:  # journal/état illisible : ne pas bloquer l'arrêt du scheduler
         daemon = {'ok': False, 'stopped': False, 'status': 'error',
                   'reason': f'Arrêt Quick Apply en échec : {type(error).__name__}: {error}'}

@@ -52,7 +52,7 @@ for arg in "$@"; do
 done
 
 echo "1/6 · Conservation des sockets existants (aucune suppression aveugle)"
-echo "2/6 · Arrêt ciblé du daemon Quick Apply géré par Reprise"
+echo "2/6 · Arrêt d'un daemon Quick Apply d'avant #564 (détaché) ; celui de Reprise refuse cet arrêt (#564)"
 "$PYTHON" "$ROOT/reprise" quick-apply-daemon-stop || echo "   (arrêt non confirmé — aucun processus tué par son nom)"
 
 if [ "$build" = "1" ]; then
@@ -62,8 +62,7 @@ else
     echo "3/6 · Recompilation ignorée (--no-build)"
 fi
 
-echo "4/6 · Démarrage du daemon Quick Apply"
-"$PYTHON" "$ROOT/reprise" quick-apply-daemon-start >/dev/null 2>&1 || echo "   (daemon Quick Apply non démarré ici — voir quick-apply-daemon-status)"
+echo "4/6 · Daemon Quick Apply : lancé par Reprise à son ouverture (#564), pas par ce script"
 
 echo "5/6 · Daemon Codex conservé : aucune interruption des chats propriétaires"
 

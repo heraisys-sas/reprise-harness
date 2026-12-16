@@ -41,14 +41,12 @@ LOG_SIGNATURES = {
 }
 
 # Résolution des éléments à examiner (#336, V1.1). Libellés sans nom de daemon :
-# la technique va sous « Détails ». codexd est un enfant de Reprise.app (#545) :
-# Reprise le lance à son ouverture et le relance s'il s'arrête.
+# la technique va sous « Détails ». codexd (#545) et claude-desktopd (#564) sont des
+# enfants de Reprise.app : Reprise les lance à son ouverture et les relance s'ils s'arrêtent.
 DAEMON_RESOLUTION = {
     'quick-entry-server': {'label': 'Socket Quick Apply arrêté',
-                           'detail': 'Le daemon claude-desktopd ne répond pas sur son socket.',
-                           'resolution': {'verb': 'start', 'target': 'quick-entry-server',
-                                          'command': ['quick-apply-daemon-start'],
-                                          'confirm': 'Démarrer le socket Quick Apply ?'}},
+                           'detail': 'claude-desktopd est lancé par Reprise : Intégrations › Quick Apply › « Démarrer claude-desktopd ».',
+                           'resolution': {'verb': 'open', 'page': 'connections', 'tab': 'quickapply'}},
     'codex-server': {'label': 'Socket Codex arrêté',
                      'detail': 'codexd est lancé par Reprise : Intégrations › Codex › « Démarrer codexd ».',
                      'resolution': {'verb': 'open', 'page': 'connections', 'tab': 'codex'}},

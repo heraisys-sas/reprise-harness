@@ -232,6 +232,14 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var quickApplyStartupEnabled = StartupPreferences.startupFlag(StartupPreferences.quickApplyStartupKey)
     @Published var codexdStartupEnabled = StartupPreferences.startupFlag(StartupPreferences.codexdStartupKey)
     @Published var codexdStatus = ""
+    /// #564 : état des services enfants de Reprise (codexd, claude-desktopd, checkpoint-completions).
+    @Published var childStatuses: [String: String] = [:]
+    lazy var quickApplyService = ChildService.python(name: "claude-desktopd", service: "quick-apply", python: python, root: root,
+                                                    bundled: usesBundledRuntime, alive: { ChildService.unixAlive(NSString(string: RuntimePaths.quickApplySocket).expandingTildeInPath) })
+    lazy var checkpointService = ChildService.python(name: "checkpoint-completions", service: "checkpoint-completions", python: python, root: root,
+                                                    bundled: usesBundledRuntime, alive: { ChildService.tcpLoopbackAlive(port: 8778) })
+    var childServices: [ChildService] { [CodexDaemon.shared, quickApplyService, checkpointService] }
+    private var childObserversInstalled = false
     @Published var chainBusy = false
     @Published var chainNote = ""
     @Published var connectionTab = "codex"  // codex | quickapply | ironclaw
@@ -290,9 +298,11 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
         }
     }
     func applicationWillTerminate(_ notification: Notification) {
-        CodexDaemon.shared.stop()   // #545 : Reprise est le père de codexd
+        // #545, #564 : Reprise est le père de ses services ; ils s'arrêtent avec elle.
+        for service in childServices { service.stop() }
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
+        installChildObservers()   // #564 : crée les superviseurs sur la file principale, avant tout accès concurrent
         if let identifier = Bundle.main.bundleIdentifier {
             for other in NSRunningApplication.runningApplications(withBundleIdentifier: identifier) where other.processIdentifier != ProcessInfo.processInfo.processIdentifier { other.terminate() }
         }
@@ -732,8 +742,31 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
         let command: String
         switch operation {
         case "launch", "launch-start": command = "desktop-launch"
-        case "start": command = "desktop-server-start"
-        case "stop": command = "desktop-server-stop"
+        case "start", "stop":
+            // #564 : claude-desktopd est un enfant de Reprise ; démarrage et arrêt de cet enfant seulement.
+            desktopBusy = true
+            desktopNote = operation == "start" ? "Démarrage du service claude-desktopd…" : "Arrêt du service…"
+            DispatchQueue.global(qos: .utility).async {
+                var detail = ""
+                if operation == "stop" {
+                    // Daemon d'avant #564 (détaché) : arrêt authentifié par son jeton, jamais de kill.
+                    let external = self.quickApplyService.externallyHeld
+                    self.quickApplyService.stop()
+                    if external {
+                        let result = self.execute(["quick-apply-daemon-stop"])
+                        detail = result?["reason"] as? String ?? "Arrêt du daemon extérieur non confirmé."
+                    }
+                } else {
+                    self.quickApplyService.start()
+                }
+                let status = self.quickApplyService.status
+                DispatchQueue.main.async {
+                    self.desktopBusy = false
+                    self.desktopNote = "claude-desktopd : " + App.childStatusLabel(status) + (detail.isEmpty ? "" : " — " + detail)
+                    self.refresh()
+                }
+            }
+            return
         default: command = "desktop-status"
         }
         desktopBusy = true
@@ -792,18 +825,55 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
             DispatchQueue.main.async { self.codexdStatus = status; self.refresh() }
         }
     }
+    /// Libellé d'un état de ChildService (#564), affiché dans les réglages.
+    static func childStatusLabel(_ status: String) -> String {
+        switch status {
+        case "running": return "actif, enfant de Reprise"
+        case "running_external": return "actif hors de Reprise ; reprise en main à son arrêt"
+        case "backoff": return "arrêté, relance programmée"
+        case "failed": return "en échec : trop d’arrêts rapprochés, relance manuelle requise"
+        case "launch_failed": return "lancement impossible"
+        case "cli_absent", "runtime_absent", "absent": return "programme absent"
+        case "stopped": return "arrêté"
+        default: return status
+        }
+    }
+    private func installChildObservers() {
+        guard !childObserversInstalled else { return }
+        childObserversInstalled = true
+        for service in childServices {
+            let name = service.spec.name
+            service.onChange = { [weak self] status in
+                self?.childStatuses[name] = status
+                if name == "codexd" { self?.codexdStatus = status }
+            }
+        }
+    }
+    func childServiceAction(_ name: String, _ operation: String) {
+        guard let service = childServices.first(where: { $0.spec.name == name }) else { return }
+        DispatchQueue.global(qos: .utility).async {
+            if operation == "stop" { service.stop() } else { service.start() }
+        }
+    }
     func startManagedServices() {
         let schedulerEnabled = schedulerServiceStartupEnabled
         let quickApplyEnabled = quickApplyStartupEnabled
         let appEnabled = desktopStartup
+        installChildObservers()
         if codexdStartupEnabled { codexdAction("start") }
+        // #564 : checkpoint-completions (compaction DSH) est un enfant de Reprise, lancé à son ouverture.
+        if runtimeError == nil { childServiceAction("checkpoint-completions", "start") }
         DispatchQueue.global(qos: .utility).async {
             let scheduler = schedulerEnabled
                 ? (self.execute(["scheduler-service-startup"]) ?? ["status": "unavailable", "message": "État du planificateur indisponible."])
                 : ["status": "disabled_by_user", "message": "Démarrage automatique désactivé dans les préférences."]
-            let quickApply = quickApplyEnabled
-                ? (self.execute(["quick-apply-daemon-startup"]) ?? ["status": "unavailable", "message": "État Quick Apply indisponible."])
-                : ["status": "disabled_by_user", "message": "Démarrage automatique désactivé dans les préférences."]
+            let quickApply: [String: Any]
+            if quickApplyEnabled {
+                let status = self.quickApplyService.start()   // #564 : enfant de Reprise
+                quickApply = ["status": status, "message": "claude-desktopd : " + App.childStatusLabel(status)]
+            } else {
+                quickApply = ["status": "disabled_by_user", "message": "Démarrage automatique désactivé dans les préférences."]
+            }
             let linkedApp = appEnabled
                 ? (self.execute(["desktop-launch"]) ?? ["ok": false, "reason": "État de l’application liée indisponible."])
                 : ["ok": false, "reason": "Lancement automatique de l’application désactivé dans les préférences."]
