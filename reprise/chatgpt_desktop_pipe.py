@@ -2239,13 +2239,15 @@ def _holder_dispatch(runtime, binary, profile, payload):
         # enverrait le followup hors de sa conversation (audit #492, point 1).
         return _send_receipt() | {'reason': 'conversation_moved',
                                   'continue_of': continue_of}
-    if conversation == 'new' and not relaunched:
-        # Contournement validé le 07/12 (#373), rendu contractuel : relancer
-        # l'instance DÉTENUE par le holder rouvre index.html sur une
-        # conversation vierge. Jamais l'app opérateur.
-        transport = _fresh_conversation(runtime, binary, profile)
+    if conversation == 'new':
+        # #568 (décision opérateur 16/12) : conversation neuve par rechargement de la
+        # page principale dans l'instance déjà ouverte, jamais par relance (une relance
+        # met ReChatGPT au premier plan et rouvre la dernière conversation, mesuré le
+        # 16/12). Vérification positive (aucune bulle, accueil « nouveau chat ») ou
+        # refus typé, sans relance de repli. Aussi après une relance de récupération.
+        transport, fresh_reason = _fresh_conversation(runtime, binary, profile)
         if transport is None:
-            return _send_receipt() | {'reason': 'fresh_conversation_unavailable'}
+            return _send_receipt() | {'reason': fresh_reason}
     # Issue #248 LOT 2: pure ChatGPT mode is verified (or switched to) before
     # any irreversible send; without a positive re-read, never dispatch.
     receipt = _send_receipt()
@@ -2256,6 +2258,8 @@ def _holder_dispatch(runtime, binary, profile, payload):
         return receipt
     receipt['mode'] = mode['mode']
     receipt['mode_verified'] = True
+    if conversation == 'new':
+        receipt['fresh_conversation'] = 'reload_verified'   # #568 : sans relance
     if conversation is not None:
         receipt['conversation_mode'] = conversation
         if conversation == 'continue':
@@ -2284,27 +2288,69 @@ def _holder_dispatch(runtime, binary, profile, payload):
 CONVERSATION_MODES = ('new', 'continue')
 
 
-def _fresh_conversation(runtime, binary, profile):
-    """Relaunch the holder-owned instance and wait for a ready blank page.
+# #568 : marqueurs mesurés le 16/12 sur ReChatGPT. Une conversation affichée porte des
+# bulles (utilisateur, conversation, message) ; l'accueil « nouveau chat » porte le
+# composer d'accueil. Lecture de compteurs seulement, jamais du texte de la conversation.
+BLANK_CONVERSATION_PROBE = r"""(() => ({
+  messages: document.querySelectorAll(
+    '[data-user-message-bubble],[data-conversation-bubble],[data-dil-message-id]').length,
+  home: document.querySelector('[data-home-feed-composer]') !== null,
+  href: location.href
+}))()"""
+FRESH_RELOAD_READY_ATTEMPTS = 60      # 30 s pour que la page rechargée soit prête
+FRESH_VERIFY_ATTEMPTS = 10            # puis 5 s pour constater l'accueil vide
 
-    Returns the new transport, or None when the owned instance did not come
-    back ready (the caller refuses before any irreversible step).
-    """
+
+def _blank_conversation(transport):
     try:
-        transport = _holder_relaunch(runtime, binary, profile)
-    except (OSError, RuntimeError):
-        return None
-    for _attempt in range(60):
-        if runtime['proc'].poll() is not None:
-            return None
+        state = transport.evaluate(BLANK_CONVERSATION_PROBE)
+    except (TimeoutError, EOFError, RuntimeError, OSError, ValueError):
+        return False
+    return (isinstance(state, dict) and state.get('href') == MAIN_URL
+            and state.get('messages') == 0 and state.get('home') is True)
+
+
+def _fresh_conversation(runtime, binary, profile):
+    """Conversation neuve dans l'instance possédée, sans la relancer (#568).
+
+    Recharge la page principale (`location.reload()`) : mesuré le 16/12, l'accueil
+    « nouveau chat » revient en moins de 2 s sans que ReChatGPT passe au premier plan.
+    Retourne (transport, None) après vérification positive, sinon (None, raison) ;
+    jamais de relance de repli (décision opérateur 16/12, #568).
+    """
+    transport = runtime.get('transport')
+    if transport is None:
+        return None, 'fresh_conversation_not_ready'
+    runtime.pop('last_request_key', None)
+    try:
+        transport.evaluate('location.reload()')
+    except (TimeoutError, EOFError, RuntimeError, OSError, ValueError):
+        pass   # le contexte d'exécution disparaît avec la page : réponse non garantie
+    ready = False
+    for _attempt in range(FRESH_RELOAD_READY_ATTEMPTS):
+        time.sleep(0.5)
         try:
             state = census(transport)
         except (TimeoutError, EOFError, RuntimeError, OSError, ValueError):
             state = None
         if isinstance(state, dict) and state.get('status') == 'ready':
-            return transport
+            ready = True
+            break
+    if not ready:
+        return None, 'fresh_conversation_not_ready'
+    for _attempt in range(FRESH_VERIFY_ATTEMPTS):
+        if _blank_conversation(transport):
+            # Le transport a porté le tour précédent : ses trames ws en file
+            # (conversation-turn-complete, conversation-created) ne doivent pas
+            # clore ni ancrer le nouveau tour. Avec la relance, le transport
+            # était neuf ; ici on vide la file explicitement.
+            try:
+                transport.drain_notifications()
+            except (AttributeError, OSError, RuntimeError):
+                pass
+            return transport, None
         time.sleep(0.5)
-    return None
+    return None, 'fresh_conversation_unverified'
 
 
 def _close_secondary_pages(transport):
