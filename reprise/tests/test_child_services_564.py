@@ -3,8 +3,8 @@
 Aucun test ne lance le vrai claude-desktopd ni le vrai checkpoint : les runners sont
 remplacés ; le garde-fou kqueue est éprouvé sur un vrai processus `sleep` jetable.
 """
-import os
 from pathlib import Path
+import select
 import socket
 import subprocess
 import sys
@@ -28,6 +28,7 @@ class ParentGuardTests(unittest.TestCase):
         self.assertIsNone(parent_guard.install({parent_guard.ENV: '1'}, on_exit=lambda: exits.append(1)))
         self.assertEqual(exits, [])
 
+    @unittest.skipUnless(hasattr(select, 'kqueue'), 'kqueue : macOS/BSD seulement')
     def test_kernel_notifies_parent_exit(self):
         parent = subprocess.Popen(['/bin/sleep', '30'])
         self.addCleanup(lambda: parent.poll() is None and parent.kill())
@@ -40,6 +41,7 @@ class ParentGuardTests(unittest.TestCase):
         parent.wait()
         self.assertTrue(fired.wait(3))              # NOTE_EXIT reçu sans sondage
 
+    @unittest.skipUnless(hasattr(select, 'kqueue'), 'kqueue : macOS/BSD seulement')
     def test_parent_already_gone_exits_at_once(self):
         parent = subprocess.Popen(['/bin/sleep', '30'])
         self.addCleanup(lambda: parent.poll() is None and parent.kill())
@@ -78,9 +80,26 @@ class ServiceRunTests(unittest.TestCase):
              mock.patch.object(claude_desktop_quick, 'main', return_value=None) as serve, \
              mock.patch('subprocess.Popen') as popen:
             managed_services._quick_apply()
-        prepare.assert_called_once_with()
-        serve.assert_called_once_with(['--socket', '/x.sock', '--state', '/s', '--reclaim-stale-socket'])
+            serve.assert_called_once()
+            self.assertEqual(serve.call_args.args[0], ['--socket', '/x.sock', '--state', '/s', '--reclaim-stale-socket'])
+            prepare.assert_not_called()            # jeton écrit seulement une fois le verrou tenu
+            serve.call_args.kwargs['on_owned']()
+            prepare.assert_called_once_with('/s')
         popen.assert_not_called()
+
+    def test_token_written_only_after_lock_is_owned(self):
+        import fcntl
+        with tempfile.TemporaryDirectory(prefix='r564-', dir='/tmp') as tmp:
+            path = Path(tmp) / 'q.sock'
+            owned = []
+            with open(str(path) + '.lock', 'a') as held:
+                fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)     # daemon vivant d'avant
+                with mock.patch.object(claude_desktop_quick.runtime_paths, 'prepare_socket'), \
+                     mock.patch.object(claude_desktop_quick, '_serve_owned') as serve_owned:
+                    with self.assertRaises(SystemExit):
+                        claude_desktop_quick.serve(path, mock.Mock(), on_owned=lambda: owned.append(1))
+                    serve_owned.assert_not_called()
+            self.assertEqual(owned, [])                               # son jeton n'est pas écrasé
 
     def test_cli_dispatches_service_run_before_state(self):
         text = (ROOT / 'reprise').read_text()
@@ -122,7 +141,7 @@ class ReclaimStaleSocketTests(unittest.TestCase):
              mock.patch.object(claude_desktop_quick, '_serve_owned', return_value=None) as owned:
             claude_desktop_quick.serve(self.path, mock.Mock())
             self.assertTrue(self.path.exists())     # comportement historique sans le drapeau
-            claude_desktop_quick.serve(self.path, mock.Mock(), reclaim_stale=True)
+            claude_desktop_quick.serve(self.path, mock.Mock(), reclaim_stale=True, on_owned=None)
             self.assertFalse(self.path.exists())
         self.assertEqual(owned.call_count, 2)
 

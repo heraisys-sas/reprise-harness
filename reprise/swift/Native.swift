@@ -746,11 +746,22 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
             desktopBusy = true
             desktopNote = operation == "start" ? "Démarrage du service claude-desktopd…" : "Arrêt du service…"
             DispatchQueue.global(qos: .utility).async {
-                if operation == "stop" { self.quickApplyService.stop() } else { self.quickApplyService.start() }
+                var detail = ""
+                if operation == "stop" {
+                    // Daemon d'avant #564 (détaché) : arrêt authentifié par son jeton, jamais de kill.
+                    let external = self.quickApplyService.externallyHeld
+                    self.quickApplyService.stop()
+                    if external {
+                        let result = self.execute(["quick-apply-daemon-stop"])
+                        detail = result?["reason"] as? String ?? "Arrêt du daemon extérieur non confirmé."
+                    }
+                } else {
+                    self.quickApplyService.start()
+                }
                 let status = self.quickApplyService.status
                 DispatchQueue.main.async {
                     self.desktopBusy = false
-                    self.desktopNote = "claude-desktopd : " + App.childStatusLabel(status)
+                    self.desktopNote = "claude-desktopd : " + App.childStatusLabel(status) + (detail.isEmpty ? "" : " — " + detail)
                     self.refresh()
                 }
             }

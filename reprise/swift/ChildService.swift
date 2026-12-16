@@ -10,7 +10,8 @@ import Darwin
 /// - un socket tenu par un processus extérieur (instance précédente, lancement d'avant #564)
 ///   n'est jamais remplacé : Reprise le re-sonde toutes les 10 s et prend la main quand il meurt ;
 /// - côté enfant, le garde-fou kqueue (`REPRISE_PARENT_PID`, parent_guard.py) le fait sortir
-///   si Reprise meurt, même par crash : aucun orphelin.
+///   si Reprise meurt, même par crash : aucun orphelin. Exception : codexd (programme Codex,
+///   sans ce garde-fou) peut survivre à un crash de Reprise ; écart suivi sur #564.
 final class ChildService {
     struct Launch {
         let executable: String
@@ -55,6 +56,8 @@ final class ChildService {
 
     var status: String { queue.sync { currentStatus } }
     var pid: Int32? { queue.sync { process?.isRunning == true ? process?.processIdentifier : nil } }
+    /// Vrai si le service tourne et que ce n'est pas l'enfant de cette instance de Reprise.
+    var externallyHeld: Bool { queue.sync { (process?.isRunning != true) && spec.alive() } }
 
     /// Démarrage demandé (ouverture de Reprise ou bouton) : réarme le disjoncteur.
     @discardableResult
@@ -81,7 +84,8 @@ final class ChildService {
                 if process.isRunning { kill(process.processIdentifier, SIGKILL) }
             }
             process = nil
-            setStatus("stopped")
+            // Un socket encore vivant appartient à un autre processus : ne pas afficher « arrêté ».
+            setStatus(spec.alive() ? "running_external" : "stopped")
         }
     }
 

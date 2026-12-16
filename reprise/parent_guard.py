@@ -36,6 +36,11 @@ def install(environ=None, on_exit=_exit, getppid=os.getppid):
     pid = parent_pid(environ)
     if pid is None:
         return None
+    if not hasattr(select, 'kqueue'):
+        # Hors macOS/BSD (CI Linux) : seul le contrôle du ppid au démarrage reste possible.
+        if getppid() != pid:
+            on_exit()
+        return pid
     try:
         queue = select.kqueue()
         event = select.kevent(pid, filter=select.KQ_FILTER_PROC,

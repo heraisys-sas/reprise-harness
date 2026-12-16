@@ -55,7 +55,7 @@ Routes déclarées (facturation déclarée par l'opérateur, 30/11) :
 ## Faits techniques établis
 
 - Le daemon Quick Apply (`claude-desktopd`) **démarre SANS Claude Desktop** (il bind son socket seul) → pas de blocage d'ordre ; les soumissions sont livrées quand Desktop est prêt.
-- Un **socket orphelin** (fichier présent, connexion refusée) = `stopped`, pas `running`. Vérifier par `connect()`.
+- Un **socket orphelin** (fichier présent, connexion refusée) = `stopped`, pas `running`. Vérifier par `connect()`. Seul `claude-desktopd` lancé par Reprise retire le socket orphelin de `quick-entry.sock` au démarrage, verrou `flock` tenu et `connect()` refusé (choix d'agent, à valider, #564).
 - `reprise/native-install` ne relance l'app **qu'avec `--open`** (compiler ne perturbe pas la session).
 - Les timestamps de l'UI sont en **heure locale 24h** (helpers `localTime`/`localDateTime` dans `reprise/swift/Dashboard.swift`).
 - `runtime.terminate()` doit être résilient (un `killpg` refusé ne doit pas écraser le retour de l'appelant) — corrigé, source du bug des quotas manquants.

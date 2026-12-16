@@ -16,8 +16,11 @@ SERVICES = ('quick-apply', 'checkpoint-completions')
 def _quick_apply():
     import claude_desktop_quick
     import desktop_mode
-    desktop_mode.prepare_supervised()
-    return claude_desktop_quick.main(desktop_mode.daemon_argv() + ['--reclaim-stale-socket'])
+    argv = desktop_mode.daemon_argv()
+    state = argv[argv.index('--state') + 1]
+    # Jeton d'arrêt écrit seulement verrou tenu : jamais celui d'un daemon encore vivant.
+    return claude_desktop_quick.main(argv + ['--reclaim-stale-socket'],
+                                     on_owned=lambda: desktop_mode.prepare_supervised(state))
 
 
 def _checkpoint():

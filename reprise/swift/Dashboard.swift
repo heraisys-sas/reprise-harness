@@ -1153,7 +1153,7 @@ struct Dashboard: View {
                 }
             }
             SettingsHint(text: "Reprise lance ces services comme processus enfants, est prévenue par macOS dès qu’un service s’arrête et le relance avec un délai croissant. Après trop d’arrêts rapprochés, elle s’arrête et affiche « en échec ».",
-                         detail: "Chaque service se termine de lui-même si Reprise se ferme ou plante : aucun processus orphelin (décision opérateur 16/12, #564).")
+                         detail: "claude-desktopd et checkpoint-completions se terminent d’eux-mêmes si Reprise se ferme ou plante (décision opérateur 16/12, #564). codexd s’arrête avec Reprise, mais peut survivre à un plantage : écart suivi sur #564. Un service lancé avant cette version reste « actif hors de Reprise » jusqu’à son arrêt ; « Arrêter » puis « Démarrer » le fait passer sous Reprise.")
         }
     }
 
