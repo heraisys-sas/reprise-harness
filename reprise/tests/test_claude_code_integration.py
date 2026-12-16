@@ -459,7 +459,25 @@ class BridgeRouteProgramsTests(unittest.TestCase):
         args = integration.desired_entry(Path('/r'), Path('/Users/x'), Path('/p'),
                                          antigravity_app='/Applications/Antigravity.app')['args']
         self.assertEqual(args[args.index('--antigravity-app') + 1], '/Applications/Antigravity.app')
-        self.assertNotIn('--agy-program', args)  # antigravity-cli non privé : jamais implicite
+        self.assertNotIn('--agy-program', args)  # absent tant qu'aucun agy n'est fourni
+
+    def test_desired_entry_passes_agy_program_only_when_given(self):
+        # #561 (décision opérateur 16/12) : route antigravity-cli branchée quand agy est installé.
+        without = integration.desired_entry(Path('/r'), Path('/Users/x'), Path('/p'))['args']
+        self.assertNotIn('--agy-program', without)
+        args = integration.desired_entry(Path('/r'), Path('/Users/x'), Path('/p'),
+                                         agy_program='/Users/x/.local/bin/agy')['args']
+        self.assertEqual(args[args.index('--agy-program') + 1], '/Users/x/.local/bin/agy')
+
+    def test_installed_agy_program_uses_home_local_bin(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            self.assertIsNone(integration.installed_agy_program(home))
+            agy = home / '.local/bin/agy'
+            agy.parent.mkdir(parents=True)
+            agy.write_text('#!/bin/sh\n')
+            agy.chmod(0o755)
+            self.assertEqual(integration.installed_agy_program(home), str(agy))
 
     def test_installed_antigravity_app_detects_bundle(self):
         with tempfile.TemporaryDirectory() as directory:
