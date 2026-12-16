@@ -102,6 +102,12 @@ plante (garde-fou kqueue `REPRISE_PARENT_PID`), sauf codexd (écart suivi sur #5
 - **Leur code suit celui de l'app** : seul un apply qui inclut `app`, suivi de la relance
   de Reprise (`--relaunch-app`), les fait tourner sur la nouvelle release. Un apply
   `scheduler,claude` sans `app` ne change pas leur code (décision opérateur 16/12, #564).
+- **Connecteurs MCP à réappliquer pour le holder ChatGPT** : `send()` (dispatch ChatGPT) s'exécute
+  dans les ponts `expert_mcp`/`claude_mcp`, servis depuis `integration-releases/<id>`. Tant qu'un
+  client garde un pont d'avant le lot 2, ce pont peut encore lancer un holder détaché (ppid 1)
+  quand Reprise est fermée : réappliquer les intégrations Claude, Claude Code, Codex et DSH (passe
+  `harness` séparée, #456), recharger les clients, puis vérifier qu'aucun
+  `chatgpt_desktop_pipe.py serve` de père `launchd` ne subsiste (choix d'agent, à valider, #564).
 - **`app` et `scheduler` dans le même plan** : tant que le scheduler est un LaunchAgent
   (lot 4 de #564), un tick d'une release antérieure à #564 relancerait checkpoint-completions
   hors de Reprise (décision opérateur 16/12, #564).
