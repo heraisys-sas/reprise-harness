@@ -575,6 +575,11 @@ class TestGuardedSend(unittest.TestCase):
             return text
 
         def respond(expression):
+            # #568 : conversation neuve par rechargement, puis accueil vide vérifié.
+            if expression == 'location.reload()':
+                return None
+            if '[data-home-feed-composer]' in expression:
+                return {'messages': 0, 'home': True, 'href': adapter.MAIN_URL}
             if 'return clearOwnDraft(' in expression:
                 return clear
             if 'document.title' in expression:
@@ -1671,10 +1676,12 @@ class TestExtractReplyPromptEchoOnly246(unittest.TestCase):
         self.assertTrue(receipt['attempted'])
         transport.insert_text.assert_called_once_with('synthetic request')
         self.assertEqual(receipt['dispatch_action'], 'enter')
-        # Issue #373 : conversation neuve par défaut = une seule relance de
-        # l'instance détenue par le holder, avant la frontière irréversible.
-        harness.terminate.assert_called_once()
+        # #568 (décision opérateur 16/12) : conversation neuve par défaut =
+        # rechargement de la page dans l'instance ouverte, jamais de relance.
+        harness.terminate.assert_not_called()
+        transport.evaluate.assert_any_call('location.reload()')
         self.assertEqual(receipt['conversation_mode'], 'new')
+        self.assertEqual(receipt['fresh_conversation'], 'reload_verified')
         self.assertIsNone(harness.result.get('reason'))
 
     def test_post_boundary_fallback_failure_never_downgrades_to_refused(self):
