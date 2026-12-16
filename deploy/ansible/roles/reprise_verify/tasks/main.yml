@@ -12,10 +12,12 @@
 - name: Contrôler que le daemon tourne sur le release attendu
   ansible.builtin.assert:
     that:
-      - (reprise_release_sha | length == 0) or (reprise_release_sha in daemon_release.binary)
-      - bundle.release_sha in daemon_release.binary
-    fail_msg: "Daemon sur un autre release : {{ daemon_release.binary }} vs bundle {{ bundle.release_sha }}"
-    success_msg: "Daemon OK : {{ daemon_release.binary }}"
+      # #564 : le daemon est l'enfant de Reprise.app et tourne avec le runtime de l'app ouverte
+      # (celle que managed_update installe) ; sa release suit donc celle de l'app.
+      - daemon_release.parent_is_reprise
+      - "'Reprise.app/Contents/Resources/runtime/bin/python3' in daemon_release.binary"
+    fail_msg: "Daemon hors de Reprise ou hors de son runtime : {{ daemon_release.binary }} ; père {{ daemon_release.parent }} (#564)"
+    success_msg: "Daemon OK : {{ daemon_release.binary }}, enfant de Reprise"
   tags: [verify]
 
 - name: Sondes de vérification via API module (verify des intégrations)

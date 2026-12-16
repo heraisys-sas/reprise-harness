@@ -314,7 +314,7 @@ Conversion wire → événements :
 - l'instruction de compaction de DSH (dernier message user) est un déclencheur, pas un tour ; le préambule de framing et les balises `<compacted-summary>` ne sont pas des tours ;
 - un checkpoint réinjecté (framing du tour précédent) est reconnu dans le texte du message et fusionné ; les nouveaux tours sont numérotés après son dernier seq (trois compactions successives : sortie identique, identifiants verbatim).
 
-CLI : `reprise checkpoint-completions-serve [--port N | --socket CHEMIN] [--token | --token-file] [--max-chars N] [--assistant-facts none|system|pcc|auto] [--facts-cache DOSSIER] [--turn-rank none|system]`. Ligne de profil DSH : `docs/integrations/harness/REPRISE-CHECKPOINT-COMPACTION.md`.
+En service, Reprise.app lance ce serveur comme processus enfant (`reprise service-run checkpoint-completions`, décision opérateur 16/12, #564) ; la commande suivante sert aux essais manuels. CLI : `reprise checkpoint-completions-serve [--port N | --socket CHEMIN] [--token | --token-file] [--max-chars N] [--assistant-facts none|system|pcc|auto] [--facts-cache DOSSIER] [--turn-rank none|system]`. Ligne de profil DSH : `docs/integrations/harness/REPRISE-CHECKPOINT-COMPACTION.md`.
 
 ## Faits côté assistant (lot 4)
 

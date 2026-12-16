@@ -53,9 +53,18 @@ def probe_quick_daemon():
     import os
     import socket
     section = {}
-    rc, out, _ = run(["/usr/bin/pgrep", "-f", "claude_desktop_quick"])
+    # #564 : enfant de Reprise.app (`reprise service-run quick-apply`) ; claude_desktop_quick = détaché d'avant #564.
+    rc, out, _ = run(["/usr/bin/pgrep", "-f", "service-run quick-apply|claude_desktop_quick"])
     pids = out.split()
     section["pids"] = pids
+    if pids:
+        rc, ppid, _ = run(["/bin/ps", "-o", "ppid=", "-p", pids[0]])
+        ppid = ppid.strip()
+        section["ppid"] = ppid
+        if ppid.isdigit():
+            rc, comm, _ = run(["/bin/ps", "-o", "comm=", "-p", ppid])
+            section["pere"] = comm.strip() or "?"
+            section["enfant_de_reprise"] = comm.strip().endswith("/Reprise")
     sock = os.path.expanduser("~/.reprise/run/quick-entry.sock")  # runtime_paths (#323)
     section["socket"] = sock
     alive = False
@@ -73,7 +82,9 @@ def probe_quick_daemon():
         section["binaire"] = next(
             (line.split()[-1] for line in out.splitlines() if "bin/python3" in line), "?")
     if not alive:
-        section["note"] = "daemon Quick Apply absent ou socket orphe (cf. runbook MANAGED-UPDATE)"
+        section["note"] = "daemon Quick Apply absent ou socket orphelin : ouvrir Reprise, son père (#564 ; cf. runbook MANAGED-UPDATE)"
+    elif pids and section.get("enfant_de_reprise") is False:
+        section["note"] = "daemon Quick Apply détaché (père ≠ Reprise, d'avant #564) : --tags services le fait passer sous Reprise"
     return section
 
 
