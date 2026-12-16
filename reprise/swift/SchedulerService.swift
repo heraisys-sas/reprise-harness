@@ -37,6 +37,9 @@ extension App {
     func shutdownStack() {
         guard !setupBusy, !shutdownStackBusy else { return }
         shutdownStackBusy = true
+        // #564 : arrêter d'abord l'enfant claude-desktopd, sinon son superviseur le relancerait
+        // pendant l'arrêt authentifié ; shutdown-stack ne fait plus qu'un daemon d'avant #564.
+        quickApplyService.stop()
         setupCommand(["shutdown-stack"]) { result in
             self.shutdownStackBusy = false
             self.shutdownStackMessage = result["message"] as? String ?? "Arrêt non confirmé."

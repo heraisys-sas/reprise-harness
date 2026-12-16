@@ -39,8 +39,8 @@ app ouverte devient périmé à l'application (« Plan périmé »), et un plan 
 app fermée retire la route claude-desktop du pont et de la carte Pilotage, sans
 erreur. D'où deux passes : `harness` est planifié seul, après la relance de
 l'app et un `connect()` réussi sur le socket (`reprise quick-apply-daemon-status`).
-Si le socket ne répond pas, démarrer `claude-desktopd`
-(`reprise quick-apply-daemon-start`) avant ce plan, jamais après (décision opérateur 11/12, #456).
+Si le socket ne répond pas, démarrer `claude-desktopd` (Reprise › Intégrations › Quick Apply ;
+processus enfant de Reprise (décision opérateur 16/12, #564)) avant ce plan, jamais après (décision opérateur 11/12, #456).
 Contrôle : `reprise delegate-profiles` doit donner `desktop_socket: true` (décision opérateur 11/12, #456).
 Une mise à jour sans `app` (bundle inchangé) peut garder une seule passe,
 pourvu que le socket réponde au moment du plan (décision opérateur 11/12, #456).

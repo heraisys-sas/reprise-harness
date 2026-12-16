@@ -55,7 +55,7 @@ Attendu : `restored`, puis `patched`, puis `status` avec `patched: true` et `sta
 ## 4. Démarrer `claude-desktopd`, puis ReClaude
 
 ```sh
-reprise quick-apply-daemon-start      # crée ~/.reprise/run en 0700 s'il manque
+open -a Reprise                       # lance claude-desktopd, son enfant (#564) ; crée ~/.reprise/run en 0700
 reprise quick-apply-daemon-status
 ls -ld ~/.reprise/run                 # drwx------, propriétaire = vous
 ```

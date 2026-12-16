@@ -1,0 +1,220 @@
+import Foundation
+import Darwin
+
+/// Service enfant de Reprise.app (#564, décision opérateur 16/12 : Reprise est le père de
+/// tout ce qui la sert). Un `Process` lancé par Reprise, dont la fin est signalée par le
+/// noyau (`terminationHandler`, source de processus) : aucun sondage de vie.
+/// - relance avec délai croissant (1, 2, 4… 60 s), remis à zéro après 2 min de marche stable ;
+/// - disjoncteur : plus de 5 sorties en 10 min → « failed », plus de relance automatique
+///   jusqu'à un démarrage manuel ;
+/// - un socket tenu par un processus extérieur (instance précédente, lancement d'avant #564)
+///   n'est jamais remplacé : Reprise le re-sonde toutes les 10 s et prend la main quand il meurt ;
+/// - côté enfant, le garde-fou kqueue (`REPRISE_PARENT_PID`, parent_guard.py) le fait sortir
+///   si Reprise meurt, même par crash : aucun orphelin.
+final class ChildService {
+    struct Launch {
+        let executable: String
+        let arguments: [String]
+        let environment: [String: String]
+    }
+    struct Spec {
+        let name: String
+        let logPath: String
+        /// nil : programme absent (statut `absentStatus`).
+        let launch: () -> Launch?
+        /// Santé par connect() seul (convention du projet), jamais par l'existence d'un fichier.
+        let alive: () -> Bool
+        var absentStatus = "absent"
+        /// Préparation juste avant le lancement (dossiers, lien orphelin…), file du service.
+        var prepare: () -> Void = {}
+    }
+
+    static let breakerWindow: TimeInterval = 600
+    static let breakerLimit = 5
+    static let maxDelay: TimeInterval = 60
+    static let stableAfter: TimeInterval = 120
+    static let externalProbe: TimeInterval = 10
+
+    let spec: Spec
+    private let queue: DispatchQueue
+    private var process: Process?
+    private var launchedAt: Date?
+    private var stopping = true
+    private var exits: [Date] = []
+    private var attempt = 0
+    private var retry: DispatchWorkItem?
+    private var externalWatch: DispatchSourceTimer?
+    private var currentStatus = "stopped"
+    /// Appelé sur la file principale à chaque changement d'état.
+    var onChange: ((String) -> Void)?
+
+    init(_ spec: Spec) {
+        self.spec = spec
+        queue = DispatchQueue(label: "reprise.child." + spec.name)
+    }
+
+    var status: String { queue.sync { currentStatus } }
+    var pid: Int32? { queue.sync { process?.isRunning == true ? process?.processIdentifier : nil } }
+
+    /// Démarrage demandé (ouverture de Reprise ou bouton) : réarme le disjoncteur.
+    @discardableResult
+    func start() -> String {
+        queue.sync {
+            stopping = false
+            exits.removeAll(); attempt = 0
+            retry?.cancel(); retry = nil
+            launchLocked()
+            return currentStatus
+        }
+    }
+
+    /// Arrête l'enfant lancé par cette instance de Reprise (jamais un autre processus).
+    func stop() {
+        queue.sync {
+            stopping = true
+            retry?.cancel(); retry = nil
+            externalWatch?.cancel(); externalWatch = nil
+            if let process, process.isRunning {
+                process.terminate()
+                let deadline = Date().addingTimeInterval(3)
+                while process.isRunning && Date() < deadline { usleep(50_000) }
+                if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+            }
+            process = nil
+            setStatus("stopped")
+        }
+    }
+
+    private func setStatus(_ value: String) {
+        guard value != currentStatus else { return }
+        currentStatus = value
+        let callback = onChange
+        DispatchQueue.main.async { callback?(value) }
+    }
+
+    private func launchLocked() {
+        guard !stopping else { return }
+        if let process, process.isRunning { setStatus("running"); return }
+        if spec.alive() { setStatus("running_external"); watchExternalLocked(); return }
+        externalWatch?.cancel(); externalWatch = nil
+        guard let launch = spec.launch() else { setStatus(spec.absentStatus); return }
+        spec.prepare()
+        let manager = FileManager.default
+        let logDir = (spec.logPath as NSString).deletingLastPathComponent
+        try? manager.createDirectory(atPath: logDir, withIntermediateDirectories: true)
+        if !manager.fileExists(atPath: spec.logPath) { manager.createFile(atPath: spec.logPath, contents: nil) }
+        let log = FileHandle(forWritingAtPath: spec.logPath)
+        log?.seekToEndOfFile()
+        let child = Process()
+        child.executableURL = URL(fileURLWithPath: launch.executable)
+        child.arguments = launch.arguments
+        var environment = launch.environment
+        environment["REPRISE_PARENT_PID"] = String(getpid())   // garde-fou d'orphelin côté enfant
+        child.environment = environment
+        child.standardInput = FileHandle.nullDevice
+        child.standardOutput = log ?? FileHandle.nullDevice
+        child.standardError = log ?? FileHandle.nullDevice
+        child.terminationHandler = { [weak self, weak child] _ in
+            guard let self, let child else { return }
+            self.queue.async { self.childExited(child) }
+        }
+        do {
+            try child.run()
+            process = child
+            launchedAt = Date()
+            setStatus("running")
+        } catch {
+            setStatus("launch_failed")
+            scheduleRetryLocked()
+        }
+    }
+
+    private func childExited(_ child: Process) {
+        guard process === child else { return }   // ancienne instance déjà remplacée
+        process = nil
+        guard !stopping else { setStatus("stopped"); return }
+        let now = Date()
+        if let launchedAt, now.timeIntervalSince(launchedAt) >= Self.stableAfter { attempt = 0 }
+        exits = exits.filter { now.timeIntervalSince($0) < Self.breakerWindow } + [now]
+        if exits.count > Self.breakerLimit { setStatus("failed"); return }
+        scheduleRetryLocked()
+    }
+
+    private func scheduleRetryLocked() {
+        let delay = min(pow(2, Double(attempt)), Self.maxDelay)
+        attempt += 1
+        setStatus("backoff")
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !self.stopping else { return }
+            self.retry = nil
+            self.launchLocked()
+        }
+        retry = work
+        queue.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    /// Socket tenu par un autre processus : on ne le remplace pas, on attend sa fin.
+    private func watchExternalLocked() {
+        guard externalWatch == nil else { return }
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + Self.externalProbe, repeating: Self.externalProbe, leeway: .seconds(2))
+        timer.setEventHandler { [weak self] in
+            guard let self, !self.stopping, self.process == nil else { return }
+            if !self.spec.alive() { self.launchLocked() }
+        }
+        externalWatch = timer
+        timer.resume()
+    }
+
+    // MARK: - Sondes
+
+    static func unixAlive(_ path: String) -> Bool {
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        let bytes = Array(path.utf8)
+        let capacity = MemoryLayout.size(ofValue: address.sun_path)
+        guard bytes.count < capacity else { return false }
+        withUnsafeMutableBytes(of: &address.sun_path) { raw in
+            for (index, byte) in bytes.enumerated() { raw[index] = byte }
+            raw[bytes.count] = 0
+        }
+        let length = socklen_t(MemoryLayout<sockaddr_un>.size)
+        return withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, length) == 0 }
+        }
+    }
+
+    static func tcpLoopbackAlive(port: UInt16) -> Bool {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = port.bigEndian
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        return withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, length) == 0 }
+        }
+    }
+
+    /// Service Python de Reprise servi au premier plan : `reprise service-run <service>`,
+    /// même interpréteur, mêmes drapeaux et même environnement assaini que App.execute.
+    static func python(name: String, service: String, python: String, root: URL, bundled: Bool,
+                       alive: @escaping () -> Bool) -> ChildService {
+        let logPath = NSString(string: "~/Library/Logs/reprise/\(name).log").expandingTildeInPath
+        return ChildService(Spec(name: name, logPath: logPath, launch: {
+            guard FileManager.default.isExecutableFile(atPath: python) else { return nil }
+            var environment = ProcessInfo.processInfo.environment
+            for key in ["PYTHONHOME", "PYTHONPATH", "PYTHONUSERBASE", "PYTHONSTARTUP"] { environment.removeValue(forKey: key) }
+            environment["PYTHONNOUSERSITE"] = "1"
+            environment["PYTHONDONTWRITEBYTECODE"] = "1"
+            let arguments = (python == "/usr/bin/env" ? ["python3"] : []) + (bundled ? ["-E", "-s", "-B"] : [])
+                + [root.appendingPathComponent("reprise").path, "service-run", service]
+            return Launch(executable: python, arguments: arguments, environment: environment)
+        }, alive: alive, absentStatus: "runtime_absent"))
+    }
+}

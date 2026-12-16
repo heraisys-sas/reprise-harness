@@ -30,7 +30,7 @@ class RestartChain(unittest.TestCase):
             self.assertNotIn('FORBIDDEN',calls)
             self.assertNotIn('daemon stop',calls)
             self.assertIn('quick-apply-daemon-stop',calls)
-            self.assertIn('quick-apply-daemon-start',calls)
+            self.assertNotIn('quick-apply-daemon-start',calls)   # #564 : Reprise lance le daemon
             self.assertEqual(endpoint.read_text(),'existing endpoint must stay')
 
     def test_cli_action_passes_explicit_development_mode(self):

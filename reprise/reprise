@@ -23,6 +23,11 @@ def parse_instant(value):
     return dt.datetime.fromisoformat(text)
 
 
+if len(sys.argv) > 1 and sys.argv[1] == 'service-run':
+    # #564 : service enfant de Reprise.app, servi au premier plan (garde-fou d'orphelin).
+    import managed_services
+    sys.exit(managed_services.main(sys.argv[2:]))
+
 if len(sys.argv) > 1 and sys.argv[1] == 'checkpoint-completions-serve':
     # Issue #335 lot 3 : pseudo-modèle OpenAI local pour la compaction DSH (zéro inférence).
     import checkpoint_completions
@@ -256,7 +261,7 @@ def share_files():
              'Presence.swift', 'native-install', 'restart-chain')
     build = ('package_helpers.py', 'native_contract.py', 'package_runtime.py', 'StateSetup.swift',
              'Integrations.swift', 'SchedulerService.swift', 'IronClawConnection.swift',
-             'EcosystemStatus.swift', 'AgentMap.swift', 'CodexDaemon.swift', 'Intents.swift', 'ProjectsUI.swift', 'ProjectsEditors.swift', 'PilotageChat.swift', 'ClonedApps.swift', 'app_intents_build.py', 'native_build_cache.py',
+             'EcosystemStatus.swift', 'AgentMap.swift', 'CodexDaemon.swift', 'ChildService.swift', 'Intents.swift', 'ProjectsUI.swift', 'ProjectsEditors.swift', 'PilotageChat.swift', 'ClonedApps.swift', 'app_intents_build.py', 'native_build_cache.py',
              'Composer/ComposerCore.swift', 'Composer/ComposerModel.swift', 'Composer/ComposerPanel.swift',
              'Composer/ComposerView.swift', 'Composer/DictationEngine.swift', 'Composer/RequestStructurer.swift',
              'release_build.py', 'relaunch',

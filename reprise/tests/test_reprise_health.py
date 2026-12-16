@@ -213,8 +213,10 @@ class HealthIssuesTests(unittest.TestCase):
             self.assertNotIn('codexd', issue['label'])
             self.assertNotIn('claude-desktopd', issue['label'])
         quick = issues['daemon_stopped:quick-entry-server']['resolution']
-        self.assertEqual((quick['verb'], quick['command']), ('start', ['quick-apply-daemon-start']))
-        self.assertEqual(quick['confirm'], 'Démarrer le socket Quick Apply ?')
+        # #564 : claude-desktopd est un enfant de Reprise ; on ouvre sa page, aucune commande.
+        self.assertEqual(quick['verb'], 'open')
+        self.assertNotIn('command', quick)
+        self.assertEqual((quick['page'], quick['tab']), ('connections', 'quickapply'))
         # codexd est externe : Reprise ne le démarre jamais, aucune commande.
         codex = issues['daemon_stopped:codex-server']['resolution']
         self.assertEqual(codex['verb'], 'open')

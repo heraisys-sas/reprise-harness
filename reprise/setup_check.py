@@ -210,7 +210,7 @@ def _route_claude_desktop(ctx, clients):
         ok = alive(ctx['quick_socket'])
         rows.append(item('claude-desktop', 'route', 'ok' if ok else 'todo',
                          'Socket Quick Apply joignable.' if ok else 'claude-desktopd arrêté ou socket orphelin.',
-                         None if ok else 'reprise quick-apply-daemon-start'))
+                         None if ok else 'Ouvrir Reprise (ou Intégrations › Quick Apply › « Démarrer claude-desktopd ») (#564)'))
     return rows
 
 

@@ -407,7 +407,7 @@ struct Dashboard: View {
                         Button("Arrêter Quick Apply et le scheduler, puis quitter", role: .destructive) { app.shutdownStack() }
                         Button("Annuler", role: .cancel) {}
                     } message: {
-                        Text("Le daemon Quick Apply et le scheduler d'arrière-plan seront arrêtés, puis l'app se fermera avec codexd, son processus enfant. Le service reste installé et pourra être relancé.")
+                        Text("Le scheduler d'arrière-plan sera arrêté, puis l'app se fermera avec ses processus enfants : codexd, claude-desktopd (Quick Apply) et checkpoint-completions. Le service reste installé et pourra être relancé.")
                     }
                 }
             }
@@ -1128,6 +1128,35 @@ struct Dashboard: View {
         }
     }
 
+    /// #564 : services dont Reprise est le père, avec leur état et une relance manuelle.
+    var childServicesCard: some View {
+        let rows: [(name: String, role: String)] = [("codexd", "experts Codex"),
+                                                    ("claude-desktopd", "Quick Apply"),
+                                                    ("checkpoint-completions", "compaction DSH")]
+        let failed = rows.contains { app.childStatuses[$0.name] == "failed" }
+        return SettingsCard(title: "Services enfants de Reprise",
+                            status: failed ? "En échec" : "Supervisés",
+                            ok: !failed) {
+            ForEach(rows, id: \.name) { row in
+                let status = app.childStatuses[row.name] ?? "stopped"
+                HStack(spacing: 10) {
+                    Image(systemName: status == "running" ? "checkmark.circle.fill" : status == "failed" ? "exclamationmark.triangle.fill" : "circle.dashed")
+                        .foregroundStyle(status == "running" ? Color.green : status == "failed" ? Color.red : Color.secondary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(row.name).font(.callout.weight(.semibold))
+                        Text(row.role + " · " + App.childStatusLabel(status)).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if ["failed", "stopped", "launch_failed"].contains(status) {
+                        Button("Relancer") { app.childServiceAction(row.name, "start") }
+                    }
+                }
+            }
+            SettingsHint(text: "Reprise lance ces services comme processus enfants, est prévenue par macOS dès qu’un service s’arrête et le relance avec un délai croissant. Après trop d’arrêts rapprochés, elle s’arrête et affiche « en échec ».",
+                         detail: "Chaque service se termine de lui-même si Reprise se ferme ou plante : aucun processus orphelin (décision opérateur 16/12, #564).")
+        }
+    }
+
     var connection: some View {
         // #547 : socket de codexd imposé par Reprise (enfant, #545) ; plus de chemin personnalisé.
         let candidate = (app.connection["candidates"] as? [[String: Any]])?.first ?? [:]
@@ -1144,13 +1173,14 @@ struct Dashboard: View {
                 HStack(spacing: 10) {
                     Button("Démarrer codexd") { app.codexdAction("start") }
                     Button("Arrêter codexd") { app.codexdAction("stop") }
-                    if !app.codexdStatus.isEmpty { InlineStatus(busy: false, message: "codexd : \(app.codexdStatus)") }
+                    if !app.codexdStatus.isEmpty { InlineStatus(busy: false, message: "codexd : " + App.childStatusLabel(app.codexdStatus)) }
                 }
                 Toggle("Démarrer codexd à l’ouverture de Reprise", isOn: Binding(get: { app.codexdStartupEnabled }, set: { app.setCodexdStartup($0) }))
                 SettingsHint(text: "Reprise lance codexd comme processus enfant, le relance s’il s’arrête et l’arrête en se fermant.",
                              detail: "Une délégation Codex qui le trouve arrêté ouvre Reprise. ChatGPT garde son propre moteur Codex.")
             }
             .background(LaunchScrollAnchor(name: "codexd"))
+            childServicesCard
             SettingsCard(title: "Socket de codexd",
                          status: app.connectionVerified ? "Testé" : (detected ? "Détecté" : "Absent"),
                          ok: app.connectionVerified || detected) {
@@ -1383,7 +1413,7 @@ struct Dashboard: View {
                 if !app.relaunchNote.isEmpty { InlineStatus(busy: false, message: app.relaunchNote) }
                 if app.chainSupported && !app.chainNote.isEmpty { InlineStatus(busy: false, message: app.chainNote) }
                 SettingsHint(
-                    text: "L’interface redémarre et relance codexd ; les applications liées et le scheduler ne sont pas arrêtés.",
+                    text: "L’interface redémarre avec ses processus enfants (codexd, claude-desktopd, checkpoint-completions), arrêtés puis relancés ; les applications liées et le scheduler ne sont pas arrêtés.",
                     detail: "La relance recrée le processus de l’app depuis son bundle — disponible dans toutes les distributions. La relance par script reste réservée aux lancements de développement (archive runtime).")
             }
             SettingsCard(title: "Éléments à examiner",
