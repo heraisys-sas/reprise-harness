@@ -13,7 +13,7 @@ ansible-playbook deploy.yml --tags diag
 ```
 
 Lecture seule. Sonde : bundle, planificateur (`scheduler-service-inspect` inclus),
-daemon Quick Apply `claude-desktopd` (socket + lsof), codexd (présence), pont Meta AI
+daemon Quick Apply `claude-desktopd` (socket, lsof, père : enfant de Reprise ou détaché d'avant #564), codexd (présence), pont Meta AI
 (metaaid launchd, connexion, TaskStore, inbox/outbox du `bridge_root`), intégrations
 (`verify` claude/harness), journaux. Rapport markdown écrit sous
 `~/Library/Application Support/Reprise/diag/diag-<horodatage>.md` — rien d'autre.
@@ -24,7 +24,7 @@ daemon Quick Apply `claude-desktopd` (socket + lsof), codexd (présence), pont M
 |---|---|---|---|
 | Tout semble cassé, on veut voir | `--tags diag` | état complet lecture seule + rapport | — |
 | Le planificateur ne tick plus | `--tags services` | repointe le plist scheduler + kickstart | [SCHEDULER-SERVICE](../../docs/runbooks/SCHEDULER-SERVICE.md) |
-| Quick Apply ne répond plus (socket orphelin) | `--tags services` | SIGTERM, retrait socket si `connect()` refusé, relance, attente | [MANAGED-UPDATE](../../docs/runbooks/MANAGED-UPDATE.md#redémarrage-du-daemon-claude-après-apply) |
+| Quick Apply ne répond plus (socket orphelin) | `--tags services` | Reprise quitte proprement puis est rouverte : elle relance ses enfants (claude-desktopd, checkpoint-completions, codexd) ; contrôle que le daemon est son enfant (#564) | [MANAGED-UPDATE](../../docs/runbooks/MANAGED-UPDATE.md#services-enfants-de-reprise-après-apply) |
 | Intégration claude/harness déréglée | `--tags integrations` | plan → apply → verify par API module | — |
 | Le pont Meta AI ne répond plus | `--tags metaai` | répare modules/plist metaaid, recycle le daemon, vérifie qu'il tourne (pont fichiers, #277) | [METAI-INTEGRATION](../../docs/integrations/metaai/METAI-INTEGRATION.md) |
 | Copie Meta AI patchée périmée après update de l'app | `--tags metaai-copy -e reprise_metaai_redeploy=true` | plan lu + confirmé à la volée, apply, verify | [METAI-QUICKINVOKE](../../docs/integrations/metaai/METAI-QUICKINVOKE.md) |
@@ -42,11 +42,11 @@ les seules sauvegardes supprimables).
 | `diag` | `reprise_diag` | diagnostic lecture seule, rapport markdown horodaté |
 | `build` | `reprise_build` | construit le bundle via `restart-chain --runtime-archive` |
 | `update` | `reprise_update` | `managed_update` inspect/plan/pause/apply/verify (reçu horodaté) |
-| `services` | `reprise_services` | repointe le LaunchAgent scheduler, recycle `claude-desktopd` |
+| `services` | `reprise_services` | repointe le LaunchAgent scheduler, ouvre ou relance Reprise.app (père de ses services, #564) |
 | `integrations` | `reprise_integrations` | réapplique claude + harness + antigravity via les outils propriétaires |
 | `metaai` | `reprise_metaai` | répare/recycle le pont Meta AI (modules, plist, `metaaid`) |
 | `metaai-copy` | `reprise_metaai` | redéploie la copie patchée (consentement double) |
-| `verify` | `reprise_verify` | preuve par `lsof` + vérification API module des intégrations |
+| `verify` | `reprise_verify` | preuve par `lsof` (daemon enfant de Reprise, runtime de l'app) + vérification API module des intégrations |
 
 ## Usage
 
@@ -65,7 +65,8 @@ ansible-playbook deploy.yml                             # tout (build + update i
 - Pont Meta AI par fichiers (#277) : ni port ni montage ; le rôle recycle `metaaid` et vérifie
   qu'il tourne. Une clé WebDAV résiduelle dans `connections/metaai.json` est signalée par le
   diagnostic (metaaid refuse de démarrer avec, #276).
-- Socket orphelin retiré seulement après `connect()` refusé (cas #105).
+- Aucun daemon lancé par le playbook : claude-desktopd, checkpoint-completions et codexd sont des enfants de Reprise.app (décision opérateur 16/12, #564) ; le playbook ouvre ou relance Reprise (Apple Event « quit » puis `open -g -b local.reprise.native`, jamais de kill). Un claude-desktopd détaché d'avant #564 est arrêté par jeton (`quick-apply-daemon-stop`).
+- Socket orphelin Quick Apply : retiré par le daemon enfant de Reprise lui-même, verrou `flock` tenu et `connect()` refusé (#564, choix d'agent, à valider).
 - Vérification par connexion/lsof, jamais par existence de fichier.
 - `chatgpt` retiré des intégrations managées (#226) : `chatgpt_integration.py` n'existe plus ;
   le pont ChatGPT passe par le holder `chatgpt_desktop_pipe.py`.
@@ -74,8 +75,8 @@ ansible-playbook deploy.yml                             # tout (build + update i
 ## Limites connues
 
 - `reprise_release_sha` vide → dernier build (pas de pilotage par SHA).
-- Le rôle `services` ne gère pas `codexd` (jamais redémarré, chats propriétaires) ;
-  `diag` signale seulement sa présence.
+- Le rôle `services` relance Reprise, donc aussi `codexd`, son enfant (#545) : les tours Codex en cours sont interrompus. Mettre `reprise_restart_app_services=false` pour seulement ouvrir Reprise si elle est fermée.
+- Le pont Meta AI (`metaaid`) reste un LaunchAgent jusqu'au lot 3 de #564 ; le scheduler jusqu'au lot 4.
 - Pas encore de `check_mode` fin (`--check` partiellement supporté ; `diag` l'est).
 - Le redéploiement de la copie Meta AI patchée exige Meta AI (originale) fermée et
   les outils de build présents ; le plan refuse sinon.

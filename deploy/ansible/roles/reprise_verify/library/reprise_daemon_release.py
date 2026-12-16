@@ -2,7 +2,8 @@
 """Module Ansible : preuve du release chargé par le daemon Quick Apply.
 
 Identifie le PID (pgrep) puis lit le binaire Python via lsof — preuve
-par lsof, pas par existence de fichier.
+par lsof, pas par existence de fichier. Depuis #564 le daemon est l'enfant
+de Reprise.app (`reprise service-run quick-apply`) : son père est rapporté.
 """
 from ansible.module_utils.basic import AnsibleModule
 
@@ -12,7 +13,7 @@ def main():
     import subprocess
 
     pgrep = subprocess.run(
-        ["pgrep", "-f", "claude_desktop_quick"],
+        ["pgrep", "-f", "service-run quick-apply|claude_desktop_quick"],
         capture_output=True, text=True,
     )
     pids = pgrep.stdout.split()
@@ -27,7 +28,11 @@ def main():
          if "bin/python3" in line),
         "",
     )
-    module.exit_json(changed=False, pid=int(pids[0]), binary=binary)
+    ppid = subprocess.run(["ps", "-o", "ppid=", "-p", pids[0]], capture_output=True, text=True).stdout.strip()
+    parent = subprocess.run(["ps", "-o", "comm=", "-p", ppid], capture_output=True, text=True).stdout.strip() if ppid.isdigit() else ""
+    module.exit_json(changed=False, pid=int(pids[0]), binary=binary,
+                     ppid=int(ppid) if ppid.isdigit() else None, parent=parent,
+                     parent_is_reprise=parent.endswith("/Reprise"))
 
 
 if __name__ == "__main__":

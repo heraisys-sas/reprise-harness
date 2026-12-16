@@ -1,3 +1,5 @@
 ---
-reprise_restart_quick_daemon: true
+# true : Reprise quitte proprement puis est rouverte (relance ses enfants) ; false : ouverte si fermée.
+reprise_restart_app_services: true
 reprise_restart_scheduler: true
+reprise_app_bundle_id: local.reprise.native
