@@ -72,7 +72,9 @@ l'originale, placée dans `~/Applications`, avec :
   Reprise : `--remote-debugging-pipe` n'est utilisable que par le processus qui a
   lancé l'instance, ce qui exclut un lancement par LaunchServices (choix d'agent, à valider, #564).
   - Fin du holder (arrêt, relance, fermeture ou plantage de Reprise) : l'instance
-    ReChatGPT possédée est fermée avec lui (choix d'agent, à valider, #564).
+    ReChatGPT possédée est fermée avec lui (décision opérateur 16/12, #564).
+  - ReClaude (ouverte par LaunchServices, père launchd) est fermée par Reprise quand
+    elle quitte, par une demande de fermeture normale (décision opérateur 16/12, #564).
   - Au démarrage, une instance de ce profil sans père (ppid 1, holder tué) est
     arrêtée et un verrou sans propriétaire vivant retiré ; une instance dont le
     père vit encore (holder en démarrage) n'est jamais touchée (choix d'agent, à valider, #564).

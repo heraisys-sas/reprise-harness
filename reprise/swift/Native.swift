@@ -304,6 +304,9 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     func applicationWillTerminate(_ notification: Notification) {
         // #545, #564 : Reprise est le père de ses services ; ils s'arrêtent avec elle.
         for service in childServices { service.stop() }
+        // #564 lot 2 : ReClaude (relais Quick Apply, ouverte par LaunchServices, père launchd)
+        // est fermée avec Reprise : demande de fermeture normale, jamais forcée (décision opérateur 16/12, #564).
+        for copy in NSRunningApplication.runningApplications(withBundleIdentifier: "com.anthropic.claudefordesktop.reprise") { copy.terminate() }
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
         installChildObservers()   // #564 : crée les superviseurs sur la file principale, avant tout accès concurrent
