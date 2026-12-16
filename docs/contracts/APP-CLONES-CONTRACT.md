@@ -65,17 +65,29 @@ l'originale, placée dans `~/Applications`, avec :
   (distincte de `click_no_change`, réservée au clic sans effet et à la
   relecture inchangée), le reçu emportant un échantillon borné du
   menu/popper.
-- **Respawn du holder après bascule de mode** : si le holder tombe entre
-  deux dispatchs, le relancer proprement — SIGTERM du processus `serve`,
-  fermeture du Chrome dédié associé (profil `dedicated`), puis relance
-  gérée `reprise chatgpt-holder-start` depuis les helpers de la release
-  installée (`…/integration-releases/<id>/Contents/Resources/helpers/reprise`) ;
-  la commande refuse (`holder_already_running`) si un holder répond déjà.
-  Ne jamais lancer `serve` depuis `source/` ni par chemin relatif (#305).
+- **Holder enfant de Reprise (#564, lot 2)** : le holder est lancé, relancé et
+  arrêté par Reprise.app (`reprise service-run chatgpt-holder`, carte « Services
+  enfants de Reprise ») ; il sort si Reprise meurt (garde-fou kqueue) (décision
+  opérateur 16/12, #564). ReChatGPT reste l'enfant du holder, donc petit-enfant de
+  Reprise : `--remote-debugging-pipe` n'est utilisable que par le processus qui a
+  lancé l'instance, ce qui exclut un lancement par LaunchServices (choix d'agent, à valider, #564).
+  - Fin du holder (arrêt, relance, fermeture ou plantage de Reprise) : l'instance
+    ReChatGPT possédée est fermée avec lui (choix d'agent, à valider, #564).
+  - Au démarrage, une instance de ce profil sans père (ppid 1, holder tué) est
+    arrêtée et un verrou sans propriétaire vivant retiré ; une instance dont le
+    père vit encore (holder en démarrage) n'est jamais touchée (choix d'agent, à valider, #564).
+  - Plus aucun holder détaché : `send`, le bouton ReChatGPT et
+    `reprise chatgpt-holder-start` ouvrent Reprise sans activation (`open -g -b
+    local.reprise.native`) puis attendent le socket (décision opérateur 16/12, #564) ;
+    `chatgpt_desktop_pipe.py serve` répond `managed_by_reprise`.
+  - Un holder détaché d'avant #564 encore vivant reste « actif hors de Reprise » :
+    l'arrêter (SIGTERM) suffit, Reprise lance le sien et récupère l'instance orpheline.
   Jamais de Chrome partagé avec un usage manuel (conflit de verrou singleton).
 - **Identité du holder (#305)** : `serve` écrit `dedicated.holder.json`
   (0600, à côté du socket) une fois le socket lié — `pid`, `script`,
-  `python`, `managed` (script sous les helpers d'une release),
+  `python`, `managed` (script sous les helpers d'une release ou du bundle de
+  l'app, `app_bundle: true` depuis #564 ; à jour s'il a démarré après le début de
+  la mise à jour, sinon `holder_app_not_relaunched`),
   `release_identity`, `started_at` — et le supprime à l'arrêt. `verify`
   (mise à jour gérée) le lit : holder hors release →
   `holder_unmanaged_path`, autre release → `holder_release_outdated` dans

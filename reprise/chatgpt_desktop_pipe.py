@@ -1653,44 +1653,6 @@ def _dispatch(transport, prompt, profile, request_key, receipt):
     return receipt
 
 
-def ensure_main_target(transport, *, timeout):
-    """Census loop, then create the main app:// page when it never appears.
-
-    Returns the last census outcome with a 'verified' flag. Success requires
-    exactly one MAIN_URL page observed by census; an ambiguous page set is a
-    failure, never a success.
-    """
-    deadline = time.monotonic() + timeout
-    outcome = {'status': 'target_missing', 'ready': False}
-    while True:
-        outcome = census(transport)
-        if outcome['status'] != 'target_missing':
-            break
-        if time.monotonic() >= deadline:
-            break
-        time.sleep(0.25)
-    if outcome['status'] == 'ready':
-        return outcome | {'verified': True}
-    if outcome['status'] != 'target_missing':
-        return outcome | {'verified': False}
-    # The dedicated Electron renderer may register its app:// page later;
-    # create it explicitly (same fallback as the Claude bridge, proven live).
-    try:
-        created = transport.call('Target.createTarget', {'url': MAIN_URL})
-    except (EOFError, RuntimeError, OSError, ValueError) as exc:
-        return outcome | {'verified': False, 'detail': 'createTarget_failed:' + type(exc).__name__}
-    if not isinstance(created, dict) or not isinstance(created.get('targetId'), str) or not created['targetId']:
-        return outcome | {'verified': False, 'detail': 'createTarget_unidentified'}
-    while time.monotonic() < deadline:
-        time.sleep(0.5)
-        outcome = census(transport)
-        if outcome['status'] == 'ready':
-            return outcome | {'verified': True}
-        if outcome['status'] != 'target_missing':
-            break
-    return outcome | {'verified': False}
-
-
 def _holder_ensure_result(response):
     """Map an 'ensure' reply to the launch_rechatgpt outcome contract."""
     if not isinstance(response, dict):
@@ -1721,84 +1683,30 @@ def holder_command(cmd, *, profile_root=DEFAULT_PROFILE_ROOT):
 
 
 def launch_rechatgpt(*, timeout=30.0, profile_root=DEFAULT_PROFILE_ROOT):
-    """Launch the ReChatGPT clone on the ChatGPT screen, or report the holder.
+    """Show the ReChatGPT clone through its holder (#564: never launched here).
 
-    Holder liveness is checked by connect() only — an orphaned socket file is
-    a stopped holder. A listening holder is then asked 'ensure': the holder
-    may have outlived its Chrome, and it recovers (bounded relaunch) or
-    admits the loss before we report already_active. Under the profile lock,
-    a second probe rules out the holder racing us, then the resolved clone
-    binary is launched with its dedicated profile over
-    --remote-debugging-pipe (never TCP). Our local transport fds are closed
-    without terminating the child: the launched app stays alive by design,
-    exactly like the holder's own serve() contract.
+    ReChatGPT is a child of the holder (`--remote-debugging-pipe` only works for
+    the process that launched it), and the holder is a child of Reprise.app. A
+    missing holder opens Reprise without activation (`_request_holder`); the
+    holder is then asked 'ensure', which recovers its own instance (bounded
+    relaunch) or admits the loss. `timeout` is kept for callers' compatibility.
 
     'launched' never means the ChatGPT screen is shown; only a census with
     exactly one MAIN_URL page sets verified=True.
     """
     profile = dedicated_profile(profile_root)
-    socket_path = _holder_socket_path(profile.parent)
-    holder = _holder_connect(socket_path, timeout=2.0)
-    if holder is not None:
-        # _holder_exchange raises the socket timeout to
-        # HOLDER_EXCHANGE_TIMEOUT_SECONDS itself and closes the socket in
-        # every path, so the 2.0 connect timeout never bounds the exchange.
-        try:
-            response = _holder_exchange(holder, {'cmd': 'ensure'})
-        finally:
-            try:
-                holder.close()
-            except OSError:
-                pass
-        return _holder_ensure_result(response)
-    binary = dedicated_binary()
-    if binary.is_symlink() or not binary.is_file() or not os.access(binary, os.X_OK):
-        return {'status': 'error', 'verified': False, 'pid': None,
-                'detail': 'binary_unavailable:' + str(binary)}
-    _private_directory(profile.parent)
-    _private_directory(profile)
-    lock = fd = transport = proc = None
+    holder, reason = _request_holder(_holder_socket_path(profile.parent), profile.parent)
+    if holder is None:
+        return {'status': 'error', 'verified': False, 'pid': None, 'detail': reason}
+    # _holder_exchange raises the socket timeout itself and closes the socket.
     try:
-        try:
-            lock, fd = _claim_lock(profile.parent, 'dedicated')
-        except FileExistsError:
-            return {'status': 'error', 'verified': False, 'pid': None,
-                    'detail': 'lock_busy'}
-        holder = _holder_connect(socket_path, timeout=1.0)
-        if holder is not None:
-            try:
-                response = _holder_exchange(holder, {'cmd': 'ensure'})
-            finally:
-                try:
-                    holder.close()
-                except OSError:
-                    pass
-            return _holder_ensure_result(response)
-        try:
-            transport, proc = launch_cdp_process(binary, build_args(profile), label='ReChatGPT')
-        except (OSError, RuntimeError) as exc:
-            return {'status': 'error', 'verified': False, 'pid': None,
-                    'detail': 'launch_failed:' + type(exc).__name__}
-        os.write(fd, str(proc.pid).encode('ascii'))
-        os.fsync(fd)
-        if proc.poll() is not None:
-            return {'status': 'error', 'verified': False, 'pid': proc.pid,
-                    'detail': f'exited_immediately_code_{proc.returncode}'}
-        try:
-            outcome = ensure_main_target(transport, timeout=timeout)
-        except (TimeoutError, EOFError, RuntimeError, OSError, ValueError) as exc:
-            return {'status': 'error', 'verified': False, 'pid': proc.pid,
-                    'detail': 'pipe_unavailable:' + type(exc).__name__}
-        status = 'launched' if outcome.get('verified') else 'launched_screen_unverified'
-        return {'status': status, 'verified': outcome.get('verified') is True,
-                'pid': proc.pid, 'census_status': outcome.get('status'),
-                'detail': outcome.get('detail', 'ok')}
+        response = _holder_exchange(holder, {'cmd': 'ensure'})
     finally:
-        # Keep the child running: close our pipe ends without terminate_chrome.
-        if transport is not None:
-            transport.close()
-        if lock is not None:
-            _release_lock(lock, fd)
+        try:
+            holder.close()
+        except OSError:
+            pass
+    return _holder_ensure_result(response)
 
 
 def _holder_socket_path(profile_root):
@@ -1814,6 +1722,165 @@ def _holder_socket_path(profile_root):
 HOLDER_SOCKET_PATH = _holder_socket_path(DEFAULT_PROFILE_ROOT)
 
 _HOLDER_START_ATTEMPTS = 30
+
+# #564 : le holder est un enfant de Reprise.app (`reprise service-run chatgpt-holder`).
+# Plus aucun holder détaché : un client qui le trouve absent ouvre Reprise (`open -g`,
+# même modèle que codexd) puis attend son socket (décision opérateur 16/12, #564).
+REPRISE_BUNDLE_ID = 'local.reprise.native'
+# Lancement de ReChatGPT + recensement (jusqu'à 30 s) + ouverture de Reprise : 60 s.
+_HOLDER_REQUEST_ATTEMPTS = 120
+LOCK_HELD_EXIT = 73      # holder déjà tenu par un autre processus (ChildService : running_external)
+UNAVAILABLE_EXIT = 78    # EX_CONFIG : binaire ChatGPT/ReChatGPT absent, pas de relance
+# Verrou vide (holder en tout début de démarrage) considéré vivant pendant ce délai.
+_EMPTY_LOCK_GRACE_SECONDS = 60
+_SUPERVISED_RUNTIME = {}
+
+
+def _request_holder(socket_path, profile_root=None, *, opener=None, sleep=None,
+                    attempts=_HOLDER_REQUEST_ATTEMPTS):
+    """(socket, None) quand le holder répond, sinon (None, raison).
+
+    Le holder n'est jamais lancé ici : Reprise est ouverte sans activation et c'est
+    elle qui le lance (#564). Seul connect() prouve qu'il est vivant.
+    """
+    sock = _holder_connect(socket_path, timeout=2.0)
+    if sock is not None:
+        return sock, None
+    if profile_root is None or Path(profile_root) != Path(DEFAULT_PROFILE_ROOT):
+        # Racine de profil explicite (tests, essais isolés) : Reprise ne supervise que le
+        # profil par défaut, l'ouvrir n'amènerait aucun holder.
+        return None, 'holder_unavailable'
+    opener = opener or subprocess.run   # résolus à l'appel (tests : mock.patch)
+    sleep = sleep or time.sleep
+    try:
+        done = opener(['/usr/bin/open', '-g', '-b', REPRISE_BUNDLE_ID], stdin=subprocess.DEVNULL,
+                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None, 'reprise_unavailable'
+    if getattr(done, 'returncode', 1) != 0:
+        return None, 'reprise_unavailable'
+    for attempt in range(attempts):
+        sock = _holder_connect(socket_path, timeout=0.5)
+        if sock is not None:
+            return sock, None
+        if attempt != attempts - 1:
+            sleep(0.5)
+    return None, 'holder_unavailable'
+
+
+def _process_table(runner=subprocess.run):
+    """[(pid, ppid, command)] de l'utilisateur ; liste vide si ps échoue."""
+    try:
+        done = runner(['/bin/ps', '-axo', 'pid=,ppid=,command='], capture_output=True,
+                      text=True, timeout=10, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    rows = []
+    for line in (done.stdout or '').splitlines():
+        parts = line.strip().split(None, 2)
+        if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit():
+            rows.append((int(parts[0]), int(parts[1]), parts[2]))
+    return rows
+
+
+def _owns_profile(command, profile):
+    """Instance CDP du profil : drapeau pipe et --user-data-dir exact (chemin avec espaces)."""
+    flag = '--user-data-dir=' + str(profile)
+    index = command.find(flag)
+    if index < 0 or '--remote-debugging-pipe' not in command:
+        return False
+    end = index + len(flag)
+    return end == len(command) or command[end] == ' '
+
+
+def _pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def reclaim_profile(profile_root, name='dedicated', *, table=None, kill=os.kill,
+                    alive=_pid_alive, sleep=time.sleep, now=time.time):
+    """Avant le lancement d'un holder supervisé (#564) : rendre le profil utilisable.
+
+    - un holder répond, ou le verrou désigne une instance dont le père vit encore
+      (holder en démarrage) : 'held', rien n'est touché ;
+    - une instance ReChatGPT de ce profil sans père (ppid 1 : holder tué ou planté) n'a
+      plus de pipe utilisable et bloquerait la suivante (instance unique) : elle est
+      arrêtée (SIGTERM, puis SIGKILL après 5 s) (choix d'agent, à valider, #564) ;
+    - un verrou sans propriétaire vivant est retiré.
+    Seules les instances dont la ligne de commande porte ce profil exact sont visées.
+    """
+    profile = profile_path(profile_root, name)
+    socket_path = _holder_socket_path(profile.parent)
+    probe = _holder_connect(socket_path, timeout=0.5)
+    if probe is not None:
+        probe.close()
+        return {'status': 'held', 'reason': 'holder_already_running'}
+    rows = _process_table() if table is None else table
+    lock = profile.parent / ('.' + name + '.cdp-pipe.lock')
+    lock_pid = None
+    try:
+        info = lock.lstat()
+    except FileNotFoundError:
+        info = None
+    if info is not None:
+        if not stat.S_ISREG(info.st_mode):
+            return {'status': 'held', 'reason': 'lock_not_regular'}
+        text = lock.read_text(errors='replace').strip()
+        if text.isdigit():
+            lock_pid = int(text)
+        elif now() - info.st_mtime < _EMPTY_LOCK_GRACE_SECONDS:
+            return {'status': 'held', 'reason': 'lock_starting'}
+    for pid, ppid, command in rows:
+        if pid == lock_pid and ppid != 1 and _owns_profile(command, profile):
+            return {'status': 'held', 'reason': 'lock_owner_alive'}
+    orphans = [pid for pid, ppid, command in rows if ppid == 1 and _owns_profile(command, profile)]
+    for pid in orphans:
+        try:
+            kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    for pid in orphans:
+        for _ in range(50):
+            if not alive(pid):
+                break
+            sleep(0.1)
+        else:
+            try:
+                kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+    removed = False
+    if info is not None:
+        try:
+            if lock.lstat().st_ino == info.st_ino:
+                lock.unlink()
+                removed = True
+        except FileNotFoundError:
+            pass
+    return {'status': 'clear', 'terminated': orphans, 'stale_lock_removed': removed}
+
+
+def guard_exit():
+    """Garde-fou d'orphelin du holder supervisé : Reprise est morte (#564).
+
+    Ferme d'abord l'instance ReChatGPT possédée (bornée à 3 s), puis sort : ni holder
+    ni copie ne survivent à Reprise.
+    """
+    proc = (_SUPERVISED_RUNTIME.get('runtime') or {}).get('proc')
+    try:
+        if proc is not None and proc.poll() is None:
+            terminate_chrome(proc, timeout=3)
+        lock = _SUPERVISED_RUNTIME.get('lock')
+        if lock is not None:
+            _release_lock(*lock)   # verrou rendu : le holder suivant n'attend pas
+    finally:
+        os._exit(75)
 # One dispatch is bounded (launch ≤ 30 s + staging + completion ≤ 180 s + margin);
 # the reply may take the whole budget, so the client recv must outlive it.
 HOLDER_EXCHANGE_TIMEOUT_SECONDS = 240
@@ -1887,6 +1954,8 @@ def _client_replay(profile, prompt, request_key):
 # verify can tell a release holder from a source/ one or an outdated release.
 _RELEASE_HELPERS = re.compile(
     r'/integration-releases/([0-9a-f]{64})/Contents/Resources/helpers/[^/]+\Z')
+# #564 lot 2 : holder enfant de Reprise, servi depuis les helpers du bundle de l'app.
+_APP_HELPERS = re.compile(r'/[^/]+\.app/Contents/Resources/helpers/[^/]+\Z')
 
 
 def _holder_record_path(profile_root):
@@ -1897,8 +1966,10 @@ def holder_identity(script=None):
     """Where this holder code runs from: managed only under a release's helpers."""
     script = Path(script if script is not None else __file__).resolve()
     match = _RELEASE_HELPERS.search(str(script))
+    app_bundle = match is None and _APP_HELPERS.search(str(script)) is not None
     return {'script': str(script), 'python': sys.executable,
-            'managed': match is not None,
+            'managed': match is not None or app_bundle,
+            'app_bundle': app_bundle,
             'release_identity': match.group(1) if match else None}
 
 
@@ -1971,19 +2042,12 @@ def start_managed_holder(profile_root=DEFAULT_PROFILE_ROOT, name='dedicated'):
     if sock is not None:
         sock.close()
         return {'status': 'refused', 'reason': 'holder_already_running'}
-    holder = _start_holder_daemon(resolve_binary(None, name), profile_root, name)
-    if holder is None:
-        return {'status': 'refused', 'reason': 'holder_spawn_failed'}
-    for attempt in range(_HOLDER_START_ATTEMPTS):
-        sock = _holder_connect(socket_path, timeout=0.5)
-        if sock is not None:
-            sock.close()
-            return {'status': 'started', 'pid': holder.pid} | holder_identity()
-        if holder.poll() is not None:
-            return {'status': 'refused', 'reason': 'holder_exited', 'pid': holder.pid}
-        if attempt != _HOLDER_START_ATTEMPTS - 1:
-            time.sleep(0.5)
-    return {'status': 'refused', 'reason': 'holder_unavailable', 'pid': holder.pid}
+    # #564 : plus de holder détaché ; Reprise (ouverte sans activation) le lance.
+    sock, reason = _request_holder(socket_path, profile_root)
+    if sock is None:
+        return {'status': 'refused', 'reason': reason}
+    sock.close()
+    return {'status': 'started', 'managed_by': 'reprise-app'} | holder_identity()
 
 
 def holder_start_main(argv):
@@ -1998,24 +2062,6 @@ def holder_start_main(argv):
         outcome = {'status': 'refused', 'reason': type(exc).__name__}
     print(json.dumps(outcome, sort_keys=True, ensure_ascii=False))
     return 0 if outcome.get('status') == 'started' else 2
-
-
-def _start_holder_daemon(binary, profile_root, name):
-    """Spawn a detached holder process; it owns Chrome and the pipe for good.
-
-    The binary/profile choices travel with the spawn: a renamed bundle copy
-    (ReChatGPT) must survive client-triggered starts, not fall back to the
-    default app.
-    """
-    script = Path(__file__).resolve()
-    try:
-        return subprocess.Popen(
-            [sys.executable, '-E', '-s', '-B', str(script), 'serve', '--binary', str(binary),
-             '--profile', name, '--profile-root', str(profile_root)],
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL, start_new_session=True)
-    except OSError:
-        return None
 
 
 def _holder_sigterm(_signum, _frame):
@@ -2313,7 +2359,7 @@ def _serve_connection(conn, runtime, binary, profile):
 
 
 def serve(binary=None, profile_root=DEFAULT_PROFILE_ROOT,
-          name='dedicated', stop=None):
+          name='dedicated', stop=None, supervised=False):
     """Long-lived holder: owns Chrome, the CDP pipe, and serves send requests.
 
     Chrome is owned for the holder's lifetime and is replaced (bounded relaunch)
@@ -2321,6 +2367,11 @@ def serve(binary=None, profile_root=DEFAULT_PROFILE_ROOT,
     operator app is never touched. The pipe constraint (only the launcher may
     use it) is what motivates this process. SIGTERM closes the socket and
     leaves Chrome running.
+
+    supervised=True (#564, `reprise service-run chatgpt-holder`, enfant de Reprise) :
+    le profil est d'abord récupéré (`reclaim_profile` : instance orpheline arrêtée,
+    verrou périmé retiré) et la fin du holder ferme aussi son instance ReChatGPT
+    (choix d'agent, à valider, #564) : rien ne survit au holder ni à Reprise.
     """
     profile = profile_path(profile_root, name)
     binary = resolve_binary(binary, name)
@@ -2329,8 +2380,20 @@ def serve(binary=None, profile_root=DEFAULT_PROFILE_ROOT,
     _private_directory(profile.parent)
     _private_directory(profile)
     socket_path = _holder_socket_path(profile.parent)
+    if supervised:
+        reclaimed = reclaim_profile(profile_root, name)
+        if reclaimed['status'] == 'held':
+            return {'status': 'refused', 'reason': 'holder_already_running',
+                    'detail': reclaimed['reason']}
+        if threading.current_thread() is threading.main_thread():
+            # Dès le démarrage : un arrêt pendant le recensement passe aussi par finally,
+            # qui ferme l'instance possédée (sinon SIGTERM tue le holder et la laisse orpheline).
+            signal.signal(signal.SIGTERM, _holder_sigterm)
     lock, fd = _claim_lock(profile.parent, name)
+    if supervised:
+        _SUPERVISED_RUNTIME['lock'] = (lock, fd)
     transport = proc = server = None
+    runtime = None
     bound = False
     try:
         try:
@@ -2341,6 +2404,9 @@ def serve(binary=None, profile_root=DEFAULT_PROFILE_ROOT,
         os.write(fd, str(proc.pid).encode('ascii'))
         os.fsync(fd)
         runtime = {'transport': transport, 'proc': proc, 'lock_fd': fd}
+        if supervised:
+            # Le garde-fou d'orphelin (guard_exit) lit l'instance courante, relances comprises.
+            _SUPERVISED_RUNTIME['runtime'] = runtime
         # No `open`/activation here: the owned child registers its app:// page
         # by itself (measured across every 17/11 run), and `open <bundle>`
         # launches or fronts the OPERATOR instance when the bundle id is
@@ -2432,9 +2498,15 @@ def serve(binary=None, profile_root=DEFAULT_PROFILE_ROOT,
                     socket_path.unlink()
             except OSError:
                 pass
+        if supervised:
+            # #564 : l'instance possédée suit son holder (relances : runtime['proc']).
+            owned = (runtime or {}).get('proc', proc)
+            if owned is not None and owned.poll() is None:
+                terminate_chrome(owned, timeout=5)
+            _SUPERVISED_RUNTIME.clear()
         if lock is not None:
             _release_lock(lock, fd)
-        # Chrome and the transport stay alive by design (holder contract).
+        # Unsupervised: Chrome and the transport stay alive (pre-#564 contract).
 
 
 def send(prompt, binary=None, profile_root=DEFAULT_PROFILE_ROOT,
@@ -2470,18 +2542,10 @@ def send(prompt, binary=None, profile_root=DEFAULT_PROFILE_ROOT,
         replay = _client_replay(profile, prompt, request_key)
         if replay is not None:
             return replay
-        holder = _start_holder_daemon(binary, profile_root, name)
-        if holder is None:
-            receipt['reason'] = 'holder_spawn_failed'
-            return receipt
-        for attempt in range(_HOLDER_START_ATTEMPTS):
-            sock = _holder_connect(socket_path, timeout=0.5)
-            if sock is not None:
-                break
-            if attempt != _HOLDER_START_ATTEMPTS - 1:
-                time.sleep(0.5)
+        # #564 : le holder est un enfant de Reprise ; on ouvre Reprise, jamais de holder détaché.
+        sock, reason = _request_holder(socket_path, profile.parent)
         if sock is None:
-            receipt['reason'] = 'holder_unavailable'
+            receipt['reason'] = reason
             return receipt
     # Issue #373 (audit #492, point 2) : un holder antérieur ignorerait la clé
     # 'conversation' et enverrait dans la conversation courante. Il répond à
@@ -2556,11 +2620,13 @@ def main(argv=None):
             else:
                 outcome = send(prompt, request_key=args.request_key, **values)
                 exit_code = 0 if outcome.get('status') in ('sent', 'confirmed') else 2
+        elif args.action == 'serve':
+            # #564 : le holder n'est servi que par `reprise service-run chatgpt-holder`,
+            # enfant de Reprise.app ; plus de holder lancé à la main.
+            outcome = {'status': 'refused', 'ready': False, 'reason': 'managed_by_reprise'}
         else:
             outcome = (inspect(**values) if args.action == 'inspect'
-                       else probe(**values) if args.action == 'probe'
-                       else serve(binary=args.binary, profile_root=args.profile_root,
-                                  name=args.profile))
+                       else probe(**values))
     except (ValueError, OSError, RuntimeError) as exc:
         if args.action == 'send':
             outcome = _send_receipt() | {'reason': type(exc).__name__}

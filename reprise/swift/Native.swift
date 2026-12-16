@@ -238,7 +238,11 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
                                                     bundled: usesBundledRuntime, alive: { ChildService.unixAlive(NSString(string: RuntimePaths.quickApplySocket).expandingTildeInPath) })
     lazy var checkpointService = ChildService.python(name: "checkpoint-completions", service: "checkpoint-completions", python: python, root: root,
                                                     bundled: usesBundledRuntime, alive: { ChildService.tcpLoopbackAlive(port: 8778) })
-    var childServices: [ChildService] { [CodexDaemon.shared, quickApplyService, checkpointService] }
+    /// #564 lot 2 : holder ChatGPT, propriétaire de ReChatGPT (pipe CDP), enfant de Reprise.
+    lazy var chatgptHolderService = ChildService.python(name: "chatgpt-holder", service: "chatgpt-holder", python: python, root: root,
+                                                       bundled: usesBundledRuntime, stopGrace: 8,
+                                                       alive: { ChildService.unixAlive(NSString(string: RuntimePaths.chatgptHolderSocket).expandingTildeInPath) })
+    var childServices: [ChildService] { [CodexDaemon.shared, quickApplyService, checkpointService, chatgptHolderService] }
     private var childObserversInstalled = false
     @Published var chainBusy = false
     @Published var chainNote = ""
@@ -863,6 +867,8 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
         if codexdStartupEnabled { codexdAction("start") }
         // #564 : checkpoint-completions (compaction DSH) est un enfant de Reprise, lancé à son ouverture.
         if runtimeError == nil { childServiceAction("checkpoint-completions", "start") }
+        // #564 lot 2 : holder ChatGPT (et sa copie ReChatGPT) lancé par Reprise, plus jamais à la demande d'un client.
+        if runtimeError == nil { childServiceAction("chatgpt-holder", "start") }
         DispatchQueue.global(qos: .utility).async {
             let scheduler = schedulerEnabled
                 ? (self.execute(["scheduler-service-startup"]) ?? ["status": "unavailable", "message": "État du planificateur indisponible."])

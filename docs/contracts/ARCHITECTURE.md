@@ -32,7 +32,8 @@ Reprise.app est le père de tout service qui la sert (décision opérateur 16/12
 - **Superviseur** `ChildService` (Swift) : un `Process` par service, fin signalée par le noyau (`terminationHandler`), relance à délai croissant (1 → 60 s, remis à zéro après 2 min stables), disjoncteur (plus de 5 sorties en 10 min → « en échec », relance manuelle), socket tenu par un processus extérieur jamais remplacé mais re-sondé toutes les 10 s. Carte « Services enfants de Reprise » dans Intégrations.
 - **Côté enfant** : `reprise service-run <service>` prépare l'état puis sert au premier plan dans le même processus ; refus sans `REPRISE_PARENT_PID`. `parent_guard.py` enregistre ce pid dans kqueue (`EVFILT_PROC`/`NOTE_EXIT`) : l'enfant sort dès que Reprise meurt, même par crash.
 - **Plus d'autre lanceur** : `desktop_mode.daemon_start`/`daemon_startup`, `service_supervisor.checkpoint_start` et le playbook Ansible ne lancent plus rien (`managed_by_reprise`) ; `daemon_stop` refuse d'arrêter par la CLI un enfant d'une Reprise vivante.
-- **Écarts connus** : codexd sans garde-fou d'orphelin ; metaaid (lot 3) et scheduler (lot 4) encore LaunchAgents ; holder ChatGPT et copies d'apps (lot 2) encore lancés hors de Reprise.
+- **Holder ChatGPT (lot 2)** : `reprise service-run chatgpt-holder` ; ReChatGPT reste enfant du holder (pipe CDP), donc petit-enfant de Reprise, et se ferme avec lui ; les clients (`send`, bouton ReChatGPT) ouvrent Reprise au lieu de lancer un holder (décision opérateur 16/12, #564).
+- **Écarts connus** : codexd sans garde-fou d'orphelin ; metaaid (lot 3) et scheduler (lot 4) encore LaunchAgents ; ReClaude ouverte par LaunchServices (père launchd par construction), non fermée par Reprise.
 
 ## Délégation : le chemin d'un appel
 

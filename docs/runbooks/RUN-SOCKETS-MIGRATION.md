@@ -89,7 +89,7 @@ Les manifestes existants contiennent l'ancien chemin. `setup check` les signale 
 - **Claude Code** : `reprise claude-code-integration-plan --workspace <workspace> > plan.json`, puis `reprise claude-code-integration-apply < plan.json` et `reprise claude-code-integration-verify --workspace <workspace>`.
 - **Claude Desktop** : l'entrée MCP ne contient pas le socket Quick Apply. `reprise claude-integration-verify` contrôle la liaison du démon sur le nouveau chemin.
 - **Codex** : non concerné.
-- **Holder ChatGPT** : `reprise chatgpt-holder-start` (crée `~/.reprise/run/chatgpt-cdp.sock`).
+- **Holder ChatGPT** : enfant de Reprise.app depuis #564 ; relancer Reprise (crée `~/.reprise/run/chatgpt-cdp.sock`).
 
 Recharger ensuite DeepSeek Harness, Claude Code et Claude Desktop.
 

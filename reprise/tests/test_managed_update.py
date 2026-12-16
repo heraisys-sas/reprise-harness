@@ -389,7 +389,7 @@ class ManagedUpdateTests(unittest.TestCase):
                  {'component': 'chatgpt-holder', 'reason': 'holder_unmanaged_path'})
         with patch.object(update, 'chatgpt_holder_drift', return_value=drift) as helper:
             receipt = update.verify(self.receipt(value))
-        helper.assert_called_once_with(value['home'], value['bundle']['release_identity'])
+        helper.assert_called_once_with(value['home'], value['bundle']['release_identity'], unittest.mock.ANY)
         self.assertEqual(receipt['results']['chatgpt-holder'], drift[0])
         self.assertIn(drift[1], receipt['connector_updates'])
         others = [u for u in receipt['connector_updates'] if u['component'] != 'chatgpt-holder']
