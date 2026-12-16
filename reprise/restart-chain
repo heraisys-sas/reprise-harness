@@ -52,7 +52,7 @@ for arg in "$@"; do
 done
 
 echo "1/6 · Conservation des sockets existants (aucune suppression aveugle)"
-echo "2/6 · Arrêt d'un daemon Quick Apply d'avant #564 (détaché) ; celui de Reprise s'arrête avec elle"
+echo "2/6 · Arrêt d'un daemon Quick Apply d'avant #564 (détaché) ; celui de Reprise refuse cet arrêt (#564)"
 "$PYTHON" "$ROOT/reprise" quick-apply-daemon-stop || echo "   (arrêt non confirmé — aucun processus tué par son nom)"
 
 if [ "$build" = "1" ]; then

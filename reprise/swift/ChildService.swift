@@ -35,6 +35,9 @@ final class ChildService {
     static let maxDelay: TimeInterval = 60
     static let stableAfter: TimeInterval = 120
     static let externalProbe: TimeInterval = 10
+    /// Code de sortie d'un enfant dont le socket est tenu par un autre processus (verrou occupé) :
+    /// pas un plantage, ne compte pas au disjoncteur (claude_desktop_quick.LOCK_HELD_EXIT).
+    static let lockHeldExit: Int32 = 73
 
     let spec: Spec
     private let queue: DispatchQueue
@@ -81,7 +84,11 @@ final class ChildService {
                 process.terminate()
                 let deadline = Date().addingTimeInterval(3)
                 while process.isRunning && Date() < deadline { usleep(50_000) }
-                if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+                if process.isRunning {
+                    kill(process.processIdentifier, SIGKILL)
+                    let killed = Date().addingTimeInterval(0.5)
+                    while process.isRunning && Date() < killed { usleep(20_000) }
+                }
             }
             process = nil
             // Un socket encore vivant appartient à un autre processus : ne pas afficher « arrêté ».
@@ -128,26 +135,39 @@ final class ChildService {
             launchedAt = Date()
             setStatus("running")
         } catch {
-            setStatus("launch_failed")
-            scheduleRetryLocked()
+            // Un lancement impossible compte au disjoncteur et garde son libellé pendant l'attente.
+            recordExitLocked()
+            if currentStatus == "failed" { return }
+            scheduleRetryLocked(status: "launch_failed")
         }
+    }
+
+    /// Note une sortie ; plus de `breakerLimit` en `breakerWindow` → « failed », sans relance.
+    private func recordExitLocked() {
+        let now = Date()
+        if let launchedAt, now.timeIntervalSince(launchedAt) >= Self.stableAfter { attempt = 0 }
+        exits = exits.filter { now.timeIntervalSince($0) < Self.breakerWindow } + [now]
+        if exits.count > Self.breakerLimit { setStatus("failed") }
     }
 
     private func childExited(_ child: Process) {
         guard process === child else { return }   // ancienne instance déjà remplacée
         process = nil
         guard !stopping else { setStatus("stopped"); return }
-        let now = Date()
-        if let launchedAt, now.timeIntervalSince(launchedAt) >= Self.stableAfter { attempt = 0 }
-        exits = exits.filter { now.timeIntervalSince($0) < Self.breakerWindow } + [now]
-        if exits.count > Self.breakerLimit { setStatus("failed"); return }
+        if child.terminationReason == .exit && child.terminationStatus == Self.lockHeldExit {
+            // Socket tenu par un daemon d'avant #564 (verrou occupé) : on attend sa fin.
+            scheduleRetryLocked(status: "running_external")
+            return
+        }
+        recordExitLocked()
+        if currentStatus == "failed" { return }
         scheduleRetryLocked()
     }
 
-    private func scheduleRetryLocked() {
+    private func scheduleRetryLocked(status: String = "backoff") {
         let delay = min(pow(2, Double(attempt)), Self.maxDelay)
         attempt += 1
-        setStatus("backoff")
+        setStatus(status)
         let work = DispatchWorkItem { [weak self] in
             guard let self, !self.stopping else { return }
             self.retry = nil

@@ -74,6 +74,26 @@ class QuickApplyDaemonTests(unittest.TestCase):
         with patch('claude_integration.inspect', return_value={'managed': False}):
             self.assertNotIn('--project-root', dm.daemon_argv(state=self.state))
 
+    def test_cli_stop_refused_for_reprise_child(self):
+        # #564 : un arrêt CLI du daemon enfant serait aussitôt annulé par la relance de Reprise.
+        import os
+        state = Path(self.state)
+        with patch.dict(os.environ, {'REPRISE_PARENT_PID': str(os.getpid())}):
+            dm.prepare_supervised(state)
+        self.assertEqual(dm.supervising_reprise(state), os.getpid())
+        with patch.object(dm, 'socket_state', return_value='running'):
+            result = dm.daemon_stop(str(state))
+        self.assertEqual(result['status'], 'managed_by_reprise')
+        self.assertFalse(result['stopped'])
+        # Père disparu (pid inexistant) : marqueur caduc, l'arrêt authentifié reste possible.
+        (state / dm.SUPERVISED_MARKER).write_text('99999999')
+        self.assertIsNone(dm.supervising_reprise(state))
+        # Lancement hors Reprise : le marqueur est retiré.
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop('REPRISE_PARENT_PID', None)
+            dm.prepare_supervised(state)
+        self.assertFalse((state / dm.SUPERVISED_MARKER).exists())
+
     def test_prepare_supervised_writes_private_shutdown_token(self):
         state = Path(self.state) / 'sub'
         token = dm.prepare_supervised(state)

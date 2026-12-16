@@ -183,7 +183,29 @@ def prepare_supervised(state=None):
     finally:
         os.close(fd)
     tmp.rename(token_path)
+    # Marqueur « enfant de Reprise » : daemon_stop refuse d'arrêter ce daemon par la CLI,
+    # sinon son superviseur le relancerait aussitôt (arrêt depuis Reprise seulement).
+    parent = os.environ.get('REPRISE_PARENT_PID', '').strip()
+    marker = state / SUPERVISED_MARKER
+    if parent.isdigit():
+        marker.write_text(parent)
+    else:
+        marker.unlink(missing_ok=True)
     return token_path
+
+
+SUPERVISED_MARKER = 'quick-apply.supervised'
+
+
+def supervising_reprise(state=None):
+    """Pid de Reprise.app si le daemon est son enfant et qu'elle vit encore, sinon None."""
+    marker = Path(state or DEFAULT_STATE).expanduser() / SUPERVISED_MARKER
+    try:
+        pid = int(marker.read_text().strip())
+        os.kill(pid, 0)
+    except (OSError, ValueError):
+        return None
+    return pid
 
 
 def daemon_stop(state=None):
@@ -195,6 +217,10 @@ def daemon_stop(state=None):
     import time
 
     state = state or str(DEFAULT_STATE)
+    if supervising_reprise(state) is not None and socket_state() == 'running':
+        return {'ok': False, 'stopped': False, 'status': 'managed_by_reprise',
+                'reason': 'claude-desktopd est un enfant de Reprise.app (#564) : l’arrêter depuis Reprise '
+                          '(Intégrations › Quick Apply), sinon elle le relance aussitôt.'}
     token_path = Path(state) / 'quick-apply-shutdown.token'
     try:
         fd = os.open(str(token_path), os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))

@@ -23,6 +23,7 @@ import socket
 import sqlite3
 import weakref
 import stat
+import sys
 import threading
 import time
 import uuid
@@ -767,12 +768,19 @@ def serve(path, endpoint, reclaim_stale=False, on_owned=None):
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
+            if reclaim_stale:
+                # #564 : code dédié pour Reprise (socket tenu par un autre daemon, pas un plantage).
+                print('Socket already owned by another Quick Apply daemon', file=sys.stderr)
+                raise SystemExit(LOCK_HELD_EXIT)
             raise SystemExit('Socket already owned by another Quick Apply daemon')
         if reclaim_stale:
             _reclaim_stale_socket(path)
         if on_owned is not None:
             on_owned()          # #564 : préparation réservée au détenteur du verrou
         return _serve_owned(path, endpoint)
+
+
+LOCK_HELD_EXIT = 73   # EX_CANTCREAT : verrou du socket tenu par un autre daemon (#564)
 
 
 def _reclaim_stale_socket(path):

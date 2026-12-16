@@ -302,6 +302,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
         for service in childServices { service.stop() }
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
+        installChildObservers()   // #564 : crée les superviseurs sur la file principale, avant tout accès concurrent
         if let identifier = Bundle.main.bundleIdentifier {
             for other in NSRunningApplication.runningApplications(withBundleIdentifier: identifier) where other.processIdentifier != ProcessInfo.processInfo.processIdentifier { other.terminate() }
         }
@@ -861,7 +862,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
         installChildObservers()
         if codexdStartupEnabled { codexdAction("start") }
         // #564 : checkpoint-completions (compaction DSH) est un enfant de Reprise, lancé à son ouverture.
-        childServiceAction("checkpoint-completions", "start")
+        if runtimeError == nil { childServiceAction("checkpoint-completions", "start") }
         DispatchQueue.global(qos: .utility).async {
             let scheduler = schedulerEnabled
                 ? (self.execute(["scheduler-service-startup"]) ?? ["status": "unavailable", "message": "État du planificateur indisponible."])

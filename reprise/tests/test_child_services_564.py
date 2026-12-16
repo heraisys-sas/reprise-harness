@@ -101,6 +101,23 @@ class ServiceRunTests(unittest.TestCase):
                     serve_owned.assert_not_called()
             self.assertEqual(owned, [])                               # son jeton n'est pas écrasé
 
+    def test_lock_held_exit_code_only_under_reprise(self):
+        import fcntl
+        with tempfile.TemporaryDirectory(prefix='r564-', dir='/tmp') as tmp:
+            path = Path(tmp) / 'q.sock'
+            with open(str(path) + '.lock', 'a') as held:
+                fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with mock.patch.object(claude_desktop_quick.runtime_paths, 'prepare_socket'), \
+                     mock.patch('sys.stderr'):
+                    with self.assertRaises(SystemExit) as supervised:
+                        claude_desktop_quick.serve(path, mock.Mock(), reclaim_stale=True)
+                    with self.assertRaises(SystemExit) as manual:
+                        claude_desktop_quick.serve(path, mock.Mock())
+            self.assertEqual(supervised.exception.code, claude_desktop_quick.LOCK_HELD_EXIT)
+            self.assertIsInstance(manual.exception.code, str)        # message historique
+        swift = (ROOT / 'swift' / 'ChildService.swift').read_text()
+        self.assertIn('static let lockHeldExit: Int32 = %d' % claude_desktop_quick.LOCK_HELD_EXIT, swift)
+
     def test_cli_dispatches_service_run_before_state(self):
         text = (ROOT / 'reprise').read_text()
         self.assertLess(text.index("sys.argv[1] == 'service-run'"), text.index('argparse.ArgumentParser('))
