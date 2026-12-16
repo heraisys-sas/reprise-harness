@@ -257,7 +257,14 @@ static void metaai_reprise_init(void) {
     // doit rester prêt en permanence, et la relance de secours reste assurée
     // par le chien de garde metaaid en cas de mort réelle.
     [[NSProcessInfo processInfo] disableAutomaticTermination:@"metaai-trigger-listener"];
-    void (^fire)(void) = ^{ mlog(@"app prête (pid=%d) — lancement listener", (int)getpid()); startListener(); };
+    void (^fire)(void) = ^{
+        // #558 (réouverture 16/12) : mesuré en conditions réelles, l'appel du
+        // constructeur est perdu quand AppKit active le support APRÈS lui
+        // ("Enabling automatic termination support" post-constructor). On
+        // redemande la résidence une fois l'app prête (init AppKit fait).
+        [[NSProcessInfo processInfo] disableAutomaticTermination:@"metaai-trigger-listener"];
+        mlog(@"app prête (pid=%d) — lancement listener", (int)getpid()); startListener();
+    };
     if ([NSThread isMainThread] && NSApp && NSApp.running) {
         dispatch_async(dispatch_get_main_queue(), fire);
     } else {
