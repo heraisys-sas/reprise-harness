@@ -57,6 +57,13 @@ final class ChildService {
     private var retry: DispatchWorkItem?
     private var externalWatch: DispatchSourceTimer?
     private var currentStatus = "stopped"
+    private var lastExitRecord: Exit?
+    /// Dernière sortie observée d'un enfant de cette instance (page Services, #576).
+    struct Exit {
+        let date: Date
+        let code: Int32
+        let bySignal: Bool
+    }
     /// Appelé sur la file principale à chaque changement d'état.
     var onChange: ((String) -> Void)?
 
@@ -67,6 +74,13 @@ final class ChildService {
 
     var status: String { queue.sync { currentStatus } }
     var pid: Int32? { queue.sync { process?.isRunning == true ? process?.processIdentifier : nil } }
+    var lastExit: Exit? { queue.sync { lastExitRecord } }
+
+    /// Arrêt puis démarrage de l'enfant de cette instance (page Services, #576).
+    func restart() {
+        stop()
+        start()
+    }
     /// Vrai si le service tourne et que ce n'est pas l'enfant de cette instance de Reprise.
     var externallyHeld: Bool { queue.sync { (process?.isRunning != true) && spec.alive() } }
 
@@ -164,6 +178,8 @@ final class ChildService {
     private func childExited(_ child: Process) {
         guard process === child else { return }   // ancienne instance déjà remplacée
         process = nil
+        lastExitRecord = Exit(date: Date(), code: child.terminationStatus,
+                              bySignal: child.terminationReason == .uncaughtSignal)
         guard !stopping else { setStatus("stopped"); return }
         if child.terminationReason == .exit && child.terminationStatus == Self.lockHeldExit {
             // Socket tenu par un daemon d'avant #564 (verrou occupé) : on attend sa fin.

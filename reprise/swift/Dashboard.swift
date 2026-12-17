@@ -248,7 +248,7 @@ struct Dashboard: View {
     let allSections = [("overview", "Accueil", "house"), ("sessions", "Sessions", "tray"), ("stops", "Arrêts (quota, saturation)", "pause.circle"),
                        ("pilotage", "Pilotage", "bubble.left.and.text.bubble.right"), ("personas", "Personas", "person.2"),
                        ("projects", "Projets", "folder"), ("templates", "Gabarits", "list.number"),
-                       ("integrations", "Intégrations", "puzzlepiece.extension")]
+                       ("integrations", "Intégrations", "puzzlepiece.extension"), ("services", "Services", "gearshape.2")]
     var sections: [(String, String, String)] { allSections }
     func sidebarEntry(_ entry: (String, String, String)) -> some View {
         HStack {
@@ -319,7 +319,7 @@ struct Dashboard: View {
                         ForEach(sections.filter { ["projects", "templates"].contains($0.0) }, id: \.0) { sidebarEntry($0) }
                     }
                     Section("Reprise · ce Mac") {
-                        ForEach(sections.filter { ["integrations"].contains($0.0) }, id: \.0) { sidebarEntry($0) }
+                        ForEach(sections.filter { ["integrations", "services"].contains($0.0) }, id: \.0) { sidebarEntry($0) }
                     }
                 }.listStyle(.sidebar).frame(maxHeight: .infinity)
                 Label("Privé, sur ce Mac", systemImage: "lock").font(.caption).foregroundStyle(.secondary).padding(20)
@@ -329,6 +329,9 @@ struct Dashboard: View {
            // #469 : le chat gère son propre défilement ; la saisie reste en bas.
            if app.page == "pilotage" {
             PilotageChatPage()
+           } else if app.page == "services" {
+            // #576 : la Table gère son propre défilement.
+            ServicesPage(app: app)
            } else {
             ScrollViewReader { proxy in
             ScrollView {
@@ -408,7 +411,7 @@ struct Dashboard: View {
                         Button("Arrêter Quick Apply et le scheduler, puis quitter", role: .destructive) { app.shutdownStack() }
                         Button("Annuler", role: .cancel) {}
                     } message: {
-                        Text("Le scheduler d'arrière-plan sera arrêté, puis l'app se fermera avec ses processus enfants : codexd, claude-desktopd (Quick Apply) et checkpoint-completions. Le service reste installé et pourra être relancé.")
+                        Text("Le scheduler d'arrière-plan sera arrêté, puis l'app se fermera avec ses processus enfants : codexd, claude-desktopd (Quick Apply), checkpoint-completions et le holder ChatGPT (qui ferme ReChatGPT). Le service reste installé et pourra être relancé.")
                     }
                 }
             }
@@ -1654,6 +1657,7 @@ struct Dashboard: View {
         case "sessions": return app.attention.count
         case "resumptions": return app.verdicts.count
         case "health": return app.healthVerified ? healthReviewItems.count : nil
+        case "services": return app.failedServiceCount
         default: return nil
         }
     }

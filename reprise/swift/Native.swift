@@ -864,7 +864,11 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     func childServiceAction(_ name: String, _ operation: String) {
         guard let service = childServices.first(where: { $0.spec.name == name }) else { return }
         DispatchQueue.global(qos: .utility).async {
-            if operation == "stop" { service.stop() } else { service.start() }
+            switch operation {
+            case "stop": service.stop()
+            case "restart": service.restart()
+            default: service.start()
+            }
         }
     }
     func startManagedServices() {
