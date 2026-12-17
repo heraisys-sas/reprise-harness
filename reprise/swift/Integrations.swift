@@ -1066,7 +1066,8 @@ struct Integrations: View {
     var harnessProof: (available: ProofBadge, configured: ProofBadge, verified: ProofBadge) {
         let verification = app.integrationVerification
         let levels = verification?["levels"] as? [String: Any] ?? [:]
-        let available = (!app.integrationProfiles.isEmpty || hasProfile) ? ProofBadge(label: "Disponible", tone: .ok) : .unknown
+        // Profils relevés par l'inspection (integration-inspect), pas le champ saisi.
+        let available = app.integrationProfiles.isEmpty ? ProofBadge.unknown : ProofBadge(label: "Disponible", tone: .ok)
         let configured: ProofBadge = verification == nil ? .unknown
             : levels["configuration_written"] as? Bool == true ? ProofBadge(label: "Configuré", tone: .ok)
             : ProofBadge(label: "Non confirmé", tone: .attention)
@@ -1076,21 +1077,32 @@ struct Integrations: View {
         return (available, configured, verified)
     }
     var codexProof: (available: ProofBadge, configured: ProofBadge, verified: ProofBadge) {
+        // codex-integration-inspect ne détecte pas l'app Codex : « Disponible » reste inconnu.
+        // Configuré : entrées relevées dans config.toml. Vérifié : codex-integration-verify
+        // (configuration_written + ok, sans champ status).
         let result = app.codexIntegrationResult
-        let available = app.codexIntegrationEntries.isEmpty ? ProofBadge.unknown : ProofBadge(label: "Disponible", tone: .ok)
         let configured: ProofBadge
-        switch result["configuration_written"] as? Bool {
-        case .some(true): configured = ProofBadge(label: "Configuré", tone: .ok)
-        case .some(false): configured = ProofBadge(label: "Non confirmé", tone: .attention)
-        case .none: configured = .unknown
+        if let entries = result["entries"] as? [[String: Any]], !entries.isEmpty {
+            let count = entries.filter { $0["configured"] as? Bool == true }.count
+            configured = count == entries.count ? ProofBadge(label: "Configuré", tone: .ok)
+                : count == 0 ? ProofBadge(label: "Non installé", tone: .neutral)
+                : ProofBadge(label: "Partiel", tone: .attention)
+        } else if let written = result["configuration_written"] as? Bool {
+            configured = written ? ProofBadge(label: "Configuré", tone: .ok) : ProofBadge(label: "Non confirmé", tone: .attention)
+        } else {
+            configured = .unknown
         }
-        let verified = result["status"] as? String == "verified" ? ProofBadge(label: "Vérifié", tone: .ok) : ProofBadge(label: "Non vérifié", tone: .neutral)
-        return (available, configured, verified)
+        let verified: ProofBadge = result["ok"] as? Bool == true && result["configuration_written"] as? Bool == true
+            ? ProofBadge(label: "Conforme (local)", tone: .ok)
+            : result["ok"] as? Bool == false ? ProofBadge(label: "Échec", tone: .problem) : ProofBadge(label: "Non vérifié", tone: .neutral)
+        return (.unknown, configured, verified)
     }
     var claudeProof: (available: ProofBadge, configured: ProofBadge, verified: ProofBadge) {
         let result = app.claudeIntegrationResult
         let status = result["status"] as? String ?? ""
-        let available = result.isEmpty ? ProofBadge.unknown : ProofBadge(label: "Disponible", tone: .ok)
+        // config_exists : fichier de configuration de Claude Desktop relevé par l'inspection.
+        let available: ProofBadge = result["config_exists"] as? Bool == true ? ProofBadge(label: "Disponible", tone: .ok)
+            : result["config_exists"] as? Bool == false ? ProofBadge(label: "Configuration absente", tone: .neutral) : .unknown
         let configured: ProofBadge
         if status == "completed" {
             configured = result["action"] as? String == "remove" ? ProofBadge(label: "Retiré", tone: .neutral) : ProofBadge(label: "Configuré", tone: .ok)
@@ -1288,7 +1300,7 @@ struct Integrations: View {
             Color.clear.frame(height: 0).id("cfg-connector-codex")
             SettingsCard(title: "Connecteur Codex",
                          summary: "Entrées MCP reprise-harness de Codex, mises à jour sans toucher aux projets ni aux autorisations.",
-                         status: codexProof.verified.tone == .ok ? "Vérifié · chargement inconnu" : "Chargement client inconnu",
+                         status: codexProof.verified.tone == .ok ? "Conforme · chargement inconnu" : "Chargement client inconnu",
                          ok: codexProof.verified.tone == .ok) {
                 ConnectorProofRow(connector: "Codex", available: codexProof.available, configured: codexProof.configured,
                                   loaded: .unobserved, verified: codexProof.verified)

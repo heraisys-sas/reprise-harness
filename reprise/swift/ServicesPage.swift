@@ -57,7 +57,7 @@ extension App {
             let name = service.spec.name
             let info = roles[name] ?? (name, "", nil, "")
             return ServiceRow(id: name, role: info.0, status: childStatuses[name] ?? service.status,
-                              pid: service.pid, endpoint: info.1, logPath: service.spec.logPath,
+                              pid: service.displayPid, endpoint: info.1, logPath: service.spec.logPath,
                               startupKey: info.2, lastExit: service.lastExit, stopConsequence: info.3)
         }
     }
@@ -134,6 +134,8 @@ struct ServicesPage: View {
             .frame(minHeight: 200, idealHeight: 240, maxHeight: 280)
             .accessibilityLabel("Services enfants de Reprise")
 
+            ScrollView {   // le détail reste lisible sur une fenêtre basse
+            VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 10) {
                 if let row = selected { actions(row) } else {
                     Text("Sélectionnez un service pour agir.").font(.callout).foregroundStyle(.secondary)
@@ -143,7 +145,9 @@ struct ServicesPage: View {
             .buttonStyle(.bordered)
 
             if let row = selected { detail(row) }
-            Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
