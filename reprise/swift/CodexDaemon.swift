@@ -3,28 +3,13 @@ import Foundation
 /// codexd, enfant de Reprise (#545, décision opérateur 15/12) : `codex app-server --listen
 /// unix://~/.reprise/run/codex-app-server.sock`. Reprise le lance à son ouverture, le relance
 /// s'il s'arrête (ChildService, #564 : délai croissant, disjoncteur) et l'arrête quand elle se ferme.
+/// Depuis #564 lot 4 (décision opérateur 17/12), Reprise lance l'intermédiaire
+/// `reprise service-run codexd` (codex_daemon.serve_supervised) : garde-fou d'orphelin
+/// parent_guard, codex petit-enfant de Reprise, arrêté avec l'intermédiaire. Le choix du
+/// binaire et le retrait d'OPENAI_API_KEY/OPENAI_BASE_URL sont faits côté Python.
 /// ChatGPT Desktop garde son propre app-server stdio (#397) : ce processus est celui des experts.
 enum CodexDaemon {
     static let socketPath = NSString(string: "~/.reprise/run/codex-app-server.sock").expandingTildeInPath
-    static let logPath = NSString(string: "~/Library/Logs/reprise/codexd.log").expandingTildeInPath
-    static let candidates = [
-        "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
-    ]
-
-    static let shared = ChildService(ChildService.Spec(
-        name: "codexd", logPath: logPath,
-        launch: {
-            guard let program = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else { return nil }
-            var environment = ProcessInfo.processInfo.environment
-            environment.removeValue(forKey: "OPENAI_API_KEY")      // compte ChatGPT seulement, jamais d'API
-            environment.removeValue(forKey: "OPENAI_BASE_URL")
-            return ChildService.Launch(executable: program,
-                                       arguments: ["app-server", "--listen", "unix://" + socketPath],
-                                       environment: environment)
-        },
-        alive: { socketAlive() },
-        absentStatus: "cli_absent",
-        prepare: { removeStaleSocket() }))
 
     /// Lien ou socket orphelin d'un codexd arrêté : Codex refuserait de le remplacer.
     /// Appelé seulement quand connect() vient d'échouer (ChildService.launchLocked).

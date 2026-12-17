@@ -10,8 +10,8 @@ import Darwin
 /// - un socket tenu par un processus extérieur (instance précédente, lancement d'avant #564)
 ///   n'est jamais remplacé : Reprise le re-sonde toutes les 10 s et prend la main quand il meurt ;
 /// - côté enfant, le garde-fou kqueue (`REPRISE_PARENT_PID`, parent_guard.py) le fait sortir
-///   si Reprise meurt, même par crash : aucun orphelin. Exception : codexd (programme Codex,
-///   sans ce garde-fou) peut survivre à un crash de Reprise ; écart suivi sur #564.
+///   si Reprise meurt, même par crash : aucun orphelin. codexd passe par l'intermédiaire
+///   `reprise service-run codexd`, qui arrête codex avant de sortir (#564 lot 4).
 final class ChildService {
     struct Launch {
         let executable: String
@@ -30,6 +30,9 @@ final class ChildService {
         var prepare: () -> Void = {}
         /// Délai laissé à l'enfant après SIGTERM avant SIGKILL (le holder ChatGPT ferme sa copie).
         var stopGrace: TimeInterval = 3
+        /// L'enfant est chef de son groupe (intermédiaire codexd, #564 lot 4) : le SIGKILL de
+        /// dernier recours vise tout le groupe, pour ne pas abandonner son propre enfant.
+        var killGroup = false
     }
 
     static let breakerWindow: TimeInterval = 600
@@ -90,7 +93,10 @@ final class ChildService {
                 let deadline = Date().addingTimeInterval(spec.stopGrace)
                 while process.isRunning && Date() < deadline { usleep(50_000) }
                 if process.isRunning {
-                    kill(process.processIdentifier, SIGKILL)
+                    let pid = process.processIdentifier
+                    // Groupe seulement si l'enfant en est le chef (jamais celui de Reprise).
+                    if spec.killGroup && getpgid(pid) == pid { kill(-pid, SIGKILL) }
+                    kill(pid, SIGKILL)
                     let killed = Date().addingTimeInterval(0.5)
                     while process.isRunning && Date() < killed { usleep(20_000) }
                 }
@@ -237,7 +243,9 @@ final class ChildService {
     /// Service Python de Reprise servi au premier plan : `reprise service-run <service>`,
     /// même interpréteur, mêmes drapeaux et même environnement assaini que App.execute.
     static func python(name: String, service: String, python: String, root: URL, bundled: Bool,
-                       stopGrace: TimeInterval = 3, alive: @escaping () -> Bool) -> ChildService {
+                       stopGrace: TimeInterval = 3, absentStatus: String = "runtime_absent",
+                       killGroup: Bool = false, prepare: @escaping () -> Void = {},
+                       alive: @escaping () -> Bool) -> ChildService {
         let logPath = NSString(string: "~/Library/Logs/reprise/\(name).log").expandingTildeInPath
         return ChildService(Spec(name: name, logPath: logPath, launch: {
             guard FileManager.default.isExecutableFile(atPath: python) else { return nil }
@@ -248,6 +256,6 @@ final class ChildService {
             let arguments = (python == "/usr/bin/env" ? ["python3"] : []) + (bundled ? ["-E", "-s", "-B"] : [])
                 + [root.appendingPathComponent("reprise").path, "service-run", service]
             return Launch(executable: python, arguments: arguments, environment: environment)
-        }, alive: alive, absentStatus: "runtime_absent", stopGrace: stopGrace))
+        }, alive: alive, absentStatus: absentStatus, prepare: prepare, stopGrace: stopGrace, killGroup: killGroup))
     }
 }

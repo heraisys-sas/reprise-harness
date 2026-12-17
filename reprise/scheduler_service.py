@@ -515,7 +515,13 @@ def apply(root, value, runner=launch):
     state = Path(value['state'])
     if any(p.is_symlink() for p in [state, state / 'worker.lock', *state.parents]) or not initialized(state):
         raise ValueError('État préparé non symbolique requis.')
-    with (state / 'worker.lock').open('a') as worker:
+    # #564 lot 4 : tick.lock avant worker.lock (même ordre que le tick). Un tick lancé par
+    # Reprise.app n'apparaît pas dans launchctl : seul ce verrou prouve qu'aucun ne tourne.
+    import scheduler
+    tick = scheduler.acquire_tick_lock(state)
+    if tick is None:
+        raise ValueError('Un tick est en cours ; attendre sa fin avant modification du service.')
+    with tick, (state / 'worker.lock').open('a') as worker:
         try:
             fcntl.flock(worker, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
