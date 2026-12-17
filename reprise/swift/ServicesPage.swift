@@ -79,7 +79,7 @@ struct ServicesPage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 6) {
-                Text("Services").font(.largeTitle.weight(.bold))
+                Text("Services").font(.largeTitle.weight(.bold)).id("cfg-services")
                 Text("Processus lancés et supervisés par Reprise : état, démarrage, arrêt et journaux.")
                     .foregroundStyle(.secondary)
             }

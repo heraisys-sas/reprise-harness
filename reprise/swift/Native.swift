@@ -590,6 +590,10 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     /// #538 : un nom de la vue Liaisons ouvre la configuration qui le concerne.
     func openConfiguration(_ target: String?) {
         guard let target, !target.isEmpty else { return }
+        if target == "services" || target.hasPrefix("service:") {   // #576 : page Services
+            page = "services"
+            return
+        }
         page = "integrations"
         if target.hasPrefix("connection:") {
             connectionTab = String(target.dropFirst("connection:".count))
