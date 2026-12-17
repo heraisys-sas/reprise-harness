@@ -95,9 +95,10 @@ Aucun contenu de journal n’est imprimé dans le résultat public.
 ChatGPT (et sa copie ReChatGPT) et `codexd` sont des processus enfants de Reprise.app (décision opérateur 16/12, #564 ; codexd :
 décision opérateur 15/12, #545). Reprise les lance à son ouverture avec **son propre
 runtime** (`reprise service-run quick-apply`, `reprise service-run checkpoint-completions`,
-`reprise service-run chatgpt-holder`),
+`reprise service-run chatgpt-holder`, `reprise service-run codexd`),
 les relance s'ils s'arrêtent et les arrête en se fermant ; ils sortent d'eux-mêmes si elle
-plante (garde-fou kqueue `REPRISE_PARENT_PID`), sauf codexd (écart suivi sur #564).
+plante (garde-fou kqueue `REPRISE_PARENT_PID`) ; l'intermédiaire de codexd arrête codex
+avant de sortir (décision opérateur 17/12, #564).
 
 - **Leur code suit celui de l'app** : seul un apply qui inclut `app`, suivi de la relance
   de Reprise (`--relaunch-app`), les fait tourner sur la nouvelle release. Un apply

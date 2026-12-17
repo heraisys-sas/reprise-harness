@@ -11,7 +11,7 @@ import sys
 
 import parent_guard
 
-SERVICES = ('quick-apply', 'checkpoint-completions', 'chatgpt-holder')
+SERVICES = ('quick-apply', 'checkpoint-completions', 'chatgpt-holder', 'codexd')
 LOCK_HELD_EXIT = 73     # service déjà tenu par un autre processus (ChildService : running_external)
 UNAVAILABLE_EXIT = 78   # programme absent (ChildService : absent, sans relance)
 
@@ -47,15 +47,27 @@ def _chatgpt_holder():
     return 0 if outcome.get('status') == 'holder_stopped' else 1
 
 
+def _codexd():
+    # codexd (#564 lot 4, décision opérateur 17/12) : intermédiaire qui possède codex
+    # app-server (petit-enfant de Reprise) ; garde-fou → arrêt de codex avant la sortie.
+    import codex_daemon
+    return codex_daemon.serve_supervised()
+
+
+def _codexd_guard_exit():
+    import codex_daemon
+    codex_daemon.guard_exit()
+
+
 def _holder_guard_exit():
     import chatgpt_desktop_pipe
     chatgpt_desktop_pipe.guard_exit()
 
 
 RUNNERS = {'quick-apply': _quick_apply, 'checkpoint-completions': _checkpoint,
-           'chatgpt-holder': _chatgpt_holder}
+           'chatgpt-holder': _chatgpt_holder, 'codexd': _codexd}
 # Sortie du garde-fou propre au service : le holder ferme d'abord sa copie ReChatGPT.
-GUARD_EXITS = {'chatgpt-holder': _holder_guard_exit}
+GUARD_EXITS = {'chatgpt-holder': _holder_guard_exit, 'codexd': _codexd_guard_exit}
 
 
 def main(argv, environ=None, install=parent_guard.install):

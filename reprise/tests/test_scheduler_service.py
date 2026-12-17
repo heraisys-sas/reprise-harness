@@ -88,6 +88,19 @@ class SchedulerServiceTests(unittest.TestCase):
     def inspect(self):
         return service.inspect(self.root, self.home, self.runner)
 
+    def test_apply_refused_while_a_tick_holds_tick_lock(self):
+        # #564 lot 4 : un tick lancé par Reprise.app n'apparaît pas dans launchctl.
+        import scheduler
+        held = scheduler.acquire_tick_lock(self.state)
+        try:
+            with self.assertRaisesRegex(ValueError, 'tick'):
+                self.apply(self.plan())
+            self.assertFalse(self.plist.exists())
+        finally:
+            held.close()
+        self.apply(self.plan())
+        self.assertTrue(self.plist.exists())
+
     def test_read_only_and_prepared_pause_tick(self):
         before = integration.tree_files(self.base)
         observed = self.inspect()

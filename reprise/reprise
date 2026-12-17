@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import plistlib
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -369,6 +370,26 @@ def run_due(db, executable):
                 else:
                     db.execute('UPDATE tasks SET status=? WHERE id=?', (status, task['id']))
 
+def install_tick_stop(install_guard=None):
+    """Arrêt propre du tick (#564 lot 4).
+
+    SIGTERM (Reprise qui s'arrête, launchd) lève SystemExit : les blocs finally tuent les
+    groupes de processus lancés (run_status.execute → runtime.terminate), aucun codex exec
+    orphelin. Lancé par Reprise.app (REPRISE_PARENT_PID), le tick surveille aussi son père :
+    s'il meurt, le garde-fou s'envoie SIGTERM au lieu de sortir sans nettoyage.
+    """
+    def stop(signum, frame):
+        # Une seule fois : un second SIGTERM (garde-fou après l'arrêt demandé par Reprise)
+        # ne doit pas interrompre les finally qui tuent les groupes lancés.
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        raise SystemExit(128 + signum)
+    signal.signal(signal.SIGTERM, stop)
+    if install_guard is None:
+        import parent_guard
+        install_guard = parent_guard.install
+    install_guard(on_exit=lambda: os.kill(os.getpid(), signal.SIGTERM))
+
+
 def subject_limit(value):
     n = int(value)
     if not 0 <= n <= 100:
@@ -727,6 +748,12 @@ def main():
         print(json.dumps(result, ensure_ascii=False))
     elif args.action == 'tick':
         from private_search import cleanup
+        # #564 lot 4 : un seul tick complet à la fois (launchd ou Reprise.app).
+        tick_lock = scheduler.acquire_tick_lock(STATE)
+        if tick_lock is None:
+            print(json.dumps({'status': 'busy', 'reason': 'Un tick est déjà en cours (tick.lock).'}, ensure_ascii=False))
+            return
+        install_tick_stop()
         with db:
             scheduler.put(db, 'last_tick', dt.datetime.now().timestamp())
             scheduler.put(db, 'last_error', None)

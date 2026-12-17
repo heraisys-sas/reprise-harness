@@ -242,7 +242,12 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     lazy var chatgptHolderService = ChildService.python(name: "chatgpt-holder", service: "chatgpt-holder", python: python, root: root,
                                                        bundled: usesBundledRuntime, stopGrace: 8,
                                                        alive: { ChildService.unixAlive(NSString(string: RuntimePaths.chatgptHolderSocket).expandingTildeInPath) })
-    var childServices: [ChildService] { [CodexDaemon.shared, quickApplyService, checkpointService, chatgptHolderService] }
+    /// #564 lot 4 : codexd via l'intermédiaire `reprise service-run codexd` (garde-fou d'orphelin).
+    lazy var codexdService = ChildService.python(name: "codexd", service: "codexd", python: python, root: root,
+                                                bundled: usesBundledRuntime, stopGrace: 6, absentStatus: "cli_absent",
+                                                killGroup: true, prepare: { CodexDaemon.removeStaleSocket() },
+                                                alive: { CodexDaemon.socketAlive() })
+    var childServices: [ChildService] { [codexdService, quickApplyService, checkpointService, chatgptHolderService] }
     private var childObserversInstalled = false
     @Published var chainBusy = false
     @Published var chainNote = ""
@@ -827,8 +832,8 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     /// codexd (#545) : enfant de Reprise ; démarrage ou arrêt de cet enfant seulement.
     func codexdAction(_ operation: String) {
         DispatchQueue.global(qos: .utility).async {
-            if operation == "stop" { CodexDaemon.shared.stop() } else { CodexDaemon.shared.start() }
-            let status = CodexDaemon.shared.status
+            if operation == "stop" { self.codexdService.stop() } else { self.codexdService.start() }
+            let status = self.codexdService.status
             DispatchQueue.main.async { self.codexdStatus = status; self.refresh() }
         }
     }
