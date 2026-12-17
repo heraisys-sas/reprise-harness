@@ -92,7 +92,7 @@ class CodexdUnitTest(unittest.TestCase):
             popen = mock.Mock(return_value=child)
             code = codex_daemon.serve_supervised(
                 candidates=(str(fake),), popen=popen, install_signal=mock.Mock(), setpgid=mock.Mock(),
-                environ={'OPENAI_API_KEY': 'k', 'OPENAI_BASE_URL': 'u', 'KEEP': 'yes'})
+                environ={'OPENAI_API_KEY': 'k', 'OPENAI_BASE_URL': 'u', 'REPRISE_PARENT_PID': '1', 'KEEP': 'yes'})
         self.assertEqual(code, 0)
         argv = popen.call_args.args[0]
         self.assertEqual(argv[:3], [str(fake), 'app-server', '--listen'])
@@ -100,8 +100,22 @@ class CodexdUnitTest(unittest.TestCase):
         env = popen.call_args.kwargs['env']
         self.assertNotIn('OPENAI_API_KEY', env)
         self.assertNotIn('OPENAI_BASE_URL', env)
+        self.assertNotIn('REPRISE_PARENT_PID', env)
         self.assertEqual(env['KEEP'], 'yes')
         self.assertNotIn('start_new_session', popen.call_args.kwargs)
+
+    def test_reserved_exit_codes_become_ordinary_failures(self):
+        for reserved in (73, 78):
+            child = mock.Mock()
+            child.wait.return_value = reserved
+            child.poll.return_value = reserved
+            with tempfile.TemporaryDirectory() as tmp:
+                fake = Path(tmp) / 'codex'
+                fake.write_text('#!/bin/sh\n')
+                fake.chmod(0o755)
+                code = codex_daemon.serve_supervised(candidates=(str(fake),), popen=mock.Mock(return_value=child),
+                                                     install_signal=mock.Mock(), setpgid=mock.Mock(), environ={})
+            self.assertEqual(code, 1)
 
     def test_codex_exit_code_is_returned(self):
         child = mock.Mock()
@@ -165,6 +179,7 @@ class CodexdProcessTest(unittest.TestCase):
         proc, codex = self._start_intermediary()
         self.assertTrue(alive(codex))
         self.assertNotIn('OPENAI_API_KEY=', self.files['env'].read_text())
+        self.assertNotIn('REPRISE_PARENT_PID=', self.files['env'].read_text())
         proc.send_signal(signal.SIGTERM)
         self.assertEqual(proc.wait(timeout=10), 0)
         self.assertTrue(wait_for(lambda: not alive(codex)))

@@ -75,6 +75,7 @@ class TickStopTest(unittest.TestCase):
         with self.assertRaises(SystemExit) as raised:
             handler(signal.SIGTERM, None)
         self.assertEqual(raised.exception.code, 128 + signal.SIGTERM)
+        self.assertEqual(signal.getsignal(signal.SIGTERM), signal.SIG_IGN)
         on_exit = install.call_args.kwargs['on_exit']
         with mock.patch.object(cli.os, 'kill') as kill:
             on_exit()

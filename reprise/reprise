@@ -379,6 +379,9 @@ def install_tick_stop(install_guard=None):
     s'il meurt, le garde-fou s'envoie SIGTERM au lieu de sortir sans nettoyage.
     """
     def stop(signum, frame):
+        # Une seule fois : un second SIGTERM (garde-fou après l'arrêt demandé par Reprise)
+        # ne doit pas interrompre les finally qui tuent les groupes lancés.
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
         raise SystemExit(128 + signum)
     signal.signal(signal.SIGTERM, stop)
     if install_guard is None:

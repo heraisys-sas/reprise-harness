@@ -33,7 +33,12 @@ READY_TIMEOUT = 30.0
 # Binaire codex de ChatGPT Desktop (CodexDaemon.swift l'avait en dur avant #564 lot 4).
 CANDIDATES = ('/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex',)
 # Compte ChatGPT seulement, jamais d'API : ces variables ne passent pas à codexd.
-STRIPPED_ENV = ('OPENAI_API_KEY', 'OPENAI_BASE_URL')
+# REPRISE_PARENT_PID non plus : un « reprise tick » lancé depuis un tour Codex armerait sinon
+# le garde-fou sur le pid de Reprise, qui n'est pas son père, et sortirait aussitôt.
+STRIPPED_ENV = ('OPENAI_API_KEY', 'OPENAI_BASE_URL', 'REPRISE_PARENT_PID')
+# Codes réservés au dialogue avec ChildService (73 : tenu ailleurs, 78 : programme absent) :
+# une sortie de codex avec l'un d'eux est un échec ordinaire.
+RESERVED_EXITS = (73, 78)
 STOP_GRACE = 3.0        # SIGTERM → SIGKILL pour codex ; Reprise attend davantage (stopGrace 6 s)
 UNAVAILABLE_EXIT = 78   # programme absent (ChildService : cli_absent, sans relance)
 _child = None           # enfant codex de l'intermédiaire, pour le garde-fou
@@ -183,7 +188,9 @@ def serve_supervised(*, candidates=None, environ=None, popen=subprocess.Popen,
         while True:
             try:
                 code = child.wait(timeout=0.2)
-                return 0 if stop_at else code
+                if stop_at:
+                    return 0
+                return 1 if code in RESERVED_EXITS else code
             except subprocess.TimeoutExpired:
                 if stop_at and clock() >= stop_at[0]:
                     child.kill()
