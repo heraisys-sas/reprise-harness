@@ -31,7 +31,11 @@ enum ServiceStatusDisplay {
     static func canStart(_ status: String) -> Bool {
         ["stopped", "failed", "launch_failed", "backoff", "cli_absent", "runtime_absent", "absent"].contains(status)
     }
-    static func canStop(_ status: String) -> Bool { ["running", "running_external", "backoff"].contains(status) }
+    /// « Hors de Reprise » : seul claude-desktopd sait arrêter un daemon extérieur (jeton authentifié) ;
+    /// pour les autres, stop() n'agit que sur l'enfant de cette instance.
+    static func canStop(_ status: String, service: String) -> Bool {
+        status == "running_external" ? service == "claude-desktopd" : ["running", "backoff"].contains(status)
+    }
     static func canRestart(_ status: String) -> Bool { status == "running" }
 }
 
@@ -62,6 +66,15 @@ extension App {
     }
     func serviceStartupEnabled(_ key: String) -> Bool {
         key == StartupPreferences.codexdStartupKey ? codexdStartupEnabled : quickApplyStartupEnabled
+    }
+    /// Démarrer / arrêter passent par les chemins historiques quand ils font plus que l'enfant
+    /// (codexd : codexdStatus ; claude-desktopd : arrêt authentifié d'un daemon extérieur, desktopNote).
+    func serviceAction(_ name: String, _ operation: String) {
+        switch (name, operation) {
+        case ("codexd", "start"), ("codexd", "stop"): codexdAction(operation)
+        case ("claude-desktopd", "start"), ("claude-desktopd", "stop"): desktopAction(operation)
+        default: childServiceAction(name, operation)
+        }
     }
     func setServiceStartup(_ key: String, _ enabled: Bool) {
         if key == StartupPreferences.codexdStartupKey { setCodexdStartup(enabled) } else { setQuickApplyStartup(enabled) }
@@ -137,19 +150,19 @@ struct ServicesPage: View {
         .confirmationDialog("Arrêter \(stopCandidate?.id ?? "le service") ?",
                             isPresented: Binding(get: { stopCandidate != nil }, set: { if !$0 { stopCandidate = nil } }),
                             titleVisibility: .visible, presenting: stopCandidate) { row in
-            Button("Arrêter \(row.id)", role: .destructive) { app.childServiceAction(row.id, "stop") }
+            Button("Arrêter \(row.id)", role: .destructive) { app.serviceAction(row.id, "stop") }
             Button("Annuler", role: .cancel) {}
         } message: { row in
-            Text(row.stopConsequence + " Reprise ne le relancera pas tant que vous ne cliquez pas sur Démarrer.")
+            Text(row.stopConsequence + " Reprise ne le relance pas d’elle-même avant sa prochaine ouverture ou un clic sur Démarrer.")
         }
     }
 
     @ViewBuilder private func actions(_ row: ServiceRow) -> some View {
-        Button("Démarrer") { app.childServiceAction(row.id, "start") }
+        Button("Démarrer") { app.serviceAction(row.id, "start") }
             .disabled(!ServiceStatusDisplay.canStart(row.status))
         Button("Arrêter…") { stopCandidate = row }
-            .disabled(!ServiceStatusDisplay.canStop(row.status))
-        Button("Redémarrer") { app.childServiceAction(row.id, "restart") }
+            .disabled(!ServiceStatusDisplay.canStop(row.status, service: row.id))
+        Button("Redémarrer") { app.serviceAction(row.id, "restart") }
             .disabled(!ServiceStatusDisplay.canRestart(row.status))
         Divider()
         Button("Ouvrir le journal") { openLog(row.logPath) }
@@ -167,8 +180,16 @@ struct ServicesPage: View {
             LabeledContent("Socket / port") { Text(row.endpoint).font(.caption.monospaced()).textSelection(.enabled) }
             LabeledContent("Journal") { Text(abbreviate(row.logPath)).font(.caption.monospaced()).textSelection(.enabled) }
             LabeledContent("Dernière sortie", value: exitText(row.lastExit))
+            if row.id == "claude-desktopd", !app.desktopNote.isEmpty {
+                LabeledContent("Dernière opération", value: app.desktopNote)
+            }
+            if row.id == "claude-desktopd", !app.quickApplyStartupResult.isEmpty {
+                SettingsHint(text: "À l’ouverture de Reprise : \(app.quickApplyStartupResult["status"] as? String ?? "état inconnu")",
+                             detail: (app.quickApplyStartupResult["message"] as? String ?? "")
+                                + "\nLe greeting du daemon ne prouve pas que le relais de l’application est connecté.")
+            }
             SettingsHint(text: "Reprise relance un service arrêté avec un délai croissant ; après plus de 5 arrêts en 10 minutes, elle s’arrête et affiche « En échec ».",
-                         detail: "Les services se terminent d’eux-mêmes si Reprise se ferme ou plante (garde-fou d’orphelin, décision opérateur 16/12, #564) ; codexd passe par un intermédiaire qui arrête codex avant de sortir (décision opérateur 17/12, #564). Un service « hors de Reprise » a été lancé avant cette version : Arrêter puis Démarrer le fait passer sous Reprise.",
+                         detail: "Les services se terminent d’eux-mêmes si Reprise se ferme ou plante (garde-fou d’orphelin, décision opérateur 16/12, #564) ; codexd passe par un intermédiaire qui arrête codex avant de sortir (décision opérateur 17/12, #564). Un service « hors de Reprise » a été lancé en dehors de cette instance : Reprise le surveille et le reprend en main dès qu’il s’arrête ; seul claude-desktopd peut être arrêté d’ici dans cet état (arrêt authentifié par son jeton).",
                          detailLabel: "Supervision")
         }
     }

@@ -114,9 +114,8 @@ avant de sortir (décision opérateur 17/12, #564).
   hors de Reprise (décision opérateur 16/12, #564).
 - **Aucun lancement manuel** : `reprise service-run` refuse sans `REPRISE_PARENT_PID`,
   `quick-apply-daemon-start`/`-startup` et `desktop-server-start` répondent
-  `managed_by_reprise`. Pour relancer un service : Reprise › Intégrations ›
-  « Services enfants de Reprise » › Relancer, ou « Arrêter » puis « Démarrer » dans la page
-  Quick Apply ; à défaut, quitter puis rouvrir Reprise (`ansible-playbook deploy.yml --tags services`).
+  `managed_by_reprise`. Pour relancer un service : Reprise › Services ›
+  Démarrer ou Redémarrer (décision opérateur 17/12, #576) ; à défaut, quitter puis rouvrir Reprise (`ansible-playbook deploy.yml --tags services`).
 - **Arrêt par la CLI** : `reprise quick-apply-daemon-stop` refuse (`managed_by_reprise`) un
   daemon enfant d'une Reprise vivante, qu'elle relancerait aussitôt ; il reste l'arrêt
   authentifié d'un daemon détaché d'avant #564.

@@ -299,7 +299,7 @@ seule désactivation (l'ancien `--chatgpt-dispatch` est retiré par #252).
 Le holder est un processus enfant de Reprise.app (`reprise service-run
 chatgpt-holder`, décision opérateur 16/12, #564) : `chatgpt_desktop_pipe.send`
 qui ne le trouve pas ouvre Reprise sans activation et attend son socket, sans
-jamais lancer de holder détaché. Relance : carte « Services enfants de Reprise »
+jamais lancer de holder détaché. Relance : page Services de Reprise (décision opérateur 17/12, #576)
 ou relance de Reprise ; `verify` signale un holder hors release ou non relancé
 (non bloquant, voir APP-CLONES-CONTRACT). Le pont enchaîne après
 chaque admission fraîche ou rejouée : `chatgpt_quick.dispatch_to_holder`

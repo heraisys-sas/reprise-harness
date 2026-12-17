@@ -1109,7 +1109,7 @@ struct Dashboard: View {
         }
     }
     // Single "Connexions" tab: an internal picker switches between the three
-    // connection panels (codex-desktop / claude-desktop / ironclaw-ssh), freeing the sidebar.
+    // connection panels (Codex / Claude Desktop / IronClaw SSH); services live in the Services page (#576).
     var connections: some View {
         VStack(alignment: .leading, spacing: 18) {
             if let verification = app.integrationVerification,
@@ -1205,11 +1205,6 @@ struct Dashboard: View {
                 if !app.desktopNote.isEmpty { InlineStatus(busy: false, message: app.desktopNote) }
                 Toggle("Démarrer l’application liée à l’ouverture de Reprise", isOn: Binding(get: { app.desktopStartup }, set: { app.setDesktopStartup($0) }))
                     .disabled(app.desktopBusy)
-                if !app.quickApplyStartupResult.isEmpty {
-                    SettingsHint(text: "Quick Apply : \(app.quickApplyStartupResult["status"] as? String ?? "état inconnu")",
-                                 detail: (app.quickApplyStartupResult["message"] as? String ?? "")
-                                    + "\nLe greeting du daemon ne prouve pas que le relais de l’application est connecté.")
-                }
                 SettingsHint(
                     text: "Le daemon peut démarrer indépendamment de ReClaude. La livraison des demandes nécessite ensuite un relais connecté.",
                     detail: "Le démarrage de l’application liée ne la ferme ni ne la relance si elle est déjà ouverte. Aucun autre élément d’ouverture macOS n’est modifié.")
