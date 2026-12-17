@@ -248,7 +248,7 @@ struct Dashboard: View {
     let allSections = [("overview", "Accueil", "house"), ("sessions", "Sessions", "tray"), ("stops", "Arrêts (quota, saturation)", "pause.circle"),
                        ("pilotage", "Pilotage", "bubble.left.and.text.bubble.right"), ("personas", "Personas", "person.2"),
                        ("projects", "Projets", "folder"), ("templates", "Gabarits", "list.number"),
-                       ("integrations", "Intégrations", "puzzlepiece.extension")]
+                       ("integrations", "Intégrations", "puzzlepiece.extension"), ("services", "Services", "gearshape.2")]
     var sections: [(String, String, String)] { allSections }
     func sidebarEntry(_ entry: (String, String, String)) -> some View {
         HStack {
@@ -273,6 +273,11 @@ struct Dashboard: View {
         }
     }
     func sectionTarget(_ page: String, _ tab: String? = nil) {
+        // #576 : la page « connections » n'existe plus ; ses onglets vivent dans Intégrations.
+        if page == "connections" {
+            app.openConfiguration("connection:" + (tab ?? "codex"))
+            return
+        }
         if let tab { app.connectionTab = tab }
         app.page = page
     }
@@ -319,7 +324,7 @@ struct Dashboard: View {
                         ForEach(sections.filter { ["projects", "templates"].contains($0.0) }, id: \.0) { sidebarEntry($0) }
                     }
                     Section("Reprise · ce Mac") {
-                        ForEach(sections.filter { ["integrations"].contains($0.0) }, id: \.0) { sidebarEntry($0) }
+                        ForEach(sections.filter { ["integrations", "services"].contains($0.0) }, id: \.0) { sidebarEntry($0) }
                     }
                 }.listStyle(.sidebar).frame(maxHeight: .infinity)
                 Label("Privé, sur ce Mac", systemImage: "lock").font(.caption).foregroundStyle(.secondary).padding(20)
@@ -329,6 +334,9 @@ struct Dashboard: View {
            // #469 : le chat gère son propre défilement ; la saisie reste en bas.
            if app.page == "pilotage" {
             PilotageChatPage()
+           } else if app.page == "services" {
+            // #576 : la Table gère son propre défilement.
+            ServicesPage(app: app)
            } else {
             ScrollViewReader { proxy in
             ScrollView {
@@ -408,7 +416,7 @@ struct Dashboard: View {
                         Button("Arrêter Quick Apply et le scheduler, puis quitter", role: .destructive) { app.shutdownStack() }
                         Button("Annuler", role: .cancel) {}
                     } message: {
-                        Text("Le scheduler d'arrière-plan sera arrêté, puis l'app se fermera avec ses processus enfants : codexd, claude-desktopd (Quick Apply) et checkpoint-completions. Le service reste installé et pourra être relancé.")
+                        Text("Le scheduler d'arrière-plan sera arrêté, puis l'app se fermera avec ses processus enfants : codexd, claude-desktopd (Quick Apply), checkpoint-completions et le holder ChatGPT (qui ferme ReChatGPT). Le service reste installé et pourra être relancé.")
                     }
                 }
             }
@@ -933,7 +941,7 @@ struct Dashboard: View {
                 HStack {
                     Text("Sessions Claude Desktop · observation").font(.headline)
                     Spacer()
-                    Button("Configurer") { app.connectionTab = "quickapply" }.buttonStyle(.link)
+                    Button("Configurer") { app.openConfiguration("connection:quickapply") }.buttonStyle(.link)
                 }
                 Toggle("Observer les chats", isOn: $app.claudeObserverEnabledDraft)
                     .disabled(app.claudeSessionsBusy)
@@ -1101,7 +1109,7 @@ struct Dashboard: View {
         }
     }
     // Single "Connexions" tab: an internal picker switches between the three
-    // connection panels (codex-desktop / claude-desktop / ironclaw-ssh), freeing the sidebar.
+    // connection panels (Codex / Claude Desktop / IronClaw SSH); services live in the Services page (#576).
     var connections: some View {
         VStack(alignment: .leading, spacing: 18) {
             if let verification = app.integrationVerification,
@@ -1112,8 +1120,8 @@ struct Dashboard: View {
                 Button("Relancer la vérification") { app.verifyEverything() }
             }
             Picker("Service", selection: Binding(get: { app.connectionTab }, set: { app.connectionTab = $0 })) {
-                Text("codex-desktop").tag("codex")
-                Text("claude-desktop").tag("quickapply")
+                Text("Codex").tag("codex")
+                Text("Claude Desktop").tag("quickapply")
                 Text("IronClaw SSH").tag("ironclaw")
             }
             .pickerStyle(.segmented)
@@ -1129,34 +1137,19 @@ struct Dashboard: View {
         }
     }
 
-    /// #564 : services dont Reprise est le père, avec leur état et une relance manuelle.
-    var childServicesCard: some View {
-        let rows: [(name: String, role: String)] = [("codexd", "experts Codex"),
-                                                    ("claude-desktopd", "Quick Apply"),
-                                                    ("checkpoint-completions", "compaction DSH"),
-                                                    ("chatgpt-holder", "holder ChatGPT et copie ReChatGPT")]
-        let failed = rows.contains { app.childStatuses[$0.name] == "failed" }
-        return SettingsCard(title: "Services enfants de Reprise",
-                            status: failed ? "En échec" : "Supervisés",
-                            ok: !failed) {
-            ForEach(rows, id: \.name) { row in
-                let status = app.childStatuses[row.name] ?? "stopped"
-                HStack(spacing: 10) {
-                    Image(systemName: status == "running" ? "checkmark.circle.fill" : status == "failed" ? "exclamationmark.triangle.fill" : "circle.dashed")
-                        .foregroundStyle(status == "running" ? Color.green : status == "failed" ? Color.red : Color.secondary)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(row.name).font(.callout.weight(.semibold))
-                        Text(row.role + " · " + App.childStatusLabel(status)).font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    if ["failed", "stopped", "launch_failed", "runtime_absent"].contains(status) {
-                        Button("Relancer") { app.childServiceAction(row.name, "start") }
-                    }
-                }
-            }
-            SettingsHint(text: "Reprise lance ces services comme processus enfants, est prévenue par macOS dès qu’un service s’arrête et le relance avec un délai croissant. Après trop d’arrêts rapprochés, elle s’arrête et affiche « en échec ».",
-                         detail: "claude-desktopd, checkpoint-completions et le holder ChatGPT se terminent d’eux-mêmes si Reprise se ferme ou plante (décision opérateur 16/12, #564) ; le holder ferme alors aussi ReChatGPT. codexd s’arrête avec Reprise, mais peut survivre à un plantage : écart suivi sur #564. Un service lancé avant cette version reste « actif hors de Reprise » jusqu’à son arrêt ; « Arrêter » puis « Démarrer » le fait passer sous Reprise.")
+    /// #576 : la gestion des services enfants vit dans la page Services ; un onglet
+    /// de connexion n'en montre que l'état, avec un lien.
+    func serviceLink(_ name: String) -> some View {
+        let status = app.childStatuses[name] ?? "stopped"
+        let badge = ServiceStatusDisplay.badge(status)
+        return HStack(spacing: 10) {
+            Text("Service \(name)").font(.callout.weight(.semibold))
+            StatusBadge(label: badge.label, tone: badge.tone, context: name)
+            Spacer()
+            Button("Gérer dans Services") { app.openConfiguration("services") }
+                .help("Démarrer, arrêter, redémarrer \(name) et lire son journal")
         }
+        .accessibilityElement(children: .contain)
     }
 
     var connection: some View {
@@ -1169,20 +1162,8 @@ struct Dashboard: View {
                 title: app.connection.isEmpty ? "Configuration indisponible" : "Configuration Codex chargée",
                 detail: app.connection.isEmpty ? "Lancez une actualisation pour lire l’état du service."
                     : "Reprise lance codexd et impose son socket ; testez la connexion pour confirmer le service.")
-            SettingsCard(title: "codexd, lancé par Reprise",
-                         status: app.codexdStartupEnabled ? "Activation au démarrage" : "Manuel",
-                         ok: true) {
-                HStack(spacing: 10) {
-                    Button("Démarrer codexd") { app.codexdAction("start") }
-                    Button("Arrêter codexd") { app.codexdAction("stop") }
-                    if !app.codexdStatus.isEmpty { InlineStatus(busy: false, message: "codexd : " + App.childStatusLabel(app.codexdStatus)) }
-                }
-                Toggle("Démarrer codexd à l’ouverture de Reprise", isOn: Binding(get: { app.codexdStartupEnabled }, set: { app.setCodexdStartup($0) }))
-                SettingsHint(text: "Reprise lance codexd comme processus enfant, le relance s’il s’arrête et l’arrête en se fermant.",
-                             detail: "Une délégation Codex qui le trouve arrêté ouvre Reprise. ChatGPT garde son propre moteur Codex.")
-            }
-            .background(LaunchScrollAnchor(name: "codexd"))
-            childServicesCard
+            serviceLink("codexd")
+                .background(LaunchScrollAnchor(name: "codexd"))
             SettingsCard(title: "Socket de codexd",
                          status: app.connectionVerified ? "Testé" : (detected ? "Détecté" : "Absent"),
                          ok: app.connectionVerified || detected) {
@@ -1213,25 +1194,17 @@ struct Dashboard: View {
                 title: app.desktopConnection.isEmpty ? "Configuration indisponible" : "Configuration Claude chargée",
                 detail: app.desktopConnection.isEmpty ? "Lancez une actualisation pour lire l’état du service."
                     : customSocket ? "Socket personnalisé enregistré. Testez la connexion pour vérifier le service." : "Détection automatique du socket local ; la configuration seule ne confirme pas la connexion.")
-            SettingsCard(title: "Service et application liée",
-                         status: (app.quickApplyStartupEnabled || app.desktopStartup) ? "Activation au démarrage" : "Manuel",
+            serviceLink("claude-desktopd")
+            SettingsCard(title: "Application liée (ReClaude)",
+                         status: app.desktopStartup ? "Ouverte avec Reprise" : "Manuelle",
                          ok: true) {
                 HStack(spacing: 10) {
                     Button("Ouvrir ReClaude") { app.desktopAction("launch") }.disabled(app.desktopBusy)
-                    Button("Démarrer claude-desktopd") { app.desktopAction("start") }.disabled(app.desktopBusy)
-                    Button("Arrêter claude-desktopd") { app.desktopAction("stop") }.disabled(app.desktopBusy)
                     if app.desktopBusy { InlineStatus(busy: true, message: app.desktopNote) }
                 }
                 if !app.desktopNote.isEmpty { InlineStatus(busy: false, message: app.desktopNote) }
                 Toggle("Démarrer l’application liée à l’ouverture de Reprise", isOn: Binding(get: { app.desktopStartup }, set: { app.setDesktopStartup($0) }))
                     .disabled(app.desktopBusy)
-                Toggle("Démarrer claude-desktopd à l’ouverture de Reprise", isOn: Binding(get: { app.quickApplyStartupEnabled }, set: { app.setQuickApplyStartup($0) }))
-                    .disabled(app.desktopBusy)
-                if !app.quickApplyStartupResult.isEmpty {
-                    SettingsHint(text: "Quick Apply : \(app.quickApplyStartupResult["status"] as? String ?? "état inconnu")",
-                                 detail: (app.quickApplyStartupResult["message"] as? String ?? "")
-                                    + "\nLe greeting du daemon ne prouve pas que le relais de l’application est connecté.")
-                }
                 SettingsHint(
                     text: "Le daemon peut démarrer indépendamment de ReClaude. La livraison des demandes nécessite ensuite un relais connecté.",
                     detail: "Le démarrage de l’application liée ne la ferme ni ne la relance si elle est déjà ouverte. Aucun autre élément d’ouverture macOS n’est modifié.")
@@ -1505,7 +1478,7 @@ struct Dashboard: View {
                             Label((a["detail"] as? String ?? "") + " — " + (a["component"] as? String ?? ""), systemImage: "exclamationmark.triangle")
                                 .font(.callout).foregroundStyle(.orange)
                             Spacer()
-                            Button("Ouvrir") { app.connectionTab = "quickapply" }
+                            Button("Ouvrir") { app.openConfiguration("connection:quickapply") }
                                 .controlSize(.small)
                         }
                     }
@@ -1532,7 +1505,7 @@ struct Dashboard: View {
                             Label((a["detail"] as? String ?? "") + " — " + (a["component"] as? String ?? ""), systemImage: "exclamationmark.triangle")
                                 .font(.callout).foregroundStyle(.orange)
                             Spacer()
-                            Button("Ouvrir") { app.connectionTab = "codex" }
+                            Button("Ouvrir") { app.openConfiguration("connection:codex") }
                                 .controlSize(.small)
                         }
                     }
@@ -1654,6 +1627,7 @@ struct Dashboard: View {
         case "sessions": return app.attention.count
         case "resumptions": return app.verdicts.count
         case "health": return app.healthVerified ? healthReviewItems.count : nil
+        case "services": return app.failedServiceCount
         default: return nil
         }
     }

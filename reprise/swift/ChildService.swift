@@ -57,6 +57,23 @@ final class ChildService {
     private var retry: DispatchWorkItem?
     private var externalWatch: DispatchSourceTimer?
     private var currentStatus = "stopped"
+    private var lastExitRecord: Exit?
+    // Instantané lisible sans la file du service (page Services, #576) : stop() la garde
+    // jusqu'à 6,5 s ; une lecture par queue.sync depuis l'interface gèlerait l'app.
+    private let snapshotLock = NSLock()
+    private var snapshotPid: Int32?
+    private var snapshotExit: Exit?
+    private func publishSnapshot(pid: Int32?, exit: Exit? = nil) {
+        snapshotLock.lock(); defer { snapshotLock.unlock() }
+        snapshotPid = pid
+        if let exit { snapshotExit = exit }
+    }
+    /// Dernière sortie observée d'un enfant de cette instance (page Services, #576).
+    struct Exit {
+        let date: Date
+        let code: Int32
+        let bySignal: Bool
+    }
     /// Appelé sur la file principale à chaque changement d'état.
     var onChange: ((String) -> Void)?
 
@@ -67,6 +84,15 @@ final class ChildService {
 
     var status: String { queue.sync { currentStatus } }
     var pid: Int32? { queue.sync { process?.isRunning == true ? process?.processIdentifier : nil } }
+    /// Lectures pour l'interface, sans attendre la file du service.
+    var displayPid: Int32? { snapshotLock.lock(); defer { snapshotLock.unlock() }; return snapshotPid }
+    var lastExit: Exit? { snapshotLock.lock(); defer { snapshotLock.unlock() }; return snapshotExit }
+
+    /// Arrêt puis démarrage de l'enfant de cette instance (page Services, #576).
+    func restart() {
+        stop()
+        start()
+    }
     /// Vrai si le service tourne et que ce n'est pas l'enfant de cette instance de Reprise.
     var externallyHeld: Bool { queue.sync { (process?.isRunning != true) && spec.alive() } }
 
@@ -100,8 +126,16 @@ final class ChildService {
                     let killed = Date().addingTimeInterval(0.5)
                     while process.isRunning && Date() < killed { usleep(20_000) }
                 }
+                // childExited ignorera cette sortie (process remis à nil) : on la note ici.
+                if !process.isRunning {   // terminationStatus n'est lisible qu'après la fin
+                    let exit = Exit(date: Date(), code: process.terminationStatus,
+                                    bySignal: process.terminationReason == .uncaughtSignal)
+                    lastExitRecord = exit
+                    publishSnapshot(pid: nil, exit: exit)
+                }
             }
             process = nil
+            publishSnapshot(pid: nil)
             // Un socket encore vivant appartient à un autre processus : ne pas afficher « arrêté ».
             setStatus(spec.alive() ? "running_external" : "stopped")
         }
@@ -144,6 +178,7 @@ final class ChildService {
             try child.run()
             process = child
             launchedAt = Date()
+            publishSnapshot(pid: child.processIdentifier)
             setStatus("running")
         } catch {
             // Un lancement impossible compte au disjoncteur et garde son libellé pendant l'attente.
@@ -164,6 +199,9 @@ final class ChildService {
     private func childExited(_ child: Process) {
         guard process === child else { return }   // ancienne instance déjà remplacée
         process = nil
+        lastExitRecord = Exit(date: Date(), code: child.terminationStatus,
+                              bySignal: child.terminationReason == .uncaughtSignal)
+        publishSnapshot(pid: nil, exit: lastExitRecord)
         guard !stopping else { setStatus("stopped"); return }
         if child.terminationReason == .exit && child.terminationStatus == Self.lockHeldExit {
             // Socket tenu par un daemon d'avant #564 (verrou occupé) : on attend sa fin.

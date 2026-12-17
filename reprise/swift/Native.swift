@@ -170,7 +170,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var page = App.initialPage()
     // #463 : pages navigables de l'extérieur (revue en captures, captures avant/après des PR).
     // Doit rester aligné sur Dashboard.allSections (test_ui_pages).
-    static let navigablePages: Set<String> = ["overview", "sessions", "stops", "pilotage", "personas", "projects", "templates", "integrations"]
+    static let navigablePages: Set<String> = ["overview", "sessions", "stops", "pilotage", "personas", "projects", "templates", "integrations", "services"]
     static let showPageNotification = Notification.Name("local.reprise.native.showPage")
     static func initialPage() -> String {
         let requested = ProcessInfo.processInfo.environment["REPRISE_PAGE"] ?? ""
@@ -590,6 +590,10 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     /// #538 : un nom de la vue Liaisons ouvre la configuration qui le concerne.
     func openConfiguration(_ target: String?) {
         guard let target, !target.isEmpty else { return }
+        if target == "services" || target.hasPrefix("service:") {   // #576 : page Services
+            page = "services"
+            return
+        }
         page = "integrations"
         if target.hasPrefix("connection:") {
             connectionTab = String(target.dropFirst("connection:".count))
@@ -864,7 +868,11 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     func childServiceAction(_ name: String, _ operation: String) {
         guard let service = childServices.first(where: { $0.spec.name == name }) else { return }
         DispatchQueue.global(qos: .utility).async {
-            if operation == "stop" { service.stop() } else { service.start() }
+            switch operation {
+            case "stop": service.stop()
+            case "restart": service.restart()
+            default: service.start()
+            }
         }
     }
     func startManagedServices() {

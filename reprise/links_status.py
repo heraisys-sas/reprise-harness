@@ -48,9 +48,10 @@ CLIENTS = {
 # Relais : (nom, sonde, requis). Un relais requis arrêté bloque sa route ; un relais
 # lancé à la demande (holder ChatGPT, déclencheur ReMetaAI) n'est qu'un signal.
 RELAYS = {
-    'codexd': ('codexd · socket Codex', 'connection:codex', True),
-    'claude-desktopd': ('claude-desktopd · Quick Apply', 'connection:quickapply', True),
-    'chatgpt-holder': ('Holder ChatGPT · socket CDP', 'cloned-apps', False),
+    # #576 : les services enfants de Reprise se gèrent dans la page Services.
+    'codexd': ('codexd · socket Codex', 'services', True),
+    'claude-desktopd': ('claude-desktopd · Quick Apply', 'services', True),
+    'chatgpt-holder': ('Holder ChatGPT · socket CDP', 'services', False),
     'metaai-trigger': ('Déclencheur ReMetaAI · socket', 'cloned-apps', False),
 }
 
@@ -92,7 +93,7 @@ def service_nodes(tcp_health=service_supervisor._tcp_health, relay=terminal_rela
              'Service local %s:%d : %s.' % (service_supervisor.HOST_CHECKPOINT, service_supervisor.PORT_CHECKPOINT,
                                             {'running': 'répond', 'stopped': 'arrêté', 'indeterminate': 'sans réponse'}
                                             .get(checkpoint, checkpoint)),
-             label={'running': 'Joignable', 'stopped': 'Arrêté'}.get(checkpoint, 'Non vérifié')),
+             config='services', label={'running': 'Joignable', 'stopped': 'Arrêté'}.get(checkpoint, 'Non vérifié')),
         node('terminal-relay', 'services', 'Relais Terminal',
              'ready' if relay_state in ('running', 'busy') else 'todo',
              'Socket du relais : %s.' % {'running': 'joignable', 'busy': 'occupé', 'stopped': 'orphelin',
