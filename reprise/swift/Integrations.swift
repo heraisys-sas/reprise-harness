@@ -1581,17 +1581,11 @@ private struct AntigravityConnectorCard: View {
             status: cardBadge.label,
             ok: cardBadge.ok
         ) {
-            Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 6) {
-                GridRow {
-                    Text("Preuve").font(.caption.weight(.medium)).foregroundStyle(.secondary).fixedSize()
-                    HStack(spacing: 6) {
-                        StatusBadge(label: availableBadge.label, tone: availableBadge.tone, context: "Antigravity disponible")
-                        StatusBadge(label: configuredBadge.label, tone: configuredBadge.tone, context: "Antigravity configuré")
-                        StatusBadge(label: loadedBadge.label, tone: loadedBadge.tone, context: "Chargement daemon Antigravity")
-                        StatusBadge(label: verifiedBadge.label, tone: verifiedBadge.tone, context: "Vérification Antigravity")
-                    }
-                }
-            }
+            ConnectorProofRow(connector: "Antigravity",
+                              available: ProofBadge(label: availableBadge.label, tone: availableBadge.tone),
+                              configured: ProofBadge(label: configuredBadge.label, tone: configuredBadge.tone),
+                              loaded: ProofBadge(label: loadedBadge.label, tone: loadedBadge.tone),
+                              verified: ProofBadge(label: verifiedBadge.label, tone: verifiedBadge.tone))
             if hasInspectedOrVerified {
                 let alive = result["daemon_alive"] as? Bool == true
                 Text(alive
@@ -1748,11 +1742,9 @@ private struct AntigravityConnectorCard: View {
                 )
             }
 
-            HStack(spacing: 10) {
-                Button { app.inspectAntigravityIntegration { app.verifyAntigravityIntegration() } } label: { Label("Vérifier", systemImage: "checkmark.seal") }
-                Button("Installer ou mettre à jour…") { app.previewAntigravityIntegration("install") }
-                Button("Retirer…") { app.previewAntigravityIntegration("remove") }
-            }
+            ConnectorActions(verify: { app.inspectAntigravityIntegration { app.verifyAntigravityIntegration() } },
+                             install: { app.previewAntigravityIntegration("install") },
+                             remove: { app.previewAntigravityIntegration("remove") })
         }
     }
 }
