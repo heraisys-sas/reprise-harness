@@ -7,8 +7,11 @@ Dock tout en laissant **l'originale `/Applications` pristine**.
 
 ## Définition
 
-Un clone est une copie APFS (`cp -c -R`, clonefile — coût disque ~nul) de
-l'originale, placée dans `~/Applications`, avec :
+Un clone est une copie APFS (`cp -c -R`, clonefile) de l'originale, placée dans
+`~/Applications`. Il partage ses blocs avec l'originale, sauf les fichiers que
+l'identité et la signature réécrivent : mesuré le 18/12, environ 290 Mo propres
+pour ReChatGPT (1,5 Go alloués) et 260 Mo pour ReClaude ; ReMetaAI est une copie
+complète (environ 60 Mo). `clone-inspect` publie ces chiffres (#581). Il a :
 
 1. **Identité propre** : `CFBundleIdentifier` et `CFBundleName`/
    `CFBundleDisplayName` modifiés dans `Contents/Info.plist`
@@ -66,8 +69,7 @@ l'originale, placée dans `~/Applications`, avec :
   relecture inchangée), le reçu emportant un échantillon borné du
   menu/popper.
 - **Holder enfant de Reprise (#564, lot 2)** : le holder est lancé, relancé et
-  arrêté par Reprise.app (`reprise service-run chatgpt-holder`, carte « Services
-  enfants de Reprise ») ; il sort si Reprise meurt (garde-fou kqueue) (décision
+  arrêté par Reprise.app (`reprise service-run chatgpt-holder`, page « Services et clones ») ; il sort si Reprise meurt (garde-fou kqueue) (décision
   opérateur 16/12, #564). ReChatGPT reste l'enfant du holder, donc petit-enfant de
   Reprise : `--remote-debugging-pipe` n'est utilisable que par le processus qui a
   lancé l'instance, ce qui exclut un lancement par LaunchServices (choix d'agent, à valider, #564).
@@ -104,7 +106,9 @@ l'originale, placée dans `~/Applications`, avec :
 Même logique que les composants gérés :
 
 - **inspect** : présence, version clone vs upstream, identité, signature,
-  auto-update, PID en cours.
+  auto-update, PID en cours ; `disk` (octets alloués, propres, partagés, nature
+  `clone`/`copy`/`unknown`) mesuré par `getattrlist` (`ATTR_CMNEXT_PRIVATESIZE`),
+  aussi pour la copie ReMetaAI (#581).
 - **plan** : actions à exécuter (`clone`, `identity`, `sign`,
   `update-off`, `refresh`, `freeze-record`) par clone.
 - **apply** : exécution bornée avec gardes (disque, PID, cible) ; écrit le

@@ -14,6 +14,7 @@ import json
 import os
 import plistlib
 import shutil
+import stat
 import subprocess
 import time
 from pathlib import Path
@@ -152,6 +153,106 @@ def _clone_source(source, target):
                           capture_output=True, text=True, timeout=600)
     if done.returncode != 0:
         shutil.copytree(source, target, symlinks=True)
+
+
+# #581 : espace disque réel des copies. Un clone APFS (cp -c) partage ses blocs avec
+# l'original ; seuls les blocs réécrits (Info.plist, signature, patch) lui sont propres.
+# getattrlist(ATTR_CMNEXT_PRIVATESIZE) donne ces octets propres, fichier par fichier.
+EXTRA_COPIES = {'remetaai': CLONES_HOME / 'ReMetaAI.app'}  # copie construite par metaai_reprise_build
+_ATTR_CMN_RETURNED_ATTRS = 0x80000000
+_ATTR_CMNEXT_PRIVATESIZE = 0x00000008
+_ATTR_CMNEXT_EXT_FLAGS = 0x00000200
+_FSOPT_NOFOLLOW = 0x00000001
+_FSOPT_ATTR_CMN_EXTENDED = 0x00000020
+_EF_MAY_SHARE_BLOCKS = 0x00000001
+
+
+def _private_size_probe():
+    """Fonction path -> (octets propres, partage possible) ou None ; None si getattrlist manque."""
+    try:
+        import ctypes
+        import struct
+        getattrlist = ctypes.CDLL(None, use_errno=True).getattrlist
+    except (OSError, AttributeError):
+        return None
+
+    class _AttrList(ctypes.Structure):
+        _fields_ = [('bitmapcount', ctypes.c_ushort), ('reserved', ctypes.c_uint16),
+                    ('commonattr', ctypes.c_uint32), ('volattr', ctypes.c_uint32),
+                    ('dirattr', ctypes.c_uint32), ('fileattr', ctypes.c_uint32),
+                    ('forkattr', ctypes.c_uint32)]
+
+    request = _AttrList(5, 0, _ATTR_CMN_RETURNED_ATTRS, 0, 0, 0,
+                        _ATTR_CMNEXT_PRIVATESIZE | _ATTR_CMNEXT_EXT_FLAGS)
+    buffer = ctypes.create_string_buffer(64)
+
+    def probe(path):
+        if getattrlist(os.fsencode(path), ctypes.byref(request), buffer, len(buffer),
+                       _FSOPT_NOFOLLOW | _FSOPT_ATTR_CMN_EXTENDED) != 0:
+            return None
+        # length, puis attribute_set_t (5 x u32) ; les attributs suivent dans l'ordre des bits.
+        returned_fork = struct.unpack_from('<6I', buffer, 0)[5]
+        offset, private, flags = 24, None, 0
+        if returned_fork & _ATTR_CMNEXT_PRIVATESIZE:
+            private = struct.unpack_from('<q', buffer, offset)[0]
+            offset += 8
+        if returned_fork & _ATTR_CMNEXT_EXT_FLAGS:
+            flags = struct.unpack_from('<Q', buffer, offset)[0]
+        return None if private is None else (private, bool(flags & _EF_MAY_SHARE_BLOCKS))
+
+    return probe
+
+
+def disk_footprint(app, probe=None):
+    """Espace d'une copie : alloué, propre (en plus de l'original), partagé, nature APFS.
+
+    apfs : 'clone' (des fichiers partagent des blocs avec l'original ; ceux que la
+    ré-identification et la signature réécrivent ne les partagent plus), 'copy' (aucun
+    partage) ou 'unknown' (mesure impossible : volume non APFS ou attribut absent).
+    """
+    app = Path(app)
+    if not app.is_dir():
+        return None
+    probe = probe if probe is not None else _private_size_probe()
+    allocated = private = files = sharing = unmeasured = 0
+    for root, _dirs, names in os.walk(app):
+        for name in names:
+            path = os.path.join(root, name)
+            try:
+                info = os.lstat(path)
+            except OSError:
+                continue
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            files += 1
+            size = info.st_blocks * 512
+            allocated += size
+            measured = probe(path) if probe else None
+            if measured is None:
+                unmeasured += 1
+                private += size
+                continue
+            private += min(measured[0], size) if size else measured[0]
+            sharing += measured[1]
+    if unmeasured:
+        apfs = 'unknown'
+    else:
+        apfs = 'clone' if sharing else 'copy'
+    return {'allocated_bytes': allocated, 'private_bytes': private,
+            'shared_bytes': max(allocated - private, 0), 'files': files, 'apfs': apfs}
+
+
+def with_disk(state, specs=None, extra=None):
+    """Ajoute 'disk' à chaque copie présente de clone-inspect (#581) ; plan et verify n'en ont pas besoin."""
+    specs = specs if specs is not None else CLONES
+    extra = extra if extra is not None else EXTRA_COPIES
+    probe = _private_size_probe()
+    for name, row in state.items():
+        if isinstance(row, dict) and name in specs and row.get('present'):
+            row['disk'] = disk_footprint(specs[name]['target'], probe)
+    for name, target in extra.items():
+        state.setdefault(name, {})['disk'] = disk_footprint(target, probe)
+    return state
 
 
 def _load_manifest(path=MANIFEST_PATH):
@@ -390,7 +491,7 @@ def main(argv=None):
     apply_parser.add_argument('--force', action='store_true', help='régénère entièrement une copie, même conforme (#543)')
     args = parser.parse_args(argv)
     if args.action == 'inspect':
-        out = inventory()
+        out = with_disk(inventory())
     elif args.action == 'plan':
         out = plan()
     elif args.action == 'apply':

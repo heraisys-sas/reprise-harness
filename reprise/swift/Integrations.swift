@@ -1186,13 +1186,11 @@ struct Integrations: View {
                         .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                 }.padding(6)
             }
-            Color.clear.frame(height: 0).id("cfg-cloned-apps")
-            ClonedAppsCard(app: app)  // #496 : ReChatGPT, ReClaude, ReMetaAI regroupées
             Color.clear.frame(height: 0).id("cfg-connectors")
             VStack(alignment: .leading, spacing: 4) {
                 Text("Connecteurs").font(.title2.weight(.semibold))
                     .background(LaunchScrollAnchor(name: "connectors"))
-                Text("Même déroulé pour chacun : Vérifier, puis Installer ou mettre à jour… (plan exact, puis votre accord), ou Retirer….")
+                Text("Pour chacun : Vérifier, puis Installer… (plan exact et accord) ou Retirer….")
                     .font(.callout).foregroundStyle(.secondary)
             }.padding(.top, 8)
             Color.clear.frame(height: 0).id("cfg-connector-harness")
@@ -1299,7 +1297,7 @@ struct Integrations: View {
             }
             Color.clear.frame(height: 0).id("cfg-connector-codex")
             SettingsCard(title: "Connecteur Codex",
-                         summary: "Entrées MCP reprise-harness de Codex, mises à jour sans toucher aux projets ni aux autorisations.",
+                         summary: "Entrées MCP reprise-harness ; projets et autorisations intacts.",
                          status: codexProof.verified.tone == .ok ? "Conforme · chargement inconnu" : "Chargement client inconnu",
                          ok: codexProof.verified.tone == .ok) {
                 ConnectorProofRow(connector: "Codex", available: codexProof.available, configured: codexProof.configured,
@@ -1640,7 +1638,7 @@ private struct AntigravityConnectorCard: View {
     var body: some View {
         SettingsCard(
             title: "Connecteur Antigravity",
-            summary: "Plugin géré Reprise découvert nativement par agy, droits reprise-gh distincts et séparation OAuth / CLI agy.",
+            summary: "Plugin Reprise découvert par agy ; droits reprise-gh et authentification séparés.",
             status: cardBadge.label,
             ok: cardBadge.ok
         ) {

@@ -92,8 +92,8 @@ struct ServicesPage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 6) {
-                Text("Services").font(.largeTitle.weight(.bold)).id("cfg-services")
-                Text("Processus lancés et supervisés par Reprise : état, démarrage, arrêt et journaux.")
+                Text("Services et clones").font(.largeTitle.weight(.bold)).id("cfg-services")
+                Text("Ce que Reprise lance et surveille.")
                     .foregroundStyle(.secondary)
             }
             Table(rows, selection: $selection) {
@@ -131,7 +131,8 @@ struct ServicesPage: View {
             .contextMenu(forSelectionType: String.self) { ids in
                 if let id = ids.first, let row = rows.first(where: { $0.id == id }) { actions(row) }
             }
-            .frame(minHeight: 200, idealHeight: 240, maxHeight: 280)
+            // #581 : hauteur ajustée aux lignes (en-tête + lignes de deux textes), sans lignes vides.
+            .frame(height: CGFloat(max(rows.count, 1)) * 34 + 30)
             .accessibilityLabel("Services enfants de Reprise")
 
             ScrollView {   // le détail reste lisible sur une fenêtre basse
@@ -145,6 +146,8 @@ struct ServicesPage: View {
             .buttonStyle(.bordered)
 
             if let row = selected { detail(row) }
+            ClonedAppsCard(app: app)  // #581 : copies pilotées par ces services (déplacée d'Intégrations)
+                .padding(.top, 8)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             }
