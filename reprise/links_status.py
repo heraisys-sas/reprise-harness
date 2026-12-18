@@ -28,8 +28,8 @@ LABELS = {'ready': 'Joignable', 'configured': 'Configuré · non testé', 'todo'
 ROUTES = {
     'codex': ('Codex', 'connection:codex', 'codexd'),
     'claude-desktop': ('Claude Desktop', 'connection:quickapply', 'claude-desktopd'),
-    'chatgpt': ('ChatGPT (ReChatGPT)', 'cloned-apps', 'chatgpt-holder'),
-    'metaai': ('Meta AI (ReMetaAI)', 'cloned-apps', 'metaai-trigger'),
+    'chatgpt': ('ChatGPT (ReChatGPT)', 'services', 'chatgpt-holder'),
+    'metaai': ('Meta AI (ReMetaAI)', 'services', 'metaai-trigger'),
     'claude-code': ('Claude Code · CLI', 'connectors', None),
     'dsh': ('DeepSeek Harness · CLI headless', 'connector:harness', None),
     'autoclaw': ('AutoClaw · zcode headless', 'connectors', None),
@@ -52,7 +52,7 @@ RELAYS = {
     'codexd': ('codexd · socket Codex', 'services', True),
     'claude-desktopd': ('claude-desktopd · Quick Apply', 'services', True),
     'chatgpt-holder': ('Holder ChatGPT · socket CDP', 'services', False),
-    'metaai-trigger': ('Déclencheur ReMetaAI · socket', 'cloned-apps', False),
+    'metaai-trigger': ('Déclencheur ReMetaAI · socket', 'services', False),
 }
 
 

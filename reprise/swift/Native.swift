@@ -590,7 +590,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     /// #538 : un nom de la vue Liaisons ouvre la configuration qui le concerne.
     func openConfiguration(_ target: String?) {
         guard let target, !target.isEmpty else { return }
-        if target == "services" || target.hasPrefix("service:") {   // #576 : page Services
+        if target == "services" || target.hasPrefix("service:") {   // #576 : page Services (et clones, #581)
             page = "services"
             return
         }

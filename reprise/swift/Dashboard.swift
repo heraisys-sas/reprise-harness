@@ -248,7 +248,7 @@ struct Dashboard: View {
     let allSections = [("overview", "Accueil", "house"), ("sessions", "Sessions", "tray"), ("stops", "Arrêts (quota, saturation)", "pause.circle"),
                        ("pilotage", "Pilotage", "bubble.left.and.text.bubble.right"), ("personas", "Personas", "person.2"),
                        ("projects", "Projets", "folder"), ("templates", "Gabarits", "list.number"),
-                       ("integrations", "Intégrations", "puzzlepiece.extension"), ("services", "Services", "gearshape.2")]
+                       ("integrations", "Intégrations", "puzzlepiece.extension"), ("services", "Services et clones", "gearshape.2")]
     var sections: [(String, String, String)] { allSections }
     func sidebarEntry(_ entry: (String, String, String)) -> some View {
         HStack {
@@ -434,7 +434,7 @@ struct Dashboard: View {
         case "personas": return "Qui tient chaque rôle, avec quels modèles, et comment la route est choisie."
         case "projects": return "Phases, rôles, avancement des issues et tests de chaque dépôt suivi."
         case "templates": return "Modèles réutilisables de phases et d’étapes de travail."
-        case "integrations": return "Outils et consignes Harness. Rien n’est activé sans votre accord."
+        case "integrations": return "Connecteurs des harness, activés avec votre accord."
         default: return "L’essentiel de vos sessions, sans les interrompre."
         }
     }
@@ -1146,7 +1146,7 @@ struct Dashboard: View {
             Text("Service \(name)").font(.callout.weight(.semibold))
             StatusBadge(label: badge.label, tone: badge.tone, context: name)
             Spacer()
-            Button("Gérer dans Services") { app.openConfiguration("services") }
+            Button("Gérer dans Services et clones") { app.openConfiguration("services") }
                 .help("Démarrer, arrêter, redémarrer \(name) et lire son journal")
         }
         .accessibilityElement(children: .contain)
