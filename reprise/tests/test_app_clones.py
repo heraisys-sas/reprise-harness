@@ -144,6 +144,7 @@ class AppClonesTests(unittest.TestCase):
         state = self.invoke('inventory')['testclone']
         self.assertEqual((state['updater_removed'], state['issues']), (True, []))
 
+    @requires_tools('codesign')   # setUp signe une fausse app
     def test_copies_without_updater_module_never_plan_its_removal(self):
         spec = {'kind': 'clone'}
         self.assertEqual(app_clones._for_spec(app_clones.FULL_REGENERATION, spec),
