@@ -132,7 +132,8 @@ struct ServicesPage: View {
                 if let id = ids.first, let row = rows.first(where: { $0.id == id }) { actions(row) }
             }
             // #581 : hauteur ajustée aux lignes (en-tête + lignes de deux textes), sans lignes vides.
-            .frame(height: CGFloat(max(rows.count, 1)) * 34 + 30)
+            // Mesure à l'écran : en-tête ≈ 28 pt, ligne ≈ 37 pt ; 34 pt par ligne coupait la dernière.
+            .frame(height: CGFloat(max(rows.count, 1)) * 40 + 36)
             .accessibilityLabel("Services enfants de Reprise")
 
             ScrollView {   // le détail reste lisible sur une fenêtre basse
