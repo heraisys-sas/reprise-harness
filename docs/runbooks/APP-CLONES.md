@@ -28,7 +28,7 @@ python3 reprise/app_clones.py verify
 | `clone` | `cp -c -R` (clonefile) de l'originale vers `~/Applications/<Clone>.app` ; repli copie profonde si le volume refuse |
 | `identity` | `CFBundleName`/`CFBundleDisplayName`/`CFBundleIdentifier` → identité reprise (`com.reprise.rechatgpt` / `com.anthropic.claudefordesktop.reprise`) |
 | `sign` | `codesign --force --deep --sign -` (ad-hoc, valide localement) |
-| `update-off` | `defaults write <bundle-id> SUEnableAutomaticChecks/SUAutomaticallyUpdate false` — sans cela Sparkle/Squirrel remplacerait le clone par le bundle officiel |
+| `update-off` | `defaults write <bundle-id> SUEnableAutomaticChecks/SUAutomaticallyUpdate false` — sans cela Sparkle/Squirrel remplacerait le clone par le bundle officiel. ReChatGPT (`updates_tolerated`) remet ce réglage à vrai à chaque lancement, mais Sparkle refuse de remplacer la copie : l'inspection ne le compte pas comme un défaut (décision opérateur 19/12, #584) |
 | `refresh` | supprime le clone courant avant un re-clone (refus si l'app tourne) |
 | `freeze-record` | version gelée + upstream + date écrits dans `app-clones.json` |
 

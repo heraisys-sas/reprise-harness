@@ -32,6 +32,10 @@ CLONES = {
         'kind': 'clone',
         # Le holder ChatGPT (socket CDP) garde la copie lancée en arrière-plan (#543).
         'holder': 'chatgpt',
+        # La copie remet SUEnableAutomaticChecks à vrai à chaque lancement, mais
+        # Sparkle refuse de la remplacer : ce réglage n'est pas un défaut, seule
+        # une dérive de version l'est (décision opérateur 19/12, #584).
+        'updates_tolerated': True,
     },
     'reclaude': {
         'source': Path('/Applications/Claude.app'),
@@ -317,7 +321,7 @@ def inventory(home=CLONES_HOME, *, specs=None, manifest_path=MANIFEST_PATH,
                 issues.append('identity')
             if row['signature_valid'] is False:
                 issues.append('sign')
-            if row['su_off'] is False:
+            if row['su_off'] is False and not spec.get('updates_tolerated'):
                 issues.append('update-off')
             if row['upstream_newer']:
                 issues.append('refresh')

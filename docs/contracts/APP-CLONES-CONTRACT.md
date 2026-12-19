@@ -24,7 +24,10 @@ complète (environ 60 Mo). `clone-inspect` publie ces chiffres (#581). Il a :
    SON identité (séparée de l'originale) — `SUEnableAutomaticChecks` et
    `SUAutomaticallyUpdate` à `false`. Sans cela, Sparkle/Squirrel
    remplacerait le clone par le bundle officiel et écraserait l'identité
-   et (pour ReClaude) le patch Reprise.
+   et (pour ReClaude) le patch Reprise. Exception ReChatGPT : la copie remet
+   ces réglages à vrai à chaque lancement, mais Sparkle refuse de la
+   remplacer ; ce réglage n'y est donc pas un défaut, seule une dérive de
+   version l'est (`updates_tolerated`, décision opérateur 19/12, #584).
 4. **Gel enregistré** : le manifeste `~/Library/Application
    Support/Reprise/app-clones.json` porte la version upstream au moment du
    gel, la version du clone, la date et le bundle id.
