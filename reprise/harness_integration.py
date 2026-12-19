@@ -70,6 +70,23 @@ def digest(value):
     return hashlib.sha256(value).hexdigest()
 
 
+def _without_bash_sandbox(entries):
+    """(entrées sans bash-sandbox, réglage réel) ; réglage None si l'entrée n'est pas la nôtre (#594).
+
+    L'opérateur règle bash-sandbox dans son profil DSH (#570) : seule la clé
+    `disabled` peut différer, une entrée absente vaut « activé » (False).
+    """
+    found = [entry for entry in entries if isinstance(entry, dict) and entry.get('id') == BASH_SANDBOX_PLUGIN['id']]
+    rest = [entry for entry in entries if not (isinstance(entry, dict) and entry.get('id') == BASH_SANDBOX_PLUGIN['id'])]
+    if not found:
+        return rest, False
+    entry = found[0]
+    if len(found) > 1 or {k: v for k, v in entry.items() if k != 'disabled'} != BASH_SANDBOX_PLUGIN \
+            or type(entry.get('disabled', False)) is not bool:
+        return rest, None
+    return rest, entry.get('disabled', False)
+
+
 def encoded(value):
     return json.dumps(value, sort_keys=True, ensure_ascii=False, indent=2) + '\n'
 
@@ -1242,6 +1259,7 @@ def desired(root, home, profile, project, action, agent_role='standard', output_
     gh_managed = gh_integration.managed(old, gh_access)
     gh_actor = gh_integration.dsh_actor(profile) if gh_managed else None
     gh = gh_integration.selected(old, gh_access, action=action, actor=gh_actor)
+    bash_sandbox_explicit = bash_sandbox_disabled is not None
     if bash_sandbox_disabled is None:
         previous = old if old and old.get('status') == 'installed' else {}
         if previous.get('bash_sandbox_disabled') and str(Path(project).resolve(strict=True)) != previous.get('project'):
@@ -1262,6 +1280,14 @@ def desired(root, home, profile, project, action, agent_role='standard', output_
     base, asi1_preset_blocks, asi1_preset_preexisting = apply_asi1_preset(
         base, old, asi1_effort and action == 'install', str(managed / 'plugins' / ASI1_PLUGIN))
     mismatched_block = block is not None and (not old or old.get('status') != 'installed' or digest(block.encode()) != old.get('block_sha256'))
+    if mismatched_block and not bash_sandbox_explicit and action == 'install':
+        # #594 : choix omis → le réglage bash-sandbox réel du profil prime sur l'ancien manifeste.
+        try:
+            live_sandbox = _without_bash_sandbox(block_entries(block))[1]
+        except ValueError:
+            live_sandbox = None
+        if live_sandbox is not None:
+            bash_sandbox_disabled = live_sandbox
     # Réconciliation install uniquement : l'équivalence se juge sur les entries régénérées plus bas.
     if mismatched_block and action != 'install':
         raise ValueError(_BLOCK_REFUSAL)
@@ -1347,13 +1373,26 @@ def desired(root, home, profile, project, action, agent_role='standard', output_
                 expected = entries
             if parsed != expected:
                 cleaned, legacy_removed = _strip_legacy_args(parsed)
-                if not legacy_removed or cleaned != expected:
+                live_rest, live_sandbox = _without_bash_sandbox(cleaned)
+                # #594 : une différence limitée au réglage bash-sandbox garde la propriété.
+                if live_sandbox is None or live_rest != _without_bash_sandbox(expected)[0]:
                     raise ValueError(_BLOCK_REFUSAL)
                 # Migration legacy explicite : le live et l'attendu ne diffèrent
                 # que par les paramètres obsolètes ; réécriture canonique tracée.
                 reconciled_from = digest(block.encode())
             # Bloc reformatté équivalent : réécriture canonique tracée dans le manifeste.
             reconciled_from = digest(block.encode())
+        if not bash_sandbox_disabled and block is not None:
+            # #594 : l'entrée « disabled: false » posée par l'opérateur (#570) est conservée telle quelle,
+            # sans supposer le défaut de DSH ; même place que l'entrée « disabled: true ».
+            try:
+                live_entries = block_entries(block)
+            except ValueError:
+                live_entries = []
+            if BASH_SANDBOX_PLUGIN | {'disabled': False} in live_entries:
+                core = ('reprise-codex-expert', 'reprise-skill-filesystem', 'reprise-output-resume')
+                at = max(i for i, entry in enumerate(entries) if entry.get('id') in core) + 1
+                entries = entries[:at] + [BASH_SANDBOX_PLUGIN | {'disabled': False}] + entries[at:]
         new_block = START + '\n- insert: ' + json.dumps(entries, ensure_ascii=False) + '\n' + END + '\n'
         if reconciled_from:
             reconciliation = {'from_sha256': reconciled_from, 'to_sha256': digest(new_block.encode())}
@@ -1460,17 +1499,13 @@ def desired(root, home, profile, project, action, agent_role='standard', output_
 def plan(root, home, profile, project, action='install', agent_role='standard', output_resume=False, output_resume_project=None, asi1_effort=False, bash_sandbox_disabled=None, claude_program=None, claude_included_quota_confirmed=False, gh_access=None, claude_workspace_write=None):
     if action == 'install':
         _refuse_dsh_route_profile(profile)
-    if bash_sandbox_disabled is None:
-        old = manifest(context(home, profile)[2])
-        previous = old if old and old.get('status') == 'installed' else {}
-        if previous.get('bash_sandbox_disabled') and str(Path(project).resolve(strict=True)) != previous.get('project'):
-            raise ValueError('Projet différent : sélectionner explicitement le droit bash-sandbox.')
-        bash_sandbox_disabled = previous.get('bash_sandbox_disabled', False)
-    if action not in ('install', 'remove') or agent_role not in ('standard', 'coordinator') or type(output_resume) is not bool or type(asi1_effort) is not bool or type(bash_sandbox_disabled) is not bool:
+    # #594 : un choix omis est résolu par desired() (manifeste, ou réglage réel du profil).
+    if action not in ('install', 'remove') or agent_role not in ('standard', 'coordinator') or type(output_resume) is not bool or type(asi1_effort) is not bool or (bash_sandbox_disabled is not None and type(bash_sandbox_disabled) is not bool):
         raise ValueError('Action ou capacité invalide.')
     if inspect(home, profile).get('pending_plan'):
         raise ValueError('Reprendre l’opération partielle conservée avant de créer un autre plan.')
-    files, extra, _ = desired(root, home, profile, project, action, agent_role, output_resume, output_resume_project, asi1_effort, bash_sandbox_disabled, claude_program, claude_included_quota_confirmed, gh_access, claude_workspace_write)
+    files, extra, next_manifest = desired(root, home, profile, project, action, agent_role, output_resume, output_resume_project, asi1_effort, bash_sandbox_disabled, claude_program, claude_included_quota_confirmed, gh_access, claude_workspace_write)
+    bash_sandbox_disabled = bool((next_manifest or {}).get('bash_sandbox_disabled'))
     changes = []
     for path, text in files.items():
         before, after = file_hash(path), digest(text.encode()) if text is not None else None
@@ -1918,7 +1953,11 @@ def verify(home, profile, root=None, project=None):
                                    old.get('chatgpt_state'), old.get('claude_program'), gh_integration.selected(old), old.get('claude_workspace_write', False),
                     dsh_program=old.get('dsh_program'),
                     autoclaw_program=old.get('autoclaw_program'))
-        if block is None or _strip_legacy_args(block_entries(block))[0] != expected:
+        if block is None:
+            raise ValueError('Configuration Reprise absente ou modifiée.')
+        live_rest, live_sandbox = _without_bash_sandbox(_strip_legacy_args(block_entries(block))[0])
+        # #594 : le réglage bash-sandbox de l'opérateur n'est pas une dérive.
+        if live_sandbox is None or live_rest != _without_bash_sandbox(expected)[0]:
             raise ValueError('Configuration Reprise absente ou modifiée.')
         # Bloc reformatté équivalent : accepté sans réécriture ici.
         reconciled = digest(block.encode())
