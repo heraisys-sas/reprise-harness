@@ -148,6 +148,14 @@ désactivé exige des choix explicites pour le nouveau périmètre. Les inverses
 mutuellement exclusifs avec leurs positifs, permettent la révocation sans retrait
 complet : `--no-output-resume`, `--no-asi1-effort` et `--enable-bash-sandbox`.
 
+Le réglage `bash-sandbox` appartient à l'opérateur, qui peut le changer dans son
+profil DSH (#570). Un bloc qui ne diffère du bloc géré que par la clé `disabled`
+de l'entrée `bash-sandbox` (même plugin, même config, ou entrée absente) reste
+géré : sans option, le plan reprend le réglage réel du profil, conserve une entrée
+`disabled: false` posée à la main et trace la réécriture (`block_reconciled`) ;
+`harness-integration-verify` l'accepte aussi. Toute autre différence reste refusée
+(choix d'agent, à valider, #594).
+
 ### Backend claude-code (#266)
 
 Le backend `claude-code` reste absent par défaut. `harness-integration-plan`
