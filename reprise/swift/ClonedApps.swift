@@ -184,6 +184,7 @@ struct ClonedAppsCard: View {
     static func issueLabel(_ code: String) -> String {
         switch code {
         case "update-off": return "mises à jour automatiques non coupées"
+        case "updater-off": return "module de mise à jour présent"
         case "refresh": return "régénération conseillée"
         case "signature": return "signature invalide"
         case "identity": return "identité de l’app incorrecte"
