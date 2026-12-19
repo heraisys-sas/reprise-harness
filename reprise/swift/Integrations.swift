@@ -742,7 +742,11 @@ extension App {
     var harnessPlanContext: [String] {
         [selectedProjectID, integrationHome, integrationProfile, integrationProject,
          integrationOutputResume ? "1" : "0", integrationOutputResumeProject,
-         integrationAsi1Effort ? "1" : "0", integrationAgentRole]
+         integrationAsi1Effort ? "1" : "0", integrationAgentRole, integrationGhAccess]
+    }
+    /// #591 : option omise si le choix n'a pas changé, pour garder le repli en read d'un jeton révoqué (#270).
+    var integrationGhAccessRequested: String? {
+        integrationGhAccess == integrationGhAccessInstalled ? nil : integrationGhAccess
     }
     func harnessPlanMatchesDestination(_ plan: [String: Any]) -> Bool {
         guard let home = plan["home"] as? String, let project = plan["project"] as? String,
@@ -763,6 +767,7 @@ extension App {
             && (!resume || URL(fileURLWithPath: plan["output_resume_project"] as? String ?? "").resolvingSymlinksInPath().standardizedFileURL.path
                 == URL(fileURLWithPath: resumeProject).resolvingSymlinksInPath().standardizedFileURL.path)
             && (action == "remove" || (plan["asi1_effort"] as? Bool == true) == integrationAsi1Effort)
+            && (action == "remove" || ((plan["gh"] as? [String: Any])?["requested"] as? String) == integrationGhAccessRequested)
     }
     var harnessPlanReady: Bool {
         guard let plan = integrationPlan, integrationPlanContext == harnessPlanContext else { return false }
@@ -815,6 +820,9 @@ extension App {
                 if let enabled = result["output_resume"] as? Bool { self.integrationOutputResume = enabled }
                 self.integrationAsi1Effort = result["asi1_effort"] as? Bool ?? false
                 if let role = result["agent_role"] as? String { self.integrationAgentRole = role }
+                let installedGh = (result["gh"] as? [String: Any])?["access"] as? String ?? "off"
+                self.integrationGhAccessInstalled = installedGh
+                self.integrationGhAccess = installedGh
                 if self.integrationProject.isEmpty, let project = result["project"] as? String { self.integrationProject = project }
             }
             self.integrationResult = result
@@ -844,6 +852,7 @@ extension App {
         }
         if integrationAsi1Effort { args.append("--asi1-effort") }
         args += ["--agent-role", integrationAgentRole]
+        if action == "install", let gh = integrationGhAccessRequested { args += ["--gh-access", gh] }
         setupCommand(args) { result in
             guard generation == self.integrationPlanGeneration,
                   selection == self.harnessPlanContext else { return }
@@ -1231,6 +1240,17 @@ struct Integrations: View {
                     }.labelsHidden().frame(maxWidth: 200)
                     Spacer()
                 }
+                HStack(spacing: 10) {
+                    Text("Accès reprise-gh").font(.callout)
+                    Picker("Accès reprise-gh", selection: $app.integrationGhAccess) {
+                        Text("Désactivé (off)").tag("off")
+                        Text("Lecture seule (read)").tag("read")
+                        Text("Lecture et écriture (write)").tag("write")
+                    }.labelsHidden().frame(maxWidth: 230)
+                    Spacer()
+                }
+                Text("Acteur « dsh-\(app.integrationProfile.isEmpty ? "<profil>" : app.integrationProfile) » ; en écriture, son jeton est émis à l’application du plan. Installé : \(app.integrationGhAccessInstalled).")
+                    .font(.caption).foregroundStyle(.secondary)
                 if let verification = app.integrationVerification,
                    verification["status"] as? String == "verified" {
                     let missing = verification["missing_delegation_tools"] as? [String] ?? []
@@ -1259,6 +1279,12 @@ struct Integrations: View {
                     Text("Reprise après limite de sortie : " + ((plan["output_resume"] as? Bool == true) ? "autorisée" : "désactivée"))
                     Text("Effort ASI1 bas : " + ((plan["asi1_effort"] as? Bool == true) ? "installé" : "non installé"))
                     Text("Délégation : " + ((plan["delegate"] as? Bool == true) ? "les outils d’action seront exposés" : "observation seule, aucun outil d’action"))
+                    if let gh = plan["gh"] as? [String: Any] {
+                        let token = (plan["gh_token"] as? [String: Any])?["action"] as? String ?? "none"
+                        let tokenLabel = ["issue": "émis à l’application", "reuse": "réutilisé", "revoke": "révoqué", "none": "aucun"][token] ?? token
+                        Text("Accès reprise-gh : \(gh["access"] as? String ?? "off") · acteur \(gh["actor"] as? String ?? "?") · jeton \(tokenLabel)"
+                             + ((gh["reason"] as? String).map { " · repli : " + $0 } ?? ""))
+                    }
                     if let release = plan["release"], let state = plan["state"] {
                         SettingsHint(text: "Version et état utilisés par le connecteur.",
                                      detail: planDetail(release) + "\n\n" + planDetail(state), detailLabel: "Détail technique")
@@ -1284,6 +1310,11 @@ struct Integrations: View {
                             "Outils découverts par le client : inconnu",
                             "Échange confirmé avec le client : inconnu",
                             (verification["bridge_tools"] as? [String]).map { "Outils annoncés : " + $0.joined(separator: ", ") } ?? "",
+                            (verification["gh"] as? [String: Any]).map { gh in
+                                "reprise-gh : accès \(gh["access"] as? String ?? "off"), effectif \(gh["effective_access"] as? String ?? gh["access"] as? String ?? "off"), jeton \(gh["auth"] as? String ?? "absent")"
+                                    + ((gh["token_id"] as? String).map { " (ID \($0))" } ?? "")
+                                    + (gh["residual_token_file"] as? Bool == true ? ", jeton résiduel" : "")
+                            } ?? "",
                             "Le test de version ne prouve pas le chargement par Harness ni un échange depuis le client. Le profil complet et ses surcharges restent à valider dans Harness."
                         ].filter { !$0.isEmpty }.joined(separator: "\n"),
                         detailLabel: "Bornes de preuve")
@@ -1507,6 +1538,7 @@ struct Integrations: View {
         .onChange(of: app.integrationOutputResumeProject) { _, _ in app.invalidateIntegrationPlan() }
         .onChange(of: app.integrationOutputResume) { _, _ in app.invalidateIntegrationPlan() }
         .onChange(of: app.integrationAgentRole) { _, _ in app.invalidateIntegrationPlan() }
+        .onChange(of: app.integrationGhAccess) { _, _ in app.invalidateIntegrationPlan() }
         .onChange(of: app.selectedProjectID) { _, projectID in app.selectProject(projectID) }
         .onChange(of: app.integrationProject) { _, _ in
             app.invalidateClaudeIntegrationPlan()

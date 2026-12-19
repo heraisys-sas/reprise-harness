@@ -83,6 +83,9 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var integrationOutputResumeProject = ""
     @Published var integrationAsi1Effort = false  // #496 : reste décoché, le plan échoue sans route asi-cloud/asi1
     @Published var integrationAgentRole = "standard"
+    // #591 : accès reprise-gh du profil DSH ; l'option n'est passée au plan que si elle change.
+    @Published var integrationGhAccess = "off"
+    @Published var integrationGhAccessInstalled = "off"
     @Published var integrationAcknowledged = false
     @Published var integrationProfiles: [String] = []
     @Published var appClones: [[String: Any]] = []
