@@ -104,6 +104,20 @@ class AppClonesTests(unittest.TestCase):
         self.assertTrue(verdict['ok'], verdict)
 
     @requires_tools('codesign')
+    def test_tolerated_updates_are_not_an_issue_but_version_drift_is(self):
+        """#584 : la copie réactive Sparkle sans être remplacée ; pas de fausse alerte."""
+        self.specs['testclone']['updates_tolerated'] = True
+        self.invoke('apply')
+        self.written.clear()   # la copie a remis ses mises à jour à vrai
+        state = self.invoke('inventory')['testclone']
+        self.assertFalse(state['su_off'])
+        self.assertEqual(state['issues'], [])
+        self.assertEqual(self.invoke('plan')['testclone'], [])
+        self.assertTrue(self.invoke('verify')['ok'])
+        del self.specs['testclone']['updates_tolerated']
+        self.assertEqual(self.invoke('inventory')['testclone']['issues'], ['update-off'])
+
+    @requires_tools('codesign')
     def test_patched_clone_preserves_electron_helper_bundle_name(self):
         self.specs['testclone']['kind'] = 'patched'
 
