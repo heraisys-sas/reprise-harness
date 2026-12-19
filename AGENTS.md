@@ -9,7 +9,7 @@ Instructions de projet pour les agents qui travaillent sur ce dépôt. Complète
 4. Re-vérifier SHAs et chiffres avant tout effet de bord (merge, push, fermeture).
 5. Ne jamais modifier directement SQLite ni franchir une protection ; conserver l'incertitude.
 
-Ce fichier garde les règles durables ; les consignes opérationnelles détaillées vivent dans [ORCHESTRATEUR.md](ORCHESTRATEUR.md). Le détail par sujet :
+Ce fichier garde les règles durables ; les consignes opérationnelles vivent dans [ORCHESTRATEUR.md](ORCHESTRATEUR.md) (orchestration) et [WORKER.md](WORKER.md) (exécution d'un lot — tout exécutant, y compris un orchestrateur qui prend en charge un travail). Le détail par sujet :
 - [USAGE.md](USAGE.md) : placement des fichiers et hygiène de l'arbre ;
 - [Workflow des agents](docs/runbooks/AGENT-WORKFLOW.md) : clones et worktrees, commandes, escalade, délégation ASI1, procédure de correction, protocole du coordinateur ;
 - [Canaux de délégation](docs/contracts/DELEGATION-CHANNELS.md) : Codex, Claude (QTi, bridge MCP), ChatGPT, Meta AI, Quick Apply et faits techniques établis ;

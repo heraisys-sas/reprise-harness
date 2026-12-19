@@ -8,16 +8,9 @@ Complète [AGENTS.md](AGENTS.md) : consignes opérationnelles détaillées, susc
 - **Un clone par agent** dans `<workspace>/source/`, coordonné uniquement via `origin` ; worktrees temporaires sous `<workspace>/tmp/<sujet>/` (issue : `<workspace>/issues/<n>/`), supprimés après usage. Préserver le travail concurrent ; ne jamais changer la branche d'un workspace utilisé par un autre agent.
 - Tests : `python3 -m unittest discover -s reprise/tests -q`, puis `-s tools/tests` ; résultats exacts, sans figer leur nombre. CLI : `reprise/reprise`. Build, Swift et relance : voir le workflow des agents ; `restart-chain` ne redémarre jamais `codexd`.
 
-## Prise en charge des issues (agents)
-Tous les agents partagent le compte GitHub `heraisys-sas` : l'assigné ne distingue personne. Le propriétaire d'une issue se lit dans trois signaux, du plus important au moins important.
-1. **Label `agent:<nom>`** (un seul par issue). Créer le label s'il n'existe pas (couleur `1D76DB`, description « Travail réservé à <nom> ; ne déclenche pas automatiquement une session »). `label:agent:<nom>` donne la file de travail de l'agent.
-2. **Branche liée** créée par `gh issue develop` avant de commiter ; si elle existe déjà, la nommer dans le commentaire de réservation.
-3. **Commentaire de réservation**, premier commentaire du travail : `<!-- agent-claim: <nom> <AAAA-MM-JJTHH:MMZ> branch=<branche> -->` suivi d'une phrase (branche, commit, état des tests).
-- Outils MCP `reprise_issue_take`/`_save`/`_finish` (#299) : signaux, commit, PR vers `dev` ; `reprise work gc` nettoie.
-- Avant de prendre une issue, lire son dernier marqueur `agent-claim` : une réservation de moins de 24 h, ou dont la branche a reçu un commit depuis, appartient à son auteur ; sinon elle est périmée et peut être reprise.
-- Abandon : retirer le label et poster `<!-- agent-release: <nom> <date> -->` avec le motif et l'état. La fermeture de l'issue vaut libération.
-- Ne jamais fermer ni retirer le label d'une issue réservée par un autre agent sans son marqueur de libération ou une réservation périmée.
-- Passation : pousser, vérifier le SHA distant, publier un checkpoint, libérer le label ; état `work:active|available|blocked`. Les labels ne sont pas un verrou atomique.
+## Prise en charge des issues
+
+Détail des marqueurs et règles de réservation : [WORKER.md](WORKER.md) — l'orchestrateur qui attribue un lot s'appuie sur ces règles ; il les applique lui-même s'il prend en charge le travail (chapeau worker).
 
 ## Contraintes d'environnement (à connaître avant de coder)
 - **Sandbox** : écriture limitée au workspace. Bloqué : `~/.claude-desktop` (n'héberge plus aucun socket Reprise depuis #323), `~/.dsh`, `Documents/ChatGPT/productivité`. Un agent qui l'ignore boucle — c'est arrivé.
