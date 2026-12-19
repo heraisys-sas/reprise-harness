@@ -36,6 +36,9 @@ CLONES = {
         # Sparkle refuse de la remplacer : ce réglage n'est pas un défaut, seule
         # une dérive de version l'est (décision opérateur 19/12, #584).
         'updates_tolerated': True,
+        # Seul module qui charge Sparkle (N-API, hors asar) : la copie le retire,
+        # l'app désactive alors son updater sans erreur (essai réel, #586).
+        'updater_module': 'Contents/Resources/native/sparkle.node',
     },
     'reclaude': {
         'source': Path('/Applications/Claude.app'),
@@ -293,7 +296,7 @@ def inventory(home=CLONES_HOME, *, specs=None, manifest_path=MANIFEST_PATH,
                'frozen_at': frozen.get('frozen_at'),
                'bundle_id_ok': None, 'display_name_ok': None, 'bundle_name_ok': None,
                'signature_valid': None, 'su_off': None, 'running_pid': None,
-               'upstream_newer': None}
+               'upstream_newer': None, 'updater_removed': None}
         if row['present']:
             try:
                 plist = _read_plist(target)
@@ -309,6 +312,8 @@ def inventory(home=CLONES_HOME, *, specs=None, manifest_path=MANIFEST_PATH,
                 row['bundle_id_ok'] = row['display_name_ok'] = False
             row['signature_valid'] = _signature_valid(target)
             row['su_off'] = defaults_state(spec['bundle_id'])
+            if spec.get('updater_module'):
+                row['updater_removed'] = not os.path.lexists(target / spec['updater_module'])
             row['running_pid'] = _running_pid(target)
             if row['source_version'] and row['frozen_version'] and \
                     row['source_version'] != row['frozen_version']:
@@ -321,6 +326,8 @@ def inventory(home=CLONES_HOME, *, specs=None, manifest_path=MANIFEST_PATH,
                 issues.append('identity')
             if row['signature_valid'] is False:
                 issues.append('sign')
+            if row['updater_removed'] is False:
+                issues.append('updater-off')
             if row['su_off'] is False and not spec.get('updates_tolerated'):
                 issues.append('update-off')
             if row['upstream_newer']:
@@ -338,19 +345,26 @@ def plan(home=CLONES_HOME, *, specs=None, manifest_path=MANIFEST_PATH):
         actions = []
         for issue in row['issues']:
             if issue == 'clone':
-                actions += ['clone', 'identity', 'sign', 'update-off']
+                actions += ['clone', 'identity', 'updater-off', 'sign', 'update-off']
             elif issue == 'identity':
                 actions += ['identity', 'sign']
             elif issue == 'sign':
                 actions.append('sign')
+            elif issue == 'updater-off':
+                actions += ['updater-off', 'sign']
             elif issue == 'update-off':
                 actions.append('update-off')
             elif issue == 'refresh':
-                actions += ['refresh', 'clone', 'identity', 'sign', 'update-off']
+                actions += ['refresh', 'clone', 'identity', 'updater-off', 'sign', 'update-off']
             if issue in ('clone', 'refresh') or not row['frozen_version']:
                 actions.append('freeze-record')
-        out[name] = _dedupe_keep_last(actions)
+        out[name] = _for_spec(_dedupe_keep_last(actions), specs[name])
     return out
+
+
+def _for_spec(actions, spec):
+    """Retire 'updater-off' d'une copie sans module de mise à jour déclaré (#586)."""
+    return [a for a in actions if a != 'updater-off' or spec.get('updater_module')]
 
 
 def _dedupe_keep_last(actions):
@@ -359,7 +373,7 @@ def _dedupe_keep_last(actions):
     return [action for index, action in enumerate(actions) if last[action] == index]
 
 
-FULL_REGENERATION = ['refresh', 'clone', 'identity', 'sign', 'update-off', 'freeze-record']
+FULL_REGENERATION = ['refresh', 'clone', 'identity', 'updater-off', 'sign', 'update-off', 'freeze-record']
 
 
 def apply(home=CLONES_HOME, names=None, *, specs=None, manifest_path=MANIFEST_PATH,
@@ -379,7 +393,7 @@ def apply(home=CLONES_HOME, names=None, *, specs=None, manifest_path=MANIFEST_PA
         spec = specs[name]
         actions = planned.get(name, [])
         if force and spec['kind'] == 'clone':
-            actions = list(FULL_REGENERATION) if Path(spec['target']).is_dir() else FULL_REGENERATION[1:]
+            actions = _for_spec(FULL_REGENERATION if Path(spec['target']).is_dir() else FULL_REGENERATION[1:], spec)
         if not actions:
             receipt[name] = {'actions': [], 'status': 'nothing_to_do'}
             continue
@@ -434,6 +448,12 @@ def apply(home=CLONES_HOME, names=None, *, specs=None, manifest_path=MANIFEST_PA
             elif action == 'identity':
                 _set_identity(target, spec)
                 row['steps'].append('identity')
+            elif action == 'updater-off':
+                # Retiré de la copie seulement (clone APFS : l'original garde ses blocs).
+                module = target / spec['updater_module']
+                if os.path.lexists(module):
+                    module.unlink()
+                row['steps'].append('updater-off')
             elif action == 'sign':
                 _sign(target)
                 row['steps'].append('sign')

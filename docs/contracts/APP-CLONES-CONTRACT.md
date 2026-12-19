@@ -28,6 +28,11 @@ complète (environ 60 Mo). `clone-inspect` publie ces chiffres (#581). Il a :
    ces réglages à vrai à chaque lancement, mais Sparkle refuse de la
    remplacer ; ce réglage n'y est donc pas un défaut, seule une dérive de
    version l'est (`updates_tolerated`, décision opérateur 19/12, #584).
+   ReChatGPT retire en plus de sa copie le seul module qui charge Sparkle
+   (`Contents/Resources/native/sparkle.node`, `updater_module`) avant la
+   signature : ChatGPT désactive alors son updater sans erreur, et
+   l'inspection signale `updater-off` si le module revient (décision
+   opérateur 19/12, #586).
 4. **Gel enregistré** : le manifeste `~/Library/Application
    Support/Reprise/app-clones.json` porte la version upstream au moment du
    gel, la version du clone, la date et le bundle id.
@@ -112,8 +117,8 @@ Même logique que les composants gérés :
   auto-update, PID en cours ; `disk` (octets alloués, propres, partagés, nature
   `clone`/`copy`/`unknown`) mesuré par `getattrlist` (`ATTR_CMNEXT_PRIVATESIZE`),
   aussi pour la copie ReMetaAI (#581).
-- **plan** : actions à exécuter (`clone`, `identity`, `sign`,
-  `update-off`, `refresh`, `freeze-record`) par clone.
+- **plan** : actions à exécuter (`clone`, `identity`, `updater-off`,
+  `sign`, `update-off`, `refresh`, `freeze-record`) par clone.
 - **apply** : exécution bornée avec gardes (disque, PID, cible) ; écrit le
   manifeste après chaque clone.
 - **verify** : post-conditions (identité, signature valide, SU off,

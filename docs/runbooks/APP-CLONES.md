@@ -27,6 +27,7 @@ python3 reprise/app_clones.py verify
 | --- | --- |
 | `clone` | `cp -c -R` (clonefile) de l'originale vers `~/Applications/<Clone>.app` ; repli copie profonde si le volume refuse |
 | `identity` | `CFBundleName`/`CFBundleDisplayName`/`CFBundleIdentifier` → identité reprise (`com.reprise.rechatgpt` / `com.anthropic.claudefordesktop.reprise`) |
+| `updater-off` | ReChatGPT seulement (`updater_module`) : supprime `Contents/Resources/native/sparkle.node` de la copie, avant `sign`. L'original garde le module (clone APFS). Sans lui, ChatGPT journalise « Failed to load native Sparkle addon » puis « Updater unavailable » et ne réactive plus ses mises à jour (décision opérateur 19/12, #586) |
 | `sign` | `codesign --force --deep --sign -` (ad-hoc, valide localement) |
 | `update-off` | `defaults write <bundle-id> SUEnableAutomaticChecks/SUAutomaticallyUpdate false` — sans cela Sparkle/Squirrel remplacerait le clone par le bundle officiel. ReChatGPT (`updates_tolerated`) remet ce réglage à vrai à chaque lancement, mais Sparkle refuse de remplacer la copie : l'inspection ne le compte pas comme un défaut (décision opérateur 19/12, #584) |
 | `refresh` | supprime le clone courant avant un re-clone (refus si l'app tourne) |
@@ -41,7 +42,7 @@ jamais le pipeline. Depuis #323, le patch porte le marqueur `REPRISE-TRIGGER v2`
 
 Post-conditions par clone : identité conforme, signature valide, auto-update
 désactivé, version gelée cohérente avec le manifeste. Toute dérive remonte
-dans `issues` (`identity`, `sign`, `update-off`, `refresh`,
+dans `issues` (`identity`, `sign`, `updater-off`, `update-off`, `refresh`,
 `manifest_version_mismatch`).
 
 ## Après un update de l'originale
