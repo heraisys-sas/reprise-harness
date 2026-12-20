@@ -2,9 +2,9 @@ name: Reprise bundle
 on:
   push:
     branches: ['**']
-    paths: ['reprise/**', '.github/workflows/reprise.yml']
+    paths: ['reprise/**', 'tools/**', 'harness/**', '.github/workflows/reprise.yml']
   pull_request:
-    paths: ['reprise/**', '.github/workflows/reprise.yml']
+    paths: ['reprise/**', 'tools/**', 'harness/**', '.github/workflows/reprise.yml']
   workflow_dispatch:
   schedule:
     # Suite macOS complète chaque nuit sur la branche par défaut (#286).
