@@ -14,8 +14,7 @@ d'une clé dans `reprise_reconcile` renvoie `not_found` (code `-32004`) ;
 les lectures `reprise_requests` et `wait_result` exposent également
 `status=not_found`. Une réponse directe `status=busy` conserve le contrat
 préexistant et précise `automatic_retry=false` ; aucun `retry_at` n'est
-inventé. La seule sérialisation autorisée est **une expertise active à la
-fois par répertoire d'état**. Aucune file côté client, aucun réenvoi implicite,
+inventé. Les tours actifs sont sérialisés **par backend dans `expert_active_turns`** (capacité du manifeste). Aucune file côté client, aucun réenvoi implicite,
 aucun changement de preuve d'admission ou de reçu métier.
 
 ## Contrat utilisable
@@ -34,7 +33,7 @@ L’identité couvre les arguments et les SHA-256 des fichiers explicites, born�
 
 `parent_request_key` rattache un enfant à une demande du même projet. Parent, racine et profondeur sont immuables. Les follow-ups retrouvent par défaut la dernière demande du thread ; une relecture de la même clé conserve son parent initial. Une tentative ancêtre incertaine bloque la descendance. Une demande équivalente à un ancêtre est refusée avec `cycle_blocked`. L’empreinte d’équivalence ignore l’identifiant de thread et le nom alias de l’outil, mais garde backend, nature, niveau, question et entrées explicites. Des formulations différentes ne sont pas reconnues comme sémantiquement équivalentes. Les nouveaux enfants doivent déclarer leur parent ; le service ne peut pas deviner une lignée omise ou traversant un autre registre.
 
-Le verrou existant conserve **une expertise active par répertoire d’état**, pour éviter les lancements simultanés vers une destination native dont l’exclusivité n’est pas assurée. Les transactions SQLite se terminent avant l’inférence. La profondeur de délégation est bornée à huit liens pour contenir la récursion et le parcours d’ascendance ; ce n’est ni un quota quotidien ni un nombre maximal d’itérations internes. Les racines indépendantes terminées peuvent être répétées. Aucun arrêt automatique, relance ou nouvelle délégation n’est déclenché par une suspicion de boucle interne ; leur observation détaillée reste le lot de supervision prévu au plan.
+Les tours actifs sont sérialisés **par backend dans `expert_active_turns`** (capacité du manifeste), pour éviter les lancements simultanés vers une destination native dont l’exclusivité n’est pas assurée. Les transactions SQLite se terminent avant l’inférence. La profondeur de délégation est bornée à huit liens pour contenir la récursion et le parcours d’ascendance ; ce n’est ni un quota quotidien ni un nombre maximal d’itérations internes. Les racines indépendantes terminées peuvent être répétées. Aucun arrêt automatique, relance ou nouvelle délégation n’est déclenché par une suspicion de boucle interne ; leur observation détaillée reste le lot de supervision prévu au plan.
 
 ## Dispatch QTi et retour Claude
 

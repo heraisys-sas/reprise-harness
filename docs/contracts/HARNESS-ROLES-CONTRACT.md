@@ -20,7 +20,7 @@ Dans l’onglet « Dépôts » attendu par #57 (rouvert le 12/11 : non livré, r
 
 ## Projets, phases et personas — mise à jour des 10 et 11 décembre 2026
 
-Décisions opérateur Q1 à Q9 de #411, détaillées dans `docs/specs/REPRISE-PROJECTS-UI.md`. Contrat de conception : rien de ce qui suit n'est déclaré implémenté (lots #416 à #421).
+Décisions opérateur Q1 à Q9 de #411, détaillées dans `docs/specs/REPRISE-PROJECTS-UI.md`. Contrat de conception : lots #416–#421 livrés dans `project_registry.py` et `dsh_expert.py` (lots #416 à #421).
 
 - **Deux niveaux de gabarits.** Un *gabarit de projet* définit les phases de vie (par défaut : Cadrage, Prototype, MVP, Stabilisation, Maintenance) ; un *gabarit de cycle* définit les étapes que parcourt chaque livrable, dérivées de `docs/specs/WORKFLOW-REPRISE.md`. Les deux sont modifiables par projet (décision opérateur 10/12, #411 [Q1](https://github.com/heraisys-sas/reprise-harness/issues/411#issuecomment-7602694739)).
 - **Persona.** Un rôle est tenu par un persona : harness, modèle préféré, spécialité, consignes stables et chaîne ordonnée de routes de secours (section suivante). Le rôle (#307) garde seul les droits : opérations gh, périmètre, actions locales. Les droits d'un persona sont ceux du rôle requis par l'étape qu'il tient, jamais ceux du persona lui-même (décision opérateur 10/12, #411 [Q2](https://github.com/heraisys-sas/reprise-harness/issues/411#issuecomment-7602759871)).

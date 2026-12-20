@@ -17,7 +17,7 @@ conflit, la règle la plus stricte gagne.
 | `tools/` | Outils d'usage local (`eval/`, `probes/`, `examples/`) | code de l'application |
 | `harness/` | Profil Harness (`profile/`) et skills portables (`skills/`) | secrets |
 | `archive/` | Code retraité mais réutilisable (`asi1-planner-proxy/`, `routing-plugins/`) | documents de session, reçus |
-| racine | sept fichiers : README, MAINTENANCE, AGENTS, CLAUDE (import d'AGENTS), ROADMAP, CHANGELOG, USAGE ; `.ignore` et `.claude/settings.json` (exclusions de lecture des agents, #272) | tout le reste |
+| racine | neuf fichiers : README, MAINTENANCE, AGENTS, CLAUDE (import d'AGENTS), ROADMAP, CHANGELOG, USAGE ; `.ignore` et `.claude/settings.json` (exclusions de lecture des agents, #272) | tout le reste |
 
 ## Placement d'un nouveau fichier
 
@@ -46,4 +46,4 @@ conflit, la règle la plus stricte gagne.
 
 ## Identifiants hérités
 
-Les identifiants hérités de l'ancien nommage — label launchd `local.agent-resume`, service Trousseau `local.agent-resume.vault.v1`, `agent-resume-share.zip` avec son arcname, cache Swift `/private/tmp/agent-resume-swift-cache` — ne sont pas des chemins de dépôt et n'ont plus d'adhérence installée (vérification indépendante, sans service ni données qui y tiennent encore). Ils se renomment vers le nommage `reprise` dans une passe unique et coordonnée : code, tests qui assertent ces chaînes, documentation et skills de diagnostic changent ensemble, et les services launchd se réinstallent dans la foulée. Une clé Trousseau existante sous l'ancien service se recrée (l'index et les caches chiffrés sont régénérables) ou se migre explicitement — jamais de perte de chiffrement silencieuse.
+Le renommage vers `reprise` est effectif (`local.agent-reprise`, `local.reprise.vault.v1`, `reprise-share.zip`). Seule la migration de lecture de l'ancien service Trousseau est conservée dans `reprise/swift/Vault.swift`.

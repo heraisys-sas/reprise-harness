@@ -152,7 +152,7 @@ Harness demandeur sans Work
     → reçu et références retournés au harness demandeur
 ```
 
-Le job appartient au travail parent, tout en conservant son identité native. Un redémarrage du demandeur ne recrée pas le job. Un envoi incertain reste à réconcilier. Aucun repli automatique vers un autre abonnement ou une API payante. Une délégation ne peut augmenter les permissions du demandeur : tout accès supplémentaire doit relever d'une autorisation utilisateur distincte. Les actes externes suivent les autorisations explicitement fournies, sans être déduits du mot Work.
+Le job appartient au travail parent, tout en conservant son identité native. Un redémarrage du demandeur ne recrée pas le job. Un envoi incertain reste à réconcilier. Aucun repli automatique vers une API payante à l'usage (les plans `included` sont autorisés en auto, D02 #310). Une délégation ne peut augmenter les permissions du demandeur : tout accès supplémentaire doit relever d'une autorisation utilisateur distincte. Les actes externes suivent les autorisations explicitement fournies, sans être déduits du mot Work.
 
 Les fichiers de sortie sont remis dans un emplacement dédié, avec manifeste ; la fusion ou publication dans le projet est une action distincte selon la politique autorisée. Les sorties d'un environnement sont des données pour le demandeur, pas de nouvelles instructions de confiance. Ne pas copier les cookies, credentials ou profils d'authentification entre harness.
 

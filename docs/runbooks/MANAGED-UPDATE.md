@@ -7,38 +7,31 @@ vérifié intégralement avant toute publication. Les preuves locales ne remplac
 pas signature, notarisation ou confiance dans la provenance du paquet.
 
 ```sh
-python3 -B reprise/managed_update.py inspect
+/Applications/Reprise.app/Contents/Resources/runtime/bin/python3 -E -s -B /Applications/Reprise.app/Contents/Resources/helpers/managed_update.py inspect
 # Passe 1 : bundle et composants indépendants du socket Quick Apply.
-python3 -B reprise/managed_update.py plan \
+/Applications/Reprise.app/Contents/Resources/runtime/bin/python3 -E -s -B /Applications/Reprise.app/Contents/Resources/helpers/managed_update.py plan \
   --bundle /chemin/du/build/Reprise.app \
-  --components app,scheduler,claude,codex \
+  --components app,scheduler,harness,claude,codex,claude-code,antigravity \
   --codex-entry reprise-harness \
   --activate-scheduler --relaunch-app > /tmp/reprise-update-plan.json
 # Lire le plan. Fermer normalement Reprise avant son remplacement.
-python3 -B reprise/managed_update.py apply --plan /tmp/reprise-update-plan.json
-python3 -B reprise/managed_update.py verify --receipt /chemin/affiché/receipt.json
+/Applications/Reprise.app/Contents/Resources/runtime/bin/python3 -E -s -B /Applications/Reprise.app/Contents/Resources/helpers/managed_update.py apply --plan /tmp/reprise-update-plan.json
+/Applications/Reprise.app/Contents/Resources/runtime/bin/python3 -E -s -B /Applications/Reprise.app/Contents/Resources/helpers/managed_update.py verify --receipt /chemin/affiché/receipt.json
 # Passe 2, app relancée : socket Quick Apply vivant (connect()), puis pont DSH.
 reprise quick-apply-daemon-status
-python3 -B reprise/managed_update.py plan \
+/Applications/Reprise.app/Contents/Resources/runtime/bin/python3 -E -s -B /Applications/Reprise.app/Contents/Resources/helpers/managed_update.py plan \
   --bundle /chemin/du/build/Reprise.app \
   --components harness --profile desktop > /tmp/reprise-update-harness.json
-python3 -B reprise/managed_update.py apply --plan /tmp/reprise-update-harness.json
-python3 -B reprise/managed_update.py verify --receipt /chemin/affiché/receipt.json
+/Applications/Reprise.app/Contents/Resources/runtime/bin/python3 -E -s -B /Applications/Reprise.app/Contents/Resources/helpers/managed_update.py apply --plan /tmp/reprise-update-harness.json
+/Applications/Reprise.app/Contents/Resources/runtime/bin/python3 -E -s -B /Applications/Reprise.app/Contents/Resources/helpers/managed_update.py verify --receipt /chemin/affiché/receipt.json
 # Après vérification et observation des nouveaux logs : suppression explicite
 # des seules sauvegardes enregistrées dans chaque reçu.
-python3 -B reprise/managed_update.py cleanup --receipt /chemin/affiché/receipt.json
+/Applications/Reprise.app/Contents/Resources/runtime/bin/python3 -E -s -B /Applications/Reprise.app/Contents/Resources/helpers/managed_update.py cleanup --receipt /chemin/affiché/receipt.json
 ```
 
-### Ordre : le pont DSH après la relance de l'app (#456)
+### Ordre : une seule passe suffit (décision opérateur 20/12)
 
-Le plan du composant `harness` fige les routes du pont au moment du plan :
-`--desktop-socket` n'y figure que si `~/.reprise/run/quick-entry.sock` existe.
-Fermer Reprise arrête `claude-desktopd` et retire ce socket ; il ne revient
-qu'à la relance. Avec `harness` dans la même passe que `app`, un plan fait
-app ouverte devient périmé à l'application (« Plan périmé »), et un plan refait
-app fermée retire la route claude-desktop du pont et de la carte Pilotage, sans
-erreur. D'où deux passes : `harness` est planifié seul, après la relance de
-l'app et un `connect()` réussi sur le socket (`reprise quick-apply-daemon-status`).
+Depuis le 20/12, `--desktop-socket` pointe toujours vers le chemin standard `~/.reprise/run/quick-entry.sock` même si `claude-desktopd` est arrêté pendant le plan ; la contrainte de double passe de #456 est levée.
 Si le socket ne répond pas, démarrer `claude-desktopd` (Reprise › Intégrations › Quick Apply ;
 processus enfant de Reprise (décision opérateur 16/12, #564)) avant ce plan, jamais après (décision opérateur 11/12, #456).
 Composants recommandés pour une version d'app : `app,scheduler` ensemble (décision opérateur 16/12, #564).

@@ -12,7 +12,7 @@ INTERDIT : toucher `reprise/expert_mcp.py` (logique de substitution — 4 consta
 - `route_choice(db, channels, automatic=True)` : pré-filtre `routing_events.admissible` → garde les canaux avec `price_per_mtok` non None → prend le moins cher. Sinon None.
 - `routing_events.admissible(db, channel, automatic)` : automatic=True → free/included seulement ; paid jamais ; unknown fail-closed.
 - `populate_from_quota(db, quota_status)` : codex included seulement si compte connu ET usage ordinaire observé, sinon unknown.
-- Routes locales codées : foundation-models=free, ironclaw=free (mais ironclaw jamais admissible en auto côté contrat).
+- Routes locales codées : foundation-models=free, ironclaw=paid (#292) (mais ironclaw jamais admissible en auto côté contrat).
 - claude-desktop et claude-code sont DEUX canaux distincts et doivent le rester : aucun aliasing, aucune fusion, classes de facturation déclarées séparément, et au moins un test prouve que les deux apparaissent comme candidats séparés.
 
 ## Exigences du lot (à implémenter)
@@ -26,7 +26,7 @@ INTERDIT : toucher `reprise/expert_mcp.py` (logique de substitution — 4 consta
 4. **claude-desktop ≠ claude-code** : test de non-fusion exigé (les deux canaux distincts passent chacun la porte avec leurs propres classes).
 
 ## Contrats intangibles (à faire respecter par les tests)
-- Jamais de repli payant à l'usage implicite (plans `included` utilisables automatiquement, #310) ; unknown fail-closed en auto ; jamais de moyenne sur données divergentes ; ironclaw seul jamais en auto ; dsh (#320, route Reprise → DeepSeek Harness, sens inverse de harness_integration) et autoclaw (#321) élus route par route : seulement via leur route automatique déclarée `free`/`included` (`AUTO_ROUTES`), jamais via une route `paid`/`unknown` ; une route nommée défaillante n'est jamais remplacée par une autre route du même backend ; refus jamais re-substitués ; aucune écriture hors des tables de routage ; libellés sans pluriels « (s) » ; commentaires en français (accents tolérés dans le code, commits FR sans accents).
+- Jamais de repli payant à l'usage implicite (plans `included` utilisables automatiquement, #310) ; unknown fail-closed en auto ; jamais de moyenne sur données divergentes ; ironclaw et antigravity-cli jamais en auto ; dsh (#320, route Reprise → DeepSeek Harness, sens inverse de harness_integration) et autoclaw (#321) élus route par route : seulement via leur route automatique déclarée `free`/`included` (`AUTO_ROUTES`), jamais via une route `paid`/`unknown` ; une route nommée défaillante n'est jamais remplacée par une autre route du même backend ; refus jamais re-substitués ; aucune écriture hors des tables de routage ; libellés sans pluriels « (s) » ; commentaires en français (accents tolérés dans le code, commits FR sans accents).
 
 ## Livrables par codeur
 - Un patch unifié (diff git) applicable depuis la racine du dépôt, + la liste exacte des tests ajoutés.
@@ -50,7 +50,7 @@ INTERDIT : toucher `reprise/expert_mcp.py` (logique de substitution — 4 consta
 
 ## Route Reprise → AutoClaw v2 (#321, 30 nov. 2026)
 - Backend `autoclaw` du registre : `billing='unknown'` au niveau du backend (facturation **par route**), `modes=('expertise',)`, `auto_route=True` (#310), `write_capable=False`, session `stdio_thread`. Élu comme `dsh`, seulement via sa route automatique `account:zai-individual-coding-plan` / `GLM-5.3` (`included`), quand le pont est configuré (`--autoclaw-program`) et que la route est présente et activée dans le builtin installé (`auto_route_unavailable` sinon) ; `attempt_substitution` l'injecte dans `autoclaw_route`.
-- `attempt_substitution` ne remplace jamais une cible `autoclaw` défaillante : la route provider/model est nommée par l'appelant ; la changer serait un changement de route implicite. Contrat intangible ajouté : autoclaw jamais en auto, jamais cible ni source d'une substitution.
+- `attempt_substitution` ne remplace jamais une cible `autoclaw` défaillante : la route provider/model est nommée par l'appelant ; la changer serait un changement de route implicite. AutoClaw est éligible automatiquement uniquement via sa route `AUTO_ROUTES` (`included`, #310).
 - Voie retenue : zcode headless d'`AutoClaw2.app` (`node zcode.cjs --prompt=…`), utilisable application fermée, tour borné et vérifiable. Voies écartées : **AutoClaw v1** (OpenClaw) — jeton de gateway régénéré à chaque lancement et lisible seulement via un secret, repli silencieux de la CLI en exécution embarquée si la gateway échoue (aucune preuve du chemin servi) ; **gateway** v1 pour la même raison ; **`zcode app-server`** — protocole stdio interactif (sessions, permissions, événements) qui exigerait un client de protocole complet pour un seul tour, sans gain sur le contrôle strict de la ligne `result` du mode `--prompt`. Aucun lien avec `ironclaw`. Contrat du canal : [DELEGATION-CHANNELS](DELEGATION-CHANNELS.md).
 
 ## Classes de facturation et choix automatique (décision 30/11, #310)
@@ -64,7 +64,7 @@ Décision opérateur du 30/11/2026 : « payé à l'usage » (`paid`) ne se confo
 | `paid` (à l'usage) | **non** | oui |
 | `unknown` | **non** (fail-closed) | oui |
 
-Interdit : tout choix ou repli automatique vers une route `paid`. `ironclaw` n'est jamais choisi automatiquement (pas de relais automatique vers IronClaw).
+Interdit : tout choix ou repli automatique vers une route `paid`. `ironclaw` (`paid`) et `antigravity-cli` (`non_private`) ne sont jamais choisis automatiquement.
 
 Routes déclarées (facturation déclarée par l'opérateur, 30/11) :
 
@@ -82,5 +82,5 @@ Routes déclarées (facturation déclarée par l'opérateur, 30/11) :
 ## Moteur de politique en mode ombre (#325, 30 nov. 2026)
 
 - `chain_candidates`, `substitute_for_target` et l'admission explicite d'`expert_mcp` appellent le moteur Datalog **après** leur décision, sans la modifier (try/except total, journal `policy-shadow.jsonl`). Désactivable par `REPRISE_POLICY_SHADOW=0`.
-- Le moteur encode la politique de l'opérateur (30/11) : automatique pour `free` et `included`, jamais `paid` ni `unknown` ; seul `ironclaw` jamais élu ; route nommée admise (#310). Depuis le lot routeur, le routeur réel applique la même politique et lit la même source de facturation par route : aucune divergence `dsh`/`autoclaw` attendue.
+- Le moteur encode la politique de l'opérateur (30/11) : automatique pour `free` et `included`, jamais `paid` ni `unknown` ; `ironclaw` et `antigravity-cli` jamais élus ; route nommée admise (#310). Depuis le lot routeur, le routeur réel applique la même politique et lit la même source de facturation par route : aucune divergence `dsh`/`autoclaw` attendue.
 - Détails, contrat JSON et propositions de règles : [POLICY-ENGINE-CONTRACT](POLICY-ENGINE-CONTRACT.md).

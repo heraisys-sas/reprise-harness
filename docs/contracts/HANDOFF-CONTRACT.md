@@ -4,7 +4,7 @@
 
 Une issue est le point de coordination ; sa branche est liée avec `gh issue develop`.
 Réutiliser les labels `agent:<harness>` de la famille documentée —
-`agent:codex`, `agent:claude`, `agent:asi1`, `agent:chatgpt`, `agent:flash`,
+`agent:codex`, `agent:claude`, `agent:agy`, `agent:asi1`, `agent:chatgpt`, `agent:flash`,
 `agent:autoclaw` — sans créer une seconde famille `harness:*`.
 
 - `work:active` : exactement un responsable `agent:*`, travail en cours.

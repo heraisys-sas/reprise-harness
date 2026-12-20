@@ -1,5 +1,7 @@
 # Administrer explicitement les scopes mémoire
 
+
+> **Note 20/12 (décision opérateur D07)** : la réactivation de la mémoire partagée inter-harness via la base alimentée par le compactage a été décidée le 20/12/2026 (`docs/decisions/OPERATOR-DECISIONS.md`).
 > **Décision #324 (30/11/2026).** La mémoire de Reprise sert Reprise lui-même et n'est plus partagée entre harness. Le connecteur `reprise-memory` et son serveur MCP sont retirés des installations gérées, sans suppression de données. Les commandes de lecture de ce runbook (`memory-inspect`, `memory-scope-list`) restent la manière d'inspecter un registre existant. Constat de la revue du 30/11 : aucun `memory.enc` en production, seul `memory.lock` (3/11) existe. Les faits privés approuvés par l'opérateur seront gérés dans la fiche projet (lot L2). Ils sont traités par le modèle Apple, sur l'appareil ou sur Private Cloud Compute (autorisé sans intervention humaine depuis la décision du 01/12/2026), et jamais par un autre traitement distant. Voir [ORCHESTRATOR-MEMORY-CONTRACT](../contracts/ORCHESTRATOR-MEMORY-CONTRACT.md).
 
 Ces commandes administrent le stockage local choisi par l'opérateur. Elles ne

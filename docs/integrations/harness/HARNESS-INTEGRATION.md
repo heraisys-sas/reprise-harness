@@ -158,9 +158,9 @@ géré : sans option, le plan reprend le réglage réel du profil, conserve une 
 
 ### Backend claude-code (#266)
 
-Le backend `claude-code` reste absent par défaut. `harness-integration-plan`
-l’active avec `--claude-program PATH --claude-included-quota-confirmed` : les deux
-options sont requises ensemble. Le plan les reporte dans l’entrée du pont, après
+Le backend `claude-code` est auto-détecté aux emplacements standards (`PATH`, `~/.local/bin/claude`, Homebrew)
+et vérifié nativement via `claude auth status --json` (décision opérateur 20/12).
+`--claude-program PATH` surcharge ; `--claude-included-quota-confirmed` est un no-op rétrocompatible. Le plan les reporte dans l’entrée du pont, après
 `--chatgpt-state` : le chemin tel que donné (un lien symbolique est conservé), puis
 la confirmation. Le manifeste enregistre `claude_program` et
 `harness-integration-inspect` l’expose. Le plan expose `claude_code` (`program`,

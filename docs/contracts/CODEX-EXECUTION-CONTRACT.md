@@ -1,6 +1,6 @@
 # Délégation Codex : expertise et implémentation
 
-Décision du 24/10/2026, issue #62. La création d’une session Codex et son accès au dépôt existent déjà ; la lecture seule était un choix du pont Reprise, pas une incapacité de codexd. Ce canal natif est distinct du prototype de courtier de commandes [LOCAL-EXECUTION-CONTRACT.md](LOCAL-EXECUTION-CONTRACT.md), qui reste désactivé.
+Décision du 24/10/2026, issue #62. La création d’une session Codex et son accès au dépôt existent déjà ; la lecture seule était un choix du pont Reprise, pas une incapacité de codexd. Ce canal natif est distinct du prototype de courtier de commandes `archive/docs-20261220/docs/contracts/LOCAL-EXECUTION-CONTRACT.md` (archivé), archivé.
 
 ## Contrat minimal
 

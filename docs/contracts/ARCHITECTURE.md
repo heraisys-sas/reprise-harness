@@ -12,7 +12,7 @@ Reprise est une application macOS qui **observe** les sessions d'agents (Codex, 
 |---|---|---|---|
 | Application | Tableau de bord, réglages, connexions, Pilotage, projets, services | `reprise/swift/` (`Native.swift`, `Dashboard.swift`, `Integrations.swift`, `ChildService.swift`, `CodexDaemon.swift`, `ServicesPage.swift`, `PilotageChat.swift`, `ProjectsUI.swift`, `ProjectsEditors.swift`) | `Reprise.app` |
 | CLI | Opérations explicites (intégrations, état, mises à jour, Quick Apply) | `reprise/reprise` | `reprise <commande>` |
-| Scheduler | Relance des interruptions quota Codex confirmées, une fois par événement ; intégré à Reprise.app au lot 4 de #564 | `scheduler.py`, `scheduler_service.py` | LaunchAgent `local.agent-reprise` (`reprise tick`) |
+| Scheduler | Relance des interruptions quota Codex confirmées, une fois par événement ; reste un LaunchAgent hors de Reprise.app pour pouvoir la réveiller (décision opérateur 20/12, #604) | `scheduler.py`, `scheduler_service.py` | LaunchAgent `local.agent-reprise` (`reprise tick`) |
 | Pont MCP de délégation | Outils `reprise_*` pour les harness clients | `expert_mcp.py`, `expert_router.py`, `delegation_*.py` | stdio, entrée gérée `reprise-harness` |
 | Connecteur Claude Desktop | Réception (`get_task`/`await_task`/`submit_result`) + délégation sortante | `claude_mcp.py`, `desktop_task_store.py` | stdio, entrée gérée de `~/Library/Application Support/Claude/claude_desktop_config.json` |
 | `claude-desktopd` | Daemon Quick Apply : déclenche un tour Claude Desktop — **enfant de Reprise.app** (`reprise service-run quick-apply`), lancé à son ouverture, relancé s'il s'arrête, sorti si elle meurt (décision opérateur 16/12, #564) | `ChildService.swift` (père), `managed_services.py`, `claude_desktop_quick.py`, `desktop_mode.py` | socket `~/.reprise/run/quick-entry.sock` (dossier 0700, #323) |
@@ -21,7 +21,7 @@ Reprise est une application macOS qui **observe** les sessions d'agents (Codex, 
 | Pont ChatGPT | Admission durable + holder CDP qui dispatch et capture la réponse | `chatgpt_quick.py`, `chatgpt_desktop_pipe.py` | état `chatgpt-state`, socket du holder `~/.reprise/run/chatgpt-cdp.sock` (#323) |
 | `metaaid` | Pont fichiers Meta AI (inbox/outbox JSON) et injection UI ; passera sous Reprise.app au lot 3 de #564 | `metaaid.py`, `metaai_taskstore.py`, `metaai_ui_dispatch.py`, `metaai_mcp_server.py` | LaunchAgent `app.reprise.metaaid`, `connections/metaai.json`, socket ReMetaAI `~/.reprise/run/metaai-reprise-trigger.sock` (#323) |
 | Experts locaux et distants | Foundation Models (local), Claude Code (CLI), IronClaw (SSH, payant, jamais automatique) | `apple_expert.py`, `claude_expert.py`, `ironclaw*.py` | appel explicite |
-| Mémoire projet | Mémoire locale chiffrée, opt-in, sans inférence, propre à Reprise (#324 : plus de partage inter-harness) | `orchestrator_memory*.py`, `memory_admin.py`, `coordinator_recall.py` | CLI `memory-inspect`, `memory-recall` (« Déjà traité ? » de Pilotage, #520) |
+| Mémoire projet | Mémoire locale chiffrée, opt-in, sans inférence ; réactivation du partage inter-harness via la base alimentée par le compactage actée le 20/12 (décision opérateur D07, #324) | `orchestrator_memory*.py`, `memory_admin.py`, `coordinator_recall.py` | CLI `memory-inspect`, `memory-recall` (« Déjà traité ? » de Pilotage, #520) |
 | Service gh et travail sur issue | Accès GitHub audité par acteur (`OP_PATHS`, #306) ; `reprise_issue_take`/`save`/`finish` (#299) | `reprise_gh*.py`, `reprise_issue_*.py`, `perimetre_guard.py` | stdio `reprise_gh_mcp.py` ; CLI `reprise gh`, `reprise work gc` |
 | Registre projets | UUID de projet ↔ workspaces de harness | `project_registry.py` | CLI `reprise project-list` / `project-create` / `project-associate` |
 | Mises à jour gérées | Bundle relocalisable, releases d'intégration, plan/apply/verify | `managed_update.py`, `package_helpers.py`, `harness_integration.py`, `claude_integration.py`, `codex_config_update.py` | `~/Library/Application Support/Reprise/integration-releases/<sha256>` |
@@ -33,7 +33,7 @@ Reprise.app est le père de tout service qui la sert (décision opérateur 16/12
 - **Côté enfant** : `reprise service-run <service>` prépare l'état puis sert au premier plan dans le même processus ; refus sans `REPRISE_PARENT_PID`. `parent_guard.py` enregistre ce pid dans kqueue (`EVFILT_PROC`/`NOTE_EXIT`) : l'enfant sort dès que Reprise meurt, même par crash.
 - **Plus d'autre lanceur** : `desktop_mode.daemon_start`/`daemon_startup`, `service_supervisor.checkpoint_start` et le playbook Ansible ne lancent plus rien (`managed_by_reprise`) ; `daemon_stop` refuse d'arrêter par la CLI un enfant d'une Reprise vivante.
 - **Holder ChatGPT (lot 2)** : `reprise service-run chatgpt-holder` ; ReChatGPT reste enfant du holder (pipe CDP), donc petit-enfant de Reprise, et se ferme avec lui ; les clients (`send`, bouton ReChatGPT) ouvrent Reprise au lieu de lancer un holder (décision opérateur 16/12, #564).
-- **Écarts connus** : metaaid (lot 3) et scheduler (lot 4, en cours : `tick.lock` et arrêt propre du tick livrés, exécution par Reprise.app à venir) encore LaunchAgents ; ReClaude ouverte par LaunchServices (père launchd par construction) : Reprise la ferme en quittant (fermeture normale) (décision opérateur 16/12, #564).
+- **Écarts connus** : metaaid (lot 3) encore LaunchAgent ; le scheduler reste volontairement un LaunchAgent hors de Reprise.app pour pouvoir la réveiller (décision opérateur 20/12, #604) ; ReClaude ouverte par LaunchServices (père launchd par construction) : Reprise la ferme en quittant (fermeture normale) (décision opérateur 16/12, #564).
 
 ## Délégation : le chemin d'un appel
 
@@ -68,7 +68,9 @@ Registre unifié par #292 (`31b6d58`) : metaai `free`, claude-desktop `included`
 
 Tout l'état vit sous `~/Library/Application Support/Reprise/` (jamais dans le dépôt) : `state/` (SQLite privés : reçus de délégation, tours actifs, journal de routage, quotas, tâches Desktop), `integration-releases/` (bundles immuables adressés par empreinte), `connections/` (configurations explicites, p. ex. `metaai.json` avec `bridge_root`), états propres à ChatGPT et Meta AI. Les registres chiffrés passent par `vault.py` (Trousseau `local.reprise.vault.v1`). Aucune donnée d'état n'est copiée dans un bundle (`package_helpers`).
 
-## Frontières
+## Frontières et règle d'or (décision opérateur 20/12, D12)
+
+Trois seuls garde-fous non négociables : (G1) jamais de coût payant à l'usage implicite ; (G2) jamais de fuite de secret ; (G3) jamais d'action irréversible silencieuse. Tout le reste suit un défaut opérationnel : auto-détection de l'environnement standard (`expert_mcp.default_backend_paths()`, `claude auth status --json`, `AUTO_ROUTES` par défaut sur `dsh`/`autoclaw`, jeton `checkpoint-completions.token` lu par défaut), les flags ne servent qu'à surcharger.
 
 - **Lecture et action séparées** : les observateurs (`detect.py`, `claude_session_observer.py`, `codex_thread_observer.py`, `quota_knowledge.py`) ne déclenchent jamais de commande.
 - **Pas d'inférence de fond** : Reprise n'appelle un modèle que sur demande explicite (délégation, pilote Apple opt-in).
@@ -86,5 +88,4 @@ Tout l'état vit sous `~/Library/Application Support/Reprise/` (jamais dans le d
 |---|---|
 | Substitution automatique : prix externe plus exigé pour une route `free`/`included` comparable (#310) ; metaai reste asynchrone, jamais substitué | #288, #310 |
 | Capture ChatGPT incomplète (écho du prompt) | #288 (#280 fermé) |
-| Identifiants hérités `local.agent-reprise` | ROADMAP, #289 (lot séparé) |
 | Matrice multi-harness et service unifié de réception | [HARNESS-SUPERVISION-ARCHITECTURE](HARNESS-SUPERVISION-ARCHITECTURE.md) |

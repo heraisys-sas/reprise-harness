@@ -38,7 +38,7 @@ SHA et lire son `AGENTS.md`. Ne pas choisir arbitrairement le premier clone trou
 4. Préserver les sessions actives et les tentatives incertaines. Un timeout ou
    un verrou libre ne prouve pas l'arrêt d'un tour détaché. Aucun SQL manuel,
    changement de clé ou rejeu pour franchir `needs_review`/`indeterminate`.
-5. Ne pas interrompre codexd, les Desktop ou toute la chaîne pour actualiser
+5. Mettre à jour `app` relance `Reprise.app` et ses services enfants, dont `codexd` (#545, #564) ; ne pas tuer de daemon tiers manuellement, les Desktop ou toute la chaîne pour actualiser
    un paquet. Un PID seul n'authentifie pas un processus à arrêter.
 6. Vérifier séparément : **paquet installé**, **configuration écrite**,
    **intégration chargée dans le client**, **échange réel terminé**. Les sondes
