@@ -8,6 +8,7 @@ Instructions de projet pour les agents qui travaillent sur ce dépôt. Complète
 3. Utiliser les fonctionnalités prévues de Reprise sans les contourner ; tracer leurs manques dans une issue.
 4. Re-vérifier SHAs et chiffres avant tout effet de bord (merge, push, fermeture).
 5. Ne jamais modifier directement SQLite ni franchir une protection ; conserver l'incertitude.
+6. **Trois seuls garde-fous non négociables, défauts opérationnels partout** `(décision opérateur 20/12)` : (G1) jamais de coût payant à l'usage implicite (env en liste blanche sans clés API payantes, `paid` interdit en auto) ; (G2) jamais de fuite de secret (logs/commits/diffs masqués) ; (G3) jamais d'action irréversible silencieuse (suppression, force-push, fusion sur `main`). Tout le reste doit avoir un défaut opérationnel : chaque script, sous-commande et backend détecte seul son environnement standard et choisit la bonne option par défaut ; les flags ne servent qu'à surcharger.
 
 Ce fichier garde les règles durables ; les consignes opérationnelles vivent dans [ORCHESTRATEUR.md](ORCHESTRATEUR.md) (orchestration) et [WORKER.md](WORKER.md) (exécution d'un lot — tout exécutant, y compris un orchestrateur qui prend en charge un travail). Le détail par sujet :
 - [USAGE.md](USAGE.md) : placement des fichiers et hygiène de l'arbre ;

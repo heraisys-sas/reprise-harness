@@ -40,8 +40,20 @@ def main():
         )["status"]
     except Exception as error:
         out["harness"] = "error: %s" % error
+    try:
+        from claude_code_integration import verify as ccv
 
-    bad = [k for k, v in out.items() if v != "verified"]
+        out["claude-code"] = ccv(params["helpers"], home, project_root=params["project"])["status"]
+    except Exception as error:
+        out["claude-code"] = "error: %s" % error
+    try:
+        from antigravity_integration import verify as agv
+
+        out["antigravity"] = agv(params["helpers"], home, project_root=params["project"])["status"]
+    except Exception as error:
+        out["antigravity"] = "error: %s" % error
+
+    bad = [k for k, v in out.items() if v not in ("verified", "absent")]
     module.exit_json(
         changed=False,
         statuses=out,

@@ -181,6 +181,8 @@ _YAML_IMPORT_LOCK = threading.Lock()
 
 def _yaml_module():
     """PyYAML pur Python vendored (reprise/vendor/yaml, MIT) ; repli sur un yaml système."""
+    import importlib.abc
+    import importlib.machinery
     import importlib.util
     root = Path(__file__).resolve().parent
     package = root / 'vendor' / 'yaml'
@@ -194,20 +196,42 @@ def _yaml_module():
             for name in list(sys.modules):
                 if name == 'reprise_vendor_yaml' or name.startswith('reprise_vendor_yaml.'):
                     del sys.modules[name]
-            spec = importlib.util.spec_from_file_location('reprise_vendor_yaml', package / '__init__.py',
-                                                          submodule_search_locations=[str(package)])
-            module = importlib.util.module_from_spec(spec)
-            sys.modules['reprise_vendor_yaml'] = module
+
+            class _SourceOnlyLoader(importlib.machinery.SourceFileLoader):
+                """Compile toujours depuis le .py vérifié ; ignore tout .pyc préexistant."""
+                def get_code(self, fullname):
+                    source_path = self.get_filename(fullname)
+                    return compile(Path(source_path).read_bytes(), source_path, 'exec', dont_inherit=True)
+
+            class _SourceOnlyFinder(importlib.abc.MetaPathFinder):
+                def find_spec(self, fullname, path=None, target=None):
+                    if fullname == 'reprise_vendor_yaml':
+                        target_file, is_pkg = package / '__init__.py', True
+                    elif fullname.startswith('reprise_vendor_yaml.'):
+                        sub = fullname.split('.', 1)[1]
+                        if '/' in sub or '.' in sub or '..' in sub:
+                            return None
+                        target_file, is_pkg = package / (sub + '.py'), False
+                    else:
+                        return None
+                    if not target_file.is_file() or target_file.is_symlink():
+                        return None
+                    loader = _SourceOnlyLoader(fullname, str(target_file))
+                    return importlib.util.spec_from_loader(fullname, loader, is_package=is_pkg)
+
+            finder = _SourceOnlyFinder()
             previous = sys.dont_write_bytecode
             previous_cache_prefix = sys.pycache_prefix
             sys.dont_write_bytecode = True
             sys.pycache_prefix = None
+            sys.meta_path.insert(0, finder)
             try:
-                spec.loader.exec_module(module)
+                return importlib.import_module('reprise_vendor_yaml')
             finally:
+                if finder in sys.meta_path:
+                    sys.meta_path.remove(finder)
                 sys.dont_write_bytecode = previous
                 sys.pycache_prefix = previous_cache_prefix
-            return module
         return importlib.import_module('yaml')
 
 

@@ -77,14 +77,17 @@ class TestPerimetreGuard(unittest.TestCase):
                 self.assertTrue(len(resultat["hors_perimetre"]) > 0)
 
     def test_interdit_implicite_VERSION(self):
-        # VERSION modifiee meme si dans allowed.
+        # Decision operateur 20/12 : VERSION est interdit par defaut si absent de allowed,
+        # mais autorise quand l'issue le declare explicitement.
         with tempfile.TemporaryDirectory() as dossier:
             base = self._init(dossier)
             self._ecrire(dossier, "VERSION", "1.0.0\n")
             self._git(dossier, "add", ".")
-            resultat = verifier_perimetre_diff(dossier, base, ["VERSION"])
-            self.assertFalse(resultat["ok"])
-            self.assertEqual(resultat["refuse"], "CHEMIN_INTERDIT")
+            resultat_ok = verifier_perimetre_diff(dossier, base, ["VERSION"])
+            self.assertTrue(resultat_ok["ok"])
+            resultat_refus = verifier_perimetre_diff(dossier, base, ["src/**"])
+            self.assertFalse(resultat_refus["ok"])
+            self.assertIn("version", resultat_refus["interdits"])
 
     def test_renommage_partiel_refuse(self):
         # git mv, ancien chemin hors allowed.

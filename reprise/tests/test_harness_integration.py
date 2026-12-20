@@ -430,10 +430,10 @@ class HarnessIntegrationTests(unittest.TestCase):
         env.pop('PYTHONDONTWRITEBYTECODE', None)
         result = subprocess.run([sys.executable, '-c', 'import harness_integration; harness_integration._yaml_module()'],
                                 cwd=helpers, env=env, capture_output=True, text=True)
-        self.assertNotEqual(result.returncode, 0)
+        # Decision operateur 20/12 : __pycache__ ne bloque pas et aucun .pyc forge n'est execute.
+        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn('FORGED_PYC_EXECUTED', result.stderr)
-        with self.assertRaisesRegex(ValueError, 'YAML'):
-            integration.bundle_info(self.root)
+        self.assertTrue(integration.bundle_info(self.root)[2])
 
     def install(self, **options):
         proposed = integration.plan(self.root, self.home, 'desktop', self.project, 'install', **options)
