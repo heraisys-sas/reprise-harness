@@ -327,7 +327,7 @@ class ServeurTest(unittest.TestCase):
         self.server.facts_mode = 'pcc'
         try:
             report = {'facts': [], 'dropped': 0, 'calls': 1, 'model': 'pcc',
-                      'status': 'failed', 'reason': 'relais injoignable (test)'}
+                      'status': 'failed', 'reason': 'fm serve injoignable (test)'}
             with mock.patch.object(cc.facts_module, 'extract', return_value=report):
                 content = self.content_of(ROUND1)
         finally:
@@ -335,8 +335,8 @@ class ServeurTest(unittest.TestCase):
         self.assertNotIn('[2] fait:', content)
         state = hc.parse(content)
         self.assertTrue(state['requester'])                      # compaction saine sans faits
-        self.assertIn('facts="faits indisponibles : relais injoignable (test)"', content)
-        self.assertEqual(state['facts_note'], 'faits indisponibles : relais injoignable (test)')
+        self.assertIn('facts="faits indisponibles : fm serve injoignable (test)"', content)
+        self.assertEqual(state['facts_note'], 'faits indisponibles : fm serve injoignable (test)')
 
     # -- blocs injectés par le harness (correctif #335) -----------------------
 
@@ -565,8 +565,8 @@ class InstantPrefilterAndRankerOptInTest(unittest.TestCase):
                 with mock.patch.object(cc.facts_module, 'extract', return_value=report):
                     cc.build_checkpoint(msgs, 81000, facts_mode=mdl, fact_ranker='density_quartiles')
             # facts_mode='auto' qui bascule sur 'pcc' via health() doit aussi forcer 'spread'.
-            with mock.patch.object(cc.facts_module.terminal_relay, 'health', return_value={'ok': True}), \
-                    mock.patch.object(cc.facts_module.terminal_relay, 'respond',
+            with mock.patch.object(cc.facts_module.fm_serve, 'health', return_value={'ok': True}), \
+                    mock.patch.object(cc.facts_module.fm_serve, 'respond',
                                       return_value=json.dumps({'facts': [{'kind': 'fait', 'statement': 'Un fait quelconque.', 'source': 'assistant'}]})):
                 with mock.patch.object(cc.facts_module, 'CACHE_DIR', None):
                     cc.build_checkpoint(msgs, 81000, facts_mode='auto', fact_ranker='density_quartiles')

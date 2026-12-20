@@ -1,10 +1,10 @@
 """Supervision des services locaux Reprise (#338) : santé par connect(), relance au tick.
 
 Deux services suivis : checkpoint-completions (TCP loopback 8778, pseudo-modèle #335) et
-terminal-relay (socket Unix #334). Depuis #564, checkpoint-completions est un processus
+fm-serve (socket Unix, PCC servi par une fenêtre Terminal.app, #600, ex-relais #334). Depuis #564, checkpoint-completions est un processus
 enfant de Reprise.app (décision opérateur 16/12) : ce module n'en donne que la santé, ses
-arguments et son jeton ; le tick ne le démarre plus. terminal-relay, hébergé par
-Terminal.app, garde son démarrage au tick. Le module ne tue jamais rien.
+arguments et son jeton ; le tick ne le démarre plus. fm-serve, hébergé par
+Terminal.app (fm n'accepte PCC que là), garde son démarrage au tick. Le module ne tue jamais rien.
 """
 import json
 import os
@@ -16,7 +16,7 @@ from pathlib import Path
 
 import desktop_mode
 import runtime_paths
-import terminal_relay
+import fm_serve
 
 PORT_CHECKPOINT = 8778
 HOST_CHECKPOINT = '127.0.0.1'
@@ -81,15 +81,18 @@ def checkpoint_start():
             'reason': 'checkpoint-completions est un processus enfant de Reprise.app (#564) ; ouvrez Reprise.'}
 
 
-def relay_health():
-    """Santé du relais Terminal : délègue au client terminal_relay (#334)."""
-    return terminal_relay.health()
+def fm_serve_health():
+    """Santé de fm serve : connect() puis /health (#600)."""
+    return fm_serve.health()
 
 
-def relay_start():
-    """Démarre le relais par le client terminal_relay (fichier .command, Terminal.app)."""
-    result = terminal_relay.start()
-    return {'ok': bool(result.get('started')) or bool(result.get('state') == 'running'),
+def fm_serve_start():
+    """Ouvre fm serve dans Terminal.app (fichier .command, en arrière-plan, fenêtre réduite).
+
+    Un serveur joignable sans PCC (lancé hors Terminal) n'est pas relancé : ce serait un doublon."""
+    result = fm_serve.start()
+    return {'ok': result.get('state') == 'running',
+            'reason': None if result.get('state') == 'running' else 'fm serve : %s' % result.get('state'),
             'detail': result}
 
 
@@ -101,9 +104,9 @@ SERVICES = (
                         'socket': f'{HOST_CHECKPOINT}:{PORT_CHECKPOINT}'},
      'start': None,
      'managed_by': 'reprise-app'},
-    {'name': 'terminal-relay',
-     'health': relay_health,
-     'start': relay_start},
+    {'name': 'fm-serve',
+     'health': fm_serve_health,
+     'start': fm_serve_start},
 )
 
 

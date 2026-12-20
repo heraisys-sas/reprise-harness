@@ -1,4 +1,4 @@
-"""Faits côté assistant (#335, lot 4) : extraction classée par AFM local, PCC en relais (#334).
+"""Faits côté assistant (#335, lot 4) : extraction classée par AFM local, PCC par fm serve (#600).
 
 Le bloc <assistant-facts> du checkpoint complète les tours opérateur verbatim et le
 registre : verdicts de tests, blocages et effets incertains énoncés par l'assistant
@@ -11,8 +11,8 @@ jamais stocké. Les secrets sont masqués (handoff_checkpoint.redact) avant tout
 la bibliothèque re-déduit (idempotent) à l'insertion.
 
 Préférence d'autonomie (#324) : modèle local `system` (fm respond, direct) par défaut ;
-PCC seulement si le relais Terminal (#334) répond — le relais vivant est le signal de
-consentement de l'opérateur, qui l'a lancé. 'auto' choisit ainsi. Un seul appel par
+PCC seulement si fm serve (#600, tenu par Terminal.app) répond avec PCC disponible — le
+serveur vivant est le signal de consentement de l'opérateur (PCC sans geste, décision 01/12, #324). 'auto' choisit ainsi. Un seul appel par
 morceau, en série ; pas de thread, pas de file. Avec PCC, les tours courts consécutifs
 sont regroupés dans des morceaux de MORCEAU_CHARS (24 000 car.), consigne et schéma propres
 (PCC_MAX_ITEMS faits, PCC_CALL_TIMEOUT_S) ; l'AFM local garde un appel par tour
@@ -36,7 +36,7 @@ import time
 
 import handoff_checkpoint as hc
 import handoff_prefilter as prefilter_mod
-import terminal_relay
+import fm_serve
 
 SCHEMA = str(Path(__file__).resolve().parent / 'assistant-facts.schema.json')          # AFM local : 12 faits
 LOCAL_NARROW_SCHEMA = str(Path(__file__).resolve().parent / 'assistant-facts-local-narrow.schema.json')  # AFM local étroit (#405)
@@ -46,7 +46,7 @@ MORCEAU_CHARS = 24000           # PCC : ~8 000 tokens par appel (fenêtre 32 768
                                 # gardée par défaut (décision opérateur 09/12, #335)
 PCC_MAX_ITEMS = 100             # PCC : plafond de garde seulement, le tri se fait dans select() ; 84 réponses
                                 # sur 103 touchaient l'ancien plafond de 12 (banc #352, 09/12)
-PCC_CALL_TIMEOUT_S = 240        # PCC : délai par appel, sous le plafond de 300 s du relais (CAPS)
+PCC_CALL_TIMEOUT_S = 240        # PCC : délai par appel, sous le plafond de 300 s de l'ancien relais (#334)
 LOCAL_MORCEAU_CHARS = 2000      # AFM local : morceaux courts coupés entre phrases (mesure du 08/12, #335)
 LOCAL_SHORT_MORCEAU_CHARS = 800 # AFM local étroit (#405) : segments plus courts contre les délais 180 s
 _PHRASE = re.compile(r'(?<=[.!?…])\s+|\n+')
@@ -110,19 +110,19 @@ def _sanitize_reason(reason):
 
 
 def _safe_relay_reason(exc):
-    """Cause normalisée sans exposer stderr ni reason brut du relais (#405, revue #410)."""
-    if isinstance(exc, terminal_relay.Timeout):
+    """Cause normalisée sans exposer stderr ni message brut de fm (#405, revue #410)."""
+    if isinstance(exc, fm_serve.Timeout):
         return 'délai dépassé'
-    if isinstance(exc, terminal_relay.Unavailable):
-        return 'relais injoignable'
-    if isinstance(exc, terminal_relay.Refused):
-        return 'refus du relais'
-    if isinstance(exc, terminal_relay.ActionFailed):
+    if isinstance(exc, fm_serve.Unavailable):
+        return 'fm serve injoignable'
+    if isinstance(exc, fm_serve.Refused):
+        return 'requête refusée'
+    if isinstance(exc, fm_serve.ActionFailed):
         code = (exc.response or {}).get('exit')
         if isinstance(code, int) and not isinstance(code, bool):
             return 'action échouée (code %d)' % code
         return 'action échouée'
-    return 'erreur relais'
+    return 'erreur fm'
 
 
 def morceaux(text, limit=MORCEAU_CHARS):
@@ -384,8 +384,8 @@ def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS
             parallel=None, local_narrow=False, prefilter='none'):
     """Extraction depuis les tours assistant des événements neutres du checkpoint.
 
-    model : 'system' (AFM local), 'pcc' (relais #334), 'auto' (pcc si le relais répond,
-    sinon system). respond : injection de test (même signature que terminal_relay.respond).
+    model : 'system' (AFM local), 'pcc' (fm serve #600), 'auto' (pcc si fm serve répond,
+    sinon system). respond : injection de test (même signature que fm_serve.respond).
     parallel : concurrence locale (défaut LOCAL_PARALLEL=2 pour 'system', forcé à 1 pour 'pcc').
     local_narrow : schéma étroit (fait|incertain, max 6) et morceaux courts (LOCAL_SHORT_MORCEAU_CHARS).
     prefilter : pré-filtre v2 opt-in sur AFM local ('none', 'hybrid', 'bm25_mmr').
@@ -411,7 +411,7 @@ def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS
                 'reason': 'aucun tour assistant' + (' valide (%d sans seq entier)' % malformed if malformed else '')}
     effective = model
     if model == 'auto':
-        effective = 'pcc' if terminal_relay.health()['ok'] else 'system'
+        effective = 'pcc' if fm_serve.health()['ok'] else 'system'
     pcc = effective == 'pcc'
     use_narrow = bool(local_narrow) and not pcc
     workers = 1 if pcc else (LOCAL_PARALLEL if parallel is None else min(parallel, LOCAL_PARALLEL))
@@ -430,9 +430,9 @@ def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS
         if respond is not None:
             return respond(instructions, text, schema_path=schema, model=effective)
         if pcc:
-            return terminal_relay.respond(instructions, text, schema_path=schema, model=effective,
+            return fm_serve.respond(instructions, text, schema_path=schema, model=effective,
                                           timeout=PCC_CALL_TIMEOUT_S)
-        return terminal_relay.respond(instructions, text, schema_path=schema, model=effective, timeout=timeout)
+        return fm_serve.respond(instructions, text, schema_path=schema, model=effective, timeout=timeout)
 
     # PCC : tours regroupés (quota ; 93 % de rappel au spike #328). AFM local : un appel par tour,
     # le regroupement y fait chuter les citations exactes (mesure du 08/12, #335).
@@ -483,10 +483,10 @@ def extract(events, *, model='system', respond=None, morceau_chars=MORCEAU_CHARS
             call_timeout = LOCAL_CALL_TIMEOUT_S if left is None else max(1.0, min(LOCAL_CALL_TIMEOUT_S, left))
             try:
                 raw = call_model(text, call_timeout)
-            except terminal_relay.RelayError as exc:
+            except fm_serve.FmError as exc:
                 # PCC : seul un refus de fm (garde-fous, code non nul) vaut une reprise en deux moitiés ;
-                # relais absent, délai ou refus du relais coûteraient deux appels de plus pour rien.
-                return None, 0, _safe_relay_reason(exc), isinstance(exc, terminal_relay.ActionFailed), False
+                # fm serve absent, délai ou requête refusée coûteraient deux appels de plus pour rien.
+                return None, 0, _safe_relay_reason(exc), isinstance(exc, fm_serve.ActionFailed), False
         finally:
             if acquired:
                 _LOCAL_SLOTS.release()

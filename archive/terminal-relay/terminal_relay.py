@@ -16,9 +16,13 @@ import subprocess
 import sys
 import time
 
-import runtime_paths
+try:
+    import runtime_paths
+except ImportError:  # archivé (#600) : runtime_paths reste dans reprise/
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'reprise'))
+    import runtime_paths
 
-SOCKET = runtime_paths.TERMINAL_RELAY_SOCKET
+SOCKET = runtime_paths.RUN_DIR / 'terminal-relay.sock'  # constante retirée de runtime_paths (#600)
 COMMAND = Path.home() / 'Library/Application Support/Reprise/terminal-relay.command'
 CAPS = {'pcc.respond': 300, 'fm.quota': 30, 'script.run': 120}  # miroir des délais maximaux du relais
 FM = '/usr/bin/fm'

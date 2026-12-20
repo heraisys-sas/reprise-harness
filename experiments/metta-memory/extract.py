@@ -23,7 +23,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', '..', 'reprise'))
-import terminal_relay  # noqa: E402  #334 : seule voie PCC (relais Terminal si vivant, sinon fm direct)
+import fm_serve  # noqa: E402  #600 : seule voie PCC (fm serve si vivant, sinon fm direct)
 FM = '/usr/bin/fm'
 SCHEMA = os.path.join(HERE, 'facts.schema.json')
 INSTRUCTIONS = (
@@ -91,8 +91,8 @@ def call(backend, text, args):
     if backend == 'pcc':
         t0 = time.monotonic()
         try:
-            out = terminal_relay.respond(INSTRUCTIONS, text, schema_path=SCHEMA, model='pcc', timeout=300)
-        except terminal_relay.RelayError as e:  # ne jamais renvoyer le morceau (fm peut l'écho)
+            out = fm_serve.respond(INSTRUCTIONS, text, schema_path=SCHEMA, model='pcc', timeout=300)
+        except fm_serve.FmError as e:  # ne jamais renvoyer le morceau (fm peut l'écho)
             return None, time.monotonic() - t0, '%s (%s)' % (type(e).__name__, str(e).replace(text, '<morceau>')[:200])
         try:
             return json.loads(out)['facts'], time.monotonic() - t0, None
