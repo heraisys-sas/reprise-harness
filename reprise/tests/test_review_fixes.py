@@ -1,5 +1,6 @@
 import ast
 import errno
+import os
 from pathlib import Path
 import re
 import sys
@@ -58,15 +59,38 @@ class AuthenticatedStopTests(unittest.TestCase):
 
 class ContextBudgetTests(unittest.TestCase):
     def read_context(self, chunks, paths, budget):
-        handle = Mock()
-        handle.read.side_effect = chunks
-        with patch.object(Path, 'resolve', return_value=Path('/project/file')), \
-                patch.object(Path, 'is_file', return_value=True), patch.object(Path, 'open') as opened:
-            opened.return_value.__enter__.return_value = handle
-            try:
-                return claude_desktop.context_files(Path('/project'), paths, max_bytes=budget)
-            finally:
-                self.reads = handle.read.call_args_list
+        self.reads = []
+        reads = self.reads
+        real_fdopen = os.fdopen
+
+        class RecordingFile:
+            def __init__(self, wrapped):
+                self._wrapped = wrapped
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return self._wrapped.__exit__(*exc)
+
+            def fileno(self):
+                return self._wrapped.fileno()
+
+            def read(self, n=-1):
+                reads.append(call(n))
+                return self._wrapped.read(n)
+
+        def recording_fdopen(fd, *args, **kwargs):
+            return RecordingFile(real_fdopen(fd, *args, **kwargs))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            for index, raw_path in enumerate(paths):
+                target = root / raw_path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(chunks[index] if index < len(chunks) else b'unused')
+            with patch.object(claude_desktop.os, 'fdopen', side_effect=recording_fdopen):
+                return claude_desktop.context_files(root, paths, max_bytes=budget)
 
     def test_first_file_over_budget_is_rejected_with_bounded_read(self):
         with self.assertRaisesRegex(ValueError, 'budget'):
@@ -85,8 +109,16 @@ class ContextBudgetTests(unittest.TestCase):
             self.read_context([b'\xff'], ['file'], 1)
 
     def test_missing_or_excess_context_is_explicitly_refused(self):
-        with patch.object(Path, 'is_file', return_value=False), self.assertRaises(ValueError):
-            claude_desktop.context_files(ROOT, ['missing'])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            with self.assertRaises(ValueError):
+                claude_desktop.context_files(root, ['missing'])
+            target = root / 'real.txt'
+            target.write_text('secret', encoding='utf-8')
+            link = root / 'link.txt'
+            link.symlink_to(target)
+            with self.assertRaises(ValueError):
+                claude_desktop.context_files(root, ['link.txt'])
         with self.assertRaises(ValueError):
             claude_desktop.context_files(ROOT, ['x', 'y'], max_files=1)
 
