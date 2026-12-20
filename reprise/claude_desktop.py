@@ -153,7 +153,11 @@ def status(db, state):
     for path, label in paths:
         try:
             engines.socket_path({'socket': path}, service='claude-desktopd')
-            if probe_dispatch_socket(path):
+            try:
+                probed = probe_dispatch_socket(path)
+            except (OSError, TimeoutError):
+                probed = False
+            if probed:
                 detected, reason = True, 'Socket détecté · greeting du daemon vérifié'
             else:
                 detected, reason = True, 'Socket détecté · connexion non établie'
@@ -187,7 +191,11 @@ def _native_patch_route(db):
     except engines.Unavailable as error:
         return {'enabled': True, 'state': 'indisponible', 'connection': 'absent',
                 'reason': error.reason}
-    if not probe_dispatch_socket(path):
+    try:
+        probed = probe_dispatch_socket(path)
+    except (OSError, TimeoutError):
+        probed = False
+    if not probed:
         return {'enabled': True, 'state': 'détectée', 'connection': 'failed',
                 'reason': 'Socket détecté · connexion non établie ; démarrez claude-desktopd puis actualisez.'}
     return {'enabled': True, 'state': 'prête', 'connection': 'ok',

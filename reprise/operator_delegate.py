@@ -305,7 +305,19 @@ def main(argv):
                     raise Refused('profil_requis', 'Profil Harness requis (--profile) : plusieurs ou aucun profil trouvé.')
             manifest = load_manifest(args.home, profile)
             grant = grants(manifest)
-            root = Path(args.project_root or manifest.get('project') or os.getcwd()).expanduser()
+            if args.project_root:
+                root = Path(args.project_root).expanduser()
+            elif manifest.get('project') is not None:
+                project_val = manifest.get('project')
+                if not isinstance(project_val, str) or not Path(project_val).is_absolute():
+                    raise Refused('projet_invalide', 'Chemin project du manifeste invalide (chaîne absolue attendue).')
+                root = Path(project_val)
+            else:
+                from expert_mcp import safe_default_project_root
+                try:
+                    root = Path(safe_default_project_root())
+                except (SystemExit, ValueError) as error:
+                    raise Refused('projet_interdit', str(error))
             if not root.is_dir():
                 raise Refused('projet_absent', f'Dossier projet introuvable : {root}')
             if args.command in ('delegate', 'delegate-followup'):

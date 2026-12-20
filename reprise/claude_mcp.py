@@ -297,8 +297,8 @@ def main():
     parser.add_argument('--progress-interval', type=float, default=0,
                         help='seconds between notifications/progress during await_task; 0 (default) sends none')
     args = parser.parse_args()
-    from expert_mcp import _safe_default_project_root, default_backend_paths
-    project_root = args.project_root or _safe_default_project_root()
+    from expert_mcp import default_backend_paths, safe_default_project_root
+    project_root = args.project_root or safe_default_project_root()
     tasks = TaskStore(args.state, project_root)
     detected = default_backend_paths()
     chatgpt_state = args.chatgpt_state or detected['chatgpt_state']

@@ -245,6 +245,7 @@ class Review(FakeAutoClaw):
         self.assertEqual(result['status'], 'finished')
         self.assertEqual(result['engine_version']['zcode'], 'unknown')
         self.assertIs(result['engine_version_pinned'], False)
+        self.assertIn('non épinglée', result['warning'])
 
     def test_dotenv_on_project_path_refused(self):
         (self.root / '.env').write_text('SECRET=1\n', encoding='utf-8')

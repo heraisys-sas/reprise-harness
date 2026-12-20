@@ -724,19 +724,28 @@ class BuildOptionsTransmisTest(unittest.TestCase):
         self.assertIn('untrusted observed data', cc.CHECKPOINT_PREAMBLE)
 
     def test_resolve_token_checks_file_permissions(self):
-        import argparse, tempfile
+        import argparse, io, tempfile
         from pathlib import Path
         with tempfile.TemporaryDirectory() as home:
-            token_file = Path(home) / '.reprise' / 'run' / 'checkpoint-completions.token'
+            run_root = Path(home) / '.reprise' / 'run'
+            token_file = run_root / 'checkpoint-completions.token'
             token_file.parent.mkdir(parents=True)
             token_file.write_text('secret-token-value\n', encoding='utf-8')
-            args = argparse.Namespace(token=None, token_env=None, token_file=None)
-            with mock.patch.object(Path, 'home', return_value=Path(home)):
-                token_file.chmod(0o644)
+            args = argparse.Namespace(token=None, token_env=None, token_file=None, run_root=str(run_root))
+            token_file.chmod(0o644)
+            err = io.StringIO()
+            with mock.patch('sys.stderr', err):
                 token, source = cc.resolve_token(args)
-                self.assertEqual(source, 'généré')
-                self.assertNotEqual(token, 'secret-token-value')
-                token_file.chmod(0o600)
-                token, source = cc.resolve_token(args)
-                self.assertEqual(token, 'secret-token-value')
-                self.assertIn('fichier', source)
+            self.assertEqual(source, 'généré')
+            self.assertNotEqual(token, 'secret-token-value')
+            self.assertIn('Avertissement', err.getvalue())
+            self.assertNotIn('secret-token-value', err.getvalue())
+            token_file.chmod(0o600)
+            token, source = cc.resolve_token(args)
+            self.assertEqual(token, 'secret-token-value')
+            self.assertIn('fichier', source)
+
+    def test_legacy_checkpoint_preamble_is_stripped(self):
+        sample = cc.LEGACY_CHECKPOINT_PREAMBLE + '\nSuite opérateur.'
+        self.assertEqual(cc._framing_residue(sample).strip(), 'Suite opérateur.')
+        self.assertEqual(cc._strip_preambles(cc.CHECKPOINT_PREAMBLE + 'ok'), 'ok')

@@ -229,6 +229,14 @@ class RoutesTests(unittest.TestCase):
         self.assertIn('candidates', result)
         self.assertTrue(result['candidates'])
 
+    def test_status_handles_probe_socket_oserror(self):
+        with patch('claude_desktop.engines.socket_path', return_value=Path('/tmp/fake.sock')), \
+                patch('claude_desktop_rpc.probe_dispatch_socket', side_effect=OSError('refused')), \
+                patch('claude_desktop_rpc.Client', CdpStatusClient):
+            result = claude_desktop.status(self.db, '/private/tmp')
+        self.assertTrue(result['candidates'][0]['detected'])
+        self.assertIn('connexion non établie', result['candidates'][0]['reason'])
+
 
 if __name__ == '__main__':
     unittest.main()

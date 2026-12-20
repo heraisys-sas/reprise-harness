@@ -31,7 +31,7 @@ Un seul fichier, avec le JSON dans un bloc délimité.
 | D07 | Mémoire partagée inter-harness à réactiver via la base alimentée par le compactage (révise 30/11) | « oui réacctiver » | 20/12/2026 | [#324](https://github.com/heraisys-sas/reprise-harness/issues/324#issuecomment-7888781506) |
 | D08 | Pilote Apple masqué derrière « Expérimental » | citation à confirmer | 01/12/2026 | [#336](https://github.com/heraisys-sas/reprise-harness/issues/336#issuecomment-7324461317) |
 | D09 | Sidecar MeTTa avec le Python système | citation à confirmer | 30/11/2026 | [#328](https://github.com/heraisys-sas/reprise-harness/issues/328#issuecomment-7290144876) |
-| D10 | Pas de MR vers main sans le go de l’opérateur | citation à confirmer | — | AGENTS.md:22 |
+| D10 | Pas de MR vers main sans le go de l’opérateur | citation à confirmer | — | AGENTS.md:23 |
 | D11 | Mémoire : propositions expirées à 14 jours ; résumé AFM ≤ 2000 tokens | citation à confirmer | 30/11/2026 | [#324](https://github.com/heraisys-sas/reprise-harness/issues/324#issuecomment-7283799207) |
 | D12 | Trois seuls garde-fous non négociables (G1 coût payant implicite, G2 fuite de secret, G3 action irréversible silencieuse) ; défauts opérationnels partout | citation à confirmer | 20/12/2026 | AGENTS.md:11 |
 
@@ -434,7 +434,7 @@ Un candidat est une question posée à l'opérateur, jamais une correction autom
    "date": null,
    "issue": null,
    "url": null,
-   "source": "AGENTS.md:22",
+   "source": "AGENTS.md:23",
    "keywords": [
     "MR",
     "PR",

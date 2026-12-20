@@ -319,7 +319,9 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
         for service in services {
             queue.async(group: group) { service.stop() }
         }
-        group.wait()
+        if group.wait(timeout: .now() + 10) == .timedOut {
+            fputs("Reprise: timeout 10s à l'arrêt des services enfants\n", stderr)
+        }
         // #564 lot 2 : ReClaude (relais Quick Apply, ouverte par LaunchServices, père launchd)
         // est fermée avec Reprise : demande de fermeture normale, jamais forcée (décision opérateur 16/12, #564).
         for copy in NSRunningApplication.runningApplications(withBundleIdentifier: "com.anthropic.claudefordesktop.reprise") { copy.terminate() }

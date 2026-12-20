@@ -250,6 +250,18 @@ class FollowupTests(unittest.TestCase):
         self.assertEqual(json.loads(out.getvalue())['status'], 'admitted')
         self.assertEqual(call.call_args.args[2], self.request)
 
+    def test_cli_refuses_root_and_home_as_implicit_cwd(self):
+        manifest_no_project = {k: v for k, v in MANIFEST.items() if k != 'project'}
+        manifest_no_project['state'] = self.tmp.name
+        for unsafe_dir in (Path('/'), Path.home().resolve()):
+            with self.subTest(cwd=str(unsafe_dir)), \
+                    mock.patch.object(od, 'load_manifest', return_value=manifest_no_project), \
+                    mock.patch('os.getcwd', return_value=str(unsafe_dir)), \
+                    mock.patch('sys.stdout', new=io.StringIO()) as out:
+                code = od.main(['delegate-backends', '--profile', 'desktop'])
+            self.assertEqual(code, 2)
+            self.assertEqual(json.loads(out.getvalue())['code'], 'projet_interdit')
+
     def test_cli_dispatcher_routes_followup(self):
         script = (Path(__file__).resolve().parents[1] / 'reprise').read_text(encoding='utf-8')
         self.assertIn("'delegate-followup'", script)

@@ -13,8 +13,8 @@ import stat
 import subprocess
 import unicodedata
 GARDE = 'PERIMETRE_DIFF'
-INTERDITS_IMPLICITES = ['.git/**']
-INTERDITS_PAR_DEFAUT = ['VERSION', 'CHANGELOG*', '.github/**', '.gitlab-ci.yml', 'ci_test.py']
+INTERDITS_IMPLICITES = ['.git/**', '.github/workflows/**', '.gitlab-ci.yml']
+INTERDITS_PAR_DEFAUT = ['VERSION', 'CHANGELOG*', 'ci_test.py']
 def normaliser_chemin(chemin):
     # Normalise un chemin relatif, leve ValueError si invalide.
     if not isinstance(chemin, str):
@@ -263,13 +263,13 @@ def verifier_perimetre_diff(repo, base_sha, allowed_paths, prohibited=None, fich
                 refuse = "HORS_PERIMETRE"
             continue
         # Regle 1 : dans allowed_paths.
-        explicitement_autorise = _apparie(chemin_norm, allowed_paths)
-        if not explicitement_autorise:
+        dans_perimetre = _apparie(chemin_norm, allowed_paths)
+        if not dans_perimetre:
             hors_perimetre.append(chemin_norm)
             if refuse is None:
                 refuse = "HORS_PERIMETRE"
-        # Regle 2 : .git/** reste toujours interdit ; les autres interdits par defaut
-        # cedent uniquement si l'issue nomme explicitement le fichier (decision operateur 20/12).
+        # Regle 2 : .git/**, .github/workflows/** et .gitlab-ci.yml restent toujours interdits ;
+        # les autres interdits par defaut cedent uniquement si l'issue nomme explicitement le fichier.
         if (_apparie_interdit(chemin_norm, INTERDITS_IMPLICITES)
                 or _apparie_interdit(chemin_norm, prohibited)
                 or (not _apparie_explicite(chemin_norm, allowed_paths)

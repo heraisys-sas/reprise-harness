@@ -686,11 +686,14 @@ def project_file_paths(root, names):
     return resolved
 
 
-def _safe_default_project_root():
+def safe_default_project_root():
     cwd = Path(os.getcwd()).resolve()
     if cwd == Path('/') or cwd == Path.home().resolve():
         raise SystemExit('--project-root requis quand le répertoire courant est / ou $HOME (garde G2).')
     return str(cwd)
+
+
+_safe_default_project_root = safe_default_project_root
 
 
 def default_backend_paths(home=None):
@@ -704,11 +707,15 @@ def default_backend_paths(home=None):
     agy_which = shutil.which('agy')
     agy_candidates = [home / '.local/bin/agy'] + ([Path(agy_which)] if agy_which else [])
     agy = next((str(p.resolve()) for p in agy_candidates if p.is_file() and os.access(p, os.X_OK)), None)
+    try:
+        desktop_sock = str(claude_desktop.DEFAULT_SOCKET) if claude_desktop.DEFAULT_SOCKET.is_socket() else None
+    except OSError:
+        desktop_sock = None
     return {
         'claude_program': claude,
         'dsh_program': dsh,
         'autoclaw_program': autoclaw,
-        'desktop_socket': str(claude_desktop.DEFAULT_SOCKET),
+        'desktop_socket': desktop_sock,
         'chatgpt_state': str(state_location(Path(__file__).parent, 'chatgpt-state').absolute()),
         'antigravity_app': antigravity_app,
         'antigravity_cli_program': agy,
@@ -1359,16 +1366,18 @@ class Bridge:
             if budget not in admitted:
                 dispatch_args.pop(budget, None)
         slot_args = dict(dispatch_args, request_key=key or args.get('request_key'))
-        served_slot = self._acquire_slot(name, slot_args)
-        if served_slot is None:
-            return result
+        served_slot = None
         try:
+            served_slot = self._acquire_slot(name, slot_args)
+            if served_slot is None:
+                return result
             served_result = self._call(name, dispatch_args, on_turn=attach)
         except Exception:
             # L'appelant finit la requête avec le refus d'origine inchangé.
             return result
         finally:
-            self._release_slot(served_slot)
+            if served_slot is not None:
+                self._release_slot(served_slot)
         if isinstance(served_result, dict) and served_result.get('status') == 'busy':
             return result
         # Lot 3 #258 : le refus du backend servi est observé lui aussi (attribué
@@ -2650,9 +2659,14 @@ class Bridge:
             return False
         now = time.monotonic()
         cache = getattr(self, '_claude_auth_cache', None)
-        if cache and cache[0] == self.claude_program and now - cache[1] < 60.0:
-            return cache[2]
-        ok = bool(claude_expert.auth_status(self.claude_program, self.root, timeout=5).get('logged_in'))
+        if cache and cache[0] == self.claude_program:
+            ttl = 60.0 if cache[2] else 5.0
+            if now - cache[1] < ttl:
+                return cache[2]
+        try:
+            ok = bool(claude_expert.auth_status(self.claude_program, self.root, timeout=5).get('logged_in'))
+        except Exception:
+            ok = False
         self._claude_auth_cache = (self.claude_program, now, ok)
         return ok
 

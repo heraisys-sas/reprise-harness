@@ -497,6 +497,11 @@ def review(program, root, question, *, route, home, state, thread_id=None, paths
     if version:
         result['engine_version'] = version
         result['engine_version_pinned'] = bool(version.get('pinned'))
+        if not version.get('pinned'):
+            result['warning'] = (
+                f"Version AutoClaw2 non épinglée (app={version.get('app')}, "
+                f"zcode={version.get('zcode')}) ; exécution autorisée."
+            )
     if refused:
         return result | refused
     try:

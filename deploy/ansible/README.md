@@ -76,7 +76,7 @@ ansible-playbook deploy.yml                             # tout (build + update i
 
 - `reprise_release_sha` vide → dernier build (pas de pilotage par SHA).
 - Le rôle `services` relance Reprise, donc aussi `codexd`, son enfant (#545) : les tours Codex en cours sont interrompus. Mettre `reprise_restart_app_services=false` pour seulement ouvrir Reprise si elle est fermée.
-- Le pont Meta AI (`metaaid`) reste un LaunchAgent jusqu'au lot 3 de #564 ; le scheduler qui reste volontairement un LaunchAgent hors de Reprise.app pour pouvoir la réveiller (décision opérateur 20/12, #604).
+- Le pont Meta AI (`metaaid`) reste un LaunchAgent jusqu'au lot 3 de #564 ; le scheduler reste volontairement un LaunchAgent hors de Reprise.app, afin de pouvoir la réveiller (décision opérateur 20/12, #604).
 - Pas encore de `check_mode` fin (`--check` partiellement supporté ; `diag` l'est).
 - Le redéploiement de la copie Meta AI patchée exige Meta AI (originale) fermée et
   les outils de build présents ; le plan refuse sinon.

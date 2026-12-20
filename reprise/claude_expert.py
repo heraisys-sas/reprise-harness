@@ -82,7 +82,7 @@ def run(command, root, env, prompt='', timeout=20):
                 process.wait()
 
 
-def context(root, paths, max_bytes=200000):
+def context(root, paths, max_bytes=96000):
     """Read explicit UTF-8 project files through no-follow directory descriptors."""
     if paths is None:
         return ''
@@ -140,9 +140,11 @@ def auth_status(program, root=None, env=None, timeout=15):
     try:
         code, output, _ = run([program, *SAFE, 'auth', 'status', '--json'], run_root, run_env, timeout=timeout)
         auth = json.loads(output) if output else {}
-    except (OSError, ValueError, TimeoutError):
+    except (OSError, ValueError, TimeoutError, TypeError):
         return {'logged_in': False, 'auth_method': None, 'api_provider': None, 'reason': 'probe_failed'}
-    ok = (not code and isinstance(auth, dict)
+    if not isinstance(auth, dict):
+        auth = {}
+    ok = (not code
           and auth.get('loggedIn') is True
           and auth.get('authMethod') == 'claude.ai'
           and auth.get('apiProvider') == 'firstParty')
@@ -171,10 +173,12 @@ def review(program, root, question, *, model, effort='medium', paths=None,
     if not isinstance(model, str) or not model or model.startswith('-') or len(model) > 160 or effort not in ('medium', 'high'):
         raise ValueError('Explicit model and supported effort required')
     ident = str(uuid.UUID(thread_id)) if thread_id else str(uuid.uuid4())
-    prompt = question + context(root, paths)
     result = {'status': 'needs_review', 'resumable': False, 'project_root': str(root),
               'requested_model': model, 'effort': effort, 'quota_remaining': None,
               'automatic_fallback': False}
+    if not program:
+        return result | {'status': 'engine_unavailable', 'reason': 'Claude CLI introuvable.'}
+    prompt = question + context(root, paths, max_bytes=200000)
     if not subscription_only:
         return result | {'status': 'billing_unverified', 'backend': 'claude-code', 'reason':
                          'Confirm subscription access and disable paid extra usage before enabling Claude.'}
