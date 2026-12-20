@@ -53,7 +53,9 @@ def main():
     except Exception as error:
         out["antigravity"] = "error: %s" % error
 
-    bad = [k for k, v in out.items() if v not in ("verified", "absent")]
+    required = ("claude", "harness")
+    bad = [k for k, v in out.items()
+           if (v != "verified" if k in required else v not in ("verified", "absent"))]
     module.exit_json(
         changed=False,
         statuses=out,

@@ -1073,8 +1073,14 @@ def main(root, argv=None):
         if args.command.endswith('-inspect'):
             result = inspect(root, args.home, args.scope, args.workspace)
         elif args.command.endswith('-plan'):
+            default_root = args.project_root or args.workspace
+            if not default_root:
+                cwd = Path(os.getcwd()).resolve()
+                if cwd == Path('/') or cwd == Path.home().resolve():
+                    raise ValueError('--project-root requis quand le répertoire courant est / ou $HOME (garde G2).')
+                default_root = str(cwd)
             result = {'status': 'planned', 'plan': plan(
-                root, args.home, args.project_root or args.workspace or os.getcwd(), args.scope, args.workspace,
+                root, args.home, default_root, args.scope, args.workspace,
                 args.action, args.adopt_existing, args.gh_access,
                 dsh_program=args.dsh_program, autoclaw_program=args.autoclaw_program)}
         elif args.command.endswith('-apply'):

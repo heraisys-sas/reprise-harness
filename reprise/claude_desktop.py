@@ -462,16 +462,28 @@ def context_files(root, paths, max_files=30, max_bytes=200000):
         raise ValueError('Too many explicit context files')
     parts, total = [], 0
     for raw in paths:
-        path = Path(root) / raw
+        if not isinstance(raw, str) or not raw or '\\' in raw or '\x00' in raw:
+            raise ValueError('Explicit context file unavailable or outside project')
+        path = Path(raw)
+        if path.is_absolute() or any(p in ('', '.', '..') for p in raw.split('/')):
+            raise ValueError('Explicit context file unavailable or outside project')
+        directory = None
         try:
-            resolved = path.resolve()
-            resolved.relative_to(root)  # no traversal
-            if not resolved.is_file():
-                raise ValueError('Regular context file required')
-            with resolved.open('rb') as source:
+            directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            for component in path.parts[:-1]:
+                child = os.open(component, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+                os.close(directory)
+                directory = child
+            descriptor = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+            with os.fdopen(descriptor, 'rb') as source:
+                if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                    raise ValueError('Regular context file required')
                 data = source.read(max_bytes - total + 1)
         except (OSError, ValueError) as error:
             raise ValueError('Explicit context file unavailable or outside project') from error
+        finally:
+            if directory is not None:
+                os.close(directory)
         if total + len(data) > max_bytes:
             raise ValueError('Explicit context exceeds byte budget')
         total += len(data)

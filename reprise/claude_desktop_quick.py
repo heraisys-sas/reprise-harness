@@ -189,12 +189,27 @@ class Endpoint:
             if payload['filePaths']:
                 # Décision opérateur 20/12 : convertir les fichiers texte UTF-8 du projet en instantanés.
                 from claude_desktop import context_files
-                root_dir = getattr(self.tasks, 'root', None)
+                root_dir = getattr(self.tasks, 'scope', None)
                 if root_dir is None:
                     raise ValueError('Scoped Desktop inbox supports text snapshots only; attachments require an explicit adapter')
-                file_snapshots = context_files(root_dir, payload['filePaths'])
-            from desktop_task_store import bounded
+                root_path = Path(root_dir).resolve(strict=True)
+                rel_paths = []
+                for raw_fp in payload['filePaths']:
+                    try:
+                        rel = Path(raw_fp).relative_to(root_path)
+                    except ValueError as error:
+                        raise ValueError('Explicit context file unavailable or outside project') from error
+                    rel_paths.append(rel.as_posix())
+                file_snapshots = context_files(root_path, rel_paths)
+            from desktop_task_store import MAX_ADMISSION_PROMPT_CHARS, bounded
             bounded(payload['text'], 'prompt', QUESTION_MAX_CHARS)
+            if purpose == 'delegation':
+                admitted_preview = payload['text']
+                if orchestrated and isinstance(args.get('taskPrompt'), str) and args['taskPrompt'].strip():
+                    admitted_preview = args['taskPrompt']
+                if file_snapshots:
+                    admitted_preview = admitted_preview + file_snapshots
+                bounded(admitted_preview, 'prompt', MAX_ADMISSION_PROMPT_CHARS)
         identity = dict(payload, file_evidence=file_evidence(self.state, file_paths=payload['filePaths']))
         if purpose == 'continuation':
             identity['purpose'] = purpose
@@ -254,6 +269,7 @@ class Endpoint:
         if not row:
             raise ValueError('Unknown request_key; no dispatch')
         chat_id = row[1]
+        chat_id_resolved = False
         if not chat_id and self.tasks:
             # Résoudre la dernière session enregistrée du projet si chatId est omis (décision opérateur 20/12).
             latest = self.tasks.db.execute(
@@ -263,11 +279,15 @@ class Endpoint:
             ).fetchone()
             if latest:
                 chat_id = latest[0]
+                chat_id_resolved = True
         if not chat_id and self.relay.connected():
-            return {'request_key': request_key, 'dispatch_attempted': False, 'dispatch_ok': True,
-                    'dispatch_channel': 'relay', 'admission_only': True, 'stage': 'relay'}
+            return {'request_key': request_key, 'dispatch_attempted': False, 'dispatch_ok': False,
+                    'dispatch_channel': 'relay', 'admission_only': True, 'stage': 'relay',
+                    'dispatch_error': 'chat_id absent ; transmis via admission/relais uniquement.'}
         result = {'request_key': request_key, 'dispatch_attempted': True,
                   'dispatch_channel': 'cdp-pipe', 'admission_only': True}
+        if chat_id_resolved:
+            result.update({'chat_id_resolved': True, 'chatId': chat_id})
         reservation = self.tasks.reserve_socket_dispatch(request_key)
         if reservation['state'] == 'recorded':
             return reservation['receipt']

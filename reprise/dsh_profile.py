@@ -274,7 +274,8 @@ def expected_block(desktop_text):
             _, first, end = providers[name]
             drop.update(range(first, end))
             excluded.append(name)
-    kept = [line for index, line in enumerate(block) if index not in drop]
+    kept = [line for index, line in enumerate(block)
+            if index not in drop and not line.lstrip().startswith('#')]
     text = _normalize(kept)
     filtered = _parse_block(text.splitlines(keepends=True))  # Défense : la sortie repasse le filtre strict.
     remaining = filtered['config'][0]['providers'][0]

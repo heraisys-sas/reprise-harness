@@ -686,6 +686,13 @@ def project_file_paths(root, names):
     return resolved
 
 
+def _safe_default_project_root():
+    cwd = Path(os.getcwd()).resolve()
+    if cwd == Path('/') or cwd == Path.home().resolve():
+        raise SystemExit('--project-root requis quand le répertoire courant est / ou $HOME (garde G2).')
+    return str(cwd)
+
+
 def default_backend_paths(home=None):
     """Emplacements standards auto-détectés (décision opérateur 20/12) ; les flags surchargent."""
     import shutil
@@ -2994,7 +3001,7 @@ def main():
     autoclaw_program = args.autoclaw_program if args.autoclaw_program is not None else detected['autoclaw_program']
     antigravity_app = args.antigravity_app if args.antigravity_app is not None else detected['antigravity_app']
     agy_program = args.agy_program if args.agy_program is not None else detected['antigravity_cli_program']
-    bridge = Bridge(args.project_root or os.getcwd(), {'socket': args.socket} if args.socket else {}, args.state or str(state_directory(Path(__file__).parent)),
+    bridge = Bridge(args.project_root or _safe_default_project_root(), {'socket': args.socket} if args.socket else {}, args.state or str(state_directory(Path(__file__).parent)),
                     claude_program=claude_program, claude_subscription_only=True,
                     claude_workspace_write=args.claude_code_workspace_write, claude_worker_token_file=args.claude_worker_token_file,
                     desktop_socket=desktop_socket or None, allowed_tools=args.tools.split(',') if args.tools is not None else None,

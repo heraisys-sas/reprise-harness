@@ -427,13 +427,16 @@ class ExpertRouterTests(unittest.TestCase):
     def test_substitution_drops_foreign_model_instead_of_catalog_error(self):
         bridge = self.bridge(FULL_MANIFEST)
         bridge.claude_program = 'claude'
-        # Porte de facturation (subscription_only False) : refus
-        # billing_unverified sur la cible explicite claude-code ; codex
-        # admissible et seul mesurable doit être servi.
+        # Refus billing_unverified simulé sur la cible explicite claude-code
+        # (sans invoquer le binaire claude réel) ; codex admissible et seul
+        # mesurable doit être servi.
         self.codex_admissible(bridge)
         seed_ranking(bridge.db, 'codex', 'openai_gpt-6.1-sol-pro', 2.0)
         external_rankings.populate_model_map(bridge.db)
-        with patch.object(expert_mcp, 'review',
+        with patch.object(expert_mcp, 'claude_review',
+                          return_value={'status': 'billing_unverified',
+                                        'reason': 'billing_unverified for test'}), \
+             patch.object(expert_mcp, 'review',
                           return_value={'status': 'finished', 'response': 'ok',
                                         'thread_id': 't1', 'resumable': True}):
             result = self.delegate(bridge, backend='claude-code', model='opus')

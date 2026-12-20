@@ -398,6 +398,53 @@ class EndpointTests(unittest.TestCase):
                 transport.close.assert_called_once()
                 inst.terminate_chrome.assert_called_once_with(proc)
 
+    def test_submit_converts_project_file_paths_via_task_scope(self):
+        with tempfile.TemporaryDirectory() as directory:
+            note = Path(directory) / 'note.txt'
+            note.write_text('bonjour snapshot', encoding='utf-8')
+            endpoint = Endpoint(directory, project_root=directory)
+            self.addCleanup(endpoint.close)
+            key = 'file-snap-job'
+            receipt = endpoint.submit({
+                'request_key': key,
+                'prompt': 'Analyse le fichier joint',
+                'filePaths': [str(note)],
+            })
+            self.assertEqual(receipt['status'], 'finished')
+            claimed = endpoint.tasks.claim(key, 'claim-1')
+            self.assertIn('bonjour snapshot', claimed['prompt'])
+            self.assertIn('note.txt', claimed['prompt'])
+
+    def test_submit_rejects_oversized_file_snapshot_before_recording(self):
+        from desktop_task_store import MAX_ADMISSION_PROMPT_CHARS
+        with tempfile.TemporaryDirectory() as directory:
+            big = Path(directory) / 'big.txt'
+            big.write_text('x' * 200000, encoding='utf-8')
+            endpoint = Endpoint(directory, project_root=directory)
+            self.addCleanup(endpoint.close)
+            with self.assertRaises(ValueError):
+                endpoint.submit({
+                    'request_key': 'big-job',
+                    'prompt': 'Analyse le fichier joint',
+                    'orchestrated': True,
+                    'taskPrompt': 'y' * (MAX_ADMISSION_PROMPT_CHARS - 199000),
+                    'filePaths': [str(big)],
+                })
+            row = endpoint.db.execute('SELECT COUNT(*) FROM quick_submissions').fetchone()
+            self.assertEqual(row[0], 0)
+
+    def test_dispatch_relay_only_without_chat_id_is_not_dispatch_ok(self):
+        with tempfile.TemporaryDirectory() as directory:
+            endpoint = Endpoint(directory, project_root=directory)
+            self.addCleanup(endpoint.close)
+            endpoint.tasks.admit('relay-key', 'prompt sans chat_id')
+            with mock.patch.object(endpoint.relay, 'connected', return_value=True):
+                result = endpoint._dispatch('relay-key')
+            self.assertFalse(result['dispatch_attempted'])
+            self.assertFalse(result['dispatch_ok'])
+            self.assertEqual(result['stage'], 'relay')
+            self.assertEqual(result['dispatch_channel'], 'relay')
+
 
 class _FakeStream:
     """Double de makefile('rwb') : lit les lignes fournies, capture les écritures à part."""

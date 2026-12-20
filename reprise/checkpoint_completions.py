@@ -700,9 +700,11 @@ def resolve_token(args):
     default_file = Path.home() / '.reprise/run/checkpoint-completions.token'
     try:
         if default_file.is_file() and not default_file.is_symlink():
-            token = default_file.read_text(encoding='utf-8').strip()
-            if token:
-                return token, 'fichier %s' % default_file
+            info = default_file.lstat()
+            if info.st_uid == os.getuid() and (info.st_mode & 0o077) == 0:
+                token = default_file.read_text(encoding='utf-8').strip()
+                if token:
+                    return token, 'fichier %s' % default_file
     except OSError:
         pass
     return secrets.token_urlsafe(24), 'généré'

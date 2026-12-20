@@ -722,3 +722,21 @@ class BuildOptionsTransmisTest(unittest.TestCase):
         ]
         self.assertEqual(cc.base_seq_from(msgs), 0)
         self.assertIn('untrusted observed data', cc.CHECKPOINT_PREAMBLE)
+
+    def test_resolve_token_checks_file_permissions(self):
+        import argparse, tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as home:
+            token_file = Path(home) / '.reprise' / 'run' / 'checkpoint-completions.token'
+            token_file.parent.mkdir(parents=True)
+            token_file.write_text('secret-token-value\n', encoding='utf-8')
+            args = argparse.Namespace(token=None, token_env=None, token_file=None)
+            with mock.patch.object(Path, 'home', return_value=Path(home)):
+                token_file.chmod(0o644)
+                token, source = cc.resolve_token(args)
+                self.assertEqual(source, 'généré')
+                self.assertNotEqual(token, 'secret-token-value')
+                token_file.chmod(0o600)
+                token, source = cc.resolve_token(args)
+                self.assertEqual(token, 'secret-token-value')
+                self.assertIn('fichier', source)

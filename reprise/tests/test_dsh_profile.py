@@ -202,6 +202,13 @@ class Extraction(Base):
         self.assertNotIn('mystery', kept)
         self.assertNotIn('mystery', text)
 
+    def test_strips_comment_lines_with_potential_secrets(self):
+        secret_comment = '        # apiKey: sk-secret-must-not-leak-123456\n'
+        llm = LLM.replace('        displayName: Morph\n', '        displayName: Morph\n' + secret_comment, 1)
+        text, _, _ = dsh_profile.expected_block(BEFORE + llm + AFTER)
+        self.assertNotIn('sk-secret-must-not-leak-123456', text)
+        self.assertNotIn('# apiKey:', text)
+
     def test_refuses_yaml_constructions(self):
         for old, new in (('maxRetries: 2', 'maxRetries: &anchor 2'), ('maxRetries: 2', 'maxRetries: *alias'),
                          ('displayName: Morph', 'displayName: |'), ('displayName: Morph', 'displayName: "Morph'),
