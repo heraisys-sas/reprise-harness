@@ -612,7 +612,8 @@ def take(actor, number, token, workspace, repo=None, store=None, registry_path=N
     if type(number) is not int or number < 1:
         raise work.WorkError("Numero d'issue invalide : entier positif attendu.")
     token_id, harness = identity(actor, token, registry_path)
-    gh_kwargs = dict(gh_kwargs, auth='ok', token_id=token_id)
+    gh_kwargs = dict(gh_kwargs, auth='ok', token_id=token_id,
+                     registry_path=gh_kwargs.get('registry_path') or registry_path)
     workspace, common_dir = check_workspace(workspace)
     try:
         repo = reprise_gh.repo_slug(repo or repo_from_workspace(workspace, remote) or '')
@@ -665,7 +666,8 @@ def _take(store, actor, harness, token_id, repo, number, workspace, common_dir, 
         return result
     if recorded['status'] in ('succeeded', 'failed'):
         raise work.TransitionRefused()  # generation close : created_at change a chaque reservation
-    decision = reprise_gh.decide(reprise_gh.load_policy(gh_kwargs.get('policy_path')), actor,
+    decision = reprise_gh.decide(reprise_gh.load_policy(gh_kwargs.get('policy_path'),
+                                                        registry_path=gh_kwargs.get('registry_path')), actor,
                                  'issue.claim', repo, 'ok')[0]
     if decision != 'allow':
         store.finish_op(actor, key, 'failed', {'reason': 'policy'}, now=now)

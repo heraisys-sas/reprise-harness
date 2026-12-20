@@ -56,6 +56,7 @@ class GhMcpTest(unittest.TestCase):
         self.policy = os.path.join(self.dir, 'gh-policy.json')
         self.audit = os.path.join(self.dir, 'gh-audit.jsonl')
         self.registry = os.path.join(self.dir, 'gh-actors.sqlite')
+        reprise_gh.save_policy(reprise_gh.default_policy(), self.policy)
         self.provider = mock.Mock(return_value=TOKEN)
 
     def issue(self, actor='autoclaw', name='jeton'):

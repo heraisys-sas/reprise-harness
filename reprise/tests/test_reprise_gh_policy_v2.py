@@ -173,5 +173,33 @@ class RequestAuditTest(unittest.TestCase):
                           'auth': 'missing', 'token_id': None, 'channel': 'mcp', 'status': 200})
 
 
+class FailClosedMissingPolicyTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.policy = os.path.join(self.dir, 'gh-policy.json')
+        self.registry = os.path.join(self.dir, 'gh-actors.sqlite')
+
+    def test_sans_registre_conserve_default_policy(self):
+        self.assertEqual(reprise_gh.load_policy(self.policy), reprise_gh.default_policy())
+
+    def test_avec_registre_sans_politique_est_lecture_seule(self):
+        with open(self.registry, 'wb') as handle:
+            handle.write(b'')
+        policy = reprise_gh.load_policy(self.policy)
+        self.assertEqual(policy, reprise_gh.readonly_policy())
+        self.assertEqual(reprise_gh.decide(policy, 'autoclaw', 'read', 'o/r', 'ok')[0], 'allow')
+        for op in ('issue.create', 'issue.comment', 'pull.create', 'pull.review', 'pull.merge', 'api.raw'):
+            with self.subTest(op=op):
+                self.assertEqual(reprise_gh.decide(policy, 'autoclaw', op, 'o/r', 'ok')[0], 'deny')
+
+    def test_registry_path_explicite_active_fail_closed(self):
+        other = tempfile.mkdtemp()
+        ext_registry = os.path.join(other, 'gh-actors.sqlite')
+        with open(ext_registry, 'wb') as handle:
+            handle.write(b'')
+        self.assertEqual(reprise_gh.load_policy(self.policy, registry_path=ext_registry),
+                         reprise_gh.readonly_policy())
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -72,7 +72,12 @@ WARNINGS_MAX = 20   # avertissements d'etage 2 rendus au plus (#335)
 STATUS_NOTHING = 'nothing'
 NOTHING_MESSAGE = 'rien à enregistrer'
 TOKEN_ENV = 'REPRISE_GIT_TOKEN'
-EXTRA_PROHIBITED = ('.git', '**/.git', '**/.git/**', '.gitmodules')
+EXTRA_PROHIBITED = (
+    '.git', '**/.git', '**/.git/**', '.gitmodules',
+    'reprise/reprise_gh*.py', 'reprise/perimetre_guard.py', 'reprise/reprise_issue_*.py',
+    'reprise/secret_patterns.py', 'reprise/managed_update.py', 'reprise/package_*.py',
+    'reprise/harness_integration.py', 'reprise/policy/**', 'reprise/vendor/**', 'deploy/**',
+)
 _AUDIT_DETAIL = 300
 
 # Fichiers sensibles par nom (basename, casse ignoree).

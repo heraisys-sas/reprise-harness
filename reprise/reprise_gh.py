@@ -144,6 +144,13 @@ def default_policy():
             'rules': [json.loads(json.dumps(rule)) for rule in DEFAULT_RULES]}
 
 
+def readonly_policy():
+    """Politique fail-closed (gh-policy.json absent alors que gh-actors.sqlite existe) :
+    lecture seule, toute ecriture refusee."""
+    return {'version': 2, 'enabled': True, 'default': 'deny', 'deny_actors': [],
+            'rules': [{'id': 'default-read', 'op': 'read', 'decision': 'allow'}]}
+
+
 def _from_v1(policy):
     """v1 -> v2 en memoire ; le fichier n'est jamais reecrit."""
     if 'write_actors' in policy and not _V1_WARNED:
@@ -231,9 +238,12 @@ def validate_policy(policy):
             'rules': normalized}
 
 
-def load_policy(path=None):
+def load_policy(path=None, registry_path=None):
     path = path or DEFAULT_POLICY_PATH
     if not os.path.exists(path):
+        registry = registry_path or os.path.join(os.path.dirname(os.path.abspath(path)) or '.', 'gh-actors.sqlite')
+        if os.path.exists(registry):
+            return readonly_policy()
         return default_policy()
     try:
         with open(path, 'r', encoding='utf-8') as handle:
@@ -479,6 +489,7 @@ def request(
     token_id=None,
     repo=None,
     review_grant=None,
+    registry_path=None,
 ):
     """Appel REST GitHub audite. body = objet JSON ou None. Retour = (statut, donnees).
 
@@ -525,7 +536,7 @@ def request(
                 extra.update({'decision': 'deny', 'reason': why, 'rule': None})
                 raise GhError('Operation %s : %s %s hors des chemins de cette operation (%s)'
                               % (op, method, str(path)[:200], why))
-        decision, reason, rule = decide(load_policy(policy_path), actor, op, repo, auth)
+        decision, reason, rule = decide(load_policy(policy_path, registry_path=registry_path), actor, op, repo, auth)
         extra.update({'decision': decision, 'reason': reason, 'rule': rule})
         if decision == 'review_required' and review_grant in REVIEW_GRANTS:
             decision, reason = 'allow', review_grant
@@ -803,7 +814,8 @@ def claim_issue(actor, repo, number, harness, branch, base='dev', body_text=None
     par l'appelant)."""
     repo, number = repo_slug(repo), int(number)
     path = '/repos/%s/issues/%d' % (repo, number)
-    decision, reason, _rule = decide(load_policy(kwargs.get('policy_path')), actor, 'issue.claim',
+    decision, reason, _rule = decide(load_policy(kwargs.get('policy_path'),
+                                                 registry_path=kwargs.get('registry_path')), actor, 'issue.claim',
                                      repo, kwargs.get('auth'))
     if decision != 'allow':
         _refuse(actor, 'CLAIM', path, 'issue.claim', reason,

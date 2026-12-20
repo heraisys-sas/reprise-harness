@@ -122,6 +122,16 @@ class SaveTest(SaveBase):
             os.remove(os.path.join(self.wt, name))
         self.assertIn('CHEMIN_INTERDIT', self.audit_text())
 
+    def test_chemins_confiance_interdits_meme_si_autorises_par_perimetre(self):
+        for name in ('reprise/reprise_gh.py', 'reprise/perimetre_guard.py',
+                     'reprise/managed_update.py', 'deploy/ansible/deploy.yml'):
+            with self.subTest(name=name):
+                self.write(name, '# touch\n')
+                self.assert_refused_with(save_mod.PerimeterRefused,
+                                         perimeter={'allowed': ['reprise/**', 'deploy/**']})
+                os.remove(os.path.join(self.wt, name))
+        self.assertIn('CHEMIN_INTERDIT', self.audit_text())
+
     def assert_refused_with(self, exc_type, **extra):
         with self.assertRaises(exc_type) as caught:
             self.save(**extra)
