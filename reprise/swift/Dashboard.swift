@@ -2046,24 +2046,13 @@ struct ThemeDiffSheet: View {
                     Text(diff).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }.frame(minHeight: 140, maxHeight: 360)
-                if let outcome = submitOutcome {
-                    let msg = outcome["message"] as? String ?? (outcome["pr_url"] as? String).map { "PR ouverte : \($0)" } ?? (outcome["branch"] as? String).map { "Branche poussée : \($0)" } ?? "Résultat inconnu."
-                    Text(msg).font(.caption).textSelection(.enabled)
-                        .foregroundStyle(outcome["status"] as? String == "ok" || outcome["status"] as? String == "pushed_no_pr" ? .green : .orange)
-                } else {
-                    Text("Soumettre confirme par Touch ID, applique le diff sur une branche isolée et pousse vers origin.").font(.caption).foregroundStyle(.secondary)
-                }
+                Text("Reprise ne commite jamais : appliquez ce diff vous-même.").font(.caption).foregroundStyle(.secondary)
                 HStack {
                     Spacer()
                     Button("Copier le diff") {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(diff, forType: .string)
                     }
-                    Button("Soumettre") {
-                        if let decision = requested {
-                            app.submitProvenance(item.id, decision: decision) { submitOutcome = $0 }
-                        }
-                    }.disabled(app.provenanceBusy || requested == nil)
                     Button("Fermer") { close() }.keyboardShortcut(.defaultAction)
                 }
             } else if let result {
@@ -2100,13 +2089,24 @@ struct DecisionSheet: View {
                     Text(diff).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }.frame(minHeight: 140, maxHeight: 360)
-                Text("Reprise ne commite jamais : appliquez ce diff vous-même.").font(.caption).foregroundStyle(.secondary)
+                if let outcome = submitOutcome {
+                    let msg = outcome["message"] as? String ?? (outcome["pr_url"] as? String).map { "PR ouverte : \($0)" } ?? (outcome["branch"] as? String).map { "Branche poussée : \($0)" } ?? "Résultat inconnu."
+                    Text(msg).font(.caption).textSelection(.enabled)
+                        .foregroundStyle(outcome["status"] as? String == "ok" || outcome["status"] as? String == "pushed_no_pr" ? .green : .orange)
+                } else {
+                    Text("Soumettre confirme par Touch ID, applique le diff sur une branche isolée et pousse vers origin.").font(.caption).foregroundStyle(.secondary)
+                }
                 HStack {
                     Spacer()
                     Button("Copier le diff") {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(diff, forType: .string)
                     }
+                    Button("Soumettre") {
+                        if let decision = requested {
+                            app.submitProvenance(item.id, decision: decision) { submitOutcome = $0 }
+                        }
+                    }.disabled(app.provenanceBusy || requested == nil)
                     Button("Fermer") { close() }.keyboardShortcut(.defaultAction)
                 }
             } else if let result, result["status"] as? String == "ok" {
