@@ -225,7 +225,7 @@ struct AgentMap: View {
 
     private var hubView: some View {
         VStack(spacing: 10) {
-            RepriseWordmark(size: 20).foregroundStyle(.primary) // #462 : « Re » + marque (premier plan explicite, sinon marque pâle)
+            RepriseWordmark(size: 20).foregroundStyle(Color.primary) // #462 : couleur absolue ; le style hiérarchique rend la marque pâle sur le matériau
             if !services.isEmpty {
                 VStack(alignment: .leading, spacing: 5) {
                     ForEach(Array(services.enumerated()), id: \.offset) { _, service in
