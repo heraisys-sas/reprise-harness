@@ -223,6 +223,49 @@ def desktop_organization(path=DESKTOP_PLAN_USAGE):
     return best[1] if best else None
 
 
+DESKTOP_USAGE_SOURCE = 'claude_desktop.plan_usage_history'
+DESKTOP_USAGE_LABEL = 'Claude Desktop · historique d’usage'
+DESKTOP_USAGE_WINDOWS = (('fh', 'five_hour', 300), ('sd', 'seven_day', 10080))
+
+
+def desktop_usage(path=DESKTOP_PLAN_USAGE, *, now=None, max_age=MAX_AGE):
+    """#612 : jauges 5 h / 7 j depuis l'historique d'usage de Claude Desktop (choix d'agent, à valider).
+
+    Le cache de Claude Code ('~/.claude.json', source retenue le 30/11) n'est
+    rafraîchi que par Claude Code et peut avoir plusieurs jours ; Desktop
+    échantillonne son usage dans 'plan-usage-history.json' : {t (ms), org,
+    u: {fh, sd}} (pourcentages utilisés des fenêtres 5 h et 7 j ; 'sd' retombe
+    à 0 à l'échéance hebdomadaire, constaté le 20/12). Dernier échantillon
+    seulement, âge calculé sur 't', même fraîcheur que le cache Claude Code ;
+    aucune échéance n'est inventée (le fichier n'en donne pas) : un relevé
+    périmé est 'unknown', jamais une valeur actuelle. L'organisation n'est
+    jamais renvoyée.
+    """
+    now = time.time() if now is None else now
+    result = {'source': DESKTOP_USAGE_SOURCE, 'source_label': DESKTOP_USAGE_LABEL, 'source_status': None,
+              'fetched_at': None, 'age_seconds': None, 'max_age_seconds': float(max_age), 'windows': []}
+    status, document = read_json(path, retries=0)
+    result['source_status'] = status
+    samples = document.get('samples') if status == 'readable' else None
+    if not isinstance(samples, list):
+        return result
+    best = None
+    for sample in samples[-2000:]:
+        if (isinstance(sample, dict) and _number(sample.get('t'), 1e11) and isinstance(sample.get('u'), dict)
+                and (best is None or sample['t'] > best['t'])):
+            best = sample
+    if best is None:
+        return result
+    fetched = best['t'] / 1000.0
+    result['fetched_at'] = fetched
+    result['age_seconds'] = now - fetched
+    for key, name, duration in DESKTOP_USAGE_WINDOWS:
+        used = best['u'].get(key)
+        if _number(used, 0, 100):
+            result['windows'].append(window_state(name, duration, used, None, fetched, now, max_age))
+    return result
+
+
 def observe(path=CLAUDE_JSON, *, now=None, opaque, desktop_org=None, max_age=MAX_AGE, sleep=time.sleep):
     """Observation normalisée, sans identifiant brut ni texte du fichier."""
     now = time.time() if now is None else now
