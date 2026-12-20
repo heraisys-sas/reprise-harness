@@ -321,7 +321,8 @@ class BannerLocaleTests(unittest.TestCase):
 class SummaryTests(Base):
     def summary(self, code=None, desktop=None, refusal=None, now=NOW):
         return claude_quota.quota_summary(self.db, now=now, code=code if code is not None else {},
-                                          desktop_log=desktop if desktop is not None else {}, refusal=refusal)
+                                          desktop_log=desktop if desktop is not None else {}, refusal=refusal,
+                                          desktop_usage={})
 
     def test_fresh_claude_code_is_displayed_with_plan_and_source(self):
         self.write(document())
@@ -374,6 +375,28 @@ class SummaryTests(Base):
         self.assertEqual(result['status'], 'ok')
         nothing = self.summary(code=self.status())
         self.assertEqual((nothing['display'], nothing['source_label']), ('unknown', None))
+
+    def test_desktop_usage_history_gives_fresh_gauges(self):
+        # #612 : échantillons synthétiques {t (ms), org, u: {fh, sd}} ; le plus récent l'emporte.
+        path = Path(self.folder.name) / 'plan-usage-history.json'
+        path.write_text(json.dumps({'version': 1, 'samples': [
+            {'t': (NOW - 900) * 1000, 'org': ORG_A, 'u': {'fh': 10, 'sd': 70}},
+            {'t': (NOW - 120) * 1000, 'org': ORG_B, 'u': {'fh': 32, 'sd': 1}},
+            {'t': 'x', 'u': {'fh': 99}}, 'bruit']}), encoding='utf-8')
+        usage = ccq.desktop_usage(path, now=NOW)
+        self.assertEqual(usage['fetched_at'], NOW - 120)
+        self.assertEqual([(w['name'], w['state'], w['remaining_percent'], w['resets_at']) for w in usage['windows']],
+                         [('five_hour', 'fresh', 68.0, None), ('seven_day', 'fresh', 99.0, None)])
+        self.assertNotIn(ORG_B, json.dumps(usage))
+        # Périmé : jamais de valeur actuelle, faute d'échéance connue.
+        stale = ccq.desktop_usage(path, now=NOW + 3600)
+        self.assertEqual({w['state'] for w in stale['windows']}, {'unknown'})
+        self.assertEqual({w['remaining_percent'] for w in stale['windows']}, {None})
+        result = claude_quota.quota_summary(self.db, now=NOW, code={}, desktop_log={}, refusal=None, desktop_usage=usage)
+        self.assertEqual(result['desktop_usage']['windows'][0]['used_percent'], 32.0)
+        self.assertEqual(result['desktop_usage']['source_label'], 'Claude Desktop · historique d’usage')
+        self.assertEqual(json.loads(json.dumps(result)), result)
+        self.assertEqual(ccq.desktop_usage(Path(self.folder.name) / 'absent.json', now=NOW)['windows'], [])
 
     def test_unreadable_sources_never_raise(self):
         with patch.object(ccq, 'CLAUDE_JSON', Path(self.folder.name) / 'absent.json'), \

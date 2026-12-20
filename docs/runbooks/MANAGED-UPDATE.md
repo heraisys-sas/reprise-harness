@@ -39,8 +39,9 @@ app ouverte devient périmé à l'application (« Plan périmé »), et un plan 
 app fermée retire la route claude-desktop du pont et de la carte Pilotage, sans
 erreur. D'où deux passes : `harness` est planifié seul, après la relance de
 l'app et un `connect()` réussi sur le socket (`reprise quick-apply-daemon-status`).
-Si le socket ne répond pas, démarrer `claude-desktopd`
-(`reprise quick-apply-daemon-start`) avant ce plan, jamais après (décision opérateur 11/12, #456).
+Si le socket ne répond pas, démarrer `claude-desktopd` (Reprise › Intégrations › Quick Apply ;
+processus enfant de Reprise (décision opérateur 16/12, #564)) avant ce plan, jamais après (décision opérateur 11/12, #456).
+Composants recommandés pour une version d'app : `app,scheduler` ensemble (décision opérateur 16/12, #564).
 Contrôle : `reprise delegate-profiles` doit donner `desktop_socket: true` (décision opérateur 11/12, #456).
 Une mise à jour sans `app` (bundle inchangé) peut garder une seule passe,
 pourvu que le socket réponde au moment du plan (décision opérateur 11/12, #456).
@@ -88,29 +89,54 @@ porte sur les nouveaux octets depuis le plan (64 Kio maximum) ; rotation,
 volume supérieur ou signature d’erreur conserve les sauvegardes pour examen.
 Aucun contenu de journal n’est imprimé dans le résultat public.
 
-### Redémarrage du daemon Claude après apply
+### Services enfants de Reprise après apply
 
-`apply --components scheduler,claude` redémarre le scheduler launchd mais pas le
-daemon `claude-desktopd`, détenteur du socket `~/.reprise/run/quick-entry.sock` :
-il continue de charger l’ancienne release jusqu’à redémarrage manuel. Preuve de
-chargement : `lsof ~/.reprise/run/quick-entry.sock` donne le PID du daemon ;
-`lsof -p <pid> | grep bin/python3` doit citer la nouvelle `integration-releases/<identité>`.
-Relance : SIGTERM de l’ancien PID, puis démarrage avec le runtime de la nouvelle release :
+`claude-desktopd` (Quick Apply), `checkpoint-completions` (compaction DSH), le holder
+ChatGPT (et sa copie ReChatGPT) et `codexd` sont des processus enfants de Reprise.app (décision opérateur 16/12, #564 ; codexd :
+décision opérateur 15/12, #545). Reprise les lance à son ouverture avec **son propre
+runtime** (`reprise service-run quick-apply`, `reprise service-run checkpoint-completions`,
+`reprise service-run chatgpt-holder`, `reprise service-run codexd`),
+les relance s'ils s'arrêtent et les arrête en se fermant ; ils sortent d'eux-mêmes si elle
+plante (garde-fou kqueue `REPRISE_PARENT_PID`) ; l'intermédiaire de codexd arrête codex
+avant de sortir (décision opérateur 17/12, #564).
 
-```sh
-python3 -E -s -B <release>/Contents/Resources/helpers/claude_desktop_quick.py --project-root <projet>
-```
+- **Leur code suit celui de l'app** : seul un apply qui inclut `app`, suivi de la relance
+  de Reprise (`--relaunch-app`), les fait tourner sur la nouvelle release. Un apply
+  `scheduler,claude` sans `app` ne change pas leur code (décision opérateur 16/12, #564).
+- **Connecteurs MCP à réappliquer pour le holder ChatGPT** : `send()` (dispatch ChatGPT) s'exécute
+  dans les ponts `expert_mcp`/`claude_mcp`, servis depuis `integration-releases/<id>`. Tant qu'un
+  client garde un pont d'avant le lot 2, ce pont peut encore lancer un holder détaché (ppid 1)
+  quand Reprise est fermée : réappliquer les intégrations Claude, Claude Code, Codex et DSH (passe
+  `harness` séparée, #456), recharger les clients, puis vérifier qu'aucun
+  `chatgpt_desktop_pipe.py serve` de père `launchd` ne subsiste (choix d'agent, à valider, #564).
+- **`app` et `scheduler` dans le même plan** : tant que le scheduler est un LaunchAgent
+  (lot 4 de #564), un tick d'une release antérieure à #564 relancerait checkpoint-completions
+  hors de Reprise (décision opérateur 16/12, #564).
+- **Aucun lancement manuel** : `reprise service-run` refuse sans `REPRISE_PARENT_PID`,
+  `quick-apply-daemon-start`/`-startup` et `desktop-server-start` répondent
+  `managed_by_reprise`. Pour relancer un service : Reprise › Services ›
+  Démarrer ou Redémarrer (décision opérateur 17/12, #576) ; à défaut, quitter puis rouvrir Reprise (`ansible-playbook deploy.yml --tags services`).
+- **Arrêt par la CLI** : `reprise quick-apply-daemon-stop` refuse (`managed_by_reprise`) un
+  daemon enfant d'une Reprise vivante, qu'elle relancerait aussitôt ; il reste l'arrêt
+  authentifié d'un daemon détaché d'avant #564.
+- **Bascule depuis une version d'avant #564** : un daemon détaché (père `launchd`, ppid 1)
+  apparaît « actif hors de Reprise ». « Arrêter » dans la page Quick Apply l'arrête par jeton,
+  « Démarrer » lance l'enfant de Reprise. checkpoint-completions détaché est repris par
+  Reprise à son prochain arrêt. Un holder ChatGPT détaché (`chatgpt_desktop_pipe.py serve`,
+  ppid 1) aussi : un SIGTERM l'arrête, Reprise lance le sien et ferme l'ancienne instance
+  ReChatGPT restée sans père (décision opérateur 16/12, #564).
 
-Le daemon ne remplace jamais un fichier socket existant : au démarrage il ne
-bind que si le fichier est absent, sinon il refuse de démarrer
-(« Socket déjà présent ; remplacement interdit sans réconciliation explicite »,
-code `claude_desktop_quick.py`). Le socket n’est donc recréé que
-lorsque le fichier est absent. Un socket dont `connect()` est refusé est
-orphelin — daemon arrêté ; c’est le diagnostic normal, jamais par existence
-du fichier. Preuve d’orphelinat obligatoire avant toute action : `lsof` sans
-détenteur, `connect()` refusé et verrou `<socket>.lock` libre. Dans ce cas,
-supprimer le fichier socket orphelin est la réparation documentée et normale,
-puis relancer. Ne jamais supprimer un socket tenu par un daemon vivant.
+Preuve de chargement : `lsof -t ~/.reprise/run/quick-entry.sock` donne le PID du daemon ;
+`ps -o ppid= -p <pid>` doit donner le PID de Reprise, et `lsof -p <pid> | grep bin/python3`
+le runtime `Reprise.app/Contents/Resources/runtime`. Contrôle de checkpoint-completions :
+`lsof -nP -iTCP:8778 -sTCP:LISTEN`, même père.
+
+Socket orphelin : un fichier `quick-entry.sock` dont `connect()` est refusé signale un daemon
+arrêté (diagnostic par connexion, jamais par existence du fichier). Le daemon enfant de
+Reprise le retire lui-même au démarrage, **verrou `<socket>.lock` tenu** (aucun daemon vivant
+ne le possède) et `connect()` refusé (choix d'agent, à valider, #564). Hors de ce cas,
+`claude_desktop_quick` ne remplace jamais un socket existant. Ne jamais supprimer un socket
+tenu par un daemon vivant.
 
 ### Contrôle post-déploiement des outils de délégation (#216)
 

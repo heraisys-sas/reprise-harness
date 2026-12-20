@@ -29,7 +29,7 @@ class HarnessIntegrationUITests(unittest.TestCase):
         for selection in ('integrationHome', 'integrationProject', 'integrationProfile',
                           'integrationAsi1Effort', 'integrationOutputResume',
                           'integrationOutputResumeProject',
-                          'integrationAgentRole', 'selectedProjectID'):
+                          'integrationAgentRole', 'integrationGhAccess', 'selectedProjectID'):
             self.assertIn('.onChange(of: app.' + selection + ')', source)
         # #336 : l'accord est donné par la confirmation du bouton unique, jamais par un interrupteur.
         self.assertIn('disabled: !app.harnessPlanReady', source)
@@ -45,6 +45,7 @@ class HarnessIntegrationUITests(unittest.TestCase):
         members = [
             'var harnessPlanContext:', 'func harnessPlanMatchesDestination(',
             'func harnessPlanMatchesOptions(', 'var harnessPlanReady:',
+            'var integrationGhAccessRequested:',
             'func invalidateIntegrationPlan(', 'func inspectIntegration(',
             'func previewIntegration(', 'func applyIntegration(', 'func verifyIntegration('
         ]
@@ -59,6 +60,7 @@ final class App {
     var integrationOutputResume = false, integrationAsi1Effort = false
     var integrationOutputResumeProject = ""
     var integrationAgentRole = "standard"
+    var integrationGhAccess = "off", integrationGhAccessInstalled = "off"
     var integrationPlan: [String: Any]? = nil
     var integrationPlanGeneration: UInt64 = 0
     var integrationPlanContext: [String]? = nil
@@ -165,6 +167,30 @@ final class App {
     app.invalidateIntegrationPlan()
     staleVerify(["status": "verified"])
     precondition(app.integrationVerification == nil)
+    app.integrationProject = "/tmp/reprise-harness-project"
+
+    // #591 : the installed gh access is kept by omission (operator veto stays a read fallback).
+    app.invalidateIntegrationPlan()
+    app.inspectIntegration()
+    app.callback!(["status": "inspected", "profiles": ["standard"], "gh": ["access": "write"]])
+    precondition(app.integrationGhAccess == "write" && app.integrationGhAccessInstalled == "write")
+    app.previewIntegration(action: "install")
+    precondition(!app.calls.last!.contains("--gh-access"), "unchanged gh access was sent")
+    app.callback!(["plan": correct])
+    precondition(app.harnessPlanReady)
+    // An explicit change is sent and must be echoed by the plan.
+    app.integrationGhAccess = "read"
+    app.invalidateIntegrationPlan()
+    app.previewIntegration(action: "install")
+    precondition(Array(app.calls.last!.suffix(2)) == ["--gh-access", "read"])
+    let readPlan = correct.merging(["gh": ["access": "read", "actor": "dsh-standard", "requested": "read"]]) { $1 }
+    app.callback!(["plan": correct])
+    precondition(!app.harnessPlanReady, "plan without the requested gh access was admitted")
+    app.previewIntegration(action: "install")
+    app.callback!(["plan": readPlan])
+    precondition(app.harnessPlanReady)
+    app.previewIntegration(action: "remove")
+    precondition(!app.calls.last!.contains("--gh-access"), "remove carried a gh access")
  }
 }
 '''

@@ -44,7 +44,7 @@ class RegistryTest(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(os.stat(os.path.dirname(self.path)).st_mode), 0o700)
         self.assertEqual(stat.S_IMODE(os.stat(self.path).st_mode) & 0o077, 0)
         self.assertRegex(token, r'^rgh_%s_[A-Za-z0-9_-]{40,}$' % result['token_id'])
-        secret = token.rsplit('_', 1)[-1]
+        secret = token.split('_', 2)[-1]  # #527 : corps aléatoire complet après rgh_<id>_
         with open(self.path, 'rb') as handle:
             self.assertNotIn(token.encode(), handle.read())
         self.assertNotIn(secret, json.dumps(result))
@@ -170,9 +170,8 @@ class OperatorCliTest(unittest.TestCase):
         self.assertIn(': 1', revoked)
         for text in (out, listing, revoked, _read(self.audit)):
             self.assertNotIn(token, text)
-            suffix = token.rsplit('_', 1)[-1]
-            if len(suffix) >= 8:   # un suffixe court (« s ») apparaîtrait par hasard (CI 14/12)
-                self.assertNotIn(suffix, text)
+            secret = token.split('_', 2)[-1]  # #527 : corps aléatoire complet après rgh_<id>_
+            self.assertNotIn(secret, text)
         self.assertEqual(reprise_gh_actors.verify(token, self.registry)[0], 'revoked')
 
     def test_issue_refuse_sans_terminal_ou_hors_operateur(self):

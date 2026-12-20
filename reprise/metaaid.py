@@ -106,6 +106,11 @@ def main() -> None:
         daemon=True,
     ).start()
     log(f"metaaid prêt (watcher, root={bridge_root})")
+    # #558 (décision opérateur 18/12) : chien de garde supprimé. Relancer en
+    # boucle une app qui meurt masquait le bug de résidence au lieu de le
+    # corriger. La copie doit demeurer par elle-même (activité persistante
+    # NSProcessInfo, cf. metaai_reprise.m) ; si elle meurt malgré tout,
+    # dispatch_pending relance à la demande au moment du dispatch.
     while True:
         time.sleep(60)  # le thread principal reste vivant (KeepAlive launchd)
 

@@ -104,6 +104,53 @@ class AppClonesTests(unittest.TestCase):
         self.assertTrue(verdict['ok'], verdict)
 
     @requires_tools('codesign')
+    def test_tolerated_updates_are_not_an_issue_but_version_drift_is(self):
+        """#584 : la copie réactive Sparkle sans être remplacée ; pas de fausse alerte."""
+        self.specs['testclone']['updates_tolerated'] = True
+        self.invoke('apply')
+        self.written.clear()   # la copie a remis ses mises à jour à vrai
+        state = self.invoke('inventory')['testclone']
+        self.assertFalse(state['su_off'])
+        self.assertEqual(state['issues'], [])
+        self.assertEqual(self.invoke('plan')['testclone'], [])
+        self.assertTrue(self.invoke('verify')['ok'])
+        del self.specs['testclone']['updates_tolerated']
+        self.assertEqual(self.invoke('inventory')['testclone']['issues'], ['update-off'])
+
+    @requires_tools('codesign')
+    def test_updater_module_is_removed_from_the_copy_before_signing(self):
+        """#586 : sparkle.node retiré de la copie seule, signature valide, retour détecté."""
+        rel = 'Contents/Resources/native/sparkle.node'
+        (self.source / rel).parent.mkdir(parents=True)
+        (self.source / rel).write_bytes(b'fake napi module')
+        subprocess.run(['codesign', '--force', '--deep', '--sign', '-', str(self.source)],
+                       check=True, capture_output=True, timeout=120)
+        self.specs['testclone']['updater_module'] = rel
+        self.assertEqual(self.invoke('plan')['testclone'],
+                         ['clone', 'identity', 'updater-off', 'sign', 'update-off', 'freeze-record'])
+        receipt = self.invoke('apply')['testclone']
+        self.assertIn('updater-off', receipt['steps'])
+        self.assertFalse((self.target / rel).exists())
+        self.assertTrue((self.source / rel).exists())
+        state = self.invoke('inventory')['testclone']
+        self.assertTrue(state['updater_removed'])
+        self.assertTrue(state['signature_valid'])
+        self.assertEqual(state['issues'], [])
+        (self.target / rel).write_bytes(b'fake napi module')
+        self.assertEqual(self.invoke('inventory')['testclone']['issues'], ['sign', 'updater-off'])
+        # plan lit les vrais defaults (update-off peut suivre) : seul l'ordre compte ici.
+        self.assertEqual(self.invoke('plan')['testclone'][:2], ['updater-off', 'sign'])
+        self.invoke('apply')
+        state = self.invoke('inventory')['testclone']
+        self.assertEqual((state['updater_removed'], state['issues']), (True, []))
+
+    @requires_tools('codesign')   # setUp signe une fausse app
+    def test_copies_without_updater_module_never_plan_its_removal(self):
+        spec = {'kind': 'clone'}
+        self.assertEqual(app_clones._for_spec(app_clones.FULL_REGENERATION, spec),
+                         ['refresh', 'clone', 'identity', 'sign', 'update-off', 'freeze-record'])
+
+    @requires_tools('codesign')
     def test_patched_clone_preserves_electron_helper_bundle_name(self):
         self.specs['testclone']['kind'] = 'patched'
 
@@ -176,7 +223,7 @@ class AppClonesTests(unittest.TestCase):
                                    defaults_writer=self.writer, force=True)['testclone']
         self.assertEqual(receipt['status'], 'applied')
         self.assertTrue(receipt['forced'])
-        self.assertEqual(receipt['actions'], app_clones.FULL_REGENERATION)
+        self.assertEqual(receipt['actions'], app_clones._for_spec(app_clones.FULL_REGENERATION, self.specs['testclone']))
         self.assertIn('old_clone_removed', receipt['steps'])
         self.assertIn('clone', receipt['steps'])
         self.assertEqual(self.invoke('verify')['ok'], True)
@@ -270,7 +317,7 @@ class RunningPidTests(unittest.TestCase):
 
     def test_plan_has_each_action_once(self):
         self.assertEqual(app_clones._dedupe_keep_last(
-            ['update-off', 'refresh', 'clone', 'identity', 'sign', 'update-off', 'freeze-record']),
+            ['update-off', 'refresh', 'clone', 'identity', 'updater-off', 'sign', 'update-off', 'freeze-record']),
             app_clones.FULL_REGENERATION)
 
 

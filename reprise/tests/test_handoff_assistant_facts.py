@@ -3,7 +3,7 @@ import stat
 import os
 """Tests des faits côté assistant (#335, lot 4). Fixtures SYNTHÉTIQUES uniquement.
 
-Aucun appel fm réel : `respond` est injecté ; `terminal_relay.health` est remplacé pour
+Aucun appel fm réel : `respond` est injecté ; `fm_serve.health` est remplacé pour
 le choix 'auto'. Le balayage des manifestes d'export couvre les nouveaux fichiers.
 """
 import json
@@ -54,7 +54,7 @@ class ExtractTest(unittest.TestCase):
             calls.append((instructions, text, schema_path, model))
             return answer if not callable(answer) else answer(text)
 
-        with mock.patch.object(af.terminal_relay, 'health',
+        with mock.patch.object(af.fm_serve, 'health',
                                return_value={'ok': health_ok, 'state': 'running'}):
             report = af.extract(events, model=model, respond=fake_respond)
         return report, calls
@@ -102,11 +102,11 @@ class ExtractTest(unittest.TestCase):
 
     def test_relay_error_is_named_failure(self):
         def boom(*a, **k):
-            raise af.terminal_relay.Unavailable('relais injoignable (test)')
-        with mock.patch.object(af.terminal_relay, 'health', return_value={'ok': True, 'state': 'running'}):
+            raise af.fm_serve.Unavailable('fm serve injoignable (test)')
+        with mock.patch.object(af.fm_serve, 'health', return_value={'ok': True, 'state': 'running'}):
             report = af.extract([ev(2, 'assistant', TEXTE)], model='pcc', respond=boom)
         self.assertEqual(report['status'], 'failed')
-        self.assertIn('relais injoignable', report['reason'])
+        self.assertIn('fm serve injoignable', report['reason'])
         self.assertEqual(report['facts'], [])
 
     def test_unparsable_output_is_failure(self):
@@ -212,7 +212,7 @@ class LoopGuardTest(unittest.TestCase):
         def fake_respond(instructions, text, schema_path=None, model=None, timeout=None):
             seen['timeout'] = timeout
             return json.dumps({'facts': []})
-        with mock.patch.object(af.terminal_relay, 'respond', fake_respond), mock.patch.object(af, 'CACHE_DIR', None):
+        with mock.patch.object(af.fm_serve, 'respond', fake_respond), mock.patch.object(af, 'CACHE_DIR', None):
             af.extract([ev(1, 'assistant', 'Un.')], model='system')
         self.assertEqual(seen['timeout'], af.LOCAL_CALL_TIMEOUT_S)
 
@@ -223,7 +223,7 @@ class LoopGuardTest(unittest.TestCase):
         def fake(instructions, morceau, schema_path=None, model=None):
             asked.append(len(morceau))
             if len(morceau) > len(text) * 0.7:
-                raise af.terminal_relay.RelayError('boucle')
+                raise af.fm_serve.FmError('boucle')
             first = morceau.split('. ')[0].rstrip('.') + '.'
             return json.dumps({'facts': [{'kind': 'fait', 'statement': first, 'source': 'assistant', 'negated': False}]})
         with mock.patch.object(af, 'CACHE_DIR', None):
@@ -413,7 +413,7 @@ class Review392Test(unittest.TestCase):
         def slow_fail(instructions, morceau, schema_path=None, model=None):
             asked.append(len(morceau))
             clock[0] += 300
-            raise af.terminal_relay.RelayError('boucle')
+            raise af.fm_serve.FmError('boucle')
         text = ' '.join('Phrase numero %02d du compte rendu.' % i for i in range(20))
         with mock.patch.object(af, '_now', lambda: clock[0]):
             report = af.extract([ev(1, 'assistant', text)], model='system', respond=slow_fail, time_s=250)
@@ -473,7 +473,7 @@ class PccSpecificsTest(unittest.TestCase):
             calls.append((instructions, text, schema_path, model))
             return answer(text) if callable(answer) else answer
 
-        with mock.patch.object(af.terminal_relay, 'health', return_value={'ok': True, 'state': 'running'}):
+        with mock.patch.object(af.fm_serve, 'health', return_value={'ok': True, 'state': 'running'}):
             return af.extract(events, model='pcc', respond=fake), calls
 
     def test_local_instructions_and_schema_unchanged(self):
@@ -507,7 +507,7 @@ class PccSpecificsTest(unittest.TestCase):
 
         def answer(chunk):
             if len(chunk) > len(text) // 2 + 1:
-                raise af.terminal_relay.ActionFailed('fm pcc : code 1', {'exit': 1, 'stderr': ''})
+                raise af.fm_serve.ActionFailed('fm pcc : code 1', {'exit': 1, 'stderr': ''})
             return batch(('fait', 'Phrase numero 1 terminee.', False)) if 'numero 1 ' in chunk else batch()
         report, calls = self.run_pcc([ev(3, 'assistant', text)], answer)
         self.assertGreater(len(calls), 1)
@@ -518,7 +518,7 @@ class PccSpecificsTest(unittest.TestCase):
         text = ' '.join('Phrase numero %d terminee.' % i for i in range(60))
 
         def answer(chunk):
-            raise af.terminal_relay.Timeout('délai')
+            raise af.fm_serve.Timeout('délai')
         report, calls = self.run_pcc([ev(3, 'assistant', text)], answer)
         self.assertEqual(len(calls), 1)
         self.assertEqual(report['status'], 'failed')
@@ -679,7 +679,7 @@ class Issue405ParallelNarrowIntegrityTest(unittest.TestCase):
 
         def fake(instructions, morceau, schema_path=None, model=None):
             if len(morceau) > len(long_text) * 0.7:
-                raise af.terminal_relay.RelayError('boucle')
+                raise af.fm_serve.FmError('boucle')
             if 'Phrase numero 00' in morceau:
                 return batch(('fait', 'Phrase numero 00 du compte rendu technique.', False))
             return 'sortie non JSON'
@@ -807,7 +807,7 @@ class Issue405ParallelNarrowIntegrityTest(unittest.TestCase):
 
         def fake(instructions, morceau, schema_path=None, model=None):
             if 'Boom' in morceau:
-                raise af.terminal_relay.ActionFailed(
+                raise af.fm_serve.ActionFailed(
                     'pcc.respond : failed (fuite %s)' % secret,
                     {'exit': 1, 'stderr': 'stderr=%s' % secret, 'reason': 'reason=%s' % secret},
                 )
@@ -837,9 +837,9 @@ class Issue405ParallelNarrowIntegrityTest(unittest.TestCase):
 
         def fake(instructions, morceau, schema_path=None, model=None):
             if morceau == 'Echec franc.':
-                raise af.terminal_relay.Timeout('timeout brut')
+                raise af.fm_serve.Timeout('timeout brut')
             if len(morceau) > len(half_long) * 0.7:
-                raise af.terminal_relay.RelayError('boucle')
+                raise af.fm_serve.FmError('boucle')
             if 'Segment numero 00' in morceau:
                 return batch(('fait', 'Segment numero 00 stable.', False))
             if 'Segment numero' in morceau:

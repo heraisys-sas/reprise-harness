@@ -16,6 +16,7 @@ struct Surface<Content: View>: View {
 /// Chemins d’exécution des démons Reprise (#323) ; miroir de reprise/runtime_paths.py (test de cohérence).
 enum RuntimePaths {
     static let quickApplySocket = "~/.reprise/run/quick-entry.sock"
+    static let chatgptHolderSocket = "~/.reprise/run/chatgpt-cdp.sock"
 }
 
 enum Layout {
@@ -247,7 +248,7 @@ struct Dashboard: View {
     let allSections = [("overview", "Accueil", "house"), ("sessions", "Sessions", "tray"), ("stops", "Arrêts (quota, saturation)", "pause.circle"),
                        ("pilotage", "Pilotage", "bubble.left.and.text.bubble.right"), ("personas", "Personas", "person.2"),
                        ("projects", "Projets", "folder"), ("templates", "Gabarits", "list.number"),
-                       ("integrations", "Intégrations", "puzzlepiece.extension")]
+                       ("integrations", "Intégrations", "puzzlepiece.extension"), ("services", "Services et clones", "gearshape.2")]
     var sections: [(String, String, String)] { allSections }
     func sidebarEntry(_ entry: (String, String, String)) -> some View {
         HStack {
@@ -272,6 +273,11 @@ struct Dashboard: View {
         }
     }
     func sectionTarget(_ page: String, _ tab: String? = nil) {
+        // #576 : la page « connections » n'existe plus ; ses onglets vivent dans Intégrations.
+        if page == "connections" {
+            app.openConfiguration("connection:" + (tab ?? "codex"))
+            return
+        }
         if let tab { app.connectionTab = tab }
         app.page = page
     }
@@ -306,7 +312,7 @@ struct Dashboard: View {
     var normalDashboard: some View {
         NavigationSplitView {
             VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 10) { Image(systemName: "arrow.clockwise.circle.fill").font(.title2).foregroundStyle(.primary); Text("Reprise").font(.title2.weight(.semibold)) }.padding(20)
+                RepriseWordmark(size: 20).foregroundStyle(.primary).padding(20) // #462 : « Re » + marque
                 List(selection: Binding<String?>(get: { app.page }, set: { app.page = $0 ?? "overview" })) {
                     Section("Hypervision des harness") {
                         ForEach(sections.filter { ["overview", "sessions", "stops"].contains($0.0) }, id: \.0) { sidebarEntry($0) }
@@ -318,7 +324,7 @@ struct Dashboard: View {
                         ForEach(sections.filter { ["projects", "templates"].contains($0.0) }, id: \.0) { sidebarEntry($0) }
                     }
                     Section("Reprise · ce Mac") {
-                        ForEach(sections.filter { ["integrations"].contains($0.0) }, id: \.0) { sidebarEntry($0) }
+                        ForEach(sections.filter { ["integrations", "services"].contains($0.0) }, id: \.0) { sidebarEntry($0) }
                     }
                 }.listStyle(.sidebar).frame(maxHeight: .infinity)
                 Label("Privé, sur ce Mac", systemImage: "lock").font(.caption).foregroundStyle(.secondary).padding(20)
@@ -328,6 +334,9 @@ struct Dashboard: View {
            // #469 : le chat gère son propre défilement ; la saisie reste en bas.
            if app.page == "pilotage" {
             PilotageChatPage()
+           } else if app.page == "services" {
+            // #576 : la Table gère son propre défilement.
+            ServicesPage(app: app)
            } else {
             ScrollViewReader { proxy in
             ScrollView {
@@ -407,7 +416,7 @@ struct Dashboard: View {
                         Button("Arrêter Quick Apply et le scheduler, puis quitter", role: .destructive) { app.shutdownStack() }
                         Button("Annuler", role: .cancel) {}
                     } message: {
-                        Text("Le daemon Quick Apply et le scheduler d'arrière-plan seront arrêtés, puis l'app se fermera avec codexd, son processus enfant. Le service reste installé et pourra être relancé.")
+                        Text("Le scheduler d'arrière-plan sera arrêté, puis l'app se fermera avec ses processus enfants : codexd, claude-desktopd (Quick Apply), checkpoint-completions et le holder ChatGPT (qui ferme ReChatGPT). Le service reste installé et pourra être relancé.")
                     }
                 }
             }
@@ -425,7 +434,7 @@ struct Dashboard: View {
         case "personas": return "Qui tient chaque rôle, avec quels modèles, et comment la route est choisie."
         case "projects": return "Phases, rôles, avancement des issues et tests de chaque dépôt suivi."
         case "templates": return "Modèles réutilisables de phases et d’étapes de travail."
-        case "integrations": return "Outils et consignes Harness. Rien n’est activé sans votre accord."
+        case "integrations": return "Connecteurs des harness, activés avec votre accord."
         default: return "L’essentiel de vos sessions, sans les interrompre."
         }
     }
@@ -452,6 +461,39 @@ struct Dashboard: View {
         }
     }
 
+    /// #612 : reprises automatiques Claude, déplacées de l'ancienne carte « Suivi des quotas » (doublon des jauges).
+    @ViewBuilder
+    var claudeResumes: some View {
+        if let claudeQuota = app.scheduler["claude_quota"] as? [String: Any] {
+            Surface {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Reprises Claude").font(.headline)
+                    let enabled = claudeQuota["enabled"] as? Bool == true
+                        && app.scheduler["auto_enabled"] as? Bool == true
+                    Text(enabled ? "Reprise automatique Claude activée" : "Reprise automatique Claude en pause").font(.caption).foregroundStyle(.secondary)
+                    let events = claudeQuota["events"] as? [[String: Any]] ?? []
+                    if events.isEmpty {
+                        Text("Aucune reprise Claude enregistrée.").foregroundStyle(.secondary)
+                    } else {
+                        let recent = events.prefix(8).compactMap { event -> (String, [String: Any])? in
+                            (event["event_key"] as? String).map { ($0, event) }
+                        }
+                        ForEach(recent, id: \.0) { _, event in
+                            let status = event["status"] as? String ?? "inconnu"
+                            HStack {
+                                Text(quotaStatusLabel(status)).font(.callout.weight(status == "uncertain" ? .bold : .semibold)).foregroundStyle(status == "uncertain" ? Color.orange : .primary)
+                                Text(String((event["chat_id"] as? String ?? "").prefix(8))).font(.callout).foregroundStyle(.secondary)
+                                Spacer()
+                                if let due = event["due"] as? Double, due.isFinite, due > 0 { Text("Échéance : " + localDateTime(Date(timeIntervalSince1970: due))).font(.caption).foregroundStyle(.secondary) }
+                            }.accessibilityElement(children: .combine)
+                        }
+                        if events.count > 8 { Text("+\(events.count - 8) autres reprises").font(.caption).foregroundStyle(.secondary) }
+                    }
+                }
+            }
+        }
+    }
+
     var overview: some View {
         VStack(alignment: .leading, spacing: 20) {
             HStack(spacing: 12) {
@@ -466,89 +508,7 @@ struct Dashboard: View {
             homeTitle("Réseau des agents").background(LaunchScrollAnchor(name: "home-map"))
             ecosystem
             homeTitle("Quotas").background(LaunchScrollAnchor(name: "home-quotas"))
-                quotaGauges
-    Surface {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack {
-                Text("Suivi des quotas").font(.headline)
-                Spacer()
-                Button(app.quotaBusy ? "Lecture…" : "Lire les quotas") { app.refreshQuotas() }.disabled(app.quotaBusy)
-            }
-            let knowledge = app.quotaKnowledge
-            let freshness = knowledge["freshness"] as? String ?? "unobserved"
-            Text(freshness == "recent_read" ? "Lu récemment · aucune reprise à prévoir" : "Reprise n’a pas lu votre quota récemment").font(.caption).foregroundStyle(.secondary)
-            if let stamp = knowledge["observed_at"] as? Double { Text("Lu le " + localDateTime(Date(timeIntervalSince1970: stamp))).font(.caption).foregroundStyle(.secondary) }
-            if let pools = knowledge["pools"] as? [[String: Any]], !pools.isEmpty {
-                ForEach(Array(pools.enumerated()), id: \.offset) { _, pool in
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Formule de quota : " + (pool["limit_id"] as? String ?? "inconnue")).font(.callout.weight(.semibold))
-                        if let windows = pool["windows"] as? [[String: Any]] {
-                            HStack(alignment: .top, spacing: 28) {
-                                ForEach(Array(windows.enumerated()), id: \.offset) { _, window in
-                                    quotaRow(window["name"] as? String == "secondary" ? "Quota secondaire" : "Quota principal", value: window, attributed: pool["quota_pool_key"] as? String != nil)
-                                }
-                            }
-                        }
-                    }
-                }
-            } else { Text("Aucune fenêtre fournisseur connue pour cette route.").foregroundStyle(.secondary) }
-            if let quota = app.snapshot["codex_quota"] as? [String: Any], let rates = quota["rates"] as? [String: Any] {
-                DisclosureGroup("Dernier signal lu · sans nom de compte") {
-                    HStack(alignment: .top, spacing: 28) {
-                        quotaRow("Quota principal", value: rates["primary"] as? [String: Any])
-                        quotaRow("Quota secondaire", value: rates["secondary"] as? [String: Any])
-                    }
-                    if let stamp = quota["measured_at"] as? String { Text("Événement du " + friendlyDate(stamp)).font(.caption).foregroundStyle(.secondary) }
-                }
-            }
-            Divider()
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Quotas Claude").font(.headline)
-                if let quotaState = app.scheduler["claude_quota_state"] as? [String: Any], let stateStatus = quotaState["status"] as? String, !stateStatus.isEmpty {
-                    let stateLabel = { () -> String in
-                        switch stateStatus {
-                        case "ok": return "Quota Claude · tout va bien"
-                        case "blocked": return "Quota Claude · bloqué pour le moment"
-                        default: return "Quota Claude · Reprise n’a pas pu vérifier"
-                        }
-                    }()
-                    Text(stateLabel).font(.callout.weight(stateStatus == "blocked" ? .bold : .semibold)).foregroundStyle(stateStatus == "blocked" ? Color.orange : .primary)
-                    if let resumeAt = quotaState["resume_at"] as? Double, resumeAt.isFinite, resumeAt > 0 {
-                        Text("Quota rétabli à " + localDateTime(Date(timeIntervalSince1970: resumeAt))).font(.caption).foregroundStyle(.secondary)
-                    }
-                    if let checkedAt = quotaState["checked_at"] as? Double, checkedAt.isFinite, checkedAt > 0 {
-                        Text("Dernier contrôle : " + localDateTime(Date(timeIntervalSince1970: checkedAt))).font(.caption).foregroundStyle(.secondary)
-                    }
-                    Divider()
-                }
-                if let claudeQuota = app.scheduler["claude_quota"] as? [String: Any] {
-                    let enabled = claudeQuota["enabled"] as? Bool == true
-                        && app.scheduler["auto_enabled"] as? Bool == true
-                    Text(enabled ? "Reprise automatique Claude activée" : "Reprise automatique Claude en pause").font(.caption).foregroundStyle(.secondary)
-                    let events = claudeQuota["events"] as? [[String: Any]] ?? []
-                    if events.isEmpty {
-                        Text("Aucune reprise Claude enregistrée.").foregroundStyle(.secondary)
-                    } else {
-                        let recent = events.prefix(8).compactMap { event -> (String, [String: Any])? in
-                            (event["event_key"] as? String).map { ($0, event) }
-                        }
-                    ForEach(recent, id: \.0) { _, event in
-                            let status = event["status"] as? String ?? "inconnu"
-                            HStack {
-                                Text(quotaStatusLabel(status)).font(.callout.weight(status == "uncertain" ? .bold : .semibold)).foregroundStyle(status == "uncertain" ? Color.orange : .primary)
-                                Text(String((event["chat_id"] as? String ?? "").prefix(8))).font(.callout).foregroundStyle(.secondary)
-                                Spacer()
-                                if let due = event["due"] as? Double, due.isFinite, due > 0 { Text("Échéance : " + localDateTime(Date(timeIntervalSince1970: due))).font(.caption).foregroundStyle(.secondary) }
-                            }.accessibilityElement(children: .combine)
-                        }
-                        if events.count > 8 { Text("+\(events.count - 8) autres reprises").font(.caption).foregroundStyle(.secondary) }
-                    }
-                } else {
-                    Text("Données indisponibles.").foregroundStyle(.secondary)
-                }
-            }
-        }
-    }
+            quotaGauges
             ToDecideCard(app: app)
             if app.lastRefresh == nil && app.busy {
                 Surface { InlineStatus(busy: true, message: "Lecture de l’activité locale…") }
@@ -677,6 +637,7 @@ struct Dashboard: View {
                 if tasks.isEmpty { empty(app.resumeFilter == "En attente" ? "Aucune reprise en attente" : "Aucune tentative enregistrée", icon: "clock", detail: "Les tentatives précédentes ne déclenchent aucune nouvelle relance à elles seules.") }
                 ForEach(Array(tasks.enumerated()), id: \.offset) { _, task in Surface { attemptDetail(task) } }
             }
+            claudeResumes
             Text("Historique des tentatives de Reprise. Les journaux sont conservés.").font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -745,6 +706,7 @@ struct Dashboard: View {
                 }
                 claudeQuotaRows(claudeState)
                 antigravityQuotaRows
+                autoclawCreditsRow
                 quotaGaugeRow("ChatGPT Desktop", symbol: "globe", percent: nil, note: "Pas de jauge fiable")
                 quotaGaugeRow("DeepSeek et autres fournisseurs", symbol: "shippingbox", percent: nil, note: "Pas de jauge fiable")
                 Text("Une jauge chiffrée provient d’une lecture locale de l’application concernée ; elle ne prouve pas l’état côté fournisseur.")
@@ -774,6 +736,23 @@ struct Dashboard: View {
         default: return "Plan inconnu"
         }
     }
+    /// #612 : solde AutoClaw relevé dans le journal compat de l'app (pas de pourcentage : un solde).
+    @ViewBuilder var autoclawCreditsRow: some View {
+        let credits = app.scheduler["autoclaw_credits"] as? [String: Any] ?? [:]
+        if let total = credits["total_balance"] as? Int,
+           let fetched = (credits["fetched_at"] as? Double).flatMap({ $0.isFinite && $0 > 0 ? $0 : nil }) {
+            let parts = (credits["wallets"] as? [[String: Any]] ?? []).compactMap { wallet -> String? in
+                guard let balance = wallet["balance"] as? Int, balance > 0 else { return nil }
+                return (wallet["name"] as? String ?? "?") + " \(balance)"
+            }
+            quotaGaugeRow("AutoClaw · crédits", symbol: "creditcard", percent: nil,
+                          note: "Solde \(total) crédits" + (parts.isEmpty ? "" : " (" + parts.joined(separator: ", ") + ")")
+                              + " · relevé il y a " + claudeQuotaAge(Date().timeIntervalSince1970 - fetched))
+        } else {
+            quotaGaugeRow("AutoClaw · crédits", symbol: "creditcard", percent: nil,
+                          note: "Aucun relevé · ouvrir AutoClaw pour lire le portefeuille")
+        }
+    }
     /// #15 : jauges Claude — cache local Claude Code (frais / périmé / réinitialisé),
     /// puis Claude Desktop (journal). Un refus réel récent l’emporte sur un pourcentage.
     @ViewBuilder
@@ -790,7 +769,21 @@ struct Dashboard: View {
         let maxAge = code["max_age_seconds"] as? Double ?? 600
         let age = claudeQuotaAge(fetched.map { now - $0 })
         let refusal = summary["refusal"] as? [String: Any]
-        if display != "refusal" {
+        // #612 : repli sur l'historique d'usage de Claude Desktop quand le cache Claude Code n'est pas frais.
+        let usage = summary["desktop_usage"] as? [String: Any] ?? [:]
+        let usageFetched = (usage["fetched_at"] as? Double).flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+        let usageWindows = (usage["windows"] as? [[String: Any]] ?? []).filter { $0["state"] as? String == "fresh" }
+        let codeFresh = windows.contains { $0["state"] as? String == "fresh" } && (fetched.map { now - $0 <= maxAge } ?? false)
+        let useDesktop = display != "refusal" && !codeFresh && !usageWindows.isEmpty
+            && (usageFetched.map { now - $0 <= (usage["max_age_seconds"] as? Double ?? 600) } ?? false)
+        if useDesktop {
+            ForEach(Array(usageWindows.enumerated()), id: \.offset) { _, window in
+                let minutes = window["duration_minutes"] as? Int ?? 0
+                quotaGaugeRow("Claude · " + (minutes > 0 ? quotaWindowLabel(minutes) : "fenêtre"), symbol: "bubble.left.and.bubble.right",
+                              percent: window["remaining_percent"] as? Double,
+                              note: plan + " · historique Claude Desktop, relevé il y a " + claudeQuotaAge(usageFetched.map { now - $0 }))
+            }
+        } else if display != "refusal" {
             ForEach(Array(windows.enumerated()), id: \.offset) { _, window in
                 let minutes = window["duration_minutes"] as? Int ?? 0
                 let title = "Claude Code · cache local · " + (minutes > 0 ? quotaWindowLabel(minutes) : "fenêtre")
@@ -932,7 +925,7 @@ struct Dashboard: View {
                 HStack {
                     Text("Sessions Claude Desktop · observation").font(.headline)
                     Spacer()
-                    Button("Configurer") { app.connectionTab = "quickapply" }.buttonStyle(.link)
+                    Button("Configurer") { app.openConfiguration("connection:quickapply") }.buttonStyle(.link)
                 }
                 Toggle("Observer les chats", isOn: $app.claudeObserverEnabledDraft)
                     .disabled(app.claudeSessionsBusy)
@@ -1100,7 +1093,7 @@ struct Dashboard: View {
         }
     }
     // Single "Connexions" tab: an internal picker switches between the three
-    // connection panels (codex-desktop / claude-desktop / ironclaw-ssh), freeing the sidebar.
+    // connection panels (Codex / Claude Desktop / IronClaw SSH); services live in the Services page (#576).
     var connections: some View {
         VStack(alignment: .leading, spacing: 18) {
             if let verification = app.integrationVerification,
@@ -1111,8 +1104,8 @@ struct Dashboard: View {
                 Button("Relancer la vérification") { app.verifyEverything() }
             }
             Picker("Service", selection: Binding(get: { app.connectionTab }, set: { app.connectionTab = $0 })) {
-                Text("codex-desktop").tag("codex")
-                Text("claude-desktop").tag("quickapply")
+                Text("Codex").tag("codex")
+                Text("Claude Desktop").tag("quickapply")
                 Text("IronClaw SSH").tag("ironclaw")
             }
             .pickerStyle(.segmented)
@@ -1128,6 +1121,21 @@ struct Dashboard: View {
         }
     }
 
+    /// #576 : la gestion des services enfants vit dans la page Services ; un onglet
+    /// de connexion n'en montre que l'état, avec un lien.
+    func serviceLink(_ name: String) -> some View {
+        let status = app.childStatuses[name] ?? "stopped"
+        let badge = ServiceStatusDisplay.badge(status)
+        return HStack(spacing: 10) {
+            Text("Service \(name)").font(.callout.weight(.semibold))
+            StatusBadge(label: badge.label, tone: badge.tone, context: name)
+            Spacer()
+            Button("Gérer dans Services et clones") { app.openConfiguration("services") }
+                .help("Démarrer, arrêter, redémarrer \(name) et lire son journal")
+        }
+        .accessibilityElement(children: .contain)
+    }
+
     var connection: some View {
         // #547 : socket de codexd imposé par Reprise (enfant, #545) ; plus de chemin personnalisé.
         let candidate = (app.connection["candidates"] as? [[String: Any]])?.first ?? [:]
@@ -1138,19 +1146,8 @@ struct Dashboard: View {
                 title: app.connection.isEmpty ? "Configuration indisponible" : "Configuration Codex chargée",
                 detail: app.connection.isEmpty ? "Lancez une actualisation pour lire l’état du service."
                     : "Reprise lance codexd et impose son socket ; testez la connexion pour confirmer le service.")
-            SettingsCard(title: "codexd, lancé par Reprise",
-                         status: app.codexdStartupEnabled ? "Activation au démarrage" : "Manuel",
-                         ok: true) {
-                HStack(spacing: 10) {
-                    Button("Démarrer codexd") { app.codexdAction("start") }
-                    Button("Arrêter codexd") { app.codexdAction("stop") }
-                    if !app.codexdStatus.isEmpty { InlineStatus(busy: false, message: "codexd : \(app.codexdStatus)") }
-                }
-                Toggle("Démarrer codexd à l’ouverture de Reprise", isOn: Binding(get: { app.codexdStartupEnabled }, set: { app.setCodexdStartup($0) }))
-                SettingsHint(text: "Reprise lance codexd comme processus enfant, le relance s’il s’arrête et l’arrête en se fermant.",
-                             detail: "Une délégation Codex qui le trouve arrêté ouvre Reprise. ChatGPT garde son propre moteur Codex.")
-            }
-            .background(LaunchScrollAnchor(name: "codexd"))
+            serviceLink("codexd")
+                .background(LaunchScrollAnchor(name: "codexd"))
             SettingsCard(title: "Socket de codexd",
                          status: app.connectionVerified ? "Testé" : (detected ? "Détecté" : "Absent"),
                          ok: app.connectionVerified || detected) {
@@ -1181,25 +1178,17 @@ struct Dashboard: View {
                 title: app.desktopConnection.isEmpty ? "Configuration indisponible" : "Configuration Claude chargée",
                 detail: app.desktopConnection.isEmpty ? "Lancez une actualisation pour lire l’état du service."
                     : customSocket ? "Socket personnalisé enregistré. Testez la connexion pour vérifier le service." : "Détection automatique du socket local ; la configuration seule ne confirme pas la connexion.")
-            SettingsCard(title: "Service et application liée",
-                         status: (app.quickApplyStartupEnabled || app.desktopStartup) ? "Activation au démarrage" : "Manuel",
+            serviceLink("claude-desktopd")
+            SettingsCard(title: "Application liée (ReClaude)",
+                         status: app.desktopStartup ? "Ouverte avec Reprise" : "Manuelle",
                          ok: true) {
                 HStack(spacing: 10) {
                     Button("Ouvrir ReClaude") { app.desktopAction("launch") }.disabled(app.desktopBusy)
-                    Button("Démarrer claude-desktopd") { app.desktopAction("start") }.disabled(app.desktopBusy)
-                    Button("Arrêter claude-desktopd") { app.desktopAction("stop") }.disabled(app.desktopBusy)
                     if app.desktopBusy { InlineStatus(busy: true, message: app.desktopNote) }
                 }
                 if !app.desktopNote.isEmpty { InlineStatus(busy: false, message: app.desktopNote) }
                 Toggle("Démarrer l’application liée à l’ouverture de Reprise", isOn: Binding(get: { app.desktopStartup }, set: { app.setDesktopStartup($0) }))
                     .disabled(app.desktopBusy)
-                Toggle("Démarrer claude-desktopd à l’ouverture de Reprise", isOn: Binding(get: { app.quickApplyStartupEnabled }, set: { app.setQuickApplyStartup($0) }))
-                    .disabled(app.desktopBusy)
-                if !app.quickApplyStartupResult.isEmpty {
-                    SettingsHint(text: "Quick Apply : \(app.quickApplyStartupResult["status"] as? String ?? "état inconnu")",
-                                 detail: (app.quickApplyStartupResult["message"] as? String ?? "")
-                                    + "\nLe greeting du daemon ne prouve pas que le relais de l’application est connecté.")
-                }
                 SettingsHint(
                     text: "Le daemon peut démarrer indépendamment de ReClaude. La livraison des demandes nécessite ensuite un relais connecté.",
                     detail: "Le démarrage de l’application liée ne la ferme ni ne la relance si elle est déjà ouverte. Aucun autre élément d’ouverture macOS n’est modifié.")
@@ -1383,7 +1372,7 @@ struct Dashboard: View {
                 if !app.relaunchNote.isEmpty { InlineStatus(busy: false, message: app.relaunchNote) }
                 if app.chainSupported && !app.chainNote.isEmpty { InlineStatus(busy: false, message: app.chainNote) }
                 SettingsHint(
-                    text: "L’interface redémarre et relance codexd ; les applications liées et le scheduler ne sont pas arrêtés.",
+                    text: "L’interface redémarre avec ses processus enfants (codexd, claude-desktopd, checkpoint-completions), arrêtés puis relancés ; les applications liées et le scheduler ne sont pas arrêtés.",
                     detail: "La relance recrée le processus de l’app depuis son bundle — disponible dans toutes les distributions. La relance par script reste réservée aux lancements de développement (archive runtime).")
             }
             SettingsCard(title: "Éléments à examiner",
@@ -1473,7 +1462,7 @@ struct Dashboard: View {
                             Label((a["detail"] as? String ?? "") + " — " + (a["component"] as? String ?? ""), systemImage: "exclamationmark.triangle")
                                 .font(.callout).foregroundStyle(.orange)
                             Spacer()
-                            Button("Ouvrir") { app.connectionTab = "quickapply" }
+                            Button("Ouvrir") { app.openConfiguration("connection:quickapply") }
                                 .controlSize(.small)
                         }
                     }
@@ -1500,7 +1489,7 @@ struct Dashboard: View {
                             Label((a["detail"] as? String ?? "") + " — " + (a["component"] as? String ?? ""), systemImage: "exclamationmark.triangle")
                                 .font(.callout).foregroundStyle(.orange)
                             Spacer()
-                            Button("Ouvrir") { app.connectionTab = "codex" }
+                            Button("Ouvrir") { app.openConfiguration("connection:codex") }
                                 .controlSize(.small)
                         }
                     }
@@ -1622,6 +1611,7 @@ struct Dashboard: View {
         case "sessions": return app.attention.count
         case "resumptions": return app.verdicts.count
         case "health": return app.healthVerified ? healthReviewItems.count : nil
+        case "services": return app.failedServiceCount
         default: return nil
         }
     }
@@ -1908,6 +1898,16 @@ extension App {
             self.loadProvenance()
         }
     }
+    /// #597 : soumet le diff d'arbitrage (présence Touch ID, worktree isolé, push, PR via reprise_gh).
+    func submitProvenance(_ id: String, decision: String, completion: @escaping ([String: Any]?) -> Void) {
+        guard stateReady, !provenanceBusy else { return }
+        provenanceBusy = true
+        perform(["doc-provenance-submit", "--id", id, "--decision", decision]) { result in
+            self.provenanceBusy = false
+            completion(result)
+            self.loadProvenance()
+        }
+    }
     /// « Je confirme ces principes » : un arbitrage pour le thème, un diff pour toutes ses lignes.
     func confirmTheme(_ key: String) {
         guard stateReady, !provenanceBusy else { return }
@@ -2073,6 +2073,7 @@ struct DecisionSheet: View {
     let item: DecisionItem
     let close: () -> Void
     @State private var requested: String?
+    @State private var submitOutcome: [String: Any]?
 
     private var result: [String: Any]? {
         guard requested != nil, let value = app.provenanceDecision, value["id"] as? String == item.id else { return nil }
@@ -2088,13 +2089,24 @@ struct DecisionSheet: View {
                     Text(diff).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }.frame(minHeight: 140, maxHeight: 360)
-                Text("Reprise ne commite jamais : appliquez ce diff vous-même.").font(.caption).foregroundStyle(.secondary)
+                if let outcome = submitOutcome {
+                    let msg = outcome["message"] as? String ?? (outcome["pr_url"] as? String).map { "PR ouverte : \($0)" } ?? (outcome["branch"] as? String).map { "Branche poussée : \($0)" } ?? "Résultat inconnu."
+                    Text(msg).font(.caption).textSelection(.enabled)
+                        .foregroundStyle(outcome["status"] as? String == "ok" || outcome["status"] as? String == "pushed_no_pr" ? .green : .orange)
+                } else {
+                    Text("Soumettre confirme par Touch ID, applique le diff sur une branche isolée et pousse vers origin.").font(.caption).foregroundStyle(.secondary)
+                }
                 HStack {
                     Spacer()
                     Button("Copier le diff") {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(diff, forType: .string)
                     }
+                    Button("Soumettre") {
+                        if let decision = requested {
+                            app.submitProvenance(item.id, decision: decision) { submitOutcome = $0 }
+                        }
+                    }.disabled(app.provenanceBusy || requested == nil)
                     Button("Fermer") { close() }.keyboardShortcut(.defaultAction)
                 }
             } else if let result, result["status"] as? String == "ok" {

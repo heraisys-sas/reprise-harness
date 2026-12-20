@@ -228,7 +228,7 @@ class SetupCheckTests(unittest.TestCase):
         self.assertTrue(self.ctx['quick_socket'].exists())  # fichier orphelin conservé
         row = self.rows()[('claude-desktop', 'route')]
         self.assertEqual(row['state'], 'todo')
-        self.assertEqual(row['next_action'], 'reprise quick-apply-daemon-start')
+        self.assertIn('Ouvrir Reprise', row['next_action'])   # #564 : plus de lancement détaché
         self.assertEqual(self.rows()[('claude-desktop', 'client')]['state'], 'todo')
 
     @staticmethod

@@ -177,7 +177,7 @@ class SingleSourceTests(unittest.TestCase):
         self.assertEqual(example['ui_socket'], '~/' + runtime_paths.METAAI_TRIGGER_SOCKET_REL)
         plist = (ROOT / 'quick-entry-com.example.reprise.plist').read_text()
         self.assertIn('__HOME__/' + runtime_paths.QUICK_APPLY_SOCKET_REL, plist)
-        for module in ('deploy/ansible/roles/reprise_services/library/reprise_quick_daemon.py',
+        for module in ('deploy/ansible/roles/reprise_services/library/reprise_app_services.py',
                        'deploy/ansible/roles/reprise_diag/library/reprise_diag.py'):
             self.assertIn('"~/' + runtime_paths.QUICK_APPLY_SOCKET_REL + '"', (REPO / module).read_text())
         swift = (ROOT / 'swift/Dashboard.swift').read_text()

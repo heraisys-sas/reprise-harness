@@ -14,6 +14,7 @@ import json
 import os
 import plistlib
 import shutil
+import stat
 import subprocess
 import time
 from pathlib import Path
@@ -31,6 +32,13 @@ CLONES = {
         'kind': 'clone',
         # Le holder ChatGPT (socket CDP) garde la copie lancée en arrière-plan (#543).
         'holder': 'chatgpt',
+        # La copie remet SUEnableAutomaticChecks à vrai à chaque lancement, mais
+        # Sparkle refuse de la remplacer : ce réglage n'est pas un défaut, seule
+        # une dérive de version l'est (décision opérateur 19/12, #584).
+        'updates_tolerated': True,
+        # Seul module qui charge Sparkle (N-API, hors asar) : la copie le retire,
+        # l'app désactive alors son updater sans erreur (essai réel, #586).
+        'updater_module': 'Contents/Resources/native/sparkle.node',
     },
     'reclaude': {
         'source': Path('/Applications/Claude.app'),
@@ -154,6 +162,106 @@ def _clone_source(source, target):
         shutil.copytree(source, target, symlinks=True)
 
 
+# #581 : espace disque réel des copies. Un clone APFS (cp -c) partage ses blocs avec
+# l'original ; seuls les blocs réécrits (Info.plist, signature, patch) lui sont propres.
+# getattrlist(ATTR_CMNEXT_PRIVATESIZE) donne ces octets propres, fichier par fichier.
+EXTRA_COPIES = {'remetaai': CLONES_HOME / 'ReMetaAI.app'}  # copie construite par metaai_reprise_build
+_ATTR_CMN_RETURNED_ATTRS = 0x80000000
+_ATTR_CMNEXT_PRIVATESIZE = 0x00000008
+_ATTR_CMNEXT_EXT_FLAGS = 0x00000200
+_FSOPT_NOFOLLOW = 0x00000001
+_FSOPT_ATTR_CMN_EXTENDED = 0x00000020
+_EF_MAY_SHARE_BLOCKS = 0x00000001
+
+
+def _private_size_probe():
+    """Fonction path -> (octets propres, partage possible) ou None ; None si getattrlist manque."""
+    try:
+        import ctypes
+        import struct
+        getattrlist = ctypes.CDLL(None, use_errno=True).getattrlist
+    except (OSError, AttributeError):
+        return None
+
+    class _AttrList(ctypes.Structure):
+        _fields_ = [('bitmapcount', ctypes.c_ushort), ('reserved', ctypes.c_uint16),
+                    ('commonattr', ctypes.c_uint32), ('volattr', ctypes.c_uint32),
+                    ('dirattr', ctypes.c_uint32), ('fileattr', ctypes.c_uint32),
+                    ('forkattr', ctypes.c_uint32)]
+
+    request = _AttrList(5, 0, _ATTR_CMN_RETURNED_ATTRS, 0, 0, 0,
+                        _ATTR_CMNEXT_PRIVATESIZE | _ATTR_CMNEXT_EXT_FLAGS)
+    buffer = ctypes.create_string_buffer(64)
+
+    def probe(path):
+        if getattrlist(os.fsencode(path), ctypes.byref(request), buffer, len(buffer),
+                       _FSOPT_NOFOLLOW | _FSOPT_ATTR_CMN_EXTENDED) != 0:
+            return None
+        # length, puis attribute_set_t (5 x u32) ; les attributs suivent dans l'ordre des bits.
+        returned_fork = struct.unpack_from('<6I', buffer, 0)[5]
+        offset, private, flags = 24, None, 0
+        if returned_fork & _ATTR_CMNEXT_PRIVATESIZE:
+            private = struct.unpack_from('<q', buffer, offset)[0]
+            offset += 8
+        if returned_fork & _ATTR_CMNEXT_EXT_FLAGS:
+            flags = struct.unpack_from('<Q', buffer, offset)[0]
+        return None if private is None else (private, bool(flags & _EF_MAY_SHARE_BLOCKS))
+
+    return probe
+
+
+def disk_footprint(app, probe=None):
+    """Espace d'une copie : alloué, propre (en plus de l'original), partagé, nature APFS.
+
+    apfs : 'clone' (des fichiers partagent des blocs avec l'original ; ceux que la
+    ré-identification et la signature réécrivent ne les partagent plus), 'copy' (aucun
+    partage) ou 'unknown' (mesure impossible : volume non APFS ou attribut absent).
+    """
+    app = Path(app)
+    if not app.is_dir():
+        return None
+    probe = probe if probe is not None else _private_size_probe()
+    allocated = private = files = sharing = unmeasured = 0
+    for root, _dirs, names in os.walk(app):
+        for name in names:
+            path = os.path.join(root, name)
+            try:
+                info = os.lstat(path)
+            except OSError:
+                continue
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            files += 1
+            size = info.st_blocks * 512
+            allocated += size
+            measured = probe(path) if probe else None
+            if measured is None:
+                unmeasured += 1
+                private += size
+                continue
+            private += min(measured[0], size) if size else measured[0]
+            sharing += measured[1]
+    if unmeasured:
+        apfs = 'unknown'
+    else:
+        apfs = 'clone' if sharing else 'copy'
+    return {'allocated_bytes': allocated, 'private_bytes': private,
+            'shared_bytes': max(allocated - private, 0), 'files': files, 'apfs': apfs}
+
+
+def with_disk(state, specs=None, extra=None):
+    """Ajoute 'disk' à chaque copie présente de clone-inspect (#581) ; plan et verify n'en ont pas besoin."""
+    specs = specs if specs is not None else CLONES
+    extra = extra if extra is not None else EXTRA_COPIES
+    probe = _private_size_probe()
+    for name, row in state.items():
+        if isinstance(row, dict) and name in specs and row.get('present'):
+            row['disk'] = disk_footprint(specs[name]['target'], probe)
+    for name, target in extra.items():
+        state.setdefault(name, {})['disk'] = disk_footprint(target, probe)
+    return state
+
+
 def _load_manifest(path=MANIFEST_PATH):
     if not Path(path).exists():
         return {'clones': {}}
@@ -188,7 +296,7 @@ def inventory(home=CLONES_HOME, *, specs=None, manifest_path=MANIFEST_PATH,
                'frozen_at': frozen.get('frozen_at'),
                'bundle_id_ok': None, 'display_name_ok': None, 'bundle_name_ok': None,
                'signature_valid': None, 'su_off': None, 'running_pid': None,
-               'upstream_newer': None}
+               'upstream_newer': None, 'updater_removed': None}
         if row['present']:
             try:
                 plist = _read_plist(target)
@@ -204,6 +312,8 @@ def inventory(home=CLONES_HOME, *, specs=None, manifest_path=MANIFEST_PATH,
                 row['bundle_id_ok'] = row['display_name_ok'] = False
             row['signature_valid'] = _signature_valid(target)
             row['su_off'] = defaults_state(spec['bundle_id'])
+            if spec.get('updater_module'):
+                row['updater_removed'] = not os.path.lexists(target / spec['updater_module'])
             row['running_pid'] = _running_pid(target)
             if row['source_version'] and row['frozen_version'] and \
                     row['source_version'] != row['frozen_version']:
@@ -216,7 +326,9 @@ def inventory(home=CLONES_HOME, *, specs=None, manifest_path=MANIFEST_PATH,
                 issues.append('identity')
             if row['signature_valid'] is False:
                 issues.append('sign')
-            if row['su_off'] is False:
+            if row['updater_removed'] is False:
+                issues.append('updater-off')
+            if row['su_off'] is False and not spec.get('updates_tolerated'):
                 issues.append('update-off')
             if row['upstream_newer']:
                 issues.append('refresh')
@@ -233,19 +345,26 @@ def plan(home=CLONES_HOME, *, specs=None, manifest_path=MANIFEST_PATH):
         actions = []
         for issue in row['issues']:
             if issue == 'clone':
-                actions += ['clone', 'identity', 'sign', 'update-off']
+                actions += ['clone', 'identity', 'updater-off', 'sign', 'update-off']
             elif issue == 'identity':
                 actions += ['identity', 'sign']
             elif issue == 'sign':
                 actions.append('sign')
+            elif issue == 'updater-off':
+                actions += ['updater-off', 'sign']
             elif issue == 'update-off':
                 actions.append('update-off')
             elif issue == 'refresh':
-                actions += ['refresh', 'clone', 'identity', 'sign', 'update-off']
+                actions += ['refresh', 'clone', 'identity', 'updater-off', 'sign', 'update-off']
             if issue in ('clone', 'refresh') or not row['frozen_version']:
                 actions.append('freeze-record')
-        out[name] = _dedupe_keep_last(actions)
+        out[name] = _for_spec(_dedupe_keep_last(actions), specs[name])
     return out
+
+
+def _for_spec(actions, spec):
+    """Retire 'updater-off' d'une copie sans module de mise à jour déclaré (#586)."""
+    return [a for a in actions if a != 'updater-off' or spec.get('updater_module')]
 
 
 def _dedupe_keep_last(actions):
@@ -254,7 +373,7 @@ def _dedupe_keep_last(actions):
     return [action for index, action in enumerate(actions) if last[action] == index]
 
 
-FULL_REGENERATION = ['refresh', 'clone', 'identity', 'sign', 'update-off', 'freeze-record']
+FULL_REGENERATION = ['refresh', 'clone', 'identity', 'updater-off', 'sign', 'update-off', 'freeze-record']
 
 
 def apply(home=CLONES_HOME, names=None, *, specs=None, manifest_path=MANIFEST_PATH,
@@ -274,7 +393,7 @@ def apply(home=CLONES_HOME, names=None, *, specs=None, manifest_path=MANIFEST_PA
         spec = specs[name]
         actions = planned.get(name, [])
         if force and spec['kind'] == 'clone':
-            actions = list(FULL_REGENERATION) if Path(spec['target']).is_dir() else FULL_REGENERATION[1:]
+            actions = _for_spec(FULL_REGENERATION if Path(spec['target']).is_dir() else FULL_REGENERATION[1:], spec)
         if not actions:
             receipt[name] = {'actions': [], 'status': 'nothing_to_do'}
             continue
@@ -329,6 +448,12 @@ def apply(home=CLONES_HOME, names=None, *, specs=None, manifest_path=MANIFEST_PA
             elif action == 'identity':
                 _set_identity(target, spec)
                 row['steps'].append('identity')
+            elif action == 'updater-off':
+                # Retiré de la copie seulement (clone APFS : l'original garde ses blocs).
+                module = target / spec['updater_module']
+                if os.path.lexists(module):
+                    module.unlink()
+                row['steps'].append('updater-off')
             elif action == 'sign':
                 _sign(target)
                 row['steps'].append('sign')
@@ -390,7 +515,7 @@ def main(argv=None):
     apply_parser.add_argument('--force', action='store_true', help='régénère entièrement une copie, même conforme (#543)')
     args = parser.parse_args(argv)
     if args.action == 'inspect':
-        out = inventory()
+        out = with_disk(inventory())
     elif args.action == 'plan':
         out = plan()
     elif args.action == 'apply':

@@ -19,7 +19,8 @@ reprise_integrations:
 reprise_harness_profile: desktop
 # Services à (re)lancer.
 reprise_restart_scheduler: true
-reprise_restart_quick_daemon: true
+# Services enfants de Reprise.app (#564) : relance = Reprise quitte puis est rouverte.
+reprise_restart_app_services: true
 # Pont Meta AI (rôle reprise_metaai ; runbook docs/integrations/metaai/METAI-INTEGRATION.md).
 reprise_metaai_config_path: connections/metaai.json
 reprise_metaai_taskstore_path: metaai-tasks.sqlite

@@ -111,9 +111,9 @@ class AntigravityExpertTests(unittest.TestCase):
         self.assertEqual(backends['antigravity-cli']['privacy_label'], 'Gratuit · Non privé')
         self.assertIs(backends['antigravity-cli']['auto_route'], False)
         self.assertTrue(backends['antigravity-cli']['acp_supported'])
-        # #540 : route par défaut Gemini 4 Hydrogen, effort medium (décision opérateur 15/12).
-        self.assertEqual(backends['antigravity-cli']['models'], ['Gemini 4 Hydrogen (Medium)'])
-        self.assertEqual(backends['antigravity-cli']['default_route'], {'model': 'Gemini 4 Hydrogen (Medium)', 'effort': 'medium'})
+        # #540 : route par défaut Gemini 4 Helium, effort medium (décision opérateur 20/12).
+        self.assertEqual(backends['antigravity-cli']['models'], ['Gemini 4 Helium (Medium)'])
+        self.assertEqual(backends['antigravity-cli']['default_route'], {'model': 'Gemini 4 Helium (Medium)', 'effort': 'medium'})
         self.assertEqual(backends['antigravity-app']['privacy'], 'standard')
 
         # Without allow_non_private, antigravity-cli must fail closed and never leak key.
@@ -139,7 +139,7 @@ class AntigravityExpertTests(unittest.TestCase):
         self.assertEqual(res['privacy'], 'non_private')
         self.assertEqual(res['billing'], 'free')
         self.assertEqual(res['thread_id'], 'ag-cli-thread-1')
-        self.assertEqual((res['requested_model'], res['requested_effort']), ('Gemini 4 Hydrogen (Medium)', 'medium'))
+        self.assertEqual((res['requested_model'], res['requested_effort']), ('Gemini 4 Helium (Medium)', 'medium'))
         self.assertNotIn('AIzaSy', json.dumps(res))
 
         # Followup preserves owned thread and rejects cross-backend switch to antigravity-app.
@@ -159,7 +159,7 @@ class AntigravityExpertTests(unittest.TestCase):
                 'question': 'Hijack',
             })
 
-    def test_cli_defaults_to_hydrogen_medium_and_explicit_choice_wins(self):
+    def test_cli_defaults_to_helium_medium_and_explicit_choice_wins(self):
         captured = []
 
         def fake_run(argv, cwd, env, timeout):
@@ -174,9 +174,9 @@ class AntigravityExpertTests(unittest.TestCase):
             ag_expert.review_cli('/bin/agy', tmp, 'q', model='Gemini 4 Neon (High)', effort='high')
         (argv1, s1), (argv2, s2) = captured
         # Défaut : libellé agy dans --settings (comme settings.json), aucun --model deviné.
-        self.assertEqual(s1, {'modelProvider': 'gemini', 'model': 'Gemini 4 Hydrogen (Medium)'})
+        self.assertEqual(s1, {'modelProvider': 'gemini', 'model': 'Gemini 4 Helium (Medium)'})
         self.assertNotIn('--model', argv1)
-        self.assertEqual((default['requested_model'], default['requested_effort']), ('Gemini 4 Hydrogen (Medium)', 'medium'))
+        self.assertEqual((default['requested_model'], default['requested_effort']), ('Gemini 4 Helium (Medium)', 'medium'))
         # Choix explicite : prioritaire, transmis tel quel.
         self.assertNotIn('model', s2)
         self.assertEqual(argv2[argv2.index('--model') + 1], 'Gemini 4 Neon (High)')

@@ -210,7 +210,7 @@ def _route_claude_desktop(ctx, clients):
         ok = alive(ctx['quick_socket'])
         rows.append(item('claude-desktop', 'route', 'ok' if ok else 'todo',
                          'Socket Quick Apply joignable.' if ok else 'claude-desktopd arrêté ou socket orphelin.',
-                         None if ok else 'reprise quick-apply-daemon-start'))
+                         None if ok else 'Ouvrir Reprise (ou Intégrations › Quick Apply › « Démarrer claude-desktopd ») (#564)'))
     return rows
 
 
@@ -252,7 +252,7 @@ def _route_chatgpt(ctx, clients):
     else:
         rows.append(item('chatgpt', 'route', 'ok' if observed['profile_present'] else 'todo',
                          'Profil CDP dédié présent ; transport non vérifié sans dispatch.' if observed['profile_present']
-                         else 'Profil CDP dédié absent (créé au premier lancement du holder).',
+                         else 'Profil CDP dédié absent (créé au premier lancement du holder, enfant de Reprise).',
                          None if observed['profile_present'] else 'reprise chatgpt-holder-start'))
     return rows
 

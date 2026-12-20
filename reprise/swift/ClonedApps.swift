@@ -8,14 +8,17 @@ struct LaunchScrollAnchor: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
         if ProcessInfo.processInfo.environment["REPRISE_ANCHOR"] == name {
-            // Délai : les cartes au-dessus se remplissent après le premier rendu.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak view] in
-                guard let view, let scroll = view.enclosingScrollView, let document = scroll.documentView else { return }
-                let frame = view.convert(view.bounds, to: document)
-                let visible = scroll.contentView.bounds.height
-                let top = document.isFlipped ? frame.minY - 16 : frame.maxY + 16 - visible
-                scroll.contentView.scroll(to: NSPoint(x: 0, y: max(0, top)))
-                scroll.reflectScrolledClipView(scroll.contentView)
+            // Délai : les cartes au-dessus se remplissent après le premier rendu ; second passage
+            // à 14 s car la carte des agents grandit encore après 6 s et repousse l'ancre (#612).
+            for delay in [6.0, 14.0] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak view] in
+                    guard let view, let scroll = view.enclosingScrollView, let document = scroll.documentView else { return }
+                    let frame = view.convert(view.bounds, to: document)
+                    let visible = scroll.contentView.bounds.height
+                    let top = document.isFlipped ? frame.minY - 16 : frame.maxY + 16 - visible
+                    scroll.contentView.scroll(to: NSPoint(x: 0, y: max(0, top)))
+                    scroll.reflectScrolledClipView(scroll.contentView)
+                }
             }
         }
         return view
@@ -55,13 +58,18 @@ struct ClonedAppsCard: View {
     }
 
     var body: some View {
-        SettingsCard(title: "Applications clonées", summary: "Copies gelées des apps, pilotées par Reprise. L’original n’est jamais modifié.",
+        SettingsCard(title: "Applications clonées", summary: "Copies figées pilotées par Reprise ; l’original reste intact.",
                      status: overallLabel, ok: overallOK) {
             HStack(spacing: 10) {
                 Button { verify() } label: { Label("Vérifier", systemImage: "checkmark.seal") }
                     .disabled(!ready || busy)
                 if busy { InlineStatus(busy: true, message: busyLabel) }
                 Spacer()
+                if let total = extraSpace {
+                    Text("Espace en plus des originaux : " + Self.bytes(total))
+                        .font(.callout).foregroundStyle(.secondary)
+                        .help("Blocs propres aux copies. Un clone APFS partage le reste avec l’application originale.")
+                }
             }
             VStack(spacing: 0) {
                 ForEach(Array(specs.enumerated()), id: \.offset) { index, spec in
@@ -121,6 +129,9 @@ struct ClonedAppsCard: View {
                     }
                 }
                 Text(spec.role).font(.callout).foregroundStyle(.secondary)
+                if let disk = diskLine(spec) {
+                    Text(disk).font(.caption).foregroundStyle(.secondary)
+                }
                 if !state.detail.isEmpty {
                     Text(state.detail).font(.caption).foregroundStyle(state.tone == .ok ? Color.secondary : state.tone.color)
                         .textSelection(.enabled)
@@ -176,6 +187,7 @@ struct ClonedAppsCard: View {
     static func issueLabel(_ code: String) -> String {
         switch code {
         case "update-off": return "mises à jour automatiques non coupées"
+        case "updater-off": return "module de mise à jour présent"
         case "refresh": return "régénération conseillée"
         case "signature": return "signature invalide"
         case "identity": return "identité de l’app incorrecte"
@@ -190,7 +202,9 @@ struct ClonedAppsCard: View {
         case "reclaude":
             app.desktopAction("launch")
         case "rechatgpt":
-            // Le holder possède l’instance dédiée : on passe par la commande prévue.
+            // Le holder (enfant de Reprise, #564) possède l’instance dédiée : on le démarre s’il
+            // est arrêté, puis on passe par la commande prévue, qui attend son socket.
+            app.childServiceAction("chatgpt-holder", "start")
             app.perform(["rechatgpt-launch"]) { _ in }
         default:
             let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/\(spec.name).app")
@@ -208,6 +222,31 @@ struct ClonedAppsCard: View {
             app.clonePlanShown = nil  // un nouveau plan rouvre toujours la confirmation
             app.clonePlan()
         }
+    }
+
+    // MARK: - Espace disque (#581)
+
+    private func disk(_ spec: Spec) -> [String: Any]? {
+        (app.cloneInspection[spec.key] as? [String: Any])?["disk"] as? [String: Any]
+    }
+
+    private func diskLine(_ spec: Spec) -> String? {
+        guard let disk = disk(spec), let own = disk["private_bytes"] as? Int else { return nil }
+        let shared = disk["shared_bytes"] as? Int ?? 0
+        switch disk["apfs"] as? String {
+        case "clone": return "Clone APFS · \(Self.bytes(own)) en propre, \(Self.bytes(shared)) partagés avec l’original"
+        case "copy": return "Copie complète, pas un clone APFS · \(Self.bytes(own))"
+        default: return "Partage APFS non mesurable · \(Self.bytes(own)) au plus"
+        }
+    }
+
+    private var extraSpace: Int? {
+        let values = specs.compactMap { disk($0)?["private_bytes"] as? Int }
+        return values.isEmpty ? nil : values.reduce(0, +)
+    }
+
+    static func bytes(_ count: Int) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(count), countStyle: .file)
     }
 
     // MARK: - Synthèse

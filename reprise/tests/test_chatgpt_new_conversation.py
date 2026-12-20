@@ -12,6 +12,23 @@ import chatgpt_desktop_pipe as adapter  # noqa: E402
 CAPS = {'status': 'ready', 'conversation_modes': ['new', 'continue']}
 
 
+def _blank_transport(page=None):
+    """Faux transport : le rechargement réussit et la sonde lit l'accueil vide."""
+    page = {'messages': 0, 'home': True, 'href': adapter.MAIN_URL} if page is None else page
+    transport = mock.MagicMock()
+
+    def evaluate(expression):
+        if expression == 'location.reload()':
+            return None
+        if expression == adapter.BLANK_CONVERSATION_PROBE:
+            if isinstance(page, Exception):
+                raise page
+            return page
+        return mock.DEFAULT
+    transport.evaluate.side_effect = evaluate
+    return transport
+
+
 def _process():
     child = mock.Mock(pid=4242)
     child.poll.return_value = None
@@ -25,7 +42,10 @@ class TestHolderConversation373(unittest.TestCase):
         self.profile = Path(folder.name) / 'profiles' / 'dedicated'
         self.profile.mkdir(parents=True)
         self.binary = Path(folder.name) / 'ChatGPT'
-        self.runtime = {'transport': mock.MagicMock(), 'proc': _process()}
+        self.runtime = {'transport': _blank_transport(), 'proc': _process()}
+        sleeper = mock.patch.object(adapter, 'time', mock.Mock(sleep=lambda s: None))
+        sleeper.start()
+        self.addCleanup(sleeper.stop)
 
     def dispatch(self, payload, dispatched=None):
         fake = dispatched or (lambda t, p, prof, key, receipt: receipt | {
@@ -39,11 +59,13 @@ class TestHolderConversation373(unittest.TestCase):
             receipt = adapter._holder_dispatch(self.runtime, self.binary, self.profile, payload)
         return receipt, relaunch, sent
 
-    def test_new_conversation_relaunches_owned_instance_before_dispatch(self):
+    def test_new_conversation_reloads_in_place_without_relaunch_568(self):
         receipt, relaunch, sent = self.dispatch(
             {'prompt': 'p1', 'request_key': 'k1', 'conversation': 'new'})
-        relaunch.assert_called_once_with(self.runtime, self.binary, self.profile)
+        relaunch.assert_not_called()
+        self.runtime['transport'].evaluate.assert_any_call('location.reload()')
         sent.assert_called_once()
+        self.assertEqual(receipt['fresh_conversation'], 'reload_verified')
         self.assertEqual(receipt['conversation_mode'], 'new')
         self.assertEqual(self.runtime['last_request_key'], 'k1')
 
@@ -127,13 +149,58 @@ class TestHolderConversation373(unittest.TestCase):
             return {'status': 'ready', 'ready': True} if calls['n'] == 1 else {'status': 'target_missing'}
 
         with mock.patch.object(adapter, 'census', side_effect=census), \
-             mock.patch.object(adapter, '_holder_relaunch', return_value=mock.MagicMock()), \
-             mock.patch.object(adapter, 'time', mock.Mock(sleep=lambda s: None)), \
+             mock.patch.object(adapter, '_holder_relaunch') as relaunch, \
              mock.patch.object(adapter, '_dispatch') as sent:
             receipt = adapter._holder_dispatch(self.runtime, self.binary, self.profile,
                                                {'prompt': 'p', 'request_key': 'k', 'conversation': 'new'})
-        self.assertEqual(receipt['reason'], 'fresh_conversation_unavailable')
+        self.assertEqual(receipt['reason'], 'fresh_conversation_not_ready')
+        relaunch.assert_not_called()
         sent.assert_not_called()
+
+    def refused_with_page(self, page):
+        self.runtime['transport'] = _blank_transport(page)
+        self.runtime['last_request_key'] = 'k0'
+        with mock.patch.object(adapter, 'census', return_value={'status': 'ready', 'ready': True}), \
+             mock.patch.object(adapter, 'ensure_chatgpt_mode') as mode, \
+             mock.patch.object(adapter, '_holder_relaunch') as relaunch, \
+             mock.patch.object(adapter, '_dispatch') as sent:
+            receipt = adapter._holder_dispatch(self.runtime, self.binary, self.profile,
+                                               {'prompt': 'p', 'request_key': 'k', 'conversation': 'new'})
+        # Refus typé avant toute étape irréversible, sans relance de repli (#568).
+        self.assertEqual(receipt['status'], 'refused')
+        self.assertEqual(receipt['reason'], 'fresh_conversation_unverified')
+        relaunch.assert_not_called()
+        mode.assert_not_called()
+        sent.assert_not_called()
+        self.assertNotIn('last_request_key', self.runtime)
+
+    def test_reload_still_showing_messages_is_refused_568(self):
+        self.refused_with_page({'messages': 3, 'home': False, 'href': adapter.MAIN_URL})
+
+    def test_reload_without_home_composer_is_refused_568(self):
+        self.refused_with_page({'messages': 0, 'home': False, 'href': adapter.MAIN_URL})
+
+    def test_reload_on_foreign_page_is_refused_568(self):
+        self.refused_with_page({'messages': 0, 'home': True, 'href': 'https://chatgpt.com/'})
+
+    def test_unreadable_probe_is_refused_568(self):
+        self.refused_with_page(RuntimeError('cdp lost'))
+
+    def test_previous_turn_frames_are_dropped_before_new_turn_568(self):
+        stale = [{'params': {'response': {'payloadData': adapter.TURN_COMPLETE_MARKER}}}]
+        transport = self.runtime['transport']
+        transport.drain_notifications.side_effect = [stale, []]
+        with mock.patch.object(adapter, 'census', return_value={'status': 'ready', 'ready': True}):
+            fresh, reason = adapter._fresh_conversation(self.runtime, self.binary, self.profile)
+        self.assertIsNone(reason)
+        self.assertIs(fresh, transport)
+        self.assertEqual(adapter.drain_lifecycle(transport), (False, None, False))
+
+    def test_fresh_conversation_has_no_relaunch_path_568(self):
+        import inspect
+        source = inspect.getsource(adapter._fresh_conversation)
+        self.assertNotIn('_holder_relaunch', source)
+        self.assertNotIn('launch_cdp_process', source)
 
     def test_refused_dispatch_does_not_move_the_conversation_marker(self):
         self.runtime['last_request_key'] = 'k1'

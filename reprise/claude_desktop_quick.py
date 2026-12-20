@@ -23,6 +23,7 @@ import socket
 import sqlite3
 import weakref
 import stat
+import sys
 import threading
 import time
 import uuid
@@ -757,7 +758,7 @@ def _serve(conn, endpoint):
     stream.close()
 
 
-def serve(path, endpoint):
+def serve(path, endpoint, reclaim_stale=False, on_owned=None):
     path = Path(path)
     try:
         runtime_paths.prepare_socket(path)  # #323 : ~/.reprise/run en 0700 vérifié, limite sun_path
@@ -767,8 +768,47 @@ def serve(path, endpoint):
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
+            if reclaim_stale:
+                # #564 : code dédié pour Reprise (socket tenu par un autre daemon, pas un plantage).
+                print('Socket already owned by another Quick Apply daemon', file=sys.stderr)
+                raise SystemExit(LOCK_HELD_EXIT)
             raise SystemExit('Socket already owned by another Quick Apply daemon')
+        if reclaim_stale:
+            _reclaim_stale_socket(path)
+        if on_owned is not None:
+            on_owned()          # #564 : préparation réservée au détenteur du verrou
         return _serve_owned(path, endpoint)
+
+
+LOCK_HELD_EXIT = 73   # EX_CANTCREAT : verrou du socket tenu par un autre daemon (#564)
+
+
+def _reclaim_stale_socket(path):
+    """#564 : sous Reprise, retire le socket laissé par un daemon mort (crash, garde-fou).
+
+    Appelé verrou tenu : tout daemon vivant garde ce verrou flock jusqu'à sa mort,
+    donc personne d'autre ne possède le socket. On exige en plus un connect() refusé
+    et un vrai socket (jamais un fichier ordinaire ni un lien).
+    """
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISSOCK(mode):
+        return False
+    probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    probe.settimeout(1)
+    try:
+        probe.connect(str(path))
+        return False                      # un écouteur répond : on ne touche à rien
+    except ConnectionRefusedError:
+        pass
+    except OSError:
+        return False
+    finally:
+        probe.close()
+    path.unlink()
+    return True
 
 
 def _serve_owned(path, endpoint):
@@ -777,7 +817,8 @@ def _serve_owned(path, endpoint):
         if not stat.S_ISSOCK(path.lstat().st_mode):
             raise SystemExit('Le chemin de socket existe déjà sans être un socket.')
         # A refused connection does not prove ownership or that the listener is
-        # absent (the owner may still be binding). Startup never replaces a socket.
+        # absent (the owner may still be binding). Without --reclaim-stale-socket
+        # (#564, Reprise parent, lock held) startup never replaces a socket.
         raise SystemExit('Socket déjà présent ; remplacement interdit sans réconciliation explicite.')
     try:
         runtime_paths.prepare_socket(path)
@@ -803,20 +844,22 @@ def _serve_owned(path, endpoint):
         endpoint.close()
 
 
-def main():
+def main(argv=None, on_owned=None):
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--socket', default=str(claude_desktop.DEFAULT_SOCKET))
     parser.add_argument('--state', default=str(state_location(Path(__file__).parent, 'quick-state')))
     parser.add_argument('--project-root', help='Bind the inbox/result channel to this project; legacy admission remains unbound')
-    args = parser.parse_args()
+    parser.add_argument('--reclaim-stale-socket', action='store_true',
+                        help='#564 : sous Reprise, retirer un socket mort (verrou tenu, connect refusé)')
+    args = parser.parse_args(argv)
     endpoint = Endpoint(args.state, args.project_root)
     def terminate(signum, frame):
         # A profile lock does not establish ownership of a Chrome process.
         raise SystemExit(128 + signum)
     previous = signal.signal(signal.SIGTERM, terminate)
     try:
-        serve(args.socket, endpoint)
+        serve(args.socket, endpoint, reclaim_stale=args.reclaim_stale_socket, on_owned=on_owned)
     finally:
         signal.signal(signal.SIGTERM, previous)
 

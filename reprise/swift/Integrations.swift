@@ -742,7 +742,11 @@ extension App {
     var harnessPlanContext: [String] {
         [selectedProjectID, integrationHome, integrationProfile, integrationProject,
          integrationOutputResume ? "1" : "0", integrationOutputResumeProject,
-         integrationAsi1Effort ? "1" : "0", integrationAgentRole]
+         integrationAsi1Effort ? "1" : "0", integrationAgentRole, integrationGhAccess]
+    }
+    /// #591 : option omise si le choix n'a pas changé, pour garder le repli en read d'un jeton révoqué (#270).
+    var integrationGhAccessRequested: String? {
+        integrationGhAccess == integrationGhAccessInstalled ? nil : integrationGhAccess
     }
     func harnessPlanMatchesDestination(_ plan: [String: Any]) -> Bool {
         guard let home = plan["home"] as? String, let project = plan["project"] as? String,
@@ -763,6 +767,7 @@ extension App {
             && (!resume || URL(fileURLWithPath: plan["output_resume_project"] as? String ?? "").resolvingSymlinksInPath().standardizedFileURL.path
                 == URL(fileURLWithPath: resumeProject).resolvingSymlinksInPath().standardizedFileURL.path)
             && (action == "remove" || (plan["asi1_effort"] as? Bool == true) == integrationAsi1Effort)
+            && (action == "remove" || ((plan["gh"] as? [String: Any])?["requested"] as? String) == integrationGhAccessRequested)
     }
     var harnessPlanReady: Bool {
         guard let plan = integrationPlan, integrationPlanContext == harnessPlanContext else { return false }
@@ -815,6 +820,9 @@ extension App {
                 if let enabled = result["output_resume"] as? Bool { self.integrationOutputResume = enabled }
                 self.integrationAsi1Effort = result["asi1_effort"] as? Bool ?? false
                 if let role = result["agent_role"] as? String { self.integrationAgentRole = role }
+                let installedGh = (result["gh"] as? [String: Any])?["access"] as? String ?? "off"
+                self.integrationGhAccessInstalled = installedGh
+                self.integrationGhAccess = installedGh
                 if self.integrationProject.isEmpty, let project = result["project"] as? String { self.integrationProject = project }
             }
             self.integrationResult = result
@@ -844,6 +852,7 @@ extension App {
         }
         if integrationAsi1Effort { args.append("--asi1-effort") }
         args += ["--agent-role", integrationAgentRole]
+        if action == "install", let gh = integrationGhAccessRequested { args += ["--gh-access", gh] }
         setupCommand(args) { result in
             guard generation == self.integrationPlanGeneration,
                   selection == self.harnessPlanContext else { return }
@@ -1061,6 +1070,59 @@ extension App {
 struct Integrations: View {
     @ObservedObject var app: App
     var hasProfile: Bool { !app.integrationProfile.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    // #576 : niveaux de preuve des fiches, lus sur les résultats existants ; « Inconnu » tant
+    // qu'aucune inspection ne l'a établi, jamais un vert supposé.
+    var harnessProof: (available: ProofBadge, configured: ProofBadge, verified: ProofBadge) {
+        let verification = app.integrationVerification
+        let levels = verification?["levels"] as? [String: Any] ?? [:]
+        // Profils relevés par l'inspection (integration-inspect), pas le champ saisi.
+        let available = app.integrationProfiles.isEmpty ? ProofBadge.unknown : ProofBadge(label: "Disponible", tone: .ok)
+        let configured: ProofBadge = verification == nil ? .unknown
+            : levels["configuration_written"] as? Bool == true ? ProofBadge(label: "Configuré", tone: .ok)
+            : ProofBadge(label: "Non confirmé", tone: .attention)
+        let verified: ProofBadge = verification?["status"] as? String != "verified" ? ProofBadge(label: "Non vérifié", tone: .neutral)
+            : verification?["update_required"] as? Bool == true ? ProofBadge(label: "Mise à jour requise", tone: .attention)
+            : ProofBadge(label: "Vérifié", tone: .ok)
+        return (available, configured, verified)
+    }
+    var codexProof: (available: ProofBadge, configured: ProofBadge, verified: ProofBadge) {
+        // codex-integration-inspect ne détecte pas l'app Codex : « Disponible » reste inconnu.
+        // Configuré : entrées relevées dans config.toml. Vérifié : codex-integration-verify
+        // (configuration_written + ok, sans champ status).
+        let result = app.codexIntegrationResult
+        let configured: ProofBadge
+        if let entries = result["entries"] as? [[String: Any]], !entries.isEmpty {
+            let count = entries.filter { $0["configured"] as? Bool == true }.count
+            configured = count == entries.count ? ProofBadge(label: "Configuré", tone: .ok)
+                : count == 0 ? ProofBadge(label: "Non installé", tone: .neutral)
+                : ProofBadge(label: "Partiel", tone: .attention)
+        } else if let written = result["configuration_written"] as? Bool {
+            configured = written ? ProofBadge(label: "Configuré", tone: .ok) : ProofBadge(label: "Non confirmé", tone: .attention)
+        } else {
+            configured = .unknown
+        }
+        let verified: ProofBadge = result["ok"] as? Bool == true && result["configuration_written"] as? Bool == true
+            ? ProofBadge(label: "Conforme (local)", tone: .ok)
+            : result["ok"] as? Bool == false ? ProofBadge(label: "Échec", tone: .problem) : ProofBadge(label: "Non vérifié", tone: .neutral)
+        return (.unknown, configured, verified)
+    }
+    var claudeProof: (available: ProofBadge, configured: ProofBadge, verified: ProofBadge) {
+        let result = app.claudeIntegrationResult
+        let status = result["status"] as? String ?? ""
+        // config_exists : fichier de configuration de Claude Desktop relevé par l'inspection.
+        let available: ProofBadge = result["config_exists"] as? Bool == true ? ProofBadge(label: "Disponible", tone: .ok)
+            : result["config_exists"] as? Bool == false ? ProofBadge(label: "Configuration absente", tone: .neutral) : .unknown
+        let configured: ProofBadge
+        if status == "completed" {
+            configured = result["action"] as? String == "remove" ? ProofBadge(label: "Retiré", tone: .neutral) : ProofBadge(label: "Configuré", tone: .ok)
+        } else if status == "inspected" {
+            configured = result["managed"] as? Bool == true ? ProofBadge(label: "Configuré", tone: .ok) : ProofBadge(label: "Non installé", tone: .neutral)
+        } else {
+            configured = .unknown
+        }
+        let verified = status == "verified" ? ProofBadge(label: "Vérifié", tone: .ok) : ProofBadge(label: "Non vérifié", tone: .neutral)
+        return (available, configured, verified)
+    }
     func path(_ label: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 3) { Text(label).font(.caption).foregroundStyle(.secondary); Text(value.isEmpty ? "Non choisi" : value).textSelection(.enabled) }
     }
@@ -1133,19 +1195,20 @@ struct Integrations: View {
                         .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                 }.padding(6)
             }
-            Color.clear.frame(height: 0).id("cfg-cloned-apps")
-            ClonedAppsCard(app: app)  // #496 : ReChatGPT, ReClaude, ReMetaAI regroupées
             Color.clear.frame(height: 0).id("cfg-connectors")
             VStack(alignment: .leading, spacing: 4) {
                 Text("Connecteurs").font(.title2.weight(.semibold))
                     .background(LaunchScrollAnchor(name: "connectors"))
-                Text("Même déroulé pour chacun : Vérifier, puis Installer ou mettre à jour… (plan exact, puis votre accord), ou Retirer….")
+                Text("Pour chacun : Vérifier, puis Installer… (plan exact et accord) ou Retirer….")
                     .font(.callout).foregroundStyle(.secondary)
             }.padding(.top, 8)
             Color.clear.frame(height: 0).id("cfg-connector-harness")
             SettingsCard(title: "Connecteur Harness",
                          status: hasProfile ? "Profil : " + app.integrationProfile : "Aucun profil",
                          ok: hasProfile) {
+                ConnectorProofRow(connector: "Harness", available: harnessProof.available, configured: harnessProof.configured,
+                                  loaded: .unobserved, verified: harnessProof.verified)
+                Divider()
                 HStack {
                     path("Dossier Harness", app.integrationHome)
                     Spacer()
@@ -1177,6 +1240,17 @@ struct Integrations: View {
                     }.labelsHidden().frame(maxWidth: 200)
                     Spacer()
                 }
+                HStack(spacing: 10) {
+                    Text("Accès reprise-gh").font(.callout)
+                    Picker("Accès reprise-gh", selection: $app.integrationGhAccess) {
+                        Text("Désactivé (off)").tag("off")
+                        Text("Lecture seule (read)").tag("read")
+                        Text("Lecture et écriture (write)").tag("write")
+                    }.labelsHidden().frame(maxWidth: 230)
+                    Spacer()
+                }
+                Text("Acteur « dsh-\(app.integrationProfile.isEmpty ? "<profil>" : app.integrationProfile) » ; en écriture, son jeton est émis à l’application du plan. Installé : \(app.integrationGhAccessInstalled).")
+                    .font(.caption).foregroundStyle(.secondary)
                 if let verification = app.integrationVerification,
                    verification["status"] as? String == "verified" {
                     let missing = verification["missing_delegation_tools"] as? [String] ?? []
@@ -1184,15 +1258,6 @@ struct Integrations: View {
                         text: verification["update_required"] as? Bool == true ? "Outils de délégation : mise à jour nécessaire" : "Outils de délégation exposés",
                         detail: missing.isEmpty ? "Aucun outil manquant. Rechargez le profil dans Harness après application." : "Outils manquants : " + missing.joined(separator: ", "),
                         detailLabel: "Contrôle")
-                }
-                // #496 : barre d'actions commune à tous les connecteurs.
-                HStack(spacing: 10) {
-                    Button { app.inspectIntegration { if hasProfile { app.verifyIntegration() } } } label: { Label("Vérifier", systemImage: "checkmark.seal") }
-                    Button("Installer ou mettre à jour…") { app.previewIntegration(action: "install") }
-                        .disabled(!hasProfile || app.integrationProject.isEmpty)
-                    Button("Retirer…") { app.previewIntegration(action: "remove") }
-                        .disabled(!hasProfile || app.integrationProject.isEmpty)
-                    Spacer()
                 }
                 if let plan = app.integrationPlan, app.harnessPlanReady {
                     Divider()
@@ -1214,6 +1279,12 @@ struct Integrations: View {
                     Text("Reprise après limite de sortie : " + ((plan["output_resume"] as? Bool == true) ? "autorisée" : "désactivée"))
                     Text("Effort ASI1 bas : " + ((plan["asi1_effort"] as? Bool == true) ? "installé" : "non installé"))
                     Text("Délégation : " + ((plan["delegate"] as? Bool == true) ? "les outils d’action seront exposés" : "observation seule, aucun outil d’action"))
+                    if let gh = plan["gh"] as? [String: Any] {
+                        let token = (plan["gh_token"] as? [String: Any])?["action"] as? String ?? "none"
+                        let tokenLabel = ["issue": "émis à l’application", "reuse": "réutilisé", "revoke": "révoqué", "none": "aucun"][token] ?? token
+                        Text("Accès reprise-gh : \(gh["access"] as? String ?? "off") · acteur \(gh["actor"] as? String ?? "?") · jeton \(tokenLabel)"
+                             + ((gh["reason"] as? String).map { " · repli : " + $0 } ?? ""))
+                    }
                     if let release = plan["release"], let state = plan["state"] {
                         SettingsHint(text: "Version et état utilisés par le connecteur.",
                                      detail: planDetail(release) + "\n\n" + planDetail(state), detailLabel: "Détail technique")
@@ -1239,21 +1310,33 @@ struct Integrations: View {
                             "Outils découverts par le client : inconnu",
                             "Échange confirmé avec le client : inconnu",
                             (verification["bridge_tools"] as? [String]).map { "Outils annoncés : " + $0.joined(separator: ", ") } ?? "",
+                            (verification["gh"] as? [String: Any]).map { gh in
+                                "reprise-gh : accès \(gh["access"] as? String ?? "off"), effectif \(gh["effective_access"] as? String ?? gh["access"] as? String ?? "off"), jeton \(gh["auth"] as? String ?? "absent")"
+                                    + ((gh["token_id"] as? String).map { " (ID \($0))" } ?? "")
+                                    + (gh["residual_token_file"] as? Bool == true ? ", jeton résiduel" : "")
+                            } ?? "",
                             "Le test de version ne prouve pas le chargement par Harness ni un échange depuis le client. Le profil complet et ses surcharges restent à valider dans Harness."
                         ].filter { !$0.isEmpty }.joined(separator: "\n"),
                         detailLabel: "Bornes de preuve")
                 }
+                // #496/#576 : barre d'actions commune à tous les connecteurs, en bas de fiche.
+                ConnectorActions(verify: { app.inspectIntegration { if hasProfile { app.verifyIntegration() } } },
+                                 install: { app.previewIntegration(action: "install") },
+                                 remove: { app.previewIntegration(action: "remove") },
+                                 installDisabled: !hasProfile || app.integrationProject.isEmpty,
+                                 removeDisabled: !hasProfile || app.integrationProject.isEmpty)
             }
             Color.clear.frame(height: 0).id("cfg-connector-codex")
-            SettingsCard(title: "Connecteur Codex", status: "Chargement client inconnu", ok: false) {
+            SettingsCard(title: "Connecteur Codex",
+                         summary: "Entrées MCP reprise-harness ; projets et autorisations intacts.",
+                         status: codexProof.verified.tone == .ok ? "Conforme · chargement inconnu" : "Chargement client inconnu",
+                         ok: codexProof.verified.tone == .ok) {
+                ConnectorProofRow(connector: "Codex", available: codexProof.available, configured: codexProof.configured,
+                                  loaded: .unobserved, verified: codexProof.verified)
+                Divider()
                 SettingsHint(text: "La configuration locale peut être vérifiée ; son chargement par Codex reste inconnu.",
                              detail: "La mise à jour conserve les projets et autorisations des entrées reconnues. Elle ne recharge ni ne redémarre Codex. En cas de réponse perdue, vérifiez l’état avant toute nouvelle opération.")
                 Toggle("Mettre à jour reprise-harness", isOn: $app.codexIntegrationHarness)
-                HStack {
-                    Button { app.inspectCodexIntegration { if app.codexIntegrationVerificationPlan != nil { app.verifyCodexIntegration() } } } label: { Label("Vérifier", systemImage: "checkmark.seal") }
-                    Button("Installer ou mettre à jour…") { app.previewCodexIntegration() }
-                        .disabled(app.codexIntegrationEntries.isEmpty)
-                }
                 if !app.codexIntegrationOperations.isEmpty {
                     Picker("Opération enregistrée", selection: $app.codexIntegrationOperationID) {
                         Text("Choisir une opération…").tag("")
@@ -1289,6 +1372,10 @@ struct Integrations: View {
                     SettingsHint(text: app.codexIntegrationResult["message"] as? String ?? "Résultat local ; chargement client inconnu.",
                                  detail: planDetail(app.codexIntegrationResult), detailLabel: "Réponse complète")
                 }
+                // Pas de « Retirer… » : le connecteur Codex n'a pas d'opération de retrait.
+                ConnectorActions(verify: { app.inspectCodexIntegration { if app.codexIntegrationVerificationPlan != nil { app.verifyCodexIntegration() } } },
+                                 install: { app.previewCodexIntegration() },
+                                 installDisabled: app.codexIntegrationEntries.isEmpty)
             }
             Color.clear.frame(height: 0).id("cfg-connector-claude-desktop")
             SettingsCard(title: "Connecteur Claude Desktop",
@@ -1297,13 +1384,11 @@ struct Integrations: View {
                                  ((app.claudeIntegrationResult["action"] as? String == "remove") ? "Retrait appliqué" : "Plan appliqué") :
                              app.claudeIntegrationResult["status"] as? String == "inspected" ? "Inspection relancée" : "État inconnu",
                          ok: ["completed", "verified", "inspected"].contains(app.claudeIntegrationResult["status"] as? String ?? "")) {
+                ConnectorProofRow(connector: "Claude Desktop", available: claudeProof.available, configured: claudeProof.configured,
+                                  loaded: .unobserved, verified: claudeProof.verified)
+                Divider()
                 HStack {
                     path("Workspace Claude du projet sélectionné", app.claudeIntegrationProject)
-                }
-                HStack(spacing: 10) {
-                    Button { app.inspectClaudeIntegration { if !app.claudeIntegrationProject.isEmpty { app.verifyClaudeIntegration() } } } label: { Label("Vérifier", systemImage: "checkmark.seal") }
-                    Button("Installer ou mettre à jour…") { app.previewClaudeIntegration("install") }.disabled(app.claudeIntegrationProject.isEmpty)
-                    Button("Retirer…") { app.previewClaudeIntegration("remove") }.disabled(app.claudeIntegrationProject.isEmpty)
                 }
                 // #496 : remplace la carte « Reprise après quota Claude Desktop » (cochée par défaut).
                 Toggle("Reprendre le chat après le renouvellement du quota", isOn: Binding(
@@ -1361,8 +1446,15 @@ struct Integrations: View {
                     SettingsHint(text: app.claudeIntegrationResult["message"] as? String ?? "Dernier résultat du connecteur.",
                                  detail: planDetail(app.claudeIntegrationResult), detailLabel: "Réponse complète")
                 }
-                Divider()
-                Text("Collecter un résultat").font(.headline)
+                ConnectorActions(verify: { app.inspectClaudeIntegration { if !app.claudeIntegrationProject.isEmpty { app.verifyClaudeIntegration() } } },
+                                 install: { app.previewClaudeIntegration("install") },
+                                 remove: { app.previewClaudeIntegration("remove") },
+                                 installDisabled: app.claudeIntegrationProject.isEmpty,
+                                 removeDisabled: app.claudeIntegrationProject.isEmpty)
+            }.disabled(app.setupBusy)
+            // #576 : la collecte des résultats n'est pas une étape du connecteur ; carte à part.
+            SettingsCard(title: "Résultats rendus par Claude",
+                         summary: "Tâches du projet sélectionné, lues dans le registre du socket du connecteur.") {
                 SettingsHint(
                     text: "La collecte lit le registre du socket déjà actif ; elle ne démarre ni service ni client Claude.",
                     detail: "Reprise compare le projet sélectionné et l’empreinte d’état du socket au manifeste géré avant chaque opération. Cela vérifie le rattachement local, pas le chargement du connecteur dans Claude.",
@@ -1446,6 +1538,7 @@ struct Integrations: View {
         .onChange(of: app.integrationOutputResumeProject) { _, _ in app.invalidateIntegrationPlan() }
         .onChange(of: app.integrationOutputResume) { _, _ in app.invalidateIntegrationPlan() }
         .onChange(of: app.integrationAgentRole) { _, _ in app.invalidateIntegrationPlan() }
+        .onChange(of: app.integrationGhAccess) { _, _ in app.invalidateIntegrationPlan() }
         .onChange(of: app.selectedProjectID) { _, projectID in app.selectProject(projectID) }
         .onChange(of: app.integrationProject) { _, _ in
             app.invalidateClaudeIntegrationPlan()
@@ -1577,21 +1670,15 @@ private struct AntigravityConnectorCard: View {
     var body: some View {
         SettingsCard(
             title: "Connecteur Antigravity",
-            summary: "Plugin géré Reprise découvert nativement par agy, droits reprise-gh distincts et séparation OAuth / CLI agy.",
+            summary: "Plugin Reprise découvert par agy ; droits reprise-gh et authentification séparés.",
             status: cardBadge.label,
             ok: cardBadge.ok
         ) {
-            Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 6) {
-                GridRow {
-                    Text("Preuve").font(.caption.weight(.medium)).foregroundStyle(.secondary).fixedSize()
-                    HStack(spacing: 6) {
-                        StatusBadge(label: availableBadge.label, tone: availableBadge.tone, context: "Antigravity disponible")
-                        StatusBadge(label: configuredBadge.label, tone: configuredBadge.tone, context: "Antigravity configuré")
-                        StatusBadge(label: loadedBadge.label, tone: loadedBadge.tone, context: "Chargement daemon Antigravity")
-                        StatusBadge(label: verifiedBadge.label, tone: verifiedBadge.tone, context: "Vérification Antigravity")
-                    }
-                }
-            }
+            ConnectorProofRow(connector: "Antigravity",
+                              available: ProofBadge(label: availableBadge.label, tone: availableBadge.tone),
+                              configured: ProofBadge(label: configuredBadge.label, tone: configuredBadge.tone),
+                              loaded: ProofBadge(label: loadedBadge.label, tone: loadedBadge.tone),
+                              verified: ProofBadge(label: verifiedBadge.label, tone: verifiedBadge.tone))
             if hasInspectedOrVerified {
                 let alive = result["daemon_alive"] as? Bool == true
                 Text(alive
@@ -1748,11 +1835,9 @@ private struct AntigravityConnectorCard: View {
                 )
             }
 
-            HStack(spacing: 10) {
-                Button { app.inspectAntigravityIntegration { app.verifyAntigravityIntegration() } } label: { Label("Vérifier", systemImage: "checkmark.seal") }
-                Button("Installer ou mettre à jour…") { app.previewAntigravityIntegration("install") }
-                Button("Retirer…") { app.previewAntigravityIntegration("remove") }
-            }
+            ConnectorActions(verify: { app.inspectAntigravityIntegration { app.verifyAntigravityIntegration() } },
+                             install: { app.previewAntigravityIntegration("install") },
+                             remove: { app.previewAntigravityIntegration("remove") })
         }
     }
 }

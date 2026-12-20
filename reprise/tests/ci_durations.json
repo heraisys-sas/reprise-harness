@@ -234,7 +234,6 @@
     "test_sqlite_hygiene": 0.51,
     "test_state_install": 0.84,
     "test_state_setup": 0.65,
-    "test_terminal_relay": 7.79,
     "test_thread_subject": 0.25,
     "test_to_decide_ui": 0.14,
     "test_ux_review_bridge": 0.91,

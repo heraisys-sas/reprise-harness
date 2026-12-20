@@ -492,8 +492,18 @@ def plan(root, home=None, action='install', activate=False, interval=60, startup
                     raise ValueError('Release existant altéré sans ownership du service ; réconciliation requise.')
                 repair_tree = digest(encoded(tree_files(release)).encode())
         resources = release / 'Contents/Resources'
+        env_path = os.environ.get('PATH', '/usr/bin:/bin')
+        if before:
+            # #604 : une mise à jour garde le PATH du service existant ; lancé depuis un agent, le PATH
+            # de l'appelant embarquerait celui de sa session dans le LaunchAgent (choix d'agent, à valider).
+            try:
+                kept = plistlib.loads(plist.read_bytes()).get('EnvironmentVariables', {}).get('PATH')
+            except Exception:
+                kept = None
+            if isinstance(kept, str) and kept:
+                env_path = kept
         settings = {'Label': LABEL, 'ProgramArguments': [str(resources / 'runtime/bin/python3'), '-E', '-s', '-B', str(resources / 'helpers/reprise'), 'tick'],
-                    'StartInterval': interval, 'EnvironmentVariables': {'REPRISE_STATE': str(state), 'PYTHONDONTWRITEBYTECODE': '1', 'PATH': os.environ.get('PATH', '/usr/bin:/bin')},
+                    'StartInterval': interval, 'EnvironmentVariables': {'REPRISE_STATE': str(state), 'PYTHONDONTWRITEBYTECODE': '1', 'PATH': env_path},
                     'StandardOutPath': str(state / 'service.log'), 'StandardErrorPath': str(state / 'service-error.log')}
         content = plistlib.dumps(settings).decode()
     queue_before = _queue_setting(state) if action == 'install' else None
@@ -515,7 +525,13 @@ def apply(root, value, runner=launch):
     state = Path(value['state'])
     if any(p.is_symlink() for p in [state, state / 'worker.lock', *state.parents]) or not initialized(state):
         raise ValueError('État préparé non symbolique requis.')
-    with (state / 'worker.lock').open('a') as worker:
+    # #564 lot 4 : tick.lock avant worker.lock (même ordre que le tick). Un tick lancé par
+    # Reprise.app n'apparaît pas dans launchctl : seul ce verrou prouve qu'aucun ne tourne.
+    import scheduler
+    tick = scheduler.acquire_tick_lock(state)
+    if tick is None:
+        raise ValueError('Un tick est en cours ; attendre sa fin avant modification du service.')
+    with tick, (state / 'worker.lock').open('a') as worker:
         try:
             fcntl.flock(worker, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
@@ -633,9 +649,15 @@ def shutdown_stack(root, runner=launch):
     """
     steps = []
     # 1. Daemon Quick Apply : arrêt authentifié par jeton (jamais de kill à l'aveugle).
+    # #564 : Reprise arrête d'abord son enfant claude-desktopd ; un socket qui refuse
+    # alors la connexion n'a plus rien à arrêter (étape réussie, jeton laissé intact).
     try:
         import desktop_mode
-        daemon = desktop_mode.daemon_stop()
+        if desktop_mode.socket_state() == 'stopped':
+            daemon = {'ok': True, 'stopped': False, 'status': 'stopped',
+                      'reason': 'Daemon Quick Apply déjà arrêté (enfant de Reprise, #564) ; aucun arrêt envoyé.'}
+        else:
+            daemon = desktop_mode.daemon_stop()
     except Exception as error:  # journal/état illisible : ne pas bloquer l'arrêt du scheduler
         daemon = {'ok': False, 'stopped': False, 'status': 'error',
                   'reason': f'Arrêt Quick Apply en échec : {type(error).__name__}: {error}'}

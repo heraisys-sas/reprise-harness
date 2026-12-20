@@ -83,6 +83,9 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var integrationOutputResumeProject = ""
     @Published var integrationAsi1Effort = false  // #496 : reste décoché, le plan échoue sans route asi-cloud/asi1
     @Published var integrationAgentRole = "standard"
+    // #591 : accès reprise-gh du profil DSH ; l'option n'est passée au plan que si elle change.
+    @Published var integrationGhAccess = "off"
+    @Published var integrationGhAccessInstalled = "off"
     @Published var integrationAcknowledged = false
     @Published var integrationProfiles: [String] = []
     @Published var appClones: [[String: Any]] = []
@@ -154,6 +157,8 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var links: [String: Any] = [:]
     @Published var integrationFocus: String? = nil
     @Published var quotaBusy = false
+    /// #612 : relectures rapprochées quand codexd n'est pas encore prêt (démarrage de l'app).
+    private var quotaRetries = 0
     @Published var claudeSessionsStatus: [String: Any] = [:]
     @Published var claudeSessionsBusy = false
     @Published var claudeSessionsNote = ""
@@ -170,7 +175,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var page = App.initialPage()
     // #463 : pages navigables de l'extérieur (revue en captures, captures avant/après des PR).
     // Doit rester aligné sur Dashboard.allSections (test_ui_pages).
-    static let navigablePages: Set<String> = ["overview", "sessions", "stops", "pilotage", "personas", "projects", "templates", "integrations"]
+    static let navigablePages: Set<String> = ["overview", "sessions", "stops", "pilotage", "personas", "projects", "templates", "integrations", "services"]
     static let showPageNotification = Notification.Name("local.reprise.native.showPage")
     static func initialPage() -> String {
         let requested = ProcessInfo.processInfo.environment["REPRISE_PAGE"] ?? ""
@@ -232,6 +237,23 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var quickApplyStartupEnabled = StartupPreferences.startupFlag(StartupPreferences.quickApplyStartupKey)
     @Published var codexdStartupEnabled = StartupPreferences.startupFlag(StartupPreferences.codexdStartupKey)
     @Published var codexdStatus = ""
+    /// #564 : état des services enfants de Reprise (codexd, claude-desktopd, checkpoint-completions).
+    @Published var childStatuses: [String: String] = [:]
+    lazy var quickApplyService = ChildService.python(name: "claude-desktopd", service: "quick-apply", python: python, root: root,
+                                                    bundled: usesBundledRuntime, alive: { ChildService.unixAlive(NSString(string: RuntimePaths.quickApplySocket).expandingTildeInPath) })
+    lazy var checkpointService = ChildService.python(name: "checkpoint-completions", service: "checkpoint-completions", python: python, root: root,
+                                                    bundled: usesBundledRuntime, alive: { ChildService.tcpLoopbackAlive(port: 8778) })
+    /// #564 lot 2 : holder ChatGPT, propriétaire de ReChatGPT (pipe CDP), enfant de Reprise.
+    lazy var chatgptHolderService = ChildService.python(name: "chatgpt-holder", service: "chatgpt-holder", python: python, root: root,
+                                                       bundled: usesBundledRuntime, stopGrace: 8,
+                                                       alive: { ChildService.unixAlive(NSString(string: RuntimePaths.chatgptHolderSocket).expandingTildeInPath) })
+    /// #564 lot 4 : codexd via l'intermédiaire `reprise service-run codexd` (garde-fou d'orphelin).
+    lazy var codexdService = ChildService.python(name: "codexd", service: "codexd", python: python, root: root,
+                                                bundled: usesBundledRuntime, stopGrace: 6, absentStatus: "cli_absent",
+                                                killGroup: true, prepare: { CodexDaemon.removeStaleSocket() },
+                                                alive: { CodexDaemon.socketAlive() })
+    var childServices: [ChildService] { [codexdService, quickApplyService, checkpointService, chatgptHolderService] }
+    private var childObserversInstalled = false
     @Published var chainBusy = false
     @Published var chainNote = ""
     @Published var connectionTab = "codex"  // codex | quickapply | ironclaw
@@ -290,9 +312,14 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
         }
     }
     func applicationWillTerminate(_ notification: Notification) {
-        CodexDaemon.shared.stop()   // #545 : Reprise est le père de codexd
+        // #545, #564 : Reprise est le père de ses services ; ils s'arrêtent avec elle.
+        for service in childServices { service.stop() }
+        // #564 lot 2 : ReClaude (relais Quick Apply, ouverte par LaunchServices, père launchd)
+        // est fermée avec Reprise : demande de fermeture normale, jamais forcée (décision opérateur 16/12, #564).
+        for copy in NSRunningApplication.runningApplications(withBundleIdentifier: "com.anthropic.claudefordesktop.reprise") { copy.terminate() }
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
+        installChildObservers()   // #564 : crée les superviseurs sur la file principale, avant tout accès concurrent
         if let identifier = Bundle.main.bundleIdentifier {
             for other in NSRunningApplication.runningApplications(withBundleIdentifier: identifier) where other.processIdentifier != ProcessInfo.processInfo.processIdentifier { other.terminate() }
         }
@@ -310,7 +337,9 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
         let editItem = NSMenuItem(); editItem.submenu = editMenu
         let menuItem = NSMenuItem(); menuItem.submenu = appMenu; menu.addItem(menuItem); menu.addItem(editItem); NSApp.mainMenu = menu
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        item.button?.image = NSImage(systemSymbolName: "arrow.clockwise.circle", accessibilityDescription: "Reprise")
+        // #462 : logo Reprise (cercle + fiche française) en barre de menus et comme icône d'app.
+        item.button?.image = RepriseBrand.menuBarImage()
+        NSApp.applicationIconImage = RepriseBrand.appIconImage()
         item.button?.target = self; item.button?.action = #selector(show)
         // Chantier ① (issue #263) : le menu de l’icône de barre expose l’ouverture
         // de l’interface et l’arrêt propre (codexd, enfant de Reprise, s’arrête avec elle ; #545).
@@ -369,7 +398,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
         process.standardOutput = pipe; process.standardError = FileHandle.nullDevice
         do {
             try process.run()
-            DispatchQueue.global().asyncAfter(deadline: .now() + (args.first == "vault-authorize" ? 100 : (["analyze", "search", "rechatgpt-launch", "codex-threads", "doc-provenance", "doc-provenance-decide", "health-task"].contains(args.first ?? "") ? 45 : 15))) { if process.isRunning { process.terminate() } }
+            DispatchQueue.global().asyncAfter(deadline: .now() + (args.first == "vault-authorize" ? 100 : args.first == "rechatgpt-launch" ? 100 : (["analyze", "search", "codex-threads", "doc-provenance", "doc-provenance-decide", "health-task"].contains(args.first ?? "") ? 45 : 15))) { if process.isRunning { process.terminate() } }
             let data = pipe.fileHandleForReading.readDataToEndOfFile(); process.waitUntilExit()
             guard process.terminationStatus == 0 else { return nil }
             return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
@@ -568,6 +597,10 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     /// #538 : un nom de la vue Liaisons ouvre la configuration qui le concerne.
     func openConfiguration(_ target: String?) {
         guard let target, !target.isEmpty else { return }
+        if target == "services" || target.hasPrefix("service:") {   // #576 : page Services (et clones, #581)
+            page = "services"
+            return
+        }
         page = "integrations"
         if target.hasPrefix("connection:") {
             connectionTab = String(target.dropFirst("connection:".count))
@@ -588,6 +621,14 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
                 self.quotaBusy = false
                 self.quotaKnowledge = result ?? [:]
                 self.antigravityQuota = agResult ?? [:]
+                // #612 : au lancement, codexd démarre après la première lecture ; sans relecture,
+                // la jauge Codex resterait « indisponible » jusqu'au minuteur de 240 s.
+                if result?["failure"] as? String == "source_unavailable", self.quotaRetries < 3 {
+                    self.quotaRetries += 1
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 20) { self.refreshQuotas() }
+                } else if result?["failure"] as? String != "source_unavailable" {
+                    self.quotaRetries = 0
+                }
             }
         }
     }
@@ -732,8 +773,31 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
         let command: String
         switch operation {
         case "launch", "launch-start": command = "desktop-launch"
-        case "start": command = "desktop-server-start"
-        case "stop": command = "desktop-server-stop"
+        case "start", "stop":
+            // #564 : claude-desktopd est un enfant de Reprise ; démarrage et arrêt de cet enfant seulement.
+            desktopBusy = true
+            desktopNote = operation == "start" ? "Démarrage du service claude-desktopd…" : "Arrêt du service…"
+            DispatchQueue.global(qos: .utility).async {
+                var detail = ""
+                if operation == "stop" {
+                    // Daemon d'avant #564 (détaché) : arrêt authentifié par son jeton, jamais de kill.
+                    let external = self.quickApplyService.externallyHeld
+                    self.quickApplyService.stop()
+                    if external {
+                        let result = self.execute(["quick-apply-daemon-stop"])
+                        detail = result?["reason"] as? String ?? "Arrêt du daemon extérieur non confirmé."
+                    }
+                } else {
+                    self.quickApplyService.start()
+                }
+                let status = self.quickApplyService.status
+                DispatchQueue.main.async {
+                    self.desktopBusy = false
+                    self.desktopNote = "claude-desktopd : " + App.childStatusLabel(status) + (detail.isEmpty ? "" : " — " + detail)
+                    self.refresh()
+                }
+            }
+            return
         default: command = "desktop-status"
         }
         desktopBusy = true
@@ -787,23 +851,66 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     /// codexd (#545) : enfant de Reprise ; démarrage ou arrêt de cet enfant seulement.
     func codexdAction(_ operation: String) {
         DispatchQueue.global(qos: .utility).async {
-            if operation == "stop" { CodexDaemon.shared.stop() } else { CodexDaemon.shared.start() }
-            let status = CodexDaemon.shared.status
+            if operation == "stop" { self.codexdService.stop() } else { self.codexdService.start() }
+            let status = self.codexdService.status
             DispatchQueue.main.async { self.codexdStatus = status; self.refresh() }
+        }
+    }
+    /// Libellé d'un état de ChildService (#564), affiché dans les réglages.
+    static func childStatusLabel(_ status: String) -> String {
+        switch status {
+        case "running": return "actif, enfant de Reprise"
+        case "running_external": return "actif hors de Reprise ; reprise en main à son arrêt"
+        case "backoff": return "arrêté, relance programmée"
+        case "failed": return "en échec : trop d’arrêts rapprochés, relance manuelle requise"
+        case "launch_failed": return "lancement impossible"
+        case "cli_absent", "runtime_absent", "absent": return "programme absent"
+        case "stopped": return "arrêté"
+        default: return status
+        }
+    }
+    private func installChildObservers() {
+        guard !childObserversInstalled else { return }
+        childObserversInstalled = true
+        for service in childServices {
+            let name = service.spec.name
+            service.onChange = { [weak self] status in
+                self?.childStatuses[name] = status
+                if name == "codexd" { self?.codexdStatus = status }
+            }
+        }
+    }
+    func childServiceAction(_ name: String, _ operation: String) {
+        guard let service = childServices.first(where: { $0.spec.name == name }) else { return }
+        DispatchQueue.global(qos: .utility).async {
+            switch operation {
+            case "stop": service.stop()
+            case "restart": service.restart()
+            default: service.start()
+            }
         }
     }
     func startManagedServices() {
         let schedulerEnabled = schedulerServiceStartupEnabled
         let quickApplyEnabled = quickApplyStartupEnabled
         let appEnabled = desktopStartup
+        installChildObservers()
         if codexdStartupEnabled { codexdAction("start") }
+        // #564 : checkpoint-completions (compaction DSH) est un enfant de Reprise, lancé à son ouverture.
+        if runtimeError == nil { childServiceAction("checkpoint-completions", "start") }
+        // #564 lot 2 : holder ChatGPT (et sa copie ReChatGPT) lancé par Reprise, plus jamais à la demande d'un client.
+        if runtimeError == nil { childServiceAction("chatgpt-holder", "start") }
         DispatchQueue.global(qos: .utility).async {
             let scheduler = schedulerEnabled
                 ? (self.execute(["scheduler-service-startup"]) ?? ["status": "unavailable", "message": "État du planificateur indisponible."])
                 : ["status": "disabled_by_user", "message": "Démarrage automatique désactivé dans les préférences."]
-            let quickApply = quickApplyEnabled
-                ? (self.execute(["quick-apply-daemon-startup"]) ?? ["status": "unavailable", "message": "État Quick Apply indisponible."])
-                : ["status": "disabled_by_user", "message": "Démarrage automatique désactivé dans les préférences."]
+            let quickApply: [String: Any]
+            if quickApplyEnabled {
+                let status = self.quickApplyService.start()   // #564 : enfant de Reprise
+                quickApply = ["status": status, "message": "claude-desktopd : " + App.childStatusLabel(status)]
+            } else {
+                quickApply = ["status": "disabled_by_user", "message": "Démarrage automatique désactivé dans les préférences."]
+            }
             let linkedApp = appEnabled
                 ? (self.execute(["desktop-launch"]) ?? ["ok": false, "reason": "État de l’application liée indisponible."])
                 : ["ok": false, "reason": "Lancement automatique de l’application désactivé dans les préférences."]

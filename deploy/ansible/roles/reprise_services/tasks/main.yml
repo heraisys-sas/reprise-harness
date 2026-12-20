@@ -2,6 +2,8 @@
 # Redémarrage des services Reprise. Les plist et configs sont managés :
 # le pointage release passe par PlistBuddy, jamais une réécriture complète
 # (aucun module standard ne fait du Set ciblé sans resérialiser le plist).
+# claude-desktopd, checkpoint-completions et codexd sont des processus enfants de
+# Reprise.app (décision opérateur 16/12, #564) : on (re)lance Reprise, jamais un daemon.
 - name: Localiser le bundle courant
   reprise_bundle:
     builds_dir: "{{ reprise_build_app_path }}"
@@ -19,12 +21,21 @@
   notify: Recycler le LaunchAgent scheduler
   tags: [services]
 
-- name: Recycler le daemon Quick Apply (arrêt, socket orphelin, relance, attente)
-  reprise_quick_daemon:
-    state: "{{ 'restarted' if reprise_restart_quick_daemon else 'started' }}"
+- name: Ouvrir ou relancer Reprise.app, père de ses services (#564)
+  reprise_app_services:
+    state: "{{ 'restarted' if reprise_restart_app_services else 'started' }}"
+    bundle_id: "{{ reprise_app_bundle_id }}"
     runtime_python: "{{ bundle.runtime_python }}"
     helpers: "{{ bundle.helpers }}"
-    project_root: "{{ reprise_project_root }}"
-    state_dir: "{{ reprise_state_dir }}"
-  when: reprise_restart_quick_daemon
+  register: app_services
+  tags: [services]
+
+- name: Contrôler que claude-desktopd est bien l'enfant de Reprise
+  ansible.builtin.assert:
+    that:
+      - app_services.parent_is_reprise
+    fail_msg: >-
+      claude-desktopd (pid {{ app_services.daemon_pid }}) a pour père {{ app_services.daemon_ppid }},
+      pas Reprise ({{ app_services.reprise_pid }}) : relancer avec reprise_restart_app_services=true.
+    success_msg: "claude-desktopd enfant de Reprise (pid {{ app_services.reprise_pid }}) ; checkpoint prêt : {{ app_services.checkpoint_ready }}"
   tags: [services]

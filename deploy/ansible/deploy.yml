@@ -2,7 +2,7 @@
 # Playbook de déploiement/récupération de Reprise sur ce Mac (localhost).
 # Pensé pour l'opérateur HUMAIN, même quand toute la chaîne AI est enrayée :
 #   --tags diag      état complet lecture seule (premier réflexe)
-#   --tags services  recycler scheduler + daemon Quick Apply
+#   --tags services  repointer le scheduler, ouvrir ou relancer Reprise (père de ses services, #564)
 #   --tags integrations  réappliquer les intégrations managées (plan->apply->verify)
 #   --tags metaai    réparer le pont Meta AI (metaaid, montage, copie patchée)
 #   --tags update    mise à jour transactionnelle managed_update (plan lu avant apply)

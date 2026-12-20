@@ -3,6 +3,7 @@ from contextlib import closing
 import datetime as dt
 import io
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -299,6 +300,11 @@ def scan_all():
     cowork = scan_cowork()
     autoclaw = scan_autoclaw()
     antigravity = scan_antigravity()
+    agy_cli = scan_antigravity_cli()
+    antigravity = {'sessions': antigravity['sessions'] + agy_cli['sessions'],
+                   'active': None if antigravity['active'] is None and agy_cli['active'] is None
+                   else (antigravity['active'] or 0) + (agy_cli['active'] or 0),
+                   'error': ' '.join(e for e in (antigravity['error'], agy_cli['error']) if e) or None}
     for row in codex['sessions']:
         row['provider'] = 'Codex'
     errors = [r['error'] for r in (codex, harness, claude, cowork, autoclaw, antigravity) if r['error']]
@@ -319,10 +325,30 @@ def scan_all():
 # limit reached » (fenêtre 5 h tierce, contournable par bascule Gemini). Le dernier
 # timestamp d'un payload est un varint epoch seconds (field 1 du step proto).
 AGY_QUOTA_PATTERNS = (
+    # Palier gratuit AI Studio (clé agy, 19/12, #598) : 20 requêtes par jour et par modèle.
+    (b'requests per day limit exceeded', "Quota gratuit AI Studio (requêtes par jour) · reprise à l'échéance annoncée"),
     (b'Individual quota reached', 'Quota Antigravity atteint · reprise à l\u2019échéance annoncée'),
     (b'5-hour third-party usage limit reached', 'Limite 5 h tierce Antigravity · reprise à l\u2019échéance (ou bascule Gemini)'),
 )
 AGY_RESETS_RE = re.compile(rb'Resets in (\d+)h(\d+)m(\d+)s')
+# Google : « Please retry in 9h9m11s » ou RetryInfo « retryDelay: 32951s » (#598).
+AGY_RETRY_IN_RE = re.compile(rb'Please retry in (?:(\d+)h)?(?:(\d+)m)?(?:(\d+)(?:\.\d+)?s)?')
+AGY_RETRY_DELAY_RE = re.compile(rb'retryDelay\W{0,4}(\d+)s')
+# Relance agy -r par Reprise (#598 lot 2) : délais après l'arrêt, au plus un par entrée et par 24 h.
+AGY_RESUME_DELAYS = (600, 1800, 3600)
+# agy CLI (#598) : même schéma sous ~/.gemini/antigravity-cli. Un modèle saturé
+# (souvent gratuit) répond 503 UNAVAILABLE « high demand » sans échéance : le CLI
+# retente seul (étapes « API error (attempt N) », ~5 min observées le 19/12) puis
+# arrête le tour (« Agent execution terminated due to error »). step_type 14 =
+# message utilisateur, 17 = message d'erreur ; status et error_details ne
+# distinguent pas tentative et arrêt, d'où les marqueurs texte.
+AGY_USER_STEP = 14
+AGY_ERROR_STEP = 17
+AGY_UNAVAILABLE_RE = re.compile(rb'Error 503\b|Status: UNAVAILABLE|experiencing high demand')
+AGY_TERMINAL = b'Agent execution terminated due to error'
+AGY_ATTEMPT_RE = re.compile(rb'API error \(attempt (\d+)\)')
+# Au-delà, une série de tentatives sans arrêt ni suite n'est plus le backoff du CLI.
+AGY_RETRY_ACTIVE = 600
 
 
 def _varint(blob, index):
@@ -351,18 +377,102 @@ def agy_quota(blob, now=None):
     if not blob:
         return None
     now = now or time.time()
+    # « Resets in » se compte depuis l'étape du refus, pas depuis le scan : sinon
+    # un refus ancien paraît toujours à venir (#598).
+    origin = _agy_step_timestamp(blob) or now
     for marker, label in AGY_QUOTA_PATTERNS:
         if marker in blob:
             match = AGY_RESETS_RE.search(blob)
             if match:
                 hours, minutes, seconds = (int(part) for part in match.groups())
-                return 'quota_confirmed', now + hours * 3600 + minutes * 60 + seconds, label
+                return 'quota_confirmed', origin + hours * 3600 + minutes * 60 + seconds, label
+            match = AGY_RETRY_IN_RE.search(blob)
+            if match and any(match.groups()):
+                hours, minutes, seconds = (int(part or 0) for part in match.groups())
+                return 'quota_confirmed', origin + hours * 3600 + minutes * 60 + seconds, label
+            match = AGY_RETRY_DELAY_RE.search(blob)
+            if match:
+                return 'quota_confirmed', origin + int(match.group(1)), label
             return 'quota_candidate', None, label + ' · échéance indisponible'
     return None
 
 
-def agy_session(summary, blob, now=None):
-    """Classe une conversation Antigravity : refus 429 > silencieuse > active."""
+def agy_transient(steps):
+    """Dernier épisode 503 d'une conversation, étapes du plus récent au plus ancien.
+
+    steps : [(idx, step_type ou None, payload)]. Retourne (« terminal » ou
+    « retrying », idx, timestamp, tentative) si la dernière étape pertinente est
+    une erreur 503 ; None dès qu'un message utilisateur ou une étape de travail
+    la suit (reprise manuelle ou conversation repartie)."""
+    for idx, kind, payload in steps:
+        payload = payload or b''
+        if kind is not None and kind != AGY_ERROR_STEP:
+            return None
+        if not AGY_UNAVAILABLE_RE.search(payload):
+            return None
+        stamp = _agy_step_timestamp(payload)
+        if AGY_TERMINAL in payload:
+            return 'terminal', idx, stamp, None
+        attempt = AGY_ATTEMPT_RE.search(payload)
+        if attempt:
+            return 'retrying', idx, stamp, int(attempt.group(1))
+        return None
+    return None
+
+
+def agy_attached(base, conversation_id):
+    """True si un client agy tient presence/<id>.lock (flock), None si inconnu.
+
+    Le TUI agy garde ce verrou tant que la conversation est ouverte (vérifié le
+    19/12, #598) ; un verrou partagé non bloquant aussitôt relâché le teste."""
+    import fcntl
+    path = Path(base) / 'presence' / (str(conversation_id) + '.lock')
+    try:
+        handle = os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return None
+    try:
+        fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except OSError:
+        return None
+    else:
+        fcntl.flock(handle, fcntl.LOCK_UN)
+        return False
+    finally:
+        os.close(handle)
+
+
+def _agy_transient_entry(base, transient, source, attached, now):
+    kind, idx, stamp, attempt = transient
+    where = 'agy CLI' if source == 'antigravity-cli' else 'Antigravity'
+    stamp = float(stamp) if stamp else base['updated']
+    extra = {'interrupted_at': stamp, 'interrupted_step': idx}
+    if kind == 'retrying' and now - stamp < AGY_RETRY_ACTIVE:
+        return {**base, 'state': 'active', 'label': f'{where} : modèle saturé (503), nouvel essai automatique (tentative {attempt})',
+                'retry_at': None}, True
+    if kind == 'retrying' and attached is not False:
+        return {**base, **extra, 'state': 'unfinished', 'retry_at': None,
+                'label': f'{where} : tentatives 503 sans suite, session encore ouverte · à vérifier'}, False
+    reason = 'tour arrêté' if kind == 'terminal' else 'tentatives interrompues'
+    # Échéance : premier délai de la relance agy -r par Reprise (#598 lot 2), pas un backoff local générique.
+    entry = {**base, 'state': 'rate_limited', 'label': f'{where} : modèle saturé (503 high demand), {reason}',
+             'retry_at': stamp + AGY_RESUME_DELAYS[0], 'retry_source': 'local_backoff',
+             'interrupted_at': stamp, 'interrupted_step': idx}
+    if source != 'antigravity-cli':
+        entry['label'] += ' · relancer depuis Antigravity'
+    elif attached:
+        entry['label'] += ' · session ouverte dans le Terminal : relancer depuis agy'
+    else:
+        entry['label'] += ' · relance automatique par Reprise (agy -r, au plus %d par 24 h)' % len(AGY_RESUME_DELAYS)
+    return entry, False
+
+
+def agy_session(summary, blob, now=None, transient=None, source='antigravity-app', attached=None):
+    """Classe une conversation Antigravity : 503 récent > refus 429 > silencieuse > active."""
     now = now or time.time()
     updated = _agy_step_timestamp(blob) if blob else None
     status = summary.get('status') or ''
@@ -375,9 +485,12 @@ def agy_session(summary, blob, now=None):
     except ValueError:
         pass
     base = dict(id=summary.get('conversation_id', ''), title=title, cwd=cwd, provider='Antigravity',
-                updated=float(updated) if updated else None, parent=summary.get('parent_conversation_id') or None)
+                updated=float(updated) if updated else None, parent=summary.get('parent_conversation_id') or None,
+                source=source, attached=attached)
     if not isinstance(base['updated'], float):
         base['updated'] = now
+    if transient:
+        return _agy_transient_entry(base, transient, source, attached, now)
     quota = agy_quota(blob, now=now) if blob else None
     if quota:
         state, retry_at, label = quota
@@ -390,8 +503,24 @@ def agy_session(summary, blob, now=None):
     return None, False
 
 
-def scan_antigravity(home=None, now=None):
-    """Lit les conversations Antigravity (lecture seule) : refus quota 429 et activité."""
+def _agy_steps(db):
+    """Dernières étapes (idx, step_type, payload) ; step_type absent des anciens schémas."""
+    try:
+        return db.execute('SELECT idx, step_type, step_payload FROM steps ORDER BY idx DESC LIMIT 120').fetchall()
+    except sqlite3.OperationalError as error:
+        if 'step_type' not in str(error):
+            raise
+        return [(idx, None, payload) for idx, payload in
+                db.execute('SELECT idx, step_payload FROM steps ORDER BY idx DESC LIMIT 120')]
+
+
+def scan_antigravity_cli(home=None, now=None):
+    """Conversations du CLI agy (~/.gemini/antigravity-cli, même schéma, #598)."""
+    return scan_antigravity(home=home or Path.home() / '.gemini/antigravity-cli', now=now, source='antigravity-cli')
+
+
+def scan_antigravity(home=None, now=None, source='antigravity-app'):
+    """Lit les conversations Antigravity (lecture seule) : refus quota 429, 503 et activité."""
     base = Path(home or Path.home() / '.gemini/antigravity')
     summaries = base / 'conversation_summaries.db'
     if not summaries.is_file():
@@ -412,16 +541,21 @@ def scan_antigravity(home=None, now=None):
         blob = None
         try:
             with closing(sqlite3.connect('file:%s?mode=ro' % path, uri=True)) as db:
-                for (payload,) in db.execute('SELECT step_payload FROM steps ORDER BY idx DESC LIMIT 120'):
-                    if blob is None and payload:
-                        blob = payload
-                    if payload and agy_quota(payload, now=now):
-                        blob = payload
-                        break
+                steps = _agy_steps(db)
         except sqlite3.Error:
             unreadable += 1
             continue
-        entry, is_active = agy_session(summary, blob, now=now)
+        for _, kind, payload in steps:
+            if kind == AGY_USER_STEP:
+                break  # refus antérieur à un message de l'opérateur : déjà repris (#598)
+            if blob is None and payload:
+                blob = payload
+            if payload and agy_quota(payload, now=now):
+                blob = payload
+                break
+        transient = agy_transient(steps)
+        attached = agy_attached(base, path.stem) if source == 'antigravity-cli' else None
+        entry, is_active = agy_session(summary, blob, now=now, transient=transient, source=source, attached=attached)
         if entry:
             sessions.append(entry)
         active += 1 if is_active else 0
@@ -658,6 +792,72 @@ def autoclaw_session(record, now=None, quota=None):
             if isinstance(record.get(source), str):
                 summary[source] = record[source]
     return {'active': active, 'summary': summary}
+
+
+# #612 : solde de crédits AutoClaw lu passivement dans le journal compat de
+# l'app (lignes « [IPC] Wallet v2 raw response »), écrites par AutoClaw à
+# chaque lecture de son portefeuille. Aucun jeton ni identifiant n'est lu ;
+# l'API du portefeuille n'est jamais appelée (choix d'agent, à valider).
+AUTOCLAW_COMPAT_LOGS = ('autoclaw-compat.log', 'autoclaw-compat_old.log')
+AUTOCLAW_WALLET_MARKER = '[IPC] Wallet v2 raw response:'
+AUTOCLAW_COMPAT_TAIL = 4 * 1024 * 1024
+AUTOCLAW_CREDITS_LABEL = 'AutoClaw · journal du portefeuille'
+
+
+def _autoclaw_wallet(line):
+    if AUTOCLAW_WALLET_MARKER not in line:
+        return None
+    try:
+        event = json.loads(line)
+        message = event.get('message') if isinstance(event, dict) else None
+        if not isinstance(message, str) or AUTOCLAW_WALLET_MARKER not in message:
+            return None
+        payload = json.loads(message.split(AUTOCLAW_WALLET_MARKER, 1)[1])
+    except (ValueError, AttributeError):
+        return None
+    data = payload.get('data') if isinstance(payload, dict) and payload.get('code') == 0 else None
+    total = data.get('total_balance') if isinstance(data, dict) else None
+    if not isinstance(total, int) or isinstance(total, bool) or total < 0:
+        return None
+    stamp = payload.get('time')
+    fetched = stamp / 1000 if isinstance(stamp, (int, float)) and not isinstance(stamp, bool) and stamp > 1e11 else None
+    if fetched is None and isinstance(event.get('ts'), str):
+        try:
+            fetched = dt.datetime.fromisoformat(event['ts'].replace('Z', '+00:00')).timestamp()
+        except ValueError:
+            fetched = None
+    if fetched is None:
+        return None
+    wallets = []
+    for wallet in data.get('wallets') or []:
+        if not isinstance(wallet, dict):
+            continue
+        balance = wallet.get('balance')
+        if isinstance(balance, int) and not isinstance(balance, bool):
+            wallets.append({'type': str(wallet.get('public_wallet_type') or ''),
+                            'name': str(wallet.get('display_name') or wallet.get('public_wallet_type') or ''),
+                            'balance': balance})
+    return {'fetched_at': fetched, 'total_balance': total, 'wallets': wallets}
+
+
+def autoclaw_credits(home=None, now=None):
+    """Dernier solde AutoClaw relevé dans le journal compat ({} sans relevé)."""
+    now = time.time() if now is None else now
+    logs = Path(home or Path.home() / '.openclaw-autoclaw') / 'logs'
+    for name in AUTOCLAW_COMPAT_LOGS:
+        path = logs / name
+        try:
+            with path.open('rb') as stream:
+                size = stream.seek(0, os.SEEK_END)
+                stream.seek(max(0, size - AUTOCLAW_COMPAT_TAIL))
+                lines = stream.read().decode('utf-8', 'replace').splitlines()
+        except OSError:
+            continue
+        for line in reversed(lines):
+            found = _autoclaw_wallet(line)
+            if found:
+                return dict(found, source_label=AUTOCLAW_CREDITS_LABEL, age_seconds=max(0.0, now - found['fetched_at']))
+    return {}
 
 
 def scan_autoclaw(home=None):

@@ -176,7 +176,8 @@ def installed_route_programs():
     return dsh_program, harness_integration._installed_autoclaw()
 
 
-# #511 : route gratuite et privée (OAuth Google) ; antigravity-cli (non privé) reste hors connecteur.
+# #511 : route gratuite et privée (OAuth Google). antigravity-cli (non privé) branché
+# depuis #561 (décision opérateur 16/12) ; chaque appel exige allow_non_private.
 ANTIGRAVITY_APP = Path('/Applications/Antigravity.app')
 
 
@@ -185,7 +186,14 @@ def installed_antigravity_app():
     return str(ANTIGRAVITY_APP) if ANTIGRAVITY_APP.is_dir() else None
 
 
-def desired_entry(release, home, project_root, dsh_program=None, autoclaw_program=None, antigravity_app=None):
+def installed_agy_program(home):
+    """CLI agy installé (~/.local/bin/agy ou PATH), sinon None (#561)."""
+    import antigravity_expert
+    return antigravity_expert.default_agy_program(home)
+
+
+def desired_entry(release, home, project_root, dsh_program=None, autoclaw_program=None, antigravity_app=None,
+                  agy_program=None):
     helpers = release / 'Contents/Resources/helpers'
     # No --state/--chatgpt-state: the release is a bundle, app_paths resolves
     # Application Support. No --chatgpt-dispatch (default since #282). No
@@ -205,6 +213,8 @@ def desired_entry(release, home, project_root, dsh_program=None, autoclaw_progra
         args.extend(['--autoclaw-program', str(autoclaw_program)])
     if antigravity_app:
         args.extend(['--antigravity-app', str(antigravity_app)])
+    if agy_program:
+        args.extend(['--agy-program', str(agy_program)])
     return {'type': 'stdio', 'command': str(release / 'Contents/Resources/runtime/bin/python3'),
             'args': args, 'env': {}}
 
@@ -324,7 +334,7 @@ def desired(root, home, workspace, project_root=None, program=None, action='inst
     helpers, runtime, identity, release = _release(root, home)
     dsh_program, autoclaw_program = installed_route_programs()
     entry = desired_entry(release, home, project_root, dsh_program=dsh_program, autoclaw_program=autoclaw_program,
-                          antigravity_app=installed_antigravity_app())
+                          antigravity_app=installed_antigravity_app(), agy_program=installed_agy_program(home))
     observed = observe(program, home, workspace)
     operations = _decide(action, observed, old, entry, workspace, adopt_existing)
     manifest = {'format': 1, 'status': 'installed', 'origin': 'reprise-managed', 'connector_name': CONNECTOR_NAME,

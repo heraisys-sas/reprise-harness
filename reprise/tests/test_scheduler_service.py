@@ -88,6 +88,19 @@ class SchedulerServiceTests(unittest.TestCase):
     def inspect(self):
         return service.inspect(self.root, self.home, self.runner)
 
+    def test_apply_refused_while_a_tick_holds_tick_lock(self):
+        # #564 lot 4 : un tick lancé par Reprise.app n'apparaît pas dans launchctl.
+        import scheduler
+        held = scheduler.acquire_tick_lock(self.state)
+        try:
+            with self.assertRaisesRegex(ValueError, 'tick'):
+                self.apply(self.plan())
+            self.assertFalse(self.plist.exists())
+        finally:
+            held.close()
+        self.apply(self.plan())
+        self.assertTrue(self.plist.exists())
+
     def test_read_only_and_prepared_pause_tick(self):
         before = integration.tree_files(self.base)
         observed = self.inspect()
@@ -523,6 +536,15 @@ class SchedulerServiceTests(unittest.TestCase):
         self.assertFalse(observed['auto_enabled'])
         self.assertTrue(Path(first['release']).exists())
 
+    def test_update_keeps_the_existing_service_path(self):
+        # #604 : le PATH de l'appelant (session d'agent) ne remplace pas celui du service existant.
+        with patch.dict(os.environ, {'PATH': '/operator/bin:/usr/bin:/bin'}):
+            self.apply(self.plan(activate=True))
+        with patch.dict(os.environ, {'PATH': '/agent/session/guard:/usr/bin:/bin'}):
+            update = self.plan(activate=True)
+        self.assertEqual('/operator/bin:/usr/bin:/bin',
+                         plistlib.loads(update['content'].encode())['EnvironmentVariables']['PATH'])
+
     def test_missing_runtime_is_distinct_and_repair_does_not_run_it(self):
         value = self.plan()
         self.apply(value)
@@ -603,6 +625,23 @@ class ShutdownStackTests(unittest.TestCase):
         self.assertEqual(components['scheduler']['status'], 'stopped')
         self.assertTrue(components['scheduler']['ok'])
         self.assertIn('quick-apply', components)
+
+    def test_child_daemon_already_stopped_completes_without_shutdown_rpc(self):
+        # #564 : Reprise arrête son enfant claude-desktopd avant shutdown-stack ; jeton
+        # resté sur disque et socket mort ne doivent pas rendre l'arrêt « partial ».
+        import desktop_mode
+        state = self.home / 'quick-state'
+        state.mkdir()
+        (state / 'quick-apply-shutdown.token').write_text('ab' * 32)
+        with patch.object(desktop_mode, 'socket_state', return_value='stopped'), \
+             patch.object(desktop_mode, 'DEFAULT_STATE', state), \
+             patch.object(desktop_mode, 'daemon_stop') as stop:
+            result = service.shutdown_stack(self.root, runner=self.runner([]))
+        stop.assert_not_called()
+        self.assertEqual(result['status'], 'completed')
+        quick = {s['component']: s for s in result['steps']}['quick-apply']
+        self.assertTrue(quick['ok'])
+        self.assertTrue((state / 'quick-apply-shutdown.token').exists())
 
     def test_skips_bootout_when_service_not_loaded(self):
         def unloaded(args):

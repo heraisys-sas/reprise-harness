@@ -21,12 +21,12 @@ RUN_DIR_REL = '.reprise/run'
 QUICK_APPLY_SOCKET_NAME = 'quick-entry.sock'            # claude-desktopd (Quick Apply)
 METAAI_TRIGGER_SOCKET_NAME = 'metaai-reprise-trigger.sock'  # dylib ReMetaAI (metaaid client)
 CHATGPT_PIPE_SOCKET_NAME = 'chatgpt-cdp.sock'           # holder CDP pipe ChatGPT
-TERMINAL_RELAY_SOCKET_NAME = 'terminal-relay.sock'      # relais Terminal (#334), défaut repris par relay/terminal-relay.zsh
+FM_SERVE_SOCKET_NAME = 'fm.sock'                        # fm serve tenu par Terminal.app (#600), remplace le relais #334
 CODEX_APP_SERVER_SOCKET_NAME = 'codex-app-server.sock'  # codexd, enfant de Reprise.app (#545)
 QUICK_APPLY_SOCKET_REL = RUN_DIR_REL + '/' + QUICK_APPLY_SOCKET_NAME
 METAAI_TRIGGER_SOCKET_REL = RUN_DIR_REL + '/' + METAAI_TRIGGER_SOCKET_NAME
 CHATGPT_PIPE_SOCKET_REL = RUN_DIR_REL + '/' + CHATGPT_PIPE_SOCKET_NAME
-TERMINAL_RELAY_SOCKET_REL = RUN_DIR_REL + '/' + TERMINAL_RELAY_SOCKET_NAME
+FM_SERVE_SOCKET_REL = RUN_DIR_REL + '/' + FM_SERVE_SOCKET_NAME
 CODEX_APP_SERVER_SOCKET_REL = RUN_DIR_REL + '/' + CODEX_APP_SERVER_SOCKET_NAME
 # Journal de diagnostic du relais injecté dans ReClaude (autrefois dans ~/.claude-desktop).
 # Réglages de session par harnais (#552) : ~/.reprise/settings/<harnais>/ (0700, fichiers 0600),
@@ -55,7 +55,7 @@ RUN_DIR = run_dir()
 QUICK_APPLY_SOCKET = RUN_DIR / QUICK_APPLY_SOCKET_NAME
 METAAI_TRIGGER_SOCKET = RUN_DIR / METAAI_TRIGGER_SOCKET_NAME
 CHATGPT_PIPE_SOCKET = RUN_DIR / CHATGPT_PIPE_SOCKET_NAME
-TERMINAL_RELAY_SOCKET = RUN_DIR / TERMINAL_RELAY_SOCKET_NAME
+FM_SERVE_SOCKET = RUN_DIR / FM_SERVE_SOCKET_NAME
 CODEX_APP_SERVER_SOCKET = RUN_DIR / CODEX_APP_SERVER_SOCKET_NAME
 RELAY_DIAG_LOG = Path.home() / RELAY_DIAG_LOG_REL
 

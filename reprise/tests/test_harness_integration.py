@@ -1235,6 +1235,31 @@ class HarnessIntegrationTests(unittest.TestCase):
         integration.apply(self.root, integration.plan(self.root, self.home, 'desktop', self.project, 'remove'))
         self.assertNotIn('bash-sandbox', self.config.read_text())
 
+    def test_operator_reenabled_bash_sandbox_is_adopted_not_refused_594(self):
+        """#594 : l'opérateur réactive bash-sandbox dans le bloc (DSH 0.3.0) ; le plan suivant reste possible."""
+        self.install(bash_sandbox_disabled=True)
+        self.config.write_text(self.config.read_text().replace('"disabled": true', '"disabled": false'))
+        proposed = integration.plan(self.root, self.home, 'desktop', self.project)
+        self.assertIn('block_reconciled', proposed)
+        self.assertNotIn('bash_sandbox_disabled', proposed)
+        integration.apply(self.root, proposed)
+        text = self.config.read_text()
+        self.assertIn('"disabled": false', text)        # entrée de l'opérateur conservée
+        self.assertNotIn('"disabled": true', text)
+        manifest = json.loads((self.managed / 'managed.json').read_text())
+        self.assertNotIn('bash_sandbox_disabled', manifest)
+        self.assertEqual(integration.plan(self.root, self.home, 'desktop', self.project)['changes'], [])
+        # Un choix explicite reste prioritaire sur le réglage du profil.
+        explicit = integration.plan(self.root, self.home, 'desktop', self.project, bash_sandbox_disabled=True)
+        self.assertTrue(explicit['bash_sandbox_disabled'])
+
+    def test_drift_beyond_bash_sandbox_is_still_refused_594(self):
+        self.install(bash_sandbox_disabled=True)
+        self.config.write_text(self.config.read_text().replace('"disabled": true', '"disabled": false')
+                               .replace('"maxOutputBytes": 32000', '"maxOutputBytes": 64000'))
+        with self.assertRaisesRegex(ValueError, 'personnalisé ou non géré'):
+            integration.plan(self.root, self.home, 'desktop', self.project)
+
     def test_bash_sandbox_plugin_is_not_generated_by_default(self):
         self.install()
         self.assertNotIn('bash-sandbox', self.config.read_text())

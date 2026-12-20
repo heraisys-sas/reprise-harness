@@ -383,7 +383,7 @@ class DaemonDispatchTests(unittest.TestCase):
         def signal_mock(sig, handler):
             handlers.append(handler)
             return None
-        def serve_mock(path, endpoint):
+        def serve_mock(path, endpoint, **options):
             handlers[0](15, None)
         with tempfile.TemporaryDirectory() as directory, \
              mock.patch.object(sys, 'argv', ['quick', '--state', directory]), \

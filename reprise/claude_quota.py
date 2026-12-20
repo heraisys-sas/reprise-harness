@@ -323,7 +323,7 @@ def _safe(call, default=None):
         return default
 
 
-def quota_summary(db, now=None, *, code=None, desktop_log=None, refusal=None):
+def quota_summary(db, now=None, *, code=None, desktop_log=None, refusal=None, desktop_usage=None):
     """#15 : état lisible enrichi (plan, source, fenêtres, fraîcheur) ; ne lance aucun CLI.
 
     Ordre : refus réel récent (journal Desktop, 429 de transcript, échéance
@@ -345,6 +345,9 @@ def quota_summary(db, now=None, *, code=None, desktop_log=None, refusal=None):
         desktop_log = _safe(lambda: claude_quota_log.source_observation(claude_quota_log.LOG_PATH, now=now), {})
     if refusal is None:
         refusal = _safe(lambda: claude_code_quota.latest_refusal(claude_code_quota.CLAUDE_PROJECTS, now=now))
+    if desktop_usage is None:
+        desktop_usage = _safe(lambda: claude_code_quota.desktop_usage(claude_code_quota.DESKTOP_PLAN_USAGE, now=now), {})
+    desktop_usage = desktop_usage if isinstance(desktop_usage, dict) else {}
     code = code if isinstance(code, dict) else {}
     desktop_log = desktop_log if isinstance(desktop_log, dict) else {}
     correspondence = code.get('desktop_correspondence') or 'unproven'
@@ -395,6 +398,10 @@ def quota_summary(db, now=None, *, code=None, desktop_log=None, refusal=None):
                      'correspondence_label': CORRESPONDENCE_LABELS.get(correspondence, CORRESPONDENCE_LABELS['unproven']),
                      'paid_pool': code.get('auth') == 'api_key',
                      'source_label': claude_code_quota.SOURCE_LABEL},
+        # #612 : jauges de repli quand le cache Claude Code est ancien ; Swift revalide la fraîcheur.
+        desktop_usage={k: desktop_usage.get(k) for k in ('source_label', 'fetched_at', 'age_seconds', 'max_age_seconds')}
+        | {'windows': [{k: w.get(k) for k in ('name', 'duration_minutes', 'state', 'used_percent', 'remaining_percent')}
+                       for w in (desktop_usage.get('windows') or [])]},
         desktop={'source_label': claude_code_quota.DESKTOP_SOURCE_LABEL,
                  'event_status': desktop_log.get('event_status'),
                  'deadline_status': desktop_log.get('deadline_status'),

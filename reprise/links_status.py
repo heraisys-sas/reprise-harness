@@ -18,7 +18,7 @@ from pathlib import Path
 import runtime_paths
 import service_supervisor
 import setup_check
-import terminal_relay
+import fm_serve
 
 LEVEL_OF_STATE = {'ok': 'configured', 'todo': 'todo', 'blocked': 'problem', 'absent': 'absent'}
 LABELS = {'ready': 'Joignable', 'configured': 'Configuré · non testé', 'todo': 'À faire',
@@ -28,8 +28,8 @@ LABELS = {'ready': 'Joignable', 'configured': 'Configuré · non testé', 'todo'
 ROUTES = {
     'codex': ('Codex', 'connection:codex', 'codexd'),
     'claude-desktop': ('Claude Desktop', 'connection:quickapply', 'claude-desktopd'),
-    'chatgpt': ('ChatGPT (ReChatGPT)', 'cloned-apps', 'chatgpt-holder'),
-    'metaai': ('Meta AI (ReMetaAI)', 'cloned-apps', 'metaai-trigger'),
+    'chatgpt': ('ChatGPT (ReChatGPT)', 'services', 'chatgpt-holder'),
+    'metaai': ('Meta AI (ReMetaAI)', 'services', 'metaai-trigger'),
     'claude-code': ('Claude Code · CLI', 'connectors', None),
     'dsh': ('DeepSeek Harness · CLI headless', 'connector:harness', None),
     'autoclaw': ('AutoClaw · zcode headless', 'connectors', None),
@@ -48,10 +48,11 @@ CLIENTS = {
 # Relais : (nom, sonde, requis). Un relais requis arrêté bloque sa route ; un relais
 # lancé à la demande (holder ChatGPT, déclencheur ReMetaAI) n'est qu'un signal.
 RELAYS = {
-    'codexd': ('codexd · socket Codex', 'connection:codex', True),
-    'claude-desktopd': ('claude-desktopd · Quick Apply', 'connection:quickapply', True),
-    'chatgpt-holder': ('Holder ChatGPT · socket CDP', 'cloned-apps', False),
-    'metaai-trigger': ('Déclencheur ReMetaAI · socket', 'cloned-apps', False),
+    # #576 : les services enfants de Reprise se gèrent dans la page Services.
+    'codexd': ('codexd · socket Codex', 'services', True),
+    'claude-desktopd': ('claude-desktopd · Quick Apply', 'services', True),
+    'chatgpt-holder': ('Holder ChatGPT · socket CDP', 'services', False),
+    'metaai-trigger': ('Déclencheur ReMetaAI · socket', 'services', False),
 }
 
 
@@ -83,7 +84,7 @@ def relay_nodes(ctx, alive=setup_check.alive):
     return nodes
 
 
-def service_nodes(tcp_health=service_supervisor._tcp_health, relay=terminal_relay.health):
+def service_nodes(tcp_health=service_supervisor._tcp_health, relay=fm_serve.health):
     checkpoint = tcp_health(service_supervisor.PORT_CHECKPOINT)
     relay_state = (relay() or {}).get('state', 'absent')
     return [
@@ -92,12 +93,15 @@ def service_nodes(tcp_health=service_supervisor._tcp_health, relay=terminal_rela
              'Service local %s:%d : %s.' % (service_supervisor.HOST_CHECKPOINT, service_supervisor.PORT_CHECKPOINT,
                                             {'running': 'répond', 'stopped': 'arrêté', 'indeterminate': 'sans réponse'}
                                             .get(checkpoint, checkpoint)),
-             label={'running': 'Joignable', 'stopped': 'Arrêté'}.get(checkpoint, 'Non vérifié')),
-        node('terminal-relay', 'services', 'Relais Terminal',
-             'ready' if relay_state in ('running', 'busy') else 'todo',
-             'Socket du relais : %s.' % {'running': 'joignable', 'busy': 'occupé', 'stopped': 'orphelin',
-                                         'absent': 'absent'}.get(relay_state, relay_state),
-             label={'running': 'Joignable', 'busy': 'Occupé', 'stopped': 'Arrêté'}.get(relay_state, 'Absent')),
+             config='services', label={'running': 'Joignable', 'stopped': 'Arrêté'}.get(checkpoint, 'Non vérifié')),
+        node('fm-serve', 'services', 'fm serve · PCC (Terminal.app)',
+             'ready' if relay_state == 'running' else 'todo',
+             'Socket de fm serve : %s.' % {'running': 'joignable, PCC disponible',
+                                           'pcc_unavailable': 'joignable, PCC refusé (serveur hors de Terminal.app)',
+                                           'wedged': 'joignable, délai dépassé récemment (modèle local en attendant)',
+                                           'stopped': 'orphelin', 'absent': 'absent'}.get(relay_state, relay_state),
+             label={'running': 'Joignable', 'pcc_unavailable': 'Sans PCC', 'wedged': 'Bloqué ?',
+                    'stopped': 'Arrêté'}.get(relay_state, 'Absent')),
     ]
 
 

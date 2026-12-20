@@ -51,7 +51,9 @@ donc pas les workspaces des clients.
   Ne pas ajouter de droit d'implémentation pour faciliter une installation.
 
 Avant rechargement ou rebind Claude : vérifier attentes MCP, tâches réclamées
-non acquittées, connexions socket et activité CDP. L'arrêt de claude-desktopd
+non acquittées, connexions socket et activité CDP. claude-desktopd est l'enfant
+de Reprise.app (#564) : l'arrêter ou le relancer depuis Reprise (ou en relançant
+Reprise), jamais par la CLI ni par PID. L'arrêt de claude-desktopd
 peut aussi arrêter le Chrome piloté. Tant que le défaut #94 n'est pas corrigé et
 vérifié dans le code ciblé, ne pas utiliser un PID de verrou comme preuve
 d'identité ; différer l'arrêt si un verrou CDP existe. Ne pas supprimer le

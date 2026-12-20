@@ -41,6 +41,7 @@ class CloneCliCommandsTests(unittest.TestCase):
         for action, payload in payloads.items():
             with self.subTest(action=action):
                 with patch.object(app_clones, functions[action], return_value=payload) as reader, \
+                     patch.object(app_clones, 'with_disk', side_effect=lambda state: state), \
                      patch.object(app_clones, '_save_manifest') as save_manifest:
                     code, printed = self.run_main([action])
                 self.assertEqual(code, 0)

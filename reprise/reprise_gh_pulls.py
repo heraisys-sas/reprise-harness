@@ -22,6 +22,7 @@ head a bouge depuis.
 
 Convention du depot : compatible Python 3.9, zero dependance.
 """
+import json
 import os
 import re
 import sqlite3
@@ -56,6 +57,13 @@ SCHEMA = (
         head_sha TEXT NOT NULL, actor TEXT NOT NULL, harness TEXT NOT NULL,
         override_reason TEXT, ci_state TEXT, ci_checked_at REAL, ci_issue_number INTEGER,
         merged_at REAL, ci_reserved_at REAL, override_note TEXT, PRIMARY KEY (repo, merge_sha))""",
+    """CREATE TABLE IF NOT EXISTS gh_merge_requests (
+        repo TEXT NOT NULL, number INTEGER NOT NULL, head_sha TEXT NOT NULL,
+        actor TEXT NOT NULL, harness TEXT NOT NULL, token_id TEXT,
+        reason TEXT NOT NULL, ci_state TEXT, reviews_json TEXT,
+        status TEXT NOT NULL, ts REAL NOT NULL, resolved_at REAL,
+        resolved_by TEXT, merge_sha TEXT,
+        PRIMARY KEY (repo, number, head_sha))""",
 )
 
 
@@ -183,6 +191,54 @@ class ReviewStore(object):
             params.append(repo.lower())
         rows = self.db.execute(query + ' ORDER BY merged_at', params).fetchall()
         return [{'repo': r[0], 'number': r[1], 'merge_sha': r[2]} for r in rows]
+
+
+    def record_merge_request(self, repo, number, head_sha, actor, harness, token_id, reason, ci_state, reviews):
+        with self.db:
+            self.db.execute(
+                'INSERT OR REPLACE INTO gh_merge_requests '
+                '(repo, number, head_sha, actor, harness, token_id, reason, ci_state, reviews_json, status, ts) '
+                'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                (repo, int(number), head_sha, actor, harness, token_id, reason, ci_state,
+                 json.dumps(reviews, ensure_ascii=False), 'pending', time.time()),
+            )
+
+    def get_merge_request(self, repo, number, head_sha):
+        with self.db:
+            row = self.db.execute(
+                'SELECT repo, number, head_sha, actor, harness, reason, ci_state, status, ts, resolved_at, resolved_by, merge_sha '
+                'FROM gh_merge_requests WHERE repo = ? AND number = ? AND head_sha = ?',
+                (repo, int(number), head_sha),
+            ).fetchone()
+        if row is None:
+            return None
+        keys = ('repo', 'number', 'head_sha', 'actor', 'harness', 'reason', 'ci_state',
+                'status', 'ts', 'resolved_at', 'resolved_by', 'merge_sha')
+        return dict(zip(keys, row))
+
+    def list_merge_requests(self, status='pending'):
+        with self.db:
+            if status is None:
+                rows = self.db.execute(
+                    'SELECT repo, number, head_sha, actor, harness, reason, ci_state, status, ts '
+                    'FROM gh_merge_requests ORDER BY ts DESC'
+                ).fetchall()
+            else:
+                rows = self.db.execute(
+                    'SELECT repo, number, head_sha, actor, harness, reason, ci_state, status, ts '
+                    'FROM gh_merge_requests WHERE status = ? ORDER BY ts DESC',
+                    (status,),
+                ).fetchall()
+        keys = ('repo', 'number', 'head_sha', 'actor', 'harness', 'reason', 'ci_state', 'status', 'ts')
+        return [dict(zip(keys, row)) for row in rows]
+
+    def resolve_merge_request(self, repo, number, head_sha, status, resolved_by, merge_sha=None):
+        with self.db:
+            self.db.execute(
+                'UPDATE gh_merge_requests SET status = ?, resolved_at = ?, resolved_by = ?, merge_sha = ? '
+                'WHERE repo = ? AND number = ? AND head_sha = ?',
+                (status, time.time(), resolved_by, merge_sha, repo, int(number), head_sha),
+            )
 
 
 def identity(actor, harness, auth, token_id):
@@ -501,6 +557,89 @@ def ci_check(who, store, repo, number, merge_sha, **kwargs):
         issue_number = payload.get('number') if isinstance(payload, dict) else None
     store.set_ci(repo, merge_sha, 'failure', issue_number)
     return 'failure', issue_number
+
+
+def merge_request_digest(repo, number, head_sha):
+    import hashlib
+    return hashlib.sha256(('%s#%d@%s' % (repo.lower(), int(number), head_sha)).encode('utf-8')).hexdigest()
+
+
+def merge_request(who, store, repo, number, reason, **kwargs):
+    repo = reprise_gh.repo_slug(repo)
+    number = _number(number)
+    reason_text = reason.strip() if isinstance(reason, str) else ''
+    if len(reason_text) < MIN_OVERRIDE_REASON:
+        raise reprise_gh.GhError('Demande de fusion : motif de %d caracteres au moins' % MIN_OVERRIDE_REASON)
+    path = '/repos/%s/pulls/%d' % (repo, number)
+    policy = reprise_gh.load_policy(kwargs.get('policy_path'))
+    decision, deny_reason, rule = reprise_gh.decide(policy, who['actor'], 'pull.merge', repo, who['auth'])
+    head_sha, pull = _open_pull(who, repo, number, **kwargs)
+    key = canonical_repo(repo, pull)
+    reviews = store.reviews(key, number, head_sha)
+    verdict = evaluate(reprise_gh.review_params(policy, rule), store.pull_author(key, number), reviews)
+    if verdict['blocking_harnesses']:
+        _audit(who, 'POST', path, 'refused', kwargs=kwargs, op='pull.merge_request',
+               reason='blocking_reviews', head_sha=head_sha, blocking=verdict['blocking_harnesses'])
+        raise reprise_gh.GhError('Demande de fusion de #%d refusee (request_changes) : %s' % (
+            number, ', '.join(verdict['blocking_harnesses'])))
+    ci = ci_state(who, repo, head_sha, **kwargs)
+    store.record_merge_request(
+        key, number, head_sha, who['actor'], who['harness'], who.get('token_id'),
+        reason_text[:500], ci.get('state'), reviews,
+    )
+    _audit(who, 'POST', path, 'requested', kwargs=kwargs, op='pull.merge_request',
+           decision=decision, reason=deny_reason, head_sha=head_sha, ci_state=ci.get('state'))
+    return {
+        'status': 'requested', 'repo': key, 'number': number, 'head_sha': head_sha,
+        'ci_state': ci.get('state'), 'reviews_satisfied': verdict['satisfied'],
+        'digest': merge_request_digest(key, number, head_sha),
+    }
+
+
+def confirm_merge_request(who, store, repo, number, head_sha, method='merge', confirm_fn=None, **kwargs):
+    repo = reprise_gh.repo_slug(repo)
+    number = _number(number)
+    if method not in MERGE_METHODS:
+        raise reprise_gh.GhError('method : merge, squash ou rebase')
+    if who['actor'] != reprise_gh.OPERATOR:
+        raise reprise_gh.GhError('Confirmation de fusion : operateur seulement')
+    path = '/repos/%s/pulls/%d/merge' % (repo, number)
+    current_head, pull = _open_pull(who, repo, number, **kwargs)
+    key = canonical_repo(repo, pull)
+    if current_head != head_sha:
+        _audit(who, 'PUT', path, 'refused', kwargs=kwargs, op='pull.merge_request.confirm',
+               reason='head_changed', expected_head=head_sha, current_head=current_head)
+        raise reprise_gh.GhError('Fusion de #%d refusee : le head a bouge (%s -> %s).' % (
+            number, head_sha[:12], current_head[:12]))
+    req = store.get_merge_request(key, number, head_sha)
+    if req is None or req['status'] != 'pending':
+        raise reprise_gh.GhError('Aucune demande de fusion en attente pour %s#%d@%s.' % (
+            key, number, head_sha[:12]))
+    policy = reprise_gh.load_policy(kwargs.get('policy_path'))
+    _, _, rule = reprise_gh.decide(policy, who['actor'], 'pull.merge', repo, who['auth'])
+    verdict = evaluate(reprise_gh.review_params(policy, rule), store.pull_author(key, number),
+                       store.reviews(key, number, head_sha))
+    if verdict['blocking_harnesses']:
+        _audit(who, 'PUT', path, 'refused', kwargs=kwargs, op='pull.merge_request.confirm',
+               reason='blocking_reviews', head_sha=head_sha, blocking=verdict['blocking_harnesses'])
+        raise reprise_gh.GhError('Fusion de #%d refusee (request_changes) : %s' % (
+            number, ', '.join(verdict['blocking_harnesses'])))
+    digest = merge_request_digest(key, number, head_sha)
+    if confirm_fn is None:
+        import operator_presence
+        confirm_fn = operator_presence.confirm
+    try:
+        confirm_fn(digest, 'Fusionner %s#%d (%s)' % (key, number, head_sha[:12]))
+    except Exception as err:
+        _audit(who, 'PUT', path, 'refused', kwargs=kwargs, op='pull.merge_request.confirm',
+               reason='presence_refused', head_sha=head_sha)
+        raise reprise_gh.GhError('Fusion de #%d refusee (presence_refused) : %s' % (number, err))
+    payload = {'merge_method': method, 'sha': head_sha}
+    status, data = _request(who, 'PUT', path, body=payload, op='pull.merge', repo=repo, **kwargs)
+    merge_sha = data.get('sha') if isinstance(data, dict) else None
+    store.resolve_merge_request(key, number, head_sha, 'merged', who['actor'], merge_sha=merge_sha)
+    return {'status': status, 'merged': True, 'repo': key, 'number': number,
+            'head_sha': head_sha, 'merge_sha': merge_sha}
 
 
 def ci_sweep(who, store, repo=None, **kwargs):

@@ -52,6 +52,21 @@ class Refused(Exception):
                 'automatic_retry': False, 'dispatched': False}
 
 
+PROFILE_BACKEND_KEYS = (
+    'dsh_program', 'claude_program', 'autoclaw_program', 'desktop_socket', 'chatgpt_state',
+    'antigravity_app', 'antigravity_cli_program',
+)
+
+
+def _antigravity_defaults(manifest):
+    """Détecte Antigravity.app (#511) et CLI agy (#561) si le manifeste ne les fixe pas (#611)."""
+    import claude_code_integration
+    app = manifest['antigravity_app'] if 'antigravity_app' in manifest else claude_code_integration.installed_antigravity_app()
+    cli = (manifest['antigravity_cli_program'] if 'antigravity_cli_program' in manifest
+           else claude_code_integration.installed_agy_program(Path.home()))
+    return app, cli
+
+
 def grants(manifest):
     """kwargs du Bridge depuis managed.json (même correspondance que harness_integration._bridge_entries)."""
     if not isinstance(manifest, dict) or not manifest:
@@ -61,6 +76,7 @@ def grants(manifest):
     if not isinstance(state, str) or not Path(state).is_absolute():
         raise Refused('integration_incomplete', "Manifeste d'intégration sans dossier d'état absolu ; réappliquez l'intégration.")
     claude_program = manifest.get('claude_program')
+    antigravity_app, antigravity_cli_program = _antigravity_defaults(manifest)
     return {
         'state': state,
         'desktop_socket': manifest.get('desktop_socket'),
@@ -70,6 +86,11 @@ def grants(manifest):
         'claude_subscription_only': bool(claude_program),
         'dsh_program': manifest.get('dsh_program'),
         'autoclaw_program': manifest.get('autoclaw_program'),
+        # #611 : exposer aussi les routes Antigravity (déjà acceptées par Bridge.__init__).
+        'antigravity_app': antigravity_app,
+        'antigravity_cli_program': antigravity_cli_program,
+        'antigravity_cli_home': manifest.get('antigravity_cli_home'),
+        'antigravity_key_file': manifest.get('antigravity_key_file'),
     }
 
 
@@ -99,8 +120,7 @@ def profiles(home):
         if not manifest:
             continue
         found.append({'profile': name, 'project': manifest.get('project'), 'state': manifest.get('state'),
-                      'backends': {key: bool(manifest.get(key)) for key in
-                                   ('dsh_program', 'claude_program', 'autoclaw_program', 'desktop_socket', 'chatgpt_state')}})
+                      'backends': {key: bool(manifest.get(key)) for key in PROFILE_BACKEND_KEYS}})
     return found
 
 

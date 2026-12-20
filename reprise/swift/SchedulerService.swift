@@ -37,7 +37,12 @@ extension App {
     func shutdownStack() {
         guard !setupBusy, !shutdownStackBusy else { return }
         shutdownStackBusy = true
-        setupCommand(["shutdown-stack"]) { result in
+        // #564 : arrêter d'abord l'enfant claude-desktopd, sinon son superviseur le relancerait
+        // pendant l'arrêt authentifié ; shutdown-stack ne fait plus qu'un daemon d'avant #564.
+        DispatchQueue.global(qos: .userInitiated).async {
+        self.quickApplyService.stop()   // jusqu'à ~3 s : hors de la file principale
+        DispatchQueue.main.async {
+        self.setupCommand(["shutdown-stack"]) { result in
             self.shutdownStackBusy = false
             self.shutdownStackMessage = result["message"] as? String ?? "Arrêt non confirmé."
             if result["status"] as? String != "completed" {
@@ -45,6 +50,8 @@ extension App {
             }
             // L'app s'arrête après les composants ; sinon le message reste consultable au prochain lancement.
             if result["status"] as? String == "completed" { NSApp.terminate(nil) }
+        }
+        }
         }
     }
 }

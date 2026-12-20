@@ -18,6 +18,7 @@
 #import <sys/stat.h>
 #import <sys/un.h>
 #import <pwd.h>
+#import <signal.h>
 
 static NSString *LogPath(void) {
     return [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Logs/reprise/metaai-reprise-dylib.log"];
@@ -225,7 +226,9 @@ static void startListener(void) {
             NSFileHandle *client = [[NSFileHandle alloc] initWithFileDescriptor:cfd closeOnDealloc:YES];
             NSMutableData *buf = [NSMutableData data];
             NSData *chunk;
-            while ((chunk = [client availableData]).length) {
+            while (true) {
+                @try { chunk = [client availableData]; } @catch (NSException *_) { break; }
+                if (chunk.length == 0) break;
                 [buf appendData:chunk];
                 if (memchr(chunk.bytes, '\n', chunk.length)) break;
             }
@@ -237,21 +240,56 @@ static void startListener(void) {
                 payload = [NSJSONSerialization JSONObjectWithData:json options:0 error:nil];
                 if (![payload isKindOfClass:[NSDictionary class]]) payload = nil;
             }
-            dispatch_sync(dispatch_get_main_queue(), ^{
-                if (payload) handlePayload(payload, client);
-                else [client writeData:[@"{\"ok\":false,\"note\":\"json invalide\"}\n" dataUsingEncoding:NSUTF8StringEncoding]];
-            });
-            [client closeFile];
+            // #558 (18/12, Meta AI 18.1) : NSFileHandle lève NSFileHandleOperationException
+            // sur un client déjà déconnecté (read/write/close) — observable quand metaaid
+            // sonde la socket et referme aussitôt. Une exception non attrapée tue toute
+            // l'app (preuve : stack __startListener_block_invoke_2 dans le log système).
+            // Toutes les opérations NSFileHandle du cycle client sont protégées.
+            @try {
+                dispatch_sync(dispatch_get_main_queue(), ^{
+                    if (payload) handlePayload(payload, client);
+                    else {
+                        @try {
+                            [client writeData:[@"{\"ok\":false,\"note\":\"json invalide\"}\n" dataUsingEncoding:NSUTF8StringEncoding]];
+                        } @catch (NSException *_) {}
+                    }
+                });
+            } @catch (NSException *_) {}
+            @try { [client closeFile]; } @catch (NSException *_) {}
         }
     });
 }
 
 __attribute__((constructor))
 static void metaai_reprise_init(void) {
+    // #558 (18/12, Meta AI 18.1) : mort en SIGPIPE ~10-14 s observée uniquement
+    // avec la dylib injectée (l'originale et la copie au vrai Sparkle vivent).
+    // Un sous-système réarme SIGPIPE à SIG_DFL et écrit dans un pipe fermé.
+    // Foundation l'ignore normalement : on force l'ignorance en tête.
+    signal(SIGPIPE, SIG_IGN);
     mlog(@"dylib injectée dans pid=%d bundle=%@ main=%d", (int)getpid(),
          [[NSBundle mainBundle] bundleIdentifier] ?: @"(aucun)", isMainAppProcess());
     if (!isMainAppProcess()) return;  // helpers : rien à faire
-    void (^fire)(void) = ^{ mlog(@"app prête (pid=%d) — lancement listener", (int)getpid()); startListener(); };
+    // #558 : l'app inactive est éligible à la terminaison automatique AppKit
+    // (mesuré 15/12 : mort silencieuse en quelques minutes, relance = ~20-25 s
+    // avant injection). On demande explicitement la résidence : le listener
+    // doit rester prêt en permanence, et la relance de secours reste assurée
+    // par le chien de garde metaaid en cas de mort réelle.
+    // #558 (réouverture 18/12) : disableAutomaticTermentation est un compteur
+    // ponctuel qu'AppKit écrase à son init tardive ("Enabling automatic
+    // termination support" mesuré ~30 s après le lancement, APRÈS tout appel
+    // du constructeur et du handler). Le remède durable est une activité
+    // NSProcessInfo persistante : le jeton vit tant que le process vit et
+    // AppKit ne peut pas le révoquer.
+    static id activityToken = nil;
+    if (activityToken == nil) {
+        activityToken = [[NSProcessInfo processInfo]
+            beginActivityWithOptions:NSActivityAutomaticTerminationDisabled
+                              reason:@"metaai-trigger-listener (#558)"];
+    }
+    void (^fire)(void) = ^{
+        mlog(@"app prête (pid=%d) — lancement listener", (int)getpid()); startListener();
+    };
     if ([NSThread isMainThread] && NSApp && NSApp.running) {
         dispatch_async(dispatch_get_main_queue(), fire);
     } else {

@@ -36,7 +36,7 @@ struct AgentMap: View {
         case "foundation-models": return "apple.logo"
         case "ironclaw": return "network"
         case "reprise-checkpoint": return "archivebox"
-        case "terminal-relay": return "apple.terminal"
+        case "fm-serve": return "apple.terminal"
         case "scheduler": return "calendar.badge.clock"
         default: return "circle"
         }
@@ -225,10 +225,7 @@ struct AgentMap: View {
 
     private var hubView: some View {
         VStack(spacing: 10) {
-            HStack(spacing: 8) {
-                Image(systemName: "arrow.triangle.2.circlepath").font(.title3.weight(.semibold)).foregroundStyle(Color.accentColor)
-                Text("Reprise").font(.title3.weight(.bold))
-            }
+            RepriseWordmark(size: 20).foregroundStyle(Color.primary) // #462 : couleur absolue ; le style hiérarchique rend la marque pâle sur le matériau
             if !services.isEmpty {
                 VStack(alignment: .leading, spacing: 5) {
                     ForEach(Array(services.enumerated()), id: \.offset) { _, service in

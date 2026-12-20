@@ -347,5 +347,56 @@ class BridgeIdentityTests(unittest.TestCase):
         self.assertEqual(submit.call_args.kwargs['harness'], 'operator')
 
 
+class AntigravityGrantsTests(unittest.TestCase):
+    """#611 : la voie opérateur transmet antigravity_app et antigravity_cli_* au pont."""
+
+    def test_explicit_manifest_values_passed_to_bridge(self):
+        grant = od.grants(dict(
+            MANIFEST,
+            antigravity_app='/Applications/Antigravity.app',
+            antigravity_cli_program='/usr/local/bin/agy',
+            antigravity_cli_home='/tmp/agy-home',
+            antigravity_key_file='/tmp/ai-studio.key',
+        ))
+        self.assertEqual(grant['antigravity_app'], '/Applications/Antigravity.app')
+        self.assertEqual(grant['antigravity_cli_program'], '/usr/local/bin/agy')
+        self.assertEqual(grant['antigravity_cli_home'], '/tmp/agy-home')
+        self.assertEqual(grant['antigravity_key_file'], '/tmp/ai-studio.key')
+
+    def test_manifest_explicit_none_disables_autodetection(self):
+        import claude_code_integration
+        with mock.patch.object(claude_code_integration, 'installed_antigravity_app', return_value='/Applications/Antigravity.app'), \
+             mock.patch.object(claude_code_integration, 'installed_agy_program', return_value='/usr/local/bin/agy'):
+            grant = od.grants(dict(MANIFEST, antigravity_app=None, antigravity_cli_program=None))
+        self.assertIsNone(grant['antigravity_app'])
+        self.assertIsNone(grant['antigravity_cli_program'])
+
+    def test_autodetects_installed_antigravity_when_absent_from_manifest(self):
+        import claude_code_integration
+        with mock.patch.object(claude_code_integration, 'installed_antigravity_app', return_value='/Applications/Antigravity.app'), \
+             mock.patch.object(claude_code_integration, 'installed_agy_program', return_value='/usr/local/bin/agy'):
+            grant = od.grants(dict(MANIFEST))
+        self.assertEqual(grant['antigravity_app'], '/Applications/Antigravity.app')
+        self.assertEqual(grant['antigravity_cli_program'], '/usr/local/bin/agy')
+
+    def test_profile_backend_keys_include_antigravity_routes(self):
+        self.assertIn('antigravity_app', od.PROFILE_BACKEND_KEYS)
+        self.assertIn('antigravity_cli_program', od.PROFILE_BACKEND_KEYS)
+
+    def test_delegate_backends_covers_antigravity_app_when_granted(self):
+        import expert_mcp
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as state, \
+             tempfile.TemporaryDirectory() as fake_app:
+            grant = od.grants(dict(state=state, antigravity_app=fake_app, antigravity_cli_program=None))
+            bridge = expert_mcp.Bridge(root, {}, **grant, allowed_tools=['reprise_backends'])
+            try:
+                res = bridge.call('reprise_backends', {})
+            finally:
+                expert_mcp.close_bridge(bridge)
+            app = next(b for b in res['backends'] if b.get('id') == 'antigravity-app' or b.get('name') == 'antigravity-app')
+            self.assertTrue(app['configured'])
+            self.assertEqual(bridge.antigravity_app, fake_app)
+
+
 if __name__ == '__main__':
     unittest.main()
