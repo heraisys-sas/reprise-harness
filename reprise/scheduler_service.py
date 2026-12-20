@@ -492,8 +492,18 @@ def plan(root, home=None, action='install', activate=False, interval=60, startup
                     raise ValueError('Release existant altéré sans ownership du service ; réconciliation requise.')
                 repair_tree = digest(encoded(tree_files(release)).encode())
         resources = release / 'Contents/Resources'
+        env_path = os.environ.get('PATH', '/usr/bin:/bin')
+        if before:
+            # #604 : une mise à jour garde le PATH du service existant ; lancé depuis un agent, le PATH
+            # de l'appelant embarquerait celui de sa session dans le LaunchAgent (choix d'agent, à valider).
+            try:
+                kept = plistlib.loads(plist.read_bytes()).get('EnvironmentVariables', {}).get('PATH')
+            except Exception:
+                kept = None
+            if isinstance(kept, str) and kept:
+                env_path = kept
         settings = {'Label': LABEL, 'ProgramArguments': [str(resources / 'runtime/bin/python3'), '-E', '-s', '-B', str(resources / 'helpers/reprise'), 'tick'],
-                    'StartInterval': interval, 'EnvironmentVariables': {'REPRISE_STATE': str(state), 'PYTHONDONTWRITEBYTECODE': '1', 'PATH': os.environ.get('PATH', '/usr/bin:/bin')},
+                    'StartInterval': interval, 'EnvironmentVariables': {'REPRISE_STATE': str(state), 'PYTHONDONTWRITEBYTECODE': '1', 'PATH': env_path},
                     'StandardOutPath': str(state / 'service.log'), 'StandardErrorPath': str(state / 'service-error.log')}
         content = plistlib.dumps(settings).decode()
     queue_before = _queue_setting(state) if action == 'install' else None

@@ -536,6 +536,15 @@ class SchedulerServiceTests(unittest.TestCase):
         self.assertFalse(observed['auto_enabled'])
         self.assertTrue(Path(first['release']).exists())
 
+    def test_update_keeps_the_existing_service_path(self):
+        # #604 : le PATH de l'appelant (session d'agent) ne remplace pas celui du service existant.
+        with patch.dict(os.environ, {'PATH': '/operator/bin:/usr/bin:/bin'}):
+            self.apply(self.plan(activate=True))
+        with patch.dict(os.environ, {'PATH': '/agent/session/guard:/usr/bin:/bin'}):
+            update = self.plan(activate=True)
+        self.assertEqual('/operator/bin:/usr/bin:/bin',
+                         plistlib.loads(update['content'].encode())['EnvironmentVariables']['PATH'])
+
     def test_missing_runtime_is_distinct_and_repair_does_not_run_it(self):
         value = self.plan()
         self.apply(value)
