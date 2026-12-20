@@ -36,7 +36,23 @@ FIVE_HOUR = (b'transport error (ResourceExhausted, HTTP 429): 5-hour third-party
              b'Switch to Gemini models or wait for your limit to reset. Resets in 4h46m40s.')
 
 
+FREE_TIER = (b'429 RESOURCE_EXHAUSTED: You exceeded your current quota. Quota exceeded for metric: '
+             b'generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 20, model: gemini-4-hydrogen. '
+             b'Generate content requests per day limit exceeded on Free Tier. Please retry in 9h9m11s.')
+FREE_TIER_DELAY = (b'Generate content requests per day limit exceeded on Free Tier. '
+                   b'details: RetryInfo{retryDelay: 32951s}')
+
+
 class AgyQuotaTest(unittest.TestCase):
+    def test_free_tier_daily_quota_uses_retry_in(self):
+        now = 1_797_000_000
+        state, retry_at, label = detect.agy_quota(step_payload(now - 60, FREE_TIER), now=now)
+        self.assertEqual('quota_confirmed', state)
+        self.assertEqual(now - 60 + 9 * 3600 + 9 * 60 + 11, retry_at)
+        self.assertIn('Quota gratuit', label)
+        state, retry_at, _ = detect.agy_quota(step_payload(now - 60, FREE_TIER_DELAY), now=now)
+        self.assertEqual(now - 60 + 32951, retry_at)
+
     def test_individual_quota_with_deadline(self):
         now = 1_765_000_000
         state, retry_at, label = detect.agy_quota(step_payload(now, INDIVIDUAL), now=now)
@@ -191,7 +207,9 @@ class AgyTransientTest(unittest.TestCase):
         self.assertEqual('rate_limited', entry['state'])
         self.assertEqual('local_backoff', entry['retry_source'])
         self.assertEqual(now - 200, entry['interrupted_at'])
-        self.assertEqual(now - 200 + detect.RATE_LIMIT_BACKOFF, entry['retry_at'])
+        self.assertEqual(now - 200 + detect.AGY_RESUME_DELAYS[0], entry['retry_at'])
+        self.assertIn('relance automatique par Reprise', entry['label'])
+        self.assertNotIn('nouvel essai local', entry['label'])
         self.assertEqual(2, entry['interrupted_step'])
         self.assertEqual('antigravity-cli', entry['source'])
         self.assertNotIn('Terminal', entry['label'])

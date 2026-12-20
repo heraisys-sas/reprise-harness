@@ -325,10 +325,17 @@ def scan_all():
 # limit reached » (fenêtre 5 h tierce, contournable par bascule Gemini). Le dernier
 # timestamp d'un payload est un varint epoch seconds (field 1 du step proto).
 AGY_QUOTA_PATTERNS = (
+    # Palier gratuit AI Studio (clé agy, 19/12, #598) : 20 requêtes par jour et par modèle.
+    (b'requests per day limit exceeded', "Quota gratuit AI Studio (requêtes par jour) · reprise à l'échéance annoncée"),
     (b'Individual quota reached', 'Quota Antigravity atteint · reprise à l\u2019échéance annoncée'),
     (b'5-hour third-party usage limit reached', 'Limite 5 h tierce Antigravity · reprise à l\u2019échéance (ou bascule Gemini)'),
 )
 AGY_RESETS_RE = re.compile(rb'Resets in (\d+)h(\d+)m(\d+)s')
+# Google : « Please retry in 9h9m11s » ou RetryInfo « retryDelay: 32951s » (#598).
+AGY_RETRY_IN_RE = re.compile(rb'Please retry in (?:(\d+)h)?(?:(\d+)m)?(?:(\d+)(?:\.\d+)?s)?')
+AGY_RETRY_DELAY_RE = re.compile(rb'retryDelay\W{0,4}(\d+)s')
+# Relance agy -r par Reprise (#598 lot 2) : délais après l'arrêt, au plus un par entrée et par 24 h.
+AGY_RESUME_DELAYS = (600, 1800, 3600)
 # agy CLI (#598) : même schéma sous ~/.gemini/antigravity-cli. Un modèle saturé
 # (souvent gratuit) répond 503 UNAVAILABLE « high demand » sans échéance : le CLI
 # retente seul (étapes « API error (attempt N) », ~5 min observées le 19/12) puis
@@ -379,6 +386,13 @@ def agy_quota(blob, now=None):
             if match:
                 hours, minutes, seconds = (int(part) for part in match.groups())
                 return 'quota_confirmed', origin + hours * 3600 + minutes * 60 + seconds, label
+            match = AGY_RETRY_IN_RE.search(blob)
+            if match and any(match.groups()):
+                hours, minutes, seconds = (int(part or 0) for part in match.groups())
+                return 'quota_confirmed', origin + hours * 3600 + minutes * 60 + seconds, label
+            match = AGY_RETRY_DELAY_RE.search(blob)
+            if match:
+                return 'quota_confirmed', origin + int(match.group(1)), label
             return 'quota_candidate', None, label + ' · échéance indisponible'
     return None
 
@@ -444,9 +458,16 @@ def _agy_transient_entry(base, transient, source, attached, now):
         return {**base, **extra, 'state': 'unfinished', 'retry_at': None,
                 'label': f'{where} : tentatives 503 sans suite, session encore ouverte · à vérifier'}, False
     reason = 'tour arrêté' if kind == 'terminal' else 'tentatives interrompues'
-    entry = {**base, **rate_limited(f'{where} : modèle saturé (503 high demand), {reason}', stamp), 'interrupted_step': idx}
-    if attached:
+    # Échéance : premier délai de la relance agy -r par Reprise (#598 lot 2), pas un backoff local générique.
+    entry = {**base, 'state': 'rate_limited', 'label': f'{where} : modèle saturé (503 high demand), {reason}',
+             'retry_at': stamp + AGY_RESUME_DELAYS[0], 'retry_source': 'local_backoff',
+             'interrupted_at': stamp, 'interrupted_step': idx}
+    if source != 'antigravity-cli':
+        entry['label'] += ' · relancer depuis Antigravity'
+    elif attached:
         entry['label'] += ' · session ouverte dans le Terminal : relancer depuis agy'
+    else:
+        entry['label'] += ' · relance automatique par Reprise (agy -r, au plus %d par 24 h)' % len(AGY_RESUME_DELAYS)
     return entry, False
 
 
