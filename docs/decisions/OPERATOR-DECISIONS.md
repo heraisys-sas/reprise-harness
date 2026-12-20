@@ -28,7 +28,7 @@ Un seul fichier, avec le JSON dans un bloc délimité.
 | D04 | Seul ironclaw reste exclu du choix automatique (NEVER_AUTO) | citation à confirmer | 30/11/2026 | [#310](https://github.com/heraisys-sas/reprise-harness/issues/310#issuecomment-7285555038) |
 | D05 | Facturation par route : Morph, Mimo et Z.ai en plan ; DeepSeek officiel à l’usage ; asi1 gratuit | citation à confirmer | 30/11/2026 | [#320](https://github.com/heraisys-sas/reprise-harness/issues/320#issuecomment-7285601564) |
 | D06 | PCC sûr et autorisé sans intervention humaine ; local par défaut | « je suis d'accord pour utiliser pcc sans interaction humaine » | 01/12/2026 | [#324](https://github.com/heraisys-sas/reprise-harness/issues/324#issuecomment-7307691940) |
-| D07 | Mémoire recentrée sur Reprise ; fin du partage entre harness | citation à confirmer | 30/11/2026 | [#324](https://github.com/heraisys-sas/reprise-harness/issues/324) |
+| D07 | Mémoire partagée inter-harness à réactiver via la base alimentée par le compactage (révise 30/11) | « oui réacctiver » | 20/12/2026 | [#324](https://github.com/heraisys-sas/reprise-harness/issues/324#issuecomment-7888781506) |
 | D08 | Pilote Apple masqué derrière « Expérimental » | citation à confirmer | 01/12/2026 | [#336](https://github.com/heraisys-sas/reprise-harness/issues/336#issuecomment-7324461317) |
 | D09 | Sidecar MeTTa avec le Python système | citation à confirmer | 30/11/2026 | [#328](https://github.com/heraisys-sas/reprise-harness/issues/328#issuecomment-7290144876) |
 | D10 | Pas de MR vers main sans le go de l’opérateur | citation à confirmer | — | AGENTS.md:22 |
@@ -314,13 +314,13 @@ Un candidat est une question posée à l'opérateur, jamais une correction autom
   },
   {
    "id": "D07",
-   "subject": "Mémoire recentrée sur Reprise ; fin du partage entre harness",
-   "quote": "citation à confirmer",
-   "quote_url": null,
-   "recorded_text": "La mémoire de Reprise est recentrée **sur Reprise lui-même**. Elle cesse d'être une mémoire partagée entre les harness.",
-   "date": "2026-11-30",
+   "subject": "Mémoire partagée inter-harness à réactiver via la base alimentée par le compactage (révise 30/11)",
+   "quote": "oui réacctiver",
+   "quote_url": "https://github.com/heraisys-sas/reprise-harness/issues/324#issuecomment-7888781506",
+   "recorded_text": "Révision opérateur (20/12/2026) : réactiver la mémoire partagée inter-harness alimentée par le compactage (#324).",
+   "date": "2026-12-20",
    "issue": 324,
-   "url": "https://github.com/heraisys-sas/reprise-harness/issues/324",
+   "url": "https://github.com/heraisys-sas/reprise-harness/issues/324#issuecomment-7888781506",
    "keywords": [
     "mémoire",
     "partagée",
