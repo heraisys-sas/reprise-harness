@@ -28,6 +28,7 @@ FM = '/usr/bin/fm'
 WINDOW_TITLE = 'Reprise · fm serve'
 MAX_BYTES = 1048576   # corps de requête borné, comme l'ancien relais
 START_WAIT = 10.0     # attente du socket après l'ouverture de la fenêtre
+WEDGE_HOLD = 900.0    # après un délai dépassé, PCC est mis de côté 15 min (#600)
 
 
 class FmError(RuntimeError):
@@ -96,11 +97,40 @@ def _request(method, route, body=None, *, path=SOCKET, timeout=10.0):
     return status, data if isinstance(data, dict) else {}
 
 
+def _wedge_marker(path):
+    return Path(str(path) + '.wedged')
+
+
+def _mark_wedged(path):
+    """Note un délai dépassé : fm serve peut rester bloqué sur une génération que l'abandon du client
+    n'annule pas, alors que /health répond toujours (essais du 20/12, #600)."""
+    try:
+        _wedge_marker(path).write_text('%d\n' % time.time(), encoding='utf-8')
+    except OSError:
+        pass
+
+
+def _clear_wedged(path):
+    try:
+        _wedge_marker(path).unlink()
+    except OSError:
+        pass
+
+
+def _wedged(path, now=None):
+    try:
+        age = (time.time() if now is None else now) - _wedge_marker(path).stat().st_mtime
+    except OSError:
+        return False
+    return age < WEDGE_HOLD
+
+
 def health(path=SOCKET, timeout=2.0):
     """État par connect() puis /health (#323).
 
     ok : serveur joignable et PCC disponible. state : running, pcc_unavailable (serveur hors du
-    contexte Terminal), stopped (socket orphelin ou réponse illisible) ou absent.
+    contexte Terminal), wedged (délai dépassé il y a moins de WEDGE_HOLD : le mode auto repasse au
+    modèle local), stopped (socket orphelin ou réponse illisible) ou absent.
     """
     result = {'ok': False, 'state': 'absent', 'socket': str(path)}
     if not Path(path).exists():
@@ -115,6 +145,8 @@ def health(path=SOCKET, timeout=2.0):
         return result | {'state': 'stopped'}
     result.update(state='running' if pcc.get('available') is True else 'pcc_unavailable',
                   system=models.get('system', {}).get('available') is True)
+    if result['state'] == 'running' and _wedged(path):
+        result['state'] = 'wedged'
     result['ok'] = result['state'] == 'running'
     if pcc.get('available') is not True and pcc.get('reason'):
         result['pcc_reason'] = str(pcc['reason'])[:200]
@@ -135,7 +167,13 @@ def complete(instructions, text, *, schema_path=None, model='pcc', timeout=180, 
     body = json.dumps(request, ensure_ascii=False).encode('utf-8', 'surrogatepass')
     if len(body) > MAX_BYTES:
         raise Refused('fm serve : requête de %d octets, maximum %d' % (len(body), MAX_BYTES), {'reason': 'too_large'})
-    status, data = _request('POST', '/v1/chat/completions', body, path=path, timeout=timeout)
+    try:
+        status, data = _request('POST', '/v1/chat/completions', body, path=path, timeout=timeout)
+    except Timeout:
+        _mark_wedged(path)
+        raise
+    if status == 200:
+        _clear_wedged(path)
     if status != 200:
         error = data.get('error') if isinstance(data.get('error'), dict) else {}
         message = str(error.get('message') or 'HTTP %d' % status)
@@ -218,7 +256,7 @@ def minimize(run=subprocess.run):
 def start(path=SOCKET, command=COMMAND, run=subprocess.run, hide=True, wait=START_WAIT, sleep=time.sleep):
     """Ouvre fm serve dans Terminal.app (fichier .command, en arrière-plan), sauf s'il répond déjà."""
     current = health(path)
-    if current['state'] in ('running', 'pcc_unavailable'):
+    if current['state'] in ('running', 'pcc_unavailable', 'wedged'):
         return {'started': False, 'state': current['state'], 'socket': str(path)}
     runtime_paths.ensure_run_dir(Path(path).parent)
     _remove_stale_socket(path)

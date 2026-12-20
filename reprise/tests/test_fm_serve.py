@@ -12,6 +12,7 @@ import socketserver
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -26,8 +27,8 @@ REFUSAL = 'Private Cloud Compute is not available in this context. Please use th
 class FakeServe(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     daemon_threads = True
 
-    def __init__(self, path, pcc=True, status=200, content='OK'):
-        self.pcc, self.status, self.content, self.requests = pcc, status, content, []
+    def __init__(self, path, pcc=True, status=200, content='OK', delay=0.0):
+        self.pcc, self.status, self.content, self.requests, self.delay = pcc, status, content, [], delay
         super().__init__(str(path), Handler)
 
 
@@ -54,6 +55,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         length = int(self.headers.get('Content-Length', 0))
         self.server.requests.append(json.loads(self.rfile.read(length)))
+        time.sleep(self.server.delay)
         if self.server.status != 200:
             self._send(self.server.status, {'error': {'message': "Model 'pcc' is unavailable: " + REFUSAL,
                                                       'code': str(self.server.status), 'type': 'service_unavailable'}})
@@ -99,6 +101,31 @@ class FmServeTest(unittest.TestCase):
         self.assertTrue(state['ok'])
         self.assertEqual('running', state['state'])
         self.assertEqual({'approaching_limit': False, 'limit_reached': False}, state['quota'])
+
+    def test_timeout_sets_pcc_aside_until_a_completion_succeeds(self):
+        # fm serve peut rester bloqué après un délai dépassé alors que /health répond (20/12, #600).
+        server = self.serve(delay=1.0)
+        with self.assertRaises(fm_serve.Timeout):
+            fm_serve.complete(None, 'x', path=self.sock, timeout=0.2)
+        state = fm_serve.health(self.sock)
+        self.assertEqual('wedged', state['state'])
+        self.assertFalse(state['ok'])
+        self.assertFalse(fm_serve._wedged(self.sock, now=time.time() + fm_serve.WEDGE_HOLD + 1))
+        with mock.patch.object(fm_serve, 'health', wraps=fm_serve.health), \
+                mock.patch.object(fm_serve.subprocess, 'run') as run:
+            run.return_value = mock.Mock(returncode=0, stdout='direct', stderr='')
+            self.assertEqual('direct', fm_serve.respond(None, 'x', model='pcc', path=self.sock))
+        server.delay = 0.0
+        self.assertEqual('OK', fm_serve.complete(None, 'x', path=self.sock, timeout=5))
+        self.assertEqual('running', fm_serve.health(self.sock)['state'])
+
+    def test_start_does_not_relaunch_a_wedged_server(self):
+        self.serve()
+        fm_serve._mark_wedged(self.sock)
+        run = mock.Mock()
+        self.assertEqual({'started': False, 'state': 'wedged', 'socket': str(self.sock)},
+                         fm_serve.start(self.sock, command=Path(self.dir) / 'x.command', run=run))
+        run.assert_not_called()
 
     def test_server_outside_terminal_is_pcc_unavailable(self):
         self.serve(pcc=False)

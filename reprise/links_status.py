@@ -98,8 +98,10 @@ def service_nodes(tcp_health=service_supervisor._tcp_health, relay=fm_serve.heal
              'ready' if relay_state == 'running' else 'todo',
              'Socket de fm serve : %s.' % {'running': 'joignable, PCC disponible',
                                            'pcc_unavailable': 'joignable, PCC refusé (serveur hors de Terminal.app)',
+                                           'wedged': 'joignable, délai dépassé récemment (modèle local en attendant)',
                                            'stopped': 'orphelin', 'absent': 'absent'}.get(relay_state, relay_state),
-             label={'running': 'Joignable', 'pcc_unavailable': 'Sans PCC', 'stopped': 'Arrêté'}.get(relay_state, 'Absent')),
+             label={'running': 'Joignable', 'pcc_unavailable': 'Sans PCC', 'wedged': 'Bloqué ?',
+                    'stopped': 'Arrêté'}.get(relay_state, 'Absent')),
     ]
 
 
