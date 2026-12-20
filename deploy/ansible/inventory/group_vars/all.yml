@@ -31,5 +31,5 @@ reprise_metaai_restart: true
 # variable + confirmation à la volée ; refuse si Meta AI originale tourne).
 reprise_metaai_redeploy: false
 # Diagnostic et plans écrits pour lecture humaine.
-reprise_scheduler_label: local.agent-resume
+reprise_scheduler_label: local.agent-reprise
 reprise_diag_dir: "{{ reprise_support_dir }}/diag"

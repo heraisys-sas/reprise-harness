@@ -10,12 +10,27 @@
   register: bundle
 
 - name: Repointer le LaunchAgent scheduler vers le release courant
-  ansible.builtin.command:
-    cmd: >
-      /usr/libexec/PlistBuddy
-      -c "Set :ProgramArguments:0 {{ bundle.runtime_python }}"
-      -c "Set :ProgramArguments:4 {{ bundle.helpers }}/reprise"
-      "{{ ansible_env.HOME }}/Library/LaunchAgents/local.agent-resume.plist"
+  ansible.builtin.shell: |
+    set -euo pipefail
+    PLIST="{{ ansible_env.HOME }}/Library/LaunchAgents/{{ reprise_scheduler_label }}.plist"
+    ENTRY_IDX=""
+    for i in 1 2 3 4 5; do
+      VAL=$(/usr/libexec/PlistBuddy -c "Print :ProgramArguments:${i}" "$PLIST" 2>/dev/null || true)
+      if [[ "$VAL" == */reprise ]]; then
+        ENTRY_IDX="$i"
+        break
+      fi
+    done
+    if [[ -z "$ENTRY_IDX" ]]; then
+      echo "Entrée */reprise introuvable dans :ProgramArguments de $PLIST" >&2
+      exit 1
+    fi
+    /usr/libexec/PlistBuddy \
+      -c "Set :ProgramArguments:0 {{ bundle.runtime_python }}" \
+      -c "Set :ProgramArguments:${ENTRY_IDX} {{ bundle.helpers }}/reprise" \
+      "$PLIST"
+  args:
+    executable: /bin/zsh
   when: reprise_release_sha | length > 0
   changed_when: true
   notify: Recycler le LaunchAgent scheduler

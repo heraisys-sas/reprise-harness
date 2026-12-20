@@ -9,11 +9,45 @@
   register: bundle
   tags: [update]
 
+# Avant PAUSE, inspect/plan ne doivent jamais exécuter le Python ou les helpers
+# du bundle candidat : utiliser l'app déjà installée, ou à défaut le dépôt source
+# avec un Python >= 3.11 (tomllib). L'authentification complète du bundle est P1-3.
+- name: Vérifier si l'app installée fournit managed_update
+  ansible.builtin.stat:
+    path: "{{ reprise_target_app }}/Contents/Resources/helpers/managed_update.py"
+  register: installed_helper_stat
+  tags: [update]
+
+- name: Vérifier si l'app installée fournit le runtime Python
+  ansible.builtin.stat:
+    path: "{{ reprise_target_app }}/Contents/Resources/runtime/bin/python3"
+  register: installed_python_stat
+  tags: [update]
+
+- name: Vérifier la version Python >= 3.11 si repli sur les sources
+  ansible.builtin.command:
+    cmd: python3 -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)"
+  when: not (installed_helper_stat.stat.exists and installed_python_stat.stat.exists)
+  changed_when: false
+  tags: [update]
+
+- name: Sélectionner le runner de confiance pour inspect/plan
+  ansible.builtin.set_fact:
+    update_runner_python: >-
+      {{ (reprise_target_app ~ '/Contents/Resources/runtime/bin/python3')
+      if (installed_helper_stat.stat.exists and installed_python_stat.stat.exists)
+      else 'python3' }}
+    update_runner_helper: >-
+      {{ (reprise_target_app ~ '/Contents/Resources/helpers/managed_update.py')
+      if (installed_helper_stat.stat.exists and installed_python_stat.stat.exists)
+      else (reprise_source_dir ~ '/reprise/managed_update.py') }}
+  tags: [update]
+
 - name: Inspecter l'installation cible
   ansible.builtin.command:
     cmd: >-
-      {{ bundle.runtime_python }} -E -s -B {{ bundle.helpers }}/managed_update.py inspect
-      --app {{ reprise_target_app }} --state {{ reprise_support_dir }}
+      {{ update_runner_python | quote }} -E -s -B {{ update_runner_helper | quote }} inspect
+      --app {{ reprise_target_app | quote }} --state {{ reprise_state_dir | quote }}
   register: update_inspect
   changed_when: false
   tags: [update]
@@ -26,11 +60,13 @@
 - name: Préparer le plan de mise à jour
   ansible.builtin.command:
     cmd: >-
-      {{ bundle.runtime_python }} -E -s -B {{ bundle.helpers }}/managed_update.py plan
-      --bundle {{ bundle.app_path }}
-      --components {{ reprise_update_components }}
-      --profile {{ reprise_harness_profile }}
-      --codex-entry {{ reprise_update_codex_entry }}
+      {{ update_runner_python | quote }} -E -s -B {{ update_runner_helper | quote }} plan
+      --bundle {{ bundle.app_path | quote }}
+      --app {{ reprise_target_app | quote }}
+      --state {{ reprise_state_dir | quote }}
+      --components {{ reprise_update_components | quote }}
+      --profile {{ reprise_harness_profile | quote }}
+      --codex-entry {{ reprise_update_codex_entry | quote }}
       {{ '--activate-scheduler' if reprise_update_activate_scheduler else '' }}
       {{ '--relaunch-app' if reprise_update_relaunch_app else '' }}
     chdir: "{{ reprise_support_dir }}"
