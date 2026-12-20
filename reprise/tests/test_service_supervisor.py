@@ -121,7 +121,7 @@ class SuperviseTests(unittest.TestCase):
 
     def test_default_services_registry_shape(self):
         self.assertEqual([s['name'] for s in supervisor.SERVICES],
-                         ['checkpoint-completions', 'terminal-relay'])
+                         ['checkpoint-completions', 'fm-serve'])
 
     def test_read_state_unwraps_legacy_envelope(self):
         db = make_db()

@@ -1,7 +1,7 @@
 """Classement local des tours opérateur pour le budget du checkpoint (#385).
 
 Micro-questions du spike #328 (experiments/metta-memory/microq.py, bras e/f) : l'AFM local
-(`terminal_relay.respond(model='system')`, schéma TurnClass) dit si un tour opérateur porte
+(`fm_serve.respond(model='system')`, schéma TurnClass) dit si un tour opérateur porte
 un interdit, une décision, une consigne, une correction ou un effet incertain. Il CLASSE,
 jamais ne reformule : le tour reste verbatim dans le checkpoint, seul l'ordre de réduction
 du budget change (handoff_checkpoint._apply_budget, paramètre turn_priority).
@@ -19,7 +19,7 @@ Règles (décision opérateur 07/12, #385) :
   un seul calcul par texte en cours (les autres l'attendent) : mesure du 08/12, réponses
   identiques à 1, 2 et 4 appels simultanés, gain nul au-delà de 2 (décision opérateur 08/12, #385).
 
-Stdlib seulement ; terminal_relay n'est importé qu'au premier appel réel (la bibliothèque
+Stdlib seulement ; fm_serve n'est importé qu'au premier appel réel (la bibliothèque
 pure handoff_checkpoint importe ce module pour should_classify).
 """
 from collections import OrderedDict
@@ -216,8 +216,8 @@ class Ranker:
             timeout = min(self.call_timeout, remaining)
             responder = self.respond
             if responder is None:
-                import terminal_relay           # paresseux : sous-processus fm, jamais au chargement
-                responder = terminal_relay.respond
+                import fm_serve           # paresseux : sous-processus fm, jamais au chargement
+                responder = fm_serve.respond
             raw = responder(CLASSIFY_I, text[:SEG_CHARS], schema_path=SCHEMA, model=self.model,
                             timeout=timeout)
         except Exception as exc:  # noqa: BLE001 — le classement ne casse jamais la compaction

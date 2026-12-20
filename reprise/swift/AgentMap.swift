@@ -36,7 +36,7 @@ struct AgentMap: View {
         case "foundation-models": return "apple.logo"
         case "ironclaw": return "network"
         case "reprise-checkpoint": return "archivebox"
-        case "terminal-relay": return "apple.terminal"
+        case "fm-serve": return "apple.terminal"
         case "scheduler": return "calendar.badge.clock"
         default: return "circle"
         }

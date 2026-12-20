@@ -7,7 +7,7 @@ Procédure ordonnée de l'opérateur pour passer à une release qui contient #32
 | Quick Apply (`claude-desktopd`) | `~/.claude-desktop/quick-entry.sock` (+ `.lock`) | `~/.reprise/run/quick-entry.sock` (+ `.lock`) |
 | Meta AI (dylib ReMetaAI, client `metaaid`) | `~/.reprise/metaai-reprise-trigger.sock` | `~/.reprise/run/metaai-reprise-trigger.sock` |
 | ChatGPT (holder CDP pipe) | `~/Library/Application Support/Reprise/chatgpt-cdp-profiles/dedicated.pipe.sock` | `~/.reprise/run/chatgpt-cdp.sock` |
-| Relais Terminal (#334, nouveau) | — | `~/.reprise/run/terminal-relay.sock` (+ `.lock`) |
+| fm serve (#600, remplace le relais Terminal #334, archivé) | `~/.reprise/run/terminal-relay.sock` (+ `.lock`) | `~/.reprise/run/fm.sock` |
 | Journal du relais ReClaude | `~/.claude-desktop/relay-diag.log` | `~/Library/Logs/reprise/claude-relay-diag.log` |
 
 Reste en place : le socket de `fm`. Celui de `codexd` est passé de `~/.codex/app-server-control/app-server-control.sock` (démon officiel) à `~/.reprise/run/codex-app-server.sock` quand Reprise est devenue son père (décision opérateur 15/12, #545) : réappliquer les intégrations Claude Desktop, Claude Code et DSH pour que leurs connecteurs pointent vers le nouveau socket. Le socket `fm` reste (dossier privé éphémère). Le profil ChatGPT dédié, son verrou et `dedicated.holder.json` restent dans `chatgpt-cdp-profiles` : seul le socket du holder se déplace.

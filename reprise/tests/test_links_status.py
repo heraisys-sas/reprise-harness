@@ -65,7 +65,7 @@ class LinksStatusTests(unittest.TestCase):
         by_id = {n['id']: n for n in services}
         self.assertEqual(by_id['reprise-checkpoint']['level'], 'todo')
         self.assertEqual(by_id['reprise-checkpoint']['label'], 'Arrêté')
-        self.assertEqual(by_id['terminal-relay']['level'], 'ready')
+        self.assertEqual(by_id['fm-serve']['level'], 'ready')
 
     def test_every_config_target_has_an_anchor_in_the_app(self):
         swift = '\n'.join(p.read_text(encoding='utf-8') for p in (Path(__file__).parents[1] / 'swift').glob('*.swift'))

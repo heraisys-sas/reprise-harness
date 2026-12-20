@@ -18,7 +18,7 @@ from pathlib import Path
 import runtime_paths
 import service_supervisor
 import setup_check
-import terminal_relay
+import fm_serve
 
 LEVEL_OF_STATE = {'ok': 'configured', 'todo': 'todo', 'blocked': 'problem', 'absent': 'absent'}
 LABELS = {'ready': 'Joignable', 'configured': 'Configuré · non testé', 'todo': 'À faire',
@@ -84,7 +84,7 @@ def relay_nodes(ctx, alive=setup_check.alive):
     return nodes
 
 
-def service_nodes(tcp_health=service_supervisor._tcp_health, relay=terminal_relay.health):
+def service_nodes(tcp_health=service_supervisor._tcp_health, relay=fm_serve.health):
     checkpoint = tcp_health(service_supervisor.PORT_CHECKPOINT)
     relay_state = (relay() or {}).get('state', 'absent')
     return [
@@ -94,11 +94,12 @@ def service_nodes(tcp_health=service_supervisor._tcp_health, relay=terminal_rela
                                             {'running': 'répond', 'stopped': 'arrêté', 'indeterminate': 'sans réponse'}
                                             .get(checkpoint, checkpoint)),
              config='services', label={'running': 'Joignable', 'stopped': 'Arrêté'}.get(checkpoint, 'Non vérifié')),
-        node('terminal-relay', 'services', 'Relais Terminal',
-             'ready' if relay_state in ('running', 'busy') else 'todo',
-             'Socket du relais : %s.' % {'running': 'joignable', 'busy': 'occupé', 'stopped': 'orphelin',
-                                         'absent': 'absent'}.get(relay_state, relay_state),
-             label={'running': 'Joignable', 'busy': 'Occupé', 'stopped': 'Arrêté'}.get(relay_state, 'Absent')),
+        node('fm-serve', 'services', 'fm serve · PCC (Terminal.app)',
+             'ready' if relay_state == 'running' else 'todo',
+             'Socket de fm serve : %s.' % {'running': 'joignable, PCC disponible',
+                                           'pcc_unavailable': 'joignable, PCC refusé (serveur hors de Terminal.app)',
+                                           'stopped': 'orphelin', 'absent': 'absent'}.get(relay_state, relay_state),
+             label={'running': 'Joignable', 'pcc_unavailable': 'Sans PCC', 'stopped': 'Arrêté'}.get(relay_state, 'Absent')),
     ]
 
 

@@ -15,11 +15,12 @@ import time
 import unittest
 from unittest import mock
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parent  # archivé (#600) : relais, client et tests dans le même dossier
 sys.path.insert(0, str(ROOT))
+sys.path.insert(1, str(ROOT.parents[1] / 'reprise'))
 import terminal_relay as tr  # noqa: E402
 
-RELAY = ROOT / 'relay/terminal-relay.zsh'
+RELAY = ROOT / 'terminal-relay.zsh'
 HAS_ZSH = Path('/bin/zsh').is_file()
 REFUSAL = 'Private Cloud Compute is not available in this context. Please use the Terminal app.'
 FAKE_FM = f'''#!{sys.executable} -I
