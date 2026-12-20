@@ -21,7 +21,7 @@ Sonde : `zsh reprise/relay/probe-pcc-contexts.zsh`, dans Terminal.app. Ses ligne
 ## Fonctionnement
 - **Socket** : `~/.reprise/run/fm.sock` (dossier 0700, convention #323). Un socket orphelin (`connect()` refusé) est retiré avant le lancement ; un lien ou un fichier ordinaire au même chemin bloque le démarrage.
 - **Lancement** : `reprise fm-serve start` écrit `~/Library/Application Support/Reprise/fm-serve.command` (0700) et l'ouvre en arrière-plan (`open -g -a Terminal`). La fenêtre porte le titre « Reprise · fm serve ». La sortie standard va dans `~/Library/Logs/reprise/fm-serve.log` ; la sortie d'erreur **reste sur le terminal**, sinon `fm` refuse PCC.
-- **Fenêtre réduite** : après le lancement, Reprise la réduit dans le Dock par AppleScript. Au premier usage, macOS demande l'autorisation « Reprise souhaite contrôler Terminal ». Un refus laisse la fenêtre visible, sans effet sur PCC (`--show` pour ne pas la réduire).
+- **Fenêtre invisible** : après le lancement, Reprise rend la fenêtre invisible par AppleScript (`set visible … to false` : ni écran ni Dock), sinon la réduit dans le Dock ; PCC répond fenêtre invisible (essai du 20/12, #602). Au premier usage, macOS demande l'autorisation « Reprise souhaite contrôler Terminal ». Un refus laisse la fenêtre visible, sans effet sur PCC ; le superviseur garde le motif dans `start_detail` (`reprise service-supervisor-status`). `reprise fm-serve show` la remontre, `hide` la masque de nouveau ; `start --show` ne la masque pas (choix d'agent, à valider).
 - **Supervision** : le superviseur de services (#338) sonde `fm-serve` à chaque tick et le relance s'il est absent ou orphelin, avec un délai de 300 s après un échec. Un serveur joignable **sans** PCC (lancé hors de Terminal) est signalé `pcc_unavailable` et n'est pas doublé.
 - **Santé** : `GET /health` donne la disponibilité de `system` et de `pcc` et l'état du quota PCC (`approaching_limit`, `limit_reached`).
 - **Requêtes** : `POST /v1/chat/completions`, `stream: false`, `temperature: 0`, consigne en message `system`, texte en message `user`. Le corps est borné à 1 Mio. Les instructions ne passent plus par argv.
@@ -42,7 +42,8 @@ Consommateurs : faits côté assistant du checkpoint (`handoff_assistant_facts`,
 ## Exploitation
 ```sh
 reprise fm-serve status           # running | pcc_unavailable | stopped (orphelin) | absent — code 0 si PCC disponible
-reprise fm-serve start            # ouvre la fenêtre Terminal en arrière-plan, puis la réduit
+reprise fm-serve start            # ouvre la fenêtre Terminal en arrière-plan, puis la rend invisible
+reprise fm-serve show             # remontre la fenêtre (hide : la masque de nouveau)
 printf 'Bonjour' | reprise fm-serve respond --model pcc --instructions 'Réponds en une phrase.'
 ```
 

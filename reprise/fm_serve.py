@@ -3,7 +3,7 @@
 `fm` n'accepte PCC que si son ascendance remonte à Terminal.app et que son stderr est le tty de
 Terminal (#334, essais opérateur du 02/12). Le contrôle porte sur le serveur, pas sur ses clients :
 un `fm serve --socket` lancé dans une fenêtre Terminal, stderr laissé au terminal, sert PCC à tout
-processus de l'utilisateur, fenêtre réduite ou Terminal masqué (essais du 20/12, #600). Ce module en
+processus de l'utilisateur, fenêtre réduite, invisible ou Terminal masqué (essais du 20/12, #600, #602). Ce module en
 est le client (Chat Completions sur socket Unix, santé par /health) et le lanceur (fichier .command).
 Il remplace le relais zsh/awk de #334, archivé dans archive/terminal-relay/.
 """
@@ -238,23 +238,48 @@ def command_body(path=SOCKET, log=LOG):
                                                    shlex.quote(str(path)), shlex.quote(str(log)))
 
 
-def minimize(run=subprocess.run):
-    """Réduit la fenêtre du serveur dans le Dock (AppleScript, autorisation « contrôler Terminal »).
+def _window(script, run):
+    """Une commande AppleScript sur la fenêtre du serveur (autorisation « contrôler Terminal »).
 
-    Sans effet sur PCC (essai du 20/12) ; un échec est rendu, jamais levé."""
-    script = ('tell application "Terminal" to set miniaturized of '
-              '(every window whose name contains "%s") to true' % WINDOW_TITLE)
+    Rend (True, None) ou (False, motif) ; ne lève jamais."""
     try:
-        done = run(['/usr/bin/osascript', '-e', script], capture_output=True, text=True, timeout=10)
+        done = run(['/usr/bin/osascript', '-e', 'tell application "Terminal" to ' + script],
+                   capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        return {'minimized': False, 'reason': type(exc).__name__}
+        return False, type(exc).__name__
     if done.returncode:
-        return {'minimized': False, 'reason': (done.stderr or '').strip()[:200] or 'code %d' % done.returncode}
-    return {'minimized': True}
+        return False, (done.stderr or '').strip()[:200] or 'code %d' % done.returncode
+    return True, None
 
 
-def start(path=SOCKET, command=COMMAND, run=subprocess.run, hide=True, wait=START_WAIT, sleep=time.sleep):
-    """Ouvre fm serve dans Terminal.app (fichier .command, en arrière-plan), sauf s'il répond déjà."""
+_TARGET = '(every window whose name contains "%s")' % WINDOW_TITLE
+
+
+def hide(run=subprocess.run):
+    """Rend la fenêtre du serveur invisible (ni écran ni Dock), sinon la réduit dans le Dock.
+
+    Sans effet sur PCC : fenêtre invisible, PCC répond (essai du 20/12, #602). Un échec est rendu,
+    jamais levé : la fenêtre reste alors visible et PCC fonctionne."""
+    ok, reason = _window('set visible of %s to false' % _TARGET, run)
+    if ok:
+        return {'hidden': 'invisible'}
+    ok, fallback = _window('set miniaturized of %s to true' % _TARGET, run)
+    if ok:
+        return {'hidden': 'minimized', 'reason': reason}
+    return {'hidden': False, 'reason': fallback or reason}
+
+
+def show(run=subprocess.run):
+    """Remontre la fenêtre du serveur (reprise fm-serve show)."""
+    ok, reason = _window('set visible of %s to true' % _TARGET, run)
+    if ok:
+        _window('set miniaturized of %s to false' % _TARGET, run)
+        return {'shown': True}
+    return {'shown': False, 'reason': reason}
+
+
+def start(path=SOCKET, command=COMMAND, run=subprocess.run, conceal=True, wait=START_WAIT, sleep=time.sleep):
+    """Ouvre fm serve dans Terminal.app (fichier .command, en arrière-plan, fenêtre invisible), sauf s'il répond déjà."""
     current = health(path)
     if current['state'] in ('running', 'pcc_unavailable', 'wedged'):
         return {'started': False, 'state': current['state'], 'socket': str(path)}
@@ -274,8 +299,8 @@ def start(path=SOCKET, command=COMMAND, run=subprocess.run, hide=True, wait=STAR
     while time.monotonic() < deadline and not Path(path).exists():
         sleep(0.2)
     result['state'] = health(path)['state']
-    if hide and result['state'] != 'absent':
-        result.update(minimize(run))
+    if conceal and result['state'] != 'absent':
+        result.update(hide(run))
     return result
 
 
@@ -284,8 +309,10 @@ def main(argv=None):
     parser.add_argument('--socket', default=str(SOCKET))
     sub = parser.add_subparsers(dest='command', required=True)
     sub.add_parser('status', help='santé par connect() et /health')
-    s = sub.add_parser('start', help='ouvre fm serve dans Terminal.app (fichier .command), fenêtre réduite')
+    s = sub.add_parser('start', help='ouvre fm serve dans Terminal.app (fichier .command), fenêtre invisible')
     s.add_argument('--show', action='store_true', help='laisser la fenêtre visible')
+    sub.add_parser('show', help='remontre la fenêtre du serveur')
+    sub.add_parser('hide', help='rend la fenêtre du serveur invisible')
     r = sub.add_parser('respond', help='une complétion ; le texte est lu sur stdin')
     r.add_argument('--model', choices=('pcc', 'system'), default='pcc')
     r.add_argument('--instructions')
@@ -296,9 +323,13 @@ def main(argv=None):
         result = health(args.socket)
         print(json.dumps(result, ensure_ascii=False))
         return 0 if result['ok'] else 1
+    if args.command in ('show', 'hide'):
+        result = (show if args.command == 'show' else hide)()
+        print(json.dumps(result, ensure_ascii=False))
+        return 0 if (result.get('shown') or result.get('hidden')) else 1
     if args.command == 'start':
         try:
-            print(json.dumps(start(args.socket, hide=not args.show), ensure_ascii=False))
+            print(json.dumps(start(args.socket, conceal=not args.show), ensure_ascii=False))
         except (FmError, runtime_paths.RunDirError, OSError, subprocess.CalledProcessError) as exc:
             print(json.dumps({'started': False, 'error': str(exc)}, ensure_ascii=False))
             return 1
