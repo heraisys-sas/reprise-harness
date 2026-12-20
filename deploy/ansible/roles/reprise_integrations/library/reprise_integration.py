@@ -30,15 +30,31 @@ def run(helpers, integration, project, harness_project, harness_profile):
         }
 
     if integration == "harness":
-        from harness_integration import plan, apply, verify
+        from harness_integration import plan, apply, verify, metadata, paths
 
         dsh = home / ".dsh"
+        where = paths(dsh, harness_profile)
+        old = metadata(where["managed"]) or {}
         p = plan(
-            helpers, dsh, harness_profile, harness_project, "install",
-            True, "standard", False, None, False, False, True, None, None, None,
+            helpers, dsh, harness_profile, old.get("project") or harness_project,
+            action="install",
+            agent_role=old.get("agent_role") or "standard",
+            output_resume=bool(old.get("output_resume", False)),
+            output_resume_project=old.get("output_resume_project"),
+            asi1_effort=bool(old.get("asi1_effort", False)),
         )
         r = apply(helpers, p)
-        v = verify(dsh, harness_profile, root=helpers, project=harness_project)
+        v = verify(dsh, harness_profile, root=helpers, project=p["project"])
+        return {"apply": r.get("status"), "verify": v["status"]}
+
+    if integration == "claude-code":
+        from claude_code_integration import plan, apply, verify, metadata, paths
+
+        where = paths(home)
+        old = metadata(where["managed"]) or {}
+        p = plan(helpers, home, old.get("project_root") or project, action="install")
+        r = apply(helpers, p)
+        v = verify(helpers, home, project_root=p["project_root"])
         return {"apply": r.get("status"), "verify": v["status"]}
 
     if integration == "antigravity":
@@ -64,7 +80,7 @@ def main():
         argument_spec={
             "integration": {
                 "type": "str", "required": True,
-                "choices": ["claude", "harness", "antigravity"],
+                "choices": ["claude", "harness", "claude-code", "antigravity"],
             },
             "helpers": {"type": "str", "required": True},
             "project": {"type": "str", "required": True},

@@ -130,7 +130,7 @@ distinct (non déclaré livré sur `dev`). Les agents doivent garder les
 canaux Codex app-server et ChatGPT conversation ordinaire distincts.
 La branche #172 déprécie le mode socket Desktop partagé trompeur ;
 la branche #156 porte le transport CDP pipe — route fermée de bout en bout
-et validée live le 17/11/2026 (dispatch opt-in `--chatgpt-dispatch`,
+et validée live le 17/11/2026 (dispatch opt-in `--no-chatgpt-dispatch` (dispatch actif par défaut depuis #282),
 `delivery=captured`) ; #169 conclut
 négativement pour la voie codex-cli RPC vers les chats ordinaires de la
 version étudiée. **Aucune de ces branches ne doit être présentée comme

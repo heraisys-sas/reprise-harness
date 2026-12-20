@@ -25,7 +25,7 @@ L'audit d'écart de référence : [#119](https://github.com/heraisys-sas/reprise
 - **Mémoire recentrée sur Reprise (#324)** : trois mémoires (état opérationnel, connaissance reconstructible #314, faits privés approuvés). La mémoire privée est traitée par le modèle Apple, sur l'appareil ou sur Private Cloud Compute : PCC est autorisé sans intervention humaine depuis la décision du 01/12/2026, et aucun autre traitement distant n'est admis (correction 30/11 : Siri AI repose sur AFM 3, pas sur Gemini). Le lot L1 retire le connecteur `reprise-memory`, le serveur MCP et les brouillons du volet Apple Pilot, sans perte de données. Lots suivants :
   - L2 : fiche projet (faits proposés, approuvés, purge ; expiration des propositions à 14 jours) ;
   - L3 : résumé d'état opérationnel envoyé à AFM (≤ 2000 tokens sur 8192).
-- **Hyperviseur déterministe** ([inventaire](docs/design/HYPERVISOR-DETERMINISM.md)) : service gh #270 (`OP_PATHS` #306 livré), travail sur issue #299 (take/save/finish et `reprise work gc` livrés), rôles par dépôt #307, pipeline à rôles #268.
+- **Hyperviseur déterministe** ([inventaire archivé](archive/docs-20261220/docs/design/HYPERVISOR-DETERMINISM.md)) : service gh #270 (`OP_PATHS` #306 livré), travail sur issue #299 (take/save/finish et `reprise work gc` livrés), rôles par dépôt #307, pipeline à rôles #268.
 - Session goal « Siri 27.2 » : pilot Apple Intelligence, clarification locale, guided generation (#111 et voisins).- Interface : contrat #118 (défauts appliqués + mode avancé) — maquette en itération.
 
 ## À faire
@@ -37,7 +37,7 @@ L'audit d'écart de référence : [#119](https://github.com/heraisys-sas/reprise
 - **Rattachement générique** des travaux après redémarrage (au-delà de l'inbox Claude).
 - **Triage sémantique des journaux** : implémentation du design #118 (NLEmbedding → FM, fenêtre et budget bornés).
 - **Synthèse d'activité des paires** : port SwiftUI de la maquette validée (#118).
-- **Renommage coordonné des identifiants hérités** (`local.agent-resume` → `reprise`) — USAGE.md, adhérence vérifiée nulle.
+- **Renommage coordonné des identifiants hérités** (`local.agent-resume` → `local.agent-reprise`, `local.reprise.vault.v1`) — livré (seul le fallback de migration Trousseau reste dans `Vault.swift`).
 - **D3** (compte macOS vierge, mises à jour interrompues) et **D4** (signature, notarisation, distribution) — [installation](docs/contracts/INSTALLATION-CONTRACT.md).
 - Critère d'entrée des futurs harness : matrice tenue à jour, fixtures par adaptateur.
 

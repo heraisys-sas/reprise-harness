@@ -139,6 +139,7 @@ class OperatorCliTest(unittest.TestCase):
         self.registry = os.path.join(self.dir, 'gh-actors.sqlite')
         self.audit = os.path.join(self.dir, 'gh-audit.jsonl')
         self.policy = os.path.join(self.dir, 'gh-policy.json')
+        reprise_gh.save_policy(reprise_gh.default_policy(), self.policy)
         for target, name, value in ((reprise_gh_actors, 'DEFAULT_ACTORS_PATH', self.registry),
                                     (reprise_gh_actors, 'REPO_ROOT', REPO),
                                     (reprise_gh, 'DEFAULT_AUDIT_PATH', self.audit),

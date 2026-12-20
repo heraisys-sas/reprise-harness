@@ -469,6 +469,19 @@ class AntigravityIntegrationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'AutoClaw2'):
             self._plan(autoclaw_program=str(self.base / 'missing.app'))
 
+        custom_claude = self.base / 'custom-claude'
+        custom_claude.write_text('#!/bin/sh\nexit 0\n')
+        custom_claude.chmod(0o755)
+        planned_claude = self._plan(claude_program=str(custom_claude))
+        self.assertEqual(planned_claude['claude_program'], str(custom_claude))
+        integration.apply(self.root, planned_claude)
+        mcp = json.loads((self.where['plugin_dir'] / 'mcp_config.json').read_text())
+        args = mcp['mcpServers']['reprise-harness']['args']
+        self.assertIn('--claude-program', args)
+        self.assertEqual(args[args.index('--claude-program') + 1], str(custom_claude))
+        with self.assertRaises(ValueError):
+            self._plan(claude_program='relative/claude')
+
 
 if __name__ == '__main__':
     unittest.main()

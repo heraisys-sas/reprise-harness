@@ -359,7 +359,7 @@ def merge(who, store, repo, number, method='merge', override_reason=None, **kwar
     if method not in MERGE_METHODS:
         raise reprise_gh.GhError('method : merge, squash ou rebase')
     path = '/repos/%s/pulls/%d/merge' % (repo, number)
-    policy = reprise_gh.load_policy(kwargs.get('policy_path'))
+    policy = reprise_gh.load_policy(kwargs.get('policy_path'), registry_path=kwargs.get('registry_path'))
     decision, reason, rule = reprise_gh.decide(policy, who['actor'], 'pull.merge', repo, who['auth'])
     if decision == 'deny':
         _audit(who, 'PUT', path, 'refused', kwargs=kwargs, op='pull.merge', decision=decision,
@@ -571,7 +571,7 @@ def merge_request(who, store, repo, number, reason, **kwargs):
     if len(reason_text) < MIN_OVERRIDE_REASON:
         raise reprise_gh.GhError('Demande de fusion : motif de %d caracteres au moins' % MIN_OVERRIDE_REASON)
     path = '/repos/%s/pulls/%d' % (repo, number)
-    policy = reprise_gh.load_policy(kwargs.get('policy_path'))
+    policy = reprise_gh.load_policy(kwargs.get('policy_path'), registry_path=kwargs.get('registry_path'))
     decision, deny_reason, rule = reprise_gh.decide(policy, who['actor'], 'pull.merge', repo, who['auth'])
     head_sha, pull = _open_pull(who, repo, number, **kwargs)
     key = canonical_repo(repo, pull)
@@ -615,7 +615,7 @@ def confirm_merge_request(who, store, repo, number, head_sha, method='merge', co
     if req is None or req['status'] != 'pending':
         raise reprise_gh.GhError('Aucune demande de fusion en attente pour %s#%d@%s.' % (
             key, number, head_sha[:12]))
-    policy = reprise_gh.load_policy(kwargs.get('policy_path'))
+    policy = reprise_gh.load_policy(kwargs.get('policy_path'), registry_path=kwargs.get('registry_path'))
     _, _, rule = reprise_gh.decide(policy, who['actor'], 'pull.merge', repo, who['auth'])
     verdict = evaluate(reprise_gh.review_params(policy, rule), store.pull_author(key, number),
                        store.reviews(key, number, head_sha))
@@ -646,7 +646,7 @@ def ci_sweep(who, store, repo=None, **kwargs):
     """Repasse sur les fusions pending (et rouges sans issue) ; op ci.sweep."""
     if repo is not None:
         repo = reprise_gh.repo_slug(repo).lower()
-    policy = reprise_gh.load_policy(kwargs.get('policy_path'))
+    policy = reprise_gh.load_policy(kwargs.get('policy_path'), registry_path=kwargs.get('registry_path'))
     decision, reason, rule = reprise_gh.decide(policy, who['actor'], 'ci.sweep', repo, who['auth'])
     if decision != 'allow':
         _audit(who, 'SWEEP', repo or '*', 'refused', kwargs=kwargs, op='ci.sweep', decision=decision,

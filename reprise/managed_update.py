@@ -386,11 +386,21 @@ def plan(source, destination, home, state, components=('app',), profiles=(), act
                     nested['scheduler'] = scheduler.plan(helpers, home, activate=activate,
                                                          interval=current.get('StartInterval', 60))
             if 'harness' in selected:
+                dsh = home / '.dsh'
                 if not profiles:
-                    raise ValueError('Sélection explicite d’au moins un profil Harness existant requise.')
+                    # Décision opérateur 20/12 : sélectionner automatiquement les profils Harness déjà gérés.
+                    detected_profiles = []
+                    if (dsh / 'profiles').is_dir():
+                        for name in harness.inspect(dsh)['profiles']:
+                            _, _, managed = harness.context(dsh, name)
+                            old = harness.manifest(managed)
+                            if old and old.get('status') == 'installed':
+                                detected_profiles.append(name)
+                    if not detected_profiles:
+                        raise ValueError('Sélection explicite d’au moins un profil Harness existant requise.')
+                    profiles = detected_profiles
                 nested['harness'] = []
                 for profile in profiles:
-                    dsh = home / '.dsh'
                     _, _, managed = harness.context(dsh, profile)
                     old = harness.manifest(managed)
                     if not old or old.get('status') != 'installed':

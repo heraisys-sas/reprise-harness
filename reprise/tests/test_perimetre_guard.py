@@ -77,14 +77,33 @@ class TestPerimetreGuard(unittest.TestCase):
                 self.assertTrue(len(resultat["hors_perimetre"]) > 0)
 
     def test_interdit_implicite_VERSION(self):
-        # VERSION modifiee meme si dans allowed.
+        # Decision operateur 20/12 : VERSION est interdit par defaut si absent de allowed,
+        # mais autorise quand l'issue le declare explicitement (pas via joker **).
         with tempfile.TemporaryDirectory() as dossier:
             base = self._init(dossier)
             self._ecrire(dossier, "VERSION", "1.0.0\n")
             self._git(dossier, "add", ".")
-            resultat = verifier_perimetre_diff(dossier, base, ["VERSION"])
-            self.assertFalse(resultat["ok"])
-            self.assertEqual(resultat["refuse"], "CHEMIN_INTERDIT")
+            resultat_ok = verifier_perimetre_diff(dossier, base, ["VERSION"])
+            self.assertTrue(resultat_ok["ok"])
+            resultat_glob = verifier_perimetre_diff(dossier, base, ["**"])
+            self.assertFalse(resultat_glob["ok"])
+            self.assertIn("version", resultat_glob["interdits"])
+            resultat_refus = verifier_perimetre_diff(dossier, base, ["src/**"])
+            self.assertFalse(resultat_refus["ok"])
+            self.assertIn("version", resultat_refus["interdits"])
+            self.assertFalse(perimetre_guard._apparie_explicite("sub/version", ["VERSION"]))
+
+    def test_workflows_ci_toujours_interdits(self):
+        # #629 : .github/workflows/** et .gitlab-ci.yml restent interdits meme nommes explicitement.
+        for rel in (".github/workflows/ci.yml", ".gitlab-ci.yml"):
+            with self.subTest(rel=rel), tempfile.TemporaryDirectory() as dossier:
+                base = self._init(dossier)
+                self._ecrire(dossier, rel, "name: ci\n")
+                self._git(dossier, "add", rel)
+                res = verifier_perimetre_diff(dossier, base, [rel])
+                self.assertFalse(res["ok"], rel)
+                self.assertEqual(res["refuse"], "CHEMIN_INTERDIT", rel)
+                self.assertIn(rel.lower(), res["interdits"])
 
     def test_renommage_partiel_refuse(self):
         # git mv, ancien chemin hors allowed.

@@ -173,5 +173,31 @@ class RequestAuditTest(unittest.TestCase):
                           'auth': 'missing', 'token_id': None, 'channel': 'mcp', 'status': 200})
 
 
+class OperationalDefaultPolicyTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.policy = os.path.join(self.dir, 'gh-policy.json')
+        self.registry = os.path.join(self.dir, 'gh-actors.sqlite')
+
+    def test_sans_politique_retourne_default_policy_meme_avec_registre(self):
+        self.assertEqual(reprise_gh.load_policy(self.policy), reprise_gh.default_policy())
+        with open(self.registry, 'wb') as handle:
+            handle.write(b'')
+        policy = reprise_gh.load_policy(self.policy, registry_path=self.registry)
+        self.assertEqual(policy, reprise_gh.default_policy())
+        # G3 reste protege : pull.merge exige revue croisee, api.raw refuse aux agents.
+        self.assertEqual(reprise_gh.decide(policy, 'autoclaw', 'issue.comment', 'o/r', 'ok')[0], 'allow')
+        self.assertEqual(reprise_gh.decide(policy, 'autoclaw', 'pull.merge', 'o/r', 'ok')[0], 'review_required')
+        self.assertEqual(reprise_gh.decide(policy, 'autoclaw', 'api.raw', 'o/r', 'ok')[0], 'deny')
+
+    def test_isatty_accepte_pipe_stdout_si_stdin_tty(self):
+        with mock.patch.object(sys.stdin, 'isatty', return_value=True), \
+                mock.patch.object(sys.stdout, 'isatty', return_value=False):
+            self.assertTrue(reprise_gh._isatty())
+        with mock.patch.object(sys.stdin, 'isatty', return_value=False), \
+                mock.patch.object(sys.stdout, 'isatty', return_value=False):
+            self.assertFalse(reprise_gh._isatty())
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -84,7 +84,14 @@ def resolve_program(program, home):
     if program is None:
         found = shutil.which('claude', path=os.environ.get('PATH', ''))
         if not found:
-            raise ValueError('Binaire claude introuvable dans PATH ; passer --claude-program.')
+            for candidate in (Path(home) / '.local/bin/claude',
+                              Path('/opt/homebrew/bin/claude'),
+                              Path('/usr/local/bin/claude')):
+                if candidate.is_file() and os.access(candidate, os.X_OK):
+                    found = str(candidate)
+                    break
+        if not found:
+            raise ValueError('Binaire claude introuvable (PATH, ~/.local/bin/claude, Homebrew) ; passer --claude-program.')
         program = os.path.abspath(found)
     if (not isinstance(program, str) or not program or '\n' in program or '\0' in program
             or not os.path.isabs(program) or os.path.normpath(program) != program):

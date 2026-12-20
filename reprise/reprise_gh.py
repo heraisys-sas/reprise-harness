@@ -231,7 +231,8 @@ def validate_policy(policy):
             'rules': normalized}
 
 
-def load_policy(path=None):
+def load_policy(path=None, registry_path=None):
+    del registry_path  # signature conservee ; defaut operationnel (decision operateur 20/12)
     path = path or DEFAULT_POLICY_PATH
     if not os.path.exists(path):
         return default_policy()
@@ -479,6 +480,7 @@ def request(
     token_id=None,
     repo=None,
     review_grant=None,
+    registry_path=None,
 ):
     """Appel REST GitHub audite. body = objet JSON ou None. Retour = (statut, donnees).
 
@@ -525,7 +527,7 @@ def request(
                 extra.update({'decision': 'deny', 'reason': why, 'rule': None})
                 raise GhError('Operation %s : %s %s hors des chemins de cette operation (%s)'
                               % (op, method, str(path)[:200], why))
-        decision, reason, rule = decide(load_policy(policy_path), actor, op, repo, auth)
+        decision, reason, rule = decide(load_policy(policy_path, registry_path=registry_path), actor, op, repo, auth)
         extra.update({'decision': decision, 'reason': reason, 'rule': rule})
         if decision == 'review_required' and review_grant in REVIEW_GRANTS:
             decision, reason = 'allow', review_grant
@@ -803,7 +805,8 @@ def claim_issue(actor, repo, number, harness, branch, base='dev', body_text=None
     par l'appelant)."""
     repo, number = repo_slug(repo), int(number)
     path = '/repos/%s/issues/%d' % (repo, number)
-    decision, reason, _rule = decide(load_policy(kwargs.get('policy_path')), actor, 'issue.claim',
+    decision, reason, _rule = decide(load_policy(kwargs.get('policy_path'),
+                                                 registry_path=kwargs.get('registry_path')), actor, 'issue.claim',
                                      repo, kwargs.get('auth'))
     if decision != 'allow':
         _refuse(actor, 'CLAIM', path, 'issue.claim', reason,
@@ -853,7 +856,18 @@ CLI_AUDIT = {'channel': 'cli'}
 
 
 def _isatty():
-    return sys.stdin.isatty() and sys.stdout.isatty()
+    # Un pipe sur stdout (ex. | tee, | jq) ne doit pas bloquer une commande operateur interactive.
+    return sys.stdin.isatty() or sys.stdout.isatty()
+
+
+def _resolve_repo(repo):
+    if repo:
+        return repo
+    try:
+        import reprise_issue_take
+        return reprise_issue_take.repo_from_workspace(os.getcwd())
+    except Exception as exc:
+        raise GhError('Depot introuvable depuis le repertoire courant (%s) ; passer --repo OWNER/REPO' % exc) from None
 
 
 def cli_identity(actor, token_file=None, registry_path=None):
@@ -882,7 +896,8 @@ def cli_identity(actor, token_file=None, registry_path=None):
 
 
 def _identity_kwargs(args):
-    return {'auth': args.auth, 'token_id': args.token_id, 'audit_extra': CLI_AUDIT}
+    return {'auth': args.auth, 'token_id': args.token_id, 'audit_extra': CLI_AUDIT,
+            'registry_path': args.registry}
 
 
 def _cmd_api(args):
@@ -911,7 +926,7 @@ def _cmd_comment(args):
             text = handle.read()
     except (OSError, ValueError) as exc:
         raise GhError('Lecture --body-file impossible (%s) : %s' % (args.body_file, exc)) from None
-    status, payload = comment(args.actor, args.number, args.repo, text, **_identity_kwargs(args))
+    status, payload = comment(args.actor, args.number, _resolve_repo(args.repo), text, **_identity_kwargs(args))
     url = payload.get('html_url') if isinstance(payload, dict) else None
     print('HTTP %s %s' % (status, url or ''))
     return 0
@@ -924,7 +939,7 @@ def _cmd_create_issue(args):
     except (OSError, ValueError) as exc:
         raise GhError('Lecture --body-file impossible (%s) : %s' % (args.body_file, exc)) from None
     labels = [x for x in (args.labels or '').split(',') if x]
-    status, payload = create_issue(args.actor, args.repo, args.title, text, labels,
+    status, payload = create_issue(args.actor, _resolve_repo(args.repo), args.title, text, labels,
                                    **_identity_kwargs(args))
     number = payload.get('number') if isinstance(payload, dict) else None
     url = payload.get('html_url') if isinstance(payload, dict) else None
@@ -954,8 +969,8 @@ def _cmd_merge(args):
         raise GhError('--reason ne vaut que avec --override-review')
     override = args.reason if args.override_review else None
     result = _pulls_call(args, lambda pulls, who, store: pulls.merge(
-        who, store, args.repo, args.number, args.method, override_reason=override,
-        audit_extra=CLI_AUDIT))
+        who, store, _resolve_repo(args.repo), args.number, args.method, override_reason=override,
+        audit_extra=CLI_AUDIT, registry_path=args.registry))
     print('Fusion #%d : %s (head %s)%s ; CI : %s%s' % (
         args.number, result['merge_sha'], result['head_sha'][:12],
         ' [contournement]' if result['override'] else '', result['ci_state'],
@@ -965,7 +980,7 @@ def _cmd_merge(args):
 
 def _cmd_ci_sweep(args):
     results = _pulls_call(args, lambda pulls, who, store: pulls.ci_sweep(
-        who, store, args.repo, audit_extra=CLI_AUDIT))
+        who, store, args.repo, audit_extra=CLI_AUDIT, registry_path=args.registry))
     json.dump(results, sys.stdout, ensure_ascii=False, indent=2)
     sys.stdout.write('\n')
     return 0
@@ -1052,17 +1067,17 @@ def build_parser():
     p_api.set_defaults(func=_cmd_api)
     p_com = sub.add_parser('comment', help='commenter une issue')
     p_com.add_argument('number', type=int)
-    p_com.add_argument('--repo', required=True)
+    p_com.add_argument('--repo', default=None)
     p_com.add_argument('--body-file', required=True)
     p_com.set_defaults(func=_cmd_comment)
     p_new = sub.add_parser('create-issue', help='ouvrir une issue')
-    p_new.add_argument('--repo', required=True)
+    p_new.add_argument('--repo', default=None)
     p_new.add_argument('--title', required=True)
     p_new.add_argument('--body-file', required=True)
     p_new.add_argument('--labels', default='')
     p_new.set_defaults(func=_cmd_create_issue)
     p_merge = sub.add_parser('merge', help='fusionner une PR (regle de revue croisee)')
-    p_merge.add_argument('--repo', required=True)
+    p_merge.add_argument('--repo', default=None)
     p_merge.add_argument('--number', type=int, required=True)
     p_merge.add_argument('--method', choices=('merge', 'squash', 'rebase'), default='merge')
     p_merge.add_argument('--override-review', action='store_true',

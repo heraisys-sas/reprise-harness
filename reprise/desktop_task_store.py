@@ -13,11 +13,10 @@ from delegation_store import receipt_view, validate_lookup
 
 SQLITE_INT_MAX = (1 << 63) - 1
 
-# Issue #269 (26 nov. 2026) : en orchestré, le prompt complet voyage par
-# l'admission durable (get_task), pas par le composeur ; la borne passe de
-# 12 000 à 96 000 caractères, alignée sur le budget d'instantanés des
-# backends CLI (context_files).
-MAX_ADMISSION_PROMPT_CHARS = 96000
+# Issue #269 (26 nov. 2026) puis décision opérateur 20/12 : en orchestré, le
+# prompt complet voyage par l'admission durable (get_task), pas par le
+# composeur ; la borne vaut 256 000 caractères (budget d'instantanés 200 000 o).
+MAX_ADMISSION_PROMPT_CHARS = 256000
 
 
 def bounded(value, name, maximum):

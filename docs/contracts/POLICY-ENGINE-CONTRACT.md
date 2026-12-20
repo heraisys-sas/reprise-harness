@@ -18,7 +18,7 @@ journalise. Promotion en décision : hors de ce lot, après approbation opérate
 ## Politique cible encodée (décision opérateur du 30/11/2026)
 
 - **R02** (verrouillée) : élection/repli automatique seulement si la classe est `free` ou `included` (un plan à coût fixe doit être utilisé au maximum), retour synchrone, backend configuré et sans veto. Jamais `paid` (à l'usage) ; `unknown` reste fail-closed. La classe est celle **mesurée** dans `route_admissibility` (absente = `unknown`), comme `routing_events.admissible` ; la déclaration du registre est exposée à part (`declared_billing`). Pour `dsh` et `autoclaw`, la classe se lit au niveau de la **route** (`route_billing(B, Route, Classe)`, source `backend_registry.ROUTE_BILLING`) : route automatique en automatique, route nommée à l'admission explicite ; une route sans facturation déclarée vaut `unknown`.
-- **R03** (verrouillée) : seul `ironclaw` n'est jamais élu automatiquement.
+- **R03** (verrouillée) : `ironclaw` (`paid`) et `antigravity-cli` (`non_private`) ne sont jamais élus automatiquement (`NEVER_AUTO_BACKENDS`).
 - **R04** (#310 décidé) : une route `paid`/`unknown` **nommée** explicitement est admise ; sa classe est journalisée (`named_billing`) et comptée à part dans le rapport. La règle de refus du spike n'est rejouée qu'avec `flag(r04)`, pour la parité.
 - **R05**, **R13** (verrouillées) : `quota_blocked` observé et route distante non prouvée excluent l'élection automatique.
 - **C01** : faits de fiabilité `reliable/unreliable/reliability_unknown` ; aucune règle de base ne refuse sur ce fait.

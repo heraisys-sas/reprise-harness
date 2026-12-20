@@ -31,8 +31,9 @@ Un seul fichier, avec le JSON dans un bloc délimité.
 | D07 | Mémoire partagée inter-harness à réactiver via la base alimentée par le compactage (révise 30/11) | « oui réacctiver » | 20/12/2026 | [#324](https://github.com/heraisys-sas/reprise-harness/issues/324#issuecomment-7888781506) |
 | D08 | Pilote Apple masqué derrière « Expérimental » | citation à confirmer | 01/12/2026 | [#336](https://github.com/heraisys-sas/reprise-harness/issues/336#issuecomment-7324461317) |
 | D09 | Sidecar MeTTa avec le Python système | citation à confirmer | 30/11/2026 | [#328](https://github.com/heraisys-sas/reprise-harness/issues/328#issuecomment-7290144876) |
-| D10 | Pas de MR vers main sans le go de l’opérateur | citation à confirmer | — | AGENTS.md:22 |
+| D10 | Pas de MR vers main sans le go de l’opérateur | citation à confirmer | — | AGENTS.md:23 |
 | D11 | Mémoire : propositions expirées à 14 jours ; résumé AFM ≤ 2000 tokens | citation à confirmer | 30/11/2026 | [#324](https://github.com/heraisys-sas/reprise-harness/issues/324#issuecomment-7283799207) |
+| D12 | Trois seuls garde-fous non négociables (G1 coût payant implicite, G2 fuite de secret, G3 action irréversible silencieuse) ; défauts opérationnels partout | citation à confirmer | 20/12/2026 | AGENTS.md:11 |
 
 ## Heuristique de contradiction
 
@@ -433,7 +434,7 @@ Un candidat est une question posée à l'opérateur, jamais une correction autom
    "date": null,
    "issue": null,
    "url": null,
-   "source": "AGENTS.md:22",
+   "source": "AGENTS.md:23",
    "keywords": [
     "MR",
     "PR",
@@ -495,6 +496,51 @@ Un candidat est une question posée à l'opérateur, jamais une correction autom
     "contrary": [
      "propositions? expir[^.]{0,30}\\b(?!14\\b)\\d+ jours"
     ]
+   }
+  },
+  {
+   "id": "D12",
+   "subject": "Trois seuls garde-fous non négociables (G1/G2/G3) ; défauts opérationnels partout",
+   "quote": "citation à confirmer",
+   "quote_url": null,
+   "recorded_text": "Les 3 vrais garde-fous à garder : (G1) jamais de coût payant à l'usage implicite ; (G2) jamais de fuite de secret ; (G3) jamais d'action irréversible silencieuse. Tout le reste doit avoir un défaut opérationnel : chaque script et chaque backend détecte seul son environnement standard, choisit la bonne option par défaut, et les flags ne servent plus qu'à surcharger.",
+   "date": "2026-12-20",
+   "issue": null,
+   "url": "AGENTS.md:11",
+   "keywords": [
+    "défaut",
+    "opérationnel",
+    "garde-fou",
+    "auto-détection",
+    "surcharge"
+   ],
+   "detection": {
+    "subject": [
+     [
+      "option",
+      "flag",
+      "route",
+      "program",
+      "desktop-socket"
+     ],
+     [
+      "obligatoire",
+      "requis",
+      "disabled by default",
+      "désactivé par défaut"
+     ]
+    ],
+    "polarity": "classifies",
+    "neutral": [
+     "surcharge",
+     "override",
+     "paid",
+     "payant",
+     "secret",
+     "irréversible",
+     "main"
+    ],
+    "contrary": []
    }
   }
  ]

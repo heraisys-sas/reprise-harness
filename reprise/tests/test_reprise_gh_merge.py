@@ -125,6 +125,7 @@ class MergeTestBase(unittest.TestCase):
         self.reviews = os.path.join(self.dir, 'gh-reviews.sqlite')
         self.audit = os.path.join(self.dir, 'gh-audit.jsonl')
         self.policy = os.path.join(self.dir, 'gh-policy.json')
+        reprise_gh.save_policy(reprise_gh.default_policy(), self.policy)
         self.github = FakeGitHub()
         patcher = mock.patch.object(reprise_gh.urllib.request, 'urlopen', self.github)
         patcher.start()

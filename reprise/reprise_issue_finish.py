@@ -201,9 +201,9 @@ def trial_merge(worktree, base_sha, head_sha):
 # ------------------------------------------------------------------ GitHub
 
 def _gh(gh_kwargs):
-    """kwargs de reprise_gh : policy_path, audit_path, token_provider, audit_extra, auth, token_id."""
+    """kwargs de reprise_gh : policy_path, audit_path, token_provider, audit_extra, auth, token_id, registry_path."""
     return {k: gh_kwargs.get(k) for k in ('policy_path', 'audit_path', 'token_provider', 'audit_extra',
-                                          'auth', 'token_id')}
+                                          'auth', 'token_id', 'registry_path')}
 
 
 def _pulls_kwargs(gh_kwargs):
@@ -213,7 +213,8 @@ def _pulls_kwargs(gh_kwargs):
 
 
 def _check_policy(actor, repo, ops, gh_kwargs):
-    policy = reprise_gh.load_policy(gh_kwargs.get('policy_path'))
+    policy = reprise_gh.load_policy(gh_kwargs.get('policy_path'),
+                                    registry_path=gh_kwargs.get('registry_path'))
     for op in ops:
         decision, reason, _rule = reprise_gh.decide(policy, actor, op, repo, 'ok')
         if decision != 'allow':
@@ -295,7 +296,8 @@ def finish(actor, summary, outcome, token, workspace, idempotency_key=None, repo
                                         or len(idempotency_key) > 200):
         raise work.WorkError("Cle d'idempotence invalide : texte non vide de 200 caracteres au plus.")
     token_id, harness = take_mod.identity(actor, token, registry_path)
-    gh_kwargs = dict(gh_kwargs, auth='ok', token_id=token_id)
+    gh_kwargs = dict(gh_kwargs, auth='ok', token_id=token_id,
+                     registry_path=gh_kwargs.get('registry_path') or registry_path)
     workspace, common_dir = take_mod.check_workspace(workspace)
     try:
         repo = reprise_gh.repo_slug(repo or take_mod.repo_from_workspace(workspace, remote) or '')

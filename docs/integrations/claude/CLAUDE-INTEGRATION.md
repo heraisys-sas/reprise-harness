@@ -12,7 +12,7 @@ Claude receives only the question and explicitly requested UTF-8 file snapshots,
 
 The exact child environment uses an allowlist, dropping API keys, provider/helper/runtime/IDE overrides. Cloud connectors, automatic updates/installations, fast mode, transport retries, model refusal fallback and nonessential traffic are disabled. One turn and 8,192 output tokens are requested. Each subprocess has bounded output (1 MiB stdout and stderr combined); inference has a 300-second deadline, with interrupted process groups terminated. An interruption may have consumed quota. A missing/malformed terminal result, denied permission, unsuccessful subtype, session mismatch or unexpected model cannot become a successful resumable route. Error details and credentials are not forwarded.
 
-There is no local daily call cap. The one-request lock remains, with persistent request identity, uncertain-attempt barriers and ancestry checks; see [the durable delegation contract](../../contracts/DELEGATION-PERSISTENCE.md). Legacy counters/options do not block admission. Claude quota remaining stays unknown.
+There is no local daily call cap. Active turns are serialized per backend (`expert_active_turns`), with persistent request identity, uncertain-attempt barriers and ancestry checks; see [the durable delegation contract](../../contracts/DELEGATION-PERSISTENCE.md). Legacy counters/options do not block admission. Claude quota remaining stays unknown.
 
 ## Implementation worker (#315)
 
@@ -55,13 +55,13 @@ Independent Astra/high review on 18 October used a focused context plus the adap
 
 Official references checked 18 October 2026: [CLI reference](https://code.claude.com/docs/en/cli-reference), [authentication](https://code.claude.com/docs/en/authentication), [environment variables](https://code.claude.com/docs/en/env-vars), [paid usage credits](https://support.claude.com/en/articles/12429409-manage-usage-credits-for-paid-claude-plans).
 
-Desktop alternative investigated: a [real MCP initialization probe](CLAUDE-MCP-PROBE.md) on Desktop 2.42304.0 did not advertise `sampling`; bundled protocol strings alone do not establish a working inference transport. A subsequent explicitly requested direct `sampling/createMessage` test received `-32601 Method not found`, confirming that method is unavailable on the tested connection.
+Desktop alternative investigated: a [real MCP initialization probe](../../../archive/docs-20261220/docs/integrations/claude/CLAUDE-MCP-PROBE.md) on Desktop 2.42304.0 did not advertise `sampling`; bundled protocol strings alone do not establish a working inference transport. A subsequent explicitly requested direct `sampling/createMessage` test received `-32601 Method not found`, confirming that method is unavailable on the tested connection.
 
-A subsequent [one-job Desktop test](CLAUDE-MCP-PROBE.md#single-job-round-trip-successful) succeeded through ordinary `get_task` / `submit_result` tools, with a visible chat trigger and tool approvals. This separate experimental return channel works without sampling; autonomous wake-up and a production queue remain unvalidated.
+A subsequent [one-job Desktop test](../../../archive/docs-20261220/docs/integrations/claude/CLAUDE-MCP-PROBE.md#single-job-round-trip-successful) succeeded through ordinary `get_task` / `submit_result` tools, with a visible chat trigger and tool approvals. This separate experimental return channel works without sampling; autonomous wake-up and a production queue remain unvalidated.
 
-On 19 October, MCP Apps support was confirmed and a visible button round trip completed. However, `ui/message` only prefilled the Desktop composer with a warning; explicit Send was still required. See the [MCP Apps experiment](CLAUDE-MCP-PROBE.md#mcp-apps-button-experiment--19-october-2026). This is a supervised Desktop path, not autonomous inference control.
+On 19 October, MCP Apps support was confirmed and a visible button round trip completed. However, `ui/message` only prefilled the Desktop composer with a warning; explicit Send was still required. See the [MCP Apps experiment](../../../archive/docs-20261220/docs/integrations/claude/CLAUDE-MCP-PROBE.md#mcp-apps-button-experiment--19-october-2026). This is a supervised Desktop path, not autonomous inference control.
 
-A [Quick Entry trial](CLAUDE-MCP-PROBE.md#quick-entry-trial--19-october-2026) on 2.42304.2 subsequently launched one turn with a single Return and returned its result by MCP in the existing test chat. The user opened Quick Entry; the destination was confirmed correct, while the necessity of the destination-menu click remains unproven. This is a supervised UI path, not a public inference API or validated unattended mode.
+A [Quick Entry trial](../../../archive/docs-20261220/docs/integrations/claude/CLAUDE-MCP-PROBE.md#quick-entry-trial--19-october-2026) on 2.42304.2 subsequently launched one turn with a single Return and returned its result by MCP in the existing test chat. The user opened Quick Entry; the destination was confirmed correct, while the necessity of the destination-menu click remains unproven. This is a supervised UI path, not a public inference API or validated unattended mode.
 
 
 ## Orientation actuelle — service Reprise unifié
@@ -89,7 +89,7 @@ fusion du 10/11/2026, un seul socket ; emplacement #323). Un transport `accessib
 le scheduler n’est pas migré automatiquement : `run_native` échoue en fermeture
 (`unknown_transport`, aucune soumission) tant que l’opérateur n’a pas choisi un
 canal supporté. L’observation locale non AX par le journal du renderer
-(`resume claude-quota-status --observe-renderer-log`) reste disponible.
+(`reprise claude-quota-status --observe-renderer-log`) reste disponible.
 
 Traçabilité issue #96 : suppression du helper AX et de sa branche dans
 `run_native` ; la garde `unknown_transport` est conservée et s’applique aussi au
@@ -102,7 +102,7 @@ réception/remise des tâches et délégation par un seul serveur MCP. Pour les
 continuations, le planificateur passe par le dispatch natif QTi
 (`quick_entry/submit` sur le socket ReClaude) — depuis la fusion #130, le
 daemon `claude-desktopd` détient le socket et doit répondre au greeting Quick
-Apply. Reprise démarre uniquement son daemon géré si le socket est absent ; un
+Apply. `claude-desktopd` est un enfant de `Reprise.app` lancé à son ouverture (#564) ; un
 socket orphelin ou de protocole inconnu exige une vérification, sans
 remplacement automatique. Le relais de l’application liée reste un état
 distinct du daemon prêt. Les verrous de lancement Reprise coordonnent les entrées

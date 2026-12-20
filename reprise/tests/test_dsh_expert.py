@@ -230,9 +230,11 @@ class BridgeRoute(Fixture):
         return bridge.call('reprise_delegate', args)
 
     def test_dsh_route_required_and_model_refused(self):
+        # Décision opérateur 20/12 : si dsh_route est omis, la route auto (asi-cloud/asi1) est utilisée.
         bridge = self.bridge()
-        with self.assertRaisesRegex(ValueError, 'dsh_route'):
-            self.delegate(bridge, 'k-1')
+        defaulted = self.delegate(bridge, 'k-1')
+        self.assertEqual(defaulted['status'], 'finished')
+        self.assertEqual(defaulted['route'], {'provider': 'asi-cloud', 'model': 'asi1'})
         with self.assertRaises(ValueError):
             self.delegate(bridge, 'k-2', dsh_route=FLASH, model='sonnet')
         with self.assertRaisesRegex(ValueError, 'does not declare reasoning effort'):
@@ -240,7 +242,7 @@ class BridgeRoute(Fixture):
         with self.assertRaisesRegex(ValueError, 'only valid with backend dsh'):
             bridge.call('reprise_delegate', {'question': 'Q', 'kind': 'expertise', 'request_key': 'k-4',
                                              'backend': 'codex', 'dsh_route': FLASH})
-        self.assertEqual(self.calls(), [])
+        self.assertEqual(len(self.calls()), 1)
 
     def test_delegate_then_followup_same_route(self):
         bridge = self.bridge()

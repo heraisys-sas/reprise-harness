@@ -144,6 +144,7 @@ def open_state(state):
 
 def status(db, state):
     """Read-only connection discovery, mirroring connection.status()."""
+    from claude_desktop_rpc import probe_dispatch_socket
     configured = _configured_socket(db)
     paths = [(str(DEFAULT_SOCKET), 'Socket par défaut du démon claude-desktopd')]
     if configured and configured not in {p for p, _ in paths}:
@@ -151,8 +152,15 @@ def status(db, state):
     candidates = []
     for path, label in paths:
         try:
-            engines.socket_path({'socket': path})
-            detected, reason = True, 'Socket détecté · connexion à tester'
+            engines.socket_path({'socket': path}, service='claude-desktopd')
+            try:
+                probed = probe_dispatch_socket(path)
+            except (OSError, TimeoutError):
+                probed = False
+            if probed:
+                detected, reason = True, 'Socket détecté · greeting du daemon vérifié'
+            else:
+                detected, reason = True, 'Socket détecté · connexion non établie'
         except engines.Unavailable as error:
             detected, reason = False, error.reason
         candidates.append({'path': path, 'label': label, 'detected': detected, 'reason': reason})
@@ -179,11 +187,15 @@ def _native_patch_route(db):
     from claude_desktop_rpc import probe_dispatch_socket
     path = _configured_socket(db) or str(DEFAULT_SOCKET)
     try:
-        engines.socket_path({'socket': path})
+        engines.socket_path({'socket': path}, service='claude-desktopd')
     except engines.Unavailable as error:
         return {'enabled': True, 'state': 'indisponible', 'connection': 'absent',
                 'reason': error.reason}
-    if not probe_dispatch_socket(path):
+    try:
+        probed = probe_dispatch_socket(path)
+    except (OSError, TimeoutError):
+        probed = False
+    if not probed:
         return {'enabled': True, 'state': 'détectée', 'connection': 'failed',
                 'reason': 'Socket détecté · connexion non établie ; démarrez claude-desktopd puis actualisez.'}
     return {'enabled': True, 'state': 'prête', 'connection': 'ok',
@@ -230,9 +242,7 @@ def probe(program, path, session=None):
     client = None
     try:
         values = engines.options('claude-desktop', {'socket': path})
-        if not program:
-            raise engines.Unavailable('engine_unavailable', 'Exécutable de supervision introuvable.')
-        client = Client(program, values, timeout=5)
+        client = Client(program or 'claude-desktop', values, timeout=5)
         client.call('initialize', {'clientInfo': {'name': 'reprise-connection', 'version': VERSION}})
         client.send({'method': 'initialized'})
         result = {'connected': True, 'model_called': False,
@@ -452,7 +462,7 @@ def review(root, question, *, kind='expertise', level='standard', paths=None,
                 pass
 
 
-def context_files(root, paths, max_files=30, max_bytes=96000):
+def context_files(root, paths, max_files=30, max_bytes=200000):
     """Bounded UTF-8 file snapshots, matching the CLI backends' context policy."""
     if not paths:
         return ''
@@ -460,16 +470,28 @@ def context_files(root, paths, max_files=30, max_bytes=96000):
         raise ValueError('Too many explicit context files')
     parts, total = [], 0
     for raw in paths:
-        path = Path(root) / raw
+        if not isinstance(raw, str) or not raw or '\\' in raw or '\x00' in raw:
+            raise ValueError('Explicit context file unavailable or outside project')
+        path = Path(raw)
+        if path.is_absolute() or any(p in ('', '.', '..') for p in raw.split('/')):
+            raise ValueError('Explicit context file unavailable or outside project')
+        directory = None
         try:
-            resolved = path.resolve()
-            resolved.relative_to(root)  # no traversal
-            if not resolved.is_file():
-                raise ValueError('Regular context file required')
-            with resolved.open('rb') as source:
+            directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            for component in path.parts[:-1]:
+                child = os.open(component, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+                os.close(directory)
+                directory = child
+            descriptor = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+            with os.fdopen(descriptor, 'rb') as source:
+                if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                    raise ValueError('Regular context file required')
                 data = source.read(max_bytes - total + 1)
         except (OSError, ValueError) as error:
             raise ValueError('Explicit context file unavailable or outside project') from error
+        finally:
+            if directory is not None:
+                os.close(directory)
         if total + len(data) > max_bytes:
             raise ValueError('Explicit context exceeds byte budget')
         total += len(data)

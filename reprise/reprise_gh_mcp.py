@@ -397,7 +397,8 @@ class GhServer(object):
     def _write_kwargs(self):
         # Revocation sans redemarrage : le registre est relu a chaque ecriture.
         auth, token_id, _harness = self._verify()
-        return dict(self._kwargs, auth=auth, token_id=token_id or self.token_id)
+        return dict(self._kwargs, auth=auth, token_id=token_id or self.token_id,
+                    registry_path=self._registry_path)
 
     def _who(self):
         """Identite fraiche : auth relue, harness du registre (jamais d'un argument)."""
@@ -421,7 +422,8 @@ class GhServer(object):
         body = _text(args['body'], 'body', MAX_BODY_CHARS, allow_empty=True)
         who = self._who()
         return self._with_store(lambda store: reprise_gh_pulls.create_pull(
-            who, store, args['repo'], args['head'], args['base'], title, body, **self._kwargs))
+            who, store, args['repo'], args['head'], args['base'], title, body,
+            registry_path=self._registry_path, **self._kwargs))
 
     def _review(self, arguments):
         args = _arguments(arguments, ('repo', 'number', 'verdict', 'body'))
@@ -432,7 +434,8 @@ class GhServer(object):
         body = _text(args['body'], 'body', MAX_BODY_CHARS)
         who = self._who()
         return self._with_store(lambda store: reprise_gh_pulls.review(
-            who, store, args['repo'], args['number'], args['verdict'], body, **self._kwargs))
+            who, store, args['repo'], args['number'], args['verdict'], body,
+            registry_path=self._registry_path, **self._kwargs))
 
     def _merge(self, arguments):
         args = _arguments(arguments, ('repo', 'number'), ('method',))
@@ -444,7 +447,8 @@ class GhServer(object):
         who = self._who()
         # Aucun contournement par MCP : override_reason n'est jamais transmis.
         return self._with_store(lambda store: reprise_gh_pulls.merge(
-            who, store, args['repo'], args['number'], method, **self._kwargs))
+            who, store, args['repo'], args['number'], method,
+            registry_path=self._registry_path, **self._kwargs))
 
     def _take(self, arguments):
         args = _arguments(arguments, ('number',))
@@ -516,7 +520,8 @@ class GhServer(object):
                 raise ToolRefused('fields : liste de 1 à %d clés non vides attendue' % MAX_FIELDS)
         self._confine_read(args['path'])
         status, payload = reprise_gh.request(self.actor, method, args['path'], op='read',
-                                             auth=self.auth, token_id=self.token_id, **self._kwargs)
+                                             auth=self.auth, token_id=self.token_id,
+                                             registry_path=self._registry_path, **self._kwargs)
         if compact:
             payload = _compact_data(payload)
         if fields is not None:

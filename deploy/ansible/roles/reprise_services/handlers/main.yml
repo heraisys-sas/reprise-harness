@@ -1,5 +1,5 @@
 ---
 - name: Recycler le LaunchAgent scheduler
   ansible.builtin.command:
-    cmd: launchctl kickstart -k "gui/{{ ansible_user_uid }}/local.agent-resume"
+    cmd: launchctl kickstart -k "gui/{{ ansible_user_uid }}/{{ reprise_scheduler_label }}"
   changed_when: true

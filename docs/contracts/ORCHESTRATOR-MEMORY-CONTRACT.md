@@ -10,7 +10,7 @@ La mémoire de Reprise sert **Reprise lui-même**. Elle n'est plus une mémoire 
 2. **Connaissance pour le modèle local** : un index reconstructible (recherche hybride, #314) construit à partir des issues, checkpoints, docs et registres. Ce n'est pas une seconde source de vérité.
 3. **Faits privés approuvés par l'opérateur** : ils restent dans ce registre chiffré (`memory.enc`), réduit à cet usage. Les propositions, y compris vocales, sont approuvées par empreinte dans la future fiche projet (L2). Une proposition expire au bout de **14 jours** (valeur validée le 30/11, à implémenter en L2).
 
-**Règle de confidentialité** (corrigée le 30/11/2026 : Siri AI repose sur AFM 3, pas sur Gemini) : la mémoire privée est traitée par le modèle Apple : AFM on-device, ou **Private Cloud Compute (PCC)**, autorisé sans intervention humaine par décision de l'opérateur du 01/12/2026, qui annule la restriction du 30/11. PCC est **considéré comme sûr**, au même titre que le modèle local. Par préférence d'autonomie, le modèle local reste le défaut, et PCC est utilisé quand la tâche le justifie (qualité, contexte long). Elle n'est transmise à aucun autre traitement distant (fournisseurs tiers, Siri avec extension tierce). Limite technique : `fm` n'accepte PCC que depuis le contexte Terminal ; il le refuse depuis cette session, depuis un processus Python et, selon PREREQUISITES, depuis une app hors App Store. Utiliser PCC depuis un démon Reprise reste donc à démontrer.
+**Règle de confidentialité** (corrigée le 30/11/2026 : Siri AI repose sur AFM 3, pas sur Gemini) : la mémoire privée est traitée par le modèle Apple : AFM on-device, ou **Private Cloud Compute (PCC)**, autorisé sans intervention humaine par décision de l'opérateur du 01/12/2026, qui annule la restriction du 30/11. PCC est **considéré comme sûr**, au même titre que le modèle local. Par préférence d'autonomie, le modèle local reste le défaut, et PCC est utilisé quand la tâche le justifie (qualité, contexte long). Elle n'est transmise à aucun autre traitement distant (fournisseurs tiers, Siri avec extension tierce). PCC est désormais servi par `fm serve` (`fm_serve.py`, #600/#602, tenu par Terminal.app). **Note 20/12 (D07)** : la décision opérateur D07 (`OPERATOR-DECISIONS.md`) prévoit la réactivation de la mémoire partagée inter-harness via la base alimentée par le compactage (révise le retrait du 30/11).
 
 **Lot L1 (retrait)** :
 - Le connecteur `reprise-memory` n'est plus proposé ni installé par `harness_integration` et `claude_integration`. Les options `--memory-access`, `--memory-project-id` et `--memory-scope-id` sont supprimées.
@@ -89,7 +89,7 @@ Les règles de provenance qu'il appliquait restent valables pour le service :
 
 Pour un fait trop volumineux, `MemoryService` renvoie `item_too_large` avec `retrieval=get_fact_chunk`, c'est-à-dire l'opération du service, et non plus un outil MCP.
 
-L'[évaluation de Claude-Mem](../integrations/CLAUDE-MEM-EVALUATION.md) est mise à jour en conséquence.
+L'[évaluation historique de Claude-Mem](../../archive/docs-20261220/docs/integrations/CLAUDE-MEM-EVALUATION.md) est archivée (caduc depuis #324).
 
 ## Extension explicite des scopes — schéma v2
 

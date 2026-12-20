@@ -181,6 +181,8 @@ _YAML_IMPORT_LOCK = threading.Lock()
 
 def _yaml_module():
     """PyYAML pur Python vendored (reprise/vendor/yaml, MIT) ; repli sur un yaml système."""
+    import importlib.abc
+    import importlib.machinery
     import importlib.util
     root = Path(__file__).resolve().parent
     package = root / 'vendor' / 'yaml'
@@ -194,20 +196,42 @@ def _yaml_module():
             for name in list(sys.modules):
                 if name == 'reprise_vendor_yaml' or name.startswith('reprise_vendor_yaml.'):
                     del sys.modules[name]
-            spec = importlib.util.spec_from_file_location('reprise_vendor_yaml', package / '__init__.py',
-                                                          submodule_search_locations=[str(package)])
-            module = importlib.util.module_from_spec(spec)
-            sys.modules['reprise_vendor_yaml'] = module
+
+            class _SourceOnlyLoader(importlib.machinery.SourceFileLoader):
+                """Compile toujours depuis le .py vérifié ; ignore tout .pyc préexistant."""
+                def get_code(self, fullname):
+                    source_path = self.get_filename(fullname)
+                    return compile(Path(source_path).read_bytes(), source_path, 'exec', dont_inherit=True)
+
+            class _SourceOnlyFinder(importlib.abc.MetaPathFinder):
+                def find_spec(self, fullname, path=None, target=None):
+                    if fullname == 'reprise_vendor_yaml':
+                        target_file, is_pkg = package / '__init__.py', True
+                    elif fullname.startswith('reprise_vendor_yaml.'):
+                        sub = fullname.split('.', 1)[1]
+                        if '/' in sub or '.' in sub or '..' in sub:
+                            return None
+                        target_file, is_pkg = package / (sub + '.py'), False
+                    else:
+                        return None
+                    if not target_file.is_file() or target_file.is_symlink():
+                        return None
+                    loader = _SourceOnlyLoader(fullname, str(target_file))
+                    return importlib.util.spec_from_loader(fullname, loader, is_package=is_pkg)
+
+            finder = _SourceOnlyFinder()
             previous = sys.dont_write_bytecode
             previous_cache_prefix = sys.pycache_prefix
             sys.dont_write_bytecode = True
             sys.pycache_prefix = None
+            sys.meta_path.insert(0, finder)
             try:
-                spec.loader.exec_module(module)
+                return importlib.import_module('reprise_vendor_yaml')
             finally:
+                if finder in sys.meta_path:
+                    sys.meta_path.remove(finder)
                 sys.dont_write_bytecode = previous
                 sys.pycache_prefix = previous_cache_prefix
-            return module
         return importlib.import_module('yaml')
 
 
@@ -1335,11 +1359,9 @@ def desired(root, home, profile, project, action, agent_role='standard', output_
         # Issue #117 T2a : la délégation n'expose pas approval_respond. L'outil reviendra
         # en T2b seulement avec un approval_delegate explicite ; la réponse opérateur
         # passe par desktop_task_store.resolve_approval (voie CLI/app, pas MCP).
-        # Socket Quick Apply : valeur locale générée par défaut quand le socket existe ;
-        # l'état choisi est persisté dans le manifeste pour une vérification déterministe.
-        desktop_socket = None
-        if DESKTOP_SOCKET.exists():
-            desktop_socket = str(DESKTOP_SOCKET)
+        # Socket Quick Apply : chemin standard par défaut (décision opérateur 20/12),
+        # indépendamment de si claude-desktopd tourne pendant le plan.
+        desktop_socket = str(DESKTOP_SOCKET)
         dsh_program = str(DSH_PROGRAM) if DSH_PROGRAM.is_file() and os.access(DSH_PROGRAM, os.X_OK) else None
         autoclaw_program = _installed_autoclaw()
         claude_resolved = None
@@ -2074,13 +2096,13 @@ def main(root, argv=None):
     sub = parser.add_subparsers(dest='command', required=True)
     for name in ('harness-integration-inspect', 'harness-integration-plan', 'harness-integration-verify'):
         command = sub.add_parser(name)
-        command.add_argument('--home', required=True)
+        command.add_argument('--home', default=os.environ.get('DSH_HOME') or str(Path.home() / '.dsh'))
         command.add_argument('--profile', required=name != 'harness-integration-inspect')
         if name == 'harness-integration-verify':
             command.add_argument('--project')
         if name == 'harness-integration-plan':
             command.add_argument('--project', required=True)
-            command.add_argument('--action', choices=('install', 'remove'), required=True)
+            command.add_argument('--action', choices=('install', 'remove'), default='install')
             command.add_argument('--output-resume-project', help='Explicit project for native continuation; defaults to bridge project')
             toggle = command.add_mutually_exclusive_group()
             toggle.add_argument('--output-resume', action='store_true', default=None, help='Explicitly authorize same-session continuation after output-token limit')

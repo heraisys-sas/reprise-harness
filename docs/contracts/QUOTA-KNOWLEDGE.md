@@ -4,7 +4,7 @@ Ce lot observe des métadonnées et conserve leur provenance. Il ne décide d’
 
 ## Parcours livré
 
-- CLI : `./resume quota-status --engine codex-server` consulte le dernier état local ; `--refresh` demande explicitement une lecture native de métadonnées. `--socket` choisit une route explicite. Sans option, la configuration Codex enregistrée est utilisée, puis le socket natif par défaut ; aucune bascule vers un autre transport n’est tentée.
+- CLI : `reprise quota-status --engine codex-server` consulte le dernier état local ; `--refresh` demande explicitement une lecture native de métadonnées. `--socket` choisit une route explicite. Sans option, la configuration Codex enregistrée est utilisée, puis le socket natif par défaut ; aucune bascule vers un autre transport n’est tentée.
 - `--engine codex-cli --refresh` utilise le lecteur stdio existant, sans lancer de tour. C’est un contexte distinct du socket propriétaire ; `CODEX_HOME` entre dans son identité de route, sans lecture de fichier d’authentification.
 - MCP : `reprise_quotas({"engine":"codex-server","refresh":true})`. Sans `refresh`, lecture du registre uniquement. La route du pont est utilisée ; ce point d’entrée ne donne pas de choix libre de socket/profil. Aucune clé de demande d’inférence n’est requise pour cette lecture.
 - Reprise native : bouton **Lire les quotas**, lecture explicite du socket configuré. Les actualisations ordinaires relisent seulement le registre pour recalculer sa fraîcheur. Aucun polling fournisseur supplémentaire n’est activé.
@@ -161,7 +161,7 @@ Recherche croisée consolidée ; une classe non étayée par au moins deux sourc
 | asi1-mini (ASI:Cloud) | free | moyenne |
 | asi1 / asi1-ultra API | unknown (une seule source) | faible |
 | super-decider | unknown | — |
-| ironclaw (SSH local) | free par construction | moyenne |
+| ironclaw (SSH distant) | paid (#292) | moyenne |
 | foundation-models (Apple) | free (Private Cloud Compute annoncé sans coût) | haute |
 
 > Observation du 29/11/2026 10:52Z (refus `quota_blocked`, request_key `307-hypervisor-review-1`) : pool `codex`, fenêtre `primary` de **43 200 min (30 jours)** à 100 %, `resets_at` 1797737459 (≈ 19/12/2026). Une fenêtre mensuelle existe donc en plus des fenêtres déjà décrites ; à confirmer sur une seconde observation.

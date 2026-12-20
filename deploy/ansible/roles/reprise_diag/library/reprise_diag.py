@@ -37,7 +37,7 @@ def probe_scheduler(home, label, uid, runtime_python, helpers, project):
         section["launchctl"] = (err or out)[-300:]
     if runtime_python and helpers:
         rc, out, err = run(
-            [runtime_python, "-E", "-s", helpers + "/reprise", "scheduler-service-inspect"],
+            [runtime_python, "-E", "-s", "-B", helpers + "/reprise", "scheduler-service-inspect"],
             timeout=40,
         )
         section["inspect_rc"] = rc
@@ -166,7 +166,7 @@ def probe_integrations(runtime_python, helpers, project, harness_project, harnes
         "print(json.dumps(out))\n"
     )
     rc, out, err = run(
-        [runtime_python, "-E", "-s", "-c", script, helpers, helpers, project,
+        [runtime_python, "-E", "-s", "-B", "-c", script, helpers, helpers, project,
          harness_profile, harness_project], timeout=60)
     if rc == 0:
         try:
@@ -239,14 +239,26 @@ def main():
     support = pathlib.Path(params["support_dir"])
     uid = os.getuid()
 
-    # Localisation du bundle : builds/<sha> le plus recent.
+    # Localisation du bundle : builds/<sha>/Reprise.app (ou builds/<sha>), sinon /Applications/Reprise.app.
     builds = pathlib.Path(params["builds_dir"])
     runtime_python, helpers = "", ""
     try:
-        latest = max((p for p in builds.iterdir() if (p / "Contents/Resources/helpers").is_dir()),
-                     key=lambda p: p.stat().st_mtime)
-        helpers = str(latest / "Contents/Resources/helpers")
-        runtime_python = str(latest / "Contents/Resources/runtime/bin/python3")
+        candidates = []
+        if builds.is_dir():
+            for p in builds.iterdir():
+                if (p / "Contents/Resources/helpers").is_dir():
+                    candidates.append(p)
+                elif (p / "Reprise.app/Contents/Resources/helpers").is_dir():
+                    candidates.append(p / "Reprise.app")
+        if candidates:
+            latest = max(candidates, key=lambda p: p.stat().st_mtime)
+        elif pathlib.Path("/Applications/Reprise.app/Contents/Resources/helpers").is_dir():
+            latest = pathlib.Path("/Applications/Reprise.app")
+        else:
+            latest = None
+        if latest is not None:
+            helpers = str(latest / "Contents/Resources/helpers")
+            runtime_python = str(latest / "Contents/Resources/runtime/bin/python3")
     except Exception:
         pass
 

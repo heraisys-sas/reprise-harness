@@ -14,15 +14,14 @@ d'une clé dans `reprise_reconcile` renvoie `not_found` (code `-32004`) ;
 les lectures `reprise_requests` et `wait_result` exposent également
 `status=not_found`. Une réponse directe `status=busy` conserve le contrat
 préexistant et précise `automatic_retry=false` ; aucun `retry_at` n'est
-inventé. La seule sérialisation autorisée est **une expertise active à la
-fois par répertoire d'état**. Aucune file côté client, aucun réenvoi implicite,
+inventé. Les tours actifs sont sérialisés **par backend dans `expert_active_turns`** (capacité du manifeste). Aucune file côté client, aucun réenvoi implicite,
 aucun changement de preuve d'admission ou de reçu métier.
 
 ## Contrat utilisable
 
 Avant chaque appel d’inférence (`reprise_delegate`, `reprise_followup`, `codex_review`, `codex_followup`), le demandeur doit **persister une `request_key` non vide, de 128 caractères maximum**. Même clé + mêmes arguments, parent et empreintes des fichiers = même reçu, sans nouvelle exécution. Même clé + contenu différent = refus. Les empreintes des fichiers font partie de l’identité : rejouer une clé après modification ou suppression d’un fichier de `paths`/`filePaths` est refusé (`request_key already bound…`) au lieu de rendre le reçu. Ce refus est voulu (décision opérateur du 28/11, #298) : aucun double envoi ni fausse équivalence ; le reçu reste lisible par `reprise_requests({"request_key":"…"})`, qui ne recalcule pas les empreintes. Les anciens clients sans clé doivent être adaptés ; aucune clé aléatoire créée côté serveur ne masque un accusé perdu.
 
-`reprise_requests({"request_key":"…"})` récupère l’état et le retour enregistré. Sans clé, l’outil liste les 100 demandes les plus récentes du projet configuré, avec leur état et acquittement. Les demandes plus anciennes restent accessibles par leur clé. `acknowledge:true` acquitte la consommation d’un reçu enregistré, de manière répétable ; ce n’est pas une validation métier. Les lectures ne prennent pas `expert.lock`.
+`reprise_requests({"request_key":"…"})` récupère l’état et le retour enregistré. Sans clé, l’outil liste les 100 demandes les plus récentes du projet configuré, avec leur état et acquittement. Les demandes plus anciennes restent accessibles par leur clé. `acknowledge:true` acquitte la consommation d’un reçu enregistré, de manière répétable ; ce n’est pas une validation métier. Les lectures ne prennent aucun slot de tour actif. Les tours actifs sont sérialisés par slots par backend dans `expert_active_turns` (capacité du manifeste) ; `expert.lock` n'est plus pris que pendant `_reconcile`.
 
 Le registre `delegation_requests` réside dans `expert.sqlite` ; son périmètre est le chemin canonique du projet, indépendant du socket, dans le répertoire d’état configuré. Deux installations avec des répertoires d’état différents ne partagent pas cette protection. Le résultat complet est privé, comme les autres données locales du pont. Ce prototype conserve le périmètre d’accès du client local configuré ; il n’ajoute pas une authentification multi-utilisateur. Une clé est un identifiant, pas une autorisation.
 
@@ -34,7 +33,7 @@ L’identité couvre les arguments et les SHA-256 des fichiers explicites, born�
 
 `parent_request_key` rattache un enfant à une demande du même projet. Parent, racine et profondeur sont immuables. Les follow-ups retrouvent par défaut la dernière demande du thread ; une relecture de la même clé conserve son parent initial. Une tentative ancêtre incertaine bloque la descendance. Une demande équivalente à un ancêtre est refusée avec `cycle_blocked`. L’empreinte d’équivalence ignore l’identifiant de thread et le nom alias de l’outil, mais garde backend, nature, niveau, question et entrées explicites. Des formulations différentes ne sont pas reconnues comme sémantiquement équivalentes. Les nouveaux enfants doivent déclarer leur parent ; le service ne peut pas deviner une lignée omise ou traversant un autre registre.
 
-Le verrou existant conserve **une expertise active par répertoire d’état**, pour éviter les lancements simultanés vers une destination native dont l’exclusivité n’est pas assurée. Les transactions SQLite se terminent avant l’inférence. La profondeur de délégation est bornée à huit liens pour contenir la récursion et le parcours d’ascendance ; ce n’est ni un quota quotidien ni un nombre maximal d’itérations internes. Les racines indépendantes terminées peuvent être répétées. Aucun arrêt automatique, relance ou nouvelle délégation n’est déclenché par une suspicion de boucle interne ; leur observation détaillée reste le lot de supervision prévu au plan.
+Les tours actifs sont sérialisés **par backend dans `expert_active_turns`** (capacité du manifeste), pour éviter les lancements simultanés vers une destination native dont l’exclusivité n’est pas assurée. Les transactions SQLite se terminent avant l’inférence. La profondeur de délégation est bornée à huit liens pour contenir la récursion et le parcours d’ascendance ; ce n’est ni un quota quotidien ni un nombre maximal d’itérations internes. Les racines indépendantes terminées peuvent être répétées. Aucun arrêt automatique, relance ou nouvelle délégation n’est déclenché par une suspicion de boucle interne ; leur observation détaillée reste le lot de supervision prévu au plan.
 
 ## Dispatch QTi et retour Claude
 

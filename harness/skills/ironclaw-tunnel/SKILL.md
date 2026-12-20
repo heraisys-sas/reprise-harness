@@ -20,11 +20,11 @@ Cette page est la source maîtresse. La réplique installée dans `~/.dsh/skills
 
 | Élément | Défaut observé | Explicite |
 |---|---|---|
-| Hôte | `baremetal06.agents.near.ai` | `IRONCLAW_HOST` |
-| Port SSH | `29403` (le 28797 d'un vieux script est refusé) | `IRONCLAW_PORT` |
+| Hôte | `<ironclaw-host>` | `IRONCLAW_HOST` |
+| Port SSH | `<ssh-port>` | `IRONCLAW_PORT` |
 | Utilisateur | `agent` | `IRONCLAW_USER` |
 | Clé privée | `~/Ironclaw/agent-private-key.pem` | `IRONCLAW_KEY` |
-| Empreinte de l'hôte | `SHA256:4H4N7730TrPNMZMTbhmNxGxU98Ys4aKnxKgOjvRL+3k` (ed25519) | vérifier par `ssh-keygen -lf` |
+| Empreinte de l'hôte | `<empreinte-ed25519>` (à vérifier par `ssh-keygen -lf`) | vérifier par `ssh-keygen -lf` |
 | Port UI distant | `127.0.0.1:3000` | `IRONCLAW_UI_PORT` |
 
 **Ne jamais** lire une clé privée en entier ni l'envoyer en log : `ssh-keygen -lf` (empreinte) et `stat` (droits) suffisent. Le choix utilisateur est SSH direct : clé existante privée `0600`, sans copie ni obligation de coffre Reprise. Ne jamais modifier son chiffrement ou ses droits implicitement.
@@ -50,9 +50,9 @@ Cette page est la source maîtresse. La réplique installée dans `~/.dsh/skills
    ```
    Attendu : réponse du modèle en 3-5 s. C'est **le** canal de tâche exploitable ; il consomme le modèle configuré côté distant (`providers.json`, `model_slots: default, mission`).
 
-## Canal de tâche recommandé
+## Canal de tâche historique (désactivé)
 
-- **Aller-retour vérifiable** : `ssh … 'ironclaw run -m "<prompt>"'` → réponse sur stdout. Borner le prompt (pas de tuyaux interactifs), `tail` pour couper les logs INFO du runtime.
+- Utiliser exclusivement les commandes durables `ironclaw-submit`/`poll`/`reconcile`/`result` (`IRONCLAW-SSH.md`). `ironclaw run -m` est historique et désactivé dans le pont. Borner le prompt (pas de tuyaux interactifs), `tail` pour couper les logs INFO du runtime.
 - **Health déterministe** (par ordre de coût) : `curl` local sur l'UI (200) puis `ironclaw status`, `ironclaw service status` (unité OS si installée), `ironclaw models status` (route du modèle).
 - **Modèle du canal** : `ironclaw models status` expose `default.provider` (observé : `morph`) et `default.model` (observé : `morph-dsv41flash-1017`) → l'agent distant tourne déjà sur Morph/DeepSeek V4.1 Flash ; inutile d'aligner un modèle local, le `run -m` consomme celui-là.
 - **Pas d'inference publique** : l'UI est un WebChat avec token ; n'invente aucun endpoint `/api`. Ne pas confondre la base SQLite du runtime (index FS/triggers) avec une API de tâche.

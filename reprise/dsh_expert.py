@@ -76,6 +76,15 @@ FORBIDDEN_ROUTE_PROVIDERS = ('reprise-checkpoint',)
 PROFILE_ACTION = 'reprise dsh-profile-plan > plan.json && reprise dsh-profile-apply < plan.json'
 
 
+def default_program():
+    """Résout le lanceur dsh standard (PATH puis DeepSeek Harness.app)."""
+    import shutil
+    for candidate in (shutil.which('dsh'), DEFAULT_PROGRAM):
+        if candidate and Path(candidate).is_file() and os.access(candidate, os.X_OK):
+            return str(Path(candidate).resolve())
+    return None
+
+
 def operator_command(program=DEFAULT_PROGRAM, profile=DEFAULT_PROFILE):
     """Commande de préparation d'un profil absent.
     reprise-dsh : plan/apply de dsh_profile (#380). Autre profil (non géré par
