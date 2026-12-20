@@ -894,7 +894,8 @@ def cli_identity(actor, token_file=None, registry_path=None):
 
 
 def _identity_kwargs(args):
-    return {'auth': args.auth, 'token_id': args.token_id, 'audit_extra': CLI_AUDIT}
+    return {'auth': args.auth, 'token_id': args.token_id, 'audit_extra': CLI_AUDIT,
+            'registry_path': args.registry}
 
 
 def _cmd_api(args):
@@ -967,7 +968,7 @@ def _cmd_merge(args):
     override = args.reason if args.override_review else None
     result = _pulls_call(args, lambda pulls, who, store: pulls.merge(
         who, store, args.repo, args.number, args.method, override_reason=override,
-        audit_extra=CLI_AUDIT))
+        audit_extra=CLI_AUDIT, registry_path=args.registry))
     print('Fusion #%d : %s (head %s)%s ; CI : %s%s' % (
         args.number, result['merge_sha'], result['head_sha'][:12],
         ' [contournement]' if result['override'] else '', result['ci_state'],
@@ -977,7 +978,7 @@ def _cmd_merge(args):
 
 def _cmd_ci_sweep(args):
     results = _pulls_call(args, lambda pulls, who, store: pulls.ci_sweep(
-        who, store, args.repo, audit_extra=CLI_AUDIT))
+        who, store, args.repo, audit_extra=CLI_AUDIT, registry_path=args.registry))
     json.dump(results, sys.stdout, ensure_ascii=False, indent=2)
     sys.stdout.write('\n')
     return 0

@@ -397,7 +397,8 @@ class GhServer(object):
     def _write_kwargs(self):
         # Revocation sans redemarrage : le registre est relu a chaque ecriture.
         auth, token_id, _harness = self._verify()
-        return dict(self._kwargs, auth=auth, token_id=token_id or self.token_id)
+        return dict(self._kwargs, auth=auth, token_id=token_id or self.token_id,
+                    registry_path=self._registry_path)
 
     def _who(self):
         """Identite fraiche : auth relue, harness du registre (jamais d'un argument)."""

@@ -722,4 +722,3 @@ class BuildOptionsTransmisTest(unittest.TestCase):
         ]
         self.assertEqual(cc.base_seq_from(msgs), 0)
         self.assertIn('untrusted observed data', cc.CHECKPOINT_PREAMBLE)
-
