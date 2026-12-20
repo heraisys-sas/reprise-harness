@@ -1,3 +1,37 @@
+## 0.3.0 — supervision native, fm serve (PCC), jauges de quota, reprise-gh compact et Helium Medium
+
+*Release couvrant les fusions dans `dev` du 15 au 20/12/2026 ; faits saillants :*
+
+### Architecture & supervision
+- Reprise père de ses services (`claude-desktopd`, `checkpoint-completions`, `codexd` via intermédiaire, holder ChatGPT) + `tick.lock` + alignement docs/Ansible (#564).
+- `fm serve` remplace le relais Terminal zsh pour PCC : fenêtre invisible, `show`/`hide`, trace `start_detail` (#600, #602).
+- Déploiement app : dérive du planificateur signalée (`scheduler_drift`), `PATH` du plist conservé (#604).
+- Page « Services et clones » et fiches connecteurs communes (#576, #581).
+
+### Antigravity (agy) & délégation
+- Route par défaut `antigravity-cli` passée à **`Gemini 4 Helium (Medium)`** (décision opérateur 20/12, #540 / #618).
+- Connecteur Claude Code : `--agy-program` transmis quand `agy` est installé (#561 / #562).
+- Voie opérateur : `operator_delegate.grants` transmet `antigravity_app` et `antigravity_cli_*` (#611 / #620).
+- `agy` CLI : détection des arrêts 503/429 et relance `agy -r` (#598).
+
+### reprise-gh, provenance & gouvernance
+- `reprise_gh_read` : options rétrocompatibles `compact: true` et `fields: [...]` contre la troncature à 32 Ko (#621).
+- Backend `pull.merge_request` : table `gh_merge_requests`, demande agent + confirmation par présence opérateur (#596 lot 1 / #624).
+- `doc-provenance-submit` et bouton « Soumettre » dans « À trancher » avec garde de présence `#438` (#597 / #623).
+- Scission `AGENTS.md` / `ORCHESTRATEUR.md` / `WORKER.md` et provenances profil DSH (#590, #588, #589).
+- Révision **D07** : réactivation de la mémoire partagée inter-harness alimentée par le compactage (#324 / #619).
+
+### Interface & quotas
+- Accueil : « Suivi des quotas » retiré, jauge Claude sur l'historique Desktop, jauge Codex relue après `codexd`, jauge AutoClaw crédits (#612).
+- Nouveau logo Reprise / logotype « Re » (#462).
+- Carte DSH : choix d'accès `reprise-gh` (#591).
+
+### Corrections
+- DSH 0.3.0 : `tool-executor-ptc` → `tool-registry-ptc` (#570) ; bloc ne différant que par `bash-sandbox` reste géré (#594).
+- ReChatGPT : retrait de `sparkle.node` (#586), fausse alerte mises à jour (#584), conversation neuve par rechargement (#568), `selectors_stale` (#556).
+- ReMetaAI : désactivation de la terminaison automatique AppKit (#558).
+- Tests : assertion anti-fuite complète dans `test_reprise_gh_actors.py` (#527 / #622).
+
 ## 0.2.2 — codexd re-père, intégration Antigravity (agy), accueil graphe des agents
 
 *11 PR fusionnées dans dev depuis la 0.2.1 (14-15/12) ; faits saillants :*
