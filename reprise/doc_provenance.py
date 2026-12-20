@@ -25,6 +25,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import shutil
 import tempfile
 
 CLASSES = ('sourcé', 'non sourcé', "choix d'agent")
@@ -715,6 +716,123 @@ def decide_theme(paths, state, key, today=None, now=None):
             'recorded_at': entry['date'], 'diff': diff}
 
 
+def _slug(value, limit=32):
+    cleaned = re.sub(r'[^a-z0-9]+', '-', (value or '').lower()).strip('-')
+    return (cleaned[:limit].rstrip('-') or 'enonce')
+
+
+def _find_item(paths, identifier):
+    for path in paths:
+        try:
+            top, found = scan(path)
+        except (ValueError, OSError, subprocess.SubprocessError):
+            continue
+        item = next((entry for entry in found if entry['id'] == identifier), None)
+        if item is not None:
+            return top, item
+    return None, None
+
+
+def _git_output(top, args, input_text=None):
+    return subprocess.run(
+        ['git', '-C', str(top), *args],
+        input=input_text, text=True, capture_output=True, timeout=60,
+    )
+
+
+def submit_diff(paths, state, identifier, decision, note=None, base='dev',
+                confirm_fn=None, pull_fn=None, today=None, now=None):
+    """#597 : applique le diff de provenance dans un worktree dédié, pousse la branche et ouvre la PR.
+
+    Garde-fous :
+    - aucune écriture Git ni distante sans confirmation de présence (#438, empreinte sha256 du diff) ;
+    - `git apply --check` sur un worktree propre avant d'appliquer ;
+    - aucune fusion automatique (la revue/CI ou #596 restent requises).
+    """
+    if state is None:
+        return {'status': 'state_unavailable', 'message': 'État Reprise indisponible : soumission annulée.'}
+    if decision not in ITEM_DECISIONS:
+        return {'status': 'invalid_request',
+                'message': 'Décision attendue : mine, not_mine, later, keep_decision ou keep_repo.'}
+    top, item = _find_item(paths, identifier)
+    if item is None:
+        return {'status': 'not_found', 'id': identifier, 'message': 'Élément introuvable : le passage a changé depuis la lecture.'}
+    today = today or dt.date.today()
+    now = now or dt.datetime.now(dt.timezone.utc)
+    operator = load_operator_decisions(top)
+    diff = proposed_diff(top, item, decision, today, operator)
+    if not diff:
+        return {'status': 'no_diff', 'id': identifier, 'message': 'Aucun diff à soumettre pour cette décision.'}
+    diff_sha = hashlib.sha256(diff.encode('utf-8')).hexdigest()
+    snippet = re.sub(r'\s+', ' ', item.get('texte') or '').strip()
+    short_snippet = (snippet[:60] + '…') if len(snippet) > 60 else snippet
+    reason = 'Soumettre provenance %s (%s)' % (decision, identifier[:8])
+    if confirm_fn is None:
+        import operator_presence
+        confirm_fn = operator_presence.confirm
+    try:
+        confirm_fn(diff_sha, reason)
+    except Exception as err:
+        return {'status': 'presence_refused', 'code': getattr(err, 'code', 'refused'),
+                'message': str(err), 'diff_sha256': diff_sha}
+    branch = 'lead/provenance-%s-%s' % (_slug(identifier[:8], 8), _slug(Path(item['fichier']).stem, 24))
+    start_ref = 'origin/' + base
+    if _git_output(top, ['rev-parse', '--verify', start_ref]).returncode != 0:
+        start_ref = base
+    if _git_output(top, ['rev-parse', '--verify', start_ref]).returncode != 0:
+        return {'status': 'base_missing', 'base': base, 'message': 'Branche de base introuvable : ' + base}
+    commit_msg = 'docs: provenance %s (%s) sur "%s"' % (decision, today.isoformat(), short_snippet)
+    wt = tempfile.mkdtemp(prefix='reprise-provenance-')
+    branch_created = False
+    try:
+        shutil.rmtree(wt, ignore_errors=True)
+        add = _git_output(top, ['worktree', 'add', '-b', branch, wt, start_ref])
+        if add.returncode != 0:
+            return {'status': 'worktree_failed', 'message': (add.stderr or add.stdout).strip()[:300]}
+        branch_created = True
+        chk = _git_output(wt, ['apply', '--check', '-'], input_text=diff)
+        if chk.returncode != 0:
+            return {'status': 'apply_failed', 'message': (chk.stderr or chk.stdout).strip()[:300],
+                    'diff_sha256': diff_sha}
+        app = _git_output(wt, ['apply', '-'], input_text=diff)
+        if app.returncode != 0:
+            return {'status': 'apply_failed', 'message': (app.stderr or app.stdout).strip()[:300],
+                    'diff_sha256': diff_sha}
+        _git_output(wt, ['add', '-A'])
+        cm = _git_output(wt, ['commit', '-m', commit_msg])
+        if cm.returncode != 0:
+            return {'status': 'commit_failed', 'message': (cm.stderr or cm.stdout).strip()[:300],
+                    'diff_sha256': diff_sha}
+        sha = _git_output(wt, ['rev-parse', 'HEAD']).stdout.strip()
+        push = _git_output(wt, ['push', '-u', 'origin', branch])
+        if push.returncode != 0:
+            return {'status': 'push_failed', 'branch': branch, 'commit': sha,
+                    'message': (push.stderr or push.stdout).strip()[:300], 'diff_sha256': diff_sha}
+    finally:
+        _git_output(top, ['worktree', 'remove', '--force', wt])
+        if branch_created and os.path.exists(wt):
+            shutil.rmtree(wt, ignore_errors=True)
+    record_decision(state, identifier, decision, item, note, now)
+    pr_body = (
+        'Arbitrage de provenance **%s** (%s) sur `%s:%d`.\n\n'
+        '> %s\n\nEmpreinte diff sha256 : `%s`\n'
+    ) % (decision, today.isoformat(), item['fichier'], item['ligne'], short_snippet, diff_sha)
+    if pull_fn is None:
+        return {
+            'status': 'pushed_no_pr', 'branch': branch, 'commit': sha, 'base': base,
+            'title': commit_msg, 'body': pr_body, 'diff_sha256': diff_sha,
+            'message': 'Branche poussée ; ouvrir la PR via reprise_gh (aucun acteur gh configuré dans ce contexte).',
+        }
+    try:
+        pr = pull_fn(branch, base, commit_msg, pr_body)
+    except Exception as err:
+        return {'status': 'pr_failed', 'branch': branch, 'commit': sha,
+                'message': str(err)[:300], 'diff_sha256': diff_sha}
+    pr_url = pr.get('html_url') or pr.get('url') if isinstance(pr, dict) else str(pr)
+    return {'status': 'ok', 'branch': branch, 'commit': sha, 'base': base,
+            'pr_url': pr_url, 'diff_sha256': diff_sha}
+
+
 def text_report(result):
     lines = ['Énoncés normatifs : {}'.format(result['total'])]
     for name, value in result['counts'].items():
@@ -734,7 +852,8 @@ def text_report(result):
 def main(root, state, argv):
     """reprise doc-provenance [--json] [--scope queue|all] [--path P] [P]
     reprise doc-provenance-decide --id ID --decision mine|not_mine|later|keep_decision|keep_repo [--note N] [--path P]
-    reprise doc-provenance-decide --theme KEY --decision confirm_theme [--path P]"""
+    reprise doc-provenance-decide --theme KEY --decision confirm_theme [--path P]
+    reprise doc-provenance-submit --id ID --decision mine|not_mine|keep_decision [--base dev] [--note N] [--path P]"""
     command, rest = argv[0], argv[1:]
     parser = argparse.ArgumentParser(prog='reprise ' + command)
     parser.add_argument('--path', action='append', help='dépôt ou sous-chemin à lire (répétable)')
@@ -749,6 +868,11 @@ def main(root, state, argv):
             "et ailleurs les seuls énoncés de politique, regroupés en thèmes (facturation, payant, repli, auto, routage, quota, "
             "confidentialité, PCC, Siri, distant, merge, main, push, commit, sandbox, secret) ; "
             "all = aussi les invariants techniques"))
+    elif command == 'doc-provenance-submit':
+        parser.add_argument('--id', required=True)
+        parser.add_argument('--decision', required=True)
+        parser.add_argument('--base', default='dev')
+        parser.add_argument('--note')
     else:
         target = parser.add_mutually_exclusive_group(required=True)
         target.add_argument('--id')
@@ -762,6 +886,10 @@ def main(root, state, argv):
         result = audit(paths, state, scope=args.scope)
         print(json.dumps(result, ensure_ascii=False) if args.json else text_report(result))
         return 0
+    if command == 'doc-provenance-submit':
+        result = submit_diff(paths, state, args.id, args.decision, args.note, base=args.base)
+        print(json.dumps(result, ensure_ascii=False))
+        return 0 if result.get('status') in ('ok', 'pushed_no_pr') else 1
     if args.theme:
         if args.decision != 'confirm_theme':
             result = {'status': 'invalid_request', 'message': 'Décision attendue pour un thème : confirm_theme.'}
@@ -785,4 +913,6 @@ if __name__ == '__main__':
     _argv = sys.argv[1:]
     if _argv[:1] == ['decide']:
         sys.exit(main(_root, _state, ['doc-provenance-decide', *_argv[1:]]))
+    if _argv[:1] == ['submit']:
+        sys.exit(main(_root, _state, ['doc-provenance-submit', *_argv[1:]]))
     sys.exit(main(_root, _state, ['doc-provenance', *_argv]))
