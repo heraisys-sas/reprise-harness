@@ -794,6 +794,72 @@ def autoclaw_session(record, now=None, quota=None):
     return {'active': active, 'summary': summary}
 
 
+# #612 : solde de crédits AutoClaw lu passivement dans le journal compat de
+# l'app (lignes « [IPC] Wallet v2 raw response »), écrites par AutoClaw à
+# chaque lecture de son portefeuille. Aucun jeton ni identifiant n'est lu ;
+# l'API du portefeuille n'est jamais appelée (choix d'agent, à valider).
+AUTOCLAW_COMPAT_LOGS = ('autoclaw-compat.log', 'autoclaw-compat_old.log')
+AUTOCLAW_WALLET_MARKER = '[IPC] Wallet v2 raw response:'
+AUTOCLAW_COMPAT_TAIL = 4 * 1024 * 1024
+AUTOCLAW_CREDITS_LABEL = 'AutoClaw · journal du portefeuille'
+
+
+def _autoclaw_wallet(line):
+    if AUTOCLAW_WALLET_MARKER not in line:
+        return None
+    try:
+        event = json.loads(line)
+        message = event.get('message') if isinstance(event, dict) else None
+        if not isinstance(message, str) or AUTOCLAW_WALLET_MARKER not in message:
+            return None
+        payload = json.loads(message.split(AUTOCLAW_WALLET_MARKER, 1)[1])
+    except (ValueError, AttributeError):
+        return None
+    data = payload.get('data') if isinstance(payload, dict) and payload.get('code') == 0 else None
+    total = data.get('total_balance') if isinstance(data, dict) else None
+    if not isinstance(total, int) or isinstance(total, bool) or total < 0:
+        return None
+    stamp = payload.get('time')
+    fetched = stamp / 1000 if isinstance(stamp, (int, float)) and not isinstance(stamp, bool) and stamp > 1e11 else None
+    if fetched is None and isinstance(event.get('ts'), str):
+        try:
+            fetched = dt.datetime.fromisoformat(event['ts'].replace('Z', '+00:00')).timestamp()
+        except ValueError:
+            fetched = None
+    if fetched is None:
+        return None
+    wallets = []
+    for wallet in data.get('wallets') or []:
+        if not isinstance(wallet, dict):
+            continue
+        balance = wallet.get('balance')
+        if isinstance(balance, int) and not isinstance(balance, bool):
+            wallets.append({'type': str(wallet.get('public_wallet_type') or ''),
+                            'name': str(wallet.get('display_name') or wallet.get('public_wallet_type') or ''),
+                            'balance': balance})
+    return {'fetched_at': fetched, 'total_balance': total, 'wallets': wallets}
+
+
+def autoclaw_credits(home=None, now=None):
+    """Dernier solde AutoClaw relevé dans le journal compat ({} sans relevé)."""
+    now = time.time() if now is None else now
+    logs = Path(home or Path.home() / '.openclaw-autoclaw') / 'logs'
+    for name in AUTOCLAW_COMPAT_LOGS:
+        path = logs / name
+        try:
+            with path.open('rb') as stream:
+                size = stream.seek(0, os.SEEK_END)
+                stream.seek(max(0, size - AUTOCLAW_COMPAT_TAIL))
+                lines = stream.read().decode('utf-8', 'replace').splitlines()
+        except OSError:
+            continue
+        for line in reversed(lines):
+            found = _autoclaw_wallet(line)
+            if found:
+                return dict(found, source_label=AUTOCLAW_CREDITS_LABEL, age_seconds=max(0.0, now - found['fetched_at']))
+    return {}
+
+
 def scan_autoclaw(home=None):
     home = Path(home or Path.home() / '.openclaw-autoclaw')
     if not (home / 'agents').is_dir():

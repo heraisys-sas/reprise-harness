@@ -170,5 +170,46 @@ class ScanAutoclawQuotaTest(unittest.TestCase):
             self.assertEqual('active', result['sessions'][0]['state'])
 
 
+
+def wallet_line(total, ms, wallets=None, code=0):
+    payload = {'code': code, 'msg': 'SUCCESS', 'time': ms, 'trace': 't',
+               'data': {'schema_version': 'wallets.v2', 'total_balance': total,
+                        'wallets': wallets if wallets is not None else [
+                            {'public_wallet_type': 'reward', 'display_name': 'Reward Points', 'balance': total},
+                            {'public_wallet_type': 'daily', 'display_name': 'Daily Points', 'balance': 0}]}}
+    message = '[IPC] Wallet v2 raw response: ' + json.dumps(payload, indent=2)
+    return json.dumps({'ts': '2026-12-20T10:44:19.939Z', 'level': 'WARN', 'scope': 'compat', 'message': message})
+
+
+class AutoclawCreditsTests(unittest.TestCase):
+    """#612 : solde lu dans le journal compat, jamais par l'API."""
+
+    def logs(self, root):
+        directory = Path(root) / '.openclaw-autoclaw' / 'logs'
+        directory.mkdir(parents=True)
+        return directory
+
+    def test_latest_wallet_line_wins(self):
+        with tempfile.TemporaryDirectory() as root:
+            logs = self.logs(root)
+            (logs / 'autoclaw-compat.log').write_text('\n'.join([
+                wallet_line(572, 1797671095196),
+                json.dumps({'ts': 'x', 'message': '[IPC] Wallet v2 response: total=9'}),
+                wallet_line(2372, 1797763459852), 'pas du json']) + '\n')
+            found = detect.autoclaw_credits(Path(root) / '.openclaw-autoclaw', now=1797763459.852 + 60)
+            self.assertEqual(found['total_balance'], 2372)
+            self.assertAlmostEqual(found['age_seconds'], 60, places=3)
+            self.assertEqual(found['wallets'][0], {'type': 'reward', 'name': 'Reward Points', 'balance': 2372})
+            self.assertNotIn('trace', json.dumps(found))
+
+    def test_falls_back_to_old_log_then_empty(self):
+        with tempfile.TemporaryDirectory() as root:
+            home = Path(root) / '.openclaw-autoclaw'
+            self.assertEqual(detect.autoclaw_credits(home), {})
+            logs = self.logs(root)
+            (logs / 'autoclaw-compat.log').write_text(wallet_line(5, 1797763459852, code=1) + '\n')
+            (logs / 'autoclaw-compat_old.log').write_text(wallet_line(572, 1797671095196) + '\n')
+            self.assertEqual(detect.autoclaw_credits(home)['total_balance'], 572)
+
 if __name__ == '__main__':
     unittest.main()
