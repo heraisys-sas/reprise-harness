@@ -157,6 +157,8 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var links: [String: Any] = [:]
     @Published var integrationFocus: String? = nil
     @Published var quotaBusy = false
+    /// #612 : relectures rapprochées quand codexd n'est pas encore prêt (démarrage de l'app).
+    private var quotaRetries = 0
     @Published var claudeSessionsStatus: [String: Any] = [:]
     @Published var claudeSessionsBusy = false
     @Published var claudeSessionsNote = ""
@@ -619,6 +621,14 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
                 self.quotaBusy = false
                 self.quotaKnowledge = result ?? [:]
                 self.antigravityQuota = agResult ?? [:]
+                // #612 : au lancement, codexd démarre après la première lecture ; sans relecture,
+                // la jauge Codex resterait « indisponible » jusqu'au minuteur de 240 s.
+                if result?["failure"] as? String == "source_unavailable", self.quotaRetries < 3 {
+                    self.quotaRetries += 1
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 20) { self.refreshQuotas() }
+                } else if result?["failure"] as? String != "source_unavailable" {
+                    self.quotaRetries = 0
+                }
             }
         }
     }
