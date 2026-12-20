@@ -312,8 +312,14 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
         }
     }
     func applicationWillTerminate(_ notification: Notification) {
-        // #545, #564 : Reprise est le père de ses services ; ils s'arrêtent avec elle.
-        for service in childServices { service.stop() }
+        // #545, #564 : Reprise est le père de ses services ; ils s'arrêtent en parallèle avec elle.
+        let services = childServices
+        let group = DispatchGroup()
+        let queue = DispatchQueue.global(qos: .userInitiated)
+        for service in services {
+            queue.async(group: group) { service.stop() }
+        }
+        group.wait()
         // #564 lot 2 : ReClaude (relais Quick Apply, ouverte par LaunchServices, père launchd)
         // est fermée avec Reprise : demande de fermeture normale, jamais forcée (décision opérateur 16/12, #564).
         for copy in NSRunningApplication.runningApplications(withBundleIdentifier: "com.anthropic.claudefordesktop.reprise") { copy.terminate() }
