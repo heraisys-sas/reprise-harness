@@ -39,11 +39,11 @@ SIGNAL_EXITS = {130: 'SIGINT', 143: 'SIGTERM', 129: 'SIGHUP'}
 MAX_OUTPUT = 8 * 1024 * 1024
 STDERR_TAIL = 2000
 DEFAULT_TIMEOUT, MAX_TIMEOUT = 300, 600
-# Route par défaut du CLI agy (décision opérateur 15/12, #540) : Gemini 4 Hydrogen,
-# effort medium. agy désigne un modèle par son libellé, effort inclus : c'est la
-# valeur de « model » dans ~/.gemini/antigravity-cli/settings.json et celle que
+# Route par défaut du CLI agy (décision opérateur 20/12, #540 — remplace Hydrogen 15/12) :
+# Gemini 4 Helium, effort medium. agy désigne un modèle par son libellé, effort inclus :
+# c'est la valeur de « model » dans ~/.gemini/antigravity-cli/settings.json et celle que
 # résout model_resolver dans cli.log. Elle passe par --settings, jamais par --model.
-DEFAULT_CLI_MODEL, DEFAULT_CLI_EFFORT = 'Gemini 4 Hydrogen (Medium)', 'medium'
+DEFAULT_CLI_MODEL, DEFAULT_CLI_EFFORT = 'Gemini 4 Helium (Medium)', 'medium'
 QUOTA_ERROR_RE = re.compile(r'\b429\b|RESOURCE_EXHAUSTED|QuotaFailure|RATE_LIMIT_EXCEEDED', re.IGNORECASE)
 AUTH_ERROR_RE = re.compile(r'API_KEY_INVALID|unauthori[sz]ed|\b401\b|\b403\b|login required', re.IGNORECASE)
 RETRY_DELAY_RE = re.compile(r'retryDelay\\?["\']?\s*:\s*\\?["\']?(\d+)(?:\.\d+)?s', re.IGNORECASE)
