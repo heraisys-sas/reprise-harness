@@ -113,8 +113,9 @@ def _run_credential_fill(host):
 
 
 OPERATOR = reprise_gh_actors.OPERATOR
-OPERATIONS = ('read', 'issue.comment', 'issue.create', 'issue.claim', 'issue.label', 'issue.branch',
+OPERATIONS = ('read', 'issue.comment', 'issue.create', 'issue.close', 'issue.claim', 'issue.label', 'issue.branch',
               'pull.create', 'pull.review', 'pull.merge', 'ci.sweep', 'api.raw')
+CLOSE_REASONS = ('completed', 'not_planned')
 DECISIONS = ('allow', 'review_required', 'deny')
 _OP_PATTERNS = set(OPERATIONS) | {'issue.*', 'pull.*', 'ci.*', 'api.*', '*'}
 _RULE_KEYS = {'id', 'op', 'decision', 'actors', 'review', 'bases'}
@@ -390,10 +391,12 @@ def _graphql_refusal(op, method, path, body):
 # {repo} = OWNER/REPO (segments sans '/', '%' ni '..', verifies par repo_slug).
 _SEG = r'[A-Za-z0-9_.-]+'
 _REPO_GROUP = r'(?P<repo>%s/%s)' % (_SEG, _SEG)
+_ISSUE_ITEM = re.compile(r'^/repos/%s/issues/[1-9]\d*$' % _REPO_GROUP)
 _ISSUE_COMMENTS = re.compile(r'^/repos/%s/issues/[1-9]\d*/comments$' % _REPO_GROUP)
 OP_PATHS = {
     'issue.comment': (('POST', _ISSUE_COMMENTS),),
     'issue.create': (('POST', re.compile(r'^/repos/%s/issues$' % _REPO_GROUP)),),
+    'issue.close': (('PATCH', _ISSUE_ITEM),),
     'pull.create': (('POST', re.compile(r'^/repos/%s/pulls$' % _REPO_GROUP)),),
     # La revue Reprise est un commentaire balise sur la PR (reprise_gh_pulls.review).
     'pull.review': (('POST', _ISSUE_COMMENTS),),
@@ -517,6 +520,10 @@ def request(
         if label_reason:
             extra.update({'decision': 'deny', 'reason': label_reason, 'rule': None})
             raise GhError('Labels refuses : seuls agent:*, work:*, etape:* et phase:* sur /issues/N/labels')
+        close_reason = _close_issue_refusal(op, path, body)
+        if close_reason:
+            extra.update({'decision': 'deny', 'reason': close_reason, 'rule': None})
+            raise GhError('Fermeture d\'issue refusee : seul state=closed (+ state_reason) est admis')
         graphql_reason = _graphql_refusal(op, method, path, body)
         if graphql_reason:
             extra.update({'decision': 'deny', 'reason': graphql_reason, 'rule': None})
@@ -600,6 +607,34 @@ def comment(actor, issue_number, repo, body_text, **kwargs):
     repo = repo_slug(repo)
     path = '/repos/%s/issues/%d/comments' % (repo, int(issue_number))
     return request(actor, 'POST', path, {'body': body_text}, op='issue.comment', repo=repo, **kwargs)
+
+
+def _close_issue_refusal(op, path, body):
+    """Operation issue.close : seul state=closed (+ state_reason) sur /issues/N."""
+    if op != 'issue.close':
+        return None
+    if not isinstance(body, dict) or body.get('state') != 'closed':
+        return 'close_body'
+    if set(body) - {'state', 'state_reason'}:
+        return 'close_body'
+    reason = body.get('state_reason')
+    if reason is not None and reason not in CLOSE_REASONS:
+        return 'close_reason'
+    return None
+
+
+def close_issue(actor, issue_number, repo, state_reason='completed', comment_body=None, **kwargs):
+    """Fermer une issue (operation issue.close, tracee), avec commentaire optionnel prealable."""
+    repo = repo_slug(repo)
+    if state_reason not in CLOSE_REASONS:
+        raise GhError('state_reason invalide : %s' % ', '.join(CLOSE_REASONS))
+    if comment_body is not None:
+        if not isinstance(comment_body, str) or not comment_body.strip():
+            raise GhError('comment : texte non vide attendu')
+        comment(actor, issue_number, repo, comment_body, **kwargs)
+    path = '/repos/%s/issues/%d' % (repo, int(issue_number))
+    return request(actor, 'PATCH', path, {'state': 'closed', 'state_reason': state_reason},
+                   op='issue.close', repo=repo, **kwargs)
 
 
 def create_issue(actor, repo, title, body_text, labels=None, **kwargs):
@@ -932,6 +967,22 @@ def _cmd_comment(args):
     return 0
 
 
+def _cmd_close_issue(args):
+    text = args.comment
+    if args.comment_file:
+        try:
+            with open(args.comment_file, 'r', encoding='utf-8') as handle:
+                text = handle.read()
+        except (OSError, ValueError) as exc:
+            raise GhError('Lecture --comment-file impossible (%s) : %s' % (args.comment_file, exc)) from None
+    status, payload = close_issue(args.actor, args.number, _resolve_repo(args.repo),
+                                  state_reason=args.reason, comment_body=text,
+                                  **_identity_kwargs(args))
+    url = payload.get('html_url') if isinstance(payload, dict) else None
+    print('HTTP %s #%s closed (%s) %s' % (status, args.number, args.reason, url or ''))
+    return 0
+
+
 def _cmd_create_issue(args):
     try:
         with open(args.body_file, 'r', encoding='utf-8') as handle:
@@ -1076,6 +1127,13 @@ def build_parser():
     p_new.add_argument('--body-file', required=True)
     p_new.add_argument('--labels', default='')
     p_new.set_defaults(func=_cmd_create_issue)
+    p_close = sub.add_parser('close-issue', help='fermer une issue (operation issue.close)')
+    p_close.add_argument('number', type=int)
+    p_close.add_argument('--repo', default=None)
+    p_close.add_argument('--reason', choices=CLOSE_REASONS, default='completed')
+    p_close.add_argument('--comment', default=None)
+    p_close.add_argument('--comment-file', default=None)
+    p_close.set_defaults(func=_cmd_close_issue)
     p_merge = sub.add_parser('merge', help='fusionner une PR (regle de revue croisee)')
     p_merge.add_argument('--repo', default=None)
     p_merge.add_argument('--number', type=int, required=True)

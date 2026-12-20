@@ -110,7 +110,8 @@ class GhMcpTest(unittest.TestCase):
         server = self.server(allow_write=True)
         names, tools = self.tool_names(server)
         self.assertEqual(names, ['reprise_gh_read', 'reprise_gh_comment', 'reprise_gh_create_issue',
-                                 'reprise_gh_create_pull', 'reprise_gh_review', 'reprise_gh_merge'])
+                                 'reprise_gh_close_issue', 'reprise_gh_create_pull', 'reprise_gh_review',
+                                 'reprise_gh_merge'])
         for tool in tools:
             self.assertFalse(tool['inputSchema']['additionalProperties'])
             # Lot 3 : ni acteur, ni auteur, ni harness, ni sha, ni contournement declarables.
@@ -181,6 +182,29 @@ class GhMcpTest(unittest.TestCase):
         statuses = [(x['status'], x['actor'], x['channel']) for x in self.audit_lines()]
         self.assertEqual(statuses, [(201, 'autoclaw', 'mcp'), (201, 'autoclaw', 'mcp'),
                                     ('refused', 'autoclaw', 'mcp')])
+
+    def test_close_issue_with_and_without_comment(self):
+        seen = []
+
+        def fake_urlopen(req, timeout=30):
+            seen.append((req.get_method(), req.full_url, json.loads(req.data)))
+            return _FakeResponse({'number': 42, 'html_url': 'https://github.com/o/r/issues/42'}, status=200)
+
+        server = self.server(allow_write=True)
+        with mock.patch.object(reprise_gh.urllib.request, 'urlopen', fake_urlopen):
+            _, replies = self.run_frames(
+                server,
+                _call(1, 'reprise_gh_close_issue', {'repo': 'o/r', 'number': 42}),
+                _call(2, 'reprise_gh_close_issue', {'repo': 'o/r', 'number': 42,
+                                                    'state_reason': 'not_planned', 'comment': 'Doublon.'}))
+        self.assertFalse(replies[0]['result']['isError'])
+        self.assertFalse(replies[1]['result']['isError'])
+        self.assertEqual([m for m, _, _ in seen], ['PATCH', 'POST', 'PATCH'])
+        self.assertTrue(seen[0][1].endswith('/repos/o/r/issues/42'))
+        self.assertEqual(seen[0][2], {'state': 'closed', 'state_reason': 'completed'})
+        self.assertTrue(seen[1][1].endswith('/repos/o/r/issues/42/comments'))
+        self.assertEqual(seen[1][2], {'body': 'Doublon.'})
+        self.assertEqual(seen[2][2], {'state': 'closed', 'state_reason': 'not_planned'})
 
     def test_read_refuse_post(self):
         with mock.patch.object(reprise_gh.urllib.request, 'urlopen') as fake:
@@ -287,6 +311,8 @@ class GhMcpTest(unittest.TestCase):
             ('reprise_gh_comment', {'repo': 'o/r', 'number': 0, 'body': 'x'}),
             ('reprise_gh_create_issue', {'repo': 'o/r', 'title': ' ', 'body': 'b'}),
             ('reprise_gh_create_issue', {'repo': 'o/r', 'title': 't', 'body': 'b', 'labels': 'bug'}),
+            ('reprise_gh_close_issue', {'repo': 'o/r', 'number': 0}),
+            ('reprise_gh_close_issue', {'repo': 'o/r', 'number': 1, 'state_reason': 'invalid'}),
             ('reprise_gh_read', {}),
         ]
         with mock.patch.object(reprise_gh.urllib.request, 'urlopen') as fake:
