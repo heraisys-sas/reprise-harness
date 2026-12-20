@@ -64,20 +64,20 @@ DEFAULT_PERSONAS = {
                   'routes': [_route('chatgpt'), dict(ASI1)], 'task_class': 'exigeant'},
     'documentaliste': {'name': 'Documentaliste', 'specialty': 'contrats, passation, CHANGELOG, fraîcheur des docs',
                        'routes': [_route('claude-code'), _route('claude-desktop')]},
-    'cartographe': {'name': 'ASI1-cartographe', 'specialty': "cartographie de l'existant, preuves fichier:ligne",
+    'cartographe': {'name': 'Cartographe (ASI1)', 'specialty': "cartographie de l'existant, preuves fichier:ligne",
                     'routes': [dict(ASI1)]},
-    'architecte': {'name': 'Claude-architecte', 'specialty': 'spécifications et contrats',
+    'architecte': {'name': 'Architecte (Claude)', 'specialty': 'spécifications et contrats',
                    'routes': [_route('claude-desktop'), _route('chatgpt')]},
-    'orch-asi1': {'name': 'ASI1-orchestrateur', 'specialty': 'planification, intégration',
+    'orch-asi1': {'name': 'Orchestrateur (ASI1)', 'specialty': 'planification, intégration',
                   'routes': [dict(ASI1), _route('claude-desktop')]},
-    'orch-claude': {'name': 'Claude-orchestrateur', 'specialty': 'planification en stabilisation',
+    'orch-claude': {'name': 'Orchestrateur (Claude)', 'specialty': 'planification en stabilisation',
                     'routes': [_route('claude-code'), dict(ASI1)]},
-    'masscode': {'name': 'Meta AI-mass-code', 'specialty': 'lots bornés',
+    'masscode': {'name': 'Exécution en lot (Meta AI)', 'specialty': 'lots bornés',
                  'routes': [_route('metaai'), _route('autoclaw', 'account:zai-individual-coding-plan', 'GLM-5.3')],
                  'task_class': 'rapide'},
-    'codex-impl': {'name': 'Codex-impl', 'specialty': 'code complexe, conflits',
+    'codex-impl': {'name': 'Implémentation (Codex)', 'specialty': 'code complexe, conflits',
                    'routes': [_route('codex'), _route('claude-code')]},
-    'relecteur': {'name': 'ChatGPT-relecteur', 'specialty': 'revue indépendante (jamais une preuve)',
+    'relecteur': {'name': 'Relecteur (ChatGPT)', 'specialty': 'revue indépendante (jamais une preuve)',
                   'routes': [_route('chatgpt')], 'task_class': 'exigeant'},
 }
 DEFAULT_BASE = {'orchestrator': 'orch-asi1',
@@ -216,6 +216,92 @@ def apply_catalog(registry, kind, entry_id, body, sha256, admissible=None):
                                     proposal['sha256'], proposal['warnings'], proposal['unchecked'],
                                     proposal['before'])
     return proposal
+
+
+def _persona_users(registry, persona_id):
+    """Projets dont la copie enregistrée affecte ce persona (base ou phase)."""
+    users = []
+    for project in registry.list():
+        row = registry.project_workflow_row(project['id'])
+        if not row:
+            continue
+        body = row['body']
+        tables = [body.get('base', {})] + list((body.get('phases') or {}).values())
+        if any(table.get('orchestrator') == persona_id or persona_id in (table.get('steps') or {}).values()
+               for table in tables):
+            users.append(project['id'])
+    return users
+
+
+def propose_reset(registry, kind, entry_id):
+    """Retrait d'une entrée enregistrée (#516) : retour au défaut livré, ou suppression
+    d'une entrée ajoutée. Jamais bloquant : un persona encore affecté donne un
+    avertissement nommant les projets concernés."""
+    rows = {row['id']: row for row in registry.workflow_catalog_rows(kind)} if kind in KINDS else None
+    if rows is None:
+        raise ValueError(f'type de catalogue inconnu : {kind}')
+    if entry_id not in rows:
+        raise ValueError('rien à retirer : entrée non modifiée (défaut livré) ou inconnue')
+    default = DEFAULTS[kind].get(entry_id)
+    after = VALIDATORS[kind](entry_id, copy.deepcopy(default)) if default is not None else None
+    warnings = []
+    if kind == 'persona' and after is None:
+        users = _persona_users(registry, entry_id)
+        if users:
+            warnings.append({'code': 'persona_encore_affecte', 'projects': users,
+                             'message': 'persona supprimé mais encore affecté : réaffecter ces projets'})
+    payload = {'kind': kind, 'id': entry_id, 'base_version': rows[entry_id]['version'],
+               'action': 'retour_au_defaut' if after is not None else 'suppression', 'after': after,
+               'warnings': warnings}
+    return dict(payload, before=rows[entry_id]['body'], sha256=digest(payload))
+
+
+def apply_reset(registry, kind, entry_id, sha256):
+    proposal = propose_reset(registry, kind, entry_id)
+    if proposal['sha256'] != sha256:
+        raise ValueError('sha256 périmé ou différent : relire la proposition avant de confirmer')
+    registry.remove_workflow_catalog(kind, entry_id, proposal['base_version'], proposal['sha256'],
+                                     proposal['warnings'], proposal['before'])
+    return proposal
+
+
+# Libellés lisibles (#466 revue à l'écran 12/12, point 4) : l'UI n'affiche jamais un
+# identifiant technique quand un libellé existe (choix d'agent, à valider).
+ROLE_LABELS = {'chercheur': 'Recherche', 'architecte': 'Architecture', 'orchestrateur': 'Orchestration',
+               'worker': 'Exécution', 'deterministe': 'Tests automatiques', 'relecteur': 'Relecture',
+               'integrateur': 'Intégration', 'red_team': 'Attaque (red team)', 'operateur': 'Opérateur'}
+SENTINEL_LABELS = {ORCHESTRATOR: 'Orchestrateur de la phase', RUNNER: 'Tests automatiques'}
+BACKEND_LABELS = {'foundation-models': 'Modèle Apple local', 'codex': 'Codex', 'claude-code': 'Claude Code',
+                  'claude-desktop': 'Claude Desktop', 'chatgpt': 'ChatGPT', 'metaai': 'Meta AI', 'dsh': 'Harness (DSH)',
+                  'autoclaw': 'AutoClaw', 'antigravity-app': 'Antigravity (app)', 'antigravity-cli': 'Antigravity (CLI)',
+                  'ironclaw': 'IronClaw', 'asi1': 'ASI1', 'asi1-mini': 'ASI1 mini'}
+
+
+def usage(registry, kind):
+    """{entrée: [noms de projets]} : qui utilise chaque persona ou gabarit (#477).
+    Un projet sans copie enregistrée utilise les gabarits et affectations par défaut."""
+    used = {}
+    for project in registry.list():
+        row = registry.project_workflow_row(project['id'])
+        workflow = row['body'] if row else default_workflow()
+        if kind in ('project_template', 'cycle_template'):
+            keys = {workflow[kind].get('id')}
+        else:
+            tables = [workflow.get('base', {})] + list((workflow.get('phases') or {}).values())
+            keys = {table.get('orchestrator') for table in tables}
+            keys |= {value for table in tables for value in (table.get('steps') or {}).values()}
+        for key in keys - {None, *SENTINELS}:
+            used.setdefault(key, []).append(project['name'])
+    return used
+
+
+def schema():
+    """Listes fermées dont l'UI a besoin pour éditer sans deviner (#516)."""
+    return {'roles': list(ROLES), 'task_classes': list(TASK_CLASSES), 'kinds': list(KINDS),
+            'backends': sorted(backend_registry.BACKENDS), 'routed_backends': list(backend_registry.ROUTED_BACKENDS),
+            'sentinels': list(SENTINELS), 'role_labels': dict(ROLE_LABELS), 'sentinel_labels': dict(SENTINEL_LABELS),
+            'backend_labels': {key: BACKEND_LABELS.get(key, key) for key in backend_registry.BACKENDS}, 'limits': {'routes': 10, 'phases': 30, 'steps': 40,
+                                                     'name': 120, 'specialty': 500, 'instructions': 8000}}
 
 
 # ---- Projet ----------------------------------------------------------------

@@ -1,6 +1,8 @@
 # Conception : supervision des processus de Reprise (registre PID, vue ps, relance autorisée)
 
-Statut : **conception déléguée, non implémentée**. Trace d'un lot de design/conception par délégation.
+Statut : **conception déléguée, partiellement remplacée**. Trace d'un lot de design/conception par délégation.
+
+> **Mise à jour 16/12 (#564).** La décision d'acteur ci-dessous (superviseur LaunchAgent indépendant de la GUI) est **remplacée** : Reprise.app est le père et le superviseur de tout service qui la sert, sans LaunchAgent ni processus détaché ; Reprise fermée, ces services ne tournent pas, et elle démarre à l'ouverture de session (décision opérateur 16/12, #564). Implémenté au lot 1 : superviseur `ChildService` (Swift) pour codexd, claude-desktopd et checkpoint-completions, garde-fou kqueue côté enfant (`parent_guard.py`) — voir [ARCHITECTURE](ARCHITECTURE.md#supervision-des-services-564). Restent valables : le modèle d'identité, la vue ps, les contrats MCP proposés et les invariants de relance autorisée.
 
 - Expert : Codex `gpt-6.1-sol` (effort medium), thread `01a169f5-8003-7b52-ba2e-b9c77a514e70`,
   `request_key` `sol-process-supervision-design-20261023`, le 23/10/2026. Réponse intégrale conservée
@@ -11,7 +13,7 @@ Statut : **conception déléguée, non implémentée**. Trace d'un lot de design
 - Issues issues de cette conception : #25 (registre), #26 (exposition MCP), #27 (actions de relance),
   #28 (découplage GUI/superviseur).
 
-## Décision d'acteur (réponse à la question posée)
+## Décision d'acteur (réponse à la question posée) — remplacée le 16/12 (#564)
 
 La GUI est déjà actrice de certains lancements/arrêts (`sharedAction`/`desktopAction`,
 `NSRunningApplication.terminate`). Pour la cible, elle doit devenir le **point de commande et de
@@ -29,7 +31,7 @@ la GUI Reprise elle-même (l'exécuteur doit survivre à sa terminaison).
   `daemon_stop()` retourne `unsupported` sans arrêt authentifié.
 - `runtime.py` (`killpg` puis `SIGKILL`) = nettoyage d'enfants possédés, pas un contrat sûr pour un
   processus externe.
-- `restart-chain` actuel **préserve `codexd`** (contrainte : relance ciblée, pas relance de chaîne).
+- `restart-chain` relance l'application, donc `codexd`, son enfant (décision opérateur 15/12, #545) ; il ne relance pas de chaîne au-delà.
 - `reprise_backends` ne retourne aucune liste `tools` : la découverte effective passe par MCP
   `tools/list` (une extension avec champ `tools` filtré par droits effectifs est proposée).
 

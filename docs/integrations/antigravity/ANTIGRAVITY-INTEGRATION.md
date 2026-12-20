@@ -20,7 +20,7 @@ Relevés effectués en lecture seule sur `/Applications/Antigravity.app` et les 
 - Journaux locaux de session : `~/.gemini/antigravity/brain/<conversation_id>/.system_generated/logs/transcript.jsonl` (JSONL avec `step_index`, `source`, `type`, `content`, `tool_calls`).
 
 ### 1.2 Plugins, hooks et CLI `agy` (`1.5.22`, relevé du 03/12/2026)
-- Structure native d’un plugin Antigravity (`~/.gemini/config/plugins/<nom>/` ou `.agents/plugins/<nom>/`, enregistrable via `plugins.json`) : `plugin.json`, `mcp_config.json`, `hooks.json`, `rules/AGENTS.md`, `skills/<skill>/SKILL.md`.
+- Structure native d’un plugin Antigravity (`~/.gemini/config/plugins/<nom>/` ou `.agents/plugins/<nom>/`, enregistrable via `plugins.json` seulement à l'intérieur du workspace, voir #542) : `plugin.json`, `mcp_config.json`, `hooks.json`, `rules/AGENTS.md`, `skills/<skill>/SKILL.md`.
 - Événements documentés dans `hooks.json` : `SessionStart`, `PreToolUse`, `PostToolUse`, `PreInvocation`, `PostInvocation`, `Stop`, avec `injectSteps` (`systemMessage`, `userMessage`, `errorMessage`) et `terminationBehavior` (`force_continue` / `terminate`).
 - **CLI `agy` standalone installé** (`~/.local/bin/agy`, version `1.5.22`, état sous `~/.gemini/antigravity-cli/`, `settings.json` distinct, partage `~/.gemini/config/`) :
   - Mode non interactif pour Reprise → CLI : `-p`/`--print`, `--mode {accept-edits,auto,plan}`, `--output-format {text,json,stream-json}`, `--json-schema`, `--model`, `--effort {low,medium,high,xhigh,max}`, `--resume <id>` (`-r`/`-c`), `--disable-slash-commands`, `--sandbox`, et **`--settings <json|chemin>`** (réglages de session éphémères sans modifier `settings.json` utilisateur ; clés repérées dans le binaire : `modelProvider`, `apiKey`, `customModels`).
@@ -41,6 +41,8 @@ Relevés effectués en lecture seule sur `/Applications/Antigravity.app` et les 
 
 ### 2.1 Adaptateur géré `reprise/antigravity_integration.py` (Antigravity → Reprise)
 - L’adaptateur suit le même cycle `inspect / plan / apply / verify / remove` que `reprise/harness_integration.py` et `reprise/claude_code_integration.py` : verrou coopératif, manifeste `managed.json`, journal `operation.json` et sauvegardes privées avant modification (choix d'agent, à valider).
+- Emplacement du plugin : `~/.gemini/config/plugins/reprise-harness/`, découvert nativement par agy, sans entrée `plugins.json` ni portée projet. agy refuse une entrée `plugins.json` qui pointe hors du workspace (relevé `cli.log` du 15/12) ; une ancienne installation (copie sous `Application Support/Reprise/antigravity-integration/plugins` + entrée Reprise dans `plugins.json`) est migrée par le plan : seule l'entrée Reprise est retirée, avec sauvegarde, et `verify` contrôle `agy plugin list` (décision opérateur 15/12, #542).
+- Les réglages interactifs `~/.gemini/antigravity-cli/settings.json` (`model`, `trustedWorkspaces`) ne sont pas poussés : un plugin global démarre aussi dans un workspace non approuvé, et la route Reprise fixe son modèle à chaque appel (choix d'agent, à valider, #542).
 - Les chemins MCP et scripts du plugin pointent vers la copie versionnée sous `Application Support/Reprise/integration-releases/<empreinte>/` et ne pointent jamais vers le clone source ni vers un bundle mobile (choix d'agent, à valider).
 - Le composant `antigravity` est intégré dans `reprise/package_helpers.py`, `reprise/managed_update.py`, `reprise/setup_check.py`, `deploy/ansible/roles/reprise_integrations/`, le CLI `reprise antigravity-integration-*` et l’onglet **Intégrations** (`reprise/swift/Integrations.swift`) (choix d'agent, à valider).
 - L’outil `reprise_gh_mcp.py` n’est exposé qu’avec un jeton d’acteur dédié `antigravity` et sans jamais stocker ni afficher de secret (décision opérateur, #270).
@@ -50,6 +52,9 @@ Relevés effectués en lecture seule sur `/Applications/Antigravity.app` et les 
 - `antigravity-app` reste en classe de facturation `unknown` par défaut tant que `GetUserStatus` n’a pas observé un plan `free` ou `included`, et son écriture workspace reste fermée par défaut (`workspace_write_default: False`) (décision opérateur 30/11, #310).
 - `antigravity-cli` fonctionne dans un répertoire isolé dédié (`--app_data_dir` / `ANTIGRAVITY_GEMINI_DIR`) avec liste blanche d’environnement afin de ne jamais hériter des jetons OAuth d’`Antigravity.app` ni d’autres fournisseurs (choix d'agent, à valider).
 - `antigravity-cli` sur clé API gratuite Google AI Studio est déclaré en classe `free` et avec le niveau de confidentialité `privacy: 'non_private'` dans `reprise/backend_registry.py` et `reprise/policy/routing.dl` ; il est refusé sur les tâches ou dépôts marqués privés sauf opt-in explicite, et ne bascule jamais vers un projet facturé à l’usage (décision opérateur 30/11, #310 ; choix d'agent, à valider).
+
+- **Clé Google AI Studio gérée par Reprise** : fichier 0600 `~/Library/Application Support/Reprise/credentials/gemini-api-key.key`, enregistré depuis la carte Antigravity ou par `reprise agy-key-save` ; la route `antigravity-cli` le lit avant l'environnement. L'authentification d'agy passe par la clé (`modelProvider: "gemini"`), pas par OAuth (décision opérateur 15/12, #552).
+- **Réglages de session par projet** : `~/.reprise/settings/agy/<id du projet>.json` (liste blanche `model`, `modelProvider` ; ni clé ni chemin), passés par `--settings`. `~/.reprise/settings/<harnais>/` est l'emplacement commun des réglages de ce type pour les autres harnais (`runtime_paths.harness_settings_dir`). `reprise agy` (et le bouton « Ouvrir agy dans ce projet ») déduit le projet Reprise du dossier courant, injecte la clé et lance agy ; `~/.gemini/antigravity-cli/settings.json` et `~/.zshrc` ne sont jamais écrits, aucun chemin de workspace n'y est requis : un plugin global démarre aussi dans un workspace non approuvé (essai du 15/12) (décision opérateur 15/12, #552).
 
 ### 2.3 Compactage et passage de session (`#335`)
 - Un lecteur lecture seule `antigravity` dans `reprise/handoff_readers.py` lit les trajectoires locales d’Antigravity uniquement dans la portée du même projet Git (`same_project`), après masquage par `secret_patterns.py` (choix d'agent, à valider).
@@ -71,3 +76,17 @@ Relevés effectués en lecture seule sur `/Applications/Antigravity.app` et les 
 | **Lot 3** | Lecteur `antigravity` dans `handoff_readers.py` + `hooks.json` (+ sonde compaction) | Checkpoint de passage testé sur fixture Antigravity |
 | **Lot 4** | Routes `antigravity-app` et `antigravity-cli` + champ `privacy` (`backend_registry`, `routing.dl`) | Tests de non-fusion, fail-closed et politique |
 | **Lot 5** | Lecteur quota `GetUserStatus` + suivi AI Studio dans `quota_knowledge.py` + `Dashboard.swift` | Jauges distinctes et fraîcheur vérifiées par tests |
+
+## Relance automatique des conversations agy CLI interrompues (#598)
+
+- **Détection** (lot 1) : les conversations de `~/.gemini/antigravity-cli` sont lues comme celles de l'app. Un 503 « high demand » qui arrête le tour donne `rate_limited` (`retry_source=local_backoff`). Un 429 à échéance donne `quota_confirmed`, avec trois formats d'échéance reconnus : « Resets in », « Please retry in 9h9m11s » et `retryDelay` du palier gratuit AI Studio.
+- **Relance** (lot 2, `reprise/agy_continuation.py`, appelée par le tick) : `agy --settings <réglages du projet> -r <conversation> -p <consigne> --output-format stream-json` dans le dossier de la conversation, avec la clé AI Studio de Reprise injectée dans l'environnement seulement.
+- **Bornes** (choix d'agent, à valider) :
+  - aucune relance tant qu'un client agy tient la conversation (verrou `presence/<id>.lock`) : la session ouverte dans le Terminal reste à l'opérateur ;
+  - au plus 3 lancements par conversation et par 24 h, à 10 min, 30 min puis 1 h après l'arrêt ; un quota est relancé à son échéance plus 1 min ;
+  - aucune relance d'une interruption de plus de 6 h ;
+  - une issue incertaine (délai de 20 min dépassé, tick interrompu) n'est jamais rejouée ;
+  - aucun repli : sans clé enregistrée, sans CLI ou sans réglages, l'événement attend et son motif reste visible.
+- **Interrupteurs** : le mode automatique global (`auto_enabled`) et `agy_resume_enabled` (vrai par défaut).
+- **État** : `reprise agy-continuation-status` (événements, dernier résumé du tick). Journal de chaque relance : `state/agy-continuations/<événement>.log` (0600).
+- **Palier gratuit** : 20 requêtes par jour et par modèle. Un tour agentique peut en consommer plusieurs, d'où la limite de 3 relances par jour.

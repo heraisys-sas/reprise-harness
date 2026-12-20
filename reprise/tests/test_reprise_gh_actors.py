@@ -170,7 +170,9 @@ class OperatorCliTest(unittest.TestCase):
         self.assertIn(': 1', revoked)
         for text in (out, listing, revoked, _read(self.audit)):
             self.assertNotIn(token, text)
-            self.assertNotIn(token.rsplit('_', 1)[-1], text)
+            suffix = token.rsplit('_', 1)[-1]
+            if len(suffix) >= 8:   # un suffixe court (« s ») apparaîtrait par hasard (CI 14/12)
+                self.assertNotIn(suffix, text)
         self.assertEqual(reprise_gh_actors.verify(token, self.registry)[0], 'revoked')
 
     def test_issue_refuse_sans_terminal_ou_hors_operateur(self):

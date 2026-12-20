@@ -177,7 +177,7 @@ class SingleSourceTests(unittest.TestCase):
         self.assertEqual(example['ui_socket'], '~/' + runtime_paths.METAAI_TRIGGER_SOCKET_REL)
         plist = (ROOT / 'quick-entry-com.example.reprise.plist').read_text()
         self.assertIn('__HOME__/' + runtime_paths.QUICK_APPLY_SOCKET_REL, plist)
-        for module in ('deploy/ansible/roles/reprise_services/library/reprise_quick_daemon.py',
+        for module in ('deploy/ansible/roles/reprise_services/library/reprise_app_services.py',
                        'deploy/ansible/roles/reprise_diag/library/reprise_diag.py'):
             self.assertIn('"~/' + runtime_paths.QUICK_APPLY_SOCKET_REL + '"', (REPO / module).read_text())
         swift = (ROOT / 'swift/Dashboard.swift').read_text()
@@ -200,7 +200,21 @@ class SingleSourceTests(unittest.TestCase):
                 self.assertTrue(build.patched_state(app)['socket_current'])
 
     def test_metaaid_replaces_a_legacy_ui_socket(self):
+        import importlib
         import metaaid
+        real_read = Path.read_text
+        read_paths = []
+
+        def guarded_read_text(path_self, *args, **kwargs):
+            read_paths.append(path_self)
+            return real_read(path_self, *args, **kwargs)
+
+        with unittest.mock.patch.object(Path, 'read_text', autospec=True, side_effect=guarded_read_text):
+            importlib.reload(metaaid)
+            self.assertIsNone(metaaid.CFG)
+            self.assertIsNone(metaaid.BRIDGE_ROOT)
+            self.assertEqual(read_paths, [])
+
         with tempfile.TemporaryDirectory() as tmp:
             config = Path(tmp) / 'metaai.json'
             config.write_text(json.dumps({'ui_socket': '~/.reprise/metaai-reprise-trigger.sock'}))

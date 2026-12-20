@@ -1,7 +1,7 @@
 """Supervision des services locaux (#338) : faux services injectés, aucune action réelle.
 
-Aucun test ne démarre le vrai serveur checkpoint ni le vrai relais ; le Popen n'est
-vérifié que par mock. La persistance utilise un sqlite mémoire avec le schéma scheduler.
+Aucun test ne démarre le vrai serveur checkpoint ni le vrai relais ; checkpoint-completions
+est lancé par Reprise.app (#564), le module n'en fournit que la santé et les arguments. La persistance utilise un sqlite mémoire avec le schéma scheduler.
 """
 import contextlib
 import importlib.machinery
@@ -121,7 +121,7 @@ class SuperviseTests(unittest.TestCase):
 
     def test_default_services_registry_shape(self):
         self.assertEqual([s['name'] for s in supervisor.SERVICES],
-                         ['checkpoint-completions', 'terminal-relay'])
+                         ['checkpoint-completions', 'fm-serve'])
 
     def test_read_state_unwraps_legacy_envelope(self):
         db = make_db()
@@ -208,48 +208,50 @@ class SuperviseTests(unittest.TestCase):
 
 
 class CheckpointStartTests(unittest.TestCase):
-    def test_command_and_token_file(self):
+    def test_args_and_token_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             token = Path(tmp) / 'token'
-            log_dir = Path(tmp) / 'state'
-            recorded = {}
-            def fake_popen(cmd, **kwargs):
-                recorded['cmd'] = cmd
-                recorded['kwargs'] = kwargs
-                return mock.Mock()
-            with mock.patch.object(supervisor.time, 'sleep'), \
-                    mock.patch.object(supervisor, '_tcp_health', return_value='running'):
-                result = supervisor.checkpoint_start(token_path=token, state=log_dir,
-                                                     runner=fake_popen)
-            self.assertTrue(result['ok'])
-            cmd = recorded['cmd']
-            for expected in ('-E', '-s', '-B', '--token-file', str(token),
+            self.assertEqual(supervisor.checkpoint_prepare(token), token)
+            cmd = supervisor.checkpoint_args(token_path=token)
+            for expected in ('--token-file', str(token),
                              '--assistant-facts', 'auto',   # lot 4 : faits côté assistant
-                             '--turn-rank', 'system'):      # #385 : classement local des tours
+                             '--turn-rank', 'system',       # #385 : classement local des tours
+                             '--prefilter', 'hybrid', '--fact-ranker', 'density_quartiles',
+                             '--instant-prefilter', '--fallback-facts',
+                             '--model-profile', 'asi1'):    # #405–#407/#452 (décision opérateur 13/12)
                 self.assertIn(expected, cmd)
+            self.assertNotIn('--local-narrow', cmd)
+            # Les arguments servis sous Reprise (#564) sont acceptés par le parseur du serveur.
+            import checkpoint_completions as cc
+            with mock.patch.object(cc, 'CheckpointServer') as fake_server:
+                fake_server.return_value.server_address = ('127.0.0.1', 8778)
+                fake_server.return_value.serve_forever.side_effect = KeyboardInterrupt
+                with mock.patch('sys.stdout'):
+                    # --facts-cache none : ne pas réorienter le cache global de faits vers l'état réel.
+                    self.assertEqual(cc.main(cmd + ['--facts-cache', 'none']), 0)
+            options = fake_server.call_args.kwargs['build_options']
+            self.assertEqual(options['prefilter'], 'hybrid')
+            self.assertTrue(options['fallback_facts'])
             self.assertIn('--port', cmd)
             self.assertTrue(token.is_file())
-            mode = token.stat().st_mode & 0o777
-            self.assertEqual(oct(mode), '0o600')
-            self.assertTrue(log_dir.joinpath('checkpoint-completions.log').exists())
+            self.assertEqual(oct(token.stat().st_mode & 0o777), '0o600')
 
-    def test_start_failure_when_connect_refused(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            with mock.patch.object(supervisor.time, 'sleep'), \
-                    mock.patch.object(supervisor, '_tcp_health', return_value='stopped'):
-                result = supervisor.checkpoint_start(token_path=Path(tmp) / 't',
-                                                     state=Path(tmp) / 's',
-                                                     runner=lambda *a, **k: mock.Mock())
-            self.assertFalse(result['ok'])
-            self.assertEqual(result['state'], 'stopped')
-
-    def test_missing_server_script(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            with mock.patch.object(Path, 'is_file', return_value=False):
-                result = supervisor.checkpoint_start(token_path=Path(tmp) / 't',
-                                                     state=Path(tmp) / 's')
+    def test_checkpoint_start_refuses_detached_launch(self):
+        # #564 : checkpoint-completions est un enfant de Reprise.app, jamais lancé ici.
+        result = supervisor.checkpoint_start()
         self.assertFalse(result['ok'])
-        self.assertIn('absent', result['reason'])
+        self.assertEqual(result['status'], 'managed_by_reprise')
+
+    def test_tick_reports_checkpoint_health_without_starting_it(self):
+        checkpoint = next(s for s in supervisor.SERVICES if s['name'] == 'checkpoint-completions')
+        self.assertIsNone(checkpoint['start'])
+        with mock.patch.object(supervisor, '_tcp_health', return_value='stopped'):
+            report = supervisor.supervise(now=100.0, services=[checkpoint])
+        entry = report['services']['checkpoint-completions']
+        self.assertEqual(entry['state'], 'stopped')
+        self.assertEqual(entry['managed_by'], 'reprise-app')
+        self.assertEqual(entry['relaunches'], 0)
+        self.assertEqual(entry['backoff_until'], 0)
 
     def test_supervise_start_false_skips_scheduler_put_and_main_closes_db(self):
         db = make_db()

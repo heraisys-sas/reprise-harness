@@ -346,13 +346,19 @@ class RefreshBySourceTests(DatabaseTestCase):
 
     def test_populate_model_map_idempotent(self):
         db = self.memory_db()
-        first = external_rankings.populate_model_map(db)
-        second = external_rankings.populate_model_map(db)
-        self.assertGreater(first, 0)
-        self.assertEqual(second, 0)
+        # setup() pose déjà les graines (#436) : populate n'ajoute rien.
+        self.assertEqual(external_rankings.populate_model_map(db), 0)
         channels = {row[0] for row in db.execute('SELECT DISTINCT channel FROM external_model_map')}
         self.assertIn('codex', channels)
         self.assertIn('claude-code', channels)
+
+    def test_seeds_are_laid_once_and_operator_removal_persists(self):
+        db = self.memory_db()
+        external_rankings.ingest(db, 'openrouter', [{'model': 'openai_gpt-6.2-sol', 'metric': 'price_per_mtok', 'value': 4.0}])
+        external_rankings.map_unset(db, 'codex', 'openai_gpt-6.2-sol')
+        external_rankings.setup(db)
+        rows = {(r['target'], r['external_model']) for r in external_rankings.map_rows(db)}
+        self.assertNotIn(('codex', 'openai_gpt-6.2-sol'), rows)
 
 
 class RefreshDueTests(DatabaseTestCase):

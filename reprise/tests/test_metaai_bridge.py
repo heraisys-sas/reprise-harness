@@ -33,7 +33,7 @@ class MetaaiBridgeTests(RequestCalls, unittest.TestCase):
         root = Path(self.temp.name)
         return {'enabled': enabled,
                 'taskstore': str(root / 'metaai-tasks.sqlite'),
-                'bridge_root': str(root / 'webdav')}
+                'bridge_root': str(root / 'bridge')}
 
     def wire(self, values):
         # Même contrat que Bridge.__init__ : enabled:false laisse le store
@@ -85,7 +85,7 @@ class MetaaiBridgeTests(RequestCalls, unittest.TestCase):
         self.assertIn('désactivée', payload['reason'])
 
     def test_delegate_metaai_enqueues_and_materializes_inbox(self):
-        # Contrat pont WebDAV : enqueue TaskStore → claim → inbox/<id>.json
+        # Contrat pont dossier partagé : enqueue TaskStore → claim → inbox/<id>.json
         # (payload JSON, question préfixée du contrat v2 par ancres) ; le reçu
         # du delegate est une admission (response None, admission_only).
         self.wire(self.values())
@@ -216,7 +216,7 @@ class MetaaiBridgeTests(RequestCalls, unittest.TestCase):
         # Ancien format de connexion (dav_root, avant le 24/11) : refus net.
         values = self.bridge_values()
         del values['bridge_root']
-        values['dav_root'] = str(Path(self.temp.name) / 'webdav')
+        values['dav_root'] = str(Path(self.temp.name) / 'bridge')
         with self.assertRaisesRegex(ValueError, 'dav_root supprimée'):
             self.rebuild(values)
 
@@ -301,6 +301,7 @@ class MetaaiBridgeTests(RequestCalls, unittest.TestCase):
         )
         waited = self.call('wait_result', {'request_key': result['request_key'], 'wait_seconds': 5})
         self.assertEqual(waited['status'], 'finished')
+        self.assertTrue(waited['truncated'])
         self.assertEqual(waited['return_mode_effective'], 'receipt')
         self.assertEqual(waited['next_action'], 'reprise_requests')
         self.assertNotIn('result', waited)

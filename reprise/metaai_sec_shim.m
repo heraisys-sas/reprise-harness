@@ -43,6 +43,19 @@ static BOOL isTokenQuery(CFDictionaryRef d) {
         && [dict[(id)kSecAttrAccount] isKindOfClass:[NSString class]];
 }
 
+// #558 (18/12, Meta AI 18.1) : l'app écrit désormais un deviceid trousseau
+// (service com.facebook.deviceid, avec groupe d'équipe). Le passthrough natif
+// échoue (-34018 errSecMissingEntitlement : la copie ne porte pas les
+// entitlements V9WTTPBFK9 de l'originale, irréclamables par notre équipe de
+// signature) et l'app quitte. On émule aussi ces items métier non-token.
+static BOOL isEmulatedService(CFDictionaryRef d) {
+    NSDictionary *dict = (__bridge NSDictionary *)d;
+    if (![dict[(id)kSecClass] isEqualToString:(id)kSecClassGenericPassword]) return NO;
+    NSString *svc = dict[(id)kSecAttrService];
+    if (![svc isKindOfClass:[NSString class]]) return NO;
+    return [svc hasPrefix:@"com.facebook."] || [svc hasPrefix:@"com.meta."];
+}
+
 static NSString *cfToNs(id v) {
     if (!v) return nil;
     return [(NSString *)v copy];
@@ -130,7 +143,7 @@ static void logQuery(CFDictionaryRef query) {
 
 OSStatus SecItemAdd(CFDictionaryRef attributes, CFTypeRef *result) {
     loadReals();
-    if (isTokenQuery(attributes)) {
+    if (isTokenQuery(attributes) || isEmulatedService(attributes)) {
         NSDictionary *a = (__bridge NSDictionary *)attributes;
         NSData *v = a[(id)kSecValueData];
         if ([v isKindOfClass:[NSData class]]) {
@@ -147,7 +160,7 @@ OSStatus SecItemAdd(CFDictionaryRef attributes, CFTypeRef *result) {
 
 OSStatus SecItemCopyMatching(CFDictionaryRef query, CFTypeRef *result) {
     loadReals();
-    if (isTokenQuery(query)) {
+    if (isTokenQuery(query) || isEmulatedService(query)) {
         NSDictionary *a = (__bridge NSDictionary *)query;
         OSStatus r = emuFind(cfToNs(a[(id)kSecAttrService]), cfToNs(a[(id)kSecAttrAccount]), query, result);
         shimlog(@"SecItemCopyMatching[emu] %@ → %d", a[(id)kSecAttrAccount], (int)r);
@@ -161,7 +174,7 @@ OSStatus SecItemCopyMatching(CFDictionaryRef query, CFTypeRef *result) {
 
 OSStatus SecItemUpdate(CFDictionaryRef query, CFDictionaryRef attributesToUpdate) {
     loadReals();
-    if (isTokenQuery(query)) {
+    if (isTokenQuery(query) || isEmulatedService(query)) {
         NSDictionary *a = (__bridge NSDictionary *)query;
         NSDictionary *u = (__bridge NSDictionary *)attributesToUpdate;
         NSData *v = u[(id)kSecValueData];
@@ -178,7 +191,7 @@ OSStatus SecItemUpdate(CFDictionaryRef query, CFDictionaryRef attributesToUpdate
 
 OSStatus SecItemDelete(CFDictionaryRef query) {
     loadReals();
-    if (isTokenQuery(query)) {
+    if (isTokenQuery(query) || isEmulatedService(query)) {
         NSDictionary *a = (__bridge NSDictionary *)query;
         UInt32 len = 0; void *data = NULL; SecKeychainItemRef item = NULL;
         OSStatus r = SecKeychainFindGenericPassword(NULL, (UInt32)[a[(id)kSecAttrService] length],

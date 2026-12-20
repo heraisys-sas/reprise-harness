@@ -67,8 +67,10 @@ les nouveaux octets des logs. Une configuration écrite ou un plist valide ne
 prouve ni chargement ni tick. Les clients ouverts peuvent conserver leur ancien
 MCP ; ne pas les relancer pendant un tour actif.
 
-Le CLI Codex natif et le remplacement de claude-desktopd restent séparés du
-plan général. Un `daemon.binding=mismatch` interdit de conclure au succès.
+Le CLI Codex natif reste séparé du plan général. claude-desktopd et
+checkpoint-completions sont des enfants de Reprise.app (décision opérateur 16/12,
+#564) : ils passent sur la nouvelle release quand l'apply inclut `app` et que Reprise
+est relancée ; planifier `app` et `scheduler` ensemble. Un `daemon.binding=mismatch` interdit de conclure au succès.
 Pour un rebind de daemon, appliquer les contrôles de
 [migration.md](migration.md), pas un kill depuis un fichier PID.
 
@@ -77,7 +79,8 @@ Pour un rebind de daemon, appliquer les contrôles de
 Le playbook `deploy/ansible/deploy.yml` encadre ces opérations pour un
 opérateur humain, même quand la chaîne AI est enrayée. Premier réflexe :
 `--tags diag` (état complet lecture seule, rapport markdown horodaté).
-Récupération ciblée par tag : `services` (scheduler + claude-desktopd),
+Récupération ciblée par tag : `services` (scheduler + relance de Reprise.app,
+père de claude-desktopd, checkpoint-completions et codexd, #564),
 `integrations` (claude/harness), `metaai` (pont metaaid), `metaai-copy`
 (redéploiement de la copie patchée, double consentement), `update`
 (managed_update avec lecture du plan avant apply). Voir

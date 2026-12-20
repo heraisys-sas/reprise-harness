@@ -20,7 +20,8 @@ Trois écrans commutables en tête de page, données fictives uniquement :
 - Mode avancé par carte (`Avancé ▸`), mémorisé par écran ; rien de supprimé, tout est replié.
 - Preuves en badges avec détail au clic ; un verdict FM est une hypothèse, jamais une conclusion.
 - Les choix automatiques sont des décisions : listés dans la ligne « réglages appliqués ».
-- Onglet « Connexions » : onglet unique, Picker interne codex-desktop / claude-desktop (nomenclature, déplacée d'AGENTS.md par #272).
+- Onglet « Connexions » : onglet unique, Picker interne Codex / Claude Desktop / IronClaw SSH (nomenclature, déplacée d'AGENTS.md par #272) ; il garde sockets, application liée et routes, sans gérer les services (décision opérateur 17/12, #576).
+- Page « Services » (barre latérale, Reprise · ce Mac) : gestion classique des services enfants de Reprise — tableau état / PID / socket / démarrage à l'ouverture / dernière sortie, Démarrer · Arrêter… · Redémarrer · journal (décision opérateur 17/12, #576). Renommée « Services et clones » : la carte « Applications clonées » y quitte Intégrations, avec l'espace propre de chaque copie et sa nature (clone APFS ou copie complète) (décision opérateur 18/12, #581).
 
 ## Itération
 

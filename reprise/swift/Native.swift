@@ -79,20 +79,26 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var claudeQuotaState: [String: Any] = [:]
     @Published var claudeQuotaSourceObservation: [String: Any] = [:]
     @Published var claudeQuotaSourceStatus = "Aucune lecture du journal Claude effectuée."
-    @Published var integrationOutputResume = false
+    @Published var integrationOutputResume = true  // #496 : coché par défaut
     @Published var integrationOutputResumeProject = ""
-    @Published var integrationAsi1Effort = false
+    @Published var integrationAsi1Effort = false  // #496 : reste décoché, le plan échoue sans route asi-cloud/asi1
     @Published var integrationAgentRole = "standard"
+    // #591 : accès reprise-gh du profil DSH ; l'option n'est passée au plan que si elle change.
+    @Published var integrationGhAccess = "off"
+    @Published var integrationGhAccessInstalled = "off"
     @Published var integrationAcknowledged = false
     @Published var integrationProfiles: [String] = []
     @Published var appClones: [[String: Any]] = []
     @Published var appClonesMessage = ""
     @Published var cloneActionBusy = ""
     @Published var cloneResult: [String: Any] = [:]
+    @Published var cloneInspection: [String: Any] = [:]  // #496 : dernier clone-inspect, lu par la carte Applications clonées
     @Published var cloneResultAction = ""
     @Published var cloneResultAt: Date? = nil
     @Published var clonePlanShown: [String: Any]? = nil
     @Published var cloneMessage = ""
+    /// #543 : résultat lisible de la dernière régénération (succès ou refus et quoi faire).
+    @Published var cloneApplyMessage = ""
     @Published var relaunchNote = ""
     @Published var relaunchBusy = false
 
@@ -123,6 +129,8 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var integrationVerification: [String: Any]? = nil
     @Published var integrationMessage = "Inspectez le dossier Harness choisi avant de préparer une modification."
     @Published var aaKey = ""
+    @Published var agyKey = ""   // #552 : clé Google AI Studio, jamais relue ni affichée
+    @Published var agyNote = ""
     @Published var aaNote = ""
     @Published var ironclawHost = ""
     @Published var ironclawUser = ""
@@ -139,9 +147,15 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var schedulerServiceActivate = false
     @Published var schedulerServiceQueueMode = "preserve"
     @Published var schedulerServiceAcknowledged = false
+    @Published var shutdownStackBusy = false
+    @Published var shutdownStackMessage = ""
+    @Published var shutdownConfirm = false
     @Published var scheduler: [String: Any] = [:]
     @Published var quotaKnowledge: [String: Any] = [:]
     @Published var antigravityQuota: [String: Any] = [:]
+    // #538 : liaisons entre applications (reprise links-status) et cible de configuration.
+    @Published var links: [String: Any] = [:]
+    @Published var integrationFocus: String? = nil
     @Published var quotaBusy = false
     @Published var claudeSessionsStatus: [String: Any] = [:]
     @Published var claudeSessionsBusy = false
@@ -156,7 +170,21 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     var claudeSessionsGeneration: UInt64 = 0
     @Published var snapshot: [String: Any] = [:]
     @Published var navigationNote = ""
-    @Published var page = "overview"
+    @Published var page = App.initialPage()
+    // #463 : pages navigables de l'extérieur (revue en captures, captures avant/après des PR).
+    // Doit rester aligné sur Dashboard.allSections (test_ui_pages).
+    static let navigablePages: Set<String> = ["overview", "sessions", "stops", "pilotage", "personas", "projects", "templates", "integrations", "services"]
+    static let showPageNotification = Notification.Name("local.reprise.native.showPage")
+    static func initialPage() -> String {
+        let requested = ProcessInfo.processInfo.environment["REPRISE_PAGE"] ?? ""
+        guard navigablePages.contains(requested) else { return "overview" }
+        return requested
+    }
+    // Navigation seule : un identifiant inconnu est ignoré.
+    @objc func showPageRequested(_ note: Notification) {
+        guard let requested = note.object as? String, App.navigablePages.contains(requested) else { return }
+        DispatchQueue.main.async { self.page = requested }
+    }
     // #336 : tableau « À trancher » (audit de provenance des .md).
     @Published var provenance: [String: Any] = [:]
     @Published var provenanceBusy = false
@@ -167,13 +195,6 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var healthResolving: String? = nil
     @Published var healthResolveFailure: [String: String] = [:]
     @Published var healthTaskResult: [String: Any]? = nil
-    // #336 : le Pilote Apple quitte la barre latérale tant que « Expérimental » est coupé (défaut).
-    @Published var experimentalPilot = UserDefaults.standard.bool(forKey: StartupPreferences.experimentalPilotKey) {
-        didSet {
-            UserDefaults.standard.set(experimentalPilot, forKey: StartupPreferences.experimentalPilotKey)
-            if !experimentalPilot && page == "apple-pilot" { page = "overview" }
-        }
-    }
     @Published var searchSheet = false
     @Published var sessionFilter = "Récentes"
     @Published var resumeFilter = "À examiner"
@@ -212,12 +233,30 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var desktopStartup = StartupPreferences.startupFlag("DesktopLinkedStartup")
     @Published var quickApplyStartupResult: [String: Any] = [:]
     @Published var quickApplyStartupEnabled = StartupPreferences.startupFlag(StartupPreferences.quickApplyStartupKey)
+    @Published var codexdStartupEnabled = StartupPreferences.startupFlag(StartupPreferences.codexdStartupKey)
+    @Published var codexdStatus = ""
+    /// #564 : état des services enfants de Reprise (codexd, claude-desktopd, checkpoint-completions).
+    @Published var childStatuses: [String: String] = [:]
+    lazy var quickApplyService = ChildService.python(name: "claude-desktopd", service: "quick-apply", python: python, root: root,
+                                                    bundled: usesBundledRuntime, alive: { ChildService.unixAlive(NSString(string: RuntimePaths.quickApplySocket).expandingTildeInPath) })
+    lazy var checkpointService = ChildService.python(name: "checkpoint-completions", service: "checkpoint-completions", python: python, root: root,
+                                                    bundled: usesBundledRuntime, alive: { ChildService.tcpLoopbackAlive(port: 8778) })
+    /// #564 lot 2 : holder ChatGPT, propriétaire de ReChatGPT (pipe CDP), enfant de Reprise.
+    lazy var chatgptHolderService = ChildService.python(name: "chatgpt-holder", service: "chatgpt-holder", python: python, root: root,
+                                                       bundled: usesBundledRuntime, stopGrace: 8,
+                                                       alive: { ChildService.unixAlive(NSString(string: RuntimePaths.chatgptHolderSocket).expandingTildeInPath) })
+    /// #564 lot 4 : codexd via l'intermédiaire `reprise service-run codexd` (garde-fou d'orphelin).
+    lazy var codexdService = ChildService.python(name: "codexd", service: "codexd", python: python, root: root,
+                                                bundled: usesBundledRuntime, stopGrace: 6, absentStatus: "cli_absent",
+                                                killGroup: true, prepare: { CodexDaemon.removeStaleSocket() },
+                                                alive: { CodexDaemon.socketAlive() })
+    var childServices: [ChildService] { [codexdService, quickApplyService, checkpointService, chatgptHolderService] }
+    private var childObserversInstalled = false
     @Published var chainBusy = false
     @Published var chainNote = ""
     @Published var connectionTab = "codex"  // codex | quickapply | ironclaw
     @Published var desktopNote = ""
-    var pilotProjectsRequested = false
-    @Published var pilotProjectsLoadFailed = false
+    var projectsRequested = false
     var startupAttempted = false
     var observerStartupAttempted = false
     @Published var observerStartupFailed = false
@@ -270,10 +309,19 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
             return running.contains(bundle) || cli ? (name, short, icon, count) : nil
         }
     }
+    func applicationWillTerminate(_ notification: Notification) {
+        // #545, #564 : Reprise est le père de ses services ; ils s'arrêtent avec elle.
+        for service in childServices { service.stop() }
+        // #564 lot 2 : ReClaude (relais Quick Apply, ouverte par LaunchServices, père launchd)
+        // est fermée avec Reprise : demande de fermeture normale, jamais forcée (décision opérateur 16/12, #564).
+        for copy in NSRunningApplication.runningApplications(withBundleIdentifier: "com.anthropic.claudefordesktop.reprise") { copy.terminate() }
+    }
     func applicationDidFinishLaunching(_ notification: Notification) {
+        installChildObservers()   // #564 : crée les superviseurs sur la file principale, avant tout accès concurrent
         if let identifier = Bundle.main.bundleIdentifier {
             for other in NSRunningApplication.runningApplications(withBundleIdentifier: identifier) where other.processIdentifier != ProcessInfo.processInfo.processIdentifier { other.terminate() }
         }
+        DistributedNotificationCenter.default().addObserver(self, selector: #selector(showPageRequested(_:)), name: App.showPageNotification, object: nil, suspensionBehavior: .deliverImmediately)
         let menu = NSMenu()
         let appMenu = NSMenu()
         // #314 L1 (D8) : ⇧⌘D dans l’app ; le raccourci global reste celui que l’utilisateur attribue dans Raccourcis.
@@ -292,7 +340,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
         NSApp.applicationIconImage = RepriseBrand.appIconImage()
         item.button?.target = self; item.button?.action = #selector(show)
         // Chantier ① (issue #263) : le menu de l’icône de barre expose l’ouverture
-        // de l’interface et l’arrêt propre (le daemon codexd et le scheduler restent en place).
+        // de l’interface et l’arrêt propre (codexd, enfant de Reprise, s’arrête avec elle ; #545).
         let statusMenu = NSMenu()
         statusMenu.addItem(withTitle: "Ouvrir Reprise", action: #selector(show), keyEquivalent: "").target = self
         statusMenu.addItem(withTitle: "Parler à Reprise…", action: #selector(talkToReprise), keyEquivalent: "").target = self
@@ -313,6 +361,9 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
         show()
         if usesBundledRuntime { checkState() } else { refresh(); analyzeLocal() }
         Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in self.refresh() }
+        // #496 : les jauges vivent 300 s (max_age_seconds) ; on les relit avant
+        // qu'elles ne passent « périmées », au lieu d'attendre « Lire les quotas ».
+        Timer.scheduledTimer(withTimeInterval: 240, repeats: true) { _ in if self.stateReady { self.refreshQuotas() } }
         // The generative synthesis is a slow-changing recap: run it far less
         // often than the lightweight refresh (and it is digest-cached anyway).
         Timer.scheduledTimer(withTimeInterval: 1800, repeats: true) { _ in self.analyzeLocal() }
@@ -324,8 +375,8 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     @objc func show() { window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true) }
     @objc func quit() { stopAndQuit() }
     @objc func talkToReprise() { MainActor.assumeIsolated { ComposerController.shared(for: self).toggle() } }
-    /// Chantier ① (issue #263) : arrêt propre depuis l’interface — le daemon
-    /// codexd et le scheduler restent en place, seule l’interface se ferme.
+    /// Chantier ① (issue #263) : arrêt propre depuis l’interface — le scheduler reste
+    /// en place ; codexd, enfant de Reprise (#545), est arrêté par applicationWillTerminate.
     /// NSApp.terminate seul : toute note affichée ici ne serait jamais rendue
     /// (la boucle d’événements se ferme aussitôt).
     func stopAndQuit() {
@@ -345,7 +396,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
         process.standardOutput = pipe; process.standardError = FileHandle.nullDevice
         do {
             try process.run()
-            DispatchQueue.global().asyncAfter(deadline: .now() + (args.first == "vault-authorize" ? 100 : (["analyze", "search", "rechatgpt-launch", "codex-threads", "doc-provenance", "doc-provenance-decide", "health-task"].contains(args.first ?? "") ? 45 : 15))) { if process.isRunning { process.terminate() } }
+            DispatchQueue.global().asyncAfter(deadline: .now() + (args.first == "vault-authorize" ? 100 : args.first == "rechatgpt-launch" ? 100 : (["analyze", "search", "codex-threads", "doc-provenance", "doc-provenance-decide", "health-task"].contains(args.first ?? "") ? 45 : 15))) { if process.isRunning { process.terminate() } }
             let data = pipe.fileHandleForReading.readDataToEndOfFile(); process.waitUntilExit()
             guard process.terminationStatus == 0 else { return nil }
             return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
@@ -406,6 +457,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
             let health = self.execute(["reprise-health"])
             let quotaKnowledge = self.execute(["quota-status"])
             let antigravityQuota = self.execute(["antigravity-quota-status"])
+            let links = self.execute(["links-status"])
             DispatchQueue.main.async {
                 self.busy = false
                 if restoreObserver {
@@ -424,8 +476,9 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
                 self.acceptHealth(health)
                 self.quotaKnowledge = quotaKnowledge ?? [:]
                 self.antigravityQuota = antigravityQuota ?? [:]
+                self.links = links ?? [:]
                 if !self.connectionLoaded, let connection {
-                    self.socketPath = connection["configured_socket"] as? String ?? (connection["candidates"] as? [[String: Any]])?.first?["path"] as? String ?? ""
+                    self.socketPath = (connection["candidates"] as? [[String: Any]])?.first?["path"] as? String ?? ""
                     self.connectionLoaded = true
                 }
                 if !self.desktopConnectionLoaded, let desktopConnection {
@@ -539,6 +592,23 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
             }
         }
     }
+    /// #538 : un nom de la vue Liaisons ouvre la configuration qui le concerne.
+    func openConfiguration(_ target: String?) {
+        guard let target, !target.isEmpty else { return }
+        if target == "services" || target.hasPrefix("service:") {   // #576 : page Services (et clones, #581)
+            page = "services"
+            return
+        }
+        page = "integrations"
+        if target.hasPrefix("connection:") {
+            connectionTab = String(target.dropFirst("connection:".count))
+            integrationFocus = nil
+            DispatchQueue.main.async { self.integrationFocus = "cfg-connections" }
+        } else {
+            integrationFocus = nil
+            DispatchQueue.main.async { self.integrationFocus = target.hasPrefix("connector:") ? "cfg-" + target.replacingOccurrences(of: ":", with: "-") : "cfg-" + target }
+        }
+    }
     func refreshQuotas() {
         guard !quotaBusy else { return }
         quotaBusy = true
@@ -649,29 +719,18 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     func setAutomatic(_ enabled: Bool) {
         perform(["auto-mode", enabled ? "on" : "off"]) { _ in self.refresh() }
     }
-    func testConnection(save: Bool = false) {
+    /// #547 : socket de codexd imposé par Reprise ; test seul, plus d'enregistrement de chemin.
+    func testConnection() {
         let path = socketPath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !path.isEmpty, !connectionBusy else { return }
         connectionBusy = true
-        connectionNote = save ? "Vérification et enregistrement…" : "Vérification du service…"
-        perform([save ? "connection-config" : "server-check", "--socket", path]) { result in
+        connectionNote = "Vérification du service…"
+        perform(["server-check", "--socket", path]) { result in
             self.connectionBusy = false
             self.testedSocket = path
             self.connectionVerified = result?["connected"] as? Bool == true
             self.connectionTestedAt = result?["connected"] is Bool ? Date() : nil
-            self.connectionNote = result?["reason"] as? String ?? "Vérification indisponible. Configuration conservée."
-            if save && result?["saved"] as? Bool == true { self.refresh() }
-        }
-    }
-    func restoreConnectionDetection() {
-        guard !connectionBusy else { return }
-        connectionBusy = true
-        perform(["connection-config", "--auto"]) { result in
-            self.connectionBusy = false
-            self.connectionVerified = false
-            self.testedSocket = ""
-            self.connectionNote = result?["reason"] as? String ?? "Configuration indisponible."
-            self.refresh()
+            self.connectionNote = result?["reason"] as? String ?? "Vérification indisponible."
         }
     }
     func testDesktopConnection(save: Bool = false) {
@@ -704,8 +763,31 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
         let command: String
         switch operation {
         case "launch", "launch-start": command = "desktop-launch"
-        case "start": command = "desktop-server-start"
-        case "stop": command = "desktop-server-stop"
+        case "start", "stop":
+            // #564 : claude-desktopd est un enfant de Reprise ; démarrage et arrêt de cet enfant seulement.
+            desktopBusy = true
+            desktopNote = operation == "start" ? "Démarrage du service claude-desktopd…" : "Arrêt du service…"
+            DispatchQueue.global(qos: .utility).async {
+                var detail = ""
+                if operation == "stop" {
+                    // Daemon d'avant #564 (détaché) : arrêt authentifié par son jeton, jamais de kill.
+                    let external = self.quickApplyService.externallyHeld
+                    self.quickApplyService.stop()
+                    if external {
+                        let result = self.execute(["quick-apply-daemon-stop"])
+                        detail = result?["reason"] as? String ?? "Arrêt du daemon extérieur non confirmé."
+                    }
+                } else {
+                    self.quickApplyService.start()
+                }
+                let status = self.quickApplyService.status
+                DispatchQueue.main.async {
+                    self.desktopBusy = false
+                    self.desktopNote = "claude-desktopd : " + App.childStatusLabel(status) + (detail.isEmpty ? "" : " — " + detail)
+                    self.refresh()
+                }
+            }
+            return
         default: command = "desktop-status"
         }
         desktopBusy = true
@@ -752,17 +834,73 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
         quickApplyStartupEnabled = enabled
         UserDefaults.standard.set(enabled, forKey: StartupPreferences.quickApplyStartupKey)
     }
+    func setCodexdStartup(_ enabled: Bool) {
+        codexdStartupEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: StartupPreferences.codexdStartupKey)
+    }
+    /// codexd (#545) : enfant de Reprise ; démarrage ou arrêt de cet enfant seulement.
+    func codexdAction(_ operation: String) {
+        DispatchQueue.global(qos: .utility).async {
+            if operation == "stop" { self.codexdService.stop() } else { self.codexdService.start() }
+            let status = self.codexdService.status
+            DispatchQueue.main.async { self.codexdStatus = status; self.refresh() }
+        }
+    }
+    /// Libellé d'un état de ChildService (#564), affiché dans les réglages.
+    static func childStatusLabel(_ status: String) -> String {
+        switch status {
+        case "running": return "actif, enfant de Reprise"
+        case "running_external": return "actif hors de Reprise ; reprise en main à son arrêt"
+        case "backoff": return "arrêté, relance programmée"
+        case "failed": return "en échec : trop d’arrêts rapprochés, relance manuelle requise"
+        case "launch_failed": return "lancement impossible"
+        case "cli_absent", "runtime_absent", "absent": return "programme absent"
+        case "stopped": return "arrêté"
+        default: return status
+        }
+    }
+    private func installChildObservers() {
+        guard !childObserversInstalled else { return }
+        childObserversInstalled = true
+        for service in childServices {
+            let name = service.spec.name
+            service.onChange = { [weak self] status in
+                self?.childStatuses[name] = status
+                if name == "codexd" { self?.codexdStatus = status }
+            }
+        }
+    }
+    func childServiceAction(_ name: String, _ operation: String) {
+        guard let service = childServices.first(where: { $0.spec.name == name }) else { return }
+        DispatchQueue.global(qos: .utility).async {
+            switch operation {
+            case "stop": service.stop()
+            case "restart": service.restart()
+            default: service.start()
+            }
+        }
+    }
     func startManagedServices() {
         let schedulerEnabled = schedulerServiceStartupEnabled
         let quickApplyEnabled = quickApplyStartupEnabled
         let appEnabled = desktopStartup
+        installChildObservers()
+        if codexdStartupEnabled { codexdAction("start") }
+        // #564 : checkpoint-completions (compaction DSH) est un enfant de Reprise, lancé à son ouverture.
+        if runtimeError == nil { childServiceAction("checkpoint-completions", "start") }
+        // #564 lot 2 : holder ChatGPT (et sa copie ReChatGPT) lancé par Reprise, plus jamais à la demande d'un client.
+        if runtimeError == nil { childServiceAction("chatgpt-holder", "start") }
         DispatchQueue.global(qos: .utility).async {
             let scheduler = schedulerEnabled
                 ? (self.execute(["scheduler-service-startup"]) ?? ["status": "unavailable", "message": "État du planificateur indisponible."])
                 : ["status": "disabled_by_user", "message": "Démarrage automatique désactivé dans les préférences."]
-            let quickApply = quickApplyEnabled
-                ? (self.execute(["quick-apply-daemon-startup"]) ?? ["status": "unavailable", "message": "État Quick Apply indisponible."])
-                : ["status": "disabled_by_user", "message": "Démarrage automatique désactivé dans les préférences."]
+            let quickApply: [String: Any]
+            if quickApplyEnabled {
+                let status = self.quickApplyService.start()   // #564 : enfant de Reprise
+                quickApply = ["status": status, "message": "claude-desktopd : " + App.childStatusLabel(status)]
+            } else {
+                quickApply = ["status": "disabled_by_user", "message": "Démarrage automatique désactivé dans les préférences."]
+            }
             let linkedApp = appEnabled
                 ? (self.execute(["desktop-launch"]) ?? ["ok": false, "reason": "État de l’application liée indisponible."])
                 : ["ok": false, "reason": "Lancement automatique de l’application désactivé dans les préférences."]
@@ -802,12 +940,16 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
             self.cloneResultAction = label
             self.cloneResultAt = Date()
             if action == "plan" { self.clonePlanShown = result }
+            if action == "inspect" { self.cloneInspection = result }
         }
     }
+    /// #543 : « Régénérer » = apply --force (copie refaite même conforme ; le holder
+    /// ChatGPT rend puis relance ReChatGPT). Le reçu est toujours affiché.
     func cloneApply(names: [String]) {
         guard cloneActionBusy.isEmpty, !names.isEmpty, clonePlanShown != nil else { return }
         cloneActionBusy = "apply"
-        var args = ["clone-apply"]
+        cloneApplyMessage = ""
+        var args = ["clone-apply", "--force"]
         args.append(contentsOf: names)
         perform(args) { result in
             self.cloneActionBusy = ""
@@ -815,12 +957,40 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
             if let result = result {
                 self.cloneResult = result
                 self.cloneMessage = ""
+                self.cloneApplyMessage = names.map { Self.cloneReceiptText($0, result[$0] as? [String: Any]) }.joined(separator: "\n")
             } else {
                 self.cloneResult = [:]
-                self.cloneMessage = "Application non confirmée. Aucun nouvel essai automatique."
+                self.cloneMessage = "Régénération non confirmée. Aucun nouvel essai automatique."
             }
             self.cloneResultAt = Date()
             self.loadAppClones()
+            self.cloneInspect()
+        }
+    }
+    static func cloneReceiptText(_ key: String, _ row: [String: Any]?) -> String {
+        let name = key == "rechatgpt" ? "ReChatGPT" : key == "reclaude" ? "ReClaude" : key
+        guard let row else { return name + " : aucun reçu." }
+        switch row["status"] as? String ?? "" {
+        case "applied":
+            var text = name + " régénérée"
+            if let version = row["target_version"] as? String { text += " · version gelée " + version }
+            if row["holder_relaunch"] as? String == "not_confirmed" { text += " · relance par le holder ChatGPT non confirmée" }
+            return text + "."
+        case "nothing_to_do":
+            return name + " est déjà conforme."
+        case "refused":
+            let reason = row["reason"] as? String ?? ""
+            if reason.hasPrefix("target_running") {
+                return name + " est encore lancée (fenêtre ou holder ChatGPT) : quittez-la, puis relancez Régénérer."
+            }
+            switch reason {
+            case "target_state_unknown": return "Impossible de savoir si " + name + " est lancée : quittez-la, puis relancez Régénérer."
+            case "source_missing": return name + " : l’application originale est absente de /Applications."
+            case "disk_low": return name + " : espace disque insuffisant (2 Go libres requis)."
+            default: return name + " : régénération refusée (" + reason + ")."
+            }
+        default:
+            return name + " : résultat inattendu."
         }
     }
     /// Chantier ② (issue #263) : « Vérifier tout » — relance réellement la
@@ -955,5 +1125,30 @@ struct RepriseMain {
         let delegate = App()
         application.delegate = delegate
         withExtendedLifetime(delegate) { application.run() }
+    }
+}
+
+/// Application unique de la demande d'activation de l'opérateur ; les changements suivants persistent.
+enum StartupPreferences {
+    static let versionKey = "StartupActivationVersion"
+    static let schedulerStartupKey = "SchedulerServiceStartup"
+    static let quickApplyStartupKey = "QuickApplyDaemonStartup"
+    static let codexdStartupKey = "CodexdStartup"   // #545 : codexd enfant de Reprise
+    static func migrate(_ defaults: UserDefaults) {
+        let version = defaults.integer(forKey: versionKey)
+        if version < 1 { defaults.set(true, forKey: "DesktopLinkedStartup") }
+        if version < 2 {
+            defaults.set(true, forKey: schedulerStartupKey)
+            defaults.set(true, forKey: quickApplyStartupKey)
+            defaults.set(2, forKey: versionKey)
+        }
+        if defaults.integer(forKey: versionKey) < 3 {
+            defaults.set(true, forKey: codexdStartupKey)
+            defaults.set(3, forKey: versionKey)
+        }
+    }
+    static func startupFlag(_ key: String, defaults: UserDefaults = .standard) -> Bool {
+        migrate(defaults)
+        return defaults.bool(forKey: key)
     }
 }

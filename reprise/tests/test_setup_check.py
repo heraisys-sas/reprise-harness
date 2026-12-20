@@ -228,7 +228,7 @@ class SetupCheckTests(unittest.TestCase):
         self.assertTrue(self.ctx['quick_socket'].exists())  # fichier orphelin conservé
         row = self.rows()[('claude-desktop', 'route')]
         self.assertEqual(row['state'], 'todo')
-        self.assertEqual(row['next_action'], 'reprise quick-apply-daemon-start')
+        self.assertIn('Ouvrir Reprise', row['next_action'])   # #564 : plus de lancement détaché
         self.assertEqual(self.rows()[('claude-desktop', 'client')]['state'], 'todo')
 
     @staticmethod
@@ -325,6 +325,17 @@ class SetupCheckTests(unittest.TestCase):
         row = self.rows()[('autoclaw', 'route')]
         self.assertEqual(row['state'], 'blocked')
         self.assertIn('non épinglée', row['reason'])
+
+    def test_542_legacy_antigravity_install_is_blocked_not_configured(self):
+        managed = self.home / 'Library/Application Support/Reprise/antigravity-integration'
+        managed.mkdir(parents=True)
+        manifest = {'format': 1, 'status': 'installed', 'scope': 'project'}
+        (managed / 'managed.json').write_text(json.dumps(manifest))
+        row = self.rows()[('antigravity', 'client')]
+        self.assertEqual(row['state'], 'blocked')
+        self.assertIn('#542', row['reason'])
+        (managed / 'managed.json').write_text(json.dumps(dict(manifest, format=2, scope='global')))
+        self.assertEqual(self.rows()[('antigravity', 'client')]['state'], 'ok')
 
     def test_failing_probe_becomes_blocked_row(self):
         with patch.object(setup_check.chatgpt_desktop_pipe, 'inspect', side_effect=ValueError('Profil symbolique')):

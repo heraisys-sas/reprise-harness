@@ -1,3 +1,77 @@
+## 0.2.2 — codexd re-père, intégration Antigravity (agy), accueil graphe des agents
+
+*11 PR fusionnées dans dev depuis la 0.2.1 (14-15/12) ; faits saillants :*
+
+### Architecture
+- codexd redevient un processus enfant de Reprise.app, lancé à son ouverture ; socket `codex-app-server.sock` déplacé dans `~/.reprise/run/` (#545, décision opérateur 15/12).
+- Nettoyage Codex obsolète (Codex.app, socket personnalisé) et CI : tests Linux en parallèle, macOS sur xcode-27, durées bornées (#547).
+
+### Antigravity (agy)
+- Plugin Reprise découvert nativement par agy, migration de l'ancienne installation (#542).
+- Clé Google AI Studio gérée par Reprise, réglages de session par projet sous `~/.reprise/settings/agy` (#552).
+- Jauges Antigravity : un quota par pool (Anthropic / Gemini), quota Gemini épuisé visible (#536).
+- antigravity-cli : route par défaut Gemini 4 Hydrogen (Medium) (#540).
+- Pont claude-code : `--antigravity-app` passé quand l'app est installée (#511).
+
+### Interface
+- Accueil : réseau des agents en graphe, « Vérifier tout » et quotas, liaisons complètes et cliquables (#538, #471).
+- Applications clonées : « Régénérer » régénère ReChatGPT et le holder ChatGPT (#543).
+
+### Corrections
+- Artificial Analysis : migration vers `/api/v2/language/models/free` (l'ancienne API renvoie 410) (#548).
+- delegation_store : migration idempotente sous concurrence (#525).
+- Caches natifs : restauration atomique — staging + vérification de manifeste avant bascule, rollback complet (#533).
+
+### Documentation et expérimentation
+- Interface Projets (#411) : récupération de la spec (décisions Q1–Q9), du plan de lots et de la maquette, avec bandeaux de statut.
+- Rapport neurosymbolique (#400) : résultats clés mis en valeur ; répétabilité 5×29/29 de la chaîne AFM+CoreML→Datalog et régression 187cf90 documentée (#395).
+
+## 0.2.1 — Compaction : activation du pré-filtre et du repli (décision opérateur 13/12, #335)
+
+### Compaction et délégation
+- Le serveur `checkpoint-completions` expose `--prefilter`, `--local-narrow`, `--fact-ranker`, `--instant-prefilter`, `--fallback-facts` et `--model-profile`. Le superviseur active `--prefilter hybrid --fact-ranker density_quartiles --instant-prefilter --fallback-facts --model-profile asi1` (#405–#407, #452) ; `--local-narrow` reste désactivé.
+- Profil DSH de référence : provider `reprise-checkpoint` et compaction d'asi1 et asi1-mini par ce pseudo-modèle (`maxTokens` 27000).
+- Sonde de départ paresseux du daemon Quick Apply (lot C #239) active par défaut : `connect()` seul, jamais de lancement ; clé `delegation_lazy_start=False` pour la couper.
+- Documentation : `experiments/README.md`, section « État du code » du contrat de checkpoint, états de compaction à jour.
+
+## 0.2.0 — Projets et Pilotage, délégation opérateur, compaction v2, Antigravity, bouton d'arrêt Reprise
+
+*87 PR fusionnées dans dev depuis la 0.1.30 (détails dans l'historique Git) ; faits saillants :*
+
+### Projets et Pilotage (#411)
+- Modèle déclaratif des projets : personas, gabarits, affectations, propositions sha256 (#425) ; caractéristiques des routes d'un persona et routage automatique (#437).
+- Kanban des issues : lecture seule (#426), labels `etape:`/`phase:` et déplacement audité (#439), application d'un déplacement avec Touch ID lié au sha256 (#445).
+- Interface SwiftUI Hypervision / Routage / Pilotage (#440) ; carte Pilotage L6 — règles, itinéraire, confirmation unique (#443) ; rubrique « Pilotage » en vrai chat (#490).
+- Retrait du « Pilote Apple (expérimental) » : « Préciser ma demande » et « Déjà traité ? » repris dans le chat Pilotage (#520).
+
+### Délégation — voie opérateur
+- `reprise delegate` avec identité operator/cli (#444), questions limitées à 24 000 caractères (#434) ; `reprise delegate-followup` poursuit un fil (#479) ; `reprise delegate-backends` liste routes et facturation (#484).
+
+### Compaction et checkpoint
+- Pré-filtre v2 densité/hybride, provenance stricte, BM25+MMR (#412) ; faits déterministes tool, repli anti-éviction, budget adaptatif (#413) ; `density_quartiles` opt-in et fallback instant (#453).
+- Faits d'assistant au checkpoint : AFM local par tour (#392), classement local des tours (#387). Supervision des services locaux : checkpoint-completions et relais PCC (#344).
+
+### Intégrations
+- **Antigravity** : intégration complète, lots 0 à 5 (#341) ; détection quota 429 individual et 5 h tierce avec échéance (#481).
+- **Codex** : purge du mode partagé, alerte Santé quand codexd ne répond pas (#398) ; catalogue de modèles explicite (#505).
+- **ChatGPT** : conversation neuve par défaut, continuation explicite (#492) ; attente d'un compositeur stable avant refus `selectors_stale` (#500).
+- **Claude** : pont MCP `--dsh-program`/`--autoclaw-program` (#377) ; profil reprise-dsh initialisé par Reprise (#383).
+- **DSH/Harness** : `managed_update` reconnaît l'entrée `reprise-harness` pointant vers `claude_mcp.py` (#513).
+
+### UI et supervision
+- Bouton « Arrêter Reprise et ses démons en arrière-plan » : arrêt authentifié Quick Apply + scheduler + app, codexd préservé, confirmation et gardes (#507).
+- Applications clonées regroupées, cartes inutiles retirées, jauges relues (#497).
+- Détection quota AutoClaw : scan des refus 402 crédit et 403 pay-view dans les journaux de session openclaw (#486).
+
+### Build, CI et déploiement
+- Cache runtime CoW, cache natif, 4 swiftc parallèles (#369) ; cache d'opération `managed_update`, CoW APFS, `verify --wait-tick` (#366).
+- CI : test-build sur image xcode-27 (SDK macOS 27) et tests hermétiques (#510) ; shards équilibrés par durée mesurée (#424, #488).
+
+### Limites connues à la sortie de cette release
+- Le job CI `test-build` exige l'image xcode-27 ; le chemin `/Applications/Xcode_27.2.app` est codé en dur dans le workflow (#509 point 3).
+- `managed_update --components codex` : l'entrée `reprise-harness` vers `claude_mcp.py` est reconnue depuis #513/#514 ; toute autre entrée hors liste blanche reste refusée (« Helper MCP étranger »).
+- Holder ChatGPT démarré hors bande : mise à jour du connecteur à faire via la GUI Intégrations (connector_update_required).
+
 # CHANGELOG — Reprise
 
 Historique des versions, consolidé depuis les notes de release et les notes produit datées (détails complets dans l'historique Git, commits et balises).

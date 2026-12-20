@@ -80,6 +80,7 @@ class ScriptedFactory:
 
     def __call__(self, *args, **kwargs):
         merged = dict(self.kwargs)
+        kwargs.pop('start_daemon', None)   # #545 : option du vrai Client, sans effet ici
         merged.update(kwargs)
         client = ScriptedClient(self.clock, **merged)
         self.instances.append(client)

@@ -179,7 +179,7 @@ class AntigravityHandoffTests(unittest.TestCase):
              patch.object(integration, 'probe_tools', return_value=list(integration.REQUIRED_TOOLS)):
             integration.apply(root, integration.plan(root, home, self.project))
 
-        plugin_dir = home / 'Library/Application Support/Reprise/antigravity-integration/plugins/reprise-harness'
+        plugin_dir = home / '.gemini/config/plugins/reprise-harness'  # #542 : découverte native par agy
         hooks = json.loads((plugin_dir / 'hooks.json').read_text())
         self.assertIn('reprise-handoff', hooks)
         self.assertIn('SessionStart', hooks['reprise-handoff'])

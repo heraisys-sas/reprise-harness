@@ -15,7 +15,7 @@
 | [reprise/handoff_tool_facts.py](../../reprise/handoff_tool_facts.py) | Extracteurs déterministes d'outils/verbatim, mode secours `#406`, repli anti-éviction et budget adaptatif `#407`/`#452` | `extract_tool_facts()`, `extract_fallback_facts()`, `extract_instant_prefilter_facts()`, `merge_with_non_eviction()`, `adaptive_budget()`, `MODEL_PROFILES` |
 | [reprise/handoff_assistant_facts.py](../../reprise/handoff_assistant_facts.py) | Extraction AFM local (`LOCAL_PARALLEL = 2`, schéma étroit `local_narrow`, intégrité des pertes) `#405` + opt-in `prefilter` et `ranker` `#452` | `extract(..., parallel=None, local_narrow=False, prefilter='none')`, `select(..., ranker='spread'\|'density_quartiles')`, `to_lines()` |
 | [reprise/assistant-facts-local-narrow.schema.json](../../reprise/assistant-facts-local-narrow.schema.json) | Schéma réduit AFM local à 2 classes (`fait \| incertain`, max 6 objets `{kind, statement, source}`) `#405` | `type: object`, `properties.facts` (`LOCAL_NARROW_SCHEMA` / `LOCAL_NARROW_INSTRUCTIONS` dans `handoff_assistant_facts.py`) |
-| [reprise/checkpoint_completions.py](../../reprise/checkpoint_completions.py) | Point d'intégration opt-in dans le serveur de checkpoint (`build_checkpoint`) `#407`/`#452` | `build_checkpoint(..., facts_mode='none', turn_rank='none', fallback_facts=False, model_profile=None, prefilter='none', local_narrow=False, fact_ranker='spread', instant_prefilter=False)` |
+| [reprise/checkpoint_completions.py](../../reprise/checkpoint_completions.py) | Point d'intégration dans le serveur de checkpoint (`build_checkpoint`, options de ligne de commande) `#407`/`#452` ; défauts neutres, activé par le superviseur depuis le 13/12 sauf `--local-narrow` (décision opérateur 13/12, #335) | `build_checkpoint(..., facts_mode='none', turn_rank='none', fallback_facts=False, model_profile=None, prefilter='none', local_narrow=False, fact_ranker='spread', instant_prefilter=False)` |
 | [reprise/secret_patterns.py](../../reprise/secret_patterns.py) | Masquage des secrets avant extraction, scoring ou transit IPC (décision opérateur 08/12, #335) | `redact()`, `is_masked()` |
 
 ### Bancs et prototypes 100 % synthétiques (`experiments/compaction-prefilter/`)
@@ -64,7 +64,7 @@
 
 - Concurrence locale bornée par `_LOCAL_SLOTS = BoundedSemaphore(LOCAL_PARALLEL)` avec `LOCAL_PARALLEL = 2`, `LOCAL_CALL_TIMEOUT_S = 30`, `MAX_FAILURES = 3`.
 - Option `local_narrow=True` : découpe courte `LOCAL_SHORT_MORCEAU_CHARS = 800`, schéma 2 classes (`fait | incertain`, `LOCAL_NARROW_SCHEMA`).
-- Option `prefilter` : `'none'` (défaut production actuel), `'hybrid'` (`handoff_prefilter`) ou `'bm25_mmr'`.
+- Option `prefilter` : `'none'` (défaut de la fonction), `'hybrid'` (`handoff_prefilter`, passé par le superviseur depuis le 13/12) ou `'bm25_mmr'` ; sans effet sur PCC.
 - Option `ranker` dans `select()` : `'spread'` (défaut conservé pour `model='pcc'`) (choix d'agent, à valider) ou `'density_quartiles'` (tri intra-tranche `#406` en opt-in local `#452`) ; `extract_instant_prefilter_facts()` / `build_checkpoint(..., instant_prefilter=True)` fournit le mode secours instantané sans appel LLM sous budget exact en caractères (`len(text) + 16`) (`#452`).
 - Comptabilité explicite des pertes : `total_chunks`, `processed_chunks`, `skipped_chunks`, `unread_chunks`, `prefiltered_chunks`, `uncovered_seqs`, `incomplete`, `skipped_details` (raisons normalisées et masquées).
 

@@ -176,13 +176,22 @@ def installed_route_programs():
     return dsh_program, harness_integration._installed_autoclaw()
 
 
-def desired_entry(release, home, project_root, dsh_program=None, autoclaw_program=None):
+# #511 : route gratuite et privée (OAuth Google) ; antigravity-cli (non privé) reste hors connecteur.
+ANTIGRAVITY_APP = Path('/Applications/Antigravity.app')
+
+
+def installed_antigravity_app():
+    """Chemin d'Antigravity.app s'il est installé, sinon None (#511)."""
+    return str(ANTIGRAVITY_APP) if ANTIGRAVITY_APP.is_dir() else None
+
+
+def desired_entry(release, home, project_root, dsh_program=None, autoclaw_program=None, antigravity_app=None):
     helpers = release / 'Contents/Resources/helpers'
     # No --state/--chatgpt-state: the release is a bundle, app_paths resolves
     # Application Support. No --chatgpt-dispatch (default since #282). No
     # --tools: every tool, wait_result included, stays exposed.
     args = ['-E', '-s', '-B', str(helpers / 'expert_mcp.py'), '--project-root', str(project_root),
-            '--socket', str(home / '.codex/app-server-control/app-server-control.sock'),
+            '--socket', str(home / runtime_paths.CODEX_APP_SERVER_SOCKET_REL),
             '--desktop-socket', str(home / runtime_paths.QUICK_APPLY_SOCKET_REL)]
     metaai = home / 'Library/Application Support/Reprise/connections/metaai.json'
     # An explicit but missing --metaai-config stops expert_mcp at startup.
@@ -194,6 +203,8 @@ def desired_entry(release, home, project_root, dsh_program=None, autoclaw_progra
         args.extend(['--dsh-program', str(dsh_program)])
     if autoclaw_program:
         args.extend(['--autoclaw-program', str(autoclaw_program)])
+    if antigravity_app:
+        args.extend(['--antigravity-app', str(antigravity_app)])
     return {'type': 'stdio', 'command': str(release / 'Contents/Resources/runtime/bin/python3'),
             'args': args, 'env': {}}
 
@@ -312,7 +323,8 @@ def desired(root, home, workspace, project_root=None, program=None, action='inst
                               (old or {}).get('project_root') if old and old.get('workspace') == str(workspace) else workspace)
     helpers, runtime, identity, release = _release(root, home)
     dsh_program, autoclaw_program = installed_route_programs()
-    entry = desired_entry(release, home, project_root, dsh_program=dsh_program, autoclaw_program=autoclaw_program)
+    entry = desired_entry(release, home, project_root, dsh_program=dsh_program, autoclaw_program=autoclaw_program,
+                          antigravity_app=installed_antigravity_app())
     observed = observe(program, home, workspace)
     operations = _decide(action, observed, old, entry, workspace, adopt_existing)
     manifest = {'format': 1, 'status': 'installed', 'origin': 'reprise-managed', 'connector_name': CONNECTOR_NAME,

@@ -185,7 +185,7 @@ def _base_run_sockets(ctx):
 
 def _route_codex(ctx, clients):
     rows = []
-    # Codex : codexd externe, jamais démarré par Reprise.
+    # Codex : codexd, enfant de Reprise.app (#545).
     if not ctx['codex_program']:
         rows.append(item('codex', 'route', 'absent', 'Aucun exécutable codex (PATH, ChatGPT.app, Codex.app).',
                          'Installer Codex CLI ou l’app ChatGPT/Codex.'))
@@ -196,8 +196,8 @@ def _route_codex(ctx, clients):
             ok = False
         rows.append(item('codex', 'route', 'ok' if ok else 'todo',
                          'codexd joignable (connect).' if ok else
-                         'codexd injoignable ou socket orphelin ; Reprise ne le démarre jamais.',
-                         None if ok else 'Ouvrir l’app Codex/ChatGPT, puis : reprise server-check'))
+                         'codexd injoignable ou socket orphelin ; Reprise le lance à son ouverture.',
+                         None if ok else 'Ouvrir Reprise (ou Intégrations › Codex › « Démarrer codexd »), puis : reprise server-check'))
     return rows
 
 
@@ -210,7 +210,7 @@ def _route_claude_desktop(ctx, clients):
         ok = alive(ctx['quick_socket'])
         rows.append(item('claude-desktop', 'route', 'ok' if ok else 'todo',
                          'Socket Quick Apply joignable.' if ok else 'claude-desktopd arrêté ou socket orphelin.',
-                         None if ok else 'reprise quick-apply-daemon-start'))
+                         None if ok else 'Ouvrir Reprise (ou Intégrations › Quick Apply › « Démarrer claude-desktopd ») (#564)'))
     return rows
 
 
@@ -252,7 +252,7 @@ def _route_chatgpt(ctx, clients):
     else:
         rows.append(item('chatgpt', 'route', 'ok' if observed['profile_present'] else 'todo',
                          'Profil CDP dédié présent ; transport non vérifié sans dispatch.' if observed['profile_present']
-                         else 'Profil CDP dédié absent (créé au premier lancement du holder).',
+                         else 'Profil CDP dédié absent (créé au premier lancement du holder, enfant de Reprise).',
                          None if observed['profile_present'] else 'reprise chatgpt-holder-start'))
     return rows
 
@@ -362,7 +362,7 @@ def _route_antigravity_cli(ctx, clients):
     if not surface['ai_studio_key_configured']:
         return [item('antigravity-cli', 'route', 'todo',
                      'CLI agy présent (Gratuit · Non privé) mais clé Google AI Studio GEMINI_API_KEY absente.',
-                     'Définir GEMINI_API_KEY ou passer --antigravity-ai-studio-key-file <fichier 0600>.')]
+                     'Enregistrer la clé dans Reprise (carte Antigravity ou reprise agy-key-save, #552).')]
     return [item('antigravity-cli', 'route', 'ok',
                  'CLI agy + GEMINI_API_KEY présents (Gratuit · Non privé, home isolé).', None)]
 
@@ -484,17 +484,24 @@ def _client_antigravity(ctx, clients):
     installed = managed.get('status') == 'installed'
     if not app_ok and not agy_ok and not installed:
         rows.append(item('antigravity', 'client', 'absent', 'Antigravity.app et CLI agy absents.', None))
+    elif installed and managed.get('format') == 1:
+        # #542 : l'ancienne installation (entrée plugins.json hors workspace) est ignorée par agy.
+        # 'blocked' : affiché comme problème (Réseau des agents), pas « Configuré ».
+        rows.append(item('antigravity', 'client', 'blocked',
+                         'Ancienne installation Antigravity ignorée par agy (#542) : replanifier pour migrer '
+                         'le plugin vers ~/.gemini/config/plugins.',
+                         'reprise antigravity-integration-plan > plan.json && '
+                         'reprise antigravity-integration-apply < plan.json'))
     elif installed:
-        scope = managed.get('scope', 'global')
         suffix = ' ; CLI agy présent (Gratuit · Non privé).' if agy_ok else '.'
         rows.append(item('antigravity', 'client', 'ok',
-                         'Plugin Antigravity géré (%s) installé' % scope + suffix,
-                         'reprise antigravity-integration-verify --scope ' + scope))
+                         'Plugin Antigravity géré installé dans ~/.gemini/config/plugins' + suffix,
+                         'reprise antigravity-integration-verify'))
     else:
         surface = 'Antigravity.app + CLI agy' if (app_ok and agy_ok) else ('Antigravity.app' if app_ok else 'CLI agy')
         rows.append(item('antigravity', 'client', 'todo',
                          '%s détecté sans plugin Reprise géré.' % surface,
-                         'reprise antigravity-integration-plan --scope global --project-root <workspace> > plan.json && '
+                         'reprise antigravity-integration-plan --project-root <workspace> > plan.json && '
                          'reprise antigravity-integration-apply < plan.json'))
     return rows
 

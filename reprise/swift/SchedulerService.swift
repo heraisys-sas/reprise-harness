@@ -33,6 +33,27 @@ extension App {
             if result["status"] as? String == "completed" { self.schedulerServicePlan = nil }
         }
     }
+    // Arrêt demandé depuis le menu Reprise : daemon Quick Apply + scheduler, puis l'app.
+    func shutdownStack() {
+        guard !setupBusy, !shutdownStackBusy else { return }
+        shutdownStackBusy = true
+        // #564 : arrêter d'abord l'enfant claude-desktopd, sinon son superviseur le relancerait
+        // pendant l'arrêt authentifié ; shutdown-stack ne fait plus qu'un daemon d'avant #564.
+        DispatchQueue.global(qos: .userInitiated).async {
+        self.quickApplyService.stop()   // jusqu'à ~3 s : hors de la file principale
+        DispatchQueue.main.async {
+        self.setupCommand(["shutdown-stack"]) { result in
+            self.shutdownStackBusy = false
+            self.shutdownStackMessage = result["message"] as? String ?? "Arrêt non confirmé."
+            if result["status"] as? String != "completed" {
+                if let diagnostic = result["diagnostic"] as? String { self.shutdownStackMessage += "\n" + diagnostic }
+            }
+            // L'app s'arrête après les composants ; sinon le message reste consultable au prochain lancement.
+            if result["status"] as? String == "completed" { NSApp.terminate(nil) }
+        }
+        }
+        }
+    }
 }
 struct SchedulerService: View {
     @ObservedObject var app: App

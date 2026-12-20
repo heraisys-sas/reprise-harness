@@ -1,7 +1,9 @@
 """Automatic retries of confirmed Codex quota interruptions, once per event."""
+import fcntl
 import json
 from collections import Counter
 import math
+import sqlite3
 from pathlib import Path
 import time
 import uuid
@@ -43,24 +45,35 @@ def enabled(db):
     return get(db, 'auto_enabled', True) is True
 
 
-def refresh_external(db, now=None):
-    """Point d'accroche du timer pour le cache externe (tolérance de panne).
+def refresh_external(db, now=None, rankings=None):
+    """Point d'accroche du tick pour le cache de classements externes.
+
+    rankings : chemin de la base où vit le cache, celle que lisent le routeur et
+    les personas (state/expert.sqlite). Sans lui, le cache est écrit dans db :
+    c'était le défaut du tick, qui remplissait tasks.sqlite pendant que les
+    lecteurs consultaient expert.sqlite, restée vide (#436).
 
     Ne lève jamais : refresh_due contient tout échec, garde le cache périmé
     servi et se contente de le tracer. Le TTL (86400 s/source) est la seule
     condition de déclenchement — aucun appel réseau si le cache est frais.
     Le compte-rendu est conservé sous scheduler_meta.external_rankings_last.
-
-    Branchement timer (2 lignes, à faire dans la branche `tick` de `resume`,
-    juste après run_due(db, executable)) : `scheduler.refresh_external(db)`.
-    Non câblé ici : ce fichier n'est pas dans le périmètre d'écriture du lot.
     """
     import external_rankings
+    target = None
     try:
-        external_rankings.setup(db)  # idempotent : la base du tick peut l'ignorer
-        report = external_rankings.refresh_due(db, now=now)
+        if rankings is not None:
+            import routing_events
+            target = sqlite3.connect(rankings, timeout=5)
+            routing_events.setup(target)  # même schéma que expert_mcp, idempotent
+        else:
+            target = db
+            external_rankings.setup(target)
+        report = external_rankings.refresh_due(target, now=now)
     except Exception as error:  # dernier filet : jamais bloquant pour le tick
         report = {'error': type(error).__name__}
+    finally:
+        if target is not None and target is not db:
+            target.close()
     try:
         with db:
             put(db, 'external_rankings_last', report)
@@ -287,3 +300,40 @@ def status(db, state_dir=None):
             'quota_checked_at': get(db, 'quota_checked_at'), 'quota_allowed': get(db, 'quota_allowed'), 'quota_retry_at': get(db, 'quota_retry_at'),
             'quota_degraded': degraded,
             'claude_quota_state': get(db, 'claude_quota_state')}
+
+
+# Verrou de cycle (#564 lot 4) : un seul tick complet à la fois, qu'il soit lancé par
+# launchd (local.agent-reprise) ou par Reprise.app. Ordre de verrouillage, identique
+# partout : tick.lock puis worker.lock (pris par run_due et les opérations de gestion).
+TICK_LOCK = 'tick.lock'
+
+
+def acquire_tick_lock(state):
+    """Fichier verrouillé (à garder ouvert jusqu'à la fin du tick), ou None si un tick tourne.
+
+    Un chemin symbolique est refusé (ValueError), comme worker.lock dans scheduler_service.
+    """
+    path = Path(state) / TICK_LOCK
+    if path.is_symlink():
+        raise ValueError('tick.lock symbolique refusé.')
+    handle = path.open('a')
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        handle.close()
+        return None
+    return handle
+
+
+def tick_active(state):
+    """Vrai si un tick tient tick.lock (lecture non bloquante, ne crée pas le fichier)."""
+    path = Path(state) / TICK_LOCK
+    try:
+        with path.open('rb') as handle:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+            return False
+    except OSError:
+        return False

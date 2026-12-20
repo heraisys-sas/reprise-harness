@@ -11,6 +11,14 @@ Les autorisations (programmes dsh/claude/autoclaw, socket Quick Apply, état Cha
 viennent uniquement du manifeste de l'intégration Harness choisie par `--profile` :
 rien n'est inventé, aucun profil n'est deviné, aucun repli de backend.
 L'écriture de projet (mode implementation, issue) n'est jamais accordée ici.
+
+#467 : `delegate-followup` poursuit un fil déjà ouvert par cette voie (reprise_followup,
+même pont, même identité, même audit) ; le mode d'exécution hérité du fil n'est jamais
+modifiable ici et aucun nouvel essai n'est fait.
+
+#468 : `delegate-backends` renvoie reprise_backends (lecture seule) annoté de la classe de
+facturation DÉCLARÉE du registre (free/included/paid/unknown) et de l'éligibilité au
+routage automatique, pour que l'app affiche Gratuit / Inclus / Payant sans rien deviner.
 """
 import argparse
 import hashlib
@@ -22,9 +30,14 @@ import time
 from pathlib import Path
 
 HARNESS, SOURCE = 'operator', 'cli'
-ALLOWED_TOOLS = ['reprise_backends', 'reprise_requests', 'reprise_delegate', 'wait_result']
+ALLOWED_TOOLS = ['reprise_backends', 'reprise_requests', 'reprise_delegate', 'reprise_followup', 'wait_result']
 REQUEST_KEYS = {'question', 'kind', 'request_key', 'backend', 'dsh_route', 'autoclaw_route', 'model',
                 'level', 'return_mode', 'paths', 'wait_seconds'}
+# #467, #485 : suite d'un fil ; ni `mode` (hérité du fil), ni `kind`/`level`
+# (non admis par reprise_followup sur le pont), ni chemins de fichiers.
+FOLLOWUP_KEYS = {'question', 'thread_id', 'backend', 'request_key', 'model',
+                 'dsh_route', 'autoclaw_route', 'return_mode', 'wait_seconds'}
+FOLLOWUP_REQUIRED = ('question', 'thread_id', 'backend', 'request_key')
 ROUTE_FIELDS = {'dsh': 'dsh_route', 'autoclaw': 'autoclaw_route'}
 AUDIT_NAME = 'operator-delegations.jsonl'
 
@@ -114,13 +127,13 @@ def request_key_for(sha256):
     return 'pilotage-' + sha256[:16]
 
 
-def _validate(request):
+def _validate(request, allowed=REQUEST_KEYS, required=('question', 'kind', 'request_key')):
     if not isinstance(request, dict):
         raise Refused('requete_invalide', 'Objet JSON attendu.')
-    extra = set(request) - REQUEST_KEYS
+    extra = set(request) - allowed
     if extra:
         raise Refused('requete_invalide', 'Champs non admis sur la voie opérateur : ' + ', '.join(sorted(extra)))
-    for key in ('question', 'kind', 'request_key'):
+    for key in required:
         if not isinstance(request.get(key), str) or not request[key].strip():
             raise Refused('requete_invalide', f'Champ {key} requis.')
     return dict({'return_mode': 'receipt'} | request)
@@ -169,6 +182,53 @@ def delegate(project_root, grant, request, factory=None, now=time.time):
     return result
 
 
+def followup(project_root, grant, request, factory=None, now=time.time):
+    """#467 : un appel Bridge.call('reprise_followup') sur un fil existant, sans nouvel essai ;
+    même identité opérateur et même journal d'audit que delegate()."""
+    request = _validate(request, FOLLOWUP_KEYS, FOLLOWUP_REQUIRED)
+    bridge, state = _bridge(project_root, grant, factory)
+    try:
+        result = bridge.call('reprise_followup', request)
+    finally:
+        _close(bridge, factory)
+    result = dict(result) if isinstance(result, dict) else {'status': 'error', 'result': result}
+    result['requested_by'] = {'harness': HARNESS, 'harness_source': SOURCE}
+    _audit(state, {'ts': now(), 'tool': 'reprise_followup', 'request_key': request['request_key'],
+                   'thread_id': request['thread_id'], 'backend': request.get('backend'),
+                   'harness': HARNESS, 'harness_source': SOURCE, 'status': result.get('status'),
+                   'question_sha256': hashlib.sha256(request['question'].encode()).hexdigest()})
+    return result
+
+
+def annotate_backends(result):
+    """Ajoute à chaque backend sa facturation déclarée et son éligibilité automatique (#468, #310)."""
+    import backend_registry
+    if not isinstance(result, dict) or not isinstance(result.get('backends'), list):
+        return result
+    annotated = []
+    for item in result['backends']:
+        if not isinstance(item, dict) or not isinstance(item.get('id'), str):
+            annotated.append(item)
+            continue
+        name = item['id']
+        extra = {'billing_class': backend_registry.billing(name),
+                 'auto_eligible': backend_registry.auto_declared(name)}
+        if backend_registry.routed(name):
+            extra['route_billing'] = backend_registry.route_billing_table(name)
+            extra['auto_route'] = backend_registry.auto_route(name)
+        annotated.append(item | extra)
+    return result | {'backends': annotated, 'billing_classes': list(backend_registry.BILLING_CLASSES)}
+
+
+def backends(project_root, grant, factory=None):
+    """#468 : reprise_backends par le pont opérateur, annoté ; lecture seule, aucune inférence."""
+    bridge, _ = _bridge(project_root, grant, factory)
+    try:
+        return annotate_backends(bridge.call('reprise_backends', {}))
+    finally:
+        _close(bridge, factory)
+
+
 def receipt(project_root, grant, request_key, factory=None, view='receipt', offset=0):
     """Lecture non bloquante (reprise_requests) : vue receipt, ou page de la réponse (6000 caractères) ; aucune inférence."""
     if view not in ('receipt', 'page'):
@@ -186,7 +246,7 @@ def receipt(project_root, grant, request_key, factory=None, view='receipt', offs
 def main(argv):
     parser = argparse.ArgumentParser(prog='reprise', description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest='command', required=True)
-    for name in ('delegate', 'delegate-receipt', 'delegate-profiles'):
+    for name in ('delegate', 'delegate-followup', 'delegate-backends', 'delegate-receipt', 'delegate-profiles'):
         command = sub.add_parser(name)
         command.add_argument('--home', default=os.environ.get('DSH_HOME') or str(Path.home() / '.dsh'))
         if name != 'delegate-profiles':
@@ -211,12 +271,15 @@ def main(argv):
             root = Path(args.project_root).expanduser()
             if not root.is_dir():
                 raise Refused('projet_absent', f'Dossier projet introuvable : {root}')
-            if args.command == 'delegate':
+            if args.command in ('delegate', 'delegate-followup'):
                 try:
                     request = json.load(sys.stdin)
                 except ValueError:
                     raise Refused('requete_invalide', 'JSON illisible sur stdin.')
-                result = delegate(str(root), grant, request)
+                call = delegate if args.command == 'delegate' else followup
+                result = call(str(root), grant, request)
+            elif args.command == 'delegate-backends':
+                result = backends(str(root), grant)
             else:
                 result = receipt(str(root), grant, args.request_key, view=args.view, offset=args.offset)
     except Refused as refused:

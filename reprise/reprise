@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import plistlib
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -23,6 +24,11 @@ def parse_instant(value):
     return dt.datetime.fromisoformat(text)
 
 
+if len(sys.argv) > 1 and sys.argv[1] == 'service-run':
+    # #564 : service enfant de Reprise.app, servi au premier plan (garde-fou d'orphelin).
+    import managed_services
+    sys.exit(managed_services.main(sys.argv[2:]))
+
 if len(sys.argv) > 1 and sys.argv[1] == 'checkpoint-completions-serve':
     # Issue #335 lot 3 : pseudo-modèle OpenAI local pour la compaction DSH (zéro inférence).
     import checkpoint_completions
@@ -32,10 +38,10 @@ if len(sys.argv) > 1 and sys.argv[1] in ('memory-inspect', 'memory-migration-pla
     import memory_admin
     sys.exit(memory_admin.main(Path(__file__).resolve().parent, sys.argv[1:]))
 
-if len(sys.argv) > 1 and sys.argv[1] == 'terminal-relay':
-    # #334 : relais Terminal (PCC, actions déclarées) ; status | call | start, sans base d'état.
-    import terminal_relay
-    sys.exit(terminal_relay.main(sys.argv[2:]))
+if len(sys.argv) > 1 and sys.argv[1] == 'fm-serve':
+    # #600 : fm serve tenu par Terminal.app (PCC) ; status | start | respond, sans base d'état.
+    import fm_serve
+    sys.exit(fm_serve.main(sys.argv[2:]))
 
 if len(sys.argv) > 1 and sys.argv[1] == 'chatgpt-holder-start':
     # Issue #305: managed holder relaunch from the installed helpers (never
@@ -87,7 +93,7 @@ if len(sys.argv) > 1 and sys.argv[1] in ('doc-provenance', 'doc-provenance-decid
         provenance_state = None
     sys.exit(doc_provenance.main(Path(__file__).resolve().parent, provenance_state, sys.argv[1:]))
 
-if len(sys.argv) > 1 and sys.argv[1] in ('delegate', 'delegate-receipt', 'delegate-profiles'):
+if len(sys.argv) > 1 and sys.argv[1] in ('delegate', 'delegate-followup', 'delegate-backends', 'delegate-receipt', 'delegate-profiles'):
     # #441 : voie opérateur de reprise_delegate (même Bridge, identité operator/cli).
     import operator_delegate
     sys.exit(operator_delegate.main(sys.argv[1:]))
@@ -97,10 +103,22 @@ if len(sys.argv) > 1 and sys.argv[1] == 'verify':
     sys.exit(reprise_verify.main(['check'] + sys.argv[2:]))
 if len(sys.argv) > 1 and sys.argv[1] in ('project-list', 'project-create', 'project-rename', 'project-associate', 'project-verify-set',
                                           'project-workflow-show', 'project-workflow-propose', 'project-workflow-apply',
-                                          'catalog-list', 'catalog-propose', 'catalog-apply', 'project-kanban', 'project-kanban-move', 'persona-routes',
+                                          'catalog-list', 'catalog-propose', 'catalog-apply', 'catalog-reset-propose', 'catalog-reset-apply', 'catalog-schema', 'project-kanban', 'project-kanban-move', 'persona-routes',
                                           'pilotage-propose', 'pilotage-send'):
     import project_commands
     sys.exit(project_commands.main(Path(__file__).resolve().parent, sys.argv[1:]))
+
+if len(sys.argv) > 1 and sys.argv[1] == 'memory-recall':
+    import project_recall  # #520 : « Déjà traité ? » du chat Pilotage, lecture seule
+    sys.exit(project_recall.main(Path(__file__).resolve().parent, sys.argv[1:]))
+
+if len(sys.argv) > 1 and sys.argv[1].startswith('rankings-'):
+    import rankings_commands  # #436 : classements externes, sur state/expert.sqlite
+    sys.exit(rankings_commands.main(Path(__file__).resolve().parent, sys.argv[1:]))
+
+if len(sys.argv) > 1 and sys.argv[1] in ('agy', 'agy-key-save', 'agy-key-status', 'agy-launcher', 'agy-settings'):
+    import agy_session  # #552 : agy sur clé Google AI Studio, réglages de session par projet
+    sys.exit(agy_session.main(Path(__file__).resolve().parent, sys.argv[1:]))
 
 if len(sys.argv) > 1 and sys.argv[1] == 'aa-key-save':
     if len(sys.argv) != 2:
@@ -166,6 +184,10 @@ if len(sys.argv) > 1 and sys.argv[1] in ('claude-inbox-list', 'claude-inbox-read
                                [operation, *sys.argv[2:]]))
 
 if len(sys.argv) > 1 and sys.argv[1].startswith('scheduler-service-'):
+    import scheduler_service
+    sys.exit(scheduler_service.main(Path(__file__).resolve().parent, sys.argv[1:]))
+
+if len(sys.argv) > 1 and sys.argv[1] == 'shutdown-stack':
     import scheduler_service
     sys.exit(scheduler_service.main(Path(__file__).resolve().parent, sys.argv[1:]))
 
@@ -240,7 +262,7 @@ def share_files():
              'Presence.swift', 'native-install', 'restart-chain')
     build = ('package_helpers.py', 'native_contract.py', 'package_runtime.py', 'StateSetup.swift',
              'Integrations.swift', 'SchedulerService.swift', 'IronClawConnection.swift',
-             'ApplePilotUI.swift', 'ApplePilotView.swift', 'EcosystemStatus.swift', 'Intents.swift', 'ProjectsUI.swift', 'BrandMark.swift', 'app_intents_build.py', 'native_build_cache.py',
+             'EcosystemStatus.swift', 'AgentMap.swift', 'CodexDaemon.swift', 'ChildService.swift', 'Intents.swift', 'ProjectsUI.swift', 'ProjectsEditors.swift', 'PilotageChat.swift', 'ClonedApps.swift', 'ServicesPage.swift', 'ConnectorCard.swift', 'BrandMark.swift', 'app_intents_build.py', 'native_build_cache.py',
              'Composer/ComposerCore.swift', 'Composer/ComposerModel.swift', 'Composer/ComposerPanel.swift',
              'Composer/ComposerView.swift', 'Composer/DictationEngine.swift', 'Composer/RequestStructurer.swift',
              'release_build.py', 'relaunch',
@@ -348,6 +370,26 @@ def run_due(db, executable):
                 else:
                     db.execute('UPDATE tasks SET status=? WHERE id=?', (status, task['id']))
 
+def install_tick_stop(install_guard=None):
+    """Arrêt propre du tick (#564 lot 4).
+
+    SIGTERM (Reprise qui s'arrête, launchd) lève SystemExit : les blocs finally tuent les
+    groupes de processus lancés (run_status.execute → runtime.terminate), aucun codex exec
+    orphelin. Lancé par Reprise.app (REPRISE_PARENT_PID), le tick surveille aussi son père :
+    s'il meurt, le garde-fou s'envoie SIGTERM au lieu de sortir sans nettoyage.
+    """
+    def stop(signum, frame):
+        # Une seule fois : un second SIGTERM (garde-fou après l'arrêt demandé par Reprise)
+        # ne doit pas interrompre les finally qui tuent les groupes lancés.
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        raise SystemExit(128 + signum)
+    signal.signal(signal.SIGTERM, stop)
+    if install_guard is None:
+        import parent_guard
+        install_guard = parent_guard.install
+    install_guard(on_exit=lambda: os.kill(os.getpid(), signal.SIGTERM))
+
+
 def subject_limit(value):
     n = int(value)
     if not 0 <= n <= 100:
@@ -381,10 +423,6 @@ def main():
     check = sub.add_parser('server-check')
     check.add_argument('--socket')
     check.add_argument('--session')
-    connection_config = sub.add_parser('connection-config')
-    transport = connection_config.add_mutually_exclusive_group(required=True)
-    transport.add_argument('--socket')
-    transport.add_argument('--auto', action='store_true')
     desktop_check = sub.add_parser('desktop-server-check')
     desktop_check.add_argument('--socket')
     desktop_check.add_argument('--session')
@@ -399,6 +437,7 @@ def main():
     claude_auto = sub.add_parser('claude-quota-config')
     claude_auto.add_argument('--transport', choices=('quick-apply', 'cdp'))
     claude_auto.add_argument('--enabled', choices=('true', 'false'), required=True)
+    sub.add_parser('links-status', help='Liaisons entre applications : graphe de dépendances, lecture seule (#538)')
     ag_quota = sub.add_parser('antigravity-quota-status')
     ag_quota.add_argument('--refresh', action='store_true',
                           help='Read local Antigravity.app GetUserStatus and agy/AI Studio surface; no inference')
@@ -426,6 +465,7 @@ def main():
     sub.add_parser('quick-apply-daemon-stop')
     sub.add_parser('quick-apply-daemon-status')
     sub.add_parser('service-supervisor-status')
+    sub.add_parser('agy-continuation-status')
     sub.add_parser('service-supervisor-run')
     sub.add_parser('local-synthesis')
     sub.add_parser('health-watch')
@@ -452,7 +492,10 @@ def main():
     args = parser.parse_args()
     db = database()
     executable = codex_executable()
-    if args.action == 'antigravity-quota-status':
+    if args.action == 'links-status':
+        import links_status
+        print(json.dumps(links_status.status(ROOT, STATE), ensure_ascii=False))
+    elif args.action == 'antigravity-quota-status':
         import quota_knowledge
         print(json.dumps(quota_knowledge.antigravity_overview(db, refresh=args.refresh), ensure_ascii=False))
     elif args.action == 'quota-status':
@@ -518,9 +561,6 @@ def main():
     elif args.action == 'connection-status':
         from connection import status
         print(json.dumps(status(db, STATE), ensure_ascii=False))
-    elif args.action == 'connection-config':
-        from connection import configure
-        print(json.dumps(configure(db, executable, args.socket), ensure_ascii=False))
     elif args.action == 'desktop-server-check':
         from claude_desktop import probe
         from runtime_paths import QUICK_APPLY_SOCKET
@@ -543,6 +583,10 @@ def main():
     elif args.action == 'health-watch':
         import reprise_health
         print(json.dumps(reprise_health.watch(db, '.'), ensure_ascii=False))
+    elif args.action == 'agy-continuation-status':
+        import agy_continuation
+        print(json.dumps({'enabled': agy_continuation.enabled(db), 'last': scheduler.get(db, 'agy_continuation'),
+                          'events': agy_continuation.status(db)}, ensure_ascii=False))
     elif args.action == 'service-supervisor-status':
         import service_supervisor
         print(json.dumps(service_supervisor.supervise(db, start=False), ensure_ascii=False))
@@ -573,7 +617,7 @@ def main():
         # --no-build, --server, --development) et refuse sans argument (exit 2),
         # ce qui rendait l'action et le bouton GUI « Redémarrage groupé » inertes.
         # En checkout non bundled, le mode correspondant à l'action est la chaîne
-        # de développement : rebuild + daemon Quick Entry + GUI, jamais codexd.
+        # de développement : rebuild + daemon Quick Apply + GUI (codexd suit la GUI, #545).
         try:
             result = subprocess.run(['/bin/sh', str(script), '--development'], capture_output=True, text=True, timeout=120)
         except subprocess.TimeoutExpired:
@@ -709,6 +753,12 @@ def main():
         print(json.dumps(result, ensure_ascii=False))
     elif args.action == 'tick':
         from private_search import cleanup
+        # #564 lot 4 : un seul tick complet à la fois (launchd ou Reprise.app).
+        tick_lock = scheduler.acquire_tick_lock(STATE)
+        if tick_lock is None:
+            print(json.dumps({'status': 'busy', 'reason': 'Un tick est déjà en cours (tick.lock).'}, ensure_ascii=False))
+            return
+        install_tick_stop()
         with db:
             scheduler.put(db, 'last_tick', dt.datetime.now().timestamp())
             scheduler.put(db, 'last_error', None)
@@ -724,7 +774,7 @@ def main():
         # si le cache est frais) ; l'échec est tracé sous scheduler_meta sans
         # bloquer le tick.
         try:
-            scheduler.refresh_external(db)
+            scheduler.refresh_external(db, rankings=STATE / 'expert.sqlite')
         except Exception as error:
             with db:
                 scheduler.put(db, 'last_error', "Rafraîchissement des classements indisponible : " + type(error).__name__)
@@ -776,6 +826,16 @@ def main():
             with db:
                 scheduler.put(db, 'claude_queue_last', {'status': 'unavailable', 'checked_at': dt.datetime.now().timestamp(), 'error': type(error).__name__})
         run_due(db, executable)
+        # Relance agy -r des conversations agy CLI interrompues par le fournisseur (#598 lot 2) :
+        # table propre, au plus une relance par tick, jamais de repli ; trace 'agy_continuation'.
+        try:
+            import agy_continuation
+            summary = agy_continuation.tick(db, ROOT, STATE)
+            with db:
+                scheduler.put(db, 'agy_continuation', dict(summary, checked_at=dt.datetime.now().timestamp()))
+        except Exception as error:
+            with db:
+                scheduler.put(db, 'agy_continuation', {'status': 'error', 'checked_at': dt.datetime.now().timestamp(), 'error': type(error).__name__ + ': ' + str(error)[:200]})
         # Reprise automatique des délégations (lot C #239) : observe-only, jamais
         # de re-dispatch ; kill-switch delegation_resume_enabled, trace sur la
         # clé scheduler 'delegation_resume', ne lève jamais.

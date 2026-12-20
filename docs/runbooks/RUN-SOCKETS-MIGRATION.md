@@ -7,10 +7,10 @@ Procédure ordonnée de l'opérateur pour passer à une release qui contient #32
 | Quick Apply (`claude-desktopd`) | `~/.claude-desktop/quick-entry.sock` (+ `.lock`) | `~/.reprise/run/quick-entry.sock` (+ `.lock`) |
 | Meta AI (dylib ReMetaAI, client `metaaid`) | `~/.reprise/metaai-reprise-trigger.sock` | `~/.reprise/run/metaai-reprise-trigger.sock` |
 | ChatGPT (holder CDP pipe) | `~/Library/Application Support/Reprise/chatgpt-cdp-profiles/dedicated.pipe.sock` | `~/.reprise/run/chatgpt-cdp.sock` |
-| Relais Terminal (#334, nouveau) | — | `~/.reprise/run/terminal-relay.sock` (+ `.lock`) |
+| fm serve (#600, remplace le relais Terminal #334, archivé) | `~/.reprise/run/terminal-relay.sock` (+ `.lock`) | `~/.reprise/run/fm.sock` |
 | Journal du relais ReClaude | `~/.claude-desktop/relay-diag.log` | `~/Library/Logs/reprise/claude-relay-diag.log` |
 
-Restent en place : le socket de `codexd` (`~/.codex/app-server-control/…`, il appartient à Codex) et celui de `fm` (dossier privé éphémère). Le profil ChatGPT dédié, son verrou et `dedicated.holder.json` restent dans `chatgpt-cdp-profiles` : seul le socket du holder se déplace.
+Reste en place : le socket de `fm`. Celui de `codexd` est passé de `~/.codex/app-server-control/app-server-control.sock` (démon officiel) à `~/.reprise/run/codex-app-server.sock` quand Reprise est devenue son père (décision opérateur 15/12, #545) : réappliquer les intégrations Claude Desktop, Claude Code et DSH pour que leurs connecteurs pointent vers le nouveau socket. Le socket `fm` reste (dossier privé éphémère). Le profil ChatGPT dédié, son verrou et `dedicated.holder.json` restent dans `chatgpt-cdp-profiles` : seul le socket du holder se déplace.
 
 **Règles du dossier.** Source unique : [`reprise/runtime_paths.py`](../../reprise/runtime_paths.py) (Swift : `RuntimePaths` dans `Dashboard.swift` ; dylib : macro passée à la compilation par `metaai_reprise_build.py`). Le démon qui `bind()` crée `~/.reprise/run` en 0700 s'il manque, puis le contrôle par `lstat` : il refuse un lien symbolique, un propriétaire autre que l'utilisateur ou des permissions ouvertes, et ne corrige jamais ces permissions en silence. Les sockets sont créés sous umask 0o077 puis passés en 0600. Un chemin trop long pour `sun_path` (104 octets) est refusé avec un message explicite.
 
@@ -55,7 +55,7 @@ Attendu : `restored`, puis `patched`, puis `status` avec `patched: true` et `sta
 ## 4. Démarrer `claude-desktopd`, puis ReClaude
 
 ```sh
-reprise quick-apply-daemon-start      # crée ~/.reprise/run en 0700 s'il manque
+open -a Reprise                       # lance claude-desktopd, son enfant (#564) ; crée ~/.reprise/run en 0700
 reprise quick-apply-daemon-status
 ls -ld ~/.reprise/run                 # drwx------, propriétaire = vous
 ```
@@ -89,7 +89,7 @@ Les manifestes existants contiennent l'ancien chemin. `setup check` les signale 
 - **Claude Code** : `reprise claude-code-integration-plan --workspace <workspace> > plan.json`, puis `reprise claude-code-integration-apply < plan.json` et `reprise claude-code-integration-verify --workspace <workspace>`.
 - **Claude Desktop** : l'entrée MCP ne contient pas le socket Quick Apply. `reprise claude-integration-verify` contrôle la liaison du démon sur le nouveau chemin.
 - **Codex** : non concerné.
-- **Holder ChatGPT** : `reprise chatgpt-holder-start` (crée `~/.reprise/run/chatgpt-cdp.sock`).
+- **Holder ChatGPT** : enfant de Reprise.app depuis #564 ; relancer Reprise (crée `~/.reprise/run/chatgpt-cdp.sock`).
 
 Recharger ensuite DeepSeek Harness, Claude Code et Claude Desktop.
 

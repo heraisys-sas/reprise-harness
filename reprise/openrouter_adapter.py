@@ -3,7 +3,7 @@
 Correspondance déclarative uniquement : unwrap de l'enveloppe {"data":[...]},
 normalisation des IDs « vendor/model » → « vendor_model » (le fetcher refuse
 les slashs par conception), conversion prix USD/token → USD/Mtokens (×1e6),
-mapping intelligence_index → quality_index. Aucune règle anti-injection ici :
+mapping intelligence_index → quality_index, prix blended 3:1 comme AA (#436). Aucune règle anti-injection ici :
 le fetcher/ingest reste la seule porte — l'adaptateur ne fait que transformer,
 et ingest revalide tout.
 
@@ -37,8 +37,18 @@ def normalize_model(model):
 
 
 def _price_per_mtok(pricing):
-    value = float(pricing['prompt']) * 1e6
-    return value
+    """Prix « blended 3:1 » (3 jetons d'entrée pour 1 de sortie), USD/Mtokens.
+
+    Même définition que price_1m_blended_3_to_1 d'Artificial Analysis (#436) :
+    sans elle, les deux sources ne se corroborent jamais sur un même modèle
+    (un prix d'entrée seul vaut environ la moitié du blended). Sans prix de
+    sortie publié, le prix d'entrée seul est retenu.
+    """
+    prompt = float(pricing['prompt'])
+    completion = pricing.get('completion')
+    if completion in (None, ''):
+        return prompt * 1e6
+    return (3 * prompt + float(completion)) / 4 * 1e6
 
 
 def fetch(timeout=20):

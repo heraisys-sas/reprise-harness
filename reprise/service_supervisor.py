@@ -1,25 +1,34 @@
-"""Supervision des services locaux Reprise (#338) : démarrage, santé par connect(), relance au tick.
+"""Supervision des services locaux Reprise (#338) : santé par connect(), relance au tick.
 
-Deux services gérés : checkpoint-completions (TCP loopback 8778, pseudo-modèle #335) et
-terminal-relay (socket Unix #334). Le module démarre seulement, il ne tue jamais rien :
-un service qui répond reste ; un socket orphelin est signalé, pas remplacé.
+Deux services suivis : checkpoint-completions (TCP loopback 8778, pseudo-modèle #335) et
+fm-serve (socket Unix, PCC servi par une fenêtre Terminal.app, #600, ex-relais #334). Depuis #564, checkpoint-completions est un processus
+enfant de Reprise.app (décision opérateur 16/12) : ce module n'en donne que la santé, ses
+arguments et son jeton ; le tick ne le démarre plus. fm-serve, hébergé par
+Terminal.app (fm n'accepte PCC que là), garde son démarrage au tick. Le module ne tue jamais rien.
 """
 import json
 import os
 import secrets
 import socket
-import subprocess
 import sys
 import time
 from pathlib import Path
 
 import desktop_mode
 import runtime_paths
-import terminal_relay
+import fm_serve
 
 PORT_CHECKPOINT = 8778
 HOST_CHECKPOINT = '127.0.0.1'
 TOKEN = Path.home() / '.reprise' / 'run' / 'checkpoint-completions.token'
+# Pré-filtre et repli de compaction (#405–#407, #452), activés par décision opérateur 13/12 (#335).
+# --local-narrow reste hors de la liste : son schéma ne garde que fait|incertain et n'a pas été
+# mesuré sur corpus réel (choix d'agent, à valider).
+CHECKPOINT_PREFILTER_ARGS = ('--prefilter', 'hybrid',            # #406 : ordre des morceaux AFM local
+                             '--fact-ranker', 'density_quartiles',  # #452 : tri local (PCC garde spread)
+                             '--instant-prefilter',              # #452 : faits sans LLM si aucun fait LLM
+                             '--fallback-facts',                 # #407 : repli déterministe sans éviction
+                             '--model-profile', 'asi1')          # #407 : budget adaptatif (81 000 car.)
 BACKOFF = 300.0  # secondes sans nouvel essai après un échec de démarrage
 
 
@@ -51,53 +60,53 @@ def _ensure_token(path=TOKEN):
     return token
 
 
-def checkpoint_start(port=PORT_CHECKPOINT, token_path=TOKEN, state=None, runner=None):
-    """Lance checkpoint_completions.py détaché, avec jeton ; ok seulement si connect() réussit."""
-    server = Path(__file__).resolve().parent / 'checkpoint_completions.py'
-    if not server.is_file():
-        return {'ok': False, 'reason': f'script serveur absent : {server}'}
-    state = Path(state or desktop_mode.DEFAULT_STATE).expanduser()
-    state.mkdir(parents=True, exist_ok=True, mode=0o700)
+def checkpoint_args(port=PORT_CHECKPOINT, token_path=TOKEN):
+    """Arguments de checkpoint_completions servi au premier plan sous Reprise.app (#564)."""
+    return ['--host', HOST_CHECKPOINT, '--port', str(port),
+            '--token-file', str(token_path),
+            '--assistant-facts', 'auto',   # lot 4 : PCC si le relais répond, sinon AFM local
+            '--turn-rank', 'system',       # #385 : AFM local classe les tours opérateur
+            *CHECKPOINT_PREFILTER_ARGS]
+
+
+def checkpoint_prepare(token_path=TOKEN):
+    """Jeton local du serveur (0600) avant de servir ; retourne son chemin."""
     _ensure_token(token_path)
-    log_path = state / 'checkpoint-completions.log'
-    popen = runner or subprocess.Popen
-    try:
-        with open(log_path, 'ab') as log:
-            popen([sys.executable, '-E', '-s', '-B', str(server),
-                   '--host', HOST_CHECKPOINT, '--port', str(port),
-                   '--token-file', str(token_path),
-                   '--assistant-facts', 'auto',   # lot 4 : PCC si le relais répond, sinon AFM local
-                   '--turn-rank', 'system'],      # #385 : AFM local classe les tours opérateur
-                  stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True)
-    except OSError as error:
-        return {'ok': False, 'reason': f'démarrage impossible : {error}'}
-    time.sleep(0.5)
-    state_health = _tcp_health(port)
-    return {'ok': state_health == 'running', 'state': state_health,
-            'log': str(log_path), 'pid_file': None}
+    return Path(token_path)
 
 
-def relay_health():
-    """Santé du relais Terminal : délègue au client terminal_relay (#334)."""
-    return terminal_relay.health()
+def checkpoint_start():
+    """Plus de lancement détaché (#564) : Reprise.app lance checkpoint-completions."""
+    return {'ok': False, 'status': 'managed_by_reprise',
+            'reason': 'checkpoint-completions est un processus enfant de Reprise.app (#564) ; ouvrez Reprise.'}
 
 
-def relay_start():
-    """Démarre le relais par le client terminal_relay (fichier .command, Terminal.app)."""
-    result = terminal_relay.start()
-    return {'ok': bool(result.get('started')) or bool(result.get('state') == 'running'),
+def fm_serve_health():
+    """Santé de fm serve : connect() puis /health (#600)."""
+    return fm_serve.health()
+
+
+def fm_serve_start():
+    """Ouvre fm serve dans Terminal.app (fichier .command, en arrière-plan, fenêtre invisible).
+
+    Un serveur joignable sans PCC (lancé hors Terminal) n'est pas relancé : ce serait un doublon."""
+    result = fm_serve.start()
+    return {'ok': result.get('state') == 'running',
+            'reason': None if result.get('state') == 'running' else 'fm serve : %s' % result.get('state'),
             'detail': result}
 
 
 SERVICES = (
+    # #564 : santé seule ; Reprise.app est le père du service et le relance elle-même.
     {'name': 'checkpoint-completions',
      'health': lambda: {'ok': _tcp_health(PORT_CHECKPOINT) == 'running',
                         'state': _tcp_health(PORT_CHECKPOINT),
                         'socket': f'{HOST_CHECKPOINT}:{PORT_CHECKPOINT}'},
-     'start': checkpoint_start},
-    {'name': 'terminal-relay',
-     'health': relay_health,
-     'start': relay_start},
+     'start': None,
+     'managed_by': 'reprise-app'},
+    {'name': 'fm-serve',
+     'health': fm_serve_health,
+     'start': fm_serve_start},
 )
 
 
@@ -143,6 +152,10 @@ def supervise(db=None, now=None, start=True, services=None):
             health = {'ok': False, 'state': f'indeterminate ({type(error).__name__})'}
         entry['state'] = health.get('state', 'indeterminate' if not health.get('ok') else 'running')
         if not health.get('ok'):
+            if service.get('start') is None:
+                entry['managed_by'] = service.get('managed_by')   # #564 : jamais démarré ici
+                report[name] = entry
+                continue
             if not start or now < entry['backoff_until']:
                 entry['last_start_error'] = previous.get('last_start_error')
                 report[name] = entry
@@ -151,6 +164,9 @@ def supervise(db=None, now=None, start=True, services=None):
                 result = service['start']() or {}
             except Exception as error:
                 result = {'ok': False, 'reason': f'{type(error).__name__}: {error}'}
+            if isinstance(result.get('detail'), dict):
+                # #602 : résultat du masquage (autorisation « contrôler Terminal » refusée, etc.).
+                entry['start_detail'] = {k: str(v)[:200] for k, v in result['detail'].items()}
             if result.get('ok'):
                 entry['state'] = 'running'
                 entry['started_at'] = now

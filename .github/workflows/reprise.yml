@@ -26,10 +26,10 @@ jobs:
         run: |
           git config --global user.name 'Reprise CI'
           git config --global user.email 'ci@reprise.invalid'
-      - name: Full suite, macOS-only skips guarded
+      - name: Full suite, macOS-only skips guarded (4 shards in parallel, #547)
         env:
           PYTHONDONTWRITEBYTECODE: '1'
-        run: python3 reprise/ci_test.py --guard-skips
+        run: python3 reprise/ci_test.py --guard-skips --parallel 4
       - name: Tools tests (#285)
         env:
           PYTHONDONTWRITEBYTECODE: '1'
@@ -41,7 +41,9 @@ jobs:
       (github.event_name == 'push' && github.ref == 'refs/heads/dev') ||
       (github.event_name == 'pull_request' && github.base_ref == 'main') ||
       github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: macos-26
+    # #547 : même image que test-build (macOS 27, Xcode 27.2, comme le Mac opérateur) ;
+    # macos-26 n'avait que le SDK 26.5 et n'obtenait parfois aucun runner (dev, 14/12).
+    runs-on: xcode-27
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -50,6 +52,10 @@ jobs:
         shard: ${{ fromJSON(github.event_name == 'push' && '["macos"]' || '[0, 1, 2, 3]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Select Xcode 27.2 (SDK macOS 27.2, toolchain of the operator Mac)
+        run: |
+          sudo xcode-select -s /Applications/Xcode_27.2.app
+          swiftc --version
       - name: Confirm native build prerequisites
         run: |
           test "$(uname -m)" = arm64
@@ -91,10 +97,16 @@ jobs:
       (github.event_name == 'pull_request' && github.base_ref == 'main') ||
       github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     needs: tests
-    runs-on: macos-26
+    # #509 : le code natif suit le SDK macOS 27 (FoundationModels) ; l'image macos-26 n'a
+    # que le SDK 26.5 (Xcode 26.6). Image xcode-27 (GA, actions/runner-images#15397).
+    runs-on: xcode-27
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Select Xcode 27.2 (SDK macOS 27.2, toolchain of the operator Mac)
+        run: |
+          sudo xcode-select -s /Applications/Xcode_27.2.app
+          swiftc --version
       - name: Confirm native build prerequisites
         run: |
           test "$(uname -m)" = arm64

@@ -200,136 +200,29 @@ class TestReChatGPTLaunch(unittest.TestCase):
             self.assertEqual(adapter.dedicated_binary(), adapter.DEFAULT_BINARY)
         self.assertEqual(adapter.dedicated_profile(self.root), self.root / 'dedicated')
 
-    def test_launch_uses_clone_binary_with_bridge_args_and_verified_screen(self):
-        transport = mock.MagicMock()
-        process = mock.Mock(pid=123458)
-        process.poll.return_value = None
+    def test_absent_holder_never_launches_rechatgpt_directly(self):
+        # #564 lot 2 : ReChatGPT n'est lancée que par le holder, enfant de Reprise.
         with mock.patch.object(adapter, 'dedicated_binary', return_value=self.binary), \
-             mock.patch.object(adapter, 'launch_cdp_process',
-                               return_value=(transport, process)) as launch, \
-             mock.patch.object(adapter, 'census',
-                               return_value={'status': 'ready', 'ready': True}), \
-             mock.patch.object(adapter, 'terminate_chrome') as terminate:
+             mock.patch.object(adapter, 'launch_cdp_process') as launch, \
+             mock.patch.object(adapter.subprocess, 'run') as run:
             result = adapter.launch_rechatgpt(profile_root=self.root)
-        self.assertEqual(result['status'], 'launched')
-        self.assertTrue(result['verified'])
-        self.assertEqual(result['pid'], 123458)
-        command = launch.call_args.args
-        self.assertEqual(command[0], self.binary)
-        self.assertEqual(command[1], ['--remote-debugging-pipe',
-                                      f'--user-data-dir={self.root / "dedicated"}',
-                                      '--no-first-run'])
-        self.assertTrue(self.root.joinpath('dedicated').is_dir())
-        self.assertEqual(stat.S_IMODE((self.root / 'dedicated').stat().st_mode), 0o700)
-        self.assertFalse(self.root.joinpath('.dedicated.cdp-pipe.lock').exists())
-        terminate.assert_not_called()
-        transport.close.assert_called_once()
-
-    def test_screen_never_registered_is_launched_but_unverified(self):
-        transport = mock.MagicMock()
-        transport.call.return_value = {'targetId': 'created-1'}
-        process = mock.Mock(pid=123459)
-        process.poll.return_value = None
-        with mock.patch.object(adapter, 'dedicated_binary', return_value=self.binary), \
-             mock.patch.object(adapter, 'launch_cdp_process',
-                               return_value=(transport, process)), \
-             mock.patch.object(adapter, 'census',
-                               return_value={'status': 'target_missing', 'ready': False}), \
-             mock.patch.object(adapter, 'time', AcceleratedTime()):
-            result = adapter.launch_rechatgpt(profile_root=self.root, timeout=5.0)
-        self.assertEqual(result['status'], 'launched_screen_unverified')
-        self.assertFalse(result['verified'])
-        self.assertEqual(result['census_status'], 'target_missing')
-        transport.call.assert_called_once_with('Target.createTarget', {'url': adapter.MAIN_URL})
-
-    def test_create_target_failure_stays_unverified_without_raising(self):
-        transport = mock.MagicMock()
-        transport.call.side_effect = EOFError('pipe closed')
-        process = mock.Mock(pid=123460)
-        process.poll.return_value = None
-        with mock.patch.object(adapter, 'dedicated_binary', return_value=self.binary), \
-             mock.patch.object(adapter, 'launch_cdp_process',
-                               return_value=(transport, process)), \
-             mock.patch.object(adapter, 'census',
-                               return_value={'status': 'target_missing', 'ready': False}), \
-             mock.patch.object(adapter, 'time', AcceleratedTime()):
-            result = adapter.launch_rechatgpt(profile_root=self.root, timeout=0.0)
-        self.assertEqual(result['status'], 'launched_screen_unverified')
-        self.assertFalse(result['verified'])
-        self.assertEqual(result['detail'], 'createTarget_failed:EOFError')
-        self.assertFalse(self.root.joinpath('.dedicated.cdp-pipe.lock').exists())
-
-    def test_ambiguous_main_page_is_refused_as_success(self):
-        transport = mock.MagicMock()
-        process = mock.Mock(pid=123461)
-        process.poll.return_value = None
-        with mock.patch.object(adapter, 'dedicated_binary', return_value=self.binary), \
-             mock.patch.object(adapter, 'launch_cdp_process',
-                               return_value=(transport, process)), \
-             mock.patch.object(adapter, 'census',
-                               return_value={'status': 'target_ambiguous', 'ready': False}), \
-             mock.patch.object(adapter, 'time', AcceleratedTime()):
-            result = adapter.launch_rechatgpt(profile_root=self.root, timeout=0.0)
-        self.assertEqual(result['status'], 'launched_screen_unverified')
-        self.assertFalse(result['verified'])
-        self.assertEqual(result['census_status'], 'target_ambiguous')
-        transport.call.assert_not_called()
-
-    def test_pipe_failure_during_census_closes_transport_without_killing_child(self):
-        transport = mock.MagicMock()
-        process = mock.Mock(pid=123462)
-        process.poll.return_value = None
-        with mock.patch.object(adapter, 'dedicated_binary', return_value=self.binary), \
-             mock.patch.object(adapter, 'launch_cdp_process',
-                               return_value=(transport, process)), \
-             mock.patch.object(adapter, 'census', side_effect=EOFError('pipe closed')), \
-             mock.patch.object(adapter, 'terminate_chrome') as terminate:
-            result = adapter.launch_rechatgpt(profile_root=self.root, timeout=0.0)
-        self.assertEqual(result['status'], 'error')
-        self.assertEqual(result['detail'], 'pipe_unavailable:EOFError')
-        self.assertEqual(result['pid'], 123462)
-        self.assertFalse(result['verified'])
-        terminate.assert_not_called()
-        transport.close.assert_called_once()
-        self.assertFalse(self.root.joinpath('.dedicated.cdp-pipe.lock').exists())
-
-    def test_immediate_child_exit_is_reported(self):
-        transport = mock.MagicMock()
-        process = mock.Mock(pid=123463)
-        process.poll.return_value = 3
-        process.returncode = 3
-        with mock.patch.object(adapter, 'dedicated_binary', return_value=self.binary), \
-             mock.patch.object(adapter, 'launch_cdp_process',
-                               return_value=(transport, process)):
-            result = adapter.launch_rechatgpt(profile_root=self.root)
-        self.assertEqual(result['status'], 'error')
-        self.assertEqual(result['detail'], 'exited_immediately_code_3')
-        self.assertFalse(result['verified'])
-        transport.close.assert_called_once()
-        self.assertFalse(self.root.joinpath('.dedicated.cdp-pipe.lock').exists())
-
-    def test_launch_failure_is_bounded_and_cleans_lock(self):
-        with mock.patch.object(adapter, 'dedicated_binary', return_value=self.binary), \
-             mock.patch.object(adapter, 'launch_cdp_process',
-                               side_effect=RuntimeError('cannot spawn')):
-            result = adapter.launch_rechatgpt(profile_root=self.root)
-        self.assertEqual(result['status'], 'error')
-        self.assertEqual(result['detail'], 'launch_failed:RuntimeError')
-        self.assertFalse(result['verified'])
-        self.assertFalse(self.root.joinpath('.dedicated.cdp-pipe.lock').exists())
-        self.assertTrue(self.root.joinpath('dedicated').is_dir())
-
-    def test_existing_profile_lock_refuses_dedicated_launch(self):
-        self.root.mkdir(mode=0o700)
-        lock = self.root / '.dedicated.cdp-pipe.lock'
-        lock.write_text('other-owner')
-        with mock.patch.object(adapter, 'dedicated_binary', return_value=self.binary), \
-             mock.patch.object(adapter, 'launch_cdp_process') as launch:
-            result = adapter.launch_rechatgpt(profile_root=self.root)
-        self.assertEqual(result['status'], 'error')
-        self.assertEqual(result['detail'], 'lock_busy')
         launch.assert_not_called()
-        self.assertEqual(lock.read_text(), 'other-owner')
+        run.assert_not_called()   # racine explicite : Reprise ne la supervise pas
+        self.assertEqual(result, {'status': 'error', 'verified': False, 'pid': None,
+                                  'detail': 'holder_unavailable'})
+
+    def test_absent_default_holder_opens_reprise_then_asks_ensure(self):
+        holder = mock.MagicMock()
+        with mock.patch.object(adapter, '_holder_connect', side_effect=[None, holder]), \
+             mock.patch.object(adapter, '_holder_exchange',
+                               return_value={'status': 'ready', 'verified': True}) as exchange, \
+             mock.patch.object(adapter.subprocess, 'run', return_value=mock.Mock(returncode=0)) as run, \
+             mock.patch.object(adapter, 'launch_cdp_process') as launch:
+            result = adapter.launch_rechatgpt()
+        launch.assert_not_called()
+        self.assertEqual(run.call_args.args[0], ['/usr/bin/open', '-g', '-b', 'local.reprise.native'])
+        exchange.assert_called_once_with(holder, {'cmd': 'ensure'})
+        self.assertEqual(result['status'], 'already_active')
 
     def test_holder_active_reports_already_active_without_second_launch(self):
         holder = mock.MagicMock()
@@ -682,6 +575,11 @@ class TestGuardedSend(unittest.TestCase):
             return text
 
         def respond(expression):
+            # #568 : conversation neuve par rechargement, puis accueil vide vérifié.
+            if expression == 'location.reload()':
+                return None
+            if '[data-home-feed-composer]' in expression:
+                return {'messages': 0, 'home': True, 'href': adapter.MAIN_URL}
             if 'return clearOwnDraft(' in expression:
                 return clear
             if 'document.title' in expression:
@@ -1778,7 +1676,12 @@ class TestExtractReplyPromptEchoOnly246(unittest.TestCase):
         self.assertTrue(receipt['attempted'])
         transport.insert_text.assert_called_once_with('synthetic request')
         self.assertEqual(receipt['dispatch_action'], 'enter')
+        # #568 (décision opérateur 16/12) : conversation neuve par défaut =
+        # rechargement de la page dans l'instance ouverte, jamais de relance.
         harness.terminate.assert_not_called()
+        transport.evaluate.assert_any_call('location.reload()')
+        self.assertEqual(receipt['conversation_mode'], 'new')
+        self.assertEqual(receipt['fresh_conversation'], 'reload_verified')
         self.assertIsNone(harness.result.get('reason'))
 
     def test_post_boundary_fallback_failure_never_downgrades_to_refused(self):
@@ -1824,7 +1727,8 @@ class TestExtractReplyPromptEchoOnly246(unittest.TestCase):
         receipt = {'status': 'sent', 'click_observed': True, 'attempted': True}
         fake_sock = mock.MagicMock()
         with mock.patch.object(adapter, '_holder_connect', return_value=fake_sock) as connect, \
-             mock.patch.object(adapter, '_holder_exchange', return_value=receipt) as exchange, \
+             mock.patch.object(adapter, '_holder_exchange',
+                               side_effect=[{'status': 'ready', 'conversation_modes': ['new', 'continue']}, receipt]) as exchange, \
              mock.patch.object(adapter, 'launch_cdp_process') as launch, \
              mock.patch.object(adapter.subprocess, 'Popen') as popen, \
              mock.patch.object(adapter.time, 'sleep'):
@@ -1835,30 +1739,41 @@ class TestExtractReplyPromptEchoOnly246(unittest.TestCase):
         popen.assert_not_called()
         self.assertEqual(connect.call_args.kwargs.get('timeout'), 2.0)
         self.assertEqual(exchange.call_args.args[1],
-                         {'prompt': 'synthetic request', 'request_key': 'req-holder-2'})
+                         {'prompt': 'synthetic request', 'request_key': 'req-holder-2',
+                          'conversation': 'new'})
 
-    def test_send_spawns_detached_holder_when_socket_is_absent(self):
+    def test_send_opens_reprise_when_socket_is_absent_never_spawns(self):
+        # #564 lot 2 : le holder est un enfant de Reprise ; send() ouvre Reprise (open -g -b)
+        # et attend son socket, sans jamais lancer de holder détaché.
         receipt = {'status': 'sent', 'click_observed': True, 'attempted': True}
         fake_sock = mock.MagicMock()
+        opened = mock.Mock(returncode=0)
         with mock.patch.object(adapter, '_holder_connect',
-                               side_effect=[None, None, None, fake_sock]) as connect, \
-             mock.patch.object(adapter, '_holder_exchange', return_value=receipt), \
+                               side_effect=[None, None, None, None, fake_sock, fake_sock]) as connect, \
+             mock.patch.object(adapter, '_holder_exchange',
+                               side_effect=[{'status': 'ready', 'conversation_modes': ['new', 'continue']}, receipt]), \
              mock.patch.object(adapter.subprocess, 'Popen') as popen, \
+             mock.patch.object(adapter.subprocess, 'run', return_value=opened) as run, \
+             mock.patch.object(adapter, 'DEFAULT_PROFILE_ROOT', self.root), \
              mock.patch.object(adapter.time, 'sleep') as sleep:
             result = adapter.send('synthetic request', self.binary, self.root,
                                   'dedicated', request_key='req-holder-3')
         self.assertEqual(result, receipt)
-        command = popen.call_args.args[0]
-        self.assertEqual(command[0], sys.executable)
-        self.assertEqual(command[command.index('serve') + 1], '--binary')
-        self.assertEqual(command[command.index('--binary') + 1], str(self.binary))
-        self.assertEqual(command[command.index('--profile') + 1], 'dedicated')
-        self.assertEqual(command[command.index('--profile-root') + 1], str(self.root))
-        self.assertTrue(popen.call_args.kwargs.get('start_new_session'))
-        # 1 initial probe + 1 connect per start attempt; the sleep loop skips
-        # its final iteration, hence 2 sleeps for 3 post-spawn attempts.
-        self.assertEqual(connect.call_count, 4)
+        popen.assert_not_called()
+        self.assertEqual(run.call_args.args[0], ['/usr/bin/open', '-g', '-b', 'local.reprise.native'])
+        # sonde de send + sonde de _request_holder + 2 attentes, puis capabilities et envoi (#373).
+        self.assertEqual(connect.call_count, 6)
         self.assertEqual(sleep.call_count, 2)
+
+    def test_send_reports_reprise_unavailable_without_spawning(self):
+        with mock.patch.object(adapter, '_holder_connect', return_value=None), \
+             mock.patch.object(adapter.subprocess, 'Popen') as popen, \
+             mock.patch.object(adapter.subprocess, 'run', return_value=mock.Mock(returncode=1)), \
+             mock.patch.object(adapter, 'DEFAULT_PROFILE_ROOT', self.root):
+            result = adapter.send('synthetic request', self.binary, self.root,
+                                  'dedicated', request_key='req-holder-4')
+        popen.assert_not_called()
+        self.assertEqual(result['reason'], 'reprise_unavailable')
 
     def test_second_same_request_key_is_replayed_without_redispatch(self):
         guarded = self.holder_test_guarded()
@@ -2010,6 +1925,30 @@ class TestHolderDiag248(unittest.TestCase):
         dispatch.assert_not_called()
         frame = json.loads(conn.sendall.call_args.args[0].decode('utf-8'))
         self.assertEqual(frame, diag)
+
+    def test_serve_connection_release_stops_only_the_owned_child(self):
+        """#543 : la régénération de ReChatGPT demande au holder de rendre la copie."""
+        conn = mock.MagicMock()
+        proc = mock.MagicMock()
+        proc.poll.side_effect = [None, 0, 0]
+        transport = mock.MagicMock()
+        runtime = {'transport': transport, 'proc': proc, 'last_request_key': 'k'}
+        with mock.patch.object(adapter, '_read_holder_frame', return_value={'cmd': 'release'}), \
+             mock.patch.object(adapter, 'terminate_chrome') as terminate, \
+             mock.patch.object(adapter, '_holder_dispatch') as dispatch:
+            adapter._serve_connection(conn, runtime, self.binary, self.root)
+        terminate.assert_called_once_with(proc, timeout=5)
+        dispatch.assert_not_called()
+        transport._reader.close.assert_called_once_with()
+        self.assertNotIn('last_request_key', runtime)
+        frame = json.loads(conn.sendall.call_args.args[0].decode('utf-8'))
+        self.assertEqual(frame, {'status': 'released'})
+
+    def test_holder_command_without_listener_returns_none(self):
+        with mock.patch.object(adapter, '_holder_connect', return_value=None):
+            self.assertIsNone(adapter.holder_command('release', profile_root=self.root))
+        with self.assertRaises(ValueError):
+            adapter.holder_command('send', profile_root=self.root)
 
     def test_census_refusal_does_not_evaluate(self):
         transport = mock.MagicMock()
@@ -2448,37 +2387,31 @@ class TestManagedHolderIdentity305(unittest.TestCase):
         adapter._remove_holder_record(self.root)
         self.assertTrue(path.exists())
 
-    def test_spawn_argv_comes_from_module_file_not_source_cwd(self):
-        with mock.patch.object(adapter.subprocess, 'Popen') as popen:
-            adapter._start_holder_daemon(self.binary, self.root, 'dedicated')
-        argv = popen.call_args.args[0]
-        # #459 : un holder lancé depuis Reprise.app ne doit jamais écrire de .pyc dans le bundle.
-        self.assertEqual(argv[:6], [sys.executable, '-E', '-s', '-B', str(Path(adapter.__file__).resolve()), 'serve'])
-        self.assertIn('-B', argv[1:4])
-        self.assertTrue(Path(argv[4]).is_absolute())
-        self.assertEqual(argv[6:], ['--binary', str(self.binary), '--profile', 'dedicated',
-                                    '--profile-root', str(self.root)])
-        self.assertTrue(popen.call_args.kwargs['start_new_session'])
+    def test_no_detached_holder_spawn_remains(self):
+        # #564 lot 2 : plus aucun chemin de lancement détaché du holder.
+        self.assertFalse(hasattr(adapter, '_start_holder_daemon'))
+        source = Path(adapter.__file__).read_text(encoding='utf-8')
+        self.assertNotIn('start_new_session=True', source)
 
-    def test_managed_start_waits_for_socket_like_send(self):
-        process = mock.Mock(pid=4242)
-        process.poll.return_value = None
+    def test_managed_start_opens_reprise_and_waits_for_socket(self):
         sock = mock.MagicMock()
-        with mock.patch.object(adapter, '_holder_connect', side_effect=[None, None, sock]), \
-             mock.patch.object(adapter, '_start_holder_daemon', return_value=process) as start, \
-             mock.patch.object(adapter, 'resolve_binary', return_value=self.binary), \
+        with mock.patch.object(adapter, '_holder_connect', side_effect=[None, None, None, sock]), \
+             mock.patch.object(adapter.subprocess, 'run', return_value=mock.Mock(returncode=0)) as run, \
+             mock.patch.object(adapter.subprocess, 'Popen') as popen, \
+             mock.patch.object(adapter, 'DEFAULT_PROFILE_ROOT', self.root), \
              mock.patch.object(adapter.time, 'sleep'):
             result = adapter.start_managed_holder(self.root)
-        start.assert_called_once_with(self.binary, self.root, 'dedicated')
+        popen.assert_not_called()
+        run.assert_called_once()
         self.assertEqual(result['status'], 'started')
-        self.assertEqual(result['pid'], 4242)
+        self.assertEqual(result['managed_by'], 'reprise-app')
         sock.close.assert_called_once()
 
     def test_managed_start_refuses_when_holder_answers(self):
         with HolderHarness(mock.MagicMock(), self.binary, self.root), \
-             mock.patch.object(adapter, '_start_holder_daemon') as start:
+             mock.patch.object(adapter.subprocess, 'run') as run:
             result = adapter.start_managed_holder(self.root)
-        start.assert_not_called()
+        run.assert_not_called()
         self.assertEqual(result, {'status': 'refused', 'reason': 'holder_already_running'})
 
     def test_cli_action_refuses_live_holder_without_spawning(self):

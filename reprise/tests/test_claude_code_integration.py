@@ -384,7 +384,28 @@ class ClaudeCodeIntegrationTests(unittest.TestCase):
         self.assertIn('wait_result', probed)
 
     def test_reprise_cli_dispatches_claude_code_family(self):
-        response = subprocess.run([sys.executable, str(SOURCE / 'reprise'), 'claude-code-integration-verify',
+        # #332 : copier le point d'entrée CLI dans un dossier isolé sans Reprise.app ni builds/
+        # afin que claude_code_integration.main(root, ...) ne dépende pas d'artefacts locaux de SOURCE.
+        cli_root = self.base / 'cli-checkout'
+        cli_root.mkdir()
+        cli = cli_root / 'reprise'
+        shutil.copy2(SOURCE / 'reprise', cli)
+        env = {**os.environ, 'PYTHONPATH': str(SOURCE)}
+        response = subprocess.run([sys.executable, str(cli), 'claude-code-integration-verify',
+                                   '--home', str(self.home), '--workspace', str(self.workspace),
+                                   '--claude-program', str(self.program)],
+                                  capture_output=True, text=True, timeout=60, env=env)
+        result = json.loads(response.stdout.strip().splitlines()[-1])
+        self.assertEqual(response.returncode, 1)
+        self.assertEqual((result['status'], result['ok']), ('verified', False))
+        self.assertIn('absent', result['findings'])
+        self.assertIsNone(result['repair_plan'])
+        self.assertEqual(self.calls(), [['mcp', 'get', 'reprise-harness']])
+
+    def test_reprise_cli_verify_with_bundled_root_builds_repair_plan(self):
+        # #332 : quand le CLI tourne depuis un bundle complet (self.root), repair_plan est construit
+        # (2 appels observe()), de manière hermétique sans dépendre de SOURCE/Reprise.app ni SOURCE/builds/.
+        response = subprocess.run([sys.executable, str(self.root / 'reprise'), 'claude-code-integration-verify',
                                    '--home', str(self.home), '--workspace', str(self.workspace),
                                    '--claude-program', str(self.program)],
                                   capture_output=True, text=True, timeout=60)
@@ -392,7 +413,8 @@ class ClaudeCodeIntegrationTests(unittest.TestCase):
         self.assertEqual(response.returncode, 1)
         self.assertEqual((result['status'], result['ok']), ('verified', False))
         self.assertIn('absent', result['findings'])
-        self.assertEqual(self.calls(), [['mcp', 'get', 'reprise-harness']])
+        self.assertIsNotNone(result['repair_plan'])
+        self.assertEqual(self.calls(), [['mcp', 'get', 'reprise-harness'], ['mcp', 'get', 'reprise-harness']])
 
     def test_cli_refuses_with_sanitized_message(self):
         from io import StringIO
@@ -429,6 +451,22 @@ class BridgeRouteProgramsTests(unittest.TestCase):
                               return_value='/Applications/AutoClaw2.app'):
                 self.assertEqual(integration.installed_route_programs(),
                                  (str(dsh), '/Applications/AutoClaw2.app'))
+
+    def test_desired_entry_passes_antigravity_app_only_when_given(self):
+        # #511 : route antigravity-app exposée au pont quand l'app est installée.
+        without = integration.desired_entry(Path('/r'), Path('/Users/x'), Path('/p'))['args']
+        self.assertNotIn('--antigravity-app', without)
+        args = integration.desired_entry(Path('/r'), Path('/Users/x'), Path('/p'),
+                                         antigravity_app='/Applications/Antigravity.app')['args']
+        self.assertEqual(args[args.index('--antigravity-app') + 1], '/Applications/Antigravity.app')
+        self.assertNotIn('--agy-program', args)  # antigravity-cli non privé : jamais implicite
+
+    def test_installed_antigravity_app_detects_bundle(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(integration, 'ANTIGRAVITY_APP', Path(directory)):
+                self.assertEqual(integration.installed_antigravity_app(), directory)
+            with patch.object(integration, 'ANTIGRAVITY_APP', Path(directory) / 'absent.app'):
+                self.assertIsNone(integration.installed_antigravity_app())
 
     def test_installed_route_programs_ignores_missing(self):
         with tempfile.TemporaryDirectory() as directory, \

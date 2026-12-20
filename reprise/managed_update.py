@@ -320,6 +320,25 @@ def codex_cli(root, argv):
         return 1
 
 
+def scheduler_drift(helpers, home, state):
+    """#604 : planificateur configuré sur une autre release des helpers que le bundle déployé.
+
+    Lecture seule (plist et empreinte du bundle) ; None si aucun planificateur ou s'il est à jour."""
+    _, plist, _ = scheduler.paths(home)
+    try:
+        if not plist.is_file() or plist.is_symlink():
+            return None
+        args = scheduler.scheduler_arguments(plistlib.loads(plist.read_bytes()))
+        _, _, identity = harness.bundle_info(helpers)
+    except Exception:
+        return None
+    expected = str(Path(state).parent / 'integration-releases' / identity)
+    configured = str(Path(args[1]).parents[3]) if args and Path(args[1]).is_absolute() else None
+    if configured == expected:
+        return None
+    return {'configured_release': configured, 'expected_release': expected}
+
+
 def plan(source, destination, home, state, components=('app',), profiles=(), activate=False,
          relaunch=False, ident=None, codex_entries=(), no_app_backup=False, gh_access=None):
     ident = ident or str(uuid.uuid4())
@@ -400,12 +419,10 @@ def plan(source, destination, home, state, components=('app',), profiles=(), act
                 old = antigravity.metadata(antigravity.paths(home)['managed'])
                 if not old or old.get('status') != 'installed':
                     raise ValueError('Intégration Antigravity gérée existante requise.')
-                nested['antigravity'] = antigravity.plan(
-                    helpers, home, old['project_root'],
-                    scope=old.get('scope', 'global'),
-                    workspace=old.get('workspace'),
-                    gh_access=gh_access,
-                )
+                # #542 : portée globale native ; une ancienne installation est migrée par ce
+                # plan (seuls les artefacts décrits par le manifeste Reprise sont retirés).
+                nested['antigravity'] = antigravity.plan(helpers, home, old['project_root'], gh_access=gh_access)
+        drift = scheduler_drift(helpers, home, state) if 'app' in selected and 'scheduler' not in selected else None
     value = {'format': 1, 'id': ident or str(uuid.uuid4()), 'source': str(source),
              'destination': str(destination), 'home': str(home), 'state': str(state),
              'components': selected, 'profiles': list(profiles), 'activate': activate, 'relaunch': relaunch, 'codex_entries': list(codex_entries),
@@ -416,6 +433,12 @@ def plan(source, destination, home, state, components=('app',), profiles=(), act
              'manual_actions': ['Codex : aucun client ouvert n’est rechargé.',
                                 'claude-desktopd : arrêt/remplacement authentifié séparé (#25/#27).',
                                 'Fermer Reprise avant un remplacement du bundle.']}
+    if drift:
+        # #604 : signalé, jamais appliqué implicitement (le planificateur réveille Reprise, décision opérateur 20/12).
+        value['scheduler_drift'] = drift
+        value['manual_actions'] += ['Planificateur sur une autre release des helpers (' + str(drift['configured_release']) + ') : '
+                                    'ajouter le composant scheduler (--components app,scheduler, avec --activate-scheduler '
+                                    's’il est actif) pour qu’il exécute le code de ce bundle.']
     if no_app_backup:
         value['app_backup_policy'] = 'none'
         value['before_app_directories'] = fingerprint(app_directories(destination))
@@ -847,7 +870,7 @@ def observe_logs(value):
     return result
 
 
-def chatgpt_holder_drift(home, release_identity):
+def chatgpt_holder_drift(home, release_identity, started_at=None):
     """Issue #305: non-blocking drift of the live ChatGPT holder.
 
     Returns (observed, connector_update or None). An absent record is
@@ -861,7 +884,15 @@ def chatgpt_holder_drift(home, release_identity):
     observed = {'state': 'live', 'pid': record.get('pid'), 'script': record.get('script'),
                 'managed': record.get('managed') is True,
                 'release_identity': record.get('release_identity')}
-    if not observed['managed']:
+    if record.get('app_bundle') is True:
+        # #564 lot 2 : holder enfant de Reprise, servi depuis le bundle de l'app ; il est à
+        # jour s'il a démarré après le début de l'opération (relance de Reprise).
+        observed['app_bundle'] = True
+        started = record.get('started_at')
+        if started_at is None or (isinstance(started, (int, float)) and started >= started_at):
+            return observed | {'current': True}, None
+        reason = 'holder_app_not_relaunched'
+    elif not observed['managed']:
         reason = 'holder_unmanaged_path'
     elif observed['release_identity'] != release_identity:
         reason = 'holder_release_outdated'
@@ -945,11 +976,7 @@ def verify(file, _already_locked=False, wait_tick=0, _sleep=time.sleep):
                 ok &= (results[name]['ok'] and configured.get('release_identity') == value['bundle']['release_identity'])
             elif name == 'antigravity':
                 nested = value['nested'][name]
-                results[name] = antigravity.verify(
-                    helpers, value['home'], nested.get('project_root'),
-                    scope=nested.get('scope', 'global'),
-                    workspace=nested.get('workspace'),
-                )
+                results[name] = antigravity.verify(helpers, value['home'], nested.get('project_root'))
                 configured = antigravity.metadata(antigravity.paths(value['home'])['managed']) or {}
                 if results[name].get('missing_tools'):
                     connector_updates.append({'component': 'antigravity', 'missing_tools': results[name]['missing_tools'],
@@ -977,9 +1004,10 @@ def verify(file, _already_locked=False, wait_tick=0, _sleep=time.sleep):
                         break
             ok &= _scheduler_ok(observed, expected, receipt['started_at'])
         observed_logs = observe_logs(value)
-        # Informative only (outside ok): relaunch with `reprise chatgpt-holder-start`.
+        # Informative only (outside ok): the holder is a child of Reprise.app (#564 lot 2);
+        # relaunching Reprise (or Intégrations › Services enfants › Relancer) updates it.
         results['chatgpt-holder'], holder_update = chatgpt_holder_drift(
-            value['home'], value['bundle']['release_identity'])
+            value['home'], value['bundle']['release_identity'], receipt.get('started_at'))
         if holder_update is not None:
             connector_updates.append(holder_update)
         ok &= all(r['bounded'] and not r.get('errors', 0) for r in observed_logs)

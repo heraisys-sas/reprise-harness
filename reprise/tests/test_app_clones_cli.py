@@ -41,6 +41,7 @@ class CloneCliCommandsTests(unittest.TestCase):
         for action, payload in payloads.items():
             with self.subTest(action=action):
                 with patch.object(app_clones, functions[action], return_value=payload) as reader, \
+                     patch.object(app_clones, 'with_disk', side_effect=lambda state: state), \
                      patch.object(app_clones, '_save_manifest') as save_manifest:
                     code, printed = self.run_main([action])
                 self.assertEqual(code, 0)
@@ -54,9 +55,14 @@ class CloneCliCommandsTests(unittest.TestCase):
              patch.object(app_clones, '_save_manifest') as save_manifest:
             code, printed = self.run_main(['apply', 'rechatgpt'])
         self.assertEqual(code, 0)
-        apply_mock.assert_called_once_with(names=['rechatgpt'])
+        apply_mock.assert_called_once_with(names=['rechatgpt'], force=False)
         self.assertEqual(json.loads(printed), payload)
         save_manifest.assert_not_called()
+
+    def test_apply_force_flag_regenerates(self):
+        with patch.object(app_clones, 'apply', return_value={}) as apply_mock:
+            self.run_main(['apply', '--force', 'rechatgpt'])
+        apply_mock.assert_called_once_with(names=['rechatgpt'], force=True)
 
 
 class CloneCliDispatchTests(unittest.TestCase):

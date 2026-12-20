@@ -379,6 +379,22 @@ class ProjectRegistry:
             raise
         return current + 1
 
+    def remove_workflow_catalog(self, kind, entry_id, base_version, sha256, warnings, before):
+        """Retire l'entrée enregistrée (#516) : le défaut livré reprend sa place s'il existe."""
+        try:
+            self.db.execute('BEGIN IMMEDIATE')
+            row = self.db.execute('SELECT version FROM workflow_catalog WHERE kind=? AND id=?', (kind, entry_id)).fetchone()
+            current = row['version'] if row else 0
+            if current != base_version or current == 0:
+                raise ValueError('Proposition périmée : le catalogue a changé depuis (version %d, attendue %d)' % (current, base_version))
+            self.db.execute('DELETE FROM workflow_catalog WHERE kind=? AND id=?', (kind, entry_id))
+            self._journal('catalog:' + kind, entry_id, current + 1, sha256, warnings, [], before, None)
+            self.db.commit()
+        except BaseException:
+            self.db.rollback()
+            raise
+        return current + 1
+
     def apply_project_workflow(self, project_id, base_version, body, sha256, warnings, unchecked, before):
         """Écrit la copie du projet si sa version n'a pas bougé depuis la proposition (anti-TOCTOU)."""
         try:

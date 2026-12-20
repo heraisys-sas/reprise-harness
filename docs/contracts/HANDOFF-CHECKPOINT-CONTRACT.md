@@ -1,6 +1,6 @@
 # HANDOFF-CHECKPOINT-CONTRACT — checkpoint de compaction et de passage (#335)
 
-Statut : **lot 1 livré (dev)** : bibliothèque `reprise/handoff_checkpoint.py`. **Lot 1b** (provenance, texte collé, fichiers, images ; format v2) : voir la section dédiée. **Lot 2** (outil MCP `reprise_handoff_checkpoint`, lecteur DSH, stockage des pièces jointes) : voir la section « Outil MCP ». **Lot 3** (pseudo-modèle `reprise-checkpoint`) : voir la section « Point d'accès compaction ». Les lots 4 à 6 restent à faire : faits côté assistant par PCC ou AFM, lecteurs Codex, Claude Code et AutoClaw, registre de projet.
+Statut : **lots 1 à 4 livrés (dev)**, plus le classement local des tours (#385). Lot 1 : bibliothèque `reprise/handoff_checkpoint.py`. **Lot 1b** (provenance, texte collé, fichiers, images ; format v2) : voir la section dédiée. **Lot 2** (outil MCP `reprise_handoff_checkpoint`, lecteur DSH, stockage des pièces jointes ; un lecteur Antigravity s'y est ajouté depuis) : voir la section « Outil MCP ». **Lot 3** (pseudo-modèle `reprise-checkpoint`) : voir la section « Point d'accès compaction ». **Lot 4** (faits côté assistant) : voir la section dédiée. Ce qui tourne réellement en production, pré-filtre #405–#407/#452 compris, est résumé à la section « État du code ». Restent à faire : lecteurs Codex, Claude Code et AutoClaw (lot 5), registre de projet (lot 6).
 
 Mesures d'origine : spike #328 (`experiments/metta-memory/REPORT.md`).
 
@@ -236,7 +236,7 @@ Modules : `reprise/handoff_readers.py` (lecteurs), `reprise/handoff_service.py` 
 
 | Argument | Rôle |
 |---|---|
-| `harness` | `dsh` seulement à ce lot. Toute autre valeur est refusée avec `unsupported_harness`. Le schéma ne porte volontairement pas d'`enum`, pour que le refus reste explicite |
+| `harness` | `dsh` ou `antigravity` (lecteur ajouté depuis le lot 2, voir [ANTIGRAVITY-INTEGRATION](../integrations/antigravity/ANTIGRAVITY-INTEGRATION.md)). Toute autre valeur est refusée avec `unsupported_harness`. Le schéma ne porte volontairement pas d'`enum`, pour que le refus reste explicite |
 | `session_id` | Session explicite. Sans lui, la session la plus récente (mtime du journal) dont le `cwd` est le projet de l'appelant ; les sous-agents (`origin: subagent`, `parentSession`) sont écartés |
 | `before_session_id` | Relais : la session du projet la plus récente créée (`createdAt`) avant celle-ci. Exclusif avec `session_id` |
 | `max_chars` | Budget du checkpoint, 2 000 à 200 000. Défaut **40 000** (≈ 10 000 jetons) : 80/84 en rappel et identifiants intacts au banc du lot 1, contre 75/84 à 32 000 |
@@ -295,7 +295,7 @@ Deux sessions DSH réelles ont été lues en lecture seule, avec un état tempor
 
 ## Point d'accès compaction (lot 3)
 
-**Statut : lot 3 livré (branche `autoclaw/335-lot3-pseudo-modele`).** `reprise/checkpoint_completions.py` émule un endpoint OpenAI Chat Completions local pour le plugin `@deepseek-ai/dsh-compaction-basic` : le pseudo-modèle `reprise-checkpoint` ne fait aucune inférence — il convertit les messages wire en événements neutres et rend le checkpoint de la bibliothèque (lot 1).
+**Statut : lot 3 livré (dev).** `reprise/checkpoint_completions.py` émule un endpoint OpenAI Chat Completions local pour le plugin `@deepseek-ai/dsh-compaction-basic` : par défaut, le pseudo-modèle `reprise-checkpoint` ne fait aucune inférence (les options des lots 4 et #385 en ajoutent une locale ou par PCC, voir « État du code ») — il convertit les messages wire en événements neutres et rend le checkpoint de la bibliothèque (lot 1).
 
 Chaîne réelle (investigation du 1er déc. 2026, extraits asar en lecture seule) : le plugin streame `ctx.llm.stream({provider, model, messages, maxTokens: 8192, purpose: 'compaction'})` → adaptateur `dsh-llm-pi-ai` → bibliothèque `@earendil-works/pi-ai` → client OpenAI SDK : `POST {baseURL}/chat/completions`, `Authorization: Bearer`, corps `{model, messages, stream: true, stream_options: {include_usage: true}}` ; lecture SSE de `choices[0].delta.content`, `finish_reason` obligatoire sur le chunk final (sinon « Stream ended without finish_reason »), usage via `chunk.usage`, fin `data: [DONE]`. `sessionId` et `purpose` ne sont pas transmis sur le fil : chaque requête est une compaction autonome.
 
@@ -314,17 +314,31 @@ Conversion wire → événements :
 - l'instruction de compaction de DSH (dernier message user) est un déclencheur, pas un tour ; le préambule de framing et les balises `<compacted-summary>` ne sont pas des tours ;
 - un checkpoint réinjecté (framing du tour précédent) est reconnu dans le texte du message et fusionné ; les nouveaux tours sont numérotés après son dernier seq (trois compactions successives : sortie identique, identifiants verbatim).
 
-CLI : `reprise checkpoint-completions-serve [--port N | --socket CHEMIN] [--token | --token-file] [--max-chars N]`. Ligne de profil DSH : `docs/integrations/harness/REPRISE-CHECKPOINT-COMPACTION.md`.
+En service, Reprise.app lance ce serveur comme processus enfant (`reprise service-run checkpoint-completions`, décision opérateur 16/12, #564) ; la commande suivante sert aux essais manuels. CLI : `reprise checkpoint-completions-serve [--port N | --socket CHEMIN] [--token | --token-file] [--max-chars N] [--assistant-facts none|system|pcc|auto] [--facts-cache DOSSIER] [--turn-rank none|system]`. Ligne de profil DSH : `docs/integrations/harness/REPRISE-CHECKPOINT-COMPACTION.md`.
 
 ## Faits côté assistant (lot 4)
 
-**Statut : lot 4 livré (branche `autoclaw/335-lot3-pseudo-modele`, intégration dev #334).** `reprise/handoff_assistant_facts.py` extrait les faits côté assistant — verdicts de tests, blocages, effets incertains, décisions et interdits énoncés — et les entre au bloc `<assistant-facts>` du checkpoint (banc #328 : 0/15 sans ce bloc ; 93 % de rappel par PCC contre 49 % par l'AFM local).
+**Statut : lot 4 livré (dev).** `reprise/handoff_assistant_facts.py` extrait les faits côté assistant — verdicts de tests, blocages, effets incertains, décisions et interdits énoncés — et les entre au bloc `<assistant-facts>` du checkpoint (banc #328 : 0/15 sans ce bloc ; 93 % de rappel par PCC contre 49 % par l'AFM local).
 
 - **L'AFM/PCC classe, jamais ne reformule.** Chaque fait est une citation exacte d'une phrase du texte source, vérifiée mécaniquement (sous-chaîne de l'espace normalisé du morceau) ; un énoncé non verbatim est écarté (`dropped`), jamais stocké. Les secrets sont masqués avant tout retour et re-déduits à l'insertion par la bibliothèque.
-- **Modèles** : `system` = AFM local (`fm respond`, direct) ; `pcc` = relais Terminal #334 (`~/.reprise/run/terminal-relay.sock`, action `pcc.respond`) ; `auto` = `pcc` si le relais répond, sinon `system` — le relais vivant est le signal de consentement de l'opérateur (#324). Aucun repli implicite entre modèles : le choix se fait une fois, avant l'appel.
-- **Schéma** : `reprise/assistant-facts.schema.json` (repris à l'identique du banc #328 : `kind ∈ interdit|decision|consigne|correction|question_ouverte|incertain|fait`, `statement`, `negated`, `source=assistant`, au plus 12 par appel). Un appel par morceau de 6 600 caractères (2 200 jetons heuristiques), en série ; plafond de 40 faits par checkpoint (`FACTS_MAX` côté serveur d'extraction, 60 côté bibliothèque).
+- **Modèles** : `system` = AFM local (`fm respond`, direct) ; `pcc` = `fm serve` tenu par Terminal.app (`~/.reprise/run/fm.sock`, Chat Completions, #600 ; remplace le relais #334) ; `auto` = `pcc` si `fm serve` répond avec PCC disponible, sinon `system` — le serveur vivant est le signal de consentement de l'opérateur (#324). Aucun repli implicite entre modèles : le choix se fait une fois, avant l'appel.
+- **Schéma** : `reprise/assistant-facts.schema.json` (repris à l'identique du banc #328 : `kind ∈ interdit|decision|consigne|correction|question_ouverte|incertain|fait`, `statement`, `negated`, `source=assistant`, au plus 12 par appel en local ; PCC a son propre schéma, `assistant-facts-pcc.schema.json`, jusqu'à 100 faits par appel). Un appel par morceau : 24 000 caractères pour PCC, en série ; 2 000 caractères pour l'AFM local, au plus 2 appels simultanés (#405). Le spike utilisait 6 600 caractères. Aucun plafond en nombre de faits : tout est extrait, puis choisi au budget (voir « Sélection au budget »).
 - **Format** : lignes `[seq] kind: texte` dans le bloc `<assistant-facts>` — aucun changement de format v1/v2, `parse` et `merge` inchangés ; déduplication par ligne exacte, fusion idempotente, faits jamais raccourcis par le budget.
 - **Consommateurs** : le pseudo-modèle `reprise-checkpoint` expose `--assistant-facts {none|system|pcc|auto}` (défaut **none** : zéro inférence, comportement du lot 3 inchangé). Un échec d'extraction (`status: failed`, cause nommée) ne compromet pas la compaction : le bloc faits est simplement absent, la cause est logée en stderr. L'outil MCP `reprise_handoff_checkpoint` reste sans inférence ; les faits y entreront avec un lecteur lot 5 qui en décidera explicitement.
+
+### Sélection au budget
+
+Tout est extrait, puis choisi sans modèle par `handoff_assistant_facts.select()`. Le serveur de compaction applique les règles suivantes.
+
+1. **Place des faits.** C'est la place laissée par le reste du checkpoint (tours, registre, reçus), avec un plancher de 20 % de `max_chars` si le contenu protégé remplit déjà le budget (décision opérateur 08/12, #335). Avec `--model-profile`, ce plancher monte jusqu'à 45 % quand les messages de l'agent sont variés et peu redondants (Jaccard moyen entre messages voisins) (#407).
+2. **Ordre des types** : `fait`, `incertain`, puis `interdit`, `decision`, `correction`, `question_ouverte`, `consigne`. Les interdits et décisions viennent surtout de l'opérateur, déjà verbatim ; le bloc sert d'abord à l'état du travail côté agent. L'ancien ordre (interdit d'abord) ne gardait aucun `fait` au budget : jeu tenu à part de 1/9 à 4/9 à 9 600 caractères, 6/9 à 81 000 (décision opérateur 09/12, #335).
+3. **Couverture de la plage.** À type égal, les faits sont répartis en 4 tranches chronologiques (`SPREAD`), servies à tour de rôle, la plus récente d'abord.
+4. **Dans une tranche** : par récence (`ranker='spread'`), ou par densité du pré-filtre #406 (`ranker='density_quartiles'` : identifiants rares, verdicts, blocages actifs, questions ouvertes, redondance, utilité rapportée au coût). La densité n'est appliquée qu'aux faits de l'AFM local ; une extraction PCC reste toujours sur `spread` (#452). Le superviseur passe `density_quartiles` depuis le 13/12 (décision opérateur 13/12, #335).
+5. **Coût** : `len(texte) + 16` caractères par fait, gardé ou écarté entier, comme le dit la puce « Format » ci-dessus ; le rendu suit l'ordre des `seq`.
+6. **Trace** : la note du bloc `<assistant-facts>` porte le nombre de faits extraits, écartés par la garde verbatim et gardés au budget (`N/M gardé(s) dans X caractères restants`), et les pertes d'extraction (morceaux sautés ou non lus).
+7. **Repli** (`--fallback-facts`, #407) : si l'extraction est incomplète ou échoue, des faits déterministes (sorties d'outils, phrases retenues par le pré-filtre) occupent la place restante sans évincer un fait du modèle. Sans aucun fait du modèle, `--instant-prefilter` (#452) remplit le bloc par le pré-filtre #406, sans appel de modèle.
+
+Mesure de référence (banc du 08/12, 4 sessions, 68 questions, réponses en cache) : 25 questions avec 9 900 caractères de faits, 17 avec 14 100 caractères de derniers messages gardés mot pour mot, 40 en combinant 24 000 caractères mot pour mot et les faits. Le tri par densité et le repli n'ont pas encore été mesurés sur de nouvelles sessions réelles.
 
 ## Classement local des tours (#385)
 
@@ -334,12 +348,32 @@ CLI : `reprise checkpoint-completions-serve [--port N | --socket CHEMIN] [--toke
 - `turn_priority` n'est appelé que si le checkpoint dépasse son budget, pour les seuls tours opérateur et tours du demandeur non protégés, non réduits, d'au moins 15 caractères et qui ne sont pas un simple acquiescement, au plus une fois par tour (décision opérateur 07/12, #385).
 - Aux étapes 1 (raccourcir), 3 (raccourcir les tours du demandeur) et 4 (retirer), les tours non importants ou inconnus passent d'abord, puis les tours importants (`interdit`, `decision`, `consigne`, `correction`, `incertain`), chacun du plus ancien au plus récent ; la protection lexicale et le format sont inchangés (décision opérateur 07/12, #385).
 - Sans `turn_priority`, ou si tout est inconnu, la sortie est identique octet pour octet à celle d'avant #385 (décision opérateur 07/12, #385).
-- Modèle `system` seulement (AFM local, `terminal_relay.respond`), jamais PCC pour ce classement ; cache en mémoire par sha256 du texte (LRU de 2048 entrées par processus) ; au plus 40 appels et 60 s par requête, 20 s par appel (décision opérateur 07/12, #385).
+- Modèle `system` seulement (AFM local, `fm_serve.respond`), jamais PCC pour ce classement ; cache en mémoire par sha256 du texte (LRU de 2048 entrées par processus) ; au plus 40 appels et 60 s par requête, 20 s par appel (décision opérateur 07/12, #385).
 - Chaque appel reçoit au plus le temps restant de la requête ; aucun appel n'est lancé sous 1 s restante (revue ChatGPT du 08/12, choix d'agent, à valider).
 - Un échec (exception ou JSON invalide) laisse ce tour inconnu et le classement continue sur les tours suivants ; les tours déjà classés gardent leur rang ; plus aucun appel après 3 échecs consécutifs (décision opérateur 08/12, #385).
 - Au plus 2 appels AFM simultanés pour tout le processus, et un seul calcul par texte en cours, les autres requêtes l'attendent et comptent son échec éventuel comme le leur ; la limite de temps est revérifiée après l'attente d'un créneau : mesure du 08/12, réponses identiques à 1, 2 et 4 appels simultanés, gain nul au-delà de 2 (décision opérateur 08/12, #385).
 - Chemin DSH : tous les messages `user` du fil sont des tours du demandeur (`origin harness:dsh`, étape 3), sans protection lexicale ; le classement local y est le seul garde-fou contre le raccourcissement d'un interdit ancien. L'étape 3 n'appelle le classement que si elle est atteinte ; un tour du demandeur qui porte un motif lexical de `is_protected` y compte comme important sans appel au modèle, sans être protégé pour autant : sonde réelle du 08/12, l'AFM local classe `decision` une phrase seule mais la manque noyée dans un long tour (choix d'agent, à valider).
 - Le pseudo-modèle expose `--turn-rank {none|system}` (défaut `none`) ; le superviseur passe `system`. Une ligne stderr `{"turn_rank": {calls, hits, classified, important, failures, reason}}` suit chaque compaction qui a classé au moins un tour (décision opérateur 07/12, #385).
+
+## État du code (13/12/2026)
+
+Cette section dit ce qui est **branché**. Elle se vérifie dans `reprise/service_supervisor.py` et `reprise/checkpoint_completions.py`.
+
+**Chemin de production de la compaction DSH.**
+1. Le superviseur de services (#338) lance `checkpoint_completions.py` sur `127.0.0.1:8778`, avec un jeton dans `~/.reprise/run/checkpoint-completions.token`. Il est actif sauf si `service_supervisor_enabled` vaut `false`. Options passées :
+   - `--assistant-facts auto --turn-rank system` (lot 4, #385) ;
+   - `--prefilter hybrid --fact-ranker density_quartiles --instant-prefilter --fallback-facts --model-profile asi1` (#405–#407, #452), activées par décision opérateur 13/12 (#335).
+2. DSH n'y passe que si son profil pointe le `summarizationProvider` sur `reprise-checkpoint`. Le profil de référence `harness/profile/cordis.patch.yml` le fait pour `asi-cloud/asi1` et `asi-cloud/asi1-mini` dans le préréglage `asi1-orchestrator`, avec `maxTokens` 27000 ([guide opérateur](../integrations/harness/REPRISE-CHECKPOINT-COMPACTION.md)).
+3. Pour chaque compaction, le serveur appelle `build_checkpoint` avec ces options :
+   - checkpoint déterministe (lots 1 et 1b) ; budget du profil `asi1` (81 000 caractères), dont la part des faits varie de 20 à 45 % selon la redondance des messages (#407) ;
+   - faits côté assistant (lot 4) : PCC si le relais Terminal répond, sinon AFM local en morceaux de 2 000 caractères, au plus 2 appels simultanés (#405). Sur l'AFM local seulement, les morceaux sont ordonnés par le pré-filtre hybride (#406) et les faits triés par densité dans chaque tranche (#452) ; PCC garde l'ordre et le tri `spread` ;
+   - extraction incomplète ou échouée : faits déterministes tirés des sorties d'outils et des phrases retenues par le pré-filtre, ajoutés dans la place restante sans évincer un fait du modèle (#407) ;
+   - aucun fait du modèle : bloc de faits produit par le pré-filtre #406, sans appel de modèle (#452) ;
+   - classement des tours opérateur par l'AFM local au-delà du budget (#385).
+
+**Non activé.** `--local-narrow` (#405) : morceaux de 800 caractères et schéma réduit à `fait|incertain`, qui écarte les interdits et décisions côté assistant ; non mesuré sur corpus réel (choix d'agent, à valider). Le pré-filtre ne s'applique pas à PCC : `extract()` envoie toute la plage à PCC, en morceaux de 24 000 caractères. Un essai hors dépôt (#402, 10/12) n'envoyait à PCC que les phrases les mieux notées : 71 % d'appels en moins à 25 % du texte, mais 6/15 au contrôle et 29/84 questions avec la limite de 81 000 caractères, contre 8/15 et 35/84 en envoyant tout. Le texte envoyé à PCC n'est pas réduit pour l'instant (décision opérateur 10/12, #402) ; ce mode n'est pas implémenté dans `reprise/`. Les capteurs `NLContextualEmbedding` par IPC (#408) restent hors du chemin critique : latence multipliée par 200 sans gain sur le banc structuré. Spécification détaillée du pré-filtre : [guide du banc](../../experiments/compaction-prefilter/README.md).
+
+**Outil MCP `reprise_handoff_checkpoint`.** Il appelle seulement la bibliothèque déterministe (lots 1, 1b et 2) : ni faits côté assistant, ni classement des tours, ni pré-filtre.
 
 ## Ce qui n'est pas garanti
 

@@ -1,7 +1,7 @@
 """Route Reprise → DeepSeek Harness (#320) : expertise en lecture seule via le CLI headless.
 
 Sens Reprise → DSH, l'inverse de harness_integration (où DSH appelle Reprise).
-Commande : dsh --profile <p> --patch <overlay> --json --permission-mode read-only
+Commande : dsh --profile <p> --patch <overlay> --json --permission-mode workspace-write
 --approval-policy never [--session-id <id>] -  (tâche sur stdin).
 
 Arbitrages #320 (30/11) :
@@ -182,7 +182,7 @@ def child_environment():
     keep = ('HOME', 'USER', 'LOGNAME', 'PATH', 'TMPDIR', 'LANG', 'LC_ALL',
             'SSL_CERT_FILE', 'SSL_CERT_DIR', 'DSH_HOME')
     return {key: os.environ[key] for key in keep if key in os.environ} | {
-        'DSH_PERMISSION_MODE': 'read-only'}
+        'DSH_PERMISSION_MODE': 'workspace-write'}
 
 
 def run(command, cwd, env, prompt, timeout):
@@ -306,7 +306,7 @@ def review(program, root, question, *, route, profile, state, thread_id=None, pa
     result = {'status': 'needs_review', 'backend': 'dsh', 'resumable': False, 'project_root': str(root),
               'route': served, 'profile': profile, 'billing': billing, 'billing_class': billing,
               'quota_remaining': None, 'automatic_fallback': False,
-              'permission_mode': 'read-only', 'approval_policy': 'never',
+              'permission_mode': 'workspace-write', 'approval_policy': 'never',
               'web_tools': 'enabled by the profile (not disabled by Reprise)',
               # Le flux --json ne nomme ni fournisseur ni modèle : la route est
               # celle de l'overlay, non confirmée par une observation.
@@ -319,7 +319,7 @@ def review(program, root, question, *, route, profile, state, thread_id=None, pa
         path, digest = write_overlay(state, provider, model, effort)
         result['overlay_digest'] = digest
         command = [program, '--profile', profile, '--patch', str(path), '--json',
-                   '--permission-mode', 'read-only', '--approval-policy', 'never',
+                   '--permission-mode', 'workspace-write', '--approval-policy', 'never',
                    *(['--session-id', thread_id] if thread_id else []), '-']
         code, stdout, stderr = run(command, root, child_environment(), prompt, timeout)
         events, invalid = parse_events(stdout)

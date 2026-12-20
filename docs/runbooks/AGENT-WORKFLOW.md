@@ -34,7 +34,7 @@ Le clone `source/` racine est le seul qui alimente le déploiement opérateur ; 
 - CLI : l'entrée utilisateur est `reprise/reprise` (l'ancien wrapper `reprise/resume` est retiré, #99).
 - Compile Swift (sans relancer l'app) : `sh reprise/native-install` ; `--open` pour lancer l'app.
 - Check syntaxe Swift : `swiftc -parse -module-cache-path /private/tmp/reprise-swift-cache swift/*.swift` (dans `reprise/`).
-- Relancer Reprise : `reprise/restart-chain --runtime-archive FILE` construit un bundle autonome vérifié puis lance l'application ; `reprise/restart-chain --no-build` lance seulement le dernier build vérifié. `--server` (service Quick Apply) et `--development` sont des chemins historiques explicites. Le script ne redémarre jamais `codexd` (chats propriétaires préservés) ; voir [BUILD-AND-CI](BUILD-AND-CI.md).
+- Relancer Reprise : `reprise/restart-chain --runtime-archive FILE` construit un bundle autonome vérifié puis lance l'application ; `reprise/restart-chain --no-build` lance seulement le dernier build vérifié. `--server` (service Quick Apply) et `--development` sont des chemins historiques explicites. Relancer l'application relance aussi `codexd`, son processus enfant (décision opérateur 15/12, #545) ; voir [BUILD-AND-CI](BUILD-AND-CI.md).
 
 ## Modèles & escalade
 
