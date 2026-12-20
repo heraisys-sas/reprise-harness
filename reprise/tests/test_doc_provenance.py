@@ -1,6 +1,7 @@
 """#336 : audit de provenance des .md (dépôt Git temporaire, aucun réseau)."""
 import datetime as dt
 import json
+import shutil
 import os
 from pathlib import Path
 import re
@@ -402,6 +403,64 @@ class VousDepotAndThemesTests(unittest.TestCase):
             dp.main(Path(self.temp.name), self.state, ['doc-provenance-decide', '--theme', 'git',
                                                        '--decision', 'mine', '--path', str(self.repo)])
         self.assertEqual(json.loads(out.getvalue())['status'], 'invalid_request')
+
+
+class SubmitDiffTests(unittest.TestCase):
+    """#597 : doc-provenance-submit (garde présence #438, worktree isolé, git apply --check, push, PR)."""
+
+    def _make_repo(self):
+        base = Path(tempfile.mkdtemp(prefix='rh-597-test-'))
+        self.addCleanup(shutil.rmtree, base, True)
+        origin = base / 'origin.git'
+        work = base / 'work'
+        state = base / 'state'
+        state.mkdir()
+        subprocess.run(['git', 'init', '--bare', '-b', 'dev', str(origin)], check=True, capture_output=True)
+        subprocess.run(['git', 'clone', str(origin), str(work)], check=True, capture_output=True)
+        subprocess.run(['git', '-C', str(work), 'config', 'user.email', 'test@example.invalid'], check=True)
+        subprocess.run(['git', '-C', str(work), 'config', 'user.name', 'Test'], check=True)
+        (work / 'AGENTS.md').write_text('# Regles\n\nToujours tester avant de pousser.\n', encoding='utf-8')
+        subprocess.run(['git', '-C', str(work), 'add', 'AGENTS.md'], check=True)
+        subprocess.run(['git', '-C', str(work), 'commit', '-m', 'init'], check=True, capture_output=True)
+        subprocess.run(['git', '-C', str(work), 'push', '-u', 'origin', 'HEAD:dev'], check=True, capture_output=True)
+        _, items = dp.scan(work)
+        return work, origin, state, items[0]['id']
+
+    def test_presence_refused_writes_nothing(self):
+        work, origin, state, ident = self._make_repo()
+        def refuse(sha, reason):
+            raise ValueError('cancelled')
+        res = dp.submit_diff([work], state, ident, 'mine', base='dev', confirm_fn=refuse)
+        self.assertEqual(res['status'], 'presence_refused')
+        heads = subprocess.run(['git', '-C', str(origin), 'branch'], capture_output=True, text=True).stdout
+        self.assertNotIn('lead/provenance-', heads)
+
+    def test_no_diff_for_later(self):
+        work, _, state, ident = self._make_repo()
+        res = dp.submit_diff([work], state, ident, 'later', base='dev', confirm_fn=lambda s, r: True)
+        self.assertEqual(res['status'], 'no_diff')
+
+    def test_submit_applies_pushes_and_opens_pr(self):
+        work, origin, state, ident = self._make_repo()
+        seen = {}
+        def fake_confirm(sha, reason):
+            seen['sha'] = sha
+            return True
+        def fake_pull(head, base, title, body):
+            seen['pull'] = (head, base, title, body)
+            return {'html_url': 'https://github.com/o/r/pull/999'}
+        res = dp.submit_diff([work], state, ident, 'mine', base='dev',
+                             confirm_fn=fake_confirm, pull_fn=fake_pull,
+                             today=dt.date(2026, 12, 20))
+        self.assertEqual(res['status'], 'ok')
+        self.assertEqual(res['pr_url'], 'https://github.com/o/r/pull/999')
+        self.assertTrue(res['branch'].startswith('lead/provenance-'))
+        self.assertEqual(seen['pull'][0], res['branch'])
+        self.assertEqual(seen['pull'][1], 'dev')
+        self.assertIn('docs: provenance mine (2026-12-20)', seen['pull'][2])
+        self.assertEqual(seen['sha'], res['diff_sha256'])
+        heads = subprocess.run(['git', '-C', str(origin), 'branch'], capture_output=True, text=True).stdout
+        self.assertIn(res['branch'], heads)
 
 
 if __name__ == '__main__':
