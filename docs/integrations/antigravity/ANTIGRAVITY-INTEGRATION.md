@@ -76,3 +76,17 @@ Relevés effectués en lecture seule sur `/Applications/Antigravity.app` et les 
 | **Lot 3** | Lecteur `antigravity` dans `handoff_readers.py` + `hooks.json` (+ sonde compaction) | Checkpoint de passage testé sur fixture Antigravity |
 | **Lot 4** | Routes `antigravity-app` et `antigravity-cli` + champ `privacy` (`backend_registry`, `routing.dl`) | Tests de non-fusion, fail-closed et politique |
 | **Lot 5** | Lecteur quota `GetUserStatus` + suivi AI Studio dans `quota_knowledge.py` + `Dashboard.swift` | Jauges distinctes et fraîcheur vérifiées par tests |
+
+## Relance automatique des conversations agy CLI interrompues (#598)
+
+- **Détection** (lot 1) : les conversations de `~/.gemini/antigravity-cli` sont lues comme celles de l'app. Un 503 « high demand » qui arrête le tour donne `rate_limited` (`retry_source=local_backoff`). Un 429 à échéance donne `quota_confirmed`, avec trois formats d'échéance reconnus : « Resets in », « Please retry in 9h9m11s » et `retryDelay` du palier gratuit AI Studio.
+- **Relance** (lot 2, `reprise/agy_continuation.py`, appelée par le tick) : `agy --settings <réglages du projet> -r <conversation> -p <consigne> --output-format stream-json` dans le dossier de la conversation, avec la clé AI Studio de Reprise injectée dans l'environnement seulement.
+- **Bornes** (choix d'agent, à valider) :
+  - aucune relance tant qu'un client agy tient la conversation (verrou `presence/<id>.lock`) : la session ouverte dans le Terminal reste à l'opérateur ;
+  - au plus 3 lancements par conversation et par 24 h, à 10 min, 30 min puis 1 h après l'arrêt ; un quota est relancé à son échéance plus 1 min ;
+  - aucune relance d'une interruption de plus de 6 h ;
+  - une issue incertaine (délai de 20 min dépassé, tick interrompu) n'est jamais rejouée ;
+  - aucun repli : sans clé enregistrée, sans CLI ou sans réglages, l'événement attend et son motif reste visible.
+- **Interrupteurs** : le mode automatique global (`auto_enabled`) et `agy_resume_enabled` (vrai par défaut).
+- **État** : `reprise agy-continuation-status` (événements, dernier résumé du tick). Journal de chaque relance : `state/agy-continuations/<événement>.log` (0600).
+- **Palier gratuit** : 20 requêtes par jour et par modèle. Un tour agentique peut en consommer plusieurs, d'où la limite de 3 relances par jour.
