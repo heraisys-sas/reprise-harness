@@ -320,6 +320,25 @@ def codex_cli(root, argv):
         return 1
 
 
+def scheduler_drift(helpers, home, state):
+    """#604 : planificateur configuré sur une autre release des helpers que le bundle déployé.
+
+    Lecture seule (plist et empreinte du bundle) ; None si aucun planificateur ou s'il est à jour."""
+    _, plist, _ = scheduler.paths(home)
+    try:
+        if not plist.is_file() or plist.is_symlink():
+            return None
+        args = scheduler.scheduler_arguments(plistlib.loads(plist.read_bytes()))
+        _, _, identity = harness.bundle_info(helpers)
+    except Exception:
+        return None
+    expected = str(Path(state).parent / 'integration-releases' / identity)
+    configured = str(Path(args[1]).parents[3]) if args and Path(args[1]).is_absolute() else None
+    if configured == expected:
+        return None
+    return {'configured_release': configured, 'expected_release': expected}
+
+
 def plan(source, destination, home, state, components=('app',), profiles=(), activate=False,
          relaunch=False, ident=None, codex_entries=(), no_app_backup=False, gh_access=None):
     ident = ident or str(uuid.uuid4())
@@ -403,6 +422,7 @@ def plan(source, destination, home, state, components=('app',), profiles=(), act
                 # #542 : portée globale native ; une ancienne installation est migrée par ce
                 # plan (seuls les artefacts décrits par le manifeste Reprise sont retirés).
                 nested['antigravity'] = antigravity.plan(helpers, home, old['project_root'], gh_access=gh_access)
+        drift = scheduler_drift(helpers, home, state) if 'app' in selected and 'scheduler' not in selected else None
     value = {'format': 1, 'id': ident or str(uuid.uuid4()), 'source': str(source),
              'destination': str(destination), 'home': str(home), 'state': str(state),
              'components': selected, 'profiles': list(profiles), 'activate': activate, 'relaunch': relaunch, 'codex_entries': list(codex_entries),
@@ -413,6 +433,12 @@ def plan(source, destination, home, state, components=('app',), profiles=(), act
              'manual_actions': ['Codex : aucun client ouvert n’est rechargé.',
                                 'claude-desktopd : arrêt/remplacement authentifié séparé (#25/#27).',
                                 'Fermer Reprise avant un remplacement du bundle.']}
+    if drift:
+        # #604 : signalé, jamais appliqué implicitement (le planificateur réveille Reprise, décision opérateur 20/12).
+        value['scheduler_drift'] = drift
+        value['manual_actions'] += ['Planificateur sur une autre release des helpers (' + str(drift['configured_release']) + ') : '
+                                    'ajouter le composant scheduler (--components app,scheduler, avec --activate-scheduler '
+                                    's’il est actif) pour qu’il exécute le code de ce bundle.']
     if no_app_backup:
         value['app_backup_policy'] = 'none'
         value['before_app_directories'] = fingerprint(app_directories(destination))

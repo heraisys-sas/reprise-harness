@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import plistlib
 import shutil
 import sys
 import tempfile
@@ -82,6 +83,29 @@ class ManagedUpdateTests(unittest.TestCase):
         self.assertNotIn('preserve result', json.dumps(value))
         self.assertFalse(update.operation(value).exists())
         self.assertEqual(value['components'], ['app'])
+
+    def scheduler_plist(self, release):
+        plist = self.home / 'Library/LaunchAgents/local.agent-reprise.plist'
+        plist.parent.mkdir(parents=True, exist_ok=True)
+        resources = Path(release) / 'Contents/Resources'
+        plist.write_bytes(plistlib.dumps({'Label': 'local.agent-reprise', 'ProgramArguments': [
+            str(resources / 'runtime/bin/python3'), '-E', '-s', '-B', str(resources / 'helpers/reprise'), 'tick']}))
+
+    def test_app_plan_reports_a_scheduler_on_another_release(self):
+        # #604 : signalé dans le plan, jamais appliqué implicitement.
+        self.assertNotIn('scheduler_drift', self.plan())
+        releases = self.state.parent / 'integration-releases'
+        old = releases / ('0' * 64)
+        self.scheduler_plist(old)
+        before = integration.tree_files(self.home)
+        value = self.plan()
+        self.assertEqual(integration.tree_files(self.home), before)
+        self.assertEqual(str(old), value['scheduler_drift']['configured_release'])
+        _, _, identity = integration.bundle_info(self.source / 'Contents/Resources/helpers')
+        self.assertEqual(str(releases / identity), value['scheduler_drift']['expected_release'])
+        self.assertTrue(any('composant scheduler' in a for a in value['manual_actions']))
+        self.scheduler_plist(releases / identity)
+        self.assertNotIn('scheduler_drift', self.plan())
 
     def test_invalid_or_tampered_bundle_rejected_before_replacement(self):
         before = integration.tree_files(self.target)
