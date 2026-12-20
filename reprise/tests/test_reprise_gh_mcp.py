@@ -396,5 +396,72 @@ class GhMcpTest(unittest.TestCase):
         self.assertEqual(len(calls), 1)
 
 
+class ReadCompactAndFieldsTests(unittest.TestCase):
+    """Option compact/fields sur reprise_gh_read pour éviter la troncature 32 Ko."""
+
+    def test_compact_strips_noisy_github_metadata_and_summarizes_refs(self):
+        raw = [
+            {
+                'number': 612,
+                'title': 'Quotas',
+                'node_id': 'I_abc',
+                'url': 'https://api.github.com/repos/o/r/issues/612',
+                'html_url': 'https://github.com/o/r/issues/612',
+                'user': {'login': 'alice', 'avatar_url': 'https://x', 'node_id': 'U_1'},
+                'labels': [{'name': 'bug', 'color': 'd73a4a', 'url': 'https://x'}],
+                'assignees': [{'login': 'bob', 'url': 'https://x'}],
+                'reactions': {'total_count': 0},
+                'performed_via_github_app': None,
+                'app': {'slug': 'github-actions', 'permissions': {'issues': 'write'}, 'events': ['push']},
+            }
+        ]
+        got = reprise_gh_mcp._compact_data(raw)
+        self.assertEqual(got, [{
+            'number': 612,
+            'title': 'Quotas',
+            'html_url': 'https://github.com/o/r/issues/612',
+            'user': 'alice',
+            'labels': ['bug'],
+            'assignees': ['bob'],
+            'app': 'github-actions',
+        }])
+
+    def test_fields_projects_list_and_check_runs_envelope(self):
+        items = [{'number': 1, 'title': 'A', 'body': 'long'}, {'number': 2, 'title': 'B', 'body': 'long'}]
+        self.assertEqual(
+            reprise_gh_mcp._project_fields(items, ['number', 'title']),
+            [{'number': 1, 'title': 'A'}, {'number': 2, 'title': 'B'}],
+        )
+        envelope = {
+            'total_count': 2,
+            'check_runs': [
+                {'name': 'linux-tests', 'status': 'completed', 'conclusion': 'success', 'output': {'text': 'huge'}},
+            ],
+        }
+        self.assertEqual(
+            reprise_gh_mcp._project_fields(envelope, ['name', 'conclusion']),
+            {'total_count': 2, 'check_runs': [{'name': 'linux-tests', 'conclusion': 'success'}]},
+        )
+
+    def test_read_applies_compact_and_fields_and_validates_types(self):
+        server = reprise_gh_mcp.GhServer('claude', allow_write=False)
+        sample = [{
+            'number': 10,
+            'title': 'Test',
+            'user': {'login': 'alice', 'avatar_url': 'https://x'},
+            'labels': [{'name': 'bug'}],
+            'node_id': 'I_1',
+        }]
+        with mock.patch.object(reprise_gh_mcp.reprise_gh, 'request', return_value=(200, sample)):
+            res = server._read({'path': '/repos/o/r/issues', 'compact': True, 'fields': ['number', 'user', 'labels']})
+        self.assertEqual(res, {'status': 200, 'data': [{'number': 10, 'user': 'alice', 'labels': ['bug']}]})
+        with self.assertRaises(reprise_gh_mcp.ToolRefused):
+            server._read({'path': '/repos/o/r/issues', 'compact': 'yes'})
+        with self.assertRaises(reprise_gh_mcp.ToolRefused):
+            server._read({'path': '/repos/o/r/issues', 'fields': []})
+        with self.assertRaises(reprise_gh_mcp.ToolRefused):
+            server._read({'path': '/repos/o/r/issues', 'fields': ['']})
+
+
 if __name__ == '__main__':
     unittest.main()
