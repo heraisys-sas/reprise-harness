@@ -8,14 +8,17 @@ struct LaunchScrollAnchor: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
         if ProcessInfo.processInfo.environment["REPRISE_ANCHOR"] == name {
-            // Délai : les cartes au-dessus se remplissent après le premier rendu.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak view] in
-                guard let view, let scroll = view.enclosingScrollView, let document = scroll.documentView else { return }
-                let frame = view.convert(view.bounds, to: document)
-                let visible = scroll.contentView.bounds.height
-                let top = document.isFlipped ? frame.minY - 16 : frame.maxY + 16 - visible
-                scroll.contentView.scroll(to: NSPoint(x: 0, y: max(0, top)))
-                scroll.reflectScrolledClipView(scroll.contentView)
+            // Délai : les cartes au-dessus se remplissent après le premier rendu ; second passage
+            // à 14 s car la carte des agents grandit encore après 6 s et repousse l'ancre (#612).
+            for delay in [6.0, 14.0] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak view] in
+                    guard let view, let scroll = view.enclosingScrollView, let document = scroll.documentView else { return }
+                    let frame = view.convert(view.bounds, to: document)
+                    let visible = scroll.contentView.bounds.height
+                    let top = document.isFlipped ? frame.minY - 16 : frame.maxY + 16 - visible
+                    scroll.contentView.scroll(to: NSPoint(x: 0, y: max(0, top)))
+                    scroll.reflectScrolledClipView(scroll.contentView)
+                }
             }
         }
         return view
