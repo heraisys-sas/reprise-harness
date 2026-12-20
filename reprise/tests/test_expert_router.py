@@ -200,6 +200,7 @@ class ExpertRouterTests(unittest.TestCase):
         self.codex_admissible(bridge)
         result = self.delegate(bridge, backend='metaai')
         self.assertEqual(result, {'status': 'engine_unavailable', 'backend': 'metaai',
+                                  'reason_code': 'manifest_disabled',
                                   'reason': 'Backend metaai désactivé dans experts-manifest.json (#258 lot 2).',
                                   'automatic_fallback': False, 'request_key': 'probe-router'})
         self.assertEqual([e for e in routing_events.recent(bridge.db)
@@ -212,6 +213,7 @@ class ExpertRouterTests(unittest.TestCase):
         import expert_router
         self.assertFalse(expert_router.is_trigger(
             {'status': 'engine_unavailable',
+             'reason_code': 'manifest_unknown',
              'reason': 'Backend mystery inconnu du manifeste experts (#258 lot 2).'}))
         self.assertTrue(expert_router.is_trigger(
             {'status': 'engine_unavailable', 'reason': 'Anything else failed.'}))
@@ -222,10 +224,33 @@ class ExpertRouterTests(unittest.TestCase):
         import expert_router
         self.assertFalse(expert_router.is_trigger(
             {'status': 'engine_unavailable',
+             'reason_code': 'manifest_no_handler',
              'reason': 'Backend mystery2 sans handler de dispatch (#258 lot 2).'}))
         self.assertFalse(expert_router.is_trigger(
             {'status': 'engine_unavailable',
+             'reason_code': 'manifest_disabled',
              'reason': 'Backend metaai désactivé dans experts-manifest.json (#258 lot 2).'}))
+
+    def test_manifest_gate_reason_code_independent_of_message(self):
+        import expert_router
+        for code in expert_router.MANIFEST_GATE_REASON_CODES:
+            self.assertFalse(expert_router.is_trigger(
+                {'status': 'engine_unavailable', 'reason_code': code,
+                 'reason': 'completely arbitrary message'}))
+        # Une sous-chaîne française seule ne porte plus la garantie contractuelle.
+        self.assertTrue(expert_router.is_trigger(
+            {'status': 'engine_unavailable',
+             'reason': 'Backend metaai désactivé dans experts-manifest.json (#258 lot 2).'}))
+
+    def test_expert_router_does_not_import_expert_mcp(self):
+        import ast
+        source = (Path(__file__).parents[1] / 'expert_router.py').read_text(encoding='utf-8')
+        tree = ast.parse(source)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                self.assertNotIn('expert_mcp', [alias.name for alias in node.names])
+            elif isinstance(node, ast.ImportFrom):
+                self.assertNotEqual(node.module, 'expert_mcp')
 
     # — Branchement record_refusal (lot 3 #258) : observation, jamais re-routage —
 
@@ -679,6 +704,56 @@ class ExpertRouterTests(unittest.TestCase):
         owner_row = bridge.db.execute('SELECT owner FROM delegation_turns WHERE scope=? AND request_key=?',
                                       (bridge.requests.scope, 'sub-owner-release')).fetchone()
         self.assertEqual(owner_row, (None,))
+
+    def test_attempt_substitution_respects_served_slot_and_releases(self):
+        doc = json.loads(json.dumps(FULL_MANIFEST))
+        doc['automatic_fallback'] = True
+        doc['backends']['codex'] = {**CODEX, 'capacity': 1, 'resumable': True}
+        bridge = self.bridge(doc, automatic_fallback_enabled=True)
+        self.codex_admissible(bridge)
+        bridge.claude_program = None
+        seed_ranking(bridge.db, 'codex', 'openai_gpt-6.1-sol-pro', 2.0)
+        external_rankings.populate_model_map(bridge.db)
+        refusal = {'status': 'engine_unavailable', 'backend': 'foundation-models',
+                   'reason': 'fm down', 'automatic_fallback': False}
+
+        # Slot occupé : aucune invocation du backend servi, refus d'origine inchangé.
+        self.occupy(bridge, 'codex', '0', key='busy-other')
+        called = []
+
+        def fake_call_busy(name, clean, *, preflight=False, on_turn=None):
+            called.append(clean.get('backend'))
+            return {'status': 'finished', 'backend': clean.get('backend')}
+
+        with patch.object(bridge, '_call', side_effect=fake_call_busy):
+            out_busy = bridge.attempt_substitution(
+                'reprise_delegate', {'backend': 'foundation-models', 'question': 'Q',
+                                     'kind': 'expertise', 'request_key': 'sub-busy'},
+                'review', lambda _event: None, refusal, key='sub-busy')
+        self.assertEqual(out_busy['status'], 'engine_unavailable')
+        self.assertEqual(out_busy['backend'], 'foundation-models')
+        self.assertEqual(out_busy['reason'], 'fm down')
+        self.assertEqual(called, [])
+        bridge.db.execute('DELETE FROM expert_active_turns WHERE backend=? AND slot=?', ('codex', '0'))
+        bridge.db.commit()
+
+        # Slot libre + exception pendant le dispatch : slot libéré, refus d'origine conservé.
+        def fake_call_boom(name, clean, *, preflight=False, on_turn=None):
+            row = bridge.db.execute(
+                'SELECT slot, request_key FROM expert_active_turns WHERE backend=?', ('codex',)).fetchone()
+            self.assertEqual(row, ('0', 'sub-boom'))
+            raise RuntimeError('boom')
+
+        with patch.object(bridge, '_call', side_effect=fake_call_boom):
+            out_boom = bridge.attempt_substitution(
+                'reprise_delegate', {'backend': 'foundation-models', 'question': 'Q',
+                                     'kind': 'expertise', 'request_key': 'sub-boom'},
+                'review', lambda _event: None, refusal, key='sub-boom')
+        self.assertEqual(out_boom['status'], 'engine_unavailable')
+        self.assertEqual(out_boom['backend'], 'foundation-models')
+        self.assertEqual(out_boom['reason'], 'fm down')
+        self.assertIsNone(bridge.db.execute(
+            'SELECT 1 FROM expert_active_turns WHERE backend=?', ('codex',)).fetchone())
 
 
 if __name__ == '__main__':

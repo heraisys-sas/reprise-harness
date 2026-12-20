@@ -1328,11 +1328,17 @@ class Bridge:
         for budget in BUDGET_ARGUMENTS.values():
             if budget not in admitted:
                 dispatch_args.pop(budget, None)
+        slot_args = dict(dispatch_args, request_key=key or args.get('request_key'))
+        served_slot = self._acquire_slot(name, slot_args)
+        if served_slot is None:
+            return result
         try:
             served_result = self._call(name, dispatch_args, on_turn=attach)
         except Exception:
             # L'appelant finit la requête avec le refus d'origine inchangé.
             return result
+        finally:
+            self._release_slot(served_slot)
         if isinstance(served_result, dict) and served_result.get('status') == 'busy':
             return result
         # Lot 3 #258 : le refus du backend servi est observé lui aussi (attribué
@@ -1974,7 +1980,7 @@ class Bridge:
                         'antigravity-cli': bool(self.antigravity_cli_program)}
             listed = [{'id': backend, 'enabled': entry['enabled'], 'capacity': entry['capacity'],
                        'resumable': entry['resumable'], 'session': entry['session'],
-                       'handler': backend in EXPERTS_HANDLED_BACKENDS,
+                       'handler': backend in backend_registry.HANDLER_BACKENDS,
                        'safety': backend_registry.safety(backend),
                        'measured_available': measured.get(backend, False),
                        'availability': 'available' if measured.get(backend, False) else 'unavailable'}
@@ -2190,10 +2196,12 @@ class Bridge:
         entry = self.experts.get(backend)
         if entry is not None and not entry['enabled']:
             return {'status': 'engine_unavailable', 'backend': backend,
+                    'reason_code': 'manifest_disabled',
                     'reason': f'Backend {backend} désactivé dans experts-manifest.json (#258 lot 2).',
                     'automatic_fallback': False}
-        if backend not in EXPERTS_HANDLED_BACKENDS:
+        if backend not in backend_registry.HANDLER_BACKENDS:
             return {'status': 'engine_unavailable', 'backend': backend,
+                    'reason_code': 'manifest_no_handler' if entry is not None else 'manifest_unknown',
                     'reason': (f'Backend {backend} déclaré dans experts-manifest.json mais sans handler de dispatch (#258 lot 2).'
                                if entry is not None else
                                f'Backend {backend} inconnu du manifeste experts ; aucun handler de dispatch.'),
@@ -2217,10 +2225,11 @@ class Bridge:
                 payload = {'status': 'return_channel_unavailable', 'backend': backend,
                            'reason': "Canal de retour MCP indisponible (TaskStore non initialisé) ; aucun aller-retour garanti.",
                            'automatic_fallback': False, 'lazy_start_attempted': False}
-                lazy = self._lazy_claude_start()
-                if lazy is not None:
-                    payload['lazy_start_attempted'] = True
-                    payload['lazy_start'] = lazy
+                if not preflight:
+                    lazy = self._lazy_claude_start()
+                    if lazy is not None:
+                        payload['lazy_start_attempted'] = True
+                        payload['lazy_start'] = lazy
                 return payload
         if backend == 'foundation-models' and not apple_expert.configured():
             return {'status': 'engine_unavailable', 'backend': backend,
@@ -2287,24 +2296,21 @@ class Bridge:
         # #310 : backend à routes (dsh, autoclaw) = classe de la ROUTE nommée.
         named_route = routing if backend_registry.routed(backend) and routing else None
         allowed, billing = routing_events.admissible(self.db, backend, automatic=False, route=named_route)
-        if not preflight:
-            # #325 : mode ombre — le moteur de politique observe la décision déjà
-            # prise ; il ne la modifie jamais et ne lève jamais (try/except total).
-            try:
-                import policy_shadow
-                # Route nommée seulement si l'appel porte backend (même test
-                # qu'attempt_substitution) ; sinon défaut du pont (mode default).
-                named = isinstance(args, dict) and args.get('backend') is not None
-                policy_shadow.observe_bridge(self, 'explicit_admission', 'explicit' if named else 'default',
-                                             [backend], {'allowed': bool(allowed), 'billing': billing},
-                                             routes={backend: named_route} if named_route else None)
-            except Exception:
-                pass
+        # #325 : mode ombre — le moteur de politique observe la décision déjà
+        # prise ; il ne la modifie jamais et ne lève jamais (try/except total).
+        try:
+            import policy_shadow
+            # Route nommée seulement si l'appel porte backend (même test
+            # qu'attempt_substitution) ; sinon défaut du pont (mode default).
+            named = isinstance(args, dict) and args.get('backend') is not None
+            policy_shadow.observe_bridge(self, 'explicit_admission', 'explicit' if named else 'default',
+                                         [backend], {'allowed': bool(allowed), 'billing': billing},
+                                         routes={backend: named_route} if named_route else None)
+        except Exception:
+            pass
         if not allowed:
             return {'status': 'admissibility_refused', 'backend': backend, 'billing_class': billing,
                     'reason': f'Route {backend} inadmissible (billing_class={billing}) ; aucune substitution automatique.', 'automatic_fallback': False}
-        if preflight:
-            return
         # Journal additif de la décision de routage (contrat §7.5 révisé §7.6) ;
         # le type routing_substituted est écrit par expert_router via call()
         # quand une substitution automatique devient effective.

@@ -32,15 +32,13 @@ NEVER_AUTO_BACKENDS = backend_registry.NEVER_AUTO_BACKENDS
 ASYNC_RESULT_BACKENDS = backend_registry.ASYNC_RESULT_BACKENDS
 
 
+MANIFEST_GATE_REASON_CODES = frozenset(('manifest_disabled', 'manifest_no_handler', 'manifest_unknown'))
+
+
 def _manifest_gate_refusal(result):
     """True si le résultat est l'un des trois refus manifeste définitifs
     (#258 lot 2) : ces refus ne sont JAMAIS substitués."""
-    reason = result.get('reason')
-    if not isinstance(reason, str):
-        return False
-    return ('désactivé dans experts-manifest.json' in reason
-            or 'sans handler de dispatch (#258 lot 2)' in reason
-            or 'inconnu du manifeste experts' in reason)
+    return result.get('reason_code') in MANIFEST_GATE_REASON_CODES
 
 
 def _policy_shadow(bridge, point, requested, choice, chain=None, configured=None):
@@ -55,8 +53,7 @@ def _policy_shadow(bridge, point, requested, choice, chain=None, configured=None
 
 
 def handled_backends():
-    import expert_mcp
-    return expert_mcp.EXPERTS_HANDLED_BACKENDS
+    return backend_registry.HANDLER_BACKENDS
 
 
 def foundation_models_ready():
