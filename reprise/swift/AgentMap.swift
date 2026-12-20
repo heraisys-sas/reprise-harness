@@ -225,10 +225,7 @@ struct AgentMap: View {
 
     private var hubView: some View {
         VStack(spacing: 10) {
-            HStack(spacing: 8) {
-                Image(systemName: "arrow.triangle.2.circlepath").font(.title3.weight(.semibold)).foregroundStyle(Color.accentColor)
-                Text("Reprise").font(.title3.weight(.bold))
-            }
+            RepriseWordmark(size: 20) // #462 : « Re » + marque
             if !services.isEmpty {
                 VStack(alignment: .leading, spacing: 5) {
                     ForEach(Array(services.enumerated()), id: \.offset) { _, service in
