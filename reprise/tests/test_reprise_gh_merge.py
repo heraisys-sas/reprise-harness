@@ -295,7 +295,8 @@ class OverrideTest(MergeTestBase):
                    mock.patch.object(reprise_gh, '_run_credential_fill', lambda host: 'password=%s' % GH_TOKEN),
                    mock.patch.object(reprise_gh, 'DEFAULT_AUDIT_PATH', self.audit),
                    mock.patch.object(reprise_gh, 'DEFAULT_POLICY_PATH', self.policy),
-                   mock.patch.object(reprise_gh_pulls, 'DEFAULT_REVIEWS_PATH', self.reviews)]
+                   mock.patch.object(reprise_gh_pulls, 'DEFAULT_REVIEWS_PATH', self.reviews),
+                   mock.patch('reprise_gh_autoreview.select_reviewer', return_value=None)]
         for patcher in patches:
             patcher.start()
         try:
