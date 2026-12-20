@@ -186,12 +186,24 @@ def preflight(program, profile, home=None):
     return None
 
 
-def child_environment():
-    """Liste blanche : aucune clé fournisseur héritée ; DSH lit son propre magasin."""
+def child_environment(checkpoint_run_root=None):
+    """Liste blanche : aucune clé fournisseur héritée ; DSH lit son propre magasin.
+
+    Le jeton loopback local de compaction (REPRISE_CHECKPOINT_TOKEN) est transmis
+    depuis le fichier 0600 géré par Reprise (ou l'environnement courant si présent)
+    afin d'éviter les 401 sur la compaction interne sans exposer de clé API externe.
+    """
+    import checkpoint_completions
     keep = ('HOME', 'USER', 'LOGNAME', 'PATH', 'TMPDIR', 'LANG', 'LC_ALL',
             'SSL_CERT_FILE', 'SSL_CERT_DIR', 'DSH_HOME')
-    return {key: os.environ[key] for key in keep if key in os.environ} | {
+    env = {key: os.environ[key] for key in keep if key in os.environ} | {
         'DSH_PERMISSION_MODE': 'workspace-write'}
+    token, _ = checkpoint_completions.read_local_token(checkpoint_run_root or checkpoint_completions.DEFAULT_RUN_ROOT)
+    if not token:
+        token = os.environ.get(checkpoint_completions.TOKEN_ENV, '').strip() or None
+    if token:
+        env[checkpoint_completions.TOKEN_ENV] = token
+    return env
 
 
 def run(command, cwd, env, prompt, timeout):
