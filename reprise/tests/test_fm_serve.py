@@ -196,7 +196,7 @@ class FmServeTest(unittest.TestCase):
         self.assertIn('>>', exec_line)
         self.assertIn(fm_serve.WINDOW_TITLE, body)
 
-    def test_start_opens_command_in_background_and_minimizes(self):
+    def test_start_opens_command_in_background_and_hides(self):
         command = Path(self.dir) / 'fm-serve.command'
         calls = []
 
@@ -211,9 +211,10 @@ class FmServeTest(unittest.TestCase):
             result = fm_serve.start(self.sock, command=command, run=run, sleep=lambda s: None)
         self.assertTrue(result['started'])
         self.assertEqual('running', result['state'])
-        self.assertTrue(result['minimized'])
+        self.assertEqual('invisible', result['hidden'])
         self.assertEqual(['/usr/bin/open', '-g', '-a', 'Terminal', str(command)], calls[0])
         self.assertEqual('/usr/bin/osascript', calls[1][0])
+        self.assertIn('set visible of', calls[1][2])
         self.assertEqual(0o700, command.stat().st_mode & 0o777)
         again = fm_serve.start(self.sock, command=command, run=run, sleep=lambda s: None)
         self.assertFalse(again['started'])
@@ -225,10 +226,26 @@ class FmServeTest(unittest.TestCase):
             with self.assertRaises(fm_serve.Unavailable):
                 fm_serve.start(self.sock, command=Path(self.dir) / 'c.command', run=mock.Mock(), sleep=lambda s: None)
 
-    def test_minimize_failure_is_reported_not_raised(self):
+    def test_hide_failure_is_reported_not_raised(self):
         run = mock.Mock(return_value=mock.Mock(returncode=1, stderr='Not authorized to send Apple events to Terminal.'))
-        self.assertEqual({'minimized': False, 'reason': 'Not authorized to send Apple events to Terminal.'},
-                         fm_serve.minimize(run))
+        self.assertEqual({'hidden': False, 'reason': 'Not authorized to send Apple events to Terminal.'},
+                         fm_serve.hide(run))
+        self.assertEqual({'shown': False, 'reason': 'Not authorized to send Apple events to Terminal.'},
+                         fm_serve.show(run))
+
+    def test_hide_falls_back_to_minimize(self):
+        run = mock.Mock(side_effect=[mock.Mock(returncode=1, stderr='visible refusé'), mock.Mock(returncode=0, stderr='')])
+        self.assertEqual({'hidden': 'minimized', 'reason': 'visible refusé'}, fm_serve.hide(run))
+        self.assertIn('set miniaturized of', run.call_args_list[1].args[0][2])
+
+    def test_supervisor_records_the_hide_result(self):
+        detail = {'started': True, 'state': 'running', 'hidden': False, 'reason': 'Not authorized'}
+        with mock.patch.object(fm_serve, 'start', return_value=detail):
+            report = service_supervisor.supervise(services=[{'name': 'fm-serve', 'health': lambda: {'ok': False, 'state': 'absent'},
+                                                              'start': service_supervisor.fm_serve_start}])
+        entry = report['services']['fm-serve']
+        self.assertEqual('running', entry['state'])
+        self.assertEqual('Not authorized', entry['start_detail']['reason'])
 
     def test_supervisor_does_not_double_a_server_without_pcc(self):
         with mock.patch.object(fm_serve, 'start', return_value={'started': False, 'state': 'pcc_unavailable'}):

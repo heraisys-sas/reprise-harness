@@ -87,7 +87,7 @@ def fm_serve_health():
 
 
 def fm_serve_start():
-    """Ouvre fm serve dans Terminal.app (fichier .command, en arrière-plan, fenêtre réduite).
+    """Ouvre fm serve dans Terminal.app (fichier .command, en arrière-plan, fenêtre invisible).
 
     Un serveur joignable sans PCC (lancé hors Terminal) n'est pas relancé : ce serait un doublon."""
     result = fm_serve.start()
@@ -164,6 +164,9 @@ def supervise(db=None, now=None, start=True, services=None):
                 result = service['start']() or {}
             except Exception as error:
                 result = {'ok': False, 'reason': f'{type(error).__name__}: {error}'}
+            if isinstance(result.get('detail'), dict):
+                # #602 : résultat du masquage (autorisation « contrôler Terminal » refusée, etc.).
+                entry['start_detail'] = {k: str(v)[:200] for k, v in result['detail'].items()}
             if result.get('ok'):
                 entry['state'] = 'running'
                 entry['started_at'] = now
