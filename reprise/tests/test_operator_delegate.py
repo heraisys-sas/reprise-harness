@@ -385,8 +385,9 @@ class AntigravityGrantsTests(unittest.TestCase):
 
     def test_delegate_backends_covers_antigravity_app_when_granted(self):
         import expert_mcp
-        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as state:
-            grant = od.grants(dict(state=state, antigravity_app='/Applications/Antigravity.app', antigravity_cli_program=None))
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as state, \
+             tempfile.TemporaryDirectory() as fake_app:
+            grant = od.grants(dict(state=state, antigravity_app=fake_app, antigravity_cli_program=None))
             bridge = expert_mcp.Bridge(root, {}, **grant, allowed_tools=['reprise_backends'])
             try:
                 res = bridge.call('reprise_backends', {})
@@ -394,7 +395,7 @@ class AntigravityGrantsTests(unittest.TestCase):
                 expert_mcp.close_bridge(bridge)
             app = next(b for b in res['backends'] if b.get('id') == 'antigravity-app' or b.get('name') == 'antigravity-app')
             self.assertTrue(app['configured'])
-            self.assertIsNotNone(bridge.antigravity_app)
+            self.assertEqual(bridge.antigravity_app, fake_app)
 
 
 if __name__ == '__main__':
