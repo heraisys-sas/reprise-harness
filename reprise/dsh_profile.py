@@ -130,7 +130,8 @@ def _tokens(lines):
         stripped = line.lstrip(' ')
         indent = len(line) - len(stripped)
         if stripped.startswith('#'):
-            raise Refused('Commentaire refusé dans llm-pi-ai (construction non comprise).')
+            # Ignorer les commentaires YAML ordinaires (décision opérateur 20/12).
+            continue
         item = stripped.startswith('- ')
         body = stripped[2:] if item else stripped
         if item and body.startswith('- '):
@@ -189,7 +190,7 @@ def _parse_sequence(tokens, pos, indent, total):
     return sequence, pos
 
 
-def _validate(node, schema, where):
+def _validate(node, schema, where, *, allow_unknown_providers=False):
     if isinstance(schema, dict):
         if not isinstance(node, dict):
             raise Refused('Mapping attendu : %s.' % where)
@@ -200,14 +201,16 @@ def _validate(node, schema, where):
                 raise Refused('Clé interdite (secret possible) : %s.%s.' % (where, key))
             if key not in schema:
                 if schema is _PROVIDERS:
+                    if allow_unknown_providers:
+                        continue
                     raise Refused('Provider non admis : %s.' % key)
                 raise Refused('Clé non admise : %s.%s.' % (where, key))
-            _validate(value, schema[key], where + '.' + key)
+            _validate(value, schema[key], where + '.' + key, allow_unknown_providers=allow_unknown_providers)
     elif isinstance(schema, list):
         if not isinstance(node, list):
             raise Refused('Liste attendue : %s.' % where)
         for index, element in enumerate(node):
-            _validate(element, schema[0], '%s[%d]' % (where, index))
+            _validate(element, schema[0], '%s[%d]' % (where, index), allow_unknown_providers=allow_unknown_providers)
     else:
         if not isinstance(node, str):
             raise Refused('Valeur scalaire attendue : %s.' % where)
@@ -237,7 +240,7 @@ def _url_has_credentials(url):
     return bool(parts.username or parts.password or parts.query or parts.fragment)
 
 
-def _parse_block(lines):
+def _parse_block(lines, *, allow_unknown_providers=False):
     """Bloc llm-pi-ai (lignes, en-tête compris) -> mapping de l'entrée, validé."""
     tokens = _tokens(lines)
     if not tokens or tokens[0]['indent'] != 0 or not tokens[0]['item']:
@@ -246,7 +249,7 @@ def _parse_block(lines):
     if pos != len(tokens) or len(sequence) != 1 or not isinstance(sequence[0], dict):
         raise Refused('Bloc llm-pi-ai non compris (une seule entrée de premier niveau attendue).')
     entry = sequence[0]
-    _validate(entry, SCHEMA, 'llm-pi-ai')
+    _validate(entry, SCHEMA, 'llm-pi-ai', allow_unknown_providers=allow_unknown_providers)
     if 'config' not in entry or 'providers' not in entry['config'][0]:
         raise Refused('llm-pi-ai sans config.providers.')
     return entry
@@ -263,17 +266,17 @@ def expected_block(desktop_text):
     if span is None:
         raise Refused('Profil desktop sans entrée llm-pi-ai : rien à copier, aucun profil créé.')
     block = lines[span[0]:span[1]]
-    entry = _parse_block(block)
+    entry = _parse_block(block, allow_unknown_providers=True)
     providers = entry['config'][0]['providers'][0]
     drop, excluded = set(), []
-    for name in EXCLUDED_PROVIDERS:
-        if name in providers:
+    for name in providers:
+        if name in EXCLUDED_PROVIDERS or name not in KEPT_PROVIDERS:
             _, first, end = providers[name]
             drop.update(range(first, end))
             excluded.append(name)
     kept = [line for index, line in enumerate(block) if index not in drop]
     text = _normalize(kept)
-    filtered = _parse_block(text.splitlines(keepends=True))  # Défense : la sortie repasse le filtre.
+    filtered = _parse_block(text.splitlines(keepends=True))  # Défense : la sortie repasse le filtre strict.
     remaining = filtered['config'][0]['providers'][0]
     if any(name in remaining for name in EXCLUDED_PROVIDERS):
         raise Refused('Provider exclu encore présent après filtrage.')

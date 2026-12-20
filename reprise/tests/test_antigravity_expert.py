@@ -116,18 +116,17 @@ class AntigravityExpertTests(unittest.TestCase):
         self.assertEqual(backends['antigravity-cli']['default_route'], {'model': 'Gemini 4 Helium (Medium)', 'effort': 'medium'})
         self.assertEqual(backends['antigravity-app']['privacy'], 'standard')
 
-        # Without allow_non_private, antigravity-cli must fail closed and never leak key.
-        refused = bridge.call('reprise_delegate', {
-            'request_key': 'ag-cli-no-optin',
-            'kind': 'expertise',
-            'backend': 'antigravity-cli',
-            'question': 'Analyse architecture',
-        })
-        self.assertEqual(refused['status'], 'refused')
-        self.assertEqual(refused['privacy'], 'non_private')
-
-        # With allow_non_private=True and fake OAuth env present, isolated env strips OAuth!
+        # Décision opérateur 20/12 : un appel explicite vaut consentement pour la route
+        # gratuite non privée (auto_route reste False dans backend_registry).
         with patch.dict(os.environ, {'ANTIGRAVITY_CSRF_TOKEN': 'oauth-leak-must-strip', 'GEMINI_API_KEY': ''}):
+            direct = bridge.call('reprise_delegate', {
+                'request_key': 'ag-cli-no-optin',
+                'kind': 'expertise',
+                'backend': 'antigravity-cli',
+                'question': 'Analyse architecture',
+            })
+            self.assertEqual(direct['status'], 'finished')
+            self.assertEqual(direct['privacy'], 'non_private')
             res = bridge.call('reprise_delegate', {
                 'request_key': 'ag-cli-ok-1',
                 'kind': 'expertise',

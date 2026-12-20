@@ -42,8 +42,14 @@ class ClaudeTests(unittest.TestCase):
         self.assertIsNone(result['quota_remaining'])
 
     def test_no_billing_confirmation_no_process(self):
-        with patch.object(claude, 'run') as run:
+        # Décision opérateur 20/12 : un appel explicite sans flag vérifie claude auth status --json.
+        with patch.object(claude, 'run', return_value=(0, '{"loggedIn":false}', '')) as run:
             result = claude.review('/claude', self.root, 'Review', model='sonnet')
+        self.assertEqual(result['status'], 'engine_unavailable')
+        self.assertEqual(run.call_count, 1)
+        # subscription_only=False explicite reste un refus déterministe sans lancer de processus.
+        with patch.object(claude, 'run') as run:
+            result = claude.review('/claude', self.root, 'Review', model='sonnet', subscription_only=False)
         run.assert_not_called()
         self.assertEqual(result['status'], 'billing_unverified')
 
@@ -90,7 +96,7 @@ class ClaudeTests(unittest.TestCase):
         self.assertIn('print(1)', claude.context(self.root, ['file.py']))
         (self.root/'alias').symlink_to(self.root/'file.py')
         (self.root/'dir').symlink_to(self.root, target_is_directory=True)
-        (self.root/'large').write_bytes(b'x'*96001)
+        (self.root/'large').write_bytes(b'x'*200001)
         for name in ('alias','dir/file.py','../outside','/etc/passwd','large'):
             with self.assertRaises((OSError,ValueError)):
                 claude.context(self.root,[name])

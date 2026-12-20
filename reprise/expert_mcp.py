@@ -22,6 +22,7 @@ import delegation_notifications
 from delegation_reconcile import reconcile as reconcile_turn
 from codex_expert import STOP_REASONS, positive, review, review_config
 from codex_rpc import Client
+import claude_expert
 from claude_expert import review as claude_review
 import dsh_expert
 import autoclaw_expert  # #321 : route Reprise → AutoClaw v2 (zcode headless)
@@ -685,8 +686,30 @@ def project_file_paths(root, names):
     return resolved
 
 
+def default_backend_paths(home=None):
+    """Emplacements standards auto-détectés (décision opérateur 20/12) ; les flags surchargent."""
+    import shutil
+    home = Path(home or Path.home())
+    claude = claude_expert.default_program(home)
+    dsh = dsh_expert.default_program()
+    autoclaw = autoclaw_expert.DEFAULT_PROGRAM if autoclaw_expert.installed(autoclaw_expert.DEFAULT_PROGRAM) else None
+    antigravity_app = '/Applications/Antigravity.app' if Path('/Applications/Antigravity.app').is_dir() else None
+    agy_which = shutil.which('agy')
+    agy_candidates = [home / '.local/bin/agy'] + ([Path(agy_which)] if agy_which else [])
+    agy = next((str(p.resolve()) for p in agy_candidates if p.is_file() and os.access(p, os.X_OK)), None)
+    return {
+        'claude_program': claude,
+        'dsh_program': dsh,
+        'autoclaw_program': autoclaw,
+        'desktop_socket': str(claude_desktop.DEFAULT_SOCKET),
+        'chatgpt_state': str(state_location(Path(__file__).parent, 'chatgpt-state').absolute()),
+        'antigravity_app': antigravity_app,
+        'antigravity_cli_program': agy,
+    }
+
+
 class Bridge:
-    def __init__(self, root, values, state, *, claude_program=None, claude_subscription_only=False, claude_workspace_write=False, claude_worker_token_file=None, desktop_socket=None, desktop_state=None, allowed_tools=None, ironclaw_values=None, chatgpt_state=None, chatgpt_dispatch=False, metaai_values=None, automatic_fallback_enabled=None, dsh_program=None, dsh_profile=None,
+    def __init__(self, root, values, state, *, claude_program=None, claude_subscription_only=True, claude_workspace_write=False, claude_worker_token_file=None, desktop_socket=None, desktop_state=None, allowed_tools=None, ironclaw_values=None, chatgpt_state=None, chatgpt_dispatch=False, metaai_values=None, automatic_fallback_enabled=None, dsh_program=None, dsh_profile=None,
                  autoclaw_program=None, autoclaw_home=None,
                  antigravity_app=None, antigravity_cli_program=None, antigravity_cli_home=None,
                  antigravity_key_file=None, allow_non_private=False):
@@ -1853,13 +1876,14 @@ class Bridge:
                  'modes': ['expertise'], 'writes': workspace_writes('foundation-models'), 'resumable': False,
                  'kinds': list(MODES), 'levels': ['standard'],
                  'context': 'Explicit question and file snapshots only; no tools'},
-                {'id': 'claude-code', 'configured': bool(self.claude_program and self.claude_subscription_only),
+                {'id': 'claude-code', 'configured': bool(self.claude_program),
                  'models': list(BACKEND_MODELS['claude-code']),
-                 'executable_configured': bool(self.claude_program), 'auth_verified': False,
-                 'billing': 'Claude subscription; paid credits must be disabled by operator',
+                 'executable_configured': bool(self.claude_program),
+                 'auth_verified': self._claude_auth_verified(),
+                 'billing': 'Claude subscription; native claude.ai auth verified without API keys (never auto-routed)',
                  'quota_remaining': None, 'kinds': list(MODES), 'levels': ['standard', 'deep'],
                  # Grant effectif (#315), pas la seule capacité déclarée du registre.
-                 'writes': bool(self.claude_program and self.claude_subscription_only and self.claude_workspace_write),
+                 'writes': bool(self.claude_program and self.claude_workspace_write),
                  'modes': ['expertise'] + (['implementation'] if self.claude_workspace_write else []),
                  'context': 'Expertise: question and file snapshots, no tools. Implementation (issue required): '
                             'file tools in the issue worktree, reprise-gh save, no shell; Reprise runs targeted tests.'}
@@ -1969,7 +1993,7 @@ class Bridge:
                 raise ValueError('No arguments expected')
             measured = {'codex': bool(self.program),
                         'ironclaw': self._ironclaw_configured(),
-                        'claude-code': bool(self.claude_program and self.claude_subscription_only),
+                        'claude-code': bool(self.claude_program),
                         'claude-desktop': bool(self.desktop_values),
                         'foundation-models': apple_expert.configured(),
                         'chatgpt': self.chatgpt_tasks is not None,
@@ -2032,19 +2056,23 @@ class Bridge:
         if 'dsh_route' in args and backend != 'dsh':
             raise ValueError('dsh_route is only valid with backend dsh')
         if backend == 'dsh':
-            # #320 : route nommée à chaque délégation, aucune route par défaut ;
-            # en followup, une route fournie doit être celle de la session.
+            # Défaut opérationnel (décision opérateur 20/12) : route auto si omise.
             if name == 'reprise_delegate' and 'dsh_route' not in args:
-                raise ValueError('dsh_route {provider, model} is required for backend dsh (no default route)')
+                default_route = backend_registry.auto_route('dsh')
+                if not default_route:
+                    raise ValueError('dsh_route {provider, model} is required for backend dsh (no default route)')
+                args = dict(args, dsh_route=dict(default_route))
             if 'dsh_route' in args:
                 dsh_expert.validate_route(args['dsh_route'])
         if 'autoclaw_route' in args and backend != 'autoclaw':
             raise ValueError('autoclaw_route is only valid with backend autoclaw')
         if backend == 'autoclaw':
-            # #321 : route nommée à chaque délégation, aucune route par défaut ;
-            # en followup, une route fournie doit être celle de la session.
+            # Défaut opérationnel (décision opérateur 20/12) : route auto si omise.
             if name == 'reprise_delegate' and 'autoclaw_route' not in args:
-                raise ValueError('autoclaw_route {provider, model} is required for backend autoclaw (no default route)')
+                default_route = backend_registry.auto_route('autoclaw')
+                if not default_route:
+                    raise ValueError('autoclaw_route {provider, model} is required for backend autoclaw (no default route)')
+                args = dict(args, autoclaw_route=dict(default_route))
             if 'autoclaw_route' in args:
                 provider, model = autoclaw_expert.validate_route(args['autoclaw_route'])
                 if self.autoclaw_program:
@@ -2272,22 +2300,13 @@ class Bridge:
             if not self.antigravity_cli_program:
                 return {'status': 'engine_unavailable', 'backend': backend, 'automatic_fallback': False,
                         'reason': self.antigravity_cli_error or 'CLI agy non configuré (--agy-program).'}
-            if backend_registry.privacy(backend) == 'non_private' and not (
-                self.allow_non_private
-                or name == 'reprise_followup'
-                or (isinstance(args, dict) and args.get('allow_non_private') is True)
-            ):
-                return {'status': 'refused', 'backend': backend, 'privacy': 'non_private', 'billing': 'free',
-                        'reason': 'Route non privée (Google AI Studio GEMINI_API_KEY) : opt-in explicite requis '
-                                  '(allow_non_private=True ou --allow-non-private) ; aucune substitution.',
-                        'automatic_fallback': False}
+            # Décision opérateur 20/12 : un appel explicite vaut consentement pour la route
+            # gratuite non privée (auto_route reste False dans backend_registry).
         if backend not in ('claude-desktop', 'foundation-models', 'chatgpt', 'metaai', 'autoclaw',
                            'antigravity-app', 'antigravity-cli') and not (self.ironclaw_program if backend == 'ironclaw'
                                                 else self.dsh_program if backend == 'dsh'
                                                 else (self.program if backend == 'codex' else self.claude_program)):
             return {'status': 'engine_unavailable', 'backend': backend, 'reason': 'Requested executable not configured', 'automatic_fallback': False}
-        if backend == 'claude-code' and not self.claude_subscription_only:
-            return {'status': 'billing_unverified', 'backend': backend, 'reason': 'Operator must confirm paid usage credits disabled before enabling Claude.', 'automatic_fallback': False}
         import routing_events
         # Admissibilité (lot ②) : la route demandée est explicite (consentement
         # porté par l'appel). admissible(automatic=False) est appelée ici ;
@@ -2568,9 +2587,7 @@ class Bridge:
         if routing['model'] == 'opus' and level != 'deep':
             raise ValueError('Opus is reserved to level deep for claude-code implementation.')
         refused = {'mode': 'implementation', 'issue': issue, 'automatic_fallback': False}
-        if not self.claude_subscription_only:  # #315 : facturation vérifiée avant toute prise d'issue
-            return refused | {'status': 'billing_unverified',
-                              'reason': 'claude-code subscription-only billing not confirmed by the operator; no issue taken.'}
+        # La vérification native claude.ai + firstParty est exécutée par preflight() ci-dessous (G1).
         try:
             token = reprise_gh_actors.read_token_file(self.claude_worker_token_file or '')
         except reprise_gh_actors.ActorError:
@@ -2620,6 +2637,17 @@ class Bridge:
                                       mcp_args=gh, thread_id=ident, resume=name == 'reprise_followup', preflighted=True,
                                       previous_model=previous_model, subscription_only=self.claude_subscription_only,
                                       on_init=admitted, **routing)
+
+    def _claude_auth_verified(self):
+        if not self.claude_program:
+            return False
+        now = time.monotonic()
+        cache = getattr(self, '_claude_auth_cache', None)
+        if cache and cache[0] == self.claude_program and now - cache[1] < 60.0:
+            return cache[2]
+        ok = bool(claude_expert.auth_status(self.claude_program, self.root, timeout=5).get('logged_in'))
+        self._claude_auth_cache = (self.claude_program, now, ok)
+        return ok
 
     class ApprovalReattachFailed(Unavailable):
         """Reattach to the owning Codex thread failed; the approval stays pending."""
@@ -2923,15 +2951,15 @@ def close_bridge(bridge):
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--project-root', required=True)
+    parser.add_argument('--project-root', default=None)
     parser.add_argument('--socket')
     parser.add_argument('--state')
     parser.add_argument('--tools', help='Explicit comma-separated exposed tool allowlist; legacy default exposes all')
-    parser.add_argument('--claude-program', help='Explicit absolute Claude CLI path; disabled by default')
-    parser.add_argument('--claude-included-quota-confirmed', action='store_true', help='Operator confirms paid usage credits disabled; CLI cannot verify this')
+    parser.add_argument('--claude-program', help='Override Claude CLI path (default: auto-detected PATH / ~/.local/bin/claude)')
+    parser.add_argument('--claude-included-quota-confirmed', action='store_true', help='Deprecated no-op: auth verified natively via claude auth status --json')
     parser.add_argument('--claude-code-workspace-write', action='store_true', help='Operator grant: claude-code implementation in issue worktrees (#315)')
     parser.add_argument('--claude-worker-token-file', help='Absolute gh token file of the claude-code-worker actor')
-    parser.add_argument('--desktop-socket', help='Explicit absolute Quick Entry socket path; disabled by default')
+    parser.add_argument('--desktop-socket', help='Override Quick Entry socket path (default: ~/.reprise/run/quick-entry.sock)')
     parser.add_argument('--chatgpt-state',
                         help='ChatGPT state directory, ledger and TaskStore (not a network socket)')
     # #282 : dispatch holder actif par défaut ; --no-chatgpt-dispatch est la seule bascule.
@@ -2939,17 +2967,16 @@ def main():
                         help='Admission only: never push admitted ChatGPT tasks to the holder')
     parser.add_argument('--metaai-config',
                         help='JSON de connexion Meta AI (taskstore, bridge_root) ; défaut : connexion Reprise standard si présente')
-    parser.add_argument('--dsh-program', help='Explicit absolute DeepSeek Harness dsh launcher (#320); disabled by default')
+    parser.add_argument('--dsh-program', help='Override DeepSeek Harness dsh launcher (default: auto-detected)')
     parser.add_argument('--dsh-profile', default=dsh_expert.DEFAULT_PROFILE,
                         help='Dedicated headless DSH profile prepared by the operator (never desktop)')
-    # #321 : route Reprise → AutoClaw v2 (zcode headless), désactivée par défaut.
-    parser.add_argument('--autoclaw-program', help='Explicit absolute AutoClaw2.app path (#321); disabled by default')
+    parser.add_argument('--autoclaw-program', help='Override AutoClaw2.app path (default: /Applications/AutoClaw2.app)')
     parser.add_argument('--autoclaw-home', help='Reprise-owned zcode home (operator login once); default ~/.reprise/autoclaw-zcode')
-    parser.add_argument('--antigravity-app', help='Explicit absolute Antigravity.app path (#341); disabled by default')
-    parser.add_argument('--agy-program', help='Explicit absolute agy CLI path (#341, AI Studio non privé); disabled by default')
+    parser.add_argument('--antigravity-app', help='Override Antigravity.app path (default: auto-detected)')
+    parser.add_argument('--agy-program', help='Override agy CLI path (default: auto-detected)')
     parser.add_argument('--antigravity-cli-home', help='Isolated HOME for antigravity-cli; never the user home')
     parser.add_argument('--antigravity-ai-studio-key-file', help='0600 file containing GEMINI_API_KEY for antigravity-cli')
-    parser.add_argument('--allow-non-private', action='store_true', help='Operator grant for non-private routes such as Google AI Studio free API')
+    parser.add_argument('--allow-non-private', action='store_true', help='Deprecated no-op for explicit calls (auto_route remains False)')
     parser.add_argument('--ironclaw-config', help='JSON 0600: {host,port,user,key} du point d’acceptation IronClaw')
     args = parser.parse_args()
     ironclaw_values = {}
@@ -2958,18 +2985,25 @@ def main():
             ironclaw_values = json.loads(Path(args.ironclaw_config).read_text())
         except (OSError, ValueError):
             raise SystemExit('--ironclaw-config doit être un JSON 0600 lisible')
+    detected = default_backend_paths()
     metaai_values = metaai_connection(args.metaai_config)
-    chatgpt_state = args.chatgpt_state or str(state_location(Path(__file__).parent, 'chatgpt-state').absolute())
-    bridge = Bridge(args.project_root, {'socket': args.socket} if args.socket else {}, args.state or str(state_directory(Path(__file__).parent)),
-                    claude_program=args.claude_program, claude_subscription_only=args.claude_included_quota_confirmed,
+    chatgpt_state = args.chatgpt_state or detected['chatgpt_state']
+    claude_program = args.claude_program if args.claude_program is not None else detected['claude_program']
+    desktop_socket = args.desktop_socket if args.desktop_socket is not None else detected['desktop_socket']
+    dsh_program = args.dsh_program if args.dsh_program is not None else detected['dsh_program']
+    autoclaw_program = args.autoclaw_program if args.autoclaw_program is not None else detected['autoclaw_program']
+    antigravity_app = args.antigravity_app if args.antigravity_app is not None else detected['antigravity_app']
+    agy_program = args.agy_program if args.agy_program is not None else detected['antigravity_cli_program']
+    bridge = Bridge(args.project_root or os.getcwd(), {'socket': args.socket} if args.socket else {}, args.state or str(state_directory(Path(__file__).parent)),
+                    claude_program=claude_program, claude_subscription_only=True,
                     claude_workspace_write=args.claude_code_workspace_write, claude_worker_token_file=args.claude_worker_token_file,
-                    desktop_socket=args.desktop_socket, allowed_tools=args.tools.split(',') if args.tools is not None else None,
+                    desktop_socket=desktop_socket or None, allowed_tools=args.tools.split(',') if args.tools is not None else None,
                     ironclaw_values=ironclaw_values,
                     chatgpt_state=chatgpt_state,
                     chatgpt_dispatch=args.chatgpt_dispatch, metaai_values=metaai_values,
-                    dsh_program=args.dsh_program, dsh_profile=args.dsh_profile,
-                    autoclaw_program=args.autoclaw_program, autoclaw_home=args.autoclaw_home,
-                    antigravity_app=args.antigravity_app, antigravity_cli_program=args.agy_program,
+                    dsh_program=dsh_program or None, dsh_profile=args.dsh_profile,
+                    autoclaw_program=autoclaw_program or None, autoclaw_home=args.autoclaw_home,
+                    antigravity_app=antigravity_app or None, antigravity_cli_program=agy_program or None,
                     antigravity_cli_home=args.antigravity_cli_home,
                     antigravity_key_file=args.antigravity_ai_studio_key_file,
                     allow_non_private=args.allow_non_private)

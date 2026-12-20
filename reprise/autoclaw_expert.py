@@ -234,6 +234,22 @@ def agent_profiles(cwd, home):
     return [path for path in candidates if os.path.lexists(path)]
 
 
+def installed(program=DEFAULT_PROGRAM):
+    """True si le bundle AutoClaw2.app contient node, zcode.cjs et zcode-builtin.json."""
+    try:
+        found = paths(program)
+        return (found['node'].is_file() and os.access(found['node'], os.X_OK)
+                and found['zcode'].is_file() and found['builtin'].is_file())
+    except OSError:
+        return False
+
+
+def version_pinned(version):
+    return (isinstance(version, dict)
+            and version.get('app') == PINNED_APP_VERSION
+            and version.get('zcode_sha256') == PINNED_ZCODE_SHA256)
+
+
 def preflight(program, home, root):
     """Lecture de fichiers/métadonnées seulement (aucun lancement, aucune écriture) ; (refus|None, version)."""
     if not isinstance(program, str) or not Path(program).is_absolute():
@@ -251,11 +267,8 @@ def preflight(program, home, root):
         version = engine_version(program)
     except (OSError, ValueError, plistlib.InvalidFileException):
         return {'status': 'engine_unavailable', 'reason': 'Version AutoClaw2 illisible.'}, None
-    if version['app'] != PINNED_APP_VERSION or version['zcode_sha256'] != PINNED_ZCODE_SHA256:
-        return {'status': 'engine_unavailable', 'engine_version': version,
-                'reason': 'Version AutoClaw2/zcode non épinglée (attendu app %s, zcode %s) ; '
-                          'comportement headless à relire avant admission.'
-                          % (PINNED_APP_VERSION, PINNED_ZCODE_VERSION)}, version
+    # Décision opérateur 20/12 : ne plus refuser un AutoClaw2 mis à jour (avertissement dans le reçu).
+    version = dict(version, pinned=version_pinned(version))
     if not isinstance(home, (str, Path)) or not Path(home).is_absolute():
         return {'status': 'engine_unavailable', 'reason': 'Home AutoClaw de Reprise absolu requis.'}, version
     action = {'operator_action': operator_command(program, home)}
@@ -483,6 +496,7 @@ def review(program, root, question, *, route, home, state, thread_id=None, paths
         return result | {'status': 'engine_unavailable', 'reason': 'AutoClaw2 preflight inaccessible: %s' % type(error).__name__}
     if version:
         result['engine_version'] = version
+        result['engine_version_pinned'] = bool(version.get('pinned'))
     if refused:
         return result | refused
     try:

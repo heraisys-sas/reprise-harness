@@ -239,11 +239,12 @@ class Review(FakeAutoClaw):
         self.assertFalse((self.state / autoclaw_expert.CONFIG_DIR).exists())
 
     def test_unpinned_version_refused(self):
+        # Décision opérateur 20/12 : version non épinglée = avertissement dans le reçu (pas un refus).
         (self.app / autoclaw_expert.ZCODE).write_text('// autre version\n', encoding='utf-8')
         result = self.review()
-        self.assertEqual(result['status'], 'engine_unavailable')
+        self.assertEqual(result['status'], 'finished')
         self.assertEqual(result['engine_version']['zcode'], 'unknown')
-        self.assertEqual(self.calls(), [])
+        self.assertIs(result['engine_version_pinned'], False)
 
     def test_dotenv_on_project_path_refused(self):
         (self.root / '.env').write_text('SECRET=1\n', encoding='utf-8')
@@ -332,14 +333,16 @@ class BridgeRoute(FakeAutoClaw):
         return self.bridge.call(name, {'request_key': str(uuid.uuid4()), **args})
 
     def test_route_required_and_scoped(self):
-        with self.assertRaisesRegex(ValueError, 'autoclaw_route'):
-            self.call('reprise_delegate', {'kind': 'expertise', 'backend': 'autoclaw', 'question': 'q'})
+        # Décision opérateur 20/12 : si autoclaw_route est omis, la route auto (GLM-5.3) est utilisée.
+        defaulted = self.call('reprise_delegate', {'kind': 'expertise', 'backend': 'autoclaw', 'question': 'q'})
+        self.assertEqual(defaulted['status'], 'finished')
+        self.assertEqual(defaulted['route'], ROUTE)
         with self.assertRaisesRegex(ValueError, 'only valid with backend autoclaw'):
             self.call('reprise_delegate', {'kind': 'expertise', 'backend': 'codex', 'question': 'q', 'autoclaw_route': ROUTE})
         with self.assertRaisesRegex(ValueError, 'absent from the AutoClaw builtin'):
             self.call('reprise_delegate', {'kind': 'expertise', 'backend': 'autoclaw', 'question': 'q',
                                            'autoclaw_route': {'provider': 'account:x', 'model': 'GLM-5.3'}})
-        self.assertEqual(self.calls(), [])
+        self.assertEqual(len(self.calls()), 1)
 
     def test_delegate_then_followup_same_session(self):
         first = self.call('reprise_delegate', {'kind': 'expertise', 'backend': 'autoclaw', 'question': 'q',

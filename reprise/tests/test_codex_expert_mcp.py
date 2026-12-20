@@ -769,9 +769,6 @@ class BridgeTests(RequestCalls, unittest.TestCase):
         with patch('expert_mcp.review') as codex, patch('expert_mcp.claude_review') as claude:
             result = self.call('reprise_delegate', {'backend':'claude-code','kind':'expertise','question':'Review'})
             self.assertEqual(result['status'],'engine_unavailable')
-            self.bridge.claude_program = '/claude'
-            result = self.call('reprise_delegate', {'backend':'claude-code','kind':'expertise','question':'Review'})
-            self.assertEqual(result['status'],'billing_unverified')
             codex.assert_not_called()
             claude.assert_not_called()
         self.assertEqual(self.bridge.db.execute('SELECT count(*) FROM expert_calls').fetchone()[0],0)
@@ -854,9 +851,7 @@ class ClaudeDesktopBridgeTests(RequestCalls, unittest.TestCase):
         self.assertEqual(review.call_args.kwargs['chat_id'], ID)
 
     def test_delegate_claude_desktop_allowed_without_quota_flag(self):
-        # claude-desktop = inclus dans l'abonnement : la condition billing_unverified
-        # ne s'applique qu'au backend claude-code (payant par clé API).
-        self.assertFalse(self.bridge.claude_subscription_only)
+        # claude-desktop = inclus dans l'abonnement ; et claude-code vérifie auth status nativement (20/12).
         with patch('claude_desktop.review',
                    return_value={'status': 'finished', 'resumable': False, 'thread_id': ID}) as review:
             result = self.call('reprise_delegate', {'question': 'Explique', 'kind': 'expertise', 'backend': 'claude-desktop'})

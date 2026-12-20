@@ -284,7 +284,7 @@ def send_worker_error(ident, exc, cancel, send):
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--project-root', required=True)
+    parser.add_argument('--project-root', default=None)
     parser.add_argument('--state', required=True)
     parser.add_argument('--expert-state', required=True)
     parser.add_argument('--socket')
@@ -297,11 +297,20 @@ def main():
     parser.add_argument('--progress-interval', type=float, default=0,
                         help='seconds between notifications/progress during await_task; 0 (default) sends none')
     args = parser.parse_args()
-    tasks = TaskStore(args.state, args.project_root)
-    from app_paths import state_location
-    chatgpt_state = args.chatgpt_state or str(state_location(Path(__file__).parent, 'chatgpt-state').absolute())
-    bridge = Bridge(args.project_root, {'socket': args.socket} if args.socket else {}, args.expert_state,
+    project_root = args.project_root or os.getcwd()
+    tasks = TaskStore(args.state, project_root)
+    from expert_mcp import default_backend_paths
+    detected = default_backend_paths()
+    chatgpt_state = args.chatgpt_state or detected['chatgpt_state']
+    bridge = Bridge(project_root, {'socket': args.socket} if args.socket else {}, args.expert_state,
                     desktop_state=args.state, allowed_tools=OUTBOUND,
+                    claude_program=detected['claude_program'],
+                    claude_subscription_only=bool(detected['claude_program']),
+                    desktop_socket=detected['desktop_socket'],
+                    dsh_program=detected['dsh_program'],
+                    autoclaw_program=detected['autoclaw_program'],
+                    antigravity_app=detected['antigravity_app'],
+                    antigravity_cli_program=detected['antigravity_cli_program'],
                     chatgpt_state=chatgpt_state, chatgpt_dispatch=args.chatgpt_dispatch)
     facade = ClaudeMCP(tasks, bridge, max_wait=args.max_wait, progress_interval=args.progress_interval)
     await_requests = AwaitRequests()

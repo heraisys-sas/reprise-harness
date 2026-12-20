@@ -196,7 +196,11 @@ class Extraction(Base):
                                          f'            streamIdleTimeoutMs: {bad}\n', 1))
 
     def test_refuses_unknown_provider(self):
-        self.refused(LLM.replace('      xiaomi:\n', '      mystery:\n'), 'Provider non admis : mystery')
+        # Décision opérateur 20/12 : un provider tiers inconnu est ignoré (exclu), pas bloquant.
+        text, excluded, kept = dsh_profile.expected_block(LLM.replace('      xiaomi:\n', '      mystery:\n'))
+        self.assertIn('mystery', excluded)
+        self.assertNotIn('mystery', kept)
+        self.assertNotIn('mystery', text)
 
     def test_refuses_yaml_constructions(self):
         for old, new in (('maxRetries: 2', 'maxRetries: &anchor 2'), ('maxRetries: 2', 'maxRetries: *alias'),

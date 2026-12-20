@@ -595,24 +595,24 @@ class BridgeWorkerTests(unittest.TestCase):
 
     def test_failed_preflight_or_billing_takes_no_issue(self):
         with patch('reprise_gh_actors.read_token_file', return_value='rgh_x_y'), \
-                patch('reprise_issue_take.take') as take:
+                patch('reprise_issue_take.take') as take, \
+                patch('claude_expert.preflight', return_value={'status': 'blocked_auth', 'reason': 'login required'}):
             result = self.call('reprise_delegate', backend='claude-code', kind='expertise', mode='implementation', issue=7)
-            self.assertEqual(result['status'], 'engine_unavailable', result)
-            self.bridge.claude_subscription_only = False
+            self.assertEqual(result['status'], 'blocked_auth', result)
+            self.bridge.claude_program = None
             result = self.call('reprise_delegate', backend='claude-code', kind='expertise', mode='implementation',
                                issue=7, question='Other')
-            self.assertEqual(result['status'], 'billing_unverified', result)
+            self.assertEqual(result['status'], 'engine_unavailable', result)
         take.assert_not_called()
 
     def test_subscription_checked_inside_worker_before_take(self):
-        self.bridge.claude_subscription_only = False
         token, preflight, take_patch = self.patched()
-        with token, preflight as checked, take_patch as take:
+        with token, patch('claude_expert.preflight', return_value={'status': 'blocked_auth', 'reason': 'login required'}) as checked, take_patch as take:
             result = self.bridge._claude_work('reprise_delegate', {'issue': 7}, 'Fix', None,
                                               {'model': 'sonnet', 'effort': 'medium'}, lambda event: None)
-        self.assertEqual(result['status'], 'billing_unverified', result)
+        self.assertEqual(result['status'], 'blocked_auth', result)
         take.assert_not_called()
-        checked.assert_not_called()
+        checked.assert_called_once()
 
     def test_missing_worker_token_is_actionable(self):
         result = self.call('reprise_delegate', backend='claude-code', kind='expertise', mode='implementation', issue=7)

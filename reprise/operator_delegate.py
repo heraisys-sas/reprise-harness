@@ -68,25 +68,27 @@ def _antigravity_defaults(manifest):
 
 
 def grants(manifest):
-    """kwargs du Bridge depuis managed.json (même correspondance que harness_integration._bridge_entries)."""
+    """kwargs du Bridge depuis managed.json, complétés par auto-détection (décision opérateur 20/12)."""
+    import expert_mcp
     if not isinstance(manifest, dict) or not manifest:
         raise Refused('integration_absente',
                       "Aucune intégration Reprise installée dans ce profil Harness : installez-la (Intégrations) avant d'envoyer.")
     state = manifest.get('state')
     if not isinstance(state, str) or not Path(state).is_absolute():
         raise Refused('integration_incomplete', "Manifeste d'intégration sans dossier d'état absolu ; réappliquez l'intégration.")
-    claude_program = manifest.get('claude_program')
+    detected = expert_mcp.default_backend_paths()
     antigravity_app, antigravity_cli_program = _antigravity_defaults(manifest)
+    def _pick(key):
+        return manifest[key] if key in manifest else detected.get(key)
+    claude_program = _pick('claude_program')
     return {
         'state': state,
-        'desktop_socket': manifest.get('desktop_socket'),
-        'chatgpt_state': manifest.get('chatgpt_state'),
-        # La confirmation de quota inclus est indissociable du chemin Claude (#266).
+        'desktop_socket': _pick('desktop_socket'),
+        'chatgpt_state': _pick('chatgpt_state'),
         'claude_program': claude_program,
         'claude_subscription_only': bool(claude_program),
-        'dsh_program': manifest.get('dsh_program'),
-        'autoclaw_program': manifest.get('autoclaw_program'),
-        # #611 : exposer aussi les routes Antigravity (déjà acceptées par Bridge.__init__).
+        'dsh_program': _pick('dsh_program'),
+        'autoclaw_program': _pick('autoclaw_program'),
         'antigravity_app': antigravity_app,
         'antigravity_cli_program': antigravity_cli_program,
         'antigravity_cli_home': manifest.get('antigravity_cli_home'),
@@ -132,9 +134,14 @@ def route_args(route, question, request_key, kind='expertise'):
     args = {'question': question, 'kind': kind, 'request_key': request_key, 'backend': backend,
             'return_mode': 'receipt'}
     if backend in ROUTE_FIELDS:
-        if not (route.get('provider') and route.get('model')):
-            raise Refused('route_incomplete', f'Route {backend} : provider et model explicites requis.')
-        args[ROUTE_FIELDS[backend]] = {'provider': route['provider'], 'model': route['model']}
+        if route.get('provider') and route.get('model'):
+            args[ROUTE_FIELDS[backend]] = {'provider': route['provider'], 'model': route['model']}
+        else:
+            import backend_registry
+            default_route = backend_registry.auto_route(backend)
+            if not default_route:
+                raise Refused('route_incomplete', f'Route {backend} : provider et model requis.')
+            args[ROUTE_FIELDS[backend]] = dict(default_route)
     elif route.get('model'):
         args['model'] = route['model']
     return args
@@ -270,8 +277,8 @@ def main(argv):
         command = sub.add_parser(name)
         command.add_argument('--home', default=os.environ.get('DSH_HOME') or str(Path.home() / '.dsh'))
         if name != 'delegate-profiles':
-            command.add_argument('--profile', required=True)
-            command.add_argument('--project-root', required=True)
+            command.add_argument('--profile', default=None)
+            command.add_argument('--project-root', default=None)
         if name == 'delegate-receipt':
             command.add_argument('--request-key', required=True)
             command.add_argument('--view', choices=('receipt', 'page'), default='receipt')
@@ -287,8 +294,18 @@ def main(argv):
         if args.command == 'delegate-profiles':
             result = {'status': 'ok', 'profiles': profiles(args.home)}
         else:
-            grant = grants(load_manifest(args.home, args.profile))
-            root = Path(args.project_root).expanduser()
+            profile = args.profile
+            if not profile:
+                found = profiles(args.home)
+                if len(found) == 1:
+                    profile = found[0]['profile']
+                elif any(item['profile'] == 'desktop' for item in found):
+                    profile = 'desktop'
+                else:
+                    raise Refused('profil_requis', 'Profil Harness requis (--profile) : plusieurs ou aucun profil trouvé.')
+            manifest = load_manifest(args.home, profile)
+            grant = grants(manifest)
+            root = Path(args.project_root or manifest.get('project') or os.getcwd()).expanduser()
             if not root.is_dir():
                 raise Refused('projet_absent', f'Dossier projet introuvable : {root}')
             if args.command in ('delegate', 'delegate-followup'):
