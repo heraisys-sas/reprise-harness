@@ -144,6 +144,7 @@ def open_state(state):
 
 def status(db, state):
     """Read-only connection discovery, mirroring connection.status()."""
+    from claude_desktop_rpc import probe_dispatch_socket
     configured = _configured_socket(db)
     paths = [(str(DEFAULT_SOCKET), 'Socket par défaut du démon claude-desktopd')]
     if configured and configured not in {p for p, _ in paths}:
@@ -151,8 +152,11 @@ def status(db, state):
     candidates = []
     for path, label in paths:
         try:
-            engines.socket_path({'socket': path})
-            detected, reason = True, 'Socket détecté · connexion à tester'
+            engines.socket_path({'socket': path}, service='claude-desktopd')
+            if probe_dispatch_socket(path):
+                detected, reason = True, 'Socket détecté · greeting du daemon vérifié'
+            else:
+                detected, reason = True, 'Socket détecté · connexion non établie'
         except engines.Unavailable as error:
             detected, reason = False, error.reason
         candidates.append({'path': path, 'label': label, 'detected': detected, 'reason': reason})
@@ -179,7 +183,7 @@ def _native_patch_route(db):
     from claude_desktop_rpc import probe_dispatch_socket
     path = _configured_socket(db) or str(DEFAULT_SOCKET)
     try:
-        engines.socket_path({'socket': path})
+        engines.socket_path({'socket': path}, service='claude-desktopd')
     except engines.Unavailable as error:
         return {'enabled': True, 'state': 'indisponible', 'connection': 'absent',
                 'reason': error.reason}
@@ -230,9 +234,7 @@ def probe(program, path, session=None):
     client = None
     try:
         values = engines.options('claude-desktop', {'socket': path})
-        if not program:
-            raise engines.Unavailable('engine_unavailable', 'Exécutable de supervision introuvable.')
-        client = Client(program, values, timeout=5)
+        client = Client(program or 'claude-desktop', values, timeout=5)
         client.call('initialize', {'clientInfo': {'name': 'reprise-connection', 'version': VERSION}})
         client.send({'method': 'initialized'})
         result = {'connected': True, 'model_called': False,
@@ -452,7 +454,7 @@ def review(root, question, *, kind='expertise', level='standard', paths=None,
                 pass
 
 
-def context_files(root, paths, max_files=30, max_bytes=96000):
+def context_files(root, paths, max_files=30, max_bytes=200000):
     """Bounded UTF-8 file snapshots, matching the CLI backends' context policy."""
     if not paths:
         return ''

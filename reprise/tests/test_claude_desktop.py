@@ -178,9 +178,10 @@ class RoutesTests(unittest.TestCase):
             self.db.execute('INSERT INTO engine_settings VALUES (?,?)', ('claude-desktop', json.dumps({'socket': path})))
             self.db.commit()
 
-            # No socket file at all: daemon absent.
+            # No socket file at all: daemon absent (message propre à claude-desktopd).
             with self.assertRaises(engines.Unavailable) as expected:
-                engines.socket_path({'socket': path})
+                engines.socket_path({'socket': path}, service='claude-desktopd')
+            self.assertIn('claude-desktopd', expected.exception.reason)
             self.assertEqual(claude_desktop.status(self.db, '/private/tmp')['routes']['native_patch'],
                              {'enabled': True, 'state': 'indisponible', 'connection': 'absent',
                               'reason': expected.exception.reason})

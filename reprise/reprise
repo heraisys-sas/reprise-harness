@@ -483,7 +483,7 @@ def main():
     desktop_transport.add_argument('--socket')
     desktop_transport.add_argument('--auto', action='store_true')
     server = sub.add_parser('expert-server')
-    server.add_argument('--socket', required=True)
+    server.add_argument('--socket', default=str(engines.SOCKET))
     sub.add_parser('auto-mode').add_argument('mode', choices=('on', 'off'))
     for name in ('pause', 'enable'):
         sub.add_parser(name).add_argument('id')
@@ -564,7 +564,7 @@ def main():
     elif args.action == 'desktop-server-check':
         from claude_desktop import probe
         from runtime_paths import QUICK_APPLY_SOCKET
-        print(json.dumps(probe(executable, args.socket or str(QUICK_APPLY_SOCKET), args.session), ensure_ascii=False))
+        print(json.dumps(probe(executable or 'claude-desktop', args.socket or str(QUICK_APPLY_SOCKET), args.session), ensure_ascii=False))
     elif args.action == 'desktop-status':
         import desktop_mode
         print(json.dumps(desktop_mode.status(), ensure_ascii=False))
@@ -659,7 +659,7 @@ def main():
         print(json.dumps(result, ensure_ascii=False))
     elif args.action == 'desktop-connection-config':
         from claude_desktop import configure
-        print(json.dumps(configure(db, executable, args.socket), ensure_ascii=False))
+        print(json.dumps(configure(db, executable or 'claude-desktop', args.socket), ensure_ascii=False))
     elif args.action == 'expert-server':
         import stat
         path = Path(args.socket)

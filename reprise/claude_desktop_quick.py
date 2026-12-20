@@ -182,9 +182,17 @@ class Endpoint:
             raise ValueError('Invalid submission purpose')
         payload = build_payload(args.get('prompt'), images=args.get('images'),
                                 file_paths=args.get('filePaths'), chat_id=args.get('chatId'))
+        file_snapshots = ''
         if self.tasks:
-            if payload['images'] or payload['filePaths']:
-                raise ValueError('Scoped Desktop inbox supports text snapshots only; attachments require an explicit adapter')
+            if payload['images']:
+                raise ValueError('Scoped Desktop inbox supports text snapshots only; images require an explicit adapter')
+            if payload['filePaths']:
+                # Décision opérateur 20/12 : convertir les fichiers texte UTF-8 du projet en instantanés.
+                from claude_desktop import context_files
+                root_dir = getattr(self.tasks, 'root', None)
+                if root_dir is None:
+                    raise ValueError('Scoped Desktop inbox supports text snapshots only; attachments require an explicit adapter')
+                file_snapshots = context_files(root_dir, payload['filePaths'])
             from desktop_task_store import bounded
             bounded(payload['text'], 'prompt', QUESTION_MAX_CHARS)
         identity = dict(payload, file_evidence=file_evidence(self.state, file_paths=payload['filePaths']))
@@ -212,6 +220,8 @@ class Endpoint:
             admitted = payload['text']
             if orchestrated and isinstance(args.get('taskPrompt'), str) and args['taskPrompt'].strip():
                 admitted = args['taskPrompt']
+            if file_snapshots:
+                admitted = admitted + file_snapshots
             self.tasks.admit(args['request_key'], admitted, payload['chatId'])
         receipt = self.requests.finish(args['request_key'], {'status': 'finished', 'submission_id': ident, 'chatId': payload['chatId'],
                 'images': len(payload['images']), 'files': len(payload['filePaths']),
@@ -244,6 +254,18 @@ class Endpoint:
         if not row:
             raise ValueError('Unknown request_key; no dispatch')
         chat_id = row[1]
+        if not chat_id and self.tasks:
+            # Résoudre la dernière session enregistrée du projet si chatId est omis (décision opérateur 20/12).
+            latest = self.tasks.db.execute(
+                "SELECT chat_id FROM desktop_tasks WHERE scope=? AND chat_id IS NOT NULL AND chat_id != '' "
+                "ORDER BY rowid DESC LIMIT 1",
+                (self.tasks.scope,),
+            ).fetchone()
+            if latest:
+                chat_id = latest[0]
+        if not chat_id and self.relay.connected():
+            return {'request_key': request_key, 'dispatch_attempted': False, 'dispatch_ok': True,
+                    'dispatch_channel': 'relay', 'admission_only': True, 'stage': 'relay'}
         result = {'request_key': request_key, 'dispatch_attempted': True,
                   'dispatch_channel': 'cdp-pipe', 'admission_only': True}
         reservation = self.tasks.reserve_socket_dispatch(request_key)
@@ -850,8 +872,9 @@ def main(argv=None, on_owned=None):
     parser.add_argument('--socket', default=str(claude_desktop.DEFAULT_SOCKET))
     parser.add_argument('--state', default=str(state_location(Path(__file__).parent, 'quick-state')))
     parser.add_argument('--project-root', help='Bind the inbox/result channel to this project; legacy admission remains unbound')
-    parser.add_argument('--reclaim-stale-socket', action='store_true',
-                        help='#564 : sous Reprise, retirer un socket mort (verrou tenu, connect refusé)')
+    parser.add_argument('--reclaim-stale-socket', action='store_true', default=True,
+                        help='#564 : retirer un socket mort par défaut (verrou tenu, connect refusé)')
+    parser.add_argument('--no-reclaim-stale-socket', dest='reclaim_stale_socket', action='store_false')
     args = parser.parse_args(argv)
     endpoint = Endpoint(args.state, args.project_root)
     def terminate(signum, frame):

@@ -1359,11 +1359,9 @@ def desired(root, home, profile, project, action, agent_role='standard', output_
         # Issue #117 T2a : la délégation n'expose pas approval_respond. L'outil reviendra
         # en T2b seulement avec un approval_delegate explicite ; la réponse opérateur
         # passe par desktop_task_store.resolve_approval (voie CLI/app, pas MCP).
-        # Socket Quick Apply : valeur locale générée par défaut quand le socket existe ;
-        # l'état choisi est persisté dans le manifeste pour une vérification déterministe.
-        desktop_socket = None
-        if DESKTOP_SOCKET.exists():
-            desktop_socket = str(DESKTOP_SOCKET)
+        # Socket Quick Apply : chemin standard par défaut (décision opérateur 20/12),
+        # indépendamment de si claude-desktopd tourne pendant le plan.
+        desktop_socket = str(DESKTOP_SOCKET)
         dsh_program = str(DSH_PROGRAM) if DSH_PROGRAM.is_file() and os.access(DSH_PROGRAM, os.X_OK) else None
         autoclaw_program = _installed_autoclaw()
         claude_resolved = None
@@ -2098,13 +2096,13 @@ def main(root, argv=None):
     sub = parser.add_subparsers(dest='command', required=True)
     for name in ('harness-integration-inspect', 'harness-integration-plan', 'harness-integration-verify'):
         command = sub.add_parser(name)
-        command.add_argument('--home', required=True)
+        command.add_argument('--home', default=os.environ.get('DSH_HOME') or str(Path.home() / '.dsh'))
         command.add_argument('--profile', required=name != 'harness-integration-inspect')
         if name == 'harness-integration-verify':
             command.add_argument('--project')
         if name == 'harness-integration-plan':
             command.add_argument('--project', required=True)
-            command.add_argument('--action', choices=('install', 'remove'), required=True)
+            command.add_argument('--action', choices=('install', 'remove'), default='install')
             command.add_argument('--output-resume-project', help='Explicit project for native continuation; defaults to bridge project')
             toggle = command.add_mutually_exclusive_group()
             toggle.add_argument('--output-resume', action='store_true', default=None, help='Explicitly authorize same-session continuation after output-token limit')

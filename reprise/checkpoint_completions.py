@@ -686,7 +686,7 @@ def unix_socket_path(raw, run_root=DEFAULT_RUN_ROOT):
 
 
 def resolve_token(args):
-    """Jeton local : --token, --token-file, environnement, sinon généré (imprimé au démarrage)."""
+    """Jeton local : --token, --token-file, environnement, fichier standard ~/.reprise/run/, sinon généré."""
     if args.token:
         return args.token, 'argument --token'
     if args.token_file:
@@ -697,6 +697,14 @@ def resolve_token(args):
     env = os.environ.get(TOKEN_ENV, '').strip()
     if env:
         return env, 'environnement %s' % TOKEN_ENV
+    default_file = Path.home() / '.reprise/run/checkpoint-completions.token'
+    try:
+        if default_file.is_file() and not default_file.is_symlink():
+            token = default_file.read_text(encoding='utf-8').strip()
+            if token:
+                return token, 'fichier %s' % default_file
+    except OSError:
+        pass
     return secrets.token_urlsafe(24), 'généré'
 
 

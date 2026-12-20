@@ -360,9 +360,11 @@ def _resolve_autoclaw_program(autoclaw_program):
     return harness_integration._installed_autoclaw()
 
 
-def desired_mcp_entry(release, home, project_root, dsh_program=None, autoclaw_program=None):
+def desired_mcp_entry(release, home, project_root, dsh_program=None, autoclaw_program=None, claude_program=None):
     base = claude_code_integration.desired_entry(release, home, project_root)
     args = list(base['args'])
+    if claude_program:
+        args.extend(['--claude-program', str(claude_program)])
     if dsh_program:
         args.extend(['--dsh-program', str(dsh_program)])
     if autoclaw_program:
@@ -1051,13 +1053,15 @@ def main(root, argv=None):
         # 'project' reste accepté par argparse pour renvoyer un refus explicite (#542).
         command.add_argument('--scope', choices=('global', 'project'), default='global')
         command.add_argument('--workspace', help='Projet par défaut si --project-root est omis')
-        command.add_argument('--project-root', help='Clone lu par les outils MCP ; défaut : --workspace')
+        command.add_argument('--project-root', default=None, help='Clone lu par les outils MCP ; défaut : --workspace ou cwd')
         if name.endswith('-plan'):
             command.add_argument('--action', choices=('install', 'remove'), default='install')
             command.add_argument('--adopt-existing', action='store_true',
                                  help='Consentement explicite : remplacer un plugin non géré ou retirer une ancienne installation modifiée')
             command.add_argument('--gh-access', choices=gh_integration.ACCESS, default=None,
                                  help='Entrée reprise-gh : off (défaut), read, write ; omis = choix conservé')
+            command.add_argument('--claude-program', default=None,
+                                 help='Binaire claude absolu pour expert_mcp ; défaut : auto-détecté si installé')
             command.add_argument('--dsh-program', default=None,
                                  help='Lanceur dsh absolu pour expert_mcp ; défaut : auto-détecté si installé')
             command.add_argument('--autoclaw-program', default=None,
@@ -1070,7 +1074,7 @@ def main(root, argv=None):
             result = inspect(root, args.home, args.scope, args.workspace)
         elif args.command.endswith('-plan'):
             result = {'status': 'planned', 'plan': plan(
-                root, args.home, args.project_root, args.scope, args.workspace,
+                root, args.home, args.project_root or args.workspace or os.getcwd(), args.scope, args.workspace,
                 args.action, args.adopt_existing, args.gh_access,
                 dsh_program=args.dsh_program, autoclaw_program=args.autoclaw_program)}
         elif args.command.endswith('-apply'):

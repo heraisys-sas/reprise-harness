@@ -17,7 +17,7 @@ SQLITE_INT_MAX = (1 << 63) - 1
 # l'admission durable (get_task), pas par le composeur ; la borne passe de
 # 12 000 à 96 000 caractères, alignée sur le budget d'instantanés des
 # backends CLI (context_files).
-MAX_ADMISSION_PROMPT_CHARS = 96000
+MAX_ADMISSION_PROMPT_CHARS = 256000
 
 
 def bounded(value, name, maximum):

@@ -137,7 +137,7 @@ def codex_versions():
     return result
 
 
-def socket_path(values):
+def socket_path(values, service='codexd'):
     path = Path(values.get('socket', SOCKET))
     try:
         info = path.lstat()
@@ -154,7 +154,11 @@ def socket_path(values):
         if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
             raise Unavailable('engine_unavailable', 'Socket non privé ou non détenu par cet utilisateur.')
     except OSError as error:
-        raise Unavailable('engine_unavailable', 'Socket codexd injoignable ; Reprise ne démarre jamais codexd (ouvrir l’app Codex ou ChatGPT).') from error
+        if service == 'claude-desktopd':
+            msg = 'Socket claude-desktopd injoignable (ouvrir Reprise.app pour démarrer claude-desktopd).'
+        else:
+            msg = 'Socket codexd injoignable ; Reprise ne démarre jamais codexd (ouvrir l’app Codex ou ChatGPT).'
+        raise Unavailable('engine_unavailable', msg) from error
     return path
 
 

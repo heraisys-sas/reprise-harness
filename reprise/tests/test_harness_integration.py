@@ -1205,12 +1205,16 @@ class HarnessIntegrationTests(unittest.TestCase):
         self.assertNotIn('--autoclaw-program', entries[0]['config']['args'])
 
     def test_desktop_socket_is_absent_by_default_and_plan_tracks_the_filesystem(self):
-        with patch.object(integration, 'DESKTOP_SOCKET', self.base / 'absent.sock'):
+        # Décision opérateur 20/12 : --desktop-socket pointe toujours vers le chemin standard,
+        # même si le socket n'existe pas encore au moment du plan (plus de double passe).
+        absent = self.base / 'absent.sock'
+        with patch.object(integration, 'DESKTOP_SOCKET', absent):
             proposed = self.install()
-        self.assertNotIn('--desktop-socket', self.config.read_text())
+        self.assertIn('--desktop-socket', self.config.read_text())
+        self.assertIn(str(absent), self.config.read_text())
         manifest = json.loads((self.managed / 'managed.json').read_text())
-        self.assertNotIn('desktop_socket', manifest)
-        self.assertIsNone(integration.inspect(self.home, 'desktop')['desktop_socket'])
+        self.assertEqual(manifest['desktop_socket'], str(absent))
+        self.assertEqual(integration.inspect(self.home, 'desktop')['desktop_socket'], str(absent))
         with patch.object(integration.subprocess, 'run', return_value=self.bridge_probe()):
             integration.verify(self.home, 'desktop', root=self.root, project=self.project)
         socket = self.base / 'quick-entry.sock'
