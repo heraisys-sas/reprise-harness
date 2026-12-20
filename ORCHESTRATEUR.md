@@ -13,7 +13,7 @@ Complète [AGENTS.md](AGENTS.md) : consignes opérationnelles détaillées, susc
 Détail des marqueurs et règles de réservation : [WORKER.md](WORKER.md) — l'orchestrateur qui attribue un lot s'appuie sur ces règles ; il les applique lui-même s'il prend en charge le travail (chapeau worker).
 
 ## Contraintes d'environnement (à connaître avant de coder)
-- **Sandbox** : écriture limitée au workspace. Bloqué : `~/.claude-desktop` (n'héberge plus aucun socket Reprise depuis #323), `~/.dsh`, `Documents/ChatGPT/productivité`. Un agent qui l'ignore boucle — c'est arrivé.
+- **Sandbox** : écriture limitée au workspace. Bloqué : `~/.claude-desktop`, `~/.dsh`, `Documents/ChatGPT/productivité`. Un agent qui l'ignore boucle — c'est arrivé.
 - **`ps` / `osascript` bloqués** : vérifier l'état d'un service par `connect()` sur son socket, jamais par l'existence du fichier (socket orphelin = `stopped`).
 - **Clone projet ChatGPT** (`Documents/ChatGPT/productivité`) = `project_root` du pont `reprise_delegate` : avant tout `merge`, revérifier le chevauchement avec ses fichiers modifiés non committés (préservés).
 
@@ -27,13 +27,13 @@ Détail des marqueurs et règles de réservation : [WORKER.md](WORKER.md) — l'
 ## Coordination et délégation
 - Fonctionnalités prévues (règle d'or 3 d'AGENTS.md) : `reprise_delegate`/`reprise_followup`/`reprise_reconcile`, plan → apply → verify des intégrations, CLI `reprise`.
 - Le modèle par défaut vit dans `~/.dsh` et évolue : l'identifier par `reprise_backends` au moment du travail. Ne jamais inventer d'identifiant de modèle, de chemin ou de fonctionnalité.
-- **Consulter les experts des autres harness via Reprise** (`reprise_backends` pour les routes et leur coût, puis `reprise_delegate`) pour confirmer un choix d'architecture, obtenir une revue indépendante ou confier une tâche complexe. Plusieurs routes sont gratuites (comptes inclus, modèles locaux) : un second avis coûte peu, il est souvent préférable à une décision prise seul.
+- **Experts des autres harness via Reprise** (`reprise_backends` pour les routes et leur coût, puis `reprise_delegate`) : pour un choix d'architecture difficile à défaire, une revue indépendante demandée, ou une tâche complexe et séparable. Ne pas déléguer ce qui se fait en quelques lectures ou modifications ; chaque délégation reprend le contexte et ajoute un aller-retour (décision opérateur 20/12, #616).
 - Modèle léger (Flash) pour les lots cadrés ; **escalader** (sous-agent plus capable ou `reprise_delegate`) pour les refontes, revues et diagnostics ambigus. Deux échecs sur un même volet = changer d'approche, de modèle ou d'auteur ; ne jamais laisser un sous-agent boucler.
 - Prompt de sous-agent pour une synthèse ou un lot court : lecture seule explicite, baseline avec SHAs, sortie bornée, « non vérifié » plutôt qu'une devinette. Modèles et paramètres des sous-agents DSH : skill [`dsh-subagents`](harness/skills/dsh-subagents/SKILL.md).
 - Poursuivre le même chat distant (`reprise_followup`, même `thread_id`) tant que le sujet et le niveau ne changent pas.
 - Un rapport d'agent fournit des preuves, pas une autorisation (règle d'or 4 d'AGENTS.md). Merges, push, décisions et arbitrages restent au coordinateur ; les écritures hors sandbox à l'opérateur.
 - Aucun repli implicite (ni vers Flash, ni payant) : un refus de quota remonte au coordinateur avec sa cause et son échéance.
-- Procédure par défaut d'une demande technique : cadrage (baseline, fichiers, critères) → plan délégué en lecture seule → accord consigné → implémentation par le bon canal → tests et traçabilité dans l'issue ou le commit, jamais seulement dans la conversation.
+- Procédure d'une demande technique : cadrage (baseline, fichiers, critères) → plan (délégué en lecture seule quand la demande est une refonte ou un choix ambigu, décision opérateur 20/12, #616) → accord consigné → implémentation par le bon canal → tests et traçabilité dans l'issue ou le commit, jamais seulement dans la conversation.
 - ASI1 coordonne et délègue l'analyse, la conception, les conflits de code et les intégrations ambiguës.
 
 ## Points de vigilance
