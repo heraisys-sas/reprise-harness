@@ -78,10 +78,15 @@ enum RepriseBrand {
     }
 }
 
-// La marque seule, à la couleur du premier plan.
+// La marque seule, couleur du texte. Couleur explicite, pas `.primary` : sur une Surface en
+// `.glassEffect` (Liquid Glass), une forme remplie d'une couleur sémantique est rendue en
+// vibrance, donc pâle, alors que le texte voisin reste foncé (capture du 20/12, #462).
 struct RepriseMark: View {
+    @Environment(\.colorScheme) private var scheme
     var body: some View {
-        RepriseMarkShape().aspectRatio(1, contentMode: .fit).accessibilityLabel("Reprise")
+        RepriseMarkShape()
+            .fill(scheme == .dark ? Color(white: 0.93) : Color(white: 0.11))
+            .aspectRatio(1, contentMode: .fit).accessibilityLabel("Reprise")
     }
 }
 
