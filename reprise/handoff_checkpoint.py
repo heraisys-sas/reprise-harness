@@ -780,7 +780,9 @@ def _events_state(events, source, receipt_chars, known_request_keys=(),
         text = ev.get('text') or ''
         if not isinstance(text, str):
             text = str(text)
-        found = find_checkpoints(text)      # structure lue sur le texte brut (len exact), puis masquée
+        # Seul un événement operator (ou le paramètre previous=) peut réinjecter un
+        # checkpoint : une sortie tool/assistant ne doit jamais injecter de tours opérateur.
+        found = find_checkpoints(text) if role == 'operator' else []
         if found:
             rest, pos = [], 0
             for cp, start, end in found:

@@ -132,9 +132,22 @@ def _is_pure_tool_call_args(masked_text):
     return not _has_tool_error_key(parsed)
 
 
+_FREE_TAIL_LIMIT = 140
+_FREE_TAIL_ERR_PAT = re.compile(
+    r'(?:^\s*fatal:\s+.+|^[A-Za-z_]\w*(?:Error|Exception)\s*:\s+.+)',
+    re.IGNORECASE,
+)
+_STRUCTURAL_TAG_PAT = re.compile(
+    r'<\s*/?\s*(?:reprise-checkpoint|operator-turns|system-reminder|requester-turns|assistant-facts|receipts)\b',
+    re.IGNORECASE,
+)
+
+
 def _classify_tool_line(line):
     """Retourne kind ∈ {'fait', 'incertain'} si la ligne tool porte un signal strict, sinon None."""
     if len(line) < 6 or line.startswith('Traceback (most recent call last):'):
+        return None
+    if _STRUCTURAL_TAG_PAT.search(line):
         return None
     if _TIMEOUT_PAT.search(line):
         return 'incertain'
@@ -173,7 +186,8 @@ def extract_tool_facts(events, *, max_facts=40, max_item_chars=240):
             kind = _classify_tool_line(line)
             if kind is None:
                 continue
-            formatted = prefix + _clip(line, body_limit)
+            line_limit = min(body_limit, _FREE_TAIL_LIMIT) if _FREE_TAIL_ERR_PAT.search(line) else body_limit
+            formatted = prefix + _clip(line, line_limit)
             key = _norm(formatted)
             if key in seen:
                 continue
