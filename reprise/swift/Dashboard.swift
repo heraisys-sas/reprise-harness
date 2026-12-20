@@ -706,6 +706,7 @@ struct Dashboard: View {
                 }
                 claudeQuotaRows(claudeState)
                 antigravityQuotaRows
+                autoclawCreditsRow
                 quotaGaugeRow("ChatGPT Desktop", symbol: "globe", percent: nil, note: "Pas de jauge fiable")
                 quotaGaugeRow("DeepSeek et autres fournisseurs", symbol: "shippingbox", percent: nil, note: "Pas de jauge fiable")
                 Text("Une jauge chiffrée provient d’une lecture locale de l’application concernée ; elle ne prouve pas l’état côté fournisseur.")
@@ -733,6 +734,23 @@ struct Dashboard: View {
         case "enterprise": return "Plan Enterprise"
         case "subscription": return "Abonnement claude.ai"
         default: return "Plan inconnu"
+        }
+    }
+    /// #612 : solde AutoClaw relevé dans le journal compat de l'app (pas de pourcentage : un solde).
+    @ViewBuilder var autoclawCreditsRow: some View {
+        let credits = app.scheduler["autoclaw_credits"] as? [String: Any] ?? [:]
+        if let total = credits["total_balance"] as? Int,
+           let fetched = (credits["fetched_at"] as? Double).flatMap({ $0.isFinite && $0 > 0 ? $0 : nil }) {
+            let parts = (credits["wallets"] as? [[String: Any]] ?? []).compactMap { wallet -> String? in
+                guard let balance = wallet["balance"] as? Int, balance > 0 else { return nil }
+                return (wallet["name"] as? String ?? "?") + " \(balance)"
+            }
+            quotaGaugeRow("AutoClaw · crédits", symbol: "creditcard", percent: nil,
+                          note: "Solde \(total) crédits" + (parts.isEmpty ? "" : " (" + parts.joined(separator: ", ") + ")")
+                              + " · relevé il y a " + claudeQuotaAge(Date().timeIntervalSince1970 - fetched))
+        } else {
+            quotaGaugeRow("AutoClaw · crédits", symbol: "creditcard", percent: nil,
+                          note: "Aucun relevé · ouvrir AutoClaw pour lire le portefeuille")
         }
     }
     /// #15 : jauges Claude — cache local Claude Code (frais / périmé / réinitialisé),

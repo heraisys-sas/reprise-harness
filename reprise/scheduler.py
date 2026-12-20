@@ -274,6 +274,15 @@ def preflight(db, task, executable, now=None, read=None):
     return True
 
 
+def _autoclaw_credits():
+    """#612 : solde AutoClaw lu passivement (detect.autoclaw_credits), jamais bloquant."""
+    try:
+        import detect
+        return detect.autoclaw_credits() or None
+    except Exception:
+        return None
+
+
 def status(db, state_dir=None):
     from run_status import rows, worker_active
     from engines import decorate
@@ -299,7 +308,8 @@ def status(db, state_dir=None):
             'next_due': next_due, 'last_tick': get(db, 'last_tick'), 'last_error': get(db, 'last_error'),
             'quota_checked_at': get(db, 'quota_checked_at'), 'quota_allowed': get(db, 'quota_allowed'), 'quota_retry_at': get(db, 'quota_retry_at'),
             'quota_degraded': degraded,
-            'claude_quota_state': get(db, 'claude_quota_state')}
+            'claude_quota_state': get(db, 'claude_quota_state'),
+            'autoclaw_credits': _autoclaw_credits()}
 
 
 # Verrou de cycle (#564 lot 4) : un seul tick complet à la fois, qu'il soit lancé par
