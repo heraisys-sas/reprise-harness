@@ -370,8 +370,8 @@ class CodexConfigUpdateTests(unittest.TestCase):
                 events.append(('write', ''))
             return original_call(method, params)
         self.client.call = call
-        with patch.object(update.integration, 'bundle_info', return_value=bundle), \
-             patch.object(update.integration, 'stage_release', side_effect=stage), \
+        with patch.object(update.integration_kit, 'bundle_info', return_value=bundle), \
+             patch.object(update.integration_kit, 'stage_release', side_effect=stage), \
              patch.object(update, '_sync_dir', side_effect=sync), \
              patch.object(update, '_sync_release', side_effect=sync_release):
             value = update.plan(self.client, self.config, self.base, self.target, ['reprise-harness'], source=source)
@@ -407,8 +407,8 @@ class CodexConfigUpdateTests(unittest.TestCase):
             return result
         self.client.call = lost
         with patch.object(managed_update, 'codex_client', side_effect=client_factory), \
-             patch.object(update.integration, 'bundle_info', return_value=(source, runtime, self.target.name)), \
-             patch.object(update.integration, 'stage_release', side_effect=lambda a, b, c: c.mkdir()), \
+             patch.object(update.integration_kit, 'bundle_info', return_value=(source, runtime, self.target.name)), \
+             patch.object(update.integration_kit, 'stage_release', side_effect=lambda a, b, c: c.mkdir()), \
              patch.object(update, '_sync_release'):
             value = managed_update.codex_plan(source, home, state, ['reprise-harness'])
             output = io.StringIO()

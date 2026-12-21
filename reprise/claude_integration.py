@@ -15,8 +15,8 @@ import gh_integration
 import memory_integration
 from app_paths import state_location
 import runtime_paths
-from harness_integration import (atomic, bundle_info, digest, encoded, file_hash,
-                                 release_check, stage_release)
+from integration_kit import (atomic, bundle_info, digest, encoded, file_hash,
+                             release_check, stage_release)
 
 
 def paths(home):

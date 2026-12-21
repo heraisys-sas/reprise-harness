@@ -23,8 +23,8 @@ import uuid
 from app_paths import state_location
 import runtime_paths
 import gh_integration
-from harness_integration import (atomic, bundle_info, digest, encoded, file_hash,
-                                 release_check, stage_release)
+from integration_kit import (atomic, bundle_info, digest, encoded, file_hash,
+                             release_check, stage_release)
 import harness_integration
 
 CONNECTOR_NAME = 'reprise-harness'

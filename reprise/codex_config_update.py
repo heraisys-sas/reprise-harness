@@ -17,6 +17,7 @@ import uuid
 
 import gh_integration
 import harness_integration as integration
+import integration_kit
 
 class NativeClient:
     """Dedicated stdio app-server for config operations only; no reload or turns."""
@@ -137,9 +138,9 @@ def _release(path, release_base):
     path, base = _safe(path), _safe(release_base)
     if path.parent != base or not re.fullmatch(r'[a-f0-9]{64}', path.name):
         raise ValueError('Release hors du registre autorisé.')
-    integration.release_check(path)
+    integration_kit.release_check(path)
     helpers = path / 'Contents/Resources/helpers'
-    if integration.bundle_info(helpers)[2] != path.name:
+    if integration_kit.bundle_info(helpers)[2] != path.name:
         raise ValueError('Identité de release invalide.')
     return path
 
@@ -290,7 +291,7 @@ def manifest_path(release_base):
 
 def read_manifest(path):
     path = _safe(path)
-    integration.file_hash(path)
+    integration_kit.file_hash(path)
     if not path.exists():
         return None
     value = json.loads(path.read_text())
@@ -370,7 +371,7 @@ def _gh_target(servers, base, target, requested, adopt_existing):
         # Rien à publier : ne pas lier le manifeste à une release.
         after_manifest['release_identity'] = (old or {}).get('release_identity')
     return existing, desired, {'gh': public, 'gh_token': token, 'manifest': str(path),
-                               'manifest_before_sha256': integration.file_hash(path),
+                               'manifest_before_sha256': integration_kit.file_hash(path),
                                'manifest_after': after_manifest,
                                'manifest_change': old != after_manifest or token['action'] == 'issue'}
 
@@ -388,7 +389,7 @@ def _bundle_target(base, target, source):
     if source is None:
         return _release(target, base), None
     source = _safe(source)
-    helpers, _, identity = integration.bundle_info(source)
+    helpers, _, identity = integration_kit.bundle_info(source)
     if helpers != source or target != base / identity:
         raise ValueError('Identité du bundle incompatible avec la cible.')
     return target, source
@@ -519,13 +520,13 @@ def _write_manifest(value, token_id):
     path = _safe(value['manifest'])
     if path != manifest_path(value['release_base']):
         raise ValueError('Manifeste Codex hors périmètre.')
-    if integration.file_hash(path) != value['manifest_before_sha256']:
+    if integration_kit.file_hash(path) != value['manifest_before_sha256']:
         raise ValueError('Manifeste Codex modifié pendant l’opération ; à réconcilier.')
     manifest = json.loads(_json(value['manifest_after']))
     if value['gh_token']['action'] == 'issue':
         manifest['entries'][GH]['token_id'] = token_id
     text = json.dumps(manifest, sort_keys=True, ensure_ascii=False, indent=2) + '\n'
-    integration.atomic(path, text)
+    integration_kit.atomic(path, text)
     path.chmod(0o600)
     return _digest(text.encode())
 
@@ -545,7 +546,7 @@ def apply(client, value, operations):
         _release(target, base)
     else:
         source = _safe(source)
-        helpers, _, identity = integration.bundle_info(source)
+        helpers, _, identity = integration_kit.bundle_info(source)
         if helpers != source or target != base / identity:
             raise ValueError('Bundle modifié depuis le plan.')
     raw, data = _read(config)
@@ -555,7 +556,7 @@ def apply(client, value, operations):
     names = value['names']
     if not names or len(set(names)) != len(names) or set(names) - ENTRIES.keys():
         raise ValueError('Sélection invalide.')
-    if 'manifest_before_sha256' in value and integration.file_hash(_safe(value['manifest'])) != value['manifest_before_sha256']:
+    if 'manifest_before_sha256' in value and integration_kit.file_hash(_safe(value['manifest'])) != value['manifest_before_sha256']:
         raise ValueError('Manifeste Codex modifié depuis le plan.')
     gh = value.get('gh') or {}
     current = plan(client, config, base, target, names, source=source, ident=ident,
@@ -578,11 +579,11 @@ def apply(client, value, operations):
     _write_new(folder / 'dispatch-intent.json', _json({'status': 'indeterminate', 'expectedVersion': value['version']}))
     _sync_dir(folder)
     if source is not None:
-        helpers, runtime, identity = integration.bundle_info(source)
+        helpers, runtime, identity = integration_kit.bundle_info(source)
         if helpers != source or target != base / identity:
             raise ValueError('Bundle modifié avant staging.')
         _mkdir_durable(base)
-        integration.stage_release(helpers, runtime, target)
+        integration_kit.stage_release(helpers, runtime, target)
         _release(target, base)
         _sync_release(target)
         _release(target, base)

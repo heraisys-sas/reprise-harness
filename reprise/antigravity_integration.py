@@ -23,8 +23,9 @@ from app_paths import VERSION, state_location
 import claude_code_integration
 import gh_integration
 import harness_integration
-from harness_integration import (DOCS as HARNESS_DOCS, atomic, bundle_info, digest,
-                                 encoded, file_hash, release_check, stage_release)
+from harness_integration import DOCS as HARNESS_DOCS
+from integration_kit import (atomic, bundle_info, digest, encoded, file_hash,
+                             release_check, stage_release)
 import runtime_paths
 
 PLUGIN_NAME = 'reprise-harness'

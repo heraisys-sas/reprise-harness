@@ -8,7 +8,7 @@ from pathlib import Path
 import sys
 from app_paths import state_location
 from state_install import initialized
-from harness_integration import atomic, file_hash
+from integration_kit import atomic, file_hash
 from ironclaw_ssh import Endpoint, ProbeError, probe, run_statuses
 from ironclaw_tasks import Tasks, TaskError
 

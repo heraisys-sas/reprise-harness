@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import signal
 import sqlite3
+import stat
 import sys
 import threading
 import time
@@ -44,682 +45,132 @@ import mcp_transport
 from mcp_transport import StdioHandler
 from datetime import datetime, timezone
 from engines import Unavailable, executable, options
-
-
-class RequestNotFound(ValueError):
-    """An exact request_key does not exist in this bridge scope."""
-
-
-BUDGET_ARGUMENTS = {'wait_timeout': 'wait_seconds', 'execution_deadline': 'execution_seconds',
-                    'inactivity': 'inactivity_seconds', 'stop_on_deadline': 'stop_on_deadline'}
-BACKEND_BUDGETS = {'codex': ('wait_seconds', 'execution_seconds', 'inactivity_seconds', 'stop_on_deadline'),
-                   'claude-desktop': ('wait_seconds', 'stop_on_deadline'),
-                   'metaai': ('wait_seconds',), 'chatgpt': ('wait_seconds',)}
-# #321 : tour AutoClaw synchrone ; wait_seconds (défaut client) admis et sans
-# effet, execution_seconds borne le tour (plafond autoclaw_expert.MAX_TIMEOUT).
-BACKEND_BUDGETS['autoclaw'] = ('wait_seconds', 'execution_seconds')
-BACKEND_BUDGETS['antigravity-app'] = ('wait_seconds', 'execution_seconds')
-BACKEND_BUDGETS['antigravity-cli'] = ('wait_seconds', 'execution_seconds')
-
-
-class BudgetNotSupported(ValueError):
-    """Budget refused for this backend, named for the caller (issue #279)."""
-
-    def __init__(self, backend, budgets, allowed):
-        self.backend, self.budgets, self.allowed = backend, sorted(budgets), list(allowed)
-        accepted = ', '.join(self.allowed) if self.allowed else 'none'
-        super().__init__(
-            f'Budget not supported for backend {backend}: {", ".join(self.budgets)}. '
-            f'Accepted budgets: {accepted}. Resubmit without them; nothing was admitted.')
-
-
-class ToolNotEnabled(ValueError):
-    """Tool absent from this integration's --tools selection (issue #301)."""
-
-    def __init__(self, tool):
-        self.tool = tool
-        super().__init__(
-            f'Tool {tool} is not exposed by this integration; add it to the integration tool list '
-            '(--tools, integration plan) and reconnect the bridge. Nothing was dispatched.')
-
-
-_PRIVATE_PATH = re.compile(r'(?:~|(?<![\w.])/)[^\s\'"]*')
-
-
-def refusal_cause(exc):
-    """Cause lisible d'un refus pour le message de premier niveau (#301) : texte des seuls
-    ValueError (rédigés par le bridge), chemins masqués, une ligne bornée ; sinon None."""
-    if not isinstance(exc, ValueError):
-        return None
-    cause = _PRIVATE_PATH.sub('<path>', ' '.join(str(exc).split()))[:200]
-    return cause or None
-
-
-class ThreadNotOwned(ValueError):
-    """Followup refused: this bridge never created the requested thread (issue #100)."""
-
-    def __init__(self, backend, thread_id):
-        self.backend, self.thread_id = backend, thread_id
-        super().__init__(
-            f'Followup refused: this bridge does not own that {backend} thread (thread_id={thread_id}). '
-            'To resume it, reissue the call with the parent_request_key recorded when the turn was '
-            'emitted, or open a new session with reprise_delegate.')
-
-
-METAAI_RETIRED_KEYS = ('dav_root',)
-
-
-def metaai_retired_keys(values):
-    """Clés de connexion Meta AI de l'ère WebDAV, refusées depuis #276."""
-    return [key for key in METAAI_RETIRED_KEYS if key in values]
-
-
-def metaai_bridge_root(values):
-    """Répertoire pont du canal metaai (clé bridge_root) ; None si absent ou vide."""
-    value = values.get('bridge_root')
-    return value if isinstance(value, str) and value.strip() else None
-
-
-def error_payload(exc):
-    detail = f'{type(exc).__name__}: {exc}'[:200]
-    kind, code = 'refused', -32602
-    if isinstance(exc, DesktopRegistryUnavailable):
-        return {'code': -32000, 'message': 'Desktop registry unavailable; no task created.',
-                'data': {'kind': 'desktop_registry_unavailable'}}
-    if isinstance(exc, RequestNotFound):
-        return {'code': -32004, 'message': 'Request key not found in this bridge scope; no automatic retry.',
-                'data': {'kind': 'not_found', 'error': detail}}
-    if isinstance(exc, ContinuationRequiresSha256):
-        return {'code': -32602, 'message': str(exc),
-                'data': {'kind': 'continuation_requires_sha256',
-                         'reason_code': 'continuation_requires_sha256', 'error': detail}}
-    if isinstance(exc, ToolNotEnabled):
-        return {'code': code, 'message': str(exc),
-                'data': {'kind': 'tool_not_enabled', 'reason_code': 'tool_not_enabled', 'tool': exc.tool,
-                         'action': 'add the tool to the integration tool list (--tools)', 'error': detail}}
-    if isinstance(exc, ThreadNotOwned):
-        # Issue #100: name the reason and the resume path instead of the generic refusal.
-        return {'code': code,
-                'message': str(exc),
-                'data': {'kind': 'thread_not_owned', 'backend': exc.backend, 'thread_id': exc.thread_id,
-                         'resume_with': 'parent_request_key',
-                         'alternative': 'open a new session with reprise_delegate', 'error': detail}}
-    if isinstance(exc, BudgetNotSupported):
-        return {'code': code,
-                'message': str(exc),
-                'data': {'kind': 'budget_not_supported', 'backend': exc.backend, 'budgets': exc.budgets,
-                         'allowed': exc.allowed, 'error': detail}}
-    if isinstance(exc, Unavailable):
-        # Backend/engine down is an availability failure, not a caller mistake.
-        kind, code = 'unavailable', -32000
-    elif isinstance(exc, BlockingIOError):
-        # Bridge lock held by another active expertise.
-        kind, code = 'busy', -32000
-    elif isinstance(exc, sqlite3.OperationalError) and ('locked' in str(exc).lower() or 'busy' in str(exc).lower()):
-        # Concurrent store write during a lock-free read path; retry later, nothing was refused.
-        kind, code = 'busy', -32000
-    elif isinstance(exc, sqlite3.Error):
-        kind = 'storage_error'
-    elif isinstance(exc, OSError):
-        # I/O failure (disk, socket path); not a caller mistake.
-        kind = 'storage_error'
-    messages = {
-        'busy': 'Bridge busy: one active request per state directory; no automatic retry.',
-        'unavailable': 'Requested backend unavailable; no automatic fallback or retry.',
-        'refused': 'Request refused or invalid; no automatic retry.',
-        'storage_error': 'Bridge storage unavailable; no automatic retry.',
-    }
-    # Issue #301 : le message de premier niveau porte la cause (les clients MCP
-    # n'affichent pas toujours data) ; data.kind / reason_code restent inchangés.
-    cause = refusal_cause(exc)
-    return {'code': code, 'message': f'{messages[kind]} Cause: {cause}' if cause else messages[kind],
-            'data': {'kind': kind, 'reason_code': 'bridge_busy' if kind == 'busy' else kind,
-                     'human_reason': messages[kind], 'error': detail}}
-
-BACKEND_MODELS = {
-    # Déprécié (#253) : la lineup codex vit uniquement dans le catalogue
-    # dynamique (live ou last-known persisté). Cette clé n'est plus lue par
-    # le code de production — elle n'est conservée que pour les imports des
-    # tests existants (test_expert_active_turns, test_delegation_persistence),
-    # PAS comme catalogue.
-    'codex': ('gpt-6.2-sol', 'gpt-6.1-sol', 'gpt-6-luna', 'gpt-6-astra', 'gpt-5.6-terra'),
-    'claude-code': ('sonnet', 'opus'),
-    'ironclaw': (),
-    'claude-desktop': (),
-    'chatgpt': (),
-    'metaai': (),
-    'foundation-models': ('system',),
-}
-# Champ `writes` de reprise_backends (#258 lot 3, directive opérateur) :
-# capacité DÉCLARÉE d'écrire dans un espace de travail pendant une délégation,
-# constante unique par backend — jamais un grant CLI. Les grants CLI gardent
-# leur rôle propre (déblocage du mode implementation codex, dispatch ChatGPT)
-# et restent annoncés par enable_with ; ils ne nourrissent plus ce champ.
-# #292 : dérivé du registre unique (backend_registry, champ write_capable).
-WORKSPACE_WRITE_BACKENDS = backend_registry.WRITE_CAPABLE_BACKENDS
-
-
-def workspace_writes(backend):
-    return backend in WORKSPACE_WRITE_BACKENDS
-
-
-RETURN_MODES = {'type': 'string', 'enum': ['full', 'receipt'], 'default': 'full'}
-DSH_ROUTE_SCHEMA = {'type': 'object', 'additionalProperties': False, 'required': ['provider', 'model'],
-                    'description': 'backend dsh only (#320): explicit DeepSeek Harness route, required on explicit calls; billing class '
-                                   'per route (#310). A failed named route is never swapped for another dsh route. '
-                                   'effort only when the route declares it (Morph Flash refuses it).',
-                    'properties': {'provider': {'type': 'string', 'minLength': 1, 'maxLength': 128},
-                                   'model': {'type': 'string', 'minLength': 1, 'maxLength': 128},
-                                   'effort': {'type': 'string', 'enum': list(dsh_expert.EFFORTS)}}}
-# #321 : route AutoClaw nommée à chaque délégation (forme alignée sur dsh_route,
-# sans effort : zcode n'en expose pas en headless).
-AUTOCLAW_ROUTE_SCHEMA = {'type': 'object', 'additionalProperties': False, 'required': ['provider', 'model'],
-                         'description': 'backend autoclaw only (#321): explicit zcode provider/model from the AutoClaw2 '
-                                        'builtin catalogue (e.g. account:zai-individual-coding-plan / GLM-5.3); '
-                                        'required on explicit calls, *_auto refused; billing class per route (#310); '
-                                        'a failed named route is never swapped for another autoclaw route.',
-                         'properties': {'provider': {'type': 'string', 'minLength': 1, 'maxLength': 128},
-                                        'model': {'type': 'string', 'minLength': 1, 'maxLength': 128}}}
-# Catalogue de modèles Codex dynamique (#242, #253) : préférences ordonnées
-# résolues contre le catalogue (live ou last-known) — ce sont des préférences
-# de routage, PAS un catalogue de modèles ; aucune substitution silencieuse
-# hors catalogue.
-CODEX_ROUTE_PREFERENCES = {
-    'deep': ('gpt-6-astra', 'gpt-5.6-terra', 'gpt-6.1-sol', 'gpt-6-luna', 'gpt-5.6-luna'),
-    'batch': ('gpt-6-luna', 'gpt-5.6-luna', 'gpt-5.6-terra', 'gpt-6.1-sol'),
-    'default': ('gpt-6.1-sol', 'gpt-6-luna', 'gpt-5.6-luna', 'gpt-5.6-terra'),
-}
-CODEX_CATALOG_TTL = 30.0
-CODEX_CATALOG_VERSION = 1
-# Persistance last-known-good du catalogue codex (#253), même convention que
-# MANIFEST_PATH d'app_clones.py ; écriture atomique à la sauvegarde live.
-CATALOG_PATH = Path.home() / 'Library/Application Support/Reprise/codex-models.json'
-CODEX_EFFORT_PREFERENCES = {'deep': 'high', 'batch': 'medium', 'default': 'medium'}
-# Revue (MINEUR S6) : ordre canonique des efforts codex — « le plus bas » se
-# juge sur cet ordre, pas sur l'ordre lexicographique ('high' < 'medium' en ASCII).
-CODEX_EFFORT_ORDER = {'minimal': 0, 'low': 1, 'medium': 2, 'high': 3, 'xhigh': 4}
-INFERENCE_TOOLS = ('reprise_delegate', 'reprise_followup', 'codex_review', 'codex_followup')
-# Manifeste expert déclaratif (#258 lot 2) : le manifeste décrit les backends
-# (capacité, resumable, sémantique de session) ; la disponibilité, elle, se
-# mesure (programmes, sockets, TaskStores). Erreur de schéma/type = échec de
-# construction du bridge ; backend déclaré sans handler de dispatch = démarré
-# quand même, marqué unavailable (jamais routé vers un autre backend).
-EXPERTS_MANIFEST_VERSION = 1
-EXPERTS_MANIFEST_PATH = Path(__file__).resolve().parent / 'experts-manifest.json'
-EXPERTS_SESSION_MODES = ('stdio_thread', 'durable_taskstore', 'push_only', 'window_continuation')
-# #292 : dérivé du registre unique (champ handler) ; global de module
-# conservé (les tests le patchent pour simuler un backend sans handler).
-EXPERTS_HANDLED_BACKENDS = backend_registry.HANDLER_BACKENDS
+import filesystem_guards
+import expert_schemas
+from expert_schemas import (
+    AUTOCLAW_ROUTE_SCHEMA,
+    BACKEND_BUDGETS,
+    BACKEND_MODELS,
+    BUDGET_ARGUMENTS,
+    BudgetNotSupported,
+    CATALOG_PATH,
+    CODEX_CATALOG_TTL,
+    CODEX_CATALOG_VERSION,
+    CODEX_EFFORT_ORDER,
+    CODEX_EFFORT_PREFERENCES,
+    CODEX_ROUTE_PREFERENCES,
+    DSH_ROUTE_SCHEMA,
+    DesktopRegistryUnavailable,
+    EXPERTS_HANDLED_BACKENDS,
+    EXPERTS_MANIFEST_PATH,
+    EXPERTS_MANIFEST_VERSION,
+    EXPERTS_SESSION_MODES,
+    FULL_RESULT_LIMIT,
+    INFERENCE_TOOLS,
+    METAAI_RETIRED_KEYS,
+    META_AI_RETURN_CONTRACT,
+    MODES,
+    MODE_SCHEMA,
+    MODEL_SCHEMA,
+    POLICY_PROPERTIES,
+    RECONCILE_SCHEMA,
+    RETURN_MODES,
+    RequestNotFound,
+    SCHEMA,
+    TOOLS,
+    TRANSPORT_LIMIT,
+    ThreadNotOwned,
+    ToolNotEnabled,
+    WORKSPACE_WRITE_BACKENDS,
+    _PRIVATE_PATH,
+    _safe_default_project_root,
+    bounded_content,
+    compact_call,
+    default_backend_paths,
+    error_payload,
+    metaai_bridge_root,
+    metaai_retired_keys,
+    project_file_paths,
+    refusal_cause,
+    safe_default_project_root,
+    tool_content,
+    workspace_writes,
+)
+import expert_slots
+import expert_readonly
+from expert_readonly import (
+    MAX_RESULT_SECONDS,
+    MAX_RESULT_WAITS,
+    _close_bridge_databases,
+    _ledger_backend,
+    _ledger_result,
+    _ledger_review,
+    wait_arguments,
+    wait_content,
+    wait_status,
+)
 
 
 def _read_manifest(path=None):
-    """experts-manifest.json est livré dans le bundle : son absence est une installation incomplète."""
-    manifest_path = Path(path) if path is not None else EXPERTS_MANIFEST_PATH
-    try:
-        with open(manifest_path, encoding='utf-8') as handle:
-            return json.load(handle)
-    except FileNotFoundError:
-        raise ValueError(f'experts-manifest.json absent ({manifest_path}) : bundle incomplet, reconstruire Reprise.') from None
+    return expert_schemas._read_manifest(EXPERTS_MANIFEST_PATH if path is None else path)
 
 
 def load_experts_manifest(path=None):
-    """Charge experts-manifest.json avec validation stricte ; absent ou invalide :
-    ValueError, le bridge refuse de démarrer."""
-    document = _read_manifest(path)
-    if not isinstance(document, dict) or document.get('schema_version') != EXPERTS_MANIFEST_VERSION:
-        raise ValueError(f'experts manifest requires schema_version {EXPERTS_MANIFEST_VERSION}')
-    backends = document.get('backends')
-    if not isinstance(backends, dict) or not backends:
-        raise ValueError('experts manifest requires a nonempty backends object')
-    if 'automatic_fallback' in document and type(document['automatic_fallback']) is not bool:
-        raise ValueError('automatic_fallback must be a boolean')
-    validated = {}
-    for backend, entry in backends.items():
-        if not isinstance(backend, str) or not backend or not isinstance(entry, dict):
-            raise ValueError(f'invalid manifest entry for backend {backend!r}')
-        if not backend_registry.known(backend):
-            # #292 : le manifeste décrit des backends du registre unique ; un
-            # backend inconnu du registre est une erreur de construction.
-            raise ValueError(f'backend {backend!r} unknown to backend_registry')
-        unknown = entry.keys() - {'enabled', 'capacity', 'resumable', 'session'}
-        if unknown:
-            raise ValueError(f'unknown manifest fields for {backend}: {sorted(unknown)}')
-        capacity = entry.get('capacity', 1)
-        if isinstance(capacity, bool) or not isinstance(capacity, int) or capacity < 1:
-            raise ValueError(f'capacity must be a positive integer for {backend}')
-        session = entry.get('session')
-        if session not in EXPERTS_SESSION_MODES:
-            raise ValueError(f'session must be one of {EXPERTS_SESSION_MODES} for {backend}')
-        validated[backend] = {'enabled': bool(entry.get('enabled', True)),
-                              'capacity': capacity,
-                              'resumable': bool(entry.get('resumable', False)),
-                              'session': session}
-    return validated
-
-MODE_SCHEMA = {'type': 'string', 'enum': ['expertise', 'implementation'],
-               'description': 'Implementation requires operator-enabled project workspace writes; followup preserves its original mode.'}
-
-MODEL_SCHEMA = {'type': 'string',
-                'description': 'Explicit model from reprise_backends.models; omitted preserves the default or thread route.'}
-# Four separate budgets. The client wait never interrupts; only an explicitly authorized
-# execution deadline may stop the turn, and only when `stop_on_deadline` is set.
-POLICY_PROPERTIES = {
-    'wait_seconds': {'type': 'number', 'exclusiveMinimum': 0, 'default': 30,
-                     'description': 'Client wait only; on expiry the native turn keeps running and the receipt stays running.'},
-    'execution_seconds': {'type': 'number', 'exclusiveMinimum': 0,
-                          'description': 'Explicitly authorized execution deadline; unused unless stop_on_deadline is true.'},
-    'inactivity_seconds': {'type': 'number', 'exclusiveMinimum': 0,
-                           'description': 'Diagnostic only: detach with inactivity evidence; never interrupts.'},
-    'stop_on_deadline': {'type': 'boolean', 'default': False,
-                         'description': 'Authorize turn/interrupt when execution_seconds is reached.'},
-}
-RECONCILE_SCHEMA = {'type': 'object', 'properties': {
-    'request_key': {'type': 'string', 'minLength': 1, 'maxLength': 128, 'pattern': r'\S'},
-    'action': {'type': 'string', 'enum': ['observe', 'stop', 'release_undispatched'], 'default': 'observe'},
-    'reason': {'type': 'string', 'enum': list(STOP_REASONS)}},
-    'required': ['request_key'], 'additionalProperties': False}
-
-SCHEMA = {'type': 'object', 'properties': {'return_mode': RETURN_MODES, 'question': {'type': 'string', 'maxLength': QUESTION_MAX_CHARS}, 'request_key': {'type': 'string', 'maxLength': 128}, 'parent_request_key': {'type': 'string', 'maxLength': 128}},
-          'required': ['question', 'request_key'], 'additionalProperties': False}
-TOOLS = [
-    {'name': 'wait_result', 'description': 'Observe an existing delegated response (claude-desktop, chatgpt, metaai) or a reprise_verify verdict without dispatch. Blocking call for a background job; timeout requires same-key reconciliation, not native Codex reconciliation.',
-     'inputSchema': {'type': 'object', 'properties': {
-         'request_key': {'type': 'string', 'minLength': 1, 'maxLength': 128, 'pattern': r'\S'},
-         'wait_seconds': {'type': 'number', 'exclusiveMinimum': 0, 'maximum': 600, 'default': 600}},
-         'required': ['request_key'], 'additionalProperties': False}},
-    {'name': 'reprise_quotas', 'description': 'Observe quota knowledge by explicit engine/route, account and pool. Cached by default; refresh reads native metadata only. Unknown is not zero. Never resumes/routes inference.',
-     'inputSchema': {'type': 'object', 'properties': {'engine': {'type': 'string', 'enum': ['codex-cli', 'codex-server', 'codex-parent', 'claude-code', 'claude-desktop', 'harness-cli']}, 'refresh': {'type': 'boolean'}}, 'additionalProperties': False}},
-    {'name': 'reprise_requests', 'description': 'Recover durable requests/results by caller-persisted request_key, or list requests after a lost acknowledgement. Never dispatches inference.',
-     'inputSchema': LOOKUP_SCHEMA},
-    {'name': 'reprise_reconcile', 'description': 'Reconcile a persisted request with its native turn: observe active, finished, interrupted, awaiting approval or unavailable owner, and capture a late result. Never starts a new turn. action="stop" is the only interruption path and requires an explicit authorized reason.',
-     'inputSchema': RECONCILE_SCHEMA},
-    {'name': 'reprise_delegate', 'description': 'Delegate expertise, review or a bounded batch. Codex mode implementation applies project edits only when the integration grants workspace writes. Default Codex: standard Sol, deep Astra, standard batch Luna. Explicit claude-code when configured: Sonnet/medium or Opus/high (deep); expertise has no tools, only question and supplied project file snapshots; implementation (operator grant, issue required) works in the issue worktree taken by Reprise and records through reprise_issue_save. Returns text/patches to verify. Never silently switches backend or billing. Continue via reprise_followup.',
-     'inputSchema': SCHEMA | {'properties': SCHEMA['properties'] | POLICY_PROPERTIES | {
-         'return_mode': {'type': 'string', 'enum': ['full', 'receipt'], 'default': 'full'},
-         'mode': MODE_SCHEMA,
-         'kind': {'type': 'string', 'enum': ['expertise', 'review', 'batch']},
-         'level': {'type': 'string', 'enum': ['standard', 'deep']},
-         'model': MODEL_SCHEMA,
-         'backend': {'type': 'string', 'enum': ['codex', 'ironclaw', 'claude-code', 'claude-desktop', 'foundation-models', 'chatgpt', 'metaai', 'dsh']},
-         'dsh_route': DSH_ROUTE_SCHEMA,
-         'paths': {'type': 'array', 'maxItems': 30, 'items': {'type': 'string'}},
-         'chatId': {'type': 'string'},
-         'issue': {'type': 'integer', 'minimum': 1, 'description': 'claude-code implementation: issue taken by Reprise for the worker.'},
-         'filePaths': {'type': 'array', 'maxItems': 10, 'items': {'type': 'string'},
-                       'description': 'claude-desktop attachments: project files only (relative to the project root, or absolute under it).'},
-         'bundle': {'type': 'object', 'additionalProperties': False, 'required': ['commit', 'paths'],
-                    'description': 'metaai only (#318): review bundle built by git archive of tracked files at commit into inbox/<task_id>/ with MANIFEST.txt; receipt carries bundle_sha256.',
-                    'properties': {'commit': {'type': 'string', 'pattern': '^(?:[0-9a-f]{40}|[0-9a-f]{64})$'},
-                                   'paths': {'type': 'array', 'minItems': 1, 'maxItems': metaai_bundle.MAX_PATHS,
-                                             'items': {'type': 'string', 'minLength': 1, 'maxLength': 1024}}}}},
-         'required': ['question', 'kind', 'request_key']}},
-    {'name': 'reprise_verify', 'description': 'Run the project-declared test command (registry; never a model-supplied command) on a project worktree, sandboxed (sandbox-exec, no external network), bounded and cached by tree hash. level targeted (default; tests selected from changed files, escalates to full when unsure) or full (before merge). Returns a cached verdict or admitted + request_key: read the compact verdict with wait_result.',
-     'inputSchema': {'type': 'object', 'properties': {
-         'project': {'type': 'string', 'minLength': 1, 'maxLength': 200, 'description': 'Registry project name or id; default: the project of this bridge root.'},
-         'worktree': {'type': 'string', 'minLength': 1, 'maxLength': 4096, 'description': 'Absolute path: project root/workspace or <workspace>/issues/<n>.'},
-         'issue': {'type': 'integer', 'minimum': 1, 'description': 'Issue worktree <workspace>/issues/<n> of this bridge.'},
-         'level': {'type': 'string', 'enum': list(reprise_verify.LEVELS), 'default': 'targeted'}},
-         'additionalProperties': False}},
-    {'name': handoff_service.TOOL, 'description': handoff_service.DESCRIPTION, 'inputSchema': handoff_service.SCHEMA},
-    {'name': 'reprise_backends', 'description': 'List configured delegation capabilities without inference. Availability is not a price or quota guarantee.',
-     'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False}},
-    {'name': 'reprise_experts_list', 'description': 'List expert backends from the declarative manifest (declaration) side by side with measured availability (handlers, programs, TaskStores). Declaration is not availability; read-only, no inference.',
-     'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False}},
-    {'name': 'reprise_notifications', 'description': 'Read, wait for or acknowledge durable delegation notifications (lot C, issue #237). read/wait never consume and never mark; ack is idempotent per (event_id, consumer_id); after a wait, events are re-read (at-least-once). No redispatch logic here: redispatching is decided by the caller, never by this tool.',
-     'inputSchema': {'type': 'object', 'properties': {
-         'action': {'type': 'string', 'enum': ['read', 'wait', 'ack']},
-         'consumer_id': {'type': 'string', 'minLength': 1, 'maxLength': 128},
-         'request_keys': {'type': 'array', 'maxItems': 100, 'items': {'type': 'string', 'minLength': 1, 'maxLength': 128}},
-         'event_ids': {'type': 'array', 'maxItems': 100, 'items': {'type': 'string', 'minLength': 1}},
-         'limit': {'type': 'integer', 'minimum': 1, 'maximum': 100},
-         'timeout_ms': {'type': 'number', 'minimum': 0, 'maximum': 600000}},
-         'required': ['action', 'consumer_id'], 'additionalProperties': False}},
-    {'name': 'codex_review', 'description': 'Ask Codex for a read-only project review. Uses ChatGPT quota. No automatic retries or approval. Returns its answer and session ID.',
-     'inputSchema': SCHEMA | {'properties': SCHEMA['properties'] | POLICY_PROPERTIES | {'paths': {'type': 'array', 'maxItems': 30, 'items': {'type': 'string'}}}}},
-    {'name': 'codex_followup', 'description': 'Continue a review created by this project bridge; preserves its Codex conversation.',
-     'inputSchema': SCHEMA | {'properties': SCHEMA['properties'] | POLICY_PROPERTIES | {'thread_id': {'type': 'string'}}, 'required': ['question', 'thread_id', 'request_key']}},
-    {'name': 'reprise_followup', 'description': 'Continue an owned project session and inherit its execution mode. Omitted model preserves the thread route; explicit model overrides it, preserving effort. No fallback.',
-     'inputSchema': SCHEMA | {'properties': SCHEMA['properties'] | POLICY_PROPERTIES | {
-         'model': MODEL_SCHEMA, 'mode': MODE_SCHEMA,
-         'thread_id': {'type': 'string'}, 'backend': {'type': 'string', 'enum': ['codex', 'ironclaw', 'claude-code', 'claude-desktop', 'foundation-models', 'chatgpt', 'metaai', 'dsh']},
-         'dsh_route': DSH_ROUTE_SCHEMA},
-         'required': ['question', 'thread_id', 'backend', 'request_key']}},
-    {'name': 'reprise_resume', 'description': 'List interrupted tasks reconstructed from local logs that can be retried (quota, guard or missing dispatch). Read-only; no automatic retry.',
-     'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False}},
-    {'name': 'reprise_health', 'description': 'Post-update health: versions, whether supervised servers need relaunch, whether watched log signatures are still present, human-required actions, plus an on-device Foundation Models explanation. Read-only.',
-     'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False}},
-    {'name': 'reprise_history', 'description': 'Explain recent harness work and its Reprise interactions from local logs (Quick Entry submissions + MCP calls). Read-only.',
-     'inputSchema': {'type': 'object', 'properties': {'limit': {'type': 'integer', 'minimum': 1, 'maximum': 100}}, 'additionalProperties': False}},
-    {'name': 'approval_list', 'description': 'List native Codex approval requests waiting for a human decision. Read-only; never decides, never resumes anything.',
-     'inputSchema': {'type': 'object', 'properties': {'limit': {'type': 'integer', 'minimum': 1, 'maximum': 100}}, 'additionalProperties': False}},
-    {'name': 'approval_respond', 'description': 'Disabled since #117 T2a: operator decision is required. Returns a typed refusal and the approval request stays pending. Will be replaced by a token-gated delegation path in #117 T2b.',
-     'inputSchema': {'type': 'object', 'properties': {'approval_id': {'type': 'string', 'maxLength': 128},
-                     'decision': {'type': 'string', 'enum': ['approved', 'denied']}},
-                     'required': ['approval_id', 'decision'], 'additionalProperties': False}},
-]
-# #321 + #341 : backends autoclaw et Antigravity (OAuth app / AI Studio CLI non privé).
-for _tool in TOOLS:
-    if _tool['name'] in ('reprise_delegate', 'reprise_followup'):
-        _tool['inputSchema']['properties']['backend']['enum'].extend(['autoclaw', 'antigravity-app', 'antigravity-cli'])
-        _tool['inputSchema']['properties']['autoclaw_route'] = AUTOCLAW_ROUTE_SCHEMA
-    if _tool['name'] == 'reprise_delegate':
-        _tool['inputSchema']['properties']['allow_non_private'] = {
-            'type': 'boolean',
-            'description': 'Explicit opt-in required for non-private backends (e.g. antigravity-cli free Google AI Studio).',
-        }
-
-MODES = {
-    'expertise': 'Analyze the conceptual problem. Return the algorithm, invariants, tradeoffs and a compact implementation contract. Distinguish evidence from assumptions.',
-    'review': 'Review for correctness, security and maintainability. Return only actionable findings with severity, file references, evidence and verification steps; say when no finding is established.',
-    'batch': 'Produce the requested bounded batch of code, tests or transformations as text or unified patches. Do not apply changes. Preserve existing contracts; include deterministic validation commands and report any unfinished items.',
-}
-
-
-META_AI_RETURN_CONTRACT = (
-    'CONTRAT DE RETOUR (obligatoire) : pour tout changement de fichier, réponds '
-    'uniquement par blocs\n'
-    'FICHIER: <chemin relatif du dépôt>\n'
-    'CHERCHER (ligne exacte, unique dans le fichier):\n'
-    '<copie exacte des lignes actuelles à remplacer>\n'
-    'REMPLACER PAR:\n'
-    '<texte complet de remplacement, copiable tel quel>\n'
-    'Une fonction touchée = la fonction entière réécrite en CHERCHER/REMPLACER. '
-    'NE JAMAIS écrire de diff unifié (compteurs de hunk faux). Ne paraphrase pas.')
-
-TRANSPORT_LIMIT = 7000
-# Largest response a backend could capture before #32 (48,000 characters). A full-mode result up to
-# this size is delivered unchanged; a larger one is replaced by its durable receipt manifest.
-FULL_RESULT_LIMIT = 48000
-
-
-def compact_call(message):
-    params = message.get('params') or {}
-    if message.get('method') != 'tools/call' or not isinstance(params, dict):
-        return False
-    args = params.get('arguments', {})
-    return isinstance(args, dict) and (
-        params.get('name') == 'wait_result'
-        or params.get('name') == 'reprise_requests' and args.get('view') in ('receipt', 'page')
-        or params.get('name') in INFERENCE_TOOLS and args.get('return_mode') == 'receipt')
-
-
-def tool_content(result):
-    return {'content': [{'type': 'text', 'text': json.dumps(result, ensure_ascii=False)}],
-            'isError': result.get('status') not in ('finished', 'admitted')}
-
-
-def bounded_content(result, ident):
-    result = dict(result)
-    while True:
-        content = tool_content(result)
-        # Reserve the largest accepted id and acknowledgement representation.
-        budget = dict(result, acknowledged=False) if 'acknowledged' in result else result
-        envelope = {'jsonrpc': '2.0', 'id': 'x' * 254, 'result': tool_content(budget)}
-        if len(json.dumps(envelope, ensure_ascii=False)) <= TRANSPORT_LIMIT:
-            actual = {'jsonrpc': '2.0', 'id': ident, 'result': content}
-            if len(json.dumps(actual, ensure_ascii=False)) > TRANSPORT_LIMIT:
-                raise ValueError('Compact response exceeds transport limit')
-            return content
-        fragment = result.get('text')
-        if not fragment:
-            raise ValueError('Compact response exceeds transport limit')
-        # Halving is deterministic and bounds the number of serializations.
-        fragment = fragment[:len(fragment) // 2]
-        end = result['offset'] + len(fragment)
-        result.update(text=fragment, returned_length=len(fragment),
-                      has_more=end < result['total_length'],
-                      next_offset=end if end < result['total_length'] else None)
-        if result['has_more'] and not fragment:
-            raise ValueError('Transport limit prevents positive progress')
-
-
-MAX_RESULT_WAITS = 8
-MAX_RESULT_SECONDS = 600
-
-
-def _close_bridge_databases(desktop_tasks, db, chatgpt_tasks=None, metaai_tasks=None):
-    """Niveau module : référencé par weakref.finalize sans retenir self."""
-    if desktop_tasks is not None:
-        TaskStore._safe_close(desktop_tasks.db)
-    if chatgpt_tasks is not None:
-        TaskStore._safe_close(chatgpt_tasks.db)
-    if metaai_tasks is not None:
-        try:
-            metaai_tasks._conn.close()
-        except sqlite3.Error:
-            pass
-    TaskStore._safe_close(db)
-
-
-class DesktopRegistryUnavailable(RuntimeError):    """The existing Desktop registry could not be read."""
-
-
-def wait_arguments(args):
-    if not isinstance(args, dict) or args.keys() - {'request_key', 'wait_seconds'}:
-        raise ValueError('Exact wait_result arguments required')
-    validate_key(args.get('request_key'))
-    seconds = args.get('wait_seconds', MAX_RESULT_SECONDS)
-    if (isinstance(seconds, bool) or not isinstance(seconds, (int, float))
-            or not 0 < seconds <= MAX_RESULT_SECONDS):
-        raise ValueError('wait_seconds must be a finite number in (0, 600]')
-    return args['request_key'], float(seconds)
-
-
-def _ledger_result(db_path, scope, key):
-    """Résultat enregistré d'un reçu (dict) ou None, via une connexion
-    read-only dédiée (même contrat que _ledger_backend ci-dessous)."""
-    validate_key(key)
-    try:
-        db = sqlite3.connect(Path(db_path).as_uri() + '?mode=ro', timeout=0,
-                             isolation_level=None, uri=True)
-    except sqlite3.Error:
-        return None
-    try:
-        row = db.execute('SELECT result FROM delegation_requests WHERE scope=? AND request_key=?',
-                         (scope, key)).fetchone()
-    except sqlite3.Error:
-        return None
-    finally:
-        db.close()
-    if not row or not row[0]:
-        return None
-    try:
-        result = json.loads(row[0])
-    except ValueError:
-        return None
-    return result if isinstance(result, dict) else None
-
-
-def _ledger_backend(db_path, scope, key):
-    """Backend enregistré d'un reçu, lu depuis une connexion read-only dédiée
-    (revue MAJEUR 6) : le worker de wait_result tourne hors du thread
-    principal et la connexion partagée du Bridge (check_same_thread=True)
-    refuserait sqlite3.ProgrammingError. Même motif que TaskStore.open_reader :
-    connexion mode=ro courte, fermée avant retour. Retourne None si absent ou
-    illisible (routage par défaut claude-desktop conservé)."""
-    backend = (_ledger_result(db_path, scope, key) or {}).get('backend')
-    return backend if isinstance(backend, str) else None
-
-
-def _ledger_review(ledger, key):
-    """Issue #288.2 : ChatGPT n'a aucun écrivain de desktop_tasks.answer ; un
-    résultat de registre déjà en needs_review (capture incomplète, ancre
-    perdue, envoi sans texte) est terminal pour wait_result, comme une
-    délégation capturée et terminée (admission_only False, réponse présente).
-    Lecture seule ; la réponse n'est jamais exposée, seul le manifeste
-    (total_length, result_sha256) l'est. Retourne (status, champs) ou None."""
-    if ledger is None:
-        return None
-    result = _ledger_result(ledger[0], ledger[1], key)
-    if not result:
-        return None
-    if result.get('status') == 'needs_review':
-        reason = result.get('reason')
-        return 'needs_review', {
-            'state': 'needs_review', 'next_action': 'reprise_requests',
-            'reason': reason if isinstance(reason, str) else 'needs_review',
-            'output_complete': result.get('output_complete') is True}
-    response = result.get('response')
-    if (result.get('status') == 'finished' and result.get('admission_only') is False
-            and isinstance(response, str) and response):
-        manifest, _ = receipt_view({'result': result})
-        return 'finished', {
-            'state': 'recorded', 'next_action': 'reprise_requests',
-            'total_length': manifest['total_length'],
-            'result_sha256': manifest['result_sha256'],
-            'output_complete': result.get('output_complete') is True}
-    return None
-
-
-def wait_status(key, status, backend='claude-desktop', **fields):
-    return {'status': status, 'request_key': key, 'backend': backend,
-            'completed': status == 'finished', 'idle': status != 'finished',
-            'next_action': 'get_result' if status == 'finished' else 'reconcile',
-            **fields}
-
-
-def wait_for_result(state, root, args, cancel=None, backend='claude-desktop', ledger=None):
-    key, seconds = wait_arguments(args)
-    # ledger : (db_path, scope) du registre de délégation, lu seulement pour
-    # chatgpt (issue #288.2) ; None conserve le comportement historique.
-    ledger = ledger if backend == 'chatgpt' else None
-    cancel = cancel if cancel is not None else threading.Event()
-    started = time.monotonic()
-    deadline = started + seconds
-    delay = 0.25
-    reader = None
-    try:
-        if cancel.is_set():
-            return None
-        review = _ledger_review(ledger, key)
-        if review is not None:
-            return wait_status(key, review[0], backend=backend, **review[1])
-        reader = TaskStore.open_reader(state, root)
-        while not cancel.is_set():
-            review = _ledger_review(ledger, key)
-            if review is not None:
-                return wait_status(key, review[0], backend=backend, **review[1])
-            snapshot = reader.observe_result(key)
-            if snapshot is None:
-                return wait_status(key, 'not_found', backend=backend)
-            if snapshot['completed']:
-                manifest, _ = receipt_view(snapshot)
-                return wait_status(key, 'finished', backend=backend, state='recorded',
-                                   result_sha256=manifest['result_sha256'])
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return wait_status(key, 'timeout', backend=backend, state='pending',
-                                   waited_seconds=time.monotonic() - started)
-            cancel.wait(min(delay, remaining))
-            delay = min(1.0, delay * 2)
-        return None
-    except (sqlite3.Error, OSError) as exc:
-        raise DesktopRegistryUnavailable('Desktop registry unavailable') from exc
-    finally:
-        if reader is not None:
-            reader.close()
-
-
-def wait_content(result, ident):
-    content = bounded_content(result, ident)
-    content['isError'] = False
-    return content
+    return expert_schemas.load_experts_manifest(EXPERTS_MANIFEST_PATH if path is None else path)
 
 
 def load_default_chain(path=None):
-    """Charge le champ optionnel `default_chain` (liste ordonnée d'ids de
-    backends) du manifeste. Champ absent → [] ; ids invalides, non uniques ou
-    inconnus des backends déclarés → ValueError."""
-    document = _read_manifest(path)
-    chain = document.get('default_chain')
-    if chain is None:
-        return []
-    if not isinstance(chain, list) or not chain or not all(isinstance(b, str) and b for b in chain):
-        raise ValueError('default_chain must be a nonempty list of backend ids')
-    if len(set(chain)) != len(chain):
-        raise ValueError('default_chain must not repeat a backend')
-    declared = set(document.get('backends') or {})
-    unknown = [b for b in chain if b not in declared]
-    if unknown:
-        raise ValueError(f'default_chain references unknown backends: {unknown}')
-    return list(chain)
+    return expert_schemas.load_default_chain(EXPERTS_MANIFEST_PATH if path is None else path)
 
 
 def load_fallback_flag(path=None):
-    """Charge le champ optionnel `automatic_fallback` (bool) du manifeste.
-    Champ absent → False ; type non-bool → ValueError (fail-fast, même contrat
-    que le manifeste)."""
-    document = _read_manifest(path)
-    flag = document.get('automatic_fallback')
-    if flag is None:
-        return False
-    if type(flag) is not bool:
-        raise ValueError('automatic_fallback must be a boolean')
-    return flag
+    return expert_schemas.load_fallback_flag(EXPERTS_MANIFEST_PATH if path is None else path)
 
 
-def project_file_paths(root, names):
-    """Pièces jointes Claude Desktop (#297) : fichiers du projet seulement.
-
-    Relatif à la racine (comme `paths`) ou absolu sous elle ; rendus absolus et résolus.
-    La forme est vérifiée avant toute résolution : un chemin hors projet est refusé
-    sans révéler s'il existe.
-    """
-    if not isinstance(names, list) or len(names) > 10:
-        raise ValueError('filePaths : liste de 10 chemins au plus requise')
-    root = Path(root).resolve(strict=True)
-    refusal = 'filePaths : fichier du projet requis (chemin relatif à la racine, ou absolu sous elle) ; copiez le fichier dans le projet.'
-    resolved = []
-    for name in names:
-        if not isinstance(name, str) or not name or '\0' in name:
-            raise ValueError(refusal)
-        candidate = Path(os.path.normpath(name if os.path.isabs(name) else os.path.join(root, name)))
-        if not candidate.is_relative_to(root):
-            raise ValueError(refusal)
-        try:
-            target = candidate.resolve(strict=True)
-        except OSError:
-            raise ValueError('filePaths : fichier introuvable dans le projet')
-        if not target.is_relative_to(root):
-            raise ValueError(refusal)
-        resolved.append(str(target))
-    return resolved
+def wait_for_result(state, root, args, cancel=None, backend='claude-desktop', ledger=None):
+    return expert_readonly.wait_for_result(state, root, args, cancel=cancel, backend=backend,
+                                           ledger=ledger, task_store_cls=TaskStore)
 
 
-def safe_default_project_root():
-    cwd = Path(os.getcwd()).resolve()
-    if cwd == Path('/') or cwd == Path.home().resolve():
-        raise SystemExit('--project-root requis quand le répertoire courant est / ou $HOME (garde G2).')
-    return str(cwd)
-
-
-_safe_default_project_root = safe_default_project_root
-
-
-def default_backend_paths(home=None):
-    """Emplacements standards auto-détectés (décision opérateur 20/12) ; les flags surchargent."""
-    import shutil
-    home = Path(home or Path.home())
-    claude = claude_expert.default_program(home)
-    dsh = dsh_expert.default_program()
-    autoclaw = autoclaw_expert.DEFAULT_PROGRAM if autoclaw_expert.installed(autoclaw_expert.DEFAULT_PROGRAM) else None
-    antigravity_app = '/Applications/Antigravity.app' if Path('/Applications/Antigravity.app').is_dir() else None
-    agy_which = shutil.which('agy')
-    agy_candidates = [home / '.local/bin/agy'] + ([Path(agy_which)] if agy_which else [])
-    agy = next((str(p.resolve()) for p in agy_candidates if p.is_file() and os.access(p, os.X_OK)), None)
+def _ensure_private_file(path):
+    """Pre-create/validate a 0600 regular non-symlink file before sqlite3.connect."""
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
-        desktop_sock = str(claude_desktop.DEFAULT_SOCKET) if claude_desktop.DEFAULT_SOCKET.is_socket() else None
-    except OSError:
-        desktop_sock = None
-    return {
-        'claude_program': claude,
-        'dsh_program': dsh,
-        'autoclaw_program': autoclaw,
-        'desktop_socket': desktop_sock,
-        'chatgpt_state': str(state_location(Path(__file__).parent, 'chatgpt-state').absolute()),
-        'antigravity_app': antigravity_app,
-        'antigravity_cli_program': agy,
-    }
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            raise ValueError(f'Fichier d’état non régulier ou propriétaire invalide : {path}')
+        if info.st_mode & 0o077:
+            os.fchmod(fd, 0o600)
+    finally:
+        os.close(fd)
+
+
+def _open_private_lock(path):
+    fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            raise ValueError(f'Verrou non régulier ou propriétaire invalide : {path}')
+        if info.st_mode & 0o077:
+            os.fchmod(fd, 0o600)
+        return os.fdopen(fd, 'a')
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _read_private_json(path_str):
+    fd = os.open(path_str, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or (info.st_mode & 0o077):
+            raise ValueError('JSON régulier 0600 appartenant à cet utilisateur requis')
+        with os.fdopen(fd, 'r', encoding='utf-8') as handle:
+            fd = None
+            return json.load(handle)
+    finally:
+        if fd is not None:
+            os.close(fd)
 
 
 class Bridge:
@@ -815,13 +266,15 @@ class Bridge:
         self.scope = hashlib.sha256((str(self.root)+'\0'+str(self.values.get('socket', 'default'))).encode()).hexdigest()
         state = Path(state)
         state.mkdir(parents=True, exist_ok=True, mode=0o700)
+        filesystem_guards.ensure_dir_0700(state)
         self.owner = 'local:' + str(os.getpid())
         self.client_name = None
         self.client_source = None  # #441 : 'cli' pour la voie opérateur ; sinon clientInfo MCP
         self.handoff_sessions_dir = None  # #335 lot 2 : défaut ~/.dsh/sessions (DSH_HOME), injecté par les tests
         self.db_path = state / 'expert.sqlite'
         self.lock_path = state/'expert.lock'
-        self.db = sqlite3.connect(state/'expert.sqlite', timeout=2)
+        _ensure_private_file(self.db_path)
+        self.db = sqlite3.connect(self.db_path, timeout=2)
         self.db.execute('CREATE TABLE IF NOT EXISTS expert_threads(scope TEXT,id TEXT,PRIMARY KEY(scope,id))')
         self.db.execute('CREATE TABLE IF NOT EXISTS expert_calls(scope TEXT,day INTEGER,count INTEGER,PRIMARY KEY(scope,day))')
         self.db.execute('CREATE TABLE IF NOT EXISTS expert_routes(scope TEXT,id TEXT,model TEXT,effort TEXT,PRIMARY KEY(scope,id))')
@@ -980,19 +433,16 @@ class Bridge:
 
     @staticmethod
     def _codex_catalog_save(models):
-        """Écriture atomique last-known-good (#253) ; retourne None ou un message d'erreur."""
+        """Atomic 0600 last-known-good catalog persistence (#253)."""
         try:
-            CATALOG_PATH.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            # Revue (MINEUR S6) : suffixe unique par processus — deux ponts
-            # concurrents n'écrasent plus le même temporaire.
-            tmp = CATALOG_PATH.with_name(f'{CATALOG_PATH.name}.{os.getpid()}.tmp')
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, 'w', encoding='utf-8') as handle:
-                json.dump({'models': models,
-                           'updated_at': datetime.now(timezone.utc).isoformat(timespec='seconds'),
-                           'version': CODEX_CATALOG_VERSION}, handle, ensure_ascii=False, indent=1)
-            os.replace(tmp, CATALOG_PATH)
-        except OSError as exc:
+            filesystem_guards.ensure_dir_0700(CATALOG_PATH.parent)
+            payload = json.dumps({
+                'models': models,
+                'updated_at': datetime.now(timezone.utc).isoformat(timespec='seconds'),
+                'version': CODEX_CATALOG_VERSION,
+            }, ensure_ascii=False, indent=1).encode('utf-8')
+            filesystem_guards.atomic_write_0600(CATALOG_PATH, payload)
+        except (OSError, ValueError) as exc:
             return f'catalog persistence failed: {exc}'
         return None
 
@@ -1083,19 +533,7 @@ class Bridge:
         return True
 
     def _account_key(self, backend):
-        """Clé de compte hachée depuis les observations quota (codex seulement,
-        source unique quota_knowledge ; sal partagé avec routing_events)."""
-        if backend not in ('codex', 'codex-cli', 'codex-server', 'codex-parent'):
-            return None
-        try:
-            import quota_knowledge
-            row = self.db.execute("SELECT value FROM quota_identity_meta WHERE key='local_salt'").fetchone()
-            if not row:
-                return None
-            data = quota_knowledge.Registry(self.db, initialize=False).latest(backend, self.values)
-        except (ValueError, OSError, KeyError, sqlite3.OperationalError):
-            return None
-        return (data or {}).get('account_key')
+        return expert_slots.account_key(self.db, self.values, backend)
 
     def _retry_task_store(self, which):
         """Une seule tentative de reconstruction du TaskStore par appel (lot C
@@ -1207,70 +645,13 @@ class Bridge:
         return mode
 
     def _acquire_slot(self, name, args):
-        """Acquiert un slot d'inférence par INSERT atomique (PK backend+slot).
-        Retourne (backend, slot, clé de libération) ; clé None quand le slot
-        appartient à un autre tour (followup réutilisant un thread déjà actif)."""
-        backend = args.get('backend', 'codex')
-        if not isinstance(backend, str) or not backend:
-            backend = 'codex'
-        now = time.time()
-        thread_id = args.get('thread_id')
-        if name in ('reprise_followup', 'codex_followup') and isinstance(thread_id, str) and thread_id:
-            row = self.db.execute('SELECT slot, request_key FROM expert_active_turns WHERE backend=? AND thread_id=?',
-                                  (backend, thread_id)).fetchone()
-            if row:
-                # Le thread_id actif est propriétaire légitime du slot : réutilisation, pas refus.
-                self.db.execute('UPDATE expert_active_turns SET heartbeat_at=? WHERE backend=? AND slot=?',
-                                (now, backend, row[0]))
-                self.db.commit()
-                return (backend, row[0], None)
-        # La capacité vient du manifeste ; un backend non déclaré a un seul slot.
-        entry = self.experts.get(backend)
-        capacity = entry['capacity'] if entry else 1
-        for index in range(capacity):
-            slot = str(index)
-            try:
-                self.db.execute('INSERT INTO expert_active_turns(backend, slot, thread_id, request_key, started_at, heartbeat_at) VALUES (?,?,?,?,?,?)',
-                                (backend, slot, thread_id if isinstance(thread_id, str) else None,
-                                 args.get('request_key'), now, now))
-                self.db.commit()
-            except sqlite3.IntegrityError:
-                # Slot pris : la tentative d'INSERT a ouvert une transaction
-                # implicite — la fermer pour laisser la connexion propre.
-                self.db.rollback()
-                continue
-            return (backend, slot, args.get('request_key'))
-        return None
+        return expert_slots.acquire_slot(self.db, self.experts, name, args)
 
     def _release_slot(self, slot):
-        backend, name, key = slot
-        if key is None:
-            # #244 : clé None signifie slot inséré avant un échec d'admission
-            # (INSERT avec request_key NULL) — sans suppression dédiée, la ligne
-            # fuit et verrouille le backend (bridge_busy définitif). Une ligne
-            # AVEC clé appartient à un tour tiers (réutilisation followup) et
-            # ne doit jamais être touchée par ce chemin.
-            self.db.execute('DELETE FROM expert_active_turns WHERE backend=? AND slot=? AND request_key IS NULL',
-                            (backend, name))
-        else:
-            self.db.execute('DELETE FROM expert_active_turns WHERE backend=? AND slot=? AND request_key=?',
-                            (backend, name, key))
-        self.db.commit()
+        return expert_slots.release_slot(self.db, slot)
 
     def _release_terminal_slots(self):
-        """Ne libère que sur observation d'un reçu terminal (cycle reconcile ou
-        redémarrage) ; jamais par âge : un long tour Codex ne doit jamais être
-        invalidé par un tick."""
-        scope = self.requests.scope
-        self.db.execute('''DELETE FROM expert_active_turns WHERE request_key IN (
-            SELECT t.request_key FROM expert_active_turns t
-            JOIN delegation_turns d ON d.scope=? AND d.request_key=t.request_key
-            WHERE d.phase IN ('finished','interrupted'))''', (scope,))
-        self.db.execute('''DELETE FROM expert_active_turns WHERE request_key IN (
-            SELECT t.request_key FROM expert_active_turns t
-            JOIN delegation_requests r ON r.scope=? AND r.request_key=t.request_key
-            WHERE r.state IN ('recorded','indeterminate'))''', (scope,))
-        self.db.commit()
+        return expert_slots.release_terminal_slots(self.db, self.requests.scope)
 
     def _record_observed_refusal(self, backend, result):
         """Lot 3 #258 : tout refus déclencheur final (hors portes manifeste
@@ -1606,213 +987,19 @@ class Bridge:
                                ledger=(self.db_path, str(self.root)))
 
     def _metaai_wait_result(self, args, cancel=None):
-        """Attente d'une réponse Meta AI (#258 lot 3) : sondage du TaskStore
-        partagé jusqu'à answered/failed (record_result du watcher metaaid)
-        ou timeout. Le reçu du delegate n'est qu'une admission ; la réponse
-        finale vit dans le store, elle voyage dans le payload d'attente."""
-        key = args.get('request_key')
-        validate_key(key)
-        _, seconds = wait_arguments(args)
-        cancel = cancel if cancel is not None else threading.Event()
-        # Lecture hors thread principal : même motif que _ledger_backend,
-        # connexion mode=ro courte au lieu du db partagé (check_same_thread).
-        task_id = baseline = None
-        try:
-            db = sqlite3.connect(Path(self.db_path).as_uri() + '?mode=ro', timeout=0,
-                                 isolation_level=None, uri=True)
-        except sqlite3.Error:
-            db = None
-        if db is not None:
-            try:
-                row = db.execute('SELECT result FROM delegation_requests WHERE scope=? AND request_key=?',
-                                 (str(self.root), key)).fetchone()
-                if row and row[0]:
-                    try:
-                        admission = json.loads(row[0]) or {}
-                        task_id, baseline = admission.get('task_id'), admission.get('patch_baseline')
-                    except (ValueError, AttributeError):
-                        task_id = None
-            except sqlite3.Error:
-                task_id = None
-            finally:
-                db.close()
-        if not isinstance(task_id, str) or not task_id:
-            return wait_status(key, 'not_found', backend='metaai')
-        started = time.monotonic()
-        deadline = started + seconds
-        delay = 0.25
-        while not cancel.is_set():
-            if self.metaai_tasks is None and not self._retry_task_store('metaai'):
-                return wait_status(key, 'timeout', backend='metaai', state='channel_unavailable',
-                                   waited_seconds=time.monotonic() - started)
-            task = None
-            try:
-                task = self.metaai_tasks.get(task_id)
-            except sqlite3.Error:
-                task = None
-            if task is not None and task.get('status') in ('answered', 'failed'):
-                try:
-                    result = json.loads(task['result']) if task.get('result') else {}
-                except ValueError:
-                    result = {'raw': task.get('result')}
-                text = json.dumps(result, sort_keys=True, separators=(',', ':'), ensure_ascii=False)
-                digest = hashlib.sha256(text.encode('utf-8')).hexdigest()
-                task_status = task['status']
-                out_status = 'finished' if task_status == 'answered' else 'failed'
-                out_state = 'recorded' if task_status == 'answered' else 'failed'
-                payload = self._with_patch_check(
-                    wait_status(key, out_status, backend='metaai', state=out_state,
-                                result_sha256=digest, task_id=task_id,
-                                task_status=task_status, result=result),
-                    result, baseline)
-                envelope = {'jsonrpc': '2.0', 'id': 'x' * 254, 'result': tool_content(payload)}
-                if len(json.dumps(envelope, ensure_ascii=False)) <= TRANSPORT_LIMIT:
-                    return payload
-                return wait_status(
-                    key, out_status, backend='metaai', state=out_state,
-                    result_sha256=digest, task_id=task_id, task_status=task_status,
-                    total_length=len(text), truncated=True, next_action='reprise_requests',
-                    return_mode_effective='receipt',
-                    reason='Result exceeds transport limit; read with reprise_requests view=page or view=full.')
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return wait_status(key, 'timeout', backend='metaai', state='pending',
-                                   waited_seconds=time.monotonic() - started)
-            cancel.wait(min(delay, remaining))
-            delay = min(1.0, delay * 2)
-        return None
+        return expert_readonly.metaai_wait_result(self, args, cancel=cancel)
 
     def _task_snapshot(self, key, backend='claude-desktop'):
-        state = self.desktop_state if backend != 'chatgpt' else self.chatgpt_state
-        reader = None
-        try:
-            reader = TaskStore.open_reader(state, self.root)
-            return reader.observe_result(key)
-        except (sqlite3.Error, OSError) as exc:
-            raise DesktopRegistryUnavailable('Desktop registry unavailable') from exc
-        finally:
-            if reader is not None:
-                reader.close()
+        return expert_readonly.task_snapshot(self, key, backend=backend, task_store_cls=TaskStore)
 
     def _metaai_snapshot(self, key, previous):
-        task_id = previous.get('task_id')
-        if not isinstance(task_id, str) or not task_id:
-            return None
-        if self.metaai_tasks is None and not self._retry_task_store('metaai'):
-            return None
-        try:
-            task = self.metaai_tasks.get(task_id)
-        except sqlite3.Error:
-            return None
-        if task is None or task.get('status') not in ('answered', 'failed'):
-            return None
-        try:
-            result_obj = json.loads(task['result']) if task.get('result') else {}
-        except ValueError:
-            result_obj = {'raw': task.get('result')}
-        answered = task['status'] == 'answered'
-        return {
-            'status': 'finished' if answered else 'failed',
-            'request_key': key,
-            'state': 'recorded' if answered else 'failed',
-            'next_action': 'collect',
-            'completed': True,
-            'task_id': task_id,
-            'task_status': task['status'],
-            'result': result_obj,
-        }
+        return expert_readonly.metaai_snapshot(self, key, previous)
 
     def _lookup_requests(self, args):
-        view = validate_lookup(args)
-        key = args.get('request_key')
-        if key is None:
-            return self.requests.lookup(args)
-        historic = self.requests.lookup({'request_key': key})
-        previous = historic.get('result') or {}
-        backend = previous.get('backend')
-        if backend not in ('claude-desktop', 'chatgpt', 'metaai') or not previous.get('admission_only'):
-            return self.requests.lookup(args)
-        if backend == 'metaai':
-            snapshot = self._metaai_snapshot(key, previous)
-            if snapshot is None:
-                if args.get('acknowledge', False):
-                    raise ValueError('cannot_acknowledge: state=running, permitted=wait_result')
-                return self.requests.lookup(args)
-            if args.get('acknowledge', False):
-                if snapshot['state'] != 'recorded':
-                    raise ValueError(f"cannot_acknowledge: state={snapshot['state']}, permitted=none")
-                historic = self.requests.lookup({'request_key': key, 'acknowledge': True})
-            snapshot['acknowledged'] = bool(historic.get('acknowledged', False))
-            result_obj = snapshot['result']
-            response = result_obj.get('reponse') if isinstance(result_obj, dict) else None
-            patch_source = response if isinstance(response, str) else result_obj
-            source = 'metaai_tasks'
-        else:
-            snapshot = self._task_snapshot(key, backend)
-            if snapshot is None or not snapshot['completed']:
-                return self.requests.lookup(args)
-            if args.get('acknowledge', False):
-                raise ValueError('Acknowledge the result with get_result on its connector')
-            response = snapshot['result'].get('answer')
-            patch_source = response
-            source = 'desktop_tasks' if backend == 'claude-desktop' else 'chatgpt_tasks'
-        manifest, text = receipt_view(snapshot)
-        provenance, _ = receipt_view(historic)
-        extra = {'backend': backend, 'source': source,
-                 'delegation_receipt': provenance, 'completed': True,
-                 'next_action': 'get_result'}
-        if backend == 'metaai':
-            extra.update(task_id=snapshot['task_id'], task_status=snapshot['task_status'])
-        if view in ('full', 'receipt'):
-            extra = self._with_patch_check(extra, patch_source, previous.get('patch_baseline'))
-        if view == 'full':
-            return dict(snapshot, **extra, response=response, delegation_admission=historic)
-        manifest.update(extra)
-        if view == 'receipt':
-            return manifest
-        expected = args.get('result_sha256')
-        if expected is not None and expected.lower() != manifest['result_sha256']:
-            return dict(manifest, status='result_changed')
-        offset, maximum = int(args.get('offset', 0)), int(args.get('max_chars', 6000))
-        if offset > len(text):
-            return dict(manifest, status='invalid_offset')
-        fragment = text[offset:offset + maximum]
-        end = offset + len(fragment)
-        return dict(manifest, offset=offset, text=fragment,
-                    returned_length=len(fragment), has_more=end < len(text),
-                    next_offset=end if end < len(text) else None)
+        return expert_readonly.lookup_requests(self, args)
 
     def _notifications(self, args):
-        """Phase 1 of #237: durable notification queue over the delegation
-        receipt store. read/wait never consume or mark anything; ack writes
-        per-(event_id, consumer_id) rows, idempotently. No redispatch logic
-        lives here — the caller decides what to do with an event."""
-        if not isinstance(args, dict) or args.keys() - {'action', 'consumer_id', 'request_keys', 'event_ids', 'limit', 'timeout_ms'}:
-            raise ValueError('Invalid notification arguments')
-        action = args.get('action')
-        if action not in ('read', 'wait', 'ack'):
-            raise ValueError('Invalid notification action')
-        if not isinstance(args.get('consumer_id'), str) or not args.get('consumer_id').strip():
-            raise ValueError('Persist a nonempty consumer_id')
-        request_keys = args.get('request_keys')
-        if request_keys is not None and (
-                not isinstance(request_keys, list) or not request_keys
-                or len(request_keys) > delegation_notifications.MAX_BATCH
-                or any(not isinstance(key, str) or not key.strip() or len(key) > 128 for key in request_keys)):
-            raise ValueError('Bounded list of nonempty request_keys required')
-        queue = delegation_notifications.Queue(self.db, self.requests.scope)
-        if action == 'ack':
-            return queue.ack(args.get('consumer_id'), args.get('event_ids'))
-        if action == 'wait':
-            timeout = args.get('timeout_ms')
-            if timeout is not None and (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
-                                        or timeout < 0 or timeout > delegation_notifications.MAX_WAIT_SECONDS * 1000):
-                raise ValueError('Bounded nonnegative timeout_ms required')
-            return queue.wait(args.get('consumer_id'), timeout_ms=timeout, request_keys=request_keys)
-        limit = args.get('limit')
-        if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or limit < 1):
-            raise ValueError('Positive integer limit required')
-        return {'status': 'read', 'events': queue.read(args.get('consumer_id'), limit=limit, request_keys=request_keys)}
+        return expert_readonly.notifications(self, args)
 
 
     @staticmethod
@@ -1862,172 +1049,11 @@ class Bridge:
         if name == 'reprise_backends':
             if args:
                 raise ValueError('No arguments expected')
-            catalog = self._codex_catalog()
-            codex_entry = {'id': 'codex', 'configured': bool(self.program),
-                 'models': list(catalog['models']),
-                 'models_source': catalog['source'],
-                 'models_updated_at': catalog['updated_at'],
-                 'billing': 'ChatGPT quota',
-                 # #252 : écriture du projet permise par défaut (réseau coupé,
-                 # approbations natives conservées) ; expertise reste en lecture seule.
-                 'modes': ['expertise', 'implementation'],
-                 'workspace_write_authorized': True,
-                 'implementation_scope': str(self.root),
-                 'kinds': list(MODES), 'levels': ['standard', 'deep'], 'writes': workspace_writes('codex')}
-            if catalog['error']:
-                codex_entry['models_error'] = catalog['error']
-            return {'status': 'finished', 'project_root': str(self.root),
-                    'automatic_fallback_enabled': bool(self.automatic_fallback_enabled),
-                    'verify': {'tool': 'reprise_verify', 'enabled': 'reprise_verify' in self.allowed_tools,
-                               'levels': list(reprise_verify.LEVELS), 'result': 'wait_result',
-                               'isolation': 'sandbox-exec', 'command_source': 'project registry'},
-                    'result_transport': {
-                    'receipt': True, 'pagination': True, 'followup_receipt': True,
-                    'format': 'receipt-json-v1', 'transport_limit': TRANSPORT_LIMIT,
-                    'full_result_limit': FULL_RESULT_LIMIT}, 'backends': [
-                codex_entry,
-                {'id': 'foundation-models', 'configured': apple_expert.configured(),
-                 'models': ['system'], 'availability': 'unknown', 'inference_verified': False,
-                 'billing': 'On-device model; no cloud API cost', 'on_device': True,
-                 'modes': ['expertise'], 'writes': workspace_writes('foundation-models'), 'resumable': False,
-                 'kinds': list(MODES), 'levels': ['standard'],
-                 'context': 'Explicit question and file snapshots only; no tools'},
-                {'id': 'claude-code', 'configured': bool(self.claude_program),
-                 'models': list(BACKEND_MODELS['claude-code']),
-                 'executable_configured': bool(self.claude_program),
-                 'auth_verified': self._claude_auth_verified(),
-                 'billing': 'Claude subscription; native claude.ai auth verified without API keys (never auto-routed)',
-                 'quota_remaining': None, 'kinds': list(MODES), 'levels': ['standard', 'deep'],
-                 # Grant effectif (#315), pas la seule capacité déclarée du registre.
-                 'writes': bool(self.claude_program and self.claude_workspace_write),
-                 'modes': ['expertise'] + (['implementation'] if self.claude_workspace_write else []),
-                 'context': 'Expertise: question and file snapshots, no tools. Implementation (issue required): '
-                            'file tools in the issue worktree, reprise-gh save, no shell; Reprise runs targeted tests.'}
-                | ({'reason': self.claude_program_error} if self.claude_program_error else {}),
-                {'id': 'claude-desktop', 'configured': bool(self.desktop_values), 'models': [],
-                 'billing': 'Claude Desktop session; quota not reported',
-                 'kinds': list(MODES), 'levels': ['standard', 'deep'],
-                 'writes': workspace_writes('claude-desktop'),
-                 'task_return_supported': self.desktop_tasks is not None,
-                 'dispatch': 'dispatchOnQuickEntrySubmit (full turn, not a prefill)',
-                 'return_channel': 'MCP get_task/submit_result via durable TaskStore; completion only on validated submit_result',
-                 'context': 'Structured Quick Apply payload; images/files bounded; target chat routing'},
-                {'id': 'ironclaw', 'configured': self._ironclaw_configured(), 'models': [],
-                 'reason': None if self._ironclaw_configured() else
-                 'Configuration IronClaw requise (--ironclaw-config : host, port, user, key).',
-                 'billing': 'Remote IronClaw runtime (paid) — moteur lu via ironclaw.engine()',
-                 # Opérateur 29/11 : LLM abliteré (sans refus d'alignement) ;
-                 # appel explicite uniquement, jamais auto (registre).
-                 'safety': backend_registry.safety('ironclaw'),
-                 'auto_route': False,
-                 'kinds': list(MODES), 'levels': ['standard', 'deep'],
-                 'writes': workspace_writes('ironclaw'),
-                 'context': 'Experimental CLI retained for audit; use explicit durable ironclaw-submit/poll/result commands.'},
-                {'id': 'chatgpt', 'configured': self.chatgpt_tasks is not None, 'models': [],
-                  'billing': 'Compte ChatGPT existant ; pas de fallback API payante',
-                  'kinds': ['expertise', 'review'], 'levels': ['standard', 'deep'],
-                  'writes': workspace_writes('chatgpt'), 'transport_verified': False, 'availability': 'unverified',
-                  'dispatch': 'holder_capture_sync', 'task_return_supported': False,
-                  # Issue #308 : bornes documentées par le code ; la borne
-                  # d'insertion fiable n'est pas mesurée (draft_mismatch observé
-                  # à 7211 caractères, sous les deux plafonds). TODO : mesurer.
-                  'transport_limit': {'question_max_chars': chatgpt_quick.MAX_QUESTION_CHARS,
-                                      'holder_prompt_max_chars': chatgpt_quick.chatgpt_desktop_pipe.MAX_PROMPT_CHARS,
-                                      'reliable_insert_max_chars': None, 'measured': False,
-                                      'todo': '#308 : borne d’insertion fiable non mesurée ; contenu markdown (tableaux, backticks) suspecté'},
-                  'context': 'Admission SQLite durable ; dispatch holder CDP profil dédié, retour = capture de réponse (WS fin de tour + lecture rendue ancrée)'},
-                {'id': 'metaai', 'configured': self.metaai_tasks is not None, 'models': [],
-                 'billing': 'Meta AI session; quota not reported',
-                 'kinds': list(MODES), 'levels': ['standard', 'deep'],
-                 'writes': workspace_writes('metaai'),
-                 'task_return_supported': self.metaai_tasks is not None,
-                 'dispatch': 'enqueue + dispatch_write_inbox (pont fichiers, inbox JSON, outbox clé/valeur)',
-                 'return_channel': 'TaskStore Meta AI partagé ; answered via record_result du watcher metaaid',
-                 'availability': 'unverified',
-                 'context': 'Tâche asynchrone par pont fichiers (dossier partagé, plus de WebDAV depuis le 24/11 — issue #277) ; pas de session suiveuse (reprise_followup refusé). Réponse finale lue via wait_result.'},
-                {'id': 'dsh', 'configured': bool(self.dsh_program), 'models': [],
-                 'profile': self.dsh_profile,
-                 'route_required': 'dsh_route {provider, model[, effort]} named on every explicit call; '
-                                   'automatic election serves only automatic_route (#310)',
-                 'automatic_route': backend_registry.auto_route('dsh'),
-                 'route_billing': backend_registry.route_billing_table('dsh'),
-                 'declared_effort_routes': sorted('%s/%s' % key for key, value in dsh_expert.DSH_ROUTES.items()
-                                                  if value['efforts']),
-                 'billing': 'per route (route_billing; undeclared route = unknown, admitted only when named)',
-                 'quota_remaining': None, 'auto_route': True, 'safety': backend_registry.safety('dsh'),
-                 'kinds': list(MODES), 'levels': ['standard', 'deep'], 'modes': ['expertise'],
-                 'writes': workspace_writes('dsh'),
-                 'context': 'DeepSeek Harness headless CLI, workspace-write permission preset and approval never; '
-                            'profile web tools stay enabled; keys stay in the DSH store (never read by Reprise).'}
-                | ({'reason': self.dsh_program_error} if self.dsh_program_error else
-                   {} if self.dsh_program else {'reason': 'Lanceur dsh non configuré (--dsh-program).'}),
-                {'id': 'autoclaw', 'configured': bool(self.autoclaw_program), 'models': [],
-                 'program': self.autoclaw_program, 'home': self.autoclaw_home,
-                 'route_required': 'autoclaw_route {provider, model} named on every explicit call; *_auto refused; '
-                                   'automatic election serves only automatic_route (#310)',
-                 'automatic_route': backend_registry.auto_route('autoclaw'),
-                 'route_billing': backend_registry.route_billing_table('autoclaw'),
-                 'billing': 'per route (route_billing; undeclared route = unknown, admitted only when named)',
-                 'quota_remaining': None, 'auto_route': True, 'safety': backend_registry.safety('autoclaw'),
-                 'kinds': list(MODES), 'levels': ['standard', 'deep'], 'modes': ['expertise'],
-                 'writes': workspace_writes('autoclaw'),
-                 'pinned_version': {'app': autoclaw_expert.PINNED_APP_VERSION, 'zcode': autoclaw_expert.PINNED_ZCODE_VERSION},
-                 'context': 'AutoClaw v2 zcode headless (stream-json), --mode plan, write/shell/workflow tools disallowed; '
-                            'web tools stay enabled; credentials stay in the Reprise AutoClaw home (never read by Reprise).'}
-                | ({'reason': self.autoclaw_program_error} if self.autoclaw_program_error else
-                   {} if self.autoclaw_program else {'reason': 'AutoClaw2 non configuré (--autoclaw-program).'}),
-                {'id': 'antigravity-app', 'configured': bool(self.antigravity_app), 'models': [],
-                 'app_path': self.antigravity_app,
-                 'billing': 'Antigravity.app OAuth (facturation unknown jusqu’à preuve quota GetUserStatus)',
-                 'privacy': backend_registry.privacy('antigravity-app'),
-                 'safety': backend_registry.safety('antigravity-app'),
-                 'kinds': list(MODES), 'levels': ['standard', 'deep'], 'modes': ['expertise'],
-                 'writes': workspace_writes('antigravity-app'),
-                 'context': 'Antigravity.app Google OAuth daemon + agentapi headless ; strictement séparé du CLI AI Studio.'}
-                | ({'reason': self.antigravity_app_error} if self.antigravity_app_error else
-                   {} if self.antigravity_app else {'reason': 'Antigravity.app non configuré (--antigravity-app).'}),
-                {'id': 'antigravity-cli', 'configured': bool(self.antigravity_cli_program),
-                 'models': [antigravity_expert.DEFAULT_CLI_MODEL],
-                 'default_route': {'model': antigravity_expert.DEFAULT_CLI_MODEL,
-                                   'effort': antigravity_expert.DEFAULT_CLI_EFFORT},
-                 'program': self.antigravity_cli_program, 'home': self.antigravity_cli_home,
-                 'billing': 'free (Google AI Studio GEMINI_API_KEY ; quota indépendant d’Antigravity.app)',
-                 'privacy': backend_registry.privacy('antigravity-cli'),
-                 'privacy_label': 'Gratuit · Non privé',
-                 'auto_route': False,
-                 'acp_supported': antigravity_expert.probe_acp(self.antigravity_cli_program)['acp_supported']
-                 if self.antigravity_cli_program else False,
-                 'safety': backend_registry.safety('antigravity-cli'),
-                 'kinds': list(MODES), 'levels': ['standard', 'deep'], 'modes': ['expertise'],
-                 'writes': workspace_writes('antigravity-cli'),
-                 'context': 'CLI agy headless isolé (HOME dédié : ni OAuth ni plugins globaux hérités) ; non privé par défaut.'}
-                | ({'reason': self.antigravity_cli_error} if self.antigravity_cli_error else
-                   {} if self.antigravity_cli_program else {'reason': 'CLI agy non configuré (--agy-program).'})],
-                'automatic_fallback': False}
+            return expert_readonly.backends_payload(self, apple_expert)
         if name == 'reprise_experts_list':
             if args:
                 raise ValueError('No arguments expected')
-            measured = {'codex': bool(self.program),
-                        'ironclaw': self._ironclaw_configured(),
-                        'claude-code': bool(self.claude_program),
-                        'claude-desktop': bool(self.desktop_values),
-                        'foundation-models': apple_expert.configured(),
-                        'chatgpt': self.chatgpt_tasks is not None,
-                        'metaai': self.metaai_tasks is not None,
-                        'dsh': bool(self.dsh_program),
-                        'autoclaw': bool(self.autoclaw_program),
-                        'antigravity-app': bool(self.antigravity_app),
-                        'antigravity-cli': bool(self.antigravity_cli_program)}
-            listed = [{'id': backend, 'enabled': entry['enabled'], 'capacity': entry['capacity'],
-                       'resumable': entry['resumable'], 'session': entry['session'],
-                       'handler': backend in backend_registry.HANDLER_BACKENDS,
-                       'safety': backend_registry.safety(backend),
-                       'measured_available': measured.get(backend, False),
-                       'availability': 'available' if measured.get(backend, False) else 'unavailable'}
-                      for backend, entry in self.experts.items()]
-            return {'status': 'finished', 'automatic_fallback': False,
-                    'manifest_path': str(EXPERTS_MANIFEST_PATH),
-                    'manifest_loaded': bool(self.experts), 'backends': listed}
+            return expert_readonly.experts_list_payload(self, apple_expert, EXPERTS_MANIFEST_PATH)
         allowed = {'question', 'thread_id'} if name in ('codex_followup', 'reprise_followup') else {'question', 'paths'}
         if name == 'reprise_followup':
             allowed |= {'backend', 'model', 'mode', 'dsh_route', 'allow_non_private'}
@@ -2629,7 +1655,7 @@ class Bridge:
             git_dir = reprise_issue_take.safe_git_env(taken['workdir'], require_pin=True)['GIT_DIR']
         except reprise_issue_work.WorkError as error:
             return refused | {'status': 'blocked_worktree', 'reason': str(error)}
-        with open(Path(git_dir) / 'reprise-worker.lock', 'a') as lock:
+        with _open_private_lock(Path(git_dir) / 'reprise-worker.lock') as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
@@ -2691,28 +1717,10 @@ class Bridge:
         raise Unavailable('approval_disabled',
             'approval_respond est désactivé jusqu’à la tranche délégation (#117 T2b) : réponse opérateur requise.')
 
-    # Issue #265 : refus journalisés par routing_events.finalize avant tout
-    # envoi natif ; seuls ces états prouvent l'absence d'envoi d'une ligne
-    # héritée (sans propriétaire d'admission).
-    PRE_DISPATCH_REFUSALS = ('quota_blocked', 'billing_unverified', 'blocked_auth', 'engine_unavailable',
-                             'dispatch_refused', 'busy', 'blocked_owner', 'blocked_session')
+    PRE_DISPATCH_REFUSALS = expert_slots.PRE_DISPATCH_REFUSALS
 
     def _release_undispatched(self, key):
-        """Prove the absence of a native send for one Codex admission (#265).
-
-        Codex persists its turn (on_turn « starting ») BEFORE turn/start, so a
-        request without a delegation_turns row never sent a prompt. Other
-        backends keep no such record: they are refused, never guessed.
-        """
-        event = self.db.execute(
-            'SELECT channel, terminal_state FROM routing_events WHERE request_key=? ORDER BY id DESC LIMIT 1',
-            (key,)).fetchone()
-        if event is None or event[0] != 'codex':
-            raise ValueError('Absence of dispatch is only provable for a routed Codex admission')
-        evidence = {'backend': 'codex', 'routing_terminal_state': event[1], 'native_turn': None,
-                    'pre_dispatch_refusal': event[1] in self.PRE_DISPATCH_REFUSALS}
-        result = self.requests.release_undispatched(key, evidence)
-        return self._bounded_full(key, dict(result, automatic_fallback=False))
+        return expert_slots.release_undispatched(self, key)
 
     def _reconcile(self, args):
         if not isinstance(args, dict) or args.keys() - {'request_key', 'action', 'reason'}:
@@ -2727,7 +1735,7 @@ class Bridge:
             raise ValueError('Explicit authorized stop reason required')
         if action == 'stop' and args.get('reason') not in STOP_REASONS:
             raise ValueError('Explicit authorized stop reason required')
-        with self.lock_path.open('a') as lock:
+        with _open_private_lock(self.lock_path) as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
@@ -3003,7 +2011,7 @@ def main():
     ironclaw_values = {}
     if args.ironclaw_config:
         try:
-            ironclaw_values = json.loads(Path(args.ironclaw_config).read_text())
+            ironclaw_values = _read_private_json(args.ironclaw_config)
         except (OSError, ValueError):
             raise SystemExit('--ironclaw-config doit être un JSON 0600 lisible')
     detected = default_backend_paths()

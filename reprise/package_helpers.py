@@ -37,12 +37,13 @@ ASSETS += ('codex_thread_observer.py',)  # #245 : observation lecture seule des 
 ASSETS += ('metaai_reprise_build.py', 'metaai_reprise_client.py', 'metaai_ui_dispatch.py',
            'metaai_patch_dylib_path.py', 'metaai_reprise.m', 'metaai_sec_shim.m')  # Redéploiement ReMetaAI via reprise metaai-integration-* (GUI) ; sources .m requises par compile_dylibs().
 ASSETS += ('metaai_bundle.py',)  # #318 : paquet de revue Meta AI, importé par expert_mcp.
+ASSETS += ('expert_schemas.py', 'expert_slots.py', 'expert_readonly.py')  # Modules extraits de expert_mcp.py.
 ASSETS += ('expert_router.py',)  # #271 : importé par expert_mcp après chaque délégation.
 # #325 : moteur de politique en mode ombre. policy/routing.dl est aplati en
 # routing.dl dans le payload (payload plat) ; policy_engine.policy_path cherche les deux.
 ASSETS += ('policy_engine.py', 'policy_facts.py', 'policy_shadow.py', 'policy_shadow_journal.py', 'route_confidence.py', 'rule_proposals.py',
            'policy/routing.dl')
-ASSETS += ('filesystem_guards.py',)  # Corrections MetaAI 2026-12-07 : gardes filesystem factorisées, importées par dsh_expert.py (write_overlay).
+ASSETS += ('filesystem_guards.py', 'integration_kit.py')  # Gardes filesystem et primitives d'intégration partagées.
 ASSETS += ('secret_patterns.py',)  # #335 : motifs de secrets partagés (handoff_checkpoint, reprise_issue_save, reprise_verify).
 ASSETS += ('handoff_checkpoint.py', 'handoff_readers.py', 'handoff_service.py', 'dsh-session-read.cjs')  # #335 : checkpoint de passage, lecteur DSH, outil MCP (importés par expert_mcp).
 ASSETS += ('checkpoint_completions.py',)  # #335 lot 3 : pseudo-modèle de compaction DSH (importe handoff_checkpoint).
