@@ -471,6 +471,7 @@ def main():
     sub.add_parser('quick-apply-daemon-status')
     sub.add_parser('service-supervisor-status')
     sub.add_parser('agy-continuation-status')
+    sub.add_parser('claude-code-continuation-status')
     sub.add_parser('service-supervisor-run')
     sub.add_parser('local-synthesis')
     sub.add_parser('health-watch')
@@ -652,6 +653,12 @@ def main():
         import agy_continuation
         print(json.dumps({'enabled': agy_continuation.enabled(db), 'last': scheduler.get(db, 'agy_continuation'),
                           'events': agy_continuation.status(db)}, ensure_ascii=False))
+    elif args.action == 'claude-code-continuation-status':
+        import claude_code_continuation
+        print(json.dumps({'enabled': claude_code_continuation.enabled(db),
+                          'opt_in': scheduler.get(db, 'claude_code_resume_enabled', False) is True,
+                          'last': scheduler.get(db, 'claude_code_continuation'),
+                          'events': claude_code_continuation.status(db)}, ensure_ascii=False))
     elif args.action == 'service-supervisor-status':
         import service_supervisor
         print(json.dumps(service_supervisor.supervise(db, start=False), ensure_ascii=False))
@@ -894,14 +901,27 @@ def main():
         run_due(db, executable)
         # Relance agy -r des conversations agy CLI interrompues par le fournisseur (#598 lot 2) :
         # table propre, au plus une relance par tick, jamais de repli ; trace 'agy_continuation'.
+        agy_launched = False
         try:
             import agy_continuation
             summary = agy_continuation.tick(db, ROOT, STATE)
+            agy_launched = any(p.get('status') in ('done', 'failed', 'uncertain') for p in summary.get('processed', []))
             with db:
                 scheduler.put(db, 'agy_continuation', dict(summary, checked_at=dt.datetime.now().timestamp()))
         except Exception as error:
             with db:
                 scheduler.put(db, 'agy_continuation', {'status': 'error', 'checked_at': dt.datetime.now().timestamp(), 'error': type(error).__name__ + ': ' + str(error)[:200]})
+        # Relance claude --resume des sessions Claude Code refusées par un quota à échéance (#575) :
+        # opt-in (claude_code_resume_enabled), table propre, budget global d'une seule relance par
+        # tous adaptateurs confondus : pas de lancement si agy vient de relancer dans ce tick.
+        try:
+            import claude_code_continuation
+            summary = claude_code_continuation.tick(db, STATE, allow_launch=not agy_launched)
+            with db:
+                scheduler.put(db, 'claude_code_continuation', dict(summary, checked_at=dt.datetime.now().timestamp()))
+        except Exception as error:
+            with db:
+                scheduler.put(db, 'claude_code_continuation', {'status': 'error', 'checked_at': dt.datetime.now().timestamp(), 'error': type(error).__name__ + ': ' + str(error)[:200]})
         # Reprise automatique des délégations (lot C #239) : observe-only, jamais
         # de re-dispatch ; kill-switch delegation_resume_enabled, trace sur la
         # clé scheduler 'delegation_resume', ne lève jamais.
@@ -940,6 +960,12 @@ def main():
             with db:
                 scheduler.put(db, 'last_error', message)
             print(message, file=sys.stderr)
+        # Prochaine échéance de relance pour le harness (#575) : STATE/next-wake.json, non bloquant.
+        try:
+            import next_wake
+            next_wake.write(db, STATE)
+        except Exception as error:
+            print('next-wake.json indisponible : ' + type(error).__name__, file=sys.stderr)
     elif args.action == 'backup':
         from task_archive import backup
         backup(db, args.archive)
