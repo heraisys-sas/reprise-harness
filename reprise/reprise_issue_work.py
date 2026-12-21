@@ -188,6 +188,7 @@ class WorkStore(object):
         if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) & 0o077:
             raise StoreError('Le registre de travail doit etre un fichier prive (0600).')
         self.db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
+        sqlite_wal_kit.check_component_version(self.db, 'gh_work', 1)
         sqlite_wal_kit.enable_wal(self.db)
         for statement in SCHEMA:
             self.db.execute(statement)

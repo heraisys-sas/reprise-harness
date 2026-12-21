@@ -896,6 +896,7 @@ class VerifyStore:
         try:
             self.db.row_factory = sqlite3.Row
             import sqlite_wal_kit
+            sqlite_wal_kit.check_component_version(self.db, 'reprise_verify', 1)
             sqlite_wal_kit.enable_wal(self.db, busy_timeout_ms=5000)
             sqlite_wal_kit.ensure_schema_migrations(self.db, 'reprise_verify', 1)
             self.db.executescript('''

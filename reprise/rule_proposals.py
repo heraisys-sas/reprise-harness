@@ -104,6 +104,7 @@ class Store:
         if fresh:
             os.chmod(path, 0o600)
         import sqlite_wal_kit
+        sqlite_wal_kit.check_component_version(self.db, 'rule_proposals', 1)
         sqlite_wal_kit.enable_wal(self.db)
         sqlite_wal_kit.ensure_schema_migrations(self.db, 'rule_proposals', 1)
         with self.db:
@@ -244,7 +245,11 @@ def shadow_rules(state_dir):
     path = store_path(state_dir)
     try:
         wal = Path(str(path) + '-wal')
-        wal_sig = (wal.stat().st_mtime_ns, wal.stat().st_size) if wal.exists() else None
+        try:
+            wst = wal.stat()
+            wal_sig = (wst.st_mtime_ns, wst.st_size)
+        except FileNotFoundError:
+            wal_sig = None
         key = (str(path), path.stat().st_mtime_ns, wal_sig)
     except FileNotFoundError:
         return []

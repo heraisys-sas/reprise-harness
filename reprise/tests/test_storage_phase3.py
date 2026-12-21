@@ -170,12 +170,149 @@ class StoragePhase3Tests(unittest.TestCase):
         with self.assertRaises(ValueError):
             state_install.import_state(bad_src, self.base / 'dst-bad', source_stopped=True)
 
+    def test_m1_managed_ro_connection_and_m2_error_filter(self):
+        ro_dir = self.base / 'm1-ro'
+        ro_dir.mkdir(mode=0o700)
+        db_path = ro_dir / 'm1.sqlite'
+        db = sqlite3.connect(str(db_path))
+        try:
+            sqlite_wal_kit.enable_wal(db)
+            db.execute('CREATE TABLE t(id INTEGER PRIMARY KEY, v TEXT)')
+            db.execute("INSERT INTO t VALUES (1, 'a')")
+            db.commit()
+            db.execute('PRAGMA wal_autocheckpoint=0')
+            db.execute("INSERT INTO t VALUES (2, 'wal-uncheckpointed')")
+            db.commit()
+            db.execute('PRAGMA locking_mode=NORMAL')
+        finally:
+            db.close()
+        shm = ro_dir / 'm1.sqlite-shm'
+        if shm.exists():
+            shm.unlink()
+        os.chmod(ro_dir, 0o500)
+        self.addCleanup(lambda: os.chmod(ro_dir, 0o700))
+        managed = sqlite_wal_kit.connect_ro_managed(db_path)
+        tmpdir = getattr(managed, '_tmpdir', None)
+        self.assertIsNotNone(tmpdir)
+        self.assertTrue(os.path.isdir(tmpdir))
+        with managed as mconn:
+            mconn.row_factory = sqlite3.Row
+            row = mconn.execute('SELECT v FROM t WHERE id=2').fetchone()
+            self.assertEqual(row['v'], 'wal-uncheckpointed')
+        self.assertFalse(os.path.exists(tmpdir))
+        os.chmod(ro_dir, 0o700)
+
+        # M2: locked/busy OperationalError must NOT trigger temp-copy fallback.
+        self.assertFalse(sqlite_wal_kit._is_ro_wal_error(sqlite3.OperationalError('database is locked')))
+        self.assertTrue(sqlite_wal_kit._is_ro_wal_error(sqlite3.OperationalError('attempt to write a readonly database')))
+
+    def test_concurrent_schema_migrations_and_gh_reviews_import(self):
+        import threading
+        db_path = self.base / 'race.sqlite'
+        errors = []
+
+        def init_one():
+            conn = sqlite3.connect(str(db_path), timeout=5)
+            try:
+                sqlite_wal_kit.ensure_schema_migrations(conn, 'race_comp', 1)
+            except Exception as exc:
+                errors.append(exc)
+            finally:
+                conn.close()
+
+        threads = [threading.Thread(target=init_one) for _ in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=10)
+        self.assertEqual(errors, [])
+
+        # B2: concurrent migrate_legacy_tables on PK-less gh_reviews must import rows exactly once.
+        gh_dir = self.base / 'race-gh'
+        gh_dir.mkdir(mode=0o700)
+        legacy = gh_dir / 'gh-reviews.sqlite'
+        old = reprise_gh_pulls.ReviewStore(str(legacy))
+        old.record_review('o/r', 99, 'a' * 40, 'claude', 'claude-code', 'tok-1', 'approve', now=10.0)
+        old.close()
+        target = str(gh_dir / 'gh-state.sqlite')
+        target_store = reprise_gh_pulls.ReviewStore(target)
+        target_store.close()
+        # Reset marker to force two concurrent imports racing inside BEGIN IMMEDIATE.
+        reset = sqlite3.connect(target)
+        reset.execute("DELETE FROM schema_migrations WHERE component='legacy_imported:gh-reviews.sqlite'")
+        reset.execute('DELETE FROM gh_reviews')
+        reset.commit()
+        reset.close()
+        imp_errors = []
+
+        def import_one():
+            conn = sqlite3.connect(target, timeout=5, isolation_level=None)
+            try:
+                reprise_gh_state.migrate_legacy_tables(
+                    conn, target, 'gh-reviews.sqlite', ('gh_reviews',))
+            except Exception as exc:
+                imp_errors.append(exc)
+            finally:
+                conn.close()
+
+        imp_threads = [threading.Thread(target=import_one) for _ in range(4)]
+        for t in imp_threads:
+            t.start()
+        for t in imp_threads:
+            t.join(timeout=10)
+        self.assertEqual(imp_errors, [])
+        check = sqlite3.connect(target)
+        try:
+            self.assertEqual(check.execute('SELECT COUNT(*) FROM gh_reviews').fetchone()[0], 1)
+        finally:
+            check.close()
+
+    def test_m4_fallback_when_gh_state_lacks_work_issues_and_m5_future_refusal(self):
+        gh_dir = self.base / 'm4-gh'
+        gh_dir.mkdir(mode=0o700)
+        legacy_work = gh_dir / 'gh-work.sqlite'
+        w_old = work.WorkStore(str(legacy_work))
+        w_old.db.execute(
+            'INSERT INTO work_issues(repo, number, actor, harness, state, lease_until, created_at, updated_at) '
+            'VALUES (?,?,?,?,?,?,?,?)',
+            ('o/r', 12, 'codex', 'codex', 'taken', time.time() + 3600, 10.0, 20.0),
+        )
+        w_old.close()
+        # gh-state.sqlite exists (created by ReviewStore) without work_issues table.
+        state_db = gh_dir / 'gh-state.sqlite'
+        rs = reprise_gh_pulls.ReviewStore(str(state_db))
+        rs.db.execute('DROP TABLE IF EXISTS work_issues')
+        rs.close()
+        chosen = reprise_gh_state.resolve_existing_read_path(
+            explicit_path=str(state_db), legacy_filename='gh-work.sqlite', required_table='work_issues')
+        self.assertEqual(chosen, str(legacy_work))
+        facts = policy_facts.claim_facts(str(state_db), now=100.0)
+        self.assertIn(('claim', 12, 'codex', 0.022), facts)
+
+        # M5: future schema version must be refused BEFORE switching journal_mode or creating tables.
+        fut_path = gh_dir / 'future.sqlite'
+        fut = sqlite3.connect(str(fut_path))
+        fut.execute('CREATE TABLE schema_migrations(component TEXT PRIMARY KEY, version INTEGER NOT NULL, applied_at REAL NOT NULL)')
+        fut.execute("INSERT INTO schema_migrations VALUES ('gh_reviews', 99, 0.0)")
+        fut.commit()
+        fut.close()
+        os.chmod(fut_path, 0o600)
+        with self.assertRaises(ValueError):
+            reprise_gh_pulls.ReviewStore(str(fut_path))
+        verify = sqlite3.connect(str(fut_path))
+        try:
+            self.assertNotEqual(verify.execute('PRAGMA journal_mode').fetchone()[0].lower(), 'wal')
+            self.assertIsNone(verify.execute("SELECT 1 FROM sqlite_master WHERE name='gh_pulls'").fetchone())
+        finally:
+            verify.close()
+
     def test_python39_syntax_on_gh_modules(self):
         if not os.path.isfile('/usr/bin/python3'):
             self.skipTest('/usr/bin/python3 absent')
         for mod in ('sqlite_wal_kit.py', 'reprise_gh_state.py'):
             subprocess.run(
-                ['/usr/bin/python3', '-m', 'py_compile', str(ROOT / mod)],
+                ['/usr/bin/python3', '-I', '-c',
+                 f"import sys; sys.path.insert(0, {str(ROOT)!r}); __import__({mod[:-3]!r})"],
                 check=True,
                 capture_output=True,
                 text=True,

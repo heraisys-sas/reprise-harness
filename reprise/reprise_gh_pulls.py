@@ -108,6 +108,7 @@ class ReviewStore(object):
         if stat.S_IMODE(os.stat(self.path).st_mode) & 0o077:
             raise reprise_gh.GhError('Le registre des revues gh doit etre prive (0600)')
         self.db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
+        sqlite_wal_kit.check_component_version(self.db, 'gh_reviews', 1)
         sqlite_wal_kit.enable_wal(self.db)
         for statement in SCHEMA:
             self.db.execute(statement)

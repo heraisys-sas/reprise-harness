@@ -139,15 +139,12 @@ def claim_facts(path, *, now=None, self_agent=None, repo=None):
     facts = [('self_agent', self_agent)] if self_agent else []
     target = path
     if target is not None:
-        p = Path(target)
-        if p.name == 'gh-work.sqlite':
-            candidate = p.parent / 'gh-state.sqlite'
-            if candidate.is_file():
-                target = candidate
-        elif not p.is_file():
-            candidate = p.parent / 'gh-state.sqlite'
-            if candidate.is_file():
-                target = candidate
+        import reprise_gh_state
+        target = reprise_gh_state.resolve_existing_read_path(
+            explicit_path=str(target),
+            legacy_filename=reprise_gh_state.LEGACY_WORK_FILENAME,
+            required_table='work_issues',
+        )
     db = connect_ro(target)
     if db is None:
         return facts

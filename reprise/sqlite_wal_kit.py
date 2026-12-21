@@ -8,6 +8,8 @@ from contextlib import contextmanager
 import os
 import shutil
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import time
 from urllib.parse import quote
@@ -20,33 +22,58 @@ SCHEMA_MIGRATIONS_SQL = (
 )
 
 
+def _is_ro_wal_error(exc):
+    msg = str(exc).lower()
+    if 'locked' in msg or 'busy' in msg:
+        return False
+    return ('readonly' in msg or 'read-only' in msg
+            or 'unable to open' in msg or 'attempt to write' in msg)
+
+
 def enable_wal(db, busy_timeout_ms=5000):
     """Enable WAL mode and safe concurrency pragmas without changing transaction semantics."""
     db.execute('PRAGMA busy_timeout=%d' % int(busy_timeout_ms))
     try:
-        db.execute('PRAGMA journal_mode=WAL')
-    except sqlite3.OperationalError:
-        pass
+        mode = db.execute('PRAGMA journal_mode=WAL').fetchone()
+        if mode and str(mode[0]).lower() != 'wal':
+            sys.stderr.write('sqlite_wal_kit: journal_mode=%s (expected wal)\n' % mode[0])
+    except sqlite3.OperationalError as exc:
+        sys.stderr.write('sqlite_wal_kit: enable_wal failed (%s)\n' % type(exc).__name__)
     db.execute('PRAGMA synchronous=NORMAL')
     db.execute('PRAGMA temp_store=MEMORY')
 
 
+def check_component_version(db, component, version):
+    """Refuse a database whose recorded schema_migrations version exceeds version (read-only check)."""
+    has_table = db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'"
+    ).fetchone()
+    if has_table is None:
+        return
+    row = db.execute(
+        'SELECT version FROM schema_migrations WHERE component=?', (str(component),)
+    ).fetchone()
+    if row is not None and int(row[0]) > int(version):
+        raise ValueError(
+            'Unsupported %s schema version: %s > %s' % (component, row[0], version)
+        )
+
+
 def ensure_schema_migrations(db, component, version):
-    """Create schema_migrations if needed, record component version, refuse newer schemas."""
+    """Create schema_migrations if needed, atomically record component version, refuse newer schemas."""
     version = int(version)
     db.execute(SCHEMA_MIGRATIONS_SQL)
+    db.execute(
+        'INSERT OR IGNORE INTO schema_migrations(component, version, applied_at) VALUES (?,?,?)',
+        (str(component), version, time.time()),
+    )
     row = db.execute(
         'SELECT version FROM schema_migrations WHERE component=?',
         (str(component),),
     ).fetchone()
-    if row is None:
-        db.execute(
-            'INSERT INTO schema_migrations(component, version, applied_at) VALUES (?,?,?)',
-            (str(component), version, time.time()),
-        )
-        if db.in_transaction:
-            db.commit()
-    elif int(row[0]) > version:
+    if db.in_transaction:
+        db.commit()
+    if row is not None and int(row[0]) > version:
         raise ValueError(
             'Unsupported %s schema version: %s > %s' % (component, row[0], version)
         )
@@ -71,6 +98,12 @@ def _ro_uri(path):
     return 'file:%s?mode=ro' % quote(os.path.realpath(str(path)))
 
 
+def _copy_via_subprocess(src, dst):
+    """Copy src to dst in a child process so closing src cannot drop parent POSIX fcntl locks."""
+    subprocess.run(['/bin/cp', src, dst], check=True, timeout=10)
+    os.chmod(dst, 0o600)
+
+
 def open_ro_wal_safe(path, timeout=2.0):
     """Open SQLite DB read-only; if WAL in an RO directory blocks -shm, copy db+wal to a 0700 tmpdir.
 
@@ -92,25 +125,27 @@ def open_ro_wal_safe(path, timeout=2.0):
         except sqlite3.OperationalError:
             conn.close()
             raise
-    except sqlite3.OperationalError:
-        pass
+    except sqlite3.OperationalError as exc:
+        if not _is_ro_wal_error(exc):
+            raise
     tmpdir = tempfile.mkdtemp(prefix='reprise-ro-wal-')
+    conn = None
     try:
-        os.chmod(tmpdir, 0o700)
         name = os.path.basename(resolved)
         dst = os.path.join(tmpdir, name)
-        shutil.copy2(resolved, dst)
-        os.chmod(dst, 0o600)
-        for suffix in ('-wal', '-shm'):
-            sidecar = resolved + suffix
-            if os.path.isfile(sidecar):
-                dst_side = dst + suffix
-                shutil.copy2(sidecar, dst_side)
-                os.chmod(dst_side, 0o600)
+        _copy_via_subprocess(resolved, dst)
+        wal = resolved + '-wal'
+        if os.path.isfile(wal):
+            _copy_via_subprocess(wal, dst + '-wal')
         conn = sqlite3.connect(_ro_uri(dst), uri=True, timeout=timeout)
         conn.execute('PRAGMA query_only=ON')
         return conn, tmpdir
     except BaseException:
+        if conn is not None:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
         shutil.rmtree(tmpdir, ignore_errors=True)
         raise
 
@@ -128,15 +163,30 @@ class _ManagedROConnection(object):
     """Wrap a temporary-copy SQLite connection so .close() deletes its private tmpdir."""
 
     def __init__(self, conn, tmpdir):
-        self._conn = conn
-        self._tmpdir = tmpdir
+        object.__setattr__(self, '_conn', conn)
+        object.__setattr__(self, '_tmpdir', tmpdir)
 
     def __getattr__(self, name):
-        return getattr(self._conn, name)
+        return getattr(object.__getattribute__(self, '_conn'), name)
+
+    def __setattr__(self, name, value):
+        if name in ('row_factory', 'text_factory'):
+            setattr(object.__getattribute__(self, '_conn'), name, value)
+        else:
+            object.__setattr__(self, name, value)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.close()
+        return False
 
     def close(self):
-        close_ro_wal_safe(self._conn, self._tmpdir)
-        self._tmpdir = None
+        conn = object.__getattribute__(self, '_conn')
+        tmpdir = object.__getattribute__(self, '_tmpdir')
+        object.__setattr__(self, '_tmpdir', None)
+        close_ro_wal_safe(conn, tmpdir)
 
 
 def connect_ro_managed(path, timeout=2.0):

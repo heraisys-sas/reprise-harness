@@ -336,7 +336,8 @@ class _ReadOnlyWorkStore(object):
         import reprise_gh_state
         import sqlite_wal_kit
         resolved = reprise_gh_state.resolve_existing_read_path(
-            explicit_path=path, legacy_filename=reprise_gh_state.LEGACY_WORK_FILENAME)
+            explicit_path=path, legacy_filename=reprise_gh_state.LEGACY_WORK_FILENAME,
+            required_table='work_issues')
         if not os.path.isfile(resolved):
             raise FileNotFoundError(resolved)
         self.db, self._tmpdir = sqlite_wal_kit.open_ro_wal_safe(resolved, timeout=5)
@@ -373,13 +374,15 @@ def run(workspace, repo=None, apply_changes=False, work_path=None, actor=ACTOR, 
     repo = reprise_gh.repo_slug(repo or take_mod.repo_from_workspace(workspace) or '')
     if apply_changes and not (actor == ACTOR and gh_kwargs.get('auth') == 'tty'):
         raise GcRefused()
-    path = os.path.abspath(work_path or work.DEFAULT_WORK_PATH)
     if apply_changes:
+        path = os.path.abspath(work_path or work.DEFAULT_WORK_PATH)
         store = work.WorkStore(path)
-    elif os.path.isfile(path) and not os.path.islink(path):
-        store = _ReadOnlyWorkStore(path)
     else:
-        store = None
+        import reprise_gh_state
+        path = reprise_gh_state.resolve_existing_read_path(
+            explicit_path=work_path, state_path=work.DEFAULT_WORK_PATH,
+            legacy_filename=reprise_gh_state.LEGACY_WORK_FILENAME, required_table='work_issues')
+        store = _ReadOnlyWorkStore(path) if os.path.isfile(path) and not os.path.islink(path) else None
     try:
         inventory = plan(store, workspace, repo, actor=actor, now=now, scratch_re=scratch_re, **gh_kwargs)
         inventory['mode'] = 'apply' if apply_changes else 'dry-run'
