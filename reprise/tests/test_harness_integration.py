@@ -1258,6 +1258,18 @@ class HarnessIntegrationTests(unittest.TestCase):
         explicit = integration.plan(self.root, self.home, 'desktop', self.project, bash_sandbox_disabled=True)
         self.assertTrue(explicit['bash_sandbox_disabled'])
 
+    def test_cli_plan_without_option_keeps_live_bash_sandbox_594(self):
+        """Sans option, la CLI ne reprend pas l'ancien manifeste : le réglage réel du profil prime."""
+        self.install(bash_sandbox_disabled=True)
+        self.config.write_text(self.config.read_text().replace('"disabled": true', '"disabled": false'))
+        command = ['harness-integration-plan', '--home', str(self.home), '--profile', 'desktop',
+                   '--project', str(self.project)]
+        for option, disabled in (([], False), (['--disable-bash-sandbox'], True)):
+            output = io.StringIO()
+            with redirect_stdout(output):
+                self.assertEqual(integration.main(self.root, command + option), 0)
+            self.assertEqual(json.loads(output.getvalue())['plan'].get('bash_sandbox_disabled', False), disabled)
+
     def test_drift_beyond_bash_sandbox_is_still_refused_594(self):
         self.install(bash_sandbox_disabled=True)
         self.config.write_text(self.config.read_text().replace('"disabled": true', '"disabled": false')
