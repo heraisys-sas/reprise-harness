@@ -131,6 +131,10 @@ class MergeTestBase(unittest.TestCase):
         patcher = mock.patch.object(reprise_gh.urllib.request, 'urlopen', self.github)
         patcher.start()
         self.addCleanup(patcher.stop)
+        import reprise_gh_autoreview
+        ar_patcher = mock.patch.object(reprise_gh_autoreview, 'select_reviewer', return_value=None)
+        ar_patcher.start()
+        self.addCleanup(ar_patcher.stop)
         registry = reprise_gh_actors.ActorRegistry(self.registry, repo_root=REPO_ROOT)
         self.secrets = {}
         try:

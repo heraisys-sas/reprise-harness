@@ -290,23 +290,25 @@ def _sanitize_comment_body(text):
 
 
 def run_auto_review(who, store, repo, canonical_key, number, head_sha, excluded_harnesses,
-                    reviewer=None, auto_review=True, **kwargs):
+                    reviewer=None, auto_review=True, skip_info=None, **kwargs):
     """Execute la revue croisee automatique si necessaire et autorisee."""
     import secret_patterns
+    def _skip(reason):
+        if skip_info is not None:
+            skip_info['reason'] = reason
+        return None
     existing = store.reviews(canonical_key, number, head_sha)
     if any(r.get('actor') == AUTO_REVIEW_ACTOR for r in existing):
-        return None
+        return _skip('already_reviewed')
     if store.auto_review_cycles(canonical_key, number) >= MAX_AUTO_REVIEW_CYCLES:
         raise reprise_gh.GhError(
             'Revue croisee automatique plafonnee (%d cycles request_changes sur #%d) : '
             'intervention operateur requise.' % (MAX_AUTO_REVIEW_CYCLES, number))
-    if reviewer is None and kwargs.get('token_provider') is not None and auto_review != 'force':
-        return None
     selected = None
     if reviewer is None:
         selected = select_reviewer(excluded_harnesses)
         if not selected:
-            return None
+            return _skip('no_reviewer_available')
     try:
         slices = fetch_pr_slices(who, repo, number, head_sha, **kwargs)
         if reviewer is not None:
@@ -315,15 +317,17 @@ def run_auto_review(who, store, repo, canonical_key, number, head_sha, excluded_
                 outputs = [outputs]
         else:
             harness, outputs = _default_invoke(selected, repo, number, head_sha, slices)
-    except (AutoReviewUnavailable, reprise_gh.GhError, OSError, subprocess.SubprocessError, TimeoutError, OverflowError):
-        return None
+    except AutoReviewUnavailable as exc:
+        return _skip(exc.code)
+    except (reprise_gh.GhError, OSError, subprocess.SubprocessError, TimeoutError, OverflowError) as exc:
+        return _skip(type(exc).__name__)
     if not harness or harness in set(excluded_harnesses or ()):
-        return None
+        return _skip('excluded_harness')
     if not outputs or len(outputs) != len(slices):
-        return None
+        return _skip('slice_mismatch')
     parsed = [parse_verdict(text) for text in outputs]
     if any(verdict is None for verdict, _ in parsed):
-        return None
+        return _skip('unparseable_verdict')
     overall = 'request_changes' if any(v == 'request_changes' for v, _ in parsed) else 'approve'
     sections = []
     for idx, (verdict, summary) in enumerate(parsed, 1):

@@ -286,6 +286,22 @@ class AutoReviewTests(unittest.TestCase):
                                token_provider=lambda: GH_TOKEN)
         self.assertEqual(ctx.exception.code, 'diff_too_large')
 
+    def test_mcp_with_token_provider_triggers_default_reviewer(self):
+        selected = {'harness': 'claude-code', 'program': '/bin/echo', 'route': None}
+        with mock.patch.object(ar, 'select_reviewer', return_value=selected) as pick, \
+             mock.patch.object(ar, '_default_invoke', return_value=('claude-code', ['Verdict : APPROVE\nRAS.'])) as inv:
+            res = self._merge(reviewer=None, auto_review=True)
+        self.assertTrue(res['merged'])
+        self.assertEqual(res['auto_reviewed_by'], 'claude-code')
+        pick.assert_called_once()
+        inv.assert_called_once()
+
+    def test_refusal_reports_auto_review_skip_reason(self):
+        with mock.patch.object(ar, 'select_reviewer', return_value=None):
+            with self.assertRaises(reprise_gh.GhError) as ctx:
+                self._merge(reviewer=None, auto_review=True)
+        self.assertIn('Revue automatique ignoree (no_reviewer_available)', str(ctx.exception))
+
 
 if __name__ == '__main__':
     unittest.main()
