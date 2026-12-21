@@ -290,6 +290,26 @@ class MemoryMCPTests(unittest.TestCase):
             self.assertNotIn(FAKE_SK, row['harness'])
             self.assertNotIn(FAKE_SK, row['session_id'])
 
+    def test_checkpoint_mirror_allows_large_payload_and_redacts(self):
+        with ms.MemoryStore(self.state) as store:
+            sid = store.ensure_scope('work', project_id=self.pid_a, work_id=str(uuid.uuid4()))
+            sealed_box = {}
+
+            def seal(data):
+                sealed_box['plain'] = data.decode('utf-8')
+                return b'SEALED'
+
+            cp_id = str(uuid.uuid4())
+            res = store.record_checkpoint_mirror(
+                sid, checkpoint_id=cp_id, work_id=str(uuid.uuid4()), version=1,
+                harness='orchestrator', session_id=None,
+                raw_payload={'facts': ['x' * 10000, FAKE_SK]},
+                summary=f'Large cp {FAKE_SK}', seal_fn=seal,
+            )
+            self.assertTrue(res['sealed'])
+            self.assertGreater(len(sealed_box['plain']), ms.MAX_SOURCE_BYTES)
+            self.assertNotIn(FAKE_SK, sealed_box['plain'])
+
     def test_project_recall_prefers_memory_sqlite_without_vault(self):
         with ms.MemoryStore(self.state) as store:
             sid = store.ensure_scope('project', scope_id=self.pid_a, project_id=self.pid_a)

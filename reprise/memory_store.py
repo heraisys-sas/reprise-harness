@@ -205,10 +205,10 @@ def _redact_value(value):
     return value
 
 
-def _redact_obj(obj):
+def _redact_obj(obj, *, max_bytes=MAX_SOURCE_BYTES):
     raw = json.dumps(_redact_value(obj if obj is not None else {}), sort_keys=True, ensure_ascii=False)
-    if len(raw.encode('utf-8')) > MAX_SOURCE_BYTES:
-        raise ValueError(f'Serialized metadata exceeds {MAX_SOURCE_BYTES} bytes')
+    if max_bytes is not None and len(raw.encode('utf-8')) > max_bytes:
+        raise ValueError(f'Serialized metadata exceeds {max_bytes} bytes')
     return raw
 
 
@@ -734,7 +734,11 @@ class MemoryStore:
     def record_checkpoint_mirror(self, scope_id, *, checkpoint_id, work_id, version,
                                  harness, session_id, raw_payload, summary, seal_fn=None):
         """Redact payload and summary before hashing, sealing, and storing a checkpoint mirror."""
-        safe_payload = secret_patterns.redact(raw_payload) if isinstance(raw_payload, str) else _redact_obj(raw_payload)
+        safe_payload = (
+            secret_patterns.redact(raw_payload)
+            if isinstance(raw_payload, str)
+            else _redact_obj(raw_payload, max_bytes=None)
+        )
         safe_summary = _redact_text(summary, limit=240)
         content_sha = hashlib.sha256(safe_payload.encode('utf-8')).hexdigest()
         payload_enc = None
