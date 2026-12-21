@@ -211,6 +211,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var codexThreadsStatus = "Aucune consultation des conversations Codex effectuée."
     @Published var codexThreadsBusy = false
     var connectionLoaded = false
+    private var reloadDebounce: DispatchWorkItem?
     @Published var desktopConnection: [String: Any] = [:]
     @Published var desktopSocketPath = ""
     @Published var desktopConnectionBusy = false
@@ -392,25 +393,23 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     func stopAndQuit() {
         NSApp.terminate(nil)
     }
-    @objc func reload() { refresh() }
+    @objc func reload() {
+        reloadDebounce?.cancel()
+        let item = DispatchWorkItem { [weak self] in self?.refresh() }
+        reloadDebounce = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: item)
+    }
     func execute(_ args: [String]) -> [String: Any]? {
         guard runtimeError == nil, stateReady || ["state-status", "state-plan", "state-apply"].contains(args.first ?? "") else { return nil }
-        let process = Process(); let pipe = Pipe()
-        process.executableURL = URL(fileURLWithPath: python)
-        process.arguments = (python == "/usr/bin/env" ? ["python3"] : []) + (usesBundledRuntime ? ["-E", "-s", "-B"] : []) + [root.appendingPathComponent("reprise").path] + args
-        var environment = ProcessInfo.processInfo.environment
-        for name in ["PYTHONHOME", "PYTHONPATH", "PYTHONUSERBASE", "PYTHONSTARTUP"] { environment.removeValue(forKey: name) }
-        environment["PYTHONNOUSERSITE"] = "1"
-        environment["PYTHONDONTWRITEBYTECODE"] = "1"
-        process.environment = environment
-        process.standardOutput = pipe; process.standardError = FileHandle.nullDevice
-        do {
-            try process.run()
-            DispatchQueue.global().asyncAfter(deadline: .now() + (args.first == "vault-authorize" ? 100 : args.first == "rechatgpt-launch" ? 100 : (["analyze", "search", "codex-threads", "doc-provenance", "doc-provenance-decide", "health-task"].contains(args.first ?? "") ? 45 : 15))) { if process.isRunning { process.terminate() } }
-            let data = pipe.fileHandleForReading.readDataToEndOfFile(); process.waitUntilExit()
-            guard process.terminationStatus == 0 else { return nil }
-            return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        } catch { return nil }
+        let timeout: TimeInterval = (args.first == "vault-authorize" || args.first == "rechatgpt-launch") ? 100
+            : (["snapshot", "analyze", "search", "codex-threads", "doc-provenance", "doc-provenance-decide", "health-task"].contains(args.first ?? "") ? 45 : 15)
+        return RepriseProcess.runJSON(
+            python: python,
+            script: root.appendingPathComponent("reprise"),
+            bundled: usesBundledRuntime,
+            args: args,
+            timeout: timeout
+        )
     }
     func loadCodexThreads(summaryThreadID: String? = nil) {
         guard stateReady, !codexThreadsBusy else { return }
@@ -460,14 +459,15 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
         observerStartupAttempted = true
         DispatchQueue.global(qos: .utility).async {
             let observerStartup = restoreObserver ? self.execute(["claude-observer-restore-default"]) : nil
-            let result = self.execute(["detect"])
-            let scheduler = self.execute(["scheduler-status"])
-            let connection = self.execute(["connection-status"])
-            let desktopConnection = self.execute(["desktop-connection-status"])
-            let health = self.execute(["reprise-health"])
-            let quotaKnowledge = self.execute(["quota-status"])
-            let antigravityQuota = self.execute(["antigravity-quota-status"])
-            let links = self.execute(["links-status"])
+            let snap = self.execute(["snapshot"])
+            let result = snap?["detect"] as? [String: Any]
+            let scheduler = snap?["scheduler"] as? [String: Any]
+            let connection = snap?["connection"] as? [String: Any]
+            let desktopConnection = snap?["desktop_connection"] as? [String: Any]
+            let health = snap?["health"] as? [String: Any]
+            let quotaKnowledge = snap?["quota_knowledge"] as? [String: Any]
+            let antigravityQuota = snap?["antigravity_quota"] as? [String: Any]
+            let links = snap?["links"] as? [String: Any]
             DispatchQueue.main.async {
                 self.busy = false
                 if restoreObserver {

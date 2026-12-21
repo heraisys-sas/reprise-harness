@@ -600,8 +600,10 @@ def _absorb(state, other):
         if cur is None:   # sinon : la première apparition reste (ordre stable)
             ids[(i['kind'], i['value'])] = dict(i)
             state['identifiers'].append(ids[(i['kind'], i['value'])])
+    seen_facts = set(state['assistant_facts'])
     for f in other['assistant_facts']:
-        if f not in state['assistant_facts']:
+        if f not in seen_facts:
+            seen_facts.add(f)
             state['assistant_facts'].append(f)
     if not state.get('facts_note') and other.get('facts_note'):
         state['facts_note'] = other['facts_note']       # note de faits portée par la fusion
@@ -908,38 +910,56 @@ def _turn_order(turns, turn_priority, lexical_important=False):
 
 
 def _apply_budget(state, max_chars, turn_priority=None):
-    if max_chars is None or len(render(state)) <= max_chars:
+    if max_chars is None:
         state['over_budget'] = False
-        return
-    order = _turn_order(state['turns'], turn_priority)   # étapes 1 et 4 : un seul classement
-    for t in order:                                # 1. plus anciens tours non protégés : raccourcis
-        if _shorten(t) and len(render(state)) <= max_chars:
-            state['over_budget'] = False
-            return
-    for r in state['receipts']:                    # 2. plus anciens reçus retirés (identifiants déjà au registre)
+        return None
+    rendered = render(state)
+    if len(rendered) <= max_chars:
+        state['over_budget'] = False
+        return rendered
+    slack = len(rendered) - max_chars
+    def _fits():
+        nonlocal rendered
+        if slack > 0:
+            return False
+        rendered = render(state)
+        return len(rendered) <= max_chars
+    order = _turn_order(state['turns'], turn_priority)
+    for t in order:
+        before = len(t['text'])
+        if _shorten(t):
+            slack -= max(0, before - len(t['text']))
+            if _fits():
+                state['over_budget'] = False
+                return rendered
+    for r in state['receipts']:
         if r.get('reduced') == 'dropped':
             continue
-        r.update(orig=r.get('orig') or len(r['text']), text='', reduced='dropped')
-        if len(render(state)) <= max_chars:
+        before = len(r['text'])
+        r.update(orig=r.get('orig') or before, text='', reduced='dropped')
+        slack -= before
+        if _fits():
             state['over_budget'] = False
-            return
-    # 3. tours du demandeur raccourcis (références gardées). Avec DSH, tous les messages user du
-    # fil arrivent ici (origin harness:dsh) et ne portent pas la protection lexicale : le
-    # classement local (#385) y est donc le seul garde-fou ; calculé seulement si l'étape 3 est atteinte.
-    # Les motifs lexicaux de is_protected y valent « important » sans appel (l'AFM local
-    # manque une décision noyée dans un long tour, sonde réelle du 08/12) ; ils ne protègent pas.
+            return rendered
     for t in _turn_order(state['requester'], turn_priority, lexical_important=True):
-        if _shorten(t) and len(render(state)) <= max_chars:
-            state['over_budget'] = False
-            return
-    for t in order:                                # 4. puis tours retirés (talon gardé pour la déduplication)
+        before = len(t['text'])
+        if _shorten(t):
+            slack -= max(0, before - len(t['text']))
+            if _fits():
+                state['over_budget'] = False
+                return rendered
+    for t in order:
         if t.get('protected') or t.get('reduced') == 'dropped':
             continue
-        t.update(orig=t.get('orig') or len(t['text']), text=_refs_only(t['text']), reduced='dropped')
-        if len(render(state)) <= max_chars:
+        before = len(t['text'])
+        short = _refs_only(t['text'])
+        t.update(orig=t.get('orig') or before, text=short, reduced='dropped')
+        slack -= max(0, before - len(short))
+        if _fits():
             state['over_budget'] = False
-            return
-    state['over_budget'] = True                    # le contenu protégé dépasse seul le budget
+            return rendered
+    state['over_budget'] = True
+    return None
 
 
 def build(events, *, source, previous=None, max_chars=None, receipt_chars=DEFAULT_RECEIPT_CHARS,
@@ -977,7 +997,7 @@ def _fact_lines(assistant_facts):
 def build_detailed(events, *, source, previous=None, max_chars=None, receipt_chars=DEFAULT_RECEIPT_CHARS,
                    known_request_keys=(), paste_max_chars=DEFAULT_PASTE_MAX_CHARS,
                    requester_chars=DEFAULT_REQUESTER_CHARS, assistant_facts=(), facts_note=None,
-                   turn_priority=None):
+                   turn_priority=None, _previous_state=None):
     """Comme build ; rend {'checkpoint': str, 'attachments': {sha256: texte collé intégral (masqué)}}.
 
     assistant_facts (lot 4) : faits côté assistant déjà extraits (dicts {seq, kind, text}
@@ -993,14 +1013,17 @@ def build_detailed(events, *, source, previous=None, max_chars=None, receipt_cha
     fresh, embedded = _events_state(events, source, receipt_chars, known_request_keys, paste_max_chars,
                                     requester_chars, full)
     state = _empty_state(source)
-    bases = ([_redact_state(parse(previous))] if previous else []) + embedded
+    bases = ([_redact_state(_previous_state if _previous_state is not None else parse(previous))]
+             if (_previous_state is not None or previous) else []) + embedded
     if bases:
         state['source'] = bases[0]['source']
     for base in bases:
         _absorb(state, base)
     _absorb(state, fresh)
-    for line in _fact_lines(assistant_facts):          # faits du lot 4 : après les checkpoints réinjectés
-        if line not in state['assistant_facts']:
+    seen_facts = set(state['assistant_facts'])
+    for line in _fact_lines(assistant_facts):
+        if line not in seen_facts:
+            seen_facts.add(line)
             state['assistant_facts'].append(line)
     _canonical_order(state)
     if len(state['identifiers']) > REGISTRY_MAX:      # plafond du registre : les chemins partent en premier
@@ -1027,4 +1050,4 @@ def merge_detailed(previous_text, new_events, *, max_chars=None, receipt_chars=D
     """Comme merge ; rend aussi les collés externalisés des nouveaux événements."""
     prev = parse(previous_text)
     return build_detailed(new_events, source=prev['source'], previous=previous_text, max_chars=max_chars,
-                          receipt_chars=receipt_chars, **options)
+                          receipt_chars=receipt_chars, _previous_state=prev, **options)

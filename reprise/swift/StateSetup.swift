@@ -12,7 +12,7 @@ extension App {
         guard runtimeError == nil else { setupMessage = runtimeError!; return }
         setupBusy = true
         DispatchQueue.global(qos: .utility).async {
-            let process = Process()
+            var process: Process?
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             var result: [String: Any] = [:]
             do {
@@ -23,28 +23,15 @@ extension App {
                 try (input.map { try JSONSerialization.data(withJSONObject: $0) } ?? Data()).write(to: incoming)
                 let stdout = try FileHandle(forWritingTo: out), stderr = try FileHandle(forWritingTo: err), stdin = try FileHandle(forReadingFrom: incoming)
                 defer { try? stdout.close(); try? stderr.close(); try? stdin.close() }
-                process.executableURL = URL(fileURLWithPath: self.python)
-                process.arguments = (self.python == "/usr/bin/env" ? ["python3"] : []) + (self.usesBundledRuntime ? ["-E", "-s", "-B"] : []) + [self.root.appendingPathComponent("reprise").path] + args
-                var environment = ProcessInfo.processInfo.environment
-                for key in ["PYTHONHOME", "PYTHONPATH", "PYTHONUSERBASE", "PYTHONSTARTUP"] { environment.removeValue(forKey: key) }
-                environment["PYTHONNOUSERSITE"] = "1"; environment["PYTHONDONTWRITEBYTECODE"] = "1"
-                process.environment = environment
-                process.standardOutput = stdout; process.standardError = stderr; process.standardInput = stdin
-                DispatchQueue.main.sync { self.setupProcess = process }
-                try process.run()
+                let child = RepriseProcess.makeProcess(python: self.python, script: self.root.appendingPathComponent("reprise"), bundled: self.usesBundledRuntime, args: args)
+                process = child
+                child.standardOutput = stdout; child.standardError = stderr; child.standardInput = stdin
+                DispatchQueue.main.sync { self.setupProcess = child }
+                try child.run()
                 let deadline = Date().addingTimeInterval(300)
-                while process.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.1) }
-                if process.isRunning {
-                    process.terminate()
-                    let stopDeadline = Date().addingTimeInterval(5)
-                    while process.isRunning && Date() < stopDeadline { Thread.sleep(forTimeInterval: 0.1) }
-                    if process.isRunning {
-                        // Revue MAJEUR 8 : SIGTERM peut être ignoré ; SIGKILL
-                        // garantit l'arrêt avant la suppression du temporaire.
-                        kill(process.processIdentifier, SIGKILL)
-                        let killDeadline = Date().addingTimeInterval(2)
-                        while process.isRunning && Date() < killDeadline { Thread.sleep(forTimeInterval: 0.1) }
-                    }
+                while child.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.1) }
+                if child.isRunning {
+                    RepriseProcess.stop(child, graceSeconds: 5, killGraceSeconds: 2)
                     result = ["status": "failed", "message": "Délai dépassé. L’état sera revérifié avant toute reprise.", "timed_out": true]
                 } else {
                     let data = try Data(contentsOf: out)
@@ -53,19 +40,13 @@ extension App {
                 let diagnostic = String(data: (try? Data(contentsOf: err)) ?? Data(), encoding: .utf8) ?? ""
                 if !diagnostic.isEmpty && result["status"] as? String != "completed" { result["diagnostic"] = String(diagnostic.prefix(2000)) }
             } catch { result = ["status": "failed", "message": error.localizedDescription] }
-            if process.isRunning {
-                // Exception en cours d'exécution : même séquence d'arrêt.
-                process.terminate()
-                let stopDeadline = Date().addingTimeInterval(2)
-                while process.isRunning && Date() < stopDeadline { Thread.sleep(forTimeInterval: 0.1) }
-                if process.isRunning { kill(process.processIdentifier, SIGKILL) }
-            }
+            if let process { RepriseProcess.stop(process, graceSeconds: 2, killGraceSeconds: 1) }
             // Revue MAJEUR 8 : le fichier « in » contient la clé API — le
             // répertoire temporaire 0700 est supprimé dans tous les cas.
             try? FileManager.default.removeItem(at: directory)
             DispatchQueue.main.async {
                 self.setupBusy = false
-                if !process.isRunning { self.setupProcess = nil }
+                if process?.isRunning != true { self.setupProcess = nil }
                 completion(result)
             }
         }

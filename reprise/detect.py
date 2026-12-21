@@ -471,7 +471,7 @@ def _agy_transient_entry(base, transient, source, attached, now):
     return entry, False
 
 
-def agy_session(summary, blob, now=None, transient=None, source='antigravity-app', attached=None):
+def agy_session(summary, blob, now=None, transient=None, source='antigravity-app', attached=None, quota=None):
     """Classe une conversation Antigravity : 503 récent > refus 429 > silencieuse > active."""
     now = now or time.time()
     updated = _agy_step_timestamp(blob) if blob else None
@@ -491,7 +491,8 @@ def agy_session(summary, blob, now=None, transient=None, source='antigravity-app
         base['updated'] = now
     if transient:
         return _agy_transient_entry(base, transient, source, attached, now)
-    quota = agy_quota(blob, now=now) if blob else None
+    if quota is None and blob:
+        quota = agy_quota(blob, now=now)
     if quota:
         state, retry_at, label = quota
         retry_source = 'provider' if retry_at is not None else 'unknown'
@@ -525,37 +526,52 @@ def scan_antigravity(home=None, now=None, source='antigravity-app'):
     summaries = base / 'conversation_summaries.db'
     if not summaries.is_file():
         return {'sessions': [], 'active': None, 'error': None}
+    ref_now = now if now is not None else time.time()
+    cutoff = ref_now - 30 * 86400
     try:
-        with closing(sqlite3.connect('file:%s?mode=ro' % summaries, uri=True)) as db:
+        with closing(sqlite3.connect(summaries.resolve().as_uri() + '?mode=ro', uri=True)) as db:
             meta = {row[0]: dict(zip(('conversation_id', 'title', 'status', 'workspace_uris', 'agent_name', 'parent_conversation_id'), row))
                     for row in db.execute('SELECT conversation_id, title, status, workspace_uris, agent_name, parent_conversation_id FROM conversation_summaries')}
     except sqlite3.Error:
         return {'sessions': [], 'active': None, 'error': 'Index Antigravity illisible.'}
+    candidates = []
+    for path in (base / 'conversations').glob('*.db'):
+        if path.stem not in meta:
+            continue
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            continue
+        if mtime >= cutoff:
+            candidates.append((mtime, path))
+    candidates.sort(key=lambda item: item[0], reverse=True)
     sessions = []
     active = 0
     unreadable = 0
-    for path in (base / 'conversations').glob('*.db'):
-        summary = meta.get(path.stem)
-        if summary is None:
-            continue
+    for _mtime, path in candidates[:100]:
+        summary = meta[path.stem]
         blob = None
+        found_quota = None
         try:
-            with closing(sqlite3.connect('file:%s?mode=ro' % path, uri=True)) as db:
+            with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True)) as db:
                 steps = _agy_steps(db)
         except sqlite3.Error:
             unreadable += 1
             continue
         for _, kind, payload in steps:
             if kind == AGY_USER_STEP:
-                break  # refus antérieur à un message de l'opérateur : déjà repris (#598)
+                break
             if blob is None and payload:
                 blob = payload
-            if payload and agy_quota(payload, now=now):
-                blob = payload
-                break
+            if payload and (kind is None or kind == AGY_ERROR_STEP):
+                found_quota = agy_quota(payload, now=now)
+                if found_quota:
+                    blob = payload
+                    break
         transient = agy_transient(steps)
         attached = agy_attached(base, path.stem) if source == 'antigravity-cli' else None
-        entry, is_active = agy_session(summary, blob, now=now, transient=transient, source=source, attached=attached)
+        entry, is_active = agy_session(summary, blob, now=now, transient=transient,
+                                       source=source, attached=attached, quota=found_quota or False)
         if entry:
             sessions.append(entry)
         active += 1 if is_active else 0
@@ -877,11 +893,13 @@ def scan_autoclaw(home=None):
                 ident = record.get('sessionId')
                 if not isinstance(ident, str) or not ident:
                     continue
-                quota = autoclaw_quota(agent_dir / f'{ident}.jsonl')
+                stamp = record.get('updatedAt', record.get('lastInteractionAt', 0))
+                age = (time.time() - (stamp / 1000.0 if stamp > 1e11 else stamp)) if isinstance(stamp, (int, float)) else 0
+                quota = autoclaw_quota(agent_dir / f'{ident}.jsonl') if (
+                    record.get('status') == 'failed' and 0 <= age <= 30 * 86400) else None
                 result = autoclaw_session(record, quota=quota)
                 if result:
                     old = entries.get(ident)
-                    stamp = record.get('updatedAt', record.get('lastInteractionAt', 0))
                     if old is None or stamp > old[0]:
                         entries[ident] = (stamp, result)
         except (OSError, ValueError, TypeError, AttributeError):

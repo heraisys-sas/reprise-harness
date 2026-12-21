@@ -27,27 +27,16 @@ enum IntentHelper {
             try? await Task.sleep(nanoseconds: 500_000_000)
         }
         guard let context else { return nil }
-        let data: Data? = await Task.detached(priority: .userInitiated) {
-            let process = Process(), output = Pipe(), stdin = Pipe()
-            process.executableURL = URL(fileURLWithPath: context.python)
-            process.arguments = (context.python == "/usr/bin/env" ? ["python3"] : []) + (context.bundled ? ["-E", "-s", "-B"] : [])
-                + [context.root.appendingPathComponent("reprise").path] + args
-            var environment = ProcessInfo.processInfo.environment
-            for name in ["PYTHONHOME", "PYTHONPATH", "PYTHONUSERBASE", "PYTHONSTARTUP"] { environment.removeValue(forKey: name) }
-            environment["PYTHONNOUSERSITE"] = "1"
-            environment["PYTHONDONTWRITEBYTECODE"] = "1"
-            process.environment = environment
-            process.standardOutput = output; process.standardError = FileHandle.nullDevice
-            process.standardInput = stdin
-            do { try process.run() } catch { return nil }
-            DispatchQueue.global().asyncAfter(deadline: .now() + 15) { if process.isRunning { process.terminate() } }
-            if let input { stdin.fileHandleForWriting.write(input) }
-            try? stdin.fileHandleForWriting.close()
-            let data = output.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            return process.terminationStatus == 0 ? data : nil
+        return await Task.detached(priority: .userInitiated) {
+            RepriseProcess.runJSON(
+                python: context.python,
+                script: context.root.appendingPathComponent("reprise"),
+                bundled: context.bundled,
+                args: args,
+                input: input,
+                timeout: 15
+            )
         }.value
-        return data.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }
     }
 
     static func dialog(_ args: [String]) async -> String {

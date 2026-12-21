@@ -245,6 +245,6 @@
     "test_wait_result": 1.47,
     "test_websocket_transport": 0.29
   },
-  "note": "Durées murales par module (secondes), mesurées par ci_test.py --record-durations avec 8 modules simultanés ; servent uniquement à répartir les shards (#423).",
+  "note": "Dur\u00e9es murales par module (secondes), mesur\u00e9es par ci_test.py --record-durations avec 8 modules simultan\u00e9s ; servent uniquement \u00e0 r\u00e9partir les shards (#423).",
   "version": 1
 }

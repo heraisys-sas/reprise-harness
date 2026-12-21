@@ -56,19 +56,15 @@ class Tasks:
               thread_action TEXT NOT NULL, message_action TEXT NOT NULL,
               state TEXT NOT NULL, thread_id TEXT, run_id TEXT, result TEXT,
               acknowledged INTEGER NOT NULL DEFAULT 0)''')
-            columns = {row[1] for row in db.execute('PRAGMA table_info(ironclaw_tasks)')}
-            if 'ack_json' not in columns:
-                db.execute('ALTER TABLE ironclaw_tasks ADD COLUMN ack_json TEXT')
-            if 'parent_request_key' not in columns:
-                db.execute('ALTER TABLE ironclaw_tasks ADD COLUMN parent_request_key TEXT')
-            if 'admitted_at' not in columns:
-                db.execute('ALTER TABLE ironclaw_tasks ADD COLUMN admitted_at REAL')
-            if 'last_error' not in columns:
-                db.execute('ALTER TABLE ironclaw_tasks ADD COLUMN last_error TEXT')
-            if 'busy_attempts' not in columns:
-                db.execute('ALTER TABLE ironclaw_tasks ADD COLUMN busy_attempts INTEGER NOT NULL DEFAULT 0')
-            if 'next_attempt_at' not in columns:
-                db.execute('ALTER TABLE ironclaw_tasks ADD COLUMN next_attempt_at REAL')
+            import sqlite_store_kit
+            sqlite_store_kit.ensure_columns(db, 'ironclaw_tasks', (
+                ('ack_json', 'TEXT'),
+                ('parent_request_key', 'TEXT'),
+                ('admitted_at', 'REAL'),
+                ('last_error', 'TEXT'),
+                ('busy_attempts', 'INTEGER NOT NULL DEFAULT 0'),
+                ('next_attempt_at', 'REAL'),
+            ))
             # Reprise incrémentale de la timeline : curseur opaque par (thread, run).
             db.execute('''CREATE TABLE IF NOT EXISTS ironclaw_timeline_cursors(
               thread_id TEXT NOT NULL, run_id TEXT NOT NULL, page_cursor TEXT, boundary TEXT,

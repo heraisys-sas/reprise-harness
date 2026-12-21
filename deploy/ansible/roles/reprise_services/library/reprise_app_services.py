@@ -46,7 +46,15 @@ def run(cmd, timeout=20):
         return 1, "", str(error)
 
 
+def _valid_bundle_id(bundle_id):
+    import re
+    if not isinstance(bundle_id, str) or not re.fullmatch(r'[A-Za-z0-9._-]+', bundle_id):
+        raise ValueError("bundle_id invalide : %r" % (bundle_id,))
+    return bundle_id
+
+
 def reprise_running(bundle_id):
+    bundle_id = _valid_bundle_id(bundle_id)
     rc, out, _ = run(["/usr/bin/osascript", "-e", 'application id "%s" is running' % bundle_id])
     return rc == 0 and out == "true"
 
@@ -82,7 +90,7 @@ def main():
         supports_check_mode=False,
     )
     params = module.params
-    bundle_id = params["bundle_id"]
+    bundle_id = _valid_bundle_id(params["bundle_id"])
     sock = os.path.expanduser(SOCKET)
     changed = False
     steps = []
