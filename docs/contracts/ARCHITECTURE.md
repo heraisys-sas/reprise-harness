@@ -68,9 +68,10 @@ Registre unifié par #292 (`31b6d58`) : metaai `free`, claude-desktop `included`
 
 Tout l'état vit sous `~/Library/Application Support/Reprise/` (jamais dans le dépôt) : `state/` (SQLite privés : reçus de délégation, tours actifs, journal de routage, quotas, tâches Desktop), `integration-releases/` (bundles immuables adressés par empreinte), `connections/` (configurations explicites, p. ex. `metaai.json` avec `bridge_root`), états propres à ChatGPT et Meta AI. Les registres chiffrés passent par `vault.py` (Trousseau `local.reprise.vault.v1`). Aucune donnée d'état n'est copiée dans un bundle (`package_helpers`).
 
-### Stockage SQLite (D07, phases 3a/3b/4) — `(choix d'agent, à valider)`
+### Stockage SQLite (D07, phases 1–4 — fusionné dans `dev` @ `ef18cce`)
 
-- **Socle** : `sqlite_wal_kit.py` (Python 3.9, stdlib) : WAL + `busy_timeout`, `schema_migrations` (`check_component_version` avant `enable_wal` : une base de version future est refusée sans être modifiée), lecteurs `open_read_only` / `connect_ro_wal_safe` (repli sur copie privée via `/bin/cp` en processus fils : `close()` d'un fd Python libérerait les verrous fcntl SQLite du processus).
+- **Mémoire inter-harness** : `memory.sqlite` unifiée (`memory_store.py`, `memory_mcp.py`, outils `reprise_memory_search`/`get`/`put`/`link`/`checkpoint` exposés sur les ponts Claude, Claude Code, Antigravity et DSH).
+- **Socle** : `sqlite_wal_kit.py` (Python 3.9, stdlib) : WAL + `busy_timeout`, `schema_migrations` (`check_component_version` avant `enable_wal` : une base de version future est refusée sans être modifiée), `private_file()` (`lstat` + `chmod 0600` sans fermer de fd existant qui libérerait les verrous `fcntl` du processus, création `O_CREAT | O_EXCL | O_NOFOLLOW` si absent, sidecars `-wal`/`-shm` durcis à `0600`), lecteurs `open_read_only` / `connect_ro_wal_safe` (repli sur copie privée via `/bin/cp` en processus fils). `sqlite_store_kit.ensure_private_db_file()` délègue à `private_file()`.
 - **Fusionné** : `gh-state.sqlite` (revues + travail ; anciens `gh-reviews.sqlite`/`gh-work.sqlite` importés puis conservés).
 - **WAL + 0600 + `schema_migrations`, fichiers séparés** : `tasks.sqlite` (sentinelle d'initialisation de l'état), `expert.sqlite`, `verify.sqlite`, rule-proposals, `quick.sqlite`, `chatgpt.sqlite`, `metaai-tasks.sqlite`, `connection.sqlite`.
 - **Non fusionnés** : tasks/expert/verify/policy-proposals restent séparés (écrivains et cycles de vie distincts, daemons anciens qui écrivent directement dans `tasks.sqlite`/`quick.sqlite`, import d'état qui contrôle chaque base ; une fusion exige une migration à chaud multi-processus sans gain de sûreté). `connection.sqlite` : un seul ouvreur (`claude_desktop.open_state`), migré à bas risque.
@@ -78,7 +79,7 @@ Tout l'état vit sous `~/Library/Application Support/Reprise/` (jamais dans le d
 
 ## Frontières et règle d'or (décision opérateur 20/12, D12)
 
-Trois seuls garde-fous non négociables : (G1) jamais de coût payant à l'usage implicite ; (G2) jamais de fuite de secret ; (G3) jamais d'action irréversible silencieuse. Tout le reste suit un défaut opérationnel : auto-détection de l'environnement standard (`expert_mcp.default_backend_paths()`, `claude auth status --json`, `AUTO_ROUTES` par défaut sur `dsh`/`autoclaw`, jeton `checkpoint-completions.token` lu par défaut), les flags ne servent qu'à surcharger.
+Trois seuls garde-fous non négociables : (G1) jamais de coût payant à l'usage implicite ; (G2) jamais de fuite de secret ; (G3) jamais d'action irréversible silencieuse. Tout le reste suit un défaut opérationnel : auto-détection de l'environnement standard (`expert_mcp.default_backend_paths()`, `antigravity_integration._resolve_claude_program()` depuis #640, `claude auth status --json`, `AUTO_ROUTES` par défaut sur `dsh`/`autoclaw`, jeton `checkpoint-completions.token` lu par défaut), les flags ne servent qu'à surcharger.
 
 - **Lecture et action séparées** : les observateurs (`detect.py`, `claude_session_observer.py`, `codex_thread_observer.py`, `quota_knowledge.py`) ne déclenchent jamais de commande.
 - **Pas d'inférence de fond** : Reprise n'appelle un modèle que sur demande explicite (délégation, pilote Apple opt-in).
