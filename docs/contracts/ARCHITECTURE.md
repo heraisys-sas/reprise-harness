@@ -98,3 +98,4 @@ Trois seuls garde-fous non négociables : (G1) jamais de coût payant à l'usage
 | Substitution automatique : prix externe plus exigé pour une route `free`/`included` comparable (#310) ; metaai reste asynchrone, jamais substitué | #288, #310 |
 | Capture ChatGPT incomplète (écho du prompt) | #288 (#280 fermé) |
 | Matrice multi-harness et service unifié de réception | [HARNESS-SUPERVISION-ARCHITECTURE](HARNESS-SUPERVISION-ARCHITECTURE.md) |
+| Modèle « Super Team » généralisé (projets non-code/hybrides, `council`/`lanes`/`review_panel`, vérifieurs pluggables) — cible non implémentée | [SUPER-TEAM-WORKFLOW](../specs/SUPER-TEAM-WORKFLOW.md), #653, #646 |
