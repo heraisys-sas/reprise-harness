@@ -187,3 +187,7 @@ Le verdict reste ainsi sous la limite de transport compacte de `wait_result` (70
 - **Installations existantes.** Elles dérivent jusqu'au plan/apply : `harness-integration-verify` renvoie `update_required: true` et `missing_verify_tools: ["reprise_verify"]`.
 - **Voie opérateur.** `reprise verify --project-root <emplacement> [--worktree <chemin>] [--level full] [--state <état>]` soumet puis attend le verdict. C'est le même service, avec la même sandbox et le même cache, et l'observation est attribuée à `operator`.
 - **Réseau.** La vérification n'en exige aucun. Le réseau externe est bloqué par la sandbox. Un test qui en dépend échoue de façon visible : il n'est pas sauté silencieusement.
+
+## Évolution cible : vérifieurs pluggables (non implémentée)
+
+Voir [SUPER-TEAM-WORKFLOW](../specs/SUPER-TEAM-WORKFLOW.md) (#653) pour la généralisation de `verify_command` en liste `0..N` de vérifieurs déterministes hors LLM (`kind: argv | builtin | none`) couvrant les projets non-code et hybrides (graphisme, administratif, comptabilité, éditorial). Aucune règle ci-dessus n'est modifiée à ce stade.

@@ -183,4 +183,4 @@ Le contrat #118 s'applique : État → 1 à 3 actions → « Avancé ▸ ». Les
 6. Chaque élément porte un état dans la table de correspondance (§7).
 
 ## 13. Questions ouvertes
-Aucune : les questions de cadrage Q1 à Q9 sont tranchées (§2). Restent « à valider » les choix d'agent signalés comme tels (gabarit « Logiciel » par défaut, classe de tâche par persona).
+Aucune : les questions de cadrage Q1 à Q9 sont tranchées (§2). Restent « à valider » les choix d'agent signalés comme tels (gabarit « Logiciel » par défaut, classe de tâche par persona). Pour l'évolution multi-domaines (projets sans code et hybrides) et les modes parallèles (`council`, `lanes`, `review_panel`), voir [SUPER-TEAM-WORKFLOW](SUPER-TEAM-WORKFLOW.md) (#653, cible non implémentée).
