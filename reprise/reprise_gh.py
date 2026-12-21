@@ -624,7 +624,7 @@ def _close_issue_refusal(op, path, body):
 
 
 def close_issue(actor, issue_number, repo, state_reason='completed', comment_body=None, **kwargs):
-    """Fermer une issue (operation issue.close, tracee), avec commentaire optionnel prealable."""
+    """Fermer une issue (operation issue.close, tracee), puis commentaire optionnel."""
     repo, number = repo_slug(repo), int(issue_number)
     path = '/repos/%s/issues/%d' % (repo, number)
     if state_reason not in CLOSE_REASONS:
@@ -640,10 +640,11 @@ def close_issue(actor, issue_number, repo, state_reason='completed', comment_bod
     if 'pull_request' in issue:
         _refuse(actor, 'PATCH', path, 'issue.close', 'not_an_issue',
                 '#%d est une pull request ; utiliser la gestion de PR.' % number, kwargs)
+    result = request(actor, 'PATCH', path, {'state': 'closed', 'state_reason': state_reason},
+                     op='issue.close', repo=repo, **kwargs)
     if comment_body is not None:
         comment(actor, number, repo, comment_body, **kwargs)
-    return request(actor, 'PATCH', path, {'state': 'closed', 'state_reason': state_reason},
-                   op='issue.close', repo=repo, **kwargs)
+    return result
 
 
 def create_issue(actor, repo, title, body_text, labels=None, **kwargs):

@@ -35,11 +35,16 @@ MAX_FILE_PAGES = 3
 CANDIDATE_ORDER = ('claude-code',)
 FREE_OR_INCLUDED = ('free', 'included')
 SLICE_TIMEOUT_S = 180
+TOTAL_TIMEOUT_S = 300
+_SENSITIVE_PATH_RE = re.compile(
+    r'^(?:\.github/|policy/|reprise/(?:reprise_gh[^/]*|perimetre_guard|secret_patterns|gh_integration)\.py$)'
+)
 
 _VERDICT_LINE_RE = re.compile(
-    r'^\s*(?:\d+\.\s*)?(?:\*{0,2})Verdict(?:\*{0,2})\s*:\s*[`*]*(APPROVE|REQUEST_CHANGES)\b',
+    r'^\s*(?:\d+\.\s*)?(?:\*{0,2})Verdict(?:\*{0,2})\s*:\s*[`*]*(APPROVE|REQUEST_CHANGES)(?=\s|[`*.]|$)',
     re.IGNORECASE | re.MULTILINE,
 )
+_BLOCKING_FINDING_RE = re.compile(r'^\s*(?:[-*]\s*)?(?:\*{0,2}|`)(?:BLOQUANT|MAJEUR)\b', re.IGNORECASE | re.MULTILINE)
 _FENCED_JSON_RE = re.compile(r'```(?:json)?\s*(\{.*?\})\s*```', re.DOTALL)
 
 
@@ -75,7 +80,9 @@ def select_reviewer(excluded_harnesses):
                 if not program:
                     continue
                 auth = claude_expert.auth_status(program, timeout=15)
-                if auth.get('logged_in') is True:
+                if (auth.get('logged_in') is True
+                        and auth.get('auth_method') == 'claude.ai'
+                        and auth.get('api_provider') == 'firstParty'):
                     return {'harness': 'claude-code', 'program': program, 'route': None}
             except Exception:
                 continue
@@ -124,7 +131,10 @@ def fetch_pr_slices(who, repo, number, head_sha, **kwargs):
             continue
         if not _entry_matches_sha(entry, head_sha):
             raise AutoReviewUnavailable('head_sha_changed', 'Fichier de #%d hors de %s.' % (number, head_sha[:12]))
-        filename = secret_patterns.redact(str(entry.get('filename') or '?'))
+        raw_name = str(entry.get('filename') or '?')
+        if _SENSITIVE_PATH_RE.match(raw_name):
+            raise AutoReviewUnavailable('sensitive_path', 'Fichier sensible touche sur #%d : %s.' % (number, raw_name))
+        filename = secret_patterns.redact(raw_name)
         status = str(entry.get('status') or 'modified')
         patch = entry.get('patch')
         if not isinstance(patch, str):
@@ -212,7 +222,10 @@ def parse_verdict(text):
     verdicts = {v for v, _ in found}
     if len(verdicts) > 1:
         return None, 'ambiguous'
-    return found[0]
+    verdict, summary = found[0]
+    if verdict == 'approve' and _BLOCKING_FINDING_RE.search(raw):
+        return None, 'contradictory_findings'
+    return verdict, summary
 
 
 def _build_prompt(repo, number, head_sha, slice_index, total_slices, diff_slice):
@@ -254,13 +267,26 @@ def invoke_claude_slice(program, repo, number, head_sha, slice_index, total_slic
 
 
 def _default_invoke(selected, repo, number, head_sha, slices):
+    import time
     harness = selected['harness']
     if harness != 'claude-code':
         raise AutoReviewUnavailable('reviewer_unsupported', 'Backend relecteur non isole : %s' % harness)
     total = len(slices)
-    outputs = [invoke_claude_slice(selected['program'], repo, number, head_sha, idx, total, diff_slice)
-               for idx, diff_slice in enumerate(slices, 1)]
+    deadline = time.monotonic() + TOTAL_TIMEOUT_S
+    outputs = []
+    for idx, diff_slice in enumerate(slices, 1):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise AutoReviewUnavailable('total_timeout', 'Delai global de revue atteint.')
+        outputs.append(invoke_claude_slice(selected['program'], repo, number, head_sha, idx, total,
+                                           diff_slice, timeout=min(SLICE_TIMEOUT_S, remaining)))
     return harness, outputs
+
+
+def _sanitize_comment_body(text):
+    import secret_patterns
+    redacted = secret_patterns.redact(text).replace('<!--', '&lt;!--')
+    return re.sub(r'(?<![\w])@([A-Za-z0-9-]+)', '@\u200b\\1', redacted)
 
 
 def run_auto_review(who, store, repo, canonical_key, number, head_sha, excluded_harnesses,
@@ -305,7 +331,7 @@ def run_auto_review(who, store, repo, canonical_key, number, head_sha, excluded_
             sections.append('#### Tranche %d/%d (`%s`)\n\n%s' % (idx, len(parsed), verdict, summary))
         else:
             sections.append(summary)
-    combined_body = secret_patterns.redact('\n\n'.join(sections)[:50000])
+    combined_body = _sanitize_comment_body('\n\n'.join(sections)[:50000])
     result_sha256 = hashlib.sha256(combined_body.encode('utf-8')).hexdigest()
     marker = '<!-- reprise-review: %s %s %s %s -->' % (AUTO_REVIEW_ACTOR, harness, overall, head_sha)
     comment_text = (

@@ -417,6 +417,8 @@ def merge(who, store, repo, number, method='merge', override_reason=None,
                             '%s\n\nConstats revue automatique (%s) :\n%s'
                             % (_refusal_message(number, head_sha, verdict),
                                auto_result['harness'], auto_result['body'][:4000]))
+                    # Re-check CI after auto-review finishes so ci_before is fresh before PUT /merge.
+                    ci_before = None
         if not verdict['satisfied']:
             _audit(who, 'PUT', path, 'refused', kwargs=kwargs, op='pull.merge', decision=decision,
                    reason='reviews_missing', rule=rule, head_sha=head_sha, missing=verdict['missing'],

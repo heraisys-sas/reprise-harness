@@ -203,12 +203,13 @@ class GhMcpTest(unittest.TestCase):
                                                     'state_reason': 'not_planned', 'comment': 'Doublon.'}))
         self.assertFalse(replies[0]['result']['isError'])
         self.assertFalse(replies[1]['result']['isError'])
-        self.assertEqual([m for m, _, _ in seen], ['GET', 'PATCH', 'GET', 'POST', 'PATCH'])
+        self.assertEqual([m for m, _, _ in seen], ['GET', 'PATCH', 'GET', 'PATCH', 'POST'])
         self.assertTrue(seen[1][1].endswith('/repos/o/r/issues/42'))
         self.assertEqual(seen[1][2], {'state': 'closed', 'state_reason': 'completed'})
-        self.assertTrue(seen[3][1].endswith('/repos/o/r/issues/42/comments'))
-        self.assertEqual(seen[3][2], {'body': 'Doublon.'})
-        self.assertEqual(seen[4][2], {'state': 'closed', 'state_reason': 'not_planned'})
+        self.assertTrue(seen[3][1].endswith('/repos/o/r/issues/42'))
+        self.assertEqual(seen[3][2], {'state': 'closed', 'state_reason': 'not_planned'})
+        self.assertTrue(seen[4][1].endswith('/repos/o/r/issues/42/comments'))
+        self.assertEqual(seen[4][2], {'body': 'Doublon.'})
 
     def test_close_issue_refuses_pull_request_and_denies_before_comment(self):
         seen = []

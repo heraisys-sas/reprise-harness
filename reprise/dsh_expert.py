@@ -198,9 +198,9 @@ def child_environment(checkpoint_run_root=None):
             'SSL_CERT_FILE', 'SSL_CERT_DIR', 'DSH_HOME')
     env = {key: os.environ[key] for key in keep if key in os.environ} | {
         'DSH_PERMISSION_MODE': 'workspace-write'}
-    token, _ = checkpoint_completions.read_local_token(checkpoint_run_root or checkpoint_completions.DEFAULT_RUN_ROOT)
+    token = (os.environ.get(checkpoint_completions.TOKEN_ENV, '').strip() or None) if checkpoint_run_root is None else None
     if not token:
-        token = os.environ.get(checkpoint_completions.TOKEN_ENV, '').strip() or None
+        token, _ = checkpoint_completions.read_local_token(checkpoint_run_root or checkpoint_completions.DEFAULT_RUN_ROOT)
     if token:
         env[checkpoint_completions.TOKEN_ENV] = token
     return env
