@@ -166,27 +166,129 @@ class MemoryMCPTests(unittest.TestCase):
         item_b = self.bridge_b.call('reprise_memory_put', {
             'title': 'BetaOnly', 'body': 'Fait prive beta'})['item']
 
-        # Cross-project search/get/update/link must fail closed.
+        # Cross-project search/get/update/link must fail closed with responses indistinguishable from not_found.
         self.assertEqual(self.bridge_a.call('reprise_memory_search', {'query': 'BetaOnly'})['items'], [])
-        for resp in (
+        missing_id = str(uuid.uuid4())
+        self.assertEqual(
             self.bridge_a.call('reprise_memory_get', {'item_id': item_b['id']}),
+            self.bridge_a.call('reprise_memory_get', {'item_id': missing_id}),
+        )
+        self.assertEqual(
             self.bridge_a.call('reprise_memory_put', {'item_id': item_b['id'], 'expected_revision': 1, 'body': 'x'}),
+            self.bridge_a.call('reprise_memory_put', {'item_id': missing_id, 'expected_revision': 1, 'body': 'x'}),
+        )
+        self.assertEqual(
             self.bridge_a.call('reprise_memory_link', {'src_id': item_a1['id'], 'dst_id': item_b['id'], 'rel': 'relates_to'}),
-        ):
-            self.assertEqual(resp['status'], 'refused')
-            self.assertEqual(resp['reason'], 'out_of_scope')
+            self.bridge_a.call('reprise_memory_link', {'src_id': item_a1['id'], 'dst_id': missing_id, 'rel': 'relates_to'}),
+        )
+        self.assertEqual(self.bridge_a.call('reprise_memory_get', {'item_id': item_b['id']})['reason'], 'not_found')
 
         with self.assertRaises(ValueError):
             self.bridge_a.call('reprise_memory_link', {'src_id': item_a1['id'], 'dst_id': item_a1['id'], 'rel': 'relates_to'})
+
+        # Authoritative targets reject supersedes/contradicts; existing edges cannot be overwritten.
+        with ms.MemoryStore(self.state) as store:
+            sid_a = store.ensure_scope('project', scope_id=self.pid_a, project_id=self.pid_a)
+            auth_a = store.put_item(
+                sid_a, kind='constraint', trust_level='operator_asserted',
+                title='Regle operateur liee', body='ne jamais modifier')
+        for rel in ('supersedes', 'contradicts'):
+            blocked = self.bridge_a.call('reprise_memory_link', {
+                'src_id': item_a1['id'], 'dst_id': auth_a['id'], 'rel': rel,
+            })
+            self.assertEqual(blocked['status'], 'refused')
+            self.assertEqual(blocked['reason'], 'insufficient_trust')
 
         linked = self.bridge_a.call('reprise_memory_link', {
             'src_id': item_a1['id'], 'dst_id': item_a2['id'], 'rel': 'derived_from', 'weight': 0.8,
         })
         self.assertEqual(linked['status'], 'finished')
+        overwrite = self.bridge_a.call('reprise_memory_link', {
+            'src_id': item_a1['id'], 'dst_id': item_a2['id'], 'rel': 'derived_from', 'weight': 0.1,
+        })
+        self.assertEqual(overwrite['status'], 'refused')
+        self.assertEqual(overwrite['reason'], 'edge_exists')
         fetched = self.bridge_a.call('reprise_memory_get', {
             'item_id': item_a1['id'], 'include_neighbors': True, 'max_depth': 2,
         })
         self.assertEqual([n['id'] for n in fetched['neighbors']], [item_a2['id']])
+
+    def test_update_provenance_compaction_refusal_expired_and_validation(self):
+        created = self.bridge_a.call('reprise_memory_put', {
+            'title': 'Item prov', 'body': 'initial',
+        })['item']
+        self.bridge_a.client_name = 'codex-updater'
+        updated = self.bridge_a.call('reprise_memory_put', {
+            'item_id': created['id'], 'expected_revision': 1, 'body': 'rev2',
+        })['item']
+        self.assertEqual(updated['recorded_by']['harness_id'], 'codex-updater')
+        with self.assertRaises(ValueError):
+            self.bridge_a.call('reprise_memory_put', {
+                'item_id': created['id'], 'expected_revision': 2, 'kind': 'decision',
+            })
+        with self.assertRaises(ValueError):
+            self.bridge_a.call('reprise_memory_put', {
+                'title': 'Huge source', 'body': 'ok', 'source': {'blob': 'x' * 9000},
+            })
+        with self.assertRaises(ValueError):
+            self.bridge_a.call('reprise_memory_put', {
+                'title': 'Inf exp', 'body': 'ok', 'expires_in_seconds': float('inf'),
+            })
+        with self.assertRaises(ValueError):
+            self.bridge_a.call('reprise_memory_search', {'query': 'ok', 'limit': True})
+        with self.assertRaises(ValueError):
+            self.bridge_a.call('reprise_memory_link', {
+                'src_id': created['id'], 'dst_id': created['id'], 'rel': 'relates_to', 'weight': float('nan'),
+            })
+        with ms.MemoryStore(self.state) as store:
+            sid_a = store.ensure_scope('project', scope_id=self.pid_a, project_id=self.pid_a)
+            cp_item = store.put_item(
+                sid_a, kind='fact', trust_level='compaction_observed',
+                title='Compaction fact', body='observed')
+            exp_item = store.put_item(
+                sid_a, kind='fact', trust_level='harness_asserted',
+                title='Expired fact', body='gone', expires_at=1.0)
+        self.assertEqual(
+            self.bridge_a.call('reprise_memory_put', {
+                'item_id': cp_item['id'], 'expected_revision': 1, 'body': 'tamper',
+            })['reason'],
+            'insufficient_trust',
+        )
+        self.assertEqual(
+            self.bridge_a.call('reprise_memory_get', {'item_id': exp_item['id']})['reason'],
+            'not_found',
+        )
+
+    def test_unreadable_registry_fails_closed_no_phantom_project(self):
+        bad_state = self.base / 'bad-state'
+        bad_state.mkdir(mode=0o700)
+        target = self.base / 'outside.sqlite'
+        target.write_text('not-a-db')
+        (bad_state / 'projects.sqlite').symlink_to(target)
+        res = memory_mcp.call(bad_state, self.root_a, 'reprise_memory_put', {
+            'title': 'Phantom', 'body': 'must fail',
+        })
+        self.assertEqual(res['status'], 'refused')
+        self.assertEqual(res['reason'], 'memory_unavailable')
+        self.assertFalse((bad_state / ms.DIR_NAME).exists())
+
+    def test_checkpoint_redacts_session_id_and_harness(self):
+        cp = hc.build(
+            [{'seq': 1, 'role': 'operator', 'text': 'regle'}],
+            source='harness:dsh',
+            assistant_facts=['Fait redact check.'],
+        )
+        self.bridge_a.client_name = f'h-{FAKE_SK}'
+        res = self.bridge_a.call('reprise_memory_checkpoint', {
+            'checkpoint': cp, 'session_id': f'sess-{FAKE_SK}',
+        })
+        self.assertEqual(res['status'], 'finished')
+        with ms.MemoryStore(self.state) as store:
+            row = store.db.execute(
+                'SELECT harness, session_id FROM memory_checkpoints WHERE id=?',
+                (res['checkpoint']['checkpoint_id'],)).fetchone()
+            self.assertNotIn(FAKE_SK, row['harness'])
+            self.assertNotIn(FAKE_SK, row['session_id'])
 
     def test_project_recall_prefers_memory_sqlite_without_vault(self):
         with ms.MemoryStore(self.state) as store:
@@ -204,6 +306,14 @@ class MemoryMCPTests(unittest.TestCase):
         self.assertEqual(payload['status'], 'ok')
         self.assertEqual(len(payload['facts']), 1)
         self.assertEqual(payload['facts'][0]['trust_level'], 'operator_asserted')
+        # Unknown project must return unavailable (exit 1), never empty ok.
+        err_out = io.StringIO()
+        with mock.patch('project_recall.state_directory', return_value=self.state), \
+             mock.patch('sys.stdout', err_out):
+            err_code = pr.main(self.root_a, ['memory-recall', '--project-id', str(uuid.uuid4())],
+                               stdin=io.StringIO(json.dumps({'text': 'securite'})))
+        self.assertEqual(err_code, 1)
+        self.assertEqual(json.loads(err_out.getvalue())['status'], 'unavailable')
 
     def test_apple_pilot_memory_unified_search(self):
         replies = []

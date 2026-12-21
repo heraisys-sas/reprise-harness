@@ -1358,6 +1358,8 @@ def desired(root, home, profile, project, action, agent_role='standard', output_
             raise ValueError('Reconstruire le bundle avec le connecteur gh.')
         release = Path(state).parent / 'integration-releases' / identity
         chatgpt_state = str(state_location(root, 'chatgpt-state').absolute())
+        # Nouvelles installations gérées : inclut MEMORY complet (décision opérateur Phase 2 D07).
+        # Les mises à jour d'allowlist existantes (codex_config_update._complete_tools) n'ajoutent que search/get (G3).
         tools = OBSERVE + DELEGATE + VERIFY + HANDOFF + MEMORY
         # Issue #117 T2a : la délégation n'expose pas approval_respond. L'outil reviendra
         # en T2b seulement avec un approval_delegate explicite ; la réponse opérateur

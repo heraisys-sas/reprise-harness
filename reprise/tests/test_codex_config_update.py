@@ -535,6 +535,9 @@ class CodexConfigUpdateTests(unittest.TestCase):
         # Jamais d'outil de délégation/écriture ajouté.
         self.assertNotIn('reprise_delegate', tools)
         self.assertNotIn('reprise_reconcile', tools)
+        self.assertNotIn('reprise_memory_put', tools)
+        self.assertNotIn('reprise_memory_link', tools)
+        self.assertNotIn('reprise_memory_checkpoint', tools)
         update.apply(self.client, value, self.root / 'operations')
         again = update.plan(self.client, self.config, self.base, self.target, ['reprise-harness'])
         self.assertNotIn('tools_added', again)

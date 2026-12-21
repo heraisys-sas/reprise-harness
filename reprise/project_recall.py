@@ -78,6 +78,7 @@ def recall_store(store, project_id, text, limit=3):
 
 
 def main(root, argv, stdin=None):
+    import sqlite3
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
     sub = commands.add_parser('memory-recall', help='faits de la mémoire projet proches d\'une demande (JSON {"text"} sur stdin)')
@@ -90,16 +91,28 @@ def main(root, argv, stdin=None):
         if not isinstance(text, str) or not text.strip():
             raise ValueError('demande vide')
         state = state_directory(Path(root))
+        import identifiers
+        import memory_mcp
         import memory_store
+        project_id = identifiers.canonical_uuid(args.project_id, 'project_id invalide')
+        exists = memory_mcp.project_exists(state, project_id)
+        if exists is False:
+            raise ValueError('Unknown project')
         unified_db = state / memory_store.DIR_NAME / memory_store.DB_NAME
+        legacy_enc = state / 'orchestrator-memory.noindex' / 'memory.enc'
+        result = None
         if unified_db.is_file() and not unified_db.is_symlink():
             with memory_store.MemoryStore(state) as store:
-                result = {'status': 'ok', **recall_store(store, args.project_id, text, args.limit)}
-        else:
+                scope_ids = memory_mcp.project_scope_ids(store, project_id)
+                if scope_ids:
+                    candidate = recall_store(store, project_id, text, args.limit)
+                    if candidate['facts'] or not legacy_enc.is_file():
+                        result = {'status': 'ok', **candidate}
+        if result is None:
             import orchestrator_memory
             memory = orchestrator_memory.Memory(state)
-            result = {'status': 'ok', **recall(memory, args.project_id, text, args.limit)}
-    except (OSError, ValueError, json.JSONDecodeError) as error:
+            result = {'status': 'ok', **recall(memory, project_id, text, args.limit)}
+    except (OSError, ValueError, json.JSONDecodeError, sqlite3.Error, RuntimeError) as error:
         # Coffre fermé, projet absent de la mémoire, état illisible : « indisponible », jamais « rien trouvé ».
         print(json.dumps({'status': 'unavailable', 'message': str(error)[:300]}, ensure_ascii=False))
         return 1

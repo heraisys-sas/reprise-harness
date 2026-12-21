@@ -133,8 +133,20 @@ TOOLS = [
 TOOL_NAMES = frozenset(tool['name'] for tool in TOOLS)
 
 
+_NOT_FOUND_MESSAGE = 'Item not found in project memory.'
+_PROTECTED_RELS = frozenset(('supersedes', 'contradicts'))
+
+
+class RegistryUnavailable(RuntimeError):
+    """projects.sqlite exists (or is a symlink) but cannot be safely read."""
+
+
 def refused(reason, message):
     return {'status': 'refused', 'reason': reason, 'message': message, 'inference_executed': False}
+
+
+def _not_found():
+    return refused('not_found', _NOT_FOUND_MESSAGE)
 
 
 def _git_root(path):
@@ -151,31 +163,36 @@ def _db_exists(state_dir):
 
 
 def _open_registry_ro(state_dir):
+    """Return ('absent', None), ('ok', conn), or ('error', reason)."""
     db_path = Path(state_dir) / 'projects.sqlite'
     try:
         info = os.lstat(db_path)
+    except FileNotFoundError:
+        return 'absent', None
     except OSError:
-        return None
+        return 'error', 'Project registry unavailable'
     if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
-        return None
+        return 'error', 'Project registry invalid file or owner'
     try:
         conn = sqlite3.connect(db_path.as_uri() + '?mode=ro', uri=True, timeout=2)
         conn.execute('PRAGMA query_only=ON')
-        return conn
+        return 'ok', conn
     except sqlite3.Error:
-        return None
+        return 'error', 'Project registry unreadable'
 
 
 def project_exists(state_dir, project_id):
-    """Return True if project_id exists in projects.sqlite, False if missing, None if registry absent."""
-    conn = _open_registry_ro(state_dir)
-    if conn is None:
+    """Return True if project_id exists, False if missing, None if registry absent; raises if unreadable."""
+    status, conn = _open_registry_ro(state_dir)
+    if status == 'absent':
         return None
+    if status == 'error':
+        raise RegistryUnavailable(conn)
     try:
         row = conn.execute('SELECT 1 FROM projects WHERE id=?', (project_id,)).fetchone()
         return row is not None
-    except sqlite3.Error:
-        return None
+    except sqlite3.Error as exc:
+        raise RegistryUnavailable('Project registry query failed') from exc
     finally:
         conn.close()
 
@@ -183,7 +200,9 @@ def project_exists(state_dir, project_id):
 def resolve_project_id(state_dir, project_root):
     canonical = os.path.realpath(project_root)
     git_dir = _git_root(canonical)
-    conn = _open_registry_ro(state_dir)
+    status, conn = _open_registry_ro(state_dir)
+    if status == 'error':
+        raise RegistryUnavailable(conn)
     if conn is not None:
         try:
             candidates = []
@@ -195,16 +214,18 @@ def resolve_project_id(state_dir, project_root):
                     s = str(p)
                     if s not in candidates:
                         candidates.append(s)
-            for query in (
+            # Most-specific path first across all tables.
+            queries = (
                 'SELECT project_id FROM project_paths WHERE canonical_path=?',
                 'SELECT id FROM projects WHERE root_path=?',
                 'SELECT project_id FROM project_workspaces WHERE path=?',
-            ):
-                for candidate in candidates:
+            )
+            for candidate in candidates:
+                for query in queries:
                     try:
                         row = conn.execute(query, (candidate,)).fetchone()
                     except sqlite3.Error:
-                        break
+                        continue
                     if row and row[0]:
                         return str(row[0])
         finally:
@@ -328,18 +349,19 @@ def _handle_get(state_dir, project_id, args):
     max_depth = _opt_int(args, 'max_depth', 1, memory_store.MAX_DEPTH, default=2)
     rels = _opt_str_list(args, 'rels', memory_store.EDGE_RELS)
     if not _db_exists(state_dir):
-        return refused('not_found', 'Item not found in project memory.')
+        return _not_found()
+    now = time.time()
     with memory_store.MemoryStore(state_dir) as store:
         scope_ids = set(project_scope_ids(store, project_id))
         item = store.get_item(item_id)
-        if item is None:
-            return refused('not_found', 'Item not found in project memory.')
-        if item['scope_id'] not in scope_ids:
-            return refused('out_of_scope', 'Item belongs to another project scope.')
+        if item is None or item['scope_id'] not in scope_ids:
+            return _not_found()
+        if item['expires_at'] is not None and item['expires_at'] <= now:
+            return _not_found()
         result = {'status': 'finished', 'project_id': project_id, 'item': item, 'inference_executed': False}
         if include_neighbors:
-            raw_neighbors = store.neighbors(item_id, max_depth=max_depth, rels=rels)
-            result['neighbors'] = [n for n in raw_neighbors if n['scope_id'] in scope_ids]
+            result['neighbors'] = store.neighbors(
+                item_id, max_depth=max_depth, rels=rels, scope_ids=sorted(scope_ids), now=now)
         return result
 
 
@@ -348,12 +370,16 @@ def _handle_put(state_dir, project_id, args, client_name, client_source):
                        'item_id', 'expected_revision', 'operation_id', 'expires_in_seconds', 'deduplicate'))
     item_id = _opt_str(args, 'item_id', 128)
     expected_revision = _opt_int(args, 'expected_revision', 1, 1_000_000)
+    is_update = item_id is not None
+    if is_update:
+        if expected_revision is None:
+            raise ValueError('expected_revision is required when updating item_id')
+        create_only = [k for k in ('kind', 'work_id', 'operation_id', 'deduplicate') if k in args]
+        if create_only:
+            raise ValueError(f'Create-only arguments rejected on update: {", ".join(create_only)}')
     kind = args.get('kind', 'fact')
     if not isinstance(kind, str) or kind not in PUT_KINDS:
         raise ValueError(f'Invalid kind: {kind!r}')
-    is_update = item_id is not None
-    if is_update and expected_revision is None:
-        raise ValueError('expected_revision is required when updating item_id')
     title = _opt_str(args, 'title', memory_store.MAX_TITLE_CHARS, required=not is_update)
     body = _opt_str(args, 'body', memory_store.MAX_BODY_CHARS, required=not is_update)
     summary = _opt_str(args, 'summary', memory_store.MAX_SUMMARY_CHARS, non_empty=False)
@@ -363,29 +389,34 @@ def _handle_put(state_dir, project_id, args, client_name, client_source):
     expires_at = _opt_expires_at(args)
     deduplicate = _opt_bool(args, 'deduplicate', True)
     recorded_by = {
-        'harness_id': client_name or 'mcp',
-        'client_source': client_source or 'mcp',
+        'harness_id': (client_name or 'mcp')[:80],
+        'client_source': (client_source or 'mcp')[:80],
         'trust': 'harness_asserted',
     }
     with memory_store.MemoryStore(state_dir) as store:
         if is_update:
             scope_ids = set(project_scope_ids(store, project_id))
             existing = store.get_item(item_id)
-            if existing is None:
-                return refused('not_found', 'Item not found in project memory.')
-            if existing['scope_id'] not in scope_ids:
-                return refused('out_of_scope', 'Item belongs to another project scope.')
-            if existing['trust_level'] in memory_store.AUTHORITATIVE_TRUST_LEVELS:
+            if existing is None or existing['scope_id'] not in scope_ids:
+                return _not_found()
+            if existing['trust_level'] != 'harness_asserted':
                 return refused(
                     'insufficient_trust',
-                    'MCP harness cannot modify authoritative memory; create a harness_asserted item and link it.',
+                    'MCP harness can only modify harness_asserted items; create a new item and link it.',
                 )
-            updated = store.update_item(
-                item_id, expected_revision=expected_revision, title=title, body=body,
-                summary=summary, source=source,
-                expires_at=(... if 'expires_in_seconds' not in args else expires_at),
-                trust_level='harness_asserted',
-            )
+            try:
+                updated = store.update_item(
+                    item_id, expected_revision=expected_revision, title=title, body=body,
+                    summary=summary, source=source, recorded_by=recorded_by,
+                    expires_at=(... if 'expires_in_seconds' not in args else expires_at),
+                    trust_level='harness_asserted',
+                    forbid_current_trust=memory_store.AUTHORITATIVE_TRUST_LEVELS,
+                )
+            except memory_store.InsufficientTrust:
+                return refused(
+                    'insufficient_trust',
+                    'MCP harness can only modify harness_asserted items; create a new item and link it.',
+                )
             return {'status': 'finished', 'project_id': project_id, 'item': updated, 'inference_executed': False}
         if work_id is not None:
             sid = store.ensure_scope('work', project_id=project_id, work_id=work_id)
@@ -415,16 +446,21 @@ def _handle_link(state_dir, project_id, args):
         raise ValueError(f'weight must be in [0, {MAX_WEIGHT}]')
     source = _opt_source(args)
     if not _db_exists(state_dir):
-        return refused('not_found', 'Item not found in project memory.')
+        return _not_found()
     with memory_store.MemoryStore(state_dir) as store:
         scope_ids = set(project_scope_ids(store, project_id))
         src = store.get_item(src_id)
         dst = store.get_item(dst_id)
-        if src is None or dst is None:
-            return refused('not_found', 'Source or destination item not found in project memory.')
-        if src['scope_id'] not in scope_ids or dst['scope_id'] not in scope_ids:
-            return refused('out_of_scope', 'Cannot link items outside this project scope.')
-        edge = store.add_edge(src_id, dst_id, rel, weight=float(weight), source=source)
+        if src is None or dst is None or src['scope_id'] not in scope_ids or dst['scope_id'] not in scope_ids:
+            return _not_found()
+        if rel in _PROTECTED_RELS and dst['trust_level'] in memory_store.AUTHORITATIVE_TRUST_LEVELS:
+            return refused(
+                'insufficient_trust',
+                f'MCP harness cannot attach {rel} pointing to authoritative memory.',
+            )
+        edge = store.add_edge(src_id, dst_id, rel, weight=float(weight), source=source, replace=False)
+        if not edge.pop('created', True):
+            return refused('edge_exists', 'Edge already exists and cannot be overwritten via MCP.')
     return {'status': 'finished', 'project_id': project_id, 'edge': edge, 'inference_executed': False}
 
 
@@ -444,7 +480,10 @@ def _handle_checkpoint(state_dir, project_id, args, client_name, vault_root):
 def call(state_dir, project_root, name, args, *, client_name=None, client_source=None, vault_root=None):
     if name not in TOOL_NAMES:
         raise ValueError(f'Unknown memory tool: {name!r}')
-    project_id = resolve_project_id(state_dir, project_root)
+    try:
+        project_id = resolve_project_id(state_dir, project_root)
+    except RegistryUnavailable:
+        return refused('memory_unavailable', 'Project registry is present but unreadable.')
     if name == 'reprise_memory_search':
         return _handle_search(state_dir, project_id, args)
     if name == 'reprise_memory_get':

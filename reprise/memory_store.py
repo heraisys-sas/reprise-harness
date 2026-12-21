@@ -46,8 +46,13 @@ SEMANTIC_MIN_CORPUS = 5
 MAX_TITLE_CHARS = 512
 MAX_BODY_CHARS = 64 * 1024
 MAX_SUMMARY_CHARS = 8 * 1024
+MAX_SOURCE_BYTES = 8 * 1024
 MAX_DEPTH = 4
 MAX_LIMIT = 200
+
+
+class InsufficientTrust(ValueError):
+    """Raised when an operation attempts to modify or elevate beyond allowed trust."""
 
 _STOPWORDS = frozenset(
     'a au aux avec ce ces cet cette d dans de des du elle en est et il ils je l la le les '
@@ -201,7 +206,10 @@ def _redact_value(value):
 
 
 def _redact_obj(obj):
-    return json.dumps(_redact_value(obj if obj is not None else {}), sort_keys=True, ensure_ascii=False)
+    raw = json.dumps(_redact_value(obj if obj is not None else {}), sort_keys=True, ensure_ascii=False)
+    if len(raw.encode('utf-8')) > MAX_SOURCE_BYTES:
+        raise ValueError(f'Serialized metadata exceeds {MAX_SOURCE_BYTES} bytes')
+    return raw
 
 
 def _digest(kind, trust_level, title, body):
@@ -439,31 +447,36 @@ class MemoryStore:
         return _row_to_item(row) if row is not None else None
 
     def update_item(self, item_id, *, expected_revision, title=None, body=None,
-                    summary=None, source=None, expires_at=..., trust_level=None):
+                    summary=None, source=None, recorded_by=None, expires_at=...,
+                    trust_level=None, forbid_current_trust=None):
         with self._tx():
             row = self.db.execute(
                 'SELECT * FROM memory_items WHERE id=? AND deleted_at IS NULL', (item_id,)).fetchone()
             if row is None or row['revision'] != expected_revision:
                 raise ValueError('Missing item or revision conflict')
+            if forbid_current_trust and row['trust_level'] in forbid_current_trust:
+                raise InsufficientTrust(f'Cannot modify item with trust_level={row["trust_level"]}')
             new_trust = row['trust_level']
             if trust_level is not None:
                 _validate_choice(trust_level, TRUST_LEVELS, 'trust_level')
                 if _TRUST_RANK[trust_level] > _TRUST_RANK[row['trust_level']]:
-                    raise ValueError('Cannot elevate trust_level via update_item')
+                    raise InsufficientTrust('Cannot elevate trust_level via update_item')
                 new_trust = trust_level
             new_title = _redact_text(title, limit=MAX_TITLE_CHARS).strip() if title is not None else row['title']
             new_body = _redact_text(body, limit=MAX_BODY_CHARS) if body is not None else row['body']
             new_summary = _redact_text(summary, limit=MAX_SUMMARY_CHARS) if summary is not None else row['summary']
             new_source = _redact_obj(source) if source is not None else row['source_json']
+            new_recorded = _redact_obj(recorded_by) if recorded_by is not None else row['recorded_by_json']
             new_expires = row['expires_at'] if expires_at is ... else expires_at
             if not new_title:
                 raise ValueError('Title must be non-empty')
             new_digest = _digest(row['kind'], new_trust, new_title, new_body)
             cursor = self.db.execute(
-                'UPDATE memory_items SET trust_level=?, title=?, body=?, summary=?, source_json=?, digest=?, '
-                'expires_at=?, revision=revision+1, updated_at=? WHERE id=? AND revision=? AND deleted_at IS NULL',
-                (new_trust, new_title, new_body, new_summary, new_source, new_digest, new_expires,
-                 time.time(), item_id, expected_revision))
+                'UPDATE memory_items SET trust_level=?, title=?, body=?, summary=?, source_json=?, '
+                'recorded_by_json=?, digest=?, expires_at=?, revision=revision+1, updated_at=? '
+                'WHERE id=? AND revision=? AND deleted_at IS NULL',
+                (new_trust, new_title, new_body, new_summary, new_source, new_recorded, new_digest,
+                 new_expires, time.time(), item_id, expected_revision))
             if cursor.rowcount != 1:
                 raise ValueError('Revision conflict')
             updated = self.db.execute('SELECT * FROM memory_items WHERE id=?', (item_id,)).fetchone()
@@ -498,31 +511,42 @@ class MemoryStore:
                 raise ValueError('Missing item or revision conflict')
         return {'id': item_id, 'deleted': True, 'purged': False, 'deleted_at': now}
 
-    def _add_edge_tx(self, src_id, dst_id, rel, *, weight=1.0, source=None):
+    def _add_edge_tx(self, src_id, dst_id, rel, *, weight=1.0, source=None, replace=True):
         _validate_choice(rel, EDGE_RELS, 'edge rel')
         source_json = _redact_obj(source)
         now = time.time()
-        self.db.execute(
-            'INSERT OR REPLACE INTO memory_edges(src_id, dst_id, rel, weight, source_json, created_at) '
+        verb = 'INSERT OR REPLACE' if replace else 'INSERT OR IGNORE'
+        cursor = self.db.execute(
+            f'{verb} INTO memory_edges(src_id, dst_id, rel, weight, source_json, created_at) '
             'VALUES (?,?,?,?,?,?)',
             (src_id, dst_id, rel, float(weight), source_json, now))
-        return {'src_id': src_id, 'dst_id': dst_id, 'rel': rel, 'weight': float(weight)}
+        return {'src_id': src_id, 'dst_id': dst_id, 'rel': rel, 'weight': float(weight),
+                'created': cursor.rowcount == 1}
 
-    def add_edge(self, src_id, dst_id, rel, *, weight=1.0, source=None):
+    def add_edge(self, src_id, dst_id, rel, *, weight=1.0, source=None, replace=True):
         with self._tx():
-            return self._add_edge_tx(src_id, dst_id, rel, weight=weight, source=source)
+            return self._add_edge_tx(src_id, dst_id, rel, weight=weight, source=source, replace=replace)
 
-    def neighbors(self, item_id, *, max_depth=2, rels=None, include_deleted=False, limit=MAX_LIMIT, now=None):
+    def neighbors(self, item_id, *, max_depth=2, rels=None, include_deleted=False,
+                  scope_ids=None, limit=MAX_LIMIT, now=None):
         if type(max_depth) is not int or not 1 <= max_depth <= MAX_DEPTH:
             raise ValueError(f'max_depth must be in [1, {MAX_DEPTH}]')
         if type(limit) is not int or not 1 <= limit <= MAX_LIMIT:
             raise ValueError(f'limit must be in [1, {MAX_LIMIT}]')
+        if scope_ids is not None and not scope_ids:
+            return []
         rel_clause = ''
         if rels:
             for r in rels:
                 _validate_choice(r, EDGE_RELS, 'edge rel')
             placeholders = ','.join('?' for _ in rels)
             rel_clause = f' AND e.rel IN ({placeholders})'
+        scope_join = ''
+        scope_clause = ''
+        if scope_ids is not None:
+            sp = ','.join('?' for _ in scope_ids)
+            scope_join = ' JOIN memory_items ni ON ni.id = e.dst_id'
+            scope_clause = f' AND ni.scope_id IN ({sp})'
         now = time.time() if now is None else now
         deleted_clause = '' if include_deleted else ' AND m.deleted_at IS NULL AND (m.expires_at IS NULL OR m.expires_at > ?)'
         sql = f'''
@@ -531,8 +555,8 @@ class MemoryStore:
                 UNION ALL
                 SELECT e.dst_id, e.rel, w.depth + 1, w.path || e.dst_id || '|'
                 FROM walk w
-                JOIN memory_edges e ON e.src_id = w.id
-                WHERE w.depth < ? AND instr(w.path, '|' || e.dst_id || '|') = 0 {rel_clause}
+                JOIN memory_edges e ON e.src_id = w.id{scope_join}
+                WHERE w.depth < ? AND instr(w.path, '|' || e.dst_id || '|') = 0 {rel_clause}{scope_clause}
             )
             SELECT m.*, w.rel AS edge_rel, w.depth AS edge_depth
             FROM walk w
@@ -545,6 +569,8 @@ class MemoryStore:
         ordered = [item_id, f'|{item_id}|', max_depth]
         if rels:
             ordered.extend(rels)
+        if scope_ids is not None:
+            ordered.extend(scope_ids)
         if not include_deleted:
             ordered.append(now)
         ordered.append(min(limit * 4, MAX_LIMIT * 4))
@@ -717,11 +743,13 @@ class MemoryStore:
                 payload_enc = seal_fn(safe_payload.encode('utf-8'))
             except Exception:
                 payload_enc = None
+        safe_harness = _redact_text(harness, limit=80)
+        safe_session = _redact_text(session_id, limit=128) if session_id is not None else None
         with self._tx():
             self.db.execute(
                 'INSERT OR IGNORE INTO memory_checkpoints(id, scope_id, work_id, version, harness, '
                 'session_id, content_sha256, payload_enc, summary, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
-                (checkpoint_id, scope_id, work_id, int(version), harness, session_id,
+                (checkpoint_id, scope_id, work_id, int(version), safe_harness, safe_session,
                  content_sha, payload_enc, safe_summary, time.time()))
         return {'checkpoint_id': checkpoint_id, 'content_sha256': content_sha, 'sealed': payload_enc is not None}
 
@@ -737,7 +765,9 @@ class MemoryStore:
         content_sha = hashlib.sha256(redacted.encode('utf-8')).hexdigest()
         facts = [secret_patterns.redact(str(f)) for f in (parsed.get('assistant_facts') or ()) if str(f).strip()]
         open_items = [secret_patterns.redact(str(o)) for o in (parsed.get('open_items') or ()) if str(o).strip()]
-        summary_lines = [f'Checkpoint {harness} ({content_sha[:12]})']
+        safe_harness = _redact_text(str(harness), limit=80)
+        safe_session = _redact_text(session_id, limit=128) if session_id is not None else None
+        summary_lines = [f'Checkpoint {safe_harness} ({content_sha[:12]})']
         if facts:
             summary_lines.append(f'{len(facts)} faits observés')
         if open_items:
@@ -757,28 +787,28 @@ class MemoryStore:
         with self._tx():
             sid = scope_id or self._ensure_scope_tx(
                 'work' if work_id else ('project' if project_id else 'harness'),
-                subject_id=harness if not (project_id or work_id) else None,
+                subject_id=safe_harness if not (project_id or work_id) else None,
                 project_id=project_id,
                 work_id=work_id,
-                label=f'{harness}:{project_id or work_id or "global"}')
+                label=f'{safe_harness}:{project_id or work_id or "global"}')
             existing = self.db.execute(
                 'SELECT id, version FROM memory_checkpoints WHERE scope_id=? AND harness=? AND content_sha256=?',
-                (sid, harness, content_sha)).fetchone()
+                (sid, safe_harness, content_sha)).fetchone()
             if existing is not None:
                 return {'checkpoint_id': existing['id'], 'version': existing['version'],
                         'scope_id': sid, 'deduplicated': True, 'items_created': 0}
             cp_id = str(uuid.uuid4())
             latest = self.db.execute(
                 'SELECT COALESCE(MAX(version), 0) FROM memory_checkpoints WHERE scope_id=? AND harness=?',
-                (sid, harness)).fetchone()[0]
+                (sid, safe_harness)).fetchone()[0]
             version = latest + 1
             self.db.execute(
                 'INSERT INTO memory_checkpoints(id, scope_id, work_id, version, harness, session_id, '
                 'content_sha256, payload_enc, summary, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
-                (cp_id, sid, work_id, version, harness, session_id, content_sha, payload_enc, summary, time.time()))
-            source = {'kind': 'compaction_checkpoint', 'harness': harness, 'checkpoint_id': cp_id,
-                      'content_sha256': content_sha, 'session_id': session_id}
-            recorded_by = {'harness_id': harness, 'trust': 'compaction_observed'}
+                (cp_id, sid, work_id, version, safe_harness, safe_session, content_sha, payload_enc, summary, time.time()))
+            source = {'kind': 'compaction_checkpoint', 'harness': safe_harness, 'checkpoint_id': cp_id,
+                      'content_sha256': content_sha, 'session_id': safe_session}
+            recorded_by = {'harness_id': safe_harness, 'trust': 'compaction_observed'}
             cp_body = '\n'.join(facts + [f'[open] {o}' for o in open_items]) or summary
             cp_item = self._put_item_tx(
                 sid, kind='checkpoint_summary', trust_level='compaction_observed',

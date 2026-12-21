@@ -156,6 +156,9 @@ class Service:
                 import memory_mcp
                 import memory_store
                 exists = memory_mcp.project_exists(self.state, project)
+                if exists is None:
+                    self._reply(ident, 'memory_unavailable')
+                    return
                 if exists is False:
                     self._reply(ident, 'invalid_memory_request')
                     return
@@ -169,7 +172,12 @@ class Service:
                         return
                     items = store.search(
                         query, scope_ids=scope_ids, authoritative_only=authoritative_only, limit=limit)
-                self.emit({'id': ident, 'status': 'finished', 'items': items, 'count': len(items)})
+                bounded = []
+                for item in items:
+                    body = item.get('body') or ''
+                    copy_item = dict(item, body=body[:2048], body_truncated=len(body) > 2048)
+                    bounded.append(copy_item)
+                self.emit({'id': ident, 'status': 'finished', 'items': bounded, 'count': len(bounded)})
             except Exception:
                 self._reply(ident, 'memory_unavailable')
             return
