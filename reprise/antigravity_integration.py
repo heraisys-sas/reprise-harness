@@ -25,7 +25,7 @@ import gh_integration
 import harness_integration
 from harness_integration import DOCS as HARNESS_DOCS
 from integration_kit import (atomic, bundle_info, digest, encoded, file_hash,
-                             release_check, stage_release)
+                             plans_match, release_check, stage_release)
 import runtime_paths
 
 PLUGIN_NAME = 'reprise-harness'
@@ -834,9 +834,10 @@ def apply(root, public):
             'autoclaw_program': public.get('autoclaw_program'),
             'claude_program': public.get('claude_program'),
         }
-        if plan(*args, **kwargs) != public:
+        current = plan(*args, **kwargs)
+        if not plans_match(current, public):
             raise ValueError('Configuration, manifeste ou bundle modifié ; refaire le plan.')
-        if not public['changed']:
+        if not current['changed']:
             return {'status': 'completed', 'changed': False, 'client_loaded': 'unknown'}
         _, observed, operations, manifest, staged, gh, files, legacy = desired(*args, **kwargs)
         token = (gh or {}).get('token')

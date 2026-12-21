@@ -24,7 +24,7 @@ from app_paths import state_location
 import runtime_paths
 import gh_integration
 from integration_kit import (atomic, bundle_info, digest, encoded, file_hash,
-                             release_check, stage_release)
+                             plans_match, release_check, stage_release)
 import harness_integration
 
 CONNECTOR_NAME = 'reprise-harness'
@@ -440,9 +440,10 @@ def apply(root, public):
     with locked(managed, home):
         args = (root, home, public['workspace'], public['project_root'] if public['action'] == 'install' else None,
                 public['program'], public['action'], public['adopt_existing'], _gh_replay(public))
-        if plan(*args) != public:
+        current = plan(*args)
+        if not plans_match(current, public):
             raise ValueError('Entrée, manifeste ou bundle modifié ; refaire le plan.')
-        if not public['changed']:
+        if not current['changed']:
             return {'status': 'completed', 'changed': False, 'client_loaded': 'unknown'}
         _, _, workspace, program, observed, operations, manifest, staged, gh = desired(*args)
         token = (gh or {}).get('token')

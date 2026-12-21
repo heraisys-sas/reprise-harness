@@ -368,3 +368,18 @@ def stage_release(helpers, runtime, release):
     release_check(release)
     if cache is not None:
         cache['release_staged'][str(release.resolve())] = (str(helpers.resolve()), release.name)
+
+
+def plans_match(current, planned):
+    """Compare a recomputed integration plan to its sealed preview (#580).
+
+    Allow only release_present flipping False -> True (shared release published
+    by an earlier step in the same combined update); every other drift refuses.
+    """
+    if current == planned:
+        return True
+    if not (current.get('release_present') and not planned.get('release_present')):
+        return False
+    ignored = ('fingerprint', 'release_present', 'changed')
+    return ({k: v for k, v in current.items() if k not in ignored}
+            == {k: v for k, v in planned.items() if k not in ignored})
