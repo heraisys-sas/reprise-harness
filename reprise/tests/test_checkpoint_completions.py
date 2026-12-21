@@ -730,6 +730,7 @@ class BuildOptionsTransmisTest(unittest.TestCase):
             run_root = Path(home) / '.reprise' / 'run'
             token_file = run_root / 'checkpoint-completions.token'
             token_file.parent.mkdir(parents=True)
+            run_root.chmod(0o700)
             token_file.write_text('secret-token-value\n', encoding='utf-8')
             args = argparse.Namespace(token=None, token_env=None, token_file=None, run_root=str(run_root))
             token_file.chmod(0o644)
@@ -741,6 +742,13 @@ class BuildOptionsTransmisTest(unittest.TestCase):
             self.assertIn('Avertissement', err.getvalue())
             self.assertNotIn('secret-token-value', err.getvalue())
             token_file.chmod(0o600)
+            run_root.chmod(0o755)
+            err = io.StringIO()
+            with mock.patch('sys.stderr', err):
+                token, source = cc.resolve_token(args)
+            self.assertEqual(source, 'généré')
+            self.assertIn('Avertissement', err.getvalue())
+            run_root.chmod(0o700)
             token, source = cc.resolve_token(args)
             self.assertEqual(token, 'secret-token-value')
             self.assertIn('fichier', source)

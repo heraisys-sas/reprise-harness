@@ -187,7 +187,11 @@ class GhMcpTest(unittest.TestCase):
         seen = []
 
         def fake_urlopen(req, timeout=30):
-            seen.append((req.get_method(), req.full_url, json.loads(req.data)))
+            body = json.loads(req.data) if req.data else None
+            seen.append((req.get_method(), req.full_url, body))
+            if req.get_method() == 'GET':
+                return _FakeResponse({'number': 42, 'node_id': 'I_42', 'labels': [],
+                                      'html_url': 'https://github.com/o/r/issues/42'}, status=200)
             return _FakeResponse({'number': 42, 'html_url': 'https://github.com/o/r/issues/42'}, status=200)
 
         server = self.server(allow_write=True)
@@ -199,12 +203,37 @@ class GhMcpTest(unittest.TestCase):
                                                     'state_reason': 'not_planned', 'comment': 'Doublon.'}))
         self.assertFalse(replies[0]['result']['isError'])
         self.assertFalse(replies[1]['result']['isError'])
-        self.assertEqual([m for m, _, _ in seen], ['PATCH', 'POST', 'PATCH'])
-        self.assertTrue(seen[0][1].endswith('/repos/o/r/issues/42'))
-        self.assertEqual(seen[0][2], {'state': 'closed', 'state_reason': 'completed'})
-        self.assertTrue(seen[1][1].endswith('/repos/o/r/issues/42/comments'))
-        self.assertEqual(seen[1][2], {'body': 'Doublon.'})
-        self.assertEqual(seen[2][2], {'state': 'closed', 'state_reason': 'not_planned'})
+        self.assertEqual([m for m, _, _ in seen], ['GET', 'PATCH', 'GET', 'POST', 'PATCH'])
+        self.assertTrue(seen[1][1].endswith('/repos/o/r/issues/42'))
+        self.assertEqual(seen[1][2], {'state': 'closed', 'state_reason': 'completed'})
+        self.assertTrue(seen[3][1].endswith('/repos/o/r/issues/42/comments'))
+        self.assertEqual(seen[3][2], {'body': 'Doublon.'})
+        self.assertEqual(seen[4][2], {'state': 'closed', 'state_reason': 'not_planned'})
+
+    def test_close_issue_refuses_pull_request_and_denies_before_comment(self):
+        seen = []
+
+        def fake_pr(req, timeout=30):
+            seen.append((req.get_method(), req.full_url))
+            return _FakeResponse({'number': 9, 'node_id': 'PR_9', 'labels': [],
+                                  'pull_request': {'url': 'https://api.github.com/repos/o/r/pulls/9'}}, status=200)
+
+        server = self.server(allow_write=True)
+        with mock.patch.object(reprise_gh.urllib.request, 'urlopen', fake_pr):
+            _, replies = self.run_frames(
+                server, _call(1, 'reprise_gh_close_issue', {'repo': 'o/r', 'number': 9, 'comment': 'Nope'}))
+        self.assertTrue(replies[0]['result']['isError'])
+        self.assertEqual([m for m, _ in seen], ['GET'])
+
+        seen.clear()
+        policy = reprise_gh.default_policy()
+        policy['rules'].append({'id': 'deny-close', 'op': 'issue.close', 'decision': 'deny'})
+        reprise_gh.save_policy(reprise_gh.validate_policy(policy), self.policy)
+        with mock.patch.object(reprise_gh.urllib.request, 'urlopen', fake_pr):
+            _, replies = self.run_frames(
+                server, _call(2, 'reprise_gh_close_issue', {'repo': 'o/r', 'number': 42, 'comment': 'Orphan'}))
+        self.assertTrue(replies[0]['result']['isError'])
+        self.assertEqual(seen, [])
 
     def test_read_refuse_post(self):
         with mock.patch.object(reprise_gh.urllib.request, 'urlopen') as fake:

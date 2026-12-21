@@ -625,14 +625,23 @@ def _close_issue_refusal(op, path, body):
 
 def close_issue(actor, issue_number, repo, state_reason='completed', comment_body=None, **kwargs):
     """Fermer une issue (operation issue.close, tracee), avec commentaire optionnel prealable."""
-    repo = repo_slug(repo)
+    repo, number = repo_slug(repo), int(issue_number)
+    path = '/repos/%s/issues/%d' % (repo, number)
     if state_reason not in CLOSE_REASONS:
         raise GhError('state_reason invalide : %s' % ', '.join(CLOSE_REASONS))
+    if comment_body is not None and (not isinstance(comment_body, str) or not comment_body.strip()):
+        raise GhError('comment : texte non vide attendu')
+    policy = load_policy(kwargs.get('policy_path'), registry_path=kwargs.get('registry_path'))
+    decision, reason, _rule = decide(policy, actor, 'issue.close', repo, kwargs.get('auth'))
+    if decision != 'allow':
+        _refuse(actor, 'PATCH', path, 'issue.close', reason,
+                "Operation issue.close refusee pour l'acteur « %s » (%s)" % (actor, reason), kwargs)
+    issue = get_issue(actor, repo, number, **kwargs)
+    if 'pull_request' in issue:
+        _refuse(actor, 'PATCH', path, 'issue.close', 'not_an_issue',
+                '#%d est une pull request ; utiliser la gestion de PR.' % number, kwargs)
     if comment_body is not None:
-        if not isinstance(comment_body, str) or not comment_body.strip():
-            raise GhError('comment : texte non vide attendu')
-        comment(actor, issue_number, repo, comment_body, **kwargs)
-    path = '/repos/%s/issues/%d' % (repo, int(issue_number))
+        comment(actor, number, repo, comment_body, **kwargs)
     return request(actor, 'PATCH', path, {'state': 'closed', 'state_reason': state_reason},
                    op='issue.close', repo=repo, **kwargs)
 

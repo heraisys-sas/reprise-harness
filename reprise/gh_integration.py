@@ -31,8 +31,8 @@ ACCESS = ('off', 'read', 'write')
 METAAI_ACTOR = 'metaai'
 ACTOR_ACCESS = {METAAI_ACTOR: ('off', 'read')}
 READ_TOOLS = ('reprise_gh_read',)
-WRITE_TOOLS = ('reprise_gh_comment', 'reprise_gh_create_issue', 'reprise_gh_create_pull',
-               'reprise_gh_merge', 'reprise_gh_read', 'reprise_gh_review')
+WRITE_TOOLS = ('reprise_gh_close_issue', 'reprise_gh_comment', 'reprise_gh_create_issue',
+               'reprise_gh_create_pull', 'reprise_gh_merge', 'reprise_gh_read', 'reprise_gh_review')
 MAX_PROFILE = 60
 
 

@@ -695,8 +695,17 @@ def unix_socket_path(raw, run_root=DEFAULT_RUN_ROOT):
 
 
 def read_local_token(run_root=DEFAULT_RUN_ROOT, warn=False):
-    """Lit le jeton local de compaction (O_NOFOLLOW, fichier régulier, UID courant, mode 0600)."""
-    default_file = Path(run_root or DEFAULT_RUN_ROOT).expanduser() / 'checkpoint-completions.token'
+    """Lit le jeton local de compaction (dossier 0700 non-symlink, fichier régulier 0600, O_NOFOLLOW)."""
+    root = Path(run_root or DEFAULT_RUN_ROOT).expanduser()
+    default_file = root / 'checkpoint-completions.token'
+    try:
+        root_info = os.lstat(root)
+    except OSError:
+        return None, default_file
+    if not stat.S_ISDIR(root_info.st_mode) or root_info.st_uid != os.getuid() or (root_info.st_mode & 0o077) != 0:
+        if warn:
+            print(f'Avertissement : dossier de jeton ignoré (symlink, propriétaire ou mode) : {root}', file=sys.stderr)
+        return None, default_file
     fd = None
     try:
         fd = os.open(default_file, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))

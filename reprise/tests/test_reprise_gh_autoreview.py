@@ -176,17 +176,77 @@ class AutoReviewTests(unittest.TestCase):
         self.assertFalse(self.gh.merged)
         self.assertEqual(self.store.reviews('o/r', 5, SHA_1), [])
 
-    def test_select_reviewer_excludes_author_and_paid_routes(self):
+    def test_select_reviewer_excludes_author_and_non_isolated_backends(self):
         with mock.patch('claude_expert.default_program', return_value='/bin/claude'), \
-                mock.patch('claude_expert.auth_status', return_value={'logged_in': True}), \
-                mock.patch('dsh_expert.default_program', return_value='/bin/dsh'), \
-                mock.patch('dsh_expert.preflight', return_value=None):
+                mock.patch('claude_expert.auth_status', return_value={'logged_in': True}):
             pick = ar.select_reviewer({'antigravity'})
             self.assertEqual(pick['harness'], 'claude-code')
-            pick_no_claude = ar.select_reviewer({'claude-code', 'antigravity'})
-            self.assertEqual(pick_no_claude['harness'], 'dsh')
-            with mock.patch.dict(backend_registry.AUTO_ROUTES, {'dsh': {'provider': 'deepseek-official', 'model': 'x'}}):
-                self.assertFalse(ar._billing_allowed('dsh', backend_registry.AUTO_ROUTES['dsh']))
+            self.assertIsNone(ar.select_reviewer({'claude-code', 'antigravity'}))
+        with mock.patch.dict(backend_registry.AUTO_ROUTES, {'dsh': {'provider': 'deepseek-official', 'model': 'x'}}):
+            self.assertFalse(ar._billing_allowed('dsh', backend_registry.AUTO_ROUTES['dsh']))
+
+    def test_security_guards_pagination_sha_omitted_patch_long_line_and_ambiguous_verdict(self):
+        # Verdict contradictoire -> fail-closed
+        self.assertEqual(ar.parse_verdict('```json\n{"verdict":"approve"}\n```\nVerdict : REQUEST_CHANGES'),
+                         (None, 'ambiguous'))
+        self.assertEqual(ar.parse_verdict('Verdict : APPROVE\nVerdict : REQUEST_CHANGES'),
+                         (None, 'ambiguous'))
+        # Nonce present autour du diff non fiable
+        prompt = ar._build_prompt('o/r', 5, SHA_1, 1, 1, 'DIFF')
+        self.assertIn('<<<UNTRUSTED_DIFF_START_', prompt)
+        self.assertIn('<<<UNTRUSTED_DIFF_END_', prompt)
+        # Ligne unique > MAX_SLICE_CHARS decoupee sans troncature
+        one_line = 'a' * (ar.MAX_SLICE_CHARS + 500)
+        self.gh.files = [{'filename': 'min.js', 'status': 'modified', 'patch': one_line}]
+        with mock.patch.object(reprise_gh.urllib.request, 'urlopen', self.gh):
+            slices = ar.fetch_pr_slices(self.who, 'o/r', 5, SHA_1,
+                                        policy_path=self.policy, audit_path=self.audit,
+                                        token_provider=lambda: GH_TOKEN)
+        self.assertGreaterEqual(len(slices), 2)
+        self.assertTrue(all(len(s) <= ar.MAX_SLICE_CHARS for s in slices))
+        self.assertEqual(''.join(slices), '=== min.js (modified) ===\n' + one_line)
+        # Patch omis avec additions -> refus fail-closed
+        self.gh.files = [{'filename': 'big.py', 'status': 'modified', 'additions': 500, 'deletions': 1}]
+        with mock.patch.object(reprise_gh.urllib.request, 'urlopen', self.gh), \
+                self.assertRaises(ar.AutoReviewUnavailable) as ctx:
+            ar.fetch_pr_slices(self.who, 'o/r', 5, SHA_1,
+                               policy_path=self.policy, audit_path=self.audit,
+                               token_provider=lambda: GH_TOKEN)
+        self.assertEqual(ctx.exception.code, 'patch_omitted')
+        # head_sha modifie entre _open_pull et fetch -> refus fail-closed
+        self.gh.files = [{'filename': 'a.py', 'status': 'modified', 'patch': '@@ -1 +1 @@\n-a\n+b'}]
+        self.gh.head = SHA_2
+        with mock.patch.object(reprise_gh.urllib.request, 'urlopen', self.gh), \
+                self.assertRaises(ar.AutoReviewUnavailable) as ctx:
+            ar.fetch_pr_slices(self.who, 'o/r', 5, SHA_1,
+                               policy_path=self.policy, audit_path=self.audit,
+                               token_provider=lambda: GH_TOKEN)
+        self.assertEqual(ctx.exception.code, 'head_sha_changed')
+        self.gh.head = SHA_1
+        # blob_url hors de head_sha -> refus fail-closed
+        self.gh.files = [{'filename': 'a.py', 'status': 'modified', 'patch': '@@ -1 +1 @@\n-a\n+b',
+                          'blob_url': 'https://github.com/o/r/blob/%s/a.py' % SHA_2}]
+        with mock.patch.object(reprise_gh.urllib.request, 'urlopen', self.gh), \
+                self.assertRaises(ar.AutoReviewUnavailable) as ctx:
+            ar.fetch_pr_slices(self.who, 'o/r', 5, SHA_1,
+                               policy_path=self.policy, audit_path=self.audit,
+                               token_provider=lambda: GH_TOKEN)
+        self.assertEqual(ctx.exception.code, 'head_sha_changed')
+        # Pagination > 300 fichiers -> refus fail-closed
+        self.gh.files = [{'filename': 'f%d.py' % i, 'status': 'modified', 'patch': '@@ -1 +1 @@\n+x'}
+                         for i in range(100)]
+        with mock.patch.object(reprise_gh.urllib.request, 'urlopen', self.gh), \
+                self.assertRaises(ar.AutoReviewUnavailable) as ctx:
+            ar.fetch_pr_slices(self.who, 'o/r', 5, SHA_1,
+                               policy_path=self.policy, audit_path=self.audit,
+                               token_provider=lambda: GH_TOKEN)
+        self.assertEqual(ctx.exception.code, 'too_many_files')
+        # Masquage secret sur la sortie du relecteur postee en commentaire
+        self.gh.files = [{'filename': 'a.py', 'status': 'modified', 'patch': '@@ -1 +1 @@\n-a\n+b'}]
+        leaked = 'sk-ant-' + 'A1b2C3d4' * 4
+        res = self._merge(reviewer=lambda *a: ('claude-code', ['Verdict : APPROVE\nNote ' + leaked]))
+        self.assertNotIn(leaked, res['body'] if 'body' in res else '')
+        self.assertNotIn(leaked, self.gh.comments[0])
 
     def test_fetch_pr_slices_splits_and_refuses_too_many_slices(self):
         big_patch = '@@ -1 +1 @@\n' + ('+ligne\n' * 6000)
