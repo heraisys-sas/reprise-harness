@@ -41,7 +41,9 @@ INBOX_TOOLS = [
 # #327 : reprise_verify ; sans wait_result ici, un nouvel appel identique rend le verdict en cache une fois le job fini.
 # #335 lot 2 : reprise_handoff_checkpoint (checkpoint de passage, sans inférence).
 OUTBOUND = {'reprise_backends', 'reprise_requests', 'reprise_quotas', 'reprise_delegate', 'reprise_followup', 'codex_review', 'codex_followup', 'reprise_verify',
-            'reprise_handoff_checkpoint'}
+            'reprise_handoff_checkpoint',
+            'reprise_memory_search', 'reprise_memory_get', 'reprise_memory_put',
+            'reprise_memory_link', 'reprise_memory_checkpoint'}
 
 
 def outbound_tools():

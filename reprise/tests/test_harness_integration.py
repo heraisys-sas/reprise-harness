@@ -796,7 +796,7 @@ class HarnessIntegrationTests(unittest.TestCase):
         integration.apply(self.root, proposed)
         saved = json.loads((self.managed / 'managed.json').read_text())
         self.assertEqual(saved['agent_role'], 'coordinator')
-        self.assertEqual(saved['tools'], list(integration.OBSERVE + integration.DELEGATE + integration.VERIFY + integration.HANDOFF))
+        self.assertEqual(saved['tools'], list(integration.OBSERVE + integration.DELEGATE + integration.VERIFY + integration.HANDOFF + integration.MEMORY))
         skill = (self.managed / 'skills/reprise-delegation/SKILL.md').read_text()
         self.assertIn('Active operator-selected role: coordinator', skill)
         self.assertEqual(integration.plan(self.root, self.home, 'desktop', self.project,
@@ -855,7 +855,7 @@ class HarnessIntegrationTests(unittest.TestCase):
         with patch.object(integration.subprocess, 'run', side_effect=AssertionError('no inference')):
             self.install()
         manifest = json.loads((self.managed / 'managed.json').read_text())
-        self.assertEqual(manifest['tools'], list(integration.OBSERVE + integration.DELEGATE + integration.VERIFY + integration.HANDOFF))
+        self.assertEqual(manifest['tools'], list(integration.OBSERVE + integration.DELEGATE + integration.VERIFY + integration.HANDOFF + integration.MEMORY))
         self.assertNotIn('approval_respond', manifest['tools'])  # #117 T2a : exposition automatique retirée
         self.assertIn('reprise_followup', (self.managed / 'skills/reprise-delegation/SKILL.md').read_text())
         deployed = self.managed / 'skills/reprise-delegation/REPRISE-AGENTS.template.md'
@@ -921,7 +921,7 @@ class HarnessIntegrationTests(unittest.TestCase):
     def bridge_probe(self, legacy=False):
         self.install()
         tools = []
-        for name in sorted(integration.OBSERVE + integration.DELEGATE + integration.VERIFY + integration.HANDOFF):
+        for name in sorted(integration.OBSERVE + integration.DELEGATE + integration.VERIFY + integration.HANDOFF + integration.MEMORY):
             properties = {}
             if not legacy:
                 if name == 'reprise_requests':
@@ -1047,7 +1047,7 @@ class HarnessIntegrationTests(unittest.TestCase):
         self.assertNotIn(str(self.app), config)
         shutil.rmtree(moved)
         result = integration.verify(self.home, 'desktop')
-        self.assertEqual(result['bridge_tools'], sorted(integration.OBSERVE + integration.DELEGATE + integration.VERIFY + integration.HANDOFF))
+        self.assertEqual(result['bridge_tools'], sorted(integration.OBSERVE + integration.DELEGATE + integration.VERIFY + integration.HANDOFF + integration.MEMORY))
         self.assertIs(result['levels']['configuration_written'], True)
         for level in ('integration_loaded', 'client_tools_discovered', 'exchange_confirmed'):
             self.assertEqual(result['levels'][level], 'unknown')
@@ -1507,7 +1507,7 @@ class HarnessIntegrationTests(unittest.TestCase):
         tools = [{'name': name, 'inputSchema': {'properties': (
             {'view': {'enum': ['receipt', 'page']}} if name == 'reprise_requests' else
             {'return_mode': {'enum': ['full', 'receipt']}} if name in integration.DELEGATE else {})}}
-            for name in sorted(integration.OBSERVE + integration.DELEGATE + integration.VERIFY + integration.HANDOFF)]
+            for name in sorted(integration.OBSERVE + integration.DELEGATE + integration.VERIFY + integration.HANDOFF + integration.MEMORY)]
         stdout = '\n'.join(json.dumps(message) for message in [
             {'id': 1, 'result': {'serverInfo': {'version': 'fixture-version'}}},
             {'id': 2, 'result': {'tools': tools}}])

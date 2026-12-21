@@ -49,6 +49,34 @@ def recall(memory, project_id, text, limit=3):
          'updated_at': found[key].get('updated_at')} for key in ranked[:max(1, min(int(limit), 10))]]}
 
 
+def recall_store(store, project_id, text, limit=3):
+    """[{id, text, matched, updated_at}] : recherche FTS5 BM25 dans memory.sqlite."""
+    import memory_store
+    words = keywords(text)
+    scope_ids = [
+        row['id'] for row in store.db.execute(
+            'SELECT id FROM scopes WHERE project_id=? OR id=?', (project_id, project_id)).fetchall()
+    ]
+    if not scope_ids:
+        return {'keywords': words, 'facts': []}
+    cap = max(1, min(int(limit), 10))
+    rows = store.search(text, scope_ids=scope_ids, limit=cap)
+    folded_words = [(word, memory_store._fold(word)) for word in words]
+    facts = []
+    for row in rows:
+        haystack = memory_store._fold(f"{row.get('title') or ''} {row.get('body') or ''}")
+        matched = [orig for orig, folded in folded_words if folded in haystack]
+        body = (row.get('body') or row.get('title') or '')[:MAX_TEXT]
+        facts.append({
+            'id': row['id'],
+            'text': body,
+            'matched': matched,
+            'updated_at': row.get('updated_at'),
+            'trust_level': row.get('trust_level'),
+        })
+    return {'keywords': words, 'facts': facts}
+
+
 def main(root, argv, stdin=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
@@ -61,9 +89,16 @@ def main(root, argv, stdin=None):
         text = payload.get('text') if isinstance(payload, dict) else None
         if not isinstance(text, str) or not text.strip():
             raise ValueError('demande vide')
-        import orchestrator_memory
-        memory = orchestrator_memory.Memory(state_directory(Path(root)))
-        result = {'status': 'ok', **recall(memory, args.project_id, text, args.limit)}
+        state = state_directory(Path(root))
+        import memory_store
+        unified_db = state / memory_store.DIR_NAME / memory_store.DB_NAME
+        if unified_db.is_file() and not unified_db.is_symlink():
+            with memory_store.MemoryStore(state) as store:
+                result = {'status': 'ok', **recall_store(store, args.project_id, text, args.limit)}
+        else:
+            import orchestrator_memory
+            memory = orchestrator_memory.Memory(state)
+            result = {'status': 'ok', **recall(memory, args.project_id, text, args.limit)}
     except (OSError, ValueError, json.JSONDecodeError) as error:
         # Coffre fermé, projet absent de la mémoire, état illisible : « indisponible », jamais « rien trouvé ».
         print(json.dumps({'status': 'unavailable', 'message': str(error)[:300]}, ensure_ascii=False))

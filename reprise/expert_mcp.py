@@ -39,6 +39,7 @@ import reprise_health
 import patch_check
 import reprise_verify  # #327 : vérification déterministe (tests) à la place des harness
 import handoff_service  # #335 lot 2 : checkpoint de passage, sans inférence
+import memory_mcp  # D07 Phase 2 : mémoire inter-harness MCP unifiée, sans inférence
 import shutil
 import mcp_transport
 from mcp_transport import StdioHandler
@@ -361,6 +362,7 @@ TOOLS = [
          'level': {'type': 'string', 'enum': list(reprise_verify.LEVELS), 'default': 'targeted'}},
          'additionalProperties': False}},
     {'name': handoff_service.TOOL, 'description': handoff_service.DESCRIPTION, 'inputSchema': handoff_service.SCHEMA},
+    *memory_mcp.TOOLS,
     {'name': 'reprise_backends', 'description': 'List configured delegation capabilities without inference. Availability is not a price or quota guarantee.',
      'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False}},
     {'name': 'reprise_experts_list', 'description': 'List expert backends from the declarative manifest (declaration) side by side with measured availability (handlers, programs, TaskStores). Declaration is not availability; read-only, no inference.',
@@ -1443,6 +1445,14 @@ class Bridge:
             # #335 lot 2 : lecture locale du journal, hors slot d'inférence et hors registre de délégation.
             return handoff_service.call(self.db_path.parent, self.root, args,
                                         sessions_dir=self.handoff_sessions_dir, reprise_origin=self._handoff_origin)
+        if name in memory_mcp.TOOL_NAMES:
+            # D07 Phase 2 : mémoire inter-harness locale, hors slot d'inférence et hors registre de délégation.
+            return memory_mcp.call(
+                self.db_path.parent, self.root, name, args,
+                client_name=getattr(self, 'client_name', None),
+                client_source=getattr(self, 'client_source', None),
+                vault_root=Path(__file__).resolve().parent,
+            )
         if name == 'reprise_requests':
             return self._lookup_requests(args)
         if name == 'reprise_reconcile':
