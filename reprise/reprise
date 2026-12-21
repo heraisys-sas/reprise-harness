@@ -290,6 +290,9 @@ def database():
     STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
     db = sqlite3.connect(STATE / 'tasks.sqlite')
     db.row_factory = sqlite3.Row
+    import sqlite_wal_kit
+    sqlite_wal_kit.enable_wal(db)
+    sqlite_wal_kit.ensure_schema_migrations(db, 'tasks', 1)
     db.execute('CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, session TEXT, cwd TEXT, prompt TEXT, due REAL, status TEXT, attempts INTEGER DEFAULT 0)')
     scheduler.setup(db)
     run_status.setup(db)

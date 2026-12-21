@@ -824,6 +824,9 @@ class Bridge:
         self.db_path = state / 'expert.sqlite'
         self.lock_path = state/'expert.lock'
         self.db = sqlite3.connect(state/'expert.sqlite', timeout=2)
+        import sqlite_wal_kit
+        sqlite_wal_kit.enable_wal(self.db)
+        sqlite_wal_kit.ensure_schema_migrations(self.db, 'expert_mcp', 1)
         self.db.execute('CREATE TABLE IF NOT EXISTS expert_threads(scope TEXT,id TEXT,PRIMARY KEY(scope,id))')
         self.db.execute('CREATE TABLE IF NOT EXISTS expert_calls(scope TEXT,day INTEGER,count INTEGER,PRIMARY KEY(scope,day))')
         self.db.execute('CREATE TABLE IF NOT EXISTS expert_routes(scope TEXT,id TEXT,model TEXT,effort TEXT,PRIMARY KEY(scope,id))')

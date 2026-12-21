@@ -330,18 +330,18 @@ def _detail(exc):
 
 
 class _ReadOnlyWorkStore(object):
-    """Lecture seule de work_issues en dry-run (?mode=ro, sans mkdir/chmod/DDL)."""
+    """Lecture seule WAL-safe de work_issues en dry-run (sans mkdir/chmod/DDL sur la source)."""
 
     def __init__(self, path):
-        import sqlite3
-        from urllib.parse import quote
-        resolved = os.path.realpath(path)
-        self.db = sqlite3.connect('file:%s?mode=ro' % quote(resolved), uri=True, timeout=5)
-        try:
-            self.db.execute('PRAGMA query_only = ON')
-        except BaseException:
-            self.db.close()
-            raise
+        import reprise_gh_state
+        import sqlite_wal_kit
+        resolved = reprise_gh_state.resolve_existing_read_path(
+            explicit_path=path, legacy_filename=reprise_gh_state.LEGACY_WORK_FILENAME)
+        if not os.path.isfile(resolved):
+            raise FileNotFoundError(resolved)
+        self.db, self._tmpdir = sqlite_wal_kit.open_ro_wal_safe(resolved, timeout=5)
+        if self.db is None:
+            raise FileNotFoundError(resolved)
 
     def rows(self):
         import sqlite3
@@ -361,7 +361,9 @@ class _ReadOnlyWorkStore(object):
         return result
 
     def close(self):
-        self.db.close()
+        import sqlite_wal_kit
+        sqlite_wal_kit.close_ro_wal_safe(self.db, self._tmpdir)
+        self._tmpdir = None
 
 
 def run(workspace, repo=None, apply_changes=False, work_path=None, actor=ACTOR, now=None,

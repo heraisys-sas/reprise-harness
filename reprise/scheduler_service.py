@@ -207,6 +207,9 @@ def _configure_queue_channel(value):
     if path.is_symlink() or not path.is_file():
         raise ValueError('Registre de file absent ou symbolique.')
     with closing(sqlite3.connect(path, timeout=2)) as db:
+        import sqlite_wal_kit
+        sqlite_wal_kit.enable_wal(db)
+        sqlite_wal_kit.ensure_schema_migrations(db, 'tasks', 1)
         db.execute('BEGIN IMMEDIATE')
         values = dict(db.execute("SELECT key,value FROM scheduler_meta WHERE key IN (?,?,?)",
                                  ('claude_queue_channel', 'auto_enabled', 'claude_desktop_auto_enabled')))
@@ -253,6 +256,9 @@ def _activate_monitoring_once(state):
             return {'status': 'busy', 'changed': False,
                     'message': 'Un worker est actif ; activation différée sans modifier le registre.'}
         with closing(sqlite3.connect(dbpath, timeout=2)) as db:
+            import sqlite_wal_kit
+            sqlite_wal_kit.enable_wal(db)
+            sqlite_wal_kit.ensure_schema_migrations(db, 'tasks', 1)
             db.execute('BEGIN IMMEDIATE')
             tables = {row[0] for row in db.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'")}

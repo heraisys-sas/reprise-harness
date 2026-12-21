@@ -103,6 +103,9 @@ class Store:
         self.db = sqlite3.connect(path, timeout=2)
         if fresh:
             os.chmod(path, 0o600)
+        import sqlite_wal_kit
+        sqlite_wal_kit.enable_wal(self.db)
+        sqlite_wal_kit.ensure_schema_migrations(self.db, 'rule_proposals', 1)
         with self.db:
             for statement in SCHEMA:
                 self.db.execute(statement)

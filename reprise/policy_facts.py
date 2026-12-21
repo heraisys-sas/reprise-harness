@@ -26,6 +26,7 @@ import time
 import backend_registry
 import route_confidence
 import routing_events
+import sqlite_wal_kit
 
 # États de réservation tenus par leur propriétaire (reprise_issue_work).
 CLAIM_STATES = ('claim_pending', 'taken', 'save_pending', 'finish_pending')
@@ -33,7 +34,7 @@ QUOTA_REASON = 'quota_blocked'
 
 
 def connect_ro(path, timeout=0.2):
-    """Connexion SQLite en lecture seule (URI mode=ro) ; None si la base est absente."""
+    """Connexion SQLite en lecture seule WAL-safe ; None si la base est absente."""
     if path is None:
         return None
     path = Path(path)
@@ -43,13 +44,7 @@ def connect_ro(path, timeout=0.2):
         resolved = path.resolve()
     except OSError:
         return None
-    db = sqlite3.connect(resolved.as_uri() + '?mode=ro', uri=True, timeout=timeout)
-    try:
-        db.execute('PRAGMA query_only = ON')
-    except BaseException:
-        db.close()
-        raise
-    return db
+    return sqlite_wal_kit.connect_ro_managed(resolved, timeout=timeout)
 
 
 def _has_table(db, name):
@@ -139,10 +134,21 @@ def route_facts(db, backends, *, now=None, half_life_s=None, routes=None):
 
 
 def claim_facts(path, *, now=None, self_agent=None, repo=None):
-    """R14 : réservations actives de gh-work.sqlite (lecture seule). Âge en heures."""
+    """R14 : réservations actives de gh-state.sqlite (ou gh-work.sqlite hérité), lecture seule."""
     now = time.time() if now is None else now
     facts = [('self_agent', self_agent)] if self_agent else []
-    db = connect_ro(path)
+    target = path
+    if target is not None:
+        p = Path(target)
+        if p.name == 'gh-work.sqlite':
+            candidate = p.parent / 'gh-state.sqlite'
+            if candidate.is_file():
+                target = candidate
+        elif not p.is_file():
+            candidate = p.parent / 'gh-state.sqlite'
+            if candidate.is_file():
+                target = candidate
+    db = connect_ro(target)
     if db is None:
         return facts
     with closing(db):
