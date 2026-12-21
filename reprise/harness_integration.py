@@ -1824,12 +1824,12 @@ def main(root, argv=None):
             changed_project = bool(installed and str(Path(args.project).resolve(strict=True)) != installed.get('project'))
             for option, default in (('output_resume', installed.get('output_resume', False)),
                     ('asi1_effort', installed.get('asi1_effort', False)),
-                    ('disable_bash_sandbox', installed.get('bash_sandbox_disabled', False)),
                     ('agent_role', installed.get('agent_role', 'standard'))):
                 if getattr(args, option) is None:
                     if changed_project and args.action == 'install' and option != 'asi1_effort' and default not in (False, 'standard'):
                         raise ValueError('Projet différent : choix explicite requis pour ' + option)
                     setattr(args, option, default)
+            # #594 : bash-sandbox omis reste None ; plan() reprend le réglage réel du profil, pas l'ancien manifeste.
             if args.output_resume and args.output_resume_project is None and not changed_project:
                 args.output_resume_project = installed.get('output_resume_project')
             # #266 : hors de la boucle ci-dessus (None y vaudrait un choix non défaut).
