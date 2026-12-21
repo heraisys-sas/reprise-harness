@@ -507,6 +507,27 @@ class HardeningTests(Fixture):
         res2 = dsh_expert.outcome(1, events2, 0, None, 'HTTP 429 quota exceeded')
         self.assertEqual(res2['status'], 'quota_blocked')
 
+    def test_child_environment_wires_local_checkpoint_token_and_strips_api_keys(self):
+        with tempfile.TemporaryDirectory() as run_root:
+            token_file = Path(run_root) / 'checkpoint-completions.token'
+            token_file.write_text('local-loopback-tok\n', encoding='utf-8')
+            token_file.chmod(0o600)
+            with patch.dict(os.environ, {'ANTHROPIC_API_KEY': 'sk-ant', 'OPENAI_API_KEY': 'sk-oai',
+                                         'REPRISE_CHECKPOINT_TOKEN': ''}, clear=False):
+                env = dsh_expert.child_environment(checkpoint_run_root=run_root)
+                self.assertEqual(env['REPRISE_CHECKPOINT_TOKEN'], 'local-loopback-tok')
+                self.assertNotIn('ANTHROPIC_API_KEY', env)
+                self.assertNotIn('OPENAI_API_KEY', env)
+                token_file.chmod(0o644)
+                env_open = dsh_expert.child_environment(checkpoint_run_root=run_root)
+                self.assertNotIn('REPRISE_CHECKPOINT_TOKEN', env_open)
+                link_root = Path(run_root) / 'link-root'
+                link_root.mkdir()
+                (link_root / 'checkpoint-completions.token').symlink_to(token_file)
+                token_file.chmod(0o600)
+                env_link = dsh_expert.child_environment(checkpoint_run_root=link_root)
+                self.assertNotIn('REPRISE_CHECKPOINT_TOKEN', env_link)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -268,7 +268,7 @@ class CodexGhTests(unittest.TestCase):
             captured.update(names=names, **kw)
             return {}
         with patch.object(managed_update, 'bundle', return_value={'release_identity': 'x'}), \
-             patch.object(managed_update.harness, 'bundle_info', return_value=(None, None, 'x')), \
+             patch.object(managed_update.integration_kit, 'bundle_info', return_value=(None, None, 'x')), \
              patch.object(managed_update, 'codex_plan', side_effect=fake_codex_plan), \
              patch.object(managed_update, 'logs', return_value=[]):
             managed_update.plan(self.root / 'a.app', self.root / 'b.app', self.root, self.root / 'state',

@@ -66,8 +66,8 @@ PYTHON_TOKEN = '{python}'
 SANDBOX_EXEC = '/usr/bin/sandbox-exec'
 ENV_ALLOW = ('PATH', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TZ')
 DEFAULT_PATH = '/usr/bin:/bin:/usr/sbin:/sbin'
-SENSITIVE_HOME = ('.dsh', '.codex', '.reprise', '.ssh', '.gnupg', '.aws', '.config/gh', '.netrc',
-                  'Library/Keychains', 'Library/Application Support/Reprise')
+SENSITIVE_HOME = ('.dsh', '.codex', '.reprise', '.gemini', '.openclaw-autoclaw', '.ssh', '.gnupg', '.aws',
+                  '.config/gh', '.netrc', 'Library/Keychains', 'Library/Application Support/Reprise')
 SENSITIVE_HOME_PREFIXES = ('.claude',)  # ~/.claude, ~/.claude.json, ~/.claude-desktop ...
 MODULE_RE = re.compile(r'^test_[A-Za-z0-9_]+$')
 TEST_ID_RE = re.compile(r'^[A-Za-z_][A-Za-z0-9_.]*$')
@@ -712,6 +712,8 @@ def sandbox_profile(worktree, tmp, git_common=None, deny_paths=(), allow_read=()
              '(allow network-bind (local ip "localhost:*"))',
              '(allow network-inbound (local ip "localhost:*"))',
              '(allow network-outbound (remote ip "localhost:*"))',
+             '(deny network-outbound (remote ip "localhost:8778") (remote ip "localhost:9222")'
+             ' (remote ip "localhost:9333") (remote ip "localhost:3000"))',
              '(allow network* %s)' % local_sockets,
              '(allow network* %s)' % remote_sockets,
              '(deny file-write*)',

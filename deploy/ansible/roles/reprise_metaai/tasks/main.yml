@@ -14,7 +14,7 @@
 - name: Installer ou réparer les modules metaaid + connexion + plist
   ansible.builtin.command:
     cmd: >-
-      /usr/bin/python3 {{ reprise_source_dir }}/reprise/metaai-install.py
+      /usr/bin/python3 {{ (reprise_source_dir ~ '/reprise/metaai-install.py') | quote }}
       {{ '--force' if reprise_metaai_force else '' }}
     chdir: "{{ reprise_source_dir }}/reprise"
   when: reprise_metaai_manage
@@ -60,7 +60,7 @@
 - name: État de la copie patchée Meta AI Reprise (lecture seule)
   ansible.builtin.command:
     cmd: >-
-      {{ bundle.runtime_python }} -E -s {{ bundle.helpers }}/reprise
+      {{ bundle.runtime_python | quote }} -E -s {{ (bundle.helpers ~ '/reprise') | quote }}
       metaai-integration-inspect
   register: metaai_copy_inspect
   changed_when: false
@@ -76,7 +76,7 @@
 - name: Préparer le plan de redéploiement de la copie patchée
   ansible.builtin.command:
     cmd: >-
-      {{ bundle.runtime_python }} -E -s {{ bundle.helpers }}/reprise
+      {{ bundle.runtime_python | quote }} -E -s {{ (bundle.helpers ~ '/reprise') | quote }}
       metaai-integration-plan
   register: metaai_copy_plan
   changed_when: true
@@ -106,10 +106,10 @@
   tags: [metaai-copy]
 
 - name: Appliquer le redéploiement de la copie patchée (plan par stdin)
-  ansible.builtin.shell:
+  ansible.builtin.command:
     cmd: >-
-      {{ bundle.runtime_python }} -E -s {{ bundle.helpers }}/reprise metaai-integration-apply
-      < {{ reprise_diag_dir }}/metaai-redeploy-plan.json
+      {{ bundle.runtime_python | quote }} -E -s {{ (bundle.helpers ~ '/reprise') | quote }} metaai-integration-apply
+    stdin: "{{ metaai_copy_plan.stdout }}"
   register: metaai_copy_apply
   when:
     - reprise_metaai_redeploy | bool
@@ -118,10 +118,10 @@
   tags: [metaai-copy]
 
 - name: Vérifier le redéploiement de la copie patchée
-  ansible.builtin.shell:
+  ansible.builtin.command:
     cmd: >-
-      {{ bundle.runtime_python }} -E -s {{ bundle.helpers }}/reprise metaai-integration-verify
-      < {{ reprise_diag_dir }}/metaai-redeploy-plan.json
+      {{ bundle.runtime_python | quote }} -E -s {{ (bundle.helpers ~ '/reprise') | quote }} metaai-integration-verify
+    stdin: "{{ metaai_copy_plan.stdout }}"
   register: metaai_copy_verify
   when:
     - reprise_metaai_redeploy | bool

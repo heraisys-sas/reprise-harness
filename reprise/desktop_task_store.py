@@ -11,6 +11,7 @@ import weakref
 
 import sqlite_wal_kit
 from delegation_store import receipt_view, validate_lookup
+import sqlite_store_kit
 
 SQLITE_INT_MAX = (1 << 63) - 1
 
@@ -21,9 +22,7 @@ MAX_ADMISSION_PROMPT_CHARS = 256000
 
 
 def bounded(value, name, maximum):
-    if not isinstance(value, str) or not value.strip() or len(value) > maximum:
-        raise ValueError(f'Invalid {name}')
-    return value
+    return sqlite_store_kit.bounded_str(value, name, maximum)
 
 
 # Issue #278 : relivraisons autorisées après un échec composeur certain.
@@ -31,13 +30,8 @@ MAX_COMPOSER_REDELIVERIES = 1
 
 class TaskStore:
     def __init__(self, state, project_root):
-        root = Path(project_root).resolve(strict=True)
-        if not root.is_dir():
-            raise ValueError('Project directory required')
-        self.scope = str(root)
-        state = Path(state)
-        state.mkdir(parents=True, exist_ok=True, mode=0o700)
-        self.db = sqlite3.connect(sqlite_wal_kit.private_file(state/'quick.sqlite'), timeout=2)
+        root, self.scope = sqlite_store_kit.resolve_project_scope(project_root)
+        self.db = sqlite_store_kit.open_private_sqlite(Path(state) / 'quick.sqlite', timeout=2.0)
         try:
             sqlite_wal_kit.prepare_channel_db(self.db, 'quick', 1)
             # Serialize schema discovery and migration. A concurrent opener must not observe
@@ -110,14 +104,11 @@ class TaskStore:
             self.db.rollback()
             self.db.close()
             raise
-        weakref.finalize(self, TaskStore._safe_close, self.db)
+        sqlite_store_kit.register_safe_close(self, self.db)
 
     @staticmethod
     def _safe_close(connection):
-        try:
-            connection.close()
-        except sqlite3.Error:
-            pass  # finalized from another thread than the one that created it
+        sqlite_store_kit.safe_close(connection)
 
     @classmethod
     def open_reader(cls, state, project_root):
@@ -217,6 +208,9 @@ class TaskStore:
 
     def _row(self, key):
         return self.db.execute('SELECT prompt,chat_id,claim_key,attempt_id,answer,acknowledged,delivery FROM desktop_tasks WHERE scope=? AND request_key=?', (self.scope,key)).fetchone()
+
+    def get_row(self, key):
+        return self._row(key)
 
     def list_tasks(self, limit=50, cursor=None):
         """List metadata for this project using a stable insertion watermark.

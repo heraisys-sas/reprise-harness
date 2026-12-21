@@ -52,14 +52,10 @@ class Endpoint:
     """Channel-independent durable ledger: table chatgpt_submissions + TaskStore roundtrip."""
 
     def __init__(self, state, project_root):
-        root = Path(project_root).resolve(strict=True)
-        if not root.is_dir():
-            raise ValueError('Project directory required')
+        import sqlite_store_kit
+        root, self.scope = sqlite_store_kit.resolve_project_scope(project_root)
         self.root = root
-        self.scope = str(root)
-        state = Path(state)
-        state.mkdir(parents=True, exist_ok=True, mode=0o700)
-        self.db = sqlite3.connect(sqlite_wal_kit.private_file(state/'chatgpt.sqlite'), timeout=2)
+        self.db = sqlite_store_kit.open_private_sqlite(Path(state) / 'chatgpt.sqlite', timeout=2.0)
         try:
             sqlite_wal_kit.prepare_channel_db(self.db, 'chatgpt_quick', 1)
         except BaseException:
@@ -97,7 +93,7 @@ class Endpoint:
             raise ValueError('Missing ChatGPT admission ledger')
         if row[2] != prompt:
             raise ValueError('Request identity conflict')
-        task = self.tasks._row(request_key)
+        task = self.tasks.get_row(request_key)
         if task is None or task[0] != prompt:
             raise ValueError('Admission ledger conflicts with TaskStore')
         if row[0] == 'admitted':
@@ -183,14 +179,13 @@ class Endpoint:
         livraison. Idempotent : un acknowledged n'est jamais rétrogradé, un
         re-acknowledged identique est un no-op.
         """
-        from desktop_task_store import bounded
         bounded(request_key, 'request_key', 128)
         bounded(attempt_id, 'attempt_id', 128)
         if not isinstance(answer_sha256, str) or len(answer_sha256) != 64:
             raise ValueError('Invalid answer sha256')
         # attempt_id must be the one the TaskStore actually issued (logical
         # possession proof): never trust a caller-supplied attempt blindly.
-        task = self.tasks._row(request_key)
+        task = self.tasks.get_row(request_key)
         if task is None or task[3] != attempt_id:
             raise ValueError('Attempt does not own project task')
         if task[4] is None:

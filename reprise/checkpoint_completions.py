@@ -710,6 +710,46 @@ def unix_socket_path(raw, run_root=DEFAULT_RUN_ROOT):
     return path
 
 
+def read_local_token(run_root=DEFAULT_RUN_ROOT, warn=False):
+    """Lit le jeton local de compaction (dossier 0700 non-symlink, fichier régulier 0600, O_NOFOLLOW)."""
+    root = Path(run_root or DEFAULT_RUN_ROOT).expanduser()
+    default_file = root / 'checkpoint-completions.token'
+    try:
+        root_info = os.lstat(root)
+    except OSError:
+        return None, default_file
+    if not stat.S_ISDIR(root_info.st_mode) or root_info.st_uid != os.getuid() or (root_info.st_mode & 0o077) != 0:
+        if warn:
+            print(f'Avertissement : dossier de jeton ignoré (symlink, propriétaire ou mode) : {root}', file=sys.stderr)
+        return None, default_file
+    fd = None
+    try:
+        fd = os.open(default_file, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            if warn:
+                print(f'Avertissement : jeton ignoré (fichier non régulier) : {default_file}', file=sys.stderr)
+        elif info.st_uid != os.getuid() or (info.st_mode & 0o077) != 0:
+            if warn:
+                print(f'Avertissement : jeton ignoré (propriétaire ou permissions trop ouvertes) : {default_file}',
+                      file=sys.stderr)
+        else:
+            with os.fdopen(fd, 'r', encoding='utf-8') as handle:
+                fd = None
+                token = handle.read().strip()
+            if token:
+                return token, default_file
+    except OSError:
+        pass
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+    return None, default_file
+
+
 def resolve_token(args):
     """Jeton local : --token, --token-file, environnement, fichier standard ~/.reprise/run/, sinon généré."""
     if args.token:
@@ -722,31 +762,9 @@ def resolve_token(args):
     env = os.environ.get(TOKEN_ENV, '').strip()
     if env:
         return env, 'environnement %s' % TOKEN_ENV
-    run_root = Path(getattr(args, 'run_root', None) or DEFAULT_RUN_ROOT).expanduser()
-    default_file = run_root / 'checkpoint-completions.token'
-    fd = None
-    try:
-        fd = os.open(default_file, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode):
-            print(f'Avertissement : jeton ignoré (fichier non régulier) : {default_file}', file=sys.stderr)
-        elif info.st_uid != os.getuid() or (info.st_mode & 0o077) != 0:
-            print(f'Avertissement : jeton ignoré (propriétaire ou permissions trop ouvertes) : {default_file}',
-                  file=sys.stderr)
-        else:
-            with os.fdopen(fd, 'r', encoding='utf-8') as handle:
-                fd = None
-                token = handle.read().strip()
-            if token:
-                return token, 'fichier %s' % default_file
-    except OSError:
-        pass
-    finally:
-        if fd is not None:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
+    token, default_file = read_local_token(getattr(args, 'run_root', None) or DEFAULT_RUN_ROOT, warn=True)
+    if token:
+        return token, 'fichier %s' % default_file
     return secrets.token_urlsafe(24), 'généré'
 
 

@@ -15,7 +15,7 @@ import sys
 import uuid
 from app_paths import state_location
 from state_install import initialized
-from harness_integration import atomic, encoded, digest, file_hash, bundle_info, stage_release, release_check, tree_files
+from integration_kit import atomic, encoded, digest, file_hash, bundle_info, stage_release, release_check, tree_files
 
 LABEL = 'local.agent-reprise'
 STARTUP_ACTIVATION_VERSION = 1

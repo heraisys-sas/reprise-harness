@@ -152,6 +152,15 @@ class ReviewStore(object):
                                (repo, number, head_sha)).fetchall()
         return [{'actor': r[0], 'harness': r[1], 'verdict': r[2]} for r in rows]
 
+    def auto_review_cycles(self, repo, number):
+        """Nombre de head_sha distincts ayant recu request_changes par revue auto Reprise."""
+        row = self.db.execute(
+            "SELECT COUNT(DISTINCT head_sha) FROM gh_reviews "
+            "WHERE repo=? AND number=? AND reviewer_actor='reprise-auto-review' "
+            "AND verdict='request_changes'",
+            (repo, number)).fetchone()
+        return int(row[0] or 0) if row else 0
+
     def record_merge(self, repo, number, merge_sha, head_sha, actor, harness, override_reason, now=None):
         self.db.execute('INSERT OR REPLACE INTO gh_merges (repo, number, merge_sha, head_sha, actor, harness, '
                         'override_reason, merged_at) VALUES (?,?,?,?,?,?,?,?)',
@@ -357,12 +366,14 @@ def _refusal_message(number, head_sha, verdict):
     return ' '.join(parts)
 
 
-def merge(who, store, repo, number, method='merge', override_reason=None, **kwargs):
+def merge(who, store, repo, number, method='merge', override_reason=None,
+          auto_review=True, reviewer=None, **kwargs):
     """Fusion sous regle de revue ; contournement operateur seulement (CLI, terminal, motif).
 
-    Ordre (#309) : base autorisee, revues, CI du head_sha (success exigee ; pending
-    toujours refusee ; absente, rouge ou illisible levee par le seul contournement),
-    puis PUT avec ce head_sha. Apres fusion, lecture CI non bloquante (ci_check).
+    Ordre (#309, #633) : base autorisee, revues (revue croisee automatique par Reprise
+    si manquante et CI verte), CI du head_sha (success exigee ; pending toujours refusee ;
+    absente, rouge ou illisible levee par le seul contournement), puis PUT avec ce head_sha.
+    Apres fusion, lecture CI non bloquante (ci_check).
     """
     repo = reprise_gh.repo_slug(repo)
     number = _number(number)
@@ -392,10 +403,32 @@ def merge(who, store, repo, number, method='merge', override_reason=None, **kwar
         raise reprise_gh.GhError(
             'Fusion de #%d refusee (base_not_allowed) : base « %s » hors de %s ; une autre base '
             'reste a l\'operateur (reprise gh merge --override-review --reason).' % (number, base, ', '.join(allowed)))
-    grant, verdict = None, None
+    grant, verdict, auto_result, ci_before = None, None, None, None
     if decision == 'review_required' and override_reason is None:
         verdict = evaluate(reprise_gh.review_params(policy, rule), store.pull_author(key, number),
                            store.reviews(key, number, head_sha))
+        if not verdict['satisfied'] and not verdict['blocking_harnesses'] and auto_review:
+            may_run = reviewer is not None or kwargs.get('token_provider') is None or auto_review == 'force'
+            if may_run:
+                ci_before = _ci_gate(who, path, repo, number, head_sha, decision, rule, override_reason, **kwargs)
+                import reprise_gh_autoreview
+                excluded = set(verdict['excluded_harnesses']) | {who['harness']} | set(verdict['approved_harnesses'])
+                auto_result = reprise_gh_autoreview.run_auto_review(
+                    who, store, repo, key, number, head_sha, excluded,
+                    reviewer=reviewer, auto_review=auto_review, **kwargs)
+                if auto_result is not None:
+                    verdict = evaluate(reprise_gh.review_params(policy, rule), store.pull_author(key, number),
+                                       store.reviews(key, number, head_sha))
+                    if auto_result['verdict'] == 'request_changes':
+                        _audit(who, 'PUT', path, 'refused', kwargs=kwargs, op='pull.merge', decision=decision,
+                               reason='auto_review_requested_changes', rule=rule, head_sha=head_sha,
+                               auto_reviewer=auto_result['harness'], auto_review_sha256=auto_result['sha256'])
+                        raise reprise_gh.GhError(
+                            '%s\n\nConstats revue automatique (%s) :\n%s'
+                            % (_refusal_message(number, head_sha, verdict),
+                               auto_result['harness'], auto_result['body'][:4000]))
+                    # Re-check CI after auto-review finishes so ci_before is fresh before PUT /merge.
+                    ci_before = None
         if not verdict['satisfied']:
             _audit(who, 'PUT', path, 'refused', kwargs=kwargs, op='pull.merge', decision=decision,
                    reason='reviews_missing', rule=rule, head_sha=head_sha, missing=verdict['missing'],
@@ -404,7 +437,8 @@ def merge(who, store, repo, number, method='merge', override_reason=None, **kwar
         grant = 'review_satisfied'
     elif decision == 'review_required':
         grant = 'operator_override'
-    ci_before = _ci_gate(who, path, repo, number, head_sha, decision, rule, override_reason, **kwargs)
+    if ci_before is None:
+        ci_before = _ci_gate(who, path, repo, number, head_sha, decision, rule, override_reason, **kwargs)
     merge_kwargs = dict(kwargs)
     extra = dict(kwargs.get('audit_extra') or {}, base=base, ci_before=ci_before)
     if override_reason is not None:
@@ -434,6 +468,9 @@ def merge(who, store, repo, number, method='merge', override_reason=None, **kwar
     result = {'status': status, 'merged': True, 'merge_sha': merge_sha, 'head_sha': head_sha,
               'override': override_reason is not None, 'reviewed_by': (verdict or {}).get('approved_harnesses'),
               'base': base, 'ci_before': ci_before}
+    if auto_result is not None:
+        result['auto_reviewed_by'] = auto_result['harness']
+        result['auto_review_sha256'] = auto_result['sha256']
     result.update(_safe_ci(who, store, key, number, merge_sha, **kwargs))
     return result
 

@@ -126,6 +126,24 @@ _CREATE_ISSUE_TOOL = {
 }
 
 
+_CLOSE_ISSUE_TOOL = {
+    'name': 'reprise_gh_close_issue',
+    'description': ("Fermer une issue (op issue.close ; ecriture tracee, jeton d'acteur "
+                    "valide et politique v2), avec commentaire de cloture optionnel."),
+    'inputSchema': {
+        'type': 'object',
+        'properties': {
+            'repo': {'type': 'string', 'description': 'OWNER/REPO'},
+            'number': {'type': 'integer', 'minimum': 1},
+            'state_reason': {'type': 'string', 'enum': list(reprise_gh.CLOSE_REASONS), 'default': 'completed'},
+            'comment': {'type': 'string', 'minLength': 1, 'maxLength': MAX_BODY_CHARS},
+        },
+        'required': ['repo', 'number'],
+        'additionalProperties': False,
+    },
+}
+
+
 _BRANCH = {'type': 'string', 'minLength': 1, 'maxLength': 255}
 _CREATE_PULL_TOOL = {
     'name': 'reprise_gh_create_pull',
@@ -358,7 +376,7 @@ class GhServer(object):
     def tools(self):
         tools = [_READ_TOOL]
         if self.allow_write:
-            tools += [_COMMENT_TOOL, _CREATE_ISSUE_TOOL, _CREATE_PULL_TOOL, _REVIEW_TOOL, _MERGE_TOOL]
+            tools += [_COMMENT_TOOL, _CREATE_ISSUE_TOOL, _CLOSE_ISSUE_TOOL, _CREATE_PULL_TOOL, _REVIEW_TOOL, _MERGE_TOOL]
         if self.allow_take:
             tools += [_TAKE_TOOL, _SAVE_TOOL, _FINISH_TOOL]
         if self._allowed is not None:
@@ -539,6 +557,23 @@ class GhServer(object):
                                              **self._write_kwargs())
         return _written(status, payload)
 
+    def _close_issue(self, arguments):
+        args = _arguments(arguments, ('repo', 'number'), ('state_reason', 'comment'))
+        number = args['number']
+        if type(number) is not int or number < 1:
+            raise ToolRefused('number : entier positif attendu')
+        state_reason = args.get('state_reason', 'completed')
+        if state_reason not in reprise_gh.CLOSE_REASONS:
+            raise ToolRefused('state_reason : completed ou not_planned')
+        comment_body = args.get('comment')
+        if comment_body is not None:
+            comment_body = _text(comment_body, 'comment', MAX_BODY_CHARS)
+        self._confine_comment(args['repo'], number)
+        status, payload = reprise_gh.close_issue(self.actor, number, args['repo'],
+                                                 state_reason=state_reason, comment_body=comment_body,
+                                                 **self._write_kwargs())
+        return _written(status, payload)
+
     def _create_issue(self, arguments):
         args = _arguments(arguments, ('repo', 'title', 'body'), ('labels',))
         title = _text(args['title'], 'title', MAX_TITLE_CHARS)
@@ -556,6 +591,7 @@ class GhServer(object):
         if self.allow_write:
             handlers.update({'reprise_gh_comment': self._comment,
                              'reprise_gh_create_issue': self._create_issue,
+                             'reprise_gh_close_issue': self._close_issue,
                              'reprise_gh_create_pull': self._create_pull,
                              'reprise_gh_review': self._review,
                              'reprise_gh_merge': self._merge})
