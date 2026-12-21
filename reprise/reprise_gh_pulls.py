@@ -12,8 +12,9 @@ audites `base_not_allowed` / `ci_not_green`. Le contournement operateur
 
 Le harness d'un acteur vient toujours du registre des jetons (reprise_gh_actors),
 jamais d'un argument. Les registres `gh_pulls`, `gh_reviews` et `gh_merges`
-vivent dans `gh-reviews.sqlite` (0600, dossier 0700), a cote du registre des
-acteurs : le pont MCP y ecrit sans toucher aux empreintes de jetons.
+vivent dans `gh-state.sqlite` (0600, dossier 0700, WAL ; ancien `gh-reviews.sqlite`
+importe puis conserve), a cote du registre des acteurs : le pont MCP y ecrit sans
+toucher aux empreintes de jetons.
 
 L'approbation GitHub native est inutilisable (compte partage) : la preuve de
 revue est le registre Reprise, sur le head_sha exact lu par Reprise, et la
@@ -31,8 +32,10 @@ import time
 
 import reprise_gh
 import reprise_gh_actors
+import reprise_gh_state
+import sqlite_wal_kit
 
-DEFAULT_REVIEWS_PATH = os.path.join(reprise_gh_actors.DEFAULT_STATE_DIR, 'gh-reviews.sqlite')
+DEFAULT_REVIEWS_PATH = reprise_gh_state.DEFAULT_STATE_PATH
 VERDICTS = ('approve', 'request_changes')
 MERGE_METHODS = ('merge', 'squash', 'rebase')
 MIN_OVERRIDE_REASON = 10
@@ -84,11 +87,11 @@ def canonical_repo(repo, pull=None):
 
 
 def default_reviews_path(registry_path=None, reviews_path=None):
-    """Regle unique, pont et CLI : --reviews, sinon frere de --registry, sinon defaut."""
+    """Regle unique, pont et CLI : --reviews, sinon gh-state.sqlite frere de --registry, sinon defaut."""
     if reviews_path:
         return os.path.abspath(reviews_path)
     if registry_path:
-        return os.path.join(os.path.dirname(os.path.abspath(registry_path)), 'gh-reviews.sqlite')
+        return os.path.join(os.path.dirname(os.path.abspath(registry_path)), reprise_gh_state.DEFAULT_STATE_FILENAME)
     return DEFAULT_REVIEWS_PATH
 
 
@@ -106,6 +109,8 @@ class ReviewStore(object):
         if stat.S_IMODE(os.stat(self.path).st_mode) & 0o077:
             raise reprise_gh.GhError('Le registre des revues gh doit etre prive (0600)')
         self.db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
+        sqlite_wal_kit.check_component_version(self.db, 'gh_reviews', 1)
+        sqlite_wal_kit.enable_wal(self.db)
         for statement in SCHEMA:
             self.db.execute(statement)
         # Retrocompatible : registres crees avant ces colonnes.
@@ -118,6 +123,11 @@ class ReviewStore(object):
                     # Migration concurrente : un autre processus a deja ajoute la colonne.
                     if 'duplicate column' not in str(exc):
                         raise
+        sqlite_wal_kit.ensure_schema_migrations(self.db, 'gh_reviews', 1)
+        reprise_gh_state.migrate_legacy_tables(
+            self.db, self.path, reprise_gh_state.LEGACY_REVIEWS_FILENAME,
+            ('gh_pulls', 'gh_reviews', 'gh_merges', 'gh_merge_requests'),
+        )
 
     def close(self):
         self.db.close()

@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import signal
 import sqlite3
+import sqlite_wal_kit
 import stat
 import sys
 import threading
@@ -40,6 +41,7 @@ import reprise_health
 import patch_check
 import reprise_verify  # #327 : vérification déterministe (tests) à la place des harness
 import handoff_service  # #335 lot 2 : checkpoint de passage, sans inférence
+import memory_mcp  # D07 Phase 2 : mémoire inter-harness MCP unifiée, sans inférence
 import shutil
 import mcp_transport
 from mcp_transport import StdioHandler
@@ -275,6 +277,9 @@ class Bridge:
         self.lock_path = state/'expert.lock'
         _ensure_private_file(self.db_path)
         self.db = sqlite3.connect(self.db_path, timeout=2)
+        sqlite_wal_kit.check_component_version(self.db, 'expert_mcp', 1)
+        sqlite_wal_kit.enable_wal(self.db)
+        sqlite_wal_kit.ensure_schema_migrations(self.db, 'expert_mcp', 1)
         self.db.execute('CREATE TABLE IF NOT EXISTS expert_threads(scope TEXT,id TEXT,PRIMARY KEY(scope,id))')
         self.db.execute('CREATE TABLE IF NOT EXISTS expert_calls(scope TEXT,day INTEGER,count INTEGER,PRIMARY KEY(scope,day))')
         self.db.execute('CREATE TABLE IF NOT EXISTS expert_routes(scope TEXT,id TEXT,model TEXT,effort TEXT,PRIMARY KEY(scope,id))')
@@ -591,7 +596,7 @@ class Bridge:
         if not database.is_file():
             return False
         try:
-            ledger = sqlite3.connect(database.as_uri() + '?mode=ro', uri=True, timeout=2)
+            ledger = sqlite_wal_kit.open_read_only(database, timeout=2)
         except sqlite3.Error:
             return False
         try:
@@ -824,6 +829,14 @@ class Bridge:
             # #335 lot 2 : lecture locale du journal, hors slot d'inférence et hors registre de délégation.
             return handoff_service.call(self.db_path.parent, self.root, args,
                                         sessions_dir=self.handoff_sessions_dir, reprise_origin=self._handoff_origin)
+        if name in memory_mcp.TOOL_NAMES:
+            # D07 Phase 2 : mémoire inter-harness locale, hors slot d'inférence et hors registre de délégation.
+            return memory_mcp.call(
+                self.db_path.parent, self.root, name, args,
+                client_name=getattr(self, 'client_name', None),
+                client_source=getattr(self, 'client_source', None),
+                vault_root=Path(__file__).resolve().parent,
+            )
         if name == 'reprise_requests':
             return self._lookup_requests(args)
         if name == 'reprise_reconcile':

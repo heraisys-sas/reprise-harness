@@ -23,6 +23,20 @@ try:
 except ImportError:  # import de state hors bundle runtime
     SUPPORTED_SCHEMA_VERSION = 2
 
+SUPPORTED_COMPONENT_VERSIONS = {
+    'memory_store': 1,
+    'gh_reviews': 1,
+    'gh_work': 1,
+    'expert_mcp': 1,
+    'reprise_verify': 1,
+    'rule_proposals': 1,
+    'tasks': 1,
+    'quick': 1,
+    'chatgpt_quick': 1,
+    'metaai_tasks': 1,
+    'connection': 1,
+}
+
 
 def initialized(path):
     try:
@@ -107,11 +121,13 @@ def _copy(source, destination, inventory):
         with entry.open('rb') as handle:
             sqlite_header = handle.read(16) == b'SQLite format 3\x00'
         if sqlite_header or entry.suffix in ('.sqlite', '.db', '.sqlite3'):
-            with closing(sqlite3.connect(entry.as_uri() + '?mode=ro', uri=True, timeout=2)) as original:
+            import sqlite_wal_kit
+            with sqlite_wal_kit.connect_ro_wal_safe(entry, timeout=2) as original:
                 version = original.execute('PRAGMA user_version').fetchone()[0]
                 if version > SUPPORTED_SCHEMA_VERSION:
                     raise ValueError(f'Version de schéma SQLite {version} postérieure au support '
                                      f'({SUPPORTED_SCHEMA_VERSION}) : import refusé.')
+                sqlite_wal_kit.check_schema_migrations(original, SUPPORTED_COMPONENT_VERSIONS)
                 with closing(sqlite3.connect(output)) as copied:
                     original.backup(copied)
                     if copied.execute('PRAGMA integrity_check').fetchall() != [('ok',)]:

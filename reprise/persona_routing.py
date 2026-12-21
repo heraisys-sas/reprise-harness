@@ -51,8 +51,8 @@ def connect_ro(state):
     path = Path(state) / 'expert.sqlite'
     if not path.exists():
         return None
-    db = sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=2)
-    return db
+    import sqlite_wal_kit
+    return sqlite_wal_kit.connect_ro_managed(path, timeout=2)
 
 
 def persona_routes(db, persona):

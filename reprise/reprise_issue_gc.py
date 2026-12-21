@@ -330,18 +330,19 @@ def _detail(exc):
 
 
 class _ReadOnlyWorkStore(object):
-    """Lecture seule de work_issues en dry-run (?mode=ro, sans mkdir/chmod/DDL)."""
+    """Lecture seule WAL-safe de work_issues en dry-run (sans mkdir/chmod/DDL sur la source)."""
 
     def __init__(self, path):
-        import sqlite3
-        from urllib.parse import quote
-        resolved = os.path.realpath(path)
-        self.db = sqlite3.connect('file:%s?mode=ro' % quote(resolved), uri=True, timeout=5)
-        try:
-            self.db.execute('PRAGMA query_only = ON')
-        except BaseException:
-            self.db.close()
-            raise
+        import reprise_gh_state
+        import sqlite_wal_kit
+        resolved = reprise_gh_state.resolve_existing_read_path(
+            explicit_path=path, legacy_filename=reprise_gh_state.LEGACY_WORK_FILENAME,
+            required_table='work_issues')
+        if not os.path.isfile(resolved):
+            raise FileNotFoundError(resolved)
+        self.db, self._tmpdir = sqlite_wal_kit.open_ro_wal_safe(resolved, timeout=5)
+        if self.db is None:
+            raise FileNotFoundError(resolved)
 
     def rows(self):
         import sqlite3
@@ -361,7 +362,9 @@ class _ReadOnlyWorkStore(object):
         return result
 
     def close(self):
-        self.db.close()
+        import sqlite_wal_kit
+        sqlite_wal_kit.close_ro_wal_safe(self.db, self._tmpdir)
+        self._tmpdir = None
 
 
 def run(workspace, repo=None, apply_changes=False, work_path=None, actor=ACTOR, now=None,
@@ -371,13 +374,15 @@ def run(workspace, repo=None, apply_changes=False, work_path=None, actor=ACTOR, 
     repo = reprise_gh.repo_slug(repo or take_mod.repo_from_workspace(workspace) or '')
     if apply_changes and not (actor == ACTOR and gh_kwargs.get('auth') == 'tty'):
         raise GcRefused()
-    path = os.path.abspath(work_path or work.DEFAULT_WORK_PATH)
     if apply_changes:
+        path = os.path.abspath(work_path or work.DEFAULT_WORK_PATH)
         store = work.WorkStore(path)
-    elif os.path.isfile(path) and not os.path.islink(path):
-        store = _ReadOnlyWorkStore(path)
     else:
-        store = None
+        import reprise_gh_state
+        path = reprise_gh_state.resolve_existing_read_path(
+            explicit_path=work_path, state_path=work.DEFAULT_WORK_PATH,
+            legacy_filename=reprise_gh_state.LEGACY_WORK_FILENAME, required_table='work_issues')
+        store = _ReadOnlyWorkStore(path) if os.path.isfile(path) and not os.path.islink(path) else None
     try:
         inventory = plan(store, workspace, repo, actor=actor, now=now, scratch_re=scratch_re, **gh_kwargs)
         inventory['mode'] = 'apply' if apply_changes else 'dry-run'
@@ -438,7 +443,7 @@ def build_parser():
     mode.add_argument('--apply', action='store_true', help='agir (opérateur, terminal interactif)')
     gc.add_argument('--workspace', default=None, help='workspace git absolu (défaut : dossier courant)')
     gc.add_argument('--repo', default=None, help='OWNER/REPO (défaut : remote origin du workspace)')
-    gc.add_argument('--work-db', default=None, help='registre gh-work.sqlite')
+    gc.add_argument('--work-db', default=None, help='registre gh-state.sqlite (ou gh-work.sqlite herite)')
     gc.add_argument('--policy', default=None, help='politique gh-policy.json')
     gc.add_argument('--audit', default=None, help='journal gh-audit.jsonl')
     gc.add_argument('--json', action='store_true', help='sortie JSON')

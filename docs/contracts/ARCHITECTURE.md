@@ -68,6 +68,14 @@ Registre unifié par #292 (`31b6d58`) : metaai `free`, claude-desktop `included`
 
 Tout l'état vit sous `~/Library/Application Support/Reprise/` (jamais dans le dépôt) : `state/` (SQLite privés : reçus de délégation, tours actifs, journal de routage, quotas, tâches Desktop), `integration-releases/` (bundles immuables adressés par empreinte), `connections/` (configurations explicites, p. ex. `metaai.json` avec `bridge_root`), états propres à ChatGPT et Meta AI. Les registres chiffrés passent par `vault.py` (Trousseau `local.reprise.vault.v1`). Aucune donnée d'état n'est copiée dans un bundle (`package_helpers`).
 
+### Stockage SQLite (D07, phases 3a/3b/4) — `(choix d'agent, à valider)`
+
+- **Socle** : `sqlite_wal_kit.py` (Python 3.9, stdlib) : WAL + `busy_timeout`, `schema_migrations` (`check_component_version` avant `enable_wal` : une base de version future est refusée sans être modifiée), lecteurs `open_read_only` / `connect_ro_wal_safe` (repli sur copie privée via `/bin/cp` en processus fils : `close()` d'un fd Python libérerait les verrous fcntl SQLite du processus).
+- **Fusionné** : `gh-state.sqlite` (revues + travail ; anciens `gh-reviews.sqlite`/`gh-work.sqlite` importés puis conservés).
+- **WAL + 0600 + `schema_migrations`, fichiers séparés** : `tasks.sqlite` (sentinelle d'initialisation de l'état), `expert.sqlite`, `verify.sqlite`, rule-proposals, `quick.sqlite`, `chatgpt.sqlite`, `metaai-tasks.sqlite`, `connection.sqlite`.
+- **Non fusionnés** : tasks/expert/verify/policy-proposals restent séparés (écrivains et cycles de vie distincts, daemons anciens qui écrivent directement dans `tasks.sqlite`/`quick.sqlite`, import d'état qui contrôle chaque base ; une fusion exige une migration à chaud multi-processus sans gain de sûreté). `connection.sqlite` : un seul ouvreur (`claude_desktop.open_state`), migré à bas risque.
+- **Frontières inchangées** : `gh-actors.sqlite` et `local-admissions.sqlite` (rollback, `synchronous=FULL`) ne sont ni fusionnés ni passés en WAL ; `projects.sqlite` reste en journal rollback car `orchestrator_memory._REGISTRY_PROBE` exige l'en-tête de format 1/1 (non-WAL) et refuse un `-journal` résiduel ; `memory_admin.py` exige le même en-tête 1/1 et refuse tout `-journal`/`-wal`/`-shm`.
+
 ## Frontières et règle d'or (décision opérateur 20/12, D12)
 
 Trois seuls garde-fous non négociables : (G1) jamais de coût payant à l'usage implicite ; (G2) jamais de fuite de secret ; (G3) jamais d'action irréversible silencieuse. Tout le reste suit un défaut opérationnel : auto-détection de l'environnement standard (`expert_mcp.default_backend_paths()`, `claude auth status --json`, `AUTO_ROUTES` par défaut sur `dsh`/`autoclaw`, jeton `checkpoint-completions.token` lu par défaut), les flags ne servent qu'à surcharger.

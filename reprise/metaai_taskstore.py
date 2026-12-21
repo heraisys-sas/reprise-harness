@@ -20,6 +20,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
+import sqlite_wal_kit
+
 _SAFE_TASK_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
 
 
@@ -102,10 +104,14 @@ class TaskStore:
         filesystem_guards.ensure_dir_0700(self.path.parent)
         self._lock = threading.RLock()
         self._conn = sqlite_store_kit.open_private_sqlite(
-            self.path, timeout=5.0, wal=True, busy_timeout_ms=5000,
-            check_same_thread=False, row_factory=sqlite3.Row)
+            self.path, timeout=5.0, check_same_thread=False, row_factory=sqlite3.Row)
+        try:
+            sqlite_wal_kit.prepare_channel_db(self._conn, "metaai_tasks", 1)
+            self._init_schema()
+        except BaseException:
+            self._conn.close()
+            raise
         sqlite_store_kit.register_safe_close(self, self._conn)
-        self._init_schema()
 
     def close(self) -> None:
         with self._lock:

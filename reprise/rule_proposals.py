@@ -103,6 +103,10 @@ class Store:
         self.db = sqlite3.connect(path, timeout=2)
         if fresh:
             os.chmod(path, 0o600)
+        import sqlite_wal_kit
+        sqlite_wal_kit.check_component_version(self.db, 'rule_proposals', 1)
+        sqlite_wal_kit.enable_wal(self.db)
+        sqlite_wal_kit.ensure_schema_migrations(self.db, 'rule_proposals', 1)
         with self.db:
             for statement in SCHEMA:
                 self.db.execute(statement)
@@ -240,7 +244,13 @@ def shadow_rules(state_dir):
     """Règles candidates et approuvées à évaluer en ombre (lecture seule, mode=ro)."""
     path = store_path(state_dir)
     try:
-        key = (str(path), path.stat().st_mtime_ns)
+        wal = Path(str(path) + '-wal')
+        try:
+            wst = wal.stat()
+            wal_sig = (wst.st_mtime_ns, wst.st_size)
+        except FileNotFoundError:
+            wal_sig = None
+        key = (str(path), path.stat().st_mtime_ns, wal_sig)
     except FileNotFoundError:
         return []
     if key in _RULES_CACHE:

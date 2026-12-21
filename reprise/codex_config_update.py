@@ -262,7 +262,9 @@ def _complete_tools(kept):
     tools = kept[index].split(',')
     # #327 : reprise_verify (tests déclarés du projet, ni délégation ni écriture distante) complété aussi.
     # #335 lot 2 : reprise_handoff_checkpoint (lecture locale du projet, sans inférence) complété aussi.
-    added = [name for name in integration.OBSERVE + integration.VERIFY + integration.HANDOFF if name not in tools]
+    # D07 Phase 2 : seuls les outils mémoire en lecture seule sont complétés automatiquement.
+    memory_read = ('reprise_memory_search', 'reprise_memory_get')
+    added = [name for name in integration.OBSERVE + integration.VERIFY + integration.HANDOFF + memory_read if name not in tools]
     if not added:
         return kept, []
     return kept[:index] + [','.join(tools + added)] + kept[index + 1:], added

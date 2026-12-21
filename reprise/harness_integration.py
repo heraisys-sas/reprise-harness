@@ -60,6 +60,9 @@ VERIFY = ('reprise_verify',)
 # #335 lot 2 : checkpoint de passage (lecture locale du journal du projet, sans inférence) ;
 # même exposition et même dérive que VERIFY.
 HANDOFF = ('reprise_handoff_checkpoint',)
+# D07 Phase 2 : outils mémoire inter-harness unifiés (hors inférence).
+MEMORY = ('reprise_memory_search', 'reprise_memory_get', 'reprise_memory_put',
+          'reprise_memory_link', 'reprise_memory_checkpoint')
 # Issue #117 T2a : approval_respond n'est plus exposé automatiquement ; il reviendra
 # en T2b derrière un approval_delegate explicite (ne pas préimplémenter ici).
 APPROVAL_RESPOND = 'approval_respond'
@@ -1023,7 +1026,9 @@ def desired(root, home, profile, project, action, agent_role='standard', output_
             raise ValueError('Reconstruire le bundle avec le connecteur gh.')
         release = Path(state).parent / 'integration-releases' / identity
         chatgpt_state = str(state_location(root, 'chatgpt-state').absolute())
-        tools = OBSERVE + DELEGATE + VERIFY + HANDOFF
+        # Nouvelles installations gérées : inclut MEMORY complet (décision opérateur Phase 2 D07).
+        # Les mises à jour d'allowlist existantes (codex_config_update._complete_tools) n'ajoutent que search/get (G3).
+        tools = OBSERVE + DELEGATE + VERIFY + HANDOFF + MEMORY
         # Issue #117 T2a : la délégation n'expose pas approval_respond. L'outil reviendra
         # en T2b seulement avec un approval_delegate explicite ; la réponse opérateur
         # passe par desktop_task_store.resolve_approval (voie CLI/app, pas MCP).

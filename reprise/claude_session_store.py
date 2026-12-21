@@ -5,6 +5,7 @@ import sqlite3
 import time
 from pathlib import Path
 
+import sqlite_wal_kit
 from claude_desktop import validate_chat_id
 from quota_knowledge import Registry
 
@@ -199,7 +200,13 @@ def open_database(state, *, write=False):
     state = Path(state)
     if write:
         state.mkdir(parents=True, exist_ok=True, mode=0o700)
-        return sqlite3.connect(state / 'quick.sqlite', timeout=2)
+        db = sqlite3.connect(sqlite_wal_kit.private_file(state / 'quick.sqlite'), timeout=2)
+        try:
+            sqlite_wal_kit.prepare_channel_db(db, 'quick', 1)
+        except BaseException:
+            db.close()
+            raise
+        return db
     if not (state / 'quick.sqlite').is_file():
         return None
-    return sqlite3.connect((state / 'quick.sqlite').as_uri() + '?mode=ro', uri=True, timeout=.2)
+    return sqlite_wal_kit.open_read_only(state / 'quick.sqlite', timeout=.2)

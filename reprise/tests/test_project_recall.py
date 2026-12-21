@@ -50,9 +50,10 @@ class RecallTests(unittest.TestCase):
 
     def test_cli_ok(self):
         out = io.StringIO()
+        pid = '11111111-1111-4111-8111-111111111111'
         with mock.patch('orchestrator_memory.Memory', return_value=FakeMemory(FACTS)), \
              mock.patch('project_recall.state_directory', return_value=Path('/tmp')), mock.patch('sys.stdout', out):
-            code = pr.main(ROOT, ['memory-recall', '--project-id', 'x'], stdin=io.StringIO(json.dumps({'text': 'logo français'})))
+            code = pr.main(ROOT, ['memory-recall', '--project-id', pid], stdin=io.StringIO(json.dumps({'text': 'logo français'})))
         self.assertEqual(code, 0)
         self.assertEqual([f['id'] for f in json.loads(out.getvalue())['facts']], ['c'])
 

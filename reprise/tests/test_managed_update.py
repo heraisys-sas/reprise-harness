@@ -457,7 +457,7 @@ class ManagedUpdateTests(unittest.TestCase):
         # Release is staged and synced once across harness + claude components.
         self.assertEqual(sync_calls.call_count, 1)
 
-        harness_tools = sorted(integration.OBSERVE + integration.DELEGATE + integration.VERIFY + integration.HANDOFF)
+        harness_tools = sorted(integration.OBSERVE + integration.DELEGATE + integration.VERIFY + integration.HANDOFF + integration.MEMORY)
         claude_tools = sorted({'get_task', 'submit_result', 'await_task', 'claim_next',
                                'reprise_backends', 'reprise_requests', 'reprise_delegate', 'reprise_followup'})
         def fake_probe(command, *args, **kwargs):

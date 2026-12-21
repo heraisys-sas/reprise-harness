@@ -56,10 +56,10 @@ def wait_arguments(args):
 
 
 def _ledger_result(db_path, scope, key):
+    import sqlite_wal_kit
     validate_key(key)
     try:
-        db = sqlite3.connect(Path(db_path).as_uri() + '?mode=ro', timeout=0,
-                             isolation_level=None, uri=True)
+        db = sqlite_wal_kit.open_read_only(db_path, timeout=0, autocommit=True)
     except sqlite3.Error:
         return None
     try:

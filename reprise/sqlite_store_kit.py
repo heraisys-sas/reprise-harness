@@ -14,16 +14,9 @@ def resolve_project_scope(project_root):
 
 
 def ensure_private_db_file(path):
-    """Pre-create or validate a regular 0600 non-symlink SQLite file before connect."""
-    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
-            raise ValueError(f'Fichier SQLite non régulier ou propriétaire invalide : {path}')
-        if info.st_mode & 0o077:
-            os.fchmod(fd, 0o600)
-    finally:
-        os.close(fd)
+    """Pre-create or validate a regular 0600 non-symlink SQLite file without dropping fcntl locks."""
+    import sqlite_wal_kit
+    sqlite_wal_kit.private_file(path)
 
 
 def safe_close(*connections):

@@ -9,6 +9,7 @@ import time
 import uuid
 import weakref
 
+import sqlite_wal_kit
 from delegation_store import receipt_view, validate_lookup
 import sqlite_store_kit
 
@@ -32,6 +33,7 @@ class TaskStore:
         root, self.scope = sqlite_store_kit.resolve_project_scope(project_root)
         self.db = sqlite_store_kit.open_private_sqlite(Path(state) / 'quick.sqlite', timeout=2.0)
         try:
+            sqlite_wal_kit.prepare_channel_db(self.db, 'quick', 1)
             # Serialize schema discovery and migration. A concurrent opener must not observe
             # the new column before the legacy rows have been classified.
             self.db.execute('BEGIN IMMEDIATE')
@@ -117,8 +119,7 @@ class TaskStore:
         reader = cls.__new__(cls)
         reader.scope = str(root)
         database = (Path(state) / 'quick.sqlite').resolve()
-        reader.db = sqlite3.connect(database.as_uri() + '?mode=ro',
-                                    timeout=0, isolation_level=None, uri=True)
+        reader.db = sqlite_wal_kit.open_read_only(database, timeout=0, autocommit=True)
         weakref.finalize(reader, TaskStore._safe_close, reader.db)
         return reader
 

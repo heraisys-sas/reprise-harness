@@ -20,6 +20,7 @@ import metaai_bundle
 import backend_registry
 import reprise_verify
 import handoff_service
+import memory_mcp
 from engines import Unavailable
 
 
@@ -370,6 +371,7 @@ TOOLS = [
      'inputSchema': {'type': 'object', 'properties': {'approval_id': {'type': 'string', 'maxLength': 128},
                      'decision': {'type': 'string', 'enum': ['approved', 'denied']}},
                      'required': ['approval_id', 'decision'], 'additionalProperties': False}},
+    *memory_mcp.TOOLS,
 ]
 for _tool in TOOLS:
     if _tool['name'] in ('reprise_delegate', 'reprise_followup'):

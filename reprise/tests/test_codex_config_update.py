@@ -526,14 +526,18 @@ class CodexConfigUpdateTests(unittest.TestCase):
             '"--socket", "/tmp/socket", "--tools", "reprise_backends,reprise_requests,reprise_quotas,reprise_followup"]')
         self.config.write_text(text)
         value = update.plan(self.client, self.config, self.base, self.target, ['reprise-harness'])
-        self.assertEqual(value['tools_added'], {'reprise-harness': ['approval_list', 'wait_result', 'reprise_verify', 'reprise_handoff_checkpoint']})
+        self.assertEqual(value['tools_added'], {'reprise-harness': ['approval_list', 'wait_result', 'reprise_verify', 'reprise_handoff_checkpoint', 'reprise_memory_search', 'reprise_memory_get']})
         args = value['after']['reprise-harness']['args']
         tools = args[args.index('--tools') + 1].split(',')
         self.assertEqual(tools, ['reprise_backends', 'reprise_requests', 'reprise_quotas', 'reprise_followup',
-                                 'approval_list', 'wait_result', 'reprise_verify', 'reprise_handoff_checkpoint'])
+                                 'approval_list', 'wait_result', 'reprise_verify', 'reprise_handoff_checkpoint',
+                                 'reprise_memory_search', 'reprise_memory_get'])
         # Jamais d'outil de délégation/écriture ajouté.
         self.assertNotIn('reprise_delegate', tools)
         self.assertNotIn('reprise_reconcile', tools)
+        self.assertNotIn('reprise_memory_put', tools)
+        self.assertNotIn('reprise_memory_link', tools)
+        self.assertNotIn('reprise_memory_checkpoint', tools)
         update.apply(self.client, value, self.root / 'operations')
         again = update.plan(self.client, self.config, self.base, self.target, ['reprise-harness'])
         self.assertNotIn('tools_added', again)

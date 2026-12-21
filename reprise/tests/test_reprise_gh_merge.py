@@ -123,7 +123,7 @@ class MergeTestBase(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
         self.registry = os.path.join(self.dir, 'gh-actors.sqlite')
-        self.reviews = os.path.join(self.dir, 'gh-reviews.sqlite')
+        self.reviews = os.path.join(self.dir, 'gh-state.sqlite')
         self.audit = os.path.join(self.dir, 'gh-audit.jsonl')
         self.policy = os.path.join(self.dir, 'gh-policy.json')
         reprise_gh.save_policy(reprise_gh.default_policy(), self.policy)

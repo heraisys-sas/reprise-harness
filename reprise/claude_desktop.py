@@ -20,6 +20,7 @@ import uuid
 
 import engines
 import runtime_paths
+import sqlite_wal_kit
 
 # Quick Entry bundle constants (CLAUDE-QUICK-ENTRY-INTERNALS.md).
 MAX_FILE_BYTES = 31457280  # PCr: 30 MB per attached file
@@ -137,8 +138,13 @@ def open_state(state):
     """Open the private state DB for the connection CLI and install engine_settings."""
     state = Path(state)
     state.mkdir(parents=True, exist_ok=True, mode=0o700)
-    db = sqlite3.connect(state / 'connection.sqlite', timeout=2)
-    engines.setup(db)
+    db = sqlite3.connect(sqlite_wal_kit.private_file(state / 'connection.sqlite'), timeout=2)
+    try:
+        sqlite_wal_kit.prepare_channel_db(db, 'connection', 1)
+        engines.setup(db)
+    except BaseException:
+        db.close()
+        raise
     return db
 
 

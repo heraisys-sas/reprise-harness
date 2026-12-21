@@ -49,7 +49,36 @@ def recall(memory, project_id, text, limit=3):
          'updated_at': found[key].get('updated_at')} for key in ranked[:max(1, min(int(limit), 10))]]}
 
 
+def recall_store(store, project_id, text, limit=3):
+    """[{id, text, matched, updated_at}] : recherche FTS5 BM25 dans memory.sqlite."""
+    import memory_store
+    words = keywords(text)
+    scope_ids = [
+        row['id'] for row in store.db.execute(
+            'SELECT id FROM scopes WHERE project_id=? OR id=?', (project_id, project_id)).fetchall()
+    ]
+    if not scope_ids:
+        return {'keywords': words, 'facts': []}
+    cap = max(1, min(int(limit), 10))
+    rows = store.search(text, scope_ids=scope_ids, limit=cap)
+    folded_words = [(word, memory_store._fold(word)) for word in words]
+    facts = []
+    for row in rows:
+        haystack = memory_store._fold(f"{row.get('title') or ''} {row.get('body') or ''}")
+        matched = [orig for orig, folded in folded_words if folded in haystack]
+        body = (row.get('body') or row.get('title') or '')[:MAX_TEXT]
+        facts.append({
+            'id': row['id'],
+            'text': body,
+            'matched': matched,
+            'updated_at': row.get('updated_at'),
+            'trust_level': row.get('trust_level'),
+        })
+    return {'keywords': words, 'facts': facts}
+
+
 def main(root, argv, stdin=None):
+    import sqlite3
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
     sub = commands.add_parser('memory-recall', help='faits de la mémoire projet proches d\'une demande (JSON {"text"} sur stdin)')
@@ -61,10 +90,29 @@ def main(root, argv, stdin=None):
         text = payload.get('text') if isinstance(payload, dict) else None
         if not isinstance(text, str) or not text.strip():
             raise ValueError('demande vide')
-        import orchestrator_memory
-        memory = orchestrator_memory.Memory(state_directory(Path(root)))
-        result = {'status': 'ok', **recall(memory, args.project_id, text, args.limit)}
-    except (OSError, ValueError, json.JSONDecodeError) as error:
+        state = state_directory(Path(root))
+        import identifiers
+        import memory_mcp
+        import memory_store
+        project_id = identifiers.canonical_uuid(args.project_id, 'project_id invalide')
+        exists = memory_mcp.project_exists(state, project_id)
+        if exists is False:
+            raise ValueError('Unknown project')
+        unified_db = state / memory_store.DIR_NAME / memory_store.DB_NAME
+        legacy_enc = state / 'orchestrator-memory.noindex' / 'memory.enc'
+        result = None
+        if unified_db.is_file() and not unified_db.is_symlink():
+            with memory_store.MemoryStore(state) as store:
+                scope_ids = memory_mcp.project_scope_ids(store, project_id)
+                if scope_ids:
+                    candidate = recall_store(store, project_id, text, args.limit)
+                    if candidate['facts'] or not legacy_enc.is_file():
+                        result = {'status': 'ok', **candidate}
+        if result is None:
+            import orchestrator_memory
+            memory = orchestrator_memory.Memory(state)
+            result = {'status': 'ok', **recall(memory, project_id, text, args.limit)}
+    except (OSError, ValueError, json.JSONDecodeError, sqlite3.Error, RuntimeError) as error:
         # Coffre fermé, projet absent de la mémoire, état illisible : « indisponible », jamais « rien trouvé ».
         print(json.dumps({'status': 'unavailable', 'message': str(error)[:300]}, ensure_ascii=False))
         return 1
