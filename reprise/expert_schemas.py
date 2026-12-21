@@ -261,6 +261,31 @@ def load_default_chain(path=None):
     return list(chain)
 
 
+FRESH_CONTEXT_TOOLS = ('reprise_delegate', 'reprise_followup')
+FRESH_CONTEXT_SCHEMA = {
+    'type': 'boolean', 'default': False,
+    'description': 'Require a new session (#653): refused with reprise_followup, thread_id or chatId; '
+                   'use reprise_delegate.'}
+
+
+def enforce_fresh_context(name, args):
+    """#653 : fresh_context=true interdit toute reprise de session.
+
+    Retourne les arguments sans fresh_context : il ne doit pas entrer dans
+    l'identité de la requête, sinon une demande encore incertaine serait relancée."""
+    if name not in FRESH_CONTEXT_TOOLS or 'fresh_context' not in args:
+        return args
+    flag = args['fresh_context']
+    if type(flag) is not bool:
+        raise ValueError('fresh_context must be a boolean')
+    if flag:
+        if name == 'reprise_followup':
+            raise ValueError('fresh_context=true forbids resuming a session; open a new one with reprise_delegate.')
+        if args.get('thread_id') or args.get('chatId'):
+            raise ValueError('fresh_context=true forbids reusing a thread_id or chatId.')
+    return {key: value for key, value in args.items() if key != 'fresh_context'}
+
+
 def load_fallback_flag(path=None):
     document = _read_manifest(path)
     flag = document.get('automatic_fallback')
@@ -378,6 +403,7 @@ for _tool in TOOLS:
     if _tool['name'] in ('reprise_delegate', 'reprise_followup'):
         _tool['inputSchema']['properties']['backend']['enum'].extend(['autoclaw', 'antigravity-app', 'antigravity-cli'])
         _tool['inputSchema']['properties']['autoclaw_route'] = AUTOCLAW_ROUTE_SCHEMA
+        _tool['inputSchema']['properties']['fresh_context'] = FRESH_CONTEXT_SCHEMA
     if _tool['name'] == 'reprise_delegate':
         _tool['inputSchema']['properties']['allow_non_private'] = {
             'type': 'boolean',
