@@ -289,6 +289,31 @@ def _sanitize_comment_body(text):
     return re.sub(r'(?<![\w])@([A-Za-z0-9-]+)', '@\u200b\\1', redacted)
 
 
+def _record_parse_diag(reason, slice_index, total_slices, raw_text, kwargs):
+    """Journalise en 0600 (masque G2, borne) l'echec de parsing d'un verdict d'auto-revue."""
+    import os
+    import time
+    import secret_patterns
+    audit_path = kwargs.get('audit_path') or getattr(reprise_gh, 'DEFAULT_AUDIT_PATH', None)
+    if not audit_path:
+        return
+    diag_path = os.path.join(os.path.dirname(os.path.abspath(str(audit_path))), 'gh-autoreview-diag.jsonl')
+    excerpt = secret_patterns.redact(str(raw_text or ''))[:400]
+    entry = json.dumps({
+        'ts': time.time(), 'reason': reason,
+        'slice': slice_index, 'total_slices': total_slices,
+        'excerpt': excerpt,
+    }, ensure_ascii=False) + '\n'
+    try:
+        fd = os.open(diag_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+        try:
+            os.write(fd, entry.encode('utf-8'))
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
 def run_auto_review(who, store, repo, canonical_key, number, head_sha, excluded_harnesses,
                     reviewer=None, auto_review=True, skip_info=None, **kwargs):
     """Execute la revue croisee automatique si necessaire et autorisee."""
@@ -326,8 +351,10 @@ def run_auto_review(who, store, repo, canonical_key, number, head_sha, excluded_
     if not outputs or len(outputs) != len(slices):
         return _skip('slice_mismatch')
     parsed = [parse_verdict(text) for text in outputs]
-    if any(verdict is None for verdict, _ in parsed):
-        return _skip('unparseable_verdict')
+    for idx, (verdict, detail) in enumerate(parsed, 1):
+        if verdict is None:
+            _record_parse_diag(detail or 'unparseable', idx, len(parsed), outputs[idx - 1], kwargs)
+            return _skip('%s (tranche %d/%d)' % (detail or 'unparseable', idx, len(parsed)))
     overall = 'request_changes' if any(v == 'request_changes' for v, _ in parsed) else 'approve'
     sections = []
     for idx, (verdict, summary) in enumerate(parsed, 1):
