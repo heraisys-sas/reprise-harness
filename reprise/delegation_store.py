@@ -856,7 +856,10 @@ class Store:
     def finish(self, key, result):
         self._require_fresh_write_transaction()
         result = dict(result, request_key=key)
-        if result.get('status') in RECORDED_STATUSES:
+        if result.get('status') == 'admitted' and result.get('dispatch') == 'async_subprocess':
+            # #646 : runner local encore actif ; bloque toute redélégation équivalente.
+            state = 'running'
+        elif result.get('status') in RECORDED_STATUSES:
             state = 'recorded'
         elif (result.get('status') == 'apple_input_invalid'
               and result.get('backend') == 'foundation-models'

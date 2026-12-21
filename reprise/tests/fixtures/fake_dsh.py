@@ -24,6 +24,7 @@ if requested is not None:
         emit({'type': 'error', 'message': 'session "%s" was recorded in "%s", not "%s"' % (requested, known[requested], cwd)})
         sys.exit(1)
 kind = scenario['kind']
+time.sleep(scenario.get('delay', 0))  # #646 : tour lent sans blocage définitif
 if kind == 'error_no_final':
     emit({'type': 'error', 'message': 'headless --permission-mode requires the permissionPresets service'})
     sys.stderr.write('dsh: boom\n')
@@ -41,7 +42,7 @@ if kind == 'hang':
     time.sleep(60)
 if kind == 'completed':
     emit({'type': 'text', 'text': 'ANSWER'})
-    emit({'type': 'final', 'sessionId': scenario.get('final_session', ident), 'reason': {'kind': 'completed'}, 'text': 'ANSWER ' + 'x' * 9000})
+    emit({'type': 'final', 'sessionId': scenario.get('final_session', ident), 'reason': {'kind': 'completed'}, 'text': scenario.get('text', 'ANSWER ' + 'x' * 9000)})
     sys.exit(0)
 if kind == 'aborted':
     emit({'type': 'final', 'sessionId': ident, 'reason': {'kind': 'aborted'}, 'text': ''})
