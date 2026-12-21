@@ -525,9 +525,12 @@ class Memory:
     def create_fact(self, project_id, operation_id, text, source):
         text, source = _text(text), _source(source)
         payload = {'action': 'fact_create', 'text': text, 'source': source}
+        executed = False
         def action(db):
+            nonlocal executed
             ident, now = str(uuid.uuid4()), time.time()
             db.execute('INSERT INTO facts VALUES (?,?,?,?,?,?,?)', (project_id, ident, 1, text, _json(source), now, now))
+            executed = True
             return {'id': ident, 'revision': 1}
         result = self._mutate(project_id, operation_id, payload, action)
         def _mirror(store):
@@ -539,7 +542,8 @@ class Memory:
                            title=safe_text[:120], body=safe_text, summary=safe_text[:240],
                            source=source, recorded_by=source.get('recorded_by'),
                            item_id=result['id'], deduplicate=False)
-        self._mirror_shadow(_mirror)
+        if executed:
+            self._mirror_shadow(_mirror)
         return result
 
     def get_fact(self, project_id, fact_id):
@@ -588,11 +592,14 @@ class Memory:
         _uuid(fact_id); self._revision(expected_revision)
         text, source = _text(text), _source(source)
         payload = {'action': 'fact_update', 'id': fact_id, 'revision': expected_revision, 'text': text, 'source': source}
+        executed = False
         def action(db):
+            nonlocal executed
             cursor = db.execute('UPDATE facts SET text=?,source=?,revision=revision+1,updated_at=? WHERE project_id=? AND id=? AND revision=?',
                                 (text, _json(source), time.time(), project_id, fact_id, expected_revision))
             if cursor.rowcount != 1:
                 raise ValueError('Missing fact or revision conflict')
+            executed = True
             return {'id': fact_id, 'revision': expected_revision + 1}
         result = self._mutate(project_id, operation_id, payload, action)
         def _mirror(store):
@@ -609,7 +616,8 @@ class Memory:
             else:
                 store.update_item(fact_id, expected_revision=existing['revision'],
                                   title=safe_text[:120], body=safe_text, summary=safe_text[:240], source=source)
-        self._mirror_shadow(_mirror)
+        if executed:
+            self._mirror_shadow(_mirror)
         return result
 
     @staticmethod
@@ -623,7 +631,9 @@ class Memory:
         if recorded_by is not None:
             payload['recorded_by'] = _source({'kind': 'host', 'reference': 'profile',
                 'producer': 'host', 'observed_at': 'host', 'recorded_by': recorded_by})['recorded_by']
+        executed = False
         def action(db):
+            nonlocal executed
             cursor = db.execute('DELETE FROM facts WHERE project_id=? AND id=? AND revision=?',
                                 (project_id, fact_id, expected_revision))
             if cursor.rowcount != 1:
@@ -631,12 +641,14 @@ class Memory:
             result = {'id': fact_id, 'deleted': True}
             if recorded_by is not None:
                 result['recorded_by'] = payload['recorded_by']
+            executed = True
             return result
         result = self._mutate(project_id, operation_id, payload, action)
         def _mirror(store):
             if store.get_item(fact_id, include_deleted=True) is not None:
                 store.delete_item(fact_id, purge=True)
-        self._mirror_shadow(_mirror)
+        if executed:
+            self._mirror_shadow(_mirror)
         return result
 
     def validate_checkpoint_scope(self, work_id):
@@ -657,7 +669,9 @@ class Memory:
         payload = {'action': 'checkpoint_create', 'work_id': work_id, 'expected_version': expected_version,
                    'fact_ids': fact_ids, 'decisions': decisions, 'constraints': constraints,
                    'next_action': next_action, 'uncertain_effects': uncertain_effects, 'source': source}
+        executed = False
         def action(db):
+            nonlocal executed
             latest = db.execute('SELECT COALESCE(MAX(version),0) FROM checkpoints WHERE project_id=? AND work_id=?',
                                 (project_id, work_id)).fetchone()[0]
             if latest != expected_version:
@@ -674,6 +688,7 @@ class Memory:
             ident = str(uuid.uuid4()); version = latest + 1
             db.execute('INSERT INTO checkpoints VALUES (?,?,?,?,?,?)',
                        (project_id, work_id, ident, version, _json(checkpoint), time.time()))
+            executed = True
             return {'id': ident, 'work_id': work_id, 'version': version}
         result = self._mutate(project_id, operation_id, payload, action)
         def _mirror(store):
@@ -689,7 +704,8 @@ class Memory:
                                title=safe_next[:120], body=safe_body, summary=safe_next[:240],
                                source=source, recorded_by=source.get('recorded_by'),
                                item_id=result['id'], deduplicate=False)
-        self._mirror_shadow(_mirror)
+        if executed:
+            self._mirror_shadow(_mirror)
         return result
 
     def get_checkpoint(self, project_id, checkpoint_id):

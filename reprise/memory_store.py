@@ -30,6 +30,12 @@ ITEM_KINDS = ('fact', 'decision', 'constraint', 'checkpoint_summary', 'session_n
 AUTHORITATIVE_TRUST_LEVELS = ('operator_asserted', 'verified_receipt')
 NON_AUTHORITATIVE_TRUST_LEVELS = ('compaction_observed', 'harness_asserted')
 TRUST_LEVELS = AUTHORITATIVE_TRUST_LEVELS + NON_AUTHORITATIVE_TRUST_LEVELS
+_TRUST_RANK = {
+    'compaction_observed': 0,
+    'harness_asserted': 1,
+    'verified_receipt': 2,
+    'operator_asserted': 3,
+}
 EDGE_RELS = ('supersedes', 'contradicts', 'derived_from', 'mentions_issue', 'relates_to', 'in_work')
 
 RRF_K = 60
@@ -298,6 +304,7 @@ class MemoryStore:
             self.db.execute('PRAGMA foreign_keys=ON')
             self.db.execute('PRAGMA synchronous=NORMAL')
             self.db.execute('PRAGMA temp_store=MEMORY')
+            self.db.execute('PRAGMA secure_delete=ON')
             self._init_schema()
         except BaseException:
             if hasattr(self, 'db'):
@@ -432,12 +439,18 @@ class MemoryStore:
         return _row_to_item(row) if row is not None else None
 
     def update_item(self, item_id, *, expected_revision, title=None, body=None,
-                    summary=None, source=None, expires_at=...):
+                    summary=None, source=None, expires_at=..., trust_level=None):
         with self._tx():
             row = self.db.execute(
                 'SELECT * FROM memory_items WHERE id=? AND deleted_at IS NULL', (item_id,)).fetchone()
             if row is None or row['revision'] != expected_revision:
                 raise ValueError('Missing item or revision conflict')
+            new_trust = row['trust_level']
+            if trust_level is not None:
+                _validate_choice(trust_level, TRUST_LEVELS, 'trust_level')
+                if _TRUST_RANK[trust_level] > _TRUST_RANK[row['trust_level']]:
+                    raise ValueError('Cannot elevate trust_level via update_item')
+                new_trust = trust_level
             new_title = _redact_text(title, limit=MAX_TITLE_CHARS).strip() if title is not None else row['title']
             new_body = _redact_text(body, limit=MAX_BODY_CHARS) if body is not None else row['body']
             new_summary = _redact_text(summary, limit=MAX_SUMMARY_CHARS) if summary is not None else row['summary']
@@ -445,11 +458,11 @@ class MemoryStore:
             new_expires = row['expires_at'] if expires_at is ... else expires_at
             if not new_title:
                 raise ValueError('Title must be non-empty')
-            new_digest = _digest(row['kind'], row['trust_level'], new_title, new_body)
+            new_digest = _digest(row['kind'], new_trust, new_title, new_body)
             cursor = self.db.execute(
-                'UPDATE memory_items SET title=?, body=?, summary=?, source_json=?, digest=?, '
+                'UPDATE memory_items SET trust_level=?, title=?, body=?, summary=?, source_json=?, digest=?, '
                 'expires_at=?, revision=revision+1, updated_at=? WHERE id=? AND revision=? AND deleted_at IS NULL',
-                (new_title, new_body, new_summary, new_source, new_digest, new_expires,
+                (new_trust, new_title, new_body, new_summary, new_source, new_digest, new_expires,
                  time.time(), item_id, expected_revision))
             if cursor.rowcount != 1:
                 raise ValueError('Revision conflict')
@@ -470,6 +483,7 @@ class MemoryStore:
                     raise ValueError('Missing item or revision conflict')
                 self.db.execute('DELETE FROM memory_edges WHERE src_id=? OR dst_id=?', (item_id, item_id))
                 self.db.execute('DELETE FROM memory_chunks WHERE item_id=?', (item_id,))
+                self.db.execute("DELETE FROM memory_operations WHERE json_extract(result_json, '$.id')=?", (item_id,))
                 self.db.execute('DELETE FROM memory_items WHERE id=?', (item_id,))
                 return {'id': item_id, 'deleted': True, 'purged': True, 'deleted_at': now}
             if expected_revision is not None:

@@ -69,6 +69,7 @@ class MemoryStoreTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(self.store.directory.lstat().st_mode), 0o700)
         self.assertEqual(stat.S_IMODE(self.store.db_path.lstat().st_mode), 0o600)
         self.assertEqual(self.store.stats()['journal_mode'].lower(), 'wal')
+        self.assertEqual(self.store.db.execute('PRAGMA secure_delete').fetchone()[0], 1)
         outside = Path(self.tmp.name) / 'outside'
         outside.mkdir(mode=0o700)
         sym_state = Path(self.tmp.name) / 'sym-state'
@@ -261,8 +262,9 @@ class MemoryStoreTests(unittest.TestCase):
         self.assertEqual(high['trust_level'], 'operator_asserted')
 
     def test_purge_delete_clears_item_chunks_edges_and_fts(self):
+        op_id = str(uuid.uuid4())
         a = self.store.put_item(self.scope, kind='fact', trust_level='operator_asserted',
-                                title='SecretPurgeToken', body='body purge alpha')
+                                title='SecretPurgeToken', body='body purge alpha', operation_id=op_id)
         b = self.store.put_item(self.scope, kind='fact', trust_level='operator_asserted',
                                 title='Neighbor', body='body beta')
         self.store.add_edge(a['id'], b['id'], 'relates_to')
@@ -276,6 +278,25 @@ class MemoryStoreTests(unittest.TestCase):
             'SELECT COUNT(*) FROM memory_chunks WHERE item_id=?', (a['id'],)).fetchone()[0], 0)
         self.assertEqual(self.store.db.execute(
             'SELECT COUNT(*) FROM memory_edges WHERE src_id=? OR dst_id=?', (a['id'], a['id'])).fetchone()[0], 0)
+        self.assertEqual(self.store.db.execute(
+            "SELECT COUNT(*) FROM memory_operations WHERE json_extract(result_json, '$.id')=?",
+            (a['id'],)).fetchone()[0], 0)
+
+    def test_update_item_trust_downgrade_only(self):
+        item = self.store.put_item(
+            self.scope, kind='fact', trust_level='operator_asserted',
+            title='TrustTokenUnique', body='contenu initial')
+        self.assertEqual(len(self.store.search('TrustTokenUnique', authoritative_only=True)), 1)
+        downgraded = self.store.update_item(
+            item['id'], expected_revision=1, body='contenu modifie', trust_level='harness_asserted')
+        self.assertEqual(downgraded['trust_level'], 'harness_asserted')
+        self.assertNotEqual(downgraded['digest'], item['digest'])
+        self.assertEqual(self.store.search('TrustTokenUnique', authoritative_only=True), [])
+        low = self.store.put_item(
+            self.scope, kind='fact', trust_level='compaction_observed',
+            title='LowTrustItem', body='observe')
+        with self.assertRaises(ValueError):
+            self.store.update_item(low['id'], expected_revision=1, trust_level='operator_asserted')
 
     def test_ingest_checkpoint_atomic_rollback_on_failure(self):
         cp_text = _make_checkpoint()
@@ -379,7 +400,9 @@ class ShadowWriteIntegrationTests(unittest.TestCase):
                 'observed_at': '2026-12-21T00:00:00Z',
                 'recorded_by': {'harness_id': 'operator', 'trust': 'local_host_profile'},
             }
-            created = mem.create_fact(project, str(uuid.uuid4()), f"{'x' * 110} {FAKE_SK}", src)
+            op_create = str(uuid.uuid4())
+            raw_initial = f"{'x' * 110} {FAKE_SK}"
+            created = mem.create_fact(project, op_create, raw_initial, src)
             with ms.MemoryStore(state) as store:
                 initial = store.get_item(created['id'])
                 self.assertNotIn(FAKE_SK[:16], initial['title'])
@@ -420,10 +443,14 @@ class ShadowWriteIntegrationTests(unittest.TestCase):
                 self.assertEqual(cp_row['content_sha256'], hashlib.sha256(plain.encode('utf-8')).hexdigest())
                 self.assertEqual(store.stats()['counts']['memory_checkpoints'], 1)
             mem.delete_fact(project, created['id'], str(uuid.uuid4()), 3)
+            # Replaying create_fact or update_fact after purge must NOT resurrect the fact.
+            mem.create_fact(project, op_create, raw_initial, src)
+            mem.update_fact(project, created['id'], op_update_2, 1, 'fait modifié v2', src)
             with ms.MemoryStore(state) as store:
                 # Legacy delete must physically purge plaintext from shadow store and FTS.
                 self.assertIsNone(store.get_item(created['id'], include_deleted=True))
                 self.assertEqual(store.search('fait modifié v3'), [])
+                self.assertEqual(store.search('fait modifié v2'), [])
 
 
 if __name__ == '__main__':
