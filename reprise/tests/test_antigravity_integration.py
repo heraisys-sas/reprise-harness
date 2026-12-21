@@ -482,6 +482,32 @@ class AntigravityIntegrationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self._plan(claude_program='relative/claude')
 
+    def test_claude_program_autodetect_and_carry_issue_640(self):
+        self.assertIn('claude_program', integration.CARRIED)
+        claude_bin = self.base / 'bin/claude'
+        claude_bin.parent.mkdir(parents=True, exist_ok=True)
+        claude_bin.write_text('#!/bin/sh\nexit 0\n')
+        claude_bin.chmod(0o755)
+        with patch.object(integration.claude_code_integration, 'resolve_program',
+                          side_effect=ValueError('absent')):
+            plan_none = self._plan()
+            self.assertNotIn('claude_program', plan_none)
+        with patch.object(integration.claude_code_integration, 'resolve_program',
+                          return_value=str(claude_bin)) as resolve:
+            res = self._install()
+            self.assertTrue(res['changed'])
+            resolve.assert_any_call(None, self.home)
+            mcp = json.loads((self.where['plugin_dir'] / 'mcp_config.json').read_text())
+            args = mcp['mcpServers']['reprise-harness']['args']
+            self.assertIn('--claude-program', args)
+            self.assertEqual(args[args.index('--claude-program') + 1], str(claude_bin))
+            manifest = integration.metadata(self.where['managed'])
+            self.assertEqual(manifest['claude_program'], str(claude_bin))
+            inspected = integration.inspect(self.root, self.home)
+            self.assertEqual(inspected['claude_program'], str(claude_bin))
+            self.assertTrue(integration.verify(self.root, self.home)['ok'])
+        self.assertEqual(integration._carried(manifest)['claude_program'], str(claude_bin))
+
 
 if __name__ == '__main__':
     unittest.main()

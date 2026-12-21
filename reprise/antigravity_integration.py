@@ -40,7 +40,7 @@ PROJECT_SCOPE_RETIRED = (
 MANIFEST_FORMAT = 2
 PLAN_FORMAT = 2
 AGY_TIMEOUT = 15
-CARRIED = ('project_root', 'gh', 'gh_entry', 'gh_token_id', 'dsh_program', 'autoclaw_program', 'adopted')
+CARRIED = ('project_root', 'gh', 'gh_entry', 'gh_token_id', 'claude_program', 'dsh_program', 'autoclaw_program', 'adopted')
 REQUIRED_TOOLS = (
     'wait_result', 'reprise_delegate', 'reprise_followup', 'reprise_backends',
     'reprise_requests', 'reprise_verify', 'reprise_handoff_checkpoint',
@@ -361,9 +361,12 @@ def _resolve_autoclaw_program(autoclaw_program):
 
 
 def _resolve_claude_program(claude_program, home):
-    if claude_program is None:
+    if claude_program is not None:
+        return claude_code_integration.resolve_program(claude_program, home)
+    try:
+        return claude_code_integration.resolve_program(None, home)
+    except ValueError:
         return None
-    return claude_code_integration.resolve_program(claude_program, home)
 
 
 def desired_mcp_entry(release, home, project_root, dsh_program=None, autoclaw_program=None, claude_program=None):
@@ -1015,6 +1018,7 @@ def verify(root, home=None, project_root=None, scope='global', workspace=None):
                     root, where['home'], target_project, 'global', where['workspace'], 'install', False,
                     dsh_program=(old or {}).get('dsh_program'),
                     autoclaw_program=(old or {}).get('autoclaw_program'),
+                    claude_program=(old or {}).get('claude_program'),
                 )
             except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
                 result['repair_refused'] = str(exc) if isinstance(exc, ValueError) else REFUSED
@@ -1052,6 +1056,8 @@ def inspect(root, home=None, scope='global', workspace=None):
     if old and 'gh' in old:
         result['gh'] = gh_status(old, where['home'])
     if old:
+        if old.get('claude_program'):
+            result['claude_program'] = old['claude_program']
         if old.get('dsh_program'):
             result['dsh_program'] = old['dsh_program']
         if old.get('autoclaw_program'):
