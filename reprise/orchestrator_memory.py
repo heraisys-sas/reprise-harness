@@ -17,6 +17,7 @@ import time
 import uuid
 
 import identifiers
+import secret_patterns
 import vault
 import registry_marker
 
@@ -183,8 +184,8 @@ class Memory:
             import memory_store
             with memory_store.MemoryStore(self.state) as store:
                 callback(store)
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f'memory shadow error: {type(exc).__name__}', file=sys.stderr, flush=True)
 
     def _project(self, project_id):
         """Query the registry in another process, preserving this process's SQLite locks."""
@@ -532,9 +533,10 @@ class Memory:
         def _mirror(store):
             if store.get_item(result['id'], include_deleted=True) is not None:
                 return
+            safe_text = secret_patterns.redact(text)
             sid = store.ensure_scope('project', scope_id=project_id, project_id=project_id)
             store.put_item(sid, kind='fact', trust_level=_shadow_trust(source),
-                           title=text[:120], body=text, summary=text[:240],
+                           title=safe_text[:120], body=safe_text, summary=safe_text[:240],
                            source=source, recorded_by=source.get('recorded_by'),
                            item_id=result['id'], deduplicate=False)
         self._mirror_shadow(_mirror)
@@ -595,15 +597,18 @@ class Memory:
         result = self._mutate(project_id, operation_id, payload, action)
         def _mirror(store):
             existing = store.get_item(fact_id)
+            if existing is not None and existing['revision'] >= result['revision']:
+                return
+            safe_text = secret_patterns.redact(text)
             if existing is None:
                 sid = store.ensure_scope('project', scope_id=project_id, project_id=project_id)
                 store.put_item(sid, kind='fact', trust_level=_shadow_trust(source),
-                               title=text[:120], body=text, summary=text[:240],
+                               title=safe_text[:120], body=safe_text, summary=safe_text[:240],
                                source=source, recorded_by=source.get('recorded_by'),
-                               item_id=fact_id, deduplicate=True)
+                               item_id=fact_id, deduplicate=False)
             else:
                 store.update_item(fact_id, expected_revision=existing['revision'],
-                                  title=text[:120], body=text, summary=text[:240], source=source)
+                                  title=safe_text[:120], body=safe_text, summary=safe_text[:240], source=source)
         self._mirror_shadow(_mirror)
         return result
 
@@ -629,8 +634,8 @@ class Memory:
             return result
         result = self._mutate(project_id, operation_id, payload, action)
         def _mirror(store):
-            if store.get_item(fact_id) is not None:
-                store.delete_item(fact_id)
+            if store.get_item(fact_id, include_deleted=True) is not None:
+                store.delete_item(fact_id, purge=True)
         self._mirror_shadow(_mirror)
         return result
 
@@ -673,22 +678,15 @@ class Memory:
         result = self._mutate(project_id, operation_id, payload, action)
         def _mirror(store):
             sid = store.ensure_scope('work', project_id=project_id, work_id=work_id)
-            body = '\n'.join(decisions + constraints + [next_action] + uncertain_effects)
-            sealed = None
-            try:
-                sealed = self.crypt(json.dumps(payload, sort_keys=True).encode('utf-8'), PURPOSE, 'seal')
-            except Exception:
-                sealed = None
-            content_sha = hashlib.sha256(json.dumps(payload, sort_keys=True).encode('utf-8')).hexdigest()
-            with store.db:
-                store.db.execute(
-                    'INSERT OR IGNORE INTO memory_checkpoints(id, scope_id, work_id, version, harness, '
-                    'session_id, content_sha256, payload_enc, summary, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
-                    (result['id'], sid, work_id, result['version'], 'orchestrator', None,
-                     content_sha, sealed, next_action[:240], time.time()))
+            safe_next = secret_patterns.redact(next_action)
+            safe_body = secret_patterns.redact('\n'.join(decisions + constraints + [next_action] + uncertain_effects))
+            store.record_checkpoint_mirror(
+                sid, checkpoint_id=result['id'], work_id=work_id, version=result['version'],
+                harness='orchestrator', session_id=None, raw_payload=payload, summary=safe_next,
+                seal_fn=lambda data: self.crypt(data, PURPOSE, 'seal'))
             if store.get_item(result['id'], include_deleted=True) is None:
                 store.put_item(sid, kind='checkpoint_summary', trust_level=_shadow_trust(source),
-                               title=next_action[:120], body=body, summary=next_action[:240],
+                               title=safe_next[:120], body=safe_body, summary=safe_next[:240],
                                source=source, recorded_by=source.get('recorded_by'),
                                item_id=result['id'], deduplicate=False)
         self._mirror_shadow(_mirror)

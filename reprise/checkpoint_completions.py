@@ -637,8 +637,8 @@ def _mirror_checkpoint(server, content):
         import memory_store
         with memory_store.MemoryStore(memory_state) as store:
             store.ingest_checkpoint(content, harness='dsh', vault_root=getattr(server, 'vault_root', None))
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f'memory shadow error: {type(exc).__name__}', file=sys.stderr, flush=True)
 
 
 class CheckpointServer(ThreadingHTTPServer):

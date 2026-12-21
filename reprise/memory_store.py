@@ -1,5 +1,6 @@
 """Unified inter-harness memory store (D07 Phase 1, Option A: 0600 .noindex WAL + redaction + selective Vault)."""
 from array import array
+import contextlib
 import hashlib
 import json
 import math
@@ -67,7 +68,8 @@ CREATE TABLE IF NOT EXISTS scopes (
     UNIQUE(kind, subject_id, project_id, work_id)
 );
 CREATE TABLE IF NOT EXISTS memory_items (
-    id TEXT PRIMARY KEY,
+    seq INTEGER PRIMARY KEY,
+    id TEXT NOT NULL UNIQUE,
     scope_id TEXT NOT NULL REFERENCES scopes(id),
     kind TEXT NOT NULL CHECK(kind IN ('fact','decision','constraint','checkpoint_summary','session_note','procedure')),
     trust_level TEXT NOT NULL CHECK(trust_level IN ('operator_asserted','verified_receipt','compaction_observed','harness_asserted')),
@@ -179,16 +181,25 @@ def _fold(text):
 def _redact_text(value, limit=MAX_BODY_CHARS):
     if not isinstance(value, str):
         raise ValueError('Text string required')
-    return secret_patterns.redact(value[:limit])
+    return secret_patterns.redact(value)[:limit]
+
+
+def _redact_value(value):
+    if isinstance(value, str):
+        return secret_patterns.redact(value)
+    if isinstance(value, dict):
+        return {secret_patterns.redact(str(k)): _redact_value(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_redact_value(v) for v in value]
+    return value
 
 
 def _redact_obj(obj):
-    raw = json.dumps(obj if obj is not None else {}, sort_keys=True, ensure_ascii=False)
-    return secret_patterns.redact(raw)
+    return json.dumps(_redact_value(obj if obj is not None else {}), sort_keys=True, ensure_ascii=False)
 
 
-def _digest(kind, title, body):
-    return hashlib.sha256(f'{kind}\0{title}\0{body}'.encode('utf-8')).hexdigest()
+def _digest(kind, trust_level, title, body):
+    return hashlib.sha256(f'{kind}\0{trust_level}\0{title}\0{body}'.encode('utf-8')).hexdigest()
 
 
 def pack_vector(values):
@@ -249,6 +260,9 @@ def _scope_id(kind, subject_id, project_id, work_id):
 
 def _row_to_item(row):
     item = dict(row)
+    item.pop('seq', None)
+    item.pop('vector', None)
+    item.pop('bm25_score', None)
     item['source'] = json.loads(item.pop('source_json'))
     item['recorded_by'] = json.loads(item.pop('recorded_by_json'))
     return item
@@ -276,7 +290,6 @@ class MemoryStore:
         if self.db_path.is_symlink():
             raise ValueError(f'Base mémoire symbolique refusée : {self.db_path}')
         _ensure_private_file(self.db_path)
-        prev_umask = os.umask(0o077)
         try:
             self.db = sqlite3.connect(str(self.db_path), timeout=5.0)
             self.db.row_factory = sqlite3.Row
@@ -290,16 +303,35 @@ class MemoryStore:
             if hasattr(self, 'db'):
                 _safe_close(self.db)
             raise
-        finally:
-            os.umask(prev_umask)
         weakref.finalize(self, _safe_close, self.db)
 
     def _init_schema(self):
         self.db.executescript(_SCHEMA_SQL)
-        self.db.execute(
-            'INSERT OR IGNORE INTO schema_migrations(component, version, applied_at) VALUES (?,?,?)',
-            (SCHEMA_COMPONENT, SCHEMA_VERSION, time.time()))
+        row = self.db.execute(
+            'SELECT version FROM schema_migrations WHERE component=?', (SCHEMA_COMPONENT,)
+        ).fetchone()
+        if row is None:
+            self.db.execute(
+                'INSERT INTO schema_migrations(component, version, applied_at) VALUES (?,?,?)',
+                (SCHEMA_COMPONENT, SCHEMA_VERSION, time.time()))
+        elif row['version'] > SCHEMA_VERSION:
+            raise ValueError(f'Unsupported {SCHEMA_COMPONENT} schema version: {row["version"]} > {SCHEMA_VERSION}')
         self.db.commit()
+
+    @contextlib.contextmanager
+    def _tx(self):
+        if self.db.in_transaction:
+            self.db.commit()
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            yield
+        except BaseException:
+            if self.db.in_transaction:
+                self.db.rollback()
+            raise
+        else:
+            if self.db.in_transaction:
+                self.db.commit()
 
     def close(self):
         _safe_close(self.db)
@@ -311,24 +343,28 @@ class MemoryStore:
         self.close()
         return False
 
-    def ensure_scope(self, kind, *, scope_id=None, subject_id=None, project_id=None, work_id=None, label=None):
+    def _ensure_scope_tx(self, kind, *, scope_id=None, subject_id=None, project_id=None, work_id=None, label=None):
         _validate_choice(kind, SCOPE_KINDS, 'scope kind')
         sid = scope_id or _scope_id(kind, subject_id, project_id, work_id)
         safe_label = _redact_text(label, limit=256) if label is not None else None
-        with self.db:
-            row = self.db.execute(
-                'SELECT id FROM scopes WHERE id=? OR (kind=? AND subject_id IS ? AND project_id IS ? AND work_id IS ?)',
-                (sid, kind, subject_id, project_id, work_id)).fetchone()
-            if row is not None:
-                return row['id']
-            self.db.execute(
-                'INSERT INTO scopes(id, kind, subject_id, project_id, work_id, label, created_at) VALUES (?,?,?,?,?,?,?)',
-                (sid, kind, subject_id, project_id, work_id, safe_label, time.time()))
+        row = self.db.execute(
+            'SELECT id FROM scopes WHERE id=? OR (kind=? AND subject_id IS ? AND project_id IS ? AND work_id IS ?)',
+            (sid, kind, subject_id, project_id, work_id)).fetchone()
+        if row is not None:
+            return row['id']
+        self.db.execute(
+            'INSERT INTO scopes(id, kind, subject_id, project_id, work_id, label, created_at) VALUES (?,?,?,?,?,?,?)',
+            (sid, kind, subject_id, project_id, work_id, safe_label, time.time()))
         return sid
 
-    def put_item(self, scope_id, *, kind, trust_level, title, body, summary='',
-                 source=None, recorded_by=None, item_id=None, operation_id=None,
-                 expires_at=None, deduplicate=False):
+    def ensure_scope(self, kind, *, scope_id=None, subject_id=None, project_id=None, work_id=None, label=None):
+        with self._tx():
+            return self._ensure_scope_tx(kind, scope_id=scope_id, subject_id=subject_id,
+                                         project_id=project_id, work_id=work_id, label=label)
+
+    def _put_item_tx(self, scope_id, *, kind, trust_level, title, body, summary='',
+                     source=None, recorded_by=None, item_id=None, operation_id=None,
+                     expires_at=None, deduplicate=False):
         _validate_choice(kind, ITEM_KINDS, 'item kind')
         _validate_choice(trust_level, TRUST_LEVELS, 'trust_level')
         safe_title = _redact_text(title, limit=MAX_TITLE_CHARS).strip()
@@ -338,47 +374,55 @@ class MemoryStore:
             raise ValueError('Title must be non-empty')
         source_json = _redact_obj(source)
         recorded_json = _redact_obj(recorded_by or {'trust': trust_level})
-        digest = _digest(kind, safe_title, safe_body)
+        digest = _digest(kind, trust_level, safe_title, safe_body)
         sig_payload = {'scope_id': scope_id, 'kind': kind, 'trust_level': trust_level,
                        'title': safe_title, 'body': safe_body, 'summary': safe_summary,
                        'source': source_json, 'expires_at': expires_at}
         signature = hashlib.sha256(json.dumps(sig_payload, sort_keys=True).encode('utf-8')).hexdigest()
-        with self.db:
-            if operation_id is not None:
-                op_row = self.db.execute(
-                    'SELECT signature, result_json FROM memory_operations WHERE scope_id=? AND operation_id=?',
-                    (scope_id, operation_id)).fetchone()
-                if op_row is not None:
-                    if op_row['signature'] != signature:
-                        raise ValueError('Operation ID reused with different content')
-                    return json.loads(op_row['result_json'])
-            if deduplicate:
-                existing = self.db.execute(
-                    'SELECT * FROM memory_items WHERE scope_id=? AND digest=? AND deleted_at IS NULL LIMIT 1',
-                    (scope_id, digest)).fetchone()
-                if existing is not None:
-                    result = _row_to_item(existing)
-                    result['deduplicated'] = True
-                    if operation_id is not None:
-                        self.db.execute(
-                            'INSERT INTO memory_operations VALUES (?,?,?,?,?,?)',
-                            (scope_id, operation_id, signature, json.dumps(result), 'recorded', time.time()))
-                    return result
-            ident = item_id or str(uuid.uuid4())
-            now = time.time()
+        if operation_id is not None:
+            op_row = self.db.execute(
+                'SELECT signature, result_json FROM memory_operations WHERE scope_id=? AND operation_id=?',
+                (scope_id, operation_id)).fetchone()
+            if op_row is not None:
+                if op_row['signature'] != signature:
+                    raise ValueError('Operation ID reused with different content')
+                return json.loads(op_row['result_json'])
+        if deduplicate:
+            existing = self.db.execute(
+                'SELECT * FROM memory_items WHERE scope_id=? AND digest=? AND deleted_at IS NULL LIMIT 1',
+                (scope_id, digest)).fetchone()
+            if existing is not None:
+                result = _row_to_item(existing)
+                result['deduplicated'] = True
+                if operation_id is not None:
+                    self.db.execute(
+                        'INSERT INTO memory_operations VALUES (?,?,?,?,?,?)',
+                        (scope_id, operation_id, signature, json.dumps(result), 'recorded', time.time()))
+                return result
+        ident = item_id or str(uuid.uuid4())
+        now = time.time()
+        self.db.execute(
+            'INSERT INTO memory_items(id, scope_id, kind, trust_level, revision, title, body, summary, '
+            'source_json, recorded_by_json, digest, created_at, updated_at, expires_at, deleted_at) '
+            'VALUES (?,?,?,?,1,?,?,?,?,?,?,?,?,?,NULL)',
+            (ident, scope_id, kind, trust_level, safe_title, safe_body, safe_summary,
+             source_json, recorded_json, digest, now, now, expires_at))
+        row = self.db.execute('SELECT * FROM memory_items WHERE id=?', (ident,)).fetchone()
+        result = _row_to_item(row)
+        if operation_id is not None:
             self.db.execute(
-                'INSERT INTO memory_items(id, scope_id, kind, trust_level, revision, title, body, summary, '
-                'source_json, recorded_by_json, digest, created_at, updated_at, expires_at, deleted_at) '
-                'VALUES (?,?,?,?,1,?,?,?,?,?,?,?,?,?,NULL)',
-                (ident, scope_id, kind, trust_level, safe_title, safe_body, safe_summary,
-                 source_json, recorded_json, digest, now, now, expires_at))
-            row = self.db.execute('SELECT * FROM memory_items WHERE id=?', (ident,)).fetchone()
-            result = _row_to_item(row)
-            if operation_id is not None:
-                self.db.execute(
-                    'INSERT INTO memory_operations VALUES (?,?,?,?,?,?)',
-                    (scope_id, operation_id, signature, json.dumps(result), 'recorded', now))
+                'INSERT INTO memory_operations VALUES (?,?,?,?,?,?)',
+                (scope_id, operation_id, signature, json.dumps(result), 'recorded', now))
         return result
+
+    def put_item(self, scope_id, *, kind, trust_level, title, body, summary='',
+                 source=None, recorded_by=None, item_id=None, operation_id=None,
+                 expires_at=None, deduplicate=False):
+        with self._tx():
+            return self._put_item_tx(
+                scope_id, kind=kind, trust_level=trust_level, title=title, body=body,
+                summary=summary, source=source, recorded_by=recorded_by, item_id=item_id,
+                operation_id=operation_id, expires_at=expires_at, deduplicate=deduplicate)
 
     def get_item(self, item_id, *, include_deleted=False):
         sql = 'SELECT * FROM memory_items WHERE id=?'
@@ -389,7 +433,7 @@ class MemoryStore:
 
     def update_item(self, item_id, *, expected_revision, title=None, body=None,
                     summary=None, source=None, expires_at=...):
-        with self.db:
+        with self._tx():
             row = self.db.execute(
                 'SELECT * FROM memory_items WHERE id=? AND deleted_at IS NULL', (item_id,)).fetchone()
             if row is None or row['revision'] != expected_revision:
@@ -401,7 +445,7 @@ class MemoryStore:
             new_expires = row['expires_at'] if expires_at is ... else expires_at
             if not new_title:
                 raise ValueError('Title must be non-empty')
-            new_digest = _digest(row['kind'], new_title, new_body)
+            new_digest = _digest(row['kind'], row['trust_level'], new_title, new_body)
             cursor = self.db.execute(
                 'UPDATE memory_items SET title=?, body=?, summary=?, source_json=?, digest=?, '
                 'expires_at=?, revision=revision+1, updated_at=? WHERE id=? AND revision=? AND deleted_at IS NULL',
@@ -412,9 +456,22 @@ class MemoryStore:
             updated = self.db.execute('SELECT * FROM memory_items WHERE id=?', (item_id,)).fetchone()
         return _row_to_item(updated)
 
-    def delete_item(self, item_id, *, expected_revision=None):
+    def delete_item(self, item_id, *, expected_revision=None, purge=False):
         now = time.time()
-        with self.db:
+        with self._tx():
+            if purge:
+                if expected_revision is not None:
+                    row = self.db.execute(
+                        'SELECT id FROM memory_items WHERE id=? AND revision=?',
+                        (item_id, expected_revision)).fetchone()
+                else:
+                    row = self.db.execute('SELECT id FROM memory_items WHERE id=?', (item_id,)).fetchone()
+                if row is None:
+                    raise ValueError('Missing item or revision conflict')
+                self.db.execute('DELETE FROM memory_edges WHERE src_id=? OR dst_id=?', (item_id, item_id))
+                self.db.execute('DELETE FROM memory_chunks WHERE item_id=?', (item_id,))
+                self.db.execute('DELETE FROM memory_items WHERE id=?', (item_id,))
+                return {'id': item_id, 'deleted': True, 'purged': True, 'deleted_at': now}
             if expected_revision is not None:
                 cursor = self.db.execute(
                     'UPDATE memory_items SET deleted_at=?, updated_at=? WHERE id=? AND revision=? AND deleted_at IS NULL',
@@ -425,32 +482,35 @@ class MemoryStore:
                     (now, now, item_id))
             if cursor.rowcount != 1:
                 raise ValueError('Missing item or revision conflict')
-        return {'id': item_id, 'deleted': True, 'deleted_at': now}
+        return {'id': item_id, 'deleted': True, 'purged': False, 'deleted_at': now}
 
-    def add_edge(self, src_id, dst_id, rel, *, weight=1.0, source=None):
+    def _add_edge_tx(self, src_id, dst_id, rel, *, weight=1.0, source=None):
         _validate_choice(rel, EDGE_RELS, 'edge rel')
         source_json = _redact_obj(source)
         now = time.time()
-        with self.db:
-            self.db.execute(
-                'INSERT OR REPLACE INTO memory_edges(src_id, dst_id, rel, weight, source_json, created_at) '
-                'VALUES (?,?,?,?,?,?)',
-                (src_id, dst_id, rel, float(weight), source_json, now))
+        self.db.execute(
+            'INSERT OR REPLACE INTO memory_edges(src_id, dst_id, rel, weight, source_json, created_at) '
+            'VALUES (?,?,?,?,?,?)',
+            (src_id, dst_id, rel, float(weight), source_json, now))
         return {'src_id': src_id, 'dst_id': dst_id, 'rel': rel, 'weight': float(weight)}
 
-    def neighbors(self, item_id, *, max_depth=2, rels=None, include_deleted=False):
+    def add_edge(self, src_id, dst_id, rel, *, weight=1.0, source=None):
+        with self._tx():
+            return self._add_edge_tx(src_id, dst_id, rel, weight=weight, source=source)
+
+    def neighbors(self, item_id, *, max_depth=2, rels=None, include_deleted=False, limit=MAX_LIMIT, now=None):
         if type(max_depth) is not int or not 1 <= max_depth <= MAX_DEPTH:
             raise ValueError(f'max_depth must be in [1, {MAX_DEPTH}]')
+        if type(limit) is not int or not 1 <= limit <= MAX_LIMIT:
+            raise ValueError(f'limit must be in [1, {MAX_LIMIT}]')
         rel_clause = ''
-        params = [item_id, f'|{item_id}|']
         if rels:
             for r in rels:
                 _validate_choice(r, EDGE_RELS, 'edge rel')
             placeholders = ','.join('?' for _ in rels)
             rel_clause = f' AND e.rel IN ({placeholders})'
-            params.extend(rels)
-        params.append(max_depth)
-        deleted_clause = '' if include_deleted else ' AND m.deleted_at IS NULL'
+        now = time.time() if now is None else now
+        deleted_clause = '' if include_deleted else ' AND m.deleted_at IS NULL AND (m.expires_at IS NULL OR m.expires_at > ?)'
         sql = f'''
             WITH RECURSIVE walk(id, rel, depth, path) AS (
                 SELECT ?, NULL, 0, ?
@@ -465,9 +525,15 @@ class MemoryStore:
             JOIN memory_items m ON m.id = w.id
             WHERE w.depth > 0 {deleted_clause}
             ORDER BY w.depth, m.updated_at DESC
+            LIMIT ?
         '''
-        # Parameters ordered to match CTE placeholder positions.
-        ordered = [item_id, f'|{item_id}|', max_depth] + (list(rels) if rels else [])
+        # Parameters ordered to match CTE and outer placeholder positions.
+        ordered = [item_id, f'|{item_id}|', max_depth]
+        if rels:
+            ordered.extend(rels)
+        if not include_deleted:
+            ordered.append(now)
+        ordered.append(min(limit * 4, MAX_LIMIT * 4))
         rows = self.db.execute(sql, ordered).fetchall()
         out = []
         seen = set()
@@ -479,6 +545,8 @@ class MemoryStore:
             item['edge_rel'] = row['edge_rel']
             item['edge_depth'] = row['edge_depth']
             out.append(item)
+            if len(out) >= limit:
+                break
         return out
 
     def upsert_embeddings(self, item_id, embedding):
@@ -491,7 +559,7 @@ class MemoryStore:
         if dim <= 0 or not all(isinstance(v, (list, tuple)) and len(v) == dim for v in chunks):
             raise ValueError('Embedding chunk dimensions mismatch')
         count = 0
-        with self.db:
+        with self._tx():
             self.db.execute('DELETE FROM memory_chunks WHERE item_id=? AND model=? AND revision=?',
                             (item_id, model, revision))
             for idx, vec in enumerate(chunks):
@@ -623,29 +691,36 @@ class MemoryStore:
             results.append(item)
         return results
 
+    def record_checkpoint_mirror(self, scope_id, *, checkpoint_id, work_id, version,
+                                 harness, session_id, raw_payload, summary, seal_fn=None):
+        """Redact payload and summary before hashing, sealing, and storing a checkpoint mirror."""
+        safe_payload = secret_patterns.redact(raw_payload) if isinstance(raw_payload, str) else _redact_obj(raw_payload)
+        safe_summary = _redact_text(summary, limit=240)
+        content_sha = hashlib.sha256(safe_payload.encode('utf-8')).hexdigest()
+        payload_enc = None
+        if seal_fn is not None:
+            try:
+                payload_enc = seal_fn(safe_payload.encode('utf-8'))
+            except Exception:
+                payload_enc = None
+        with self._tx():
+            self.db.execute(
+                'INSERT OR IGNORE INTO memory_checkpoints(id, scope_id, work_id, version, harness, '
+                'session_id, content_sha256, payload_enc, summary, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
+                (checkpoint_id, scope_id, work_id, int(version), harness, session_id,
+                 content_sha, payload_enc, safe_summary, time.time()))
+        return {'checkpoint_id': checkpoint_id, 'content_sha256': content_sha, 'sealed': payload_enc is not None}
+
     def ingest_checkpoint(self, checkpoint_text, *, harness, scope_id=None,
                           project_id=None, work_id=None, session_id=None,
                           vault_root=None, seal_fn=None):
-        """Parse and ingest a compaction checkpoint as non-authoritative memory (compaction_observed)."""
+        """Parse and ingest a compaction checkpoint atomically as non-authoritative memory."""
         import handoff_checkpoint
         redacted = secret_patterns.redact(checkpoint_text or '')
         if not redacted.strip():
             raise ValueError('Empty checkpoint')
         parsed = handoff_checkpoint.parse(redacted)
         content_sha = hashlib.sha256(redacted.encode('utf-8')).hexdigest()
-        sid = scope_id or self.ensure_scope(
-            'work' if work_id else ('project' if project_id else 'harness'),
-            subject_id=harness if not (project_id or work_id) else None,
-            project_id=project_id,
-            work_id=work_id,
-            label=f'{harness}:{project_id or work_id or "global"}')
-        existing = self.db.execute(
-            'SELECT id, version FROM memory_checkpoints WHERE scope_id=? AND harness=? AND content_sha256=?',
-            (sid, harness, content_sha)).fetchone()
-        if existing is not None:
-            return {'checkpoint_id': existing['id'], 'version': existing['version'],
-                    'scope_id': sid, 'deduplicated': True, 'items_created': 0}
-
         facts = [secret_patterns.redact(str(f)) for f in (parsed.get('assistant_facts') or ()) if str(f).strip()]
         open_items = [secret_patterns.redact(str(o)) for o in (parsed.get('open_items') or ()) if str(o).strip()]
         summary_lines = [f'Checkpoint {harness} ({content_sha[:12]})']
@@ -665,8 +740,20 @@ class MemoryStore:
                 payload_enc = _default_seal(vault_root, redacted.encode('utf-8'))
             except Exception:
                 payload_enc = None
-        cp_id = str(uuid.uuid4())
-        with self.db:
+        with self._tx():
+            sid = scope_id or self._ensure_scope_tx(
+                'work' if work_id else ('project' if project_id else 'harness'),
+                subject_id=harness if not (project_id or work_id) else None,
+                project_id=project_id,
+                work_id=work_id,
+                label=f'{harness}:{project_id or work_id or "global"}')
+            existing = self.db.execute(
+                'SELECT id, version FROM memory_checkpoints WHERE scope_id=? AND harness=? AND content_sha256=?',
+                (sid, harness, content_sha)).fetchone()
+            if existing is not None:
+                return {'checkpoint_id': existing['id'], 'version': existing['version'],
+                        'scope_id': sid, 'deduplicated': True, 'items_created': 0}
+            cp_id = str(uuid.uuid4())
             latest = self.db.execute(
                 'SELECT COALESCE(MAX(version), 0) FROM memory_checkpoints WHERE scope_id=? AND harness=?',
                 (sid, harness)).fetchone()[0]
@@ -675,31 +762,31 @@ class MemoryStore:
                 'INSERT INTO memory_checkpoints(id, scope_id, work_id, version, harness, session_id, '
                 'content_sha256, payload_enc, summary, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
                 (cp_id, sid, work_id, version, harness, session_id, content_sha, payload_enc, summary, time.time()))
-        source = {'kind': 'compaction_checkpoint', 'harness': harness, 'checkpoint_id': cp_id,
-                  'content_sha256': content_sha, 'session_id': session_id}
-        recorded_by = {'harness_id': harness, 'trust': 'compaction_observed'}
-        cp_body = '\n'.join(facts + [f'[open] {o}' for o in open_items]) or summary
-        cp_item = self.put_item(
-            sid, kind='checkpoint_summary', trust_level='compaction_observed',
-            title=summary, body=cp_body, summary=summary,
-            source=source, recorded_by=recorded_by, deduplicate=True)
-        created = 1 if not cp_item.get('deduplicated') else 0
-        for fact in facts[:50]:
-            item = self.put_item(
-                sid, kind='fact', trust_level='compaction_observed',
-                title=fact[:120], body=fact, summary=fact[:240],
+            source = {'kind': 'compaction_checkpoint', 'harness': harness, 'checkpoint_id': cp_id,
+                      'content_sha256': content_sha, 'session_id': session_id}
+            recorded_by = {'harness_id': harness, 'trust': 'compaction_observed'}
+            cp_body = '\n'.join(facts + [f'[open] {o}' for o in open_items]) or summary
+            cp_item = self._put_item_tx(
+                sid, kind='checkpoint_summary', trust_level='compaction_observed',
+                title=summary, body=cp_body, summary=summary,
                 source=source, recorded_by=recorded_by, deduplicate=True)
-            if not item.get('deduplicated'):
-                created += 1
-            self.add_edge(item['id'], cp_item['id'], 'derived_from', source={'checkpoint_id': cp_id})
-        for open_text in open_items[:20]:
-            item = self.put_item(
-                sid, kind='session_note', trust_level='compaction_observed',
-                title=f'Point ouvert : {open_text[:100]}', body=open_text, summary=open_text[:240],
-                source=source, recorded_by=recorded_by, deduplicate=True)
-            if not item.get('deduplicated'):
-                created += 1
-            self.add_edge(item['id'], cp_item['id'], 'derived_from', source={'checkpoint_id': cp_id})
+            created = 1 if not cp_item.get('deduplicated') else 0
+            for fact in facts[:50]:
+                item = self._put_item_tx(
+                    sid, kind='fact', trust_level='compaction_observed',
+                    title=fact[:120], body=fact, summary=fact[:240],
+                    source=source, recorded_by=recorded_by, deduplicate=True)
+                if not item.get('deduplicated'):
+                    created += 1
+                self._add_edge_tx(item['id'], cp_item['id'], 'derived_from', source={'checkpoint_id': cp_id})
+            for open_text in open_items[:20]:
+                item = self._put_item_tx(
+                    sid, kind='session_note', trust_level='compaction_observed',
+                    title=f'Point ouvert : {open_text[:100]}', body=open_text, summary=open_text[:240],
+                    source=source, recorded_by=recorded_by, deduplicate=True)
+                if not item.get('deduplicated'):
+                    created += 1
+                self._add_edge_tx(item['id'], cp_item['id'], 'derived_from', source={'checkpoint_id': cp_id})
         return {'checkpoint_id': cp_id, 'checkpoint_item_id': cp_item['id'], 'version': version,
                 'scope_id': sid, 'deduplicated': False, 'items_created': created,
                 'sealed': payload_enc is not None}
