@@ -243,7 +243,9 @@ def shadow_rules(state_dir):
     """Règles candidates et approuvées à évaluer en ombre (lecture seule, mode=ro)."""
     path = store_path(state_dir)
     try:
-        key = (str(path), path.stat().st_mtime_ns)
+        wal = Path(str(path) + '-wal')
+        wal_sig = (wal.stat().st_mtime_ns, wal.stat().st_size) if wal.exists() else None
+        key = (str(path), path.stat().st_mtime_ns, wal_sig)
     except FileNotFoundError:
         return []
     if key in _RULES_CACHE:

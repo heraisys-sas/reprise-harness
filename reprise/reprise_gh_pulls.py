@@ -87,7 +87,11 @@ def canonical_repo(repo, pull=None):
 
 def default_reviews_path(registry_path=None, reviews_path=None):
     """Regle unique, pont et CLI : --reviews, sinon gh-state.sqlite frere de --registry, sinon defaut."""
-    return reprise_gh_state.default_state_path(registry_path, reviews_path)
+    if reviews_path:
+        return os.path.abspath(reviews_path)
+    if registry_path:
+        return os.path.join(os.path.dirname(os.path.abspath(registry_path)), reprise_gh_state.DEFAULT_STATE_FILENAME)
+    return DEFAULT_REVIEWS_PATH
 
 
 class ReviewStore(object):

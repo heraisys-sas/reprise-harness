@@ -89,7 +89,7 @@ class StoragePhase3Tests(unittest.TestCase):
         try:
             self.assertEqual(r_new.db.execute('PRAGMA journal_mode').fetchone()[0].lower(), 'wal')
             self.assertEqual(w_new.db.execute('PRAGMA journal_mode').fetchone()[0].lower(), 'wal')
-            self.assertEqual(r_new.pull_author('o/r', 42), ('claude', 'claude-code'))
+            self.assertEqual(r_new.pull_author('o/r', 42), {'actor': 'claude', 'harness': 'claude-code'})
             row = w_new.db.execute('SELECT harness FROM work_issues WHERE repo=? AND number=?', ('o/r', 7)).fetchone()
             self.assertEqual(row[0], 'codex')
             # Legacy files are preserved untouched.
@@ -133,7 +133,7 @@ class StoragePhase3Tests(unittest.TestCase):
                 "SELECT version FROM schema_migrations WHERE component='reprise_verify'").fetchone()[0]
             self.assertEqual(ver, 1)
 
-        ps = rule_proposals.ProposalStore(state)
+        ps = rule_proposals.Store(state)
         try:
             self.assertEqual(ps.db.execute('PRAGMA journal_mode').fetchone()[0].lower(), 'wal')
             ver = ps.db.execute(
