@@ -37,7 +37,7 @@ ASSETS += ('codex_thread_observer.py',)  # #245 : observation lecture seule des 
 ASSETS += ('metaai_reprise_build.py', 'metaai_reprise_client.py', 'metaai_ui_dispatch.py',
            'metaai_patch_dylib_path.py', 'metaai_reprise.m', 'metaai_sec_shim.m')  # Redéploiement ReMetaAI via reprise metaai-integration-* (GUI) ; sources .m requises par compile_dylibs().
 ASSETS += ('metaai_bundle.py',)  # #318 : paquet de revue Meta AI, importé par expert_mcp.
-ASSETS += ('expert_schemas.py', 'expert_slots.py', 'expert_readonly.py')  # Modules extraits de expert_mcp.py.
+ASSETS += ('expert_schemas.py', 'expert_slots.py', 'expert_readonly.py', 'dsh_jobs.py')  # Modules extraits de expert_mcp.py.
 ASSETS += ('expert_router.py',)  # #271 : importé par expert_mcp après chaque délégation.
 # #325 : moteur de politique en mode ombre. policy/routing.dl est aplati en
 # routing.dl dans le payload (payload plat) ; policy_engine.policy_path cherche les deux.

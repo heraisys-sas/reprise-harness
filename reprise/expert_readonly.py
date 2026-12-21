@@ -14,6 +14,7 @@ import delegation_notifications
 from delegation_store import receipt_view, validate_key, validate_lookup
 from desktop_task_store import TaskStore
 import dsh_expert
+import dsh_jobs
 from expert_schemas import (
     BACKEND_MODELS,
     DesktopRegistryUnavailable,
@@ -229,6 +230,61 @@ def task_snapshot(bridge, key, backend='claude-desktop', task_store_cls=TaskStor
             reader.close()
 
 
+def has_dsh_job(db_path, scope, key):
+    import sqlite_wal_kit
+    validate_key(key)
+    try:
+        db = sqlite_wal_kit.open_read_only(db_path, timeout=2, autocommit=True)
+    except sqlite3.Error:
+        return False
+    try:
+        return dsh_jobs.job(db, scope, key) is not None
+    except sqlite3.Error:
+        return False
+    finally:
+        db.close()
+
+
+def dsh_wait_result(bridge, args, cancel=None):
+    """#646 : attend le reçu terminal d'un tour dsh ; connexions propres (thread worker)."""
+    key, seconds = wait_arguments(args)
+    cancel = cancel if cancel is not None else threading.Event()
+    started = time.monotonic()
+    deadline = started + seconds
+    delay = 0.25
+    while not cancel.is_set():
+        try:
+            dsh_jobs.settle(bridge.db_path, str(bridge.root), key)
+        except sqlite3.OperationalError:
+            pass  # base occupée : nouvel essai au tour suivant
+        result = _ledger_result(bridge.db_path, str(bridge.root), key)
+        if result is not None and result.get('status') != 'admitted':
+            return _dsh_terminal(key, result)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return wait_status(key, 'timeout', backend='dsh', state='pending',
+                               waited_seconds=time.monotonic() - started) | {'next_action': 'wait_result'}
+        cancel.wait(min(delay, remaining))
+        delay = min(1.0, delay * 2)
+    return None
+
+
+def _dsh_terminal(key, result):
+    manifest, text = receipt_view({'result': result})
+    status = result.get('status')
+    state = 'indeterminate' if status in ('indeterminate', 'failed', 'timed_out', 'needs_review') else 'recorded'
+    common = {'result_sha256': manifest['result_sha256'], 'thread_id': result.get('thread_id'), 'state': state}
+    extra = {k: result[k] for k in ('response', 'resumable', 'reason', 'error', 'patch_check') if k in result}
+    payload = wait_status(key, status, backend='dsh', **common, **extra) | {'next_action': 'reprise_requests'}
+    envelope = {'jsonrpc': '2.0', 'id': 'x' * 254, 'result': tool_content(payload)}
+    if len(json.dumps(envelope, ensure_ascii=False)) <= TRANSPORT_LIMIT:
+        return payload
+    return wait_status(key, status, backend='dsh', **common) | {
+        'next_action': 'reprise_requests', 'total_length': len(text), 'truncated': True,
+        'return_mode_effective': 'receipt',
+        'reason': 'Result exceeds transport limit; read with reprise_requests view=page or view=full.'}
+
+
 def metaai_snapshot(bridge, key, previous):
     task_id = previous.get('task_id')
     if not isinstance(task_id, str) or not task_id:
@@ -263,7 +319,15 @@ def lookup_requests(bridge, args):
     key = args.get('request_key')
     if key is None:
         return bridge.requests.lookup(args)
+    db = getattr(bridge, 'db', None)
+    detached = db is not None and dsh_jobs.job(db, str(bridge.root), key) is not None
+    if detached:  # #646 : runner disparu clos avant lecture
+        dsh_jobs.settle(bridge.db_path, str(bridge.root), key)
     historic = bridge.requests.lookup({'request_key': key})
+    if detached and view == 'receipt' and historic.get('state') == 'running' \
+            and not args.get('acknowledge', False):
+        return bridge.requests.lookup(args) | {'next_action': 'wait_result',
+                                               'next_call': {'tool': 'wait_result', 'request_key': key}}
     previous = historic.get('result') or {}
     backend = previous.get('backend')
     if backend not in ('claude-desktop', 'chatgpt', 'metaai') or not previous.get('admission_only'):

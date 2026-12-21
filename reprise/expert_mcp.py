@@ -27,6 +27,7 @@ from codex_rpc import Client
 import claude_expert
 from claude_expert import review as claude_review
 import dsh_expert
+import dsh_jobs  # #646 : tour dsh détaché (return_mode=receipt)
 import autoclaw_expert  # #321 : route Reprise → AutoClaw v2 (zcode headless)
 import antigravity_expert  # #341 lot 4 : routes antigravity-app (OAuth) et antigravity-cli (AI Studio)
 import claude_desktop
@@ -287,6 +288,7 @@ class Bridge:
         # #320 : propriété et route des sessions DSH (reprise_followup : même
         # lanceur, même profil, même route ; route différente = nouvelle session).
         self.db.execute('CREATE TABLE IF NOT EXISTS dsh_expert_routes(scope TEXT,id TEXT,program TEXT,profile TEXT,provider TEXT,model TEXT,effort TEXT,overlay_digest TEXT,PRIMARY KEY(scope,id))')
+        dsh_jobs.setup(self.db)
         # #321 : sessions AutoClaw possédées (followup : même app, même home,
         # même cwd, même route ; route différente = nouvelle session).
         self.db.execute('CREATE TABLE IF NOT EXISTS autoclaw_expert_routes(scope TEXT,id TEXT,program TEXT,home TEXT,cwd TEXT,provider TEXT,model TEXT,config_digest TEXT,PRIMARY KEY(scope,id))')
@@ -859,7 +861,17 @@ class Bridge:
                 raise ValueError('Invalid return_mode')
         elif 'return_mode' in args:
             raise ValueError('return_mode requires an inference tool')
-        slot = self._acquire_slot(name, args)
+        # #646 : un tour dsh détaché garde son créneau jusqu'au terminal.
+        detached, busy = None, False
+        if args.get('backend') == 'dsh' and name in INFERENCE_TOOLS:
+            dsh_jobs.settle_all(self.db_path)
+            detached = dsh_jobs.job(self.db, str(self.root), args.get('request_key'))
+            busy = (name == 'reprise_followup' and isinstance(args.get('thread_id'), str)
+                    and dsh_jobs.running_on_thread(self.db, str(self.root), args['thread_id'],
+                                                   args.get('request_key')))
+        slot = None if busy else self._acquire_slot(name, args)
+        if slot is None and detached is not None:
+            slot = ('dsh', '', '')  # rejeu d'une clé connue : begin() rend le reçu, rien n'est lancé
         if slot is None:
             return {'status': 'busy', 'reason_code': 'bridge_busy',
                     'automatic_retry': False, 'dispatched': False,
@@ -918,6 +930,8 @@ class Bridge:
                               and existing.get('admission_only') else None)
                 if return_mode == 'receipt':
                     manifest = self.requests.lookup({'request_key': pointer, 'view': 'receipt'})
+                    if existing.get('dispatch') == dsh_jobs.DISPATCH and existing.get('status') == 'admitted':
+                        return self._admitted_manifest(manifest, existing)
                     if completion:
                         manifest.update(completion)
                     else:
@@ -931,8 +945,14 @@ class Bridge:
                            'mode': mode, 'file_evidence': before_evidence}
                 self.requests.attach(key, dict(event, owner=self.owner, context=context))
             baseline = patch_check.head(self.root)  # #303 : baseline d'admission des patchs rendus
+            detach = None
+            # Voie opérateur (CLI, #441) : pas de délai MCP, et l'app lit la réponse au retour
+            # (PilotageChat.swift) ; elle reste synchrone.
+            if (return_mode == 'receipt' and clean.get('backend') == 'dsh'
+                    and getattr(self, 'client_source', None) != 'cli'):
+                detach = {'evidence': before_evidence, 'baseline': baseline, 'mode': mode}
             try:
-                result = self._call(name, clean, on_turn=attach)
+                result = self._call(name, clean, on_turn=attach, **({'detach': detach} if detach else {}))
                 self._record_observed_refusal(clean.get('backend'), result)
                 result = self.attempt_substitution(name, clean, mode, attach, result, key)
             finally:
@@ -941,6 +961,12 @@ class Bridge:
                 changed = before_evidence != file_evidence(self.root, args.get('paths'), args.get('filePaths'))
             except (ValueError, OSError):
                 changed = True
+            if result.get('dispatch') == dsh_jobs.DISPATCH and result.get('status') == 'admitted':
+                # #646 : entrées et patch sont vérifiés par le runner au terminal.
+                slot = ('dsh', '', '')
+                result = self.requests.finish(key, dict(result, admission_only=True))
+                return self._admitted_manifest(
+                    self.requests.lookup({'request_key': key, 'view': 'receipt'}), result)
             if changed and mode == 'implementation':
                 result = dict(result, project_files_changed=True)
             elif changed and result.get('backend') == 'foundation-models' and (
@@ -971,6 +997,14 @@ class Bridge:
         finally:
             self._release_slot(slot)
 
+    @staticmethod
+    def _admitted_manifest(manifest, result):
+        """#646 : reçu d'un tour dsh détaché, avec l'appel suivant."""
+        manifest.update({k: result.get(k) for k in ('status', 'response', 'next_call', 'backend',
+                                                    'dispatch', 'runner_pid', 'automatic_fallback')})
+        manifest['next_action'] = 'wait_result'
+        return manifest
+
     def _with_patch_check(self, payload, response, baseline):
         """#303 : verdict git apply --check d'un diff de la réponse (jamais appliqué) ; sans diff, inchangé."""
         text = patch_check.response_text(response)
@@ -992,6 +1026,8 @@ class Bridge:
             # Partition identique à l'écrivain : Store(scope=str(self.root)),
             # PAS self.scope (digest sha256 réservé aux tables expert_*).
             previous = _ledger_backend(self.db_path, str(self.root), key)
+            if previous == 'dsh' or expert_readonly.has_dsh_job(self.db_path, str(self.root), key):
+                return expert_readonly.dsh_wait_result(self, args, cancel=cancel)
             if previous == 'metaai':
                 return self._metaai_wait_result(args, cancel)
             backend = 'chatgpt' if previous == 'chatgpt' else 'claude-desktop'
@@ -1040,7 +1076,7 @@ class Bridge:
         return dict(self._tag(manifest, result), truncated=True, return_mode_effective='receipt',
                     reason='Result exceeds the full-mode delivery limit; read it with reprise_requests view=page or view=full (or delegation_collect.py).')
 
-    def _call(self, name, args, *, preflight=False, on_turn=None):
+    def _call(self, name, args, *, preflight=False, on_turn=None, detach=None):
         if name not in ('reprise_backends', 'reprise_experts_list', 'reprise_delegate', 'reprise_followup', 'codex_review', 'codex_followup', 'reprise_resume', 'reprise_history', 'reprise_health') or not isinstance(args, dict):
             raise ValueError('Unknown tool or invalid arguments')
         if name == 'reprise_health':
@@ -1502,10 +1538,29 @@ class Bridge:
             routing_events.finalize(self.db, event_id, 'dispatched')
             return result | {'backend': backend, 'automatic_fallback': False}
         if backend == 'dsh':
+            thread = ident if name == 'reprise_followup' else None
+            timeout = min(policy.get('execution_deadline', dsh_jobs.DEFAULT_TIMEOUT), dsh_jobs.DEFAULT_TIMEOUT)
+            # #646 : un refus de preflight reste immédiat (chemin synchrone, rien n'est lancé).
+            if detach is not None and dsh_expert.preflight(self.dsh_program, self.dsh_profile) is None:
+                claude_expert.context(self.root, args.get('paths'))  # entrée refusée avant lancement
+                key = self.requests.active_key
+                try:
+                    pid = dsh_jobs.spawn(self.db, self.db_path.parent, dict(
+                        detach, program=self.dsh_program, root=str(self.root), question=question,
+                        route=routing, profile=self.dsh_profile, state=str(self.db_path.parent.resolve()),
+                        thread_id=thread, paths=args.get('paths'), timeout=timeout, request_key=key,
+                        expert_scope=self.scope, event_id=event_id, db_path=str(self.db_path.resolve()),
+                        parent_pid=os.getpid()))
+                except OSError as error:
+                    routing_events.finalize(self.db, event_id, 'engine_unavailable')
+                    return {'status': 'engine_unavailable', 'backend': backend, 'automatic_fallback': False,
+                            'reason': 'Runner dsh non lancé : %s.' % type(error).__name__}
+                return {'status': 'admitted', 'response': None, 'request_key': key,
+                        'next_call': {'tool': 'wait_result', 'request_key': key}, 'backend': backend,
+                        'automatic_fallback': False, 'dispatch': dsh_jobs.DISPATCH, 'runner_pid': pid}
             result = dsh_expert.review(self.dsh_program, self.root, question, route=routing,
                                        profile=self.dsh_profile, state=self.db_path.parent,
-                                       thread_id=ident if name == 'reprise_followup' else None,
-                                       paths=args.get('paths'))
+                                       thread_id=thread, paths=args.get('paths'), timeout=timeout)
             if result.get('status') == 'finished' and result.get('resumable') is True and result.get('thread_id'):
                 with self.db:
                     self.db.execute('INSERT OR REPLACE INTO dsh_expert_routes VALUES (?,?,?,?,?,?,?,?)',

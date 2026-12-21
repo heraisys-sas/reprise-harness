@@ -34,6 +34,7 @@ BACKEND_BUDGETS = {
     'codex': ('wait_seconds', 'execution_seconds', 'inactivity_seconds', 'stop_on_deadline'),
     'claude-desktop': ('wait_seconds', 'stop_on_deadline'),
     'metaai': ('wait_seconds',),
+    'dsh': ('wait_seconds', 'execution_seconds'),  # #646
     'chatgpt': ('wait_seconds',),
     'autoclaw': ('wait_seconds', 'execution_seconds'),
     'antigravity-app': ('wait_seconds', 'execution_seconds'),
@@ -297,7 +298,7 @@ SCHEMA = {'type': 'object', 'properties': {
     'parent_request_key': {'type': 'string', 'maxLength': 128}},
     'required': ['question', 'request_key'], 'additionalProperties': False}
 TOOLS = [
-    {'name': 'wait_result', 'description': 'Observe an existing delegated response (claude-desktop, chatgpt, metaai) or a reprise_verify verdict without dispatch. Blocking call for a background job; timeout requires same-key reconciliation, not native Codex reconciliation.',
+    {'name': 'wait_result', 'description': 'Observe an existing delegated response (claude-desktop, chatgpt, metaai, dsh with return_mode=receipt) or a reprise_verify verdict without dispatch. Blocking call for a background job; timeout requires same-key reconciliation, not native Codex reconciliation.',
      'inputSchema': {'type': 'object', 'properties': {
          'request_key': {'type': 'string', 'minLength': 1, 'maxLength': 128, 'pattern': r'\S'},
          'wait_seconds': {'type': 'number', 'exclusiveMinimum': 0, 'maximum': 600, 'default': 600}},
