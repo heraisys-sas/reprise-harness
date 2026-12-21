@@ -8,6 +8,7 @@ from contextlib import contextmanager
 import os
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -98,13 +99,39 @@ def _ro_uri(path):
     return 'file:%s?mode=ro' % quote(os.path.realpath(str(path)))
 
 
-def _copy_via_subprocess(src, dst):
-    """Copy src to dst in a child process so closing src cannot drop parent POSIX fcntl locks."""
-    subprocess.run(['/bin/cp', src, dst], check=True, timeout=10)
+def copy_private(src, dst):
+    """Copy src to dst (0600) in a child process so closing src cannot drop parent POSIX fcntl locks."""
+    subprocess.run(['/bin/cp', '--', os.path.abspath(str(src)), os.path.abspath(str(dst))],
+                   check=True, timeout=10)
     os.chmod(dst, 0o600)
 
 
-def open_ro_wal_safe(path, timeout=2.0):
+_copy_via_subprocess = copy_private
+
+
+def private_file(path):
+    """Create/validate a private (0600) regular DB file owned by us; refuse symlinks and foreign owners."""
+    path = str(path)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            raise ValueError('SQLite state file must be a regular file owned by the current user')
+        if stat.S_IMODE(info.st_mode) & 0o077:
+            os.fchmod(fd, 0o600)
+    finally:
+        os.close(fd)
+    return path
+
+
+def prepare_channel_db(db, component, version, busy_timeout_ms=5000):
+    """Refuse future schemas before touching the file, then WAL + busy_timeout + schema_migrations."""
+    check_component_version(db, component, version)
+    enable_wal(db, busy_timeout_ms)
+    ensure_schema_migrations(db, component, version)
+
+
+def open_ro_wal_safe(path, timeout=2.0, autocommit=False):
     """Open SQLite DB read-only; if WAL in an RO directory blocks -shm, copy db+wal to a 0700 tmpdir.
 
     Returns (connection, tmpdir_path_or_None). Returns (None, None) if file is absent.
@@ -116,8 +143,9 @@ def open_ro_wal_safe(path, timeout=2.0):
     if not os.path.isfile(raw):
         return None, None
     resolved = os.path.realpath(raw)
+    extra = {'isolation_level': None} if autocommit else {}
     try:
-        conn = sqlite3.connect(_ro_uri(resolved), uri=True, timeout=timeout)
+        conn = sqlite3.connect(_ro_uri(resolved), uri=True, timeout=timeout, **extra)
         try:
             conn.execute('PRAGMA query_only=ON')
             conn.execute('SELECT 1 FROM sqlite_master LIMIT 1').fetchall()
@@ -137,9 +165,12 @@ def open_ro_wal_safe(path, timeout=2.0):
         wal = resolved + '-wal'
         if os.path.isfile(wal):
             _copy_via_subprocess(wal, dst + '-wal')
-        conn = sqlite3.connect(_ro_uri(dst), uri=True, timeout=timeout)
+        conn = sqlite3.connect(_ro_uri(dst), uri=True, timeout=timeout, **extra)
         conn.execute('PRAGMA query_only=ON')
         return conn, tmpdir
+    except (subprocess.SubprocessError, OSError) as exc:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+        raise sqlite3.OperationalError('unable to open database copy (%s)' % type(exc).__name__)
     except BaseException:
         if conn is not None:
             try:
@@ -189,13 +220,21 @@ class _ManagedROConnection(object):
         close_ro_wal_safe(conn, tmpdir)
 
 
-def connect_ro_managed(path, timeout=2.0):
+def connect_ro_managed(path, timeout=2.0, autocommit=False):
     """Open a WAL-safe read-only connection that cleans up any tmpdir when .close() is called."""
-    conn, tmpdir = open_ro_wal_safe(path, timeout=timeout)
+    conn, tmpdir = open_ro_wal_safe(path, timeout=timeout, autocommit=autocommit)
     if conn is None:
         return None
     if tmpdir is not None:
         return _ManagedROConnection(conn, tmpdir)
+    return conn
+
+
+def open_read_only(path, timeout=2.0, autocommit=False):
+    """Like connect_ro_managed but raises sqlite3.OperationalError if the file is absent (as mode=ro did)."""
+    conn = connect_ro_managed(path, timeout=timeout, autocommit=autocommit)
+    if conn is None:
+        raise sqlite3.OperationalError('unable to open database file')
     return conn
 
 

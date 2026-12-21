@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import signal
 import sqlite3
+import sqlite_wal_kit
 import sys
 import threading
 import time
@@ -512,8 +513,7 @@ def _ledger_result(db_path, scope, key):
     read-only dédiée (même contrat que _ledger_backend ci-dessous)."""
     validate_key(key)
     try:
-        db = sqlite3.connect(Path(db_path).as_uri() + '?mode=ro', timeout=0,
-                             isolation_level=None, uri=True)
+        db = sqlite_wal_kit.open_read_only(db_path, timeout=0, autocommit=True)
     except sqlite3.Error:
         return None
     try:
@@ -824,7 +824,6 @@ class Bridge:
         self.db_path = state / 'expert.sqlite'
         self.lock_path = state/'expert.lock'
         self.db = sqlite3.connect(state/'expert.sqlite', timeout=2)
-        import sqlite_wal_kit
         sqlite_wal_kit.check_component_version(self.db, 'expert_mcp', 1)
         sqlite_wal_kit.enable_wal(self.db)
         sqlite_wal_kit.ensure_schema_migrations(self.db, 'expert_mcp', 1)
@@ -1159,7 +1158,7 @@ class Bridge:
         if not database.is_file():
             return False
         try:
-            ledger = sqlite3.connect(database.as_uri() + '?mode=ro', uri=True, timeout=2)
+            ledger = sqlite_wal_kit.open_read_only(database, timeout=2)
         except sqlite3.Error:
             return False
         try:
@@ -1632,8 +1631,7 @@ class Bridge:
         # connexion mode=ro courte au lieu du db partagé (check_same_thread).
         task_id = baseline = None
         try:
-            db = sqlite3.connect(Path(self.db_path).as_uri() + '?mode=ro', timeout=0,
-                                 isolation_level=None, uri=True)
+            db = sqlite_wal_kit.open_read_only(self.db_path, timeout=0, autocommit=True)
         except sqlite3.Error:
             db = None
         if db is not None:

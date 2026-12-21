@@ -12,8 +12,9 @@ audites `base_not_allowed` / `ci_not_green`. Le contournement operateur
 
 Le harness d'un acteur vient toujours du registre des jetons (reprise_gh_actors),
 jamais d'un argument. Les registres `gh_pulls`, `gh_reviews` et `gh_merges`
-vivent dans `gh-reviews.sqlite` (0600, dossier 0700), a cote du registre des
-acteurs : le pont MCP y ecrit sans toucher aux empreintes de jetons.
+vivent dans `gh-state.sqlite` (0600, dossier 0700, WAL ; ancien `gh-reviews.sqlite`
+importe puis conserve), a cote du registre des acteurs : le pont MCP y ecrit sans
+toucher aux empreintes de jetons.
 
 L'approbation GitHub native est inutilisable (compte partage) : la preuve de
 revue est le registre Reprise, sur le head_sha exact lu par Reprise, et la

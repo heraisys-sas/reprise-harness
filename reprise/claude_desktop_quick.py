@@ -10,6 +10,7 @@ response read. This server owns payload validation, target routing and the
 bounded admission contract so the harness can treat it as an external-expert
 channel.
 """
+import sqlite_wal_kit
 from delegation_limits import QUESTION_MAX_CHARS
 from app_paths import VERSION, state_location
 import argparse
@@ -128,8 +129,9 @@ class Endpoint:
         state = Path(state)
         state.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.state = state
-        self.db = sqlite3.connect(state/'quick.sqlite', timeout=2)
+        self.db = sqlite3.connect(sqlite_wal_kit.private_file(state/'quick.sqlite'), timeout=2)
         weakref.finalize(self, type(self)._safe_close, self.db)
+        sqlite_wal_kit.prepare_channel_db(self.db, 'quick', 1)
         self.db.execute('CREATE TABLE IF NOT EXISTS quick_submissions(scope TEXT,id TEXT,payload TEXT,day INTEGER,PRIMARY KEY(scope,id))')
         self.db.execute('CREATE TABLE IF NOT EXISTS quick_calls(scope TEXT,day INTEGER,count INTEGER,PRIMARY KEY(scope,day))')
         self.db.commit()

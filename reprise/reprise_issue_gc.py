@@ -443,7 +443,7 @@ def build_parser():
     mode.add_argument('--apply', action='store_true', help='agir (opérateur, terminal interactif)')
     gc.add_argument('--workspace', default=None, help='workspace git absolu (défaut : dossier courant)')
     gc.add_argument('--repo', default=None, help='OWNER/REPO (défaut : remote origin du workspace)')
-    gc.add_argument('--work-db', default=None, help='registre gh-work.sqlite')
+    gc.add_argument('--work-db', default=None, help='registre gh-state.sqlite (ou gh-work.sqlite herite)')
     gc.add_argument('--policy', default=None, help='politique gh-policy.json')
     gc.add_argument('--audit', default=None, help='journal gh-audit.jsonl')
     gc.add_argument('--json', action='store_true', help='sortie JSON')

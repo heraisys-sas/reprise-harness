@@ -20,6 +20,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
+import sqlite_wal_kit
+
 _SAFE_TASK_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
 
 
@@ -98,13 +100,15 @@ class TaskStore:
         self.path = Path(path).expanduser()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
-        self._conn = sqlite3.connect(str(self.path), check_same_thread=False, timeout=5.0)
+        self._conn = sqlite3.connect(sqlite_wal_kit.private_file(self.path), check_same_thread=False, timeout=5.0)
         self._conn.row_factory = sqlite3.Row
-        # Le store est partagé entre processus (ponts MCP) et threads (watcher metaaid) :
-        # WAL + busy_timeout évitent les OperationalError « database is locked ».
-        self._conn.execute("PRAGMA journal_mode=WAL")
-        self._conn.execute("PRAGMA busy_timeout=5000")
-        self._init_schema()
+        # Partagé entre processus (ponts MCP) et threads (watcher metaaid) : WAL + busy_timeout.
+        try:
+            sqlite_wal_kit.prepare_channel_db(self._conn, "metaai_tasks", 1)
+            self._init_schema()
+        except BaseException:
+            self._conn.close()
+            raise
 
     def _init_schema(self) -> None:
         with self._lock:

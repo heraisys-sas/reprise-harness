@@ -113,13 +113,18 @@ class PureWaitTests(unittest.TestCase):
 
     def test_reader_factory_never_initializes_state(self):
         connection = Mock()
-        with patch('desktop_task_store.sqlite3.connect', return_value=connection) as connect, \
-             patch.object(Path, 'mkdir') as mkdir:
-            reader = TaskStore.open_reader('.', '.')
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / 'quick.sqlite').touch()
+            with patch('sqlite_wal_kit.sqlite3.connect', return_value=connection) as connect, \
+                 patch.object(Path, 'mkdir') as mkdir:
+                reader = TaskStore.open_reader(tmp, '.')
         self.assertTrue(connect.call_args.args[0].endswith('/quick.sqlite?mode=ro'))
         self.assertEqual(connect.call_args.kwargs, {'timeout': 0, 'isolation_level': None, 'uri': True})
         mkdir.assert_not_called()
-        connection.execute.assert_not_called()
+        self.assertEqual(
+            [c.args[0] for c in connection.execute.call_args_list],
+            ['PRAGMA query_only=ON', 'SELECT 1 FROM sqlite_master LIMIT 1'],
+        )
         reader.close()
 
     def test_late_lookup_projection_and_provenance_without_writes(self):

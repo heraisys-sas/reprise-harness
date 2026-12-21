@@ -654,14 +654,14 @@ def build_parser():
                         help="acteur fixe par l'integration (audit + politique ; non authentifie)")
     parser.add_argument('--token-file', help="fichier de jeton d'acteur (absolu, 0600, proprietaire)")
     parser.add_argument('--registry', help='registre gh-actors.sqlite (defaut : reprise_gh_actors)')
-    parser.add_argument('--reviews', help='registre gh-reviews.sqlite (defaut : a cote du registre)')
+    parser.add_argument('--reviews', help='registre gh-state.sqlite (defaut : a cote du registre)')
     parser.add_argument('--allow-write', action='store_true',
                         help="expose les outils d'ecriture si le jeton est valide")
     parser.add_argument('--policy', help='chemin de gh-policy.json (defaut : reprise_gh)')
     parser.add_argument('--audit', help='chemin du journal gh-audit.jsonl (defaut : reprise_gh)')
     parser.add_argument('--workspace', help="workspace git absolu de l'entree (expose reprise_issue_take)")
     parser.add_argument('--repo', help='OWNER/REPO des issues prises (defaut : remote origin du workspace)')
-    parser.add_argument('--work-db', help='registre gh-work.sqlite (defaut : reprise_issue_work)')
+    parser.add_argument('--work-db', help='registre gh-state.sqlite (defaut : reprise_issue_work)')
     parser.add_argument('--tools', help='allowlist des outils exposes, separes par des virgules (#315)')
     parser.add_argument('--verify-state', help="etat Reprise contenant verify.sqlite (#327 ; defaut : etat standard)")
     parser.add_argument('--save-require-verify', action='store_true',

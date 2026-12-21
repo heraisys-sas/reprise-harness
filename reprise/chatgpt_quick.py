@@ -24,6 +24,7 @@ import weakref
 from pathlib import Path
 
 import chatgpt_desktop_pipe
+import sqlite_wal_kit
 from delegation_store import file_evidence
 from desktop_task_store import TaskStore, bounded
 
@@ -58,7 +59,12 @@ class Endpoint:
         self.scope = str(root)
         state = Path(state)
         state.mkdir(parents=True, exist_ok=True, mode=0o700)
-        self.db = sqlite3.connect(state/'chatgpt.sqlite', timeout=2)
+        self.db = sqlite3.connect(sqlite_wal_kit.private_file(state/'chatgpt.sqlite'), timeout=2)
+        try:
+            sqlite_wal_kit.prepare_channel_db(self.db, 'chatgpt_quick', 1)
+        except BaseException:
+            self.db.close()
+            raise
         with self.db:
             self.db.execute('''CREATE TABLE IF NOT EXISTS chatgpt_submissions(
                 scope TEXT NOT NULL, request_key TEXT NOT NULL, prompt TEXT NOT NULL,

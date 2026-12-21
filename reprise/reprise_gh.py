@@ -1057,7 +1057,7 @@ def build_parser():
                         help="acteur (defaut : operator ; avec --token-file, controle de coherence)")
     parser.add_argument('--token-file', help="fichier de jeton d'acteur (chemin absolu, 0600)")
     parser.add_argument('--registry', help='registre gh-actors.sqlite (defaut : reprise_gh_actors)')
-    parser.add_argument('--reviews', help='registre gh-reviews.sqlite (defaut : a cote du registre)')
+    parser.add_argument('--reviews', help='registre gh-state.sqlite (defaut : a cote du registre)')
     sub = parser.add_subparsers(dest='cmd', required=True)
     p_api = sub.add_parser('api', help='appel REST generique (ecriture = api.raw)')
     p_api.add_argument('method', choices=list(READ_METHODS) + list(WRITE_METHODS))

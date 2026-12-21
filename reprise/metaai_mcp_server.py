@@ -2,7 +2,7 @@
 # metaai_mcp_server.py — pont MCP stdio sur le TaskStore (cœur partagé avec metaaid)
 #
 # Transport : JSON-RPC 2.0, messages JSON délimités par newline sur stdin/stdout (MCP stdio).
-# Aucune dépendance hors Python standard + metaai_taskstore.
+# Aucune dépendance hors Python standard + metaai_taskstore (et sqlite_wal_kit).
 #
 # Outils :
 #   enqueue_task   — créer une tâche pending (Reprise → file)

@@ -112,12 +112,14 @@ def readonly_registry(path):
             stat = source.stat() if source.exists() else None
             result.append((stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns) if stat else None)
         return result
+    import sqlite_wal_kit
     before = signature()
     with tempfile.TemporaryDirectory(prefix='reprise-scheduler-inspect-') as folder:
         copied = Path(folder) / path.name
         for source in sources:
             if source.exists():
-                shutil.copyfile(source, Path(folder) / source.name)
+                # Child-process copy: closing source here must not drop this process's SQLite fcntl locks.
+                sqlite_wal_kit.copy_private(source, Path(folder) / source.name)
         if signature() != before:
             raise ValueError('Registre modifié pendant inspection ; réessayer sans modifier le service.')
         with closing(sqlite3.connect(copied.as_uri() + '?mode=ro', uri=True)) as db:

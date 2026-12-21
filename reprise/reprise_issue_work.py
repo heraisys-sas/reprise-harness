@@ -161,7 +161,7 @@ def _now(now):
 
 
 class WorkStore(object):
-    """Registre gh-work.sqlite : issues en cours et cles d'idempotence."""
+    """Registre gh-state.sqlite (ancien gh-work.sqlite importe) : issues en cours et cles d'idempotence."""
 
     def __init__(self, path=None, lease_seconds=DEFAULT_LEASE_SECONDS):
         if not (isinstance(lease_seconds, (int, float)) and lease_seconds > 0):

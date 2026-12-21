@@ -31,6 +31,10 @@ SUPPORTED_COMPONENT_VERSIONS = {
     'reprise_verify': 1,
     'rule_proposals': 1,
     'tasks': 1,
+    'quick': 1,
+    'chatgpt_quick': 1,
+    'metaai_tasks': 1,
+    'connection': 1,
 }
 
 
