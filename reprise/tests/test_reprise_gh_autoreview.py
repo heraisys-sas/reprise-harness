@@ -302,6 +302,19 @@ class AutoReviewTests(unittest.TestCase):
                 self._merge(reviewer=None, auto_review=True)
         self.assertIn('Revue automatique ignoree (no_reviewer_available)', str(ctx.exception))
 
+    def test_parse_failure_reports_exact_reason_and_redacted_diag(self):
+        import os, stat
+        leaked = 'sk-' + 'Z' * 30
+        with self.assertRaises(reprise_gh.GhError) as ctx:
+            self._merge(reviewer=lambda *a: ('claude-code', ['Verdict : APPROVE\n- BLOQUANT : oops ' + leaked]))
+        self.assertIn('contradictory_findings (tranche 1/1)', str(ctx.exception))
+        diag = os.path.join(os.path.dirname(self.audit), 'gh-autoreview-diag.jsonl')
+        self.assertTrue(os.path.isfile(diag))
+        self.assertEqual(stat.S_IMODE(os.stat(diag).st_mode), 0o600)
+        body = open(diag, encoding='utf-8').read()
+        self.assertNotIn(leaked, body)
+        self.assertIn('contradictory_findings', body)
+
 
 if __name__ == '__main__':
     unittest.main()
