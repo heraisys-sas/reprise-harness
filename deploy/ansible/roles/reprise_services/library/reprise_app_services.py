@@ -90,7 +90,10 @@ def main():
         supports_check_mode=False,
     )
     params = module.params
-    bundle_id = _valid_bundle_id(params["bundle_id"])
+    try:
+        bundle_id = _valid_bundle_id(params["bundle_id"])
+    except ValueError as error:
+        module.fail_json(msg=str(error))
     sock = os.path.expanduser(SOCKET)
     changed = False
     steps = []

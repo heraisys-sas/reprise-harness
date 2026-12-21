@@ -540,6 +540,9 @@ def scan_antigravity(home=None, now=None, source='antigravity-app'):
             continue
         try:
             mtime = path.stat().st_mtime
+            wal = path.with_name(path.name + '-wal')
+            if wal.is_file():
+                mtime = max(mtime, wal.stat().st_mtime)
         except OSError:
             continue
         if mtime >= cutoff:

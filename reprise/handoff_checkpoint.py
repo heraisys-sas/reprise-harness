@@ -917,45 +917,33 @@ def _apply_budget(state, max_chars, turn_priority=None):
     if len(rendered) <= max_chars:
         state['over_budget'] = False
         return rendered
-    slack = len(rendered) - max_chars
-    def _fits():
-        nonlocal rendered
-        if slack > 0:
-            return False
-        rendered = render(state)
-        return len(rendered) <= max_chars
     order = _turn_order(state['turns'], turn_priority)
     for t in order:
-        before = len(t['text'])
         if _shorten(t):
-            slack -= max(0, before - len(t['text']))
-            if _fits():
+            rendered = render(state)
+            if len(rendered) <= max_chars:
                 state['over_budget'] = False
                 return rendered
     for r in state['receipts']:
         if r.get('reduced') == 'dropped':
             continue
-        before = len(r['text'])
-        r.update(orig=r.get('orig') or before, text='', reduced='dropped')
-        slack -= before
-        if _fits():
+        r.update(orig=r.get('orig') or len(r['text']), text='', reduced='dropped')
+        rendered = render(state)
+        if len(rendered) <= max_chars:
             state['over_budget'] = False
             return rendered
     for t in _turn_order(state['requester'], turn_priority, lexical_important=True):
-        before = len(t['text'])
         if _shorten(t):
-            slack -= max(0, before - len(t['text']))
-            if _fits():
+            rendered = render(state)
+            if len(rendered) <= max_chars:
                 state['over_budget'] = False
                 return rendered
     for t in order:
         if t.get('protected') or t.get('reduced') == 'dropped':
             continue
-        before = len(t['text'])
-        short = _refs_only(t['text'])
-        t.update(orig=t.get('orig') or before, text=short, reduced='dropped')
-        slack -= max(0, before - len(short))
-        if _fits():
+        t.update(orig=t.get('orig') or len(t['text']), text=_refs_only(t['text']), reduced='dropped')
+        rendered = render(state)
+        if len(rendered) <= max_chars:
             state['over_budget'] = False
             return rendered
     state['over_budget'] = True

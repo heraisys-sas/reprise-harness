@@ -367,8 +367,8 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
         window.setFrameAutosaveName("RepriseDashboard")
         window.contentView = NSHostingView(rootView: Dashboard(app: self))
         window.center()
-        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(reload), name: NSWorkspace.didLaunchApplicationNotification, object: nil)
-        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(reload), name: NSWorkspace.didTerminateApplicationNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(workspaceChanged), name: NSWorkspace.didLaunchApplicationNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(workspaceChanged), name: NSWorkspace.didTerminateApplicationNotification, object: nil)
         show()
         if usesBundledRuntime { checkState() } else { refresh(); analyzeLocal() }
         Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in self.refresh() }
@@ -393,11 +393,16 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     func stopAndQuit() {
         NSApp.terminate(nil)
     }
-    @objc func reload() {
+    @objc func workspaceChanged() {
         reloadDebounce?.cancel()
         let item = DispatchWorkItem { [weak self] in self?.refresh() }
         reloadDebounce = item
         DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: item)
+    }
+    @objc func reload() {
+        reloadDebounce?.cancel()
+        reloadDebounce = nil
+        refresh()
     }
     func execute(_ args: [String]) -> [String: Any]? {
         guard runtimeError == nil, stateReady || ["state-status", "state-plan", "state-apply"].contains(args.first ?? "") else { return nil }
