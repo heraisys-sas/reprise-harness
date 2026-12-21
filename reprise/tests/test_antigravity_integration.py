@@ -508,6 +508,20 @@ class AntigravityIntegrationTests(unittest.TestCase):
             self.assertTrue(integration.verify(self.root, self.home)['ok'])
         self.assertEqual(integration._carried(manifest)['claude_program'], str(claude_bin))
 
+    def test_plans_match_allows_only_release_present_false_to_true_issue_580(self):
+        from integration_kit import plans_match
+        base = {'release_identity': 'id1', 'release_present': False, 'changed': True,
+                'fingerprint': 'f1', 'operations': ['write']}
+        staged = dict(base, release_present=True, fingerprint='f2')
+        self.assertTrue(plans_match(staged, base))
+        self.assertFalse(plans_match(base, staged))
+        no_ops = dict(base, release_present=True, changed=False, operations=[], fingerprint='f3')
+        self.assertFalse(plans_match(no_ops, base))
+        base_no_ops = dict(base, operations=[])
+        self.assertTrue(plans_match(no_ops, base_no_ops))
+        drifted = dict(staged, release_identity='id2')
+        self.assertFalse(plans_match(drifted, base))
+
 
 if __name__ == '__main__':
     unittest.main()
