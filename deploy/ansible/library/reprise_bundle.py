@@ -11,12 +11,12 @@ from ansible.module_utils.basic import AnsibleModule
 
 def find_newest(builds_dir, pattern):
     matches = []
-    matches = []
     for root, dirs, files in os.walk(builds_dir):
         if os.path.basename(root) == pattern and os.path.isdir(
             os.path.join(root, "Contents")
         ):
             matches.append(root)
+            dirs[:] = []
     if not matches:
         return None
     return max(matches, key=os.path.getmtime)

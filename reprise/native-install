@@ -25,7 +25,7 @@ else
 fi
 mkdir -p "$APP/Contents/MacOS"
 # Swift sources of the Reprise executable (one module); add a lot's files here.
-SWIFT_SOURCES="Native.swift Dashboard.swift AgentMap.swift CodexDaemon.swift ChildService.swift EcosystemStatus.swift StateSetup.swift Integrations.swift SchedulerService.swift IronClawConnection.swift ServicesPage.swift ConnectorCard.swift Intents.swift ProjectsUI.swift ProjectsEditors.swift PilotageChat.swift ClonedApps.swift Composer/ComposerCore.swift Composer/ComposerModel.swift Composer/ComposerPanel.swift Composer/ComposerView.swift Composer/DictationEngine.swift Composer/RequestStructurer.swift BrandMark.swift"
+SWIFT_SOURCES="Native.swift RepriseProcess.swift Dashboard.swift AgentMap.swift CodexDaemon.swift ChildService.swift EcosystemStatus.swift StateSetup.swift Integrations.swift SchedulerService.swift IronClawConnection.swift ServicesPage.swift ConnectorCard.swift Intents.swift ProjectsUI.swift ProjectsEditors.swift PilotageChat.swift ClonedApps.swift Composer/ComposerCore.swift Composer/ComposerModel.swift Composer/ComposerPanel.swift Composer/ComposerView.swift Composer/DictationEngine.swift Composer/RequestStructurer.swift BrandMark.swift"
 set --
 for name in $SWIFT_SOURCES; do set -- "$@" "$ROOT/swift/$name"; done
 # Info.plist precedes App Intents processing: NL training needs CFBundleDevelopmentRegion.
@@ -48,16 +48,17 @@ if [ "$NATIVE_RESTORED" = 0 ]; then
     INTENTS_WORK=$(mktemp -d "${TMPDIR:-/tmp}/reprise-intents.XXXXXX")
     trap 'rm -rf "$INTENTS_WORK"' EXIT
     python3 "$ROOT/app_intents_build.py" prepare "$INTENTS_WORK" "$@"
-    swiftc -target "$TARGET" -module-name Reprise -module-cache-path /private/tmp/reprise-swift-cache -const-gather-protocols-list "$INTENTS_WORK/protocols.json" -emit-const-values -output-file-map "$INTENTS_WORK/ofm.json" "$@" -o "$APP/Contents/MacOS/Reprise" &
+    mkdir -m 0700 -p "$INTENTS_WORK/swift-cache/reprise" "$INTENTS_WORK/swift-cache/embedding" "$INTENTS_WORK/swift-cache/fm" "$INTENTS_WORK/swift-cache/vault" "$INTENTS_WORK/swift-cache/presence"
+    swiftc -O -target "$TARGET" -module-name Reprise -module-cache-path "$INTENTS_WORK/swift-cache/reprise" -const-gather-protocols-list "$INTENTS_WORK/protocols.json" -emit-const-values -output-file-map "$INTENTS_WORK/ofm.json" "$@" -o "$APP/Contents/MacOS/Reprise" &
     PID_REPRISE=$!
-    swiftc -target "$TARGET" -module-cache-path /private/tmp/reprise-swift-cache "$ROOT/swift/Embedding.swift" -o "$APP/Contents/MacOS/Embedding" &
+    swiftc -O -target "$TARGET" -module-cache-path "$INTENTS_WORK/swift-cache/embedding" "$ROOT/swift/Embedding.swift" -o "$APP/Contents/MacOS/Embedding" &
     PID_EMBEDDING=$!
-    swiftc -target "$TARGET" -module-cache-path /private/tmp/reprise-swift-cache "$ROOT/swift/FoundationExplain.swift" -o "$APP/Contents/MacOS/FoundationExplain" &
+    swiftc -O -target "$TARGET" -module-cache-path "$INTENTS_WORK/swift-cache/fm" "$ROOT/swift/FoundationExplain.swift" -o "$APP/Contents/MacOS/FoundationExplain" &
     PID_FM=$!
-    swiftc -target "$TARGET" -module-cache-path /private/tmp/reprise-swift-cache "$ROOT/swift/Vault.swift" -o "$APP/Contents/MacOS/Vault" &
+    swiftc -O -target "$TARGET" -module-cache-path "$INTENTS_WORK/swift-cache/vault" "$ROOT/swift/Vault.swift" -o "$APP/Contents/MacOS/Vault" &
     PID_VAULT=$!
     # #438 : confirmation de présence (Touch ID / mot de passe) d'une écriture opérateur.
-    swiftc -target "$TARGET" -module-cache-path /private/tmp/reprise-swift-cache "$ROOT/swift/Presence.swift" -o "$APP/Contents/MacOS/Presence" &
+    swiftc -O -target "$TARGET" -module-cache-path "$INTENTS_WORK/swift-cache/presence" "$ROOT/swift/Presence.swift" -o "$APP/Contents/MacOS/Presence" &
     PID_PRESENCE=$!
     BUILD_RC=0
     wait "$PID_REPRISE" || BUILD_RC=1

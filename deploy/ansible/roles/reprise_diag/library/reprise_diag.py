@@ -211,8 +211,26 @@ def write_report(path, sections):
         else:
             lines.append("- %s" % data)
         lines.append("")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("\n".join(lines), encoding="utf-8")
+    import os
+    import tempfile
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix="." + path.name + ".", suffix=".tmp")
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            fd = None
+            handle.write("\n".join(lines))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        if fd is not None:
+            os.close(fd)
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
     return lines
 
 
@@ -282,7 +300,6 @@ def main():
                          msg="check-mode : rapport non ecrit")
     try:
         write_report(report, sections)
-        os.chmod(report, 0o600)
     except Exception as error:
         module.fail_json(msg="Rapport non ecrit : %s" % error)
     module.exit_json(changed=False, report=str(report), sections=sections,

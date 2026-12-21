@@ -80,7 +80,7 @@ Trois seuls garde-fous non négociables : (G1) jamais de coût payant à l'usage
 
 ## Modules livrés mais non branchés
 
-`evidence_citations.py` (#268) et `competence_{types,stats,rank}.py` (O1) existent avec leurs tests mais ne sont ni appelés, ni empaquetés, ni exposés (revue #290). `reprise_gh.py` (#270) et `perimetre_guard.py` sont désormais empaquetés et branchés (service gh, #299).
+`evidence_citations.py` (#268) et `competence_{types,stats,rank}.py` (O1) ont été retirés du tronc (non branchés, non empaquetés ; contrats déjà archivés). `reprise_gh.py` (#270) et `perimetre_guard.py` sont empaquetés et branchés (service gh, #299).
 
 ## Écarts connus
 

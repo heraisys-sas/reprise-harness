@@ -4,6 +4,7 @@
 Sans reseau : urlopen est remplace par un GitHub factice ; tout l'etat vit en tempdir.
 """
 
+import gc
 import io
 import json
 import os
@@ -300,6 +301,7 @@ class OverrideTest(MergeTestBase):
         for patcher in patches:
             patcher.start()
         try:
+            gc.collect()
             with redirect_stdout(out), redirect_stderr(err):
                 code = reprise_gh.main(argv)
         finally:

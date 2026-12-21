@@ -1,0 +1,520 @@
+"""Read-only observation, wait_result and listing helpers extracted from expert_mcp."""
+import hashlib
+import json
+from pathlib import Path
+import sqlite3
+import threading
+import time
+
+import antigravity_expert
+import autoclaw_expert
+import backend_registry
+import chatgpt_quick
+import delegation_notifications
+from delegation_store import receipt_view, validate_key, validate_lookup
+from desktop_task_store import TaskStore
+import dsh_expert
+from expert_schemas import (
+    BACKEND_MODELS,
+    DesktopRegistryUnavailable,
+    FULL_RESULT_LIMIT,
+    MODES,
+    TRANSPORT_LIMIT,
+    bounded_content,
+    tool_content,
+    workspace_writes,
+)
+import reprise_verify
+
+MAX_RESULT_WAITS = 8
+MAX_RESULT_SECONDS = 600
+
+
+def _close_bridge_databases(desktop_tasks, db, chatgpt_tasks=None, metaai_tasks=None):
+    """Module-level finalizer helper (must not capture self)."""
+    if desktop_tasks is not None:
+        TaskStore._safe_close(desktop_tasks.db)
+    if chatgpt_tasks is not None:
+        TaskStore._safe_close(chatgpt_tasks.db)
+    if metaai_tasks is not None:
+        try:
+            metaai_tasks._conn.close()
+        except sqlite3.Error:
+            pass
+    TaskStore._safe_close(db)
+
+
+def wait_arguments(args):
+    if not isinstance(args, dict) or args.keys() - {'request_key', 'wait_seconds'}:
+        raise ValueError('Exact wait_result arguments required')
+    validate_key(args.get('request_key'))
+    seconds = args.get('wait_seconds', MAX_RESULT_SECONDS)
+    if (isinstance(seconds, bool) or not isinstance(seconds, (int, float))
+            or not 0 < seconds <= MAX_RESULT_SECONDS):
+        raise ValueError('wait_seconds must be a finite number in (0, 600]')
+    return args['request_key'], float(seconds)
+
+
+def _ledger_result(db_path, scope, key):
+    validate_key(key)
+    try:
+        db = sqlite3.connect(Path(db_path).as_uri() + '?mode=ro', timeout=0,
+                             isolation_level=None, uri=True)
+    except sqlite3.Error:
+        return None
+    try:
+        row = db.execute('SELECT result FROM delegation_requests WHERE scope=? AND request_key=?',
+                         (scope, key)).fetchone()
+    except sqlite3.Error:
+        return None
+    finally:
+        db.close()
+    if not row or not row[0]:
+        return None
+    try:
+        result = json.loads(row[0])
+    except ValueError:
+        return None
+    return result if isinstance(result, dict) else None
+
+
+def _ledger_backend(db_path, scope, key):
+    backend = (_ledger_result(db_path, scope, key) or {}).get('backend')
+    return backend if isinstance(backend, str) else None
+
+
+def _ledger_review(ledger, key):
+    if ledger is None:
+        return None
+    result = _ledger_result(ledger[0], ledger[1], key)
+    if not result:
+        return None
+    if result.get('status') == 'needs_review':
+        reason = result.get('reason')
+        return 'needs_review', {
+            'state': 'needs_review', 'next_action': 'reprise_requests',
+            'reason': reason if isinstance(reason, str) else 'needs_review',
+            'output_complete': result.get('output_complete') is True,
+        }
+    response = result.get('response')
+    if (result.get('status') == 'finished' and result.get('admission_only') is False
+            and isinstance(response, str) and response):
+        manifest, _ = receipt_view({'result': result})
+        return 'finished', {
+            'state': 'recorded', 'next_action': 'reprise_requests',
+            'total_length': manifest['total_length'],
+            'result_sha256': manifest['result_sha256'],
+            'output_complete': result.get('output_complete') is True,
+        }
+    return None
+
+
+def wait_status(key, status, backend='claude-desktop', **fields):
+    return {'status': status, 'request_key': key, 'backend': backend,
+            'completed': status == 'finished', 'idle': status != 'finished',
+            'next_action': 'get_result' if status == 'finished' else 'reconcile',
+            **fields}
+
+
+def wait_for_result(state, root, args, cancel=None, backend='claude-desktop', ledger=None, task_store_cls=TaskStore):
+    key, seconds = wait_arguments(args)
+    ledger = ledger if backend == 'chatgpt' else None
+    cancel = cancel if cancel is not None else threading.Event()
+    started = time.monotonic()
+    deadline = started + seconds
+    delay = 0.25
+    reader = None
+    try:
+        if cancel.is_set():
+            return None
+        review = _ledger_review(ledger, key)
+        if review is not None:
+            return wait_status(key, review[0], backend=backend, **review[1])
+        reader = task_store_cls.open_reader(state, root)
+        while not cancel.is_set():
+            review = _ledger_review(ledger, key)
+            if review is not None:
+                return wait_status(key, review[0], backend=backend, **review[1])
+            snapshot = reader.observe_result(key)
+            if snapshot is None:
+                return wait_status(key, 'not_found', backend=backend)
+            if snapshot['completed']:
+                manifest, _ = receipt_view(snapshot)
+                return wait_status(key, 'finished', backend=backend, state='recorded',
+                                   result_sha256=manifest['result_sha256'])
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return wait_status(key, 'timeout', backend=backend, state='pending',
+                                   waited_seconds=time.monotonic() - started)
+            cancel.wait(min(delay, remaining))
+            delay = min(1.0, delay * 2)
+        return None
+    except (sqlite3.Error, OSError) as exc:
+        raise DesktopRegistryUnavailable('Desktop registry unavailable') from exc
+    finally:
+        if reader is not None:
+            reader.close()
+
+
+def wait_content(result, ident):
+    content = bounded_content(result, ident)
+    content['isError'] = False
+    return content
+
+
+def metaai_wait_result(bridge, args, cancel=None):
+    key = args.get('request_key')
+    validate_key(key)
+    _, seconds = wait_arguments(args)
+    cancel = cancel if cancel is not None else threading.Event()
+    admission = _ledger_result(bridge.db_path, str(bridge.root), key) or {}
+    task_id = admission.get('task_id')
+    baseline = admission.get('patch_baseline')
+    if not isinstance(task_id, str) or not task_id:
+        return wait_status(key, 'not_found', backend='metaai')
+    started = time.monotonic()
+    deadline = started + seconds
+    delay = 0.25
+    while not cancel.is_set():
+        if bridge.metaai_tasks is None and not bridge._retry_task_store('metaai'):
+            return wait_status(key, 'timeout', backend='metaai', state='channel_unavailable',
+                               waited_seconds=time.monotonic() - started)
+        try:
+            task = bridge.metaai_tasks.get(task_id)
+        except sqlite3.Error:
+            task = None
+        if task is not None and task.get('status') in ('answered', 'failed'):
+            try:
+                result = json.loads(task['result']) if task.get('result') else {}
+            except ValueError:
+                result = {'raw': task.get('result')}
+            text = json.dumps(result, sort_keys=True, separators=(',', ':'), ensure_ascii=False)
+            digest = hashlib.sha256(text.encode('utf-8')).hexdigest()
+            task_status = task['status']
+            out_status = 'finished' if task_status == 'answered' else 'failed'
+            out_state = 'recorded' if task_status == 'answered' else 'failed'
+            payload = bridge._with_patch_check(
+                wait_status(key, out_status, backend='metaai', state=out_state,
+                            result_sha256=digest, task_id=task_id,
+                            task_status=task_status, result=result),
+                result, baseline)
+            envelope = {'jsonrpc': '2.0', 'id': 'x' * 254, 'result': tool_content(payload)}
+            if len(json.dumps(envelope, ensure_ascii=False)) <= TRANSPORT_LIMIT:
+                return payload
+            return wait_status(
+                key, out_status, backend='metaai', state=out_state,
+                result_sha256=digest, task_id=task_id, task_status=task_status,
+                total_length=len(text), truncated=True, next_action='reprise_requests',
+                return_mode_effective='receipt',
+                reason='Result exceeds transport limit; read with reprise_requests view=page or view=full.')
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return wait_status(key, 'timeout', backend='metaai', state='pending',
+                               waited_seconds=time.monotonic() - started)
+        cancel.wait(min(delay, remaining))
+        delay = min(1.0, delay * 2)
+    return None
+
+
+def task_snapshot(bridge, key, backend='claude-desktop', task_store_cls=TaskStore):
+    state = bridge.desktop_state if backend != 'chatgpt' else bridge.chatgpt_state
+    reader = None
+    try:
+        reader = task_store_cls.open_reader(state, bridge.root)
+        return reader.observe_result(key)
+    except (sqlite3.Error, OSError) as exc:
+        raise DesktopRegistryUnavailable('Desktop registry unavailable') from exc
+    finally:
+        if reader is not None:
+            reader.close()
+
+
+def metaai_snapshot(bridge, key, previous):
+    task_id = previous.get('task_id')
+    if not isinstance(task_id, str) or not task_id:
+        return None
+    if bridge.metaai_tasks is None and not bridge._retry_task_store('metaai'):
+        return None
+    try:
+        task = bridge.metaai_tasks.get(task_id)
+    except sqlite3.Error:
+        return None
+    if task is None or task.get('status') not in ('answered', 'failed'):
+        return None
+    try:
+        result_obj = json.loads(task['result']) if task.get('result') else {}
+    except ValueError:
+        result_obj = {'raw': task.get('result')}
+    answered = task['status'] == 'answered'
+    return {
+        'status': 'finished' if answered else 'failed',
+        'request_key': key,
+        'state': 'recorded' if answered else 'failed',
+        'next_action': 'collect',
+        'completed': True,
+        'task_id': task_id,
+        'task_status': task['status'],
+        'result': result_obj,
+    }
+
+
+def lookup_requests(bridge, args):
+    view = validate_lookup(args)
+    key = args.get('request_key')
+    if key is None:
+        return bridge.requests.lookup(args)
+    historic = bridge.requests.lookup({'request_key': key})
+    previous = historic.get('result') or {}
+    backend = previous.get('backend')
+    if backend not in ('claude-desktop', 'chatgpt', 'metaai') or not previous.get('admission_only'):
+        return bridge.requests.lookup(args)
+    if backend == 'metaai':
+        snapshot = bridge._metaai_snapshot(key, previous)
+        if snapshot is None:
+            if args.get('acknowledge', False):
+                raise ValueError('cannot_acknowledge: state=running, permitted=wait_result')
+            return bridge.requests.lookup(args)
+        if args.get('acknowledge', False):
+            if snapshot['state'] != 'recorded':
+                raise ValueError(f"cannot_acknowledge: state={snapshot['state']}, permitted=none")
+            historic = bridge.requests.lookup({'request_key': key, 'acknowledge': True})
+        snapshot['acknowledged'] = bool(historic.get('acknowledged', False))
+        result_obj = snapshot['result']
+        response = result_obj.get('reponse') if isinstance(result_obj, dict) else None
+        patch_source = response if isinstance(response, str) else result_obj
+        source = 'metaai_tasks'
+    else:
+        snapshot = bridge._task_snapshot(key, backend)
+        if snapshot is None or not snapshot['completed']:
+            return bridge.requests.lookup(args)
+        if args.get('acknowledge', False):
+            raise ValueError('Acknowledge the result with get_result on its connector')
+        response = snapshot['result'].get('answer')
+        patch_source = response
+        source = 'desktop_tasks' if backend == 'claude-desktop' else 'chatgpt_tasks'
+    manifest, text = receipt_view(snapshot)
+    provenance, _ = receipt_view(historic)
+    extra = {'backend': backend, 'source': source,
+             'delegation_receipt': provenance, 'completed': True,
+             'next_action': 'get_result'}
+    if backend == 'metaai':
+        extra.update(task_id=snapshot['task_id'], task_status=snapshot['task_status'])
+    if view in ('full', 'receipt'):
+        extra = bridge._with_patch_check(extra, patch_source, previous.get('patch_baseline'))
+    if view == 'full':
+        return dict(snapshot, **extra, response=response, delegation_admission=historic)
+    manifest.update(extra)
+    if view == 'receipt':
+        return manifest
+    expected = args.get('result_sha256')
+    if expected is not None and expected.lower() != manifest['result_sha256']:
+        return dict(manifest, status='result_changed')
+    offset, maximum = int(args.get('offset', 0)), int(args.get('max_chars', 6000))
+    if offset > len(text):
+        return dict(manifest, status='invalid_offset')
+    fragment = text[offset:offset + maximum]
+    end = offset + len(fragment)
+    return dict(manifest, offset=offset, text=fragment,
+                returned_length=len(fragment), has_more=end < len(text),
+                next_offset=end if end < len(text) else None)
+
+
+def notifications(bridge, args):
+    if not isinstance(args, dict) or args.keys() - {'action', 'consumer_id', 'request_keys', 'event_ids', 'limit', 'timeout_ms'}:
+        raise ValueError('Invalid notification arguments')
+    action = args.get('action')
+    if action not in ('read', 'wait', 'ack'):
+        raise ValueError('Invalid notification action')
+    if not isinstance(args.get('consumer_id'), str) or not args.get('consumer_id').strip():
+        raise ValueError('Persist a nonempty consumer_id')
+    request_keys = args.get('request_keys')
+    if request_keys is not None and (
+            not isinstance(request_keys, list) or not request_keys
+            or len(request_keys) > delegation_notifications.MAX_BATCH
+            or any(not isinstance(key, str) or not key.strip() or len(key) > 128 for key in request_keys)):
+        raise ValueError('Bounded list of nonempty request_keys required')
+    queue = delegation_notifications.Queue(bridge.db, bridge.requests.scope)
+    if action == 'ack':
+        return queue.ack(args.get('consumer_id'), args.get('event_ids'))
+    if action == 'wait':
+        timeout = args.get('timeout_ms')
+        if timeout is not None and (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
+                                    or timeout < 0 or timeout > delegation_notifications.MAX_WAIT_SECONDS * 1000):
+            raise ValueError('Bounded nonnegative timeout_ms required')
+        return queue.wait(args.get('consumer_id'), timeout_ms=timeout, request_keys=request_keys)
+    limit = args.get('limit')
+    if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or limit < 1):
+        raise ValueError('Positive integer limit required')
+    return {'status': 'read', 'events': queue.read(args.get('consumer_id'), limit=limit, request_keys=request_keys)}
+
+
+def backends_payload(bridge, apple_mod):
+    catalog = bridge._codex_catalog()
+    codex_entry = {
+        'id': 'codex', 'configured': bool(bridge.program),
+        'models': list(catalog['models']),
+        'models_source': catalog['source'],
+        'models_updated_at': catalog['updated_at'],
+        'billing': 'ChatGPT quota',
+        'modes': ['expertise', 'implementation'],
+        'workspace_write_authorized': True,
+        'implementation_scope': str(bridge.root),
+        'kinds': list(MODES), 'levels': ['standard', 'deep'], 'writes': workspace_writes('codex'),
+    }
+    if catalog['error']:
+        codex_entry['models_error'] = catalog['error']
+    return {
+        'status': 'finished', 'project_root': str(bridge.root),
+        'automatic_fallback_enabled': bool(bridge.automatic_fallback_enabled),
+        'verify': {'tool': 'reprise_verify', 'enabled': 'reprise_verify' in bridge.allowed_tools,
+                   'levels': list(reprise_verify.LEVELS), 'result': 'wait_result',
+                   'isolation': 'sandbox-exec', 'command_source': 'project registry'},
+        'result_transport': {
+            'receipt': True, 'pagination': True, 'followup_receipt': True,
+            'format': 'receipt-json-v1', 'transport_limit': TRANSPORT_LIMIT,
+            'full_result_limit': FULL_RESULT_LIMIT},
+        'backends': [
+            codex_entry,
+            {'id': 'foundation-models', 'configured': apple_mod.configured(),
+             'models': ['system'], 'availability': 'unknown', 'inference_verified': False,
+             'billing': 'On-device model; no cloud API cost', 'on_device': True,
+             'modes': ['expertise'], 'writes': workspace_writes('foundation-models'), 'resumable': False,
+             'kinds': list(MODES), 'levels': ['standard'],
+             'context': 'Explicit question and file snapshots only; no tools'},
+            {'id': 'claude-code', 'configured': bool(bridge.claude_program),
+             'models': list(BACKEND_MODELS['claude-code']),
+             'executable_configured': bool(bridge.claude_program),
+             'auth_verified': bridge._claude_auth_verified(),
+             'billing': 'Claude subscription; native claude.ai auth verified without API keys (never auto-routed)',
+             'quota_remaining': None, 'kinds': list(MODES), 'levels': ['standard', 'deep'],
+             'writes': bool(bridge.claude_program and bridge.claude_workspace_write),
+             'modes': ['expertise'] + (['implementation'] if bridge.claude_workspace_write else []),
+             'context': 'Expertise: question and file snapshots, no tools. Implementation (issue required): '
+                        'file tools in the issue worktree, reprise-gh save, no shell; Reprise runs targeted tests.'}
+            | ({'reason': bridge.claude_program_error} if bridge.claude_program_error else {}),
+            {'id': 'claude-desktop', 'configured': bool(bridge.desktop_values), 'models': [],
+             'billing': 'Claude Desktop session; quota not reported',
+             'kinds': list(MODES), 'levels': ['standard', 'deep'],
+             'writes': workspace_writes('claude-desktop'),
+             'task_return_supported': bridge.desktop_tasks is not None,
+             'dispatch': 'dispatchOnQuickEntrySubmit (full turn, not a prefill)',
+             'return_channel': 'MCP get_task/submit_result via durable TaskStore; completion only on validated submit_result',
+             'context': 'Structured Quick Apply payload; images/files bounded; target chat routing'},
+            {'id': 'ironclaw', 'configured': bridge._ironclaw_configured(), 'models': [],
+             'reason': None if bridge._ironclaw_configured() else
+             'Configuration IronClaw requise (--ironclaw-config : host, port, user, key).',
+             'billing': 'Remote IronClaw runtime (paid) — moteur lu via ironclaw.engine()',
+             'safety': backend_registry.safety('ironclaw'),
+             'auto_route': False,
+             'kinds': list(MODES), 'levels': ['standard', 'deep'],
+             'writes': workspace_writes('ironclaw'),
+             'context': 'Experimental CLI retained for audit; use explicit durable ironclaw-submit/poll/result commands.'},
+            {'id': 'chatgpt', 'configured': bridge.chatgpt_tasks is not None, 'models': [],
+             'billing': 'Compte ChatGPT existant ; pas de fallback API payante',
+             'kinds': ['expertise', 'review'], 'levels': ['standard', 'deep'],
+             'writes': workspace_writes('chatgpt'), 'transport_verified': False, 'availability': 'unverified',
+             'dispatch': 'holder_capture_sync', 'task_return_supported': False,
+             'transport_limit': {'question_max_chars': chatgpt_quick.MAX_QUESTION_CHARS,
+                                 'holder_prompt_max_chars': chatgpt_quick.chatgpt_desktop_pipe.MAX_PROMPT_CHARS,
+                                 'reliable_insert_max_chars': None, 'measured': False,
+                                 'todo': '#308 : borne d’insertion fiable non mesurée ; contenu markdown (tableaux, backticks) suspecté'},
+             'context': 'Admission SQLite durable ; dispatch holder CDP profil dédié, retour = capture de réponse (WS fin de tour + lecture rendue ancrée)'},
+            {'id': 'metaai', 'configured': bridge.metaai_tasks is not None, 'models': [],
+             'billing': 'Meta AI session; quota not reported',
+             'kinds': list(MODES), 'levels': ['standard', 'deep'],
+             'writes': workspace_writes('metaai'),
+             'task_return_supported': bridge.metaai_tasks is not None,
+             'dispatch': 'enqueue + dispatch_write_inbox (pont fichiers, inbox JSON, outbox clé/valeur)',
+             'return_channel': 'TaskStore Meta AI partagé ; answered via record_result du watcher metaaid',
+             'availability': 'unverified',
+             'context': 'Tâche asynchrone par pont fichiers (dossier partagé, plus de WebDAV depuis le 24/11 — issue #277) ; pas de session suiveuse (reprise_followup refusé). Réponse finale lue via wait_result.'},
+            {'id': 'dsh', 'configured': bool(bridge.dsh_program), 'models': [],
+             'profile': bridge.dsh_profile,
+             'route_required': 'dsh_route {provider, model[, effort]} named on every explicit call; '
+                               'automatic election serves only automatic_route (#310)',
+             'automatic_route': backend_registry.auto_route('dsh'),
+             'route_billing': backend_registry.route_billing_table('dsh'),
+             'declared_effort_routes': sorted('%s/%s' % key for key, value in dsh_expert.DSH_ROUTES.items()
+                                              if value['efforts']),
+             'billing': 'per route (route_billing; undeclared route = unknown, admitted only when named)',
+             'quota_remaining': None, 'auto_route': True, 'safety': backend_registry.safety('dsh'),
+             'kinds': list(MODES), 'levels': ['standard', 'deep'], 'modes': ['expertise'],
+             'writes': workspace_writes('dsh'),
+             'context': 'DeepSeek Harness headless CLI, workspace-write permission preset and approval never; '
+                        'profile web tools stay enabled; keys stay in the DSH store (never read by Reprise).'}
+            | ({'reason': bridge.dsh_program_error} if bridge.dsh_program_error else
+               {} if bridge.dsh_program else {'reason': 'Lanceur dsh non configuré (--dsh-program).'}),
+            {'id': 'autoclaw', 'configured': bool(bridge.autoclaw_program), 'models': [],
+             'program': bridge.autoclaw_program, 'home': bridge.autoclaw_home,
+             'route_required': 'autoclaw_route {provider, model} named on every explicit call; *_auto refused; '
+                               'automatic election serves only automatic_route (#310)',
+             'automatic_route': backend_registry.auto_route('autoclaw'),
+             'route_billing': backend_registry.route_billing_table('autoclaw'),
+             'billing': 'per route (route_billing; undeclared route = unknown, admitted only when named)',
+             'quota_remaining': None, 'auto_route': True, 'safety': backend_registry.safety('autoclaw'),
+             'kinds': list(MODES), 'levels': ['standard', 'deep'], 'modes': ['expertise'],
+             'writes': workspace_writes('autoclaw'),
+             'pinned_version': {'app': autoclaw_expert.PINNED_APP_VERSION, 'zcode': autoclaw_expert.PINNED_ZCODE_VERSION},
+             'context': 'AutoClaw v2 zcode headless (stream-json), --mode plan, write/shell/workflow tools disallowed; '
+                        'web tools stay enabled; credentials stay in the Reprise AutoClaw home (never read by Reprise).'}
+            | ({'reason': bridge.autoclaw_program_error} if bridge.autoclaw_program_error else
+               {} if bridge.autoclaw_program else {'reason': 'AutoClaw2 non configuré (--autoclaw-program).'}),
+            {'id': 'antigravity-app', 'configured': bool(bridge.antigravity_app), 'models': [],
+             'app_path': bridge.antigravity_app,
+             'billing': 'Antigravity.app OAuth (facturation unknown jusqu’à preuve quota GetUserStatus)',
+             'privacy': backend_registry.privacy('antigravity-app'),
+             'safety': backend_registry.safety('antigravity-app'),
+             'kinds': list(MODES), 'levels': ['standard', 'deep'], 'modes': ['expertise'],
+             'writes': workspace_writes('antigravity-app'),
+             'context': 'Antigravity.app Google OAuth daemon + agentapi headless ; strictement séparé du CLI AI Studio.'}
+            | ({'reason': bridge.antigravity_app_error} if bridge.antigravity_app_error else
+               {} if bridge.antigravity_app else {'reason': 'Antigravity.app non configuré (--antigravity-app).'}),
+            {'id': 'antigravity-cli', 'configured': bool(bridge.antigravity_cli_program),
+             'models': [antigravity_expert.DEFAULT_CLI_MODEL],
+             'default_route': {'model': antigravity_expert.DEFAULT_CLI_MODEL,
+                               'effort': antigravity_expert.DEFAULT_CLI_EFFORT},
+             'program': bridge.antigravity_cli_program, 'home': bridge.antigravity_cli_home,
+             'billing': 'free (Google AI Studio GEMINI_API_KEY ; quota indépendant d’Antigravity.app)',
+             'privacy': backend_registry.privacy('antigravity-cli'),
+             'privacy_label': 'Gratuit · Non privé',
+             'auto_route': False,
+             'acp_supported': antigravity_expert.probe_acp(bridge.antigravity_cli_program)['acp_supported']
+             if bridge.antigravity_cli_program else False,
+             'safety': backend_registry.safety('antigravity-cli'),
+             'kinds': list(MODES), 'levels': ['standard', 'deep'], 'modes': ['expertise'],
+             'writes': workspace_writes('antigravity-cli'),
+             'context': 'CLI agy headless isolé (HOME dédié : ni OAuth ni plugins globaux hérités) ; non privé par défaut.'}
+            | ({'reason': bridge.antigravity_cli_error} if bridge.antigravity_cli_error else
+               {} if bridge.antigravity_cli_program else {'reason': 'CLI agy non configuré (--agy-program).'}),
+        ],
+        'automatic_fallback': False,
+    }
+
+
+def experts_list_payload(bridge, apple_mod, manifest_path):
+    measured = {
+        'codex': bool(bridge.program),
+        'ironclaw': bridge._ironclaw_configured(),
+        'claude-code': bool(bridge.claude_program),
+        'claude-desktop': bool(bridge.desktop_values),
+        'foundation-models': apple_mod.configured(),
+        'chatgpt': bridge.chatgpt_tasks is not None,
+        'metaai': bridge.metaai_tasks is not None,
+        'dsh': bool(bridge.dsh_program),
+        'autoclaw': bool(bridge.autoclaw_program),
+        'antigravity-app': bool(bridge.antigravity_app),
+        'antigravity-cli': bool(bridge.antigravity_cli_program),
+    }
+    listed = [{
+        'id': backend, 'enabled': entry['enabled'], 'capacity': entry['capacity'],
+        'resumable': entry['resumable'], 'session': entry['session'],
+        'handler': backend in backend_registry.HANDLER_BACKENDS,
+        'safety': backend_registry.safety(backend),
+        'measured_available': measured.get(backend, False),
+        'availability': 'available' if measured.get(backend, False) else 'unavailable',
+    } for backend, entry in bridge.experts.items()]
+    return {
+        'status': 'finished', 'automatic_fallback': False,
+        'manifest_path': str(manifest_path),
+        'manifest_loaded': bool(bridge.experts), 'backends': listed,
+    }

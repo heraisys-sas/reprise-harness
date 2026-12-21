@@ -101,8 +101,8 @@
 - name: Appliquer le plan (mise à jour transactionnelle, reçu horodaté)
   ansible.builtin.command:
     cmd: >-
-      {{ bundle.runtime_python }} -E -s -B {{ bundle.helpers }}/managed_update.py apply
-      --plan {{ reprise_diag_dir }}/managed-update-plan.json
+      {{ bundle.runtime_python | quote }} -E -s -B {{ (bundle.helpers ~ '/managed_update.py') | quote }} apply
+      --plan {{ (reprise_diag_dir ~ '/managed-update-plan.json') | quote }}
   register: update_apply
   when: reprise_auto_approve | bool or (update_confirm.user_input | default('') | lower) in ['oui', 'o', 'y', 'yes']
   changed_when: true
@@ -111,16 +111,16 @@
 - name: Extraire le chemin du reçu
   ansible.builtin.set_fact:
     update_receipt: >-
-      {{ (update_apply.stdout | regex_findall('/[^ \r\n]*receipt\.json') | last)
-      if 'receipt.json' in (update_apply.stdout | default('')) else '' }}
+      {{ ((update_apply.stdout | from_json).receipt | default(''))
+      if 'receipt' in (update_apply.stdout | default('')) else '' }}
   when: update_apply is changed and update_apply is not skipped
   tags: [update]
 
 - name: Vérifier l'installation (release chargée, tick, ponts sondés)
   ansible.builtin.command:
     cmd: >-
-      {{ bundle.runtime_python }} -E -s -B {{ bundle.helpers }}/managed_update.py verify
-      --receipt {{ update_receipt }}
+      {{ bundle.runtime_python | quote }} -E -s -B {{ (bundle.helpers ~ '/managed_update.py') | quote }} verify
+      --receipt {{ update_receipt | quote }}
   register: update_verify
   when: update_receipt | length > 0
   changed_when: false

@@ -18,6 +18,7 @@ from unittest.mock import patch
 SOURCE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SOURCE))
 import harness_integration as integration
+import integration_kit
 import package_helpers
 import package_runtime
 import state_install
@@ -199,7 +200,7 @@ class HarnessIntegrationTests(unittest.TestCase):
                 return -1
 
         clone = Clone()
-        with patch.object(integration.sys, 'platform', 'darwin'), \
+        with patch.object(integration_kit.sys, 'platform', 'darwin'), \
              patch('ctypes.CDLL', return_value=SimpleNamespace(clonefile=clone)):
             copy = integration._runtime_copy_function(self.base, staging)
         small_out = staging / 'small'
@@ -313,7 +314,7 @@ class HarnessIntegrationTests(unittest.TestCase):
         self.assertGreaterEqual(reported['writable']['count'], 1)
         self.assertEqual(integration.tree_files(release), snapshot)
 
-        with patch.object(integration, 'tree_files', side_effect=FileNotFoundError('vanished')):
+        with patch.object(integration_kit, 'tree_files', side_effect=FileNotFoundError('vanished')):
             self.assertEqual(integration.diagnose_release(release)['status'], 'unstable')
 
     def test_scoped_diagnosis_cli_exits_nonzero_on_drift(self):
@@ -362,7 +363,7 @@ class HarnessIntegrationTests(unittest.TestCase):
             if str(source).endswith('vendor/yaml/reader.py'):
                 Path(source).write_text('changed while copying')
             return copyfile(source, target, *args, **kwargs)
-        with patch.object(integration.shutil, 'copyfile', side_effect=mutate):
+        with patch.object(integration_kit.shutil, 'copyfile', side_effect=mutate):
             with self.assertRaisesRegex(ValueError, 'YAML'):
                 integration.stage_release(helpers, runtime, release)
         self.assertFalse(release.exists())
@@ -378,7 +379,7 @@ class HarnessIntegrationTests(unittest.TestCase):
             payload['vendor_yaml'] = yaml_hashes(helpers, exact=True)
             manifest.write_text(json.dumps(payload))
             return stage_release(helpers, runtime, target)
-        with patch.object(integration, 'stage_release', side_effect=mutate_before_stage):
+        with patch.object(integration_kit, 'stage_release', side_effect=mutate_before_stage):
             with self.assertRaisesRegex(ValueError, 'Identité'):
                 integration.apply(self.root, proposed)
         self.assertFalse(release.exists())
@@ -1001,7 +1002,7 @@ class HarnessIntegrationTests(unittest.TestCase):
         probe = self.bridge_probe()
         helpers, runtime, _ = integration.bundle_info(self.root)
         with patch.object(integration.subprocess, 'run', return_value=probe), \
-                patch.object(integration, 'bundle_info', return_value=(helpers, runtime, 'f' * 64)):
+                patch.object(integration_kit, 'bundle_info', return_value=(helpers, runtime, 'f' * 64)):
             result = integration.verify(self.home, 'desktop', self.root)
         self.assertTrue(result['update_required'])
         self.assertEqual(result['selected_release']['status'], 'outdated')
@@ -1011,7 +1012,7 @@ class HarnessIntegrationTests(unittest.TestCase):
     def test_verify_without_selected_bundle_preserves_unknown_comparison(self):
         probe = self.bridge_probe()
         with patch.object(integration.subprocess, 'run', return_value=probe), \
-                patch.object(integration, 'bundle_info', side_effect=FileNotFoundError('fixture')):
+                patch.object(integration_kit, 'bundle_info', side_effect=FileNotFoundError('fixture')):
             result = integration.verify(self.home, 'desktop', self.root)
         self.assertEqual(result['selected_release']['status'], 'unknown')
         self.assertEqual(result['missing_delegation_tools'], [])
@@ -1671,8 +1672,8 @@ class HarnessIntegrationTests(unittest.TestCase):
             calls['sync'] += 1
             return original_sync(path)
 
-        with patch.object(integration, 'tree_files', side_effect=count_tree), \
-             patch.object(integration, '_sync_tree', side_effect=count_sync):
+        with patch.object(integration_kit, 'tree_files', side_effect=count_tree), \
+             patch.object(integration_kit, '_sync_tree', side_effect=count_sync):
             with integration.operation_cache():
                 self.assertEqual(integration.bundle_info(self.root)[2], identity)
                 self.assertEqual(integration.bundle_info(self.root)[2], identity)
@@ -1694,8 +1695,8 @@ class HarnessIntegrationTests(unittest.TestCase):
     def test_stage_release_hashes_staging_tree_once(self):
         helpers, runtime, identity = integration.bundle_info(self.root)
         release = self.base / 'releases' / identity
-        with patch.object(integration, 'bundle_info', wraps=integration.bundle_info) as wrapped_bundle, \
-             patch.object(integration, 'tree_files', wraps=integration.tree_files) as wrapped_tree:
+        with patch.object(integration_kit, 'bundle_info', wraps=integration_kit.bundle_info) as wrapped_bundle, \
+             patch.object(integration_kit, 'tree_files', wraps=integration_kit.tree_files) as wrapped_tree:
             integration.stage_release(helpers, runtime, release)
         self.assertEqual(wrapped_bundle.call_count, 0)
         # Once for stage_files on staging, once inside final release_check(release).

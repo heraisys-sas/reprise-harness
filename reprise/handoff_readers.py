@@ -339,7 +339,7 @@ def _antigravity_summary_db_lookup(brain_root, session_id):
         return {}
     conn = None
     try:
-        conn = sqlite3.connect('file:%s?mode=ro' % db_path, uri=True)
+        conn = sqlite3.connect(db_path.resolve().as_uri() + '?mode=ro', uri=True)
         row = conn.execute(
             'SELECT workspace_uris, parent_conversation_id, last_user_input_time, last_modified_time '
             'FROM conversation_summaries WHERE conversation_id=?',

@@ -95,16 +95,24 @@ CIRCUIT_DEMANDEUR = (
 
 class TaskStore:
     def __init__(self, path):
+        import filesystem_guards
+        import sqlite_store_kit
         self.path = Path(path).expanduser()
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        filesystem_guards.ensure_dir_0700(self.path.parent)
         self._lock = threading.RLock()
-        self._conn = sqlite3.connect(str(self.path), check_same_thread=False, timeout=5.0)
-        self._conn.row_factory = sqlite3.Row
-        # Le store est partagé entre processus (ponts MCP) et threads (watcher metaaid) :
-        # WAL + busy_timeout évitent les OperationalError « database is locked ».
-        self._conn.execute("PRAGMA journal_mode=WAL")
-        self._conn.execute("PRAGMA busy_timeout=5000")
+        self._conn = sqlite_store_kit.open_private_sqlite(
+            self.path, timeout=5.0, wal=True, busy_timeout_ms=5000,
+            check_same_thread=False, row_factory=sqlite3.Row)
+        sqlite_store_kit.register_safe_close(self, self._conn)
         self._init_schema()
+
+    def close(self) -> None:
+        with self._lock:
+            try:
+                self._conn.close()
+            except sqlite3.Error:
+                pass
 
     def _init_schema(self) -> None:
         with self._lock:
@@ -188,12 +196,12 @@ class TaskStore:
         if not isinstance(consignes, dict) or consignes.get("version") != CONSIGNES_VERSION:
             payload["consignes"] = {"version": CONSIGNES_VERSION,
                                     "texte": CONSIGNES_ECHANGE}
+        import filesystem_guards
         inbox = Path(inbox_dir).expanduser()
-        inbox.mkdir(parents=True, exist_ok=True)
+        inbox.mkdir(parents=True, exist_ok=True, mode=0o700)
         target = inbox / f"{tid}.json"
-        tmp = target.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
-        tmp.replace(target)  # rename atomique sur APFS (côté serveur réel)
+        filesystem_guards.atomic_write_0600(
+            target, json.dumps(payload, indent=2, ensure_ascii=False).encode("utf-8"))
         return str(target)
 
     def record_result(self, task_id: str, result: dict, raw: str, source: str) -> str:
