@@ -17,6 +17,7 @@ REPO = 'o/r'
 CASES = {
     'issue.comment': (('POST', '/repos/o/r/issues/3/comments'), ('POST', '/repos/o/r/pulls')),
     'issue.create': (('POST', '/repos/o/r/issues'), ('POST', '/repos/o/r/issues/3/comments')),
+    'issue.close': (('PATCH', '/repos/o/r/issues/3'), ('POST', '/repos/o/r/issues/3/comments')),
     'pull.create': (('POST', '/repos/o/r/pulls'), ('PUT', '/repos/o/r/pulls/3/merge')),
     'pull.review': (('POST', '/repos/o/r/issues/3/comments'), ('PUT', '/repos/o/r/pulls/3/merge')),
     'pull.merge': (('PUT', '/repos/o/r/pulls/3/merge'), ('POST', '/repos/o/r/pulls')),
@@ -26,6 +27,7 @@ CASES = {
 }
 # Corps admis par les gardes propres a l'operation (_label_refusal, _graphql_refusal).
 BODIES = {
+    'issue.close': {'state': 'closed', 'state_reason': 'completed'},
     'issue.label': {'labels': ['agent:x']},
     'issue.branch': {'query': reprise_gh.GRAPHQL_LINKED_BRANCHES, 'variables': {}},
 }
@@ -82,6 +84,14 @@ class OpPathTableTest(unittest.TestCase):
                 self.assertFalse(m('issue.label', 'DELETE', path, REPO)[0])
         self.assertEqual(m('issue.branch', 'POST', '/graphql?x=1', REPO), (False, 'path_op_mismatch'))
         self.assertEqual(m('issue.claim', 'POST', '/repos/o/r/issues/3/labels', REPO), (False, 'path_op_mismatch'))
+        self.assertEqual(m('issue.close', 'PATCH', '/repos/o/r/issues/3', REPO), (True, None))
+        self.assertEqual(m('issue.close', 'PATCH', '/repos/o/r/issues/3/comments', REPO), (False, 'path_op_mismatch'))
+        self.assertEqual(reprise_gh._close_issue_refusal('issue.close', '/repos/o/r/issues/3',
+                                                         {'state': 'closed', 'title': 'x'}), 'close_body')
+        self.assertEqual(reprise_gh._close_issue_refusal('issue.close', '/repos/o/r/issues/3',
+                                                         {'state': 'open'}), 'close_body')
+        self.assertEqual(reprise_gh._close_issue_refusal('issue.close', '/repos/o/r/issues/3',
+                                                         {'state': 'closed', 'state_reason': 'dup'}), 'close_reason')
 
 
 class OpPathRequestTest(unittest.TestCase):
