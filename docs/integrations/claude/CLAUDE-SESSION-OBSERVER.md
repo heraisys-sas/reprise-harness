@@ -13,13 +13,13 @@ Les routes d'observation, associations Claude et connaissances de quota sont sto
 Depuis `reprise/`, avec le `resume` correspondant au clone :
 
 ```sh
-./resume claude-sessions-status
-./resume claude-sessions-status --refresh
-./resume claude-sessions-status --refresh-if-due
-./resume claude-observer-config --enabled true --port 9333 --interval-seconds 60
-./resume claude-observer-config --enabled false --interval-seconds 60
-./resume claude-session-register --chat 00000000-0000-0000-0000-000000000001
-./resume claude-session-remove --chat 00000000-0000-0000-0000-000000000001
+reprise claude-sessions-status
+reprise claude-sessions-status --refresh
+reprise claude-sessions-status --refresh-if-due
+reprise claude-observer-config --enabled true --port 9333 --interval-seconds 60
+reprise claude-observer-config --enabled false --interval-seconds 60
+reprise claude-session-register --chat 00000000-0000-0000-0000-000000000001
+reprise claude-session-remove --chat 00000000-0000-0000-0000-000000000001
 ```
 
 Remplacer l'UUID d'exemple par celui d'un chat Claude Desktop existant, déjà confirmé par l'opérateur. `claude-session-register` déclare la provenance `operator_desktop_confirmed`; `claude-session-remove` retire l'association. Pour activer la route, un port local CDP explicite est requis : ce port désigne un endpoint CDP HTTP opt-in du module legacy `claude_desktop_apply` (9333 dans cet exemple), **pas** le Chrome dédié de Quick Apply — depuis le 03/11/2026 (#102), ce dernier est piloté par pipes CDP (`--remote-debugging-pipe`) et n'expose aucun port TCP. L'observation ne vise donc que ce navigateur legacy explicitement lancé avec `--remote-debugging-port` ; aucune nouvelle fenêtre ni endpoint ne sont ouverts par ces commandes. L'intervalle est compris entre 15 et 3 600 secondes.

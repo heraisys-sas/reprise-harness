@@ -65,6 +65,8 @@ def eligible(row, now):
     """Type d'interruption relançable ('unavailable' ou 'quota') ou None."""
     if row.get('source') != 'antigravity-cli' or row.get('provider') != 'Antigravity':
         return None
+    if row.get('parent'):
+        return None
     try:
         uuid.UUID(str(row.get('id')))
     except ValueError:

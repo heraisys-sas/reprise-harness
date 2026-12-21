@@ -4,7 +4,7 @@
 
 Une issue est le point de coordination ; sa branche est liée avec `gh issue develop`.
 Réutiliser les labels `agent:<harness>` de la famille documentée —
-`agent:codex`, `agent:claude`, `agent:asi1`, `agent:chatgpt`, `agent:flash`,
+`agent:codex`, `agent:claude`, `agent:agy`, `agent:asi1`, `agent:chatgpt`, `agent:flash`,
 `agent:autoclaw` — sans créer une seconde famille `harness:*`.
 
 - `work:active` : exactement un responsable `agent:*`, travail en cours.
@@ -52,7 +52,7 @@ périmé ne prouve pas l’arrêt du harness : réconcilier les actions en vol a
 réattribuer, et rejeter les écritures d’une ancienne génération. Conserver les
 checkpoints, questions ouvertes, résultats non réclamés et liens de session.
 
-Socle livré par #299 (en cours) : registre `gh-work.sqlite` avec réservation atomique, bail et idempotence (`reprise_issue_work.py`), outils MCP `reprise_issue_take`/`save`/`finish`, nettoyage `reprise work gc` (à blanc par défaut). Génération et `claim_id` de passation restent à livrer (#48, #302).
+Socle livré par #299 : registre `gh-state.sqlite` (ancien `gh-work.sqlite` importé puis conservé) avec réservation atomique, bail et idempotence (`reprise_issue_work.py`), outils MCP `reprise_issue_take`/`save`/`finish`, nettoyage `reprise work gc` (à blanc par défaut). Génération et `claim_id` de passation restent à livrer (#48, #302).
 
 L’installation des intégrations devra distribuer cette règle à chaque harness
 compatible. Un arrêt volontaire avec passation se distingue d’une interruption

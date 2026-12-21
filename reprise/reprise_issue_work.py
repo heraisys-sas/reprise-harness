@@ -32,8 +32,10 @@ import time
 from contextlib import contextmanager
 
 import reprise_gh_actors
+import reprise_gh_state
+import sqlite_wal_kit
 
-DEFAULT_WORK_PATH = os.path.join(reprise_gh_actors.DEFAULT_STATE_DIR, 'gh-work.sqlite')
+DEFAULT_WORK_PATH = reprise_gh_state.DEFAULT_STATE_PATH
 DEFAULT_LEASE_SECONDS = 24 * 3600
 LOCK_NAME = 'reprise-issue-work.lock'
 
@@ -159,7 +161,7 @@ def _now(now):
 
 
 class WorkStore(object):
-    """Registre gh-work.sqlite : issues en cours et cles d'idempotence."""
+    """Registre gh-state.sqlite (ancien gh-work.sqlite importe) : issues en cours et cles d'idempotence."""
 
     def __init__(self, path=None, lease_seconds=DEFAULT_LEASE_SECONDS):
         if not (isinstance(lease_seconds, (int, float)) and lease_seconds > 0):
@@ -186,9 +188,16 @@ class WorkStore(object):
         if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) & 0o077:
             raise StoreError('Le registre de travail doit etre un fichier prive (0600).')
         self.db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
+        sqlite_wal_kit.check_component_version(self.db, 'gh_work', 1)
+        sqlite_wal_kit.enable_wal(self.db)
         for statement in SCHEMA:
             self.db.execute(statement)
         self._migrate()
+        sqlite_wal_kit.ensure_schema_migrations(self.db, 'gh_work', 1)
+        reprise_gh_state.migrate_legacy_tables(
+            self.db, self.path, reprise_gh_state.LEGACY_WORK_FILENAME,
+            ('work_issues', 'work_ops'),
+        )
 
     def _migrate(self):
         """Ajoute les colonnes manquantes d'un registre anterieur (idempotent, concurrent-safe)."""

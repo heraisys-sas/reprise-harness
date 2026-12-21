@@ -7,6 +7,7 @@ from unittest.mock import patch
 import test_harness_integration as fixture
 
 integration = fixture.integration
+integration_kit = fixture.integration_kit
 
 
 class HarnessReconciliationTests(unittest.TestCase):
@@ -266,7 +267,7 @@ class HarnessReconciliationTests(unittest.TestCase):
         before_manifest=(self.managed/'managed.json').read_bytes()
         def interleave(*args):
             original(*args); self.config.write_bytes(self.config.read_bytes()+b'# concurrent edit\n')
-        with patch.object(integration, 'stage_release', side_effect=interleave):
+        with patch.object(integration_kit, 'stage_release', side_effect=interleave):
             with self.assertRaisesRegex(ValueError, 'pr\u00e9paration du release'):
                 self.apply_plan(proposed)
         self.assertEqual((self.managed/'managed.json').read_bytes(), before_manifest)
@@ -295,7 +296,7 @@ class HarnessReconciliationTests(unittest.TestCase):
         self.divergent()
         original = integration.bundle_info
         before = integration.tree_files(self.folder)
-        with patch.object(integration, 'bundle_info',
+        with patch.object(integration_kit, 'bundle_info',
                           side_effect=lambda root: original(root)[:2] + ('f' * 128,)):
             with self.assertRaisesRegex(ValueError, 'hash collé'):
                 self.reconcile()
@@ -429,7 +430,7 @@ class HarnessReconciliationTests(unittest.TestCase):
             original_sync(path)
         with patch.object(integration, '_sync_directory', side_effect=fail_completed):
             with self.assertRaises(OSError): self.apply_plan(proposed)
-        with patch.object(integration, '_sync_file', side_effect=OSError('synthetic resync fails')):
+        with patch.object(integration_kit, '_sync_file', side_effect=OSError('synthetic resync fails')):
             with self.assertRaises(OSError): self.apply_plan(proposed)
         self.assertFalse(self.apply_plan(proposed)['changed'])
 
@@ -437,10 +438,10 @@ class HarnessReconciliationTests(unittest.TestCase):
         self.divergent(); proposed=self.reconcile()
         synced=[]; original=integration._sync_tree
         def observe(path): synced.append(path); original(path)
-        with patch.object(integration, '_sync_tree', side_effect=observe): self.apply_plan(proposed)
+        with patch.object(integration_kit, '_sync_tree', side_effect=observe): self.apply_plan(proposed)
         self.assertIn(Path(proposed['release']), synced)
         target=Path(proposed['release'])/'Contents/Resources/runtime/bin/python3'
-        with patch.object(integration, '_sync_file', side_effect=lambda path: (_ for _ in ()).throw(OSError('runtime fsync')) if path == target else None):
+        with patch.object(integration_kit, '_sync_file', side_effect=lambda path: (_ for _ in ()).throw(OSError('runtime fsync')) if path == target else None):
             with self.assertRaises(OSError): self.apply_plan(proposed)
 
     def test_new_release_files_synced_before_rename_and_parent_failure_retried(self):
@@ -458,12 +459,12 @@ class HarnessReconciliationTests(unittest.TestCase):
         def fail_after_publish(path):
             if path == release.parent and release.exists(): raise OSError('synthetic release publication sync')
             original_directory(path)
-        with patch.object(integration, '_sync_file', side_effect=sync_file), patch.object(Path, 'rename', new=rename), patch.object(integration, '_sync_directory', side_effect=fail_after_publish):
+        with patch.object(integration_kit, '_sync_file', side_effect=sync_file), patch.object(Path, 'rename', new=rename), patch.object(integration_kit, '_sync_directory', side_effect=fail_after_publish):
             with self.assertRaises(OSError): integration.stage_release(helpers, runtime, release)
         self.assertTrue(release.is_dir())
         trees=[]
         def sync_tree(path): trees.append(path); original_tree(path)
-        with patch.object(integration, '_sync_tree', side_effect=sync_tree):
+        with patch.object(integration_kit, '_sync_tree', side_effect=sync_tree):
             integration.stage_release(helpers, runtime, release)
         self.assertIn(release, trees)
 

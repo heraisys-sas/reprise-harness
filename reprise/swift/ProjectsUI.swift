@@ -19,36 +19,24 @@ enum RepriseCLI {
             return ["status": "failed", "message": "Reprise prépare encore son état local. Réessayez dans un instant."]
         }
         return await Task.detached(priority: .userInitiated) { () -> [String: Any] in
-            let process = Process(), output = Pipe(), errors = Pipe(), stdin = Pipe()
-            process.executableURL = URL(fileURLWithPath: python)
-            process.arguments = (python == "/usr/bin/env" ? ["python3"] : []) + (bundled ? ["-E", "-s", "-B"] : [])
-                + [root.appendingPathComponent("reprise").path] + args
-            var environment = ProcessInfo.processInfo.environment
-            for name in ["PYTHONHOME", "PYTHONPATH", "PYTHONUSERBASE", "PYTHONSTARTUP"] { environment.removeValue(forKey: name) }
-            environment["PYTHONNOUSERSITE"] = "1"
-            environment["PYTHONDONTWRITEBYTECODE"] = "1"
-            process.environment = environment
-            process.standardOutput = output
-            process.standardError = errors
-            process.standardInput = input == nil ? FileHandle.nullDevice : stdin
-            do { try process.run() } catch {
-                return ["status": "failed", "message": "Impossible de lancer Reprise : " + error.localizedDescription]
+            let body = input.flatMap { try? JSONSerialization.data(withJSONObject: $0) }
+            guard let output = RepriseProcess.runSync(
+                python: python,
+                script: root.appendingPathComponent("reprise"),
+                bundled: bundled,
+                args: args,
+                input: body,
+                timeout: timeout,
+                captureStderr: true
+            ) else {
+                return ["status": "failed", "message": "Impossible de lancer Reprise."]
             }
-            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { if process.isRunning { process.terminate() } }
-            if let input, let body = try? JSONSerialization.data(withJSONObject: input) {
-                stdin.fileHandleForWriting.write(body)
-            }
-            try? stdin.fileHandleForWriting.close()
-            // stderr est vidé en parallèle : un enfant bavard ne bloque pas sur un tube plein.
-            let errorData = Task.detached { errors.fileHandleForReading.readDataToEndOfFile() }
-            let data = output.fileHandleForReading.readDataToEndOfFile()
-            let diagnostic = String(data: await errorData.value, encoding: .utf8) ?? ""
-            process.waitUntilExit()
-            if var object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+            let diagnostic = String(data: output.stderr, encoding: .utf8) ?? ""
+            if var object = (try? JSONSerialization.jsonObject(with: output.stdout)) as? [String: Any] {
                 if object["status"] as? String != "ok", !diagnostic.isEmpty { object["diagnostic"] = String(diagnostic.suffix(1500)) }
                 return object
             }
-            return ["status": "failed", "message": process.terminationReason == .uncaughtSignal
+            return ["status": "failed", "message": output.terminationReason == .uncaughtSignal
                         ? "Délai dépassé : la lecture a été arrêtée."
                         : "Réponse illisible de Reprise.", "diagnostic": String(diagnostic.suffix(1500))]
         }.value

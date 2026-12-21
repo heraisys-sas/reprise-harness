@@ -323,8 +323,10 @@ class SetupCheckTests(unittest.TestCase):
         (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({'CFBundleShortVersionString': '2.5.3'}))
         self.ctx['autoclaw_program'] = str(app)
         row = self.rows()[('autoclaw', 'route')]
-        self.assertEqual(row['state'], 'blocked')
-        self.assertIn('non épinglée', row['reason'])
+        # Décision opérateur 20/12 : version AutoClaw2 non épinglée n'est plus bloquante
+        # (la vérification porte sur l'état de connexion zcode, ici absent -> todo).
+        self.assertEqual(row['state'], 'todo')
+        self.assertIn('Connexion zcode absente', row['reason'])
 
     def test_542_legacy_antigravity_install_is_blocked_not_configured(self):
         managed = self.home / 'Library/Application Support/Reprise/antigravity-integration'

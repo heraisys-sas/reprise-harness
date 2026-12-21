@@ -18,6 +18,7 @@ from unittest.mock import patch
 SOURCE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SOURCE))
 import harness_integration as integration
+import integration_kit
 import package_helpers
 import package_runtime
 import state_install
@@ -199,7 +200,7 @@ class HarnessIntegrationTests(unittest.TestCase):
                 return -1
 
         clone = Clone()
-        with patch.object(integration.sys, 'platform', 'darwin'), \
+        with patch.object(integration_kit.sys, 'platform', 'darwin'), \
              patch('ctypes.CDLL', return_value=SimpleNamespace(clonefile=clone)):
             copy = integration._runtime_copy_function(self.base, staging)
         small_out = staging / 'small'
@@ -313,7 +314,7 @@ class HarnessIntegrationTests(unittest.TestCase):
         self.assertGreaterEqual(reported['writable']['count'], 1)
         self.assertEqual(integration.tree_files(release), snapshot)
 
-        with patch.object(integration, 'tree_files', side_effect=FileNotFoundError('vanished')):
+        with patch.object(integration_kit, 'tree_files', side_effect=FileNotFoundError('vanished')):
             self.assertEqual(integration.diagnose_release(release)['status'], 'unstable')
 
     def test_scoped_diagnosis_cli_exits_nonzero_on_drift(self):
@@ -362,7 +363,7 @@ class HarnessIntegrationTests(unittest.TestCase):
             if str(source).endswith('vendor/yaml/reader.py'):
                 Path(source).write_text('changed while copying')
             return copyfile(source, target, *args, **kwargs)
-        with patch.object(integration.shutil, 'copyfile', side_effect=mutate):
+        with patch.object(integration_kit.shutil, 'copyfile', side_effect=mutate):
             with self.assertRaisesRegex(ValueError, 'YAML'):
                 integration.stage_release(helpers, runtime, release)
         self.assertFalse(release.exists())
@@ -378,7 +379,7 @@ class HarnessIntegrationTests(unittest.TestCase):
             payload['vendor_yaml'] = yaml_hashes(helpers, exact=True)
             manifest.write_text(json.dumps(payload))
             return stage_release(helpers, runtime, target)
-        with patch.object(integration, 'stage_release', side_effect=mutate_before_stage):
+        with patch.object(integration_kit, 'stage_release', side_effect=mutate_before_stage):
             with self.assertRaisesRegex(ValueError, 'Identité'):
                 integration.apply(self.root, proposed)
         self.assertFalse(release.exists())
@@ -430,10 +431,10 @@ class HarnessIntegrationTests(unittest.TestCase):
         env.pop('PYTHONDONTWRITEBYTECODE', None)
         result = subprocess.run([sys.executable, '-c', 'import harness_integration; harness_integration._yaml_module()'],
                                 cwd=helpers, env=env, capture_output=True, text=True)
-        self.assertNotEqual(result.returncode, 0)
+        # Decision operateur 20/12 : __pycache__ ne bloque pas et aucun .pyc forge n'est execute.
+        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn('FORGED_PYC_EXECUTED', result.stderr)
-        with self.assertRaisesRegex(ValueError, 'YAML'):
-            integration.bundle_info(self.root)
+        self.assertTrue(integration.bundle_info(self.root)[2])
 
     def install(self, **options):
         proposed = integration.plan(self.root, self.home, 'desktop', self.project, 'install', **options)
@@ -796,7 +797,7 @@ class HarnessIntegrationTests(unittest.TestCase):
         integration.apply(self.root, proposed)
         saved = json.loads((self.managed / 'managed.json').read_text())
         self.assertEqual(saved['agent_role'], 'coordinator')
-        self.assertEqual(saved['tools'], list(integration.OBSERVE + integration.DELEGATE + integration.VERIFY + integration.HANDOFF))
+        self.assertEqual(saved['tools'], list(integration.OBSERVE + integration.DELEGATE + integration.VERIFY + integration.HANDOFF + integration.MEMORY))
         skill = (self.managed / 'skills/reprise-delegation/SKILL.md').read_text()
         self.assertIn('Active operator-selected role: coordinator', skill)
         self.assertEqual(integration.plan(self.root, self.home, 'desktop', self.project,
@@ -855,7 +856,7 @@ class HarnessIntegrationTests(unittest.TestCase):
         with patch.object(integration.subprocess, 'run', side_effect=AssertionError('no inference')):
             self.install()
         manifest = json.loads((self.managed / 'managed.json').read_text())
-        self.assertEqual(manifest['tools'], list(integration.OBSERVE + integration.DELEGATE + integration.VERIFY + integration.HANDOFF))
+        self.assertEqual(manifest['tools'], list(integration.OBSERVE + integration.DELEGATE + integration.VERIFY + integration.HANDOFF + integration.MEMORY))
         self.assertNotIn('approval_respond', manifest['tools'])  # #117 T2a : exposition automatique retirée
         self.assertIn('reprise_followup', (self.managed / 'skills/reprise-delegation/SKILL.md').read_text())
         deployed = self.managed / 'skills/reprise-delegation/REPRISE-AGENTS.template.md'
@@ -921,7 +922,7 @@ class HarnessIntegrationTests(unittest.TestCase):
     def bridge_probe(self, legacy=False):
         self.install()
         tools = []
-        for name in sorted(integration.OBSERVE + integration.DELEGATE + integration.VERIFY + integration.HANDOFF):
+        for name in sorted(integration.OBSERVE + integration.DELEGATE + integration.VERIFY + integration.HANDOFF + integration.MEMORY):
             properties = {}
             if not legacy:
                 if name == 'reprise_requests':
@@ -1001,7 +1002,7 @@ class HarnessIntegrationTests(unittest.TestCase):
         probe = self.bridge_probe()
         helpers, runtime, _ = integration.bundle_info(self.root)
         with patch.object(integration.subprocess, 'run', return_value=probe), \
-                patch.object(integration, 'bundle_info', return_value=(helpers, runtime, 'f' * 64)):
+                patch.object(integration_kit, 'bundle_info', return_value=(helpers, runtime, 'f' * 64)):
             result = integration.verify(self.home, 'desktop', self.root)
         self.assertTrue(result['update_required'])
         self.assertEqual(result['selected_release']['status'], 'outdated')
@@ -1011,7 +1012,7 @@ class HarnessIntegrationTests(unittest.TestCase):
     def test_verify_without_selected_bundle_preserves_unknown_comparison(self):
         probe = self.bridge_probe()
         with patch.object(integration.subprocess, 'run', return_value=probe), \
-                patch.object(integration, 'bundle_info', side_effect=FileNotFoundError('fixture')):
+                patch.object(integration_kit, 'bundle_info', side_effect=FileNotFoundError('fixture')):
             result = integration.verify(self.home, 'desktop', self.root)
         self.assertEqual(result['selected_release']['status'], 'unknown')
         self.assertEqual(result['missing_delegation_tools'], [])
@@ -1047,7 +1048,7 @@ class HarnessIntegrationTests(unittest.TestCase):
         self.assertNotIn(str(self.app), config)
         shutil.rmtree(moved)
         result = integration.verify(self.home, 'desktop')
-        self.assertEqual(result['bridge_tools'], sorted(integration.OBSERVE + integration.DELEGATE + integration.VERIFY + integration.HANDOFF))
+        self.assertEqual(result['bridge_tools'], sorted(integration.OBSERVE + integration.DELEGATE + integration.VERIFY + integration.HANDOFF + integration.MEMORY))
         self.assertIs(result['levels']['configuration_written'], True)
         for level in ('integration_loaded', 'client_tools_discovered', 'exchange_confirmed'):
             self.assertEqual(result['levels'][level], 'unknown')
@@ -1205,12 +1206,16 @@ class HarnessIntegrationTests(unittest.TestCase):
         self.assertNotIn('--autoclaw-program', entries[0]['config']['args'])
 
     def test_desktop_socket_is_absent_by_default_and_plan_tracks_the_filesystem(self):
-        with patch.object(integration, 'DESKTOP_SOCKET', self.base / 'absent.sock'):
+        # Décision opérateur 20/12 : --desktop-socket pointe toujours vers le chemin standard,
+        # même si le socket n'existe pas encore au moment du plan (plus de double passe).
+        absent = self.base / 'absent.sock'
+        with patch.object(integration, 'DESKTOP_SOCKET', absent):
             proposed = self.install()
-        self.assertNotIn('--desktop-socket', self.config.read_text())
+        self.assertIn('--desktop-socket', self.config.read_text())
+        self.assertIn(str(absent), self.config.read_text())
         manifest = json.loads((self.managed / 'managed.json').read_text())
-        self.assertNotIn('desktop_socket', manifest)
-        self.assertIsNone(integration.inspect(self.home, 'desktop')['desktop_socket'])
+        self.assertEqual(manifest['desktop_socket'], str(absent))
+        self.assertEqual(integration.inspect(self.home, 'desktop')['desktop_socket'], str(absent))
         with patch.object(integration.subprocess, 'run', return_value=self.bridge_probe()):
             integration.verify(self.home, 'desktop', root=self.root, project=self.project)
         socket = self.base / 'quick-entry.sock'
@@ -1252,6 +1257,18 @@ class HarnessIntegrationTests(unittest.TestCase):
         # Un choix explicite reste prioritaire sur le réglage du profil.
         explicit = integration.plan(self.root, self.home, 'desktop', self.project, bash_sandbox_disabled=True)
         self.assertTrue(explicit['bash_sandbox_disabled'])
+
+    def test_cli_plan_without_option_keeps_live_bash_sandbox_594(self):
+        """Sans option, la CLI ne reprend pas l'ancien manifeste : le réglage réel du profil prime."""
+        self.install(bash_sandbox_disabled=True)
+        self.config.write_text(self.config.read_text().replace('"disabled": true', '"disabled": false'))
+        command = ['harness-integration-plan', '--home', str(self.home), '--profile', 'desktop',
+                   '--project', str(self.project)]
+        for option, disabled in (([], False), (['--disable-bash-sandbox'], True)):
+            output = io.StringIO()
+            with redirect_stdout(output):
+                self.assertEqual(integration.main(self.root, command + option), 0)
+            self.assertEqual(json.loads(output.getvalue())['plan'].get('bash_sandbox_disabled', False), disabled)
 
     def test_drift_beyond_bash_sandbox_is_still_refused_594(self):
         self.install(bash_sandbox_disabled=True)
@@ -1503,7 +1520,7 @@ class HarnessIntegrationTests(unittest.TestCase):
         tools = [{'name': name, 'inputSchema': {'properties': (
             {'view': {'enum': ['receipt', 'page']}} if name == 'reprise_requests' else
             {'return_mode': {'enum': ['full', 'receipt']}} if name in integration.DELEGATE else {})}}
-            for name in sorted(integration.OBSERVE + integration.DELEGATE + integration.VERIFY + integration.HANDOFF)]
+            for name in sorted(integration.OBSERVE + integration.DELEGATE + integration.VERIFY + integration.HANDOFF + integration.MEMORY)]
         stdout = '\n'.join(json.dumps(message) for message in [
             {'id': 1, 'result': {'serverInfo': {'version': 'fixture-version'}}},
             {'id': 2, 'result': {'tools': tools}}])
@@ -1667,8 +1684,8 @@ class HarnessIntegrationTests(unittest.TestCase):
             calls['sync'] += 1
             return original_sync(path)
 
-        with patch.object(integration, 'tree_files', side_effect=count_tree), \
-             patch.object(integration, '_sync_tree', side_effect=count_sync):
+        with patch.object(integration_kit, 'tree_files', side_effect=count_tree), \
+             patch.object(integration_kit, '_sync_tree', side_effect=count_sync):
             with integration.operation_cache():
                 self.assertEqual(integration.bundle_info(self.root)[2], identity)
                 self.assertEqual(integration.bundle_info(self.root)[2], identity)
@@ -1690,8 +1707,8 @@ class HarnessIntegrationTests(unittest.TestCase):
     def test_stage_release_hashes_staging_tree_once(self):
         helpers, runtime, identity = integration.bundle_info(self.root)
         release = self.base / 'releases' / identity
-        with patch.object(integration, 'bundle_info', wraps=integration.bundle_info) as wrapped_bundle, \
-             patch.object(integration, 'tree_files', wraps=integration.tree_files) as wrapped_tree:
+        with patch.object(integration_kit, 'bundle_info', wraps=integration_kit.bundle_info) as wrapped_bundle, \
+             patch.object(integration_kit, 'tree_files', wraps=integration_kit.tree_files) as wrapped_tree:
             integration.stage_release(helpers, runtime, release)
         self.assertEqual(wrapped_bundle.call_count, 0)
         # Once for stage_files on staging, once inside final release_check(release).

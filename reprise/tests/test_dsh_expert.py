@@ -230,9 +230,11 @@ class BridgeRoute(Fixture):
         return bridge.call('reprise_delegate', args)
 
     def test_dsh_route_required_and_model_refused(self):
+        # Décision opérateur 20/12 : si dsh_route est omis, la route auto (asi-cloud/asi1) est utilisée.
         bridge = self.bridge()
-        with self.assertRaisesRegex(ValueError, 'dsh_route'):
-            self.delegate(bridge, 'k-1')
+        defaulted = self.delegate(bridge, 'k-1')
+        self.assertEqual(defaulted['status'], 'finished')
+        self.assertEqual(defaulted['route'], {'provider': 'asi-cloud', 'model': 'asi1'})
         with self.assertRaises(ValueError):
             self.delegate(bridge, 'k-2', dsh_route=FLASH, model='sonnet')
         with self.assertRaisesRegex(ValueError, 'does not declare reasoning effort'):
@@ -240,7 +242,7 @@ class BridgeRoute(Fixture):
         with self.assertRaisesRegex(ValueError, 'only valid with backend dsh'):
             bridge.call('reprise_delegate', {'question': 'Q', 'kind': 'expertise', 'request_key': 'k-4',
                                              'backend': 'codex', 'dsh_route': FLASH})
-        self.assertEqual(self.calls(), [])
+        self.assertEqual(len(self.calls()), 1)
 
     def test_delegate_then_followup_same_route(self):
         bridge = self.bridge()
@@ -504,6 +506,27 @@ class HardeningTests(Fixture):
         ]
         res2 = dsh_expert.outcome(1, events2, 0, None, 'HTTP 429 quota exceeded')
         self.assertEqual(res2['status'], 'quota_blocked')
+
+    def test_child_environment_wires_local_checkpoint_token_and_strips_api_keys(self):
+        with tempfile.TemporaryDirectory() as run_root:
+            token_file = Path(run_root) / 'checkpoint-completions.token'
+            token_file.write_text('local-loopback-tok\n', encoding='utf-8')
+            token_file.chmod(0o600)
+            with patch.dict(os.environ, {'ANTHROPIC_API_KEY': 'sk-ant', 'OPENAI_API_KEY': 'sk-oai',
+                                         'REPRISE_CHECKPOINT_TOKEN': ''}, clear=False):
+                env = dsh_expert.child_environment(checkpoint_run_root=run_root)
+                self.assertEqual(env['REPRISE_CHECKPOINT_TOKEN'], 'local-loopback-tok')
+                self.assertNotIn('ANTHROPIC_API_KEY', env)
+                self.assertNotIn('OPENAI_API_KEY', env)
+                token_file.chmod(0o644)
+                env_open = dsh_expert.child_environment(checkpoint_run_root=run_root)
+                self.assertNotIn('REPRISE_CHECKPOINT_TOKEN', env_open)
+                link_root = Path(run_root) / 'link-root'
+                link_root.mkdir()
+                (link_root / 'checkpoint-completions.token').symlink_to(token_file)
+                token_file.chmod(0o600)
+                env_link = dsh_expert.child_environment(checkpoint_run_root=link_root)
+                self.assertNotIn('REPRISE_CHECKPOINT_TOKEN', env_link)
 
 
 if __name__ == '__main__':

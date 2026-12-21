@@ -116,6 +116,7 @@ class Service:
             'job_authorize': {'id', 'op', 'enabled', 'project_id', 'work_id', 'operation_id',
                 'authorization_id', 'expected_revision', 'expected_proposal_sha256', 'expected_context_sha256'},
             'job_prepare': {'id', 'op', 'enabled', 'project_id', 'operation_id', 'proposal'},
+            'memory_unified_search': {'id', 'op', 'enabled', 'project_id', 'query', 'authoritative_only', 'limit'},
             'job_memory_search': {'id', 'op', 'enabled', 'project_id', 'operation_id', 'work_id', 'query', 'project_offset', 'work_offset'},
             'job_memory_fact': {'id', 'op', 'enabled', 'project_id', 'operation_id', 'work_id', 'fact_ref'},
             'job_memory_preview_v2': {'id', 'op', 'enabled', 'project_id', 'operation_id', 'work_id', 'fact_refs'},
@@ -137,6 +138,49 @@ class Service:
             self._reply(ident, 'error')
 
     def _dispatch(self, ident, op, request):
+        if op == 'memory_unified_search':
+            if request.get('enabled') is not True:
+                self._reply(ident, 'not_enabled')
+                return
+            try:
+                project = _uuid(request['project_id'])
+                query = orchestrator_memory._text(request['query'], limit=1024)
+                authoritative_only = request['authoritative_only']
+                limit = request['limit']
+                if type(authoritative_only) is not bool or type(limit) is not int or not 1 <= limit <= 50:
+                    raise ValueError('Invalid unified search arguments')
+            except ValueError:
+                self._reply(ident, 'invalid_request')
+                return
+            try:
+                import memory_mcp
+                import memory_store
+                exists = memory_mcp.project_exists(self.state, project)
+                if exists is None:
+                    self._reply(ident, 'memory_unavailable')
+                    return
+                if exists is False:
+                    self._reply(ident, 'invalid_memory_request')
+                    return
+                if not memory_mcp._db_exists(self.state):
+                    self.emit({'id': ident, 'status': 'finished', 'items': [], 'count': 0})
+                    return
+                with memory_store.MemoryStore(self.state) as store:
+                    scope_ids = memory_mcp.project_scope_ids(store, project)
+                    if not scope_ids:
+                        self.emit({'id': ident, 'status': 'finished', 'items': [], 'count': 0})
+                        return
+                    items = store.search(
+                        query, scope_ids=scope_ids, authoritative_only=authoritative_only, limit=limit)
+                bounded = []
+                for item in items:
+                    body = item.get('body') or ''
+                    copy_item = dict(item, body=body[:2048], body_truncated=len(body) > 2048)
+                    bounded.append(copy_item)
+                self.emit({'id': ident, 'status': 'finished', 'items': bounded, 'count': len(bounded)})
+            except Exception:
+                self._reply(ident, 'memory_unavailable')
+            return
         if op in ('job_memory_search', 'job_memory_fact', 'job_memory_preview_v2', 'job_memory_attach_v2', 'job_candidate_extract', 'job_candidate_import', 'job_clarify', 'job_clarification_review', 'job_prepare', 'job_memory_preview', 'job_memory_attach', 'job_list', 'job_recover', 'job_revise', 'job_consent_context', 'job_authorize', 'job_authorize_local', 'job_local_plan', 'job_local_start', 'job_local_stop'):
             if request.get('enabled') is not True:
                 self._reply(ident, 'not_enabled')

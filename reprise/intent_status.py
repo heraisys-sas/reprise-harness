@@ -18,9 +18,11 @@ def _readonly(path):
     path = Path(path)
     if not path.is_file():
         return None
-    db = sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=1)
-    db.row_factory = sqlite3.Row
-    return db
+    import sqlite_wal_kit
+    conn = sqlite_wal_kit.connect_ro_managed(path, timeout=1)
+    if conn is not None:
+        conn.row_factory = sqlite3.Row
+    return conn
 
 
 def _query(db, sql, args=()):

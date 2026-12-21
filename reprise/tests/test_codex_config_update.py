@@ -370,8 +370,8 @@ class CodexConfigUpdateTests(unittest.TestCase):
                 events.append(('write', ''))
             return original_call(method, params)
         self.client.call = call
-        with patch.object(update.integration, 'bundle_info', return_value=bundle), \
-             patch.object(update.integration, 'stage_release', side_effect=stage), \
+        with patch.object(update.integration_kit, 'bundle_info', return_value=bundle), \
+             patch.object(update.integration_kit, 'stage_release', side_effect=stage), \
              patch.object(update, '_sync_dir', side_effect=sync), \
              patch.object(update, '_sync_release', side_effect=sync_release):
             value = update.plan(self.client, self.config, self.base, self.target, ['reprise-harness'], source=source)
@@ -407,8 +407,8 @@ class CodexConfigUpdateTests(unittest.TestCase):
             return result
         self.client.call = lost
         with patch.object(managed_update, 'codex_client', side_effect=client_factory), \
-             patch.object(update.integration, 'bundle_info', return_value=(source, runtime, self.target.name)), \
-             patch.object(update.integration, 'stage_release', side_effect=lambda a, b, c: c.mkdir()), \
+             patch.object(update.integration_kit, 'bundle_info', return_value=(source, runtime, self.target.name)), \
+             patch.object(update.integration_kit, 'stage_release', side_effect=lambda a, b, c: c.mkdir()), \
              patch.object(update, '_sync_release'):
             value = managed_update.codex_plan(source, home, state, ['reprise-harness'])
             output = io.StringIO()
@@ -526,14 +526,18 @@ class CodexConfigUpdateTests(unittest.TestCase):
             '"--socket", "/tmp/socket", "--tools", "reprise_backends,reprise_requests,reprise_quotas,reprise_followup"]')
         self.config.write_text(text)
         value = update.plan(self.client, self.config, self.base, self.target, ['reprise-harness'])
-        self.assertEqual(value['tools_added'], {'reprise-harness': ['approval_list', 'wait_result', 'reprise_verify', 'reprise_handoff_checkpoint']})
+        self.assertEqual(value['tools_added'], {'reprise-harness': ['approval_list', 'wait_result', 'reprise_verify', 'reprise_handoff_checkpoint', 'reprise_memory_search', 'reprise_memory_get']})
         args = value['after']['reprise-harness']['args']
         tools = args[args.index('--tools') + 1].split(',')
         self.assertEqual(tools, ['reprise_backends', 'reprise_requests', 'reprise_quotas', 'reprise_followup',
-                                 'approval_list', 'wait_result', 'reprise_verify', 'reprise_handoff_checkpoint'])
+                                 'approval_list', 'wait_result', 'reprise_verify', 'reprise_handoff_checkpoint',
+                                 'reprise_memory_search', 'reprise_memory_get'])
         # Jamais d'outil de délégation/écriture ajouté.
         self.assertNotIn('reprise_delegate', tools)
         self.assertNotIn('reprise_reconcile', tools)
+        self.assertNotIn('reprise_memory_put', tools)
+        self.assertNotIn('reprise_memory_link', tools)
+        self.assertNotIn('reprise_memory_checkpoint', tools)
         update.apply(self.client, value, self.root / 'operations')
         again = update.plan(self.client, self.config, self.base, self.target, ['reprise-harness'])
         self.assertNotIn('tools_added', again)

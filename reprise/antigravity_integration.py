@@ -23,8 +23,9 @@ from app_paths import VERSION, state_location
 import claude_code_integration
 import gh_integration
 import harness_integration
-from harness_integration import (DOCS as HARNESS_DOCS, atomic, bundle_info, digest,
-                                 encoded, file_hash, release_check, stage_release)
+from harness_integration import DOCS as HARNESS_DOCS
+from integration_kit import (atomic, bundle_info, digest, encoded, file_hash,
+                             plans_match, release_check, stage_release)
 import runtime_paths
 
 PLUGIN_NAME = 'reprise-harness'
@@ -40,7 +41,7 @@ PROJECT_SCOPE_RETIRED = (
 MANIFEST_FORMAT = 2
 PLAN_FORMAT = 2
 AGY_TIMEOUT = 15
-CARRIED = ('project_root', 'gh', 'gh_entry', 'gh_token_id', 'dsh_program', 'autoclaw_program', 'adopted')
+CARRIED = ('project_root', 'gh', 'gh_entry', 'gh_token_id', 'claude_program', 'dsh_program', 'autoclaw_program', 'adopted')
 REQUIRED_TOOLS = (
     'wait_result', 'reprise_delegate', 'reprise_followup', 'reprise_backends',
     'reprise_requests', 'reprise_verify', 'reprise_handoff_checkpoint',
@@ -360,9 +361,20 @@ def _resolve_autoclaw_program(autoclaw_program):
     return harness_integration._installed_autoclaw()
 
 
-def desired_mcp_entry(release, home, project_root, dsh_program=None, autoclaw_program=None):
+def _resolve_claude_program(claude_program, home):
+    if claude_program is not None:
+        return claude_code_integration.resolve_program(claude_program, home)
+    try:
+        return claude_code_integration.resolve_program(None, home)
+    except ValueError:
+        return None
+
+
+def desired_mcp_entry(release, home, project_root, dsh_program=None, autoclaw_program=None, claude_program=None):
     base = claude_code_integration.desired_entry(release, home, project_root)
     args = list(base['args'])
+    if claude_program:
+        args.extend(['--claude-program', str(claude_program)])
     if dsh_program:
         args.extend(['--dsh-program', str(dsh_program)])
     if autoclaw_program:
@@ -450,9 +462,11 @@ def _hook_script(helpers_path, project_root, scope):
     ) % (str(helpers_path), str(project_root), scope)
 
 
-def _desired_files(helpers, release, home, project_root, scope, gh, dsh_program=None, autoclaw_program=None):
+def _desired_files(helpers, release, home, project_root, scope, gh, dsh_program=None, autoclaw_program=None,
+                   claude_program=None):
     mcp_entry = desired_mcp_entry(release, home, project_root,
-                                  dsh_program=dsh_program, autoclaw_program=autoclaw_program)
+                                  dsh_program=dsh_program, autoclaw_program=autoclaw_program,
+                                  claude_program=claude_program)
     mcp_servers = {CONNECTOR_NAME: mcp_entry}
     if gh and gh['entry'] is not None:
         mcp_servers[GH_CONNECTOR] = gh['entry']
@@ -546,7 +560,7 @@ def _carried(old):
 
 
 def desired(root, home, project_root=None, scope='global', workspace=None, action='install',
-            adopt_existing=False, gh_access=None, dsh_program=None, autoclaw_program=None):
+            adopt_existing=False, gh_access=None, dsh_program=None, autoclaw_program=None, claude_program=None):
     if action not in ('install', 'remove') or type(adopt_existing) is not bool:
         raise ValueError('Action ou option invalide.')
     if gh_access is not None and gh_access not in gh_integration.ACCESS:
@@ -566,6 +580,7 @@ def desired(root, home, project_root=None, scope='global', workspace=None, actio
             manifest.update(gh=gh['gh'], gh_entry=None, gh_token_id=None)
         return where, observed, operations, manifest, None, gh, None, legacy
     resolved_project = _resolve_project_root(project_root, where['workspace'], old)
+    resolved_claude = _resolve_claude_program(claude_program, where['home'])
     resolved_dsh = _resolve_dsh_program(dsh_program)
     resolved_autoclaw = _resolve_autoclaw_program(autoclaw_program)
     helpers, runtime, identity, release = _release(root, where['home'])
@@ -573,7 +588,8 @@ def desired(root, home, project_root=None, scope='global', workspace=None, actio
     if gh and gh['gh']['access'] != 'off' and not (helpers / 'reprise_gh_mcp.py').is_file():
         raise ValueError('Reconstruire le bundle avec le connecteur gh.')
     files = _desired_files(helpers, release, where['home'], resolved_project, 'global', gh,
-                           dsh_program=resolved_dsh, autoclaw_program=resolved_autoclaw)
+                           dsh_program=resolved_dsh, autoclaw_program=resolved_autoclaw,
+                           claude_program=resolved_claude)
     files_hashes = {rel: digest(text.encode('utf-8')) for rel, text in files.items()}
     operations = _decide('install', observed, old, files_hashes, legacy, adopt_existing)
     manifest = {
@@ -587,6 +603,8 @@ def desired(root, home, project_root=None, scope='global', workspace=None, actio
         'release': str(release),
         'release_identity': identity,
     }
+    if resolved_claude:
+        manifest['claude_program'] = resolved_claude
     if resolved_dsh:
         manifest['dsh_program'] = resolved_dsh
     if resolved_autoclaw:
@@ -608,11 +626,11 @@ def desired(root, home, project_root=None, scope='global', workspace=None, actio
 
 
 def plan(root, home, project_root=None, scope='global', workspace=None, action='install',
-         adopt_existing=False, gh_access=None, dsh_program=None, autoclaw_program=None):
+         adopt_existing=False, gh_access=None, dsh_program=None, autoclaw_program=None, claude_program=None):
     """Planification lecture seule signée par empreinte SHA-256."""
     where, observed, operations, manifest, staged, gh, _, legacy = desired(
         root, home, project_root, scope, workspace, action, adopt_existing, gh_access,
-        dsh_program=dsh_program, autoclaw_program=autoclaw_program)
+        dsh_program=dsh_program, autoclaw_program=autoclaw_program, claude_program=claude_program)
     release_present = staged is None or (staged[2] / 'release.json').is_file()
     manifest_change = _durable(metadata(where['managed'])) != _durable(manifest)
     public = {
@@ -637,6 +655,8 @@ def plan(root, home, project_root=None, scope='global', workspace=None, action='
         'changed': bool(operations) or manifest_change or (action == 'install' and not release_present),
     }
     if action == 'install':
+        if manifest.get('claude_program'):
+            public['claude_program'] = manifest['claude_program']
         if manifest.get('dsh_program'):
             public['dsh_program'] = manifest['dsh_program']
         if manifest.get('autoclaw_program'):
@@ -657,6 +677,7 @@ def completed(root, public):
         public['action'], False, _gh_replay(public),
         dsh_program=public.get('dsh_program'),
         autoclaw_program=public.get('autoclaw_program'),
+        claude_program=public.get('claude_program'),
     )
     if current['changed']:
         return False
@@ -811,10 +832,12 @@ def apply(root, public):
         kwargs = {
             'dsh_program': public.get('dsh_program'),
             'autoclaw_program': public.get('autoclaw_program'),
+            'claude_program': public.get('claude_program'),
         }
-        if plan(*args, **kwargs) != public:
+        current = plan(*args, **kwargs)
+        if not plans_match(current, public):
             raise ValueError('Configuration, manifeste ou bundle modifié ; refaire le plan.')
-        if not public['changed']:
+        if not current['changed']:
             return {'status': 'completed', 'changed': False, 'client_loaded': 'unknown'}
         _, observed, operations, manifest, staged, gh, files, legacy = desired(*args, **kwargs)
         token = (gh or {}).get('token')
@@ -997,6 +1020,7 @@ def verify(root, home=None, project_root=None, scope='global', workspace=None):
                     root, where['home'], target_project, 'global', where['workspace'], 'install', False,
                     dsh_program=(old or {}).get('dsh_program'),
                     autoclaw_program=(old or {}).get('autoclaw_program'),
+                    claude_program=(old or {}).get('claude_program'),
                 )
             except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
                 result['repair_refused'] = str(exc) if isinstance(exc, ValueError) else REFUSED
@@ -1034,6 +1058,8 @@ def inspect(root, home=None, scope='global', workspace=None):
     if old and 'gh' in old:
         result['gh'] = gh_status(old, where['home'])
     if old:
+        if old.get('claude_program'):
+            result['claude_program'] = old['claude_program']
         if old.get('dsh_program'):
             result['dsh_program'] = old['dsh_program']
         if old.get('autoclaw_program'):
@@ -1051,13 +1077,15 @@ def main(root, argv=None):
         # 'project' reste accepté par argparse pour renvoyer un refus explicite (#542).
         command.add_argument('--scope', choices=('global', 'project'), default='global')
         command.add_argument('--workspace', help='Projet par défaut si --project-root est omis')
-        command.add_argument('--project-root', help='Clone lu par les outils MCP ; défaut : --workspace')
+        command.add_argument('--project-root', default=None, help='Clone lu par les outils MCP ; défaut : --workspace ou cwd')
         if name.endswith('-plan'):
             command.add_argument('--action', choices=('install', 'remove'), default='install')
             command.add_argument('--adopt-existing', action='store_true',
                                  help='Consentement explicite : remplacer un plugin non géré ou retirer une ancienne installation modifiée')
             command.add_argument('--gh-access', choices=gh_integration.ACCESS, default=None,
                                  help='Entrée reprise-gh : off (défaut), read, write ; omis = choix conservé')
+            command.add_argument('--claude-program', default=None,
+                                 help='Binaire claude absolu pour expert_mcp ; défaut : auto-détecté si installé')
             command.add_argument('--dsh-program', default=None,
                                  help='Lanceur dsh absolu pour expert_mcp ; défaut : auto-détecté si installé')
             command.add_argument('--autoclaw-program', default=None,
@@ -1069,10 +1097,17 @@ def main(root, argv=None):
         if args.command.endswith('-inspect'):
             result = inspect(root, args.home, args.scope, args.workspace)
         elif args.command.endswith('-plan'):
+            default_root = args.project_root or args.workspace
+            if not default_root:
+                cwd = Path(os.getcwd()).resolve()
+                if cwd == Path('/') or cwd == Path.home().resolve():
+                    raise ValueError('--project-root requis quand le répertoire courant est / ou $HOME (garde G2).')
+                default_root = str(cwd)
             result = {'status': 'planned', 'plan': plan(
-                root, args.home, args.project_root, args.scope, args.workspace,
+                root, args.home, default_root, args.scope, args.workspace,
                 args.action, args.adopt_existing, args.gh_access,
-                dsh_program=args.dsh_program, autoclaw_program=args.autoclaw_program)}
+                dsh_program=args.dsh_program, autoclaw_program=args.autoclaw_program,
+                claude_program=args.claude_program)}
         elif args.command.endswith('-apply'):
             result = apply(root, json.loads(sys.stdin.read(1024 * 1024))['plan'])
         else:

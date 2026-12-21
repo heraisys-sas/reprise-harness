@@ -15,7 +15,7 @@ import sys
 import uuid
 from app_paths import state_location
 from state_install import initialized
-from harness_integration import atomic, encoded, digest, file_hash, bundle_info, stage_release, release_check, tree_files
+from integration_kit import atomic, encoded, digest, file_hash, bundle_info, stage_release, release_check, tree_files
 
 LABEL = 'local.agent-reprise'
 STARTUP_ACTIVATION_VERSION = 1
@@ -112,15 +112,18 @@ def readonly_registry(path):
             stat = source.stat() if source.exists() else None
             result.append((stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns) if stat else None)
         return result
+    import sqlite_wal_kit
     before = signature()
     with tempfile.TemporaryDirectory(prefix='reprise-scheduler-inspect-') as folder:
         copied = Path(folder) / path.name
         for source in sources:
             if source.exists():
-                shutil.copyfile(source, Path(folder) / source.name)
+                # Child-process copy: closing source here must not drop this process's SQLite fcntl locks.
+                sqlite_wal_kit.copy_private(source, Path(folder) / source.name)
         if signature() != before:
             raise ValueError('Registre modifié pendant inspection ; réessayer sans modifier le service.')
         with closing(sqlite3.connect(copied.as_uri() + '?mode=ro', uri=True)) as db:
+            db.execute('PRAGMA query_only=ON')
             yield db
 
 
@@ -207,7 +210,9 @@ def _configure_queue_channel(value):
     if path.is_symlink() or not path.is_file():
         raise ValueError('Registre de file absent ou symbolique.')
     with closing(sqlite3.connect(path, timeout=2)) as db:
+        import sqlite_wal_kit
         db.execute('BEGIN IMMEDIATE')
+        sqlite_wal_kit.check_component_version(db, 'tasks', 1)
         values = dict(db.execute("SELECT key,value FROM scheduler_meta WHERE key IN (?,?,?)",
                                  ('claude_queue_channel', 'auto_enabled', 'claude_desktop_auto_enabled')))
         def flag(key, default):
@@ -231,6 +236,8 @@ def _configure_queue_channel(value):
         db.execute("INSERT OR REPLACE INTO scheduler_meta(key,value) VALUES (?,?)",
                    ('claude_queue_channel', json.dumps(wanted)))
         db.commit()
+        sqlite_wal_kit.enable_wal(db)
+        sqlite_wal_kit.ensure_schema_migrations(db, 'tasks', 1)
         return {'status': 'configured', 'changed': True, 'enabled': wanted}
 
 
@@ -253,6 +260,7 @@ def _activate_monitoring_once(state):
             return {'status': 'busy', 'changed': False,
                     'message': 'Un worker est actif ; activation différée sans modifier le registre.'}
         with closing(sqlite3.connect(dbpath, timeout=2)) as db:
+            import sqlite_wal_kit
             db.execute('BEGIN IMMEDIATE')
             tables = {row[0] for row in db.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'")}
@@ -260,6 +268,11 @@ def _activate_monitoring_once(state):
                 db.rollback()
                 return {'status': 'needs_setup', 'changed': False,
                         'message': 'Métadonnées du planificateur absentes ; aucune configuration créée.'}
+            try:
+                sqlite_wal_kit.check_component_version(db, 'tasks', 1)
+            except ValueError as error:
+                db.rollback()
+                return {'status': 'blocked', 'changed': False, 'message': str(error)}
             try:
                 row = db.execute('SELECT value FROM scheduler_meta WHERE key=?',
                                  ('startup_activation_version',)).fetchone()

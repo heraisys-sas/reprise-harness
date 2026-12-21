@@ -66,8 +66,8 @@ PYTHON_TOKEN = '{python}'
 SANDBOX_EXEC = '/usr/bin/sandbox-exec'
 ENV_ALLOW = ('PATH', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TZ')
 DEFAULT_PATH = '/usr/bin:/bin:/usr/sbin:/sbin'
-SENSITIVE_HOME = ('.dsh', '.codex', '.reprise', '.ssh', '.gnupg', '.aws', '.config/gh', '.netrc',
-                  'Library/Keychains', 'Library/Application Support/Reprise')
+SENSITIVE_HOME = ('.dsh', '.codex', '.reprise', '.gemini', '.openclaw-autoclaw', '.ssh', '.gnupg', '.aws',
+                  '.config/gh', '.netrc', 'Library/Keychains', 'Library/Application Support/Reprise')
 SENSITIVE_HOME_PREFIXES = ('.claude',)  # ~/.claude, ~/.claude.json, ~/.claude-desktop ...
 MODULE_RE = re.compile(r'^test_[A-Za-z0-9_]+$')
 TEST_ID_RE = re.compile(r'^[A-Za-z_][A-Za-z0-9_.]*$')
@@ -712,6 +712,8 @@ def sandbox_profile(worktree, tmp, git_common=None, deny_paths=(), allow_read=()
              '(allow network-bind (local ip "localhost:*"))',
              '(allow network-inbound (local ip "localhost:*"))',
              '(allow network-outbound (remote ip "localhost:*"))',
+             '(deny network-outbound (remote ip "localhost:8778") (remote ip "localhost:9222")'
+             ' (remote ip "localhost:9333") (remote ip "localhost:3000"))',
              '(allow network* %s)' % local_sockets,
              '(allow network* %s)' % remote_sockets,
              '(deny file-write*)',
@@ -882,16 +884,23 @@ class VerifyStore:
         if readonly:
             if not self.path.is_file():
                 raise VerifyRefused('aucun verdict de vérification enregistré')
-            self.db = sqlite3.connect(self.path.as_uri() + '?mode=ro', uri=True, timeout=5)
+            import sqlite_wal_kit
+            self.db, self._ro_tmpdir = sqlite_wal_kit.open_ro_wal_safe(self.path, timeout=5)
+            if self.db is None:
+                raise VerifyRefused('aucun verdict de vérification enregistré')
             self.db.row_factory = sqlite3.Row
             return
+        self._ro_tmpdir = None
         self.state.mkdir(parents=True, exist_ok=True, mode=0o700)
         fd = os.open(str(self.path), os.O_CREAT | os.O_RDWR, 0o600)
         os.close(fd)
         self.db = sqlite3.connect(str(self.path), timeout=5)
         try:
             self.db.row_factory = sqlite3.Row
-            self.db.execute('PRAGMA busy_timeout=5000')
+            import sqlite_wal_kit
+            sqlite_wal_kit.check_component_version(self.db, 'reprise_verify', 1)
+            sqlite_wal_kit.enable_wal(self.db, busy_timeout_ms=5000)
+            sqlite_wal_kit.ensure_schema_migrations(self.db, 'reprise_verify', 1)
             self.db.executescript('''
                 CREATE TABLE IF NOT EXISTS verify_jobs(
                     request_key TEXT PRIMARY KEY, project_id TEXT, worktree TEXT, level TEXT,
@@ -912,7 +921,13 @@ class VerifyStore:
             raise
 
     def close(self):
-        self.db.close()
+        tmpdir = getattr(self, '_ro_tmpdir', None)
+        if tmpdir:
+            import sqlite_wal_kit
+            sqlite_wal_kit.close_ro_wal_safe(self.db, tmpdir)
+            self._ro_tmpdir = None
+        else:
+            self.db.close()
 
     def __enter__(self):
         return self

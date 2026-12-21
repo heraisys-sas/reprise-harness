@@ -6,7 +6,7 @@
 
 ## 1. Principe directeur et vue d'ensemble
 
-Conformément au principe posé dans [HYPERVISOR-DETERMINISM.md](HYPERVISOR-DETERMINISM.md), Reprise confie au déterminisme tout ce qui concerne la politique, l'état, les gardes de sécurité, la mémoire vérifiée et la restitution des verdicts ; les modèles locaux assurent exclusivement l'extraction structurée, le classement borné et l'étiquetage sémantique.
+Conformément au principe posé dans `archive/docs-20261220/docs/design/HYPERVISOR-DETERMINISM.md` (archivé), Reprise confie au déterminisme tout ce qui concerne la politique, l'état, les gardes de sécurité, la mémoire vérifiée et la restitution des verdicts ; les modèles locaux assurent exclusivement l'extraction structurée, le classement borné et l'étiquetage sémantique.
 
 ```mermaid
 flowchart TD
@@ -16,10 +16,10 @@ flowchart TD
     L2 -->|"Goal JSON schema sans historique brut"| ARB
     L3["Couche 3 : Checkpoint #335 + Recherche hybride (handoff_checkpoint, BM25 + RRF)"] -->|"checkpoint_facts (lecture seule)"| L4
     ARB --> L4["Couche 4 : Moteur Datalog + SQLite mode=ro (policy_engine, policy_facts, routing.dl)"]
-    L4 -->|"Verdict + proof_tree + gabarit deterministe"| L5["Couche 5 : Delegation durable MCP, quotas et relais (#381, #334, #395)"]
+    L4 -->|"Verdict + proof_tree + gabarit deterministe"| L5["Couche 5 : Delegation durable MCP, quotas et `fm serve` (#600/#602, ex-#334)"]
 ```
 
-L'architecture se décompose en **cinq couches** distinctes et une séparation nette entre un **cœur sandboxable** (pré-filtre lexical/.maxEnt, moteur Datalog, lectures SQLite, compaction déterministe) et une **frontière XPC/réseau étroite** (inférence AFM, `NLContextualEmbedding`, relais Terminal PCC, connecteurs GitHub et harness externes) (choix d'agent, à valider).
+L'architecture se décompose en **cinq couches** distinctes et une séparation nette entre un **cœur sandboxable** (pré-filtre lexical/.maxEnt, moteur Datalog, lectures SQLite, compaction déterministe) et une **frontière XPC/réseau étroite** (inférence AFM, `NLContextualEmbedding`, `fm serve` (#600/#602), connecteurs GitHub et harness externes) (choix d'agent, à valider).
 
 | Couche | Rôle | Briques principales | Exécution sous `sandbox-exec` | Statut |
 |---|---|---|---|---|
@@ -115,7 +115,7 @@ Pour la recherche mémoire locale (`⌘F` et `reprise near`), [private_search.py
 #### Implémentation de production (mode ombre `#325`)
 Le moteur de politique de `dev` comprend :
 - [policy_engine.py](../../reprise/policy_engine.py) : moteur Datalog pure stdlib sans dépendance externe, avec vérification statique de sûreté et de stratification de la négation, erreurs typées (`PolicyError`, `PolicyLimitExceeded`), bornes d'exécution (`DEFAULT_MAX_FACTS = 20000`, `DEFAULT_MAX_ITERATIONS = 2000`, `DEFAULT_MAX_SECONDS = 0.5`, `MAX_PROOF_NODES = 400`), et export d'un `proof_tree` JSON incluant la provenance documentaire (`%@ Rxx ...`).
-- [policy_facts.py](../../reprise/policy_facts.py) : collecte de faits **strictement en lecture seule** (`connect_ro` via URI SQLite `?mode=ro` et `PRAGMA query_only = ON`) sur `backend_registry.BACKENDS`, `experts-manifest.json`, `expert.sqlite` (`route_admissibility`, `route_refusals`, `routing_events`, `delegation_requests`) et `gh-work.sqlite` (`work_issues`, `CLAIM_STATES`).
+- [policy_facts.py](../../reprise/policy_facts.py) : collecte de faits **strictement en lecture seule** (via `sqlite_wal_kit`, `PRAGMA query_only = ON`) sur `backend_registry.BACKENDS`, `experts-manifest.json`, `expert.sqlite` (`route_admissibility`, `route_refusals`, `routing_events`, `delegation_requests`) et `gh-state.sqlite` (`work_issues`, `CLAIM_STATES` ; ancien `gh-work.sqlite` importé puis conservé).
 - [routing.dl](../../reprise/policy/routing.dl) : règles `R01`–`R14` et seuil de confiance `C01` ([route_confidence.py](../../reprise/route_confidence.py)) ; le prototype [policy.dl](../../experiments/neurosymbolic/policy.dl) y ajoute `R15` pour projeter `cp_uncertain` et `cp_quota_blocked` issus des checkpoints `#335`.
 - [policy_shadow.py](../../reprise/policy_shadow.py) : observe `explicit_admission`, `chain_candidates` et `substitute_for_target` après la décision réelle, calcule le verdict Datalog (`ENGINE_MAX_SECONDS = 0.2`) et journalise en `policy-shadow.jsonl` (mode `0600`, borné, sans prompt ni chemin ni `thread_id`), ainsi que les règles candidates issues de [rule_proposals.py](../../reprise/rule_proposals.py).
 
@@ -159,7 +159,7 @@ L'un des principaux apports architecturaux vérifiés durant cette étude est la
 | **CreateML `.bertEmbedding` (`train` et `predict`)** | **Échec en sandbox** | `train` plante (`rc=-6`, `Could not find metal device`) ; `predict` retourne `rc=0` mais `hypotheses: {}` (`label: "other"`, XPC `NLXPCEmbeddingServerClient` bloqué) | À exclure d'un cœur sandboxé |
 | **Binaire `Embedding` (`NLContextualEmbedding`)** | **Échec en sandbox** | Erreur `NLXPCEmbeddingServerClient` (`Code=4099`), retourne `[{"chunks":null}]` | Doit rester derrière un adaptateur IPC dédié hors sandbox (choix d'agent, à valider) |
 | **`/usr/bin/fm` & `FoundationExplain` (inférence AFM)** | **Échec en sandbox** (`--supervision-contract` OK) | Nécessite XPC vers `TGOnDeviceInferenceProviderService` (compilation `@Generable` nécessite aussi `swift-plugin-server` hors sandbox) | Doit être isolé derrière un adaptateur étroit hors sandbox sans écriture dépôt (choix d'agent, à valider) |
-| **Relais PCC `#334`, `gh` / Git réseau / verrous `.git`** | **Échec en sandbox** | Pas de réseau, Terminal hors sandbox requis pour PCC, verrous `.git/*.lock` refusés selon profil | Couche d'exécution externe auditée séparée du cœur décisionnel (choix d'agent, à valider) |
+| **`fm serve` (#600/#602), `gh` / Git réseau / verrous `.git`** | **Échec en sandbox** | Pas de réseau, Terminal hors sandbox requis pour PCC, verrous `.git/*.lock` refusés selon profil | Couche d'exécution externe auditée séparée du cœur décisionnel (choix d'agent, à valider) |
 
 **Conséquence pour le confinement de Reprise** : en isolant le **cœur décisionnel et de pré-filtrage** (`CreateML .maxEnt`, `NLTagger`, `handoff_checkpoint`, `handoff_prefilter`, `handoff_tool_facts`, `policy_facts` en lecture seule, `policy_engine` Datalog, gabarits de sortie) dans un profil `sandbox-exec` sans réseau ni GPU, la surface exposée hors sandbox se réduit à des adaptateurs étroits, sans état de politique et soumis au reçu durable (`delegation_store`, `expert_mcp`) (choix d'agent, à valider).
 

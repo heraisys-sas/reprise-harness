@@ -158,9 +158,9 @@ géré : sans option, le plan reprend le réglage réel du profil, conserve une 
 
 ### Backend claude-code (#266)
 
-Le backend `claude-code` reste absent par défaut. `harness-integration-plan`
-l’active avec `--claude-program PATH --claude-included-quota-confirmed` : les deux
-options sont requises ensemble. Le plan les reporte dans l’entrée du pont, après
+Le backend `claude-code` est auto-détecté aux emplacements standards (`PATH`, `~/.local/bin/claude`, Homebrew)
+et vérifié nativement via `claude auth status --json` (décision opérateur 20/12).
+`--claude-program PATH` surcharge ; `--claude-included-quota-confirmed` est un no-op rétrocompatible. Le plan les reporte dans l’entrée du pont, après
 `--chatgpt-state` : le chemin tel que donné (un lien symbolique est conservé), puis
 la confirmation. Le manifeste enregistre `claude_program` et
 `harness-integration-inspect` l’expose. Le plan expose `claude_code` (`program`,
@@ -275,7 +275,7 @@ ménage par `reprise work gc` (dry-run par défaut). Détail : [CHANGELOG](../..
 
 Le harness vient toujours du registre des jetons. Aucun outil n'accepte d'acteur,
 d'auteur, de harness ni de sha. Les registres `gh_pulls`, `gh_reviews` et
-`gh_merges` vivent dans `gh-reviews.sqlite` (0600, dossier 0700), à côté de
+`gh_merges` vivent dans `gh-state.sqlite` (0600, dossier 0700, WAL ; ancien `gh-reviews.sqlite` importé puis conservé), à côté de
 `gh-actors.sqlite`. Le pont et la CLI appliquent la même règle de chemin :
 `--reviews`, sinon le fichier voisin de `--registry`, sinon le chemin par défaut.
 La clé de dépôt est le `full_name` renvoyé par GitHub (`base.repo`), en minuscules,

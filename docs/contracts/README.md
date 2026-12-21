@@ -26,8 +26,6 @@ réelles ou simulées avec preuve), **partiel** (une partie livrée, le reste tr
 | [CLARIFICATION-CONTRACT](CLARIFICATION-CONTRACT.md) | Clarifications de mission | Partiel (pilot local ; inter-harness à venir) |
 | [APPLE-PILOT-CONTRACT](APPLE-PILOT-CONTRACT.md) | Pilote conversationnel Apple | Prototype expérimental |
 | [ASI1-ORCHESTRATION-CONTRACT](ASI1-ORCHESTRATION-CONTRACT.md) | Effort raisonnement asi1 orchestré | Livré |
-| [LOCAL-EXECUTION-CONTRACT](LOCAL-EXECUTION-CONTRACT.md) | Courtier Git/GitHub | Cible (évaluateur prototype) |
-| [PROCESS-SUPERVISION-DESIGN](PROCESS-SUPERVISION-DESIGN.md) | Supervision des processus (registre PID, relance) | Cible non implémentée (issues #25-#28) |
 | [QUICK-ENTRY-CONTRACT](QUICK-ENTRY-CONTRACT.md) | Contrat Quick Entry natif (QTi) — déclenchement Desktop patché | Livré (patch #124) |
 | [DELEGATION-CHANNELS](DELEGATION-CHANNELS.md) | Canaux de délégation et faits établis (détail de la table d'AGENTS.md) | Référence courante |
 | [APP-CLONES-CONTRACT](APP-CLONES-CONTRACT.md) | Clones d'app à identité propre (ReChatGPT, ReClaude) | Référence courante |
@@ -35,8 +33,6 @@ réelles ou simulées avec preuve), **partiel** (une partie livrée, le reste tr
 | [CODEX-SESSION-OWNERSHIP](CODEX-SESSION-OWNERSHIP.md) | Propriétaires des sessions Codex (#170) | Partiel (inventaire livré) |
 | [ROUTEUR-DELEGATION-CONTRACT](ROUTEUR-DELEGATION-CONTRACT.md) | Routeur : vetos, seuils, `quality_index` | Livré (lot ①) |
 | [POLICY-ENGINE-CONTRACT](POLICY-ENGINE-CONTRACT.md) | Moteur de politique Datalog en mode ombre, faits incertains, propositions de règles (#325) | Livré en ombre (aucune décision) |
-| [E4-TASK-CONTRACT](E4-TASK-CONTRACT.md) | Contrat de tâche E4 et gardes | Cible (spécification) |
-| [E4-O1-COMPETENCE-CONTRACT](E4-O1-COMPETENCE-CONTRACT.md) | Profil de compétence O1 | Partiel (modules non branchés) |
 
 Procédure pour les agents disposant de droits locaux : [QUOTA-LOCAL-ACCEPTANCE](../runbooks/QUOTA-LOCAL-ACCEPTANCE.md) (tests, preuves, commits et passation).
 

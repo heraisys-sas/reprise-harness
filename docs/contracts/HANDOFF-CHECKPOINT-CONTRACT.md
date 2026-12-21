@@ -360,13 +360,13 @@ Mesure de référence (banc du 08/12, 4 sessions, 68 questions, réponses en cac
 Cette section dit ce qui est **branché**. Elle se vérifie dans `reprise/service_supervisor.py` et `reprise/checkpoint_completions.py`.
 
 **Chemin de production de la compaction DSH.**
-1. Le superviseur de services (#338) lance `checkpoint_completions.py` sur `127.0.0.1:8778`, avec un jeton dans `~/.reprise/run/checkpoint-completions.token`. Il est actif sauf si `service_supervisor_enabled` vaut `false`. Options passées :
+1. `Reprise.app` lance `checkpoint_completions.py` comme enfant (`reprise service-run checkpoint-completions`, #564) sur `127.0.0.1:8778`, avec un jeton dans `~/.reprise/run/checkpoint-completions.token`. Il est actif sauf si `service_supervisor_enabled` vaut `false`. Options passées :
    - `--assistant-facts auto --turn-rank system` (lot 4, #385) ;
    - `--prefilter hybrid --fact-ranker density_quartiles --instant-prefilter --fallback-facts --model-profile asi1` (#405–#407, #452), activées par décision opérateur 13/12 (#335).
 2. DSH n'y passe que si son profil pointe le `summarizationProvider` sur `reprise-checkpoint`. Le profil de référence `harness/profile/cordis.patch.yml` le fait pour `asi-cloud/asi1` et `asi-cloud/asi1-mini` dans le préréglage `asi1-orchestrator`, avec `maxTokens` 27000 ([guide opérateur](../integrations/harness/REPRISE-CHECKPOINT-COMPACTION.md)).
 3. Pour chaque compaction, le serveur appelle `build_checkpoint` avec ces options :
    - checkpoint déterministe (lots 1 et 1b) ; budget du profil `asi1` (81 000 caractères), dont la part des faits varie de 20 à 45 % selon la redondance des messages (#407) ;
-   - faits côté assistant (lot 4) : PCC si le relais Terminal répond, sinon AFM local en morceaux de 2 000 caractères, au plus 2 appels simultanés (#405). Sur l'AFM local seulement, les morceaux sont ordonnés par le pré-filtre hybride (#406) et les faits triés par densité dans chaque tranche (#452) ; PCC garde l'ordre et le tri `spread` ;
+   - faits côté assistant (lot 4) : PCC si `fm serve` (#600) répond, sinon AFM local en morceaux de 2 000 caractères, au plus 2 appels simultanés (#405). Sur l'AFM local seulement, les morceaux sont ordonnés par le pré-filtre hybride (#406) et les faits triés par densité dans chaque tranche (#452) ; PCC garde l'ordre et le tri `spread` ;
    - extraction incomplète ou échouée : faits déterministes tirés des sorties d'outils et des phrases retenues par le pré-filtre, ajoutés dans la place restante sans évincer un fait du modèle (#407) ;
    - aucun fait du modèle : bloc de faits produit par le pré-filtre #406, sans appel de modèle (#452) ;
    - classement des tours opérateur par l'AFM local au-delà du budget (#385).

@@ -6,6 +6,13 @@ persistent profile. No Codex CLI, operator app, TCP DevTools port, or
 implicit provider fallback. Dispatch requires a unique target and a durable
 receipt; the send alone is NOT proof of business completion — the receipt's
 captured reply (anchored rendered read + completion evidence) is.
+
+Supported channel (#638): the CDP pipe held by the holder is the ONLY
+supported way to drive ReChatGPT. Synthetic macOS input aimed at its window
+(`CGEvent.postToPid`, scripted clicks/keys) is NOT supported: it has been
+observed to make the child exit without any trace. The holder now records
+that death once (pid, returncode, signal) on its stderr and `diag` answers
+`child_exited` instead of a bare `pipe_unavailable`.
 """
 import argparse
 import hashlib
@@ -22,6 +29,7 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import datetime, timezone
 
 # This module doubles as a detached holder entrypoint (`python3 <script>
 # serve`); the bare import below only resolves when the module directory is
@@ -151,8 +159,47 @@ def _bounded_diag(result):
     return diag
 
 
+def _child_exit_info(runtime):
+    """Death of the holder's OWN child, remembered and logged exactly once (#638).
+
+    Returns None while the child is alive (or unknown), else
+    {pid, returncode, signal, exited_at[, expected]}: `signal` is the signal
+    number when returncode < 0 (killed by signal), otherwise None; `exited_at`
+    is the UTC time the holder OBSERVED the exit (poll granularity). The memo
+    is keyed by pid and dropped by _holder_relaunch, so a new child starts
+    clean. Nothing but numbers is logged (no secret, no profile content).
+    """
+    proc = runtime.get('proc')
+    if proc is None:
+        return None
+    returncode = proc.poll()
+    if not isinstance(returncode, int) or isinstance(returncode, bool):
+        return None
+    known = runtime.get('child_exit')
+    if known is not None and known.get('pid') == proc.pid:
+        return known
+    info = {'pid': proc.pid, 'returncode': returncode,
+            'signal': -returncode if returncode < 0 else None,
+            'exited_at': datetime.now(timezone.utc).isoformat(timespec='seconds')}
+    if runtime.get('child_exit_expected'):
+        info['expected'] = True      # arrêt demandé par le holder (release)
+    runtime['child_exit'] = info
+    print('chatgpt-holder: child exited pid=%s returncode=%s signal=%s%s'
+          % (info['pid'], returncode, info['signal'],
+             ' (expected)' if info.get('expected') else ''),
+          file=sys.stderr, flush=True)
+    return info
+
+
 def _holder_diag(runtime):
-    """Read a bounded, conversation-free excerpt from the unique main page."""
+    """Read a bounded, conversation-free excerpt from the unique main page.
+
+    `child_exited` (with `child_exit`) is answered only when the owned child is
+    dead; a live child with an unusable pipe stays `pipe_unavailable`.
+    """
+    exit_info = _child_exit_info(runtime)
+    if exit_info is not None:
+        return {'status': 'child_exited', 'diag': None, 'child_exit': exit_info}
     transport = runtime.get('transport')
     try:
         state = census(transport)
@@ -2088,6 +2135,9 @@ def _holder_relaunch(runtime, binary, profile):
     # #373 (audit ChatGPT, points 1 et 3) : toute relance ouvre une page
     # vierge ; la conversation du dernier envoi n'existe plus pour ce holder.
     runtime.pop('last_request_key', None)
+    _child_exit_info(runtime)            # trace la mort éventuelle avant de l'oublier
+    runtime.pop('child_exit', None)
+    runtime.pop('child_exit_expected', None)
     if old_transport is not None:
         for handle in (old_transport._reader, old_transport._writer):
             try:
@@ -2128,6 +2178,7 @@ def _holder_release(runtime):
         terminate_chrome(proc, timeout=5)
     if proc is not None and proc.poll() is None:
         return {'status': 'refused', 'reason': 'child_still_running'}
+    runtime['child_exit_expected'] = True
     return {'status': 'released'}
 
 
@@ -2516,6 +2567,7 @@ def serve(binary=None, profile_root=DEFAULT_PROFILE_ROOT,
             try:
                 conn, _ = server.accept()
             except socket_module.timeout:
+                _child_exit_info(runtime)    # #638 : mort de l'enfant tracée sans attendre une commande
                 # Idle maintenance: owl re-opens the companion overlay after
                 # startup and resets document.title on re-render; enforce the
                 # one-window ReChatGPT identity while nothing is dispatched.

@@ -1,3 +1,31 @@
+## 0.3.1 — stockage WAL unifié, revue croisée auto et durcissements
+
+*Release couvrant les fusions dans `dev` du 20 au 21/12/2026 ; faits saillants :*
+
+### Stockage et mémoire (#D07, #641)
+- Phase 3a/3b/4 : `sqlite_wal_kit`, `gh-state.sqlite`, lecteurs RO sans perte `fcntl` et WAL des canaux ; verrous `fcntl` préservés dans `private_file`.
+- Mémoire Phase 1/2 : `memory.sqlite` unifiée (Option A) avec shadow write, outils MCP `reprise_memory_*` et rappel unifié ; plafond 8 Ko de `_redact_obj` levé sur `record_checkpoint_mirror`.
+
+### Revue croisée automatique (#633, #648, #628–#631)
+- Revue croisée automatique par Reprise sur `pull.merge`, activée via MCP ; `skip_reason` exposé ; politique fail-closed sans `gh-policy.json`.
+- Durcissements sur les constats des revues Claude Code : `WRITE_TOOLS`, pagination, TOCTOU `head_sha`, nonce/verdict, `issue.close` (API, CLI, MCP `reprise_gh_close_issue`), `run_root` 0700.
+
+### Quota et backends (#575)
+- Adaptateur quota Claude Code et agrégateur `next-wake.json` ; auto-détection des backends de délégation, `claude auth status`, routes par défaut dsh/autoclaw.
+
+### Corrections
+- `chatgpt-holder` : détection et journalisation de `child_exited` (#638).
+- `antigravity` : auto-détection et conservation de `claude_program` (#640).
+- `managed_update` : tolérance `release_present` False→True dans les plans combinés (#580).
+- `handoff` : injection de checkpoint bloquée hors rôle operator ; `tool_facts` durci.
+- Swift : arrêt des services enfants en parallèle dans `applicationWillTerminate`.
+- Divers : `REPRISE_CHECKPOINT_TOKEN` câblé dans `dsh_expert.child_environment`, reason_code manifeste, rupture de cycle routeur, slot de substitution.
+
+### Refactoring et docs
+- `sqlite_store_kit`, snapshot, `RepriseProcess` et `native-install -O` ; extraction `integration_kit` et découpage durci de `expert_mcp`.
+- Règle d'or 20/12, révision P0-D, documents obsolètes archivés ; contrats recalés sur `gh-state.sqlite`, `memory.sqlite` et #640.
+
+
 ## 0.3.0 — supervision native, fm serve (PCC), jauges de quota, reprise-gh compact et Helium Medium
 
 *Release couvrant les fusions dans `dev` du 15 au 20/12/2026 ; faits saillants :*

@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import sqlite3
 
+import sqlite_wal_kit
 import apple_expert
 from codex_session_owners import census, read_proof
 from codex_rpc import Client
@@ -54,8 +55,7 @@ def read_index(*, db_path=CODEX_STATE_DB, max_rows=20):
          ORDER BY COALESCE(recency_at_ms, updated_at_ms) DESC, id DESC
          LIMIT ?
     '''
-    with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=2)) as database:
-        database.execute('PRAGMA query_only=ON')
+    with closing(sqlite_wal_kit.open_read_only(path, timeout=2)) as database:
         records = database.execute(query, (limit,)).fetchall()
     rows = []
     for ident, title, first_message, preview, updated_at_ms, cwd, model, archived, source, recency_at_ms in records:

@@ -13,7 +13,8 @@ import stat
 import subprocess
 import unicodedata
 GARDE = 'PERIMETRE_DIFF'
-INTERDITS_IMPLICITES = ['.git/**', 'VERSION', 'CHANGELOG*', '.github/**', '.gitlab-ci.yml', 'ci_test.py']
+INTERDITS_IMPLICITES = ['.git/**', '.github/workflows/**', '.gitlab-ci.yml']
+INTERDITS_PAR_DEFAUT = ['VERSION', 'CHANGELOG*', 'ci_test.py']
 def normaliser_chemin(chemin):
     # Normalise un chemin relatif, leve ValueError si invalide.
     if not isinstance(chemin, str):
@@ -69,6 +70,17 @@ def _motif_vers_regex(motif):
         _MOTIFS_COMPILE[motif] = re.compile("^" + "/".join(parties) + "$")
     return _MOTIFS_COMPILE[motif]
 
+def _apparie_explicite(chemin_norm, motifs):
+    # True uniquement si un motif non-joker global (ni *, ni **, ni dossier/**) autorise explicitement ce chemin.
+    for motif in motifs:
+        if not isinstance(motif, str) or not motif:
+            continue
+        motif_norm = _normaliser_motif(motif)
+        if '*' in motif_norm or '?' in motif_norm:
+            continue
+        if _motif_vers_regex(motif_norm).match(chemin_norm):
+            return True
+    return False
 def _apparie(chemin_norm, motifs):
     # True si le chemin apparie un motif ; * ne traverse pas les dossiers, ** traverse.
     for motif in motifs:
@@ -251,12 +263,17 @@ def verifier_perimetre_diff(repo, base_sha, allowed_paths, prohibited=None, fich
                 refuse = "HORS_PERIMETRE"
             continue
         # Regle 1 : dans allowed_paths.
-        if not _apparie(chemin_norm, allowed_paths):
+        dans_perimetre = _apparie(chemin_norm, allowed_paths)
+        if not dans_perimetre:
             hors_perimetre.append(chemin_norm)
             if refuse is None:
                 refuse = "HORS_PERIMETRE"
-        # Regle 2 : interdit, prioritaire sur allowed (toute profondeur si sans slash).
-        if _apparie_interdit(chemin_norm, INTERDITS_IMPLICITES) or _apparie_interdit(chemin_norm, prohibited):
+        # Regle 2 : .git/**, .github/workflows/** et .gitlab-ci.yml restent toujours interdits ;
+        # les autres interdits par defaut cedent uniquement si l'issue nomme explicitement le fichier.
+        if (_apparie_interdit(chemin_norm, INTERDITS_IMPLICITES)
+                or _apparie_interdit(chemin_norm, prohibited)
+                or (not _apparie_explicite(chemin_norm, allowed_paths)
+                    and _apparie_interdit(chemin_norm, INTERDITS_PAR_DEFAUT))):
             interdits.append(chemin_norm)
             if refuse is None:
                 refuse = "CHEMIN_INTERDIT"

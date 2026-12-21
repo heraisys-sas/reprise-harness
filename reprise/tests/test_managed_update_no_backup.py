@@ -10,6 +10,7 @@ import test_managed_update as fixture
 
 update = fixture.update
 integration = fixture.integration
+integration_kit = fixture.integration_kit
 
 
 class AppNoBackupTests(unittest.TestCase):
@@ -77,7 +78,7 @@ class AppNoBackupTests(unittest.TestCase):
         def fail_stage(path):
             if path==self.stage(value):raise OSError('synthetic stage fsync')
             original(path)
-        with patch.object(integration,'_sync_tree',side_effect=fail_stage):
+        with patch.object(integration_kit,'_sync_tree',side_effect=fail_stage):
             with self.assertRaises(OSError):update.apply(value)
         self.assertEqual((self.target/'Contents/marker').read_text(),'old')
         self.assertNotIn('app_replacement',json.loads(self.receipt(value).read_text()))
@@ -214,7 +215,7 @@ class AppNoBackupTests(unittest.TestCase):
         with patch.object(integration,'_sync_directory',side_effect=fail_after_publish):
             with self.assertRaises(OSError):update.apply(value)
         self.assertEqual((self.target/'Contents/marker').read_text(),'new')
-        with patch.object(integration,'_sync_tree',side_effect=OSError('synthetic target resync failure')):
+        with patch.object(integration_kit,'_sync_tree',side_effect=OSError('synthetic target resync failure')):
             with self.assertRaises(OSError):update.apply(value)
         update.apply(value)
         self.assertTrue(update.verify(self.receipt(value))['ok'])

@@ -122,6 +122,17 @@ class SaveTest(SaveBase):
             os.remove(os.path.join(self.wt, name))
         self.assertIn('CHEMIN_INTERDIT', self.audit_text())
 
+    def test_chemins_applicatifs_autorises_si_declares_et_git_toujours_interdit(self):
+        self.write('reprise/reprise_gh.py', '# ok\n')
+        result = self.save('edition autorisee', perimeter={'allowed': ['reprise/**']})
+        self.assertEqual(result['status'], 'saved')
+        self.assertEqual(result['files'], ['reprise/reprise_gh.py'])
+        self.start = result['commit']
+        self.write('.gitmodules', '[submodule "x"]\n')
+        self.assert_refused_with(save_mod.PerimeterRefused,
+                                 perimeter={'allowed': ['**']})
+        os.remove(os.path.join(self.wt, '.gitmodules'))
+
     def assert_refused_with(self, exc_type, **extra):
         with self.assertRaises(exc_type) as caught:
             self.save(**extra)
@@ -478,11 +489,15 @@ class PerimeterBlockTest(SaveBase):
         self.assertEqual(self.fake.count('comment'), 1)  # aucune relecture n'ecrit
 
     def test_interdits_implicites_toujours_appliques(self):
+        # Decision operateur 20/12 : un joker global (** / .github/**) ne leve pas les interdits
+        # par defaut ; seul un nommage explicite (CHANGELOG.md) les autorise. .gitmodules reste interdit.
         self.take_with(_block('**', 'CHANGELOG.md', '.github/**', '.gitmodules'))
-        for name in ('CHANGELOG.md', '.github/workflows/ci.yml', 'VERSION'):
+        for name in ('.github/workflows/ci.yml', 'VERSION', '.gitmodules'):
             self.write(name, 'x\n')
             self.assert_refused(save_mod.PerimeterRefused)
             os.remove(os.path.join(self.wt, name))
+        self.write('CHANGELOG.md', 'x\n')
+        self.assertEqual(self.save()['files'], ['CHANGELOG.md'])
 
     def test_seulement_interdits(self):
         self.take_with(_block('!docs/**'))

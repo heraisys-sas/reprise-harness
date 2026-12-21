@@ -126,6 +126,24 @@ _CREATE_ISSUE_TOOL = {
 }
 
 
+_CLOSE_ISSUE_TOOL = {
+    'name': 'reprise_gh_close_issue',
+    'description': ("Fermer une issue (op issue.close ; ecriture tracee, jeton d'acteur "
+                    "valide et politique v2), avec commentaire de cloture optionnel."),
+    'inputSchema': {
+        'type': 'object',
+        'properties': {
+            'repo': {'type': 'string', 'description': 'OWNER/REPO'},
+            'number': {'type': 'integer', 'minimum': 1},
+            'state_reason': {'type': 'string', 'enum': list(reprise_gh.CLOSE_REASONS), 'default': 'completed'},
+            'comment': {'type': 'string', 'minLength': 1, 'maxLength': MAX_BODY_CHARS},
+        },
+        'required': ['repo', 'number'],
+        'additionalProperties': False,
+    },
+}
+
+
 _BRANCH = {'type': 'string', 'minLength': 1, 'maxLength': 255}
 _CREATE_PULL_TOOL = {
     'name': 'reprise_gh_create_pull',
@@ -358,7 +376,7 @@ class GhServer(object):
     def tools(self):
         tools = [_READ_TOOL]
         if self.allow_write:
-            tools += [_COMMENT_TOOL, _CREATE_ISSUE_TOOL, _CREATE_PULL_TOOL, _REVIEW_TOOL, _MERGE_TOOL]
+            tools += [_COMMENT_TOOL, _CREATE_ISSUE_TOOL, _CLOSE_ISSUE_TOOL, _CREATE_PULL_TOOL, _REVIEW_TOOL, _MERGE_TOOL]
         if self.allow_take:
             tools += [_TAKE_TOOL, _SAVE_TOOL, _FINISH_TOOL]
         if self._allowed is not None:
@@ -397,7 +415,8 @@ class GhServer(object):
     def _write_kwargs(self):
         # Revocation sans redemarrage : le registre est relu a chaque ecriture.
         auth, token_id, _harness = self._verify()
-        return dict(self._kwargs, auth=auth, token_id=token_id or self.token_id)
+        return dict(self._kwargs, auth=auth, token_id=token_id or self.token_id,
+                    registry_path=self._registry_path)
 
     def _who(self):
         """Identite fraiche : auth relue, harness du registre (jamais d'un argument)."""
@@ -421,7 +440,8 @@ class GhServer(object):
         body = _text(args['body'], 'body', MAX_BODY_CHARS, allow_empty=True)
         who = self._who()
         return self._with_store(lambda store: reprise_gh_pulls.create_pull(
-            who, store, args['repo'], args['head'], args['base'], title, body, **self._kwargs))
+            who, store, args['repo'], args['head'], args['base'], title, body,
+            registry_path=self._registry_path, **self._kwargs))
 
     def _review(self, arguments):
         args = _arguments(arguments, ('repo', 'number', 'verdict', 'body'))
@@ -432,7 +452,8 @@ class GhServer(object):
         body = _text(args['body'], 'body', MAX_BODY_CHARS)
         who = self._who()
         return self._with_store(lambda store: reprise_gh_pulls.review(
-            who, store, args['repo'], args['number'], args['verdict'], body, **self._kwargs))
+            who, store, args['repo'], args['number'], args['verdict'], body,
+            registry_path=self._registry_path, **self._kwargs))
 
     def _merge(self, arguments):
         args = _arguments(arguments, ('repo', 'number'), ('method',))
@@ -444,7 +465,8 @@ class GhServer(object):
         who = self._who()
         # Aucun contournement par MCP : override_reason n'est jamais transmis.
         return self._with_store(lambda store: reprise_gh_pulls.merge(
-            who, store, args['repo'], args['number'], method, **self._kwargs))
+            who, store, args['repo'], args['number'], method,
+            registry_path=self._registry_path, **self._kwargs))
 
     def _take(self, arguments):
         args = _arguments(arguments, ('number',))
@@ -516,7 +538,8 @@ class GhServer(object):
                 raise ToolRefused('fields : liste de 1 à %d clés non vides attendue' % MAX_FIELDS)
         self._confine_read(args['path'])
         status, payload = reprise_gh.request(self.actor, method, args['path'], op='read',
-                                             auth=self.auth, token_id=self.token_id, **self._kwargs)
+                                             auth=self.auth, token_id=self.token_id,
+                                             registry_path=self._registry_path, **self._kwargs)
         if compact:
             payload = _compact_data(payload)
         if fields is not None:
@@ -532,6 +555,23 @@ class GhServer(object):
         self._confine_comment(args['repo'], number)
         status, payload = reprise_gh.comment(self.actor, number, args['repo'], body,
                                              **self._write_kwargs())
+        return _written(status, payload)
+
+    def _close_issue(self, arguments):
+        args = _arguments(arguments, ('repo', 'number'), ('state_reason', 'comment'))
+        number = args['number']
+        if type(number) is not int or number < 1:
+            raise ToolRefused('number : entier positif attendu')
+        state_reason = args.get('state_reason', 'completed')
+        if state_reason not in reprise_gh.CLOSE_REASONS:
+            raise ToolRefused('state_reason : completed ou not_planned')
+        comment_body = args.get('comment')
+        if comment_body is not None:
+            comment_body = _text(comment_body, 'comment', MAX_BODY_CHARS)
+        self._confine_comment(args['repo'], number)
+        status, payload = reprise_gh.close_issue(self.actor, number, args['repo'],
+                                                 state_reason=state_reason, comment_body=comment_body,
+                                                 **self._write_kwargs())
         return _written(status, payload)
 
     def _create_issue(self, arguments):
@@ -551,6 +591,7 @@ class GhServer(object):
         if self.allow_write:
             handlers.update({'reprise_gh_comment': self._comment,
                              'reprise_gh_create_issue': self._create_issue,
+                             'reprise_gh_close_issue': self._close_issue,
                              'reprise_gh_create_pull': self._create_pull,
                              'reprise_gh_review': self._review,
                              'reprise_gh_merge': self._merge})
@@ -649,14 +690,14 @@ def build_parser():
                         help="acteur fixe par l'integration (audit + politique ; non authentifie)")
     parser.add_argument('--token-file', help="fichier de jeton d'acteur (absolu, 0600, proprietaire)")
     parser.add_argument('--registry', help='registre gh-actors.sqlite (defaut : reprise_gh_actors)')
-    parser.add_argument('--reviews', help='registre gh-reviews.sqlite (defaut : a cote du registre)')
+    parser.add_argument('--reviews', help='registre gh-state.sqlite (defaut : a cote du registre)')
     parser.add_argument('--allow-write', action='store_true',
                         help="expose les outils d'ecriture si le jeton est valide")
     parser.add_argument('--policy', help='chemin de gh-policy.json (defaut : reprise_gh)')
     parser.add_argument('--audit', help='chemin du journal gh-audit.jsonl (defaut : reprise_gh)')
     parser.add_argument('--workspace', help="workspace git absolu de l'entree (expose reprise_issue_take)")
     parser.add_argument('--repo', help='OWNER/REPO des issues prises (defaut : remote origin du workspace)')
-    parser.add_argument('--work-db', help='registre gh-work.sqlite (defaut : reprise_issue_work)')
+    parser.add_argument('--work-db', help='registre gh-state.sqlite (defaut : reprise_issue_work)')
     parser.add_argument('--tools', help='allowlist des outils exposes, separes par des virgules (#315)')
     parser.add_argument('--verify-state', help="etat Reprise contenant verify.sqlite (#327 ; defaut : etat standard)")
     parser.add_argument('--save-require-verify', action='store_true',

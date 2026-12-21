@@ -19,7 +19,14 @@ def yaml_hashes(root, *, exact=False):
     if not yaml.is_dir():
         raise ValueError('Répertoire YAML invalide.')
     if exact:
-        names = {item.name for item in yaml.iterdir()}
+        names = set()
+        for item in yaml.iterdir():
+            # Ignore Python bytecode caches generated outside -B (real dir / .pyc/.pyo only).
+            if item.name == '__pycache__' and item.is_dir() and not item.is_symlink():
+                continue
+            if item.suffix in ('.pyc', '.pyo') and item.is_file() and not item.is_symlink():
+                continue
+            names.add(item.name)
         if names != set(YAML_FILES):
             raise ValueError('Contenu YAML incomplet ou inattendu.')
     result = {}

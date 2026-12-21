@@ -111,8 +111,8 @@ If preflight fails before any turn submission, Reprise re-reads its newly create
 **Legacy/manual path only; do not use as the managed DSH deployment recipe.** The managed route attaches to an **existing** owner through `codex app-server proxy --sock` and never creates a replacement server. Historical isolated development sequence (private socket directory required):
 
 ```sh
-./resume expert-server --socket /absolute/private/path/codex-expert.sock
-./resume server-check --socket /absolute/private/path/codex-expert.sock
+reprise expert-server --socket /absolute/private/path/codex-expert.sock
+reprise server-check --socket /absolute/private/path/codex-expert.sock
 python3 expert_mcp.py --project-root /absolute/project --socket /absolute/private/path/codex-expert.sock
 ```
 

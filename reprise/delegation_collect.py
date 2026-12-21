@@ -21,8 +21,8 @@ def collect(state, project_root, request_key, field='result'):
     if not root.is_dir():
         raise ValueError('Project root must be a directory')
     database = (Path(state) / 'expert.sqlite').resolve(strict=True)
-    with closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True)) as db:
-        db.execute('PRAGMA query_only=ON')
+    import sqlite_wal_kit
+    with sqlite_wal_kit.connect_ro_wal_safe(database, timeout=2.0) as db:
         # Store.__init__ creates tables; a collector must never migrate the database.
         store = Store.__new__(Store)
         store.db, store.scope = db, str(root)
@@ -74,8 +74,8 @@ def observe(state, project_root, request_key):
     if not root.is_dir():
         raise ValueError('Project root must be a directory')
     database = (Path(state) / 'expert.sqlite').resolve(strict=True)
-    with closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True)) as db:
-        db.execute('PRAGMA query_only=ON')
+    import sqlite_wal_kit
+    with sqlite_wal_kit.connect_ro_wal_safe(database, timeout=2.0) as db:
         store = Store.__new__(Store)
         store.db, store.scope = db, str(root)
         return store.lookup({'request_key': request_key, 'view': 'receipt'})

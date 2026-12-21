@@ -4,6 +4,7 @@
 Sans reseau : urlopen est remplace par un GitHub factice ; tout l'etat vit en tempdir.
 """
 
+import gc
 import io
 import json
 import os
@@ -122,13 +123,18 @@ class MergeTestBase(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
         self.registry = os.path.join(self.dir, 'gh-actors.sqlite')
-        self.reviews = os.path.join(self.dir, 'gh-reviews.sqlite')
+        self.reviews = os.path.join(self.dir, 'gh-state.sqlite')
         self.audit = os.path.join(self.dir, 'gh-audit.jsonl')
         self.policy = os.path.join(self.dir, 'gh-policy.json')
+        reprise_gh.save_policy(reprise_gh.default_policy(), self.policy)
         self.github = FakeGitHub()
         patcher = mock.patch.object(reprise_gh.urllib.request, 'urlopen', self.github)
         patcher.start()
         self.addCleanup(patcher.stop)
+        import reprise_gh_autoreview
+        ar_patcher = mock.patch.object(reprise_gh_autoreview, 'select_reviewer', return_value=None)
+        ar_patcher.start()
+        self.addCleanup(ar_patcher.stop)
         registry = reprise_gh_actors.ActorRegistry(self.registry, repo_root=REPO_ROOT)
         self.secrets = {}
         try:
@@ -294,10 +300,12 @@ class OverrideTest(MergeTestBase):
                    mock.patch.object(reprise_gh, '_run_credential_fill', lambda host: 'password=%s' % GH_TOKEN),
                    mock.patch.object(reprise_gh, 'DEFAULT_AUDIT_PATH', self.audit),
                    mock.patch.object(reprise_gh, 'DEFAULT_POLICY_PATH', self.policy),
-                   mock.patch.object(reprise_gh_pulls, 'DEFAULT_REVIEWS_PATH', self.reviews)]
+                   mock.patch.object(reprise_gh_pulls, 'DEFAULT_REVIEWS_PATH', self.reviews),
+                   mock.patch('reprise_gh_autoreview.select_reviewer', return_value=None)]
         for patcher in patches:
             patcher.start()
         try:
+            gc.collect()
             with redirect_stdout(out), redirect_stderr(err):
                 code = reprise_gh.main(argv)
         finally:

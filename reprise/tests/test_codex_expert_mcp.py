@@ -136,7 +136,7 @@ class BridgeTests(RequestCalls, unittest.TestCase):
 
     def test_protocol_lists_only_bounded_tools(self):
         self.assertIn('tools', self.bridge.dispatch({'method': 'initialize'})['capabilities'])
-        self.assertEqual({item['name'] for item in self.bridge.dispatch({'method': 'tools/list'})['tools']}, {'codex_review','codex_followup','reprise_delegate','reprise_backends','reprise_experts_list','reprise_followup','reprise_resume','reprise_history','reprise_health','reprise_requests','reprise_quotas','reprise_reconcile','reprise_notifications','approval_list','approval_respond','wait_result','reprise_verify','reprise_handoff_checkpoint'})
+        self.assertEqual({item['name'] for item in self.bridge.dispatch({'method': 'tools/list'})['tools']}, {'codex_review','codex_followup','reprise_delegate','reprise_backends','reprise_experts_list','reprise_followup','reprise_resume','reprise_history','reprise_health','reprise_requests','reprise_quotas','reprise_reconcile','reprise_notifications','approval_list','approval_respond','wait_result','reprise_verify','reprise_handoff_checkpoint','reprise_memory_search','reprise_memory_get','reprise_memory_put','reprise_memory_link','reprise_memory_checkpoint'})
     def test_selected_tools_are_filtered_and_cannot_be_called_by_name(self):
         restricted = Bridge(self.temp.name, {}, Path(self.temp.name)/'restricted', allowed_tools=['reprise_backends', 'reprise_requests'])
         self.addCleanup(restricted.close)
@@ -769,9 +769,6 @@ class BridgeTests(RequestCalls, unittest.TestCase):
         with patch('expert_mcp.review') as codex, patch('expert_mcp.claude_review') as claude:
             result = self.call('reprise_delegate', {'backend':'claude-code','kind':'expertise','question':'Review'})
             self.assertEqual(result['status'],'engine_unavailable')
-            self.bridge.claude_program = '/claude'
-            result = self.call('reprise_delegate', {'backend':'claude-code','kind':'expertise','question':'Review'})
-            self.assertEqual(result['status'],'billing_unverified')
             codex.assert_not_called()
             claude.assert_not_called()
         self.assertEqual(self.bridge.db.execute('SELECT count(*) FROM expert_calls').fetchone()[0],0)
@@ -854,9 +851,7 @@ class ClaudeDesktopBridgeTests(RequestCalls, unittest.TestCase):
         self.assertEqual(review.call_args.kwargs['chat_id'], ID)
 
     def test_delegate_claude_desktop_allowed_without_quota_flag(self):
-        # claude-desktop = inclus dans l'abonnement : la condition billing_unverified
-        # ne s'applique qu'au backend claude-code (payant par clé API).
-        self.assertFalse(self.bridge.claude_subscription_only)
+        # claude-desktop = inclus dans l'abonnement ; et claude-code vérifie auth status nativement (20/12).
         with patch('claude_desktop.review',
                    return_value={'status': 'finished', 'resumable': False, 'thread_id': ID}) as review:
             result = self.call('reprise_delegate', {'question': 'Explique', 'kind': 'expertise', 'backend': 'claude-desktop'})

@@ -469,6 +469,59 @@ class AntigravityIntegrationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'AutoClaw2'):
             self._plan(autoclaw_program=str(self.base / 'missing.app'))
 
+        custom_claude = self.base / 'custom-claude'
+        custom_claude.write_text('#!/bin/sh\nexit 0\n')
+        custom_claude.chmod(0o755)
+        planned_claude = self._plan(claude_program=str(custom_claude))
+        self.assertEqual(planned_claude['claude_program'], str(custom_claude))
+        integration.apply(self.root, planned_claude)
+        mcp = json.loads((self.where['plugin_dir'] / 'mcp_config.json').read_text())
+        args = mcp['mcpServers']['reprise-harness']['args']
+        self.assertIn('--claude-program', args)
+        self.assertEqual(args[args.index('--claude-program') + 1], str(custom_claude))
+        with self.assertRaises(ValueError):
+            self._plan(claude_program='relative/claude')
+
+    def test_claude_program_autodetect_and_carry_issue_640(self):
+        self.assertIn('claude_program', integration.CARRIED)
+        claude_bin = self.base / 'bin/claude'
+        claude_bin.parent.mkdir(parents=True, exist_ok=True)
+        claude_bin.write_text('#!/bin/sh\nexit 0\n')
+        claude_bin.chmod(0o755)
+        with patch.object(integration.claude_code_integration, 'resolve_program',
+                          side_effect=ValueError('absent')):
+            plan_none = self._plan()
+            self.assertNotIn('claude_program', plan_none)
+        with patch.object(integration.claude_code_integration, 'resolve_program',
+                          return_value=str(claude_bin)) as resolve:
+            res = self._install()
+            self.assertTrue(res['changed'])
+            resolve.assert_any_call(None, self.home)
+            mcp = json.loads((self.where['plugin_dir'] / 'mcp_config.json').read_text())
+            args = mcp['mcpServers']['reprise-harness']['args']
+            self.assertIn('--claude-program', args)
+            self.assertEqual(args[args.index('--claude-program') + 1], str(claude_bin))
+            manifest = integration.metadata(self.where['managed'])
+            self.assertEqual(manifest['claude_program'], str(claude_bin))
+            inspected = integration.inspect(self.root, self.home)
+            self.assertEqual(inspected['claude_program'], str(claude_bin))
+            self.assertTrue(integration.verify(self.root, self.home)['ok'])
+        self.assertEqual(integration._carried(manifest)['claude_program'], str(claude_bin))
+
+    def test_plans_match_allows_only_release_present_false_to_true_issue_580(self):
+        from integration_kit import plans_match
+        base = {'release_identity': 'id1', 'release_present': False, 'changed': True,
+                'fingerprint': 'f1', 'operations': ['write']}
+        staged = dict(base, release_present=True, fingerprint='f2')
+        self.assertTrue(plans_match(staged, base))
+        self.assertFalse(plans_match(base, staged))
+        no_ops = dict(base, release_present=True, changed=False, operations=[], fingerprint='f3')
+        self.assertFalse(plans_match(no_ops, base))
+        base_no_ops = dict(base, operations=[])
+        self.assertTrue(plans_match(no_ops, base_no_ops))
+        drifted = dict(staged, release_identity='id2')
+        self.assertFalse(plans_match(drifted, base))
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -36,7 +36,7 @@ python3 reprise/app_clones.py verify
 ReClaude spécifique : le **patch Reprise** (asar/slot/socket, pipeline #124
 via `desktop_patch.py`) reste la référence ; `app_clones apply` finalise
 identité/gel/signature sur un clone déjà patché ou à créer, et ne contourne
-jamais le pipeline. Depuis #323, le patch porte le marqueur `REPRISE-TRIGGER v2` et vise `~/.reprise/run/quick-entry.sock` ; un clone patché en v1 se restaure puis se repatche ([RUN-SOCKETS-MIGRATION](RUN-SOCKETS-MIGRATION.md)).
+jamais le pipeline. Depuis #323, le patch porte le marqueur `REPRISE-TRIGGER v2` et vise `~/.reprise/run/quick-entry.sock` ; un clone patché en v1 se restaure puis se repatche (procédure archivée : `archive/docs-20261220/docs/runbooks/RUN-SOCKETS-MIGRATION.md`).
 
 ## verify
 

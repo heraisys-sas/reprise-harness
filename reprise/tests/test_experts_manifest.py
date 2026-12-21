@@ -171,8 +171,8 @@ class ExpertsManifestTests(unittest.TestCase):
         # #258 lot 3 : metaai a un handler ; le scénario « absent du manifeste
         # et sans handler » est simulé en le retirant de la table des handlers.
         bridge = self.bridge({'schema_version': 1, 'backends': {'codex': {**CODEX, 'capacity': 2}}})
-        patched = tuple(b for b in expert_mcp.EXPERTS_HANDLED_BACKENDS if b != 'metaai')
-        with patch.object(expert_mcp, 'EXPERTS_HANDLED_BACKENDS', patched):
+        patched = tuple(b for b in expert_mcp.backend_registry.HANDLER_BACKENDS if b != 'metaai')
+        with patch.object(expert_mcp.backend_registry, 'HANDLER_BACKENDS', patched):
             result = bridge.call('reprise_delegate', {'backend': 'metaai', 'question': 'Q',
                                                       'kind': 'expertise', 'request_key': 'probe-unknown'})
         self.assertEqual(result['status'], 'engine_unavailable')
@@ -185,8 +185,8 @@ class ExpertsManifestTests(unittest.TestCase):
         bridge = self.bridge({'schema_version': 1, 'backends': {
             'codex': {**CODEX, 'capacity': 2},
             'metaai': {'enabled': True, 'session': 'durable_taskstore'}}})
-        with patch.object(expert_mcp, 'EXPERTS_HANDLED_BACKENDS',
-                          tuple(b for b in expert_mcp.EXPERTS_HANDLED_BACKENDS if b != 'metaai')):
+        with patch.object(expert_mcp.backend_registry, 'HANDLER_BACKENDS',
+                          tuple(b for b in expert_mcp.backend_registry.HANDLER_BACKENDS if b != 'metaai')):
             result = bridge.call('reprise_delegate', {'backend': 'metaai', 'question': 'Q',
                                                       'kind': 'expertise', 'request_key': 'probe-metaai-on'})
         self.assertEqual(result['status'], 'engine_unavailable')

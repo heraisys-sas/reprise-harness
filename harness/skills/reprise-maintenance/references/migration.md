@@ -21,7 +21,7 @@ le chemin personnel de l'opérateur.
 
 Identifier les états réellement sélectionnés avant chaque commande. Dans un
 bundle, le layout par défaut place `state` et `quick-state` côte à côte. Définir
-`AGENT_RESUME_STATE` au chemin du registre principal, même égal au défaut,
+`REPRISE_STATE` au chemin du registre principal, même égal au défaut,
 fait sélectionner `state/quick-state` pour le registre secondaire. Ne pas
 introduire cet override pour « être explicite » ; utiliser les paramètres des
 adaptateurs et préserver le layout constaté. Un layout custom existant doit

@@ -10,6 +10,7 @@ response read. This server owns payload validation, target routing and the
 bounded admission contract so the harness can treat it as an external-expert
 channel.
 """
+import sqlite_wal_kit
 from delegation_limits import QUESTION_MAX_CHARS
 from app_paths import VERSION, state_location
 import argparse
@@ -128,11 +129,16 @@ class Endpoint:
         state = Path(state)
         state.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.state = state
-        self.db = sqlite3.connect(state/'quick.sqlite', timeout=2)
+        self.db = sqlite3.connect(sqlite_wal_kit.private_file(state/'quick.sqlite'), timeout=2)
+        try:
+            sqlite_wal_kit.prepare_channel_db(self.db, 'quick', 1)
+            self.db.execute('CREATE TABLE IF NOT EXISTS quick_submissions(scope TEXT,id TEXT,payload TEXT,day INTEGER,PRIMARY KEY(scope,id))')
+            self.db.execute('CREATE TABLE IF NOT EXISTS quick_calls(scope TEXT,day INTEGER,count INTEGER,PRIMARY KEY(scope,day))')
+            self.db.commit()
+        except BaseException:
+            self.db.close()
+            raise
         weakref.finalize(self, type(self)._safe_close, self.db)
-        self.db.execute('CREATE TABLE IF NOT EXISTS quick_submissions(scope TEXT,id TEXT,payload TEXT,day INTEGER,PRIMARY KEY(scope,id))')
-        self.db.execute('CREATE TABLE IF NOT EXISTS quick_calls(scope TEXT,day INTEGER,count INTEGER,PRIMARY KEY(scope,day))')
-        self.db.commit()
         self.db.execute('CREATE TABLE IF NOT EXISTS quick_identity(scope TEXT NOT NULL)')
         identities = {row[0] for row in self.db.execute('SELECT scope FROM quick_identity')}
         identities.update(row[0] for row in self.db.execute('SELECT DISTINCT scope FROM quick_submissions'))
@@ -182,11 +188,34 @@ class Endpoint:
             raise ValueError('Invalid submission purpose')
         payload = build_payload(args.get('prompt'), images=args.get('images'),
                                 file_paths=args.get('filePaths'), chat_id=args.get('chatId'))
+        file_snapshots = ''
         if self.tasks:
-            if payload['images'] or payload['filePaths']:
-                raise ValueError('Scoped Desktop inbox supports text snapshots only; attachments require an explicit adapter')
-            from desktop_task_store import bounded
+            if payload['images']:
+                raise ValueError('Scoped Desktop inbox supports text snapshots only; images require an explicit adapter')
+            if payload['filePaths']:
+                # Décision opérateur 20/12 : convertir les fichiers texte UTF-8 du projet en instantanés.
+                from claude_desktop import context_files
+                root_dir = getattr(self.tasks, 'scope', None)
+                if root_dir is None:
+                    raise ValueError('Scoped Desktop inbox supports text snapshots only; attachments require an explicit adapter')
+                root_path = Path(root_dir).resolve(strict=True)
+                rel_paths = []
+                for raw_fp in payload['filePaths']:
+                    try:
+                        rel = Path(raw_fp).relative_to(root_path)
+                    except ValueError as error:
+                        raise ValueError('Explicit context file unavailable or outside project') from error
+                    rel_paths.append(rel.as_posix())
+                file_snapshots = context_files(root_path, rel_paths)
+            from desktop_task_store import MAX_ADMISSION_PROMPT_CHARS, bounded
             bounded(payload['text'], 'prompt', QUESTION_MAX_CHARS)
+            if purpose == 'delegation':
+                admitted_preview = payload['text']
+                if orchestrated and isinstance(args.get('taskPrompt'), str) and args['taskPrompt'].strip():
+                    admitted_preview = args['taskPrompt']
+                if file_snapshots:
+                    admitted_preview = admitted_preview + file_snapshots
+                bounded(admitted_preview, 'prompt', MAX_ADMISSION_PROMPT_CHARS)
         identity = dict(payload, file_evidence=file_evidence(self.state, file_paths=payload['filePaths']))
         if purpose == 'continuation':
             identity['purpose'] = purpose
@@ -212,6 +241,8 @@ class Endpoint:
             admitted = payload['text']
             if orchestrated and isinstance(args.get('taskPrompt'), str) and args['taskPrompt'].strip():
                 admitted = args['taskPrompt']
+            if file_snapshots:
+                admitted = admitted + file_snapshots
             self.tasks.admit(args['request_key'], admitted, payload['chatId'])
         receipt = self.requests.finish(args['request_key'], {'status': 'finished', 'submission_id': ident, 'chatId': payload['chatId'],
                 'images': len(payload['images']), 'files': len(payload['filePaths']),
@@ -244,8 +275,25 @@ class Endpoint:
         if not row:
             raise ValueError('Unknown request_key; no dispatch')
         chat_id = row[1]
+        chat_id_resolved = False
+        if not chat_id and self.tasks:
+            # Résoudre la dernière session enregistrée du projet si chatId est omis (décision opérateur 20/12).
+            latest = self.tasks.db.execute(
+                "SELECT chat_id FROM desktop_tasks WHERE scope=? AND chat_id IS NOT NULL AND chat_id != '' "
+                "ORDER BY rowid DESC LIMIT 1",
+                (self.tasks.scope,),
+            ).fetchone()
+            if latest:
+                chat_id = latest[0]
+                chat_id_resolved = True
+        if not chat_id and self.relay.connected():
+            return {'request_key': request_key, 'dispatch_attempted': False, 'dispatch_ok': False,
+                    'dispatch_channel': 'relay', 'admission_only': True, 'stage': 'relay',
+                    'dispatch_error': 'chat_id absent ; transmis via admission/relais uniquement.'}
         result = {'request_key': request_key, 'dispatch_attempted': True,
                   'dispatch_channel': 'cdp-pipe', 'admission_only': True}
+        if chat_id_resolved:
+            result.update({'chat_id_resolved': True, 'chatId': chat_id})
         reservation = self.tasks.reserve_socket_dispatch(request_key)
         if reservation['state'] == 'recorded':
             return reservation['receipt']
@@ -850,8 +898,9 @@ def main(argv=None, on_owned=None):
     parser.add_argument('--socket', default=str(claude_desktop.DEFAULT_SOCKET))
     parser.add_argument('--state', default=str(state_location(Path(__file__).parent, 'quick-state')))
     parser.add_argument('--project-root', help='Bind the inbox/result channel to this project; legacy admission remains unbound')
-    parser.add_argument('--reclaim-stale-socket', action='store_true',
-                        help='#564 : sous Reprise, retirer un socket mort (verrou tenu, connect refusé)')
+    parser.add_argument('--reclaim-stale-socket', action='store_true', default=True,
+                        help='#564 : retirer un socket mort par défaut (verrou tenu, connect refusé)')
+    parser.add_argument('--no-reclaim-stale-socket', dest='reclaim_stale_socket', action='store_false')
     args = parser.parse_args(argv)
     endpoint = Endpoint(args.state, args.project_root)
     def terminate(signum, frame):

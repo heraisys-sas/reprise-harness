@@ -35,7 +35,9 @@ class FakeBridge:
 
 class GrantTests(unittest.TestCase):
     def test_grants_follow_manifest_only(self):
-        grant = od.grants(MANIFEST)
+        # Décision opérateur 20/12 : les clés présentes dans le manifeste priment ;
+        # les clés absentes sont auto-détectées aux emplacements standards.
+        grant = od.grants(dict(MANIFEST, autoclaw_program=None))
         self.assertEqual(grant['state'], '/tmp/state')
         self.assertEqual(grant['dsh_program'], '/x/dsh')
         self.assertIsNone(grant['autoclaw_program'])
@@ -72,9 +74,11 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(model['model'], 'gpt-x')
 
     def test_routed_backend_needs_provider_and_model(self):
-        with self.assertRaises(od.Refused) as ctx:
-            od.route_args({'harness': 'dsh', 'provider': 'asi-cloud'}, 'q', 'k')
-        self.assertEqual(ctx.exception.code, 'route_incomplete')
+        # Décision opérateur 20/12 : provider/model incomplets -> route auto par défaut.
+        dsh = od.route_args({'harness': 'dsh', 'provider': 'asi-cloud'}, 'q', 'k')
+        self.assertEqual(dsh['dsh_route'], {'provider': 'asi-cloud', 'model': 'asi1'})
+        claw = od.route_args({'harness': 'autoclaw'}, 'q', 'k')
+        self.assertEqual(claw['autoclaw_route'], {'provider': 'account:zai-individual-coding-plan', 'model': 'GLM-5.3'})
 
     def test_request_key_stable(self):
         self.assertEqual(od.request_key_for('a' * 64), 'pilotage-' + 'a' * 16)
@@ -245,6 +249,18 @@ class FollowupTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(json.loads(out.getvalue())['status'], 'admitted')
         self.assertEqual(call.call_args.args[2], self.request)
+
+    def test_cli_refuses_root_and_home_as_implicit_cwd(self):
+        manifest_no_project = {k: v for k, v in MANIFEST.items() if k != 'project'}
+        manifest_no_project['state'] = self.tmp.name
+        for unsafe_dir in (Path('/'), Path.home().resolve()):
+            with self.subTest(cwd=str(unsafe_dir)), \
+                    mock.patch.object(od, 'load_manifest', return_value=manifest_no_project), \
+                    mock.patch('os.getcwd', return_value=str(unsafe_dir)), \
+                    mock.patch('sys.stdout', new=io.StringIO()) as out:
+                code = od.main(['delegate-backends', '--profile', 'desktop'])
+            self.assertEqual(code, 2)
+            self.assertEqual(json.loads(out.getvalue())['code'], 'projet_interdit')
 
     def test_cli_dispatcher_routes_followup(self):
         script = (Path(__file__).resolve().parents[1] / 'reprise').read_text(encoding='utf-8')

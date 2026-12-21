@@ -184,7 +184,7 @@ class ManagedUpdateGhPropagationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             base = Path(folder).resolve()
             with patch.object(managed_update, 'bundle', return_value={'release_identity': 'x'}), \
-                 patch.object(managed_update.harness, 'bundle_info', return_value=(None, None, 'x')), \
+                 patch.object(managed_update.integration_kit, 'bundle_info', return_value=(None, None, 'x')), \
                  patch.object(managed_update.claude_code, 'metadata', return_value={
                      'status': 'installed', 'workspace': '/w', 'project_root': '/w', 'program': '/p'}), \
                  patch.object(managed_update.claude_code, 'plan', side_effect=fake_plan), \

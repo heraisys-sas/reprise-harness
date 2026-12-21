@@ -14,6 +14,7 @@ sys.path.insert(0, str(SOURCE))
 import managed_update as update
 import package_helpers
 import harness_integration as integration
+import integration_kit
 import release_build
 
 
@@ -439,24 +440,24 @@ class ManagedUpdateTests(unittest.TestCase):
             integration.apply(old_helpers, integration.plan(old_helpers, self.home / '.dsh', 'desktop', self.base))
             update.claude.apply(old_helpers, update.claude.plan(old_helpers, self.home, self.base))
 
-        with patch.object(integration, 'bundle_info', wraps=integration.bundle_info) as bundle_calls, \
-             patch.object(integration, 'tree_files', wraps=integration.tree_files) as tree_calls:
+        with patch.object(integration_kit, 'bundle_info', wraps=integration_kit.bundle_info) as bundle_calls, \
+             patch.object(integration_kit, 'tree_files', wraps=integration_kit.tree_files) as tree_calls:
             value = self.plan(components=('app', 'harness', 'claude'), profiles=('desktop',))
         # source bundle() uses _bundle_info_from_entries and populates operation_cache;
         # harness.plan and claude.plan hit cache instead of re-hashing runtime.
         self.assertEqual(bundle_calls.call_count, 1)
         # tree_files is called only once for inventory(destination), never for source runtime.
         self.assertEqual(tree_calls.call_count, 1)
-        with patch.object(integration, 'tree_files', wraps=integration.tree_files) as tree_calls:
+        with patch.object(integration_kit, 'tree_files', wraps=integration_kit.tree_files) as tree_calls:
             update.bundle(self.source)
         self.assertEqual(tree_calls.call_count, 0)
 
-        with patch.object(integration, '_sync_tree', wraps=integration._sync_tree) as sync_calls:
+        with patch.object(integration_kit, '_sync_tree', wraps=integration_kit._sync_tree) as sync_calls:
             applied = update.apply(value)
         # Release is staged and synced once across harness + claude components.
         self.assertEqual(sync_calls.call_count, 1)
 
-        harness_tools = sorted(integration.OBSERVE + integration.DELEGATE + integration.VERIFY + integration.HANDOFF)
+        harness_tools = sorted(integration.OBSERVE + integration.DELEGATE + integration.VERIFY + integration.HANDOFF + integration.MEMORY)
         claude_tools = sorted({'get_task', 'submit_result', 'await_task', 'claim_next',
                                'reprise_backends', 'reprise_requests', 'reprise_delegate', 'reprise_followup'})
         def fake_probe(command, *args, **kwargs):
@@ -477,7 +478,7 @@ class ManagedUpdateTests(unittest.TestCase):
 
         with patch.object(integration.subprocess, 'run', side_effect=fake_probe), \
              patch.object(update.claude.subprocess, 'run', side_effect=fake_probe), \
-             patch.object(integration, '_release_check_verified', wraps=integration._release_check_verified) as release_verifies:
+             patch.object(integration_kit, '_release_check_verified', wraps=integration_kit._release_check_verified) as release_verifies:
             verified = update.verify(applied['receipt'])
         self.assertTrue(verified['ok'])
         self.assertEqual(release_verifies.call_count, 1)

@@ -114,7 +114,7 @@ Le contrat #118 s'applique : État → 1 à 3 actions → « Avancé ▸ ». Les
 3. **Itinéraire proposé** : phase, étape, persona, route. Les alternatives et la possibilité de forcer une route viennent de l'écran O3 de #268.
 4. Clarifications dans le même fil.
 5. **Confirmation unique**, puis envoi via `reprise_delegate`. Le reçu est affiché.
-- Chaque réponse indique le backend qui a réellement répondu : AFM sur l'appareil, puis PCC (relais #334), puis un modèle compatible FM lu dans `reprise_backends`. Un backend indisponible renvoie un refus nommé, sans bascule.
+- Chaque réponse indique le backend qui a réellement répondu : AFM sur l'appareil, puis PCC (`fm serve`, #600), puis un modèle compatible FM lu dans `reprise_backends`. Un backend indisponible renvoie un refus nommé, sans bascule.
 - Un badge « non qualifié » (`production_qualified = false`) reste affiché jusqu'au seuil du banc #150/#381.
 - La portée (projet, travail, checkpoint) est choisie par l'hôte, jamais par le modèle (APPLE-PILOT-CONTRACT ; décision opérateur 10/12, #411 [Q4](https://github.com/heraisys-sas/reprise-harness/issues/411#issuecomment-7602921622))
 
@@ -132,7 +132,7 @@ Le contrat #118 s'applique : État → 1 à 3 actions → « Avancé ▸ ». Les
 | Itinéraire et confirmation unique | #268 O3 | non livré |
 | Envoi | `reprise_delegate` | présent |
 | Conversation et checkpoint | `apple_pilot.py`, `apple_pilot_service.py`, `ApplePilotView.swift` | présent, page masquée par défaut (#336) |
-| Backend PCC | `relay/pcc-probe.swift` (#334) | sonde seulement |
+| Backend PCC | `fm_serve.py` (#600) | sonde seulement |
 | Banc de qualification | `tools/eval/apple/*` (#150, #381) | AFM 0/8 (v2) ; autres routes non mesurées |
 
 ## 8. Commandes

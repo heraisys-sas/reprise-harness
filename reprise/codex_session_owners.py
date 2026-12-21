@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import sqlite_wal_kit
 import stat
 import sys
 import uuid
@@ -52,11 +53,9 @@ def _store(home, limit):
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
             result['index_state'] = 'index_not_owned_regular_file'
             return result
-        # mode=ro forbids SQL writes. A live WAL database may still cause
-        # SQLite-managed shared-memory side effects; never claim byte-for-byte
-        # filesystem immutability for an active index.
-        with closing(sqlite3.connect(index.as_uri() + '?mode=ro', uri=True, timeout=2)) as connection:
-            connection.execute('PRAGMA query_only=ON')
+        # Read-only (query_only). A live WAL database may still cause SQLite-managed
+        # shared-memory side effects; never claim byte-for-byte immutability.
+        with closing(sqlite_wal_kit.open_read_only(index, timeout=2)) as connection:
             rows = connection.execute(
                 'SELECT id,cwd,updated_at FROM threads WHERE archived=0 '
                 'ORDER BY updated_at DESC LIMIT ?', (limit + 1,)).fetchall()

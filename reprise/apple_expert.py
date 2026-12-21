@@ -21,7 +21,7 @@ def review(root, question, *, paths=None):
     base = {'backend': 'foundation-models', 'requested_model': 'system',
             'on_device': True, 'resumable': False, 'automatic_fallback': False}
     try:
-        prompt = question + context(root, paths)
+        prompt = question + context(root, paths, max_bytes=96000)
         if len(prompt.encode('utf-8')) > MAX_PROMPT_BYTES:
             raise ValueError('Prompt and explicit context exceed byte limit')
     except (ValueError, OSError, UnicodeError):

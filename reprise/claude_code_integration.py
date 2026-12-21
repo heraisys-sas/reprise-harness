@@ -23,8 +23,8 @@ import uuid
 from app_paths import state_location
 import runtime_paths
 import gh_integration
-from harness_integration import (atomic, bundle_info, digest, encoded, file_hash,
-                                 release_check, stage_release)
+from integration_kit import (atomic, bundle_info, digest, encoded, file_hash,
+                             plans_match, release_check, stage_release)
 import harness_integration
 
 CONNECTOR_NAME = 'reprise-harness'
@@ -84,7 +84,14 @@ def resolve_program(program, home):
     if program is None:
         found = shutil.which('claude', path=os.environ.get('PATH', ''))
         if not found:
-            raise ValueError('Binaire claude introuvable dans PATH ; passer --claude-program.')
+            for candidate in (Path(home) / '.local/bin/claude',
+                              Path('/opt/homebrew/bin/claude'),
+                              Path('/usr/local/bin/claude')):
+                if candidate.is_file() and os.access(candidate, os.X_OK):
+                    found = str(candidate)
+                    break
+        if not found:
+            raise ValueError('Binaire claude introuvable (PATH, ~/.local/bin/claude, Homebrew) ; passer --claude-program.')
         program = os.path.abspath(found)
     if (not isinstance(program, str) or not program or '\n' in program or '\0' in program
             or not os.path.isabs(program) or os.path.normpath(program) != program):
@@ -433,9 +440,10 @@ def apply(root, public):
     with locked(managed, home):
         args = (root, home, public['workspace'], public['project_root'] if public['action'] == 'install' else None,
                 public['program'], public['action'], public['adopt_existing'], _gh_replay(public))
-        if plan(*args) != public:
+        current = plan(*args)
+        if not plans_match(current, public):
             raise ValueError('Entrée, manifeste ou bundle modifié ; refaire le plan.')
-        if not public['changed']:
+        if not current['changed']:
             return {'status': 'completed', 'changed': False, 'client_loaded': 'unknown'}
         _, _, workspace, program, observed, operations, manifest, staged, gh = desired(*args)
         token = (gh or {}).get('token')

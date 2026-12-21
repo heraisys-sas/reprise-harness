@@ -22,7 +22,7 @@ Colonne `projects.verify_command` (JSON, NULL par défaut), ajoutée par migrati
 
 ## Gabarits, personas et affectations (#411, lot #416)
 
-Contrat de conception, non implémenté. Les décisions viennent de #411 (Q1, Q2, Q7, Q8, Q9) et sont détaillées dans `docs/specs/REPRISE-PROJECTS-UI.md` §3.
+Implémenté dans `reprise/project_registry.py` (tables `workflow_catalog`, `project_workflows`, `workflow_journal`). Les décisions viennent de #411 (Q1, Q2, Q7, Q8, Q9) et sont détaillées dans `docs/specs/REPRISE-PROJECTS-UI.md` §3.
 
 - **Catalogue transversal** : personas, gabarits de projet (phases) et gabarits de cycle (étapes) sont communs à tous les projets (décision opérateur 11/12, #411 [Q8](https://github.com/heraisys-sas/reprise-harness/issues/411#issuecomment-7616101968)).
 - **Par projet** : une copie du gabarit choisi, une table étape → persona par défaut, et pour chaque phase un orchestrateur et ses seules surcharges (décision opérateur 11/12, #411 [Q7](https://github.com/heraisys-sas/reprise-harness/issues/411#issuecomment-7615994978)). Modifier la copie d'un projet ne modifie jamais le modèle du catalogue.

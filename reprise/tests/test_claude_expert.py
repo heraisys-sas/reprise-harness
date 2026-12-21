@@ -42,8 +42,14 @@ class ClaudeTests(unittest.TestCase):
         self.assertIsNone(result['quota_remaining'])
 
     def test_no_billing_confirmation_no_process(self):
-        with patch.object(claude, 'run') as run:
+        # Décision opérateur 20/12 : un appel explicite sans flag vérifie claude auth status --json.
+        with patch.object(claude, 'run', return_value=(0, '{"loggedIn":false}', '')) as run:
             result = claude.review('/claude', self.root, 'Review', model='sonnet')
+        self.assertEqual(result['status'], 'engine_unavailable')
+        self.assertEqual(run.call_count, 1)
+        # subscription_only=False explicite reste un refus déterministe sans lancer de processus.
+        with patch.object(claude, 'run') as run:
+            result = claude.review('/claude', self.root, 'Review', model='sonnet', subscription_only=False)
         run.assert_not_called()
         self.assertEqual(result['status'], 'billing_unverified')
 
@@ -91,9 +97,23 @@ class ClaudeTests(unittest.TestCase):
         (self.root/'alias').symlink_to(self.root/'file.py')
         (self.root/'dir').symlink_to(self.root, target_is_directory=True)
         (self.root/'large').write_bytes(b'x'*96001)
+        (self.root/'huge').write_bytes(b'x'*200001)
         for name in ('alias','dir/file.py','../outside','/etc/passwd','large'):
             with self.assertRaises((OSError,ValueError)):
                 claude.context(self.root,[name])
+        self.assertIn('x'*100, claude.context(self.root, ['large'], max_bytes=200000))
+        with self.assertRaises(ValueError):
+            claude.context(self.root, ['huge'], max_bytes=200000)
+
+    def test_auth_status_non_dict_json_and_review_missing_program(self):
+        for payload in ('[]', 'null', '42', '"str"'):
+            with self.subTest(payload=payload), patch.object(claude, 'run', return_value=(0, payload, '')):
+                status = claude.auth_status('/claude', self.root)
+                self.assertFalse(status['logged_in'])
+                self.assertEqual(status['reason'], 'native_subscription_required')
+        with patch.object(claude, 'default_program', return_value=None):
+            result = claude.review(None, self.root, 'Review', model='sonnet')
+        self.assertEqual(result['status'], 'engine_unavailable')
 
     def test_process_deadline_and_output_limit(self):
         with self.assertRaises(TimeoutError):

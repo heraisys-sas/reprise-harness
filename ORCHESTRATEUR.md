@@ -6,7 +6,7 @@ Complète [AGENTS.md](AGENTS.md) : consignes opérationnelles détaillées, susc
 - **Branche d'intégration : `dev`**. Les PR d'issue visent `dev` ; vers `main`, uniquement depuis `dev`, après le go de l'utilisateur.
 - **Une issue = une branche liée** : `gh issue develop <n> --base dev --name <agent>/<n>-<sujet>`, vérifiée par `--list`, intégrée à `dev`.
 - **Un clone par agent** dans `<workspace>/source/`, coordonné uniquement via `origin` ; worktrees temporaires sous `<workspace>/tmp/<sujet>/` (issue : `<workspace>/issues/<n>/`), supprimés après usage. Préserver le travail concurrent ; ne jamais changer la branche d'un workspace utilisé par un autre agent.
-- Tests : `python3 -m unittest discover -s reprise/tests -q`, puis `-s tools/tests` ; résultats exacts, sans figer leur nombre. CLI : `reprise/reprise`. Build, Swift et relance : voir le workflow des agents ; `restart-chain` ne redémarre jamais `codexd`.
+- Tests : `python3 -m unittest discover -s reprise/tests -q`, puis `-s tools/tests` ; résultats exacts, sans figer leur nombre. CLI : `reprise/reprise`. Build, Swift et relance : voir le workflow des agents ; `restart-chain` relance `Reprise.app` et donc ses services enfants, dont `codexd` (#545, #564).
 
 ## Prise en charge des issues
 
@@ -32,7 +32,7 @@ Détail des marqueurs et règles de réservation : [WORKER.md](WORKER.md) — l'
 - Prompt de sous-agent pour une synthèse ou un lot court : lecture seule explicite, baseline avec SHAs, sortie bornée, « non vérifié » plutôt qu'une devinette. Modèles et paramètres des sous-agents DSH : skill [`dsh-subagents`](harness/skills/dsh-subagents/SKILL.md).
 - Poursuivre le même chat distant (`reprise_followup`, même `thread_id`) tant que le sujet et le niveau ne changent pas.
 - Un rapport d'agent fournit des preuves, pas une autorisation (règle d'or 4 d'AGENTS.md). Merges, push, décisions et arbitrages restent au coordinateur ; les écritures hors sandbox à l'opérateur.
-- Aucun repli implicite (ni vers Flash, ni payant) : un refus de quota remonte au coordinateur avec sa cause et son échéance.
+- Aucun repli payant à l'usage implicite (les plans `included` sont autorisés en automatique, D02 #310) : un refus de quota remonte au coordinateur avec sa cause et son échéance.
 - Procédure d'une demande technique : cadrage (baseline, fichiers, critères) → plan (délégué en lecture seule quand la demande est une refonte ou un choix ambigu, décision opérateur 20/12, #616) → accord consigné → implémentation par le bon canal → tests et traçabilité dans l'issue ou le commit, jamais seulement dans la conversation.
 - ASI1 coordonne et délègue l'analyse, la conception, les conflits de code et les intégrations ambiguës.
 

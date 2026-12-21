@@ -76,6 +76,15 @@ FORBIDDEN_ROUTE_PROVIDERS = ('reprise-checkpoint',)
 PROFILE_ACTION = 'reprise dsh-profile-plan > plan.json && reprise dsh-profile-apply < plan.json'
 
 
+def default_program():
+    """Résout le lanceur dsh standard (PATH puis DeepSeek Harness.app)."""
+    import shutil
+    for candidate in (shutil.which('dsh'), DEFAULT_PROGRAM):
+        if candidate and Path(candidate).is_file() and os.access(candidate, os.X_OK):
+            return str(Path(candidate).resolve())
+    return None
+
+
 def operator_command(program=DEFAULT_PROGRAM, profile=DEFAULT_PROFILE):
     """Commande de préparation d'un profil absent.
     reprise-dsh : plan/apply de dsh_profile (#380). Autre profil (non géré par
@@ -177,12 +186,24 @@ def preflight(program, profile, home=None):
     return None
 
 
-def child_environment():
-    """Liste blanche : aucune clé fournisseur héritée ; DSH lit son propre magasin."""
+def child_environment(checkpoint_run_root=None):
+    """Liste blanche : aucune clé fournisseur héritée ; DSH lit son propre magasin.
+
+    Le jeton loopback local de compaction (REPRISE_CHECKPOINT_TOKEN) est transmis
+    depuis le fichier 0600 géré par Reprise (ou l'environnement courant si présent)
+    afin d'éviter les 401 sur la compaction interne sans exposer de clé API externe.
+    """
+    import checkpoint_completions
     keep = ('HOME', 'USER', 'LOGNAME', 'PATH', 'TMPDIR', 'LANG', 'LC_ALL',
             'SSL_CERT_FILE', 'SSL_CERT_DIR', 'DSH_HOME')
-    return {key: os.environ[key] for key in keep if key in os.environ} | {
+    env = {key: os.environ[key] for key in keep if key in os.environ} | {
         'DSH_PERMISSION_MODE': 'workspace-write'}
+    token = (os.environ.get(checkpoint_completions.TOKEN_ENV, '').strip() or None) if checkpoint_run_root is None else None
+    if not token:
+        token, _ = checkpoint_completions.read_local_token(checkpoint_run_root or checkpoint_completions.DEFAULT_RUN_ROOT)
+    if token:
+        env[checkpoint_completions.TOKEN_ENV] = token
+    return env
 
 
 def run(command, cwd, env, prompt, timeout):

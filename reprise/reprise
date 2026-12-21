@@ -260,7 +260,7 @@ def share_files():
     # Sources de l'app native et scripts de build : exportés, jamais embarqués.
     extra = ('README.md', 'Native.swift', 'Dashboard.swift', 'FoundationExplain.swift', 'Embedding.swift', 'Vault.swift',
              'Presence.swift', 'native-install', 'restart-chain')
-    build = ('package_helpers.py', 'native_contract.py', 'package_runtime.py', 'StateSetup.swift',
+    build = ('package_helpers.py', 'native_contract.py', 'package_runtime.py', 'RepriseProcess.swift', 'StateSetup.swift',
              'Integrations.swift', 'SchedulerService.swift', 'IronClawConnection.swift',
              'EcosystemStatus.swift', 'AgentMap.swift', 'CodexDaemon.swift', 'ChildService.swift', 'Intents.swift', 'ProjectsUI.swift', 'ProjectsEditors.swift', 'PilotageChat.swift', 'ClonedApps.swift', 'ServicesPage.swift', 'ConnectorCard.swift', 'BrandMark.swift', 'app_intents_build.py', 'native_build_cache.py',
              'Composer/ComposerCore.swift', 'Composer/ComposerModel.swift', 'Composer/ComposerPanel.swift',
@@ -290,6 +290,10 @@ def database():
     STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
     db = sqlite3.connect(STATE / 'tasks.sqlite')
     db.row_factory = sqlite3.Row
+    import sqlite_wal_kit
+    sqlite_wal_kit.check_component_version(db, 'tasks', 1)
+    sqlite_wal_kit.enable_wal(db)
+    sqlite_wal_kit.ensure_schema_migrations(db, 'tasks', 1)
     db.execute('CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, session TEXT, cwd TEXT, prompt TEXT, due REAL, status TEXT, attempts INTEGER DEFAULT 0)')
     scheduler.setup(db)
     run_status.setup(db)
@@ -457,6 +461,7 @@ def main():
     desktop_apply.add_argument('--raise', dest='raise_window', action='store_true',
                                help='rendre la fenêtre visible pour la connexion')
     sub.add_parser('reprise-health')
+    sub.add_parser('snapshot')
     health_task = sub.add_parser('health-task', help="écrit la tâche de correction d'un élément Santé (aucune délégation)")
     health_task.add_argument('--id', required=True)
     sub.add_parser('restart-chain')
@@ -466,6 +471,7 @@ def main():
     sub.add_parser('quick-apply-daemon-status')
     sub.add_parser('service-supervisor-status')
     sub.add_parser('agy-continuation-status')
+    sub.add_parser('claude-code-continuation-status')
     sub.add_parser('service-supervisor-run')
     sub.add_parser('local-synthesis')
     sub.add_parser('health-watch')
@@ -483,18 +489,78 @@ def main():
     desktop_transport.add_argument('--socket')
     desktop_transport.add_argument('--auto', action='store_true')
     server = sub.add_parser('expert-server')
-    server.add_argument('--socket', required=True)
+    server.add_argument('--socket', default=str(engines.SOCKET))
     sub.add_parser('auto-mode').add_argument('mode', choices=('on', 'off'))
     for name in ('pause', 'enable'):
         sub.add_parser(name).add_argument('id')
     for name in ('backup', 'restore'):
         sub.add_parser(name).add_argument('archive')
     args = parser.parse_args()
-    db = database()
-    executable = codex_executable()
+    _db = None
+    _exe = None
+    def get_db():
+        nonlocal _db
+        if _db is None:
+            _db = database()
+        return _db
+    def get_exe():
+        nonlocal _exe
+        if _exe is None:
+            _exe = codex_executable()
+        return _exe
+    if args.action == 'snapshot':
+        import links_status
+        import quota_knowledge
+        import reprise_health
+        from detect import scan_all
+        from connection import status as conn_status
+        from claude_desktop import status as desktop_conn_status
+        sdb = get_db()
+        errors = {}
+        def section(key, fn):
+            try:
+                return fn()
+            except Exception as exc:
+                errors[key] = f'{type(exc).__name__}: {exc}'[:200]
+                return None
+        def _scheduler():
+            caps = engines.capabilities(sdb)
+            return scheduler.status(sdb, STATE) | {
+                'installed': (Path.home() / 'Library/LaunchAgents' / (LABEL + '.plist')).exists(),
+                'executable_available': any(item['available'] for item in caps),
+                'engines': caps,
+            }
+        def _quota():
+            row = sdb.execute("SELECT options FROM engine_settings WHERE engine='codex-server'").fetchone()
+            if row is None:
+                row = sdb.execute("SELECT options FROM engine_settings WHERE engine='codex'").fetchone()
+            settings = json.loads(row[0]) if row else {}
+            return quota_knowledge.status(sdb, 'codex-server', settings, refresh=False)
+        out = {
+            'detect': section('detect', scan_all),
+            'scheduler': section('scheduler', _scheduler),
+            'connection': section('connection', lambda: conn_status(sdb, STATE)),
+            'desktop_connection': section('desktop_connection', lambda: desktop_conn_status(sdb, STATE)),
+            'health': section('health', lambda: reprise_health.summarize(ROOT, db=sdb, state=STATE)),
+            'quota_knowledge': section('quota_knowledge', _quota),
+            'antigravity_quota': section('antigravity_quota', lambda: quota_knowledge.antigravity_overview(sdb, refresh=False)),
+            'links': section('links', lambda: links_status.status(ROOT, STATE)),
+            'errors': errors,
+        }
+        print(json.dumps(out, ensure_ascii=False))
+        return
     if args.action == 'links-status':
         import links_status
         print(json.dumps(links_status.status(ROOT, STATE), ensure_ascii=False))
+        return
+    if args.action == 'detect':
+        from detect import scan_all
+        print(json.dumps(scan_all(), ensure_ascii=False))
+        return
+    db = get_db()
+    executable = get_exe() if args.action in ('server-check', 'desktop-server-check', 'desktop-connection-config', 'expert-server', 'tick', 'run-due') else None
+    if False:
+        pass
     elif args.action == 'antigravity-quota-status':
         import quota_knowledge
         print(json.dumps(quota_knowledge.antigravity_overview(db, refresh=args.refresh), ensure_ascii=False))
@@ -564,7 +630,7 @@ def main():
     elif args.action == 'desktop-server-check':
         from claude_desktop import probe
         from runtime_paths import QUICK_APPLY_SOCKET
-        print(json.dumps(probe(executable, args.socket or str(QUICK_APPLY_SOCKET), args.session), ensure_ascii=False))
+        print(json.dumps(probe(executable or 'claude-desktop', args.socket or str(QUICK_APPLY_SOCKET), args.session), ensure_ascii=False))
     elif args.action == 'desktop-status':
         import desktop_mode
         print(json.dumps(desktop_mode.status(), ensure_ascii=False))
@@ -587,6 +653,12 @@ def main():
         import agy_continuation
         print(json.dumps({'enabled': agy_continuation.enabled(db), 'last': scheduler.get(db, 'agy_continuation'),
                           'events': agy_continuation.status(db)}, ensure_ascii=False))
+    elif args.action == 'claude-code-continuation-status':
+        import claude_code_continuation
+        print(json.dumps({'enabled': claude_code_continuation.enabled(db),
+                          'opt_in': scheduler.get(db, 'claude_code_resume_enabled', False) is True,
+                          'last': scheduler.get(db, 'claude_code_continuation'),
+                          'events': claude_code_continuation.status(db)}, ensure_ascii=False))
     elif args.action == 'service-supervisor-status':
         import service_supervisor
         print(json.dumps(service_supervisor.supervise(db, start=False), ensure_ascii=False))
@@ -659,7 +731,7 @@ def main():
         print(json.dumps(result, ensure_ascii=False))
     elif args.action == 'desktop-connection-config':
         from claude_desktop import configure
-        print(json.dumps(configure(db, executable, args.socket), ensure_ascii=False))
+        print(json.dumps(configure(db, executable or 'claude-desktop', args.socket), ensure_ascii=False))
     elif args.action == 'expert-server':
         import stat
         path = Path(args.socket)
@@ -685,9 +757,10 @@ def main():
             db.execute('INSERT OR REPLACE INTO engine_settings VALUES (?,?)', (args.engine, json.dumps(settings)))
         print(json.dumps({'engine': args.engine, 'options': settings}))
     elif args.action == 'scheduler-status':
+        caps = engines.capabilities(db)
         print(json.dumps(scheduler.status(db, STATE) | {
             'installed': (Path.home() / 'Library/LaunchAgents' / (LABEL + '.plist')).exists(),
-            'executable_available': any(item['available'] for item in engines.capabilities(db)), 'engines': engines.capabilities(db)}, ensure_ascii=False))
+            'executable_available': any(item['available'] for item in caps), 'engines': caps}, ensure_ascii=False))
     elif args.action == 'auto-mode':
         with db:
             scheduler.put(db, 'auto_enabled', args.mode == 'on')
@@ -828,14 +901,27 @@ def main():
         run_due(db, executable)
         # Relance agy -r des conversations agy CLI interrompues par le fournisseur (#598 lot 2) :
         # table propre, au plus une relance par tick, jamais de repli ; trace 'agy_continuation'.
+        agy_launched = False
         try:
             import agy_continuation
             summary = agy_continuation.tick(db, ROOT, STATE)
+            agy_launched = any(p.get('status') in ('done', 'failed', 'uncertain') for p in summary.get('processed', []))
             with db:
                 scheduler.put(db, 'agy_continuation', dict(summary, checked_at=dt.datetime.now().timestamp()))
         except Exception as error:
             with db:
                 scheduler.put(db, 'agy_continuation', {'status': 'error', 'checked_at': dt.datetime.now().timestamp(), 'error': type(error).__name__ + ': ' + str(error)[:200]})
+        # Relance claude --resume des sessions Claude Code refusées par un quota à échéance (#575) :
+        # opt-in (claude_code_resume_enabled), table propre, budget global d'une seule relance par
+        # tous adaptateurs confondus : pas de lancement si agy vient de relancer dans ce tick.
+        try:
+            import claude_code_continuation
+            summary = claude_code_continuation.tick(db, STATE, allow_launch=not agy_launched)
+            with db:
+                scheduler.put(db, 'claude_code_continuation', dict(summary, checked_at=dt.datetime.now().timestamp()))
+        except Exception as error:
+            with db:
+                scheduler.put(db, 'claude_code_continuation', {'status': 'error', 'checked_at': dt.datetime.now().timestamp(), 'error': type(error).__name__ + ': ' + str(error)[:200]})
         # Reprise automatique des délégations (lot C #239) : observe-only, jamais
         # de re-dispatch ; kill-switch delegation_resume_enabled, trace sur la
         # clé scheduler 'delegation_resume', ne lève jamais.
@@ -874,6 +960,12 @@ def main():
             with db:
                 scheduler.put(db, 'last_error', message)
             print(message, file=sys.stderr)
+        # Prochaine échéance de relance pour le harness (#575) : STATE/next-wake.json, non bloquant.
+        try:
+            import next_wake
+            next_wake.write(db, STATE)
+        except Exception as error:
+            print('next-wake.json indisponible : ' + type(error).__name__, file=sys.stderr)
     elif args.action == 'backup':
         from task_archive import backup
         backup(db, args.archive)

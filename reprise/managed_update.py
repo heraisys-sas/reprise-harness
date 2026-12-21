@@ -23,6 +23,7 @@ import claude_code_integration as claude_code
 import codex_config_update as codex_config
 import engines
 import harness_integration as harness
+import integration_kit
 import scheduler_service as scheduler
 
 COMPONENTS = ('app', 'scheduler', 'harness', 'claude', 'codex', 'claude-code', 'antigravity')
@@ -36,7 +37,7 @@ def safe(value):
 
 
 def fingerprint(value):
-    return harness.digest(harness.encoded(value).encode())
+    return integration_kit.digest(integration_kit.encoded(value).encode())
 
 
 def inventory(path):
@@ -44,8 +45,8 @@ def inventory(path):
     if not path.exists():
         return None
     if path.is_file():
-        return {'file': harness.file_hash(path)}
-    return harness.tree_files(path)
+        return {'file': integration_kit.file_hash(path)}
+    return integration_kit.tree_files(path)
 
 
 def bundle(app, cache_bundle_info=False):
@@ -69,7 +70,7 @@ def bundle(app, cache_bundle_info=False):
     if actual != evidence.get('bundle'):
         raise ValueError('Bundle modifié ou incomplet ; reconstruire.')
     helpers = app / 'Contents/Resources/helpers'
-    _, _, identity = harness._bundle_info_from_entries(helpers, actual, cache_result=cache_bundle_info)
+    _, _, identity = integration_kit._bundle_info_from_entries(helpers, actual, cache_result=cache_bundle_info)
     return {'sha256': fingerprint(actual), 'release_identity': identity,
             'version': (helpers / 'VERSION').read_text().strip(),
             'git_commit': evidence.get('git_commit')}
@@ -134,7 +135,7 @@ def codex_client(home):
 
 def codex_plan(root, home, state, names, ident=None, gh_access=None, adopt_existing=False):
     root, home, state = map(safe, (root, home, state))
-    helpers, _, identity = harness.bundle_info(root)
+    helpers, _, identity = integration_kit.bundle_info(root)
     base = state.parent / 'integration-releases'
     with codex_client(home) as client:
         return codex_config.plan(client, home / '.codex/config.toml', base, base / identity,
@@ -329,7 +330,7 @@ def scheduler_drift(helpers, home, state):
         if not plist.is_file() or plist.is_symlink():
             return None
         args = scheduler.scheduler_arguments(plistlib.loads(plist.read_bytes()))
-        _, _, identity = harness.bundle_info(helpers)
+        _, _, identity = integration_kit.bundle_info(helpers)
     except Exception:
         return None
     expected = str(Path(state).parent / 'integration-releases' / identity)
@@ -362,7 +363,7 @@ def plan(source, destination, home, state, components=('app',), profiles=(), act
     if no_app_backup:
         regular_app_tree(source)
         if destination.exists(): regular_app_tree(destination)
-    with harness.operation_cache():
+    with integration_kit.operation_cache():
         identity = bundle(source, cache_bundle_info=True)
         helpers = source / 'Contents/Resources/helpers'
         nested = {}
@@ -386,11 +387,21 @@ def plan(source, destination, home, state, components=('app',), profiles=(), act
                     nested['scheduler'] = scheduler.plan(helpers, home, activate=activate,
                                                          interval=current.get('StartInterval', 60))
             if 'harness' in selected:
+                dsh = home / '.dsh'
                 if not profiles:
-                    raise ValueError('Sélection explicite d’au moins un profil Harness existant requise.')
+                    # Décision opérateur 20/12 : sélectionner automatiquement les profils Harness déjà gérés.
+                    detected_profiles = []
+                    if (dsh / 'profiles').is_dir():
+                        for name in harness.inspect(dsh)['profiles']:
+                            _, _, managed = harness.context(dsh, name)
+                            old = harness.manifest(managed)
+                            if old and old.get('status') == 'installed':
+                                detected_profiles.append(name)
+                    if not detected_profiles:
+                        raise ValueError('Sélection explicite d’au moins un profil Harness existant requise.')
+                    profiles = detected_profiles
                 nested['harness'] = []
                 for profile in profiles:
-                    dsh = home / '.dsh'
                     _, _, managed = harness.context(dsh, profile)
                     old = harness.manifest(managed)
                     if not old or old.get('status') != 'installed':
@@ -457,7 +468,7 @@ def app_running():
 
 
 def save(folder, receipt):
-    harness.atomic(folder / 'receipt.json', harness.encoded(receipt))
+    integration_kit.atomic(folder / 'receipt.json', integration_kit.encoded(receipt))
     if receipt.get('plan', {}).get('app_backup_policy') == 'none':
         sync_update_receipt(folder)
 
@@ -465,7 +476,7 @@ def save(folder, receipt):
 def remember_backup(receipt, path):
     if path and Path(path).exists() and str(path) not in {b['path'] for b in receipt['backups']}:
         resolved = str(safe(path))
-        cache = harness._OP_CACHE.get()
+        cache = integration_kit._OP_CACHE.get()
         known = cache['backup_inventory'].pop(resolved, None) if cache is not None else None
         inv = known if known is not None else fingerprint(inventory(path))
         receipt['backups'].append({'path': resolved, 'inventory': inv})
@@ -494,7 +505,7 @@ def install_app(value, folder, receipt):
     else:
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(source, stage, symlinks=True,
-                        copy_function=harness._runtime_copy_function(source, target.parent))
+                        copy_function=integration_kit._runtime_copy_function(source, target.parent))
         if bundle(stage) != desired:
             raise ValueError('Bundle changé pendant la copie.')
     renamed_backup = False
@@ -505,7 +516,7 @@ def install_app(value, folder, receipt):
             raise ValueError('Ancienne app et sauvegarde simultanées ; réconciliation requise.')
         target.rename(backup)
         renamed_backup = True
-    if renamed_backup and (cache := harness._OP_CACHE.get()) is not None:
+    if renamed_backup and (cache := integration_kit._OP_CACHE.get()) is not None:
         cache['backup_inventory'][str(safe(backup))] = before
     remember_backup(receipt, backup)
     save(folder, receipt)  # Backup ownership is durable before publication.
@@ -523,7 +534,7 @@ def regular_app_tree(path):
 
 def sync_app_tree(path):
     regular_app_tree(path)
-    harness._sync_tree(path)
+    integration_kit._sync_tree(path)
 
 
 def app_directories(path):
@@ -552,7 +563,7 @@ def no_backup_scope(value):
 
 
 def sync_update_receipt(folder):
-    harness._sync_file(folder / 'receipt.json')
+    integration_kit._sync_file(folder / 'receipt.json')
     # Persist the UUID directory and its maintenance/updates ancestors as well.
     for path in (folder, folder.parent, folder.parent.parent, folder.parent.parent.parent):
         harness._sync_directory(path)
@@ -667,7 +678,7 @@ def install_app_without_backup(value, folder, receipt):
         if not stage.exists():
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copytree(source, stage, symlinks=True,
-                            copy_function=harness._runtime_copy_function(source, target.parent))
+                            copy_function=integration_kit._runtime_copy_function(source, target.parent))
         regular_app_tree(stage)
         if bundle(stage) != desired or fingerprint(app_directories(stage)) != value['new_app_directories']:
             raise ValueError('Bundle changé pendant la copie.')
@@ -729,7 +740,7 @@ def component_complete(name, nested):
         journal = scheduler.read(scheduler.paths(nested['home'])[2] / 'operation.json') or {}
         loaded = scheduler.launch(['print', scheduler.target() + '/' + scheduler.LABEL])
         return (journal.get('status') == 'completed' and journal.get('plan') == nested
-                and harness.file_hash(plist) == harness.digest(nested['content'].encode())
+                and integration_kit.file_hash(plist) == integration_kit.digest(nested['content'].encode())
                 and (scheduler.loaded_matches(loaded, settings_value) if nested['activate'] else loaded.returncode != 0))
     if name == 'harness':
         _, _, managed = harness.context(nested['home'], nested['profile'])
@@ -738,7 +749,7 @@ def component_complete(name, nested):
             return False
     changes = nested.get('changes', [])
     # An empty change list still needs the adapter to confirm its ownership.
-    return bool(changes) and all(harness.file_hash(Path(c['path'])) == c['after_sha256'] for c in changes)
+    return bool(changes) and all(integration_kit.file_hash(Path(c['path'])) == c['after_sha256'] for c in changes)
 
 
 def apply(value):
@@ -751,7 +762,7 @@ def apply(value):
             raise ValueError('Exécuter l’updater et son Python depuis un bundle/runtime indépendant de la cible supprimée.')
     folder = operation(value)
     folder.mkdir(parents=True, mode=0o700, exist_ok=True)
-    with harness.locked(folder.parent), harness.operation_cache():
+    with harness.locked(folder.parent), integration_kit.operation_cache():
         file = folder / 'receipt.json'
         source_just_verified = False
         if value.get('app_backup_policy') == 'none': safe(file)
@@ -793,9 +804,9 @@ def apply(value):
                     if name not in ('app', 'antigravity'):
                         previous = value['nested'][name] if name == 'harness' else [value['nested'][name]]
                         for p in previous:
-                            if p.get('changes') and not all(harness.file_hash(Path(c['path'])) == c['after_sha256'] for c in p['changes']):
+                            if p.get('changes') and not all(integration_kit.file_hash(Path(c['path'])) == c['after_sha256'] for c in p['changes']):
                                 raise ValueError('Intégration déjà publiée modifiée ; reprise suspendue.')
-                            if name == 'scheduler' and harness.file_hash(Path(p['plist'])) != harness.digest(p['content'].encode()):
+                            if name == 'scheduler' and integration_kit.file_hash(Path(p['plist'])) != integration_kit.digest(p['content'].encode()):
                                 raise ValueError('Scheduler déjà publié modifié ; reprise suspendue.')
                     continue
                 if name == 'app':
@@ -917,7 +928,7 @@ def verify(file, _already_locked=False, wait_tick=0, _sleep=time.sleep):
     if file != operation(value) / 'receipt.json' or receipt.get('status') not in ('applied', 'verified', 'cleaned'):
         raise ValueError('Reçu incomplet ou hors de son opération.')
     folder = operation(value)
-    with (nullcontext() if _already_locked else harness.locked(folder.parent)), settings(value['state']), harness.operation_cache():
+    with (nullcontext() if _already_locked else harness.locked(folder.parent)), settings(value['state']), integration_kit.operation_cache():
         # Re-read after acquiring the operation lock.
         receipt = json.loads(file.read_text())
         if value.get('app_backup_policy') == 'none':
@@ -1062,7 +1073,7 @@ def cleanup(file):
 
 def inspect(destination, home, state):
     home, destination, state = map(safe, (home, destination, state))
-    with harness.operation_cache():
+    with integration_kit.operation_cache():
         result = {'app': bundle_if_valid(destination, cache_bundle_info=True), 'app_present': destination.exists(),
                   'state': str(state), 'harness': harness.inspect(home / '.dsh'), 'client_loaded': 'unknown'}
         config = home / '.codex/config.toml'

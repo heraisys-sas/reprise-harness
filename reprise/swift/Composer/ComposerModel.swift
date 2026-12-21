@@ -16,22 +16,15 @@ struct ComposerHelper: Sendable {
         guard let input = try? JSONSerialization.data(withJSONObject: request) else { return nil }
         let python = python, script = script, bundled = bundled
         return await Task.detached(priority: .userInitiated) { () -> [String: Any]? in
-            let process = Process(), output = Pipe(), stdin = Pipe()
-            process.executableURL = URL(fileURLWithPath: python)
-            process.arguments = (python == "/usr/bin/env" ? ["python3"] : []) + (bundled ? ["-E", "-s", "-B"] : []) + [script.path]
-            var environment = ProcessInfo.processInfo.environment
-            for name in ["PYTHONHOME", "PYTHONPATH", "PYTHONUSERBASE", "PYTHONSTARTUP"] { environment.removeValue(forKey: name) }
-            environment["PYTHONNOUSERSITE"] = "1"
-            environment["PYTHONDONTWRITEBYTECODE"] = "1"
-            process.environment = environment
-            process.standardInput = stdin; process.standardOutput = output; process.standardError = FileHandle.nullDevice
-            do { try process.run() } catch { return nil }
-            DispatchQueue.global().asyncAfter(deadline: .now() + 15) { if process.isRunning { process.terminate() } }
-            stdin.fileHandleForWriting.write(input)
-            try? stdin.fileHandleForWriting.close()
-            let data = output.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            RepriseProcess.runJSON(
+                python: python,
+                script: script,
+                bundled: bundled,
+                args: [],
+                input: input,
+                timeout: 15,
+                acceptNonZeroJSON: true
+            )
         }.value
     }
 }

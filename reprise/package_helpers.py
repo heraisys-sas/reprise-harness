@@ -27,7 +27,7 @@ ASSETS += ('registry_marker.py', 'registry_adopt.py')
 ASSETS += ('approval_delegation.py',)  # #117: inert, operator-only scoped grant registry.
 ASSETS += ('experts-manifest.json',)  # Déclarations experts #258, requises par expert_mcp.py.
 ASSETS += ('vault_status.py',)  # Noninteractive existing-key verification for the privacy UI.
-ASSETS += ('memory_admin.py',)  # Memory administration packaging; independent of local execution.
+ASSETS += ('memory_admin.py', 'memory_store.py', 'memory_mcp.py', 'sqlite_wal_kit.py', 'reprise_gh_state.py')  # Memory store, MCP tools & Phase 3a WAL/GH consolidation (D07).
 # #324 : serveur MCP mémoire (reprise_memory_mcp/adapter) retiré ; memory_integration
 # ne fait plus que reconnaître les connecteurs hérités à retirer.
 ASSETS += ('memory_integration.py', 'coordinator_jobs.py', 'coordinator_local.py', 'coordinator_candidate.py', 'coordinator_recall.py')
@@ -37,12 +37,13 @@ ASSETS += ('codex_thread_observer.py',)  # #245 : observation lecture seule des 
 ASSETS += ('metaai_reprise_build.py', 'metaai_reprise_client.py', 'metaai_ui_dispatch.py',
            'metaai_patch_dylib_path.py', 'metaai_reprise.m', 'metaai_sec_shim.m')  # Redéploiement ReMetaAI via reprise metaai-integration-* (GUI) ; sources .m requises par compile_dylibs().
 ASSETS += ('metaai_bundle.py',)  # #318 : paquet de revue Meta AI, importé par expert_mcp.
+ASSETS += ('expert_schemas.py', 'expert_slots.py', 'expert_readonly.py')  # Modules extraits de expert_mcp.py.
 ASSETS += ('expert_router.py',)  # #271 : importé par expert_mcp après chaque délégation.
 # #325 : moteur de politique en mode ombre. policy/routing.dl est aplati en
 # routing.dl dans le payload (payload plat) ; policy_engine.policy_path cherche les deux.
 ASSETS += ('policy_engine.py', 'policy_facts.py', 'policy_shadow.py', 'policy_shadow_journal.py', 'route_confidence.py', 'rule_proposals.py',
            'policy/routing.dl')
-ASSETS += ('filesystem_guards.py',)  # Corrections MetaAI 2026-12-07 : gardes filesystem factorisées, importées par dsh_expert.py (write_overlay).
+ASSETS += ('filesystem_guards.py', 'integration_kit.py', 'sqlite_store_kit.py')  # Gardes filesystem, primitives d'intégration et helpers SQLite partagés.
 ASSETS += ('secret_patterns.py',)  # #335 : motifs de secrets partagés (handoff_checkpoint, reprise_issue_save, reprise_verify).
 ASSETS += ('handoff_checkpoint.py', 'handoff_readers.py', 'handoff_service.py', 'dsh-session-read.cjs')  # #335 : checkpoint de passage, lecteur DSH, outil MCP (importés par expert_mcp).
 ASSETS += ('checkpoint_completions.py',)  # #335 lot 3 : pseudo-modèle de compaction DSH (importe handoff_checkpoint).
@@ -56,8 +57,9 @@ ASSETS += ('operator_presence.py',)  # #438 : confirmation de présence avant un
 ASSETS += ('operator_delegate.py',)  # #441 : voie opérateur de reprise_delegate (CLI reprise delegate).
 ASSETS += ('reprise_verify.py',)  # #327 : vérification déterministe, importée par expert_mcp et reprise_issue_save/finish.
 ASSETS += ('antigravity_integration.py', 'antigravity_expert.py', 'antigravity_quota.py', 'agy_session.py', 'agy_continuation.py')  # #598 lot 2 : relance agy -r ; #341 : intégration gérée, routes et quotas Antigravity ↔ Reprise ; #552 : clé et réglages agy.
+ASSETS += ('claude_code_continuation.py', 'next_wake.py')  # #575 : relance claude --resume (opt-in) et STATE/next-wake.json.
 ASSETS += ('links_status.py',)  # #538 : liaisons entre applications (lecture seule)
-ASSETS += ('reprise_gh.py', 'reprise_gh_mcp.py', 'reprise_gh_actors.py', 'reprise_gh_pulls.py', 'gh_integration.py', 'reprise_issue_work.py', 'reprise_issue_take.py', 'reprise_issue_save.py', 'reprise_issue_finish.py', 'reprise_issue_gc.py', 'perimetre_guard.py')  # #299 L6 : nettoyage operateur (reprise work gc) ; L1 : registre de travail sur issue ; L3 : prise d'issue (worktree) ; L4 : enregistrement (garde de perimetre) ; L5 : fin (PR vers dev, passation) ; #270 : service gh audité, pont MCP stdio, jetons d'acteur (lot 2), PR/revue/fusion/CI (lot 3).
+ASSETS += ('reprise_gh.py', 'reprise_gh_mcp.py', 'reprise_gh_actors.py', 'reprise_gh_pulls.py', 'reprise_gh_autoreview.py', 'gh_integration.py', 'reprise_issue_work.py', 'reprise_issue_take.py', 'reprise_issue_save.py', 'reprise_issue_finish.py', 'reprise_issue_gc.py', 'perimetre_guard.py')  # #299 L6 : nettoyage operateur (reprise work gc) ; L1 : registre de travail sur issue ; L3 : prise d'issue (worktree) ; L4 : enregistrement (garde de perimetre) ; L5 : fin (PR vers dev, passation) ; #270 : service gh audité, pont MCP stdio, jetons d'acteur (lot 2), PR/revue/fusion/CI (lot 3) ; #633 : revue croisée auto.
 # Documentation durable embarquée dans le payload ; résolue depuis la racine du dépôt.
 DOCS = (
     'docs/integrations/claude/CLAUDE-DESKTOP-APPLY.md',

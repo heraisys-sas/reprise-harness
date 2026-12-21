@@ -178,9 +178,10 @@ class RoutesTests(unittest.TestCase):
             self.db.execute('INSERT INTO engine_settings VALUES (?,?)', ('claude-desktop', json.dumps({'socket': path})))
             self.db.commit()
 
-            # No socket file at all: daemon absent.
+            # No socket file at all: daemon absent (message propre à claude-desktopd).
             with self.assertRaises(engines.Unavailable) as expected:
-                engines.socket_path({'socket': path})
+                engines.socket_path({'socket': path}, service='claude-desktopd')
+            self.assertIn('claude-desktopd', expected.exception.reason)
             self.assertEqual(claude_desktop.status(self.db, '/private/tmp')['routes']['native_patch'],
                              {'enabled': True, 'state': 'indisponible', 'connection': 'absent',
                               'reason': expected.exception.reason})
@@ -227,6 +228,14 @@ class RoutesTests(unittest.TestCase):
         self.assertIn('configured_socket', result)
         self.assertIn('candidates', result)
         self.assertTrue(result['candidates'])
+
+    def test_status_handles_probe_socket_oserror(self):
+        with patch('claude_desktop.engines.socket_path', return_value=Path('/tmp/fake.sock')), \
+                patch('claude_desktop_rpc.probe_dispatch_socket', side_effect=OSError('refused')), \
+                patch('claude_desktop_rpc.Client', CdpStatusClient):
+            result = claude_desktop.status(self.db, '/private/tmp')
+        self.assertTrue(result['candidates'][0]['detected'])
+        self.assertIn('connexion non établie', result['candidates'][0]['reason'])
 
 
 if __name__ == '__main__':
