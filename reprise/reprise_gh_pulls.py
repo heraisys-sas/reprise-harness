@@ -348,8 +348,10 @@ def evaluate(params, author, reviews):
             'author_known': bool(author)}
 
 
-def _refusal_message(number, head_sha, verdict):
+def _refusal_message(number, head_sha, verdict, auto_skipped=None):
     parts = ['Fusion de #%d refusee (review_required) sur le head %s.' % (number, head_sha[:12])]
+    if auto_skipped:
+        parts.append('Revue automatique ignoree (%s).' % auto_skipped)
     if verdict['blocking_harnesses']:
         parts.append('request_changes en cours depuis : %s ; une nouvelle revue exige un nouveau head.'
                      % ', '.join(verdict['blocking_harnesses']))
@@ -407,33 +409,36 @@ def merge(who, store, repo, number, method='merge', override_reason=None,
     if decision == 'review_required' and override_reason is None:
         verdict = evaluate(reprise_gh.review_params(policy, rule), store.pull_author(key, number),
                            store.reviews(key, number, head_sha))
+        auto_skipped = None
         if not verdict['satisfied'] and not verdict['blocking_harnesses'] and auto_review:
-            may_run = reviewer is not None or kwargs.get('token_provider') is None or auto_review == 'force'
-            if may_run:
-                ci_before = _ci_gate(who, path, repo, number, head_sha, decision, rule, override_reason, **kwargs)
-                import reprise_gh_autoreview
-                excluded = set(verdict['excluded_harnesses']) | {who['harness']} | set(verdict['approved_harnesses'])
-                auto_result = reprise_gh_autoreview.run_auto_review(
-                    who, store, repo, key, number, head_sha, excluded,
-                    reviewer=reviewer, auto_review=auto_review, **kwargs)
-                if auto_result is not None:
-                    verdict = evaluate(reprise_gh.review_params(policy, rule), store.pull_author(key, number),
-                                       store.reviews(key, number, head_sha))
-                    if auto_result['verdict'] == 'request_changes':
-                        _audit(who, 'PUT', path, 'refused', kwargs=kwargs, op='pull.merge', decision=decision,
-                               reason='auto_review_requested_changes', rule=rule, head_sha=head_sha,
-                               auto_reviewer=auto_result['harness'], auto_review_sha256=auto_result['sha256'])
-                        raise reprise_gh.GhError(
-                            '%s\n\nConstats revue automatique (%s) :\n%s'
-                            % (_refusal_message(number, head_sha, verdict),
-                               auto_result['harness'], auto_result['body'][:4000]))
-                    # Re-check CI after auto-review finishes so ci_before is fresh before PUT /merge.
-                    ci_before = None
+            ci_before = _ci_gate(who, path, repo, number, head_sha, decision, rule, override_reason, **kwargs)
+            import reprise_gh_autoreview
+            excluded = set(verdict['excluded_harnesses']) | {who['harness']} | set(verdict['approved_harnesses'])
+            skip_info = {}
+            auto_result = reprise_gh_autoreview.run_auto_review(
+                who, store, repo, key, number, head_sha, excluded,
+                reviewer=reviewer, auto_review=auto_review, skip_info=skip_info, **kwargs)
+            if auto_result is None:
+                auto_skipped = skip_info.get('reason')
+            else:
+                verdict = evaluate(reprise_gh.review_params(policy, rule), store.pull_author(key, number),
+                                   store.reviews(key, number, head_sha))
+                if auto_result['verdict'] == 'request_changes':
+                    _audit(who, 'PUT', path, 'refused', kwargs=kwargs, op='pull.merge', decision=decision,
+                           reason='auto_review_requested_changes', rule=rule, head_sha=head_sha,
+                           auto_reviewer=auto_result['harness'], auto_review_sha256=auto_result['sha256'])
+                    raise reprise_gh.GhError(
+                        '%s\n\nConstats revue automatique (%s) :\n%s'
+                        % (_refusal_message(number, head_sha, verdict),
+                           auto_result['harness'], auto_result['body'][:4000]))
+                # Re-check CI after auto-review finishes so ci_before is fresh before PUT /merge.
+                ci_before = None
         if not verdict['satisfied']:
             _audit(who, 'PUT', path, 'refused', kwargs=kwargs, op='pull.merge', decision=decision,
                    reason='reviews_missing', rule=rule, head_sha=head_sha, missing=verdict['missing'],
-                   blocking=verdict['blocking_harnesses'])
-            raise reprise_gh.GhError(_refusal_message(number, head_sha, verdict))
+                   blocking=verdict['blocking_harnesses'],
+                   **({'auto_review_skipped': auto_skipped} if auto_skipped else {}))
+            raise reprise_gh.GhError(_refusal_message(number, head_sha, verdict, auto_skipped=auto_skipped))
         grant = 'review_satisfied'
     elif decision == 'review_required':
         grant = 'operator_override'
