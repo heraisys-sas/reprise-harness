@@ -147,11 +147,17 @@ def _private_dir(fd):
         raise ValueError('Memory directory must be private and owned')
 
 
+def _shadow_trust(_source):
+    # Legacy Memory does not authenticate callers; mirror conservatively as non-authoritative.
+    return 'harness_asserted'
+
+
 class Memory:
     """In-process API; provide crypt(data, purpose, operation) for test isolation."""
-    def __init__(self, state_directory, *, crypt=None):
+    def __init__(self, state_directory, *, crypt=None, shadow_memory=True):
         self.state = Path(state_directory).expanduser().absolute()
         self.crypt = crypt or vault.crypt
+        self.shadow_memory = bool(shadow_memory)
         if self.state.is_symlink() or not self.state.is_dir():
             raise ValueError('An existing private state directory is required')
         fd = os.open(self.state, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -169,6 +175,16 @@ class Memory:
         finally:
             os.close(fd)
         self.directory = self.state / 'orchestrator-memory.noindex'
+
+    def _mirror_shadow(self, callback):
+        if not getattr(self, 'shadow_memory', False):
+            return
+        try:
+            import memory_store
+            with memory_store.MemoryStore(self.state) as store:
+                callback(store)
+        except Exception:
+            pass
 
     def _project(self, project_id):
         """Query the registry in another process, preserving this process's SQLite locks."""
@@ -512,7 +528,17 @@ class Memory:
             ident, now = str(uuid.uuid4()), time.time()
             db.execute('INSERT INTO facts VALUES (?,?,?,?,?,?,?)', (project_id, ident, 1, text, _json(source), now, now))
             return {'id': ident, 'revision': 1}
-        return self._mutate(project_id, operation_id, payload, action)
+        result = self._mutate(project_id, operation_id, payload, action)
+        def _mirror(store):
+            if store.get_item(result['id'], include_deleted=True) is not None:
+                return
+            sid = store.ensure_scope('project', scope_id=project_id, project_id=project_id)
+            store.put_item(sid, kind='fact', trust_level=_shadow_trust(source),
+                           title=text[:120], body=text, summary=text[:240],
+                           source=source, recorded_by=source.get('recorded_by'),
+                           item_id=result['id'], deduplicate=False)
+        self._mirror_shadow(_mirror)
+        return result
 
     def get_fact(self, project_id, fact_id):
         self._project(project_id); _uuid(fact_id)
@@ -566,7 +592,20 @@ class Memory:
             if cursor.rowcount != 1:
                 raise ValueError('Missing fact or revision conflict')
             return {'id': fact_id, 'revision': expected_revision + 1}
-        return self._mutate(project_id, operation_id, payload, action)
+        result = self._mutate(project_id, operation_id, payload, action)
+        def _mirror(store):
+            existing = store.get_item(fact_id)
+            if existing is None:
+                sid = store.ensure_scope('project', scope_id=project_id, project_id=project_id)
+                store.put_item(sid, kind='fact', trust_level=_shadow_trust(source),
+                               title=text[:120], body=text, summary=text[:240],
+                               source=source, recorded_by=source.get('recorded_by'),
+                               item_id=fact_id, deduplicate=True)
+            else:
+                store.update_item(fact_id, expected_revision=existing['revision'],
+                                  title=text[:120], body=text, summary=text[:240], source=source)
+        self._mirror_shadow(_mirror)
+        return result
 
     @staticmethod
     def _revision(revision, *, allow_zero=False):
@@ -588,7 +627,12 @@ class Memory:
             if recorded_by is not None:
                 result['recorded_by'] = payload['recorded_by']
             return result
-        return self._mutate(project_id, operation_id, payload, action)
+        result = self._mutate(project_id, operation_id, payload, action)
+        def _mirror(store):
+            if store.get_item(fact_id) is not None:
+                store.delete_item(fact_id)
+        self._mirror_shadow(_mirror)
+        return result
 
     def validate_checkpoint_scope(self, work_id):
         """Deterministic host precondition checked before intent admission."""
@@ -626,7 +670,29 @@ class Memory:
             db.execute('INSERT INTO checkpoints VALUES (?,?,?,?,?,?)',
                        (project_id, work_id, ident, version, _json(checkpoint), time.time()))
             return {'id': ident, 'work_id': work_id, 'version': version}
-        return self._mutate(project_id, operation_id, payload, action)
+        result = self._mutate(project_id, operation_id, payload, action)
+        def _mirror(store):
+            sid = store.ensure_scope('work', project_id=project_id, work_id=work_id)
+            body = '\n'.join(decisions + constraints + [next_action] + uncertain_effects)
+            sealed = None
+            try:
+                sealed = self.crypt(json.dumps(payload, sort_keys=True).encode('utf-8'), PURPOSE, 'seal')
+            except Exception:
+                sealed = None
+            content_sha = hashlib.sha256(json.dumps(payload, sort_keys=True).encode('utf-8')).hexdigest()
+            with store.db:
+                store.db.execute(
+                    'INSERT OR IGNORE INTO memory_checkpoints(id, scope_id, work_id, version, harness, '
+                    'session_id, content_sha256, payload_enc, summary, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
+                    (result['id'], sid, work_id, result['version'], 'orchestrator', None,
+                     content_sha, sealed, next_action[:240], time.time()))
+            if store.get_item(result['id'], include_deleted=True) is None:
+                store.put_item(sid, kind='checkpoint_summary', trust_level=_shadow_trust(source),
+                               title=next_action[:120], body=body, summary=next_action[:240],
+                               source=source, recorded_by=source.get('recorded_by'),
+                               item_id=result['id'], deduplicate=False)
+        self._mirror_shadow(_mirror)
+        return result
 
     def get_checkpoint(self, project_id, checkpoint_id):
         self._project(project_id); _uuid(checkpoint_id)

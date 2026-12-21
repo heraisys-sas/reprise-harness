@@ -77,6 +77,19 @@ class ExplicitCloseTests(unittest.TestCase):
             del bridge
             gc.collect()
 
+    def test_memory_store_close_releases_connection(self):
+        import memory_store
+        error_on_resource_warnings()
+        self.addCleanup(warnings.resetwarnings)
+        with tempfile.TemporaryDirectory() as folder:
+            store = memory_store.MemoryStore(Path(folder) / 'state')
+            try:
+                store.stats()
+                store.close()
+            finally:
+                del store
+            gc.collect()
+
 
 if __name__ == '__main__':
     unittest.main()

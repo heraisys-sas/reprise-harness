@@ -523,8 +523,10 @@ class Handler(BaseHTTPRequestHandler):
 
         def build():
             with server.build_slots:
-                return build_checkpoint(messages, server.max_chars, server.facts_mode,
-                                        turn_rank=server.turn_rank, **server.build_options)
+                content = build_checkpoint(messages, server.max_chars, server.facts_mode,
+                                           turn_rank=server.turn_rank, **server.build_options)
+            _mirror_checkpoint(server, content)
+            return content
         try:
             if request.get('stream') is True:
                 return self._stream_response(build=build)
@@ -627,12 +629,24 @@ class Handler(BaseHTTPRequestHandler):
 # --------------------------------------------------------------------------
 
 
+def _mirror_checkpoint(server, content):
+    memory_state = getattr(server, 'memory_state', None)
+    if not memory_state or not content:
+        return
+    try:
+        import memory_store
+        with memory_store.MemoryStore(memory_state) as store:
+            store.ingest_checkpoint(content, harness='dsh', vault_root=getattr(server, 'vault_root', None))
+    except Exception:
+        pass
+
+
 class CheckpointServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
     def __init__(self, address, token, max_chars, facts_mode='none', turn_rank='none',
-                 build_options=None):
+                 build_options=None, memory_state=None, vault_root=None):
         if isinstance(address, tuple):
             address = (resolve_host(address[0]), address[1])
         self.token = token
@@ -640,6 +654,8 @@ class CheckpointServer(ThreadingHTTPServer):
         self.facts_mode = facts_mode
         self.turn_rank = turn_rank
         self.build_options = dict(build_options or {})   # options #405–#407/#452 de build_checkpoint
+        self.memory_state = memory_state
+        self.vault_root = vault_root
         self.pending = 0
         self.pending_lock = threading.Lock()
         self.build_slots = threading.BoundedSemaphore(BUILD_PARALLEL)
@@ -777,6 +793,8 @@ def main(argv=None):
     parser.add_argument('--model-profile', choices=sorted(tool_facts_module.MODEL_PROFILES),
                         help="budget adaptatif par modèle (#407) : remplace --max-chars par le plafond "
                              "du profil et ajuste la part des faits selon la redondance")
+    parser.add_argument('--memory-state', metavar='DOSSIER',
+                        help="dossier d'état pour le shadow write memory.sqlite (D07 Phase 1 ; 'none' désactive)")
     args = parser.parse_args(argv)
     build_options = {'prefilter': args.prefilter, 'local_narrow': args.local_narrow,
                      'fact_ranker': args.fact_ranker, 'instant_prefilter': args.instant_prefilter,
@@ -791,17 +809,26 @@ def main(argv=None):
             facts_module.CACHE_DIR = Path(desktop_mode.DEFAULT_STATE).expanduser() / 'assistant-facts-cache'
         facts_module.cache_prune()
     try:
+        if args.memory_state == 'none':
+            memory_state = None
+        elif args.memory_state:
+            memory_state = str(Path(args.memory_state).expanduser())
+        else:
+            from app_paths import state_location
+            memory_state = str(state_location(Path(__file__).parent, 'state'))
         token, token_source = resolve_token(args)
         if args.socket:
             path = unix_socket_path(args.socket, args.run_root)
             server = UnixCheckpointServer(str(path), token=token, max_chars=args.max_chars,
                                           facts_mode=args.assistant_facts, turn_rank=args.turn_rank,
-                                          build_options=build_options)
+                                          build_options=build_options, memory_state=memory_state,
+                                          vault_root=Path(__file__).parent)
             listen = 'unix:%s' % path
         else:
             server = CheckpointServer((args.host, args.port), token=token, max_chars=args.max_chars,
                                       facts_mode=args.assistant_facts, turn_rank=args.turn_rank,
-                                      build_options=build_options)
+                                      build_options=build_options, memory_state=memory_state,
+                                      vault_root=Path(__file__).parent)
             listen = 'http://%s:%d/v1' % tuple(server.server_address[:2])
     except (OSError, ValueError) as exc:
         print('refus : %s' % exc, file=sys.stderr)

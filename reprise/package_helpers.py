@@ -27,7 +27,7 @@ ASSETS += ('registry_marker.py', 'registry_adopt.py')
 ASSETS += ('approval_delegation.py',)  # #117: inert, operator-only scoped grant registry.
 ASSETS += ('experts-manifest.json',)  # Déclarations experts #258, requises par expert_mcp.py.
 ASSETS += ('vault_status.py',)  # Noninteractive existing-key verification for the privacy UI.
-ASSETS += ('memory_admin.py',)  # Memory administration packaging; independent of local execution.
+ASSETS += ('memory_admin.py', 'memory_store.py')  # Memory administration & unified WAL store (D07 Phase 1).
 # #324 : serveur MCP mémoire (reprise_memory_mcp/adapter) retiré ; memory_integration
 # ne fait plus que reconnaître les connecteurs hérités à retirer.
 ASSETS += ('memory_integration.py', 'coordinator_jobs.py', 'coordinator_local.py', 'coordinator_candidate.py', 'coordinator_recall.py')
