@@ -98,7 +98,7 @@ CIRCUIT_DEMANDEUR = (
 class TaskStore:
     def __init__(self, path):
         self.path = Path(path).expanduser()
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         self._lock = threading.RLock()
         self._conn = sqlite3.connect(sqlite_wal_kit.private_file(self.path), check_same_thread=False, timeout=5.0)
         self._conn.row_factory = sqlite3.Row

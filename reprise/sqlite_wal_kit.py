@@ -110,17 +110,30 @@ _copy_via_subprocess = copy_private
 
 
 def private_file(path):
-    """Create/validate a private (0600) regular DB file owned by us; refuse symlinks and foreign owners."""
+    """Create/validate a private (0600) regular DB file owned by us without dropping fcntl locks."""
     path = str(path)
-    fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0), 0o600)
     try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
-            raise ValueError('SQLite state file must be a regular file owned by the current user')
-        if stat.S_IMODE(info.st_mode) & 0o077:
-            os.fchmod(fd, 0o600)
-    finally:
-        os.close(fd)
+        info = os.lstat(path)
+    except FileNotFoundError:
+        try:
+            fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+        except FileExistsError:
+            info = os.lstat(path)
+        else:
+            os.close(fd)
+            return path
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+        raise ValueError('SQLite state file must be a regular file owned by the current user')
+    if stat.S_IMODE(info.st_mode) & 0o077:
+        os.chmod(path, 0o600)
+    for suffix in ('-wal', '-shm'):
+        sidecar = path + suffix
+        try:
+            sinfo = os.lstat(sidecar)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISREG(sinfo.st_mode) and sinfo.st_uid == os.getuid() and (stat.S_IMODE(sinfo.st_mode) & 0o077):
+            os.chmod(sidecar, 0o600)
     return path
 
 

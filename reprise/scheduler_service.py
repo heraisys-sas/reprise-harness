@@ -123,6 +123,7 @@ def readonly_registry(path):
         if signature() != before:
             raise ValueError('Registre modifié pendant inspection ; réessayer sans modifier le service.')
         with closing(sqlite3.connect(copied.as_uri() + '?mode=ro', uri=True)) as db:
+            db.execute('PRAGMA query_only=ON')
             yield db
 
 

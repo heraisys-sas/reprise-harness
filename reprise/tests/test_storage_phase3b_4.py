@@ -112,7 +112,7 @@ class ReadOnlyHelpers(Base):
         self.assertEqual(mode(target), 0o600)
         link = self.base / 'link.sqlite'
         link.symlink_to(target)
-        with self.assertRaises(OSError):
+        with self.assertRaises((OSError, ValueError)):
             sqlite_wal_kit.private_file(link)
 
     def test_codex_thread_observer_reads_via_kit(self):
@@ -228,8 +228,56 @@ class ChannelDatabases(Base):
         real = self.base / 'real.sqlite'
         real.write_bytes(b'')
         (self.state / 'quick.sqlite').symlink_to(real)
-        with self.assertRaises(OSError):
+        with self.assertRaises((OSError, ValueError)):
             desktop_task_store.TaskStore(self.state, self.project)
+
+    def test_private_file_preserves_fcntl_lock_and_hardens_sidecars(self):
+        import fcntl
+        self.state.mkdir(mode=0o700)
+        db_path = self.state / 'locktest.sqlite'
+        sqlite_wal_kit.private_file(db_path)
+        db_path.chmod(0o644)
+        wal = self.state / 'locktest.sqlite-wal'
+        shm = self.state / 'locktest.sqlite-shm'
+        wal.write_bytes(b'w')
+        shm.write_bytes(b's')
+        wal.chmod(0o644)
+        shm.chmod(0o644)
+        holder = os.open(str(db_path), os.O_RDWR)
+        try:
+            fcntl.lockf(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            sqlite_wal_kit.private_file(db_path)
+            self.assertEqual(mode(db_path), 0o600)
+            self.assertEqual(mode(wal), 0o600)
+            self.assertEqual(mode(shm), 0o600)
+            probe = subprocess.run(
+                [sys.executable, '-c',
+                 'import fcntl, os, sys; fd=os.open(sys.argv[1], os.O_RDWR); '
+                 'fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)',
+                 str(db_path)],
+                capture_output=True, text=True)
+            self.assertNotEqual(probe.returncode, 0, 'fcntl lock was dropped by private_file()')
+        finally:
+            os.close(holder)
+
+    def test_claude_desktop_quick_closes_db_on_prepare_error(self):
+        import claude_desktop_quick
+        self.state.mkdir(mode=0o700)
+        real_connect = sqlite3.connect
+        opened = []
+
+        def track(*a, **k):
+            conn = real_connect(*a, **k)
+            opened.append(conn)
+            return conn
+
+        with mock.patch.object(claude_desktop_quick.sqlite3, 'connect', side_effect=track), \
+             mock.patch.object(sqlite_wal_kit, 'prepare_channel_db', side_effect=ValueError('future')):
+            with self.assertRaises(ValueError):
+                claude_desktop_quick.Endpoint(self.project, self.state)
+        self.assertEqual(len(opened), 1)
+        with self.assertRaises(sqlite3.ProgrammingError):
+            opened[0].execute('SELECT 1')
 
     def test_boundary_databases_untouched(self):
         self.state.mkdir(mode=0o700)

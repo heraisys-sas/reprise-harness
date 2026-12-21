@@ -130,11 +130,15 @@ class Endpoint:
         state.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.state = state
         self.db = sqlite3.connect(sqlite_wal_kit.private_file(state/'quick.sqlite'), timeout=2)
+        try:
+            sqlite_wal_kit.prepare_channel_db(self.db, 'quick', 1)
+            self.db.execute('CREATE TABLE IF NOT EXISTS quick_submissions(scope TEXT,id TEXT,payload TEXT,day INTEGER,PRIMARY KEY(scope,id))')
+            self.db.execute('CREATE TABLE IF NOT EXISTS quick_calls(scope TEXT,day INTEGER,count INTEGER,PRIMARY KEY(scope,day))')
+            self.db.commit()
+        except BaseException:
+            self.db.close()
+            raise
         weakref.finalize(self, type(self)._safe_close, self.db)
-        sqlite_wal_kit.prepare_channel_db(self.db, 'quick', 1)
-        self.db.execute('CREATE TABLE IF NOT EXISTS quick_submissions(scope TEXT,id TEXT,payload TEXT,day INTEGER,PRIMARY KEY(scope,id))')
-        self.db.execute('CREATE TABLE IF NOT EXISTS quick_calls(scope TEXT,day INTEGER,count INTEGER,PRIMARY KEY(scope,day))')
-        self.db.commit()
         self.db.execute('CREATE TABLE IF NOT EXISTS quick_identity(scope TEXT NOT NULL)')
         identities = {row[0] for row in self.db.execute('SELECT scope FROM quick_identity')}
         identities.update(row[0] for row in self.db.execute('SELECT DISTINCT scope FROM quick_submissions'))
