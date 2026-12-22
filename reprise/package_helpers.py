@@ -12,6 +12,7 @@ ASSETS = ('apple_expert.py', 'apple_pilot.py', 'apple_pilot_service.py', 'apple_
 
 ASSETS += ('yaml_contract.py', 'codex_config_update.py',)
 ASSETS += ('identifiers.py',)  # Validation partagée des UUID canoniques.
+ASSETS += ('review_worktree.py',)  # #675 : diff et fichiers joints à une revue déléguée.
 ASSETS += ('autoclaw_expert.py',)  # #321 : route Reprise → AutoClaw v2 (zcode headless).
 ASSETS += ('runtime_paths.py',)  # #323 : chemins des sockets des démons (~/.reprise/run), source unique.
 ASSETS += ('desktop_patch.py',)  # #323 : importé par setup_check (patch ReClaude périmé) ; repatch depuis le bundle.

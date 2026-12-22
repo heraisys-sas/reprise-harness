@@ -317,7 +317,8 @@ def outcome(code, events, invalid, requested, stderr):
                       'reason': 'dsh turn ended %s (exit %s); no automatic retry.' % (kind or 'without terminal reason', code)}
 
 
-def review(program, root, question, *, route, profile, state, thread_id=None, paths=None, timeout=300, call_chain=None):
+def review(program, root, question, *, route, profile, state, thread_id=None, paths=None, timeout=300, call_chain=None,
+           evidence=''):
     """Un tour headless en lecture seule ; reçu {status, thread_id, response, usage, route, billing, overlay_digest}."""
     root = Path(root).resolve(strict=True)
     if not root.is_dir() or not isinstance(question, str) or not question.strip() or len(question) > QUESTION_MAX_CHARS:
@@ -340,7 +341,7 @@ def review(program, root, question, *, route, profile, state, thread_id=None, pa
     refused = preflight(program, profile)
     if refused:
         return result | refused
-    prompt = question + claude_expert.context(root, paths)
+    prompt = question + evidence + claude_expert.context(root, paths)
     try:
         path, digest = write_overlay(state, provider, model, effort)
         result['overlay_digest'] = digest

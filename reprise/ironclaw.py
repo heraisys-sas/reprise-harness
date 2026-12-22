@@ -207,7 +207,7 @@ def health(program, values, *, timeout=30):
 
 
 def review(program, values, root, question, *, kind='expertise', level='standard',
-           paths=None, timeout=300):
+           paths=None, timeout=300, evidence=''):
     """Delegate one bounded question to the remote agent; context files attached.
 
     Mirrors the shape of codex_expert.review / claude_expert.review: returns
@@ -222,7 +222,7 @@ def review(program, values, root, question, *, kind='expertise', level='standard
     from claude_desktop import context_files
     # La borne QUESTION_MAX_CHARS porte sur la question ; le contexte est un budget séparé
     # (revue MAJEUR 4) — le prompt combiné part sans revalidation de question.
-    prompt = question + context_files(root, paths)
+    prompt = question + evidence + context_files(root, paths)
     result = {'status': 'needs_review', 'resumable': False, 'project_root': str(root),
               'kind': kind, 'level': level, 'quota_remaining': None,
               'model': None, 'billing': None, 'automatic_fallback': False}

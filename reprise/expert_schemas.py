@@ -311,6 +311,10 @@ POLICY_PROPERTIES = {
     'stop_on_deadline': {'type': 'boolean', 'default': False,
                          'description': 'Authorize turn/interrupt when execution_seconds is reached.'},
 }
+PATHS_SCHEMA = {'type': 'array', 'maxItems': 30, 'items': {'type': 'string'},
+                'description': 'Files whose full content is given to the expert: relative to project_root '
+                               '(reprise_backends), or to the issue worktree when issue is set. Most experts '
+                               'see no other file.'}
 RECONCILE_SCHEMA = {
     'type': 'object', 'properties': {
         'request_key': {'type': 'string', 'minLength': 1, 'maxLength': 128, 'pattern': r'\S'},
@@ -336,7 +340,7 @@ TOOLS = [
      'inputSchema': LOOKUP_SCHEMA},
     {'name': 'reprise_reconcile', 'description': 'Reconcile a persisted request with its native turn: observe active, finished, interrupted, awaiting approval or unavailable owner, and capture a late result. Never starts a new turn. action="stop" is the only interruption path and requires an explicit authorized reason.',
      'inputSchema': RECONCILE_SCHEMA},
-    {'name': 'reprise_delegate', 'description': 'Delegate expertise, review or a bounded batch. Codex mode implementation applies project edits only when the integration grants workspace writes. Default Codex: standard Sol, deep Astra, standard batch Luna. Explicit claude-code when configured: Sonnet/medium or Opus/high (deep); expertise has no tools, only question and supplied project file snapshots; implementation (operator grant, issue required) works in the issue worktree taken by Reprise and records through reprise_issue_save. Returns text/patches to verify. Never silently switches backend or billing. Continue via reprise_followup.',
+    {'name': 'reprise_delegate', 'description': 'Delegate expertise, review or a bounded batch. Codex mode implementation applies project edits only when the integration grants workspace writes. Default Codex: standard Sol, deep Astra, standard batch Luna. Explicit claude-code when configured: Sonnet/medium or Opus/high (deep); expertise has no tools. For any backend, give files with paths and a branch under review with issue; implementation (operator grant, issue required) works in the issue worktree taken by Reprise and records through reprise_issue_save. Returns text/patches to verify. Never silently switches backend or billing. Continue via reprise_followup.',
      'inputSchema': SCHEMA | {'properties': SCHEMA['properties'] | POLICY_PROPERTIES | {
          'return_mode': {'type': 'string', 'enum': ['full', 'receipt'], 'default': 'full'},
          'verify': {'type': 'string', 'enum': list(reprise_verify.LEVELS),
@@ -349,9 +353,13 @@ TOOLS = [
          'model': MODEL_SCHEMA,
          'backend': {'type': 'string', 'enum': ['codex', 'ironclaw', 'claude-code', 'claude-desktop', 'foundation-models', 'chatgpt', 'metaai', 'dsh']},
          'dsh_route': DSH_ROUTE_SCHEMA,
-         'paths': {'type': 'array', 'maxItems': 30, 'items': {'type': 'string'}},
+         'paths': PATHS_SCHEMA,
          'chatId': {'type': 'string'},
-         'issue': {'type': 'integer', 'minimum': 1, 'description': 'claude-code implementation: issue taken by Reprise for the worker.'},
+         'issue': {'type': 'integer', 'minimum': 1,
+                   'description': 'Expertise/review, any backend: Reprise attaches the diff of the worktree '
+                                  '<workspace>/issues/<n> (uncommitted changes included) and reads paths there; do not '
+                                  'paste the diff. review_source in the result names the version reviewed and anything '
+                                  'left out. claude-code implementation (required): issue taken by Reprise for the worker.'},
          'filePaths': {'type': 'array', 'maxItems': 10, 'items': {'type': 'string'},
                        'description': 'claude-desktop attachments: project files only (relative to the project root, or absolute under it).'},
          'bundle': {'type': 'object', 'additionalProperties': False, 'required': ['commit', 'paths'],
@@ -382,7 +390,7 @@ TOOLS = [
          'timeout_ms': {'type': 'number', 'minimum': 0, 'maximum': 600000}},
          'required': ['action', 'consumer_id'], 'additionalProperties': False}},
     {'name': 'codex_review', 'description': 'Ask Codex for a read-only project review. Uses ChatGPT quota. No automatic retries or approval. Returns its answer and session ID.',
-     'inputSchema': SCHEMA | {'properties': SCHEMA['properties'] | POLICY_PROPERTIES | {'paths': {'type': 'array', 'maxItems': 30, 'items': {'type': 'string'}}}}},
+     'inputSchema': SCHEMA | {'properties': SCHEMA['properties'] | POLICY_PROPERTIES | {'paths': PATHS_SCHEMA}}},
     {'name': 'codex_followup', 'description': 'Continue a review created by this project bridge; preserves its Codex conversation.',
      'inputSchema': SCHEMA | {'properties': SCHEMA['properties'] | POLICY_PROPERTIES | {'thread_id': {'type': 'string'}}, 'required': ['question', 'thread_id', 'request_key']}},
     {'name': 'reprise_followup', 'description': 'Continue an owned project session and inherit its execution mode. Omitted model preserves the thread route; explicit model overrides it, preserving effort. No fallback.',

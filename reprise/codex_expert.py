@@ -127,7 +127,7 @@ def stop_turn(client, thread_id, turn_id, reason):
 
 def review(program, values, project_root, question, paths=None, timeout=None, thread_id=None,
            model=None, effort=None, wait_timeout=30.0, execution_deadline=None, inactivity=None,
-           stop_on_deadline=False, on_turn=None, clock=None, implementation=False):
+           stop_on_deadline=False, on_turn=None, clock=None, implementation=False, evidence=''):
     """Run one bounded turn.
 
     Budgets are separate: `wait_timeout` bounds this client's wait only, `execution_deadline` is
@@ -233,7 +233,7 @@ def review(program, values, project_root, question, paths=None, timeout=None, th
         if (not isinstance(servers, list) or inventory.get('nextCursor') or
                 any(server.get('runtimeStatus') != 'disabled' for server in servers)):
             raise Unavailable('blocked_permission', 'Expert MCP isolation not confirmed; no turn submitted.')
-        text = question + ('\nScope: ' + ', '.join(scope) if scope else '\nScope: current project.')
+        text = question + evidence + ('\nScope: ' + ', '.join(scope) if scope else '\nScope: current project.')
         execution_started = clock()
         started_wall = time.time()
         deadline_wall = started_wall + execution_deadline if stop_on_deadline else None

@@ -28,6 +28,7 @@ import claude_expert
 from claude_expert import review as claude_review
 import dsh_expert
 import dsh_jobs  # #646 : tour détaché (return_mode=receipt)
+import review_worktree  # #675 : diff et fichiers joints à une revue
 import autoclaw_expert  # #321 : route Reprise → AutoClaw v2 (zcode headless)
 import antigravity_expert  # #341 lot 4 : routes antigravity-app (OAuth) et antigravity-cli (AI Studio)
 import claude_desktop
@@ -702,7 +703,7 @@ class Bridge:
             return result
         return dict(result, eligible_backends=listed)
 
-    def attempt_substitution(self, name, args, mode, attach, result, key=None):
+    def attempt_substitution(self, name, args, mode, attach, result, key=None, matter=None):
         """Substitution automatique de délégation, pilotée par le manifeste
         (automatic_fallback: true dans experts-manifest.json, confirmé par
         l'opérateur le 28/11, #298 ; champ absent = désactivée). Sur un refus déclencheur (quota_blocked, billing_unverified,
@@ -776,7 +777,11 @@ class Bridge:
             served_slot = self._acquire_slot(name, slot_args)
             if served_slot is None:
                 return result
-            served_result = self._call(name, dispatch_args, on_turn=attach)
+            material = matter or self._review_matter(dispatch_args, served, mode)
+            served_result = self._call(name, dispatch_args, on_turn=attach,
+                                       **({'matter': material} if material else {}))
+            if material and isinstance(served_result, dict):
+                served_result = dict(served_result, review_source=dict(material['source']))
         except Exception:
             # L'appelant finit la requête avec le refus d'origine inchangé.
             return result
@@ -932,14 +937,18 @@ class Bridge:
                     return preflight_result
             key = args.get('request_key')
             payload = {'tool': name, **clean}
-            payload['file_evidence'] = (file_evidence(self.root, args.get('paths'), args.get('filePaths'))
+            matter = self._review_matter(clean, clean.get('backend'), mode)  # #675 : lue une fois
+            by_issue = matter is not None and 'issue' in clean
+            payload['file_evidence'] = (matter['evidence'] if by_issue else
+                                        file_evidence(self.root, args.get('paths'), args.get('filePaths'))
                                         if mode == 'expertise' else [])
             parent = args.get('parent_request_key')
             if name in ('reprise_followup', 'codex_followup') and parent is None:
                 own = self.db.execute('SELECT parent FROM delegation_requests WHERE scope=? AND request_key=?', (self.requests.scope, key)).fetchone()
                 row = self.db.execute("SELECT r.request_key FROM delegation_requests r LEFT JOIN delegation_turns t ON r.scope=t.scope AND r.request_key=t.request_key WHERE r.scope=? AND (json_extract(r.result,'$.thread_id')=? OR t.thread_id=?) ORDER BY r.rowid DESC LIMIT 1", (self.requests.scope, args.get('thread_id'), args.get('thread_id'))).fetchone()
                 parent = own[0] if own else row[0] if row else None
-            before_evidence = payload['file_evidence']
+            # Le diff n'est pas un fichier que la réconciliation saurait relire.
+            before_evidence = [] if by_issue else payload['file_evidence']
             if mode == 'implementation':
                 known = self.db.execute('SELECT 1 FROM delegation_requests WHERE scope=? AND request_key=?',
                                         (self.requests.scope, key)).fetchone()
@@ -970,7 +979,8 @@ class Bridge:
                 context = {'scope': self.scope, 'backend': clean.get('backend', 'codex'),
                            'mode': mode, 'file_evidence': before_evidence}
                 self.requests.attach(key, dict(event, owner=self.owner, context=context))
-            baseline = patch_check.head(self.root)  # #303 : baseline d'admission des patchs rendus
+            patch_root = matter['worktree'] if by_issue else self.root
+            baseline = patch_check.head(patch_root)  # #303 : baseline d'admission des patchs rendus
             detach = None
             # Voie opérateur (CLI, #441) : pas de délai MCP, et l'app lit la réponse au retour
             # (PilotageChat.swift) ; elle reste synchrone.
@@ -984,15 +994,23 @@ class Bridge:
                           'verify_allowed': verify_options['allowed'], 'harness': verify_options['harness'],
                           'harness_source': verify_options['harness_source']}
             try:
-                result = self._call(name, clean, on_turn=attach, **({'detach': detach} if detach else {}))
+                result = self._call(name, clean, on_turn=attach, **({'detach': detach} if detach else {}),
+                                    **({'matter': matter} if matter else {}))
                 self._record_observed_refusal(clean.get('backend'), result)
-                result = self.attempt_substitution(name, clean, mode, attach, result, key)
+                result = self.attempt_substitution(name, clean, mode, attach, result, key, matter)
             finally:
                 self.requests.release(key, self.owner)
-            try:
-                changed = before_evidence != file_evidence(self.root, args.get('paths'), args.get('filePaths'))
-            except (ValueError, OSError):
-                changed = True
+            if matter:
+                result = dict(result, review_source=dict(matter['source']))
+            if by_issue:  # la réponse vaut pour la version relue, nommée dans review_source
+                changed = False
+                if review_worktree.changed(matter, self.db_path.parent, self.root, clean.get('paths')):
+                    result['review_source']['changed_during_review'] = True
+            else:
+                try:
+                    changed = before_evidence != file_evidence(self.root, args.get('paths'), args.get('filePaths'))
+                except (ValueError, OSError):
+                    changed = True
             if result.get('dispatch') == dsh_jobs.DISPATCH and result.get('status') == 'admitted':
                 # #646 : entrées et patch sont vérifiés par le runner au terminal.
                 slot = (result['backend'], '', '')
@@ -1022,7 +1040,7 @@ class Bridge:
                 baseline_ref = (result.get('bundle') or {}).get('commit') or baseline
                 result = dict(result, patch_baseline=baseline_ref) if baseline_ref else result
             else:
-                result = self._with_patch_check(result, result.get('response'), baseline)
+                result = self._with_patch_check(result, result.get('response'), baseline, patch_root)
             if verify and result.get('admission_only'):
                 result = dsh_jobs.unavailable(result, verify, 'Tour non terminé à la réponse ; appeler '
                                               'reprise_verify après sa réception.')
@@ -1045,12 +1063,19 @@ class Bridge:
         manifest['next_action'] = 'wait_result'
         return manifest
 
-    def _with_patch_check(self, payload, response, baseline):
+    def _review_matter(self, args, backend, mode='expertise'):
+        """#675 : diff d'un worktree d'issue, et `paths` pour les adaptateurs qui n'en envoient pas le contenu."""
+        issue = args.get('issue')
+        if mode != 'expertise' or (issue is None and not (args.get('paths') and backend in review_worktree.NO_CONTENT)):
+            return None
+        return review_worktree.collect(self.db_path.parent, self.root, issue, args.get('paths'))
+
+    def _with_patch_check(self, payload, response, baseline, root=None):
         """#303 : verdict git apply --check (ou CHERCHER/REMPLACER Meta AI, jamais appliqué) ; sans patch, inchangé."""
         text = patch_check.response_text(response)
         if patch_check.extract_diff(text) is None and not patch_check.extract_replacements(text):
             return payload
-        verdict = patch_check.check(self.root, text, baseline)
+        verdict = patch_check.check(root or self.root, text, baseline)
         return payload if verdict is None else dict(payload, patch_check=verdict)
 
     def wait_result(self, args, cancel=None):
@@ -1149,7 +1174,7 @@ class Bridge:
                         MAX_DELEGATION_DEPTH, backend)}
         return None
 
-    def _call(self, name, args, *, preflight=False, on_turn=None, detach=None):
+    def _call(self, name, args, *, preflight=False, on_turn=None, detach=None, matter=None):
         if name not in ('reprise_backends', 'reprise_experts_list', 'reprise_delegate', 'reprise_followup', 'codex_review', 'codex_followup', 'reprise_resume', 'reprise_history', 'reprise_health') or not isinstance(args, dict):
             raise ValueError('Unknown tool or invalid arguments')
         if name == 'reprise_health':
@@ -1205,9 +1230,11 @@ class Bridge:
             if cycle_refusal is not None:
                 return cycle_refusal
         worker = backend == 'claude-code' and mode == 'implementation'
-        if ('issue' in args) != (worker and name == 'reprise_delegate') or (
-                'issue' in args and (type(args['issue']) is not int or args['issue'] < 1)):
-            raise ValueError('issue (positive integer) is required for, and only valid with, claude-code implementation')
+        if (worker and name == 'reprise_delegate' and 'issue' not in args) or ('issue' in args and (
+                name != 'reprise_delegate' or (mode == 'implementation' and not worker)
+                or type(args['issue']) is not int or args['issue'] < 1)):
+            raise ValueError('issue (positive integer): required for claude-code implementation, optional for '
+                             'expertise (worktree under review), not valid otherwise')
         # #292 : enum dérivé du registre unique (handler déclaré), lu
         # directement — pas via EXPERTS_HANDLED_BACKENDS, que la porte
         # « sans handler » ci-dessous consulte.
@@ -1467,6 +1494,13 @@ class Bridge:
                     'automatic_fallback': False}
         if preflight:
             return
+        # #675 : la matière remplace la lecture de `paths` par l'adaptateur.
+        paths, extra = args.get('paths'), {}
+        if matter:
+            paths, extra = None, {'evidence': review_worktree.render(matter, backend, question)}
+        detached = {'review': {'text': extra['evidence'], 'source': matter['source'], 'worktree': matter['worktree'],
+                               'evidence': matter['evidence'],
+                               'paths': args.get('paths')}} if matter else {}
         if backend == 'autoclaw' and not self.autoclaw_program:  # #321
             return {'status': 'engine_unavailable', 'backend': backend, 'automatic_fallback': False,
                     'reason': self.autoclaw_program_error or 'AutoClaw2 non configuré (--autoclaw-program).'}
@@ -1537,29 +1571,30 @@ class Bridge:
                                          account_key=self._account_key(backend),
                                          admissibility='granted')
         if backend == 'foundation-models':
-            result = apple_expert.review(self.root, question, paths=args.get('paths'))
+            result = apple_expert.review(self.root, question, paths=paths, **extra)
             routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
             return result
         if backend == 'ironclaw':
             result = ironclaw.review(self.ironclaw_program, self.ironclaw_values, self.root, question,
                                      kind=args.get('kind', 'expertise'), level=args.get('level', 'standard'),
-                                     paths=args.get('paths'), timeout=300)
+                                     paths=paths, timeout=300, **extra)
             routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
             return result | {'backend': backend, 'automatic_fallback': False}
         if backend == 'claude-desktop':
             max_wait = min(max(policy.get('wait_timeout', 0), 0), 600) if policy else 0
             result = claude_desktop.review(self.root, question, kind=args.get('kind', 'expertise'),
-                                          level=args.get('level', 'standard'), paths=args.get('paths'),
+                                          level=args.get('level', 'standard'), paths=paths,
                                           chat_id=args.get('chatId'), file_paths=args.get('filePaths'),
                                           program=self.desktop_program, values=self.desktop_values,
                                           request_key=self.requests.active_key, tasks=self.desktop_tasks,
-                                          max_wait=max_wait)
+                                          max_wait=max_wait, **extra)
             routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
             return result | {'backend': backend, 'automatic_fallback': False}
         if backend == 'chatgpt':
             result = chatgpt_quick.review(self.root, question, kind=args.get('kind', 'expertise'),
-                                          level=args.get('level', 'standard'), paths=args.get('paths'),
-                                          state=self.chatgpt_state, request_key=self.requests.active_key)
+                                          level=args.get('level', 'standard'), paths=paths,
+                                          state=self.chatgpt_state, request_key=self.requests.active_key,
+                                          **extra)
             if self.chatgpt_dispatch:
                 # Issue #373 : seul reprise_followup poursuit la conversation
                 # du tour cité (thread_id = request_key de ce tour).
@@ -1577,7 +1612,7 @@ class Bridge:
             # pont metaaid (dispatcher UI + markers .ui-state idempotents) : il
             # est aussi le seul consommateur de l'outbox, donc le détenteur du
             # roundtrip complet — décision opérateur du 27/11.
-            payload = {'question': question, 'kind': args.get('kind', 'expertise'),
+            payload = {'question': question + extra.get('evidence', ''), 'kind': args.get('kind', 'expertise'),
                        'level': args.get('level', 'standard'),
                        'request_key': self.requests.active_key}
             bundle, task_id = None, None
@@ -1628,14 +1663,14 @@ class Bridge:
             timeout = min(policy.get('execution_deadline', dsh_jobs.DEFAULT_TIMEOUT), dsh_jobs.DEFAULT_TIMEOUT)
             # #646 : un refus de preflight reste immédiat (chemin synchrone, rien n'est lancé).
             if detach is not None and dsh_expert.preflight(self.dsh_program, self.dsh_profile) is None:
-                claude_expert.context(self.root, args.get('paths'))  # entrée refusée avant lancement
+                claude_expert.context(self.root, paths)  # entrée refusée avant lancement
                 return self._spawn_detached(backend, detach, event_id, program=self.dsh_program,
                                             profile=self.dsh_profile, route=routing, question=question,
-                                            thread_id=thread, paths=args.get('paths'), timeout=timeout)
+                                            thread_id=thread, paths=paths, timeout=timeout, **detached)
             result = dsh_expert.review(self.dsh_program, self.root, question, route=routing,
                                        profile=self.dsh_profile, state=self.db_path.parent,
-                                       thread_id=thread, paths=args.get('paths'), timeout=timeout,
-                                       call_chain=self._next_call_chain(backend))
+                                       thread_id=thread, paths=paths, timeout=timeout,
+                                       call_chain=self._next_call_chain(backend), **extra)
             if result.get('status') == 'finished' and result.get('resumable') is True and result.get('thread_id'):
                 with self.db:
                     self.db.execute('INSERT OR REPLACE INTO dsh_expert_routes VALUES (?,?,?,?,?,?,?,?)',
@@ -1649,13 +1684,13 @@ class Bridge:
             timeout = min(policy.get('execution_deadline', autoclaw_expert.DEFAULT_TIMEOUT),
                           autoclaw_expert.MAX_TIMEOUT)
             if detach is not None and self._autoclaw_ready(routing):
-                claude_expert.context(self.root, args.get('paths'))  # entrée refusée avant lancement
+                claude_expert.context(self.root, paths)  # entrée refusée avant lancement
                 return self._spawn_detached(backend, detach, event_id, program=self.autoclaw_program,
                                             home=self.autoclaw_home, route=routing, question=question,
-                                            thread_id=thread, paths=args.get('paths'), timeout=timeout)
+                                            thread_id=thread, paths=paths, timeout=timeout, **detached)
             result = autoclaw_expert.review(self.autoclaw_program, self.root, question, route=routing,
                                             home=self.autoclaw_home, state=self.db_path.parent,
-                                            thread_id=thread, paths_=args.get('paths'), timeout=timeout)
+                                            thread_id=thread, paths_=paths, timeout=timeout, **extra)
             if result.get('status') == 'finished' and result.get('resumable') is True and result.get('thread_id'):
                 with self.db:
                     self.db.execute('INSERT OR REPLACE INTO autoclaw_expert_routes VALUES (?,?,?,?,?,?,?,?)',
@@ -1669,9 +1704,10 @@ class Bridge:
                 cli_home=self.antigravity_cli_home, key_file=self.antigravity_key_file,
                 model=routing.get('model'), effort=routing.get('effort'),
                 thread_id=ident if name == 'reprise_followup' else None,
-                paths=args.get('paths'),
+                paths=paths,
                 timeout=min(policy.get('execution_deadline', antigravity_expert.DEFAULT_TIMEOUT),
                             antigravity_expert.MAX_TIMEOUT),
+                **extra,
             )
             if result.get('status') == 'finished' and result.get('resumable') is True and result.get('thread_id'):
                 with self.db:
@@ -1690,9 +1726,10 @@ class Bridge:
             result = antigravity_expert.review_app(
                 self.antigravity_app, self.root, question,
                 thread_id=ident if name == 'reprise_followup' else None,
-                paths=args.get('paths'),
+                paths=paths,
                 timeout=min(policy.get('execution_deadline', antigravity_expert.DEFAULT_TIMEOUT),
                             antigravity_expert.MAX_TIMEOUT),
+                **extra,
             )
             if result.get('status') == 'finished' and result.get('resumable') is True and result.get('thread_id'):
                 with self.db:
@@ -1706,17 +1743,18 @@ class Bridge:
             routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
             return result | {'backend': backend, 'automatic_fallback': False}
         if backend == 'claude-code' and detach is not None and self.claude_subscription_only:
-            claude_expert.context(self.root, args.get('paths'), max_bytes=200000)
+            claude_expert.context(self.root, paths, max_bytes=200000)
             refused = self._claude_preflight()
             if refused:  # immédiat : aucun runner, aucun second préflight
                 routing_events.finalize(self.db, event_id, str(refused.get('status') or 'unknown'))
                 return refused | {'backend': backend, 'automatic_fallback': False, 'resumable': False}
             return self._spawn_detached(backend, detach, event_id, program=self.claude_program,
                                         route=routing, question=question, thread_id=ident,
-                                        paths=args.get('paths'), timeout=300, subscription_only=True)
+                                        paths=paths, timeout=300, subscription_only=True, **detached)
         if backend == 'claude-code':
-            result = claude_review(self.claude_program, self.root, question, paths=args.get('paths'),
-                                   thread_id=ident, subscription_only=self.claude_subscription_only, **routing)
+            result = claude_review(self.claude_program, self.root, question, paths=paths,
+                                   thread_id=ident, subscription_only=self.claude_subscription_only,
+                                   **extra, **routing)
             if result.get('status') == 'finished' and result.get('resumable') is True:
                 with self.db:
                     self.db.execute('INSERT OR REPLACE INTO claude_expert_routes VALUES (?,?,?,?,?)',
@@ -1748,9 +1786,9 @@ class Bridge:
                             sandbox=approval.get('sandbox'))
                 except (OSError, ValueError, sqlite3.Error):
                     pass
-        result = review(self.program, self.values, self.root, question, paths=args.get('paths'), thread_id=ident,
+        result = review(self.program, self.values, self.root, question, paths=paths, thread_id=ident,
                         on_turn=persist_turn, **policy,
-                        **({'implementation': True} if mode == 'implementation' else {}), **routing)
+                        **({'implementation': True} if mode == 'implementation' else {}), **extra, **routing)
         result['mode'] = mode
         result.update(backend=backend, automatic_fallback=False)
         resumable = result.get('status') in ('finished', 'interrupted', 'blocked_permission',

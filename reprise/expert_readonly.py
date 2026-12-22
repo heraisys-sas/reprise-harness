@@ -26,6 +26,7 @@ from expert_schemas import (
     workspace_writes,
 )
 import reprise_verify
+import review_worktree
 
 MAX_RESULT_WAITS = 8
 DEFAULT_WAIT_SECONDS = 150  # reste sous les timeouts clients MCP de 180 s
@@ -286,7 +287,7 @@ def _dsh_terminal(key, result):
     state = 'indeterminate' if status in ('indeterminate', 'failed', 'timed_out', 'needs_review') else 'recorded'
     common = {'result_sha256': manifest['result_sha256'], 'thread_id': result.get('thread_id'), 'state': state}
     common.update({k: result[k] for k in ('verify', 'verify_request_key') if k in result})
-    extra = {k: result[k] for k in ('response', 'resumable', 'reason', 'error', 'patch_check') if k in result}
+    extra = {k: result[k] for k in ('response', 'resumable', 'reason', 'error', 'patch_check', 'review_source') if k in result}
     payload = wait_status(key, status, backend=backend, **common, **extra) | {'next_action': 'reprise_requests'}
     envelope = {'jsonrpc': '2.0', 'id': 'x' * 254, 'result': tool_content(payload)}
     if len(json.dumps(envelope, ensure_ascii=False)) <= TRANSPORT_LIMIT:
@@ -449,6 +450,10 @@ def backends_payload(bridge, apple_mod):
         'verify': {'tool': 'reprise_verify', 'enabled': 'reprise_verify' in bridge.allowed_tools,
                    'levels': list(reprise_verify.LEVELS), 'result': 'wait_result',
                    'isolation': 'sandbox-exec', 'command_source': 'project registry'},
+        # #675 : tout expert reçoit le diff d'un worktree d'issue et le contenu de paths.
+        'review_material': {'issue': True, 'paths': True, 'max_bytes': {
+            **{name: review_worktree.DEFAULT_BUDGET for name in backend_registry.HANDLER_BACKENDS}, **review_worktree.BUDGETS,
+            'chatgpt': chatgpt_quick.chatgpt_desktop_pipe.MAX_PROMPT_CHARS - review_worktree.CHATGPT_RESERVE}},
         'result_transport': {
             'receipt': True, 'pagination': True, 'followup_receipt': True,
             'format': 'receipt-json-v1', 'transport_limit': TRANSPORT_LIMIT,

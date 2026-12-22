@@ -36,7 +36,7 @@ CHATGPT_TASK_INSTRUCTION = ('Reprise consultative question (request_key={key}). 
                             'Question:\n\n')
 
 MAX_QUESTION_CHARS = QUESTION_MAX_CHARS
-ALLOWED_SUBMISSION_KEYS = {'question', 'kind', 'level', 'paths', 'request_key', 'before_evidence'}
+ALLOWED_SUBMISSION_KEYS = {'question', 'kind', 'level', 'paths', 'request_key', 'before_evidence', 'evidence'}
 
 
 def _close_endpoint_resources(tasks, db):
@@ -130,7 +130,7 @@ class Endpoint:
         kind = args.get('kind', 'expertise')
         level = args.get('level', 'standard')
         paths = args.get('paths')
-        prompt = CHATGPT_TASK_INSTRUCTION.format(key=json.dumps(request_key)) + '\n\n' + question
+        prompt = CHATGPT_TASK_INSTRUCTION.format(key=json.dumps(request_key)) + '\n\n' + question + (args.get('evidence') or '')
         row = self.db.execute('SELECT 1 FROM chatgpt_submissions WHERE scope=? AND request_key=?',
                               (self.scope, request_key)).fetchone()
         if row:
@@ -366,7 +366,7 @@ def finish_with_holder_dispatch(root, state, admission, *, continue_of=None):
 
 
 def review(root, question, *, kind='expertise', level='standard', paths=None,
-           state=None, request_key=None, before_evidence=None):
+           state=None, request_key=None, before_evidence=None, evidence=''):
     """Admit one consultative ChatGPT delegation; returns the durable admission receipt."""
     # Bridge and Endpoint must share the TaskStore of this state directory.
     state = Path(state).resolve() if state is not None else _state_location(root)
@@ -374,7 +374,7 @@ def review(root, question, *, kind='expertise', level='standard', paths=None,
     try:
         return endpoint.submit({'question': question, 'kind': kind, 'level': level,
                                 'paths': paths, 'request_key': request_key,
-                                'before_evidence': before_evidence})
+                                'before_evidence': before_evidence, 'evidence': evidence})
     finally:
         endpoint.close()
 
