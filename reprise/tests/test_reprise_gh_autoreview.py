@@ -171,9 +171,22 @@ class AutoReviewTests(unittest.TestCase):
         self.assertEqual(ar.parse_verdict('Je pense que ca semble bon sans verdict explicite.'), (None, 'unparseable'))
         self.assertEqual(ar.parse_verdict('**Verdict :** `APPROVE`\n\n- `MINEUR` x:1')[0], 'approve')
         self.assertEqual(ar.parse_verdict('**Verdict:** APPROVE')[0], 'approve')
+        self.assertEqual(ar.parse_verdict('**Verdict:** REQUEST_CHANGES')[0], 'request_changes')
         self.assertEqual(ar.parse_verdict('1. **Verdict :** `REQUEST_CHANGES`')[0], 'request_changes')
         self.assertEqual(ar.parse_verdict('**1. Verdict : `APPROVE`**\n\n**2. Constats actionnables**')[0], 'approve')
-        self.assertEqual(ar.parse_verdict('**Verdict :** `APPROVE_MAYBE`'), (None, 'unparseable'))
+        self.assertEqual(ar.parse_verdict('**Verdict\u00a0:** `APPROVE`\r\n')[0], 'approve')
+        for rejected in (
+            '**Verdict :** `APPROVE_MAYBE`',
+            'Verdict: APPROVE ou REQUEST_CHANGES',
+            '**Verdict :** APPROVE uniquement après correction',
+            '**Verdict:** APPROVE impossible en l’état',
+            '**Verdict :**\n\nAPPROVE impossible',
+            'Verdict:\nAPPROVE',
+        ):
+            with self.subTest(rejected=rejected):
+                self.assertEqual(ar.parse_verdict(rejected), (None, 'unparseable'))
+        self.assertEqual(ar.parse_verdict('Verdict: APPROVE\nVerdict: REQUEST_CHANGES'), (None, 'ambiguous'))
+        self.assertIsNone(ar._VERDICT_LINE_RE.search('Verdict:' + ' ' * 20000 + 'x'))
 
     def test_unparseable_output_never_approves(self):
         with self.assertRaisesRegex(reprise_gh.GhError, 'review_required'):

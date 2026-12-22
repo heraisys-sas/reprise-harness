@@ -40,8 +40,10 @@ _SENSITIVE_PATH_RE = re.compile(
     r'^(?:\.github/|policy/|reprise/(?:reprise_gh[^/]*|perimetre_guard|secret_patterns|gh_integration)\.py$)'
 )
 
+_H = r'[^\S\r\n]*'  # espaces horizontales (inclut l'insécable), jamais \n
 _VERDICT_LINE_RE = re.compile(
-    r'^\s*\*{0,2}(?:\d+\.\s*)?\*{0,2}Verdict(?:\*{0,2}\s*:|\s*:\s*\*{0,2})\s*[`*]*(APPROVE|REQUEST_CHANGES)(?=\s|[`*.]|$)',
+    r'^' + _H + r'\*{0,2}(?:\d+\.' + _H + r')?\*{0,2}Verdict\*{0,2}' + _H + r':' + _H
+    + r'(?:\*{1,2}' + _H + r')?[`*]*(APPROVE|REQUEST_CHANGES)[`*.]*' + _H + r'\r?$',
     re.IGNORECASE | re.MULTILINE,
 )
 _BLOCKING_FINDING_RE = re.compile(r'^\s*(?:[-*]\s*)?(?:\*{0,2}|`)(?:BLOQUANT|MAJEUR)\b', re.IGNORECASE | re.MULTILINE)
