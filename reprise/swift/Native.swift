@@ -101,6 +101,14 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var cloneApplyMessage = ""
     @Published var relaunchNote = ""
     @Published var relaunchBusy = false
+    // #317 : acteurs et jetons GitHub (section « Reprise · ce Mac » → Jetons & accès).
+    @Published var ghActors: [GhActorRow] = []
+    @Published var ghActorPresets: [GhActorPreset] = []
+    @Published var ghActorsLoaded = false
+    @Published var ghActorsError: String? = nil
+    @Published var ghActorsBusy = false
+    @Published var ghActorsMessage = ""
+    @Published var ghActorsMessageTone: StatusTone = .neutral
 
     func relaunchApp() {
         guard let executable = Bundle.main.executablePath else {

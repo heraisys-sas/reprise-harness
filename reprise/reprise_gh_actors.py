@@ -14,6 +14,7 @@ Convention du depot : compatible Python 3.9, zero dependance.
 """
 import hashlib
 import hmac
+import json
 import os
 import re
 import secrets
@@ -170,10 +171,17 @@ class ActorRegistry(object):
         token_id = secrets.token_hex(8)
         token = 'rgh_%s_%s' % (token_id, secrets.token_urlsafe(32))
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0)
+        atomic_swap = False
+        target_path = destination
         try:
             descriptor = os.open(str(destination), flags, 0o600)
         except FileExistsError:
-            raise ActorError('--out existe deja : jamais d\'ecrasement') from None
+            if not replace:
+                raise ActorError('--out existe deja : jamais d\'ecrasement') from None
+            # Remplacement atomique (#317) : l'ancien fichier n'est remplace qu'apres COMMIT SQLite.
+            atomic_swap = True
+            target_path = destination.with_name('.%s.%s.tmp' % (destination.name, token_id))
+            descriptor = os.open(str(target_path), flags, 0o600)
         revoked = 0
         try:
             with os.fdopen(descriptor, 'w', encoding='ascii') as handle:
@@ -192,8 +200,13 @@ class ActorRegistry(object):
             except BaseException:
                 self.db.execute('ROLLBACK')
                 raise
+            if atomic_swap:
+                os.replace(str(target_path), str(destination))
         except BaseException:
-            destination.unlink()
+            try:
+                target_path.unlink()
+            except OSError:
+                pass
             raise
         return {'actor': actor, 'token_id': token_id, 'harness': harness,
                 'token_file': str(destination), 'created_at': now, 'revoked_previous': revoked}
@@ -213,3 +226,120 @@ class ActorRegistry(object):
                                'FROM gh_actor_tokens ORDER BY created_at, token_id').fetchall()
         names = ('actor', 'token_id', 'harness', 'created_at', 'revoked_at')
         return [dict(zip(names, row)) for row in rows]
+
+
+def _display_token_path(path):
+    """Chemin affiche sans exposer de contenu ; abrege le dossier personnel."""
+    home = str(Path.home())
+    text = str(path)
+    return '~' + text[len(home):] if text.startswith(home + '/') else text
+
+
+def _read_rows_ro(path):
+    if not os.path.isfile(path):
+        return []
+    uri = 'file:%s?mode=ro' % urllib.parse.quote(os.path.abspath(path))
+    db = sqlite3.connect(uri, uri=True, timeout=2)
+    try:
+        return db.execute(
+            'SELECT actor, token_id, harness, created_at, revoked_at '
+            'FROM gh_actor_tokens ORDER BY created_at, token_id'
+        ).fetchall()
+    except sqlite3.Error:
+        return []
+    finally:
+        db.close()
+
+
+def _presets():
+    """Prereglages dynamiques issus du registre de backends (#317)."""
+    import backend_registry
+    import gh_integration
+    ordered = ['claude-code-worker', 'claude-desktop', 'chatgpt', 'metaai',
+               'codex', 'dsh-desktop', 'dsh-reprise-dsh', 'antigravity', 'autoclaw']
+    for backend in backend_registry.BACKENDS:
+        if backend not in ordered and backend != 'claude-code':
+            ordered.append(backend)
+    result = []
+    for actor in ordered:
+        harness = gh_integration.harness_of(actor)
+        access = list(gh_integration.ACTOR_ACCESS.get(actor, gh_integration.ACCESS))
+        mcp_capable = actor != gh_integration.METAAI_ACTOR
+        note = ('Meta AI n’a pas de client MCP : profil off / lecture seule.'
+                if not mcp_capable else None)
+        result.append({'actor': actor, 'harness': harness, 'access_modes': access,
+                       'mcp_capable': mcp_capable, 'note': note})
+    return result
+
+
+def status_snapshot(registry_path=None, tokens_dir=None):
+    """Etat en lecture seule des acteurs et de leurs jetons (jamais de secret, jamais de creation)."""
+    import gh_integration
+    reg_path = os.path.abspath(registry_path or DEFAULT_ACTORS_PATH)
+    tok_dir = Path(tokens_dir) if tokens_dir else Path(reg_path).parent / 'gh-tokens'
+    raw_rows = _read_rows_ro(reg_path)
+    by_actor = {}
+    for actor, token_id, harness, created_at, revoked_at in raw_rows:
+        by_actor.setdefault(actor, []).append({
+            'actor': actor, 'token_id': token_id, 'harness': harness,
+            'created_at': created_at, 'revoked_at': revoked_at,
+        })
+    file_actors = set()
+    if tok_dir.is_dir():
+        for entry in sorted(tok_dir.glob('*.token')):
+            name = entry.name[:-len('.token')]
+            if NAME_RE.match(name) and name != OPERATOR:
+                file_actors.add(name)
+    all_actors = sorted(set(by_actor) | file_actors)
+    actors = []
+    for actor in all_actors:
+        rows = by_actor.get(actor, [])
+        active_rows = [r for r in rows if r['revoked_at'] is None]
+        latest = active_rows[-1] if active_rows else (rows[-1] if rows else None)
+        token_file = tok_dir / (actor + '.token')
+        file_exists = token_file.exists() or token_file.is_symlink()
+        auth = 'missing'
+        file_tid = None
+        if file_exists:
+            try:
+                raw_token = read_token_file(str(token_file))
+                auth, _, file_tid, _ = verify(raw_token, reg_path)
+            except TokenFileError:
+                auth = 'bad_permissions'
+        if auth == 'bad_permissions':
+            state = 'bad_permissions'
+        elif active_rows:
+            if not file_exists:
+                state = 'file_missing'
+            elif auth == 'ok' and (file_tid == latest['token_id'] or any(r['token_id'] == file_tid for r in active_rows)):
+                state = 'active'
+            else:
+                state = 'unknown_token'
+        elif file_exists:
+            state = 'unknown_token' if auth == 'invalid' else 'revoked' if auth == 'revoked' else 'unknown_token'
+        elif rows:
+            state = 'revoked'
+        else:
+            state = 'absent'
+        access = list(gh_integration.ACTOR_ACCESS.get(actor, gh_integration.ACCESS))
+        mcp_capable = actor != gh_integration.METAAI_ACTOR
+        actors.append({
+            'actor': actor,
+            'harness': latest['harness'] if latest else gh_integration.harness_of(actor),
+            'token_id': file_tid or (latest['token_id'] if latest else None),
+            'active_count': len(active_rows),
+            'state': state,
+            'token_file': _display_token_path(token_file) if file_exists or active_rows else None,
+            'created_at': latest['created_at'] if latest else None,
+            'revoked_at': latest['revoked_at'] if latest else None,
+            'access_modes': access,
+            'mcp_capable': mcp_capable,
+            'note': ('Meta AI n’a pas de client MCP : un jeton actif ne lui donne pas les outils GitHub par MCP.'
+                     if not mcp_capable else None),
+        })
+    return {
+        'status': 'ok',
+        'actors': actors,
+        'presets': _presets(),
+        'tokens_dir': _display_token_path(tok_dir),
+    }

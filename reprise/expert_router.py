@@ -122,12 +122,33 @@ def _manifest_admits(bridge, backend):
     return entry is None or entry.get('enabled', True)
 
 
+def excluded_backends(bridge, exclude=None):
+    """Ensemble des backends exclus : appelant, chaîne active (#661) et exclusion locale."""
+    excluded = set()
+    caller = getattr(bridge, 'caller_backend', None)
+    if isinstance(caller, str) and caller:
+        excluded.add(caller)
+    for item in (getattr(bridge, 'call_chain', None) or ()):
+        if isinstance(item, str) and item:
+            excluded.add(item)
+    if isinstance(exclude, str) and exclude:
+        excluded.add(exclude)
+    elif exclude is not None:
+        for item in exclude:
+            if isinstance(item, str) and item:
+                excluded.add(item)
+    return excluded
+
+
 def _exclude(bridge, requested_backend, configured, exclude=None):
-    """Filtre les candidats : cible défaillante, ironclaw (contractuel),
+    """Filtre les candidats : cible défaillante, appelant/chaîne (#661), ironclaw (contractuel),
     canal asynchrone, backend désactivé dans le manifeste courant."""
+    blocked = excluded_backends(bridge, exclude)
+    if isinstance(requested_backend, str) and requested_backend:
+        blocked.add(requested_backend)
     candidates = []
     for backend in configured:
-        if backend in (requested_backend, exclude) or backend in NEVER_AUTO_BACKENDS:
+        if backend in blocked or backend in NEVER_AUTO_BACKENDS:
             continue
         if backend in ASYNC_RESULT_BACKENDS:
             continue
@@ -151,8 +172,11 @@ def substitute_for_target(bridge, requested_backend, exclude=None, task_class=No
     import external_rankings
     import routing_events
     configured = _configured_backends(bridge)
+    blocked = excluded_backends(bridge, exclude)
+    if isinstance(requested_backend, str) and requested_backend:
+        blocked.add(requested_backend)
     candidates = _exclude(bridge, requested_backend, configured, exclude)
-    considered = [backend for backend in configured if backend not in (requested_backend, exclude)]
+    considered = [backend for backend in configured if backend not in blocked]
     # Vetos refus-recent / quota-perime, comme chain_candidates (#298) :
     # route_choice ne les applique pas quand task_class est None.
     candidates = [backend for backend in candidates if not routing_events.vetos(bridge.db, backend)]
@@ -175,9 +199,10 @@ def chain_candidates(bridge, chain, exclude=None):
     # l'automatique (même lecture pour le moteur de politique en ombre).
     configured = {backend for backend in _configured_backends(bridge)
                   if auto_route_ready(bridge, backend) is not None}
+    blocked = excluded_backends(bridge, exclude)
     chosen = None
     for backend in chain or []:
-        if backend in NEVER_AUTO_BACKENDS or backend in ASYNC_RESULT_BACKENDS or backend == exclude:
+        if backend in NEVER_AUTO_BACKENDS or backend in ASYNC_RESULT_BACKENDS or backend in blocked:
             continue
         if backend not in configured or not _manifest_admits(bridge, backend):
             continue
@@ -188,7 +213,7 @@ def chain_candidates(bridge, chain, exclude=None):
             continue  # refus-recent / quota-perime : même filtre que route_choice
         chosen = backend
         break
-    considered = list(dict.fromkeys(backend for backend in chain or [] if backend != exclude))
+    considered = list(dict.fromkeys(backend for backend in chain or [] if backend not in blocked))
     _policy_shadow(bridge, 'chain_candidates', considered, chosen, chain=considered, configured=configured)
     return chosen
 
@@ -217,8 +242,9 @@ def eligible_backends(bridge, failed, explicit=True):
     import routing_events
     chain = list(getattr(bridge, 'default_chain', None) or [])
     listed = []
+    blocked = excluded_backends(bridge, failed)
     for backend in _configured_backends(bridge):
-        if backend == failed or not _manifest_admits(bridge, backend):
+        if backend in blocked or not _manifest_admits(bridge, backend):
             continue
         allowed, billing = routing_events.admissible(bridge.db, backend, False)
         reason = None
