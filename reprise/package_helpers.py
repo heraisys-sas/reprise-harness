@@ -50,6 +50,7 @@ ASSETS += ('checkpoint_completions.py',)  # #335 lot 3 : pseudo-modèle de compa
 ASSETS += ('handoff_assistant_facts.py', 'handoff_prefilter.py', 'handoff_tool_facts.py', 'assistant-facts.schema.json', 'assistant-facts-pcc.schema.json', 'assistant-facts-local-narrow.schema.json')  # #335 lot 4 + #405 + #406 + #407 : faits côté assistant (AFM local, schéma étroit, PCC par le relais #334), pré-filtre v2 et repli déterministe tool/budget adaptatif, importé par checkpoint_completions.
 ASSETS += ('handoff_turn_rank.py', 'turn-class.schema.json')  # #385 : classement local des tours opérateur (AFM), importé par handoff_checkpoint.
 ASSETS += ('handoff_envelope.py',)  # #653 lot 1 : enveloppe de verbatim handoff entre étapes.
+ASSETS += ('super_team_model.py',)  # #653 lot 2 : modèle multi-domaines, importé par project_workflow.
 ASSETS += ('managed_services.py', 'parent_guard.py')  # #564 : services enfants de Reprise.app (reprise service-run) et garde-fou d'orphelin kqueue.
 ASSETS += ('service_supervisor.py', 'codex_daemon.py')  # #338 : supervision des services locaux (checkpoint-completions, relais), importé par reprise.
 ASSETS += ('doc_provenance.py',)  # #336 : audit de provenance des .md, tableau « À trancher ».
