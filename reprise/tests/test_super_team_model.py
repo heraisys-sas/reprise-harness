@@ -172,10 +172,15 @@ class LaneTests(unittest.TestCase):
                 self.assertTrue(self.overlap(left, right))
 
     def test_disjoint(self):
-        for left, right in (('identite/**', 'web/**'), ('a/b/**', 'a/bc/**'), ('src/*.py', 'src/*.md'),
-                            ('*.md', 'src/**'), ('src/a?/x', 'src/b?/x'), ('a/x', 'a/y')):
+        for left, right in (('identite/**', 'web/**'), ('a/b/**', 'a/bc/**'), ('a/x', 'a/y'),
+                            ('src/api/routes.py', 'src/web/index.py')):
             with self.subTest(left=left, right=right):
                 self.assertFalse(self.overlap(left, right))
+
+    def test_wildcard_same_prefix_is_conservative(self):
+        for left, right in (('src/*.py', 'src/*.md'), ('*.md', 'src/**'), ('src/a?/x', 'src/b?/x')):
+            with self.subTest(left=left, right=right):
+                self.assertTrue(self.overlap(left, right))
 
     def test_accepted_forms_and_report(self):
         expected = (False, [{'lanes': ['x', 'y'], 'patterns': ['src/**', 'src/a']}])

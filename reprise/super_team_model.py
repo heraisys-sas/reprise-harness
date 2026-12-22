@@ -2,10 +2,9 @@
 
 Déclaratif : ce module décrit et vérifie. Il n'exécute ni vérifieur, ni couloir,
 ni adaptateur de Ship, et n'écrit rien. Les gabarits sont des modèles à copier par
-projet (Q8). Stdlib seulement, compatible Python 3.9. Les messages d'erreur citent
+projet (Q8). Réutilise handoff_envelope ; compatible Python 3.9. Les messages d'erreur citent
 le champ, jamais la valeur (chemin ou URI qui peut contenir un secret).
 """
-import functools
 import hashlib
 import json
 import os
@@ -13,6 +12,8 @@ import re
 import stat
 import unicodedata
 from urllib.parse import parse_qsl, urlsplit
+
+import handoff_envelope
 
 WORKSPACE_KINDS = ('git', 'folder', 'external')
 RIGHT_PROFILES = ('read_only', 'write_scoped', 'verify_only', 'external_write', 'operator_approve')  # #307
@@ -28,7 +29,6 @@ _SENSITIVE_PARAMS = frozenset((
     'access_token', 'refresh_token', 'id_token', 'token', 'api_key', 'apikey', 'key', 'client_secret',
     'secret', 'password', 'passwd', 'auth', 'sig', 'signature', 'x-amz-signature', 'x-amz-credential',
     'x-amz-security-token', 'x-goog-signature', 'x-goog-credential'))
-_MAX_PATTERN = 256  # borne la profondeur de récursion de la comparaison de motifs
 
 
 def _fields(value, label, required, optional=()):
@@ -62,7 +62,7 @@ def _check_uri(uri):
         raise ValueError(label + ': whitespace or control character refused')
     try:
         parsed = urlsplit(uri)
-        host, user, password = parsed.hostname, parsed.username, parsed.password
+        host, user, pwd = parsed.hostname, parsed.username, parsed.password
         params = parse_qsl(parsed.query, keep_blank_values=True)
         for part in parsed.fragment.split('?'):
             params += parse_qsl(part, keep_blank_values=True)
@@ -70,7 +70,7 @@ def _check_uri(uri):
         raise ValueError(label + ': invalid URI') from None
     if not parsed.scheme or not host or parsed.scheme == 'file':
         raise ValueError(label + ': remote URI with scheme and host required')
-    if user is not None or password is not None or '@' in parsed.netloc:
+    if user is not None or pwd is not None or '@' in parsed.netloc:
         raise ValueError(label + ': embedded credentials refused')
     if any(name.lower() in _SENSITIVE_PARAMS for name, _ in params):
         raise ValueError(label + ': credential parameter refused')
@@ -147,62 +147,35 @@ def validate_verifier(spec):
 
 # ---- Manifeste d'un espace folder (§3) --------------------------------------
 
-def _stamp(info):
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
-
-
-def _hash_entry(directory, name, expected):
-    descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
-    with os.fdopen(descriptor, 'rb') as source:
-        before = os.fstat(source.fileno())
-        if not stat.S_ISREG(before.st_mode) or (before.st_dev, before.st_ino) != (expected.st_dev, expected.st_ino):
-            raise ValueError('manifest: entry replaced while reading')
-        digest, size = hashlib.sha256(), 0
-        for chunk in iter(lambda: source.read(1 << 16), b''):
-            digest.update(chunk)
-            size += len(chunk)
-        if _stamp(os.fstat(source.fileno())) != _stamp(before) or size != before.st_size:
-            raise ValueError('manifest: file modified while reading')
-    return digest.hexdigest(), size
-
-
-def _walk(directory, prefix, files):
-    for name in os.listdir(directory):  # une erreur de lecture lève : jamais de manifeste partiel
-        try:
-            name.encode('utf-8')
-        except UnicodeEncodeError:
-            raise ValueError('manifest: non UTF-8 file name') from None
-        info = os.lstat(name, dir_fd=directory)
-        if stat.S_ISDIR(info.st_mode):
-            child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
-            try:
-                _walk(child, prefix + name + '/', files)
-            finally:
-                os.close(child)
-        elif stat.S_ISREG(info.st_mode):
-            digest, size = _hash_entry(directory, name, info)
-            files.append({'path': prefix + name, 'sha256': digest, 'size': size})
-        else:
-            raise ValueError('manifest: symbolic link or special file refused')
-
-
 def manifest_folder(root):
     """{files: [{path, sha256, size}], folder_sha256} d'un dossier hors Git, en lecture seule.
 
-    Refuse tout lien symbolique (racine comprise ; ses parents peuvent en être, comme
-    /var sur macOS) et tout fichier spécial. Aucun fichier exclu (.DS_Store compris) ;
-    les dossiers vides ne comptent pas. folder_sha256 ne dépend pas du chemin racine."""
+    Réutilise handoff_envelope.hash_file ; refuse tout lien symbolique (racine comprise,
+    ses parents pouvant en être comme /var sur macOS) et tout fichier spécial."""
     path = os.fspath(root)
     while len(path) > 1 and (path.endswith('/') or path.endswith('/.')):
         path = path[:-1]  # « lien/ » suivrait le lien dès lstat
     if not stat.S_ISDIR(os.lstat(path).st_mode):
         raise ValueError('manifest: root must be a directory, not a symbolic link')
-    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    def _raise(error):
+        raise error
+
     files = []
-    try:
-        _walk(descriptor, '', files)
-    finally:
-        os.close(descriptor)
+    for base, dirs, names in os.walk(path, followlinks=False, onerror=_raise):
+        dirs.sort()
+        for entry in list(dirs) + sorted(names):
+            full = os.path.join(base, entry)
+            info = os.lstat(full)
+            if stat.S_ISDIR(info.st_mode):
+                continue
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError('manifest: symbolic link or special file refused')
+            rel = os.path.relpath(full, path).replace(os.sep, '/')
+            try:
+                rel.encode('utf-8')
+            except UnicodeEncodeError:
+                raise ValueError('manifest: non UTF-8 file name') from None
+            files.append({'path': rel, 'sha256': handoff_envelope.hash_file(full), 'size': info.st_size})
     files.sort(key=lambda item: item['path'])
     encoded = json.dumps(files, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode('utf-8')
     return {'files': files, 'folder_sha256': hashlib.sha256(encoded).hexdigest()}
@@ -210,51 +183,28 @@ def manifest_folder(root):
 
 # ---- Disjonction des couloirs (§5) ------------------------------------------
 
-def _segments(pattern):
-    if not isinstance(pattern, str) or not pattern.strip() or '\0' in pattern or len(pattern) > _MAX_PATTERN:
-        raise ValueError('lanes: non-empty bounded pattern string required')
+_GLOB_CHARS = frozenset('*?[{')
+
+
+def _literal_prefix(pattern):
+    """Préfixe littéral (avant le premier métacaractère), normalisé NFC/casefold (APFS)."""
+    if not isinstance(pattern, str) or not pattern.strip() or '\0' in pattern:
+        raise ValueError('lanes: non-empty pattern string required')
     text = unicodedata.normalize('NFC', pattern.replace('\\', '/')).casefold()
     parts = [part for part in text.split('/') if part not in ('', '.')]
     if text.startswith('/') or re.match(r'[a-z]:', text) or '..' in parts or not parts:
         raise ValueError('lanes: relative pattern without ".." required')
-    return tuple(parts)
+    prefix = []
+    for part in parts:
+        if any(ch in _GLOB_CHARS for ch in part):
+            break
+        prefix.append(part)
+    return tuple(prefix)
 
 
-def _segment_meet(left, right):
-    """Existe-t-il un nom accepté par les deux motifs d'un segment ? « [ » : on suppose que oui."""
-    if '[' in left or '[' in right:
-        return True
-
-    @functools.lru_cache(maxsize=None)
-    def meet(i, j):
-        if i == len(left):
-            return all(ch == '*' for ch in right[j:])
-        if j == len(right):
-            return all(ch == '*' for ch in left[i:])
-        if left[i] == '*':
-            return meet(i + 1, j) or meet(i, j + 1)
-        if right[j] == '*':
-            return meet(i, j + 1) or meet(i + 1, j)
-        return (left[i] == right[j] or '?' in (left[i], right[j])) and meet(i + 1, j + 1)
-
-    return meet(0, 0)
-
-
-def _patterns_meet(left, right):
-    """Chaque motif couvre aussi les descendants de ce qu'il désigne ; « ** » = 0 à N segments.
-
-    « { » : une alternative peut contenir « / », on suppose donc le recouvrement."""
-    @functools.lru_cache(maxsize=None)
-    def meet(i, j):
-        if i == len(left) or j == len(right) or '{' in left[i] or '{' in right[j]:
-            return True
-        if left[i] == '**':
-            return meet(i + 1, j) or meet(i, j + 1)
-        if right[j] == '**':
-            return meet(i, j + 1) or meet(i + 1, j)
-        return _segment_meet(left[i], right[j]) and meet(i + 1, j + 1)
-
-    return meet(0, 0)
+def _prefixes_meet(left, right):
+    size = min(len(left), len(right))
+    return left[:size] == right[:size]
 
 
 def _lanes(scopes):
@@ -263,13 +213,11 @@ def _lanes(scopes):
     elif isinstance(scopes, (list, tuple)):
         items = []
         for index, entry in enumerate(scopes):
-            if isinstance(entry, str):
-                items.append((index, [entry]))
-            elif isinstance(entry, dict):
+            if isinstance(entry, dict):
                 _fields(entry, 'lanes', ('lane', 'paths'))
                 items.append((entry['lane'], entry['paths']))
             else:
-                items.append((index, entry))
+                items.append((index, [entry] if isinstance(entry, str) else entry))
     else:
         raise ValueError('lanes: mapping or sequence required')
     lanes, seen = [], set()
@@ -279,28 +227,23 @@ def _lanes(scopes):
         if not isinstance(patterns, (list, tuple)) or not patterns:
             raise ValueError('lanes: each lane needs a non-empty list of patterns')
         seen.add(lane)
-        lanes.append((lane, [(pattern, _segments(pattern)) for pattern in patterns]))
+        lanes.append((lane, [(pattern, _literal_prefix(pattern)) for pattern in patterns]))
     return lanes
 
 
 def check_lanes_disjoint(scopes):
     """(ok, overlaps) pour les périmètres d'écriture de couloirs parallèles.
 
-    scopes : {couloir: [motifs]}, ou séquence dont chaque élément est un couloir
-    (un motif str, une liste de motifs, ou {lane, paths}). overlaps :
-    [{'lanes': [a, b], 'patterns': [motif_a, motif_b]}] ; les recouvrements internes
-    à un couloir sont admis.
-
-    Contrôle statique prudent, sur-ensemble de perimetre_guard (« * » et « ? » dans
-    un segment, « ** » traverse) : casse et forme Unicode ignorées (APFS), motif
-    littéral étendu à ses descendants. Ne voit pas les liens symboliques."""
+    Contrôle conservateur par préfixe littéral (aucun faux négatif ; casse et forme
+    Unicode ignorées pour APFS). Les motifs partageant un préfixe (ex. src/*.py et
+    src/*.md) sont signalés recouvrants tant qu'un cas réel n'exige pas plus fin."""
     lanes = _lanes(scopes)
     overlaps = []
     for position, (lane, patterns) in enumerate(lanes):
         for other, others in lanes[position + 1:]:
             overlaps += [{'lanes': [lane, other], 'patterns': [raw, other_raw]}
-                         for raw, parts in patterns for other_raw, other_parts in others
-                         if _patterns_meet(parts, other_parts)]
+                         for raw, prefix in patterns for other_raw, other_prefix in others
+                         if _prefixes_meet(prefix, other_prefix)]
     return not overlaps, overlaps
 
 
