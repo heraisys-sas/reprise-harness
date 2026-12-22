@@ -408,6 +408,47 @@ class BundleLifecycleTests(unittest.TestCase):
         self.assertFalse((processed / 'ancien.txt').exists())
         self.assertEqual(run('--retention-days', '-3').returncode, 2)
 
+    def test_metaaid_maybe_purge_throttled_and_safe(self):
+        import metaaid
+        processed = self.root / 'processed'
+        inbox = self.root / 'inbox'
+        processed.mkdir(exist_ok=True)
+        inbox.mkdir(exist_ok=True)
+        (processed / 'old.txt').write_text('a')
+        (processed / 'fresh.txt').write_text('b')
+        (inbox / 'pending.json').write_text('c')
+        self.old(processed / 'old.txt', 40)
+        self.old(inbox / 'pending.json', 40)
+        cfg = {'purge_retention_days': 30, 'purge_interval_s': 86400}
+        self.assertIsNone(metaaid.maybe_purge(self.root, {'purge_interval_s': 0}, None, monotonic_now=100))
+        self.assertTrue((processed / 'old.txt').exists())
+        stamp = metaaid.maybe_purge(self.root, cfg, None, monotonic_now=100)
+        self.assertEqual(stamp, 100)
+        self.assertFalse((processed / 'old.txt').exists())
+        self.assertTrue((processed / 'fresh.txt').exists())
+        self.assertTrue((inbox / 'pending.json').exists())
+        # Avant l'échéance de 24 h, une entrée devenue vieille n'est pas encore purgée.
+        self.old(processed / 'fresh.txt', 40)
+        self.assertEqual(metaaid.maybe_purge(self.root, cfg, stamp, monotonic_now=200), stamp)
+        self.assertTrue((processed / 'fresh.txt').exists())
+        self.assertEqual(metaaid.maybe_purge(self.root, cfg, stamp, monotonic_now=100 + 86400), 100 + 86400)
+        self.assertFalse((processed / 'fresh.txt').exists())
+
+    def test_metaaid_maybe_purge_ignores_bad_config_and_refusals(self):
+        import metaaid
+        for bad in ({'purge_retention_days': -1}, {'purge_retention_days': True},
+                    {'purge_interval_s': 'bad'}, {'purge_interval_s': float('nan')}):
+            metaaid.maybe_purge(self.root, bad, None, monotonic_now=10)
+        outside = self.root.parent / ('ext-' + self.root.name)
+        outside.mkdir()
+        self.addCleanup(lambda: (outside / 'keep.txt').unlink(missing_ok=True) or outside.rmdir())
+        (outside / 'keep.txt').write_text('x')
+        self.old(outside / 'keep.txt', 40)
+        os.symlink(outside, self.root / 'processed')
+        self.assertEqual(metaaid.maybe_purge(self.root, {'purge_retention_days': 30, 'purge_interval_s': 60},
+                                             None, monotonic_now=50), 50)
+        self.assertTrue((outside / 'keep.txt').exists())
+
 
 if __name__ == '__main__':
     unittest.main()
