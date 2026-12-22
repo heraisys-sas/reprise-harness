@@ -27,7 +27,7 @@ from codex_rpc import Client
 import claude_expert
 from claude_expert import review as claude_review
 import dsh_expert
-import dsh_jobs  # #646 : tour dsh détaché (return_mode=receipt)
+import dsh_jobs  # #646 : tour détaché (return_mode=receipt)
 import autoclaw_expert  # #321 : route Reprise → AutoClaw v2 (zcode headless)
 import antigravity_expert  # #341 lot 4 : routes antigravity-app (OAuth) et antigravity-cli (AI Studio)
 import claude_desktop
@@ -871,6 +871,14 @@ class Bridge:
         if not isinstance(args, dict):
             raise ValueError('Object arguments required')
         args = enforce_fresh_context(name, args)  # #653 : avant tout créneau ou reçu
+        # #646 : verify reste hors de l'identité de la requête : le basculer ne doit pas
+        # permettre de relancer une demande encore incertaine.
+        verify = None
+        if 'verify' in args:
+            if name != 'reprise_delegate' or args['verify'] not in reprise_verify.LEVELS:
+                raise ValueError('verify: targeted or full, reprise_delegate only')
+            verify = args['verify']
+            args = {k: v for k, v in args.items() if k != 'verify'}
         if name == 'reprise_delegate' and 'filePaths' in args:
             args = dict(args, filePaths=project_file_paths(self.root, args['filePaths']))
         return_mode = args.get('return_mode', 'full')
@@ -879,9 +887,9 @@ class Bridge:
                 raise ValueError('Invalid return_mode')
         elif 'return_mode' in args:
             raise ValueError('return_mode requires an inference tool')
-        # #646 : un tour dsh détaché garde son créneau jusqu'au terminal.
+        # #646 : un tour détaché garde son créneau jusqu'au terminal.
         detached, busy = None, False
-        if args.get('backend') == 'dsh' and name in INFERENCE_TOOLS:
+        if args.get('backend') in dsh_jobs.DETACHABLE and name in INFERENCE_TOOLS:
             dsh_jobs.settle_all(self.db_path)
             detached = dsh_jobs.job(self.db, str(self.root), args.get('request_key'))
             busy = (name == 'reprise_followup' and isinstance(args.get('thread_id'), str)
@@ -889,7 +897,7 @@ class Bridge:
                                                    args.get('request_key')))
         slot = None if busy else self._acquire_slot(name, args)
         if slot is None and detached is not None:
-            slot = ('dsh', '', '')  # rejeu d'une clé connue : begin() rend le reçu, rien n'est lancé
+            slot = (args['backend'], '', '')  # rejeu d'une clé connue : begin() rend le reçu, rien n'est lancé
         if slot is None:
             return {'status': 'busy', 'reason_code': 'bridge_busy',
                     'automatic_retry': False, 'dispatched': False,
@@ -966,9 +974,15 @@ class Bridge:
             detach = None
             # Voie opérateur (CLI, #441) : pas de délai MCP, et l'app lit la réponse au retour
             # (PilotageChat.swift) ; elle reste synchrone.
-            if (return_mode == 'receipt' and clean.get('backend') == 'dsh'
-                    and getattr(self, 'client_source', None) != 'cli'):
-                detach = {'evidence': before_evidence, 'baseline': baseline, 'mode': mode}
+            verify_options = {'allowed': 'reprise_verify' in self.allowed_tools, 'harness': self.client_name,
+                              'harness_source': self.client_source or ('clientInfo' if self.client_name else None)}
+            # claude-code en implémentation reste synchrone (verrou de worktree #315).
+            if (return_mode == 'receipt' and clean.get('backend') in dsh_jobs.DETACHABLE
+                    and not (clean['backend'] == 'claude-code' and mode != 'expertise')
+                    and self.client_source != 'cli'):
+                detach = {'evidence': before_evidence, 'baseline': baseline, 'mode': mode, 'verify': verify,
+                          'verify_allowed': verify_options['allowed'], 'harness': verify_options['harness'],
+                          'harness_source': verify_options['harness_source']}
             try:
                 result = self._call(name, clean, on_turn=attach, **({'detach': detach} if detach else {}))
                 self._record_observed_refusal(clean.get('backend'), result)
@@ -981,7 +995,7 @@ class Bridge:
                 changed = True
             if result.get('dispatch') == dsh_jobs.DISPATCH and result.get('status') == 'admitted':
                 # #646 : entrées et patch sont vérifiés par le runner au terminal.
-                slot = ('dsh', '', '')
+                slot = (result['backend'], '', '')
                 result = self.requests.finish(key, dict(result, admission_only=True))
                 return self._admitted_manifest(
                     self.requests.lookup({'request_key': key, 'view': 'receipt'}), result)
@@ -1008,6 +1022,13 @@ class Bridge:
                 result = dict(result, patch_baseline=baseline) if baseline else result
             else:
                 result = self._with_patch_check(result, result.get('response'), baseline)
+            if verify and result.get('admission_only'):
+                result = dsh_jobs.unavailable(result, verify, 'Tour non terminé à la réponse ; appeler '
+                                              'reprise_verify après sa réception.')
+            elif verify and result.get('status') == 'finished':
+                # Worker claude-code : c'est le worktree de l'issue qui a été modifié.
+                result = dsh_jobs.attach_verify(result, self.db_path.parent, self.root, verify,
+                                                issue=clean.get('issue'), **verify_options)
             result = self.requests.finish(key, result)
             if return_mode == 'receipt':
                 return self._tag(self.requests.lookup({'request_key': key, 'view': 'receipt'}), result)
@@ -1017,7 +1038,7 @@ class Bridge:
 
     @staticmethod
     def _admitted_manifest(manifest, result):
-        """#646 : reçu d'un tour dsh détaché, avec l'appel suivant."""
+        """#646 : reçu d'un tour détaché, avec l'appel suivant."""
         manifest.update({k: result.get(k) for k in ('status', 'response', 'next_call', 'backend',
                                                     'dispatch', 'runner_pid', 'automatic_fallback')})
         manifest['next_action'] = 'wait_result'
@@ -1044,7 +1065,7 @@ class Bridge:
             # Partition identique à l'écrivain : Store(scope=str(self.root)),
             # PAS self.scope (digest sha256 réservé aux tables expert_*).
             previous = _ledger_backend(self.db_path, str(self.root), key)
-            if previous == 'dsh' or expert_readonly.has_dsh_job(self.db_path, str(self.root), key):
+            if previous in dsh_jobs.DETACHABLE or expert_readonly.has_dsh_job(self.db_path, str(self.root), key):
                 return expert_readonly.dsh_wait_result(self, args, cancel=cancel)
             if previous == 'metaai':
                 return self._metaai_wait_result(args, cancel)
@@ -1073,6 +1094,7 @@ class Bridge:
     def _tag(manifest, result):
         """A receipt manifest reports the delegation status, not the lookup status."""
         manifest['status'] = result['status']
+        manifest.update({k: result[k] for k in ('verify', 'verify_request_key') if k in result})
         return manifest
 
     def _desktop_completion(self, pointer, backend='claude-desktop'):
@@ -1605,21 +1627,9 @@ class Bridge:
             # #646 : un refus de preflight reste immédiat (chemin synchrone, rien n'est lancé).
             if detach is not None and dsh_expert.preflight(self.dsh_program, self.dsh_profile) is None:
                 claude_expert.context(self.root, args.get('paths'))  # entrée refusée avant lancement
-                key = self.requests.active_key
-                try:
-                    pid = dsh_jobs.spawn(self.db, self.db_path.parent, dict(
-                        detach, program=self.dsh_program, root=str(self.root), question=question,
-                        route=routing, profile=self.dsh_profile, state=str(self.db_path.parent.resolve()),
-                        thread_id=thread, paths=args.get('paths'), timeout=timeout, request_key=key,
-                        expert_scope=self.scope, event_id=event_id, db_path=str(self.db_path.resolve()),
-                        parent_pid=os.getpid(), call_chain=list(self._next_call_chain(backend))))
-                except OSError as error:
-                    routing_events.finalize(self.db, event_id, 'engine_unavailable')
-                    return {'status': 'engine_unavailable', 'backend': backend, 'automatic_fallback': False,
-                            'reason': 'Runner dsh non lancé : %s.' % type(error).__name__}
-                return {'status': 'admitted', 'response': None, 'request_key': key,
-                        'next_call': {'tool': 'wait_result', 'request_key': key}, 'backend': backend,
-                        'automatic_fallback': False, 'dispatch': dsh_jobs.DISPATCH, 'runner_pid': pid}
+                return self._spawn_detached(backend, detach, event_id, program=self.dsh_program,
+                                            profile=self.dsh_profile, route=routing, question=question,
+                                            thread_id=thread, paths=args.get('paths'), timeout=timeout)
             result = dsh_expert.review(self.dsh_program, self.root, question, route=routing,
                                        profile=self.dsh_profile, state=self.db_path.parent,
                                        thread_id=thread, paths=args.get('paths'), timeout=timeout,
@@ -1633,12 +1643,17 @@ class Bridge:
             routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
             return result | {'backend': backend, 'automatic_fallback': False}
         if backend == 'autoclaw':
+            thread = ident if name == 'reprise_followup' else None
+            timeout = min(policy.get('execution_deadline', autoclaw_expert.DEFAULT_TIMEOUT),
+                          autoclaw_expert.MAX_TIMEOUT)
+            if detach is not None and self._autoclaw_ready(routing):
+                claude_expert.context(self.root, args.get('paths'))  # entrée refusée avant lancement
+                return self._spawn_detached(backend, detach, event_id, program=self.autoclaw_program,
+                                            home=self.autoclaw_home, route=routing, question=question,
+                                            thread_id=thread, paths=args.get('paths'), timeout=timeout)
             result = autoclaw_expert.review(self.autoclaw_program, self.root, question, route=routing,
                                             home=self.autoclaw_home, state=self.db_path.parent,
-                                            thread_id=ident if name == 'reprise_followup' else None,
-                                            paths_=args.get('paths'),
-                                            timeout=min(policy.get('execution_deadline', autoclaw_expert.DEFAULT_TIMEOUT),
-                                                        autoclaw_expert.MAX_TIMEOUT))
+                                            thread_id=thread, paths_=args.get('paths'), timeout=timeout)
             if result.get('status') == 'finished' and result.get('resumable') is True and result.get('thread_id'):
                 with self.db:
                     self.db.execute('INSERT OR REPLACE INTO autoclaw_expert_routes VALUES (?,?,?,?,?,?,?,?)',
@@ -1688,6 +1703,15 @@ class Bridge:
             result = self._claude_work(name, args, question, ident, routing, on_turn)
             routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
             return result | {'backend': backend, 'automatic_fallback': False}
+        if backend == 'claude-code' and detach is not None and self.claude_subscription_only:
+            claude_expert.context(self.root, args.get('paths'), max_bytes=200000)
+            refused = self._claude_preflight()
+            if refused:  # immédiat : aucun runner, aucun second préflight
+                routing_events.finalize(self.db, event_id, str(refused.get('status') or 'unknown'))
+                return refused | {'backend': backend, 'automatic_fallback': False, 'resumable': False}
+            return self._spawn_detached(backend, detach, event_id, program=self.claude_program,
+                                        route=routing, question=question, thread_id=ident,
+                                        paths=args.get('paths'), timeout=300, subscription_only=True)
         if backend == 'claude-code':
             result = claude_review(self.claude_program, self.root, question, paths=args.get('paths'),
                                    thread_id=ident, subscription_only=self.claude_subscription_only, **routing)
@@ -1740,6 +1764,42 @@ class Bridge:
                                     (self.scope, result['thread_id'], routing['model'], routing['effort']))
         routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
         return result
+
+    def _spawn_detached(self, backend, detach, event_id, **turn):
+        """#646 : lance le runner d'un tour admis et rend son reçu « admitted »."""
+        import routing_events
+        key = self.requests.active_key
+        try:
+            pid = dsh_jobs.spawn(self.db, self.db_path.parent, dict(
+                detach, **turn, backend=backend, root=str(self.root), request_key=key,
+                state=str(self.db_path.parent.resolve()), db_path=str(self.db_path.resolve()),
+                expert_scope=self.scope, event_id=event_id, parent_pid=os.getpid(),
+                call_chain=list(self._next_call_chain(backend))))
+        except OSError as error:
+            routing_events.finalize(self.db, event_id, 'engine_unavailable')
+            return {'status': 'engine_unavailable', 'backend': backend, 'automatic_fallback': False,
+                    'reason': 'Runner %s non lancé : %s.' % (backend, type(error).__name__)}
+        return {'status': 'admitted', 'response': None, 'request_key': key,
+                'next_call': {'tool': 'wait_result', 'request_key': key}, 'backend': backend,
+                'automatic_fallback': False, 'dispatch': dsh_jobs.DISPATCH, 'runner_pid': pid}
+
+    def _autoclaw_ready(self, routing):
+        """Préflight sur fichiers ; en cas de refus, le chemin synchrone le rend sans rien lancer."""
+        try:
+            refused, _ = autoclaw_expert.preflight(self.autoclaw_program, self.autoclaw_home, self.root)
+            if refused is None:
+                autoclaw_expert.check_route(self.autoclaw_program, routing['provider'], routing['model'])
+        except (OSError, ValueError):
+            return False
+        return refused is None
+
+    def _claude_preflight(self):
+        """Drapeaux d'isolation et login natif, sans inférence ; None si admis."""
+        try:
+            return claude_expert.preflight(self.claude_program, self.root, claude_expert.child_environment(),
+                                           time.monotonic() + 60)
+        except (OSError, TimeoutError, OverflowError, ValueError, TypeError, AttributeError):
+            return {'status': 'engine_unavailable', 'reason': 'Claude CLI preflight failed; nothing dispatched.'}
 
     def _claude_work(self, name, args, question, ident, routing, on_turn):
         """#315 : worker agentique dans le worktree de l'issue, prise par Reprise pour l'acteur dédié."""
