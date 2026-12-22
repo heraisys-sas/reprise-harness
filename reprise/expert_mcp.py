@@ -90,6 +90,7 @@ from expert_schemas import (
     bounded_content,
     compact_call,
     default_backend_paths,
+    enforce_fresh_context,
     error_payload,
     metaai_bridge_root,
     metaai_retired_keys,
@@ -853,6 +854,7 @@ class Bridge:
             return self._approval_respond(args)
         if not isinstance(args, dict):
             raise ValueError('Object arguments required')
+        args = enforce_fresh_context(name, args)  # #653 : avant tout créneau ou reçu
         if name == 'reprise_delegate' and 'filePaths' in args:
             args = dict(args, filePaths=project_file_paths(self.root, args['filePaths']))
         return_mode = args.get('return_mode', 'full')
