@@ -303,15 +303,64 @@ class GhMcpTest(unittest.TestCase):
         self.assertNotIn(TOKEN.encode(), raw)
         self.assertNotIn(b'Traceback', raw)
 
-    def test_sortie_bornee_et_tronquee(self):
-        def fake_urlopen(req, timeout):
-            return _FakeResponse({'blob': 'x' * 100000})
+    def test_sortie_bornee_et_paginee_sans_perte(self):
+        original = {'blob': 'x' * 70000}
+        calls = {'n': 0}
 
+        def fake_urlopen(req, timeout):
+            calls['n'] += 1
+            return _FakeResponse(original)
+
+        server = self.server()
+        parts = []
+        offset = 0
+        sha = None
         with mock.patch.object(reprise_gh.urllib.request, 'urlopen', fake_urlopen):
-            _, replies = self.run_frames(self.server(), _call(1, 'reprise_gh_read', {'path': '/repos/o/r'}))
-        text = replies[0]['result']['content'][0]['text']
-        self.assertLess(len(text), reprise_gh_mcp.MAX_OUTPUT_CHARS + 200)
-        self.assertIn('sortie tronquée', text)
+            while True:
+                args = {'path': '/repos/o/r', 'offset': offset, 'max_chars': 30000}
+                if sha:
+                    args['result_sha256'] = sha
+                _, replies = self.run_frames(server, _call(1, 'reprise_gh_read', args))
+                self.assertFalse(replies[0]['result']['isError'])
+                page = json.loads(replies[0]['result']['content'][0]['text'])
+                self.assertTrue(page['truncated'])
+                self.assertLessEqual(len(page['text']), 30000)
+                sha = page['result_sha256']
+                parts.append(page['text'])
+                if not page['has_more']:
+                    break
+                offset = page['next_offset']
+        self.assertEqual(calls['n'], 1)  # pages suivantes servies par le cache memoire
+        reconstructed = json.loads(''.join(parts))
+        self.assertEqual(reconstructed, {'status': 200, 'data': original})
+
+    def test_decode_content_et_erreurs_pagination(self):
+        import base64
+        encoded_utf8 = base64.b64encode('bonjour café\n'.encode('utf-8')).decode('ascii')
+        server = self.server()
+        with mock.patch.object(reprise_gh_mcp.reprise_gh, 'request',
+                               return_value=(200, {'encoding': 'base64', 'content': encoded_utf8, 'name': 'a.txt'})):
+            res = server._read({'path': '/repos/o/r/contents/a.txt', 'decode_content': True})
+        self.assertTrue(res['data']['decoded'])
+        self.assertEqual(res['data']['decoded_text'], 'bonjour café\n')
+        self.assertNotIn('content', res['data'])
+
+        # Binaire : conserve intact avec decoded=False.
+        encoded_bin = base64.b64encode(b'\xff\xfe\x00\x01').decode('ascii')
+        with mock.patch.object(reprise_gh_mcp.reprise_gh, 'request',
+                               return_value=(200, {'encoding': 'base64', 'content': encoded_bin, 'name': 'b.bin'})):
+            res_bin = server._read({'path': '/repos/o/r/contents/b.bin', 'decode_content': True})
+        self.assertFalse(res_bin['data']['decoded'])
+        self.assertEqual(res_bin['data']['content'], encoded_bin)
+
+        # offset > 0 sans result_sha256 refuse.
+        with self.assertRaises(reprise_gh_mcp.ToolRefused):
+            server._read({'path': '/repos/o/r', 'offset': 10})
+
+        # Contenu modifie hors cache => refus explicite.
+        with mock.patch.object(reprise_gh_mcp.reprise_gh, 'request', return_value=(200, {'v': 2})):
+            with self.assertRaisesRegex(reprise_gh_mcp.ToolRefused, 'modifié'):
+                server._read({'path': '/repos/o/r', 'offset': 5, 'result_sha256': '0' * 64})
 
     def test_trame_trop_longue_refusee(self):
         big = _call(1, 'reprise_gh_read', {'path': '/' + 'a' * reprise_gh_mcp.MAX_INPUT_BYTES})
