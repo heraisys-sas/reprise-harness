@@ -29,6 +29,14 @@ reprise quick-apply-daemon-status
 /Applications/Reprise.app/Contents/Resources/runtime/bin/python3 -E -s -B /Applications/Reprise.app/Contents/Resources/helpers/managed_update.py cleanup --receipt /chemin/affiché/receipt.json
 ```
 
+Le canal par reçu ci-dessus est le seul qui purge les sauvegardes
+`app-before.app` d'une mise à jour `applied` ou `verified`.
+`bash tools/disk-cleanup.sh` les conserve, comme celles dont le reçu est absent
+ou illisible : il ne vise que d'éventuels restes d'opérations déjà `cleaned`
+(dont `cleanup` a normalement supprimé la sauvegarde), sauf le plus récent.
+Ces copies sont indexées par Spotlight comme « Reprise ». Mesure du 22/12/2026,
+avant purge manuelle : 30 sauvegardes ≈ 2,5 Go. (choix d'agent, à valider)
+
 ### Ordre : une seule passe suffit (décision opérateur 20/12)
 
 Depuis le 20/12, `--desktop-socket` pointe toujours vers le chemin standard `~/.reprise/run/quick-entry.sock` même si `claude-desktopd` est arrêté pendant le plan ; la contrainte de double passe de #456 est levée.
