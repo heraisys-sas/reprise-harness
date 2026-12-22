@@ -137,8 +137,22 @@ DIAG_PROBE = r"""(() => {
       visible: r.width > 0 && r.height > 0});
     if (composer_buttons.length >= 20) break;
   }
+  // #663 : présence et métadonnées des champs <input type="file"> (jamais de nom ni contenu).
+  const all_file_inputs = [...document.querySelectorAll('input[type="file"]')];
+  const file_inputs = all_file_inputs.slice(0, 10).map(e => ({
+    id: (e.id || '').slice(0, 80),
+    name: (e.getAttribute('name') || '').slice(0, 80),
+    testid: (e.getAttribute('data-testid') || '').slice(0, 80),
+    aria_label: (e.getAttribute('aria-label') || '').slice(0, 80),
+    accept: (e.getAttribute('accept') || '').slice(0, 160),
+    multiple: !!e.multiple,
+    disabled: !!e.disabled,
+    in_composer: !!(scope && scope.contains(e)),
+    in_form: !!e.closest('form'),
+  }));
   return {href: location.href, title: document.title, candidates,
-          editor_count: editors.length, composer_buttons};
+          editor_count: editors.length, composer_buttons,
+          file_input_count: all_file_inputs.length, file_inputs};
 })()"""
 
 DIAG_MAX_BYTES = 8 * 1024
@@ -158,6 +172,11 @@ def _bounded_diag(result):
         diag['composer_buttons'] = result['composer_buttons'][:20]
     if isinstance(result.get('editor_count'), int):
         diag['editor_count'] = result['editor_count']
+    # #663 : métadonnées bornées des <input type="file"> (aucun nom ni contenu de fichier).
+    if isinstance(result.get('file_inputs'), list):
+        diag['file_inputs'] = result['file_inputs'][:10]
+    if isinstance(result.get('file_input_count'), int) and not isinstance(result.get('file_input_count'), bool):
+        diag['file_input_count'] = result['file_input_count']
     while len(json.dumps(diag, ensure_ascii=False,
                          separators=(',', ':')).encode('utf-8')) > DIAG_MAX_BYTES:
         if diag['candidates']:
