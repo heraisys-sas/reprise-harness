@@ -169,6 +169,10 @@ class AutoReviewTests(unittest.TestCase):
         self.assertEqual(verdict, 'request_changes')
         self.assertIn('x:1', summary)
         self.assertEqual(ar.parse_verdict('Je pense que ca semble bon sans verdict explicite.'), (None, 'unparseable'))
+        self.assertEqual(ar.parse_verdict('**Verdict :** `APPROVE`\n\n- `MINEUR` x:1')[0], 'approve')
+        self.assertEqual(ar.parse_verdict('**Verdict:** APPROVE')[0], 'approve')
+        self.assertEqual(ar.parse_verdict('1. **Verdict :** `REQUEST_CHANGES`')[0], 'request_changes')
+        self.assertEqual(ar.parse_verdict('**Verdict :** `APPROVE_MAYBE`'), (None, 'unparseable'))
 
     def test_unparseable_output_never_approves(self):
         with self.assertRaisesRegex(reprise_gh.GhError, 'review_required'):
