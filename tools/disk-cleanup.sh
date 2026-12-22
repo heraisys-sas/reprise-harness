@@ -56,12 +56,14 @@ if [[ -d "$REPRISE_WS" ]]; then
   while IFS= read -r app; do TARGETS+=("$app"); done < <(
     find "$REPRISE_WS" -path '*/reprise/builds/*' -name Reprise.app -type d \
       -not -path '*/reprise/builds/.work-*' 2>/dev/null | while IFS= read -r candidate; do
-      # lsof -t : exit 0 = fichiers ouverts ; exit 1 = aucun ; >1 ou stderr = échec
-      # de détection → conservé. +D couvre tout fichier sous le bundle (runtime,
-      # helpers, binaires) et non le seul Contents/MacOS/Reprise.
-      err=$(lsof -t +D "$candidate" 2>&1 >/dev/null)
+      # lsof -t +D couvre tout fichier sous le bundle (runtime, helpers,
+      # binaires). Piège mesuré (fixture 22/12) : avec +D, lsof sort aussi en
+      # code 1 quand il TROUVE des fichiers ouverts (autres fichiers fermés) —
+      # la décision porte donc sur stdout (PIDs) ET le code, jamais le code seul.
+      # Tout code >1 ou stderr → échec de détection → conservé (G3).
+      out=$(lsof -t +D "$candidate" 2>&1)
       code=$?
-      if [[ $code -eq 0 ]] || [[ $code -gt 1 ]] || [[ -n "$err" ]]; then
+      if [[ -n "$out" ]] || [[ $code -gt 1 ]]; then
         printf '  ignoré (bundle ouvert)  %s\n' "$candidate" >&2
         continue
       fi
