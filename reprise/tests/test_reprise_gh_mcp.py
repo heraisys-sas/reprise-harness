@@ -334,6 +334,31 @@ class GhMcpTest(unittest.TestCase):
         reconstructed = json.loads(''.join(parts))
         self.assertEqual(reconstructed, {'status': 200, 'data': original})
 
+    def test_next_arguments_enchaine_les_pages(self):
+        files = [{'filename': 'é%d.py' % i, 'patch': '+x\n' * 9000, 'sha': 'a'} for i in range(3)]
+        args = {'path': '/repos/o/r/pulls/664/files?per_page=100', 'fields': ['filename', 'patch']}
+        server, parts = self.server(), []
+        with mock.patch.object(reprise_gh_mcp.reprise_gh, 'request', return_value=(200, files)) as request:
+            while args:
+                page = server._read(args)
+                parts.append(page['text'])
+                args = page['next_arguments']
+        self.assertEqual(request.call_count, 1)
+        self.assertGreater(len(parts), 2)
+        self.assertEqual(json.loads(''.join(parts))['data'],
+                         [{'filename': f['filename'], 'patch': f['patch']} for f in files])
+
+    def test_pagination_dans_path_refusee(self):
+        """GitHub ignore ces parametres : la meme page revenait en boucle, sans erreur."""
+        server = self.server()
+        with mock.patch.object(reprise_gh_mcp.reprise_gh, 'request', return_value=(200, [])) as request:
+            for suffix in ('?per_page=100&offset=32000', '&offset=32000', '?max_chars=10', '?result_sha256=ab'):
+                with self.assertRaisesRegex(reprise_gh_mcp.ToolRefused, 'next_arguments'):
+                    server._read({'path': '/repos/o/r/pulls/664/files' + suffix})
+            request.assert_not_called()
+            server._read({'path': '/repos/o/r/pulls/664/files?per_page=10&page=2'})
+            request.assert_called_once()
+
     def test_decode_content_et_erreurs_pagination(self):
         import base64
         encoded_utf8 = base64.b64encode('bonjour café\n'.encode('utf-8')).decode('ascii')
