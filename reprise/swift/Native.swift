@@ -183,7 +183,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var page = App.initialPage()
     // #463 : pages navigables de l'extérieur (revue en captures, captures avant/après des PR).
     // Doit rester aligné sur Dashboard.allSections (test_ui_pages).
-    static let navigablePages: Set<String> = ["overview", "sessions", "stops", "pilotage", "personas", "projects", "templates", "integrations", "services"]
+    static let navigablePages: Set<String> = ["overview", "sessions", "stops", "pilotage", "personas", "projects", "templates", "integrations", "tokens", "services"]
     static let showPageNotification = Notification.Name("local.reprise.native.showPage")
     static func initialPage() -> String {
         let requested = ProcessInfo.processInfo.environment["REPRISE_PAGE"] ?? ""
