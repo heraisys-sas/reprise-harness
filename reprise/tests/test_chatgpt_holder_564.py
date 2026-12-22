@@ -11,6 +11,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import chatgpt_desktop_pipe as pipe  # noqa: E402
+import chatgpt_holder as _holder  # noqa: E402
 import managed_services  # noqa: E402
 
 
@@ -32,7 +33,7 @@ class ReclaimProfileTests(unittest.TestCase):
         return result, kills
 
     def test_live_holder_socket_is_held_and_untouched(self):
-        with mock.patch.object(pipe, '_holder_connect', return_value=mock.MagicMock()):
+        with mock.patch.object(_holder, '_holder_connect', return_value=mock.MagicMock()):
             result, kills = self.reclaim([(500, 1, self.cmd)])
         self.assertEqual(result['status'], 'held')
         self.assertEqual(kills, [])
@@ -86,8 +87,8 @@ class SupervisedServeTests(unittest.TestCase):
         self.binary.chmod(0o700)
 
     def test_held_profile_refuses_before_any_launch(self):
-        with mock.patch.object(pipe, 'reclaim_profile', return_value={'status': 'held', 'reason': 'lock_owner_alive'}), \
-             mock.patch.object(pipe, 'launch_cdp_process') as launch:
+        with mock.patch.object(_holder, 'reclaim_profile', return_value={'status': 'held', 'reason': 'lock_owner_alive'}), \
+             mock.patch.object(_holder, 'launch_cdp_process') as launch:
             result = pipe.serve(self.binary, self.root, supervised=True)
         launch.assert_not_called()
         self.assertEqual(result['reason'], 'holder_already_running')
@@ -95,11 +96,11 @@ class SupervisedServeTests(unittest.TestCase):
     def test_supervised_holder_closes_its_instance_when_it_ends(self):
         proc = mock.Mock(pid=777)
         proc.poll.return_value = None
-        with mock.patch.object(pipe, 'reclaim_profile', return_value={'status': 'clear'}), \
-             mock.patch.object(pipe, 'launch_cdp_process', return_value=(mock.MagicMock(), proc)), \
-             mock.patch.object(pipe, 'census', return_value={'status': 'target_missing'}), \
-             mock.patch.object(pipe.time, 'sleep'), \
-             mock.patch.object(pipe, 'terminate_chrome') as terminate:
+        with mock.patch.object(_holder, 'reclaim_profile', return_value={'status': 'clear'}), \
+             mock.patch.object(_holder, 'launch_cdp_process', return_value=(mock.MagicMock(), proc)), \
+             mock.patch.object(_holder, 'census', return_value={'status': 'target_missing'}), \
+             mock.patch.object(_holder.time, 'sleep'), \
+             mock.patch.object(_holder, 'terminate_chrome') as terminate:
             result = pipe.serve(self.binary, self.root, supervised=True)
         self.assertEqual(result['reason'], 'holder_not_ready')
         terminate.assert_called_once_with(proc, timeout=5)
@@ -109,10 +110,10 @@ class SupervisedServeTests(unittest.TestCase):
     def test_unsupervised_holder_keeps_pre_564_contract(self):
         proc = mock.Mock(pid=778)
         proc.poll.return_value = None
-        with mock.patch.object(pipe, 'launch_cdp_process', return_value=(mock.MagicMock(), proc)), \
-             mock.patch.object(pipe, 'census', return_value={'status': 'target_missing'}), \
-             mock.patch.object(pipe.time, 'sleep'), \
-             mock.patch.object(pipe, 'terminate_chrome') as terminate:
+        with mock.patch.object(_holder, 'launch_cdp_process', return_value=(mock.MagicMock(), proc)), \
+             mock.patch.object(_holder, 'census', return_value={'status': 'target_missing'}), \
+             mock.patch.object(_holder.time, 'sleep'), \
+             mock.patch.object(_holder, 'terminate_chrome') as terminate:
             pipe.serve(self.binary, self.root)
         terminate.assert_not_called()
 
@@ -121,14 +122,14 @@ class SupervisedServeTests(unittest.TestCase):
         proc.poll.return_value = None
         pipe._SUPERVISED_RUNTIME['runtime'] = {'proc': proc}
         self.addCleanup(pipe._SUPERVISED_RUNTIME.clear)
-        with mock.patch.object(pipe, 'terminate_chrome') as terminate, \
-             mock.patch.object(pipe.os, '_exit') as exit_:
+        with mock.patch.object(_holder, 'terminate_chrome') as terminate, \
+             mock.patch.object(_holder.os, '_exit') as exit_:
             pipe.guard_exit()
         terminate.assert_called_once_with(proc, timeout=3)
         exit_.assert_called_once_with(75)
 
     def test_cli_serve_is_refused(self):
-        with mock.patch.object(pipe, 'serve') as serve, mock.patch('sys.stdout'):
+        with mock.patch.object(_holder, 'serve') as serve, mock.patch('sys.stdout'):
             code = pipe.main(['serve'])
         serve.assert_not_called()
         self.assertEqual(code, 2)

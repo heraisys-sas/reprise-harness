@@ -8,6 +8,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import chatgpt_desktop_pipe as pipe  # noqa: E402
+import chatgpt_holder as _holder  # noqa: E402
 
 
 def child(pid, returncode=None):
@@ -60,7 +61,7 @@ class ChildExitInfoTests(unittest.TestCase):
         proc = child(14, None)
         runtime = {'proc': proc, 'transport': mock.MagicMock()}
         proc.poll.side_effect = [None, 0, 0]
-        with mock.patch.object(pipe, 'terminate_chrome'):
+        with mock.patch.object(_holder, 'terminate_chrome'):
             self.assertEqual(pipe._holder_release(runtime), {'status': 'released'})
         proc.poll.side_effect = None
         proc.poll.return_value = -15
@@ -71,7 +72,7 @@ class ChildExitInfoTests(unittest.TestCase):
 class HolderDiagChildExitTests(unittest.TestCase):
     def test_dead_child_reports_child_exited_without_census(self):
         runtime = {'proc': child(20, -11), 'transport': mock.MagicMock()}
-        with mock.patch.object(pipe, 'census') as census, \
+        with mock.patch.object(_holder, 'census') as census, \
                 mock.patch.object(sys, 'stderr', io.StringIO()):
             result = pipe._holder_diag(runtime)
         census.assert_not_called()
@@ -82,7 +83,7 @@ class HolderDiagChildExitTests(unittest.TestCase):
 
     def test_live_child_without_pipe_stays_pipe_unavailable(self):
         runtime = {'proc': child(21, None), 'transport': mock.MagicMock()}
-        with mock.patch.object(pipe, 'census', side_effect=TimeoutError):
+        with mock.patch.object(_holder, 'census', side_effect=TimeoutError):
             result = pipe._holder_diag(runtime)
         self.assertEqual(result, {'status': 'pipe_unavailable', 'diag': None})
 
@@ -95,13 +96,13 @@ class EnsureAfterChildExitTests(unittest.TestCase):
         new_transport = mock.MagicMock()
         err = io.StringIO()
         with mock.patch.object(sys, 'stderr', err), \
-                mock.patch.object(pipe, 'build_args', return_value=[]), \
-                mock.patch.object(pipe, 'terminate_chrome'), \
-                mock.patch.object(pipe, 'launch_cdp_process',
+                mock.patch.object(_holder, 'build_args', return_value=[]), \
+                mock.patch.object(_holder, 'terminate_chrome'), \
+                mock.patch.object(_holder, 'launch_cdp_process',
                                   return_value=(new_transport, fresh)), \
-                mock.patch.object(pipe, 'census',
+                mock.patch.object(_holder, 'census',
                                   side_effect=[TimeoutError, {'status': 'ready'}]), \
-                mock.patch.object(pipe.time, 'sleep'):
+                mock.patch.object(_holder.time, 'sleep'):
             before = pipe._holder_diag(runtime)
             self.assertEqual(before['status'], 'child_exited')
             result = pipe._holder_ensure(runtime, Path('/x/ChatGPT'), Path('/x/p'))

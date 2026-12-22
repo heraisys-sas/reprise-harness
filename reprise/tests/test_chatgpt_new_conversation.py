@@ -7,6 +7,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import chatgpt_desktop_pipe as adapter  # noqa: E402
+import chatgpt_holder as _holder  # noqa: E402
 
 
 CAPS = {'status': 'ready', 'conversation_modes': ['new', 'continue']}
@@ -43,19 +44,19 @@ class TestHolderConversation373(unittest.TestCase):
         self.profile.mkdir(parents=True)
         self.binary = Path(folder.name) / 'ChatGPT'
         self.runtime = {'transport': _blank_transport(), 'proc': _process()}
-        sleeper = mock.patch.object(adapter, 'time', mock.Mock(sleep=lambda s: None))
+        sleeper = mock.patch.object(_holder, 'time', mock.Mock(sleep=lambda s: None))
         sleeper.start()
         self.addCleanup(sleeper.stop)
 
     def dispatch(self, payload, dispatched=None):
         fake = dispatched or (lambda t, p, prof, key, receipt: receipt | {
             'status': 'sent', 'attempted': True})
-        with mock.patch.object(adapter, 'census', return_value={'status': 'ready', 'ready': True}), \
-             mock.patch.object(adapter, 'ensure_chatgpt_mode',
+        with mock.patch.object(_holder, 'census', return_value={'status': 'ready', 'ready': True}), \
+             mock.patch.object(_holder, 'ensure_chatgpt_mode',
                                return_value={'verified': True, 'mode': 'chatgpt'}), \
-             mock.patch.object(adapter, '_holder_relaunch',
+             mock.patch.object(_holder, '_holder_relaunch',
                                return_value=mock.MagicMock()) as relaunch, \
-             mock.patch.object(adapter, '_dispatch', side_effect=fake) as sent:
+             mock.patch.object(_holder, '_dispatch', side_effect=fake) as sent:
             receipt = adapter._holder_dispatch(self.runtime, self.binary, self.profile, payload)
         return receipt, relaunch, sent
 
@@ -111,9 +112,9 @@ class TestHolderConversation373(unittest.TestCase):
             runtime.pop('last_request_key', None)
             return mock.MagicMock()
 
-        with mock.patch.object(adapter, 'census', side_effect=census), \
-             mock.patch.object(adapter, '_holder_relaunch', side_effect=relaunch), \
-             mock.patch.object(adapter, '_dispatch') as sent:
+        with mock.patch.object(_holder, 'census', side_effect=census), \
+             mock.patch.object(_holder, '_holder_relaunch', side_effect=relaunch), \
+             mock.patch.object(_holder, '_dispatch') as sent:
             receipt = adapter._holder_dispatch(self.runtime, self.binary, self.profile,
                                                {'prompt': 'p', 'request_key': 'k2',
                                                 'conversation': 'continue', 'continue_of': 'k1'})
@@ -122,15 +123,15 @@ class TestHolderConversation373(unittest.TestCase):
 
     def test_relaunch_forgets_last_conversation(self):
         runtime = {'transport': None, 'proc': None, 'last_request_key': 'k1'}
-        with mock.patch.object(adapter, 'launch_cdp_process', return_value=(mock.MagicMock(), _process())):
+        with mock.patch.object(_holder, 'launch_cdp_process', return_value=(mock.MagicMock(), _process())):
             adapter._holder_relaunch(runtime, self.binary, self.profile)
         self.assertNotIn('last_request_key', runtime)
 
     def test_serve_connection_answers_capabilities_without_dispatch(self):
         conn = mock.MagicMock()
-        with mock.patch.object(adapter, '_read_holder_frame', return_value={'cmd': 'capabilities'}), \
-             mock.patch.object(adapter, '_encode_holder_frame', side_effect=lambda r: b'x') as encode, \
-             mock.patch.object(adapter, '_holder_dispatch') as dispatch:
+        with mock.patch.object(_holder, '_read_holder_frame', return_value={'cmd': 'capabilities'}), \
+             mock.patch.object(_holder, '_encode_holder_frame', side_effect=lambda r: b'x') as encode, \
+             mock.patch.object(_holder, '_holder_dispatch') as dispatch:
             adapter._serve_connection(conn, self.runtime, self.binary, self.profile)
         dispatch.assert_not_called()
         self.assertEqual(encode.call_args.args[0]['conversation_modes'], ['new', 'continue'])
@@ -148,9 +149,9 @@ class TestHolderConversation373(unittest.TestCase):
             calls['n'] += 1
             return {'status': 'ready', 'ready': True} if calls['n'] == 1 else {'status': 'target_missing'}
 
-        with mock.patch.object(adapter, 'census', side_effect=census), \
-             mock.patch.object(adapter, '_holder_relaunch') as relaunch, \
-             mock.patch.object(adapter, '_dispatch') as sent:
+        with mock.patch.object(_holder, 'census', side_effect=census), \
+             mock.patch.object(_holder, '_holder_relaunch') as relaunch, \
+             mock.patch.object(_holder, '_dispatch') as sent:
             receipt = adapter._holder_dispatch(self.runtime, self.binary, self.profile,
                                                {'prompt': 'p', 'request_key': 'k', 'conversation': 'new'})
         self.assertEqual(receipt['reason'], 'fresh_conversation_not_ready')
@@ -160,10 +161,10 @@ class TestHolderConversation373(unittest.TestCase):
     def refused_with_page(self, page):
         self.runtime['transport'] = _blank_transport(page)
         self.runtime['last_request_key'] = 'k0'
-        with mock.patch.object(adapter, 'census', return_value={'status': 'ready', 'ready': True}), \
-             mock.patch.object(adapter, 'ensure_chatgpt_mode') as mode, \
-             mock.patch.object(adapter, '_holder_relaunch') as relaunch, \
-             mock.patch.object(adapter, '_dispatch') as sent:
+        with mock.patch.object(_holder, 'census', return_value={'status': 'ready', 'ready': True}), \
+             mock.patch.object(_holder, 'ensure_chatgpt_mode') as mode, \
+             mock.patch.object(_holder, '_holder_relaunch') as relaunch, \
+             mock.patch.object(_holder, '_dispatch') as sent:
             receipt = adapter._holder_dispatch(self.runtime, self.binary, self.profile,
                                                {'prompt': 'p', 'request_key': 'k', 'conversation': 'new'})
         # Refus typé avant toute étape irréversible, sans relance de repli (#568).
@@ -190,7 +191,7 @@ class TestHolderConversation373(unittest.TestCase):
         stale = [{'params': {'response': {'payloadData': adapter.TURN_COMPLETE_MARKER}}}]
         transport = self.runtime['transport']
         transport.drain_notifications.side_effect = [stale, []]
-        with mock.patch.object(adapter, 'census', return_value={'status': 'ready', 'ready': True}):
+        with mock.patch.object(_holder, 'census', return_value={'status': 'ready', 'ready': True}):
             fresh, reason = adapter._fresh_conversation(self.runtime, self.binary, self.profile)
         self.assertIsNone(reason)
         self.assertIs(fresh, transport)
@@ -213,10 +214,10 @@ class TestHolderConversation373(unittest.TestCase):
 class TestSendPayload373(unittest.TestCase):
     def payload_for(self, **kwargs):
         sock = mock.MagicMock()
-        with mock.patch.object(adapter, '_holder_connect', return_value=sock), \
-             mock.patch.object(adapter, 'resolve_binary', return_value=Path('/x')), \
-             mock.patch.object(adapter, 'profile_path', return_value=Path('/tmp/p/dedicated')), \
-             mock.patch.object(adapter, '_holder_exchange',
+        with mock.patch.object(_holder, '_holder_connect', return_value=sock), \
+             mock.patch.object(_holder, 'resolve_binary', return_value=Path('/x')), \
+             mock.patch.object(_holder, 'profile_path', return_value=Path('/tmp/p/dedicated')), \
+             mock.patch.object(_holder, '_holder_exchange',
                                side_effect=[CAPS, {'status': 'sent'}]) as exchange:
             adapter.send('hello', request_key='k2', name='dedicated', **kwargs)
         self.assertEqual(exchange.call_args_list[0].args[1], {'cmd': 'capabilities'})
@@ -228,10 +229,10 @@ class TestSendPayload373(unittest.TestCase):
 
     def test_outdated_holder_is_refused_before_any_prompt(self):
         sock = mock.MagicMock()
-        with mock.patch.object(adapter, '_holder_connect', return_value=sock), \
-             mock.patch.object(adapter, 'resolve_binary', return_value=Path('/x')), \
-             mock.patch.object(adapter, 'profile_path', return_value=Path('/tmp/p/dedicated')), \
-             mock.patch.object(adapter, '_holder_exchange',
+        with mock.patch.object(_holder, '_holder_connect', return_value=sock), \
+             mock.patch.object(_holder, 'resolve_binary', return_value=Path('/x')), \
+             mock.patch.object(_holder, 'profile_path', return_value=Path('/tmp/p/dedicated')), \
+             mock.patch.object(_holder, '_holder_exchange',
                                return_value={'status': 'refused', 'reason': 'prompt_required'}) as exchange:
             receipt = adapter.send('hello', request_key='k2', name='dedicated')
         self.assertEqual(receipt['reason'], 'holder_outdated')
