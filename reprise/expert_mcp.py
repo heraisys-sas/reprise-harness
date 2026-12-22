@@ -1018,8 +1018,9 @@ class Bridge:
                 # backend atteint par substitution doit aussi être marquée.
                 result = dict(result, admission_only=True)
             if result.get('admission_only'):
-                # Réponse différée (wait_result / reprise_requests) : la vérification la relira.
-                result = dict(result, patch_baseline=baseline) if baseline else result
+                # Réponse différée (wait_result / reprise_requests) : un bundle Meta AI fixe sa propre baseline.
+                baseline_ref = (result.get('bundle') or {}).get('commit') or baseline
+                result = dict(result, patch_baseline=baseline_ref) if baseline_ref else result
             else:
                 result = self._with_patch_check(result, result.get('response'), baseline)
             if verify and result.get('admission_only'):
@@ -1045,11 +1046,12 @@ class Bridge:
         return manifest
 
     def _with_patch_check(self, payload, response, baseline):
-        """#303 : verdict git apply --check d'un diff de la réponse (jamais appliqué) ; sans diff, inchangé."""
+        """#303 : verdict git apply --check (ou CHERCHER/REMPLACER Meta AI, jamais appliqué) ; sans patch, inchangé."""
         text = patch_check.response_text(response)
-        if patch_check.extract_diff(text) is None:
+        if patch_check.extract_diff(text) is None and not patch_check.extract_replacements(text):
             return payload
-        return dict(payload, patch_check=patch_check.check(self.root, text, baseline))
+        verdict = patch_check.check(self.root, text, baseline)
+        return payload if verdict is None else dict(payload, patch_check=verdict)
 
     def wait_result(self, args, cancel=None):
         if 'wait_result' not in self.allowed_tools:

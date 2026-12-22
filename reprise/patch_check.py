@@ -13,6 +13,9 @@ import tempfile
 MAX_PATCH_CHARS = 1_000_000
 _START = re.compile(r'^(?:diff --git |--- (?:a/|/dev/null))', re.M)
 _FENCE = re.compile(r'^```[ \t]*(?:diff|patch|udiff)?[ \t]*\n(.*?)^```', re.M | re.S)
+_FILE_HEADER = re.compile(r'^FICHIER[ \t]*:[ \t]*(\S[^\n]*?)[ \t]*$')
+_SEARCH_HEADER = re.compile(r'^CHERCHER[^\n]*:[ \t]*$')
+_REPLACE_HEADER = re.compile(r'^REMPLACER[ \t]+PAR[ \t]*:[ \t]*$')
 _MALFORMED = ('no valid patches in input', 'corrupt patch', 'patch fragment without header',
               'unrecognized input', 'patch with only garbage')
 
@@ -57,14 +60,91 @@ def head(root):
     return sha if code == 0 and re.fullmatch(r'[0-9a-f]{40,64}', sha) else None
 
 
+def extract_replacements(text):
+    """Blocs FICHIER / CHERCHER / REMPLACER PAR (contrat Meta AI), analysés ligne par ligne."""
+    if not isinstance(text, str) or 'FICHIER' not in text or 'REMPLACER' not in text:
+        return []
+    blocks, current_file, state, search_lines = [], None, None, []
+    for line in text.splitlines():
+        file_match = _FILE_HEADER.match(line)
+        if file_match:
+            if state == 'search':
+                blocks.append((None, 'incomplete search/replace block'))
+            current_file = file_match.group(1).strip().strip('`')
+            state, search_lines = 'file', []
+            continue
+        if _SEARCH_HEADER.match(line):
+            if state == 'search' or not current_file:
+                blocks.append((None, 'search block missing file or replacement'))
+                state, search_lines = None, []
+            else:
+                state, search_lines = 'search', []
+            continue
+        if _REPLACE_HEADER.match(line):
+            if state != 'search' or not search_lines or not current_file:
+                blocks.append((None, 'invalid replacement header'))
+            else:
+                blocks.append((current_file, '\n'.join(search_lines)))
+            state, search_lines = 'replace', []
+            continue
+        if state == 'search':
+            search_lines.append(line)
+    if state == 'search':
+        blocks.append((None, 'incomplete search/replace block'))
+    return blocks
+
+
+def _count_whole_lines(content, search):
+    hay, needle = content.splitlines(), search.splitlines()
+    if not needle or len(needle) > len(hay):
+        return 0
+    return sum(1 for i in range(len(hay) - len(needle) + 1) if hay[i:i + len(needle)] == needle)
+
+
+def _safe_relpath(path):
+    return (bool(path) and '\0' not in path and '\\' not in path
+            and not path.startswith(('/', '~')) and not re.match(r'[A-Za-z]:', path)
+            and '..' not in path.split('/'))
+
+
+def _check_replacements(root, blocks, baseline, verdict):
+    try:
+        code, out, _ = _git(str(root), ('rev-parse', '--show-toplevel'))
+        top = out.strip()
+        commit = baseline or head(root)
+        if code != 0 or not top or not commit:
+            return dict(verdict, patch_check='unavailable', error='project is not a git repository')
+        verdict['baseline'] = commit
+        for relpath, search in blocks:
+            if relpath is None:
+                return dict(verdict, patch_check='not_a_patch', error=search)
+            if not _safe_relpath(relpath):
+                return dict(verdict, patch_check='not_a_patch', error='unsafe file path')
+            code, content, _ = _git(top, ('show', commit + ':' + relpath))
+            if code != 0:
+                return dict(verdict, patch_check='conflicts', error='file not found at baseline: ' + relpath)
+            count = _count_whole_lines(content, search)
+            if count != 1:
+                return dict(verdict, patch_check='conflicts',
+                            error='search block matched %d times in %s' % (count, relpath))
+    except Exception as exc:
+        return dict(verdict, patch_check='unavailable', error=type(exc).__name__)
+    return dict(verdict, patch_check='applies', format='search_replace', blocks=len(blocks))
+
+
 def check(root, text, baseline=None):
     """{'patch_check': applies|conflicts|not_a_patch|unavailable, 'baseline', 'applied': False, 'error'?}
-    ou None si la reponse ne contient aucun en-tete de diff."""
+    ou None si la reponse ne contient ni diff unifie ni bloc FICHIER/CHERCHER/REMPLACER PAR."""
     diff = extract_diff(text)
-    if diff is None:
-        return None
     verdict = {'baseline': baseline, 'baseline_source': 'admission' if baseline else 'head_at_check',
                'applied': False}
+    if diff is None:
+        blocks = extract_replacements(text)
+        if not blocks:
+            return None
+        if len(text) > MAX_PATCH_CHARS:
+            return dict(verdict, patch_check='unavailable', error='patch exceeds size limit')
+        return _check_replacements(root, blocks, baseline, verdict)
     if len(text) > MAX_PATCH_CHARS or len(diff) > MAX_PATCH_CHARS:  # reponse tronquee : patch partiel
         return dict(verdict, patch_check='unavailable', error='patch exceeds size limit')
     if not diff.endswith('\n'):

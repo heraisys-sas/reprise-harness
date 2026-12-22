@@ -28,6 +28,7 @@ from expert_schemas import (
 import reprise_verify
 
 MAX_RESULT_WAITS = 8
+DEFAULT_WAIT_SECONDS = 150  # reste sous les timeouts clients MCP de 180 s
 MAX_RESULT_SECONDS = 600
 
 
@@ -49,7 +50,7 @@ def wait_arguments(args):
     if not isinstance(args, dict) or args.keys() - {'request_key', 'wait_seconds'}:
         raise ValueError('Exact wait_result arguments required')
     validate_key(args.get('request_key'))
-    seconds = args.get('wait_seconds', MAX_RESULT_SECONDS)
+    seconds = args.get('wait_seconds', DEFAULT_WAIT_SECONDS)
     if (isinstance(seconds, bool) or not isinstance(seconds, (int, float))
             or not 0 < seconds <= MAX_RESULT_SECONDS):
         raise ValueError('wait_seconds must be a finite number in (0, 600]')
@@ -377,7 +378,11 @@ def lookup_requests(bridge, args):
     if view in ('full', 'receipt'):
         extra = bridge._with_patch_check(extra, patch_source, previous.get('patch_baseline'))
     if view == 'full':
-        return dict(snapshot, **extra, response=response, delegation_admission=historic)
+        payload = dict(snapshot, **extra, delegation_admission=historic)
+        if isinstance(payload.get('result'), dict) and payload['result'].get('reponse') == response:
+            payload['result'] = {k: v for k, v in payload['result'].items() if k != 'reponse'}
+        payload['response'] = response
+        return payload
     manifest.update(extra)
     if view == 'receipt':
         return manifest

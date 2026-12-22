@@ -283,9 +283,9 @@ def _execute(db, payload):
         result = dict(result, status='needs_review', original_status=result.get('status'),
                       original_reason=result.get('reason'), input_changed=True,
                       reason='Input files changed during delegation; result requires reconciliation.')
-    text = patch_check.response_text(result.get('response'))
-    if patch_check.extract_diff(text) is not None:
-        result = dict(result, patch_check=patch_check.check(root, text, payload['baseline']))
+    verdict = patch_check.check(root, patch_check.response_text(result.get('response')), payload['baseline'])
+    if verdict is not None:
+        result = dict(result, patch_check=verdict)
     return result
 
 
