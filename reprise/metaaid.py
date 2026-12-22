@@ -82,32 +82,39 @@ CFG: dict | None = None
 BRIDGE_ROOT: Path | None = None
 
 
-def _parse_nonneg(value, label: str) -> float | None:
+def _parse_nonneg(value, label: str, *, warn: bool = True) -> float | None:
     if isinstance(value, bool):
-        log(f"⚠ {label} invalide (booléen) — purge automatique ignorée")
+        if warn:
+            log(f"⚠ {label} invalide (booléen) — purge automatique ignorée")
         return None
     try:
         parsed = float(value)
     except (TypeError, ValueError):
-        log(f"⚠ {label} invalide ({value!r}) — purge automatique ignorée")
+        if warn:
+            log(f"⚠ {label} invalide ({value!r}) — purge automatique ignorée")
         return None
     if not (parsed >= 0) or parsed == float("inf"):
-        log(f"⚠ {label} invalide ({value!r}) — purge automatique ignorée")
+        if warn:
+            log(f"⚠ {label} invalide ({value!r}) — purge automatique ignorée")
         return None
     return parsed
 
 
 def maybe_purge(bridge_root: Path, cfg: dict, last_purge_at: float | None,
                 monotonic_now: float | None = None, wall_now: float | None = None) -> float | None:
-    """Purge périodique de processed/ et archived/ via metaai_bridge_watch.purge (jamais inbox/outbox)."""
-    interval = _parse_nonneg(cfg.get("purge_interval_s", 86400.0), "purge_interval_s")
-    if interval is None or interval == 0:
-        return last_purge_at
+    """Purge périodique de processed/ et archived/ via metaai_bridge_watch.purge (jamais inbox/outbox).
+
+    Une valeur 0 sur purge_interval_s ou purge_retention_days désactive la purge automatique (G3)."""
     mono = time.monotonic() if monotonic_now is None else monotonic_now
+    interval = _parse_nonneg(cfg.get("purge_interval_s", 86400.0), "purge_interval_s", warn=last_purge_at is None)
+    if interval is None:
+        return mono if last_purge_at is None else last_purge_at
+    if interval == 0:
+        return last_purge_at
     if last_purge_at is not None and mono - last_purge_at < interval:
         return last_purge_at
     days = _parse_nonneg(cfg.get("purge_retention_days", bridge.DEFAULT_RETENTION_DAYS), "purge_retention_days")
-    if days is None:
+    if days is None or days == 0:
         return mono
     try:
         removed = bridge.purge(bridge_root, days, now=wall_now)

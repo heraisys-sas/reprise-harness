@@ -421,6 +421,8 @@ class BundleLifecycleTests(unittest.TestCase):
         self.old(inbox / 'pending.json', 40)
         cfg = {'purge_retention_days': 30, 'purge_interval_s': 86400}
         self.assertIsNone(metaaid.maybe_purge(self.root, {'purge_interval_s': 0}, None, monotonic_now=100))
+        self.assertEqual(metaaid.maybe_purge(self.root, {'purge_retention_days': 0, 'purge_interval_s': 86400},
+                                             None, monotonic_now=100), 100)
         self.assertTrue((processed / 'old.txt').exists())
         stamp = metaaid.maybe_purge(self.root, cfg, None, monotonic_now=100)
         self.assertEqual(stamp, 100)
