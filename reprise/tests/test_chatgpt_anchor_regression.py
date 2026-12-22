@@ -6,6 +6,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).parents[1]))
 sys.path.insert(0, str(Path(__file__).parent))
 import chatgpt_desktop_pipe as adapter
+import chatgpt_cdp as _cdp
 import chatgpt_quick
 import test_chatgpt_desktop_pipe as fixtures
 
@@ -68,9 +69,9 @@ class AnchorLossTests(unittest.TestCase):
             with self.subTest(latest=type(latest).__name__):
                 transport = fixtures.TestGuardedSend().fake(
                     body=[first[-60000:], latest], quiet_ms=lambda _: None)
-                with mock.patch.object(adapter, 'time', fixtures.AcceleratedTime()), \
-                     mock.patch.object(adapter, '_persist_receipt'), \
-                     mock.patch.object(adapter, 'drain_lifecycle',
+                with mock.patch.object(_cdp, 'time', fixtures.AcceleratedTime()), \
+                     mock.patch.object(_cdp, '_persist_receipt'), \
+                     mock.patch.object(_cdp, 'drain_lifecycle',
                                        side_effect=[(False, None, None),
                                                     (True, None, None),
                                                     (False, None, None)]):
@@ -139,9 +140,9 @@ class AnchorLossTests(unittest.TestCase):
                   'the following plan. --- PLAN --- ' + plan)
         first = 'Vous avez dit : ' + prompt + ' ChatGPT a dit : ' + self.REAL_REPLY + ' ' + sentinel
         transport = fixtures.TestGuardedSend().fake(body=[first, ''], quiet_ms=lambda _: None)
-        with mock.patch.object(adapter, 'time', fixtures.AcceleratedTime()), \
-             mock.patch.object(adapter, '_persist_receipt'), \
-             mock.patch.object(adapter, 'drain_lifecycle',
+        with mock.patch.object(_cdp, 'time', fixtures.AcceleratedTime()), \
+             mock.patch.object(_cdp, '_persist_receipt'), \
+             mock.patch.object(_cdp, 'drain_lifecycle',
                                side_effect=[(False, None, None), (True, None, None),
                                             (False, None, None)]):
             receipt = adapter._dispatch(transport, prompt, Path('/unused'),

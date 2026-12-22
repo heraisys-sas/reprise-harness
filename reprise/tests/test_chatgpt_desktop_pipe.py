@@ -20,7 +20,9 @@ from unittest import mock
 # Sharded CI runs each module in its own process (ci_test.py): the parent
 # path cannot rely on another module having inserted it first (#236).
 sys.path.insert(0, str(Path(__file__).parents[1]))
+import chatgpt_cdp as _cdp
 import chatgpt_desktop_pipe as adapter
+import chatgpt_holder as _holder
 import claude_cdp_pipe
 
 # Standard long reply shared by the confirmed-capture fixtures: must stay above
@@ -108,9 +110,9 @@ class TestOwnedProfile(unittest.TestCase):
         process = mock.Mock(pid=123456)
         process.poll.return_value = None
         response = {'status': 'ready', 'transport': 'cdp-pipe', 'ready': True}
-        with mock.patch.object(adapter, 'launch_cdp_process', return_value=(transport, process)) as launch, \
-             mock.patch.object(adapter, 'census', return_value=response), \
-             mock.patch.object(adapter, 'terminate_chrome') as terminate:
+        with mock.patch.object(_cdp, 'launch_cdp_process', return_value=(transport, process)) as launch, \
+             mock.patch.object(_cdp, 'census', return_value=response), \
+             mock.patch.object(_cdp, 'terminate_chrome') as terminate:
             result = adapter.probe(self.binary, self.root, 'dedicated')
         self.assertEqual(result['status'], 'ready')
         self.assertTrue(result['launch_attempted'])
@@ -126,7 +128,7 @@ class TestOwnedProfile(unittest.TestCase):
         transport._writer.close.assert_called_once()
 
     def test_launch_failure_is_bounded_and_does_not_leave_lock(self):
-        with mock.patch.object(adapter, 'launch_cdp_process',
+        with mock.patch.object(_cdp, 'launch_cdp_process',
                                side_effect=RuntimeError('cannot spawn')):
             result = adapter.probe(self.binary, self.root, 'dedicated')
         self.assertEqual(result['status'], 'launch_failed')
@@ -138,13 +140,13 @@ class TestOwnedProfile(unittest.TestCase):
         process = mock.Mock(pid=123457)
         process.poll.return_value = None
         transport = mock.MagicMock()
-        with mock.patch.object(adapter, 'launch_cdp_process',
+        with mock.patch.object(_cdp, 'launch_cdp_process',
                                return_value=(transport, process)) as launch, \
-             mock.patch.object(adapter, 'census',
+             mock.patch.object(_cdp, 'census',
                                side_effect=[{'status': 'target_missing', 'ready': False},
                                             {'status': 'ready', 'ready': True}]) as census, \
-             mock.patch.object(adapter.time, 'sleep') as sleeper, \
-             mock.patch.object(adapter, 'terminate_chrome'):
+             mock.patch.object(_cdp.time, 'sleep') as sleeper, \
+             mock.patch.object(_cdp, 'terminate_chrome'):
             result = adapter.probe(self.binary, self.root, 'dedicated')
         self.assertEqual(result['status'], 'ready')
         self.assertEqual(census.call_count, 2)
@@ -155,7 +157,7 @@ class TestOwnedProfile(unittest.TestCase):
         self.root.mkdir(mode=0o700)
         lock = self.root / '.dedicated.cdp-pipe.lock'
         lock.write_text('other-owner')
-        with mock.patch.object(adapter, 'launch_cdp_process') as launch:
+        with mock.patch.object(_cdp, 'launch_cdp_process') as launch:
             with self.assertRaises(FileExistsError):
                 adapter.probe(self.binary, self.root, 'dedicated')
         launch.assert_not_called()
@@ -194,7 +196,7 @@ class TestReChatGPTLaunch(unittest.TestCase):
     def test_dedicated_resolvers_point_at_clone_and_profile(self):
         clone = self.base / 'ReChatGPT.app'
         clone.write_text('')
-        with mock.patch.object(adapter, 'RECHATGPT_BINARY', clone):
+        with mock.patch.object(_cdp, 'RECHATGPT_BINARY', clone):
             self.assertEqual(adapter.dedicated_binary(), clone)
             clone.unlink()
             self.assertEqual(adapter.dedicated_binary(), adapter.DEFAULT_BINARY)
@@ -202,9 +204,9 @@ class TestReChatGPTLaunch(unittest.TestCase):
 
     def test_absent_holder_never_launches_rechatgpt_directly(self):
         # #564 lot 2 : ReChatGPT n'est lancée que par le holder, enfant de Reprise.
-        with mock.patch.object(adapter, 'dedicated_binary', return_value=self.binary), \
-             mock.patch.object(adapter, 'launch_cdp_process') as launch, \
-             mock.patch.object(adapter.subprocess, 'run') as run:
+        with mock.patch.object(_holder, 'dedicated_binary', return_value=self.binary), \
+             mock.patch.object(_holder, 'launch_cdp_process') as launch, \
+             mock.patch.object(_holder.subprocess, 'run') as run:
             result = adapter.launch_rechatgpt(profile_root=self.root)
         launch.assert_not_called()
         run.assert_not_called()   # racine explicite : Reprise ne la supervise pas
@@ -213,11 +215,11 @@ class TestReChatGPTLaunch(unittest.TestCase):
 
     def test_absent_default_holder_opens_reprise_then_asks_ensure(self):
         holder = mock.MagicMock()
-        with mock.patch.object(adapter, '_holder_connect', side_effect=[None, holder]), \
-             mock.patch.object(adapter, '_holder_exchange',
+        with mock.patch.object(_holder, '_holder_connect', side_effect=[None, holder]), \
+             mock.patch.object(_holder, '_holder_exchange',
                                return_value={'status': 'ready', 'verified': True}) as exchange, \
-             mock.patch.object(adapter.subprocess, 'run', return_value=mock.Mock(returncode=0)) as run, \
-             mock.patch.object(adapter, 'launch_cdp_process') as launch:
+             mock.patch.object(_holder.subprocess, 'run', return_value=mock.Mock(returncode=0)) as run, \
+             mock.patch.object(_holder, 'launch_cdp_process') as launch:
             result = adapter.launch_rechatgpt()
         launch.assert_not_called()
         self.assertEqual(run.call_args.args[0], ['/usr/bin/open', '-g', '-b', 'local.reprise.native'])
@@ -226,10 +228,10 @@ class TestReChatGPTLaunch(unittest.TestCase):
 
     def test_holder_active_reports_already_active_without_second_launch(self):
         holder = mock.MagicMock()
-        with mock.patch.object(adapter, '_holder_connect', return_value=holder), \
-             mock.patch.object(adapter, '_holder_exchange',
+        with mock.patch.object(_holder, '_holder_connect', return_value=holder), \
+             mock.patch.object(_holder, '_holder_exchange',
                                return_value={'status': 'ready', 'verified': True}) as exchange, \
-             mock.patch.object(adapter, 'launch_cdp_process') as launch:
+             mock.patch.object(_holder, 'launch_cdp_process') as launch:
             result = adapter.launch_rechatgpt(profile_root=self.root)
         holder.close.assert_called_once()
         exchange.assert_called_once_with(holder, {'cmd': 'ensure'})
@@ -241,11 +243,11 @@ class TestReChatGPTLaunch(unittest.TestCase):
 
     def test_holder_that_cannot_recover_chrome_reports_error(self):
         holder = mock.MagicMock()
-        with mock.patch.object(adapter, '_holder_connect', return_value=holder), \
-             mock.patch.object(adapter, '_holder_exchange',
+        with mock.patch.object(_holder, '_holder_connect', return_value=holder), \
+             mock.patch.object(_holder, '_holder_exchange',
                                return_value={'status': 'holder_not_ready',
                                              'verified': False}), \
-             mock.patch.object(adapter, 'launch_cdp_process') as launch:
+             mock.patch.object(_holder, 'launch_cdp_process') as launch:
             result = adapter.launch_rechatgpt(profile_root=self.root)
         holder.close.assert_called_once()
         self.assertEqual(result['status'], 'error')
@@ -257,7 +259,7 @@ class TestReChatGPTLaunch(unittest.TestCase):
     def test_live_holder_wins_the_race_without_a_second_process(self):
         transport = mock.MagicMock()
         with HolderHarness(transport, self.binary, self.root):
-            with mock.patch.object(adapter, 'launch_cdp_process',
+            with mock.patch.object(_holder, 'launch_cdp_process',
                                    return_value=(mock.MagicMock(), mock.Mock(pid=99))) as launch:
                 result = adapter.launch_rechatgpt(profile_root=self.root)
         self.assertEqual(result['status'], 'already_active')
@@ -283,10 +285,10 @@ class TestServeBinaryResolution254(unittest.TestCase):
             binary.chmod(0o700)
 
     def _serve_chosen_binary(self, binary, name, clone=None):
-        with mock.patch.object(adapter, 'DEFAULT_BINARY', self.default), \
-             mock.patch.object(adapter, 'RECHATGPT_BINARY',
+        with mock.patch.object(_cdp, 'DEFAULT_BINARY', self.default), \
+             mock.patch.object(_cdp, 'RECHATGPT_BINARY',
                                self.clone if clone is None else clone), \
-             mock.patch.object(adapter, 'launch_cdp_process',
+             mock.patch.object(_holder, 'launch_cdp_process',
                                side_effect=OSError('offline')) as launch:
             result = adapter.serve(binary=binary, profile_root=self.root, name=name)
         self.assertEqual(result, {'status': 'refused', 'reason': 'launch_failed'})
@@ -409,13 +411,15 @@ class HolderHarness:
         # sleeps the real window while busy-polling (~186 s and ~5.7 Go RSS
         # for TestRenderedConversationCapture). Accelerated clock, scoped to
         # the adapter so this harness' own readiness wait stays real.
+        clock = AcceleratedTime()
         self._patches = [
-            mock.patch.object(adapter, 'launch_cdp_process',
+            mock.patch.object(_holder, 'launch_cdp_process',
                               return_value=(self.transport, self.process)),
-            mock.patch.object(adapter, 'census', side_effect=self.census),
-            mock.patch.object(adapter.subprocess, 'run'),
-            mock.patch.object(adapter, 'terminate_chrome', new=self.terminate),
-            mock.patch.object(adapter, 'time', AcceleratedTime()),
+            mock.patch.object(_holder, 'census', side_effect=self.census),
+            mock.patch.object(_holder.subprocess, 'run'),
+            mock.patch.object(_holder, 'terminate_chrome', new=self.terminate),
+            mock.patch.object(_holder, 'time', clock),
+            mock.patch.object(_cdp, 'time', clock),
         ]
         entered = []
         try:
@@ -656,7 +660,7 @@ class TestGuardedSend(unittest.TestCase):
         self.assertEqual(len(adapter._read_prompt(str(max_size))[0]), 20000)
 
     def test_cli_prompt_absent_and_empty_are_usage_64(self):
-        with mock.patch.object(adapter, 'launch_cdp_process') as launch, \
+        with mock.patch.object(_holder, 'launch_cdp_process') as launch, \
              mock.patch('sys.stdout', new_callable=io.StringIO) as output, \
              mock.patch('sys.stderr', new_callable=io.StringIO) as error:
             self.assertEqual(adapter.main(['send']), 64)
@@ -673,7 +677,7 @@ class TestGuardedSend(unittest.TestCase):
         huge = self.base / 'huge'
         huge.write_text('a' * 20001)
         with mock.patch('sys.stdout', new_callable=io.StringIO) as output, \
-             mock.patch.object(adapter, 'launch_cdp_process') as launch:
+             mock.patch.object(_holder, 'launch_cdp_process') as launch:
             self.assertEqual(adapter.main(['send', '--prompt-file', str(huge)]), 2)
         self.assertEqual(json.loads(output.getvalue())['reason'], 'prompt_too_large')
         launch.assert_not_called()
@@ -797,7 +801,7 @@ class TestGuardedSend(unittest.TestCase):
                                                   'the capture contract.')
         transport.insert_text.assert_called_once_with('synthetic request')
         self.assertEqual(result['dispatch_action'], 'enter')
-        with mock.patch.object(adapter, 'launch_cdp_process') as launch:
+        with mock.patch.object(_holder, 'launch_cdp_process') as launch:
             replayed = adapter.send('synthetic request', self.binary, self.root,
                                     'dedicated', request_key='req-218')
         launch.assert_not_called()
@@ -856,7 +860,7 @@ class TestGuardedSend(unittest.TestCase):
         self.assertEqual(receipt['status'], 'incertain')
         self.assertTrue(receipt['attempted'])
         self.assertFalse(receipt['click_observed'])
-        with mock.patch.object(adapter, 'launch_cdp_process') as launch:
+        with mock.patch.object(_holder, 'launch_cdp_process') as launch:
             repeated = adapter.send('synthetic request', self.binary, self.root,
                                     'dedicated', request_key='req-218')
         launch.assert_not_called()
@@ -882,7 +886,7 @@ class TestGuardedSend(unittest.TestCase):
 
     def test_request_key_conflict_fails_closed(self):
         self.invoke(self.fake(), request='one-key')
-        with mock.patch.object(adapter, 'launch_cdp_process') as launch:
+        with mock.patch.object(_holder, 'launch_cdp_process') as launch:
             conflict = adapter.send('another request', self.binary, self.root,
                                     'dedicated', request_key='one-key')
         launch.assert_not_called()
@@ -911,7 +915,7 @@ class TestGuardedSend(unittest.TestCase):
         self.assertIn('work_interstitial_dismissed: Boolean(dismissedLabel)', source)
         self.assertIn('work_interstitial_label: dismissedLabel', source)
         self.assertIn('rester\\s+(?:sur|dans)\\s+chatgpt', source)
-        raw_source = Path(adapter.__file__).read_text(encoding='utf-8')
+        raw_source = Path(adapter._capture.__file__).read_text(encoding='utf-8')
         self.assertIn('rawText.slice(-60000)', raw_source)
 
 class TestRenderedConversationCapture(unittest.TestCase):
@@ -1009,7 +1013,7 @@ class TestRenderedConversationCapture(unittest.TestCase):
         # module, collapsing the readiness wait and spawning a real holder
         # (unreaped Popen, issue #234).
         with HolderHarness(transport, self.holder.binary, self.holder.root):
-            with mock.patch.object(adapter.time, 'monotonic',
+            with mock.patch.object(_cdp.time, 'monotonic',
                                    side_effect=itertools.count(0, 200)):
                 receipt = adapter.send('synthetic request', self.holder.binary,
                                        self.holder.root, 'dedicated',
@@ -1032,7 +1036,7 @@ class TestRenderedConversationCapture(unittest.TestCase):
         # Clock jump inside the harness only (issue #234): patching the shared
         # global time module before __enter__ collapses the readiness wait.
         with HolderHarness(transport, self.holder.binary, self.holder.root):
-            with mock.patch.object(adapter.time, 'monotonic',
+            with mock.patch.object(_cdp.time, 'monotonic',
                                    side_effect=itertools.count(0, 200)):
                 receipt = adapter.send('synthetic request', self.holder.binary,
                                        self.holder.root, 'dedicated',
@@ -1064,7 +1068,7 @@ class TestRenderedConversationCapture(unittest.TestCase):
         self.assertEqual(receipt['reason'], 'ui_chrome_capture')
         self.assertTrue(receipt['click_observed'])
         # Idempotence: the receipt is durable, replay never re-sends.
-        with mock.patch.object(adapter, 'launch_cdp_process') as launch:
+        with mock.patch.object(_holder, 'launch_cdp_process') as launch:
             replayed = adapter.send('synthetic request', self.holder.binary,
                                     self.holder.root, 'dedicated',
                                     request_key='req-228-a2')
@@ -1188,7 +1192,7 @@ class TestRenderedConversationCapture(unittest.TestCase):
         transport = self.holder.fake(body=body, quiet_ms=lambda _poll: None,
                                      sse=sse)
         with HolderHarness(transport, self.holder.binary, self.holder.root):
-            with mock.patch.object(adapter.time, 'monotonic',
+            with mock.patch.object(_cdp.time, 'monotonic',
                                    side_effect=itertools.count(0, 200)):
                 receipt = adapter.send('synthetic request', self.holder.binary,
                                        self.holder.root, 'dedicated',
@@ -1216,8 +1220,8 @@ class TestRenderedConversationCapture(unittest.TestCase):
                                      sse=sse)
         truncated = (REPLY_FIXTURE_BODY, 'sentinel', len(REPLY_FIXTURE_BODY) + 500)
         with HolderHarness(transport, self.holder.binary, self.holder.root):
-            with mock.patch.object(adapter, 'extract_reply', return_value=truncated):
-                with mock.patch.object(adapter.time, 'monotonic',
+            with mock.patch.object(_cdp, 'extract_reply', return_value=truncated):
+                with mock.patch.object(_cdp.time, 'monotonic',
                                        side_effect=itertools.count(0, 200)):
                     receipt = adapter.send('synthetic request', self.holder.binary,
                                            self.holder.root, 'dedicated',
@@ -1239,7 +1243,7 @@ class TestRenderedConversationCapture(unittest.TestCase):
         # Default quiet_ms: the rendered page is mutation-quiet (settled DOM).
         transport = self.holder.fake(body=body, sse=[], after={'status': 'send_disabled'})
         with HolderHarness(transport, self.holder.binary, self.holder.root):
-            with mock.patch.object(adapter.time, 'monotonic',
+            with mock.patch.object(_cdp.time, 'monotonic',
                                    side_effect=itertools.count(0, 200)):
                 receipt = adapter.send('synthetic request', self.holder.binary,
                                        self.holder.root, 'dedicated',
@@ -1263,7 +1267,7 @@ class TestRenderedConversationCapture(unittest.TestCase):
         transport = self.holder.fake(body=body, quiet_ms=lambda _poll: None, sse=[],
                                      after={'status': 'send_disabled'})
         with HolderHarness(transport, self.holder.binary, self.holder.root):
-            with mock.patch.object(adapter.time, 'monotonic',
+            with mock.patch.object(_cdp.time, 'monotonic',
                                    side_effect=itertools.count(0, 200)):
                 receipt = adapter.send('synthetic request', self.holder.binary,
                                        self.holder.root, 'dedicated',
@@ -1280,7 +1284,7 @@ class TestRenderedConversationCapture(unittest.TestCase):
         transport = self.holder.fake(body=body, quiet_ms=lambda _poll: None, sse=[],
                                      after={'status': 'send_disabled'})
         with HolderHarness(transport, self.holder.binary, self.holder.root):
-            with mock.patch.object(adapter.time, 'monotonic',
+            with mock.patch.object(_cdp.time, 'monotonic',
                                    side_effect=itertools.count(0, 200)):
                 receipt = adapter.send('synthetic request', self.holder.binary,
                                        self.holder.root, 'dedicated',
@@ -1302,7 +1306,7 @@ class TestRenderedConversationCapture(unittest.TestCase):
         transport = self.holder.fake(body=body, quiet_ms=lambda _poll: None,
                                      sse=sse)
         with HolderHarness(transport, self.holder.binary, self.holder.root):
-            with mock.patch.object(adapter.time, 'monotonic',
+            with mock.patch.object(_cdp.time, 'monotonic',
                                    side_effect=itertools.count(0, 200)):
                 receipt = adapter.send('synthetic request', self.holder.binary,
                                        self.holder.root, 'dedicated',
@@ -1342,7 +1346,7 @@ class TestRenderedConversationCapture(unittest.TestCase):
         transport = self.holder.fake(body=body, quiet_ms=lambda _poll: None,
                                      sse=sse)
         with HolderHarness(transport, self.holder.binary, self.holder.root):
-            with mock.patch.object(adapter.time, 'monotonic',
+            with mock.patch.object(_cdp.time, 'monotonic',
                                    side_effect=itertools.count(0, 200)):
                 receipt = adapter.send('synthetic request', self.holder.binary,
                                        self.holder.root, 'dedicated',
@@ -1370,8 +1374,8 @@ class TestRenderedConversationCapture(unittest.TestCase):
                                      sse=sse)
         truncated = (REPLY_FIXTURE_BODY, 'sentinel', len(REPLY_FIXTURE_BODY) + 500)
         with HolderHarness(transport, self.holder.binary, self.holder.root):
-            with mock.patch.object(adapter, 'extract_reply', return_value=truncated):
-                with mock.patch.object(adapter.time, 'monotonic',
+            with mock.patch.object(_cdp, 'extract_reply', return_value=truncated):
+                with mock.patch.object(_cdp.time, 'monotonic',
                                        side_effect=itertools.count(0, 200)):
                     receipt = adapter.send('synthetic request', self.holder.binary,
                                            self.holder.root, 'dedicated',
@@ -1715,7 +1719,7 @@ class TestExtractReplyPromptEchoOnly246(unittest.TestCase):
             return orig_serve_conn(conn, runtime, binary, profile)
 
         transport = self.holder_test_guarded().fake()
-        with mock.patch.object(adapter, '_serve_connection', side_effect=spy_serve):
+        with mock.patch.object(_holder, '_serve_connection', side_effect=spy_serve):
             with HolderHarness(transport, self.binary, self.root):
                 sock = adapter._holder_connect(adapter._holder_socket_path(self.root), timeout=2.0)
                 self.assertIsNotNone(sock)
@@ -1726,12 +1730,12 @@ class TestExtractReplyPromptEchoOnly246(unittest.TestCase):
     def test_send_uses_responsive_holder_socket_and_never_launches_chrome(self):
         receipt = {'status': 'sent', 'click_observed': True, 'attempted': True}
         fake_sock = mock.MagicMock()
-        with mock.patch.object(adapter, '_holder_connect', return_value=fake_sock) as connect, \
-             mock.patch.object(adapter, '_holder_exchange',
+        with mock.patch.object(_holder, '_holder_connect', return_value=fake_sock) as connect, \
+             mock.patch.object(_holder, '_holder_exchange',
                                side_effect=[{'status': 'ready', 'conversation_modes': ['new', 'continue']}, receipt]) as exchange, \
-             mock.patch.object(adapter, 'launch_cdp_process') as launch, \
-             mock.patch.object(adapter.subprocess, 'Popen') as popen, \
-             mock.patch.object(adapter.time, 'sleep'):
+             mock.patch.object(_holder, 'launch_cdp_process') as launch, \
+             mock.patch.object(_holder.subprocess, 'Popen') as popen, \
+             mock.patch.object(_holder.time, 'sleep'):
             result = adapter.send('synthetic request', self.binary, self.root,
                                   'dedicated', request_key='req-holder-2')
         self.assertEqual(result, receipt)
@@ -1748,14 +1752,14 @@ class TestExtractReplyPromptEchoOnly246(unittest.TestCase):
         receipt = {'status': 'sent', 'click_observed': True, 'attempted': True}
         fake_sock = mock.MagicMock()
         opened = mock.Mock(returncode=0)
-        with mock.patch.object(adapter, '_holder_connect',
+        with mock.patch.object(_holder, '_holder_connect',
                                side_effect=[None, None, None, None, fake_sock, fake_sock]) as connect, \
-             mock.patch.object(adapter, '_holder_exchange',
+             mock.patch.object(_holder, '_holder_exchange',
                                side_effect=[{'status': 'ready', 'conversation_modes': ['new', 'continue']}, receipt]), \
-             mock.patch.object(adapter.subprocess, 'Popen') as popen, \
-             mock.patch.object(adapter.subprocess, 'run', return_value=opened) as run, \
-             mock.patch.object(adapter, 'DEFAULT_PROFILE_ROOT', self.root), \
-             mock.patch.object(adapter.time, 'sleep') as sleep:
+             mock.patch.object(_holder.subprocess, 'Popen') as popen, \
+             mock.patch.object(_holder.subprocess, 'run', return_value=opened) as run, \
+             mock.patch.object(_holder, 'DEFAULT_PROFILE_ROOT', self.root), \
+             mock.patch.object(_holder.time, 'sleep') as sleep:
             result = adapter.send('synthetic request', self.binary, self.root,
                                   'dedicated', request_key='req-holder-3')
         self.assertEqual(result, receipt)
@@ -1766,10 +1770,10 @@ class TestExtractReplyPromptEchoOnly246(unittest.TestCase):
         self.assertEqual(sleep.call_count, 2)
 
     def test_send_reports_reprise_unavailable_without_spawning(self):
-        with mock.patch.object(adapter, '_holder_connect', return_value=None), \
-             mock.patch.object(adapter.subprocess, 'Popen') as popen, \
-             mock.patch.object(adapter.subprocess, 'run', return_value=mock.Mock(returncode=1)), \
-             mock.patch.object(adapter, 'DEFAULT_PROFILE_ROOT', self.root):
+        with mock.patch.object(_holder, '_holder_connect', return_value=None), \
+             mock.patch.object(_holder.subprocess, 'Popen') as popen, \
+             mock.patch.object(_holder.subprocess, 'run', return_value=mock.Mock(returncode=1)), \
+             mock.patch.object(_holder, 'DEFAULT_PROFILE_ROOT', self.root):
             result = adapter.send('synthetic request', self.binary, self.root,
                                   'dedicated', request_key='req-holder-4')
         popen.assert_not_called()
@@ -1848,9 +1852,9 @@ class TestHolderEnsure247(unittest.TestCase):
 
     def test_ready_transport_answers_verified_without_relaunch(self):
         runtime = {'transport': mock.MagicMock(), 'proc': self.process(9001)}
-        with mock.patch.object(adapter, 'census',
+        with mock.patch.object(_holder, 'census',
                                return_value={'status': 'ready', 'ready': True}) as census, \
-             mock.patch.object(adapter, '_holder_relaunch') as relaunch:
+             mock.patch.object(_holder, '_holder_relaunch') as relaunch:
             result = adapter._holder_ensure(runtime, self.binary, self.root)
         self.assertEqual(result, {'status': 'ready', 'verified': True})
         census.assert_called_once_with(runtime['transport'])
@@ -1858,10 +1862,10 @@ class TestHolderEnsure247(unittest.TestCase):
 
     def test_dead_transport_relaunches_once_then_ready(self):
         runtime = {'transport': mock.MagicMock(), 'proc': self.process(9002)}
-        with mock.patch.object(adapter, 'census',
+        with mock.patch.object(_holder, 'census',
                                side_effect=[EOFError('pipe closed'),
                                             {'status': 'ready', 'ready': True}]) as census, \
-             mock.patch.object(adapter, '_holder_relaunch',
+             mock.patch.object(_holder, '_holder_relaunch',
                                return_value=mock.MagicMock()) as relaunch:
             result = adapter._holder_ensure(runtime, self.binary, self.root)
         self.assertEqual(result, {'status': 'ready', 'verified': True})
@@ -1870,10 +1874,10 @@ class TestHolderEnsure247(unittest.TestCase):
 
     def test_relaunch_that_never_becomes_ready_is_holder_not_ready(self):
         runtime = {'transport': mock.MagicMock(), 'proc': self.process(9003)}
-        with mock.patch.object(adapter, 'census', side_effect=EOFError('pipe dead')), \
-             mock.patch.object(adapter, '_holder_relaunch',
+        with mock.patch.object(_holder, 'census', side_effect=EOFError('pipe dead')), \
+             mock.patch.object(_holder, '_holder_relaunch',
                                return_value=mock.MagicMock()) as relaunch, \
-             mock.patch.object(adapter, 'time', AcceleratedTime()):
+             mock.patch.object(_holder, 'time', AcceleratedTime()):
             result = adapter._holder_ensure(runtime, self.binary, self.root)
         self.assertEqual(result, {'status': 'holder_not_ready', 'verified': False})
         relaunch.assert_called_once()
@@ -1881,11 +1885,11 @@ class TestHolderEnsure247(unittest.TestCase):
     def test_serve_connection_routes_ensure_command_to_holder_ensure(self):
         conn = mock.MagicMock()
         runtime = {'transport': mock.MagicMock(), 'proc': self.process(9004)}
-        with mock.patch.object(adapter, '_read_holder_frame',
+        with mock.patch.object(_holder, '_read_holder_frame',
                                return_value={'cmd': 'ensure'}), \
-             mock.patch.object(adapter, '_holder_ensure',
+             mock.patch.object(_holder, '_holder_ensure',
                                return_value={'status': 'ready', 'verified': True}) as ensure, \
-             mock.patch.object(adapter, '_holder_dispatch') as dispatch:
+             mock.patch.object(_holder, '_holder_dispatch') as dispatch:
             adapter._serve_connection(conn, runtime, self.binary, self.root)
         ensure.assert_called_once_with(runtime, self.binary, self.root)
         dispatch.assert_not_called()
@@ -1916,10 +1920,10 @@ class TestHolderDiag248(unittest.TestCase):
         diag = {'status': 'ok', 'diag': {'href': adapter.MAIN_URL,
                                         'title': 'ReChatGPT',
                                         'candidates': [], 'truncated': False}}
-        with mock.patch.object(adapter, '_read_holder_frame',
+        with mock.patch.object(_holder, '_read_holder_frame',
                                return_value={'cmd': 'diag'}), \
-             mock.patch.object(adapter, '_holder_diag', return_value=diag) as diag_call, \
-             mock.patch.object(adapter, '_holder_dispatch') as dispatch:
+             mock.patch.object(_holder, '_holder_diag', return_value=diag) as diag_call, \
+             mock.patch.object(_holder, '_holder_dispatch') as dispatch:
             adapter._serve_connection(conn, runtime, self.binary, self.root)
         diag_call.assert_called_once_with(runtime)
         dispatch.assert_not_called()
@@ -1933,9 +1937,9 @@ class TestHolderDiag248(unittest.TestCase):
         proc.poll.side_effect = [None, 0, 0]
         transport = mock.MagicMock()
         runtime = {'transport': transport, 'proc': proc, 'last_request_key': 'k'}
-        with mock.patch.object(adapter, '_read_holder_frame', return_value={'cmd': 'release'}), \
-             mock.patch.object(adapter, 'terminate_chrome') as terminate, \
-             mock.patch.object(adapter, '_holder_dispatch') as dispatch:
+        with mock.patch.object(_holder, '_read_holder_frame', return_value={'cmd': 'release'}), \
+             mock.patch.object(_holder, 'terminate_chrome') as terminate, \
+             mock.patch.object(_holder, '_holder_dispatch') as dispatch:
             adapter._serve_connection(conn, runtime, self.binary, self.root)
         terminate.assert_called_once_with(proc, timeout=5)
         dispatch.assert_not_called()
@@ -1945,7 +1949,7 @@ class TestHolderDiag248(unittest.TestCase):
         self.assertEqual(frame, {'status': 'released'})
 
     def test_holder_command_without_listener_returns_none(self):
-        with mock.patch.object(adapter, '_holder_connect', return_value=None):
+        with mock.patch.object(_holder, '_holder_connect', return_value=None):
             self.assertIsNone(adapter.holder_command('release', profile_root=self.root))
         with self.assertRaises(ValueError):
             adapter.holder_command('send', profile_root=self.root)
@@ -1953,7 +1957,7 @@ class TestHolderDiag248(unittest.TestCase):
     def test_census_refusal_does_not_evaluate(self):
         transport = mock.MagicMock()
         state = {'status': 'target_ambiguous'}
-        with mock.patch.object(adapter, 'census', return_value=state):
+        with mock.patch.object(_holder, 'census', return_value=state):
             result = adapter._holder_diag({'transport': transport})
         self.assertEqual(result, {'status': 'target_ambiguous', 'diag': None})
         transport.evaluate.assert_not_called()
@@ -1961,7 +1965,7 @@ class TestHolderDiag248(unittest.TestCase):
     def test_evaluate_error_returns_failure_receipt(self):
         transport = mock.MagicMock()
         transport.evaluate.side_effect = TimeoutError('timed out')
-        with mock.patch.object(adapter, 'census',
+        with mock.patch.object(_holder, 'census',
                                return_value={'status': 'ready'}):
             result = adapter._holder_diag({'transport': transport})
         self.assertEqual(result, {'status': 'diag_failed', 'diag': None})
@@ -1975,7 +1979,7 @@ class TestHolderDiag248(unittest.TestCase):
         transport.evaluate.return_value = {
             'href': adapter.MAIN_URL, 'title': 'ReChatGPT',
             'candidates': [candidate.copy() for _ in range(200)]}
-        with mock.patch.object(adapter, 'census',
+        with mock.patch.object(_holder, 'census',
                                return_value={'status': 'ready'}):
             result = adapter._holder_diag({'transport': transport})
         self.assertEqual(result['status'], 'ok')
@@ -2149,7 +2153,7 @@ class TestChatGptMode248(TestGuardedSend):
         transport.evaluate.side_effect = [
             self.codex_probe(), {'clicked': True}, self.menu_closed(),
             self.menu_open(), {'clicked': True}, self.chatgpt_probe()]
-        with mock.patch.object(adapter.time, 'sleep') as fake_sleep:
+        with mock.patch.object(_cdp.time, 'sleep') as fake_sleep:
             result = adapter.ensure_chatgpt_mode(transport)
         self.assertEqual(result, {'verified': True, 'mode': 'ChatGPT'})
         calls = self.expressions(transport)
@@ -2169,7 +2173,7 @@ class TestChatGptMode248(TestGuardedSend):
             self.menu_closed(), self.menu_closed(), self.menu_closed(),
             self.codex_probe()]
         clock = {'now': 0.0}
-        with mock.patch.object(adapter.time, 'monotonic',
+        with mock.patch.object(_cdp.time, 'monotonic',
                                side_effect=lambda: clock['now']), \
                 mock.patch.object(
                     adapter.time, 'sleep',
@@ -2276,7 +2280,7 @@ class TestCapturePromptEcho280(unittest.TestCase):
     def send(self, body, request):
         transport = self.holder.fake(body=body, quiet_ms=adapter.STREAM_QUIET_MS)
         with HolderHarness(transport, self.holder.binary, self.holder.root), \
-                mock.patch.object(adapter, 'time', AcceleratedTime()):
+                mock.patch.object(_cdp, 'time', AcceleratedTime()):
             receipt = adapter.send(PROMPT_280, self.holder.binary,
                                    self.holder.root, 'dedicated',
                                    request_key=request)
@@ -2390,16 +2394,17 @@ class TestManagedHolderIdentity305(unittest.TestCase):
     def test_no_detached_holder_spawn_remains(self):
         # #564 lot 2 : plus aucun chemin de lancement détaché du holder.
         self.assertFalse(hasattr(adapter, '_start_holder_daemon'))
-        source = Path(adapter.__file__).read_text(encoding='utf-8')
-        self.assertNotIn('start_new_session=True', source)
+        for mod in (adapter._capture, adapter._cdp, adapter._holder, adapter):
+            source = Path(mod.__file__).read_text(encoding='utf-8')
+            self.assertNotIn('start_new_session=True', source)
 
     def test_managed_start_opens_reprise_and_waits_for_socket(self):
         sock = mock.MagicMock()
-        with mock.patch.object(adapter, '_holder_connect', side_effect=[None, None, None, sock]), \
-             mock.patch.object(adapter.subprocess, 'run', return_value=mock.Mock(returncode=0)) as run, \
-             mock.patch.object(adapter.subprocess, 'Popen') as popen, \
-             mock.patch.object(adapter, 'DEFAULT_PROFILE_ROOT', self.root), \
-             mock.patch.object(adapter.time, 'sleep'):
+        with mock.patch.object(_holder, '_holder_connect', side_effect=[None, None, None, sock]), \
+             mock.patch.object(_holder.subprocess, 'run', return_value=mock.Mock(returncode=0)) as run, \
+             mock.patch.object(_holder.subprocess, 'Popen') as popen, \
+             mock.patch.object(_holder, 'DEFAULT_PROFILE_ROOT', self.root), \
+             mock.patch.object(_holder.time, 'sleep'):
             result = adapter.start_managed_holder(self.root)
         popen.assert_not_called()
         run.assert_called_once()
@@ -2409,7 +2414,7 @@ class TestManagedHolderIdentity305(unittest.TestCase):
 
     def test_managed_start_refuses_when_holder_answers(self):
         with HolderHarness(mock.MagicMock(), self.binary, self.root), \
-             mock.patch.object(adapter.subprocess, 'run') as run:
+             mock.patch.object(_holder.subprocess, 'run') as run:
             result = adapter.start_managed_holder(self.root)
         run.assert_not_called()
         self.assertEqual(result, {'status': 'refused', 'reason': 'holder_already_running'})
@@ -2440,10 +2445,10 @@ class TestManagedHolderIdentity305(unittest.TestCase):
         transport = mock.MagicMock()
         proc = mock.Mock(pid=91234)
         proc.poll.return_value = None
-        with mock.patch.object(adapter, 'launch_cdp_process', return_value=(transport, proc)), \
-             mock.patch.object(adapter, 'census', return_value={'status': 'ready', 'ready': True}), \
-             mock.patch.object(adapter, '_close_secondary_pages'), \
-             mock.patch.object(adapter, 'apply_window_title'):
+        with mock.patch.object(_holder, 'launch_cdp_process', return_value=(transport, proc)), \
+             mock.patch.object(_holder, 'census', return_value={'status': 'ready', 'ready': True}), \
+             mock.patch.object(_holder, '_close_secondary_pages'), \
+             mock.patch.object(_holder, 'apply_window_title'):
             result = adapter.serve(binary=self.binary, profile_root=self.root, name='dedicated')
         self.assertEqual(result, {'status': 'refused', 'reason': 'socket_path_not_socket'})
         self.assertTrue(sock_path.exists())
