@@ -230,23 +230,32 @@ def task_snapshot(bridge, key, backend='claude-desktop', task_store_cls=TaskStor
             reader.close()
 
 
-def has_dsh_job(db_path, scope, key):
+def _read_job(db_path, scope, key):
     import sqlite_wal_kit
     validate_key(key)
     try:
         db = sqlite_wal_kit.open_read_only(db_path, timeout=2, autocommit=True)
     except sqlite3.Error:
-        return False
+        return None
     try:
-        return dsh_jobs.job(db, scope, key) is not None
+        return dsh_jobs.job(db, scope, key)
     except sqlite3.Error:
-        return False
+        return None
     finally:
         db.close()
 
 
+def has_dsh_job(db_path, scope, key):
+    return _read_job(db_path, scope, key) is not None
+
+
+def _job_backend(db_path, scope, key):
+    """Avant le reçu d'admission, seul le job nomme le backend."""
+    return (_read_job(db_path, scope, key) or {}).get('backend') or 'dsh'
+
+
 def dsh_wait_result(bridge, args, cancel=None):
-    """#646 : attend le reçu terminal d'un tour dsh ; connexions propres (thread worker)."""
+    """#646 : attend le reçu terminal d'un tour détaché ; connexions propres (thread worker)."""
     key, seconds = wait_arguments(args)
     cancel = cancel if cancel is not None else threading.Event()
     started = time.monotonic()
@@ -262,7 +271,8 @@ def dsh_wait_result(bridge, args, cancel=None):
             return _dsh_terminal(key, result)
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            return wait_status(key, 'timeout', backend='dsh', state='pending',
+            backend = (result or {}).get('backend') or _job_backend(bridge.db_path, str(bridge.root), key)
+            return wait_status(key, 'timeout', backend=backend, state='pending',
                                waited_seconds=time.monotonic() - started) | {'next_action': 'wait_result'}
         cancel.wait(min(delay, remaining))
         delay = min(1.0, delay * 2)
@@ -271,15 +281,16 @@ def dsh_wait_result(bridge, args, cancel=None):
 
 def _dsh_terminal(key, result):
     manifest, text = receipt_view({'result': result})
-    status = result.get('status')
+    status, backend = result.get('status'), result.get('backend') or 'dsh'
     state = 'indeterminate' if status in ('indeterminate', 'failed', 'timed_out', 'needs_review') else 'recorded'
     common = {'result_sha256': manifest['result_sha256'], 'thread_id': result.get('thread_id'), 'state': state}
+    common.update({k: result[k] for k in ('verify', 'verify_request_key') if k in result})
     extra = {k: result[k] for k in ('response', 'resumable', 'reason', 'error', 'patch_check') if k in result}
-    payload = wait_status(key, status, backend='dsh', **common, **extra) | {'next_action': 'reprise_requests'}
+    payload = wait_status(key, status, backend=backend, **common, **extra) | {'next_action': 'reprise_requests'}
     envelope = {'jsonrpc': '2.0', 'id': 'x' * 254, 'result': tool_content(payload)}
     if len(json.dumps(envelope, ensure_ascii=False)) <= TRANSPORT_LIMIT:
         return payload
-    return wait_status(key, status, backend='dsh', **common) | {
+    return wait_status(key, status, backend=backend, **common) | {
         'next_action': 'reprise_requests', 'total_length': len(text), 'truncated': True,
         'return_mode_effective': 'receipt',
         'reason': 'Result exceeds transport limit; read with reprise_requests view=page or view=full.'}

@@ -35,6 +35,7 @@ BACKEND_BUDGETS = {
     'claude-desktop': ('wait_seconds', 'stop_on_deadline'),
     'metaai': ('wait_seconds',),
     'dsh': ('wait_seconds', 'execution_seconds'),  # #646
+    'claude-code': ('wait_seconds',),  # #646 : envoyé par défaut par les clients MCP, ignoré
     'chatgpt': ('wait_seconds',),
     'autoclaw': ('wait_seconds', 'execution_seconds'),
     'antigravity-app': ('wait_seconds', 'execution_seconds'),
@@ -323,7 +324,7 @@ SCHEMA = {'type': 'object', 'properties': {
     'parent_request_key': {'type': 'string', 'maxLength': 128}},
     'required': ['question', 'request_key'], 'additionalProperties': False}
 TOOLS = [
-    {'name': 'wait_result', 'description': 'Observe an existing delegated response (claude-desktop, chatgpt, metaai, dsh with return_mode=receipt) or a reprise_verify verdict without dispatch. Blocking call for a background job; timeout requires same-key reconciliation, not native Codex reconciliation.',
+    {'name': 'wait_result', 'description': 'Observe an existing delegated response (claude-desktop, chatgpt, metaai; dsh, autoclaw, claude-code expertise with return_mode=receipt) or a reprise_verify verdict without dispatch. Blocking call for a background job; timeout requires same-key reconciliation, not native Codex reconciliation.',
      'inputSchema': {'type': 'object', 'properties': {
          'request_key': {'type': 'string', 'minLength': 1, 'maxLength': 128, 'pattern': r'\S'},
          'wait_seconds': {'type': 'number', 'exclusiveMinimum': 0, 'maximum': 600, 'default': 600}},
@@ -337,6 +338,10 @@ TOOLS = [
     {'name': 'reprise_delegate', 'description': 'Delegate expertise, review or a bounded batch. Codex mode implementation applies project edits only when the integration grants workspace writes. Default Codex: standard Sol, deep Astra, standard batch Luna. Explicit claude-code when configured: Sonnet/medium or Opus/high (deep); expertise has no tools, only question and supplied project file snapshots; implementation (operator grant, issue required) works in the issue worktree taken by Reprise and records through reprise_issue_save. Returns text/patches to verify. Never silently switches backend or billing. Continue via reprise_followup.',
      'inputSchema': SCHEMA | {'properties': SCHEMA['properties'] | POLICY_PROPERTIES | {
          'return_mode': {'type': 'string', 'enum': ['full', 'receipt'], 'default': 'full'},
+         'verify': {'type': 'string', 'enum': list(reprise_verify.LEVELS),
+                    'description': 'After a finished turn, run the project-declared test command (reprise_verify) and '
+                                   'attach verify/verify_request_key; read an admitted verdict with wait_result. '
+                                   'Omitted: no verification. Not part of the request identity: ignored on replay.'},
          'mode': MODE_SCHEMA,
          'kind': {'type': 'string', 'enum': ['expertise', 'review', 'batch']},
          'level': {'type': 'string', 'enum': ['standard', 'deep']},
