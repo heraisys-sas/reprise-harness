@@ -93,6 +93,24 @@ class ChatGPTReviewChunksTests(unittest.TestCase):
         self.assertEqual(r3['status'], 'failed')
         self.assertEqual(r3['failed_slice'], 1)
 
+    def test_diag_probe_keeps_bounded_file_inputs(self):
+        import chatgpt_cdp
+        self.assertIn("input[type=\"file\"]", chatgpt_cdp.DIAG_PROBE)
+        self.assertIn('file_inputs', chatgpt_cdp.DIAG_PROBE)
+        self.assertIn('file_input_count', chatgpt_cdp.DIAG_PROBE)
+        raw = [{'id': 'f%d' % i, 'accept': '.txt,.diff', 'multiple': True} for i in range(15)]
+        diag = chatgpt_cdp._bounded_diag({
+            'href': 'app://-/index.html', 'title': 'ReChatGPT',
+            'candidates': [], 'file_input_count': 15, 'file_inputs': raw,
+        })
+        self.assertEqual(diag['file_input_count'], 15)
+        self.assertEqual(len(diag['file_inputs']), 10)
+        diag_bool = chatgpt_cdp._bounded_diag({
+            'href': 'app://-/index.html', 'title': 'ReChatGPT',
+            'candidates': [], 'file_input_count': True,
+        })
+        self.assertNotIn('file_input_count', diag_bool)
+
 
 if __name__ == '__main__':
     unittest.main()
