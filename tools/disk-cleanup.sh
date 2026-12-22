@@ -46,21 +46,43 @@ fi
 # ce qui crée des doublons « Reprise » dans la recherche (~80 Mo chacun).
 # Mesuré le 22/12/2026 : 32 builds ~2,5 Go. Binaires signés : la sandbox des
 # agents refuse la suppression (EPERM), d'où le passage par un Terminal natif.
+# Exclusions : .work-* (zone d'assemblage d'un build en cours) et tout bundle
+# ouvert par un processus (lsof sur le binaire principal) — un build ouvert
+# par relaunch est un runtime vivant, pas un artefact. (G3 : défaut prudent)
 REPRISE_WS="$HOME/Projets/reprise-harness/workspaces"
 if [[ -d "$REPRISE_WS" ]]; then
   while IFS= read -r app; do TARGETS+=("$app"); done < <(
-    find "$REPRISE_WS" -path '*/reprise/builds/*/Reprise.app' -type d 2>/dev/null
+    find "$REPRISE_WS" -path '*/reprise/builds/*' -name Reprise.app -type d \
+      -not -path '*/reprise/builds/.work-*' 2>/dev/null | while IFS= read -r candidate; do
+      bin="$candidate/Contents/MacOS/Reprise"
+      if [[ -f "$bin" ]] && lsof -t "$bin" >/dev/null 2>&1; then
+        printf '  ignoré (bundle ouvert)  %s\n' "$candidate" >&2
+        continue
+      fi
+      printf "%s\n" "$candidate"
+    done
   )
 fi
 
 # Backups de mises à jour gérées : le canal préféré reste la suppression
 # explicite par reçu (managed_update.py cleanup --receipt …, voir
-# docs/runbooks/MANAGED-UPDATE.md) ; ce script ne purge que les reliquats.
-# Mesuré le 22/12/2026 : 30 backups ~2,5 Go.
+# docs/runbooks/MANAGED-UPDATE.md). Ce script ne purge que les reliquats :
+# chaque backup dont le répertoire parent contient un reçu (receipt.json)
+# est conservé, ainsi que le backup le plus récent (dernier retour arrière
+# possible). Mesuré le 22/12/2026 : 30 backups ~2,5 Go.
 UPDATES_DIR="$HOME/Library/Application Support/Reprise/maintenance/updates"
 if [[ -d "$UPDATES_DIR" ]]; then
+  NEWEST_BAK=$(ls -td "$UPDATES_DIR"/*/app-before.app 2>/dev/null | head -1)
   while IFS= read -r bak; do TARGETS+=("$bak"); done < <(
-    find "$UPDATES_DIR" -name app-before.app -type d -mindepth 2 2>/dev/null
+    find "$UPDATES_DIR" -name app-before.app -type d -mindepth 2 2>/dev/null | while IFS= read -r candidate; do
+      parent=$(dirname "$candidate")
+      if ls "$parent"/receipt*.json >/dev/null 2>&1 || \
+         [[ "$candidate" == "$NEWEST_BAK" ]]; then
+        printf '  conservé (reçu actif ou dernier backup)  %s\n' "$candidate" >&2
+        continue
+      fi
+      printf "%s\n" "$candidate"
+    done
   )
 fi
 
