@@ -113,6 +113,7 @@ class BundleBridgeTests(unittest.TestCase):
         receipt = self.bridge.requests.lookup({'request_key': result['request_key']})
         self.assertEqual(receipt['state'], 'recorded')
         self.assertIn(result['bundle_sha256'], json.dumps(receipt))
+        self.assertEqual(receipt['result']['patch_baseline'], result['bundle']['commit'])
         self.assertFalse(result['bundle']['over_recommended_budget'])
         self.assertFalse(materialized['bundle']['over_recommended_budget'])
 

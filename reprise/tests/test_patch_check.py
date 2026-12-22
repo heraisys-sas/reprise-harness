@@ -113,6 +113,25 @@ class PatchCheckTests(unittest.TestCase):
                          patch_check.MAX_PATCH_CHARS + 1)
         self.assert_untouched()
 
+    def test_search_replace_blocks_checked_against_baseline(self):
+        good = ('FICHIER: a.txt\n'
+                'CHERCHER (ligne exacte, unique dans le fichier):\n'
+                'two\n'
+                'REMPLACER PAR:\n'
+                'deux\n')
+        verdict = patch_check.check(self.root, good, self.baseline)
+        self.assertEqual(verdict['patch_check'], 'applies')
+        self.assertEqual(verdict['format'], 'search_replace')
+        self.assertEqual(verdict['blocks'], 1)
+        self.assertFalse(verdict['applied'])
+        self.assertEqual(patch_check.check(self.root, good.replace('two', 'absent'),
+                                           self.baseline)['patch_check'], 'conflicts')
+        self.assertEqual(patch_check.check(self.root, good.replace('a.txt', '../etc/passwd'),
+                                           self.baseline)['patch_check'], 'not_a_patch')
+        self.assertEqual(patch_check.check(self.root, good.replace('a.txt', 'C:/x.txt'),
+                                           self.baseline)['patch_check'], 'not_a_patch')
+        self.assert_untouched()
+
 
 if __name__ == '__main__':
     unittest.main()
