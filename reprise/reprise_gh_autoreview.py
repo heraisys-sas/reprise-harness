@@ -41,7 +41,7 @@ _SENSITIVE_PATH_RE = re.compile(
 )
 
 _VERDICT_LINE_RE = re.compile(
-    r'^\s*(?:\d+\.\s*)?\*{0,2}Verdict(?:\*{0,2}\s*:|\s*:\s*\*{0,2})\s*[`*]*(APPROVE|REQUEST_CHANGES)(?=\s|[`*.]|$)',
+    r'^\s*\*{0,2}(?:\d+\.\s*)?\*{0,2}Verdict(?:\*{0,2}\s*:|\s*:\s*\*{0,2})\s*[`*]*(APPROVE|REQUEST_CHANGES)(?=\s|[`*.]|$)',
     re.IGNORECASE | re.MULTILINE,
 )
 _BLOCKING_FINDING_RE = re.compile(r'^\s*(?:[-*]\s*)?(?:\*{0,2}|`)(?:BLOQUANT|MAJEUR)\b', re.IGNORECASE | re.MULTILINE)

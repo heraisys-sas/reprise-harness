@@ -172,6 +172,7 @@ class AutoReviewTests(unittest.TestCase):
         self.assertEqual(ar.parse_verdict('**Verdict :** `APPROVE`\n\n- `MINEUR` x:1')[0], 'approve')
         self.assertEqual(ar.parse_verdict('**Verdict:** APPROVE')[0], 'approve')
         self.assertEqual(ar.parse_verdict('1. **Verdict :** `REQUEST_CHANGES`')[0], 'request_changes')
+        self.assertEqual(ar.parse_verdict('**1. Verdict : `APPROVE`**\n\n**2. Constats actionnables**')[0], 'approve')
         self.assertEqual(ar.parse_verdict('**Verdict :** `APPROVE_MAYBE`'), (None, 'unparseable'))
 
     def test_unparseable_output_never_approves(self):
