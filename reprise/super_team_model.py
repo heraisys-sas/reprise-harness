@@ -370,6 +370,8 @@ def ship_policy(domain, phase=None, deliverables=()):
     overrides = template['policy_overrides']
     if phase in overrides['phases']:
         return overrides['phases'][phase]
+    if isinstance(deliverables, str):
+        deliverables = (deliverables,)
     for deliverable in deliverables:
         if deliverable in overrides['deliverables']:
             return overrides['deliverables'][deliverable]

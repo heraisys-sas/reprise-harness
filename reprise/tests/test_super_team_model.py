@@ -245,6 +245,7 @@ class TemplateTests(unittest.TestCase):
             self.assertEqual(stm.ship_policy(domain, deliverables=['publication_externe']), 'all_approve')
         self.assertEqual(stm.ship_policy('logiciel', phase='stabilisation'), 'all_approve')
         self.assertEqual(stm.ship_policy('logiciel', deliverables=['chemins_sensibles']), 'all_approve')
+        self.assertEqual(stm.ship_policy('logiciel', deliverables='chemins_sensibles'), 'all_approve')
         self.assertEqual(stm.ship_policy('admin_compta', phase='cloture_comptable'), 'all_approve')
         self.assertEqual(self.steps('hybride')['lancement']['ship_policy'], 'all_approve')
         for phase in ('lancement', 'stabilisation', 'cloture_comptable'):
