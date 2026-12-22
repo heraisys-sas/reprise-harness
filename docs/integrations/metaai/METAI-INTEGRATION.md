@@ -62,7 +62,7 @@ Cycle : `pending → dispatched → answered` (+ `answered_orphan`). Aller : `di
 - **Manifeste et empreinte** : `inbox/<task_id>/MANIFEST.txt` contient `commit: <sha>`, puis une ligne `<sha256> <chemin>` par fichier, triées par chemin. L'empreinte `bundle_sha256` est le sha256 des octets de ce fichier, recalculable par quiconque. Elle figure dans le payload, dans `inbox/<id>.json` et dans le reçu. Le bloc `bundle` (commit, dossier, nombre de fichiers, octets) est aussi transmis.
 - **Prompt et consignes** : quand la tâche porte `bundle`, `metaai_ui_dispatch.BUNDLE_PROMPT` est ajouté au prompt, y compris avec un gabarit personnalisé. Il demande de lire `inbox/<id>.json`, puis `inbox/<id>/` en commençant par `MANIFEST.txt`, et de citer `chemin:ligne`. Les consignes passent en version 2, avec une étape 6. Sans paquet, le prompt est identique à l'existant.
 - **Cycle de vie** : un résultat valide archive `inbox/<id>/` dans `processed/bundle-<horodatage>-<id>`. Le task_id vient de l'outbox, que Meta AI écrit, et n'est donc pas fiable : il est filtré par une regex stricte et un dossier en lien symbolique n'est jamais déplacé.
-- **Purge explicite**, jamais lancée par la boucle :
+- **Purge automatique et manuelle** : `metaaid.py` lance `metaai_bridge_watch.purge()` au démarrage puis toutes les 24 h par défaut (`purge_retention_days: 30`, `purge_interval_s: 86400` ; `0` sur l'une ou l'autre clé désactive la purge automatique). `watch_loop` ne purge jamais. La commande manuelle reste disponible :
 
   ```bash
   python3 reprise/metaai_bridge_watch.py --root <bridge_root> --purge [--retention-days 30] [--dry-run]
