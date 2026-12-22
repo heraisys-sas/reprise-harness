@@ -96,7 +96,7 @@ if [[ -d "$UPDATES_DIR" ]]; then
     fi
     CANDIDATES+=("$bak")
   done < <(find "$UPDATES_DIR" -name app-before.app -type d -mindepth 2 2>/dev/null)
-  if [[ ${#CANDIDATES[@]:-0} -gt 1 ]]; then
+  if [[ ${#CANDIDATES[@]} -gt 1 ]]; then
     NEWEST=$(for bak in "${CANDIDATES[@]}"; do
               printf '%s %s\n' "$(stat -f %B "$(dirname "$bak")" 2>/dev/null || echo 0)" "$bak"
             done | sort -rn | head -1 | cut -d' ' -f2-)
@@ -109,7 +109,7 @@ if [[ -d "$UPDATES_DIR" ]]; then
       fi
     done
     CANDIDATES=("${FILTERED[@]}")
-  elif [[ ${#CANDIDATES[@]:-0} -eq 1 ]]; then
+  elif [[ ${#CANDIDATES[@]} -eq 1 ]]; then
     printf '  conservé (dernier backup)  %s\n' "${CANDIDATES[0]}" >&2
     CANDIDATES=()
   fi
