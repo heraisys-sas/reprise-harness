@@ -3,7 +3,10 @@
 #
 # Contexte (mesuré le 29/10/2026) : disque à 100 %, 386 Mi libres sur 228 Go.
 # Cibles : caches d'updaters qui se re-téléchargent en boucle + anciennes
-# versions d'extension VSCode. Aucun fichier utilisateur, aucune donnée d'app.
+# versions d'extension VSCode, artefacts Reprise reconstructibles (builds de
+# test des workspaces, backups app-before.app des mises à jour gérées).
+# Aucun fichier utilisateur, aucune donnée d'app ; /Applications/Reprise.app
+# installé n'est jamais ciblé.
 #
 # Usage :
 #   bash tools/disk-cleanup.sh          # simulation (aucune suppression)
@@ -36,6 +39,29 @@ if [[ -d "$EXT_DIR" ]]; then
       [[ -n "$candidate" ]] && TARGETS+=("$candidate")
     done <<< "$OLD_EXT"
   fi
+fi
+
+# Artefacts Reprise : les builds de release_build.py s'accumulent dans les
+# clones des workspaces (tmp/, issues/) et finissent indexés par Spotlight,
+# ce qui crée des doublons « Reprise » dans la recherche (~80 Mo chacun).
+# Mesuré le 22/12/2026 : 32 builds ~2,5 Go. Binaires signés : la sandbox des
+# agents refuse la suppression (EPERM), d'où le passage par un Terminal natif.
+REPRISE_WS="$HOME/Projets/reprise-harness/workspaces"
+if [[ -d "$REPRISE_WS" ]]; then
+  while IFS= read -r app; do TARGETS+=("$app"); done < <(
+    find "$REPRISE_WS" -path '*/reprise/builds/*/Reprise.app' -type d 2>/dev/null
+  )
+fi
+
+# Backups de mises à jour gérées : le canal préféré reste la suppression
+# explicite par reçu (managed_update.py cleanup --receipt …, voir
+# docs/runbooks/MANAGED-UPDATE.md) ; ce script ne purge que les reliquats.
+# Mesuré le 22/12/2026 : 30 backups ~2,5 Go.
+UPDATES_DIR="$HOME/Library/Application Support/Reprise/maintenance/updates"
+if [[ -d "$UPDATES_DIR" ]]; then
+  while IFS= read -r bak; do TARGETS+=("$bak"); done < <(
+    find "$UPDATES_DIR" -name app-before.app -type d -mindepth 2 2>/dev/null
+  )
 fi
 
 free_mib() { df -m /System/Volumes/Data | awk 'NR==2 {print $4}'; }

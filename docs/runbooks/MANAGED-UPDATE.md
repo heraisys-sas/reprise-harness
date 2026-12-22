@@ -29,6 +29,12 @@ reprise quick-apply-daemon-status
 /Applications/Reprise.app/Contents/Resources/runtime/bin/python3 -E -s -B /Applications/Reprise.app/Contents/Resources/helpers/managed_update.py cleanup --receipt /chemin/affiché/receipt.json
 ```
 
+Les reliquats `app-before.app` sans reçu actif (mises à jour anciennes) peuvent
+être purgés en bloc par `bash tools/disk-cleanup.sh --apply` depuis un Terminal
+natif ; ils sont indexés par Spotlight comme copies « Reprise ». Le canal par
+reçu reste la référence pour une mise à jour récente. Mesure du 22/12/2026 :
+30 reliquats ≈ 2,5 Go. (choix d'agent, à valider)
+
 ### Ordre : une seule passe suffit (décision opérateur 20/12)
 
 Depuis le 20/12, `--desktop-socket` pointe toujours vers le chemin standard `~/.reprise/run/quick-entry.sock` même si `claude-desktopd` est arrêté pendant le plan ; la contrainte de double passe de #456 est levée.
