@@ -248,7 +248,7 @@ struct Dashboard: View {
     let allSections = [("overview", "Accueil", "house"), ("sessions", "Sessions", "tray"), ("stops", "Arrêts (quota, saturation)", "pause.circle"),
                        ("pilotage", "Pilotage", "bubble.left.and.text.bubble.right"), ("personas", "Personas", "person.2"),
                        ("projects", "Projets", "folder"), ("templates", "Gabarits", "list.number"),
-                       ("integrations", "Intégrations", "puzzlepiece.extension"), ("services", "Services et clones", "gearshape.2")]
+                       ("integrations", "Intégrations", "puzzlepiece.extension"), ("tokens", "Jetons & accès", "key.horizontal"), ("services", "Services et clones", "gearshape.2")]
     var sections: [(String, String, String)] { allSections }
     func sidebarEntry(_ entry: (String, String, String)) -> some View {
         HStack {
@@ -324,7 +324,7 @@ struct Dashboard: View {
                         ForEach(sections.filter { ["projects", "templates"].contains($0.0) }, id: \.0) { sidebarEntry($0) }
                     }
                     Section("Reprise · ce Mac") {
-                        ForEach(sections.filter { ["integrations", "services"].contains($0.0) }, id: \.0) { sidebarEntry($0) }
+                        ForEach(sections.filter { ["integrations", "tokens", "services"].contains($0.0) }, id: \.0) { sidebarEntry($0) }
                     }
                 }.listStyle(.sidebar).frame(maxHeight: .infinity)
                 Label("Privé, sur ce Mac", systemImage: "lock").font(.caption).foregroundStyle(.secondary).padding(20)
@@ -337,6 +337,9 @@ struct Dashboard: View {
            } else if app.page == "services" {
             // #576 : la Table gère son propre défilement.
             ServicesPage(app: app)
+           } else if app.page == "tokens" {
+            // #317 : la Table des acteurs/jetons gère son propre défilement.
+            TokensPage(app: app)
            } else {
             ScrollViewReader { proxy in
             ScrollView {
@@ -435,6 +438,7 @@ struct Dashboard: View {
         case "projects": return "Phases, rôles, avancement des issues et tests de chaque dépôt suivi."
         case "templates": return "Modèles réutilisables de phases et d’étapes de travail."
         case "integrations": return "Connecteurs des harness, activés avec votre accord."
+        case "tokens": return "Qui peut utiliser GitHub depuis ce Mac, et avec quel jeton."
         default: return "L’essentiel de vos sessions, sans les interrompre."
         }
     }

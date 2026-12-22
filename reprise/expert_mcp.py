@@ -177,11 +177,27 @@ def _read_private_json(path_str):
             os.close(fd)
 
 
+CALL_CHAIN_ENV = 'REPRISE_CALL_CHAIN'
+MAX_DELEGATION_DEPTH = 3
+
+
+def parse_call_chain(raw):
+    """Parse une chaîne de backends appelants (comma-separated, ordre préservé, dédupliquée)."""
+    if not raw:
+        return ()
+    items = raw.split(',') if isinstance(raw, str) else list(raw)
+    return tuple(dict.fromkeys(s.strip() for s in items if isinstance(s, str) and s.strip()))
+
+
 class Bridge:
     def __init__(self, root, values, state, *, claude_program=None, claude_subscription_only=True, claude_workspace_write=False, claude_worker_token_file=None, desktop_socket=None, desktop_state=None, allowed_tools=None, ironclaw_values=None, chatgpt_state=None, chatgpt_dispatch=False, metaai_values=None, automatic_fallback_enabled=None, dsh_program=None, dsh_profile=None,
                  autoclaw_program=None, autoclaw_home=None,
                  antigravity_app=None, antigravity_cli_program=None, antigravity_cli_home=None,
-                 antigravity_key_file=None, allow_non_private=False):
+                 antigravity_key_file=None, allow_non_private=False, caller_backend=None, call_chain=None):
+        if caller_backend is not None and (not isinstance(caller_backend, str) or not caller_backend.strip()):
+            raise ValueError('Non-empty caller_backend required')
+        self.caller_backend = caller_backend.strip() if caller_backend else None
+        self.call_chain = parse_call_chain(os.environ.get(CALL_CHAIN_ENV) if call_chain is None else call_chain)
         if automatic_fallback_enabled is not None and type(automatic_fallback_enabled) is not bool:
             raise ValueError('Explicit automatic-fallback grant required')
         if type(chatgpt_dispatch) is not bool:
@@ -1078,6 +1094,37 @@ class Bridge:
         return dict(self._tag(manifest, result), truncated=True, return_mode_effective='receipt',
                     reason='Result exceeds the full-mode delivery limit; read it with reprise_requests view=page or view=full (or delegation_collect.py).')
 
+    def _effective_call_chain(self):
+        items = list(self.call_chain)
+        if self.caller_backend and self.caller_backend not in items:
+            items.append(self.caller_backend)
+        return tuple(items)
+
+    def _next_call_chain(self, target):
+        return tuple(dict.fromkeys(list(self._effective_call_chain()) + [target]))
+
+    def _delegation_guard(self, backend):
+        """Garde anti-auto-délégation, anti-cycle et profondeur max 3 sauts (#661)."""
+        if self.caller_backend and backend == self.caller_backend:
+            return {'status': 'refused', 'reason_code': 'self_delegation_refused',
+                    'backend': backend, 'caller_backend': self.caller_backend,
+                    'automatic_fallback': False, 'dispatched': False,
+                    'reason': 'Auto-délégation refusée : %s ne peut pas se réadresser une demande.' % backend}
+        if backend in self.call_chain:
+            return {'status': 'refused', 'reason_code': 'delegation_cycle_refused',
+                    'backend': backend, 'call_chain': list(self._effective_call_chain()),
+                    'automatic_fallback': False, 'dispatched': False,
+                    'reason': 'Cycle de délégation refusé : %s figure déjà dans la chaîne (%s).' % (
+                        backend, ' → '.join(self._effective_call_chain()))}
+        effective = self._effective_call_chain()
+        if len(effective) >= MAX_DELEGATION_DEPTH:
+            return {'status': 'refused', 'reason_code': 'delegation_depth_exceeded',
+                    'backend': backend, 'depth': len(effective), 'max_depth': MAX_DELEGATION_DEPTH,
+                    'call_chain': list(effective), 'automatic_fallback': False, 'dispatched': False,
+                    'reason': 'Profondeur maximale de délégation atteinte (%d sauts) : %s refusé.' % (
+                        MAX_DELEGATION_DEPTH, backend)}
+        return None
+
     def _call(self, name, args, *, preflight=False, on_turn=None, detach=None):
         if name not in ('reprise_backends', 'reprise_experts_list', 'reprise_delegate', 'reprise_followup', 'codex_review', 'codex_followup', 'reprise_resume', 'reprise_history', 'reprise_health') or not isinstance(args, dict):
             raise ValueError('Unknown tool or invalid arguments')
@@ -1119,7 +1166,20 @@ class Bridge:
             raise ValueError('Invalid question or arguments')
         mode = self.execution_mode(name, args)
         routing = {}
-        backend = args.get('backend', 'codex')
+        backend = args.get('backend')
+        if backend is None:
+            if name == 'reprise_delegate' and (self.caller_backend == 'codex' or 'codex' in self.call_chain):
+                picked = expert_router.chain_candidates(self, self.default_chain)
+                if picked is not None:
+                    backend = picked
+                else:
+                    backend = 'codex'
+            else:
+                backend = 'codex'
+        if name in ('reprise_delegate', 'reprise_followup', 'codex_review', 'codex_followup'):
+            cycle_refusal = self._delegation_guard(backend)
+            if cycle_refusal is not None:
+                return cycle_refusal
         worker = backend == 'claude-code' and mode == 'implementation'
         if ('issue' in args) != (worker and name == 'reprise_delegate') or (
                 'issue' in args and (type(args['issue']) is not int or args['issue'] < 1)):
@@ -1552,7 +1612,7 @@ class Bridge:
                         route=routing, profile=self.dsh_profile, state=str(self.db_path.parent.resolve()),
                         thread_id=thread, paths=args.get('paths'), timeout=timeout, request_key=key,
                         expert_scope=self.scope, event_id=event_id, db_path=str(self.db_path.resolve()),
-                        parent_pid=os.getpid()))
+                        parent_pid=os.getpid(), call_chain=list(self._next_call_chain(backend))))
                 except OSError as error:
                     routing_events.finalize(self.db, event_id, 'engine_unavailable')
                     return {'status': 'engine_unavailable', 'backend': backend, 'automatic_fallback': False,
@@ -1562,7 +1622,8 @@ class Bridge:
                         'automatic_fallback': False, 'dispatch': dsh_jobs.DISPATCH, 'runner_pid': pid}
             result = dsh_expert.review(self.dsh_program, self.root, question, route=routing,
                                        profile=self.dsh_profile, state=self.db_path.parent,
-                                       thread_id=thread, paths=args.get('paths'), timeout=timeout)
+                                       thread_id=thread, paths=args.get('paths'), timeout=timeout,
+                                       call_chain=self._next_call_chain(backend))
             if result.get('status') == 'finished' and result.get('resumable') is True and result.get('thread_id'):
                 with self.db:
                     self.db.execute('INSERT OR REPLACE INTO dsh_expert_routes VALUES (?,?,?,?,?,?,?,?)',
@@ -2069,6 +2130,8 @@ def main():
     parser.add_argument('--dsh-program', help='Override DeepSeek Harness dsh launcher (default: auto-detected)')
     parser.add_argument('--dsh-profile', default=dsh_expert.DEFAULT_PROFILE,
                         help='Dedicated headless DSH profile prepared by the operator (never desktop)')
+    parser.add_argument('--caller-backend', default=None,
+                        help='Backend identity of the MCP caller to block self-delegation and cycles (#661)')
     parser.add_argument('--autoclaw-program', help='Override AutoClaw2.app path (default: /Applications/AutoClaw2.app)')
     parser.add_argument('--autoclaw-home', help='Reprise-owned zcode home (operator login once); default ~/.reprise/autoclaw-zcode')
     parser.add_argument('--antigravity-app', help='Override Antigravity.app path (default: auto-detected)')
@@ -2101,6 +2164,7 @@ def main():
                     chatgpt_state=chatgpt_state,
                     chatgpt_dispatch=args.chatgpt_dispatch, metaai_values=metaai_values,
                     dsh_program=dsh_program or None, dsh_profile=args.dsh_profile,
+                    caller_backend=args.caller_backend,
                     autoclaw_program=autoclaw_program or None, autoclaw_home=args.autoclaw_home,
                     antigravity_app=antigravity_app or None, antigravity_cli_program=agy_program or None,
                     antigravity_cli_home=args.antigravity_cli_home,

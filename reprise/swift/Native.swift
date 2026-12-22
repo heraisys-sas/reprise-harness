@@ -101,6 +101,14 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var cloneApplyMessage = ""
     @Published var relaunchNote = ""
     @Published var relaunchBusy = false
+    // #317 : acteurs et jetons GitHub (section « Reprise · ce Mac » → Jetons & accès).
+    @Published var ghActors: [GhActorRow] = []
+    @Published var ghActorPresets: [GhActorPreset] = []
+    @Published var ghActorsLoaded = false
+    @Published var ghActorsError: String? = nil
+    @Published var ghActorsBusy = false
+    @Published var ghActorsMessage = ""
+    @Published var ghActorsMessageTone: StatusTone = .neutral
 
     func relaunchApp() {
         guard let executable = Bundle.main.executablePath else {
@@ -175,7 +183,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var page = App.initialPage()
     // #463 : pages navigables de l'extérieur (revue en captures, captures avant/après des PR).
     // Doit rester aligné sur Dashboard.allSections (test_ui_pages).
-    static let navigablePages: Set<String> = ["overview", "sessions", "stops", "pilotage", "personas", "projects", "templates", "integrations", "services"]
+    static let navigablePages: Set<String> = ["overview", "sessions", "stops", "pilotage", "personas", "projects", "templates", "integrations", "tokens", "services"]
     static let showPageNotification = Notification.Name("local.reprise.native.showPage")
     static func initialPage() -> String {
         let requested = ProcessInfo.processInfo.environment["REPRISE_PAGE"] ?? ""

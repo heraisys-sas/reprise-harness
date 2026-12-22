@@ -230,14 +230,25 @@ def discard(gh_dir, actor):
     return True
 
 
-def issue(gh_dir, actor):
-    """Émission après publication de la configuration ; rotation = unlink puis O_EXCL."""
+def issue(gh_dir, actor, *, require_presence=False, confirmer=None):
+    """Émission après publication de la configuration ; remplacement atomique.
+    Lot 5 #317 : avec require_presence=True, exige Touch ID / mot de passe macOS."""
+    import hashlib
     state = observe(gh_dir, actor)
     if state['auth'] == 'ok':
         return state['token_id']
+    auth = 'integration'
+    digest = None
+    if require_presence:
+        import operator_presence
+        harness = harness_of(actor)
+        payload = {'op': 'harness_integration.gh_issue', 'actor': actor, 'harness': harness}
+        digest = hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode('utf-8')).hexdigest()
+        reason = 'émettre un jeton GitHub pour « %s » (harness %s)' % (actor, harness)
+        (confirmer or operator_presence.confirm)(digest, reason)
+        auth = operator_presence.AUTH
     where = paths(gh_dir)
     _private_tokens(where['tokens'])
-    discard(gh_dir, actor)
     try:
         store = reprise_gh_actors.ActorRegistry(str(where['registry']))
         try:
@@ -246,8 +257,11 @@ def issue(gh_dir, actor):
             store.close()
     except (reprise_gh_actors.ActorError, sqlite3.Error) as exc:
         raise ValueError('Émission gh refusée : %s' % exc) from None
-    _audit(gh_dir, 'ACTORS_ISSUE', actor, {'token_id': result['token_id'], 'harness': result['harness'],
-                                           'revoked_previous': result['revoked_previous']})
+    extra = {'token_id': result['token_id'], 'harness': result['harness'],
+             'revoked_previous': result['revoked_previous'], 'auth': auth}
+    if digest:
+        extra['sha256'] = digest
+    _audit(gh_dir, 'ACTORS_ISSUE', actor, extra)
     return result['token_id']
 
 
@@ -256,12 +270,12 @@ def before_publication(public_token, gh_dir, actor):
         revoke(gh_dir, actor)
 
 
-def after_publication(public_token, gh_dir, actor):
+def after_publication(public_token, gh_dir, actor, *, require_presence=True, confirmer=None):
     """Étape finale ; un résidu de fichier est signalé par verify, jamais masqué."""
     if not public_token:
         return
     if public_token['action'] == 'issue':
-        issue(gh_dir, actor)
+        issue(gh_dir, actor, require_presence=require_presence, confirmer=confirmer)
     elif public_token['action'] == 'revoke':
         discard(gh_dir, actor)
 

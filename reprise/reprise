@@ -262,7 +262,7 @@ def share_files():
              'Presence.swift', 'native-install', 'restart-chain')
     build = ('package_helpers.py', 'native_contract.py', 'package_runtime.py', 'RepriseProcess.swift', 'StateSetup.swift',
              'Integrations.swift', 'SchedulerService.swift', 'IronClawConnection.swift',
-             'EcosystemStatus.swift', 'AgentMap.swift', 'CodexDaemon.swift', 'ChildService.swift', 'Intents.swift', 'ProjectsUI.swift', 'ProjectsEditors.swift', 'PilotageChat.swift', 'ClonedApps.swift', 'ServicesPage.swift', 'ConnectorCard.swift', 'BrandMark.swift', 'app_intents_build.py', 'native_build_cache.py',
+             'EcosystemStatus.swift', 'AgentMap.swift', 'CodexDaemon.swift', 'ChildService.swift', 'Intents.swift', 'ProjectsUI.swift', 'ProjectsEditors.swift', 'PilotageChat.swift', 'ClonedApps.swift', 'ServicesPage.swift', 'TokensPage.swift', 'ConnectorCard.swift', 'BrandMark.swift', 'app_intents_build.py', 'native_build_cache.py',
              'Composer/ComposerCore.swift', 'Composer/ComposerModel.swift', 'Composer/ComposerPanel.swift',
              'Composer/ComposerView.swift', 'Composer/DictationEngine.swift', 'Composer/RequestStructurer.swift',
              'release_build.py', 'relaunch',

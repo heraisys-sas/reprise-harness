@@ -85,7 +85,7 @@ def spawn(db, state, payload):
                         payload['thread_id'], payload['event_id'], payload['expert_scope']))
         process = subprocess.Popen(
             [sys.executable, '-E', '-s', '-B', str(Path(__file__).resolve()), str(path)],
-            cwd=scope, env=dsh_expert.child_environment(), stdin=subprocess.DEVNULL,
+            cwd=scope, env=dsh_expert.child_environment(call_chain=payload.get('call_chain')), stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     except BaseException:
         path.unlink(missing_ok=True)
@@ -179,7 +179,7 @@ def _execute(db, payload):
     result = dsh_expert.review(payload['program'], root, payload['question'], route=route,
                                profile=payload['profile'], state=payload['state'],
                                thread_id=payload['thread_id'], paths=payload['paths'],
-                               timeout=payload['timeout'])
+                               timeout=payload['timeout'], call_chain=payload.get('call_chain'))
     if result.get('status') == 'finished' and result.get('resumable') is True and result.get('thread_id'):
         with db:
             db.execute('INSERT OR REPLACE INTO dsh_expert_routes VALUES (?,?,?,?,?,?,?,?)',
