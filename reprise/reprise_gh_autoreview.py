@@ -46,6 +46,10 @@ _VERDICT_LINE_RE = re.compile(
     + r'(?:\*{1,2}' + _H + r')?[`*]*(APPROVE|REQUEST_CHANGES)[`*.]*' + _H + r'\r?$',
     re.IGNORECASE | re.MULTILINE,
 )
+_VERDICT_LABEL_RE = re.compile(
+    r'^' + _H + r'(?:#{1,6}' + _H + r')?\*{0,2}(?:\d+\.' + _H + r')?\*{0,2}Verdict\*{0,2}' + _H + r':',
+    re.IGNORECASE | re.MULTILINE,
+)
 _BLOCKING_FINDING_RE = re.compile(r'^\s*(?:[-*]\s*)?(?:\*{0,2}|`)(?:BLOQUANT|MAJEUR)\b', re.IGNORECASE | re.MULTILINE)
 _FENCED_JSON_RE = re.compile(r'```(?:json)?\s*(\{.*?\})\s*```', re.DOTALL)
 
@@ -217,10 +221,14 @@ def parse_verdict(text):
             for item in findings[:20]:
                 parts.append('- ' + (item if isinstance(item, str) else json.dumps(item, ensure_ascii=False)))
         found.append((verdict, '\n'.join(parts) or raw[:4000]))
-    for match in _VERDICT_LINE_RE.finditer(raw):
+    line_matches = list(_VERDICT_LINE_RE.finditer(raw))
+    for match in line_matches:
         found.append((match.group(1).lower(), raw[:4000]))
     if not found:
         return None, 'unparseable'
+    # Tout libellé Verdict: non reconnu par la regex stricte (ex. refus suivi d'un motif) rend le parsing ambigu.
+    if len(_VERDICT_LABEL_RE.findall(raw)) != len(line_matches):
+        return None, 'ambiguous'
     verdicts = {v for v, _ in found}
     if len(verdicts) > 1:
         return None, 'ambiguous'

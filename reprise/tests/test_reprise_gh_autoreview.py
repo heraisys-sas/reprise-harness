@@ -186,6 +186,15 @@ class AutoReviewTests(unittest.TestCase):
             with self.subTest(rejected=rejected):
                 self.assertEqual(ar.parse_verdict(rejected), (None, 'unparseable'))
         self.assertEqual(ar.parse_verdict('Verdict: APPROVE\nVerdict: REQUEST_CHANGES'), (None, 'ambiguous'))
+        for mixed in (
+            'Verdict: APPROVE\nVerdict: REQUEST_CHANGES (voir x:1)',
+            'Verdict: APPROVE\nVerdict: REQUEST_CHANGES — motif',
+            'Verdict: APPROVE\n**Verdict :**\nREQUEST_CHANGES',
+            'Verdict: APPROVE\n## Verdict: REQUEST_CHANGES',
+            '```json\n{"verdict": "approve"}\n```\nVerdict: REQUEST_CHANGES — motif',
+        ):
+            with self.subTest(mixed=mixed):
+                self.assertEqual(ar.parse_verdict(mixed), (None, 'ambiguous'))
         self.assertIsNone(ar._VERDICT_LINE_RE.search('Verdict:' + ' ' * 20000 + 'x'))
 
     def test_unparseable_output_never_approves(self):
