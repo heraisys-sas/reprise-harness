@@ -130,6 +130,20 @@ class PatchCheckTests(unittest.TestCase):
                                            self.baseline)['patch_check'], 'not_a_patch')
         self.assertEqual(patch_check.check(self.root, good.replace('a.txt', 'C:/x.txt'),
                                            self.baseline)['patch_check'], 'not_a_patch')
+        # Suppression vide suivie immédiatement d'un autre FICHIER : le 2e bloc doit être vérifié.
+        delete_then_bad = ('FICHIER: a.txt\nCHERCHER:\ntwo\nREMPLACER PAR:\n'
+                           'FICHIER: ../evil.txt\nCHERCHER:\nthree\nREMPLACER PAR:\nx\n')
+        self.assertEqual(patch_check.check(self.root, delete_then_bad, self.baseline)['patch_check'], 'not_a_patch')
+        # Deux paires CHERCHER/REMPLACER PAR sous le même FICHIER : la 2e doit être vérifiée.
+        multi_same_file = ('FICHIER: a.txt\nCHERCHER:\none\nREMPLACER PAR:\nun\n'
+                           'CHERCHER:\nabsent\nREMPLACER PAR:\nx\n')
+        self.assertEqual(patch_check.check(self.root, multi_same_file, self.baseline)['patch_check'], 'conflicts')
+        # Correspondance par ligne entière : "tw" ne doit pas matcher "two".
+        self.assertEqual(patch_check.check(self.root, good.replace('two', 'tw'),
+                                           self.baseline)['patch_check'], 'conflicts')
+        # Bloc incomplet refusé.
+        incomplete = 'FICHIER: a.txt\nCHERCHER:\ntwo\nREMPLACER PAR:\nun\nCHERCHER:\nthree\n'
+        self.assertEqual(patch_check.check(self.root, incomplete, self.baseline)['patch_check'], 'not_a_patch')
         self.assert_untouched()
 
 
