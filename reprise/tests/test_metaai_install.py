@@ -113,6 +113,27 @@ class MetaaiInstallTests(unittest.TestCase):
                 log_dir=Path('/tmp/outside-reprise-logs'),
             )
 
+    def test_modules_ship_every_local_import(self):
+        import ast
+        reprise_dir = metaai_install.SOURCE
+        local = {path.stem for path in reprise_dir.glob('*.py')}
+        seen, stack = set(), [Path(name).stem for name in metaai_install.MODULES]
+        while stack:
+            mod = stack.pop()
+            if mod in seen:
+                continue
+            seen.add(mod)
+            tree = ast.parse((reprise_dir / (mod + '.py')).read_text(encoding='utf-8'))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    stack += [a.name.split('.')[0] for a in node.names if a.name.split('.')[0] in local]
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    name = node.module.split('.')[0]
+                    if name in local:
+                        stack.append(name)
+        missing = sorted(mod + '.py' for mod in seen - {Path(name).stem for name in metaai_install.MODULES})
+        self.assertEqual(missing, [], f'modules locaux manquants dans metaai-install.MODULES : {missing}')
+
 
 if __name__ == '__main__':
     unittest.main()
