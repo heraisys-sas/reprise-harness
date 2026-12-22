@@ -47,15 +47,21 @@ fi
 # Mesuré le 22/12/2026 : 32 builds ~2,5 Go. Binaires signés : la sandbox des
 # agents refuse la suppression (EPERM), d'où le passage par un Terminal natif.
 # Exclusions : .work-* (zone d'assemblage d'un build en cours) et tout bundle
-# ouvert par un processus (lsof sur le binaire principal) — un build ouvert
-# par relaunch est un runtime vivant, pas un artefact. (G3 : défaut prudent)
+# ouvert par un processus (lsof sur tout le bundle, helpers et runtime inclus)
+# — un build ouvert par relaunch est un runtime vivant, pas un artefact.
+# En cas d'échec de la détection elle-même, le bundle est conservé.
+# (G3 : défaut prudent)
 REPRISE_WS="$HOME/Projets/reprise-harness/workspaces"
 if [[ -d "$REPRISE_WS" ]]; then
   while IFS= read -r app; do TARGETS+=("$app"); done < <(
     find "$REPRISE_WS" -path '*/reprise/builds/*' -name Reprise.app -type d \
       -not -path '*/reprise/builds/.work-*' 2>/dev/null | while IFS= read -r candidate; do
-      bin="$candidate/Contents/MacOS/Reprise"
-      if [[ -f "$bin" ]] && lsof -t "$bin" >/dev/null 2>&1; then
+      # lsof -t : exit 0 = fichiers ouverts ; exit 1 = aucun ; >1 ou stderr = échec
+      # de détection → conservé. +D couvre tout fichier sous le bundle (runtime,
+      # helpers, binaires) et non le seul Contents/MacOS/Reprise.
+      err=$(lsof -t +D "$candidate" 2>&1 >/dev/null)
+      code=$?
+      if [[ $code -eq 0 ]] || [[ $code -gt 1 ]] || [[ -n "$err" ]]; then
         printf '  ignoré (bundle ouvert)  %s\n' "$candidate" >&2
         continue
       fi
@@ -67,23 +73,45 @@ fi
 # Backups de mises à jour gérées : le canal préféré reste la suppression
 # explicite par reçu (managed_update.py cleanup --receipt …, voir
 # docs/runbooks/MANAGED-UPDATE.md). Ce script ne purge que les reliquats :
-# chaque backup dont le répertoire parent contient un reçu (receipt.json)
-# est conservé, ainsi que le backup le plus récent (dernier retour arrière
-# possible). Mesuré le 22/12/2026 : 30 backups ~2,5 Go.
+# le receipt.json de <updates>/<id>/ reste présent après nettoyage, le critère
+# réel est receipt['status'] == 'cleaned' (reçu lu avec le python3 système ;
+# reçu absent, illisible ou statut autre → backup conservé). Le plus récent
+# est daté par l'horodatage de création du répertoire parent (%B), pas la
+# mtime du bundle — un backup par copie préserve la date de l'ancienne app.
+# Mesuré le 22/12/2026 : 30 backups ~2,5 Go, 105 reçus (22 cleaned).
 UPDATES_DIR="$HOME/Library/Application Support/Reprise/maintenance/updates"
 if [[ -d "$UPDATES_DIR" ]]; then
-  NEWEST_BAK=$(ls -td "$UPDATES_DIR"/*/app-before.app 2>/dev/null | head -1)
-  while IFS= read -r bak; do TARGETS+=("$bak"); done < <(
-    find "$UPDATES_DIR" -name app-before.app -type d -mindepth 2 2>/dev/null | while IFS= read -r candidate; do
-      parent=$(dirname "$candidate")
-      if ls "$parent"/receipt*.json >/dev/null 2>&1 || \
-         [[ "$candidate" == "$NEWEST_BAK" ]]; then
-        printf '  conservé (reçu actif ou dernier backup)  %s\n' "$candidate" >&2
-        continue
+  # Deux passes : d'abord les candidats (reçu cleaned uniquement), puis la
+  # conservation du plus récent parmi eux.
+  CANDIDATES=()
+  while IFS= read -r bak; do
+    parent=$(dirname "$bak")
+    status=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("status",""))' \
+             "$parent/receipt.json" 2>/dev/null)
+    if [[ "$status" != "cleaned" ]]; then
+      printf '  conservé (reçu actif : %s)  %s\n' "${status:-absent/illisible}" "$bak" >&2
+      continue
+    fi
+    CANDIDATES+=("$bak")
+  done < <(find "$UPDATES_DIR" -name app-before.app -type d -mindepth 2 2>/dev/null)
+  if [[ ${#CANDIDATES[@]:-0} -gt 1 ]]; then
+    NEWEST=$(for bak in "${CANDIDATES[@]}"; do
+              printf '%s %s\n' "$(stat -f %B "$(dirname "$bak")" 2>/dev/null || echo 0)" "$bak"
+            done | sort -rn | head -1 | cut -d' ' -f2-)
+    FILTERED=()
+    for bak in "${CANDIDATES[@]}"; do
+      if [[ "$bak" == "$NEWEST" ]]; then
+        printf '  conservé (dernier backup)  %s\n' "$bak" >&2
+      else
+        FILTERED+=("$bak")
       fi
-      printf "%s\n" "$candidate"
     done
-  )
+    CANDIDATES=("${FILTERED[@]}")
+  elif [[ ${#CANDIDATES[@]:-0} -eq 1 ]]; then
+    printf '  conservé (dernier backup)  %s\n' "${CANDIDATES[0]}" >&2
+    CANDIDATES=()
+  fi
+  for bak in ${CANDIDATES[@]+"${CANDIDATES[@]}"}; do TARGETS+=("$bak"); done
 fi
 
 free_mib() { df -m /System/Volumes/Data | awk 'NR==2 {print $4}'; }
