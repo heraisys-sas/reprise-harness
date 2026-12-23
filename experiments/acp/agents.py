@@ -12,6 +12,7 @@ from engines import executable  # noqa: E402 — mêmes emplacements que Reprise
 
 NODE = HERE / 'node_modules'
 KEEP_ENV = ('PATH', 'HOME', 'USER', 'LOGNAME', 'TMPDIR', 'LANG', 'LC_ALL')  # G1 : aucune clé API
+CODEX_ACTIONS = ('CommandExecution', 'FileChange', 'McpToolCall', 'DynamicToolCall', 'WebSearch')
 AGENTS = {
     'claude': {'package': '@agentclientprotocol/claude-agent-acp@0.119.2', 'bin': 'claude-agent-acp',
                'cli': 'claude', 'cli_env': 'CLAUDE_CODE_EXECUTABLE', 'env': {}, 'mode': 'default',
@@ -59,6 +60,8 @@ def native_actions(name, home, session):
                 content = (row.get('message') or {}).get('content')
                 found |= {block['id'] for block in content if isinstance(block, dict)
                           and block.get('type') == 'tool_use'} if isinstance(content, list) else set()
-            elif str((row.get('payload') or {}).get('type', '')).endswith('_call') and row['payload'].get('call_id'):
-                found.add(row['payload']['call_id'])
+            else:  # l'appel `exec` d'un modèle récent n'est qu'une enveloppe : compter ce qu'il a lancé
+                item = (row.get('payload') or {}).get('item') or {}
+                if item.get('type') in CODEX_ACTIONS and row['payload'].get('type') == 'item_completed':
+                    found.add(item['id'])
     return found

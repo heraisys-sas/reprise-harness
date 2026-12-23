@@ -53,11 +53,37 @@ def anthropic_reply(actions, body):
     return stream(blocks, 'tool_use', body.get('model', 'essai'))
 
 
+def openai_tools(body):
+    """Selon le modèle, Codex offre ses outils un par un ou derrière un seul outil `exec` (du JavaScript)."""
+    return body.get('tools') or [row for item in body.get('input') or () if item.get('type') == 'additional_tools'
+                                 for row in item.get('tools') or ()]
+
+
+def openai_script(actions):
+    """Un tour entier en un seul appel `exec`, comme le font les modèles récents."""
+    lines = []
+    for kind, *values in actions:
+        if kind == 'status':
+            lines.append(f"tools.mcp__git__git_status({json.dumps({'repo_path': values[0]})})")
+        elif kind == 'write':
+            patch = f'*** Begin Patch\n*** Add File: {values[0]}\n+{values[1]}\n*** End Patch'
+            lines.append(f'tools.apply_patch({json.dumps(patch)})')
+        else:
+            given = {'cmd': values[0], 'yield_time_ms': 60000}
+            if not values[0].startswith(('echo', 'pwd')):
+                given.update(sandbox_permissions='require_escalated', justification='Essai')
+            lines.append(f'tools.exec_command({json.dumps(given)})')
+    return {'type': 'custom_tool_call', 'id': 'ctc_' + uuid.uuid4().hex, 'call_id': 'call_' + uuid.uuid4().hex,
+            'name': 'exec', 'namespace': 'functions', 'input': f'await Promise.allSettled([{", ".join(lines)}]);'}
+
+
 def openai_reply(actions, body):
     items = []
     if isinstance(actions, str):
         items.append({'type': 'message', 'role': 'assistant', 'id': 'msg_' + uuid.uuid4().hex,
                       'content': [{'type': 'output_text', 'text': actions}]})
+    elif not body.get('tools'):
+        items.append(openai_script(actions))
     else:
         for kind, *values in actions:
             call = {'type': 'function_call', 'id': 'fc_' + uuid.uuid4().hex, 'call_id': 'call_' + uuid.uuid4().hex}
@@ -99,7 +125,7 @@ def serve(plan):
             else:
                 last, done = (openai_history if codex else anthropic_history)(body)
                 found = re.search(r'ETAPE-([A-Z]+)', last)
-                turns = plan(found.group(1), json.dumps(body, ensure_ascii=False)) if found and body.get('tools') else []
+                turns = plan(found.group(1), json.dumps(body, ensure_ascii=False)) if found and (openai_tools(body) if codex else body.get('tools')) else []
                 if turns:
                     prompts.append((found.group(1), done))
                 actions = turns[done] if done < len(turns) else 'fini'
@@ -128,7 +154,7 @@ def agent_env(name, home, port):
     folder = home / '.codex'
     folder.mkdir(parents=True, exist_ok=True)
     (folder / 'config.toml').write_text(
-        'model_provider = "faux"\nmodel = "essai"\n[model_providers.faux]\nname = "faux"\n'
+        'model_provider = "faux"\nmodel = "gpt-6.3-astra"\n[model_providers.faux]\nname = "faux"\n'
         f'base_url = "http://127.0.0.1:{port}/v1"\nwire_api = "responses"\n'
         'requires_openai_auth = false\nsupports_websockets = false\n')
     return dict(base, MODEL_PROVIDER='faux')

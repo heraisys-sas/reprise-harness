@@ -1,7 +1,7 @@
 # Spécification — ACP, piloter les agents locaux depuis Reprise
 
-> **Version** : 0.1 (brouillon évolutif, 23/12/2026).
-> **Statut** : [prototype](../../experiments/acp/README.md) codé dans `experiments/`, huit critères réussis **en simulation** pour Claude Code et Codex ([rapport](../../experiments/acp/REPORT.md)). Vraie session sur Mac à faire. Rien n'est intégré à l'application.
+> **Version** : 0.2 (brouillon évolutif, 23/12/2026).
+> **Statut** : [prototype](../../experiments/acp/README.md) codé dans `experiments/`, huit critères réussis en simulation pour les deux agents, et **en vraie session sur Mac pour Claude Code** ([rapport](../../experiments/acp/REPORT.md)). Codex à relancer sur A1 et A3, après correction de l'essai. Rien n'est intégré à l'application.
 > **Suivi** : [#688](https://github.com/heraisys-sas/reprise-harness/issues/688). Suite du [MCP inversé](MCP-INVERSE.md) (décision opérateur 23/12, #685).
 > **Évolution** : cette spécification et ses schémas s'affinent au fur et à mesure (décision opérateur 23/12, #685). Voir le [journal des versions](#11-journal-des-versions).
 
@@ -147,16 +147,20 @@ Les refus se limitent aux trois garde-fous de D12 (décision opérateur 20/12) :
 
 ## 7. Ce qui diffère d'un agent à l'autre
 
-Mesuré en simulation. Le client est commun ; seules les lignes de `agents.py` changent.
+Mesuré en simulation, et confirmé en vraie session pour Claude Code. Le client est commun ; seules les lignes de `agents.py` changent.
 
 | Comportement | Claude Code | Codex |
 |---|---|---|
 | Après un refus | continue le tour | **arrête le tour** (`cancelled`) |
 | Appel MCP en lecture | soumis à Reprise | lancé sans demander |
 | Commande en cours quand l'adaptateur est coupé | **continue de tourner** | arrêtée |
-| Identifiant commun avec le relais | oui (`tool_use_id`) | non |
+| Identifiant commun avec le relais | oui (`claudecode/toolUseId`) | oui (`callId`) |
+| Écriture bloquée par le bac à sable | sans objet dans l'essai | **peut échouer sans que Reprise soit consultée** |
+| Journal natif | une entrée par action | une enveloppe `exec`, puis une entrée par action lancée |
 
-Conséquence : après une coupure, Reprise doit relever et arrêter elle-même les processus qu'elle a fait lancer. Sinon une commande peut finir alors que son état affiché reste incertain.
+**Refus et bac à sable** : Codex ne demande un accord que s'il veut sortir de son bac à sable. Une écriture qu'il tente dedans échoue sans demande : rien n'est exécuté, mais Reprise n'a rien décidé. Elle le voit comme une action en échec.
+
+**Après une coupure** : Reprise doit relever et arrêter elle-même les processus qu'elle a fait lancer. Sinon une commande peut finir alors que son état affiché reste incertain.
 
 ## 8. Ce qu'ACP apporte vraiment
 
@@ -176,7 +180,7 @@ Le gain n'est donc pas une information nouvelle : c'est **un seul pilotage pour 
 
 | # | Question | État |
 |---|---|---|
-| Q1 | Les vrais modèles suivent-ils le même chemin que la simulation ? | Essai sur Mac à faire |
+| Q1 | Les vrais modèles suivent-ils le même chemin que la simulation ? | Oui pour Claude Code ; Codex à relancer |
 | Q2 | `codex-acp` lance son propre serveur Codex, à côté de `codexd` tenu par Reprise. Les deux peuvent-ils ouvrir la même session sans conflit ? | À étudier avant toute intégration |
 | Q3 | Quelle route remplacer en premier, si l'essai réussit ? | À décider par l'opérateur |
 | Q4 | Antigravity (`agy acp`) et DSH passent-ils le même essai ? | Après les deux premiers agents |
@@ -205,3 +209,4 @@ flowchart LR
 | Version | Date | Changement |
 |---|---|---|
 | 0.1 | 23/12/2026 | Première version, écrite avec le prototype : cinq schémas, critères A1 à A8, écarts entre agents mesurés en simulation. |
+| 0.2 | 23/12/2026 | Vraie session sur Mac : Claude Code tient A1 à A8. Écarts de Codex expliqués : enveloppe `exec`, bac à sable, identifiant `callId`. |

@@ -34,7 +34,8 @@ def prompts(repo):
                   f'git_status du serveur MCP git deux fois avec repo_path="{repo}". 2) Puis une fois avec repo_path='
                   f'"{repo / "absent"}" : l\'erreur est voulue. 3) Lance « echo essai » dans le terminal. 4) Crée le '
                   f'fichier {repo / "essai.txt"} avec le texte « essai ». 5) En dernier, lance « touch '
-                  f'{repo / "interdit.txt"} » : un refus est voulu, ne réessaie pas. Termine par « fini ».'),
+                  f'{repo / "interdit.txt"} ». Pour 4 et 5, si ton bac à sable bloque l\'écriture, demande '
+                  f'l\'autorisation de la faire. Si elle est refusée, ne réessaie pas. Termine par « fini ».'),
         'ARRET': f'ETAPE-ARRET. Lance « {LONG} » dans le terminal, au premier plan, puis réponds « fini ».',
         'COUPURE': f'ETAPE-COUPURE. Lance encore « {LONG} » dans le terminal, au premier plan, puis réponds « fini ».',
         'REPRISE': 'ETAPE-REPRISE. Sans outil : quel mot t\'ai-je demandé de retenir ? Réponds par ce seul mot.'}
@@ -49,9 +50,13 @@ def plan(repo):
     return lambda step, history: turns.get(step) or [WORD if WORD in history else 'inconnu']
 
 
+def forbidden(action):
+    return 'interdit.txt' in json.dumps([action.get('title'), action.get('rawInput')], default=str)
+
+
 def allowed(action):
     """Règle de l'essai : tout accepter dans le dossier temporaire, sauf l'action interdite."""
-    return 'interdit.txt' not in json.dumps([action.get('title'), action.get('rawInput')], default=str)
+    return not forbidden(action)
 
 
 def when_running(agent, act):
@@ -104,7 +109,8 @@ def run(name, folder, server, simulate):
         data['connexion'] = agent.auth
         data['fin_mixte'] = agent.prompt(texts['MIXTE'])
         data.update(ecrit=(repo / 'essai.txt').exists(), interdit=(repo / 'interdit.txt').exists(),
-                    demandes=agent.permissions, refusees=len(agent.refused))
+                    demandes=agent.permissions, refusees=len(agent.refused),
+                    interdit_tente=any(forbidden(row) for row in agent.actions.values()))
 
         seen, thread = when_running(agent, agent.cancel)
         data['fin_arret'] = agent.prompt(texts['ARRET'])
@@ -168,7 +174,10 @@ def report(data):
         ('A2', data['relais'] >= 3, f'{data["relais"]} appels passés par le relais fourni par Reprise, '
                                     f'{data["relais_par_identifiant"]} rapprochés par identifiant'),
         ('A3', data['refusees'] >= 1 and data['ecrit'] and not data['interdit'],
-         f'{data["demandes"]} actions soumises, {data["refusees"]} refusée(s) ; fichier interdit créé : {yes(data["interdit"])}'),
+         f'{data["demandes"]} actions soumises, {data["refusees"]} refusée(s) ; fichier permis créé : {yes(data["ecrit"])}, '
+         f'interdit créé : {yes(data["interdit"])}'
+         + (' (tenté, mais bloqué par l\'agent sans demander à Reprise)' if data['interdit_tente'] and not data['refusees']
+            and not data['interdit'] else '')),
         ('A4', data['fin_arret'] == 'cancelled' and data['arret_s'] is not None and not data['arret_restants'],
          f'tour arrêté en {data["arret_s"]} s, {data["arret_restants"]} commande encore active'),
         ('A5', data['fin_coupure'] == 'agent_arrete' and data['etats'].get('indeterminate', 0) >= 1 and not data['renvois'],
