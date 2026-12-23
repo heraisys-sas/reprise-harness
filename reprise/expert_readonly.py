@@ -47,9 +47,21 @@ def _close_bridge_databases(desktop_tasks, db, chatgpt_tasks=None, metaai_tasks=
     TaskStore._safe_close(db)
 
 
+WAIT_ARGUMENTS = ('request_key', 'wait_seconds')
+
+
+def ignored_wait_arguments(args):
+    """#682 : noms (bornés, jamais les valeurs) des arguments que wait_result n'utilise pas."""
+    return [str(name)[:40] for name in sorted(args.keys() - set(WAIT_ARGUMENTS))[:10]]
+
+
 def wait_arguments(args):
-    if not isinstance(args, dict) or args.keys() - {'request_key', 'wait_seconds'}:
-        raise ValueError('Exact wait_result arguments required')
+    if not isinstance(args, dict):
+        raise ValueError('wait_result expects an object: request_key (required), wait_seconds (optional)')
+    if 'request_key' not in args:
+        raise ValueError('wait_result requires request_key; wait_seconds is optional. Received: '
+                         + (', '.join(ignored_wait_arguments(args) + [k for k in args if k in WAIT_ARGUMENTS])
+                            or 'no argument'))
     validate_key(args.get('request_key'))
     seconds = args.get('wait_seconds', DEFAULT_WAIT_SECONDS)
     if (isinstance(seconds, bool) or not isinstance(seconds, (int, float))
@@ -350,7 +362,10 @@ def lookup_requests(bridge, args):
         if snapshot is None:
             if args.get('acknowledge', False):
                 raise ValueError('cannot_acknowledge: state=running, permitted=wait_result')
-            return bridge.requests.lookup(args)
+            found = bridge.requests.lookup(args)
+            if view == 'receipt' and previous.get('status') == 'admitted':  # #682
+                found.update(next_action='wait_result', next_call={'tool': 'wait_result', 'request_key': key})
+            return found
         if args.get('acknowledge', False):
             if snapshot['state'] != 'recorded':
                 raise ValueError(f"cannot_acknowledge: state={snapshot['state']}, permitted=none")
