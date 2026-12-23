@@ -49,14 +49,13 @@ Les trois écarts du premier passage ont été reproduits en simulation, avec le
 
 ## Limites
 
-- Le modèle était simulé et suit le scénario à la lettre. Un vrai modèle peut réessayer, regrouper ou refuser une étape.
+- En simulation, le modèle suit le scénario à la lettre. Un vrai modèle peut réessayer, regrouper ou refuser une étape.
 - En simulation, « mémoire gardée » veut dire que l'agent a bien renvoyé l'historique au modèle.
 - Les réglages personnels de l'agent s'appliquent aussi : une règle d'autorisation existante peut dispenser l'agent de demander, et A3 l'affichera en échec.
-
 - Une session par passage et par agent, sur un seul Mac ; versions des agents non relevées.
 
 ## Suite (choix d'agent, à valider)
 
-1. Première route à remplacer : la délégation d'implémentation à Claude Code, sans retirer l'actuelle avant une comparaison sur de vraies issues.
-2. Codex ensuite, une fois étudiée la cohabitation de `codex-acp` et de `codexd`.
+1. Codex garde `codexd` : son adaptateur ACP ne fait que traduire ce serveur.
+2. Essayer Antigravity et DSH, qui parlent ACP sans adaptateur tiers, avant de remplacer une route. Claude Code seulement si l'opérateur veut un worker avec Bash et accord action par action.
 3. Avant toute intégration : éviter d'imposer Node.js, et arrêter les commandes orphelines.

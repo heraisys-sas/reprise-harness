@@ -1,6 +1,6 @@
 # Spécification — ACP, piloter les agents locaux depuis Reprise
 
-> **Version** : 0.3 (brouillon évolutif, 23/12/2026).
+> **Version** : 0.4 (brouillon évolutif, 23/12/2026).
 > **Statut** : [prototype](../../experiments/acp/README.md) codé dans `experiments/`, huit critères réussis **en vraie session sur Mac**, pour Claude Code et pour Codex ([rapport](../../experiments/acp/REPORT.md)). Reste à choisir la suite. Rien n'est intégré à l'application.
 > **Suivi** : [#688](https://github.com/heraisys-sas/reprise-harness/issues/688). Suite du [MCP inversé](MCP-INVERSE.md) (décision opérateur 23/12, #685).
 > **Évolution** : cette spécification et ses schémas s'affinent au fur et à mesure (décision opérateur 23/12, #685). Voir le [journal des versions](#11-journal-des-versions).
@@ -182,8 +182,8 @@ Le gain n'est donc pas une information nouvelle : c'est **un seul pilotage pour 
 |---|---|---|
 | Q1 | Les vrais modèles suivent-ils le même chemin que la simulation ? | **Oui** pour les deux, le 23/12 |
 | Q2 | `codex-acp` lance son propre serveur Codex, à côté de `codexd` tenu par Reprise. Les deux peuvent-ils ouvrir la même session sans conflit ? | À étudier avant toute intégration |
-| Q3 | Quelle route remplacer en premier ? | Proposé : la délégation d'implémentation à Claude Code, car Codex dépend de Q2. À décider par l'opérateur |
-| Q4 | Antigravity (`agy acp`) et DSH passent-ils le même essai ? | Après les deux premiers agents |
+| Q3 | Quelle route remplacer en premier ? | À décider par l'opérateur. Codex garde `codexd`, que son adaptateur ne fait que traduire. Pour Claude Code, le gain se limite à un worker avec Bash et accord action par action ; Antigravity et DSH paraissent de meilleurs premiers candidats |
+| Q4 | Antigravity (`agy acp`) et DSH passent-ils le même essai ? | Non essayé. Tous deux ont un ACP natif, sans adaptateur tiers : [reprise de session et serveurs MCP](https://antigravity.google/docs/ide/extensions/acp/) pour Antigravity ; de même pour `@deepseek-ai/dsh-acp` 0.3.0-rc.5, mais la version livrée dans DSH reste à relever |
 
 ## 10. Feuille de route
 
@@ -211,3 +211,4 @@ flowchart LR
 | 0.1 | 23/12/2026 | Première version, écrite avec le prototype : cinq schémas, critères A1 à A8, écarts entre agents mesurés en simulation. |
 | 0.2 | 23/12/2026 | Vraie session sur Mac : Claude Code tient A1 à A8. Écarts de Codex expliqués : enveloppe `exec`, bac à sable, identifiant `callId`. |
 | 0.3 | 23/12/2026 | Relance de Codex sur Mac : A1 à A8 tenus par les deux agents. Première route proposée : Claude Code. |
+| 0.4 | 23/12/2026 | Première route rouverte après relecture du code : Codex garde `codexd`, Antigravity et DSH ont un ACP natif. |

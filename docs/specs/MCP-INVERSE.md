@@ -408,7 +408,7 @@ flowchart LR
 | Cible | Voie |
 |---|---|
 | Agents CLI ou de code compatibles ACP (adaptateurs publiés pour Claude Code et Codex ; `agy acp` pour Antigravity) | ACP, après essai de chacun |
-| DSH | ACP partiel : son serveur [ne reprend pas encore une session](https://socket.dev/npm/package/@deepseek-ai/dsh-acp) ; garder l'adaptateur actuel pour la reprise |
+| DSH | ACP natif ; la reprise de session existe dans `@deepseek-ai/dsh-acp` 0.3.0-rc.5, mais pas dans 0.0.1-rc.1. Version livrée avec DSH à relever avant tout essai |
 | ChatGPT Desktop, Meta AI et autres interfaces fermées | Bridges actuels de Reprise, toujours nécessaires |
 
 ACP n'étend donc pas la couverture aux interfaces fermées et ne justifie le retrait d'aucun de leurs bridges (décision opérateur 23/12, #685).
