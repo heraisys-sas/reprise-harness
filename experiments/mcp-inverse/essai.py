@@ -5,7 +5,8 @@
     python3 experiments/mcp-inverse/essai.py --simulate   faux modèle local, sans compte ni quota
 
 Sans option, une session Claude Code s'ouvre avec la demande déjà saisie ; la quitter
-(/exit) affiche le rapport. Tout se passe dans un dossier temporaire. Au premier
+(/exit) affiche le rapport et l'enregistre, sans contenu, dans rapport-session.txt à côté
+de ce script. Le reste se passe dans un dossier temporaire. Au premier
 lancement, mcp-server-git est installé dans experiments/mcp-inverse/.venv.
 """
 import argparse
@@ -287,7 +288,11 @@ def main():
             data['details'] = session(folder / 'details', repo, server, True, details=True)
             data['sans_recepteur'] = session(folder / 'sans', repo, server, True, listening=False)
     text, passed = report(data)
-    print(json.dumps(data, ensure_ascii=False, indent=2) if options.json else text)
+    details = json.dumps(data, ensure_ascii=False, indent=2)
+    saved = HERE / f'rapport-{"simulation" if options.simulate else "session"}.txt'
+    saved.write_text(f'{text}\n\n{details}\n', encoding='utf-8')
+    print(details if options.json else text)
+    print(f'Rapport enregistré : {saved}', file=sys.stderr)
     sys.exit(0 if passed else 1)
 
 

@@ -49,3 +49,4 @@ reprise/chatgpt-state/
 
 # Environnement local du prototype MCP inversé (#685)
 /experiments/mcp-inverse/.venv/
+/experiments/mcp-inverse/rapport-*.txt

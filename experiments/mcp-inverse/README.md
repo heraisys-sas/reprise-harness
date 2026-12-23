@@ -8,7 +8,7 @@ Reprise se place entre Claude Code et un serveur MCP tiers, relaie `git_status` 
 python3 experiments/mcp-inverse/essai.py
 ```
 
-Une session Claude Code s'ouvre avec la demande déjà saisie. Quand elle a répondu « fini », tapez `/exit` : le rapport s'affiche.
+Une session Claude Code s'ouvre avec la demande déjà saisie. Quand elle a répondu « fini », tapez `/exit` : le rapport s'affiche et s'enregistre dans `rapport-session.txt`, à côté du script (non suivi par git, sans contenu des appels).
 
 - **Consommation** : une vingtaine de tours courts sur le plan de la session connectée. Aucune clé API n'est transmise (G1).
 - **Effets** : tout se passe dans un dossier temporaire, supprimé à la fin. Les réglages et intégrations ne changent pas. Au premier lancement, `mcp-server-git` est installé dans `.venv/`, ici même (Python 3.10 ou plus récent).
