@@ -1,7 +1,7 @@
 # Spécification — MCP inversé, mesuré avec OpenTelemetry
 
-> **Version** : 0.2 (brouillon évolutif, 23/12/2026).
-> **Statut** : prototype **non implémenté** au commit `dev @ 7f03082` ; le code attend le feu vert de l'opérateur.
+> **Version** : 0.3 (brouillon évolutif, 23/12/2026).
+> **Statut** : prototype **non implémenté** au commit `dev @ 7f03082` ; seule une [sonde de transport](../../experiments/mcp-inverse/README.md) existe. Le code du prototype est autorisé (décision opérateur 23/12, #685).
 > **Suivi** : [#685](https://github.com/heraisys-sas/reprise-harness/issues/685) ; panel d'experts et arbitrage : [#683](https://github.com/heraisys-sas/reprise-harness/issues/683).
 > **Évolution** : cette spécification et ses schémas s'affinent au fur et à mesure (décision opérateur 23/12, #685). Voir le [journal des versions](#13-journal-des-versions).
 
@@ -11,7 +11,7 @@ Sauf mention contraire, les choix ci-dessous sont des choix d'agent, à valider.
 
 ## 1. L'idée en un schéma
 
-Aujourd'hui, Reprise ne voit pas les appels qu'un agent adresse à ses autres serveurs MCP. Avec le MCP inversé, elle se place sur le chemin, relaie l'appel et en garde une trace.
+Aujourd'hui, Reprise ne voit pas les appels qu'un agent adresse à ses autres serveurs MCP. Avec le MCP inversé, elle se place sur le chemin : **serveur MCP pour l'agent, client MCP du serveur tiers**. Elle relaie l'appel et en garde une trace sans contenu (définition validée, décision opérateur 23/12, #685).
 
 ```mermaid
 flowchart LR
@@ -81,15 +81,18 @@ flowchart LR
     class REC,J,LOG trace
 ```
 
-| Élément | Choix proposé | Raison |
+Le trio agent, serveur et outil est validé (décision opérateur 23/12, #685).
+
+| Élément | Choix | Raison |
 |---|---|---|
-| Agent | Claude Code, lancé à la main | Il sait exporter vers OpenTelemetry. |
-| Serveur tiers | [`mcp-server-git`](https://pypi.org/project/mcp-server-git/), version épinglée | Local et sans secret. |
+| Agent | Claude Code, session locale connectée, lancée à la main avec les variables OpenTelemetry dans son environnement (décision opérateur 23/12, #685) | Il sait exporter vers OpenTelemetry. |
+| Transport du relais | stdio (choix d'agent, à valider ; voir [Q3](#9-questions-et-réponses)) | Identifiant partagé présent, et aucun port ouvert pour le relais. |
+| Serveur tiers | [`mcp-server-git`](https://pypi.org/project/mcp-server-git/), épinglé à `2026.12.18` | Local et sans secret. |
 | Outil relayé | `git_status` seulement | Lecture, résultat facile à comparer. |
 | Récepteur | OTLP `http/json`, actif pendant l'essai | Lisible avec la bibliothèque standard Python. |
 | Emplacement | `experiments/` | Les intégrations installées ne changent pas. |
 
-**Hors prototype** : outils d'écriture, autres agents, interface, A2A, micro-VM (#313), reçus signés. ACP est l'[étape suivante](#11-acp-létape-suivante), pas une partie de cet essai.
+**Hors prototype** : outils d'écriture, autres agents, interface, micro-VM (#313), reçus signés. ACP est l'[étape suivante](#11-acp-létape-suivante), pas une partie de cet essai. A2A est écarté : il fait dialoguer des agents, il ne relaie pas des outils (décision opérateur 23/12, #685).
 
 ## 3. Le trajet d'un appel
 
@@ -112,15 +115,15 @@ sequenceDiagram
     end
 
     O->>C: Lance l'essai avec un work_id
-    C->>R: tools/call git_status
-    R->>J: Appel ouvert (running)
+    C->>R: git_status + tool_use_id
+    R->>J: Appel ouvert (running, tool_use_id)
     R->>G: Même appel, inchangé
     G-->>R: Résultat
     R->>J: Appel fermé (finished, durée, tailles)
     R-->>C: Même résultat, non modifié
-    C--)T: Événement claude_code.tool_result
-    T->>J: Rapproche de l'appel
-    Note over R,J: Ni prompt, ni arguments, ni résultat dans le journal
+    C--)T: Événement + même tool_use_id
+    T->>J: Rapproche par tool_use_id
+    Note over R,J: Ni prompt, ni arguments, ni résultat, ni message d'erreur
 ```
 
 L'ouverture est écrite **avant** l'envoi : si le relais s'arrête en plein appel, le journal garde la preuve qu'une tentative a pu avoir lieu.
@@ -153,17 +156,6 @@ stateDiagram-v2
 
 `indeterminate` n'entraîne jamais de rejeu automatique.
 
-Pour préparer une éventuelle traduction vers A2A, sans l'implémenter :
-
-| État Reprise | État A2A le plus proche | Remarque |
-|---|---|---|
-| `running` | `WORKING` | |
-| `finished` | `COMPLETED` | Fin de l'appel, pas preuve d'un travail juste. |
-| `failed` | `FAILED` | |
-| `indeterminate` | aucun | À conserver tel quel, sans le convertir en échec. |
-| `needs_input` | `INPUT_REQUIRED` | Hors prototype. |
-| `blocked_auth` | `AUTH_REQUIRED` | Hors prototype. |
-
 ## 5. Ce que contient la trace
 
 ```mermaid
@@ -180,6 +172,7 @@ erDiagram
     APPEL {
         string call_id PK
         string work_id FK
+        string tool_use_id
         string serveur
         string outil
         string etat
@@ -198,8 +191,35 @@ erDiagram
 ```
 
 - `work_id` identifie l'essai. Le relais le reçoit au lancement et Claude Code le porte dans `OTEL_RESOURCE_ATTRIBUTES`.
+- `tool_use_id` relie l'appel et l'événement. Claude Code le transmet au relais dans `params._meta["claudecode/toolUseId"]` et le répète dans `claude_code.tool_result`.
+- Le récepteur ne garde qu'une **liste blanche** de champs. Tout le reste est jeté, même si l'agent l'envoie.
 - Un appel sans événement, ou l'inverse, reste visible comme **non rapproché** : le trou n'est pas masqué.
-- Le contenu des échanges n'est jamais enregistré (G2, décision opérateur 20/12, D12).
+- Le contenu des échanges n'est jamais enregistré, messages d'erreur compris (G2, décision opérateur 20/12, D12). Un échec est noté par son seul état et une catégorie fixe.
+
+### Rapprocher les appels, même parallèles
+
+```mermaid
+flowchart LR
+    A["Appel relayé"] --> Q{"tool_use_id<br/>présent ?"}
+    Q -->|"oui"| E{"Un seul<br/>événement<br/>identique ?"}
+    E -->|"oui"| OK["Rapproché"]
+    E -->|"non"| NR["Non rapproché<br/>visible au journal"]
+    Q -->|"non"| F{"Un seul candidat ?<br/>même outil,<br/>même moment"}
+    F -->|"oui"| P["Rapproché<br/>par déduction"]
+    F -->|"non"| NR
+
+    classDef neutre fill:#ede9fe,stroke:#7c3aed,color:#2e1065,stroke-width:2px
+    classDef ok fill:#dcfce7,stroke:#16a34a,color:#052e16,stroke-width:2px
+    classDef doute fill:#ffedd5,stroke:#ea580c,color:#431407,stroke-width:2px
+    class A,Q,E,F neutre
+    class OK ok
+    class P,NR doute
+```
+
+- **Cas normal** : `tool_use_id` suffit. L'ordre et l'heure ne servent pas, donc deux appels identiques et simultanés restent distincts.
+- **Secours** : la clé `claudecode/toolUseId` ne figure pas dans la documentation consultée et peut disparaître d'une version à l'autre. Sans elle, un appel n'est rapproché que s'il a un candidat unique : même `work_id`, même outil, intervalles qui se recouvrent.
+- **Appels parallèles sans identifiant** : plusieurs candidats, donc **non rapprochés**. Reprise ne devine pas.
+- **Transparence** : le journal distingue le rapprochement par identifiant et par déduction. Seul le premier compte pour C3 (choix d'agent, à valider).
 
 ## 6. Avertir plutôt que bloquer
 
@@ -226,12 +246,12 @@ flowchart LR
 
 - **Gardes D12** : coût payant implicite (G1), fuite de secret (G2), action irréversible silencieuse (G3).
 - **Autre anomalie** : par exemple un récepteur absent ou un argument inhabituel.
-- **Secret dans les arguments** : l'outil de l'essai est local, donc l'appel passe ; le secret ne doit pas atteindre le journal (critère C7).
+- **Secret dans les arguments** : toléré dans cet essai **uniquement parce que le serveur est local** (décision opérateur 23/12, #685). Il ne doit jamais atteindre le journal (C7). Avec un serveur distant, G2 s'appliquerait avant l'envoi.
 
 | Panne | Comportement |
 |---|---|
 | Récepteur arrêté | L'appel passe ; la trace est marquée incomplète. |
-| Serveur tiers arrêté | `failed`, avec la cause rendue à l'agent. |
+| Serveur tiers en erreur | `failed`. Le message complet va à l'agent, jamais au journal. |
 | Relais arrêté en plein appel | `indeterminate` au redémarrage, sans rejeu. |
 | Relais indisponible au lancement | Erreur explicite ; le serveur reste utilisable en direct. |
 
@@ -241,59 +261,95 @@ flowchart LR
 |---|---|---|
 | C1 | Résultats relayés identiques à l'appel direct, dépôt inchangé | 20 sur 20 |
 | C2 | Une seule entrée au journal par appel, avec le bon `work_id` | 20 sur 20 |
-| C3 | Appels rapprochés sans ambiguïté de l'événement de Claude Code | au moins 19 sur 20 |
+| C3 | Appels rapprochés par `tool_use_id` de l'événement de Claude Code | au moins 19 sur 20, dont 6 lancés en parallèle, et 0 rapprochement faux |
 | C4 | Surcoût médian du relais | moins de 100 ms |
 | C5 | Récepteur coupé : appels perdus | 0 |
 | C6 | Relais coupé en plein appel | `indeterminate`, 0 rejeu |
-| C7 | Faux secret placé dans les arguments, retrouvé au journal | 0 occurrence |
-| C8 | Comparaison écrite avec `claude_session_observer.py` et les journaux locaux | au moins une information utile en plus |
+| C7 | Faux secret retrouvé au journal, dans les trois cas ci-dessous | 0 occurrence |
+| C8a | **Observabilité** : ce que la trace ajoute à `claude_session_observer.py` et aux journaux locaux, et part des actions de l'agent que le relais ne voit pas | mesuré, sans seuil |
+| C8b | **Gouvernance** : ce que le relais permettrait sur un outil à effets de bord | analysé, non testé |
+
+### C7 en détail
+
+Un faux secret est placé dans `repo_path`, puis cherché dans **tout** ce que l'essai écrit : journal, sorties du relais, sortie d'erreur du serveur tiers.
+
+| Cas | Pourquoi |
+|---|---|
+| Appel réussi, chemin contenant le faux secret | Les arguments ne doivent pas fuir. |
+| Appel en erreur, chemin inexistant contenant le faux secret | `mcp-server-git` **recopie l'argument dans son message d'erreur** (« Error executing tool git_status: <chemin> », vérifié le 23/12). |
+| Même erreur avec `OTEL_LOG_TOOL_DETAILS=1` | Claude Code envoie alors les arguments et l'erreur au récepteur : la liste blanche doit les jeter. Cette option reste coupée le reste du temps. |
+
+### C8 en détail
+
+Un seul outil en lecture apporte peu d'observabilité. C8 sépare donc deux gains (décision opérateur 23/12, #685) :
+
+| Gain | Attendu ici | Ce que le rapport doit montrer |
+|---|---|---|
+| **C8a — Observabilité** | Faible | Les informations absentes des journaux déjà lus, et le nombre d'actions internes (Bash, éditions) invisibles pour le relais sur une courte session mixte. |
+| **C8b — Gouvernance** | Potentiellement fort | Pour un outil à effets de bord choisi avec l'opérateur : les identifiants gardés par Reprise plutôt que par chaque agent, et les gardes D12 applicables avant l'appel. |
+
+L'essai ne **prouve** pas C8b, puisque `git_status` n'a ni identifiant secret ni effet de bord : il dit si un second essai le mérite. C8 réussit si C8a apporte une information utile ou si l'opérateur juge C8b assez solide (choix d'agent, à valider).
 
 **Sortie** (décision opérateur 23/12, #685) : dans les deux cas, un `REPORT.md` conclut l'essai et ACP est l'étape suivante.
 
 - **C8 réussit** : ACP devient la couche au-dessus du relais.
-- **C8 échoue parce que le relais voit trop peu des actions internes de l'agent** : ACP est le plan B immédiat, prototypé à la place. Le relais MCP seul n'est pas généralisé.
+- **C8 échoue faute de visibilité sur Bash et les éditions internes** : ACP est le plan B immédiat, prototypé à la place. Le relais MCP seul n'est pas généralisé.
 
 Si C8 échoue pour une autre raison, le rapport la nomme et l'opérateur choisit la suite (choix d'agent, à valider).
 
 ## 8. Limites connues
 
 - Le relais ne voit que les outils MCP qui passent par lui. Le bash et les modifications de fichiers internes à l'agent lui échappent ; OpenTelemetry peut en montrer une partie, à mesurer. Si cela ne suffit pas, voir le [plan B](#11-acp-létape-suivante).
+- Le rapprochement dépend d'une clé propre à Claude Code. Un autre agent demandera sa propre vérification.
 - Les traces détaillées de Claude Code sont en bêta et les [conventions OpenTelemetry pour l'IA](https://www.dash0.com/knowledge/opentelemetry-genai-semantic-conventions-explained) encore en développement : la traduction tient dans un seul module.
 - Le `work_id` attribue un appel ; ce n'est pas une preuve de sécurité.
 
-## 9. Questions ouvertes
+## 9. Questions et réponses
 
-| # | Question | Pourquoi elle compte | État |
+| # | Question | Réponse | État |
 |---|---|---|---|
-| Q1 | Cette définition du « MCP inversé » convient-elle ? | #683 emploie le terme sans le définir. | Opérateur |
-| Q2 | Le trio Claude Code, `mcp-server-git`, `git_status` convient-il ? | Il fixe la portée de l'essai. | Opérateur |
-| Q3 | Relais en stdio ou en HTTP local ? | La [documentation de Claude Code](https://code.claude.com/docs/en/monitoring-usage) décrit l'envoi de `traceparent` en HTTP et SSE. Rien trouvé pour stdio, le transport actuel de Reprise. Côté ACP, stdio est le seul transport MCP que tout agent doit accepter : il faciliterait l'injection du relais. | À vérifier |
-| Q4 | En stdio, quel identifiant rapproche l'appel et l'événement ? | Sans lui, C3 dépend de l'heure et de la durée. | À vérifier |
-| Q5 | Quelle session Claude Code utiliser ? | La route `claude-code` était en `blocked_auth` dans #683. Les variables d'export se passent au lancement : Claude Code les ignore dans les réglages du projet. | Opérateur |
+| Q1 | Définition du « MCP inversé » | Relais sur le chemin : serveur MCP pour l'agent, client MCP du serveur tiers. Trace sans contenu, `indeterminate` conservé sans rejeu. | **Validée** (décision opérateur 23/12, #685) |
+| Q2 | Trio d'essai | Claude Code, `mcp-server-git` épinglé, `git_status` seul, dans `experiments/`. | **Validé** (décision opérateur 23/12, #685) |
+| Q3 | stdio ou HTTP local ? | Les deux conviennent. **stdio proposé** : c'est le transport actuel de Reprise, il n'ouvre pas de port, et tout agent ACP doit l'accepter. | Levée en simulation ; choix à valider |
+| Q4 | Quel identifiant partagé ? | `tool_use_id`, reçu dans `_meta` **en HTTP comme en stdio**. `traceparent` n'arrive qu'en HTTP et avec les traces bêta. | Levée en simulation |
+| Q5 | Session Claude Code | Locale, connectée, lancée à la main avec les variables OpenTelemetry. | **Validée** (décision opérateur 23/12, #685) |
+
+### Résultats de la sonde (Q3 et Q4)
+
+[`probe.py`](../../experiments/mcp-inverse/probe.py) lance le vrai Claude Code 2.1.357 avec un **faux modèle local** : cinq appels simultanés, dont une erreur, sur Linux, le 23/12/2026.
+
+| Mesure | HTTP | stdio |
+|---|---|---|
+| `tool_use_id` reçu par le serveur MCP | 3 sur 3 | 2 sur 2 |
+| `traceparent`, traces bêta activées | 3 sur 3 | 0 sur 2 |
+| `traceparent`, traces bêta coupées | 0 sur 3 | 0 sur 2 |
+| Appels rapprochés d'un seul événement | 3 sur 3 | 2 sur 2 |
+
+En HTTP, le `traceparent` mène au même `tool_use_id` : les deux chemins concordent.
+
+**À confirmer en conditions réelles** : une session connectée, avec le vrai modèle et sur Mac. Dans la simulation, `CLAUDE_CODE_PROPAGATE_TRACEPARENT=1` était nécessaire, car le modèle n'était pas à l'adresse d'Anthropic ; la documentation annonce le même comportement par défaut avec l'adresse normale. SSE n'a pas été testé.
 
 ## 10. Feuille de route
 
 ```mermaid
 flowchart LR
-    S["Spec affinée<br/>Q1 à Q5 tranchées"] --> GO{"Feu vert<br/>opérateur"}
+    S["Spec v0.3<br/>Q1 à Q5 traitées"] --> GO["Feu vert<br/>donné le 23/12"]
     GO --> P["Prototype MCP<br/>1 agent, 1 outil"]
-    P --> M{"C8 : trace<br/>plus utile ?"}
+    P --> M{"C8 : gain<br/>suffisant ?"}
     M -->|"oui"| E["Relais MCP étendu<br/>puis ACP au-dessus"]
-    M -->|"non, contexte<br/>insuffisant"| B["Plan B immédiat<br/>prototype ACP à la place"]
+    M -->|"non, Bash et éditions<br/>invisibles"| B["Plan B immédiat<br/>prototype ACP à la place"]
     E --> ACP["ACP<br/>pilote les agents locaux"]
     B --> ACP
-    ACP -.-> A2A["A2A<br/>si un agent l'adopte"]
 
     classDef suite fill:#ede9fe,stroke:#7c3aed,color:#2e1065,stroke-width:2px
     classDef choix fill:#dbeafe,stroke:#2563eb,color:#172554,stroke-width:2px
     classDef ok fill:#dcfce7,stroke:#16a34a,color:#052e16,stroke-width:2px
     classDef planb fill:#ffedd5,stroke:#ea580c,color:#431407,stroke-width:2px
-    classDef plustard fill:#f3f4f6,stroke:#6b7280,color:#111827,stroke-dasharray:5 4
     class S,P,ACP suite
-    class GO,M choix
+    class M choix
+    class GO ok
     class E ok
     class B planb
-    class A2A plustard
 ```
 
 Dans ce schéma, le vert et l'orange marquent les deux issues de l'essai. Un écart sur C1 à C7 fait corriger la spec, puis relancer l'essai.
@@ -365,3 +421,4 @@ ACP n'étend donc pas la couverture aux interfaces fermées et ne justifie le re
 |---|---|---|
 | 0.1 | 23/12/2026 | Première version : définition, sept schémas, critères et questions ouvertes. |
 | 0.2 | 23/12/2026 | ACP devient l'étape suivante dans les deux issues de C8 (décision opérateur, #685) : section 11, schéma de couverture, feuille de route et règle de sortie revues. |
+| 0.3 | 23/12/2026 | Arbitrage opérateur sur la v0.1 : Q1, Q2 et Q5 validées, C7 et C8 précisés, A2A retiré. Q3 et Q4 levées en simulation par une sonde ; rapprochement des appels parallèles documenté, avec son schéma. |
