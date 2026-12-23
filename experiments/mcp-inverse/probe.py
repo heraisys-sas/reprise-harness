@@ -22,6 +22,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 
 SECRET = 'FAUX-SECRET-685'  # valeur factice, cherchée ensuite dans la télémétrie
 KEEP_ENV = ('PATH', 'HOME', 'USER', 'LOGNAME', 'TMPDIR', 'LANG', 'LC_ALL', 'SHELL', 'TERM')
@@ -79,6 +80,21 @@ def stdio_server(path):
         thread.join()
 
 
+def stream(blocks, stop, model):
+    """Réponse SSE du faux modèle ; blocks = paires (bloc, delta)."""
+    usage = {'input_tokens': 1, 'output_tokens': 1}
+    events = [{'type': 'message_start', 'message': {
+        'id': 'msg_' + uuid.uuid4().hex, 'type': 'message', 'role': 'assistant', 'content': [],
+        'model': model, 'stop_reason': None, 'stop_sequence': None, 'usage': usage}}]
+    for index, (block, delta) in enumerate(blocks):
+        events += [{'type': 'content_block_start', 'index': index, 'content_block': block},
+                   {'type': 'content_block_delta', 'index': index, 'delta': delta},
+                   {'type': 'content_block_stop', 'index': index}]
+    events += [{'type': 'message_delta', 'delta': {'stop_reason': stop, 'stop_sequence': None}, 'usage': usage},
+               {'type': 'message_stop'}]
+    return ''.join(f'event: {event["type"]}\ndata: {json.dumps(event)}\n\n' for event in events)
+
+
 def fake_model(body):
     """Flux SSE d'un faux modèle : les cinq appels, puis « fini »."""
     tools = {tool.get('name') for tool in body.get('tools') or ()}
@@ -91,17 +107,7 @@ def fake_model(body):
         stop = 'tool_use'
     else:
         blocks, stop = [({'type': 'text', 'text': ''}, {'type': 'text_delta', 'text': 'fini'})], 'end_turn'
-    usage = {'input_tokens': 1, 'output_tokens': 1}
-    events = [{'type': 'message_start', 'message': {
-        'id': 'msg_sonde', 'type': 'message', 'role': 'assistant', 'content': [],
-        'model': body.get('model', 'sonde'), 'stop_reason': None, 'stop_sequence': None, 'usage': usage}}]
-    for index, (block, delta) in enumerate(blocks):
-        events += [{'type': 'content_block_start', 'index': index, 'content_block': block},
-                   {'type': 'content_block_delta', 'index': index, 'delta': delta},
-                   {'type': 'content_block_stop', 'index': index}]
-    events += [{'type': 'message_delta', 'delta': {'stop_reason': stop, 'stop_sequence': None}, 'usage': usage},
-               {'type': 'message_stop'}]
-    return ''.join(f'event: {event["type"]}\ndata: {json.dumps(event)}\n\n' for event in events)
+    return stream(blocks, stop, body.get('model', 'sonde'))
 
 
 def make_handler(state):
