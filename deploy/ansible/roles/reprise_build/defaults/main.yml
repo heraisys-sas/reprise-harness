@@ -1,3 +1,4 @@
 ---
-# Passé au rôle integrations après la construction.
+# Passé aux autres rôles après la construction.
 reprise_build_app_path: "{{ reprise_source_dir }}/reprise/builds"
+reprise_build_installed_runtime: /Applications/Reprise.app/Contents/Resources/runtime/bin

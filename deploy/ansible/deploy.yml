@@ -7,6 +7,7 @@
 #   --tags metaai    réparer le pont Meta AI (metaaid, montage, copie patchée)
 #   --tags update    mise à jour transactionnelle managed_update (plan lu avant apply)
 #   --tags build     reconstruire le bundle autonome
+# Installer cette version du dépôt, sans paramètre : ../installer (playbook installer.yml)
 # Exemples :
 #   ansible-playbook deploy.yml --tags diag
 #   ansible-playbook deploy.yml --tags services,integrations
@@ -15,7 +16,6 @@
   hosts: reprise
   gather_facts: true
   become: false
-  tags: always
   roles:
     - role: reprise_diag
       tags: [diag]

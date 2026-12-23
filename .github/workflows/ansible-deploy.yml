@@ -28,10 +28,22 @@ jobs:
         run: python3 -m pip install --quiet ansible ansible-lint
       - name: Vérifier la syntaxe du playbook
         working-directory: deploy/ansible
-        run: ansible-playbook deploy.yml --syntax-check
+        run: |
+          ansible-playbook deploy.yml --syntax-check
+          ansible-playbook installer.yml --syntax-check
+          ansible-playbook verifier.yml --syntax-check
+          sh -n ../installer
+          sh -n ../verifier
+      - name: Vérifier que chaque tag ne sélectionne que son rôle
+        working-directory: deploy/ansible
+        run: |
+          for tag in diag build update services integrations metaai verify; do
+            roles=$(ansible-playbook deploy.yml --tags "$tag" --list-tasks | sed -n 's/^ *\(reprise_[a-z]*\) :.*/\1/p' | sort -u)
+            test "$roles" = "reprise_$tag" || { echo "--tags $tag sélectionne : $roles" >&2; exit 1; }
+          done
       - name: Lint
         working-directory: deploy/ansible
-        run: ansible-lint deploy.yml
+        run: ansible-lint deploy.yml installer.yml verifier.yml
       - name: Vérifier la syntaxe des modules Python
         run: |
           python3 -m py_compile deploy/ansible/library/reprise_bundle.py \

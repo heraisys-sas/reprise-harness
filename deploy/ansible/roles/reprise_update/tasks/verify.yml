@@ -1,0 +1,62 @@
+---
+# Vérifie la dernière installation faite par le playbook, sans rien réinstaller.
+# Le reçu se retrouve par l'identifiant du dernier plan écrit sur disque.
+- name: Relire le dernier plan appliqué
+  ansible.builtin.slurp:
+    src: "{{ reprise_diag_dir }}/managed-update-plan.json"
+  register: verify_plan
+
+- name: Retrouver le reçu
+  ansible.builtin.set_fact:
+    update_receipt: >-
+      {{ reprise_support_dir }}/maintenance/updates/{{ (verify_plan.content | b64decode | from_json).plan.id }}/receipt.json
+
+# Reprise vient d'être rouverte et écrit dans son registre : managed_update demande alors
+# de réessayer. Seul ce cas est relancé, tout autre écart est rapporté aussitôt.
+- name: Vérifier la version chargée, le planificateur et les ponts (une à deux minutes)
+  ansible.builtin.command:
+    argv:
+      - "{{ reprise_target_app }}/Contents/Resources/runtime/bin/python3"
+      - "-E"
+      - "-s"
+      - "-B"
+      - "{{ reprise_target_app }}/Contents/Resources/helpers/managed_update.py"
+      - verify
+      - --wait-tick
+      - "65"
+      - --receipt
+      - "{{ update_receipt }}"
+  register: update_verify
+  until: update_verify.rc == 0 or 'réessayer' not in update_verify.stdout
+  retries: 10
+  delay: 3
+  changed_when: false
+  failed_when: false
+
+- name: Écrire le résultat complet de la vérification
+  ansible.builtin.copy:
+    content: "{{ update_verify.stdout }}"
+    dest: "{{ reprise_diag_dir }}/managed-update-verify.json"
+    mode: "0600"
+
+- name: Lire le résultat de la vérification
+  ansible.builtin.set_fact:
+    verify_result: "{{ (update_verify.stdout | from_json) if update_verify.stdout is match('\\{') else {'message': update_verify.stderr} }}"
+
+- name: Conclure
+  ansible.builtin.assert:
+    that: update_verify.rc == 0
+    success_msg: >-
+      Reprise est installée et vérifiée. Rouvrir DSH, Claude et Codex pour charger la nouvelle version.
+      L'ancienne app est gardée ; pour la supprimer plus tard : managed_update.py cleanup
+      --receipt '{{ update_receipt }}'
+    fail_msg: >-
+      Reprise est installée, mais la vérification signale un écart.
+      Message : {{ verify_result.message | default('aucun') }}.
+      Connecteurs à mettre à jour :
+      {{ verify_result.connector_updates | default([]) | map(attribute='component') | join(', ') | default('aucun', true) }}.
+      Journaux à lire : {{ (verify_result.logs | default([]) | rejectattr('bounded') | map(attribute='path') | list
+      + (verify_result.logs | default([]) | selectattr('errors', 'defined') | selectattr('errors')
+      | map(attribute='path') | list)) | join(', ') | default('aucun', true) }}.
+      Détail : {{ reprise_diag_dir }}/managed-update-verify.json. Ne rien supprimer.
+      Pour refaire seulement cette vérification : deploy/verifier

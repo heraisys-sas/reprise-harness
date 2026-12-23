@@ -1,0 +1,13 @@
+---
+# Construire et installer sur ce Mac la version de Reprise contenue dans cette copie du dépôt.
+# Lancé sans paramètre par deploy/installer. Lancer la commande vaut accord : l'ancienne
+# app est sauvegardée (reçu managed_update), aucune question n'est posée en route.
+- name: Installer Reprise
+  hosts: reprise
+  gather_facts: true
+  become: false
+  vars:
+    reprise_auto_approve: true
+  roles:
+    - role: reprise_build
+    - role: reprise_update

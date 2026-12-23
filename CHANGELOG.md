@@ -13,6 +13,11 @@
 - Revue croisée automatique : cause exacte des verdicts illisibles journalisée (#656 / #657), formats de verdict français acceptés et libellés inconnus rejetés (#667).
 - Page « Jetons & accès » avec confirmation Touch ID (#317 / #662).
 
+### Installation (#679)
+- `deploy/installer` : construire et installer la version du dépôt sans paramètre, via Ansible.
+- `managed_update apply` : un journal qui a grossi ne périme plus le plan ; un refus nomme ce qui a changé.
+- `ansible-playbook deploy.yml --tags X` n'exécute plus que le rôle demandé.
+
 ### Corrections et entretien
 - Meta AI : purge périodique de `processed/` et `archived/` (#668), modules manquants à l'installation (#671), baseline de bundle et contrôle CHERCHER/REMPLACER (#670).
 - `tools/disk-cleanup.sh` : purge des anciens builds et des restes de sauvegardes de l'app (#672 / #673).
