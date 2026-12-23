@@ -1,7 +1,7 @@
 # Spécification — MCP inversé, mesuré avec OpenTelemetry
 
-> **Version** : 0.4 (brouillon évolutif, 23/12/2026).
-> **Statut** : [prototype](../../experiments/mcp-inverse/README.md) codé dans `experiments/`, C1 à C7 réussis **en simulation** ([rapport](../../experiments/mcp-inverse/REPORT.md)). Vraie session sur Mac à faire. Rien n'est intégré à l'application.
+> **Version** : 0.5 (brouillon évolutif, 23/12/2026).
+> **Statut** : [prototype](../../experiments/mcp-inverse/README.md) codé dans `experiments/`, C1 à C7 réussis en simulation, puis essai en vraie session sur Mac le 23/12 ([rapport](../../experiments/mcp-inverse/REPORT.md)). Reste à juger C8b. Rien n'est intégré à l'application.
 > **Suivi** : [#685](https://github.com/heraisys-sas/reprise-harness/issues/685) ; panel d'experts et arbitrage : [#683](https://github.com/heraisys-sas/reprise-harness/issues/683).
 > **Évolution** : cette spécification et ses schémas s'affinent au fur et à mesure (décision opérateur 23/12, #685). Voir le [journal des versions](#13-journal-des-versions).
 
@@ -261,13 +261,15 @@ flowchart LR
 |---|---|---|
 | C1 | Résultats relayés identiques à l'appel direct, dépôt inchangé | 20 sur 20 |
 | C2 | Une seule entrée au journal par appel, avec le bon `work_id` | 20 sur 20 |
-| C3 | Appels rapprochés par `tool_use_id` de l'événement de Claude Code | au moins 19 sur 20, dont 6 lancés en parallèle, et 0 rapprochement faux |
+| C3 | Appels rapprochés par `tool_use_id` de l'événement de Claude Code | au moins 19 sur 20 et 0 rapprochement faux ; 6 appels simultanés, vérifiés en simulation (choix d'agent, à valider) |
 | C4 | Surcoût médian du relais | moins de 100 ms |
 | C5 | Récepteur coupé : appels perdus | 0 |
 | C6 | Relais coupé en plein appel | `indeterminate`, 0 rejeu |
 | C7 | Faux secret retrouvé au journal, dans les trois cas ci-dessous | 0 occurrence |
 | C8a | **Observabilité** : ce que la trace ajoute au journal natif de Claude Code (`~/.claude/projects`), et part des actions de l'agent que le relais ne voit pas | mesuré, sans seuil |
 | C8b | **Gouvernance** : ce que le relais permettrait sur un outil à effets de bord | analysé, non testé |
+
+**C3 et la simultanéité** : en vraie session, les six appels « parallèles » ne se sont pas chevauchés. Explication probable, reproduite en simulation : le modèle les écrit l'un après l'autre et `git_status` finit en une vingtaine de millisecondes. Une session réelle ne garantit donc pas le chevauchement.
 
 ### C7 en détail
 
@@ -299,7 +301,7 @@ Si C8 échoue pour une autre raison, le rapport la nomme et l'opérateur choisit
 
 ## 8. Limites connues
 
-- **Résultat provisoire de C8a** : le journal natif contient déjà tous les appels relayés, plus Bash et les écritures. Le relais n'apporte presque rien en observabilité ; son intérêt dépendrait de C8b.
+- **Résultat de C8a, en simulation et en vraie session** : le journal natif contient déjà tous les appels relayés, plus Bash et les écritures. Le relais n'apporte presque rien en observabilité ; son intérêt dépendrait de C8b.
 - Le relais ne voit que les outils MCP qui passent par lui. Le bash et les modifications de fichiers internes à l'agent lui échappent ; OpenTelemetry peut en montrer une partie, à mesurer. Si cela ne suffit pas, voir le [plan B](#11-acp-létape-suivante).
 - Le rapprochement dépend d'une clé propre à Claude Code. Un autre agent demandera sa propre vérification.
 - Les traces détaillées de Claude Code sont en bêta et les [conventions OpenTelemetry pour l'IA](https://www.dash0.com/knowledge/opentelemetry-genai-semantic-conventions-explained) encore en développement : la traduction tient dans un seul module.
@@ -311,8 +313,8 @@ Si C8 échoue pour une autre raison, le rapport la nomme et l'opérateur choisit
 |---|---|---|---|
 | Q1 | Définition du « MCP inversé » | Relais sur le chemin : serveur MCP pour l'agent, client MCP du serveur tiers. Trace sans contenu, `indeterminate` conservé sans rejeu. | **Validée** (décision opérateur 23/12, #685) |
 | Q2 | Trio d'essai | Claude Code, `mcp-server-git` épinglé, `git_status` seul, dans `experiments/`. | **Validé** (décision opérateur 23/12, #685) |
-| Q3 | stdio ou HTTP local ? | Les deux conviennent. **stdio proposé** : c'est le transport actuel de Reprise, il n'ouvre pas de port, et tout agent ACP doit l'accepter. | Levée en simulation ; choix à valider |
-| Q4 | Quel identifiant partagé ? | `tool_use_id`, reçu dans `_meta` **en HTTP comme en stdio**. `traceparent` n'arrive qu'en HTTP et avec les traces bêta. | Levée en simulation |
+| Q3 | stdio ou HTTP local ? | Les deux conviennent. **stdio proposé** : c'est le transport actuel de Reprise, il n'ouvre pas de port, et tout agent ACP doit l'accepter. | Levée ; stdio confirmé en vraie session ; choix à valider |
+| Q4 | Quel identifiant partagé ? | `tool_use_id`, reçu dans `_meta` **en HTTP comme en stdio**. `traceparent` n'arrive qu'en HTTP et avec les traces bêta. | Levée ; confirmée en vraie session pour stdio |
 | Q5 | Session Claude Code | Locale, connectée, lancée à la main avec les variables OpenTelemetry. | **Validée** (décision opérateur 23/12, #685) |
 
 ### Résultats de la sonde (Q3 et Q4)
@@ -328,14 +330,14 @@ Si C8 échoue pour une autre raison, le rapport la nomme et l'opérateur choisit
 
 En HTTP, le `traceparent` mène au même `tool_use_id` : les deux chemins concordent.
 
-**À confirmer en conditions réelles** : une session connectée, avec le vrai modèle et sur Mac. Dans la simulation, `CLAUDE_CODE_PROPAGATE_TRACEPARENT=1` était nécessaire, car le modèle n'était pas à l'adresse d'Anthropic ; la documentation annonce le même comportement par défaut avec l'adresse normale. SSE n'a pas été testé.
+**Confirmé en conditions réelles pour stdio** : 21 appels sur 21 rapprochés par `tool_use_id` dans une session connectée, sur Mac, le 23/12. Le transport HTTP n'a été essayé qu'en simulation. Dans la simulation, `CLAUDE_CODE_PROPAGATE_TRACEPARENT=1` était nécessaire, car le modèle n'était pas à l'adresse d'Anthropic ; la documentation annonce le même comportement par défaut avec l'adresse normale. SSE n'a pas été testé.
 
 ## 10. Feuille de route
 
 ```mermaid
 flowchart LR
-    S["Spec v0.3<br/>Q1 à Q5 traitées"] --> GO["Feu vert<br/>donné le 23/12"]
-    GO --> P["Prototype MCP<br/>1 agent, 1 outil"]
+    S["Spec<br/>Q1 à Q5 traitées"] --> GO["Feu vert<br/>donné le 23/12"]
+    GO --> P["Prototype MCP<br/>essayé le 23/12"]
     P --> M{"C8 : gain<br/>suffisant ?"}
     M -->|"oui"| E["Relais MCP étendu<br/>puis ACP au-dessus"]
     M -->|"non, Bash et éditions<br/>invisibles"| B["Plan B immédiat<br/>prototype ACP à la place"]
@@ -346,14 +348,14 @@ flowchart LR
     classDef choix fill:#dbeafe,stroke:#2563eb,color:#172554,stroke-width:2px
     classDef ok fill:#dcfce7,stroke:#16a34a,color:#052e16,stroke-width:2px
     classDef planb fill:#ffedd5,stroke:#ea580c,color:#431407,stroke-width:2px
-    class S,P,ACP suite
+    class S,ACP suite
     class M choix
-    class GO ok
+    class GO,P ok
     class E ok
     class B planb
 ```
 
-Dans ce schéma, le vert et l'orange marquent les deux issues de l'essai. Un écart sur C1 à C7 fait corriger la spec, puis relancer l'essai.
+Dans ce schéma, le vert marque les étapes faites et l'issue favorable, l'orange le plan B. L'essai attend la réponse à C8. Un écart sur C1 à C7 fait corriger la spec, puis relancer l'essai.
 
 ## 11. ACP, l'étape suivante
 
@@ -424,3 +426,4 @@ ACP n'étend donc pas la couverture aux interfaces fermées et ne justifie le re
 | 0.2 | 23/12/2026 | ACP devient l'étape suivante dans les deux issues de C8 (décision opérateur, #685) : section 11, schéma de couverture, feuille de route et règle de sortie revues. |
 | 0.3 | 23/12/2026 | Arbitrage opérateur sur la v0.1 : Q1, Q2 et Q5 validées, C7 et C8 précisés, A2A retiré. Q3 et Q4 levées en simulation par une sonde ; rapprochement des appels parallèles documenté, avec son schéma. |
 | 0.4 | 23/12/2026 | Prototype codé et mesuré en simulation. C8a comparé au journal natif de Claude Code, et non à `claude_session_observer.py`, qui observe les quotas de Claude Desktop. |
+| 0.5 | 23/12/2026 | Essai en vraie session sur Mac : `tool_use_id` et C8a confirmés. Seuil de C3 corrigé, car une session réelle ne garantit pas des appels simultanés. |

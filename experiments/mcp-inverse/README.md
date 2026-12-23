@@ -30,4 +30,4 @@ Une session Claude Code s'ouvre avec la demande déjà saisie. Quand elle a rép
 | Essai | Date | Résultat |
 |---|---|---|
 | Sonde et essai simulés, Claude Code 2.1.357, Linux | 23/12/2026 | Réussis |
-| Vraie session, Mac | — | À faire |
+| Vraie session, Mac | 23/12/2026 | C1, C2, C4, C6 et C7 réussis ; C3 : 21/21 rapprochés, simultanéité non observée ; C5 non mesuré |

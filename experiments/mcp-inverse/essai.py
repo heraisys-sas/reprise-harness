@@ -253,17 +253,19 @@ def report(data):
     direct, cut, main_run = data['direct'], data['coupure'], data['session']
     wanted = SEQUENTIAL + PARALLEL + 1
     leaks = direct['fuite'] or any(run['fuite'] for run in (main_run, data.get('details'), data.get('sans_recepteur')) if run)
+    matched = main_run['par_identifiant'] >= wanted - 1 and not main_run['etat_discordant']
+    overlapped = main_run['simultanes'] >= PARALLEL  # un vrai modèle espace ses appels plus que leur durée
     checks = [
         ('C1', direct['identiques'] == 20 and direct['erreur_identique'], f'{direct["identiques"]}/20 résultats identiques, erreur identique'),
         ('C2', direct['journal'] == 20 and direct['entrees'] == 22, f'{direct["journal"]}/20 appels, une entrée chacun'),
-        ('C3', main_run['par_identifiant'] >= wanted - 1 and not main_run['etat_discordant'] and main_run['simultanes'] >= PARALLEL,
+        ('C3', matched if overlapped or not matched else 'partiel',
          f'{main_run["par_identifiant"]}/{main_run["appels"]} rapprochés par identifiant, {main_run["simultanes"]} simultanés, {main_run["etat_discordant"]} état discordant'),
         ('C4', direct['surcout_ms'] < 100, f'surcoût médian {direct["surcout_ms"]:.1f} ms'),
         ('C5', data.get('sans_recepteur') and data['sans_recepteur']['appels'] == wanted and 'indeterminate' not in data['sans_recepteur']['etats'],
          f'{data["sans_recepteur"]["appels"]}/{wanted} appels aboutis sans récepteur' if data.get('sans_recepteur') else 'non mesuré dans cette session'),
         ('C6', cut['etats'] == ['indeterminate'] and cut['envois'] == 1, f'état {cut["etats"]}, {cut["envois"]} envoi'),
         ('C7', not leaks, 'faux secret ' + ('RETROUVÉ' if leaks else 'absent') + ' : réussite, erreur' + (', détails OpenTelemetry' if data.get('details') else ''))]
-    lines = [f'{name}  {"non mesuré" if ok is None else "réussi" if ok else "ÉCHEC"}  {text}' for name, ok, text in checks]
+    lines = [f'{name}  { {None: "non mesuré", True: "réussi", "partiel": "partiel"}.get(ok, "ÉCHEC")}  {text}' for name, ok, text in checks]
     lines.append(f'C8a {main_run["journal_natif"]} actions au journal natif de Claude Code ; invisibles pour le relais : '
                  + (', '.join(main_run['invisibles_pour_le_relais']) or 'aucune')
                  + f' ; relayées mais absentes du journal natif : {main_run["relayes_absents_du_journal_natif"]}')
