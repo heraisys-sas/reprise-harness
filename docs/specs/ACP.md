@@ -1,7 +1,7 @@
 # Spécification — ACP, piloter les agents locaux depuis Reprise
 
-> **Version** : 0.2 (brouillon évolutif, 23/12/2026).
-> **Statut** : [prototype](../../experiments/acp/README.md) codé dans `experiments/`, huit critères réussis en simulation pour les deux agents, et **en vraie session sur Mac pour Claude Code** ([rapport](../../experiments/acp/REPORT.md)). Codex à relancer sur A1 et A3, après correction de l'essai. Rien n'est intégré à l'application.
+> **Version** : 0.3 (brouillon évolutif, 23/12/2026).
+> **Statut** : [prototype](../../experiments/acp/README.md) codé dans `experiments/`, huit critères réussis **en vraie session sur Mac**, pour Claude Code et pour Codex ([rapport](../../experiments/acp/REPORT.md)). Reste à choisir la suite. Rien n'est intégré à l'application.
 > **Suivi** : [#688](https://github.com/heraisys-sas/reprise-harness/issues/688). Suite du [MCP inversé](MCP-INVERSE.md) (décision opérateur 23/12, #685).
 > **Évolution** : cette spécification et ses schémas s'affinent au fur et à mesure (décision opérateur 23/12, #685). Voir le [journal des versions](#11-journal-des-versions).
 
@@ -147,7 +147,7 @@ Les refus se limitent aux trois garde-fous de D12 (décision opérateur 20/12) :
 
 ## 7. Ce qui diffère d'un agent à l'autre
 
-Mesuré en simulation, et confirmé en vraie session pour Claude Code. Le client est commun ; seules les lignes de `agents.py` changent.
+Mesuré en simulation, puis compatible avec les vraies sessions sur Mac. Le client est commun ; seules les lignes de `agents.py` changent.
 
 | Comportement | Claude Code | Codex |
 |---|---|---|
@@ -180,9 +180,9 @@ Le gain n'est donc pas une information nouvelle : c'est **un seul pilotage pour 
 
 | # | Question | État |
 |---|---|---|
-| Q1 | Les vrais modèles suivent-ils le même chemin que la simulation ? | Oui pour Claude Code ; Codex à relancer |
+| Q1 | Les vrais modèles suivent-ils le même chemin que la simulation ? | **Oui** pour les deux, le 23/12 |
 | Q2 | `codex-acp` lance son propre serveur Codex, à côté de `codexd` tenu par Reprise. Les deux peuvent-ils ouvrir la même session sans conflit ? | À étudier avant toute intégration |
-| Q3 | Quelle route remplacer en premier, si l'essai réussit ? | À décider par l'opérateur |
+| Q3 | Quelle route remplacer en premier ? | Proposé : la délégation d'implémentation à Claude Code, car Codex dépend de Q2. À décider par l'opérateur |
 | Q4 | Antigravity (`agy acp`) et DSH passent-ils le même essai ? | Après les deux premiers agents |
 
 ## 10. Feuille de route
@@ -199,8 +199,8 @@ flowchart LR
     classDef fait fill:#dcfce7,stroke:#16a34a,color:#052e16,stroke-width:2px
     classDef suite fill:#ede9fe,stroke:#7c3aed,color:#2e1065,stroke-width:2px
     classDef ecart fill:#ffedd5,stroke:#ea580c,color:#431407,stroke-width:2px
-    class S fait
-    class M,D,I,AU suite
+    class S,M,D fait
+    class I,AU suite
     class C ecart
 ```
 
@@ -210,3 +210,4 @@ flowchart LR
 |---|---|---|
 | 0.1 | 23/12/2026 | Première version, écrite avec le prototype : cinq schémas, critères A1 à A8, écarts entre agents mesurés en simulation. |
 | 0.2 | 23/12/2026 | Vraie session sur Mac : Claude Code tient A1 à A8. Écarts de Codex expliqués : enveloppe `exec`, bac à sable, identifiant `callId`. |
+| 0.3 | 23/12/2026 | Relance de Codex sur Mac : A1 à A8 tenus par les deux agents. Première route proposée : Claude Code. |

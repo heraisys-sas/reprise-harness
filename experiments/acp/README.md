@@ -32,4 +32,5 @@ Le relais, le journal et le serveur git viennent de [`mcp-inverse/`](../mcp-inve
 |---|---|---|
 | Simulation, Claude Code 2.1.357 et Codex, Linux | 23/12/2026 | A1 à A8 réussis pour les deux |
 | Vraie session, Claude Code, Mac | 23/12/2026 | A1 à A8 réussis |
-| Vraie session, Codex, Mac | 23/12/2026 | A2 et A4 à A8 réussis ; A1 mal mesuré et A3 non concluant, essai corrigé, à relancer |
+| Vraie session, Codex, Mac | 23/12/2026 | A2 et A4 à A8 réussis ; A1 mal mesuré et A3 non concluant, essai corrigé |
+| Relance, Codex, Mac | 23/12/2026 | A1 à A8 réussis |
