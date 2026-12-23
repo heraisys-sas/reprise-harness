@@ -46,3 +46,6 @@ reprise/chatgpt-state/
 
 # Pont Meta AI (dossier partage au connecteur, donnees de transport locales)
 /workspaces/metaai-bridge/
+
+# Environnement local du prototype MCP inversé (#685)
+/experiments/mcp-inverse/.venv/

@@ -1,18 +1,33 @@
-# Sonde de transport du MCP inversé (#685)
+# Prototype du MCP inversé (#685)
 
-Répond aux questions Q3 et Q4 de la [spécification](../../docs/specs/MCP-INVERSE.md) : quel identifiant partagent l'appel MCP reçu par un relais et l'événement OpenTelemetry de Claude Code ? Ce n'est pas le prototype : aucun relais ni serveur tiers.
+Reprise se place entre Claude Code et un serveur MCP tiers, relaie `git_status` et garde une trace sans contenu. Conception et critères : [spécification](../../docs/specs/MCP-INVERSE.md). Résultats : [rapport](REPORT.md).
+
+## Lancer l'essai
 
 ```sh
-python3 experiments/mcp-inverse/probe.py
+python3 experiments/mcp-inverse/essai.py
 ```
 
-- **Sans option** : utilise la session Claude Code connectée. Un court échange est décompté du plan ; aucune clé API n'est transmise.
-- **`--simulate`** : faux modèle local, sans compte ni quota.
+Une session Claude Code s'ouvre avec la demande déjà saisie. Quand elle a répondu « fini », tapez `/exit` : le rapport s'affiche.
+
+- **Consommation** : une vingtaine de tours courts sur le plan de la session connectée. Aucune clé API n'est transmise (G1).
+- **Effets** : tout se passe dans un dossier temporaire, supprimé à la fin. Les réglages et intégrations ne changent pas. Au premier lancement, `mcp-server-git` est installé dans `.venv/`, ici même (Python 3.10 ou plus récent).
+- **`--simulate`** : faux modèle local, sans compte ni quota ; mesure aussi C5 et le cas `OTEL_LOG_TOOL_DETAILS=1` de C7.
 - **`--json`** : rapport détaillé.
 
-La sonde n'écoute que sur `127.0.0.1`, travaille dans un dossier temporaire et ne modifie aucune configuration.
+## Fichiers
+
+| Fichier | Rôle |
+|---|---|
+| `relay.py` | Relais stdio : ouverture écrite avant l'envoi, aucun rejeu |
+| `receiver.py` | Récepteur OpenTelemetry sur `127.0.0.1` ; seul module qui connaît les champs de Claude Code |
+| `journal.py` | Liste blanche, états et rapprochement |
+| `essai.py` | Mesure de C1 à C8a |
+| `slow_server.py` | Serveur factice pour C6 |
+| `probe.py` | Sonde Q3/Q4 : `python3 experiments/mcp-inverse/probe.py` |
+| `test_prototype.py` | Tests, sans Claude Code ni réseau |
 
 | Essai | Date | Résultat |
 |---|---|---|
-| Simulation, Claude Code 2.1.357, Linux | 23/12/2026 | Réussi : 5 appels simultanés sur 5 rapprochés, traces bêta activées ou coupées |
+| Sonde et essai simulés, Claude Code 2.1.357, Linux | 23/12/2026 | Réussis |
 | Vraie session, Mac | — | À faire |

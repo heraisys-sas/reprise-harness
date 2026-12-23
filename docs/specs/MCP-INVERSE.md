@@ -1,7 +1,7 @@
 # Spécification — MCP inversé, mesuré avec OpenTelemetry
 
-> **Version** : 0.3 (brouillon évolutif, 23/12/2026).
-> **Statut** : prototype **non implémenté** au commit `dev @ 7f03082` ; seule une [sonde de transport](../../experiments/mcp-inverse/README.md) existe. Le code du prototype est autorisé (décision opérateur 23/12, #685).
+> **Version** : 0.4 (brouillon évolutif, 23/12/2026).
+> **Statut** : [prototype](../../experiments/mcp-inverse/README.md) codé dans `experiments/`, C1 à C7 réussis **en simulation** ([rapport](../../experiments/mcp-inverse/REPORT.md)). Vraie session sur Mac à faire. Rien n'est intégré à l'application.
 > **Suivi** : [#685](https://github.com/heraisys-sas/reprise-harness/issues/685) ; panel d'experts et arbitrage : [#683](https://github.com/heraisys-sas/reprise-harness/issues/683).
 > **Évolution** : cette spécification et ses schémas s'affinent au fur et à mesure (décision opérateur 23/12, #685). Voir le [journal des versions](#13-journal-des-versions).
 
@@ -266,7 +266,7 @@ flowchart LR
 | C5 | Récepteur coupé : appels perdus | 0 |
 | C6 | Relais coupé en plein appel | `indeterminate`, 0 rejeu |
 | C7 | Faux secret retrouvé au journal, dans les trois cas ci-dessous | 0 occurrence |
-| C8a | **Observabilité** : ce que la trace ajoute à `claude_session_observer.py` et aux journaux locaux, et part des actions de l'agent que le relais ne voit pas | mesuré, sans seuil |
+| C8a | **Observabilité** : ce que la trace ajoute au journal natif de Claude Code (`~/.claude/projects`), et part des actions de l'agent que le relais ne voit pas | mesuré, sans seuil |
 | C8b | **Gouvernance** : ce que le relais permettrait sur un outil à effets de bord | analysé, non testé |
 
 ### C7 en détail
@@ -299,6 +299,7 @@ Si C8 échoue pour une autre raison, le rapport la nomme et l'opérateur choisit
 
 ## 8. Limites connues
 
+- **Résultat provisoire de C8a** : le journal natif contient déjà tous les appels relayés, plus Bash et les écritures. Le relais n'apporte presque rien en observabilité ; son intérêt dépendrait de C8b.
 - Le relais ne voit que les outils MCP qui passent par lui. Le bash et les modifications de fichiers internes à l'agent lui échappent ; OpenTelemetry peut en montrer une partie, à mesurer. Si cela ne suffit pas, voir le [plan B](#11-acp-létape-suivante).
 - Le rapprochement dépend d'une clé propre à Claude Code. Un autre agent demandera sa propre vérification.
 - Les traces détaillées de Claude Code sont en bêta et les [conventions OpenTelemetry pour l'IA](https://www.dash0.com/knowledge/opentelemetry-genai-semantic-conventions-explained) encore en développement : la traduction tient dans un seul module.
@@ -422,3 +423,4 @@ ACP n'étend donc pas la couverture aux interfaces fermées et ne justifie le re
 | 0.1 | 23/12/2026 | Première version : définition, sept schémas, critères et questions ouvertes. |
 | 0.2 | 23/12/2026 | ACP devient l'étape suivante dans les deux issues de C8 (décision opérateur, #685) : section 11, schéma de couverture, feuille de route et règle de sortie revues. |
 | 0.3 | 23/12/2026 | Arbitrage opérateur sur la v0.1 : Q1, Q2 et Q5 validées, C7 et C8 précisés, A2A retiré. Q3 et Q4 levées en simulation par une sonde ; rapprochement des appels parallèles documenté, avec son schéma. |
+| 0.4 | 23/12/2026 | Prototype codé et mesuré en simulation. C8a comparé au journal natif de Claude Code, et non à `claude_session_observer.py`, qui observe les quotas de Claude Desktop. |
