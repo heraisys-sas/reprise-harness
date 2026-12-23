@@ -166,9 +166,11 @@ Conséquence : après une coupure, Reprise doit relever et arrêter elle-même l
 | Refuser une action en cours de tour | règles fixées au lancement | décision action par action |
 | Arrêter, reprendre | un code par agent | les mêmes appels |
 | Ajouter un agent | nouveau module | une entrée dans une table, puis l'essai |
-| Dépendances | aucune | Node.js 22 et un adaptateur tiers par agent |
+| Dépendances | aucune | Node.js 22, **absent du Mac de l'opérateur** au premier essai, et un adaptateur tiers par agent |
 
 Le gain n'est donc pas une information nouvelle : c'est **un seul pilotage pour plusieurs agents**. Le prix est la dépendance à des adaptateurs qui changent très vite (124 et 83 versions publiées en 30 jours, préversions comprises, au 23/12) : les épingler et rejouer l'essai à chaque mise à jour.
+
+**Node.js** : une intégration ne devrait pas l'imposer à l'opérateur. L'adaptateur Claude publie aussi un exécutable autonome, sans Node.js ; pour Codex, c'est à vérifier.
 
 ## 9. Questions ouvertes
 

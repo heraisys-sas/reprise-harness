@@ -26,6 +26,7 @@ Le même client pilote les deux agents et voit toutes leurs actions, Bash et éd
 - **Refus** : Claude Code continue son tour ; Codex l'arrête.
 - **Commande orpheline** : quand l'adaptateur Claude est tué, la commande lancée lui survit. Reprise doit l'arrêter.
 - **Fin de l'agent** : une commande orpheline peut garder ouverte la sortie de l'adaptateur. Le client se fie donc à la fin du processus, pas à celle de sa sortie. Défaut trouvé par un test, corrigé.
+- **Node.js manquant** : le premier lancement sur le Mac de l'opérateur (23/12) s'est arrêté avant tout essai, `npm` étant introuvable. C'est un coût réel d'ACP, à traiter avant une intégration.
 
 ## Limites
 
