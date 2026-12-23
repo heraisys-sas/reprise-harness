@@ -75,15 +75,23 @@ class Overlay(unittest.TestCase):
         self.assertEqual(str(harness_integration.DSH_PROGRAM), engines.DSH)
         self.assertEqual(harness_integration.DSH_ROUTE_PROFILE, dsh_expert.DEFAULT_PROFILE)
 
-    def test_reprise_integration_refused_in_dsh_route_profile(self):
-        # Cycle DSH → Reprise → DSH : le profil cible de la route est exclu.
+    def test_reprise_integration_pins_non_recursive_guard_in_dsh_route_profile(self):
+        # #661 : reprise-dsh est ouvert à tout Reprise avec --caller-backend dsh obligatoire.
         import harness_integration
-        with tempfile.TemporaryDirectory() as temp:
-            for name in ('reprise-dsh', 'Reprise-DSH'):
-                with self.assertRaisesRegex(ValueError, 'cycle DSH → Reprise → DSH'):
-                    harness_integration.plan(temp, temp, name, temp)
-                with self.assertRaisesRegex(ValueError, 'cycle DSH → Reprise → DSH'):
-                    harness_integration.reconcile_plan(temp, temp, name, temp, temp, '0' * 64)
+        from pathlib import Path
+        self.assertTrue(harness_integration.is_dsh_route_profile('reprise-dsh'))
+        self.assertTrue(harness_integration.is_dsh_route_profile('Reprise-DSH'))
+        self.assertFalse(harness_integration.is_dsh_route_profile('desktop'))
+        entries = harness_integration._bridge_entries(
+            Path('/rel'), '/state', harness_integration.OBSERVE + harness_integration.DELEGATE,
+            '/proj', 'reprise-dsh', Path('/managed'))
+        bridge_args = entries[0]['config']['args']
+        idx = bridge_args.index('--caller-backend')
+        self.assertEqual(bridge_args[idx + 1], 'dsh')
+        other = harness_integration._bridge_entries(
+            Path('/rel'), '/state', harness_integration.OBSERVE + harness_integration.DELEGATE,
+            '/proj', 'desktop', Path('/managed'))
+        self.assertNotIn('--caller-backend', other[0]['config']['args'])
 
     def test_overlay_form_has_route_and_credentials_only(self):
         text = dsh_expert.overlay_text('morph', 'morph-dsv41flash-1017')

@@ -34,6 +34,8 @@ BACKEND_BUDGETS = {
     'codex': ('wait_seconds', 'execution_seconds', 'inactivity_seconds', 'stop_on_deadline'),
     'claude-desktop': ('wait_seconds', 'stop_on_deadline'),
     'metaai': ('wait_seconds',),
+    'dsh': ('wait_seconds', 'execution_seconds'),  # #646
+    'claude-code': ('wait_seconds',),  # #646 : envoyé par défaut par les clients MCP, ignoré
     'chatgpt': ('wait_seconds',),
     'autoclaw': ('wait_seconds', 'execution_seconds'),
     'antigravity-app': ('wait_seconds', 'execution_seconds'),
@@ -260,6 +262,31 @@ def load_default_chain(path=None):
     return list(chain)
 
 
+FRESH_CONTEXT_TOOLS = ('reprise_delegate', 'reprise_followup')
+FRESH_CONTEXT_SCHEMA = {
+    'type': 'boolean', 'default': False,
+    'description': 'Require a new session (#653): refused with reprise_followup, thread_id or chatId; '
+                   'use reprise_delegate.'}
+
+
+def enforce_fresh_context(name, args):
+    """#653 : fresh_context=true interdit toute reprise de session.
+
+    Retourne les arguments sans fresh_context : il ne doit pas entrer dans
+    l'identité de la requête, sinon une demande encore incertaine serait relancée."""
+    if name not in FRESH_CONTEXT_TOOLS or 'fresh_context' not in args:
+        return args
+    flag = args['fresh_context']
+    if type(flag) is not bool:
+        raise ValueError('fresh_context must be a boolean')
+    if flag:
+        if name == 'reprise_followup':
+            raise ValueError('fresh_context=true forbids resuming a session; open a new one with reprise_delegate.')
+        if args.get('thread_id') or args.get('chatId'):
+            raise ValueError('fresh_context=true forbids reusing a thread_id or chatId.')
+    return {key: value for key, value in args.items() if key != 'fresh_context'}
+
+
 def load_fallback_flag(path=None):
     document = _read_manifest(path)
     flag = document.get('automatic_fallback')
@@ -284,6 +311,10 @@ POLICY_PROPERTIES = {
     'stop_on_deadline': {'type': 'boolean', 'default': False,
                          'description': 'Authorize turn/interrupt when execution_seconds is reached.'},
 }
+PATHS_SCHEMA = {'type': 'array', 'maxItems': 30, 'items': {'type': 'string'},
+                'description': 'Files whose full content is given to the expert: relative to project_root '
+                               '(reprise_backends), or to the issue worktree when issue is set. Most experts '
+                               'see no other file.'}
 RECONCILE_SCHEMA = {
     'type': 'object', 'properties': {
         'request_key': {'type': 'string', 'minLength': 1, 'maxLength': 128, 'pattern': r'\S'},
@@ -297,10 +328,11 @@ SCHEMA = {'type': 'object', 'properties': {
     'parent_request_key': {'type': 'string', 'maxLength': 128}},
     'required': ['question', 'request_key'], 'additionalProperties': False}
 TOOLS = [
-    {'name': 'wait_result', 'description': 'Observe an existing delegated response (claude-desktop, chatgpt, metaai) or a reprise_verify verdict without dispatch. Blocking call for a background job; timeout requires same-key reconciliation, not native Codex reconciliation.',
+    {'name': 'wait_result', 'description': 'Observe an existing delegated response (claude-desktop, chatgpt, metaai; dsh, autoclaw, claude-code expertise with return_mode=receipt) or a reprise_verify verdict without dispatch. Blocking call for a background job; timeout requires same-key reconciliation, not native Codex reconciliation.',
      'inputSchema': {'type': 'object', 'properties': {
          'request_key': {'type': 'string', 'minLength': 1, 'maxLength': 128, 'pattern': r'\S'},
-         'wait_seconds': {'type': 'number', 'exclusiveMinimum': 0, 'maximum': 600, 'default': 600}},
+         'wait_seconds': {'type': 'number', 'exclusiveMinimum': 0, 'maximum': 600, 'default': 150,
+                          'description': 'Default 150 s to stay under 180 s MCP client timeouts; chain wait_result if still pending.'}},
          'required': ['request_key'], 'additionalProperties': False}},
     {'name': 'reprise_quotas', 'description': 'Observe quota knowledge by explicit engine/route, account and pool. Cached by default; refresh reads native metadata only. Unknown is not zero. Never resumes/routes inference.',
      'inputSchema': {'type': 'object', 'properties': {'engine': {'type': 'string', 'enum': ['codex-cli', 'codex-server', 'codex-parent', 'claude-code', 'claude-desktop', 'harness-cli']}, 'refresh': {'type': 'boolean'}}, 'additionalProperties': False}},
@@ -308,18 +340,26 @@ TOOLS = [
      'inputSchema': LOOKUP_SCHEMA},
     {'name': 'reprise_reconcile', 'description': 'Reconcile a persisted request with its native turn: observe active, finished, interrupted, awaiting approval or unavailable owner, and capture a late result. Never starts a new turn. action="stop" is the only interruption path and requires an explicit authorized reason.',
      'inputSchema': RECONCILE_SCHEMA},
-    {'name': 'reprise_delegate', 'description': 'Delegate expertise, review or a bounded batch. Codex mode implementation applies project edits only when the integration grants workspace writes. Default Codex: standard Sol, deep Astra, standard batch Luna. Explicit claude-code when configured: Sonnet/medium or Opus/high (deep); expertise has no tools, only question and supplied project file snapshots; implementation (operator grant, issue required) works in the issue worktree taken by Reprise and records through reprise_issue_save. Returns text/patches to verify. Never silently switches backend or billing. Continue via reprise_followup.',
+    {'name': 'reprise_delegate', 'description': 'Delegate expertise, review or a bounded batch. Codex mode implementation applies project edits only when the integration grants workspace writes. Default Codex: standard Sol, deep Astra, standard batch Luna. Explicit claude-code when configured: Sonnet/medium or Opus/high (deep); expertise has no tools. For any backend, give files with paths and a branch under review with issue; implementation (operator grant, issue required) works in the issue worktree taken by Reprise and records through reprise_issue_save. Returns text/patches to verify. Never silently switches backend or billing. Continue via reprise_followup.',
      'inputSchema': SCHEMA | {'properties': SCHEMA['properties'] | POLICY_PROPERTIES | {
          'return_mode': {'type': 'string', 'enum': ['full', 'receipt'], 'default': 'full'},
+         'verify': {'type': 'string', 'enum': list(reprise_verify.LEVELS),
+                    'description': 'After a finished turn, run the project-declared test command (reprise_verify) and '
+                                   'attach verify/verify_request_key; read an admitted verdict with wait_result. '
+                                   'Omitted: no verification. Not part of the request identity: ignored on replay.'},
          'mode': MODE_SCHEMA,
          'kind': {'type': 'string', 'enum': ['expertise', 'review', 'batch']},
          'level': {'type': 'string', 'enum': ['standard', 'deep']},
          'model': MODEL_SCHEMA,
          'backend': {'type': 'string', 'enum': ['codex', 'ironclaw', 'claude-code', 'claude-desktop', 'foundation-models', 'chatgpt', 'metaai', 'dsh']},
          'dsh_route': DSH_ROUTE_SCHEMA,
-         'paths': {'type': 'array', 'maxItems': 30, 'items': {'type': 'string'}},
+         'paths': PATHS_SCHEMA,
          'chatId': {'type': 'string'},
-         'issue': {'type': 'integer', 'minimum': 1, 'description': 'claude-code implementation: issue taken by Reprise for the worker.'},
+         'issue': {'type': 'integer', 'minimum': 1,
+                   'description': 'Expertise/review, any backend: Reprise attaches the diff of the worktree '
+                                  '<workspace>/issues/<n> (uncommitted changes included) and reads paths there; do not '
+                                  'paste the diff. review_source in the result names the version reviewed and anything '
+                                  'left out. claude-code implementation (required): issue taken by Reprise for the worker.'},
          'filePaths': {'type': 'array', 'maxItems': 10, 'items': {'type': 'string'},
                        'description': 'claude-desktop attachments: project files only (relative to the project root, or absolute under it).'},
          'bundle': {'type': 'object', 'additionalProperties': False, 'required': ['commit', 'paths'],
@@ -350,7 +390,7 @@ TOOLS = [
          'timeout_ms': {'type': 'number', 'minimum': 0, 'maximum': 600000}},
          'required': ['action', 'consumer_id'], 'additionalProperties': False}},
     {'name': 'codex_review', 'description': 'Ask Codex for a read-only project review. Uses ChatGPT quota. No automatic retries or approval. Returns its answer and session ID.',
-     'inputSchema': SCHEMA | {'properties': SCHEMA['properties'] | POLICY_PROPERTIES | {'paths': {'type': 'array', 'maxItems': 30, 'items': {'type': 'string'}}}}},
+     'inputSchema': SCHEMA | {'properties': SCHEMA['properties'] | POLICY_PROPERTIES | {'paths': PATHS_SCHEMA}}},
     {'name': 'codex_followup', 'description': 'Continue a review created by this project bridge; preserves its Codex conversation.',
      'inputSchema': SCHEMA | {'properties': SCHEMA['properties'] | POLICY_PROPERTIES | {'thread_id': {'type': 'string'}}, 'required': ['question', 'thread_id', 'request_key']}},
     {'name': 'reprise_followup', 'description': 'Continue an owned project session and inherit its execution mode. Omitted model preserves the thread route; explicit model overrides it, preserving effort. No fallback.',
@@ -377,6 +417,7 @@ for _tool in TOOLS:
     if _tool['name'] in ('reprise_delegate', 'reprise_followup'):
         _tool['inputSchema']['properties']['backend']['enum'].extend(['autoclaw', 'antigravity-app', 'antigravity-cli'])
         _tool['inputSchema']['properties']['autoclaw_route'] = AUTOCLAW_ROUTE_SCHEMA
+        _tool['inputSchema']['properties']['fresh_context'] = FRESH_CONTEXT_SCHEMA
     if _tool['name'] == 'reprise_delegate':
         _tool['inputSchema']['properties']['allow_non_private'] = {
             'type': 'boolean',

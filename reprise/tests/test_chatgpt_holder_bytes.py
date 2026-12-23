@@ -6,6 +6,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
 import chatgpt_desktop_pipe as adapter
+import chatgpt_holder as _holder
 
 
 class MemorySocket:
@@ -51,7 +52,7 @@ class HolderByteLimitTests(unittest.TestCase):
             (json.dumps(payload, sort_keys=True, ensure_ascii=False) + '\n').encode('utf-8')))
         self.assertLessEqual(len(request), adapter.MAX_REQUEST_BYTES)
         conn = MemorySocket(request)
-        with mock.patch.object(adapter, '_holder_dispatch',
+        with mock.patch.object(_holder, '_holder_dispatch',
                                return_value={'status': 'refused'}) as dispatch:
             adapter._serve_connection(conn, {}, Path('/unused'), Path('/unused'))
         self.assertEqual(dispatch.call_args.args[-1], payload)
@@ -75,7 +76,7 @@ class HolderByteLimitTests(unittest.TestCase):
         self.assertIsNone(adapter._holder_exchange(
             sock, {'prompt': 'A' * adapter.MAX_REQUEST_BYTES}))
         self.assertEqual(sock.sent, b'')
-        with mock.patch.object(adapter, '_holder_dispatch') as dispatch:
+        with mock.patch.object(_holder, '_holder_dispatch') as dispatch:
             adapter._serve_connection(
                 MemorySocket(b' ' * (adapter.MAX_REQUEST_BYTES + 1)),
                 {}, Path('/unused'), Path('/unused'))

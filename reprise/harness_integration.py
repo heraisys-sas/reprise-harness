@@ -71,16 +71,13 @@ DESKTOP_SOCKET = runtime_paths.QUICK_APPLY_SOCKET  # ~/.reprise/run/quick-entry.
 # #320 : lanceur dsh de l'app installée ; transmis au pont seulement s'il est
 # présent et exécutable, puis persisté dans le manifeste (comme DESKTOP_SOCKET).
 DSH_PROGRAM = Path('/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh')
-# #320 : profil DSH cible de la route Reprise → DSH (--dsh-profile du pont,
-# défaut dsh_expert.DEFAULT_PROFILE). Y installer l'intégration Reprise
-# créerait le cycle DSH → Reprise → DSH : refusé à l'installation et à l'adoption.
+# #320 / #661 : profil DSH cible de la route Reprise → DSH (--dsh-profile du pont).
+# Ouvert à tout Reprise en mode non récursif obligatoire (--caller-backend dsh).
 DSH_ROUTE_PROFILE = 'reprise-dsh'
 
 
-def _refuse_dsh_route_profile(profile):
-    if isinstance(profile, str) and profile.lower() == DSH_ROUTE_PROFILE.lower():
-        raise ValueError('Profil %s réservé à la route Reprise → DSH (#320) : y installer l’intégration Reprise '
-                         'créerait un cycle DSH → Reprise → DSH. Choisir un autre profil.' % profile)
+def is_dsh_route_profile(profile):
+    return isinstance(profile, str) and profile.lower() == DSH_ROUTE_PROFILE.lower()
 # #321 : AutoClaw2 installé ; transmis au pont seulement si son zcode et son
 # node fournis sont présents, puis persisté dans le manifeste (comme DESKTOP_SOCKET).
 AUTOCLAW_APP = Path('/Applications/AutoClaw2.app')
@@ -327,6 +324,9 @@ def _bridge_entries(release, state, tools, project, profile, managed, output_res
         # élu en automatique seulement via sa route automatique (#310), profil
         # headless dédié préparé par l'opérateur.
         args.extend(['--dsh-program', str(dsh_program)])
+    if is_dsh_route_profile(profile):
+        # #661 : garde anti-auto-délégation épinglée en dur pour le profil de route.
+        args.extend(['--caller-backend', 'dsh'])
     if autoclaw_program:
         # #321 : route Reprise → AutoClaw v2 (auto via sa route automatique, #310) ; home
         # zcode propre à Reprise (connexion faite une fois par l'opérateur).
@@ -942,8 +942,6 @@ def apply_asi1_preset(text, old, enable, plugin_path):
 
 
 def desired(root, home, profile, project, action, agent_role='standard', output_resume=False, output_resume_project=None, asi1_effort=False, bash_sandbox_disabled=None, claude_program=None, claude_included_quota_confirmed=False, gh_access=None, claude_workspace_write=None):
-    if action == 'install':
-        _refuse_dsh_route_profile(profile)
     home, folder, managed = context(home, profile)
     old = manifest(managed)
     if old:
@@ -1192,8 +1190,6 @@ def desired(root, home, profile, project, action, agent_role='standard', output_
 
 
 def plan(root, home, profile, project, action='install', agent_role='standard', output_resume=False, output_resume_project=None, asi1_effort=False, bash_sandbox_disabled=None, claude_program=None, claude_included_quota_confirmed=False, gh_access=None, claude_workspace_write=None):
-    if action == 'install':
-        _refuse_dsh_route_profile(profile)
     # #594 : un choix omis est résolu par desired() (manifeste, ou réglage réel du profil).
     if action not in ('install', 'remove') or agent_role not in ('standard', 'coordinator') or type(output_resume) is not bool or type(asi1_effort) is not bool or (bash_sandbox_disabled is not None and type(bash_sandbox_disabled) is not bool):
         raise ValueError('Action ou capacité invalide.')
@@ -1258,7 +1254,7 @@ def _gh_step(public, when):
     if when == 'before':
         gh_integration.before_publication(token, gh_dir, actor)
     else:
-        gh_integration.after_publication(token, gh_dir, actor)
+        gh_integration.after_publication(token, gh_dir, actor, require_presence=True)
 
 
 def _claude_replay(public):
@@ -1370,7 +1366,6 @@ def _reconcile_span(text):
 def _reconcile_inputs(root, home, profile, project, resume_project, accepted_block):
     if not isinstance(accepted_block, str) or not re.fullmatch('[0-9a-f]{64}', accepted_block):
         raise ValueError('Empreinte du bloc requise.')
-    _refuse_dsh_route_profile(profile)
     home, folder, managed = context(home, profile)
     for name in ('managed.json', 'operation.json', 'reconciliation.json'):
         safe_profile_path(managed / name, folder)
@@ -1489,7 +1484,6 @@ def _without_retired(value):
 
 
 def reconcile_plan(root, home, profile, project, output_resume_project, accepted_block_sha256):
-    _refuse_dsh_route_profile(profile)
     _, _, managed = context(home, profile)
     pending = managed / 'reconciliation.json'
     if file_hash(pending) is not None and read_journal(pending).get('status') == 'pending':
@@ -1656,6 +1650,17 @@ def verify(home, profile, root=None, project=None):
             raise ValueError('Configuration Reprise absente ou modifiée.')
         # Bloc reformatté équivalent : accepté sans réécriture ici.
         reconciled = digest(block.encode())
+    if is_dsh_route_profile(profile):
+        # #661 : vérifie la garde anti-auto-délégation dans le bloc installé de reprise-dsh.
+        bridge_rows = [row for row in block_entries(block) if row.get('id') == 'reprise-codex-expert']
+        bridge_args = bridge_rows[0].get('config', {}).get('args', []) if len(bridge_rows) == 1 else []
+        try:
+            idx = bridge_args.index('--caller-backend')
+            valid_guard = idx + 1 < len(bridge_args) and bridge_args[idx + 1] == 'dsh'
+        except ValueError:
+            valid_guard = False
+        if not valid_guard:
+            raise ValueError('Profil reprise-dsh sans garde anti-récursion --caller-backend dsh.')
     # #324 : un connecteur mémoire encore installé est une dérive ; verify la refuse.
     if memory_integration.active(old) or any(row.get('id') == memory_integration.CONNECTOR for row in block_entries(block)):
         raise ValueError(memory_integration.RETIRED_MESSAGE)
@@ -1700,7 +1705,8 @@ def verify(home, profile, root=None, project=None):
         command = [str(program), '-E', '-s', '-B', str(release / 'Contents/Resources/helpers/expert_mcp.py'),
                    '--project-root', old['project'], '--state', temporary, '--tools', ','.join(old['tools']),
                    # Verification never writes ChatGPT state in the user's active profile.
-                   '--chatgpt-state', str(Path(temporary) / 'chatgpt-state')]
+                   '--chatgpt-state', str(Path(temporary) / 'chatgpt-state'),
+                   *(['--caller-backend', 'dsh'] if is_dsh_route_profile(profile) else [])]
         env = {k: v for k, v in os.environ.items() if not k.startswith(('PYTHON', 'DYLD_')) and k != 'REPRISE_STATE'}
         env['PYTHONDONTWRITEBYTECODE'] = '1'
         response = subprocess.run(command, input='\n'.join(json.dumps(r) for r in requests) + '\n',

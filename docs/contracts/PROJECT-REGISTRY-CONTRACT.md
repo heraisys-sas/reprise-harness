@@ -30,3 +30,7 @@ Implémenté dans `reprise/project_registry.py` (tables `workflow_catalog`, `pro
 - **Écriture explicite** : toute modification est une proposition (avant/après, avertissements, sha256) appliquée seulement si l'opérateur confirme ce sha256 ; un sha256 périmé est refusé. Les avertissements n'empêchent pas l'application (décision opérateur 10/12, #411 [Q3](https://github.com/heraisys-sas/reprise-harness/issues/411#issuecomment-7602851689)).
 - **Gabarits déclaratifs** : le registre décrit les étapes et les affectations ; il ne lance aucune délégation (décision opérateur 11/12, #411 [Q9](https://github.com/heraisys-sas/reprise-harness/issues/411#issuecomment-7616281827)).
 - Les règles existantes restent : aucune réassociation silencieuse de workspace, aucun service démarré, aucune inférence.
+
+## Évolution cible (non implémentée)
+
+Voir [SUPER-TEAM-WORKFLOW](../specs/SUPER-TEAM-WORKFLOW.md) (#653) pour l'ouverture hors Git (`workspace_kind: git | folder | external`) et l'association de plusieurs espaces au sein d'un même projet hybride (graphisme, administratif, comptabilité, code). Aucune règle ci-dessus n'est modifiée à ce stade.

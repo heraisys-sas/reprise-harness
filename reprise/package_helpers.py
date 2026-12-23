@@ -12,6 +12,7 @@ ASSETS = ('apple_expert.py', 'apple_pilot.py', 'apple_pilot_service.py', 'apple_
 
 ASSETS += ('yaml_contract.py', 'codex_config_update.py',)
 ASSETS += ('identifiers.py',)  # Validation partagée des UUID canoniques.
+ASSETS += ('review_worktree.py',)  # #675 : diff et fichiers joints à une revue déléguée.
 ASSETS += ('autoclaw_expert.py',)  # #321 : route Reprise → AutoClaw v2 (zcode headless).
 ASSETS += ('runtime_paths.py',)  # #323 : chemins des sockets des démons (~/.reprise/run), source unique.
 ASSETS += ('desktop_patch.py',)  # #323 : importé par setup_check (patch ReClaude périmé) ; repatch depuis le bundle.
@@ -22,7 +23,7 @@ ASSETS += ('intent_status.py',)  # #314 L2 : résumés en lecture pour les App I
 ASSETS += ('request_rules.py', 'request_composer_cli.py')  # #314 L1 : règles d'aiguillage et dépôt du panneau « Parler à Reprise ».
 ASSETS += ('mcp_transport.py', 'chatgpt_quick.py',)  # mcp_transport partagé (claude_mcp, codex_expert) ; facade dispatch ChatGPT #156.
 ASSETS += ('codex_session_owners.py',)  # Issue #170: read-only multi-CODEX_HOME ownership census.
-ASSETS += ('chatgpt_desktop_pipe.py',)  # #161: isolated explicit CDP pipe probe; not a daemon.
+ASSETS += ('chatgpt_capture.py', 'chatgpt_cdp.py', 'chatgpt_holder.py', 'chatgpt_desktop_pipe.py',)  # #161/#658: CDP pipe split into 3 modules + facade.
 ASSETS += ('registry_marker.py', 'registry_adopt.py')
 ASSETS += ('approval_delegation.py',)  # #117: inert, operator-only scoped grant registry.
 ASSETS += ('experts-manifest.json',)  # Déclarations experts #258, requises par expert_mcp.py.
@@ -37,7 +38,7 @@ ASSETS += ('codex_thread_observer.py',)  # #245 : observation lecture seule des 
 ASSETS += ('metaai_reprise_build.py', 'metaai_reprise_client.py', 'metaai_ui_dispatch.py',
            'metaai_patch_dylib_path.py', 'metaai_reprise.m', 'metaai_sec_shim.m')  # Redéploiement ReMetaAI via reprise metaai-integration-* (GUI) ; sources .m requises par compile_dylibs().
 ASSETS += ('metaai_bundle.py',)  # #318 : paquet de revue Meta AI, importé par expert_mcp.
-ASSETS += ('expert_schemas.py', 'expert_slots.py', 'expert_readonly.py')  # Modules extraits de expert_mcp.py.
+ASSETS += ('expert_schemas.py', 'expert_slots.py', 'expert_readonly.py', 'dsh_jobs.py')  # Modules extraits de expert_mcp.py.
 ASSETS += ('expert_router.py',)  # #271 : importé par expert_mcp après chaque délégation.
 # #325 : moteur de politique en mode ombre. policy/routing.dl est aplati en
 # routing.dl dans le payload (payload plat) ; policy_engine.policy_path cherche les deux.
@@ -49,6 +50,8 @@ ASSETS += ('handoff_checkpoint.py', 'handoff_readers.py', 'handoff_service.py', 
 ASSETS += ('checkpoint_completions.py',)  # #335 lot 3 : pseudo-modèle de compaction DSH (importe handoff_checkpoint).
 ASSETS += ('handoff_assistant_facts.py', 'handoff_prefilter.py', 'handoff_tool_facts.py', 'assistant-facts.schema.json', 'assistant-facts-pcc.schema.json', 'assistant-facts-local-narrow.schema.json')  # #335 lot 4 + #405 + #406 + #407 : faits côté assistant (AFM local, schéma étroit, PCC par le relais #334), pré-filtre v2 et repli déterministe tool/budget adaptatif, importé par checkpoint_completions.
 ASSETS += ('handoff_turn_rank.py', 'turn-class.schema.json')  # #385 : classement local des tours opérateur (AFM), importé par handoff_checkpoint.
+ASSETS += ('handoff_envelope.py',)  # #653 lot 1 : enveloppe de verbatim handoff entre étapes.
+ASSETS += ('super_team_model.py',)  # #653 lot 2 : modèle multi-domaines, importé par project_workflow.
 ASSETS += ('managed_services.py', 'parent_guard.py')  # #564 : services enfants de Reprise.app (reprise service-run) et garde-fou d'orphelin kqueue.
 ASSETS += ('service_supervisor.py', 'codex_daemon.py')  # #338 : supervision des services locaux (checkpoint-completions, relais), importé par reprise.
 ASSETS += ('doc_provenance.py',)  # #336 : audit de provenance des .md, tableau « À trancher ».

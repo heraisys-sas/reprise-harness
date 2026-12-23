@@ -1,0 +1,42 @@
+name: Docs check
+on:
+  push:
+    branches: ['**']
+    paths: ['docs/**']
+  pull_request:
+    paths: ['docs/**']
+permissions:
+  contents: read
+concurrency:
+  group: reprise-docs-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  docs-check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Provenance tests (#336, #656)
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          PYTHONPATH: reprise:reprise/tests
+        run: python3 -m unittest test_doc_provenance
+      - name: Markdown relative links check
+        run: |
+          python3 - <<'PY'
+          import pathlib, re
+          broken = []
+          for p in pathlib.Path('docs').rglob('*.md'):
+              text = p.read_text(encoding='utf-8')
+              # Ignore fenced code blocks.
+              text = re.sub(r'```.*?```', '', text, flags=re.DOTALL)
+              for m in re.finditer(r'\[[^\]]+\]\(([^)#]+)(?:#[^)]*)?\)', text):
+                  target = m.group(1)
+                  if re.match(r'^(https?|mailto|file):', target):
+                      continue
+                  if not (p.parent / target).resolve().exists():
+                      broken.append((str(p), target))
+          if broken:
+              for src, tgt in broken[:20]:
+                  print(f'BROKEN: {src} -> {tgt}')
+          PY

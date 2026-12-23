@@ -41,9 +41,11 @@ Convention du depot : compatible Python 3.9 (pas de PEP 604), zero dependance.
 """
 
 import argparse
+import hashlib
 import http.client
 import json
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
@@ -1052,15 +1054,94 @@ def _cmd_init(args):
                   "gh-policy.json au format v2 (voir HARNESS-INTEGRATION.md)")
 
 
-def _operator_only(args, what):
+def _operator_only(args, what, accepted=('tty',)):
     if args.token_file is not None or args.actor != OPERATOR:
         raise GhError('%s : reserve a l\'operateur (sans --token-file)' % what)
-    if args.auth != 'tty':
+    if args.auth not in accepted:
         raise GhError('%s : terminal requis (operator_requires_tty)' % what)
 
 
 def _registry_path(args):
     return args.registry or reprise_gh_actors.DEFAULT_ACTORS_PATH
+
+
+def _confirm_presence(payload, reason):
+    """Confirmation Touch ID / mot de passe macOS dans ce processus (#317) ; aucun repli TTY."""
+    import operator_presence
+    digest = hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode('utf-8')).hexdigest()
+    operator_presence.confirm(digest, reason)
+    return digest
+
+
+def _emit_json(obj):
+    json.dump(obj, sys.stdout, ensure_ascii=False, indent=2)
+    sys.stdout.write('\n')
+
+
+def _cmd_actors_status(args):
+    if args.token_file is not None or args.actor != OPERATOR:
+        raise GhError("actors status : reserve a l'operateur (sans --token-file)")
+    reg = _registry_path(args)
+    _emit_json(reprise_gh_actors.status_snapshot(reg))
+    return 0
+
+
+def _cmd_actors_issue_managed(args):
+    """Emission/remplacement depuis l'interface (#317) : presence Touch ID obligatoire (aucun repli TTY)."""
+    import gh_integration
+    import operator_presence
+    if args.token_file is not None or args.actor != OPERATOR:
+        raise GhError("actors issue-managed : reserve a l'operateur (sans --token-file)")
+    if args.target == OPERATOR:
+        raise GhError("Aucun jeton n'est emis pour l'acteur reserve « operator »")
+    harness = args.harness or gh_integration.harness_of(args.target)
+    reg = _registry_path(args)
+    gh_dir = Path(reg).resolve().parent
+    tokens_dir = gh_dir / 'gh-tokens'
+    gh_integration._private_tokens(tokens_dir)
+    out = str(gh_integration.token_path(gh_dir, args.target))
+    payload = {'op': 'actors.issue', 'actor': args.target, 'harness': harness, 'replace': bool(args.replace)}
+    digest = hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode('utf-8')).hexdigest()
+    if args.presence:
+        snap = reprise_gh_actors.status_snapshot(reg, tokens_dir)
+        existing = next((r for r in snap['actors'] if r['actor'] == args.target and r.get('token_id')), None)
+        if args.replace and existing:
+            reason = 'remplacer le jeton %s de « %s »' % (existing['token_id'], args.target)
+        else:
+            reason = 'émettre un jeton GitHub pour « %s »' % args.target
+        try:
+            operator_presence.confirm(digest, reason)
+        except operator_presence.PresenceRefused as exc:
+            _emit_json({'status': 'refused', 'code': exc.code, 'message': str(exc), 'sha256': digest})
+            return 1
+        auth = 'presence'
+    else:
+        _operator_only(args, 'actors issue-managed', accepted=('tty',))
+        auth = 'tty'
+    registry = reprise_gh_actors.ActorRegistry(reg)
+    try:
+        result = registry.issue(args.target, harness, out, replace=bool(args.replace))
+    finally:
+        registry.close()
+    audit(DEFAULT_AUDIT_PATH, OPERATOR, 'ACTORS_ISSUE', args.target, 'ok',
+          extra=dict(CLI_AUDIT, token_id=result['token_id'], harness=result['harness'],
+                     revoked_previous=result['revoked_previous'], auth=auth, sha256=digest))
+    response = {
+        'status': 'ok',
+        'actor': result['actor'],
+        'harness': result['harness'],
+        'token_id': result['token_id'],
+        'token_file': reprise_gh_actors._display_token_path(result['token_file']),
+        'created_at': result['created_at'],
+        'revoked_previous': result['revoked_previous'],
+        'auth': auth,
+        'sha256': digest,
+    }
+    if args.json:
+        _emit_json(response)
+    else:
+        print('Jeton emis pour %s (token_id %s) : %s' % (result['actor'], result['token_id'], result['token_file']))
+    return 0
 
 
 def _cmd_actors_issue(args):
@@ -1081,15 +1162,39 @@ def _cmd_actors_issue(args):
 
 
 def _cmd_actors_revoke(args):
-    _operator_only(args, 'actors revoke')
+    import operator_presence
+    if args.token_file is not None or args.actor != OPERATOR:
+        raise GhError("actors revoke : reserve a l'operateur (sans --token-file)")
+    digest = None
+    if getattr(args, 'presence', False):
+        payload = {'op': 'actors.revoke', 'actor': args.target, 'token_id': args.revoke_token_id}
+        reason = ('révoquer le jeton %s de « %s »' % (args.revoke_token_id, args.target)
+                  if args.revoke_token_id else 'révoquer les jetons de « %s »' % args.target)
+        try:
+            digest = _confirm_presence(payload, reason)
+        except operator_presence.PresenceRefused as exc:
+            if getattr(args, 'json', False):
+                _emit_json({'status': 'refused', 'code': exc.code, 'message': str(exc)})
+                return 1
+            raise GhError('actors revoke : %s (%s)' % (exc, exc.code)) from None
+        auth = 'presence'
+    else:
+        _operator_only(args, 'actors revoke')
+        auth = 'tty'
     registry = reprise_gh_actors.ActorRegistry(_registry_path(args))
     try:
         count = registry.revoke(args.target, args.revoke_token_id)
     finally:
         registry.close()
-    audit(DEFAULT_AUDIT_PATH, OPERATOR, 'ACTORS_REVOKE', args.target, 'ok',
-          extra=dict(CLI_AUDIT, token_id=args.revoke_token_id, revoked=count))
-    print('Jetons revoques pour %s : %d' % (args.target, count))
+    extra = dict(CLI_AUDIT, token_id=args.revoke_token_id, revoked=count, auth=auth)
+    if digest:
+        extra['sha256'] = digest
+    audit(DEFAULT_AUDIT_PATH, OPERATOR, 'ACTORS_REVOKE', args.target, 'ok', extra=extra)
+    if getattr(args, 'json', False):
+        _emit_json({'status': 'ok', 'actor': args.target, 'token_id': args.revoke_token_id,
+                    'revoked': count, 'auth': auth})
+    else:
+        print('Jetons revoques pour %s : %d' % (args.target, count))
     return 0
 
 
@@ -1169,7 +1274,19 @@ def build_parser():
     p_revoke = actors.add_parser('revoke', help='revoquer les jetons d\'un acteur')
     p_revoke.add_argument('--actor', dest='target', type=_actor_name, required=True)
     p_revoke.add_argument('--token-id', dest='revoke_token_id')
+    p_revoke.add_argument('--presence', action='store_true', help='confirmation Touch ID / mot de passe macOS (#317)')
+    p_revoke.add_argument('--json', action='store_true', help='sortie JSON structuree (sans secret)')
     p_revoke.set_defaults(func=_cmd_actors_revoke)
+    p_status = actors.add_parser('status', help='etat en lecture seule des acteurs et prereglages (sans secret)')
+    p_status.add_argument('--json', action='store_true', help='sortie JSON structuree')
+    p_status.set_defaults(func=_cmd_actors_status)
+    p_managed = actors.add_parser('issue-managed', help='emettre ou remplacer un jeton gere avec presence (#317)')
+    p_managed.add_argument('--actor', dest='target', type=_actor_name, required=True)
+    p_managed.add_argument('--harness', type=_actor_name, default=None)
+    p_managed.add_argument('--replace', action='store_true')
+    p_managed.add_argument('--presence', action='store_true', help='confirmation Touch ID / mot de passe macOS')
+    p_managed.add_argument('--json', action='store_true', help='sortie JSON structuree (sans secret)')
+    p_managed.set_defaults(func=_cmd_actors_issue_managed)
     p_list = actors.add_parser('list', help='lister les jetons (sans secret)')
     p_list.set_defaults(func=_cmd_actors_list)
     return parser

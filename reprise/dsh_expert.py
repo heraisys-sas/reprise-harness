@@ -186,18 +186,23 @@ def preflight(program, profile, home=None):
     return None
 
 
-def child_environment(checkpoint_run_root=None):
+def child_environment(checkpoint_run_root=None, call_chain=None):
     """Liste blanche : aucune clé fournisseur héritée ; DSH lit son propre magasin.
 
     Le jeton loopback local de compaction (REPRISE_CHECKPOINT_TOKEN) est transmis
     depuis le fichier 0600 géré par Reprise (ou l'environnement courant si présent)
     afin d'éviter les 401 sur la compaction interne sans exposer de clé API externe.
+    Propage REPRISE_CALL_CHAIN (#661) en ajoutant « dsh » pour bloquer les cycles.
     """
     import checkpoint_completions
     keep = ('HOME', 'USER', 'LOGNAME', 'PATH', 'TMPDIR', 'LANG', 'LC_ALL',
             'SSL_CERT_FILE', 'SSL_CERT_DIR', 'DSH_HOME')
     env = {key: os.environ[key] for key in keep if key in os.environ} | {
         'DSH_PERMISSION_MODE': 'workspace-write'}
+    raw_chain = os.environ.get('REPRISE_CALL_CHAIN', '') if call_chain is None else call_chain
+    items = raw_chain.split(',') if isinstance(raw_chain, str) else list(raw_chain)
+    chain = list(dict.fromkeys([s.strip() for s in items if isinstance(s, str) and s.strip()] + ['dsh']))
+    env['REPRISE_CALL_CHAIN'] = ','.join(chain)
     token = (os.environ.get(checkpoint_completions.TOKEN_ENV, '').strip() or None) if checkpoint_run_root is None else None
     if not token:
         token, _ = checkpoint_completions.read_local_token(checkpoint_run_root or checkpoint_completions.DEFAULT_RUN_ROOT)
@@ -312,7 +317,8 @@ def outcome(code, events, invalid, requested, stderr):
                       'reason': 'dsh turn ended %s (exit %s); no automatic retry.' % (kind or 'without terminal reason', code)}
 
 
-def review(program, root, question, *, route, profile, state, thread_id=None, paths=None, timeout=300):
+def review(program, root, question, *, route, profile, state, thread_id=None, paths=None, timeout=300, call_chain=None,
+           evidence=''):
     """Un tour headless en lecture seule ; reçu {status, thread_id, response, usage, route, billing, overlay_digest}."""
     root = Path(root).resolve(strict=True)
     if not root.is_dir() or not isinstance(question, str) or not question.strip() or len(question) > QUESTION_MAX_CHARS:
@@ -335,14 +341,14 @@ def review(program, root, question, *, route, profile, state, thread_id=None, pa
     refused = preflight(program, profile)
     if refused:
         return result | refused
-    prompt = question + claude_expert.context(root, paths)
+    prompt = question + evidence + claude_expert.context(root, paths)
     try:
         path, digest = write_overlay(state, provider, model, effort)
         result['overlay_digest'] = digest
         command = [program, '--profile', profile, '--patch', str(path), '--json',
                    '--permission-mode', 'workspace-write', '--approval-policy', 'never',
                    *(['--session-id', thread_id] if thread_id else []), '-']
-        code, stdout, stderr = run(command, root, child_environment(), prompt, timeout)
+        code, stdout, stderr = run(command, root, child_environment(call_chain=call_chain), prompt, timeout)
         events, invalid = parse_events(stdout)
         return result | outcome(code, events, invalid, thread_id, stderr)
     except TimeoutError:

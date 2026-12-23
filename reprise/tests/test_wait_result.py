@@ -97,7 +97,7 @@ class PureWaitTests(unittest.TestCase):
         self.assertEqual(error['data']['kind'], 'desktop_registry_unavailable')
 
     def test_invalid_arguments_and_default_ceiling(self):
-        self.assertEqual(mcp.wait_arguments({'request_key': 'k'}), ('k', 600))
+        self.assertEqual(mcp.wait_arguments({'request_key': 'k'}), ('k', 150))
         self.assertEqual(mcp.wait_arguments({'request_key': 'k', 'wait_seconds': 600}), ('k', 600))
         cases = [None, {}, {'request_key': ''}, {'request_key': ' '},
                  {'request_key': 'k' * 129}, {'request_key': 1},

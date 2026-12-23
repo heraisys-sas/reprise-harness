@@ -119,6 +119,8 @@ Action explicite de l’utilisateur, pas de nettoyage automatique. Utiliser l’
 
 #57 (rouvert 12/11, non livré) couvre l’interface de configuration, #48 les réservations/passations, #10 la reprise multi-harness, #54 (fermé) les observations Morph, #28 le découplage GUI/service. #59 couvre l’adaptation de la politique de reprise ; #60 l’archivage proposé dans Sessions. Aucun service réel modifié par cette décision.
 
+> **Évolution cible (non implémentée)** : voir [SUPER-TEAM-WORKFLOW](../specs/SUPER-TEAM-WORKFLOW.md) (#653) pour les rôles métier extensibles mappés sur le socle de droits fermé (#307), l'invariant `fresh_context: true` et les modes d'étape `council`, `lanes` et `review_panel` (`no_blocker` par défaut, `all_approve` sur les phases et livrables critiques) (décision opérateur 21/12, #653).
+
 ## Routage : corrections faisant autorité (revue croisée consolidée)
 
 Issues d'une revue à trois modèles puis d'une contre-revue indépendante (détail dans l'historique Git) :

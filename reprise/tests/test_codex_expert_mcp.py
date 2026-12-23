@@ -1108,6 +1108,7 @@ class CompactReceiptTests(unittest.TestCase):
     def test_claude_continuation_compact_replay(self):
         self.bridge.claude_program = '/claude'
         self.bridge.claude_subscription_only = True
+        self.bridge.client_source = 'cli'  # #646 : reçu compact d'un tour synchrone (le détaché est couvert à part)
         with patch('expert_mcp.claude_review', return_value={
                 'status': 'finished', 'response': 'é😀' * 30000,
                 'thread_id': ID, 'model': 'sonnet', 'resumable': True}) as run:

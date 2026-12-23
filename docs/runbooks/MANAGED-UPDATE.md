@@ -6,6 +6,10 @@ Le bundle source est choisi explicitement, construit par `release_build.py` et
 vérifié intégralement avant toute publication. Les preuves locales ne remplacent
 pas signature, notarisation ou confiance dans la provenance du paquet.
 
+Pour installer une version du dépôt sans paramètre : `deploy/installer`
+(voir [le playbook](../../deploy/ansible/README.md), décision opérateur 23/12, #679).
+Les commandes ci-dessous en sont le détail.
+
 ```sh
 /Applications/Reprise.app/Contents/Resources/runtime/bin/python3 -E -s -B /Applications/Reprise.app/Contents/Resources/helpers/managed_update.py inspect
 # Passe 1 : bundle et composants indépendants du socket Quick Apply.
@@ -28,6 +32,14 @@ reprise quick-apply-daemon-status
 # des seules sauvegardes enregistrées dans chaque reçu.
 /Applications/Reprise.app/Contents/Resources/runtime/bin/python3 -E -s -B /Applications/Reprise.app/Contents/Resources/helpers/managed_update.py cleanup --receipt /chemin/affiché/receipt.json
 ```
+
+Le canal par reçu ci-dessus est le seul qui purge les sauvegardes
+`app-before.app` d'une mise à jour `applied` ou `verified`.
+`bash tools/disk-cleanup.sh` les conserve, comme celles dont le reçu est absent
+ou illisible : il ne vise que d'éventuels restes d'opérations déjà `cleaned`
+(dont `cleanup` a normalement supprimé la sauvegarde), sauf le plus récent.
+Ces copies sont indexées par Spotlight comme « Reprise ». Mesure du 22/12/2026,
+avant purge manuelle : 30 sauvegardes ≈ 2,5 Go. (choix d'agent, à valider)
 
 ### Ordre : une seule passe suffit (décision opérateur 20/12)
 
@@ -55,6 +67,9 @@ Un changement implicite du registre principal ou Quick Apply du connecteur
 Claude est refusé. Un rattachement de daemon observé contradictoire empêche
 la validation et le nettoyage, même si les outils MCP sont découverts.
 Une activation peut exécuter les travaux déjà autorisés au prochain tick.
+
+`apply` recalcule le plan et refuse s'il ne correspond plus au poste, en nommant ce qui a
+changé. Un journal qui a seulement grossi n'est pas un écart (choix d'agent, à valider, #679).
 
 Les étapes et empreintes sont enregistrées sous
 `Application Support/Reprise/maintenance/updates/UUID/receipt.json`.

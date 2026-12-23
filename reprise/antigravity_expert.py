@@ -314,7 +314,7 @@ def parse_cli_outcome(code, stdout, stderr, *, requested_thread_id=None):
 
 
 def review_cli(program, root, question, *, cli_home=None, key_file=None, env=None, model=None, effort=None,
-               thread_id=None, paths=None, timeout=DEFAULT_TIMEOUT):
+               thread_id=None, paths=None, timeout=DEFAULT_TIMEOUT, evidence=''):
     """Exécute agy headless isolé sur clé Google AI Studio (Gratuit · Non privé)."""
     refused, info = preflight_cli(program, cli_home, key_file=key_file, env=env)
     if refused:
@@ -323,9 +323,9 @@ def review_cli(program, root, question, *, cli_home=None, key_file=None, env=Non
     isolated = Path(info['cli_home'])
     isolated.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.chmod(isolated, 0o700)
-    prompt = question
+    prompt = question + evidence
     if paths:
-        prompt = 'Context paths (read-only): ' + ', '.join(str(p) for p in paths) + '\n\n' + question
+        prompt = 'Context paths (read-only): ' + ', '.join(str(p) for p in paths) + '\n\n' + prompt
     # « gemini » = fournisseur clé AI Studio (GEMINI_API_KEY), d'après le message d'agy.
     # agy refuse toute clé inconnue de --settings (« telemetry » faisait échouer la route).
     settings_doc = {'modelProvider': 'gemini'}
@@ -458,7 +458,7 @@ def turn_outcome(steps, prompt):
 
 
 def review_app(app_path, root, question, *, home=None, agy_program=None, thread_id=None, paths=None,
-               timeout=DEFAULT_TIMEOUT, call=None, sleep=time.sleep):
+               timeout=DEFAULT_TIMEOUT, call=None, sleep=time.sleep, evidence=''):
     """Route antigravity-app (OAuth Google via Antigravity.app / agentapi) — jamais de clé AI Studio.
 
     Contrat agentapi d'Antigravity 2.40 (#530) : ANTIGRAVITY_LS_ADDRESS et ANTIGRAVITY_CSRF_TOKEN
@@ -478,9 +478,9 @@ def review_app(app_path, root, question, *, home=None, agy_program=None, thread_
         return {'status': 'engine_unavailable',
                 'reason': 'Language Server Antigravity.app injoignable (hub_<port>.json sans port ou jeton CSRF valides).'}
     call = call or ls_call
-    prompt = question
+    prompt = question + evidence
     if paths:
-        prompt = 'Context paths (read-only): ' + ', '.join(str(p) for p in paths) + '\n\n' + question
+        prompt = 'Context paths (read-only): ' + ', '.join(str(p) for p in paths) + '\n\n' + prompt
     env = {k: os.environ[k] for k in SAFE_ENV_KEYS if k in os.environ}
     env.update(ANTIGRAVITY_LS_ADDRESS=endpoint['address'], ANTIGRAVITY_CSRF_TOKEN=endpoint['csrf'])
     if thread_id:

@@ -1,3 +1,30 @@
+## 0.3.2 — délégation asynchrone, revue par issue et page Jetons & accès
+
+*Release couvrant les fusions dans `dev` du 21 au 23/12/2026 ; faits saillants :*
+
+### Délégation et revue
+- Revue par issue : `issue: <n>` joint le diff et les fichiers du worktree pour tous les experts ; `paths` est désormais transmis à ChatGPT, Meta AI et Antigravity ; `review_source` nomme ce qui a été relu ou écarté (#675 / #676). À confirmer avec de vrais experts.
+- Délégation asynchrone uniforme (dsh, autoclaw, claude-code) : `return_mode=receipt`, `wait_result`, `wait_seconds` et `verify` (#646 / #655, #666).
+- `reprise-dsh` ouvert à tout Reprise, avec garde anti-cycle et profondeur maximale de 3 sauts (#661 / #662).
+- Super Team : spécification, enveloppe de passation, `fresh_context`, modèle multi-domaines et disjonction des lots (#653 / #654, #659, #664).
+
+### reprise-gh et revue croisée
+- `reprise_gh_read` : pagination sans perte (#663 / #665), `next_arguments` à renvoyer tel quel et refus d'un `offset` placé dans `path` (#674).
+- Revue croisée automatique : cause exacte des verdicts illisibles journalisée (#656 / #657), formats de verdict français acceptés et libellés inconnus rejetés (#667).
+- Page « Jetons & accès » avec confirmation Touch ID (#317 / #662).
+
+### Installation (#679)
+- `deploy/installer` : construire et installer la version du dépôt sans paramètre, via Ansible.
+- `managed_update apply` : un journal qui a grossi ne périme plus le plan ; un refus nomme ce qui a changé.
+- `ansible-playbook deploy.yml --tags X` n'exécute plus que le rôle demandé.
+
+### Corrections et entretien
+- Meta AI : purge périodique de `processed/` et `archived/` (#668), modules manquants à l'installation (#671), baseline de bundle et contrôle CHERCHER/REMPLACER (#670).
+- `tools/disk-cleanup.sh` : purge des anciens builds et des restes de sauvegardes de l'app (#672 / #673).
+- ChatGPT : `chatgpt_desktop_pipe.py` découpé en trois modules et une façade, sans changement de comportement annoncé (#658 / #660).
+- CI : contrôle léger des PR documentaires (#656 / #657).
+
+
 ## 0.3.1 — stockage WAL unifié, revue croisée auto et durcissements
 
 *Release couvrant les fusions dans `dev` du 20 au 21/12/2026 ; faits saillants :*

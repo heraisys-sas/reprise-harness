@@ -1,0 +1,11 @@
+---
+# Revérifier la dernière installation, sans rien réinstaller. Lancé par deploy/verifier.
+- name: Vérifier l'installation de Reprise
+  hosts: reprise
+  gather_facts: true
+  become: false
+  tasks:
+    - name: Vérifier la dernière installation
+      ansible.builtin.import_role:
+        name: reprise_update
+        tasks_from: verify.yml

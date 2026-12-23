@@ -338,7 +338,7 @@ def _orchestrated_receipt(tasks, request_key, max_wait, clock=None):
 
 def review(root, question, *, kind='expertise', level='standard', paths=None,
            chat_id=None, file_paths=None, program=None, values=None, timeout=30, request_key=None,
-           tasks=None, max_wait=0, clock=None):
+           tasks=None, max_wait=0, clock=None, evidence=''):
     """Delegate a bounded Quick Apply submission to the local supervision endpoint.
 
     Mirrors the shape of codex_expert.review / claude_expert.review: returns
@@ -365,7 +365,7 @@ def review(root, question, *, kind='expertise', level='standard', paths=None,
     if not orchestrated and len(question) > QUESTION_MAX_CHARS:
         raise ValueError('Project directory and bounded question required')
     # Attach only explicit project file snapshots, as the CLI backends do.
-    snapshots = context_files(root, paths)
+    snapshots = evidence + context_files(root, paths)
     prompt_full = question + snapshots
     if orchestrated:
         # Règle du pointeur (#155) étendue à l'orchestré : le composeur ne

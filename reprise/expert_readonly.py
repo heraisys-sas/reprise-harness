@@ -14,6 +14,7 @@ import delegation_notifications
 from delegation_store import receipt_view, validate_key, validate_lookup
 from desktop_task_store import TaskStore
 import dsh_expert
+import dsh_jobs
 from expert_schemas import (
     BACKEND_MODELS,
     DesktopRegistryUnavailable,
@@ -25,8 +26,10 @@ from expert_schemas import (
     workspace_writes,
 )
 import reprise_verify
+import review_worktree
 
 MAX_RESULT_WAITS = 8
+DEFAULT_WAIT_SECONDS = 150  # reste sous les timeouts clients MCP de 180 s
 MAX_RESULT_SECONDS = 600
 
 
@@ -48,7 +51,7 @@ def wait_arguments(args):
     if not isinstance(args, dict) or args.keys() - {'request_key', 'wait_seconds'}:
         raise ValueError('Exact wait_result arguments required')
     validate_key(args.get('request_key'))
-    seconds = args.get('wait_seconds', MAX_RESULT_SECONDS)
+    seconds = args.get('wait_seconds', DEFAULT_WAIT_SECONDS)
     if (isinstance(seconds, bool) or not isinstance(seconds, (int, float))
             or not 0 < seconds <= MAX_RESULT_SECONDS):
         raise ValueError('wait_seconds must be a finite number in (0, 600]')
@@ -229,6 +232,72 @@ def task_snapshot(bridge, key, backend='claude-desktop', task_store_cls=TaskStor
             reader.close()
 
 
+def _read_job(db_path, scope, key):
+    import sqlite_wal_kit
+    validate_key(key)
+    try:
+        db = sqlite_wal_kit.open_read_only(db_path, timeout=2, autocommit=True)
+    except sqlite3.Error:
+        return None
+    try:
+        return dsh_jobs.job(db, scope, key)
+    except sqlite3.Error:
+        return None
+    finally:
+        db.close()
+
+
+def has_dsh_job(db_path, scope, key):
+    return _read_job(db_path, scope, key) is not None
+
+
+def _job_backend(db_path, scope, key):
+    """Avant le reçu d'admission, seul le job nomme le backend."""
+    return (_read_job(db_path, scope, key) or {}).get('backend') or 'dsh'
+
+
+def dsh_wait_result(bridge, args, cancel=None):
+    """#646 : attend le reçu terminal d'un tour détaché ; connexions propres (thread worker)."""
+    key, seconds = wait_arguments(args)
+    cancel = cancel if cancel is not None else threading.Event()
+    started = time.monotonic()
+    deadline = started + seconds
+    delay = 0.25
+    while not cancel.is_set():
+        try:
+            dsh_jobs.settle(bridge.db_path, str(bridge.root), key)
+        except sqlite3.OperationalError:
+            pass  # base occupée : nouvel essai au tour suivant
+        result = _ledger_result(bridge.db_path, str(bridge.root), key)
+        if result is not None and result.get('status') != 'admitted':
+            return _dsh_terminal(key, result)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            backend = (result or {}).get('backend') or _job_backend(bridge.db_path, str(bridge.root), key)
+            return wait_status(key, 'timeout', backend=backend, state='pending',
+                               waited_seconds=time.monotonic() - started) | {'next_action': 'wait_result'}
+        cancel.wait(min(delay, remaining))
+        delay = min(1.0, delay * 2)
+    return None
+
+
+def _dsh_terminal(key, result):
+    manifest, text = receipt_view({'result': result})
+    status, backend = result.get('status'), result.get('backend') or 'dsh'
+    state = 'indeterminate' if status in ('indeterminate', 'failed', 'timed_out', 'needs_review') else 'recorded'
+    common = {'result_sha256': manifest['result_sha256'], 'thread_id': result.get('thread_id'), 'state': state}
+    common.update({k: result[k] for k in ('verify', 'verify_request_key') if k in result})
+    extra = {k: result[k] for k in ('response', 'resumable', 'reason', 'error', 'patch_check', 'review_source') if k in result}
+    payload = wait_status(key, status, backend=backend, **common, **extra) | {'next_action': 'reprise_requests'}
+    envelope = {'jsonrpc': '2.0', 'id': 'x' * 254, 'result': tool_content(payload)}
+    if len(json.dumps(envelope, ensure_ascii=False)) <= TRANSPORT_LIMIT:
+        return payload
+    return wait_status(key, status, backend=backend, **common) | {
+        'next_action': 'reprise_requests', 'total_length': len(text), 'truncated': True,
+        'return_mode_effective': 'receipt',
+        'reason': 'Result exceeds transport limit; read with reprise_requests view=page or view=full.'}
+
+
 def metaai_snapshot(bridge, key, previous):
     task_id = previous.get('task_id')
     if not isinstance(task_id, str) or not task_id:
@@ -263,7 +332,15 @@ def lookup_requests(bridge, args):
     key = args.get('request_key')
     if key is None:
         return bridge.requests.lookup(args)
+    db = getattr(bridge, 'db', None)
+    detached = db is not None and dsh_jobs.job(db, str(bridge.root), key) is not None
+    if detached:  # #646 : runner disparu clos avant lecture
+        dsh_jobs.settle(bridge.db_path, str(bridge.root), key)
     historic = bridge.requests.lookup({'request_key': key})
+    if detached and view == 'receipt' and historic.get('state') == 'running' \
+            and not args.get('acknowledge', False):
+        return bridge.requests.lookup(args) | {'next_action': 'wait_result',
+                                               'next_call': {'tool': 'wait_result', 'request_key': key}}
     previous = historic.get('result') or {}
     backend = previous.get('backend')
     if backend not in ('claude-desktop', 'chatgpt', 'metaai') or not previous.get('admission_only'):
@@ -302,7 +379,11 @@ def lookup_requests(bridge, args):
     if view in ('full', 'receipt'):
         extra = bridge._with_patch_check(extra, patch_source, previous.get('patch_baseline'))
     if view == 'full':
-        return dict(snapshot, **extra, response=response, delegation_admission=historic)
+        payload = dict(snapshot, **extra, delegation_admission=historic)
+        if isinstance(payload.get('result'), dict) and payload['result'].get('reponse') == response:
+            payload['result'] = {k: v for k, v in payload['result'].items() if k != 'reponse'}
+        payload['response'] = response
+        return payload
     manifest.update(extra)
     if view == 'receipt':
         return manifest
@@ -369,6 +450,10 @@ def backends_payload(bridge, apple_mod):
         'verify': {'tool': 'reprise_verify', 'enabled': 'reprise_verify' in bridge.allowed_tools,
                    'levels': list(reprise_verify.LEVELS), 'result': 'wait_result',
                    'isolation': 'sandbox-exec', 'command_source': 'project registry'},
+        # #675 : tout expert reçoit le diff d'un worktree d'issue et le contenu de paths.
+        'review_material': {'issue': True, 'paths': True, 'max_bytes': {
+            **{name: review_worktree.DEFAULT_BUDGET for name in backend_registry.HANDLER_BACKENDS}, **review_worktree.BUDGETS,
+            'chatgpt': chatgpt_quick.chatgpt_desktop_pipe.MAX_PROMPT_CHARS - review_worktree.CHATGPT_RESERVE}},
         'result_transport': {
             'receipt': True, 'pagination': True, 'followup_receipt': True,
             'format': 'receipt-json-v1', 'transport_limit': TRANSPORT_LIMIT,

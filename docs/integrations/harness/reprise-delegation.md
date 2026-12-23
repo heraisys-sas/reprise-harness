@@ -44,6 +44,15 @@ There is currently no automatic durable clarification protocol. In manual mode, 
 
 Persist a unique `request_key` locally before every inference call, including follow-ups and aliases; retain it after a lost reply. Supply `parent_request_key` for child delegations. Use `reprise_requests` to list recent project requests or retrieve one by key, and acknowledge a received receipt explicitly. Replaying a key does not start a new attempt. After a timeout, lost response or uncertain parent, inspect the durable receipt before any resend; do not choose a new key to bypass an uncertain-attempt barrier. See [DELEGATION-PERSISTENCE.md](../../contracts/DELEGATION-PERSISTENCE.md).
 
+### Non-blocking execution via subagents (recommended)
+
+Use Reprise delegation (`reprise_delegate` with `return_mode="receipt"`, then `wait_result`) as the primary path. When the host harness exposes background subagents (or equivalent async runners) and a delegation or its wait may take more than a few seconds — or exceed the MCP client's per-call timeout (180 s observed on Antigravity, 22/12/2026) — wrap the call and its `wait_result` loop in a dedicated subagent so the coordinator stays responsive and wakes on notification instead of polling.
+
+- Skip the wrapper for quick read-only calls (`reprise_backends`, `reprise_requests`, `reprise_health`) or fast synchronous checks.
+- Reuse the same subagent/session for close follow-ups when supported; parallelize only independent lots.
+- Pass the `request_key`, baseline, scope and acceptance criteria explicitly, and request a compact factual return (status, receipt/SHA, checks, blockers).
+- If the host has no subagent tool, stay on `return_mode="receipt"` and chain bounded `wait_result` slices (`<= 150 s` on clients with a 180 s timeout) without re-dispatching.
+
 
 ### Bounded receipt retrieval (receipt-json-v1)
 
@@ -150,7 +159,7 @@ Respect `quota_blocked`, `budget_blocked`, `busy`, `running`, `awaiting_approval
 
 ## Backend and quota limits
 
-Codex is the default backend. Explicit `claude-code` is auto-detected at standard paths (`PATH`, `~/.local/bin/claude`, Homebrew) and verified natively via `claude auth status --json` (env allowlist strips API keys, never auto-routed — Golden Rule 20/12). It has no tools: only the question and explicit bounded project file snapshots are supplied. Its remaining quota is unknown. AutoClaw v2 (`zcode` headless, #321) and DSH (`reprise-dsh`, #320) are active backends; omitting `dsh_route`/`autoclaw_route` selects `AUTO_ROUTES` (`asi-cloud/asi1` free, `GLM-5.3` included) by default (operator decision 20/12). Offer another engine only after inspecting configured capabilities and billing; never claim a fallback occurred when no alternate adapter ran.
+Codex is the default backend. Explicit `claude-code` is auto-detected at standard paths (`PATH`, `~/.local/bin/claude`, Homebrew) and verified natively via `claude auth status --json` (env allowlist strips API keys, never auto-routed — Golden Rule 20/12). It has no tools: only the question and the evidence attached by Reprise are supplied. For any backend, pass `issue` to review the branch of `<workspace>/issues/<n>` (Reprise attaches its diff, uncommitted changes included) and `paths` for full files; do not paste a diff in the question. Read `review_source` in the result for the version reviewed and anything left out (décision opérateur 22/12, #675). Its remaining quota is unknown. AutoClaw v2 (`zcode` headless, #321) and DSH (`reprise-dsh`, #320) are active backends; omitting `dsh_route`/`autoclaw_route` selects `AUTO_ROUTES` (`asi-cloud/asi1` free, `GLM-5.3` included) by default (operator decision 20/12). Offer another engine only after inspecting configured capabilities and billing; never claim a fallback occurred when no alternate adapter ran.
 
 Explicit `backend: "claude-desktop"` uses the structured Quick Apply submission contract: bounded prompt, optional images/files (each under 30 MB) and optional UUID `chatId`; omission lets Desktop choose the active conversation. It dispatches a full turn (`dispatchOnQuickEntrySubmit`). Native overlay submission requires separately granted macOS permissions and a supervised driver; the bridge does not open or automate the UI. Persist `request_key` before submission; do not retry or fall back automatically.
 

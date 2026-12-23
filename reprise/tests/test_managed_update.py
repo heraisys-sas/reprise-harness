@@ -123,6 +123,24 @@ class ManagedUpdateTests(unittest.TestCase):
         self.assertTrue((self.target / 'Contents/unexpected').exists())
         self.assertFalse((update.operation(value) / 'app-before.app').exists())
 
+    def test_log_growth_does_not_expire_the_plan(self):
+        log = self.state / 'service-error.log';log.write_text('avant\n')
+        value = self.plan()
+        with log.open('a') as out:
+            out.write('Traceback après le plan\n')
+        self.assertEqual(update.apply(value)['status'], 'applied')
+        # verify relit depuis le plan : l'erreur écrite entre-temps reste signalée.
+        self.assertFalse(update.verify(self.receipt(value))['ok'])
+
+    def test_expired_plan_names_what_changed(self):
+        value = self.plan()
+        (self.target / 'Contents/unexpected').write_text('user change')
+        with self.assertRaisesRegex(ValueError, r'Changé depuis le plan : before_app\.'):
+            update.apply(value)
+        self.assertFalse(self.receipt(value).exists())
+        current = dict(value, nested={'harness': [1], 'codex': 2})
+        self.assertEqual(update.plan_changes(dict(value, nested={'harness': [0], 'codex': 2}), current), ['nested.harness'])
+
     def test_fingerprint_tampering_refused(self):
         value = self.plan();value['destination'] = str(self.home)
         with self.assertRaisesRegex(ValueError, 'altéré'):

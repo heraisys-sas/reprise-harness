@@ -20,6 +20,37 @@ Référence des canaux résumés dans [AGENTS.md](../../AGENTS.md). Les faits ci
 
 Un **seul connecteur actif côté Claude** depuis #124 : le dispatch natif QTi porté par ReClaude, qui relaie le socket unique `~/.reprise/run/quick-entry.sock` tenu par le daemon claude-desktopd (fusion 10/11/2026, client relais #130, emplacement #323). Un socket `connect()` refusé ou absent = daemon claude-desktopd arrêté — le démarrer est la réparation normale d'une délégation. `sampling/createMessage` est refusé par le client MCP Desktop (`-32601`). Pas d'API d'inférence publique. Voir `archive/docs-20261220/docs/integrations/claude/CLAUDE-MCP-PROBE.md` (archivé) et `docs/integrations/harness/reprise-delegation.md`.
 
+## Matière d'une revue : `issue` et `paths` (#675)
+
+Reprise lit la matière et la joint au prompt ; aucun expert n'a besoin d'ouvrir le dépôt (décision opérateur 22/12, #675). Source unique : `review_worktree.py`.
+
+- **`issue: <n>`** (expertise ou revue, tout backend) : diff du worktree `<workspace>/issues/<n>` depuis sa base commune avec la branche de référence du projet (`dev` par défaut). Commits, changements non commités et fichiers non suivis sont inclus ; le worktree n'est pas modifié. En `mode: "implementation"`, `issue` garde son sens de prise d'issue (`claude-code` seulement).
+- **`paths`** : contenu complet des fichiers, lus dans le worktree de l'issue, sinon dans `project_root`. `codex` les ouvre lui-même quand `issue` est absent.
+- **`review_source`** (résultat) : commit relu, base, empreinte du diff et tout ce qui n'a pas été transmis.
+
+| Backend | Budget de matière | Destination du code |
+|---|---|---|
+| `codex`, `claude-code`, `claude-desktop` | 200 000 octets | service du fournisseur |
+| `ironclaw` | 200 000 octets | runtime distant payant |
+| `metaai` | 120 Kio | service du fournisseur |
+| `dsh`, `autoclaw`, `antigravity-app` | 96 000 octets | service du fournisseur ou de la route |
+| `antigravity-cli` | 96 000 octets | Google AI Studio, **non privé** (`review_source.privacy`) |
+| `chatgpt` | 19 000 caractères, question comprise | service du fournisseur |
+| `foundation-models` | 16 000 octets (déduit du contexte d'environ 8 000 tokens, non mesuré) | local |
+
+Garde-fous : avertir plutôt que refuser (décision opérateur 22/12, #675).
+
+| Situation | Comportement |
+|---|---|
+| Matière trop grande | les parties qui tiennent partent ; les autres sont nommées dans le prompt et `not_included` ; si aucune ne tient, la première est coupée avec une marque (`cut`) |
+| Plusieurs worktrees pour l'issue | celui au commit le plus récent, les autres dans `other_workspaces` |
+| Worktree modifié pendant la revue | réponse conservée, `changed_during_review: true` |
+| Fichier au nom sensible (`.env`, clés) | retiré et nommé dans `omitted_sensitive` |
+| Secret reconnu dans le contenu | masqué (G2) |
+| Aucun worktree, aucun changement ni fichier | refus avant envoi : il n'y a rien à relire |
+
+À confirmer en conditions réelles : chaque transport avec un vrai compte (les tests s'arrêtent à la frontière de l'adaptateur).
+
 ## Classes de facturation et choix automatique (décision 30/11, #310)
 
 Décision opérateur du 30/11/2026 : « payé à l'usage » (`paid`) ne se confond pas avec « plan à coût fixe avec quotas » (`included`). Un plan payé doit être utilisé au maximum.

@@ -10,6 +10,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).parents[1]))
 sys.path.insert(0, str(Path(__file__).parent))
 import chatgpt_desktop_pipe as adapter
+import chatgpt_cdp as _cdp
 from test_chatgpt_desktop_pipe import HolderHarness, TestGuardedSend
 
 CONVERSATION_ID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
@@ -155,7 +156,7 @@ class ConversationIdReceiptTests(unittest.TestCase):
             [created_frame(CONVERSATION_ID), TURN_COMPLETE_FRAME],
             'req-260-replay')
         self.assertEqual(receipt['conversation_id'], CONVERSATION_ID)
-        with mock.patch.object(adapter, 'launch_cdp_process') as launch:
+        with mock.patch.object(_cdp, 'launch_cdp_process') as launch:
             replayed = adapter.send('synthetic request', self.holder.binary,
                                     self.holder.root, 'dedicated',
                                     request_key='req-260-replay')

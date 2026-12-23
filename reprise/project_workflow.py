@@ -20,6 +20,7 @@ import json
 import re
 
 import backend_registry
+import super_team_model
 
 SPEC = 'docs/specs/REPRISE-PROJECTS-UI.md'
 ROLES = ('chercheur', 'architecte', 'orchestrateur', 'worker', 'deterministe',
@@ -50,6 +51,18 @@ DEFAULT_CYCLE_TEMPLATE = {
               {'id': 'revue', 'name': 'Revue', 'roles': ['relecteur']},
               {'id': 'integration', 'name': 'Intégration', 'roles': ['orchestrateur', 'integrateur']},
               {'id': 'tracabilite', 'name': 'Traçabilité et documentation', 'roles': ['architecte']}]}
+
+# #653 lot 2 : gabarits multi-domaines, à part de DEFAULTS (rôles ouverts, forme différente
+# de validate_cycle_template, dont ROLES reste fermé).
+DOMAIN_CYCLE_TEMPLATES = super_team_model.DOMAIN_TEMPLATES
+
+
+def domain_cycle_template(domain):
+    """Copie indépendante (Q8) d'un gabarit de domaine."""
+    if domain not in DOMAIN_CYCLE_TEMPLATES:
+        raise ValueError(f'gabarit de domaine inconnu : {domain!r}')
+    return copy.deepcopy(DOMAIN_CYCLE_TEMPLATES[domain])
+
 
 ASI1 = {'harness': 'dsh', 'provider': 'asi-cloud', 'model': 'asi1'}
 

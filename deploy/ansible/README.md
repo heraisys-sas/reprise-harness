@@ -5,6 +5,25 @@ Outils orientés **opérateur humain** : utilisables même quand toute la chaîn
 tout passe par les opérations gérées du bundle (`inspect` → `plan` → `apply` → `verify`)
 et les opérations launchd documentées, jamais par édition manuelle de fichiers managés.
 
+## Installer une version
+
+Depuis une copie du dépôt à la version voulue :
+
+```sh
+deploy/installer
+```
+
+Aucun paramètre. La commande construit l'app depuis cette copie, ferme Reprise, l'installe
+avec ses intégrations (DSH, Claude, Codex, Antigravity, planificateur), la rouvre et vérifie.
+Elle ne pose pas de question : l'ancienne app est sauvegardée et le reçu est indiqué à la fin.
+Rouvrir ensuite DSH, Claude et Codex. À lancer depuis Terminal, pas depuis DSH : le build
+Swift y échoue (constaté le 21/12/2026). (décision opérateur 23/12, #679)
+
+Pour refaire seulement la vérification finale, sans rien réinstaller : `deploy/verifier`.
+
+L'archive Python épinglée est téléchargée une fois puis gardée dans `~/Library/Caches/Reprise`.
+Pour lire le plan avant de l'accepter : `ansible-playbook deploy.yml --tags build,update`.
+
 ## Premier réflexe : le diagnostic
 
 ```sh
@@ -28,7 +47,7 @@ daemon Quick Apply `claude-desktopd` (socket, lsof, père : enfant de Reprise ou
 | Intégration claude/harness déréglée | `--tags integrations` | plan → apply → verify par API module | — |
 | Le pont Meta AI ne répond plus | `--tags metaai` | répare modules/plist metaaid, recycle le daemon, vérifie qu'il tourne (pont fichiers, #277) | [METAI-INTEGRATION](../../docs/integrations/metaai/METAI-INTEGRATION.md) |
 | Copie Meta AI patchée périmée après update de l'app | `--tags metaai-copy -e reprise_metaai_redeploy=true` | plan lu + confirmé à la volée, apply, verify | [METAI-QUICKINVOKE](../../docs/integrations/metaai/METAI-QUICKINVOKE.md) |
-| Installer une nouvelle version du bundle | `--tags build,update` | build autonome puis managed_update (plan lu avant apply) | [RUNTIME-PACKAGING](../../docs/runbooks/RUNTIME-PACKAGING.md), [MANAGED-UPDATE](../../docs/runbooks/MANAGED-UPDATE.md) |
+| Installer une nouvelle version | `deploy/installer` | build autonome puis managed_update, sans question | [RUNTIME-PACKAGING](../../docs/runbooks/RUNTIME-PACKAGING.md), [MANAGED-UPDATE](../../docs/runbooks/MANAGED-UPDATE.md) |
 
 Double consentement sur toute écriture irréversible : variable dédiée (`reprise_auto_approve`,
 `reprise_metaai_redeploy`) **et** confirmation à la volée (`pause`). `cleanup` n'est jamais
@@ -40,8 +59,8 @@ les seules sauvegardes supprimables).
 | Tag | Rôle | Ce que ça fait |
 |---|---|---|
 | `diag` | `reprise_diag` | diagnostic lecture seule, rapport markdown horodaté |
-| `build` | `reprise_build` | construit le bundle via `restart-chain --runtime-archive` |
-| `update` | `reprise_update` | `managed_update` inspect/plan/pause/apply/verify (reçu horodaté) |
+| `build` | `reprise_build` | construit le bundle via `release_build.py`, sans l'ouvrir |
+| `update` | `reprise_update` | `managed_update` plan/pause/apply/verify (reçu horodaté) ; ferme Reprise avant l'apply |
 | `services` | `reprise_services` | repointe le LaunchAgent scheduler, ouvre ou relance Reprise.app (père de ses services, #564) |
 | `integrations` | `reprise_integrations` | réapplique claude + harness + antigravity via les outils propriétaires |
 | `metaai` | `reprise_metaai` | répare/recycle le pont Meta AI (modules, plist, `metaaid`) |

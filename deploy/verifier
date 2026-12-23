@@ -1,0 +1,9 @@
+#!/bin/sh
+# Vérifie la dernière installation de Reprise, sans rien réinstaller ni paramètre.
+set -eu
+command -v ansible-playbook >/dev/null 2>&1 || {
+    echo "ansible-playbook introuvable : l'installer avec « brew install ansible », puis relancer." >&2
+    exit 1
+}
+cd "$(dirname "$0")/ansible"
+exec ansible-playbook verifier.yml "$@"

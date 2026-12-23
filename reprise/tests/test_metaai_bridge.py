@@ -321,6 +321,7 @@ class MetaaiBridgeTests(RequestCalls, unittest.TestCase):
         self.assertFalse(page2['has_more'])
         full = self.call('reprise_requests', {'request_key': result['request_key'], 'view': 'full'})
         self.assertEqual(full['response'], big_text)
+        self.assertNotIn('reponse', full['result'])
 
     def test_wait_result_failed_metaai_task_is_not_finished(self):
         self.wire(self.values())

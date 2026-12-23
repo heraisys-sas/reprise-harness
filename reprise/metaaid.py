@@ -39,6 +39,8 @@ CONFIG_DEFAULTS = {
     "ui_bridge": False,
     "ui_socket": "~/" + runtime_paths.METAAI_TRIGGER_SOCKET_REL,
     "ui_app": "~/Applications/ReMetaAI.app/Contents/MacOS/Meta AI",
+    "purge_retention_days": bridge.DEFAULT_RETENTION_DAYS,
+    "purge_interval_s": 86400.0,
 }
 # Clés de l'ère WebDAV : ignorées, avec un mot dans le log pour la migration.
 LEGACY_DAV_KEYS = ("dav_host", "dav_port", "dav_root", "mount_point",
@@ -80,6 +82,50 @@ CFG: dict | None = None
 BRIDGE_ROOT: Path | None = None
 
 
+def _parse_nonneg(value, label: str, *, warn: bool = True) -> float | None:
+    if isinstance(value, bool):
+        if warn:
+            log(f"⚠ {label} invalide (booléen) — purge automatique ignorée")
+        return None
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        if warn:
+            log(f"⚠ {label} invalide ({value!r}) — purge automatique ignorée")
+        return None
+    if not (parsed >= 0) or parsed == float("inf"):
+        if warn:
+            log(f"⚠ {label} invalide ({value!r}) — purge automatique ignorée")
+        return None
+    return parsed
+
+
+def maybe_purge(bridge_root: Path, cfg: dict, last_purge_at: float | None,
+                monotonic_now: float | None = None, wall_now: float | None = None) -> float | None:
+    """Purge périodique de processed/ et archived/ via metaai_bridge_watch.purge (jamais inbox/outbox).
+
+    Une valeur 0 sur purge_interval_s ou purge_retention_days désactive la purge automatique (G3)."""
+    mono = time.monotonic() if monotonic_now is None else monotonic_now
+    interval = _parse_nonneg(cfg.get("purge_interval_s", 86400.0), "purge_interval_s", warn=last_purge_at is None)
+    if interval is None:
+        return mono if last_purge_at is None else last_purge_at
+    if interval == 0:
+        return last_purge_at
+    if last_purge_at is not None and mono - last_purge_at < interval:
+        return last_purge_at
+    days = _parse_nonneg(cfg.get("purge_retention_days", bridge.DEFAULT_RETENTION_DAYS), "purge_retention_days")
+    if days is None or days == 0:
+        return mono
+    try:
+        removed = bridge.purge(bridge_root, days, now=wall_now)
+    except (ValueError, OSError) as exc:
+        log(f"⚠ purge automatique refusée ({exc})")
+        return mono
+    if removed:
+        log(f"purge auto — {len(removed)} entrée(s) supprimée(s) (rétention {days:g} j)")
+    return mono
+
+
 def main() -> None:
     global CFG, BRIDGE_ROOT
     cfg = load_config()
@@ -111,8 +157,10 @@ def main() -> None:
     # corriger. La copie doit demeurer par elle-même (activité persistante
     # NSProcessInfo, cf. metaai_reprise.m) ; si elle meurt malgré tout,
     # dispatch_pending relance à la demande au moment du dispatch.
+    last_purge = maybe_purge(bridge_root, cfg, None)
     while True:
         time.sleep(60)  # le thread principal reste vivant (KeepAlive launchd)
+        last_purge = maybe_purge(bridge_root, cfg, last_purge)
 
 
 if __name__ == "__main__":

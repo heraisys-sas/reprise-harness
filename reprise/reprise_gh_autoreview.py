@@ -40,8 +40,14 @@ _SENSITIVE_PATH_RE = re.compile(
     r'^(?:\.github/|policy/|reprise/(?:reprise_gh[^/]*|perimetre_guard|secret_patterns|gh_integration)\.py$)'
 )
 
+_H = r'[^\S\r\n]*'  # espaces horizontales (inclut l'insécable), jamais \n
 _VERDICT_LINE_RE = re.compile(
-    r'^\s*(?:\d+\.\s*)?(?:\*{0,2})Verdict(?:\*{0,2})\s*:\s*[`*]*(APPROVE|REQUEST_CHANGES)(?=\s|[`*.]|$)',
+    r'^' + _H + r'\*{0,2}(?:\d+\.' + _H + r')?\*{0,2}Verdict\*{0,2}' + _H + r':' + _H
+    + r'(?:\*{1,2}' + _H + r')?[`*]*(APPROVE|REQUEST_CHANGES)[`*.]*' + _H + r'\r?$',
+    re.IGNORECASE | re.MULTILINE,
+)
+_VERDICT_LABEL_RE = re.compile(
+    r'^' + _H + r'(?:#{1,6}' + _H + r')?\*{0,2}(?:\d+\.' + _H + r')?\*{0,2}Verdict\*{0,2}' + _H + r':',
     re.IGNORECASE | re.MULTILINE,
 )
 _BLOCKING_FINDING_RE = re.compile(r'^\s*(?:[-*]\s*)?(?:\*{0,2}|`)(?:BLOQUANT|MAJEUR)\b', re.IGNORECASE | re.MULTILINE)
@@ -215,10 +221,14 @@ def parse_verdict(text):
             for item in findings[:20]:
                 parts.append('- ' + (item if isinstance(item, str) else json.dumps(item, ensure_ascii=False)))
         found.append((verdict, '\n'.join(parts) or raw[:4000]))
-    for match in _VERDICT_LINE_RE.finditer(raw):
+    line_matches = list(_VERDICT_LINE_RE.finditer(raw))
+    for match in line_matches:
         found.append((match.group(1).lower(), raw[:4000]))
     if not found:
         return None, 'unparseable'
+    # Tout libellé Verdict: non reconnu par la regex stricte (ex. refus suivi d'un motif) rend le parsing ambigu.
+    if len(_VERDICT_LABEL_RE.findall(raw)) != len(line_matches):
+        return None, 'ambiguous'
     verdicts = {v for v, _ in found}
     if len(verdicts) > 1:
         return None, 'ambiguous'
@@ -289,6 +299,31 @@ def _sanitize_comment_body(text):
     return re.sub(r'(?<![\w])@([A-Za-z0-9-]+)', '@\u200b\\1', redacted)
 
 
+def _record_parse_diag(reason, slice_index, total_slices, raw_text, kwargs):
+    """Journalise en 0600 (masque G2, borne) l'echec de parsing d'un verdict d'auto-revue."""
+    import os
+    import time
+    import secret_patterns
+    audit_path = kwargs.get('audit_path') or getattr(reprise_gh, 'DEFAULT_AUDIT_PATH', None)
+    if not audit_path:
+        return
+    diag_path = os.path.join(os.path.dirname(os.path.abspath(str(audit_path))), 'gh-autoreview-diag.jsonl')
+    excerpt = secret_patterns.redact(str(raw_text or ''))[:400]
+    entry = json.dumps({
+        'ts': time.time(), 'reason': reason,
+        'slice': slice_index, 'total_slices': total_slices,
+        'excerpt': excerpt,
+    }, ensure_ascii=False) + '\n'
+    try:
+        fd = os.open(diag_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+        try:
+            os.write(fd, entry.encode('utf-8'))
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
 def run_auto_review(who, store, repo, canonical_key, number, head_sha, excluded_harnesses,
                     reviewer=None, auto_review=True, skip_info=None, **kwargs):
     """Execute la revue croisee automatique si necessaire et autorisee."""
@@ -326,8 +361,10 @@ def run_auto_review(who, store, repo, canonical_key, number, head_sha, excluded_
     if not outputs or len(outputs) != len(slices):
         return _skip('slice_mismatch')
     parsed = [parse_verdict(text) for text in outputs]
-    if any(verdict is None for verdict, _ in parsed):
-        return _skip('unparseable_verdict')
+    for idx, (verdict, detail) in enumerate(parsed, 1):
+        if verdict is None:
+            _record_parse_diag(detail or 'unparseable', idx, len(parsed), outputs[idx - 1], kwargs)
+            return _skip('%s (tranche %d/%d)' % (detail or 'unparseable', idx, len(parsed)))
     overall = 'request_changes' if any(v == 'request_changes' for v, _ in parsed) else 'approve'
     sections = []
     for idx, (verdict, summary) in enumerate(parsed, 1):

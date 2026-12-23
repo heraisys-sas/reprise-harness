@@ -23,6 +23,7 @@ sys.path.insert(0, str(SOURCE))
 import claude_integration as claude
 import gh_integration
 import harness_integration as dsh
+import operator_presence
 import package_helpers
 import reprise_gh_actors
 import reprise_gh_pulls
@@ -52,6 +53,8 @@ class ManagedGhTests(unittest.TestCase):
         self.env.start(); self.addCleanup(self.env.stop)
         self.default = patch.object(reprise_gh_actors, 'DEFAULT_STATE_DIR', str(self.base))
         self.default.start(); self.addCleanup(self.default.stop)
+        self.presence = patch.object(operator_presence, 'confirm', return_value=True)
+        self.presence.start(); self.addCleanup(self.presence.stop)
         self.gh = self.base  # S = parent de l'état Reprise
         self.registry = self.gh / 'gh-actors.sqlite'
         self.audit = self.gh / 'gh-audit.jsonl'

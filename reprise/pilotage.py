@@ -100,9 +100,10 @@ def unavailable_sender(proposal, text):
 # Statuts d'un reçu reprise_delegate qui valent « envoyé » (réponse prête, admise ou en cours) ;
 # tout autre statut est rendu comme refus nommé, sans nouvel essai.
 SENT_STATUSES = ('finished', 'admitted', 'running', 'needs_review')
-# Attente client admise seulement là où le tour survit à la CLI : Codex (tour tenu par codexd).
-# dsh/claude-code/autoclaw tournent dans le processus de la CLI jusqu'à leur fin ; dsh refuse
-# d'ailleurs tout budget (BACKEND_BUDGETS, #279). Les applications de bureau ne font qu'admettre.
+# Attente client admise seulement là où le tour survit à la CLI : Codex (tour tenu par codexd)
+# et dsh en return_mode='receipt' (#646 : admission par sous-processus détaché, budgets
+# wait/execution admis ; la voie opérateur reste synchrone pour PilotageChat.swift).
+# claude-code/autoclaw tournent dans le processus de la CLI jusqu'à leur fin.
 WAIT_BACKENDS = {'codex': 600}
 
 

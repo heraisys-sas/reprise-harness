@@ -339,6 +339,7 @@ def inventory(home=CLONES_HOME, *, specs=None, manifest_path=MANIFEST_PATH,
 
 def plan(home=CLONES_HOME, *, specs=None, manifest_path=MANIFEST_PATH):
     """Actions par clone, dans l'ordre d'exécution d'apply."""
+    specs = specs if specs is not None else CLONES
     state = inventory(home, specs=specs, manifest_path=manifest_path)
     out = {}
     for name, row in state.items():
