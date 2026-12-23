@@ -1,6 +1,6 @@
 # Rapport d'essai — MCP inversé (#685)
 
-> **État** : simulation et vraie session faites le 23/12/2026. C8a est confirmé ; reste à l'opérateur à juger C8b.
+> **État** : simulation et vraie session faites le 23/12/2026. C8a est confirmé. **Suite retenue par l'opérateur : ACP** ([essai](../acp/REPORT.md), #688).
 > **Bancs** : (1) simulation : vrai Claude Code 2.1.357, vrai `mcp-server-git` 2026.12.18, faux modèle local, Linux ; (2) vraie session connectée, lancée par l'opérateur sur son Mac.
 
 ## Résultat
@@ -27,7 +27,7 @@ Un vrai modèle écrit ses appels l'un après l'autre, et Claude Code peut lance
 
 Vérifié en simulation en espaçant de 300 ms les six appels d'un même message : 21 sur 21 rapprochés et 0 simultané, comme sur le Mac ; sans pause, 6 simultanés. C'est l'explication la plus probable, mais les horaires de la session réelle n'ont pas été conservés pour la prouver.
 
-Le défaut est dans la mesure : le seuil exigeait un chevauchement que la session réelle ne garantit pas. `essai.py` affiche désormais « partiel » dans ce cas (choix d'agent, à valider). Le rapprochement utilise l'identifiant, jamais l'heure.
+Le défaut est dans la mesure : le seuil exigeait un chevauchement que la session réelle ne garantit pas. `essai.py` affiche désormais « partiel » dans ce cas (décision opérateur 23/12, #685). Le rapprochement utilise l'identifiant, jamais l'heure.
 
 ## C8a — Observabilité
 
@@ -54,11 +54,9 @@ Correction : la spec v0.3 comparait avec `claude_session_observer.py`. Ce module
 
 `reprise-gh` (#270) apporte déjà ces gains pour GitHub. Un second essai n'a d'intérêt que pour un autre service à identifiants.
 
-## Suite proposée (choix d'agent, à valider)
+## Suite (décision opérateur 23/12, #685)
 
-C8a étant confirmé, l'opérateur tranche :
-- **un service à identifiants, hors GitHub, a besoin de gouvernance** : second essai C8b ;
-- **sinon** : plan B, prototype ACP, dont les actions signalées couvrent aussi Bash et les éditions.
+Pas de second essai de gouvernance. Le plan B est lancé : prototype ACP (#688), dont les actions signalées couvrent aussi Bash et les éditions.
 
 ## Limites
 

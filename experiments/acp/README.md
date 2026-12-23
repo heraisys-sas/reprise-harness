@@ -1,0 +1,34 @@
+# Prototype ACP (#688)
+
+Reprise ouvre elle-même une session de Claude Code et de Codex par l'Agent Client Protocol, suit leurs actions, en refuse une, les arrête et les reprend. Conception et critères : [spécification](../../docs/specs/ACP.md). Résultats : [rapport](REPORT.md).
+
+## Lancer l'essai
+
+```sh
+python3 experiments/acp/essai_acp.py
+```
+
+Rien à taper ensuite : le rapport s'affiche et s'enregistre dans `rapport-session.txt`, à côté du script (non suivi par git, sans contenu).
+
+- **Prérequis** : Node.js 22 ou plus récent, et au moins un agent installé et connecté (`claude`, `codex` ou celui de ChatGPT.app).
+- **Consommation** : quatre courtes demandes par agent, sur l'abonnement connecté. Aucune clé API n'est transmise, et l'essai s'arrête avant toute demande si la connexion n'est pas un abonnement (G1).
+- **Effets** : tout se passe dans un dossier temporaire, supprimé à la fin. Les réglages ne changent pas. Une session d'essai par agent reste dans son historique. Au premier lancement, les deux adaptateurs sont installés dans `node_modules/`, ici même (environ 90 Mo).
+- **`--agent claude`** ou **`--agent codex`** : un seul agent.
+- **`--simulate`** : vrais agents devant un faux modèle local, sans compte ni quota.
+
+## Fichiers
+
+| Fichier | Rôle |
+|---|---|
+| `client.py` | Client ACP, commun à tous les agents |
+| `agents.py` | Tout ce qui est propre à un agent |
+| `essai_acp.py` | Mesure de A1 à A8 |
+| `fakes.py` | Faux modèles de la simulation |
+| `test_client.py` | Tests, sans Node, réseau ni compte |
+
+Le relais, le journal et le serveur git viennent de [`mcp-inverse/`](../mcp-inverse/README.md).
+
+| Essai | Date | Résultat |
+|---|---|---|
+| Simulation, Claude Code 2.1.357 et Codex, Linux | 23/12/2026 | A1 à A8 réussis pour les deux |
+| Vraies sessions, Mac | — | À faire |
