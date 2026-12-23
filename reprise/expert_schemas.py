@@ -312,9 +312,10 @@ POLICY_PROPERTIES = {
                          'description': 'Authorize turn/interrupt when execution_seconds is reached.'},
 }
 PATHS_SCHEMA = {'type': 'array', 'maxItems': 30, 'items': {'type': 'string'},
-                'description': 'Files whose full content is given to the expert: relative to project_root '
-                               '(reprise_backends), or to the issue worktree when issue is set. Most experts '
-                               'see no other file.'}
+                'description': 'Files or folders whose content is given to the expert: relative to project_root '
+                               '(reprise_backends), or to the issue worktree when issue is set. A folder means its '
+                               'git-tracked files, within the expert budget; review_source names what was left out. '
+                               'Most experts see no other file.'}
 RECONCILE_SCHEMA = {
     'type': 'object', 'properties': {
         'request_key': {'type': 'string', 'minLength': 1, 'maxLength': 128, 'pattern': r'\S'},
@@ -324,9 +325,13 @@ RECONCILE_SCHEMA = {
 SCHEMA = {'type': 'object', 'properties': {
     'return_mode': RETURN_MODES,
     'question': {'type': 'string', 'maxLength': QUESTION_MAX_CHARS},
-    'request_key': {'type': 'string', 'maxLength': 128},
+    'request_key': {'type': 'string', 'maxLength': 128,
+                    'description': 'Recommended: your own unique key, saved before the call, so that a lost reply can be '
+                                   'recovered without a duplicate. Omitted: generated and returned '
+                                   '(request_key_generated: true); after a lost reply, look it up with '
+                                   'reprise_requests before resending.'},
     'parent_request_key': {'type': 'string', 'maxLength': 128}},
-    'required': ['question', 'request_key'], 'additionalProperties': False}
+    'required': ['question'], 'additionalProperties': False}
 TOOLS = [
     {'name': 'wait_result', 'description': 'Observe an existing delegated response (claude-desktop, chatgpt, metaai; dsh, autoclaw, claude-code expertise with return_mode=receipt) or a reprise_verify verdict without dispatch. Blocking call for a background job; timeout requires same-key reconciliation, not native Codex reconciliation.',
      'inputSchema': {'type': 'object', 'properties': {
@@ -367,7 +372,7 @@ TOOLS = [
                     'properties': {'commit': {'type': 'string', 'pattern': '^(?:[0-9a-f]{40}|[0-9a-f]{64})$'},
                                    'paths': {'type': 'array', 'minItems': 1, 'maxItems': metaai_bundle.MAX_PATHS,
                                              'items': {'type': 'string', 'minLength': 1, 'maxLength': 1024}}}}},
-         'required': ['question', 'kind', 'request_key']}},
+         'required': ['question', 'kind']}},
     {'name': 'reprise_verify', 'description': 'Run the project-declared test command (registry; never a model-supplied command) on a project worktree, sandboxed (sandbox-exec, no external network), bounded and cached by tree hash. level targeted (default; tests selected from changed files, escalates to full when unsure) or full (before merge). Returns a cached verdict or admitted + request_key: read the compact verdict with wait_result.',
      'inputSchema': {'type': 'object', 'properties': {
          'project': {'type': 'string', 'minLength': 1, 'maxLength': 200, 'description': 'Registry project name or id; default: the project of this bridge root.'},
@@ -392,13 +397,13 @@ TOOLS = [
     {'name': 'codex_review', 'description': 'Ask Codex for a read-only project review. Uses ChatGPT quota. No automatic retries or approval. Returns its answer and session ID.',
      'inputSchema': SCHEMA | {'properties': SCHEMA['properties'] | POLICY_PROPERTIES | {'paths': PATHS_SCHEMA}}},
     {'name': 'codex_followup', 'description': 'Continue a review created by this project bridge; preserves its Codex conversation.',
-     'inputSchema': SCHEMA | {'properties': SCHEMA['properties'] | POLICY_PROPERTIES | {'thread_id': {'type': 'string'}}, 'required': ['question', 'thread_id', 'request_key']}},
+     'inputSchema': SCHEMA | {'properties': SCHEMA['properties'] | POLICY_PROPERTIES | {'thread_id': {'type': 'string'}}, 'required': ['question', 'thread_id']}},
     {'name': 'reprise_followup', 'description': 'Continue an owned project session and inherit its execution mode. Omitted model preserves the thread route; explicit model overrides it, preserving effort. No fallback.',
      'inputSchema': SCHEMA | {'properties': SCHEMA['properties'] | POLICY_PROPERTIES | {
          'model': MODEL_SCHEMA, 'mode': MODE_SCHEMA,
          'thread_id': {'type': 'string'}, 'backend': {'type': 'string', 'enum': ['codex', 'ironclaw', 'claude-code', 'claude-desktop', 'foundation-models', 'chatgpt', 'metaai', 'dsh']},
          'dsh_route': DSH_ROUTE_SCHEMA},
-         'required': ['question', 'thread_id', 'backend', 'request_key']}},
+         'required': ['question', 'thread_id', 'backend']}},
     {'name': 'reprise_resume', 'description': 'List interrupted tasks reconstructed from local logs that can be retried (quota, guard or missing dispatch). Read-only; no automatic retry.',
      'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False}},
     {'name': 'reprise_health', 'description': 'Post-update health: versions, whether supervised servers need relaunch, whether watched log signatures are still present, human-required actions, plus an on-device Foundation Models explanation. Read-only.',
@@ -500,6 +505,8 @@ def project_file_paths(root, names):
             raise ValueError('filePaths : fichier introuvable dans le projet')
         if not target.is_relative_to(root):
             raise ValueError(refusal)
+        if target.is_dir():
+            raise ValueError('filePaths : un dossier ne se joint pas ; listez ses fichiers.')
         resolved.append(str(target))
     return resolved
 

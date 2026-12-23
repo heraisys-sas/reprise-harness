@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import sqlite3
+import subprocess
 import time
 import uuid
 from pathlib import Path
@@ -81,6 +82,36 @@ def _root_git_context(root):
         return None
 
 
+def folder_files(folder):
+    """#682 : fichiers réguliers suivis par git sous ce dossier, chemins relatifs à lui, triés."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+    try:
+        listed = subprocess.run(['git', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null',
+                                 'ls-files', '-z'], cwd=str(folder), env=env, stdin=subprocess.DEVNULL,
+                                capture_output=True, timeout=60, check=True).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    folder = Path(folder).resolve()
+    names = sorted(set(filter(None, os.fsdecode(listed).split('\0'))))
+    return [name for name in names if not (folder / name).is_symlink() and (folder / name).is_file()
+            and (folder / name).resolve().is_relative_to(folder)]
+
+
+def _folder_sha256(folder):
+    """Une empreinte par dossier : la liste d'entrées reste bornée, tout changement d'un fichier suivi se voit."""
+    names = folder_files(folder)
+    if not names:
+        raise ValueError("Folder without any git-tracked file in paths: list its files instead")
+    total = hashlib.sha256()
+    for name in names:
+        content = hashlib.sha256()
+        with (folder / name).open("rb") as source:
+            for chunk in iter(lambda: source.read(65536), b""):
+                content.update(chunk)
+        total.update(os.fsencode(name) + b"\0" + content.digest())
+    return total.hexdigest()
+
+
 def file_evidence(root, paths=None, file_paths=None):
     evidence = []
     root = Path(root).resolve(strict=True)
@@ -88,7 +119,7 @@ def file_evidence(root, paths=None, file_paths=None):
         if not isinstance(names, list) or len(names) > 30:
             raise ValueError("Bounded file path list required")
         for name in names:
-            if not isinstance(name, str):
+            if not isinstance(name, str) or not name:
                 raise ValueError("File path required")
             if project_relative and Path(name).is_absolute():
                 raise ValueError("Project-relative path required")
@@ -113,8 +144,13 @@ def file_evidence(root, paths=None, file_paths=None):
                 path = path.resolve(strict=True)
             if project_relative and not path.is_relative_to(root):
                 raise ValueError("Project-relative path required")
-            if not path.is_file() or path.stat().st_size > 31457280:
-                raise ValueError("Regular file at most 30 MB required")
+            if path.is_dir():
+                evidence.append({"path": str(path), "sha256": _folder_sha256(path)})
+                continue
+            if not path.is_file():
+                raise ValueError("Regular file or folder required")
+            if path.stat().st_size > 31457280:
+                raise ValueError("File larger than 30 MB: %s" % path.name)
             fingerprint = hashlib.sha256()
             with path.open("rb") as source:
                 remaining = 31457281

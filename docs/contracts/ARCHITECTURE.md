@@ -49,7 +49,7 @@ Harness client (Codex, DSH, Claude Code, Claude Desktop)
 
 Invariants (détail : [DELEGATION-PERSISTENCE](DELEGATION-PERSISTENCE.md)) :
 - **Admission ≠ envoi ≠ résultat.** Aucune transaction ne couvre un appel externe ; un envoi incertain devient `indeterminate` et se réconcilie, il n'est jamais rejoué automatiquement.
-- **`request_key` persistée par l'appelant** : la même clé rend le même reçu après redémarrage ; la lignée passe par `parent_request_key`.
+- **`request_key` persistée par l'appelant**, ou générée et rendue si elle manque (décision opérateur 23/12, #682) : la même clé rend le même reçu après redémarrage ; la lignée passe par `parent_request_key`.
 - **Aucun repli payant à l'usage implicite.** Le routeur (`expert_router`) ne substitue qu'entre routes `free`/`included`, jamais vers une route `paid` ou `unknown`, jamais après un refus de manifeste. #288 exigeait un prix externe corroboré pour la cible explicite ; depuis #310 (30/11), une route `free`/`included` **de capacité comparable** est servie sans prix (un candidat au prix corroboré reste préféré), jamais un backend léger ou local (`light` au registre : `foundation-models`, raison `light_without_price`) ; la `default_chain` de l'opérateur est inchangée. Reçu : `requested_route`, `served_route`, `substitution_reason: refusal:<cause>`, `served_billing`, `price_basis: none|corroborated`. Sans candidat, le refus d'origine porte `eligible_backends`, rien n'est lancé.
 - **Claude Desktop (recommandation Astra A+B, 20/10)** : Quick Apply déclenche, MCP `get_task`/`await_task` remet la demande, SQLite conserve ; seul `submit_result` validé vaut retour.
 - **Backends asynchrones** (metaai, chatgpt) : l'admission rend la main ; la réponse se collecte par `wait_result` sur la même clé.

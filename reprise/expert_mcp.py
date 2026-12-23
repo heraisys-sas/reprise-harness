@@ -876,6 +876,12 @@ class Bridge:
         if not isinstance(args, dict):
             raise ValueError('Object arguments required')
         args = enforce_fresh_context(name, args)  # #653 : avant tout créneau ou reçu
+        if name in INFERENCE_TOOLS and (
+                args.get('request_key') is None or isinstance(args['request_key'], str) and not args['request_key'].strip()):
+            # #682 (décision opérateur 23/12) : une clé oubliée est générée et rendue, pas refusée.
+            generated = 'auto-' + uuid.uuid4().hex
+            result = self.call(name, dict(args, request_key=generated))
+            return (dict(result, request_key_generated=True) if result.get('request_key') == generated else result)
         # #646 : verify reste hors de l'identité de la requête : le basculer ne doit pas
         # permettre de relancer une demande encore incertaine.
         verify = None
@@ -993,6 +999,7 @@ class Bridge:
                 detach = {'evidence': before_evidence, 'baseline': baseline, 'mode': mode, 'verify': verify,
                           'verify_allowed': verify_options['allowed'], 'harness': verify_options['harness'],
                           'harness_source': verify_options['harness_source']}
+            self._chain_matter = None
             try:
                 result = self._call(name, clean, on_turn=attach, **({'detach': detach} if detach else {}),
                                     **({'matter': matter} if matter else {}))
@@ -1000,6 +1007,7 @@ class Bridge:
                 result = self.attempt_substitution(name, clean, mode, attach, result, key, matter)
             finally:
                 self.requests.release(key, self.owner)
+            matter = matter or self._chain_matter
             if matter:
                 result = dict(result, review_source=dict(matter['source']))
             if by_issue:  # la réponse vaut pour la version relue, nommée dans review_source
@@ -1064,9 +1072,13 @@ class Bridge:
         return manifest
 
     def _review_matter(self, args, backend, mode='expertise'):
-        """#675 : diff d'un worktree d'issue, et `paths` pour les adaptateurs qui n'en envoient pas le contenu."""
-        issue = args.get('issue')
-        if mode != 'expertise' or (issue is None and not (args.get('paths') and backend in review_worktree.NO_CONTENT)):
+        """#675 : diff d'un worktree d'issue, et `paths` pour les adaptateurs qui n'en envoient pas le contenu.
+
+        #682 : un dossier de `paths` passe aussi par ici, sauf pour codex qui l'ouvre lui-même."""
+        issue, paths = args.get('issue'), args.get('paths')
+        if mode != 'expertise' or (issue is None and not (paths and (
+                backend in review_worktree.NO_CONTENT
+                or backend not in (None, 'codex') and review_worktree.has_folder(self.root, paths)))):
             return None
         return review_worktree.collect(self.db_path.parent, self.root, issue, args.get('paths'))
 
@@ -1081,6 +1093,13 @@ class Bridge:
     def wait_result(self, args, cancel=None):
         if 'wait_result' not in self.allowed_tools:
             raise ToolNotEnabled('wait_result')
+        wait_arguments(args)
+        ignored = expert_readonly.ignored_wait_arguments(args)
+        result = self._wait_result({k: v for k, v in args.items() if k in expert_readonly.WAIT_ARGUMENTS}, cancel)
+        # #682 : un argument inconnu ne change pas une lecture ; il est signalé, pas refusé.
+        return dict(result, ignored_arguments=ignored) if ignored and result is not None else result
+
+    def _wait_result(self, args, cancel=None):
         key = args.get('request_key')
         backend = None
         if reprise_verify.is_key(key):
@@ -1121,6 +1140,9 @@ class Bridge:
     def _tag(manifest, result):
         """A receipt manifest reports the delegation status, not the lookup status."""
         manifest['status'] = result['status']
+        if result['status'] == 'admitted' and (result.get('next_call') or {}).get('tool') == 'wait_result':
+            # #682 : une admission n'est pas une réponse à collecter.
+            manifest.update(next_action='wait_result', next_call=result['next_call'])
         manifest.update({k: result[k] for k in ('verify', 'verify_request_key') if k in result})
         return manifest
 
@@ -1218,6 +1240,7 @@ class Bridge:
         backend = args.get('backend')
         if backend is None:
             if name == 'reprise_delegate' and (self.caller_backend == 'codex' or 'codex' in self.call_chain):
+                import expert_router  # manquait : NameError pour un appelant codex sans backend (#682)
                 picked = expert_router.chain_candidates(self, self.default_chain)
                 if picked is not None:
                     backend = picked
@@ -1496,6 +1519,9 @@ class Bridge:
             return
         # #675 : la matière remplace la lecture de `paths` par l'adaptateur.
         paths, extra = args.get('paths'), {}
+        if matter is None and args.get('backend') is None and backend != 'codex':
+            # #682 : expert choisi par la chaîne par défaut, inconnu à l'admission.
+            matter = self._chain_matter = self._review_matter(args, backend, mode)
         if matter:
             paths, extra = None, {'evidence': review_worktree.render(matter, backend, question)}
         detached = {'review': {'text': extra['evidence'], 'source': matter['source'], 'worktree': matter['worktree'],

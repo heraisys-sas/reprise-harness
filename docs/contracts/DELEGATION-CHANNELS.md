@@ -25,7 +25,7 @@ Un **seul connecteur actif côté Claude** depuis #124 : le dispatch natif QTi p
 Reprise lit la matière et la joint au prompt ; aucun expert n'a besoin d'ouvrir le dépôt (décision opérateur 22/12, #675). Source unique : `review_worktree.py`.
 
 - **`issue: <n>`** (expertise ou revue, tout backend) : diff du worktree `<workspace>/issues/<n>` depuis sa base commune avec la branche de référence du projet (`dev` par défaut). Commits, changements non commités et fichiers non suivis sont inclus ; le worktree n'est pas modifié. En `mode: "implementation"`, `issue` garde son sens de prise d'issue (`claude-code` seulement).
-- **`paths`** : contenu complet des fichiers, lus dans le worktree de l'issue, sinon dans `project_root`. `codex` les ouvre lui-même quand `issue` est absent.
+- **`paths`** : contenu complet des fichiers, lus dans le worktree de l'issue, sinon dans `project_root`. `codex` les ouvre lui-même quand `issue` est absent. Un dossier est accepté : il vaut pour ses fichiers suivis par git, dans leur version de la copie de travail, après les fichiers nommés un à un et dans le budget ci-dessous ; `review_source.folders` le nomme (décision opérateur 23/12, #682). Pour un gros sous-ensemble du dépôt vers Meta AI, `bundle` (2 Mio) convient mieux.
 - **`review_source`** (résultat) : commit relu, base, empreinte du diff et tout ce qui n'a pas été transmis.
 
 | Backend | Budget de matière | Destination du code |
@@ -43,6 +43,9 @@ Garde-fous : avertir plutôt que refuser (décision opérateur 22/12, #675).
 | Situation | Comportement |
 |---|---|
 | Matière trop grande | les parties qui tiennent partent ; les autres sont nommées dans le prompt et `not_included` ; si aucune ne tient, la première est coupée avec une marque (`cut`) |
+| Fichier binaire dans un dossier de `paths` | écarté et nommé dans `omitted_binary` |
+| Plus de 50 noms écartés | 50 noms dans le reçu, le total dans `not_included_count` ou `omitted_binary_count` |
+| Dossier sans fichier suivi par git | refus qui demande de lister les fichiers |
 | Plusieurs worktrees pour l'issue | celui au commit le plus récent, les autres dans `other_workspaces` |
 | Worktree modifié pendant la revue | réponse conservée, `changed_during_review: true` |
 | Fichier au nom sensible (`.env`, clés) | retiré et nommé dans `omitted_sensitive` |

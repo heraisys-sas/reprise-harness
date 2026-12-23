@@ -274,7 +274,7 @@ def _execute(db, payload):
     import patch_check
     root, review = payload['root'], payload.get('review')
     result = _review(db, payload)
-    if review:  # #675 : la réponse vaut pour la version relue, nommée dans review_source
+    if review and 'issue' in review['source']:  # #675 : la réponse vaut pour la version relue, nommée dans review_source
         import review_worktree
         source = review['source']
         if review_worktree.changed(review, payload['state'], root, review['paths']):
@@ -282,9 +282,11 @@ def _execute(db, payload):
         result, root, changed = dict(result, review_source=source), review['worktree'], False
     else:
         try:
-            changed = payload['evidence'] != file_evidence(root, payload['paths'])
+            changed = payload['evidence'] != file_evidence(root, review['paths'] if review else payload['paths'])
         except (ValueError, OSError):
             changed = True
+        if review:  # #682 : dossiers de `paths`, sans issue
+            result = dict(result, review_source=review['source'])
     if changed and payload['mode'] == 'implementation':
         result = dict(result, project_files_changed=True)
     elif changed:

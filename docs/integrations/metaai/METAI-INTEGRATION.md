@@ -12,7 +12,7 @@ La délégation metaai est **asynchrone** : le reçu de `reprise_delegate` est u
 
 1. `reprise_delegate` → admission (`response=null`, `admission_only=true`) + inbox écrite avec le bloc `consignes` versionné (`metaai_taskstore.CONSIGNES_ECHANGE`) ;
 2. injection du prompt d'instruction dans la session ReMetaAI par le **pont metaaid seul** (dispatcher UI + markers `.ui-state` idempotents — décision opérateur du 27/11 : Reprise n'injecte pas lui-même, metaaid est aussi le seul consommateur de l'outbox donc détenteur du roundtrip) ;
-3. le demandeur appelle **`wait_result`** avec la même `request_key` jusqu'à `status=finished` (attente réentrante, un timeout se reprend, jamais re-dispatché) ;
+3. le demandeur appelle **`wait_result`** avec la même `request_key` jusqu'à `status=finished` (attente réentrante, un timeout se reprend, jamais re-dispatché) ; en `return_mode=receipt`, le reçu porte `next_action: wait_result` et `next_call` (#682) ;
 4. réponse finale = `result.reponse` + `result.confiance` (0–1) ; watcher metaaid a fait `record_result`.
 
 Tests de régression : `reprise/tests/test_metaai_consignes.py` (présence + format consignes, cohérence prompt/consignes, `CIRCUIT_DEMANDEUR` sur le reçu, config `bridge_root`, refus de `dav_root`).
@@ -46,7 +46,7 @@ Cycle : `pending → dispatched → answered` (+ `answered_orphan`). Aller : `di
 
 ## Paquet de revue (#318)
 
-Pour relire une branche en cours, passer `issue` (et `paths` si besoin) : le diff et les fichiers sont joints à la question de la tâche (décision opérateur 22/12, #675, voir [DELEGATION-CHANNELS](../../contracts/DELEGATION-CHANNELS.md)). `bundle` reste la voie des fichiers complets d'un commit.
+Pour relire une branche en cours, passer `issue` (et `paths` si besoin) : le diff et les fichiers sont joints à la question de la tâche (décision opérateur 22/12, #675, voir [DELEGATION-CHANNELS](../../contracts/DELEGATION-CHANNELS.md)). `bundle` reste la voie des fichiers complets d'un commit. `paths` accepte aussi des dossiers, joints à la question dans la limite de 120 Kio (décision opérateur 23/12, #682).
 
 `reprise_delegate` (backend `metaai` seulement) accepte `bundle = {commit: <sha hex complet>, paths: [≤ 60 chemins relatifs]}`. La question reste limitée à 24 000 caractères ; les fichiers du paquet ne comptent pas dans cette limite. (décision opérateur 11/12, #433)
 

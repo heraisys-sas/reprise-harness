@@ -42,7 +42,7 @@ There is currently no automatic durable clarification protocol. In manual mode, 
 
 ## Recover receipts before continuing
 
-Persist a unique `request_key` locally before every inference call, including follow-ups and aliases; retain it after a lost reply. Supply `parent_request_key` for child delegations. Use `reprise_requests` to list recent project requests or retrieve one by key, and acknowledge a received receipt explicitly. Replaying a key does not start a new attempt. After a timeout, lost response or uncertain parent, inspect the durable receipt before any resend; do not choose a new key to bypass an uncertain-attempt barrier. See [DELEGATION-PERSISTENCE.md](../../contracts/DELEGATION-PERSISTENCE.md).
+Persist a unique `request_key` locally before every inference call, including follow-ups and aliases; retain it after a lost reply. If you omit it, Reprise generates one and returns it with `request_key_generated: true`: save it at once, and after a lost reply find it with `reprise_requests` before resending (décision opérateur 23/12, #682). Supply `parent_request_key` for child delegations. Use `reprise_requests` to list recent project requests or retrieve one by key, and acknowledge a received receipt explicitly. Replaying a key does not start a new attempt. After a timeout, lost response or uncertain parent, inspect the durable receipt before any resend; do not choose a new key to bypass an uncertain-attempt barrier. See [DELEGATION-PERSISTENCE.md](../../contracts/DELEGATION-PERSISTENCE.md).
 
 ### Non-blocking execution via subagents (recommended)
 
@@ -236,6 +236,9 @@ Run `wait_result(request_key=saved_key, wait_seconds=600)` as a blocking
 background job owned by the supervisor. Keep the key before starting the job;
 do not spend a model turn waiting or repeatedly polling. Default and maximum
 are 600 seconds; positive finite fractional seconds are accepted.
+
+Only `request_key` and `wait_seconds` are used; any other argument is ignored and
+named in `ignored_arguments` (décision opérateur 23/12, #682).
 
 Results carry `backend="claude-desktop"`, `request_key`, `status` and `next_action`:
 `finished` means a committed response (`state=recorded, completed=true, idle=false`,

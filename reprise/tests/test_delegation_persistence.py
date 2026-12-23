@@ -558,11 +558,20 @@ class DurableTests(unittest.TestCase):
         self.assertEqual(recovery.call('get_result', {'request_key': 'request'})['analysis'], 'late answer')
         self.assertEqual(recovery.attachment, 'original')
 
-    def test_missing_identity_never_dispatches(self):
-        with patch('expert_mcp.review') as run:
-            with self.assertRaises(ValueError):
-                self.bridge().call('reprise_delegate', {'question': 'Review', 'kind': 'review'})
+    def test_missing_identity_is_generated_and_durable(self):
+        # #682 (décision opérateur 23/12) : clé absente générée et rendue ; clé invalide refusée.
+        with patch('expert_mcp.review', return_value={'status': 'finished'}) as run:
+            bridge = self.bridge()
+            for invalid in (7, 'k' * 129):
+                with self.assertRaises(ValueError):
+                    bridge.call('reprise_delegate', {'question': 'Review', 'kind': 'review', 'request_key': invalid})
             run.assert_not_called()
+            result = bridge.call('reprise_delegate', {'question': 'Review', 'kind': 'review'})
+            self.assertTrue(result['request_key_generated'])
+            replay = bridge.call('reprise_delegate', {'question': 'Review', 'kind': 'review',
+                                                      'request_key': result['request_key']})
+            self.assertEqual(replay['request_key'], result['request_key'])
+            run.assert_called_once()
 
     def test_changed_file_conflicts_with_key_and_allows_distinct_child(self):
         source = self.root/'source.txt'

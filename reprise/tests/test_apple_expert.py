@@ -221,7 +221,7 @@ class AppleExpertTests(unittest.TestCase):
             self.assertFalse(result['automatic_fallback'])
             codex.assert_not_called()
             with self.assertRaises(ValueError):
-                self.bridge.call('reprise_delegate', self.args | {'request_key': ''})
+                self.bridge.call('reprise_delegate', self.args | {'request_key': 'k' * 129})
             self.assertEqual(self.bridge.db.execute('SELECT COUNT(*) FROM delegation_requests').fetchone()[0], 0)
 
 

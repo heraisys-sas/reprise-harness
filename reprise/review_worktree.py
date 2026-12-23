@@ -9,7 +9,7 @@ import tempfile
 
 import backend_registry
 import claude_expert
-from delegation_store import file_evidence
+from delegation_store import file_evidence, folder_files
 import reprise_verify as rv
 
 # Octets de matière par backend. claude-code, claude-desktop, ironclaw, dsh, autoclaw : bornes de
@@ -22,6 +22,7 @@ CHATGPT_RESERVE = 1000  # consigne ChatGPT et clé de requête, sur la borne du 
 # Adaptateurs qui ne transmettent pas eux-mêmes le contenu de `paths`.
 NO_CONTENT = ('chatgpt', 'metaai', 'antigravity-app', 'antigravity-cli')
 MIN_CUT = 500
+MAX_LISTED = 50  # noms gardés dans le reçu ; au-delà, seul le nombre est rendu
 
 
 class ReviewRefused(ValueError):
@@ -90,6 +91,26 @@ def _diffs(worktree, merge_base):
     return parts, omitted
 
 
+def has_folder(root, paths):
+    """Un dossier parmi `paths` ? La validité des chemins reste jugée par file_evidence."""
+    return isinstance(paths, list) and any(isinstance(name, str) and (Path(root) / name).is_dir() for name in paths)
+
+
+def _expand(worktree, paths):
+    """Fichiers nommés d'abord, puis fichiers suivis des dossiers, sans doublon (#682)."""
+    folders = [name for name in paths if (worktree / name).is_dir()]
+    names = [name for name in paths if name not in folders]
+    for folder in folders:
+        names += [str(Path(folder) / name) for name in folder_files(worktree / folder)]
+    return list(dict.fromkeys(names)), folders
+
+
+def _listed(source, field, names):
+    source[field] = names[:MAX_LISTED]
+    if len(names) > MAX_LISTED:
+        source[field + '_count'] = len(names)
+
+
 def collect(state, root, issue=None, paths=None):
     """Matière lue une fois : {'worktree', 'parts', 'evidence', 'source'} ; issue absente : `paths` du pont."""
     from reprise_issue_save import sensitive_name
@@ -109,24 +130,38 @@ def collect(state, root, issue=None, paths=None):
         if others:
             source['other_workspaces'] = others
     evidence = file_evidence(worktree, paths)  # forme et présence des chemins vérifiées ici
-    files = []
-    for name in paths or []:
+    files, binary, unread, size, named = [], [], [], 0, set(paths or [])
+    names, folders = _expand(worktree, paths or [])
+    for name in names:
         if sensitive_name(name):
             omitted.append(name)
             continue
+        if size > DEFAULT_BUDGET and name not in named:  # aucun expert n'en recevrait davantage : ni lu ni masqué
+            unread.append('file ' + name)
+            continue
         with open(worktree / name, 'rb') as stream:  # borné : au-delà du plus grand budget, il est coupé ou listé
-            files.append((name, stream.read(DEFAULT_BUDGET * 2).decode('utf-8', 'replace')))
+            data = stream.read(DEFAULT_BUDGET * 2)
+        if b'\0' in data and name not in named:  # trouvé dans un dossier, illisible pour un expert
+            binary.append(name)
+            continue
+        size += len(data)
+        files.append((name, data.decode('utf-8', 'replace')))
     if not diffs and not files:
         raise ReviewRefused('Nothing to review: no readable change or file; nothing dispatched.')
     if issue is not None:
         digest = hashlib.sha256('\0'.join(text for _, text in diffs).encode('utf-8')).hexdigest()
         source['diff_sha256'] = digest
         evidence = [{'path': 'git-diff:issues/%d' % issue, 'sha256': digest}] + evidence
+    if folders:
+        source['folders'] = folders
+        source['folder_files'] = len(names) - len([name for name in names if name in named])
     if omitted:
         source['omitted_sensitive'] = omitted
+    if binary:
+        _listed(source, 'omitted_binary', binary)
     parts = [('diff ' + name, redact(text)) for name, text in diffs]
     parts += [('file ' + name, '--- %s (full content) ---\n%s\n' % (name, redact(text))) for name, text in files]
-    return {'worktree': str(worktree), 'parts': parts, 'evidence': evidence, 'source': source}
+    return {'worktree': str(worktree), 'parts': parts, 'unread': unread, 'evidence': evidence, 'source': source}
 
 
 def _budget(backend, question):
@@ -154,21 +189,23 @@ def render(matter, backend, question):
             left -= size
         else:
             skipped.append(name)
+    skipped += matter.get('unread', [])
     source.pop('not_included', None)
+    source.pop('not_included_count', None)
     source.pop('cut', None)
     if skipped:
         shown = ', '.join(skipped[:20]) + (' and %d more' % (len(skipped) - 20) if len(skipped) > 20 else '')
         note = 'Not included, too large for this expert (say so in the review): ' + shown
         if len(note) > max(left, MIN_CUT):
             note = 'Not included, too large for this expert (say so in the review): %d parts' % len(skipped)
-        if not kept and left - len(note) > MIN_CUT:  # un début de diff vaut mieux que rien
+        if not kept and matter['parts'] and left - len(note) > MIN_CUT:  # un début de diff vaut mieux que rien
             name, text = next(part for part in matter['parts'] if part[0] == skipped[0])
             cut = text.encode('utf-8')[:left - len(note) - 200].decode('utf-8', 'ignore')
             kept.append(cut + '\n[CUT HERE: %s is longer than this expert accepts]\n' % name)
             source['cut'] = skipped.pop(0)
         lines.append(note)
         if skipped:
-            source['not_included'] = skipped
+            _listed(source, 'not_included', skipped)
     if backend_registry.privacy(backend) != 'standard':
         source['privacy'] = backend_registry.privacy(backend)
     return '\n'.join(lines) + '\n' + ''.join(kept)
@@ -177,6 +214,6 @@ def render(matter, backend, question):
 def changed(matter, state, root, paths):
     """La matière a-t-elle bougé depuis la lecture ? La réponse reste valable pour la version relue."""
     try:
-        return collect(state, root, matter['source']['issue'], paths)['evidence'] != matter['evidence']
+        return collect(state, root, matter['source'].get('issue'), paths)['evidence'] != matter['evidence']
     except (ValueError, OSError):
         return True
