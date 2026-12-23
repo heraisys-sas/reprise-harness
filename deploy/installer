@@ -1,0 +1,10 @@
+#!/bin/sh
+# Construit et installe Reprise depuis cette copie du dépôt, sans paramètre.
+set -eu
+command -v ansible-playbook >/dev/null 2>&1 || {
+    echo "ansible-playbook introuvable : l'installer avec « brew install ansible », puis relancer." >&2
+    exit 1
+}
+cd "$(dirname "$0")/ansible"
+echo "Reprise $(cat ../../reprise/VERSION) ($(git log -1 --format='%h %s' 2>/dev/null || echo 'commit inconnu'))"
+exec ansible-playbook installer.yml "$@"

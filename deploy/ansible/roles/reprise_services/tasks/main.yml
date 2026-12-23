@@ -12,7 +12,7 @@
 - name: Repointer le LaunchAgent scheduler vers le release courant
   ansible.builtin.shell: |
     set -euo pipefail
-    PLIST="{{ ansible_env.HOME }}/Library/LaunchAgents/{{ reprise_scheduler_label }}.plist"
+    PLIST="{{ ansible_facts.env.HOME }}/Library/LaunchAgents/{{ reprise_scheduler_label }}.plist"
     ENTRY_IDX=""
     for i in 1 2 3 4 5; do
       VAL=$(/usr/libexec/PlistBuddy -c "Print :ProgramArguments:${i}" "$PLIST" 2>/dev/null || true)

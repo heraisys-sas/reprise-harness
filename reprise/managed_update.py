@@ -752,6 +752,24 @@ def component_complete(name, nested):
     return bool(changes) and all(integration_kit.file_hash(Path(c['path'])) == c['after_sha256'] for c in changes)
 
 
+def plan_changes(value, current):
+    """Champs du plan qui ne correspondent plus au poste.
+
+    Un journal qui a grossi ne périme pas le plan : `log_offsets` ne sert qu'à verify,
+    qui relit depuis les positions du plan."""
+    ignored = {'log_offsets', 'fingerprint'}
+    changed = []
+    for key in sorted((set(value) | set(current)) - ignored):
+        before, after = value.get(key), current.get(key)
+        if before == after:
+            continue
+        if key == 'nested':
+            changed += [key + '.' + name for name in sorted(set(before) | set(after)) if before.get(name) != after.get(name)]
+        else:
+            changed.append(key)
+    return changed
+
+
 def apply(value):
     validate(value)
     if value.get('app_backup_policy') == 'none':
@@ -779,8 +797,9 @@ def apply(value):
         else:
             current = plan(value['source'], value['destination'], value['home'], value['state'],
                            value['components'], value['profiles'], value['activate'], value['relaunch'], value['id'], value.get('codex_entries', ()), no_app_backup=value.get('app_backup_policy') == 'none', gh_access=value.get('gh_access'))
-            if current != value:
-                raise ValueError('Plan périmé ; refaire la prévisualisation.')
+            changed = plan_changes(value, current)
+            if changed:
+                raise ValueError('Plan périmé ; refaire la prévisualisation. Changé depuis le plan : ' + ', '.join(changed) + '.')
             receipt = {'format': 1, 'plan': value, 'status': 'applying', 'steps': [], 'backups': [], 'started_at': time.time()}
             save(folder, receipt)
             source_just_verified = True

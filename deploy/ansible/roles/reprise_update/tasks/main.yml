@@ -1,135 +1,144 @@
 ---
-# Mise à jour transactionnelle par managed_update (runbook docs/runbooks/MANAGED-UPDATE.md).
-# Cycle humain : inspect -> plan écrit sur disque -> PAUSE de lecture -> apply -> verify.
+# Mise à jour transactionnelle par managed_update (runbook docs/runbooks/MANAGED-UPDATE.md) :
+# plan écrit sur disque -> PAUSE de lecture (sauf reprise_auto_approve) -> apply -> verify.
+# Le plan est calculé et appliqué par le même code, celui du bundle à installer : deux
+# versions différentes de managed_update peuvent produire deux plans différents.
 # cleanup n'est JAMAIS lancé par le playbook : il reste une décision humaine après
 # observation des nouveaux logs (le reçu liste les seules sauvegardes supprimables).
-- name: Localiser le bundle construit
+- name: Localiser le dernier bundle construit
   reprise_bundle:
     builds_dir: "{{ reprise_build_app_path }}"
-  register: bundle
-  tags: [update]
+  register: update_newest
+  when: reprise_built_app is not defined
 
-# Avant PAUSE, inspect/plan ne doivent jamais exécuter le Python ou les helpers
-# du bundle candidat : utiliser l'app déjà installée, ou à défaut le dépôt source
-# avec un Python >= 3.11 (tomllib). L'authentification complète du bundle est P1-3.
-- name: Vérifier si l'app installée fournit managed_update
-  ansible.builtin.stat:
-    path: "{{ reprise_target_app }}/Contents/Resources/helpers/managed_update.py"
-  register: installed_helper_stat
-  tags: [update]
-
-- name: Vérifier si l'app installée fournit le runtime Python
-  ansible.builtin.stat:
-    path: "{{ reprise_target_app }}/Contents/Resources/runtime/bin/python3"
-  register: installed_python_stat
-  tags: [update]
-
-- name: Vérifier la version Python >= 3.11 si repli sur les sources
-  ansible.builtin.command:
-    cmd: python3 -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)"
-  when: not (installed_helper_stat.stat.exists and installed_python_stat.stat.exists)
-  changed_when: false
-  tags: [update]
-
-- name: Sélectionner le runner de confiance pour inspect/plan
+- name: Préparer la commande managed_update
   ansible.builtin.set_fact:
-    update_runner_python: >-
-      {{ (reprise_target_app ~ '/Contents/Resources/runtime/bin/python3')
-      if (installed_helper_stat.stat.exists and installed_python_stat.stat.exists)
-      else 'python3' }}
-    update_runner_helper: >-
-      {{ (reprise_target_app ~ '/Contents/Resources/helpers/managed_update.py')
-      if (installed_helper_stat.stat.exists and installed_python_stat.stat.exists)
-      else (reprise_source_dir ~ '/reprise/managed_update.py') }}
-  tags: [update]
+    update_app: "{{ reprise_built_app | default(update_newest.app_path) }}"
+    update_plan_file: "{{ reprise_diag_dir }}/managed-update-plan.json"
 
-- name: Inspecter l'installation cible
-  ansible.builtin.command:
-    cmd: >-
-      {{ update_runner_python | quote }} -E -s -B {{ update_runner_helper | quote }} inspect
-      --app {{ reprise_target_app | quote }} --state {{ reprise_state_dir | quote }}
-  register: update_inspect
-  changed_when: false
-  tags: [update]
+- name: Retenir l'outil du bundle
+  ansible.builtin.set_fact:
+    update_tool:
+      - "{{ update_app }}/Contents/Resources/runtime/bin/python3"
+      - "-E"
+      - "-s"
+      - "-B"
+      - "{{ update_app }}/Contents/Resources/helpers/managed_update.py"
 
-- name: Restituer l'inspection
-  ansible.builtin.debug:
-    msg: "{{ update_inspect.stdout }}"
-  tags: [update]
+- name: Créer le dossier des plans
+  ansible.builtin.file:
+    path: "{{ reprise_diag_dir }}"
+    state: directory
+    mode: "0700"
 
 - name: Préparer le plan de mise à jour
   ansible.builtin.command:
-    cmd: >-
-      {{ update_runner_python | quote }} -E -s -B {{ update_runner_helper | quote }} plan
-      --bundle {{ bundle.app_path | quote }}
-      --app {{ reprise_target_app | quote }}
-      --state {{ reprise_state_dir | quote }}
-      --components {{ reprise_update_components | quote }}
-      --profile {{ reprise_harness_profile | quote }}
-      --codex-entry {{ reprise_update_codex_entry | quote }}
-      {{ '--activate-scheduler' if reprise_update_activate_scheduler else '' }}
-      {{ '--relaunch-app' if reprise_update_relaunch_app else '' }}
-    chdir: "{{ reprise_support_dir }}"
+    argv: >-
+      {{ update_tool + ['plan', '--bundle', update_app, '--app', reprise_target_app,
+         '--state', reprise_state_dir, '--components', reprise_update_components,
+         '--profile', reprise_harness_profile, '--codex-entry', reprise_update_codex_entry]
+         + (['--activate-scheduler'] if reprise_update_activate_scheduler | bool else [])
+         + (['--relaunch-app'] if reprise_update_relaunch_app | bool else []) }}
   register: update_plan
-  changed_when: true
-  tags: [update]
+  changed_when: false
+  failed_when: false
+
+- name: Expliquer un plan refusé
+  ansible.builtin.fail:
+    msg: >-
+      Plan refusé, rien n'a été modifié :
+      {{ (update_plan.stdout | from_json).message if update_plan.stdout is match('\{') else update_plan.stderr }}
+  when: update_plan.rc != 0
 
 - name: Écrire le plan sur disque pour lecture humaine
   ansible.builtin.copy:
     content: "{{ update_plan.stdout }}"
-    dest: "{{ reprise_diag_dir }}/managed-update-plan.json"
+    dest: "{{ update_plan_file }}"
     mode: "0600"
-  tags: [update]
+
+- name: Avertir si l'outil bash de DSH reste désactivé (#651)
+  ansible.builtin.debug:
+    msg: >-
+      Attention : le réglage actuel laisse l'outil bash de DSH désactivé (bash-sandbox).
+      Voir docs/integrations/harness/HARNESS-INTEGRATION.md.
+  when: >-
+    (update_plan.stdout | from_json).plan.nested.harness | default([])
+    | selectattr('bash_sandbox_disabled', 'defined') | selectattr('bash_sandbox_disabled') | list | length > 0
 
 - name: PAUSE — lire le plan de mise à jour avant d'accepter
   ansible.builtin.pause:
     prompt: >-
-      Lire {{ reprise_diag_dir }}/managed-update-plan.json puis fermer Reprise
-      avant son remplacement et appliquer le plan ? Tapez 'oui' pour continuer,
-      Entrée pour annuler.
+      Lire {{ update_plan_file }} puis appliquer le plan (Reprise sera fermée puis
+      rouverte) ? Tapez 'oui' pour continuer, Entrée pour annuler.
   when: not reprise_auto_approve | bool
   register: update_confirm
-  tags: [update]
 
 - name: Refuser si l'opérateur n'a pas accepté explicitement
   ansible.builtin.assert:
     that:
       - reprise_auto_approve | bool or (update_confirm.user_input | default('') | lower) in ['oui', 'o', 'y', 'yes']
-    fail_msg: "Apply annulé (aucun accord explicite). Le plan reste dans {{ reprise_diag_dir }}/managed-update-plan.json"
-  tags: [update]
+    fail_msg: "Apply annulé (aucun accord explicite). Le plan reste dans {{ update_plan_file }}"
+
+- name: Regarder si Reprise est ouverte
+  ansible.builtin.command:
+    cmd: /usr/bin/pgrep -x Reprise
+  register: update_running
+  changed_when: false
+  failed_when: update_running.rc not in [0, 1]
+
+- name: Demander à Reprise de quitter (jamais de kill)
+  ansible.builtin.command:
+    argv: [/usr/bin/osascript, -e, 'tell application id "local.reprise.native" to quit']
+  when: update_running.rc == 0
+  changed_when: true
+
+- name: Attendre la fermeture de Reprise
+  ansible.builtin.command:
+    cmd: /usr/bin/pgrep -x Reprise
+  register: update_closed
+  until: update_closed.rc == 1
+  retries: 30
+  delay: 1
+  changed_when: false
+  failed_when: update_closed.rc != 1
+  when: update_running.rc == 0
 
 - name: Appliquer le plan (mise à jour transactionnelle, reçu horodaté)
   ansible.builtin.command:
-    cmd: >-
-      {{ bundle.runtime_python | quote }} -E -s -B {{ (bundle.helpers ~ '/managed_update.py') | quote }} apply
-      --plan {{ (reprise_diag_dir ~ '/managed-update-plan.json') | quote }}
+    argv: "{{ update_tool + ['apply', '--plan', update_plan_file] }}"
   register: update_apply
-  when: reprise_auto_approve | bool or (update_confirm.user_input | default('') | lower) in ['oui', 'o', 'y', 'yes']
   changed_when: true
-  tags: [update]
+  failed_when: false
 
-- name: Extraire le chemin du reçu
-  ansible.builtin.set_fact:
-    update_receipt: >-
-      {{ ((update_apply.stdout | from_json).receipt | default(''))
-      if 'receipt' in (update_apply.stdout | default('')) else '' }}
-  when: update_apply is changed and update_apply is not skipped
-  tags: [update]
+- name: Expliquer un apply refusé ou interrompu
+  ansible.builtin.fail:
+    msg: >-
+      Installation non terminée :
+      {{ (update_apply.stdout | from_json).message if update_apply.stdout is match('\{') else update_apply.stderr }}
+      Ne rien supprimer ; le plan est dans {{ update_plan_file }}.
+  when: update_apply.rc != 0
 
 - name: Vérifier l'installation (release chargée, tick, ponts sondés)
   ansible.builtin.command:
-    cmd: >-
-      {{ bundle.runtime_python | quote }} -E -s -B {{ (bundle.helpers ~ '/managed_update.py') | quote }} verify
-      --receipt {{ update_receipt | quote }}
+    argv: "{{ update_tool + ['verify', '--wait-tick', '65', '--receipt', (update_apply.stdout | from_json).receipt] }}"
   register: update_verify
-  when: update_receipt | length > 0
   changed_when: false
-  tags: [update]
+  failed_when: false
 
-- name: Restituer la vérification et rappeler le cleanup manuel
-  ansible.builtin.debug:
-    msg: >-
-      verify : {{ update_verify.stdout | default('non exécuté') }}
-      — Cleanup humain seulement, après lecture des nouveaux logs :
-      managed_update.py cleanup --receipt {{ update_receipt | default('<reçu affiché par apply>') }}
-  tags: [update]
+- name: Écrire le résultat complet de la vérification
+  ansible.builtin.copy:
+    content: "{{ update_verify.stdout }}"
+    dest: "{{ reprise_diag_dir }}/managed-update-verify.json"
+    mode: "0600"
+
+- name: Conclure
+  ansible.builtin.assert:
+    that: update_verify.rc == 0
+    success_msg: >-
+      Reprise est installée et vérifiée. Rouvrir DSH, Claude et Codex pour charger la nouvelle version.
+      L'ancienne app est gardée ; pour la supprimer plus tard : managed_update.py cleanup
+      --receipt '{{ (update_apply.stdout | from_json).receipt }}'
+    fail_msg: >-
+      Reprise est installée, mais la vérification signale un écart
+      {{ (update_verify.stdout | from_json).message | default('') if update_verify.stdout is match('\{') else update_verify.stderr }}
+      (détail : {{ reprise_diag_dir }}/managed-update-verify.json). Ne rien supprimer.

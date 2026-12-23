@@ -23,7 +23,7 @@
 
 - name: Vérifier le chargement launchd de metaaid
   ansible.builtin.command:
-    cmd: /bin/launchctl print gui/{{ ansible_user_uid }}/app.reprise.metaaid
+    cmd: /bin/launchctl print gui/{{ ansible_facts.user_uid }}/app.reprise.metaaid
   register: metaaid_loaded
   failed_when: false
   changed_when: false
@@ -31,7 +31,7 @@
 
 - name: Charger le LaunchAgent metaaid si absent
   ansible.builtin.command:
-    cmd: /bin/launchctl bootstrap gui/{{ ansible_user_uid }}
+    cmd: /bin/launchctl bootstrap gui/{{ ansible_facts.user_uid }}
       ~/Library/LaunchAgents/app.reprise.metaaid.plist
   when: reprise_metaai_manage and metaaid_loaded.rc != 0
   register: metaaid_bootstrap
@@ -41,14 +41,14 @@
 
 - name: Recycler metaaid (recharge la connexion)
   ansible.builtin.command:
-    cmd: /bin/launchctl kickstart -k gui/{{ ansible_user_uid }}/app.reprise.metaaid
+    cmd: /bin/launchctl kickstart -k gui/{{ ansible_facts.user_uid }}/app.reprise.metaaid
   when: reprise_metaai_restart
   changed_when: true
   tags: [metaai]
 
 - name: Vérifier que metaaid tourne après recyclage
   ansible.builtin.command:
-    cmd: /bin/launchctl print gui/{{ ansible_user_uid }}/app.reprise.metaaid
+    cmd: /bin/launchctl print gui/{{ ansible_facts.user_uid }}/app.reprise.metaaid
   register: metaaid_running
   changed_when: false
   failed_when: metaaid_running.rc != 0 or 'state = running' not in metaaid_running.stdout
