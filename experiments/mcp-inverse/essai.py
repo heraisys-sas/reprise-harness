@@ -36,11 +36,16 @@ def git_server():
     """Commande de mcp-server-git ; l'installe une fois dans un environnement dédié."""
     program = HERE / '.venv' / 'bin' / 'mcp-server-git'
     if not program.is_file():
-        if sys.version_info < (3, 10):
-            sys.exit('mcp-server-git demande Python 3.10 ou plus récent ; ce python3 est en '
-                     + '.'.join(map(str, sys.version_info[:2])) + '.')
+        # macOS fournit Python 3.9 : prendre un interpréteur plus récent s'il existe, dont celui de Reprise.
+        names = [sys.executable, *(f'python3.{minor}' for minor in range(14, 9, -1)),
+                 '/Applications/Reprise.app/Contents/Resources/runtime/bin/python3']
+        python = next((path for path in map(shutil.which, names) if path and subprocess.run(
+            [path, '-c', 'import sys, venv; sys.exit(sys.version_info < (3, 10))'],
+            capture_output=True).returncode == 0), None)
+        if not python:
+            sys.exit('mcp-server-git demande Python 3.10 ou plus récent ; aucun trouvé.')
         print('Installation de mcp-server-git dans experiments/mcp-inverse/.venv…', file=sys.stderr)
-        subprocess.run([sys.executable, '-m', 'venv', str(HERE / '.venv')], check=True)
+        subprocess.run([python, '-m', 'venv', str(HERE / '.venv')], check=True)
         subprocess.run([str(HERE / '.venv' / 'bin' / 'pip'), 'install', '-q', '--disable-pip-version-check',
                         PACKAGE], check=True)
     return [str(program)]
