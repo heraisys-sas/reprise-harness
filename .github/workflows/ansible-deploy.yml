@@ -31,7 +31,9 @@ jobs:
         run: |
           ansible-playbook deploy.yml --syntax-check
           ansible-playbook installer.yml --syntax-check
+          ansible-playbook verifier.yml --syntax-check
           sh -n ../installer
+          sh -n ../verifier
       - name: Vérifier que chaque tag ne sélectionne que son rôle
         working-directory: deploy/ansible
         run: |
@@ -41,7 +43,7 @@ jobs:
           done
       - name: Lint
         working-directory: deploy/ansible
-        run: ansible-lint deploy.yml installer.yml
+        run: ansible-lint deploy.yml installer.yml verifier.yml
       - name: Vérifier la syntaxe des modules Python
         run: |
           python3 -m py_compile deploy/ansible/library/reprise_bundle.py \

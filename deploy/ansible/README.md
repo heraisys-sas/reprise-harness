@@ -19,6 +19,8 @@ Elle ne pose pas de question : l'ancienne app est sauvegardée et le reçu est i
 Rouvrir ensuite DSH, Claude et Codex. À lancer depuis Terminal, pas depuis DSH : le build
 Swift y échoue (constaté le 21/12/2026). (décision opérateur 23/12, #679)
 
+Pour refaire seulement la vérification finale, sans rien réinstaller : `deploy/verifier`.
+
 L'archive Python épinglée est téléchargée une fois puis gardée dans `~/Library/Caches/Reprise`.
 Pour lire le plan avant de l'accepter : `ansible-playbook deploy.yml --tags build,update`.
 

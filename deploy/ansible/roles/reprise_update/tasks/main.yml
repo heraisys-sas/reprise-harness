@@ -118,27 +118,5 @@
       Ne rien supprimer ; le plan est dans {{ update_plan_file }}.
   when: update_apply.rc != 0
 
-- name: Vérifier l'installation (release chargée, tick, ponts sondés)
-  ansible.builtin.command:
-    argv: "{{ update_tool + ['verify', '--wait-tick', '65', '--receipt', (update_apply.stdout | from_json).receipt] }}"
-  register: update_verify
-  changed_when: false
-  failed_when: false
-
-- name: Écrire le résultat complet de la vérification
-  ansible.builtin.copy:
-    content: "{{ update_verify.stdout }}"
-    dest: "{{ reprise_diag_dir }}/managed-update-verify.json"
-    mode: "0600"
-
-- name: Conclure
-  ansible.builtin.assert:
-    that: update_verify.rc == 0
-    success_msg: >-
-      Reprise est installée et vérifiée. Rouvrir DSH, Claude et Codex pour charger la nouvelle version.
-      L'ancienne app est gardée ; pour la supprimer plus tard : managed_update.py cleanup
-      --receipt '{{ (update_apply.stdout | from_json).receipt }}'
-    fail_msg: >-
-      Reprise est installée, mais la vérification signale un écart
-      {{ (update_verify.stdout | from_json).message | default('') if update_verify.stdout is match('\{') else update_verify.stderr }}
-      (détail : {{ reprise_diag_dir }}/managed-update-verify.json). Ne rien supprimer.
+- name: Vérifier l'installation
+  ansible.builtin.import_tasks: verify.yml
