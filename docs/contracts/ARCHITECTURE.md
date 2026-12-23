@@ -99,3 +99,4 @@ Trois seuls garde-fous non négociables : (G1) jamais de coût payant à l'usage
 | Capture ChatGPT incomplète (écho du prompt) | #288 (#280 fermé) |
 | Matrice multi-harness et service unifié de réception | [HARNESS-SUPERVISION-ARCHITECTURE](HARNESS-SUPERVISION-ARCHITECTURE.md) |
 | Modèle « Super Team » généralisé (projets non-code/hybrides, `council`/`lanes`/`review_panel`, vérifieurs pluggables) — cible non implémentée | [SUPER-TEAM-WORKFLOW](../specs/SUPER-TEAM-WORKFLOW.md), #653, #646 |
+| MCP inversé (relais d'un outil MCP tiers par Reprise, mesuré avec OpenTelemetry) — prototype non implémenté | [MCP-INVERSE](../specs/MCP-INVERSE.md), #685, #683 |
