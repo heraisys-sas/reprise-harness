@@ -14,7 +14,7 @@ Le relais fonctionne et ne fuit pas, mais **il n'apporte presque rien en observa
 | C1 | 20 résultats relayés sur 20 identiques à l'appel direct ; erreur identique aussi | Réussi |
 | C2 | 20 appels sur 20, une entrée chacun, bon `work_id` | Réussi |
 | C3 | 21 appels sur 21 rapprochés par `tool_use_id`, dont 6 simultanés ; aucun état discordant | Réussi |
-| C4 | Surcoût médian indiscernable du bruit de mesure (−0,2 ms) | Réussi |
+| C4 | Surcoût médian de −0,2 à 1,3 ms selon le passage, donc de l'ordre du bruit de mesure | Réussi |
 | C5 | Récepteur coupé : 21 appels sur 21 aboutis | Réussi |
 | C6 | Relais tué en plein appel : `indeterminate`, un seul envoi | Réussi |
 | C7 | Faux secret absent du journal : réussite, erreur, et `OTEL_LOG_TOOL_DETAILS=1` | Réussi |
