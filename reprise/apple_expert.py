@@ -14,14 +14,14 @@ def configured():
     return os.path.isfile(PROGRAM) and os.access(PROGRAM, os.X_OK)
 
 
-def review(root, question, *, paths=None):
+def review(root, question, *, paths=None, evidence=''):
     root = Path(root).resolve(strict=True)
     if not root.is_dir() or not isinstance(question, str) or not question.strip() or len(question) > 12000:
         raise ValueError('Project directory and bounded question required')
     base = {'backend': 'foundation-models', 'requested_model': 'system',
             'on_device': True, 'resumable': False, 'automatic_fallback': False}
     try:
-        prompt = question + context(root, paths, max_bytes=96000)
+        prompt = question + evidence + context(root, paths, max_bytes=96000)
         if len(prompt.encode('utf-8')) > MAX_PROMPT_BYTES:
             raise ValueError('Prompt and explicit context exceed byte limit')
     except (ValueError, OSError, UnicodeError):

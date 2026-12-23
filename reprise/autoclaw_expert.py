@@ -471,7 +471,8 @@ def outcome(code, stdout, stderr, requested):
     return receipt | {'status': 'finished', 'resumable': True, 'response': response}
 
 
-def review(program, root, question, *, route, home, state, thread_id=None, paths_=None, timeout=300):
+def review(program, root, question, *, route, home, state, thread_id=None, paths_=None, timeout=300,
+           evidence=''):
     """Un tour headless en lecture seule ; reçu {status, thread_id, response, usage, route, billing, config_digest}."""
     root = Path(root).resolve(strict=True)
     if not root.is_dir() or not isinstance(question, str) or not question.strip() or len(question) > QUESTION_MAX_CHARS:
@@ -509,7 +510,7 @@ def review(program, root, question, *, route, home, state, thread_id=None, paths
     except ValueError as error:
         return result | {'status': 'route_refused', 'reason': str(error)}
     # Ligne fixe en tête : la tâche n'est jamais une commande slash ni une option.
-    prompt = PROMPT_HEADER + '\n\n' + question + claude_expert.context(root, paths_)
+    prompt = PROMPT_HEADER + '\n\n' + question + evidence + claude_expert.context(root, paths_)
     config = None
     digests = {}
     try:

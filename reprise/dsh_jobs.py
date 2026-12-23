@@ -235,21 +235,22 @@ def _review(db, payload):
     backend = payload.get('backend', 'dsh')
     root, question, thread_id = payload['root'], payload['question'], payload['thread_id']
     program, route = payload['program'], payload['route']
+    extra = {'evidence': payload['review']['text']} if payload.get('review') else {}
     if backend == 'claude-code':
         import claude_expert
         result = claude_expert.review(program, root, question, paths=payload['paths'], thread_id=thread_id,
                                       subscription_only=payload['subscription_only'],
-                                      timeout=payload['timeout'], **route)
+                                      timeout=payload['timeout'], **extra, **route)
     elif backend == 'autoclaw':
         import autoclaw_expert
         result = autoclaw_expert.review(program, root, question, route=route, home=payload['home'],
                                         state=payload['state'], thread_id=thread_id,
-                                        paths_=payload['paths'], timeout=payload['timeout'])
+                                        paths_=payload['paths'], timeout=payload['timeout'], **extra)
     elif backend == 'dsh':
         import dsh_expert
         result = dsh_expert.review(program, root, question, route=route, profile=payload['profile'],
                                    state=payload['state'], thread_id=thread_id, paths=payload['paths'],
-                                   timeout=payload['timeout'], call_chain=payload.get('call_chain'))
+                                   timeout=payload['timeout'], call_chain=payload.get('call_chain'), **extra)
     else:
         raise ValueError('Backend non détachable')
     if result.get('status') == 'finished' and result.get('resumable') is True and result.get('thread_id'):
@@ -271,12 +272,19 @@ def _review(db, payload):
 def _execute(db, payload):
     """Le tour, avec les garanties du chemin synchrone (route possédée, entrées, patch)."""
     import patch_check
-    root = payload['root']
+    root, review = payload['root'], payload.get('review')
     result = _review(db, payload)
-    try:
-        changed = payload['evidence'] != file_evidence(root, payload['paths'])
-    except (ValueError, OSError):
-        changed = True
+    if review:  # #675 : la réponse vaut pour la version relue, nommée dans review_source
+        import review_worktree
+        source = review['source']
+        if review_worktree.changed(review, payload['state'], root, review['paths']):
+            source = dict(source, changed_during_review=True)
+        result, root, changed = dict(result, review_source=source), review['worktree'], False
+    else:
+        try:
+            changed = payload['evidence'] != file_evidence(root, payload['paths'])
+        except (ValueError, OSError):
+            changed = True
     if changed and payload['mode'] == 'implementation':
         result = dict(result, project_files_changed=True)
     elif changed:
@@ -330,6 +338,7 @@ def main(argv):
             # Le tour payé est d'abord persisté : une vérification interrompue ne le perd pas.
             _store_result(db, scope, key, unavailable(result, level, 'Runner interrompu pendant la vérification.'))
             result = attach_verify(result, payload['state'], scope, level, allowed=payload['verify_allowed'],
+                                   issue=((payload.get('review') or {}).get('source') or {}).get('issue'),
                                    harness=payload.get('harness'), harness_source=payload.get('harness_source'))
         _store_result(db, scope, key, result)
         # Le pont écrit le reçu « admitted » après le lancement : le laisser passer

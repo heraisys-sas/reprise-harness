@@ -163,7 +163,7 @@ def preflight(program, root, env, deadline, required=REQUIRED):
     return None
 
 
-def review(program, root, question, *, model, effort='medium', paths=None,
+def review(program, root, question, *, model, effort='medium', paths=None, evidence='',
            thread_id=None, subscription_only=True, timeout=300):
     root = Path(root).resolve(strict=True)
     if program is None:
@@ -178,7 +178,7 @@ def review(program, root, question, *, model, effort='medium', paths=None,
               'automatic_fallback': False}
     if not program:
         return result | {'status': 'engine_unavailable', 'reason': 'Claude CLI introuvable.'}
-    prompt = question + context(root, paths, max_bytes=200000)
+    prompt = question + evidence + context(root, paths, max_bytes=200000)
     if not subscription_only:
         return result | {'status': 'billing_unverified', 'backend': 'claude-code', 'reason':
                          'Confirm subscription access and disable paid extra usage before enabling Claude.'}
