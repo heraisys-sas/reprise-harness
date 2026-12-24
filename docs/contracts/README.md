@@ -28,6 +28,7 @@ réelles ou simulées avec preuve), **partiel** (une partie livrée, le reste tr
 | [ASI1-ORCHESTRATION-CONTRACT](ASI1-ORCHESTRATION-CONTRACT.md) | Effort raisonnement asi1 orchestré | Livré |
 | [QUICK-ENTRY-CONTRACT](QUICK-ENTRY-CONTRACT.md) | Contrat Quick Entry natif (QTi) — déclenchement Desktop patché | Livré (patch #124) |
 | [DELEGATION-CHANNELS](DELEGATION-CHANNELS.md) | Canaux de délégation et faits établis (détail de la table d'AGENTS.md) | Référence courante |
+| [DSH-MICRO-VM](DSH-MICRO-VM.md) | Mission DSH isolée en micro-VM, relais du modèle et de GitHub (#313) | Prototype, désactivé par défaut |
 | [APP-CLONES-CONTRACT](APP-CLONES-CONTRACT.md) | Clones d'app à identité propre (ReChatGPT, ReClaude) | Référence courante |
 | [APPROVALS-CONTRACT](APPROVALS-CONTRACT.md) | Approbations Codex déléguées (#117) | Référence courante |
 | [CODEX-SESSION-OWNERSHIP](CODEX-SESSION-OWNERSHIP.md) | Propriétaires des sessions Codex (#170) | Partiel (inventaire livré) |
