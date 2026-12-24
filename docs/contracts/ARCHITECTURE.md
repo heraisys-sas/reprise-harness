@@ -101,3 +101,4 @@ Trois seuls garde-fous non négociables : (G1) jamais de coût payant à l'usage
 | Modèle « Super Team » généralisé (projets non-code/hybrides, `council`/`lanes`/`review_panel`, vérifieurs pluggables) — cible non implémentée | [SUPER-TEAM-WORKFLOW](../specs/SUPER-TEAM-WORKFLOW.md), #653, #646 |
 | MCP inversé (relais d'un outil MCP tiers par Reprise, mesuré avec OpenTelemetry) — prototype dans `experiments/`, non intégré | [MCP-INVERSE](../specs/MCP-INVERSE.md), #685, #683 |
 | Pilotage des agents locaux par ACP (Claude Code, Codex) — prototype dans `experiments/`, non intégré | [ACP](../specs/ACP.md), #688 |
+| Traces et calibration des routes (OpenTelemetry), projetées depuis les bases existantes — spécification seulement, rien d'implémenté | [OPENTELEMETRY](../specs/OPENTELEMETRY.md) |
