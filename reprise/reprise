@@ -268,7 +268,7 @@ def share_files():
     from yaml_contract import YAML_FILES
     # Sources de l'app native et scripts de build : exportés, jamais embarqués.
     extra = ('README.md', 'Native.swift', 'Dashboard.swift', 'FoundationExplain.swift', 'Embedding.swift', 'Vault.swift',
-             'Presence.swift', 'native-install', 'restart-chain')
+             'Presence.swift', 'RelayKey.swift', 'native-install', 'restart-chain')
     build = ('package_helpers.py', 'native_contract.py', 'package_runtime.py', 'RepriseProcess.swift', 'StateSetup.swift',
              'Integrations.swift', 'SchedulerService.swift', 'IronClawConnection.swift',
              'EcosystemStatus.swift', 'AgentMap.swift', 'CodexDaemon.swift', 'ChildService.swift', 'Intents.swift', 'ProjectsUI.swift', 'ProjectsEditors.swift', 'PilotageChat.swift', 'ClonedApps.swift', 'ServicesPage.swift', 'TokensPage.swift', 'ConnectorCard.swift', 'BrandMark.swift', 'app_intents_build.py', 'native_build_cache.py',

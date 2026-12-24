@@ -4,7 +4,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 # Exécutables séparés, compilés un par un par native-install.
-STANDALONE = {'Embedding.swift', 'FoundationExplain.swift', 'Vault.swift', 'Presence.swift'}
+STANDALONE = {'Embedding.swift', 'FoundationExplain.swift', 'Vault.swift', 'Presence.swift', 'RelayKey.swift'}
 
 
 class NativeSourcesTests(unittest.TestCase):

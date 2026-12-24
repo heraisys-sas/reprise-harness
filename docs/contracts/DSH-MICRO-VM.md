@@ -18,9 +18,26 @@ La commande est désactivée tant que `dsh-vm.json`, dans le dossier d'état de 
 | `enabled` | `false` | Active la commande |
 | `provider`, `model` | `asi-cloud`, `asi1` | Seul modèle accepté par le relais |
 | `base_url` | API d'ASI1 | Adresse https compatible Chat Completions |
-| `key` | `{"dsh_credential": "ASI_API_KEY"}` | Nom dans le magasin de DSH, ou `{"file": "/chemin"}` : fichier 0600 hors du dossier DSH |
+| `key` | `{"dsh_credential": "ASI_API_KEY"}` | Nom dans le magasin de DSH, `{"keychain": "NOM"}` pour le Trousseau, ou `{"file": "/chemin"}` : fichier 0600 hors du dossier DSH |
 | `context_window`, `max_tokens` | `108000`, `16384` | Limites déclarées à DSH |
 | `repos` | `[]` | Dépôts GitHub publics lisibles, `propriétaire/dépôt` |
+
+## Garder la clé dans le Trousseau
+
+```sh
+reprise dsh-vm key-store NOM
+reprise dsh-vm key-delete NOM
+```
+
+`key-store` se lance dans le Terminal : la saisie est invisible et la clé ne passe par aucun argument ni fichier. Il faut ensuite `"key": {"keychain": "NOM"}` dans `dsh-vm.json`.
+
+- **Seul le programme natif `RelayKey` est autorisé.** `/usr/bin/security`, Python et DSH ne lisent pas la clé en silence. `RelayKey` est signé avec le runtime durci, ce qui empêche d'y injecter une bibliothèque.
+- **Chaque lecture demande Touch ID ou le mot de passe macOS.** N'importe quel programme peut lancer `RelayKey` : c'est cette confirmation qui protège la clé. La boîte cite la clé et le projet. Refuser toute demande que l'on n'a pas lancée.
+- **`status` ne demande rien** et ne montre jamais la clé.
+
+**Mises à jour.** L'autorisation suit l'empreinte exacte de `RelayKey`. Elle survit aux nouvelles versions de Reprise tant que `RelayKey.swift` et les outils Apple de compilation ne changent pas ; sinon `status` demande de redéposer la clé. `RelayKey` reste volontairement signé sans certificat, même avec `REPRISE_SIGNING_IDENTITY` : tout programme signé avec le même certificat pourrait lire la clé sans confirmation.
+
+Un autre programme du compte peut supprimer la clé ou la remplacer, sans pouvoir la lire.
 
 ## Ce que la VM reçoit
 
@@ -48,6 +65,7 @@ Les dossiers des missions restent dans `dsh-vm/` de l'état de Reprise ; aucun n
 
 - Tout ce qui entre dans la VM peut être envoyé au fournisseur du modèle.
 - Le relais et la virtualisation de macOS forment la frontière : une faille de l'un ou de l'autre la percerait.
-- Un fichier de clé en 0600 reste lisible par tout programme du même compte, donc par un DSH lancé hors micro-VM. Pour une clé à réserver à cette route, ce point reste à régler avant de la déposer.
-- Pas de suite de conversation, d'interface, de dépôt privé, de Trousseau ni d'appel par `reprise_delegate`.
+- Un fichier de clé en 0600 reste lisible par tout programme du même compte, donc par un DSH lancé hors micro-VM. Pour une clé à réserver à cette route, utiliser le Trousseau.
+- Le Trousseau protège la clé au repos. Après confirmation, elle est dans la mémoire du processus de la mission : un programme du même compte capable de l'inspecter, ou de modifier les fichiers de Reprise, pourrait la prendre.
+- Pas de suite de conversation, d'interface, de dépôt privé ni d'appel par `reprise_delegate`.
 - Pas de plafond de disque : une mission peut remplir le volume du Mac par sa copie de travail.

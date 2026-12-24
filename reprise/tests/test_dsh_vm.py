@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from unittest.mock import patch
 import urllib.error
 
@@ -50,8 +51,9 @@ class RelayTest(unittest.TestCase):
         with socket.socket(socket.AF_UNIX) as client:
             client.settimeout(10)
             client.connect(str(self.folder / 's'))
-            client.sendall(data)
-            client.shutdown(socket.SHUT_WR)
+            with contextlib.suppress(OSError):  # le relais peut refuser et fermer avant la fin de l'envoi
+                client.sendall(data)
+                client.shutdown(socket.SHUT_WR)
             received = b''
             while chunk := client.recv(65536):
                 received += chunk
@@ -199,6 +201,40 @@ class MissionTest(unittest.TestCase):
             with self.subTest(source), self.assertRaises(dsh_vm.Refused) as refused:
                 dsh_vm.read_key(source, home)
             self.assertNotIn(KEY, str(refused.exception))
+
+    def helper(self, code, returncode=0, stdout=b''):
+        binary = self.folder / 'RelayKey'
+        binary.touch()
+        answer = subprocess.CompletedProcess([], returncode, stdout, json.dumps({'code': code}).encode())
+        return patch.multiple(dsh_vm, native_binary=lambda *_: binary,
+                              subprocess=unittest.mock.Mock(wraps=subprocess, run=unittest.mock.Mock(return_value=answer)))
+
+    def test_keychain_status_never_asks_for_the_key(self):
+        source = {'keychain': 'CLE'}
+        with self.helper('ready'):
+            dsh_vm.check_key(source)
+            self.assertEqual(dsh_vm.subprocess.run.call_args.args[0][1:], ['status', 'CLE'])
+        for code in ('missing', 'not_authorized'):
+            with self.helper(code), self.assertRaisesRegex(dsh_vm.Refused, 'key-store CLE'):
+                dsh_vm.check_key(source)
+        with self.assertRaisesRegex(dsh_vm.Refused, 'RelayKey absent'), \
+                patch.object(dsh_vm, 'native_binary', return_value=self.folder / 'absent'):
+            dsh_vm.check_key(source)
+        with self.assertRaises(dsh_vm.Refused):
+            dsh_vm.check_key({'keychain': '../x'})
+
+    def test_keychain_read_names_the_project_and_refusal_starts_nothing(self):
+        with self.helper('', stdout=KEY.encode()):
+            self.assertEqual(dsh_vm.read_key({'keychain': 'CLE'}, project='projet'), KEY)
+            self.assertEqual(dsh_vm.subprocess.run.call_args.args[0][1:], ['read', 'CLE', 'projet'])
+        self.configure(enabled=True, key={'keychain': 'CLE'})
+        with patch.object(dsh_vm, 'status', return_value={'status': 'ready', 'route': {}, 'billing': 'free'}), \
+                patch.object(dsh_vm.claude_worker, 'container_program', return_value='/bin/container'), \
+                patch.object(dsh_expert, 'run') as started, self.helper('cancelled', 1), \
+                self.assertRaisesRegex(dsh_vm.Refused, 'annulée'):
+            dsh_vm.run(self.state, self.project, 'mission')
+        started.assert_not_called()
+        self.assertFalse((self.state / 'dsh-vm').exists())
 
     def test_copy_shares_no_object_and_keeps_no_credential(self):
         mission, commit = self.copy()

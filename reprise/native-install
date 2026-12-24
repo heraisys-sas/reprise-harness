@@ -48,7 +48,7 @@ if [ "$NATIVE_RESTORED" = 0 ]; then
     INTENTS_WORK=$(mktemp -d "${TMPDIR:-/tmp}/reprise-intents.XXXXXX")
     trap 'rm -rf "$INTENTS_WORK"' EXIT
     python3 "$ROOT/app_intents_build.py" prepare "$INTENTS_WORK" "$@"
-    mkdir -m 0700 -p "$INTENTS_WORK/swift-cache/reprise" "$INTENTS_WORK/swift-cache/embedding" "$INTENTS_WORK/swift-cache/fm" "$INTENTS_WORK/swift-cache/vault" "$INTENTS_WORK/swift-cache/presence"
+    mkdir -m 0700 -p "$INTENTS_WORK/swift-cache/reprise" "$INTENTS_WORK/swift-cache/embedding" "$INTENTS_WORK/swift-cache/fm" "$INTENTS_WORK/swift-cache/vault" "$INTENTS_WORK/swift-cache/presence" "$INTENTS_WORK/swift-cache/relay-key"
     swiftc -O -target "$TARGET" -module-name Reprise -module-cache-path "$INTENTS_WORK/swift-cache/reprise" -const-gather-protocols-list "$INTENTS_WORK/protocols.json" -emit-const-values -output-file-map "$INTENTS_WORK/ofm.json" "$@" -o "$APP/Contents/MacOS/Reprise" &
     PID_REPRISE=$!
     swiftc -O -target "$TARGET" -module-cache-path "$INTENTS_WORK/swift-cache/embedding" "$ROOT/swift/Embedding.swift" -o "$APP/Contents/MacOS/Embedding" &
@@ -60,12 +60,16 @@ if [ "$NATIVE_RESTORED" = 0 ]; then
     # #438 : confirmation de présence (Touch ID / mot de passe) d'une écriture opérateur.
     swiftc -O -target "$TARGET" -module-cache-path "$INTENTS_WORK/swift-cache/presence" "$ROOT/swift/Presence.swift" -o "$APP/Contents/MacOS/Presence" &
     PID_PRESENCE=$!
+    # #313 : clé des missions DSH en micro-VM, lue dans le Trousseau par ce seul programme.
+    swiftc -O -target "$TARGET" -module-cache-path "$INTENTS_WORK/swift-cache/relay-key" "$ROOT/swift/RelayKey.swift" -o "$APP/Contents/MacOS/RelayKey" &
+    PID_RELAY_KEY=$!
     BUILD_RC=0
     wait "$PID_REPRISE" || BUILD_RC=1
     wait "$PID_EMBEDDING" || BUILD_RC=1
     wait "$PID_FM" || BUILD_RC=1
     wait "$PID_VAULT" || BUILD_RC=1
     wait "$PID_PRESENCE" || BUILD_RC=1
+    wait "$PID_RELAY_KEY" || BUILD_RC=1
     [ "$BUILD_RC" -eq 0 ]
     # A persistent certificate and identifier preserve the helper's signing identity.
     # Ad-hoc development builds cannot promise Keychain trust across rebuilds.
@@ -73,6 +77,11 @@ if [ "$NATIVE_RESTORED" = 0 ]; then
         codesign --force --sign "$REPRISE_SIGNING_IDENTITY" --identifier local.reprise.vault "$APP/Contents/MacOS/Vault"
         codesign --verify --strict "$APP/Contents/MacOS/Vault"
     fi
+    # Hardened runtime: no library injection into the only program allowed to read the relay key.
+    # Always ad hoc, never REPRISE_SIGNING_IDENTITY: any program signed with that certificate and
+    # identifier would read the key without confirmation. The exact cdhash is the protection.
+    codesign --force --options runtime --sign - --identifier local.reprise.relay-key "$APP/Contents/MacOS/RelayKey"
+    codesign --verify --strict "$APP/Contents/MacOS/RelayKey"
     # Metadata.appintents + Siri training; fails on an empty result (both processors can exit 0 silently).
     python3 "$ROOT/app_intents_build.py" process "$APP" "$INTENTS_WORK" "$TARGET" "$@"
 fi
