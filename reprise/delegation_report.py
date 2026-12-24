@@ -15,6 +15,10 @@ prédicteur (docs/specs/OPENTELEMETRY.md, étape 1).
 - Une substitution écrit deux lignes pour un seul envoi (l'envoi, puis sa trace
   routing_substituted) : la trace est comptée à part, jamais comme une délégation.
 - `needs_review` n'est pas un échec avéré : la réponse existe et reste à relire.
+- Un refus de crédit du fournisseur (402, aucun token) que DSH a noté `failed` est lu comme
+  un quota : le travail n'a pas commencé.
+- Un échec dû à un défaut connu de Reprise (KNOWN_DEFECTS) reste affiché avec sa cause,
+  mais ne dit rien de l'agent : il ne compte ni dans le seuil, ni dans les références.
 """
 import argparse
 from collections import Counter, defaultdict
@@ -39,6 +43,7 @@ FAILURE = route_confidence.FAILURE - REVIEW
 PENDING = frozenset({'dispatched', 'admitted', 'running', 'awaiting_approval', 'unknown', 'indeterminate'})
 # Canaux qui rendent la main avant la réponse, comme dans `expert_mcp`.
 DEFERRED = frozenset({'claude-desktop', 'chatgpt', 'metaai'})
+NO_CREDIT = re.compile(r'PI_AI_ERROR 402\b')
 OUTCOMES = ('success', 'failure', 'review', 'not_done', 'missing')
 MISSING = ('no_key', 'no_receipt', 'other_route', 'ambiguous', 'pending')
 MISSING_LABELS = {'no_key': 'sans clé', 'no_receipt': 'sans statut dans un reçu', 'other_route': 'reçu d’une autre route',
@@ -51,6 +56,13 @@ MIN_ROUTES = 2
 LONG_HALF_LIFE_S = 30 * 86400.0
 SHRINK = 4.0             # poids de la moyenne générale quand une route a peu d'exemples
 RISKIEST = 0.10
+
+# Défauts de Reprise dont la cause est établie. Un échec non diagnostiqué n'y a pas sa place :
+# il reste compté. `seconds` borne la durée ; `fixed_at` est l'heure de fusion du correctif dans dev.
+KNOWN_DEFECTS = (
+    {'id': 'dsh-limite-300s', 'route': 'dsh', 'status': 'timed_out', 'seconds': (295, 310),
+     'cause': 'ancienne limite de 300 s', 'issue': 696, 'fixed_in': 'ea35f9b4', 'fixed_at': 1798074691.0},
+)
 
 
 class Unavailable(Exception):
@@ -71,6 +83,13 @@ def outcome(status):
     return 'missing' if status in PENDING else 'not_done'
 
 
+def _refused_for_credit(result):
+    usage = result.get('usage') if isinstance(result.get('usage'), dict) else {}
+    spent = any(value for name, value in usage.items() if name != 'steps_with_usage')
+    return (result['status'] == 'failed' and not spent and isinstance(result.get('error'), str)
+            and NO_CREDIT.match(result['error']) is not None)
+
+
 def _receipts(db, tables):
     """request_key -> [(route, statut)] ; plusieurs scopes peuvent partager une clé."""
     out = defaultdict(list)
@@ -86,6 +105,8 @@ def _receipts(db, tables):
             if status in SUCCESS and not result.get('response') and (
                     result.get('admission_only') is True or result.get('backend') in DEFERRED):
                 status = 'admitted'
+            elif _refused_for_credit(result):
+                status = 'quota_blocked'
             out[key].append((result.get('backend'), status))
     return out
 
@@ -133,6 +154,9 @@ def load(db):
         status, cause, recovered = event['state'], None, False
         if status in SUCCESS and (event['channel'], 'admitted') in receipts.get(event['key'], ()):
             status = 'admitted'
+        no_credit = status == 'failed' and (event['channel'], 'quota_blocked') in receipts.get(event['key'], ())
+        if no_credit:
+            status = 'quota_blocked'
         if status in PENDING:
             if event['key'] is None:
                 cause = 'no_key'
@@ -147,8 +171,9 @@ def load(db):
         result = outcome(status)
         kept.append({'ts': event['ts'], 'route': _token(event['channel']), 'status': _token(status),
                      'outcome': result, 'cause': (cause or 'no_receipt') if result == 'missing' else None,
-                     'recovered': recovered,
+                     'recovered': recovered, 'no_credit': no_credit,
                      'end': end if result != 'missing' and end is not None and end >= event['ts'] else None})
+        kept[-1]['defect'] = _defect(kept[-1])
     return kept, traces
 
 
@@ -165,15 +190,30 @@ def _weeks(rate):
     return round(TARGET / rate / 7, 1) if rate else None
 
 
+def _defect(row):
+    if row['outcome'] != 'failure' or row['end'] is None:
+        return None
+    seconds = row['end'] - row['ts']
+    return next((d for d in KNOWN_DEFECTS if (d['route'], d['status']) == (row['route'], row['status'])
+                 and d['seconds'][0] <= seconds <= d['seconds'][1]), None)
+
+
+def _usable(row):
+    """L'issue renseigne sur l'agent : ni inconnue, ni due à un défaut connu de Reprise."""
+    return row['outcome'] in ('success', 'failure') and not row.get('defect')
+
+
 def _summary(rows, now, window_days):
     counts = Counter(row['outcome'] for row in rows)
-    usable = [row for row in rows if row['outcome'] in ('success', 'failure')]
+    usable = [row for row in rows if _usable(row)]
     recent = [row for row in usable if row['ts'] > now - window_days * 86400]
     durations = [row['end'] - row['ts'] for row in usable if row['end'] is not None]
     # Un jour au moins : une route essayée ce matin n'a pas encore de rythme.
     mean = _rate(len(usable), max(1.0, (now - min(row['ts'] for row in rows)) / 86400)) if rows else None
     window = _rate(len(recent), window_days)
     return {'total': len(rows), **{name: counts[name] for name in OUTCOMES},
+            'known_defects': sum(row['defect'] is not None for row in rows),
+            'credit_refusals': sum(row['no_credit'] for row in rows),
             'recovered': sum(row['recovered'] for row in rows),
             'missing_causes': {name: n for name in MISSING
                                if (n := sum(row['cause'] == name for row in rows))},
@@ -185,19 +225,23 @@ def _summary(rows, now, window_days):
 
 
 def _failure_groups(rows):
-    """Échecs avérés par route et statut ; une même durée répétée trahit une limite de temps."""
+    """Échecs avérés par route, statut et défaut connu ; une même durée répétée trahit une limite de temps."""
     groups = defaultdict(list)
     for row in rows:
         if row['outcome'] == 'failure':
-            groups[row['route'], row['status']].append(row)
+            groups[row['route'], row['status'], (row['defect'] or {}).get('id', '')].append(row)
     out = []
-    for (route, status), items in sorted(groups.items(), key=lambda item: (-len(item[1]), item[0])):
+    for (route, status, _), items in sorted(groups.items(), key=lambda item: (-len(item[1]), item[0])):
         seconds = Counter(round(row['end'] - row['ts']) for row in items if row['end'] is not None)
         known = sorted(seconds.elements())
+        defect = items[0]['defect']
+        if defect:
+            defect = {name: defect[name] for name in ('id', 'cause', 'issue', 'fixed_in', 'fixed_at')}
+            defect['after_fix'] = sum(row['ts'] > defect['fixed_at'] for row in items)
         out.append({'route': route, 'status': status, 'count': len(items),
                     'min_s': known[0] if known else None, 'max_s': known[-1] if known else None,
                     'repeated_s': next(([s, n] for s, n in seconds.most_common(1) if n >= 3), None),
-                    'last': max(row['ts'] for row in items)})
+                    'last': max(row['ts'] for row in items), 'defect': defect})
     return out
 
 
@@ -212,7 +256,7 @@ def baselines(rows):
 
     Chaque prédiction n'utilise que les issues déjà **terminées** au moment du choix.
     Une issue sans heure de fin est jugée, mais ne sert jamais d'exemple."""
-    usable = sorted((row for row in rows if row['outcome'] in ('success', 'failure')), key=lambda row: row['ts'])
+    usable = sorted((row for row in rows if _usable(row)), key=lambda row: row['ts'])
     finished = sorted((row for row in usable if row['end'] is not None), key=lambda row: row['end'])
     predictions = {'constant': [], 'route_confidence': [], 'route_30d': []}
     everything, by_route, cursor = [], defaultdict(list), 0
@@ -257,7 +301,7 @@ def report(state_dir, *, now=None, window_days=WINDOW_DAYS):
     routes = defaultdict(list)
     for row in rows:
         routes[row['route']].append(row)
-    failures = Counter(row['route'] for row in rows if row['outcome'] == 'failure')
+    failures = Counter(row['route'] for row in rows if row['outcome'] == 'failure' and _usable(row))
     return {'schema': SCHEMA, 'generated_at': round(now, 3), 'window_days': window_days,
             'first': min((row['ts'] for row in rows), default=None), 'substitution_traces': traces,
             'total': _summary(rows, now, window_days),
@@ -289,6 +333,8 @@ def render(result):
                                            total['review'], total['not_done'], total['missing']))
     lines.append('%d issues retrouvées dans les reçus ; %d traces de substitution écartées (double écriture)'
                  % (total['recovered'], result['substitution_traces']))
+    if total['credit_refusals']:
+        lines.append('%d refus de crédit, notés « failed » par DSH, sont comptés sans travail effectué' % total['credit_refusals'])
     lines += ['', '%-18s %5s %8s %7s %8s %6s %6s %8s %8s %9s %9s' % (
         'Route', 'Total', 'Réussies', 'Échecs', 'À relire', 'Sans', 'Issue', 'Durée', 'Durée', '%d issues' % TARGET,
         'rythme'), '%-18s %5s %8s %7s %8s %6s %6s %8s %8s %9s %9s' % (
@@ -314,6 +360,13 @@ def render(result):
                           else ', entre %d et %d s' % (item['min_s'], item['max_s']))
             lines.append('  %s, %s : %d%s ; dernier le %s' % (item['route'], item['status'], item['count'], detail,
                                                               day(item['last'])))
+            defect = item['defect']
+            if defect:
+                lines.append('    Défaut de Reprise : %s, corrigé le %s (#%d) ; non compté pour l’agent.' % (
+                    defect['cause'], day(defect['fixed_at']), defect['issue']))
+                if defect['after_fix']:
+                    lines.append('    Attention : %d après ce correctif. Régression, ou version corrigée pas encore installée.'
+                                 % defect['after_fix'])
         lines.append('  Les routes ne reçoivent pas les mêmes tâches : leurs taux d’échec ne se comparent pas directement.')
     scores = result['baselines']
     if scores['evaluated']:
@@ -325,7 +378,7 @@ def render(result):
                          % (label, row['brier'], row['log_loss_bits'], row['failures_in_riskiest'], scores['failures'],
                             scores['riskiest']))
     gate = result['predictor']
-    lines += ['', 'Prédicteur : %s. %d échecs avérés sur %d route(s) ; il en faut %d sur %d.' % (
+    lines += ['', 'Prédicteur : %s. %d échecs avérés hors défauts connus, sur %d route(s) ; il en faut %d sur %d.' % (
         'assez de données pour essayer' if gate['ready'] else 'en pause', gate['failures'], gate['routes'],
         gate['min_failures'], gate['min_routes'])]
     return '\n'.join(lines)

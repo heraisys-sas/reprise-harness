@@ -101,7 +101,7 @@ class DelegationReportTests(unittest.TestCase):
         # Même séquence que expert_mcp : refus de dsh, envoi à chatgpt, puis trace.
         self.store.begin('k', {'n': 1})
         self.event('dsh', 'timed_out', 'k')
-        self.clock += 300
+        self.clock += 200
         self.event('chatgpt', 'finished', 'k')
         self.clock += 45
         self.event('chatgpt', key='k', kind='routing_substituted')
@@ -110,7 +110,7 @@ class DelegationReportTests(unittest.TestCase):
         self.assertEqual(result['substitution_traces'], 1)
         self.assertEqual({name: row['total'] for name, row in result['routes'].items()}, {'chatgpt': 1, 'dsh': 1})
         # La fin notée sous cette clé est celle de chatgpt : dsh s'arrête quand chatgpt démarre.
-        self.assertEqual(result['routes']['dsh']['median_s'], 300)
+        self.assertEqual(result['routes']['dsh']['median_s'], 200)
         self.assertEqual(result['routes']['chatgpt']['median_s'], 45)
 
     def test_receipt_of_another_route_proves_nothing(self):
@@ -138,6 +138,46 @@ class DelegationReportTests(unittest.TestCase):
         self.assertEqual(groups['timed_out']['repeated_s'], [300, 3])
         self.assertEqual((groups['failed']['min_s'], groups['failed']['repeated_s']), (2, None))
         self.assertIn('dsh, timed_out : 3, dont 3 à 300 s', dr.render(self.report()))
+
+    def test_known_defect_is_shown_but_never_counted_against_the_agent(self):
+        for _ in range(25):
+            self.delegate('dsh', 'timed_out', seconds=300)
+        self.delegate('codex', 'failed')
+        self.delegate('dsh', 'timed_out', seconds=900)  # nouvelle limite : un vrai échec
+        self.delegate('dsh', 'finished')
+        result = self.report()
+        total, gate = result['total'], result['predictor']
+        self.assertEqual((total['failure'], total['known_defects'], total['usable']), (27, 25, 3))
+        self.assertEqual((gate['failures'], gate['ready']), (2, False))
+        self.assertEqual((result['baselines']['evaluated'], result['baselines']['failures']), (3, 2))
+        known, *others = result['failures']
+        self.assertEqual((known['count'], known['defect']['issue'], known['defect']['after_fix']), (25, 696, 0))
+        self.assertEqual([row['defect'] for row in others], [None, None])
+        self.assertNotIn('Attention', dr.render(result))
+
+    def test_credit_refusal_noted_failed_is_not_a_failure(self):
+        # Reçu réel de DSH, sans crédit chez le fournisseur. Avec des tokens consommés, l'échec reste un échec.
+        for index, (error, usage) in enumerate((('PI_AI_ERROR 402 no API allowance', None),
+                                                ('PI_AI_ERROR 402 no API allowance', {'input': 0, 'steps_with_usage': 1}),
+                                                ('PI_AI_ERROR 402 no API allowance', {'input': 12, 'steps_with_usage': 1}),
+                                                ('PI_AI_ERROR 500 après 402 essais', None))):
+            key = 'k%d' % index
+            self.store.begin(key, {'n': index})
+            self.event('dsh', 'failed', key)
+            self.store.finish(key, {'status': 'failed', 'backend': 'dsh', 'error': error, 'usage': usage})
+        result = self.report()
+        total = result['total']
+        self.assertEqual((total['failure'], total['not_done'], total['credit_refusals']), (2, 2, 2))
+        self.assertEqual(result['predictor']['failures'], 2)
+        self.assertIn('2 refus de crédit', dr.render(result))
+
+    def test_known_defect_seen_after_its_fix_is_flagged(self):
+        self.clock = dr.KNOWN_DEFECTS[0]['fixed_at'] + DAY
+        self.delegate('dsh', 'timed_out', seconds=300)
+        result = self.report()
+        self.assertEqual(result['failures'][0]['defect']['after_fix'], 1)
+        self.assertEqual(result['predictor']['failures'], 0)
+        self.assertIn('Attention : 1 après ce correctif', dr.render(result))
 
     def test_replay_never_uses_an_unfinished_outcome(self):
         # Le premier tour échoue, mais après le deuxième choix : rien à savoir à ce moment-là.
