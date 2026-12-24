@@ -39,11 +39,15 @@ SIGNAL_EXITS = {130: 'SIGINT', 143: 'SIGTERM', 129: 'SIGHUP'}
 MAX_OUTPUT = 8 * 1024 * 1024
 STDERR_TAIL = 2000
 DEFAULT_TIMEOUT, MAX_TIMEOUT = 300, 600
-# Route par défaut du CLI agy (décision opérateur 20/12, #540 — remplace Hydrogen 15/12) :
-# Gemini 4 Helium, effort medium. agy désigne un modèle par son libellé, effort inclus :
-# c'est la valeur de « model » dans ~/.gemini/antigravity-cli/settings.json et celle que
-# résout model_resolver dans cli.log. Elle passe par --settings, jamais par --model.
-DEFAULT_CLI_MODEL, DEFAULT_CLI_EFFORT = 'Gemini 4 Helium (Medium)', 'medium'
+# Route par défaut du CLI agy (décision opérateur 24/12, #698 — remplace Helium 20/12) :
+# Gemini 4 Hydrogen, effort medium.
+DEFAULT_CLI_MODEL, DEFAULT_CLI_EFFORT = 'Gemini 4 Hydrogen (Medium)', 'medium'
+EFFORT_LABELS = {'low': 'Low', 'medium': 'Medium', 'high': 'High', 'xhigh': 'XHigh'}
+LABEL_RE = re.compile(r'(.+?) \((low|medium|high|xhigh)\)', re.IGNORECASE)
+HELIUM_RE = re.compile(r'gemini(?:[ -]4)?[ -]helium(?:-(low|medium|high|xhigh))?', re.IGNORECASE)
+# Le catalogue d'agy en mode clé API ne contient pas Helium (relevé 1.5.22 et 1.6.3) ;
+# l'URL de modèle l'atteint avec la même clé.
+HELIUM_URL = 'gemini-api://gemini-helium'
 QUOTA_ERROR_RE = re.compile(r'\b429\b|RESOURCE_EXHAUSTED|QuotaFailure|RATE_LIMIT_EXCEEDED', re.IGNORECASE)
 AUTH_ERROR_RE = re.compile(r'API_KEY_INVALID|unauthori[sz]ed|\b401\b|\b403\b|login required', re.IGNORECASE)
 RETRY_DELAY_RE = re.compile(r'retryDelay\\?["\']?\s*:\s*\\?["\']?(\d+)(?:\.\d+)?s', re.IGNORECASE)
@@ -182,6 +186,26 @@ def cli_environment(cli_home, api_key, env=None):
     return clean
 
 
+def cli_model(model=None, effort=None):
+    """(--model, --effort) pour agy ; défaut Hydrogen (Medium).
+
+    Le modèle passe toujours par --model : un nom inconnu y fait échouer l'appel, alors que
+    « model » dans --settings est remplacé en silence par un autre modèle. « /model <nom> »
+    en tête de prompt est refusé par agy -p. Un libellé porte déjà son effort : agy refuse
+    --effort en plus, et l'effort demandé remplace donc celui du libellé."""
+    if not model:
+        model, effort = DEFAULT_CLI_MODEL, effort or DEFAULT_CLI_EFFORT
+    model = str(model).strip()
+    label = LABEL_RE.fullmatch(model)
+    base, own = (label[1], label[2].lower()) if label else (model, None)
+    helium = HELIUM_RE.fullmatch(base)
+    if helium:
+        return HELIUM_URL, effort or own or (helium[1] or DEFAULT_CLI_EFFORT).lower()
+    if label:
+        return '%s (%s)' % (base, EFFORT_LABELS.get(effort or own, effort)), None
+    return model, effort
+
+
 def cli_command(program, prompt, cli_home, settings_path, *, model=None, effort=None, thread_id=None):
     argv = [
         str(program),
@@ -191,8 +215,8 @@ def cli_command(program, prompt, cli_home, settings_path, *, model=None, effort=
         '--disable-slash-commands',
         '--settings', str(settings_path),
     ]
-    if model:
-        argv += ['--model', str(model)]
+    model, effort = cli_model(model, effort)
+    argv += ['--model', model]
     if effort:
         argv += ['--effort', str(effort)]
     if thread_id:
@@ -243,18 +267,6 @@ def parse_cli_outcome(code, stdout, stderr, *, requested_thread_id=None):
     if code in SIGNAL_EXITS:
         return receipt | {'status': 'failed', 'error': tail,
                           'reason': 'agy interrupted by %s; no automatic retry.' % SIGNAL_EXITS[code]}
-    combined_err = (stdout or '') + '\n' + (stderr or '')
-    if QUOTA_ERROR_RE.search(combined_err):
-        retry_after = _parse_retry_after(combined_err)
-        extra = {'retry_after_seconds': retry_after} if retry_after else {}
-        return receipt | extra | {
-            'status': 'quota_blocked', 'provider': 'google-ai-studio',
-            'billing': 'free', 'privacy': 'non_private',
-            'reason': 'Google AI Studio quota_blocked (429 RESOURCE_EXHAUSTED); aucune substitution.',
-        }
-    if AUTH_ERROR_RE.search(combined_err) and code != 0:
-        return receipt | {'status': 'auth_required', 'reason': 'Authentification Google AI Studio refusée.', 'error': tail}
-
     final = None
     chunks = []
     thread_id = requested_thread_id
@@ -268,14 +280,32 @@ def parse_cli_outcome(code, stdout, stderr, *, requested_thread_id=None):
         if not isinstance(event, dict):
             invalid += 1
             continue
+        # agy 1.5.22 et 1.6.3 : {"event": "result", "result": {...}} ; l'ancienne forme plate
+        # {"type": "result", "result": "..."} reste lue.
+        etype = event.get('event') or event.get('type')
+        if isinstance(event.get(etype), dict):
+            event = event[etype]
         sid = event.get('session_id') or event.get('conversation_id') or event.get('sessionId')
         if isinstance(sid, str) and sid:
             thread_id = sid
-        etype = event.get('type')
         if etype == 'result':
             final = event
         elif etype in ('assistant', 'message') and isinstance(event.get('text'), str):
             chunks.append(event['text'])
+
+    # Une réponse aboutie peut citer « 429 » ou « 401 » : ces motifs ne valent que pour un échec.
+    succeeded = code == 0 and final is not None and final.get('status') == 'SUCCESS'
+    combined_err = (stdout or '') + '\n' + (stderr or '')
+    if not succeeded and QUOTA_ERROR_RE.search(combined_err):
+        retry_after = _parse_retry_after(combined_err)
+        extra = {'retry_after_seconds': retry_after} if retry_after else {}
+        return receipt | extra | {
+            'status': 'quota_blocked', 'provider': 'google-ai-studio',
+            'billing': 'free', 'privacy': 'non_private',
+            'reason': 'Google AI Studio quota_blocked (429 RESOURCE_EXHAUSTED); aucune substitution.',
+        }
+    if AUTH_ERROR_RE.search(combined_err) and code != 0:
+        return receipt | {'status': 'auth_required', 'reason': 'Authentification Google AI Studio refusée.', 'error': tail}
 
     if final is not None:
         if final.get('is_error') or final.get('error'):
@@ -329,8 +359,6 @@ def review_cli(program, root, question, *, cli_home=None, key_file=None, env=Non
     # « gemini » = fournisseur clé AI Studio (GEMINI_API_KEY), d'après le message d'agy.
     # agy refuse toute clé inconnue de --settings (« telemetry » faisait échouer la route).
     settings_doc = {'modelProvider': 'gemini'}
-    if not model:
-        settings_doc['model'] = DEFAULT_CLI_MODEL
     fd, tmp_name = tempfile.mkstemp(dir=isolated, prefix='.agy-settings-', suffix='.json')
     settings_path = Path(tmp_name)
     try:
