@@ -311,6 +311,16 @@ Module `reprise/delegation_resume.py`, appelé par le pont `reprise/expert_mcp.p
 - **Aucun job n'est planifié en production.** `delegation_resume.schedule()` n'est appelée que par les tests : le moteur tourne mais trouve une table vide. Brancher la planification (quel reçu, quelle échéance) reste à concevoir, avec la garantie « au plus une fois » de #239.
 - **Sonde de départ paresseux.** Quand le canal de retour Claude Desktop manque, le refus `return_channel_unavailable` porte le résultat d'un `connect()` borné à 2 s sur le socket du daemon (`lazy_start_attempted`, `lazy_start`). Elle est active par défaut depuis le 13/12, selon le principe de #252 (décision opérateur 13/12, #335) ; clé `delegation_lazy_start=False` pour la couper. Elle **ne démarre aucun processus** : le lancement du daemon n'est pas implémenté, et un refus reste un refus, sans repli.
 
+## Rapport sur les délégations passées (#700)
+
+`reprise delegation-report [--json] [--days N]` dit ce que sont devenues les délégations, en lecture seule `(décision opérateur 24/12, #700)`. Il n'affiche que des nombres : ni `request_key`, ni question, ni réponse, ni chemin.
+
+- `routing_events.terminal_state` peut n'être qu'une admission (`dispatched`, `running`…). L'issue finale est alors lue dans le reçu de même `request_key`, si ce reçu vient de la même route.
+- Une substitution écrit deux lignes pour un seul envoi : l'envoi, puis sa trace `routing_substituted`, qui reste `dispatched`. La trace est comptée à part.
+- `needs_review` n'est pas un échec avéré.
+- Les références (taux constant, `route_confidence`, mémoire de 30 jours) sont rejouées dans l'ordre du temps, sans utiliser une issue avant l'heure de sa fin.
+- Le prédicteur de [OPENTELEMETRY](../specs/OPENTELEMETRY.md) reste en pause sous 20 échecs avérés sur deux routes `(décision opérateur 24/12, #700)`.
+
 ## Sessions Claude Code hors registre (#690)
 
 `reprise claude-direct-sessions` (et la page Sessions de l'app) liste les sessions `claude -p` des 7 derniers jours absentes de `expert.sqlite`. C'est un signalement en lecture seule, sans blocage `(décision opérateur 24/12, #690)`.
