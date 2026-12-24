@@ -1,7 +1,7 @@
 # Spécification — Ce qui reste d'un agent sur le Mac
 
-> **Version** : 0.3 (24/12/2026).
-> **Statut** : mesure acceptée `(décision opérateur 24/12, #711)` et codée dans `reprise/leftovers.py`. Essayée avec de vrais tours de DSH ; pas encore avec le worker Claude Code.
+> **Version** : 0.4 (24/12/2026).
+> **Statut** : mesure acceptée `(décision opérateur 24/12, #711)` et codée dans `reprise/leftovers.py`. Essayée avec de vrais tours de DSH ; pas encore avec le worker Claude Code. [Arrêt de la commande en cours](#la-commande-en-cours-dun-tour-dsh-coupé) d'un tour DSH coupé : demandé `(décision opérateur 24/12, #711)`, codé et essayé.
 > **Origine** : idée d'« état système » issue d'un échange de l'opérateur avec MetaAI (24/12). [Texte d'origine archivé](../../archive/os-state-metaai-20261224/README.md), non normatif.
 > **Suivi** : #711.
 
@@ -17,7 +17,7 @@ Sauf mention contraire, les choix ci-dessous sont des choix d'agent, à valider.
 - l'état système complet est **mis de côté**, avec des [conditions de retour](#5-ce-qui-ferait-revenir-le-reste) ;
 - on en garde une question utile et vérifiable : **un agent laisse-t-il des processus derrière lui ?**
 
-**Première étape** : une mesure. Après un tour, Reprise compte ce qui tourne encore et avertit. Il ne tue rien de plus qu'aujourd'hui.
+**Première étape** : une mesure. Après un tour, Reprise compte ce qui tourne encore et avertit. Il n'arrête rien de plus, sauf la commande en cours d'un tour DSH coupé à sa limite de temps.
 
 ## 2. Le trou constaté
 
@@ -45,14 +45,14 @@ flowchart LR
 
 Les commentaires de ces deux fonctions affirmaient qu'aucun descendant ne survit au tour : ils sont corrigés.
 
-**Avec un vrai agent** (DSH, 24/12) :
+**Avec un vrai agent** (DSH, 24/12, avant l'arrêt décrit plus bas) :
 
 | Tour | Constat |
 |---|---|
 | Coupé à la limite de temps pendant une commande | La commande **continue de tourner**, sans parent. Deux essais sur deux, comptés par la mesure |
 | Terminé normalement, avec un programme lancé en arrière-plan | Rien ne reste : le programme avait disparu juste après le tour |
 
-DSH lance donc ses commandes dans un autre groupe que le sien, et Reprise ne les atteint pas quand il coupe le tour. Reste à savoir si cela arrive souvent en usage réel.
+DSH lance donc ses commandes dans un autre groupe que le sien, et Reprise ne les atteignait pas en coupant le tour. Reste à savoir si cela arrive souvent en usage réel.
 
 ## 3. La mesure
 
@@ -68,6 +68,9 @@ sequenceDiagram
     A-->>R: Fin du tour
     R->>A: Dernier relevé
     R->>A: Tue le groupe, comme aujourd'hui
+    opt Tour DSH coupé à sa limite de temps
+        R->>A: Arrête la commande en cours
+    end
     R->>A: Qui est encore là ?
     Note over R: S'il en reste, nouveau compte<br/>une seconde plus tard
     R->>V: Nombre de restants, ou « inconnu »
@@ -78,7 +81,7 @@ sequenceDiagram
 - **Identité** : un restant est reconnu par son numéro **et** son heure de démarrage, car macOS réutilise les numéros.
 - **Comptage** : juste après l'arrêt du groupe. S'il reste quelque chose, Reprise recompte une seconde plus tard, pour écarter un programme en train de mourir. Un tour sans reste n'est donc pas ralenti.
 - **Résultat** : `processes_left` dans le reçu. `null` veut dire « non mesuré », et non zéro. S'il reste des processus, le reçu donne aussi leur numéro et leur heure de démarrage (`processes_left_ids`, 20 au plus), pour les identifier tant qu'ils tournent. La v0.2 les mettait dans un journal, mais le tour détaché n'en a pas.
-- **Avertissement** dans le reçu (`processes_left_note`) si le nombre dépasse zéro. Un serveur de développement laissé ouvert peut être voulu : la mesure ne tue donc rien.
+- **Avertissement** dans le reçu (`processes_left_note`) si le nombre dépasse zéro. Un serveur de développement laissé ouvert peut être voulu : la mesure n'arrête donc rien.
 - **Sans effet sur le tour** : si un relevé échoue ou est illisible, le tour continue et le résultat vaut `null`.
 
 **Où** : DSH et le worker Claude Code, les deux chemins essayés. Les autres agents en ligne de commande suivront si la mesure sert. Les apps de bureau et le serveur partagé de Codex en sont exclus : leurs processus servent plusieurs tâches, et rien ne dit laquelle a lancé quoi.
@@ -88,13 +91,31 @@ sequenceDiagram
 - Le worker Claude Code n'a pas d'outil de commande : on s'attend à y trouver zéro.
 - Un agent exécuté en micro-VM (`reprise dsh-vm`, #313) n'est pas mesuré : ses processus Linux ne sont pas visibles depuis le Mac.
 
+### La commande en cours d'un tour DSH coupé
+
+Quand Reprise coupe un tour de DSH à sa limite de temps, il arrête aussi la commande en cours `(décision opérateur 24/12, #711)`. Plus personne n'attend son résultat.
+
+| Processus, au moment de la coupure | Ce que fait Reprise |
+|---|---|
+| Encore rattaché à DSH par une suite de parents vivants, et ses enfants | **Arrêté** |
+| Déjà détaché : son parent a disparu | Compté et signalé, jamais arrêté. Il peut être voulu |
+| Numéro réutilisé, ou relevé en échec | Rien n'est arrêté |
+
+- **Preuve** : le lien est lu juste avant l'arrêt du groupe, puis le numéro et l'heure de démarrage sont revérifiés avant d'arrêter quoi que ce soit.
+- **Reçu** : `processes_stopped` donne le nombre arrêté, et le motif du tour le dit. `processes_left` compte ce qui reste ensuite.
+- **Arrêt immédiat** (`SIGKILL`), comme pour le groupe : la commande ne peut pas finir une écriture commencée.
+- **Un serveur lancé au premier plan** fait partie de la commande en cours : il est arrêté avec elle.
+- **Ailleurs, rien ne change** : fin normale, sortie trop longue, worker Claude Code et micro-VM.
+
+Un vrai tour coupé pendant une commande ne laisse plus rien tourner (deux essais sur deux, 24/12).
+
 ### Lire le bilan
 
 `reprise delegation-report` affiche, par route, les tours mesurés, ceux qui ont laissé des processus et ceux qui n'ont pas pu être mesurés. Il lit les reçus : aucun autre stockage n'est ajouté.
 
 ### Critères
 
-Couverts par `test_leftovers.py`, avec de vrais processus et un faux agent. T2 utilise un relevé simulé.
+Couverts par `test_leftovers.py`, avec de vrais processus et un faux agent. T2 et la première partie de T7 utilisent un relevé simulé.
 
 | # | Critère |
 |---|---|
@@ -102,7 +123,9 @@ Couverts par `test_leftovers.py`, avec de vrais processus et un faux agent. T2 u
 | T2 | Un numéro réutilisé par un autre programme n'est pas compté |
 | T3 | `ps` en échec ou sortie illisible : `null`, et le tour rend la même réponse |
 | T4 | Aucune commande, aucun chemin et aucune variable d'environnement dans le reçu ou les journaux |
-| T5 | Le processus restant est toujours vivant après la mesure |
+| T5 | Le processus restant est toujours vivant après la mesure, hors commande en cours d'un tour DSH coupé |
+| T6 | Tour DSH coupé : la commande en cours et son enfant sont arrêtés. Un programme déjà détaché reste vivant et compté |
+| T7 | Numéro réutilisé ou relevé en échec : aucun arrêt. Worker Claude Code coupé : aucun arrêt de plus |
 
 ### Arrêt ou suite
 
@@ -120,6 +143,8 @@ flowchart TB
     class Q choix
     class S,G,C tard
 ```
+
+L'arrêt de la commande en cours s'appuie sur les mêmes relevés : si la mesure est retirée, il les garde pour DSH. Les commandes ainsi arrêtées ne comptent pas comme des restes dans le bilan.
 
 Cinquante est un ordre de grandeur : sans aucun cas en 50 tours, le vrai taux est probablement sous 6 %, si ces tours ressemblent aux suivants.
 
@@ -170,3 +195,4 @@ DSH conclut « faire la mesure », ChatGPT « réduire », c'est-à-dire faire l
 | 0.1 | 24/12/2026 | Idée d'origine confrontée au code, réduite à une mesure |
 | 0.2 | 24/12/2026 | Relectures de DSH et de ChatGPT : attribution, délai avant comptage et identification précisés ; défauts du paquet déplacés dans l'archive |
 | 0.3 | 24/12/2026 | Mesure acceptée par l'opérateur et codée. Bilan dans `delegation-report`, numéros dans le reçu, limites précisées, essais avec de vrais tours de DSH |
+| 0.4 | 24/12/2026 | Commande en cours arrêtée quand un tour DSH est coupé à sa limite de temps |

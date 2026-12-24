@@ -96,12 +96,51 @@ class LeftoversTests(unittest.TestCase):
                    'time.sleep(.3)' % (MIDDLE, str(self.path))]
         self.assertEqual(self.turn('dsh', None, command=command)[1]['processes_left'], 1)
 
-    def test_count_survives_the_deadline(self):
+    def cut(self, command, timeout=1.5):
+        receipt = {}
+        with self.assertRaises(dsh_expert.TurnTimeout):
+            dsh_expert.run(command, self.root, dict(os.environ), 'q', timeout, receipt=receipt)
+        return receipt
+
+    def test_deadline_stops_the_running_command_and_its_children(self):
+        # Comme DSH : la commande a son propre groupe, et un enfant.
+        shell = 'import subprocess, sys; subprocess.run([sys.executable, "-c", "import time; time.sleep(60)"])'
+        code = ('import json, subprocess, sys, time\n'
+                'p = subprocess.Popen([sys.executable, "-c", %r], start_new_session=True)\n'
+                'open(%r, "w").write(json.dumps([p.pid]))\ntime.sleep(30)' % (shell, str(self.path)))
+        receipt = self.cut([sys.executable, '-c', code])
+        self.assertEqual(receipt, {'processes_left': 0, 'processes_stopped': 2})
+        self.assertFalse(alive(json.loads(self.path.read_text())[0]))
+
+    def test_deadline_spares_what_already_left_the_agent(self):
+        # Le parent est mort : programme en arrière-plan, peut-être voulu. Compté, pas arrêté.
+        code = ('import subprocess, sys, time\nsubprocess.run([sys.executable, "-c", %r, %r])\ntime.sleep(30)'
+                % (MIDDLE, str(self.path)))
+        receipt = self.cut([sys.executable, '-c', code], timeout=2.5)
+        self.assertEqual(receipt['processes_left'], 1)
+        self.assertNotIn('processes_stopped', receipt)
+        self.assertTrue(alive(json.loads(self.path.read_text())[0]))
+
+    def test_worker_deadline_stops_nothing_more(self):
         receipt = {}
         command = [sys.executable, '-c', AGENT, json.dumps([[True], 30, str(self.path)])]
-        with self.assertRaises(dsh_expert.TurnTimeout):
-            dsh_expert.run(command, self.root, dict(os.environ), 'q', 1.5, receipt=receipt)
+        with self.assertRaises(TimeoutError):
+            claude_worker.stream(command, self.root, dict(os.environ), 'q', time.monotonic() + 1.5,
+                                 lambda event: True, receipt=receipt)
         self.assertEqual(receipt['processes_left'], 1)
+        self.assertTrue(alive(json.loads(self.path.read_text())[0]))
+
+    def test_doubt_stops_nothing(self):
+        before = {10: (1, 'A', False), 11: (10, 'A', False)}
+        cases = {'numéro réutilisé': {'return_value': {11: (1, 'B', False)}}, 'relevé en échec': {'side_effect': OSError}}
+        for name, after in cases.items():
+            with self.subTest(name), patch.object(leftovers.os, 'kill') as kill:
+                with patch.object(leftovers, 'table', return_value=before):
+                    watch = leftovers.Watch(10)
+                    watch.stop()
+                with patch.object(leftovers, 'table', **after):
+                    self.assertEqual(watch.stop_current(), 0)
+                kill.assert_not_called()
 
     def test_failed_or_unreadable_ps_is_unknown_and_keeps_the_answer(self):
         broken = {'erreur': {'side_effect': OSError('x')},
