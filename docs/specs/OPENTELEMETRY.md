@@ -1,395 +1,321 @@
-# Spécification — OpenTelemetry pour Reprise
+# Spécification — Prédire l'issue d'une délégation, en mode ombre
 
-> **Version** : 0.2 (brouillon évolutif, 24/12/2026).
-> **Statut** : proposition de l'opérateur (v0.1, 24/12), relue et confrontée au code. Rien n'est implémenté.
-> **Suivi** : issue à ouvrir si la première étape est acceptée.
-> **Lien avec l'existant** : prolonge le [MCP inversé](MCP-INVERSE.md) (récepteur local, liste blanche) et le « journal normalisé unique » de la [feuille de route](../../ROADMAP.md).
+> **Version** : 0.3 (brouillon évolutif, 24/12/2026).
+> **Statut** : à valider. Rien n'est implémenté.
+> **Origine** : idée de l'opérateur (24/12) d'expérimenter un « modèle du monde » de l'orchestration, inspiré de JEPA. OpenTelemetry (v0.1) en est le support, pas le but.
+> **Suivi** : issue à ouvrir si l'étape 1 est acceptée.
 
-L'intention, le catalogue et la liste blanche viennent de la v0.1 de l'opérateur. Sauf mention contraire, les changements et choix ajoutés en v0.2 sont des choix d'agent, à valider. La section 9 les liste tous.
+Sauf mention contraire, les choix ci-dessous sont des choix d'agent, à valider.
 
-**Couleurs des schémas** : violet = Reprise, vert = déjà en place, orange = à ajouter, gris = plus tard ou optionnel.
+**Couleurs des schémas** : vert = déjà en place, orange = à ajouter, violet = décision, gris = plus tard.
 
-## 1. L'idée en un schéma
+## 1. En bref
 
-Reprise enregistre déjà l'admission, la route, l'issue et la fin d'une délégation, mais dans plusieurs tables que personne ne lit ensemble. La trace est d'abord une **projection en lecture seule** de ces tables. Elle peut être effacée et recalculée ; elle n'est jamais une seconde source de vérité. Les reçus contiennent les réponses des agents : la projection n'y lit que des champs codés, comme le statut.
+**L'idée.** Avant chaque délégation, Reprise écrit ce qu'il en attend : chances de réussite et durée, pour chaque route possible. Après, il compare avec ce qui s'est passé. Il ne change aucun choix.
+
+**Ce que l'expérience peut montrer** : que ses prédictions sont justes, et meilleures qu'une simple moyenne.
+
+**Ce qu'elle ne peut pas montrer seule** : qu'un autre choix aurait mieux réussi. Il faut pour cela des [tâches jumelles](#7-les-autres-choix-auraient-ils-été-meilleurs).
+
+**Le principal risque** : trop peu de données. En [simulation](#6-combien-de-délégations-faut-il), 200 délégations suffisent souvent si les routes sont très différentes, rarement si elles se ressemblent. L'étape 1 rejoue donc l'historique avant d'ajouter quoi que ce soit à Reprise.
 
 ```mermaid
-flowchart LR
-    subgraph bases["Déjà en place : source de vérité"]
-        direction TB
-        RE[("routing_events<br/>route, issue")]
-        DR[("delegation_requests<br/>état, lignée, reçu")]
-        NE[("notification_events<br/>heure de fin")]
-    end
-    P["Projection<br/>lecture seule"]
-    W["Écrivain<br/>liste blanche"]
-    RAP["Rapport<br/>par route"]
-    F[("Traces locales<br/>OTLP/JSON")]
-    C["Collecteur ou<br/>interface OTel"]
+flowchart TB
+    O["Observations sans contenu<br/>tâche, tests, quota,<br/>agent, historique"] --> Z["État explicite<br/>champs lisibles"]
 
-    RE --> P
-    DR --> P
-    NE --> P
-    P --> RAP
-    P --> W --> F
-    F -.->|"optionnel"| C
+    subgraph reel["Routage actuel : décide et exécute"]
+        direction TB
+        C["Choix actuel<br/>inchangé"] --> G{"Garde déterministe<br/>irréversible, secret, coût"}
+        G -->|"permis"| X["Exécution"]
+        G -->|"veto"| V["Refus"]
+        X --> I["État réel observé<br/>issue, durée"]
+    end
+
+    subgraph ombre["Mode ombre : observe et écrit"]
+        direction TB
+        A["Actions candidates<br/>routes possibles"] --> P["Prédicteur<br/>conditionné par l'action"]
+        P --> E["Énergie, risque,<br/>incertitude par route"]
+        E --> J[("Prédiction écrite<br/>avant l'exécution")]
+        J --> S["Surprise<br/>prédit / réel"]
+    end
+
+    O --> reel
+    Z --> P
+    I --> S
+    S -->|"boucle fermée :<br/>historique mis à jour"| P
 
     classDef ok fill:#dcfce7,stroke:#16a34a,color:#052e16,stroke-width:2px
     classDef ajout fill:#ffedd5,stroke:#ea580c,color:#431407,stroke-width:2px
-    classDef tard fill:#f3f4f6,stroke:#6b7280,color:#111827,stroke-width:2px
-    class RE,DR,NE ok
-    class P,W,RAP,F ajout
-    class C tard
+    class C,G,X,V,I ok
+    class O,Z,A,P,E,J,S ajout
 ```
 
-L'alternative serait d'émettre les spans en direct. Dans `expert_mcp.py`, l'issue d'une route est enregistrée à 19 endroits : il faudrait les instrumenter tous, et un oubli donnerait une trace en désaccord avec le reçu.
+Ce schéma reprend la boucle dessinée par l'opérateur (24/12), avec trois adaptations : l'encodeur appris devient un état explicite, la meilleure action prédite n'est pas exécutée, et la garde reste hors du prédicteur. Aucune flèche ne va du mode ombre vers le choix ou la garde. Le prédicteur n'autorise jamais rien, même plus tard (proposition de l'opérateur, 24/12).
 
-## 2. Objectifs et limites
+**Actions candidates.** Le schéma d'origine en compte cinq sortes : router vers un agent ou un autre, demander un avis, bac à sable, escalader à l'humain. La première version ne compare que les **routes**, seules actions dont Reprise enregistre déjà l'issue.
 
-**Objectifs**
-- Reconstruire une délégation, de l'admission au résultat vérifié ou à la réconciliation.
-- Mesurer la surprise et la calibration des routes.
-- Mesurer ce que chaque liaison laisse observer.
-- Distinguer déclaré, observé, admis, réclamé, soumis et vérifié.
-- Rester local, sans contenu, sans secret et sans coût implicite (G1 et G2, décision opérateur 20/12, D12).
+## 2. Est-ce vraiment un JEPA ?
 
-**Hors périmètre** : remplacer les reçus et checkpoints, prouver ce qu'un harness n'a pas prouvé, enregistrer du contenu, envoyer vers un service distant par défaut, piloter visuellement les harness.
+**Non, et le dire évite une fausse promesse.** Un JEPA apprend sa propre représentation de l'état et prédit dans cet espace. Ici, l'état est une liste de champs choisis à la main. C'est un **prédicteur d'issue conditionné par l'action**. On garde la démarche, pas l'architecture :
 
-**Ce que la trace ne verra pas** : une session lancée sans passer par Reprise n'émet rien. Le signalement « hors Reprise » (#690) lit les journaux de Claude Code et reste nécessaire.
+| Dans JEPA | Ici |
+|---|---|
+| Représentation apprise | Champs structurés, lisibles |
+| Prédiction de l'état suivant, selon l'action | Chances de réussite et durée, selon la route |
+| Distance à l'état but | Chances d'atteindre le but |
+| Hiérarchie de niveaux | Un seul niveau : la **tâche** |
 
-## 3. Ce qui existe, ce qui manque
+Les niveaux « projet » et « action d'outil » sont reportés : le premier donne trop peu d'exemples, le second n'est pas visible depuis Reprise pour toutes les routes.
 
-| Élément de la v0.1 | Dans le code au 24/12 (`d9d5583`) | Conséquence |
+### Les quatre sorties
+
+Une seule grandeur est prédite pour l'issue, `p` : la probabilité que la délégation réussisse dans le délai. Le reste s'en déduit.
+
+| Sortie | Calcul | Lecture |
 |---|---|---|
-| Admission, tentative, lignée | `delegation_requests` : `attempt`, `parent`, `root`, `state` | Projetable |
-| Décision de route, issue | `routing_events` : route demandée, route servie, motif, état terminal | Projetable |
-| Durée d'une délégation | Début dans `routing_events.ts`, fin dans `notification_events.created_at`, jointes par `request_key` | Projetable |
-| Substitution de route | Événement `routing_substituted`, avec demandée et servie | Projetable ; absente du catalogue v0.1, ajoutée |
-| Politique | `policy-shadow.jsonl`, en mode ombre | Projetable |
-| Tests | Statut dans le reçu du worker (`ran`, `none`, `not_run`), motif en texte libre. `verify_jobs` a ses propres clés, sans lien direct avec une délégation | Statut projetable ; motif à coder |
-| Quota | Refus enregistrés ; `quota_observations`, dont les clés ne se joignent pas à un backend | Partiel |
-| **Prédicteur** | `route_confidence.py` estime la fiabilité d'une route (loi Beta, demi-vie provisoire de 24 h), en mode ombre | Surprise et score de Brier calculables |
-| **Énergie, marge, incertitude** | Rien | Reportées, voir la section 6 |
-| Span `chat`, tokens | Non observables par la plupart des liaisons | Absents, comme le prévoit la v0.1 |
-| Modèle réellement servi | Worker Claude Code : oui. DSH et AutoClaw : `effective_model_verified: false`. `agy` : modèle demandé seulement | « Non vérifié » sera le cas courant |
-| Contexte MCP entrant | Aucun `traceparent` lu ; Claude Code n'en envoie pas en stdio (0 sur 2 dans l'[essai](MCP-INVERSE.md)) | Reporté |
+| Énergie d'une route | −log2(`p`) | 0 = réussite certaine ; 1 = une chance sur deux |
+| Marge | Écart d'énergie entre les deux meilleures routes | Proche de 0 = choix indifférent |
+| Incertitude | Largeur de l'intervalle à 80 % autour de `p` | Large = trop peu d'exemples |
+| Surprise | −log2(probabilité donnée à ce qui est arrivé) | Haute = inattendu |
 
-**Vérifié par une sonde** : avec les vrais modules et dix délégations simulées, une seule jointure rend l'issue et la durée de chacune. La fiabilité rejouée donne une surprise de 0,2 bit pour une réussite attendue et de 3 bits pour une coupure inattendue. À confirmer sur les vraies données du Mac.
+**Une surprise isolée n'est pas une dérive.** À `p` = 0,9, un échec sur dix est normal. Seule une série de surprises mérite un avertissement, et jamais un refus.
 
-### Aurait-on vu les problèmes des 23 et 24 décembre ?
+Les durées médiane et longue (90e centile) sont prédites à part. Elles permettraient de dire « plus long que prévu » avant la coupure.
 
-| Problème | Avec la v0.1 | Avec la v0.2 |
-|---|---|---|
-| DSH coupé à 300 s (#696) | Oui : issue `timeout` et durées groupées à 300 s | Oui, dès l'étape 1 |
-| Quota d'`agy` bloqué, ChatGPT répond à sa place | En partie : quota visible, substitution absente du catalogue | Oui, dès l'étape 1 |
-| Tests « non lancés » | En partie : `verification.method = none`, sans motif | Oui : statut dès l'étape 1, motif codé à l'étape 2 |
-| `agy` remplace un modèle en silence (#698) | Non : aucune comparaison exigée | Étape 2 : `reprise.model.check`. « Non vérifié » tant qu'`agy` ne dit pas quel modèle a servi |
-| Sessions hors Reprise (#690) | Non | Non |
+## 3. Une trajectoire
 
-## 4. Règles
+> **Champs provisoires.** L'opérateur prépare son schéma d'état minimal et de trajectoire ; il remplacera ou complétera celui-ci.
 
-### Règles fermes
-
-Elles protègent d'une fuite ou d'une fausse preuve.
-
-1. **Local par défaut.** Un export réseau demande un accord explicite, qui montre la destination et la liste des attributs.
-2. **Aucun contenu** : ni prompt, ni réponse, ni argument ou résultat d'outil, ni sortie de commande, ni chemin, ni ligne de commande, ni variable d'environnement, ni message d'erreur.
-3. **Liste blanche appliquée par l'écrivain**, avant tout stockage. Un attribut inconnu est supprimé et compté ; la trace est conservée.
-4. **La trace n'est pas une preuve.** Les reçus et checkpoints restent dans leurs magasins.
-5. **Rien d'inventé** : pas de tokens estimés, pas de quota déduit présenté comme observé, pas de filiation fictive.
-
-### Règles souples
-
-Une erreur ici ne cause aucune fuite : Reprise avertit et continue.
-
-| Cas | v0.1 | v0.2 |
-|---|---|---|
-| Panne de télémétrie | Tâche non bloquée, mais « autonomie réduite » (section 12) | Perte comptée et affichée, **autonomie inchangée** |
-| Nom de span hors catalogue | Interdit | Échec en test ; `reprise.unknown` et compteur en production |
-| Valeur d'énumération inconnue | `unknown` et compteur | Inchangé |
-| Action irréversible | Journal de preuve exigé | Assuré par les gardes existantes (G3) ; la télémétrie n'ajoute aucun refus |
-| Baggage reçu | Supprimé | Inchangé : Reprise n'en émet pas et n'en propage pas |
-
-## 5. Le trajet d'une délégation
+Deux lignes par délégation. La première est écrite **avant** l'envoi : une prédiction écrite après n'en est pas une.
 
 ```mermaid
 sequenceDiagram
-    autonumber
-    box rgba(124, 58, 237, 0.14) Reprise
-        participant A as Admission
-        participant R as Routeur
-        participant V as Vérification
-    end
-    box rgba(37, 99, 235, 0.14) Harness
-        participant H as Agent
-    end
-    box rgba(234, 88, 12, 0.14) Trace
-        participant T as Projection
-    end
-
-    A->>R: Demande admise (attempt)
-    R->>H: Route choisie, envoi
-    H-->>R: Quota épuisé
-    R->>H: Route de remplacement
-    H-->>A: Résultat soumis
-    A->>V: Tests, si applicables
-    Note over T: Lecture après coup, sans effet sur la tâche
-    A-->>T: reprise.task, reprise.result
-    R-->>T: reprise.route.decide, reprise.dispatch
-    V-->>T: tests réussis, en échec ou non lancés
+    participant A as Agent appelant
+    participant R as Reprise
+    participant J as Journal
+    participant E as Expert
+    A->>R: Demande une délégation
+    R->>J: Ligne 1 : état, candidats, prédictions, choix
+    R->>E: Envoie la tâche
+    E-->>R: Réponse, échec ou coupure
+    R->>J: Ligne 2 : issue, durée, modèle utilisé
+    Note over J: Plus tard : tests, fusion ou note de l'opérateur
 ```
 
-### Niveaux de preuve
+Exemple **inventé** :
 
-```mermaid
-stateDiagram-v2
-    direction LR
-    [*] --> admitted: demande acceptée
-    admitted --> taken: réclamée par le harness
-    admitted --> submitted: réponse directe
-    taken --> submitted: résultat rendu
-    submitted --> verified: tests, diff ou humain
-    admitted --> uncertain: envoi ou retour douteux
-    taken --> uncertain: coupure
-    uncertain --> submitted: réconciliation
-    verified --> [*]
+```json
+{"id": "7c1e…", "ts": 1798080000, "source": "live",
+ "state": {"kind": "implementation", "level": "deep", "mode": "explicit",
+           "size": "l", "paths": "2-5", "followup": false, "risk": "write"},
+ "candidates": [
+   {"route": "dsh", "model": "asi1", "version": "0.3.0", "eligible": true,
+    "quota": "unknown", "active": 1, "recent_failures": 2,
+    "n": 31, "p": 0.55, "low": 0.44, "high": 0.66, "t50": 240, "t90": 900},
+   {"route": "claude-code", "model": null, "version": "2.1.357", "eligible": true,
+    "quota": "ok", "active": 0, "recent_failures": 0,
+    "n": 24, "p": 0.90, "low": 0.82, "high": 0.96, "t50": 360, "t90": 840}],
+ "chosen": "dsh", "predictor": "m3", "schema": 1}
 
-    classDef ok fill:#dcfce7,stroke:#16a34a,color:#052e16
-    classDef doute fill:#ffedd5,stroke:#ea580c,color:#431407
-    classDef cours fill:#ede9fe,stroke:#7c3aed,color:#2e1065
-    class verified ok
-    class uncertain doute
-    class admitted,taken,submitted cours
+{"id": "7c1e…", "outcome": "timed_out", "duration": 900, "served": "dsh",
+ "model_used": "asi1", "tests": "not_run", "accepted": null}
 ```
 
-`declared` (capacité annoncée) et `observed` (événement vu par Reprise) qualifient un fait isolé, pas une étape. `finished` ne vaut que `submitted` : un harness qui dit avoir fini n'a rien prouvé.
+Lecture : énergie de 0,86 pour DSH et de 0,15 pour Claude Code. La coupure ne surprend guère (1,15 bit).
 
-### Identifiants
+**Règles du journal**
+- **Aucun contenu** (G2, décision opérateur 20/12) : ni question, ni réponse, ni chemin, ni nom de dépôt, ni embedding. Un embedding calculé depuis du contenu peut le révéler ([Morris et al., 2023](https://arxiv.org/abs/2310.06816)). Tailles et nombres sont rangés par tranches.
+- **Identifiant haché** : `request_key` est un texte choisi par l'agent et peut nommer le sujet.
+- **Jamais gênant** : si l'écriture échoue ou tarde, la délégation part quand même, et la trajectoire est comptée comme manquante.
+- **Local**, dans un fichier à part. `policy-shadow.jsonl` ne convient pas : sa rotation ne garde qu'un seul ancien fichier.
 
-- **Une trace par tentative.** Une reprise crée une nouvelle trace, liée à la précédente (`reprise.link.type`, `reprise.link.reason`).
-- **`request_key` n'est jamais exportée** : c'est un texte choisi par l'agent, qui peut nommer le sujet de la tâche. `reprise.task.id` est un hachage à clé de la demande racine.
-- **Identifiants stables** : les identifiants de trace et de span sont dérivés de `attempt` par hachage à clé. Recalculer la projection redonne les mêmes, sans doublon.
-- **Clé** : le sel local déjà utilisé par `routing_events`, pas de nouveau secret à gérer.
-- **`reprise.project.id`** : identifiant opaque, jamais un chemin, une URL ou une branche.
-- **Heure** : UTC. Un écart suspect est marqué (`reprise.clock.skew_suspected`), pas corrigé.
+## 4. Ce qui est déjà connu, ce qu'il faut enregistrer
 
-## 6. Surprise et calibration
+| Donnée | Rejouable aujourd'hui ? | Source ou manque |
+|---|---|---|
+| Route demandée, route servie, niveau, issue, début | Oui | `routing_events` |
+| Fin, donc durée | Oui | `notification_events`, par `request_key` |
+| Suite, profondeur, numéro d'essai | Oui | `delegation_requests` |
+| Échecs récents, nombre d'exemples | Oui | Recalculés à la date du choix |
+| Modèle utilisé | En partie | [Annexe A](#annexe-a--le-modèle-réellement-utilisé) |
+| Candidats et vetos | En partie | `policy-shadow.jsonl`, tant qu'il n'a pas tourné |
+| Genre, taille, nombre de chemins, risque | **Non** | Seule une empreinte est gardée |
+| Quota et tours actifs au moment du choix | **Non** | Seul l'état courant est sûr |
+| Version de l'agent | **Non** | À noter à l'envoi |
+| Prédiction | **Non** | N'existe pas |
 
-La surprise mesure à quel point une issue contredit la prévision : `-log2(probabilité donnée à l'issue observée)`. Le score de Brier est l'écart au carré entre la probabilité de réussite et l'issue (0 ou 1).
+**Conséquence** : l'historique permet d'essayer un prédicteur par route, mais pas l'effet du genre ou de la taille d'une tâche. C'est la seule raison d'ajouter un journal.
+
+**Point d'accroche** : `expert_mcp.py`, là où `policy_shadow.observe_bridge` observe déjà chaque délégation sans pouvoir la bloquer.
+
+**Qui choisit ?** Le plus souvent l'agent appelant, qui nomme la route (`mode: explicit`). Reprise ne choisit que par sa chaîne par défaut ou après un refus. Le prédicteur juge donc surtout les choix des agents ; `mode` sépare les deux cas.
+
+## 5. Qu'est-ce qu'une réussite ?
+
+« Soumis » ne veut pas dire « bon ». Trois étiquettes, jamais mélangées :
+
+| Étiquette | Signal | Disponible pour |
+|---|---|---|
+| **Rendue** | L'agent a répondu dans le délai | Toutes les délégations |
+| **Vérifiée** | Tests réellement lancés et réussis | Une partie des implémentations |
+| **Acceptée** | PR fusionnée, ou note explicite de l'opérateur | Peu de cas |
+
+- La première version ne prédit que **« rendue »**. Elle parle de fiabilité, pas de qualité, et le rapport l'écrit.
+- Lire ou acquitter une réponse n'est pas l'accepter.
+- Quota épuisé, refus et admission ne sont ni des réussites ni des échecs, comme dans `route_confidence.py`.
+- Une absence d'étiquette reste « inconnue ».
+
+**Piège** : optimiser « rendue » favoriserait les réponses rapides et creuses. Aucun routage ne doit s'appuyer sur cette étiquette seule.
+
+## 6. Combien de délégations faut-il ?
+
+### Les références à battre
+
+| Modèle | Principe |
+|---|---|
+| M0 | Même probabilité pour toutes les routes |
+| M1 | `route_confidence.py`, tel quel |
+| M2 | Fiabilité par route, mémoire de 30 jours, ramenée vers la moyenne quand les exemples manquent |
+| **M3**, candidat | M2, affiné par genre de tâche et par mode ; oubli partiel à chaque nouvelle version de l'agent |
+
+M1 oublie trop vite pour servir de référence seule. Après 14 réussites à une par jour, il ne donne que 67 % le lendemain, et classe la route `unknown`. Le battre ne prouverait rien : M3 doit battre **le meilleur des trois**.
+
+La mesure est la perte logarithmique, soit la surprise moyenne, calculée dans l'ordre du temps : chaque prédiction n'utilise que le passé.
+
+### Simulation
+
+300 historiques fictifs par case, 6 routes d'usage inégal, 3 genres de tâches, 5 délégations par jour. Part des historiques où le gain est démontré (seuil unilatéral de 5 %) :
+
+| Délégations | M2 bat M0, routes assez proches | M2 bat M0, routes très différentes | M3 bat M2, routes très différentes |
+|---|---|---|---|
+| 100 | 18 % | 53 % | 27 % |
+| 200 | 31 % | 74 % | 51 % |
+| 400 | 40 % | 83 % | 71 % |
+| 800 | 68 % | 95 % | 89 % |
+
+Sans aucune différence entre routes, aucun faux gain n'est apparu. Ces chiffres dépendent des hypothèses : ils donnent un ordre de grandeur, pas une promesse.
+
+**Leçon** : « quelques centaines de trajectoires » suffisent seulement pour de gros écarts. Mais un écart trop petit pour être vu en 400 délégations change aussi peu de choses au routage.
+
+### Éviter un prédicteur qui dit toujours pareil
+
+Un prédicteur peut sembler bien calibré en répondant 85 % partout. Deux contrôles :
+- **Résolution** (terme du score de Brier) : elle vaut 0 si toutes les prédictions sont égales.
+- **Paires d'états canaris** : quota presque épuisé ou sain, petite question ou grosse implémentation. Si les données montrent une différence, les prédictions doivent différer. Ce sont des calculs, sans appel à un agent.
+
+C'est la leçon utile de [SADL](https://arxiv.org/abs/2611.21596) : une sortie de belle allure ne garantit pas que les distinctions utiles à la décision ont survécu.
+
+## 7. Les autres choix auraient-ils été meilleurs ?
+
+Le mode ombre ne voit que la route choisie. Si une route ne reçoit que des tâches faciles, elle paraîtra fiable à tort. Trois moyens, du moins cher au plus fort :
+
+| Moyen | Coût | Ce qu'il prouve |
+|---|---|---|
+| Comparer des tâches semblables | Nul | Un indice seulement : les agents choisissent selon des critères non enregistrés |
+| **Tâches jumelles** : même question en lecture seule sur deux routes gratuites | Environ 20 paires, lancées à la main | Un gros écart, sur ces tâches |
+| Tirage au sort entre routes jugées équivalentes, probabilité notée | Change le routage : accord séparé | L'effet réel, sur l'usage courant |
+
+**Règles des jumelles** : lancement explicite ; aucune route payante (G1, décision opérateur 20/12) ; pas de code privé vers `antigravity-cli`, route non privée ; réponses jugées par l'opérateur sans voir la route.
+
+**Limite** : avec 20 paires départagées, il faut au moins 15 victoires pour conclure. Une route réellement meilleure 8 fois sur 10 serait reconnue dans 80 % des cas ; 7 fois sur 10, dans 42 % seulement.
+
+## 8. Étapes et arrêt
 
 ```mermaid
-flowchart LR
-    H[("Issues passées<br/>de la route")] --> C["route_confidence<br/>probabilité de réussite"]
-    C --> S{"Issue observée"}
-    S -->|"attendue"| B["Surprise faible"]
-    S -->|"contraire"| G["Surprise forte<br/>à regarder"]
-    S -->|"quota, occupé,<br/>simple admission"| N["Non comptée"]
-
-    classDef ok fill:#dcfce7,stroke:#16a34a,color:#052e16,stroke-width:2px
-    classDef doute fill:#ffedd5,stroke:#ea580c,color:#431407,stroke-width:2px
-    classDef neutre fill:#ede9fe,stroke:#7c3aed,color:#2e1065,stroke-width:2px
-    class H,B ok
-    class G doute
-    class C,S,N neutre
-```
-
-- **Calcul par rejeu** : la prévision d'une tâche n'utilise que les issues antérieures. Aucune valeur n'est à stocker pour commencer.
-- **Un quota épuisé n'est pas une surprise** : `route_confidence` l'écarte déjà, car c'est une indisponibilité connue.
-- **Peu de données** : une route compte sans doute peu de délégations par semaine. Le rapport affiche toujours le nombre d'observations, et aucune alerte de dérive n'existe avant 100 issues par route.
-- **Énergie, marge et incertitude** entrent au schéma le jour où un prédicteur les produit. D'ici là, les émettre reviendrait à inventer des valeurs (règle 5).
-
-## 7. Étapes
-
-```mermaid
-flowchart LR
-    E1["Étape 1<br/>Rapport et projection"] --> Q{"Utile sur<br/>14 jours réels ?"}
-    Q -->|"non"| STOP["Arrêt"]
-    Q -->|"oui"| E2["Étape 2<br/>Modèle servi,<br/>motif des tests"]
-    E2 --> E3["Étape 3<br/>Contexte MCP,<br/>collecteur optionnel"]
-    E3 --> E4["Étape 4<br/>Alertes de dérive"]
+flowchart TB
+    E1["Étape 1<br/>Rejouer l'historique du Mac"] --> Q1{"Assez d'issues<br/>et d'échecs ?"}
+    Q1 -->|"non, presque tout<br/>réussit"| S["Arrêt<br/>on garde le rapport"]
+    Q1 -->|"oui, ou trop peu<br/>d'exemples"| E2["Étape 2<br/>Mode ombre"]
+    E2 --> Q2{"Bilan à 200,<br/>puis 400 issues"}
+    Q2 -->|"aucun gain"| S
+    Q2 -->|"gain démontré"| E3["Étape 3<br/>Tâches jumelles"]
+    E3 --> Q3{"Meilleur choix<br/>et accord de<br/>l'opérateur ?"}
+    Q3 -->|"non"| S
+    Q3 -->|"oui"| E4["Étape 4<br/>Conseil sur les choix<br/>réversibles"]
 
     classDef ajout fill:#ffedd5,stroke:#ea580c,color:#431407,stroke-width:2px
-    classDef neutre fill:#ede9fe,stroke:#7c3aed,color:#2e1065,stroke-width:2px
+    classDef choix fill:#ede9fe,stroke:#7c3aed,color:#2e1065,stroke-width:2px
     classDef tard fill:#f3f4f6,stroke:#6b7280,color:#111827,stroke-width:2px
-    class E1 ajout
-    class Q neutre
-    class STOP,E2,E3,E4 tard
+    class E1,E2 ajout
+    class Q1,Q2,Q3 choix
+    class S,E3,E4 tard
 ```
 
-### Étape 1 : la plus petite utile
+**Étape 1 : une commande en lecture seule.** Elle affiche, par route, le nombre d'issues, les coupures, les durées, les remplacements et le modèle utilisé, puis compare M0, M1 et M2 sur l'historique. Elle est utile même si l'expérience s'arrête là. Elle ne modifie rien.
 
-Une commande en lecture seule, `reprise telemetry report`, écrite avec la bibliothèque standard Python. Elle affiche par route le nombre de délégations, les issues, les durées (médiane, 95e centile, maximum), les substitutions et les surprises les plus fortes. L'option `--otlp <fichier>` écrit les mêmes délégations en OTLP/JSON, à travers la liste blanche.
-
-**Réussite, sur 14 jours de données réelles du Mac :**
-
-| # | Critère |
+| # | Critère de l'étape 1 |
 |---|---|
-| T1 | Les coupures de DSH à 300 s ressortent sans être cherchées |
-| T2 | Le remplacement d'`agy` par ChatGPT du 24/12 apparaît, avec son motif |
-| T3 | Au moins 95 % des délégations terminées ont une durée ; les autres sont listées, pas masquées |
-| T4 | Un faux prompt, un faux chemin, un faux secret et une `request_key` parlante n'apparaissent dans aucun fichier |
-| T5 | Aucune écriture dans les bases, aucun port ouvert, aucun accès réseau |
-| T6 | Un outil OpenTelemetry tiers relit le fichier OTLP |
+| T1 | Les coupures de DSH à 300 s (#696) et le remplacement d'`agy` par ChatGPT ressortent |
+| T2 | Au moins 95 % des délégations terminées ont une durée ; les autres sont listées |
+| T3 | Un faux prompt, un faux secret et une `request_key` parlante n'apparaissent nulle part |
+| T4 | Les bases sont inchangées |
+| T5 | Aucune prédiction rejouée n'utilise une donnée postérieure au choix |
 
-**Règle de sortie** : si le rapport n'apprend rien d'utile à l'opérateur, on s'arrête là.
+**Règles d'arrêt**, fixées avant de voir les résultats :
 
-### Étapes suivantes
-
-- **Étape 2** : ajouter aux reçus le modèle servi quand le harness le donne, et un motif codé pour les tests non lancés. C'est la seule étape qui touche au chemin de délégation.
-- **Étape 3** : contexte de trace MCP et collecteur optionnel, seulement si une liaison réelle transmet le contexte.
-- **Étape 4** : annulation, checkpoints, capteurs et alertes de dérive.
-
-## 8. Propagation du contexte
-
-- **MCP** : `traceparent` et `tracestate` dans `params._meta`, sans préfixe. C'est l'usage documenté par [SEP-414](https://modelcontextprotocol.io/seps/414-request-meta), au statut *Final*, et par les conventions MCP d'OpenTelemetry.
-- **Claude Code en stdio** n'envoie pas de `traceparent`, mais fournit `claudecode/toolUseId` ([mesure](MCP-INVERSE.md)). La corrélation passe donc par cet identifiant. Il n'est pas documenté : son absence doit rester tolérée.
-- **Claude Code lancé avec `-p`** lit `TRACEPARENT` dans son environnement ; une session interactive l'ignore ([documentation](https://code.claude.com/docs/en/monitoring-usage)). C'est la voie la plus simple pour les délégations de Reprise. Ses traces sont en bêta et joignent l'adresse du compte quand elle est disponible : elles doivent passer par la liste blanche.
-- **Pont Desktop** : aucune filiation fictive. Envoi et retour sont deux spans liés.
-
-## 9. Ce qui change par rapport à la v0.1
-
-| Point | Changement | Raison |
-|---|---|---|
-| Architecture | Projection des bases existantes, au lieu d'émetteurs dans quatre composants | Pas de seconde source de vérité |
-| Liste blanche | Ajout des attributs de ressource de la section 5 de la v0.1 et de `event.name` | Le processeur `redaction` filtre aussi la ressource : avec la liste de la v0.1, il supprimerait `service.name` |
-| Collecteur | N'est plus le point de contrôle | Dans son [code](https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/main/processor/redactionprocessor/processor.go), `redaction` ne traite ni les attributs de liens ni le message de statut d'un span. Il est en bêta pour les traces, en alpha pour les métriques et journaux |
-| Identifiant de tâche | Hachage de la demande racine | `request_key` peut contenir du sens |
-| `invoke_agent` (client) | `gen_ai.provider.name` ajouté | [Requis par la convention](https://github.com/open-telemetry/semantic-conventions-genai/blob/v0.1.0/docs/gen-ai/client-invoke-agent.md) |
-| `execute_tool` et `tools/call` | Un seul span par appel d'outil | La [convention MCP](https://github.com/open-telemetry/semantic-conventions-genai/blob/main/docs/mcp/README.md) déconseille le doublon |
-| Conventions GenAI | Épinglées à [`v0.1.0`](https://github.com/open-telemetry/semantic-conventions-genai/blob/main/CHANGELOG.md) | Premières publiées dans leur propre dépôt, avec de nombreuses ruptures : d'où l'intérêt du préfixe `reprise.*` |
-| Panne de télémétrie | Ne réduit plus l'autonomie | Un défaut de mesure ne doit pas gêner une tâche légitime |
-| Énergie, marge, incertitude | Reportées | Aucun prédicteur ne les produit |
-| Échantillonnage | Retiré | Un seul utilisateur, volume faible |
-| Ajouts | `reprise.route.requested`, `reprise.route.served`, `reprise.substitution.reason`, `reprise.model.check`, `reprise.tests.status`, `reprise.tests.not_run_reason` | Problèmes réels des 23 et 24/12 |
-
-## 10. Décisions ouvertes : recommandations
-
-| # | Question | Recommandation |
-|---|---|---|
-| Q1 | Rétention | Fichiers OTLP : 30 jours, recalculables. Bases : la durée de 180 jours est déclarée dans `routing_events`, mais aucun appel à `purge()` n'existe hors des tests. À trancher à part, car purger réduit l'historique de calibration |
-| Q2 | Seuil de surprise | Aucun au départ : afficher les cinq plus fortes. Après 100 issues sur une route, retenir son 95e centile |
-| Q3 | Nom de modèle | Toujours en local. À distance, seulement avec l'accord d'export |
-| Q4 | `reprise.project.id` | Oui dans les traces locales, jamais dans les métriques, retiré par défaut d'un export distant |
-| Q5 | Collecteur | Externe et optionnel. L'embarquer ajouterait un programme à livrer et à mettre à jour, sans utilisateur aujourd'hui |
-| Q6 | Format | OTLP/JSON, un objet par ligne : lisible avec la bibliothèque standard et par le collecteur. Le [format de fichier](https://github.com/open-telemetry/opentelemetry-specification/blob/main/specification/protocol/file-exporter.md) est encore en développement : un test de relecture le surveille |
-
-## 11. Catalogue des spans
-
-L'étape indique quand le span devient possible sans inventer de valeur.
-
-| Span | Type | Parent ou lien | Attributs requis | Étape |
-|---|---|---|---|---|
-| `reprise.task` | INTERNAL | racine ; lien vers la tentative précédente | `task.id`, `attempt.id`, `task.class`, `autonomy.level`, `outcome` | 1 |
-| `reprise.route.decide` | INTERNAL | `reprise.task` | `route.requested`, `route.served`, `substitution.reason` s'il y a lieu, `predictor.mode`, `predictor.version` | 1 |
-| `reprise.dispatch` | CLIENT | `reprise.task` | `adapter.name`, `liaison.type`, `dispatch.outcome`, `idempotency.key_hash` | 1 |
-| `reprise.result` | INTERNAL | `reprise.task`, ou lien si retour différé | `result.level`, `verification.method`, `tests.status` s'il y a lieu | 1, complété en 2 |
-| `reprise.policy.evaluate` | INTERNAL | `reprise.task` | `policy.rule_id`, `policy.decision`, `risk.class`, `action.irreversible` | 2 |
-| `invoke_agent {agent}` | CLIENT ou INTERNAL | `reprise.task` | `gen_ai.operation.name`, `gen_ai.agent.name`, `gen_ai.provider.name`, `harness.name`, `harness.version`, `model.check` | 2 |
-| `reprise.reconcile` | INTERNAL | lien vers la trace incertaine | `reconcile.reason`, `reconcile.resolution` | 2 |
-| `tools/call {tool}` | CLIENT et SERVER | contexte MCP | `mcp.method.name`, `gen_ai.tool.name`, `mcp.protocol.version` | 3 |
-| `execute_tool {tool}` | INTERNAL | `invoke_agent` | `gen_ai.operation.name`, `gen_ai.tool.name`, `tool.risk_class`, `tool.side_effect`, `outcome` | 3 |
-| `chat {model}` | CLIENT | `invoke_agent` | `gen_ai.operation.name`, `gen_ai.request.model` ; seulement si l'appel est observé | 3 |
-| `reprise.permission` | INTERNAL | `invoke_agent` ou `reprise.task` | `permission.class`, `.decision`, `.scope`, `.actor` | 4 |
-| `reprise.quota.observe` | INTERNAL | `reprise.task` ou racine courte | `quota.source`, `.status`, `.window`, `.observed_age_s` | 4 |
-| `reprise.checkpoint` | INTERNAL | `reprise.task` | `checkpoint.kind`, `.recoverable`, `.size_bucket` | 4 |
-| `reprise.cancel` | CLIENT | `reprise.task` | `cancel.requested_by`, `.outcome`, `.process_tree_killed` | 4 |
-| `reprise.sensor.observe` | INTERNAL | `reprise.task` | `sensor.type`, `sensor.confidence` ; ni image, ni texte, ni titre de fenêtre | 4 |
-
-Les attributs sans préfixe `gen_ai.` ou `mcp.` portent le préfixe `reprise.`. Une valeur requise mais inconnue vaut `unknown` ; elle n'est ni omise ni devinée.
-
-**Événements de span** : `state.observed`, `surprise.computed`, `quota.exhausted`, `heartbeat.missed`, `process.exited`, `receipt.received`, `uncertainty.threshold_crossed`.
-
-**Énumérations**
-
-| Attribut | Valeurs |
+| Moment | On arrête si |
 |---|---|
-| `reprise.evidence.level` | `declared`, `observed`, `admitted`, `taken`, `submitted`, `verified`, `uncertain` |
-| `reprise.outcome` | `success`, `failure`, `cancelled`, `timeout`, `quota_exhausted`, `denied`, `uncertain`, `reconciliation_required` |
-| `reprise.liaison.type` | `native_server`, `acp`, `cli_headless`, `mcp_bridge`, `desktop_bridge`, `accessibility`, `visual` |
-| `reprise.risk.class`, `reprise.tool.risk_class` | `read_only`, `reversible_write`, `irreversible`, `external_send`, `credential` |
-| `reprise.predictor.mode` | `off`, `shadow`, `active` |
-| `reprise.autonomy.level` | `advise`, `confirm`, `act_reversible`, `act_irreversible` |
-| `reprise.quota.source` | `harness_event`, `cli_probe`, `bridge`, `manual`, `inferred` (jamais présenté comme disponible) |
-| `reprise.verification.method` | `tests`, `diff`, `human`, `receipt_only`, `none` |
-| `reprise.link.reason` | `quota`, `crash`, `timeout`, `human`, `uncertain_state` |
-| `reprise.model.check` | `match`, `mismatch`, `unverified` |
-| `reprise.tests.status` | `passed`, `failed`, `not_run` |
-| `reprise.tests.not_run_reason` | `container_unavailable`, `image_missing`, `no_target`, `not_applicable` |
-| `reprise.substitution.reason` | `quota_blocked`, `billing_unverified`, `engine_unavailable` |
+| Fin de l'étape 1 | Moins de 5 % d'échecs sur au moins 200 issues : rien à prédire |
+| 200 issues en mode ombre | M3 ne fait pas mieux que la meilleure référence, même de peu |
+| 400 issues | Le gain n'est toujours pas démontré |
+| À tout moment | Plus de 5 % de trajectoires manquantes sans cause corrigée, ou un contenu trouvé dans le journal |
 
-Toute énumération accepte aussi `unknown`.
+Regarder deux fois augmente un peu le risque de conclure à tort. C'est acceptable ici, car un gain ne mène qu'à l'étape 3.
 
-## 12. Liste blanche
+## 9. La place d'OpenTelemetry
 
-Seule source : un registre de schéma dans le code. Il produit la liste de l'écrivain, celle du collecteur, les tests et cette documentation. Tout le reste est supprimé et compté.
+Le journal suffit à l'expérience. OpenTelemetry devient un **format d'export**, ajouté si un outil doit lire les trajectoires : un span par délégation, de l'envoi à l'issue, avec les sorties en attributs `reprise.prediction.*`. Les [conventions GenAI](https://github.com/open-telemetry/semantic-conventions-genai/blob/main/CHANGELOG.md) seraient épinglées à `v0.1.0`, car elles changent encore.
 
-- **Ressource** : `service.name`, `service.version`, `deployment.environment.name`, `os.type`, `reprise.schema.version`, `reprise.component`.
-- **Commun** : `reprise.task.id`, `reprise.attempt.id`, `reprise.project.id`, `reprise.task.class`, `reprise.autonomy.level`, `reprise.evidence.level`, `reprise.outcome`, `error.type` (énuméré), `event.name` (catalogue).
-- **Adaptateur** : `reprise.adapter.name`, `reprise.adapter.version`, `reprise.harness.name`, `reprise.harness.version`, `reprise.liaison.type`, `reprise.dispatch.outcome`, `reprise.capability.typed_events`, `reprise.capability.receipt`, `reprise.capability.cancel_reliable`, `reprise.capability.resume_handle`, `reprise.capability.trace_propagation`, `reprise.capability.deterministic`, `reprise.sensor.type`, `reprise.sensor.confidence`, `reprise.session.id_hash`, `reprise.idempotency.key_hash`, `reprise.clock.skew_suspected`.
-- **Route et prédicteur** : `reprise.route.requested`, `reprise.route.served`, `reprise.substitution.reason`, `reprise.predictor.mode`, `reprise.predictor.version`, `reprise.surprise`, `reprise.surprise.bucket`, `reprise.prediction.horizon_s`.
-- **Politique** : `reprise.policy.version`, `reprise.policy.rule_id`, `reprise.policy.decision`, `reprise.risk.class`, `reprise.action.irreversible`.
-- **Agent, modèle, outil** : `gen_ai.operation.name`, `gen_ai.agent.name`, `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.response.model`, `gen_ai.usage.input_tokens` et `gen_ai.usage.output_tokens` (seulement si rapportés), `gen_ai.tool.name`, `reprise.model.check`, `reprise.tool.risk_class`, `reprise.tool.side_effect`, `mcp.method.name`, `mcp.protocol.version`.
-- **Permission et quota** : `reprise.permission.class`, `reprise.permission.decision`, `reprise.permission.scope`, `reprise.permission.actor`, `reprise.quota.source`, `reprise.quota.status`, `reprise.quota.window`, `reprise.quota.remaining_ratio`, `reprise.quota.observed_age_s`, `reprise.quota.resets_in_bucket`.
-- **Résultat** : `reprise.checkpoint.kind`, `reprise.checkpoint.recoverable`, `reprise.checkpoint.size_bucket`, `reprise.cancel.requested_by`, `reprise.cancel.outcome`, `reprise.cancel.process_tree_killed`, `reprise.result.level`, `reprise.verification.method`, `reprise.tests.status`, `reprise.tests.not_run_reason`, `reprise.tests.passed`, `reprise.tests.failed`, `reprise.diff.files_changed`, `reprise.diff.insertions_bucket`, `reprise.diff.deletions_bucket`, `reprise.reconcile.reason`, `reprise.reconcile.resolution`, `reprise.link.type`, `reprise.link.reason`.
-- **Réservés à un futur prédicteur, non émis** : `reprise.energy.selected`, `reprise.energy.margin`, `reprise.uncertainty`, `reprise.action.selected`, `reprise.action.candidate_count`, `reprise.state.schema_version`, `reprise.state.feature_count`, `reprise.state.missing_count`.
-
-**Interdits nommément**, avec un test pour chacun :
-- messages, instructions système, définitions, arguments et résultats d'outils (`gen_ai.input.messages`, `gen_ai.output.messages`, `gen_ai.system_instructions`, `gen_ai.tool.definitions`) ;
-- texte ou titre de tâche, `request_key` en clair ;
-- chemins, URL, URI de ressource MCP, branche, ligne de commande, variables d'environnement ;
-- `mcp.session.id` en clair, `http.url`, `db.statement`, `code.filepath` ;
-- message d'exception, pile d'appel, message de statut d'un span ;
-- nom d'hôte, d'utilisateur ou de compte, adresse courriel, adresse IP, numéro de série.
-
-Un nom d'outil, d'agent ou de modèle inconnu du registre des backends est émis comme `unknown`.
-
-## 13. Métriques
-
-Calculées par la projection sur toutes les délégations. Aucune étiquette ne porte un identifiant de tâche, de tentative, de projet ou de session.
-
-| Métrique | Type | Étiquettes | Étape |
-|---|---|---|---|
-| `reprise.tasks` | compteur | adaptateur, liaison, issue, classe de tâche | 1 |
-| `reprise.task.duration` | histogramme (s) | adaptateur, issue | 1 |
-| `reprise.route.substitutions` | compteur | route demandée, route servie, motif | 1 |
-| `reprise.surprise` | histogramme | adaptateur, version du prédicteur, liaison | 1 |
-| `reprise.prediction.brier` | histogramme | version du prédicteur, classe de tâche | 1 |
-| `reprise.receipt.completeness` | jauge | adaptateur, niveau de preuve | 1 |
-| `reprise.telemetry.redacted_attributes` | compteur | clé connue ou inconnue | 1 |
-| `reprise.telemetry.dropped` | compteur | raison | 1 |
-| `reprise.policy.decisions` | compteur | règle, décision, classe de risque | 2 |
-| `reprise.observation.missing_ratio` | jauge | adaptateur, liaison | 2 |
-| `reprise.time_to_first_event` | histogramme (s) | adaptateur, liaison | 2 |
-| `reprise.time_to_receipt` | histogramme (s) | adaptateur, niveau de preuve | 2 |
-| `reprise.permission.wait` | histogramme (s) | classe de permission, décision | 4 |
-| `reprise.quota.remaining_ratio`, `reprise.quota.observed_age` | jauges | source, fenêtre | 4 |
-| `reprise.cancel.outcomes` | compteur | adaptateur, issue d'annulation | 4 |
-
-## 14. Journaux, stockage et collecteur
-
-- **Journaux** : structurés, sans texte libre. Le corps est le nom d'événement, ou vide. Même liste blanche que les spans.
-- **Stockage** : dossier dédié en `0700`, fichiers en `0600`, rotation par taille et par âge.
-- **Collecteur optionnel** : écoute sur `127.0.0.1` seulement, version épinglée, configuration générée depuis le registre, aucun exporteur distant. Il lui faut un pipeline pour les traces, un pour les métriques et un pour les journaux.
-
-## 15. Tests
-
-| Test | Attendu | Étape |
+| Retiré de la v0.1 | Raison | Reviendrait si |
 |---|---|---|
-| Contenu piégé | Prompt, argument, chemin, secret et `request_key` parlante absents partout | 1 |
-| Liste blanche | Attributs inconnus et interdits supprimés et comptés, y compris dans les liens et le statut | 1 |
-| Projection stable | Deux calculs donnent les mêmes identifiants | 1 |
-| Lecture seule | Empreinte des bases inchangée | 1 |
-| Aucun réseau | Aucun port ouvert, aucune connexion | 1 |
-| Panne d'écriture | La délégation aboutit, la perte est comptée | 1 |
-| Reprise après quota | Nouvelle trace liée, raison `quota` | 1 |
-| Cardinalité | Aucun nom hors catalogue, aucune étiquette à identifiant | 1 |
-| Pont opaque | Niveau `uncertain`, aucun renvoi, réconciliation liée | 2 |
-| Propagation MCP | Spans client et serveur dans la même trace | 3 |
-| Baggage | Ni stocké, ni propagé | 3 |
+| Collecteur | Un programme à tenir à jour, sans lecteur | Plusieurs sources à réunir |
+| Émission en direct partout | L'issue est écrite à 19 endroits dans `expert_mcp.py` : un oubli créerait une seconde vérité | Un besoin en temps réel |
+| Catalogue de spans, 80 attributs | L'expérience n'utilise que les champs de la section 3 | Le niveau « action d'outil » commence |
+| Propagation `traceparent` | Claude Code n'envoie rien en stdio ([mesure](MCP-INVERSE.md)) | Une liaison le transmet |
+| Autonomie réduite en cas de panne de mesure | Une panne de mesure ne doit pas gêner un travail légitime | — |
 
-## 16. Journal des versions
+**Décisions ouvertes de la v0.1**
+
+| Question | Réponse proposée |
+|---|---|
+| Rétention | 180 jours pour les trajectoires, durée déjà déclarée pour `routing_events` (sa purge n'est appelée que dans les tests) |
+| Seuil de surprise | Aucun avant l'étape 2 ; il se règle sur une série, pas sur un cas |
+| Nom de modèle | Oui, en local |
+| `reprise.project.id` | Non : inutile au premier prédicteur |
+| Collecteur | Aucun |
+| Format | JSONL local ; OTLP/JSON à l'export |
+
+## 10. Sources de l'idée
+
+| Référence du texte d'origine | État |
+|---|---|
+| JEPA conditionné par l'action | [V-JEPA 2](https://arxiv.org/abs/2506.09985), résumé lu : 62 heures de vidéos de robot après un long pré-entraînement. Reprise n'a rien de comparable, d'où l'absence de réseau de neurones |
+| Hiérarchie de niveaux | [H-JEPA](https://arxiv.org/abs/2610.06805), lu en partie : les prédictions d'un niveau servent de sous-buts au niveau inférieur |
+| SADL | [SADL, 2026](https://arxiv.org/abs/2611.21596), résumé et page de synthèse lus. Porte sur des encodeurs appris, en robotique : seule la mise en garde se transpose |
+| Marques `8f4b`, `1d11`, `ee27` | **Non vérifiées** : renvois internes à la conversation d'origine, illisibles hors d'elle |
+
+## Annexe A — Le modèle réellement utilisé
+
+Une prédiction par route n'a de sens que si l'on sait quel modèle a travaillé. La v0.2 disait l'information hors de portée pour DSH et `agy` : c'était faux. Essai du 24/12 avec les vrais programmes Linux et un faux fournisseur local :
+
+| Agent | Source | Force de la preuve |
+|---|---|---|
+| DSH 0.3.0-rc.4 | Journal de session, champ `responseModel` | Nom annoncé par le fournisseur. Absent si identique ou non donné : à noter « aucun écart signalé » |
+| `agy` 1.6.3 | `transcript.jsonl`, étape `PLANNER_RESPONSE`, champ `model` | Modèle appelé. Le remplacement silencieux de Helium (#698) y est visible |
+| Claude Code | Reçu : `model` ou `effective_model` | Lu dans le code, non rejoué |
+| Codex | Réponse du serveur à l'ouverture | Lu dans le code, non rejoué ; seulement si un modèle est demandé |
+| ChatGPT, Meta AI, AutoClaw | Non cherchée | « Non vérifié » |
+
+Ces champs ne sont pas documentés : s'ils disparaissent, la valeur devient « non vérifié ». Un écart avertit, il ne bloque rien.
+
+## Annexe B — Les sessions hors Reprise
+
+Les sessions `claude -p` directes, trouvées par `claude_direct_sessions.py` (#690), sont **comptées mais exclues** des trajectoires : Reprise n'a vu ni l'état ni le choix. Leur nombre dit quelle part du travail échappe à l'expérience. Limites : Claude Code seulement, 7 jours.
+
+## Journal des versions
 
 | Version | Date | Changement |
 |---|---|---|
-| 0.1 | 24/12/2026 | Proposition de l'opérateur : principes, catalogue, liste blanche, métriques, phases et six décisions ouvertes. |
-| 0.2 | 24/12/2026 | Confrontation au code et aux conventions publiées : projection au lieu d'émetteurs, règles fermes et souples séparées, attributs ajoutés pour les problèmes réels, prédicteur ramené à ce qui existe, recommandations, étape 1 avec règle de sortie, cinq schémas. |
+| 0.1 | 24/12/2026 | Proposition de l'opérateur : principes, catalogue de spans, liste blanche, métriques, phases, six décisions ouvertes. |
+| 0.2 | 24/12/2026 | Confrontation au code et aux conventions : lecture des bases au lieu d'émetteurs, règles assouplies. |
+| 0.3 | 24/12/2026 | Recentrage sur le but donné par l'opérateur : un prédicteur d'issue en mode ombre. Trajectoire, étiquettes, références, simulation, tâches jumelles et règles d'arrêt ajoutées. Boucle reprise du schéma de l'opérateur ; champs encore provisoires. Modèle utilisé et sessions hors Reprise en annexes. Collecteur et catalogue de spans retirés. Trois schémas. |
