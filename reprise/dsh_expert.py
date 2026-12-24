@@ -41,6 +41,7 @@ import time
 import backend_registry
 import claude_expert
 import filesystem_guards
+import leftovers
 
 DEFAULT_PROGRAM = '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'
 DEFAULT_PROFILE = 'reprise-dsh'
@@ -270,13 +271,15 @@ class TurnTimeout(TimeoutError):
         self.stdout = stdout
 
 
-def run(command, cwd, env, prompt, timeout):
+def run(command, cwd, env, prompt, timeout, receipt=None):
     """Sortie bornée globalement, délai mural ; le groupe est tué en fin de tour
     (SIGTERM vaut exit 0 chez dsh : seul SIGKILL du groupe est fiable).
 
     La fin du tour est la sortie de dsh, pas la fermeture de ses tuyaux : un descendant
     peut en hériter et les garder ouverts (#701). Ce que dsh a écrit est alors déjà
-    dans les tuyaux ; il est lu sans attendre, puis le groupe est tué."""
+    dans les tuyaux ; il est lu sans attendre, puis le groupe est tué.
+
+    `receipt` (dict) reçoit le nombre de processus restés après l'arrêt du groupe (#711)."""
     with tempfile.TemporaryFile() as source:
         source.write(prompt.encode('utf-8'))
         source.seek(0)
@@ -284,7 +287,10 @@ def run(command, cwd, env, prompt, timeout):
                               stderr=subprocess.PIPE, start_new_session=True) as process:
             output, errors = bytearray(), bytearray()
             deadline = time.monotonic() + timeout
+            watch = None
             try:
+                if receipt is not None:
+                    watch = leftovers.Watch(process.pid)
                 with selectors.DefaultSelector() as streams:
                     streams.register(process.stdout, selectors.EVENT_READ, output)
                     streams.register(process.stderr, selectors.EVENT_READ, errors)
@@ -313,11 +319,17 @@ def run(command, cwd, env, prompt, timeout):
                     raise TurnTimeout(bytes(output).decode('utf-8', errors='replace')) from None
                 return code, bytes(output).decode('utf-8', errors='replace'), bytes(errors).decode('utf-8', errors='replace')
             finally:
-                try:  # Même après une sortie normale : aucun descendant ne survit au tour.
-                    os.killpg(process.pid, signal.SIGKILL)
-                except (ProcessLookupError, PermissionError):
-                    pass
-                process.wait()
+                try:
+                    if watch:
+                        watch.stop()
+                finally:
+                    try:  # Même après une sortie normale. Un descendant qui a ouvert sa session y échappe (#711).
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except (ProcessLookupError, PermissionError):
+                        pass
+                    process.wait()
+                if watch:
+                    receipt.update(watch.result())
 
 
 def parse_events(stdout):
@@ -447,7 +459,8 @@ def review(program, root, question, *, route, profile, state, thread_id=None, pa
         command = [program, '--profile', profile, '--patch', str(path), '--json',
                    '--permission-mode', 'workspace-write', '--approval-policy', 'never',
                    *(['--session-id', thread_id] if thread_id else []), '-']
-        code, stdout, stderr = run(command, root, child_environment(call_chain=call_chain), prompt, timeout)
+        code, stdout, stderr = run(command, root, child_environment(call_chain=call_chain), prompt, timeout,
+                                   receipt=result)
         events, invalid = parse_events(stdout)
         ended = outcome(code, events, invalid, thread_id, stderr)
         if ended.get('credit_exhausted'):

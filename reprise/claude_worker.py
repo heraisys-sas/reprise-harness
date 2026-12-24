@@ -37,6 +37,7 @@ import uuid
 
 import claude_expert
 import filesystem_guards
+import leftovers
 import reprise_gh_actors
 import reprise_issue_save as save_mod
 import reprise_issue_take as take_mod
@@ -99,16 +100,20 @@ def gate(init, cwd, model):
     return next((reason for failed, reason in failures if failed), None)
 
 
-def stream(command, cwd, env, prompt, deadline, on_event):
+def stream(command, cwd, env, prompt, deadline, on_event, receipt=None):
     """Feed stdout JSON lines to on_event until it returns False (None for an oversized line);
-    bounded lines and wall time; the process group is always killed on the way out."""
+    bounded lines and wall time; the process group is always killed on the way out.
+
+    `receipt` (dict) gets the number of processes left after that kill (#711)."""
     with tempfile.TemporaryFile() as source:
         source.write(prompt.encode('utf-8'))
         source.seek(0)
         with subprocess.Popen(command, cwd=cwd, env=env, stdin=source, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, start_new_session=True) as process:
-            pending, skip = b'', False
+            pending, skip, watch = b'', False, None
             try:
+                if receipt is not None:
+                    watch = leftovers.Watch(process.pid)
                 with selectors.DefaultSelector() as streams:
                     streams.register(process.stdout, selectors.EVENT_READ)
                     while True:
@@ -141,11 +146,17 @@ def stream(command, cwd, env, prompt, deadline, on_event):
             except subprocess.TimeoutExpired:
                 raise TimeoutError from None
             finally:
-                try:  # Even after a normal exit: no descendant outlives the turn.
-                    os.killpg(process.pid, signal.SIGKILL)
-                except (ProcessLookupError, PermissionError):
-                    pass
-                process.wait()
+                try:
+                    if watch:
+                        watch.stop()
+                finally:
+                    try:  # Even after a normal exit. A descendant in its own session escapes this (#711).
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except (ProcessLookupError, PermissionError):
+                        pass
+                    process.wait()
+                if watch:
+                    receipt.update(watch.result())
 
 
 def outcome(seen, code, ident, model):
@@ -292,7 +303,8 @@ def work(program, worktree, question, *, issue, model, effort, level, mcp_args, 
                    '--append-system-prompt', BRIEF % issue,
                    '--print', '--verbose', '--output-format', 'stream-json', '--model', model, '--effort', effort,
                    '--resume' if resume else '--session-id', ident]
-        result |= outcome(seen, stream(command, root, env, question, deadline, on_event), ident, model)
+        code = stream(command, root, env, question, deadline, on_event, receipt=result)
+        result |= outcome(seen, code, ident, model)
     except TimeoutError:
         result |= {'status': 'timed_out', 'resumable': 'init' in seen and not seen.get('refusal'),
                    'reason': 'Deadline reached; quota may be consumed. No automatic retry.'}

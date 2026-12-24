@@ -53,6 +53,7 @@ WINDOW_DAYS = 14
 TARGET = 200             # issues par route, seuil proposé par l'opérateur (24/12, #700)
 MIN_FAILURES = 20        # reprise du prédicteur (décision opérateur 24/12, #700)
 MIN_ROUTES = 2
+LEFTOVER_TURNS = 50      # tours à mesurer avant de garder ou retirer la mesure (docs/specs/ETAT-SYSTEME.md, #711)
 LONG_HALF_LIFE_S = 30 * 86400.0
 SHRINK = 4.0             # poids de la moyenne générale quand une route a peu d'exemples
 RISKIEST = 0.10
@@ -109,6 +110,26 @@ def _receipts(db, tables):
                 status = 'quota_blocked'
             out[key].append((result.get('backend'), status))
     return out
+
+
+def leftovers(db):
+    """Processus restés après un tour (#711), par route : tours mesurés, tours concernés, tours non mesurés."""
+    routes = defaultdict(Counter)
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='delegation_requests'").fetchone():
+        for (raw,) in db.execute('SELECT result FROM delegation_requests WHERE result IS NOT NULL'):
+            try:
+                result = json.loads(raw)
+            except ValueError:
+                continue
+            if not isinstance(result, dict) or 'processes_left' not in result:
+                continue
+            count = result['processes_left']
+            name = 'unmeasured' if type(count) is not int else 'with_left' if count else 'clean'
+            routes[_token(result.get('backend'))][name] += 1
+    rows = {route: {'measured': c['clean'] + c['with_left'], 'with_left': c['with_left'], 'unmeasured': c['unmeasured']}
+            for route, c in sorted(routes.items())}
+    return {'target': LEFTOVER_TURNS, 'measured': sum(r['measured'] for r in rows.values()),
+            'with_left': sum(r['with_left'] for r in rows.values()), 'routes': rows}
 
 
 def _ends(db, tables):
@@ -298,6 +319,7 @@ def report(state_dir, *, now=None, window_days=WINDOW_DAYS):
         raise Unavailable('Base expert.sqlite absente : %s' % state_dir)
     with closing(db):
         rows, traces = load(db)
+        left = leftovers(db)
     routes = defaultdict(list)
     for row in rows:
         routes[row['route']].append(row)
@@ -307,7 +329,7 @@ def report(state_dir, *, now=None, window_days=WINDOW_DAYS):
             'total': _summary(rows, now, window_days),
             'routes': {name: _summary(items, now, window_days) for name, items in
                        sorted(routes.items(), key=lambda item: (-len(item[1]), item[0]))},
-            'failures': _failure_groups(rows), 'baselines': baselines(rows),
+            'failures': _failure_groups(rows), 'leftovers': left, 'baselines': baselines(rows),
             'predictor': {'ready': sum(failures.values()) >= MIN_FAILURES and len(failures) >= MIN_ROUTES,
                           'failures': sum(failures.values()), 'routes': len(failures),
                           'min_failures': MIN_FAILURES, 'min_routes': MIN_ROUTES}}
@@ -377,6 +399,13 @@ def render(result):
             lines.append('  %-24s Brier %.3f ; surprise %.2f bit ; %d échecs sur %d parmi les %d délégations jugées les plus risquées'
                          % (label, row['brier'], row['log_loss_bits'], row['failures_in_riskiest'], scores['failures'],
                             scores['riskiest']))
+    left = result['leftovers']
+    if left['routes']:
+        lines += ['', 'Processus restés après un tour : %d tour(s) concerné(s) sur %d mesuré(s), bilan à %d' % (
+            left['with_left'], left['measured'], left['target'])]
+        for name, row in left['routes'].items():
+            lines.append('  %s : %d sur %d%s' % (name, row['with_left'], row['measured'],
+                                                 ' ; %d non mesuré(s)' % row['unmeasured'] if row['unmeasured'] else ''))
     gate = result['predictor']
     lines += ['', 'Prédicteur : %s. %d échecs avérés hors défauts connus, sur %d route(s) ; il en faut %d sur %d.' % (
         'assez de données pour essayer' if gate['ready'] else 'en pause', gate['failures'], gate['routes'],

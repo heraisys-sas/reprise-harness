@@ -226,6 +226,24 @@ class DelegationReportTests(unittest.TestCase):
         self.assertIn('autre', json.loads(data.getvalue())['routes'])
         self.assertEqual(before, (hashlib.sha256(self.path.read_bytes()).hexdigest(), sorted(os.listdir(self.state))))
 
+    def test_processes_left_are_counted_per_route_and_unknown_is_not_zero(self):
+        self.assertNotIn('Processus restés', dr.render(self.report() | {'total': {'total': 0}}))
+        cases = (('dsh', 0), ('dsh', 2), ('dsh', None), ('claude-code', 0), ('codex', 'absent'))
+        for index, (route, count) in enumerate(cases):
+            key = 'k%d' % index
+            self.store.begin(key, {'n': index})
+            self.event(route, 'finished', key)
+            extra = {} if count == 'absent' else {'processes_left': count}
+            self.store.finish(key, {'status': 'finished', 'backend': route, 'response': CANARY} | extra)
+        result = self.report()
+        self.assertEqual(result['leftovers'], {
+            'target': 50, 'measured': 3, 'with_left': 1, 'routes': {
+                'claude-code': {'measured': 1, 'with_left': 0, 'unmeasured': 0},
+                'dsh': {'measured': 2, 'with_left': 1, 'unmeasured': 1}}})
+        text = dr.render(result)
+        self.assertIn('Processus restés après un tour : 1 tour(s) concerné(s) sur 3 mesuré(s), bilan à 50', text)
+        self.assertIn('  dsh : 1 sur 2 ; 1 non mesuré(s)', text)
+
     def test_command_line(self):
         environment = os.environ | {'REPRISE_STATE': str(self.state)}
         run = lambda: subprocess.run([sys.executable, str(HELPERS / 'reprise'), 'delegation-report'],
