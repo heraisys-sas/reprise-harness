@@ -1,7 +1,7 @@
 # Spécification — Ce qui reste d'un agent sur le Mac
 
-> **Version** : 0.1 (brouillon, 24/12/2026).
-> **Statut** : à valider. Rien n'est codé ; le code attend l'accord de l'opérateur.
+> **Version** : 0.2 (brouillon, 24/12/2026).
+> **Statut** : à valider, relu par DSH et ChatGPT. Rien n'est codé ; le code attend l'accord de l'opérateur.
 > **Origine** : idée d'« état système » issue d'un échange de l'opérateur avec MetaAI (24/12). [Texte d'origine archivé](../../archive/os-state-metaai-20261224/README.md), non normatif.
 > **Suivi** : #711.
 
@@ -62,15 +62,18 @@ sequenceDiagram
     end
     A-->>R: Fin du tour
     R->>A: Tue le groupe, comme aujourd'hui
+    Note over R: Une seconde plus tard
     R->>A: Qui est encore là ?
     R->>V: Nombre de restants, ou « inconnu »
 ```
 
 - **Relevé** : numéro de processus, parent et heure de démarrage, par `ps`, sans droit particulier. Ni commande, ni environnement, ni dossier : l'environnement contient des clés (G2, décision opérateur 20/12).
+- **Attribution** : un descendant est un processus vu au moins une fois, pendant le tour, sous l'agent ou sous un de ses descendants. Il le reste si son parent disparaît ensuite.
 - **Identité** : un restant est reconnu par son numéro **et** son heure de démarrage, car macOS réutilise les numéros.
-- **Résultat** : un seul nombre dans le reçu, `processes_left`. `null` veut dire « non mesuré », et non zéro.
+- **Comptage** : une seconde après l'arrêt du groupe, pour ne pas compter un programme en train de mourir.
+- **Résultat** : un seul nombre dans le reçu, `processes_left`. `null` veut dire « non mesuré », et non zéro. Le journal local note aussi le numéro et l'heure de démarrage de chaque restant, pour que l'opérateur puisse l'identifier tant qu'il tourne.
 - **Avertissement** si le nombre dépasse zéro. Un serveur de développement laissé ouvert peut être voulu : la mesure ne tue donc rien.
-- **Sans effet sur le tour** : si le relevé échoue, le tour continue et le résultat vaut `null`.
+- **Sans effet sur le tour** : si un relevé échoue ou est illisible, le tour continue et le résultat vaut `null`.
 
 **Où** : DSH et le worker Claude Code, les deux chemins essayés. Les autres agents en ligne de commande suivront si la mesure sert. Les apps de bureau et le serveur partagé de Codex en sont exclus : leurs processus servent plusieurs tâches, et rien ne dit laquelle a lancé quoi.
 
@@ -82,9 +85,9 @@ sequenceDiagram
 
 | # | Critère |
 |---|---|
-| T1 | Enfant ordinaire : 0. Enfant détaché : 1 |
+| T1 | Enfant ordinaire : 0. Enfant détaché : 1, même si son parent meurt après un relevé |
 | T2 | Un numéro réutilisé par un autre programme n'est pas compté |
-| T3 | `ps` en échec : `null`, et le tour rend la même réponse |
+| T3 | `ps` en échec ou sortie illisible : `null`, et le tour rend la même réponse |
 | T4 | Aucune commande, aucun chemin et aucune variable d'environnement dans le reçu ou les journaux |
 | T5 | Le processus restant est toujours vivant après la mesure |
 
@@ -105,7 +108,7 @@ flowchart TB
     class S,G,C tard
 ```
 
-Cinquante est un ordre de grandeur : sans aucun cas en 50 tours, le vrai taux est probablement sous 6 %.
+Cinquante est un ordre de grandeur : sans aucun cas en 50 tours, le vrai taux est probablement sous 6 %, si ces tours ressemblent aux suivants.
 
 Les deux commentaires inexacts se corrigent dans tous les cas.
 
@@ -121,16 +124,7 @@ Les deux commentaires inexacts se corrigent dans tous les cas.
 
 **Ce que l'idée a de bon**, et que la mesure reprend : aucune donnée de contenu, « inconnu » distinct de zéro, pas d'empreinte de chemin (elle se devine par dictionnaire), et un capteur en panne qui ne bloque pas la tâche.
 
-### Défauts relevés dans le paquet d'origine
-
-À corriger si l'idée revient :
-
-| Défaut | Vérification |
-|---|---|
-| Le registre se dit « source unique » mais couvre 61 des 116 événements de macOS 27.2. Manquent par exemple `remote_thread_create`, `setuid`, `kextload`, `xpc_connect` | Comparé à `eslogger --list-events` |
-| Les nouveautés d'Apple ne seraient pas repérées : `eslogger` n'envoie que les événements demandés par leur nom. Comparer les deux listes suffit, sans droit particulier | Manuel et comparaison |
-| Le validateur ne lit pas le schéma : seul, il accepte un chemin dans un champ inconnu, un texte à la place d'un nombre et `NaN`. Le schéma refuserait les deux premiers, mais la prédiction et son score n'ont pas de schéma | Exemples modifiés |
-| Une cible non observable n'a pas d'écriture définie. Mise à `null`, elle est comptée comme fausse ; retirée, elle passe | Exemples modifiés |
+Le paquet d'origine a aussi des [défauts à corriger](../../archive/os-state-metaai-20261224/README.md#défauts-relevés) si l'idée revient.
 
 ## 5. Ce qui ferait revenir le reste
 
@@ -141,8 +135,26 @@ Les deux commentaires inexacts se corrigent dans tous les cas.
 | Réseau | Un agent hors micro-VM dont les connexions posent question |
 | Prédiction et score | Prédicteur sorti de pause selon les règles de #700 |
 
+## 6. Relectures
+
+DSH conclut « faire la mesure », ChatGPT « réduire », c'est-à-dire faire la mesure légère sans rien lui ajouter : pas de désaccord de fond.
+
+| Remarque | Source | Décision |
+|---|---|---|
+| Un programme tué peut rester listé un instant | DSH | **Retenue par prudence** : comptage une seconde après. Non reproduit en 30 essais, mais ne coûte presque rien |
+| Sans numéro de processus, un restant ne peut pas être identifié | DSH | **Retenue** : dans le journal local seulement |
+| La règle d'attribution n'est pas écrite | DSH, ChatGPT | **Retenue** |
+| Un relevé partiel ne vaut pas zéro | ChatGPT | **Retenue** |
+| 6 % suppose des tours comparables | ChatGPT | **Retenue** |
+| Déplacer les défauts du paquet dans l'archive | DSH | **Retenue** |
+| Comparer à un inventaire initial des processus | ChatGPT | **Écartée** : un programme déjà lancé ne peut pas devenir l'enfant de l'agent |
+| Dater les démarrages plus finement que la seconde | ChatGPT | **Écartée** : il faudrait que le même numéro resserve dans la même seconde |
+| Signaler les programmes apparus et disparus entre deux relevés | ChatGPT | **Écartée** : disparus, ils ne sont pas des restes |
+| Retirer T3, qui répète la règle | DSH | **Écartée** : c'est son test |
+
 ## Journal des versions
 
 | Version | Date | Changement |
 |---|---|---|
 | 0.1 | 24/12/2026 | Idée d'origine confrontée au code, réduite à une mesure |
+| 0.2 | 24/12/2026 | Relectures de DSH et de ChatGPT : attribution, délai avant comptage et identification précisés ; défauts du paquet déplacés dans l'archive |
