@@ -192,7 +192,7 @@ class Review(Fixture):
         self.assertEqual(len(result['response']), 7 + 9000)  # final.text intégral
         self.assertEqual(result['usage'], {'inputTokens': 15, 'outputTokens': 5, 'reasoningTokens': 2,
                                            'steps_with_usage': 2})
-        self.assertEqual((result['route'], result['billing'], result['quota_remaining']), (FLASH, 'included', None))
+        self.assertEqual((result['route'], result['billing'], result['quota_remaining']), (FLASH, 'unknown', None))
         self.assertIs(result['effective_model_verified'], False)
         overlay = next((self.state / 'dsh-overlays').glob('route-*.yml'))
         self.assertEqual(hashlib.sha256(overlay.read_bytes()).hexdigest(), result['overlay_digest'])
@@ -509,7 +509,7 @@ class BridgeRoute(Fixture):
         for route, billing in (({'provider': 'deepseek-official', 'model': 'deepseek-v4-pro'}, 'paid'),
                                ({'provider': 'xiaomi', 'model': 'mimo-v2.6-pro'}, 'unknown'),
                                ({'provider': 'xiaomi-token-plan-ams', 'model': 'mimo-v2.6-pro'}, 'included'),
-                               ({'provider': 'morph', 'model': 'morph-glm53-744b'}, 'included')):
+                               ({'provider': 'morph', 'model': 'morph-glm53-744b'}, 'unknown')):
             result = self.delegate(bridge, 'k-paid-' + route['provider'], dsh_route=route)
             self.assertEqual(result['status'], 'finished', result)
             self.assertEqual((result['billing'], result['billing_class'], result['automatic_fallback']),

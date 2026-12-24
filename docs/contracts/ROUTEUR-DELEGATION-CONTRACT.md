@@ -70,7 +70,7 @@ Routes déclarées (facturation déclarée par l'opérateur, 30/11) :
 
 | Route | Facturation déclarée | Choix automatique (politique) |
 |---|---|---|
-| dsh · Morph (`morph/*`) | `included` (plan) | oui, route par route |
+| dsh · Morph (`morph/*`) | `unknown` : exclu, forfait sans accès pour la clé d'API actuelle (décision opérateur 24/12, #706) | non |
 | dsh · Mimo | `included` | oui, route par route |
 | dsh · DeepSeek officiel | `paid` (à l'usage) | non |
 | autoclaw · Z.ai (Coding Plan) | `included` | oui, route par route |
