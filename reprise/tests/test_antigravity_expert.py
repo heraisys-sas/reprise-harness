@@ -51,8 +51,10 @@ sid = "ag-cli-thread-1"
 for i, arg in enumerate(sys.argv):
     if arg == "--resume" and i + 1 < len(sys.argv):
         sid = sys.argv[i + 1]
-print(json.dumps({"type": "assistant", "session_id": sid, "text": "Reponse AI Studio (" + sid + ")"}))
-print(json.dumps({"type": "result", "session_id": sid, "result": "Reponse AI Studio (" + sid + ")", "usage": {"total_tokens": 42}}))
+# Forme relevée sur agy 1.5.22 et 1.6.3.
+print(json.dumps({"event": "init", "conversation_id": sid, "init": {"model": sys.argv[sys.argv.index("--model") + 1]}}))
+print(json.dumps({"event": "result", "result": {"conversation_id": sid, "status": "SUCCESS", "num_turns": 1,
+      "response": "Reponse AI Studio (" + sid + ")\\n", "usage": {"total_tokens": 42}}}))
 '''
 
 
@@ -172,14 +174,43 @@ class AntigravityExpertTests(unittest.TestCase):
             default = ag_expert.review_cli('/bin/agy', tmp, 'q')
             ag_expert.review_cli('/bin/agy', tmp, 'q', model='Gemini 4 Neon (High)', effort='high')
         (argv1, s1), (argv2, s2) = captured
-        # Défaut : libellé agy dans --settings (comme settings.json), aucun --model deviné.
-        self.assertEqual(s1, {'modelProvider': 'gemini', 'model': 'Gemini 4 Helium (Medium)'})
-        self.assertNotIn('--model', argv1)
+        # Le modèle passe toujours par --model : agy remplace en silence celui de --settings.
+        self.assertEqual((s1, s2), ({'modelProvider': 'gemini'},) * 2)
+        self.assertEqual(argv1[argv1.index('--model') + 1], 'gemini-api://gemini-helium')
+        self.assertEqual(argv1[argv1.index('--effort') + 1], 'medium')
         self.assertEqual((default['requested_model'], default['requested_effort']), ('Gemini 4 Helium (Medium)', 'medium'))
-        # Choix explicite : prioritaire, transmis tel quel.
-        self.assertNotIn('model', s2)
+        # Choix explicite : prioritaire. Un libellé porte son effort, agy refuse --effort en plus.
         self.assertEqual(argv2[argv2.index('--model') + 1], 'Gemini 4 Neon (High)')
-        self.assertEqual(argv2[argv2.index('--effort') + 1], 'high')
+        self.assertNotIn('--effort', argv2)
+
+    def test_cli_model_forms(self):
+        url = 'gemini-api://gemini-helium'
+        for given, expected in {
+            (None, None): (url, 'medium'),
+            (None, 'high'): (url, 'high'),
+            ('Gemini 4 Helium (Medium)', None): (url, 'medium'),
+            ('Gemini 4 Helium (Medium)', 'low'): (url, 'low'),
+            ('gemini-helium', None): (url, 'medium'),
+            ('gemini-helium-high', None): (url, 'high'),
+            ('Gemini 4 Neon (High)', 'xhigh'): ('Gemini 4 Neon (XHigh)', None),
+            ('gemini-4-neon', 'high'): ('gemini-4-neon', 'high'),
+            ('gemini-4-hydrogen-medium', None): ('gemini-4-hydrogen-medium', None),
+        }.items():
+            with self.subTest(given=given):
+                self.assertEqual(ag_expert.cli_model(*given), expected)
+
+    def test_cli_result_event_of_real_agy(self):
+        def outcome(code, stderr='', **result):
+            line = json.dumps({'event': 'result', 'result': {'conversation_id': 'c1'} | result})
+            return ag_expert.parse_cli_outcome(code, line, stderr)
+        done = outcome(0, status='SUCCESS', response='Le code 429 (RESOURCE_EXHAUSTED) est géré.\n')
+        self.assertEqual((done['status'], done['thread_id']), ('finished', 'c1'))
+        self.assertEqual(done['response'], 'Le code 429 (RESOURCE_EXHAUSTED) est géré.')
+        refused = outcome(1, status='ERROR', response='', error='invalid model selection (--model "x")')
+        self.assertEqual(refused['status'], 'failed')
+        self.assertIn('invalid model selection', refused['reason'])
+        quota = outcome(3, status='ERROR', response='', error='Error 429, Status: RESOURCE_EXHAUSTED')
+        self.assertEqual(quota['status'], 'quota_blocked')
 
     def test_cli_quota_429_does_not_substitute_to_oauth(self):
         bridge = self._bridge(allow_non_private=True)
