@@ -134,9 +134,17 @@ class DelegateTests(unittest.TestCase):
         self.assertEqual((name, args, harness), ('reprise_requests', {'request_key': 'pilotage-1', 'view': 'receipt'}, 'operator'))
 
     def test_page_view_reads_answer_slice(self):
-        od.receipt('/root', self.grant, 'pilotage-1', factory=FakeBridge, view='page', offset=6000)
-        _, args, _, _ = FakeBridge.instances[0].calls[0]
-        self.assertEqual(args, {'request_key': 'pilotage-1', 'view': 'page', 'offset': 6000, 'max_chars': 6000})
+        class Paged(FakeBridge):
+            def call(self, name, args):
+                super().call(name, args)
+                return {'status': 'finished', 'result_sha256': 'a' * 64}
+        od.receipt('/root', self.grant, 'pilotage-1', factory=Paged, view='page')
+        self.assertEqual([call[1] for call in FakeBridge.instances[0].calls],
+                         [{'request_key': 'pilotage-1', 'view': 'page', 'offset': 0, 'max_chars': 6000}])
+        od.receipt('/root', self.grant, 'pilotage-1', factory=Paged, view='page', offset=6000)
+        self.assertEqual(FakeBridge.instances[1].calls[-1][1],
+                         {'request_key': 'pilotage-1', 'view': 'page', 'offset': 6000, 'max_chars': 6000,
+                          'result_sha256': 'a' * 64})  # sans empreinte, le registre refuse la suite
         with self.assertRaises(od.Refused):
             od.receipt('/root', self.grant, 'pilotage-1', factory=FakeBridge, view='full')
 

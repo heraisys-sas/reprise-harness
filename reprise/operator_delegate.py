@@ -265,6 +265,10 @@ def receipt(project_root, grant, request_key, factory=None, view='receipt', offs
         lookup |= {'offset': offset, 'max_chars': 6000}
     bridge, _ = _bridge(project_root, grant, factory)
     try:
+        if offset:  # Le registre exige l'empreinte pour toute page après la première.
+            first = bridge.call('reprise_requests', {'request_key': request_key, 'view': 'receipt'})
+            if first.get('result_sha256'):
+                lookup['result_sha256'] = first['result_sha256']
         return bridge.call('reprise_requests', lookup)
     finally:
         _close(bridge, factory)

@@ -1,7 +1,7 @@
 # Spécification — MCP inversé, mesuré avec OpenTelemetry
 
-> **Version** : 0.5 (brouillon évolutif, 23/12/2026).
-> **Statut** : [prototype](../../experiments/mcp-inverse/README.md) codé dans `experiments/`, C1 à C7 réussis en simulation, puis essai en vraie session sur Mac le 23/12 ([rapport](../../experiments/mcp-inverse/REPORT.md)). Reste à juger C8b. Rien n'est intégré à l'application.
+> **Version** : 0.6 (brouillon évolutif, 23/12/2026).
+> **Statut** : [prototype](../../experiments/mcp-inverse/README.md) codé dans `experiments/`, C1 à C7 réussis en simulation, puis essai en vraie session sur Mac le 23/12 ([rapport](../../experiments/mcp-inverse/REPORT.md)). **Suite** : l'opérateur a retenu ACP le 23/12 ([spécification ACP](ACP.md), #688). Rien n'est intégré à l'application.
 > **Suivi** : [#685](https://github.com/heraisys-sas/reprise-harness/issues/685) ; panel d'experts et arbitrage : [#683](https://github.com/heraisys-sas/reprise-harness/issues/683).
 > **Évolution** : cette spécification et ses schémas s'affinent au fur et à mesure (décision opérateur 23/12, #685). Voir le [journal des versions](#13-journal-des-versions).
 
@@ -261,7 +261,7 @@ flowchart LR
 |---|---|---|
 | C1 | Résultats relayés identiques à l'appel direct, dépôt inchangé | 20 sur 20 |
 | C2 | Une seule entrée au journal par appel, avec le bon `work_id` | 20 sur 20 |
-| C3 | Appels rapprochés par `tool_use_id` de l'événement de Claude Code | au moins 19 sur 20 et 0 rapprochement faux ; 6 appels simultanés, vérifiés en simulation (choix d'agent, à valider) |
+| C3 | Appels rapprochés par `tool_use_id` de l'événement de Claude Code | au moins 19 sur 20 et 0 rapprochement faux ; 6 appels simultanés, vérifiés en simulation (décision opérateur 23/12, #685) |
 | C4 | Surcoût médian du relais | moins de 100 ms |
 | C5 | Récepteur coupé : appels perdus | 0 |
 | C6 | Relais coupé en plein appel | `indeterminate`, 0 rejeu |
@@ -298,6 +298,8 @@ L'essai ne **prouve** pas C8b, puisque `git_status` n'a ni identifiant secret ni
 - **C8 échoue faute de visibilité sur Bash et les éditions internes** : ACP est le plan B immédiat, prototypé à la place. Le relais MCP seul n'est pas généralisé.
 
 Si C8 échoue pour une autre raison, le rapport la nomme et l'opérateur choisit la suite (choix d'agent, à valider).
+
+**Décision** (opérateur 23/12, #685) : ACP est prototypé maintenant, sans second essai de gouvernance. Le relais reste une expérience ; ACP l'injecte dans son propre essai.
 
 ## 8. Limites connues
 
@@ -355,7 +357,7 @@ flowchart LR
     class B planb
 ```
 
-Dans ce schéma, le vert marque les étapes faites et l'issue favorable, l'orange le plan B. L'essai attend la réponse à C8. Un écart sur C1 à C7 fait corriger la spec, puis relancer l'essai.
+Dans ce schéma, le vert marque les étapes faites et l'issue favorable, l'orange le plan B. L'opérateur a retenu le plan B le 23/12. Un écart sur C1 à C7 fait corriger la spec, puis relancer l'essai.
 
 ## 11. ACP, l'étape suivante
 
@@ -406,7 +408,7 @@ flowchart LR
 | Cible | Voie |
 |---|---|
 | Agents CLI ou de code compatibles ACP (adaptateurs publiés pour Claude Code et Codex ; `agy acp` pour Antigravity) | ACP, après essai de chacun |
-| DSH | ACP partiel : son serveur [ne reprend pas encore une session](https://socket.dev/npm/package/@deepseek-ai/dsh-acp) ; garder l'adaptateur actuel pour la reprise |
+| DSH | ACP natif ; la reprise de session existe dans `@deepseek-ai/dsh-acp` 0.3.0-rc.5, mais pas dans 0.0.1-rc.1. Version livrée avec DSH à relever avant tout essai |
 | ChatGPT Desktop, Meta AI et autres interfaces fermées | Bridges actuels de Reprise, toujours nécessaires |
 
 ACP n'étend donc pas la couverture aux interfaces fermées et ne justifie le retrait d'aucun de leurs bridges (décision opérateur 23/12, #685).
@@ -427,3 +429,4 @@ ACP n'étend donc pas la couverture aux interfaces fermées et ne justifie le re
 | 0.3 | 23/12/2026 | Arbitrage opérateur sur la v0.1 : Q1, Q2 et Q5 validées, C7 et C8 précisés, A2A retiré. Q3 et Q4 levées en simulation par une sonde ; rapprochement des appels parallèles documenté, avec son schéma. |
 | 0.4 | 23/12/2026 | Prototype codé et mesuré en simulation. C8a comparé au journal natif de Claude Code, et non à `claude_session_observer.py`, qui observe les quotas de Claude Desktop. |
 | 0.5 | 23/12/2026 | Essai en vraie session sur Mac : `tool_use_id` et C8a confirmés. Seuil de C3 corrigé, car une session réelle ne garantit pas des appels simultanés. |
+| 0.6 | 23/12/2026 | Décision opérateur : critère C3 validé, passage au prototype ACP (#688), décrit dans [ACP.md](ACP.md). |

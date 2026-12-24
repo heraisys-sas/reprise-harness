@@ -20,7 +20,8 @@ import uuid
 from journal import Journal
 
 KEEP_ENV = ('PATH', 'HOME', 'USER', 'LOGNAME', 'TMPDIR', 'LANG', 'LC_ALL')
-TOOL_USE_KEY = 'claudecode/toolUseId'  # non documentée : son absence est prévue (journal.match)
+# Claude Code, puis Codex ; clés non documentées : leur absence est prévue (journal.match)
+TOOL_USE_KEYS = ('claudecode/toolUseId', 'callId')
 
 
 class Relay:
@@ -91,11 +92,12 @@ class Relay:
                 self.lists.add(key)
         elif method == 'tools/call' and key:
             params = message.get('params') or {}
+            meta = params.get('_meta') or {}
             if params.get('name') != self.options.tool:
                 return self.error(message['id'], 'Outil non relayé par ce prototype.')
             call = {'call_id': uuid.uuid4().hex, 'start': time.monotonic(), 'answered': False}
             self.note(kind='open', call_id=call['call_id'], tool=self.options.tool, at=time.time(),
-                      tool_use_id=(params.get('_meta') or {}).get(TOOL_USE_KEY),
+                      tool_use_id=next((meta[name] for name in TOOL_USE_KEYS if meta.get(name)), None),
                       bytes_in=len(json.dumps(params.get('arguments') or {}).encode()))
             with self.lock:
                 self.pending[key] = call
