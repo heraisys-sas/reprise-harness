@@ -323,6 +323,7 @@ Module `reprise/delegation_resume.py`, appelé par le pont `reprise/expert_mcp.p
 - Un refus de crédit (`PI_AI_ERROR 402`, aucun token) que DSH a noté `failed` est compté « sans travail effectué ».
 - Un échec dû à un défaut connu de Reprise (`KNOWN_DEFECTS`) reste affiché, avec sa cause, l'issue et le correctif. Il n'entre ni dans les références, ni dans les durées, ni dans le seuil `(décision opérateur 24/12, #700)`. S'il revient après le correctif, le rapport avertit.
 - Le prédicteur de [OPENTELEMETRY](../specs/OPENTELEMETRY.md) reste en pause sous 20 échecs avérés, hors défauts connus, sur deux routes `(décision opérateur 24/12, #700)`.
+- « Processus restés après un tour » compte les tours de DSH et du worker Claude Code qui ont laissé des processus (`processes_left`). Un avertissement seulement `(décision opérateur 24/12, #711)` ; détail et limites dans [ETAT-SYSTEME](../specs/ETAT-SYSTEME.md).
 
 ## Sessions Claude Code hors registre (#690)
 

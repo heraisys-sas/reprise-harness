@@ -1,7 +1,7 @@
 # Spécification — Ce qui reste d'un agent sur le Mac
 
-> **Version** : 0.2 (brouillon, 24/12/2026).
-> **Statut** : à valider, relu par DSH et ChatGPT. Rien n'est codé ; le code attend l'accord de l'opérateur.
+> **Version** : 0.3 (24/12/2026).
+> **Statut** : mesure acceptée `(décision opérateur 24/12, #711)` et codée dans `reprise/leftovers.py`. Essayée avec de vrais tours de DSH ; pas encore avec le worker Claude Code.
 > **Origine** : idée d'« état système » issue d'un échange de l'opérateur avec MetaAI (24/12). [Texte d'origine archivé](../../archive/os-state-metaai-20261224/README.md), non normatif.
 > **Suivi** : #711.
 
@@ -17,7 +17,7 @@ Sauf mention contraire, les choix ci-dessous sont des choix d'agent, à valider.
 - l'état système complet est **mis de côté**, avec des [conditions de retour](#5-ce-qui-ferait-revenir-le-reste) ;
 - on en garde une question utile et vérifiable : **un agent laisse-t-il des processus derrière lui ?**
 
-**Première étape proposée** : une mesure. Après un tour, Reprise compte ce qui tourne encore et avertit. Il ne tue rien de plus qu'aujourd'hui.
+**Première étape** : une mesure. Après un tour, Reprise compte ce qui tourne encore et avertit. Il ne tue rien de plus qu'aujourd'hui.
 
 ## 2. Le trou constaté
 
@@ -30,14 +30,13 @@ flowchart LR
     A --> C["Enfant détaché<br/>sa propre session"]
     K["Fin du tour :<br/>le groupe est tué"] -->|"arrêté"| B
     K -.->|"non atteint"| C
-    C --> M["Mesure proposée :<br/>compté et signalé"]
+    C --> M["Mesure :<br/>compté et signalé"]
 
     classDef ok fill:#dcfce7,stroke:#16a34a,color:#052e16,stroke-width:2px
     classDef ajout fill:#ffedd5,stroke:#ea580c,color:#431407,stroke-width:2px
     classDef tard fill:#f3f4f6,stroke:#6b7280,color:#111827,stroke-width:2px
-    class R,A,B,K ok
-    class M ajout
-    class C tard
+    class R,A,B,K,M ok
+    class C ajout
 ```
 
 | Essai du 24/12, avec un faux agent | `dsh_expert.run` | `claude_worker.stream` |
@@ -45,9 +44,16 @@ flowchart LR
 | Enfant ordinaire | Arrêté | Arrêté |
 | Enfant détaché | **Survit** | **Survit** |
 
-Les commentaires de ces deux fonctions affirment qu'aucun descendant ne survit au tour : c'est inexact.
+Les commentaires de ces deux fonctions affirmaient qu'aucun descendant ne survit au tour : ils sont corrigés.
 
-**Ce qui n'est pas prouvé** : qu'un vrai agent le fasse. L'essai montre que c'est possible, pas que c'est fréquent. D'où une mesure avant toute correction.
+**Avec un vrai agent** (DSH, 24/12) :
+
+| Tour | Constat |
+|---|---|
+| Coupé à la limite de temps pendant une commande | La commande **continue de tourner**, sans parent. Deux essais sur deux, comptés par la mesure |
+| Terminé normalement, avec un programme lancé en arrière-plan | Rien ne reste : le programme avait disparu juste après le tour |
+
+DSH lance donc ses commandes dans un autre groupe que le sien, et Reprise ne les atteint pas quand il coupe le tour. Reste à savoir si cela arrive souvent en usage réel.
 
 ## 3. La mesure
 
@@ -61,27 +67,35 @@ sequenceDiagram
         R->>A: Relève les descendants
     end
     A-->>R: Fin du tour
+    R->>A: Dernier relevé
     R->>A: Tue le groupe, comme aujourd'hui
-    Note over R: Une seconde plus tard
     R->>A: Qui est encore là ?
+    Note over R: S'il en reste, nouveau compte<br/>une seconde plus tard
     R->>V: Nombre de restants, ou « inconnu »
 ```
 
 - **Relevé** : numéro de processus, parent et heure de démarrage, par `ps`, sans droit particulier. Ni commande, ni environnement, ni dossier : l'environnement contient des clés (G2, décision opérateur 20/12).
 - **Attribution** : un descendant est un processus vu au moins une fois, pendant le tour, sous l'agent ou sous un de ses descendants. Il le reste si son parent disparaît ensuite.
 - **Identité** : un restant est reconnu par son numéro **et** son heure de démarrage, car macOS réutilise les numéros.
-- **Comptage** : une seconde après l'arrêt du groupe, pour ne pas compter un programme en train de mourir.
-- **Résultat** : un seul nombre dans le reçu, `processes_left`. `null` veut dire « non mesuré », et non zéro. Le journal local note aussi le numéro et l'heure de démarrage de chaque restant, pour que l'opérateur puisse l'identifier tant qu'il tourne.
-- **Avertissement** si le nombre dépasse zéro. Un serveur de développement laissé ouvert peut être voulu : la mesure ne tue donc rien.
+- **Comptage** : juste après l'arrêt du groupe. S'il reste quelque chose, Reprise recompte une seconde plus tard, pour écarter un programme en train de mourir. Un tour sans reste n'est donc pas ralenti.
+- **Résultat** : `processes_left` dans le reçu. `null` veut dire « non mesuré », et non zéro. S'il reste des processus, le reçu donne aussi leur numéro et leur heure de démarrage (`processes_left_ids`, 20 au plus), pour les identifier tant qu'ils tournent. La v0.2 les mettait dans un journal, mais le tour détaché n'en a pas.
+- **Avertissement** dans le reçu (`processes_left_note`) si le nombre dépasse zéro. Un serveur de développement laissé ouvert peut être voulu : la mesure ne tue donc rien.
 - **Sans effet sur le tour** : si un relevé échoue ou est illisible, le tour continue et le résultat vaut `null`.
 
 **Où** : DSH et le worker Claude Code, les deux chemins essayés. Les autres agents en ligne de commande suivront si la mesure sert. Les apps de bureau et le serveur partagé de Codex en sont exclus : leurs processus servent plusieurs tâches, et rien ne dit laquelle a lancé quoi.
 
 **Limites**
-- Un parent qui lance un enfant détaché et disparaît entre deux relevés n'est pas vu. Le nombre est donc un **minimum**, et zéro n'est pas une garantie.
-- Un agent exécuté en micro-VM (#313) n'est pas concerné : ses processus Linux ne sont pas visibles depuis le Mac.
+- Un enfant détaché n'est pas vu si son parent disparaît entre deux relevés. C'est aussi le cas s'il est lancé dans les deux dernières secondes, quand l'agent se termine de lui-même. Un programme lancé en arrière-plan par une commande très courte échappe donc en général à la mesure, si l'agent ne l'arrête pas lui-même. Le nombre est un **minimum**, et zéro n'est pas une garantie.
+- Le worker Claude Code n'a pas d'outil de commande : on s'attend à y trouver zéro.
+- Un agent exécuté en micro-VM (`reprise dsh-vm`, #313) n'est pas mesuré : ses processus Linux ne sont pas visibles depuis le Mac.
+
+### Lire le bilan
+
+`reprise delegation-report` affiche, par route, les tours mesurés, ceux qui ont laissé des processus et ceux qui n'ont pas pu être mesurés. Il lit les reçus : aucun autre stockage n'est ajouté.
 
 ### Critères
+
+Couverts par `test_leftovers.py`, avec de vrais processus et un faux agent. T2 utilise un relevé simulé.
 
 | # | Critère |
 |---|---|
@@ -100,17 +114,15 @@ flowchart TB
     Q -->|"oui, voulus"| G["Garder<br/>l'avertissement"]
     Q -->|"oui, oubliés"| C["Proposer un correctif<br/>dans la route concernée"]
 
-    classDef ajout fill:#ffedd5,stroke:#ea580c,color:#431407,stroke-width:2px
+    classDef ok fill:#dcfce7,stroke:#16a34a,color:#052e16,stroke-width:2px
     classDef choix fill:#ede9fe,stroke:#7c3aed,color:#2e1065,stroke-width:2px
     classDef tard fill:#f3f4f6,stroke:#6b7280,color:#111827,stroke-width:2px
-    class E ajout
+    class E ok
     class Q choix
     class S,G,C tard
 ```
 
 Cinquante est un ordre de grandeur : sans aucun cas en 50 tours, le vrai taux est probablement sous 6 %, si ces tours ressemblent aux suivants.
-
-Les deux commentaires inexacts se corrigent dans tous les cas.
 
 ## 4. Pourquoi pas l'état système complet
 
@@ -142,7 +154,7 @@ DSH conclut « faire la mesure », ChatGPT « réduire », c'est-à-dire faire l
 | Remarque | Source | Décision |
 |---|---|---|
 | Un programme tué peut rester listé un instant | DSH | **Retenue par prudence** : comptage une seconde après. Non reproduit en 30 essais, mais ne coûte presque rien |
-| Sans numéro de processus, un restant ne peut pas être identifié | DSH | **Retenue** : dans le journal local seulement |
+| Sans numéro de processus, un restant ne peut pas être identifié | DSH | **Retenue** : dans le reçu, faute de journal pour un tour détaché |
 | La règle d'attribution n'est pas écrite | DSH, ChatGPT | **Retenue** |
 | Un relevé partiel ne vaut pas zéro | ChatGPT | **Retenue** |
 | 6 % suppose des tours comparables | ChatGPT | **Retenue** |
@@ -158,3 +170,4 @@ DSH conclut « faire la mesure », ChatGPT « réduire », c'est-à-dire faire l
 |---|---|---|
 | 0.1 | 24/12/2026 | Idée d'origine confrontée au code, réduite à une mesure |
 | 0.2 | 24/12/2026 | Relectures de DSH et de ChatGPT : attribution, délai avant comptage et identification précisés ; défauts du paquet déplacés dans l'archive |
+| 0.3 | 24/12/2026 | Mesure acceptée par l'opérateur et codée. Bilan dans `delegation-report`, numéros dans le reçu, limites précisées, essais avec de vrais tours de DSH |
