@@ -33,6 +33,7 @@ import re
 import selectors
 import shlex
 import signal
+import socket
 import subprocess
 import tempfile
 import time
@@ -72,6 +73,12 @@ CREDENTIAL_ROWS = ('credentials',)
 # Provider de compaction interne de DSH (checkpoint_completions) : jamais une route
 # de délégation (décision opérateur 07/12, #380).
 FORBIDDEN_ROUTE_PROVIDERS = ('reprise-checkpoint',)
+# Compactage des délégations asi1 à 80 % de la fenêtre (décision opérateur 24/12, #694).
+# headroomTokens 0 : la marge DSH par défaut (65 536) ramenait le seuil vers 26 000
+# tokens sur 108 000. DSH plafonne de toute façon à fenêtre moins sortie réservée.
+COMPACTION_ROUTES = (('asi-cloud', 'asi1'),)
+COMPACTION_THRESHOLD = 0.8
+COMPACTION_PLUGIN = Path(__file__).resolve().parent / 'asi1-prune-last-resort.cjs'
 # Préparation du profil reprise-dsh par Reprise (#380) : plan relu, puis apply.
 PROFILE_ACTION = 'reprise dsh-profile-plan > plan.json && reprise dsh-profile-apply < plan.json'
 
@@ -129,8 +136,42 @@ def validate_route(route):
     return provider, model, effort
 
 
-def overlay_text(provider, model, effort=None):
-    """Overlay --patch : modèle de la route + réactivation du magasin de clés DSH.
+def checkpoint_ready(profile, home=None, port=None):
+    """Le profil déclare reprise-checkpoint et le serveur local répond (sinon asi1 résume lui-même)."""
+    import checkpoint_completions
+    try:
+        patch = Path(home or dsh_home()) / 'profiles' / profile / 'cordis.patch.yml'
+        if not re.search(r'(?m)^ +reprise-checkpoint:\s*$', patch.read_text(encoding='utf-8')):
+            return False
+        if not child_environment().get(checkpoint_completions.TOKEN_ENV):
+            return False
+        with socket.create_connection(('127.0.0.1', port or checkpoint_completions.DEFAULT_PORT), timeout=.5):
+            return True
+    except (OSError, UnicodeError):
+        return False
+
+
+def compaction_lines(provider, model, checkpoint):
+    """Lignes d'overlay : compactage à 80 %, élagage de DSH gardé en dernier recours."""
+    route = ['provider: ' + json.dumps(provider), 'model: ' + json.dumps(model)]
+    policy = route + ['thresholdRatio: %s' % COMPACTION_THRESHOLD, 'headroomTokens: 0', 'retainRatio: 0.5']
+    if checkpoint:
+        policy += ['summarizationProvider: "reprise-checkpoint"', 'summarizationModel: "reprise-checkpoint"',
+                   'maxTokens: 27000']
+    else:
+        policy.append('maxTokens: 8192')
+    lines = ['- id: compaction-basic', '  config:', '    modelPolicies:', '      - ' + policy[0]]
+    lines += ['        ' + line for line in policy[1:]]
+    if COMPACTION_PLUGIN.is_file():
+        lines += ['- insert:', '    - id: asi1-prune-last-resort', '      name: ' + json.dumps(str(COMPACTION_PLUGIN)),
+                  '      config:', '        providers: [%s]' % json.dumps(provider),
+                  '        models: [%s]' % json.dumps(model)]
+    return lines
+
+
+def overlay_text(provider, model, effort=None, checkpoint=False):
+    """Overlay --patch : modèle de la route + réactivation du magasin de clés DSH,
+    et politique de compactage pour asi1 (checkpoint : résumé par reprise-checkpoint).
     Aucun secret, aucun tag !!js ; scalaires émis en JSON (sous-ensemble YAML)."""
     validate_route({'provider': provider, 'model': model, **({'effort': effort} if effort else {})})
     lines = ['# Généré par Reprise (#320) : route DSH explicite, aucun secret.',
@@ -140,12 +181,14 @@ def overlay_text(provider, model, effort=None):
         lines.append('    reasoningEffort: ' + json.dumps(effort))
     for row in CREDENTIAL_ROWS:
         lines += ['- id: ' + row, '  disabled: false']
+    if (provider, model) in COMPACTION_ROUTES:
+        lines += compaction_lines(provider, model, checkpoint)
     return '\n'.join(lines) + '\n'
 
 
-def write_overlay(state, provider, model, effort=None):
+def write_overlay(state, provider, model, effort=None, checkpoint=False):
     """Écrit l'overlay dans l'état Reprise (0600, atomique, adressé par contenu)."""
-    data = overlay_text(provider, model, effort).encode('utf-8')
+    data = overlay_text(provider, model, effort, checkpoint).encode('utf-8')
     digest = hashlib.sha256(data).hexdigest()
     folder = Path(state) / OVERLAY_DIR
     # mkdir(parents=True) suivrait un lien sur state ou sous state : refus avant
@@ -343,7 +386,8 @@ def review(program, root, question, *, route, profile, state, thread_id=None, pa
         return result | refused
     prompt = question + evidence + claude_expert.context(root, paths)
     try:
-        path, digest = write_overlay(state, provider, model, effort)
+        checkpoint = (provider, model) in COMPACTION_ROUTES and checkpoint_ready(profile)
+        path, digest = write_overlay(state, provider, model, effort, checkpoint)
         result['overlay_digest'] = digest
         command = [program, '--profile', profile, '--patch', str(path), '--json',
                    '--permission-mode', 'workspace-write', '--approval-policy', 'never',

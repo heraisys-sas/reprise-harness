@@ -104,6 +104,39 @@ class Overlay(unittest.TestCase):
         self.assertNotIn('deepseek-account', text)
         self.assertIn('    reasoningEffort: "high"', dsh_expert.overlay_text('asi-cloud', 'asi1', 'high'))
 
+    def test_asi1_overlay_compacts_at_80_percent_before_pruning(self):
+        text = dsh_expert.overlay_text('asi-cloud', 'asi1', checkpoint=True)
+        self.assertIn('        thresholdRatio: 0.8\n        headroomTokens: 0\n', text)
+        self.assertIn('        summarizationProvider: "reprise-checkpoint"\n', text)
+        self.assertIn('        maxTokens: 27000\n', text)
+        self.assertIn('      name: ' + json.dumps(str(dsh_expert.COMPACTION_PLUGIN)), text)
+        self.assertTrue(dsh_expert.COMPACTION_PLUGIN.is_file())
+        self.assertNotIn('!!js', text)
+        fallback = dsh_expert.overlay_text('asi-cloud', 'asi1')
+        self.assertNotIn('summarizationProvider', fallback)
+        self.assertIn('        thresholdRatio: 0.8\n', fallback)
+        # headroomTokens 0 exige un maxTokens explicite (compaction-basic).
+        self.assertIn('        maxTokens: 8192\n', fallback)
+        self.assertNotIn('compaction-basic', dsh_expert.overlay_text('asi-cloud', 'asi1-mini'))
+        with patch('dsh_expert.COMPACTION_PLUGIN', Path('/absent.cjs')):
+            self.assertNotIn('- insert:', dsh_expert.overlay_text('asi-cloud', 'asi1'))
+
+    def test_checkpoint_ready_needs_provider_token_and_server(self):
+        import socket
+        import checkpoint_completions
+        with tempfile.TemporaryDirectory() as home, socket.create_server(('127.0.0.1', 0)) as server:
+            port = server.getsockname()[1]
+            target = Path(home) / 'profiles' / 'reprise-dsh' / 'cordis.patch.yml'
+            with patch.dict(os.environ, {checkpoint_completions.TOKEN_ENV: 'jeton'}):
+                self.assertFalse(dsh_expert.checkpoint_ready('reprise-dsh', home, port))
+                target.parent.mkdir(parents=True)
+                target.write_text('- id: llm-pi-ai\n')
+                self.assertFalse(dsh_expert.checkpoint_ready('reprise-dsh', home, port))
+                target.write_text('    providers:\n      reprise-checkpoint:\n')
+                self.assertTrue(dsh_expert.checkpoint_ready('reprise-dsh', home, port))
+                server.close()
+                self.assertFalse(dsh_expert.checkpoint_ready('reprise-dsh', home, port))
+
     def test_injection_and_missing_route_refused(self):
         for route in ({'provider': 'morph'}, {'model': 'm'}, {'provider': '!!js x', 'model': 'm'},
                       {'provider': 'morph', 'model': 'a b'}, {'provider': 'p', 'model': 'm', 'extra': 1},
