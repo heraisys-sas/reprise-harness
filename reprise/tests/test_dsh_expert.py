@@ -530,7 +530,7 @@ class BridgeRoute(Fixture):
         self.assertEqual(result['requested_route_detail'], route | {'billing': 'paid'})
         self.assertNotIn('served_route_detail', result)
 
-    def test_morph_without_credit_warns_and_does_not_veto_asi1(self):
+    def test_provider_without_credit_warns_and_does_not_veto_asi1(self):
         import routing_events
         self.scenario('credit')
         bridge = self._priced_bridge([('codex-model', 'codex')])

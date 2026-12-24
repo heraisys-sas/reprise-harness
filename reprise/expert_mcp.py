@@ -675,7 +675,7 @@ class Bridge:
             if expert_router.is_trigger(result):
                 resolved = backend or result.get('backend') or 'codex'
                 if result.get('credit_exhausted'):
-                    # Crédit d'un seul fournisseur (#706) : Morph vide n'écarte pas asi1,
+                    # Crédit d'un seul fournisseur (#706) : son refus n'écarte pas asi1,
                     # route automatique gratuite du même canal.
                     automatic = backend_registry.auto_route(resolved)
                     if automatic and automatic['provider'] != (result.get('route') or {}).get('provider'):

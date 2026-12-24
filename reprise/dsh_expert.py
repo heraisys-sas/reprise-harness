@@ -52,7 +52,7 @@ PROFILE_PATTERN = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}')
 # Le YAML des patchs DSH évalue les tags !!js : provider/model/effort sont
 # restreints à un alphabet sans espace ni « ! », puis émis entre guillemets JSON.
 ROUTE_PATTERN = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}')
-# Refus de paiement d'un fournisseur (Morph, #706) : code 402 et motif de crédit, dans son
+# Refus de paiement d'un fournisseur (#706) : code 402 et motif de crédit, dans son
 # seul message d'erreur, jamais dans stderr.
 CREDIT_CODE = re.compile(r'(?<!\d)402(?!\d)')
 CREDIT_CAUSE = re.compile(r'credit|billing|allowance|payment|balance', re.IGNORECASE)
