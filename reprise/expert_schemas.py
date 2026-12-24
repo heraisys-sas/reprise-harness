@@ -333,7 +333,7 @@ SCHEMA = {'type': 'object', 'properties': {
     'parent_request_key': {'type': 'string', 'maxLength': 128}},
     'required': ['question'], 'additionalProperties': False}
 TOOLS = [
-    {'name': 'wait_result', 'description': 'Observe an existing delegated response (claude-desktop, chatgpt, metaai; dsh, autoclaw, claude-code expertise with return_mode=receipt) or a reprise_verify verdict without dispatch. Blocking call for a background job; timeout requires same-key reconciliation, not native Codex reconciliation.',
+    {'name': 'wait_result', 'description': 'Observe an existing delegated response (claude-desktop, chatgpt, metaai; dsh, autoclaw, claude-code with return_mode=receipt) or a reprise_verify verdict without dispatch. Blocking call for a background job; timeout requires same-key reconciliation, not native Codex reconciliation.',
      'inputSchema': {'type': 'object', 'properties': {
          'request_key': {'type': 'string', 'minLength': 1, 'maxLength': 128, 'pattern': r'\S'},
          'wait_seconds': {'type': 'number', 'exclusiveMinimum': 0, 'maximum': 600, 'default': 150,
@@ -345,7 +345,7 @@ TOOLS = [
      'inputSchema': LOOKUP_SCHEMA},
     {'name': 'reprise_reconcile', 'description': 'Reconcile a persisted request with its native turn: observe active, finished, interrupted, awaiting approval or unavailable owner, and capture a late result. Never starts a new turn. action="stop" is the only interruption path and requires an explicit authorized reason.',
      'inputSchema': RECONCILE_SCHEMA},
-    {'name': 'reprise_delegate', 'description': 'Delegate expertise, review or a bounded batch. Codex mode implementation applies project edits only when the integration grants workspace writes. Default Codex: standard Sol, deep Astra, standard batch Luna. Explicit claude-code when configured: Sonnet/medium or Opus/high (deep); expertise has no tools. For any backend, give files with paths and a branch under review with issue; implementation (operator grant, issue required) works in the issue worktree taken by Reprise and records through reprise_issue_save. Returns text/patches to verify. Never silently switches backend or billing. Continue via reprise_followup.',
+    {'name': 'reprise_delegate', 'description': 'Delegate expertise, review or a bounded batch. Codex mode implementation applies project edits only when the integration grants workspace writes. Default Codex: standard Sol, deep Astra, standard batch Luna. Explicit claude-code when configured: Sonnet/medium or Opus/high (deep); expertise has no tools. For any backend, give files with paths and a branch under review with issue; implementation (operator grant, issue required) works in the issue worktree taken by Reprise and records through reprise_issue_save; it can last 20 to 45 min, so pass return_mode=receipt and chain wait_result. Returns text/patches to verify. Never silently switches backend or billing. Continue via reprise_followup.',
      'inputSchema': SCHEMA | {'properties': SCHEMA['properties'] | POLICY_PROPERTIES | {
          'return_mode': {'type': 'string', 'enum': ['full', 'receipt'], 'default': 'full'},
          'verify': {'type': 'string', 'enum': list(reprise_verify.LEVELS),

@@ -1,4 +1,4 @@
-"""#646 : tour détaché (dsh, autoclaw, claude-code en expertise) pour return_mode="receipt".
+"""#646 : tour détaché (dsh, autoclaw, claude-code) pour return_mode="receipt".
 
 Le pont admet puis lance ce module en runner (session propre, payload 0600 lu puis
 supprimé, aucun prompt sur argv). Le runner exécute la revue du backend, écrit
@@ -236,6 +236,11 @@ def _review(db, payload):
     root, question, thread_id = payload['root'], payload['question'], payload['thread_id']
     program, route = payload['program'], payload['route']
     extra = {'evidence': payload['review']['text']} if payload.get('review') else {}
+    if payload.get('worker'):  # #315 : implémentation ; le runner tient le verrou du worktree
+        import claude_worker
+        return claude_worker.delegate(db, payload['expert_scope'], program, root, question, route=route,
+                                      token_file=payload['token_file'],
+                                      subscription_only=payload['subscription_only'], **payload['worker'])
     if backend == 'claude-code':
         import claude_expert
         result = claude_expert.review(program, root, question, paths=payload['paths'], thread_id=thread_id,
@@ -340,7 +345,8 @@ def main(argv):
             # Le tour payé est d'abord persisté : une vérification interrompue ne le perd pas.
             _store_result(db, scope, key, unavailable(result, level, 'Runner interrompu pendant la vérification.'))
             result = attach_verify(result, payload['state'], scope, level, allowed=payload['verify_allowed'],
-                                   issue=((payload.get('review') or {}).get('source') or {}).get('issue'),
+                                   issue=(payload.get('worker') or
+                                          (payload.get('review') or {}).get('source') or {}).get('issue'),
                                    harness=payload.get('harness'), harness_source=payload.get('harness_source'))
         _store_result(db, scope, key, result)
         # Le pont écrit le reçu « admitted » après le lancement : le laisser passer

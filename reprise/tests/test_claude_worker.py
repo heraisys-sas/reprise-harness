@@ -9,6 +9,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
@@ -21,6 +22,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).parents[1]))
 import claude_expert
 import claude_worker
+import dsh_jobs
 import perimetre_guard
 import reprise_gh_mcp
 import reprise_issue_save as save_mod
@@ -539,7 +541,8 @@ class BridgeWorkerTests(unittest.TestCase):
         ident = kwargs['thread_id']
         kwargs['on_init'](ident, 'claude-sonnet-5-5')
         self.calls.append(dict(kwargs, workdir=workdir))
-        return {'status': 'finished', 'thread_id': ident, 'resumable': True, 'mode': 'implementation'}
+        return {'status': 'finished', 'thread_id': ident, 'resumable': True, 'mode': 'implementation',
+                'files': ['a.txt']}
 
     def patched(self, take=None):
         take = take or patch('reprise_issue_take.take', return_value={'workdir': self.workdir})
@@ -574,6 +577,48 @@ class BridgeWorkerTests(unittest.TestCase):
         self.bridge.claude_workspace_write = False
         with self.assertRaises(ValueError):
             self.call('reprise_delegate', issue=7, **delegate)
+
+    def detached(self, name, key, **args):
+        """Admission par le pont, puis runner joué en processus avec le payload réel."""
+        with patch.object(dsh_jobs, 'spawn', return_value=0) as spawn:
+            admitted = self.bridge.call(name, {'request_key': key, 'question': 'Fix', 'backend': 'claude-code',
+                                               'return_mode': 'receipt', **args})
+        self.assertEqual(admitted['status'], 'admitted', admitted)
+        payload = json.loads(json.dumps(spawn.call_args.args[2]))
+        with self.bridge.db:
+            self.bridge.db.execute('INSERT INTO dsh_jobs(scope,request_key,status,deadline_at,backend)'
+                                   " VALUES (?,?,'running',?,'claude-code')",
+                                   (payload['root'], key, time.time() + 60))
+        path = self.base / 'payload.json'
+        path.write_text(json.dumps(payload))
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.getsignal(signal.SIGTERM))
+        dsh_jobs.main([str(path)])
+        return payload, self.bridge.call('wait_result', {'request_key': key, 'wait_seconds': 5})
+
+    def test_receipt_detaches_the_worker_and_followup_resumes_it(self):
+        self.calls = []
+        token, preflight, take_patch = self.patched()
+        with token, preflight, take_patch, patch('claude_worker.work', side_effect=self.fake_work), \
+                patch('reprise_verify.submit', return_value={'status': 'admitted', 'request_key': 'rv-1'}) as verify:
+            payload, first = self.detached('reprise_delegate', 'd-1', kind='batch', mode='implementation',
+                                           issue=7, level='deep', verify='targeted')
+            self.assertEqual((first['status'], first['mode'], first['files']),
+                             ('finished', 'implementation', ['a.txt']), first)
+            self.assertEqual(verify.call_args.args[2], {'level': 'targeted', 'issue': 7})
+            self.assertGreater(payload['timeout'], claude_worker.BUDGETS['deep'][1])
+            self.assertEqual(first['thread_id'], payload['thread_id'])
+            _, again = self.detached('reprise_followup', 'd-2', thread_id=first['thread_id'])
+            self.assertEqual(again['status'], 'finished', again)
+        self.assertEqual([(c['resume'], c['issue'], c['level']) for c in self.calls],
+                         [(False, 7, 'deep'), (True, 7, 'deep')])
+
+    def test_receipt_without_token_is_refused_at_once(self):
+        with patch.object(dsh_jobs, 'spawn') as spawn, patch('reprise_issue_take.take') as take:
+            result = self.call('reprise_delegate', backend='claude-code', kind='batch', mode='implementation',
+                               issue=7, return_mode='receipt')
+        self.assertEqual(result['status'], 'blocked_auth', result)
+        spawn.assert_not_called()
+        take.assert_not_called()
 
     def test_worktree_lock_holds_across_bridges(self):
         git_dir = take_mod.worktree_git_dir(self.workdir)[0]

@@ -111,7 +111,8 @@ BACKENDS = {
     # claude-code : abonnement Claude, crédits payants à désactiver par
     # l'opérateur (porte billing_unverified) : facturation non déclarée.
     # #315 : worker agentique (implementation) dans le worktree d'issue, sous
-    # grant opérateur explicite (--claude-code-workspace-write), jamais par défaut.
+    # grant de l'intégration (--claude-code-workspace-write) et jeton worker émis par
+    # l'opérateur ; explicite pour DSH, accordé avec la route pour Antigravity (24/12).
     'claude-code': {
         'billing': 'unknown', 'modes': ('expertise', 'implementation'), 'workspace_write_default': False,
         'write_capable': True, 'consent': False, 'memory_snapshot': False,

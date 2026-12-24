@@ -228,13 +228,17 @@ def _route_claude_code(ctx, clients):
                          'claude auth status (opérateur)' if configured else
                          _plan(ctx, ' --claude-program %s --claude-included-quota-confirmed' % ctx['claude_program'])))
         writers = _installed(clients, 'claude_workspace_write')
-        if not writers:
+        # Le plugin Antigravity porte le même droit et lit le même jeton worker.
+        antigravity = antigravity_integration.metadata(antigravity_integration.paths(ctx['home'])['managed']) or {}
+        by_antigravity = bool(antigravity.get('status') == 'installed' and antigravity.get('claude_program')
+                              and antigravity.get('claude_workspace_write'))
+        if not writers and not by_antigravity:
             rows.append(item('claude-code-worker', 'route', 'todo', 'Écriture (mode implementation) non accordée.',
                              _plan(ctx, ' --claude-program %s --claude-included-quota-confirmed '
                                         '--claude-code-workspace-write' % ctx['claude_program'])))
         else:
-            gh_dir = Path(clients[writers[0]][0]['state']).absolute().parent
-            token = gh_integration.token_path(gh_dir, WORKER_ACTOR)
+            token = (gh_integration.token_path(Path(clients[writers[0]][0]['state']).absolute().parent, WORKER_ACTOR)
+                     if writers else antigravity_integration.worker_token_path(ctx['home']))
             present = token.is_file()  # présence seulement, jamais lu
             rows.append(item('claude-code-worker', 'route', 'ok' if present else 'todo',
                              'Jeton worker présent.' if present else 'Jeton worker absent : implementation refusée.',
