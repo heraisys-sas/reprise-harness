@@ -144,6 +144,10 @@ if len(sys.argv) > 1 and sys.argv[1] in ('dsh-profile-plan', 'dsh-profile-apply'
     import dsh_profile  # #380 : profil reprise-dsh (route Reprise → DSH), plan → apply → verify.
     sys.exit(dsh_profile.main(Path(__file__).resolve().parent, sys.argv[1:]))
 
+if len(sys.argv) > 1 and sys.argv[1] == 'dsh-vm':
+    import dsh_vm  # #313 : mission DSH en micro-VM, désactivée par défaut.
+    sys.exit(dsh_vm.main(Path(__file__).resolve().parent, sys.argv[2:]))
+
 if len(sys.argv) > 1 and sys.argv[1].startswith('claude-code-integration-'):
     import claude_code_integration
     sys.exit(claude_code_integration.main(Path(__file__).resolve().parent, sys.argv[1:]))
