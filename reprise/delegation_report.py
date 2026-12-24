@@ -15,6 +15,8 @@ prédicteur (docs/specs/OPENTELEMETRY.md, étape 1).
 - Une substitution écrit deux lignes pour un seul envoi (l'envoi, puis sa trace
   routing_substituted) : la trace est comptée à part, jamais comme une délégation.
 - `needs_review` n'est pas un échec avéré : la réponse existe et reste à relire.
+- Un refus de crédit du fournisseur (402, aucun token) que DSH a noté `failed` est lu comme
+  un quota : le travail n'a pas commencé.
 - Un échec dû à un défaut connu de Reprise (KNOWN_DEFECTS) reste affiché avec sa cause,
   mais ne dit rien de l'agent : il ne compte ni dans le seuil, ni dans les références.
 """
@@ -41,6 +43,7 @@ FAILURE = route_confidence.FAILURE - REVIEW
 PENDING = frozenset({'dispatched', 'admitted', 'running', 'awaiting_approval', 'unknown', 'indeterminate'})
 # Canaux qui rendent la main avant la réponse, comme dans `expert_mcp`.
 DEFERRED = frozenset({'claude-desktop', 'chatgpt', 'metaai'})
+NO_CREDIT = re.compile(r'PI_AI_ERROR 402\b')
 OUTCOMES = ('success', 'failure', 'review', 'not_done', 'missing')
 MISSING = ('no_key', 'no_receipt', 'other_route', 'ambiguous', 'pending')
 MISSING_LABELS = {'no_key': 'sans clé', 'no_receipt': 'sans statut dans un reçu', 'other_route': 'reçu d’une autre route',
@@ -80,6 +83,13 @@ def outcome(status):
     return 'missing' if status in PENDING else 'not_done'
 
 
+def _refused_for_credit(result):
+    usage = result.get('usage') if isinstance(result.get('usage'), dict) else {}
+    spent = any(value for name, value in usage.items() if name != 'steps_with_usage')
+    return (result['status'] == 'failed' and not spent and isinstance(result.get('error'), str)
+            and NO_CREDIT.match(result['error']) is not None)
+
+
 def _receipts(db, tables):
     """request_key -> [(route, statut)] ; plusieurs scopes peuvent partager une clé."""
     out = defaultdict(list)
@@ -95,6 +105,8 @@ def _receipts(db, tables):
             if status in SUCCESS and not result.get('response') and (
                     result.get('admission_only') is True or result.get('backend') in DEFERRED):
                 status = 'admitted'
+            elif _refused_for_credit(result):
+                status = 'quota_blocked'
             out[key].append((result.get('backend'), status))
     return out
 
@@ -142,6 +154,9 @@ def load(db):
         status, cause, recovered = event['state'], None, False
         if status in SUCCESS and (event['channel'], 'admitted') in receipts.get(event['key'], ()):
             status = 'admitted'
+        no_credit = status == 'failed' and (event['channel'], 'quota_blocked') in receipts.get(event['key'], ())
+        if no_credit:
+            status = 'quota_blocked'
         if status in PENDING:
             if event['key'] is None:
                 cause = 'no_key'
@@ -156,7 +171,7 @@ def load(db):
         result = outcome(status)
         kept.append({'ts': event['ts'], 'route': _token(event['channel']), 'status': _token(status),
                      'outcome': result, 'cause': (cause or 'no_receipt') if result == 'missing' else None,
-                     'recovered': recovered,
+                     'recovered': recovered, 'no_credit': no_credit,
                      'end': end if result != 'missing' and end is not None and end >= event['ts'] else None})
         kept[-1]['defect'] = _defect(kept[-1])
     return kept, traces
@@ -198,6 +213,7 @@ def _summary(rows, now, window_days):
     window = _rate(len(recent), window_days)
     return {'total': len(rows), **{name: counts[name] for name in OUTCOMES},
             'known_defects': sum(row['defect'] is not None for row in rows),
+            'credit_refusals': sum(row['no_credit'] for row in rows),
             'recovered': sum(row['recovered'] for row in rows),
             'missing_causes': {name: n for name in MISSING
                                if (n := sum(row['cause'] == name for row in rows))},
@@ -317,6 +333,8 @@ def render(result):
                                            total['review'], total['not_done'], total['missing']))
     lines.append('%d issues retrouvées dans les reçus ; %d traces de substitution écartées (double écriture)'
                  % (total['recovered'], result['substitution_traces']))
+    if total['credit_refusals']:
+        lines.append('%d refus de crédit, notés « failed » par DSH, sont comptés sans travail effectué' % total['credit_refusals'])
     lines += ['', '%-18s %5s %8s %7s %8s %6s %6s %8s %8s %9s %9s' % (
         'Route', 'Total', 'Réussies', 'Échecs', 'À relire', 'Sans', 'Issue', 'Durée', 'Durée', '%d issues' % TARGET,
         'rythme'), '%-18s %5s %8s %7s %8s %6s %6s %8s %8s %9s %9s' % (

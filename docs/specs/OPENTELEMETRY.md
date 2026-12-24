@@ -13,7 +13,7 @@ Sauf mention contraire, les choix ci-dessous sont des choix d'agent, à valider.
 
 **L'idée.** Avant chaque délégation, Reprise écrit ce qu'il en attend : chances de réussite et durée, pour chaque route possible. Après, il compare avec ce qui s'est passé. Il ne change aucun choix.
 
-**Ce que disent les données réelles** (Mac de l'opérateur, 31/10 au 24/12) : 493 délégations et 16 échecs avérés, dont 15 sur DSH. Neuf viennent de l'ancienne limite de 300 s, déjà corrigée. Un prédicteur n'a presque rien à apprendre pour l'instant.
+**Ce que disent les données réelles** (Mac de l'opérateur, 31/10 au 24/12) : 493 délégations et 16 échecs avérés, dont 15 sur DSH. Neuf viennent de l'ancienne limite de 300 s, déjà corrigée, et six d'un compte sans crédit. Il n'en reste qu'un : un prédicteur n'a rien à apprendre pour l'instant.
 
 **Position finale**, après les avis de DSH et de ChatGPT : l'idée est bonne, mais elle commence trop tôt. **Première étape : un rapport en lecture seule**, qui retrouve aussi 10 issues manquantes sans rien changer à l'écriture. Le prédicteur suit seulement si ce rapport montre assez d'échecs, sur plus d'une route.
 
@@ -280,17 +280,17 @@ S'y ajoutent 44 lignes `routing_substituted`, écartées : une substitution écr
 - 30 de Codex n'ont pas de clé, presque toutes antérieures aux 14 derniers jours ;
 - 4 n'ont pas de statut exploitable.
 
-**Les échecs.** 207 issues exploitables et 16 échecs avérés (8 %) :
+**Les échecs.** 207 issues exploitables et 16 échecs avérés (8 %), avant le [tri ci-dessous](#les-échecs-de-mise-au-point) qui n'en laisse qu'un :
 
 | Échecs | Nombre | Lecture |
 |---|---|---|
 | DSH, hors délai | 9 | Tous durent exactement 300 s : ancienne limite, portée à 900 s le 24/12 (#696) |
-| DSH, `failed` | 6 | Arrêt en 1 à 3 s : une panne à diagnostiquer, pas à prédire |
+| DSH, `failed` | 6 | Arrêt en 1 à 3 s : compte Morph sans crédit d'API, un refus et non une panne |
 | Codex, interrompu | 1 | |
 
 **Trois conséquences**
 - **Corriger rapporte plus que prédire.** Deux causes expliquent presque tous les échecs.
-- **Le vrai manque à gagner est avant l'envoi.** 132 délégations sur 493 (27 %) n'ont pas abouti à un travail : refus, agent indisponible, quota. Un contrôle de disponibilité y répond mieux qu'un prédicteur.
+- **Le vrai manque à gagner est avant l'envoi.** 138 délégations sur 493 (28 %), refus de crédit de DSH compris, n'ont pas abouti à un travail : refus, agent indisponible, quota. Un contrôle de disponibilité y répond mieux qu'un prédicteur.
 - **Le taux de bonnes réponses ne vaut rien ici** : prédire toujours « réussite » a raison 92 fois sur 100. Les scores des références sont [plus bas](#les-références-à-battre).
 
 ### Les échecs de mise au point
@@ -310,10 +310,10 @@ Choix d'agent, à valider :
 | Échecs sur le Mac au 24/12 | Nombre | Compte dans le seuil |
 |---|---|---|
 | DSH, limite de 300 s, corrigée (#696) | 9 | Non |
-| DSH, `failed` en 1 à 3 s, cause inconnue | 6 | Oui, tant que la cause n'est pas établie |
+| DSH, `failed` en 1 à 3 s : le compte Morph n'a pas de crédit d'API (erreur 402, aucun token) | 6 | Non : compté « sans travail effectué », comme un quota |
 | Codex, interrompu | 1 | Oui |
 
-Il reste **7 échecs sur les 20 demandés**. Si les 6 arrêts de DSH viennent aussi de Reprise, il en restera 1.
+Il reste **1 échec sur les 20 demandés**. Il n'y a donc rien à apprendre pour l'instant, et aucune référence ne peut être départagée.
 
 ### Le seuil de 200 par liaison
 
@@ -345,7 +345,7 @@ Le rythme moyen part de la première utilisation de chaque route. AutoClaw et An
 
 M1 oublie trop vite pour servir de référence seule. Après 14 réussites à une par jour, il ne donne que 67 % le lendemain, et classe la route `unknown`. Le battre ne prouverait rien : M3 doit battre **le meilleur des trois**, sur chacune des deux mesures ci-dessous.
 
-**Scores réels**, sur 207 issues dont 16 échecs, avant d'écarter les 9 échecs de mise au point (à refaire sur le Mac ; plus bas est meilleur pour Brier et surprise) :
+**Scores réels**, sur 207 issues dont 16 échecs, avant le tri des échecs (plus bas est meilleur pour Brier et surprise) :
 
 | Modèle | Brier | Surprise | Échecs parmi les 21 délégations jugées les plus risquées |
 |---|---|---|---|
@@ -354,6 +354,8 @@ M1 oublie trop vite pour servir de référence seule. Après 14 réussites à un
 | M2 | 0,108 | 0,48 bit | 0 sur 16 |
 
 **Le meilleur Brier ne repère ici aucun échec.** Ce score seul ne suffit donc pas pour choisir la référence : M2 est la barre pour le Brier et la surprise, M1 pour le repérage. Avec 16 échecs, presque tous sur une route, ces écarts restent fragiles. Avant la correction des envois, sur 268 issues, le classement était le même.
+
+Sans les 9 coupures à 300 s, sur 199 issues et 7 échecs, M2 ne devance presque plus M0 : 0,085 contre 0,087, et 0,120 pour M1. L'avance de M2 venait donc surtout d'un défaut corrigé. Sans les 6 refus de crédit, il ne reste qu'un échec, et la comparaison n'a plus de sens.
 
 Quand c'est Reprise qui choisit, la chaîne par défaut est la vraie référence : c'est elle qu'un meilleur choix devrait battre.
 
@@ -437,7 +439,7 @@ flowchart TB
 
 | Moment | On s'arrête si |
 |---|---|
-| Fin de l'étape 1 | Moins de 20 échecs avérés, hors défauts connus de Reprise, ou tous sur une seule route. **Avec 7 échecs, dont 6 sur DSH, cette règle met aujourd'hui le prédicteur en pause** `(décision opérateur 24/12, #700)` |
+| Fin de l'étape 1 | Moins de 20 échecs avérés, hors défauts connus de Reprise, ou tous sur une seule route. **Avec 1 seul échec, cette règle met aujourd'hui le prédicteur en pause** `(décision opérateur 24/12, #700)` |
 | 200 issues en mode ombre | M3 ne fait pas mieux que la meilleure référence, même de peu |
 | 400 issues | Le gain n'est toujours pas démontré |
 | À tout moment | Plus de 5 % de trajectoires manquantes sans cause corrigée, ou un contenu trouvé dans le journal |
@@ -592,4 +594,4 @@ Lu le 24/12 face au code de `dev`, pour une prédiction faite **au lancement** d
 | 0.4 | 24/12/2026 | Schéma de trajectoire de l'opérateur et validateur confrontés au code et réduits : prédiction et référence par candidat, 8 champs d'état, type `label`, formules et tranches définies. Recoupement avec l'avis de DSH et mesures réelles : la première étape est un rapport en lecture seule qui rattrape 79 issues sur 148, et le prédicteur est mis en pause tant que les échecs avérés sont trop rares. |
 | 0.5 | 24/12/2026 | Étape 1 acceptée par l'opérateur et codée (#700), prédicteur en pause. Correction : 44 lignes de substitution étaient comptées comme des délégations sans issue. Avis de ChatGPT recoupé. |
 | 0.6 | 24/12/2026 | Correction : 25 « réussites » de Meta AI n'étaient que des envois, comme 15 de Claude Desktop et 21 de ChatGPT. Comptes et scores définitifs, lus par le rapport sur le Mac. Le Brier seul ne suffit pas pour choisir la référence. |
-| 0.7 | 24/12/2026 | Les échecs de mise au point sont gardés avec leur cause, mais exclus de l'apprentissage et du seuil `(décision opérateur 24/12, #700)`. |
+| 0.7 | 24/12/2026 | Les échecs de mise au point sont gardés avec leur cause, mais exclus de l'apprentissage et du seuil `(décision opérateur 24/12, #700)`. Les 6 arrêts rapides de DSH étaient des refus de crédit : il reste 1 échec. |

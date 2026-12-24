@@ -320,6 +320,7 @@ Module `reprise/delegation_resume.py`, appelé par le pont `reprise/expert_mcp.p
 - Une substitution écrit deux lignes pour un seul envoi : l'envoi, puis sa trace `routing_substituted`, qui reste `dispatched`. La trace est comptée à part.
 - `needs_review` n'est pas un échec avéré.
 - Les références (taux constant, `route_confidence`, mémoire de 30 jours) sont rejouées dans l'ordre du temps, sans utiliser une issue avant l'heure de sa fin.
+- Un refus de crédit (`PI_AI_ERROR 402`, aucun token) que DSH a noté `failed` est compté « sans travail effectué ».
 - Un échec dû à un défaut connu de Reprise (`KNOWN_DEFECTS`) reste affiché, avec sa cause, l'issue et le correctif. Il n'entre ni dans les références, ni dans les durées, ni dans le seuil `(décision opérateur 24/12, #700)`. S'il revient après le correctif, le rapport avertit.
 - Le prédicteur de [OPENTELEMETRY](../specs/OPENTELEMETRY.md) reste en pause sous 20 échecs avérés, hors défauts connus, sur deux routes `(décision opérateur 24/12, #700)`.
 
