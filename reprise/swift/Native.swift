@@ -163,6 +163,8 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var antigravityQuota: [String: Any] = [:]
     // #538 : liaisons entre applications (reprise links-status) et cible de configuration.
     @Published var links: [String: Any] = [:]
+    // #690 : sessions Claude Code absentes du registre de délégations (signalement seul).
+    @Published var claudeDirect: [String: Any] = [:]
     @Published var integrationFocus: String? = nil
     @Published var quotaBusy = false
     /// #612 : relectures rapprochées quand codexd n'est pas encore prêt (démarrage de l'app).
@@ -481,6 +483,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
             let quotaKnowledge = snap?["quota_knowledge"] as? [String: Any]
             let antigravityQuota = snap?["antigravity_quota"] as? [String: Any]
             let links = snap?["links"] as? [String: Any]
+            let claudeDirect = snap?["claude_direct"] as? [String: Any]
             DispatchQueue.main.async {
                 self.busy = false
                 if restoreObserver {
@@ -500,6 +503,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
                 self.quotaKnowledge = quotaKnowledge ?? [:]
                 self.antigravityQuota = antigravityQuota ?? [:]
                 self.links = links ?? [:]
+                self.claudeDirect = claudeDirect ?? [:]
                 if !self.connectionLoaded, let connection {
                     self.socketPath = (connection["candidates"] as? [[String: Any]])?.first?["path"] as? String ?? ""
                     self.connectionLoaded = true

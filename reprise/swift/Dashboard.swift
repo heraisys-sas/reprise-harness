@@ -352,6 +352,9 @@ struct Dashboard: View {
                         VStack(alignment: .leading, spacing: Layout.sectionSpacing) {
                             sessions
                             Divider()
+                            sectionIntro("Claude Code hors Reprise", "Sessions lancées par « claude -p » et absentes du registre de délégations. Signalement seul : rien n’est bloqué.")
+                            directSessions
+                            Divider()
                             sectionIntro("Reprises", "Les tentatives sont regroupées par cause ; les détails restent accessibles à la demande.")
                             resumptions
                             Divider()
@@ -1063,6 +1066,32 @@ struct Dashboard: View {
                 }
             }
             Text("Les arrêts volontaires sont séparés des échecs. Cette liste conserve jusqu’à 20 sessions récentes.").font(.caption).foregroundStyle(.secondary)
+        }
+    }
+    /// #690 : `sessions` absent = comparaison impossible, à ne pas confondre avec une liste vide.
+    var directSessions: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            let rows = app.claudeDirect["sessions"] as? [[String: Any]]
+            if let error = app.claudeDirect["error"] as? String { Label(error, systemImage: "info.circle").font(.callout).foregroundStyle(.secondary) }
+            if let rows {
+                if rows.isEmpty { Text("Aucune session hors Reprise sur les 7 derniers jours.").font(.callout).foregroundStyle(.secondary) }
+                ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                    Surface {
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(((row["cwd"] as? String ?? "") as NSString).abbreviatingWithTildeInPath).font(.headline)
+                                Text((row["started"] as? Double ?? row["updated"] as? Double).map { localDateTime(Date(timeIntervalSince1970: $0)) } ?? "Date inconnue").font(.caption).foregroundStyle(.secondary)
+                                Text(row["id"] as? String ?? "").font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+                            }
+                            Spacer()
+                            StatusBadge(label: row["label"] as? String ?? "Hors Reprise", tone: .attention, showsSymbol: false)
+                        }
+                    }
+                }
+                Text("Une commande « claude -p » que vous lancez vous-même apparaît aussi. Une session récente s’affiche après 15 minutes sans activité.").font(.caption).foregroundStyle(.secondary)
+            } else if app.claudeDirect["error"] == nil {
+                Text("Comparaison non disponible.").font(.callout).foregroundStyle(.secondary)
+            }
         }
     }
     var analysis: some View {

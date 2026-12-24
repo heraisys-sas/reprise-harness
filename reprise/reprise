@@ -442,6 +442,7 @@ def main():
     claude_auto.add_argument('--transport', choices=('quick-apply', 'cdp'))
     claude_auto.add_argument('--enabled', choices=('true', 'false'), required=True)
     sub.add_parser('links-status', help='Liaisons entre applications : graphe de dépendances, lecture seule (#538)')
+    sub.add_parser('claude-direct-sessions', help='Sessions `claude -p` absentes du registre de délégations, lecture seule (#690)')
     ag_quota = sub.add_parser('antigravity-quota-status')
     ag_quota.add_argument('--refresh', action='store_true',
                           help='Read local Antigravity.app GetUserStatus and agy/AI Studio surface; no inference')
@@ -509,6 +510,7 @@ def main():
             _exe = codex_executable()
         return _exe
     if args.action == 'snapshot':
+        import claude_direct_sessions
         import links_status
         import quota_knowledge
         import reprise_health
@@ -545,9 +547,14 @@ def main():
             'quota_knowledge': section('quota_knowledge', _quota),
             'antigravity_quota': section('antigravity_quota', lambda: quota_knowledge.antigravity_overview(sdb, refresh=False)),
             'links': section('links', lambda: links_status.status(ROOT, STATE)),
+            'claude_direct': section('claude_direct', lambda: claude_direct_sessions.scan(STATE)),
             'errors': errors,
         }
         print(json.dumps(out, ensure_ascii=False))
+        return
+    if args.action == 'claude-direct-sessions':
+        import claude_direct_sessions
+        print(json.dumps(claude_direct_sessions.scan(STATE), ensure_ascii=False))
         return
     if args.action == 'links-status':
         import links_status
