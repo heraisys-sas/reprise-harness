@@ -1,6 +1,6 @@
 # Spécification — Prédire l'issue d'une délégation, en mode ombre
 
-> **Version** : 0.5 (brouillon évolutif, 24/12/2026).
+> **Version** : 0.6 (brouillon évolutif, 24/12/2026).
 > **Statut** : étape 1 acceptée et codée, `reprise delegation-report` ; prédicteur en pause `(décision opérateur 24/12, #700)`. Le reste est à valider.
 > **Origine** : idée de l'opérateur (24/12) d'expérimenter un « modèle du monde » de l'orchestration, inspiré de JEPA. OpenTelemetry (v0.1) en est le support, pas le but.
 > **Suivi** : #700.
@@ -15,7 +15,7 @@ Sauf mention contraire, les choix ci-dessous sont des choix d'agent, à valider.
 
 **Ce que disent les données réelles** (Mac de l'opérateur, 31/10 au 24/12) : 491 délégations et 16 ou 17 échecs avérés, presque tous sur DSH. Neuf viennent de l'ancienne limite de 300 s, déjà corrigée. Un prédicteur n'a presque rien à apprendre pour l'instant.
 
-**Position finale**, après les avis de DSH et de ChatGPT : l'idée est bonne, mais elle commence trop tôt. **Première étape : un rapport en lecture seule**, qui retrouve aussi environ 35 issues manquantes sans rien changer à l'écriture. Le prédicteur suit seulement si ce rapport montre assez d'échecs, sur plus d'une route.
+**Position finale**, après les avis de DSH et de ChatGPT : l'idée est bonne, mais elle commence trop tôt. **Première étape : un rapport en lecture seule**, qui retrouve aussi une dizaine d'issues manquantes sans rien changer à l'écriture. Le prédicteur suit seulement si ce rapport montre assez d'échecs, sur plus d'une route.
 
 **Ce que l'expérience ne prouvera pas seule** : qu'un autre choix aurait mieux réussi. Il faut pour cela des [tâches jumelles](#7-les-autres-choix-auraient-ils-été-meilleurs).
 
@@ -267,18 +267,20 @@ Nombres lus sur le Mac le 24/12, en lecture seule. **Correction de la v0.4** : e
 |---|---|
 | Lignes dans `routing_events` | 535 |
 | dont doublons de substitution | 44 |
-| **Délégations** | **491** |
+| **Délégations** | **491** (493 à l'essai du 24/12) |
 | Issue exploitable enregistrée | 232 |
 | Réponse à relire (`needs_review`), dont 21 de ChatGPT | 23 |
 | Jamais envoyées ou bloquées : refus, agent indisponible, quota, connexion | 132 |
 | Sans issue enregistrée | 104 |
 
-**Les 104 sans issue.** L'issue est écrite au retour de l'appel : une délégation qui rend la main avant la fin garde son état d'admission. Le reçu de même clé la contient pourtant pour 35 ou 36 d'entre elles : 25 de Meta AI, 10 de Codex, et peut-être une de DSH. Les autres :
-- 35 de Meta AI, dont on ne connaît que l'admission. C'est le seul trou qui continue de grandir ;
+**Les 104 sans issue.** L'issue est écrite au retour de l'appel : une délégation qui rend la main avant la fin garde son état d'admission. Le reçu de même clé la contient pourtant pour 10 de Codex, et peut-être une de DSH. Les autres :
+- 60 de Meta AI, dont on ne connaît que l'admission. C'est le seul trou qui continue de grandir. **Correction de la v0.5** : 25 d'entre elles étaient comptées comme réussies. Leur reçu dit `finished`, mais il date de l'envoi (durée de 0 s à l'essai sur le Mac) et suit l'ancien format, qui notait ainsi une simple admission (#288). La réponse, s'il y en a une, est dans la base de Meta AI, que le rapport ne lit pas ;
 - 30 de Codex, sans clé, presque toutes antérieures aux 14 derniers jours ;
 - 3 ou 4 sans statut exploitable.
 
-**Les échecs.** Après rattrapage, environ 267 issues exploitables et 16 ou 17 échecs avérés (6 %) :
+**À confirmer** : le rapport applique la même règle à Claude Desktop et à ChatGPT. Un reçu `finished` sans réponse n'y vaut pas une réussite. Leurs nombres ci-dessous peuvent donc baisser à la prochaine lecture sur le Mac.
+
+**Les échecs.** Après rattrapage, au plus 242 issues exploitables et 16 ou 17 échecs avérés (7 %) :
 
 | Échecs | Nombre | Lecture |
 |---|---|---|
@@ -289,7 +291,7 @@ Nombres lus sur le Mac le 24/12, en lecture seule. **Correction de la v0.4** : e
 **Trois conséquences**
 - **Corriger rapporte plus que prédire.** Deux causes expliquent presque tous les échecs.
 - **Le vrai manque à gagner est avant l'envoi.** 132 délégations sur 491 (27 %) n'ont pas abouti à un travail : refus, agent indisponible, quota. Un contrôle de disponibilité y répond mieux qu'un prédicteur.
-- **Le taux de bonnes réponses ne vaut rien ici** : prédire toujours « réussite » a raison 94 fois sur 100. Sur les issues telles qu'enregistrées, le score de Brier est de 0,151 pour l'estimateur actuel, 0,129 pour un taux constant et 0,119 pour un taux par route (calculs des fils de DSH et de ChatGPT, dans l'ordre du temps, mais chaque issue y est supposée connue dès la décision suivante). Le rapport refait ce calcul en respectant l'heure de fin.
+- **Le taux de bonnes réponses ne vaut rien ici** : prédire toujours « réussite » a raison 93 fois sur 100. Sur les issues telles qu'enregistrées, le score de Brier est de 0,151 pour l'estimateur actuel, 0,129 pour un taux constant et 0,119 pour un taux par route (calculs des fils de DSH et de ChatGPT, dans l'ordre du temps, mais chaque issue y est supposée connue dès la décision suivante). Le rapport refait ce calcul en respectant l'heure de fin.
 
 ### Le seuil de 200 par liaison
 
@@ -302,9 +304,9 @@ Le texte joint au schéma propose d'attendre 200 délégations terminées par li
 | Codex | 43 | 1 | 8 mois | Plus de 3 ans |
 | Claude Desktop | 40 | 0 | 9 mois | 15 mois |
 | Claude Code | 26 | 0 | 5 mois | 10 mois |
-| Meta AI | 25 | 0 | 7 mois | Inconnu |
+| Meta AI | 0 | 0 | Inconnu | Inconnu |
 | Modèle local d'Apple | 6 | 0 | 13 mois | 15 mois |
-| Toutes routes | 267 | 16 | 6 semaines | 4 à 5 semaines |
+| Toutes routes | 242 au plus | 16 | 6 à 7 semaines | 5 semaines environ |
 
 Le rythme moyen part de la première utilisation de chaque route. La ligne DSH ne compte pas l'issue incertaine. AutoClaw et Antigravity ont trop peu d'issues pour une estimation.
 
@@ -392,7 +394,7 @@ flowchart TB
 
 | # | Critère de l'étape 1 |
 |---|---|
-| T1 | Les 35 ou 36 issues rattrapables sont retrouvées, les autres sont comptées avec leur cause, et les 44 doublons sont écartés |
+| T1 | Les 10 ou 11 issues rattrapables sont retrouvées, les autres sont comptées avec leur cause, et les 44 doublons sont écartés |
 | T2 | Les coupures de DSH à 300 s (#696) et le remplacement d'`agy` par ChatGPT ressortent |
 | T3 | Les délégations terminées sans durée sont listées |
 | T4 | Un faux prompt, un faux secret et une `request_key` parlante n'apparaissent nulle part |
@@ -460,8 +462,8 @@ DSH a jugé la v0.1 et l'idée du prédicteur sans voir cette analyse (24/12).
 | Données manquantes | Version de l'agent, classe de tâche, quota au moment du choix | **Accord**, plus la taille de la question et les tours actifs |
 | Écrire dans le journal du mode ombre existant | Oui | **Désaccord** : sa rotation efface l'historique. Même mécanisme, fichier séparé |
 | Mesure du gain | 5 points de précision | **Désaccord** : quand presque tout réussit, la précision récompense celui qui ne prévoit aucun échec |
-| « Tout se déduit des bases » | Oui | **Désaccord** : ni la taille, ni la version, ni les tours actifs ; et 68 ou 69 issues restent introuvables |
-| Abandon si moins de 50 % d'issues classables | Atteint à la lettre (47,7 %) | **Nuance** : 132 sont écartées à raison, 44 étaient des doublons et 35 se rattrapent. Pause, pas abandon |
+| « Tout se déduit des bases » | Oui | **Désaccord** : ni la taille, ni la version, ni les tours actifs ; et 93 ou 94 issues restent introuvables |
+| Abandon si moins de 50 % d'issues classables | Atteint à la lettre (47,7 %) | **Nuance** : 132 sont écartées à raison, 44 étaient des doublons et 10 se rattrapent. Pause, pas abandon |
 | Référence à battre | L'estimateur actuel | **Désaccord** : il fait moins bien qu'un taux constant, et ne pilote pas le routage réel |
 
 ### ChatGPT
@@ -557,3 +559,4 @@ Lu le 24/12 face au code de `dev`, pour une prédiction faite **au lancement** d
 | 0.3 | 24/12/2026 | Recentrage sur le but donné par l'opérateur : un prédicteur d'issue en mode ombre. Trajectoire, étiquettes, références, simulation, tâches jumelles et règles d'arrêt ajoutées. Boucle reprise du schéma de l'opérateur . Modèle utilisé et sessions hors Reprise en annexes. Collecteur et catalogue de spans retirés. Trois schémas. |
 | 0.4 | 24/12/2026 | Schéma de trajectoire de l'opérateur et validateur confrontés au code et réduits : prédiction et référence par candidat, 8 champs d'état, type `label`, formules et tranches définies. Recoupement avec l'avis de DSH et mesures réelles : la première étape est un rapport en lecture seule qui rattrape 79 issues sur 148, et le prédicteur est mis en pause tant que les échecs avérés sont trop rares. |
 | 0.5 | 24/12/2026 | Étape 1 acceptée par l'opérateur et codée (#700), prédicteur en pause. Correction : 44 lignes de substitution étaient comptées comme des délégations sans issue. Avis de ChatGPT recoupé. |
+| 0.6 | 24/12/2026 | Correction : 25 « réussites » de Meta AI n'étaient que des envois. Un reçu `finished` sans réponse n'est plus compté comme une réussite. |

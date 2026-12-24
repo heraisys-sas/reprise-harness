@@ -316,6 +316,7 @@ Module `reprise/delegation_resume.py`, appelé par le pont `reprise/expert_mcp.p
 `reprise delegation-report [--json] [--days N]` dit ce que sont devenues les délégations, en lecture seule `(décision opérateur 24/12, #700)`. Il n'affiche que des nombres : ni `request_key`, ni question, ni réponse, ni chemin.
 
 - `routing_events.terminal_state` peut n'être qu'une admission (`dispatched`, `running`…). L'issue finale est alors lue dans le reçu de même `request_key`, si ce reçu vient de la même route.
+- Un reçu `finished` sans réponse de Meta AI, Claude Desktop ou ChatGPT prouve l'envoi, pas la réponse : il est compté « admission seule ». Leur réponse vit dans la base du connecteur, que le rapport ne lit pas.
 - Une substitution écrit deux lignes pour un seul envoi : l'envoi, puis sa trace `routing_substituted`, qui reste `dispatched`. La trace est comptée à part.
 - `needs_review` n'est pas un échec avéré.
 - Les références (taux constant, `route_confidence`, mémoire de 30 jours) sont rejouées dans l'ordre du temps, sans utiliser une issue avant l'heure de sa fin.

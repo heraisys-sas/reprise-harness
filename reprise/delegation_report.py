@@ -10,6 +10,8 @@ prédicteur (docs/specs/OPENTELEMETRY.md, étape 1).
 - L'issue écrite dans routing_events au retour de l'appel peut n'être qu'une
   admission. L'issue finale est alors cherchée dans le reçu de même request_key,
   si ce reçu vient bien de la même route.
+- Un reçu `finished` sans réponse de Meta AI, Claude Desktop ou ChatGPT dit que la demande
+  est partie, pas qu'une réponse est arrivée : il ne compte pas comme réussite.
 - Une substitution écrit deux lignes pour un seul envoi (l'envoi, puis sa trace
   routing_substituted) : la trace est comptée à part, jamais comme une délégation.
 - `needs_review` n'est pas un échec avéré : la réponse existe et reste à relire.
@@ -35,6 +37,8 @@ REVIEW = frozenset({'needs_review', 'captured_incomplete'})
 FAILURE = route_confidence.FAILURE - REVIEW
 # Rendu avant la fin du tour : l'issue reste à chercher dans le reçu.
 PENDING = frozenset({'dispatched', 'admitted', 'running', 'awaiting_approval', 'unknown', 'indeterminate'})
+# Canaux qui rendent la main avant la réponse, comme dans `expert_mcp`.
+DEFERRED = frozenset({'claude-desktop', 'chatgpt', 'metaai'})
 OUTCOMES = ('success', 'failure', 'review', 'not_done', 'missing')
 MISSING = ('no_key', 'no_receipt', 'other_route', 'ambiguous', 'pending')
 MISSING_LABELS = {'no_key': 'sans clé', 'no_receipt': 'sans statut dans un reçu', 'other_route': 'reçu d’une autre route',
@@ -78,7 +82,11 @@ def _receipts(db, tables):
         except ValueError:
             continue
         if isinstance(result, dict) and isinstance(result.get('status'), str):
-            out[key].append((result.get('backend'), result['status']))
+            status = result['status']
+            if status in SUCCESS and not result.get('response') and (
+                    result.get('admission_only') is True or result.get('backend') in DEFERRED):
+                status = 'admitted'
+            out[key].append((result.get('backend'), status))
     return out
 
 
@@ -123,6 +131,8 @@ def load(db):
             traces += 1
             continue
         status, cause, recovered = event['state'], None, False
+        if status in SUCCESS and (event['channel'], 'admitted') in receipts.get(event['key'], ()):
+            status = 'admitted'
         if status in PENDING:
             if event['key'] is None:
                 cause = 'no_key'

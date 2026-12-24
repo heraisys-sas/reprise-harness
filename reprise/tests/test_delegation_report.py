@@ -58,7 +58,7 @@ class DelegationReportTests(unittest.TestCase):
         ident = self.event(route, key=name)
         self.clock += seconds
         if key:
-            self.store.finish(name, {'status': status, 'backend': route, 'answer': CANARY})
+            self.store.finish(name, {'status': status, 'backend': route, 'response': CANARY})
         routing_events.finalize(self.db, ident, state or status)
         self.clock += gap
         return name
@@ -76,6 +76,27 @@ class DelegationReportTests(unittest.TestCase):
         self.assertEqual((total['success'], total['failure'], total['recovered']), (1, 1, 2))
         self.assertEqual(total['missing_causes'], {'no_key': 1, 'pending': 1})
 
+    def test_admission_marked_finished_is_not_a_success(self):
+        # Anciens reçus Meta AI (`dispatched`) et reçus Claude Desktop (`finished`) : la demande est partie, rien de plus.
+        for index, (route, state) in enumerate((('metaai', 'dispatched'), ('claude-desktop', 'finished'))):
+            key = 'k%d' % index
+            self.store.begin(key, {'n': index})
+            self.event(route, state, key)
+            self.store.finish(key, {'status': 'finished', 'backend': route, 'admission_only': True, 'response': None})
+        self.store.begin('ancien', {'n': 2})
+        self.event('metaai', 'dispatched', 'ancien')
+        self.store.finish('ancien', {'status': 'finished', 'backend': 'metaai', 'response': None})  # sans marqueur
+        result = self.report()
+        self.assertEqual(result['total']['missing_causes'], {'pending': 3})
+        self.assertEqual((result['total']['usable'], result['total']['recovered']), (0, 0))
+        self.assertEqual(result['baselines']['evaluated'], 0)
+
+    def test_late_answer_is_a_success_even_if_the_marker_remains(self):
+        self.store.begin('k', {'n': 0})
+        self.event('codex', 'running', 'k')
+        self.store.finish('k', {'status': 'finished', 'backend': 'codex', 'admission_only': True, 'response': 'ok'})
+        self.assertEqual(self.report()['total']['success'], 1)
+
     def test_substitution_counts_one_delegation_per_route(self):
         # Même séquence que expert_mcp : refus de dsh, envoi à chatgpt, puis trace.
         self.store.begin('k', {'n': 1})
@@ -84,7 +105,7 @@ class DelegationReportTests(unittest.TestCase):
         self.event('chatgpt', 'finished', 'k')
         self.clock += 45
         self.event('chatgpt', key='k', kind='routing_substituted')
-        self.store.finish('k', {'status': 'finished', 'backend': 'chatgpt'})
+        self.store.finish('k', {'status': 'finished', 'backend': 'chatgpt', 'response': 'ok'})
         result = self.report()
         self.assertEqual(result['substitution_traces'], 1)
         self.assertEqual({name: row['total'] for name, row in result['routes'].items()}, {'chatgpt': 1, 'dsh': 1})
@@ -95,7 +116,7 @@ class DelegationReportTests(unittest.TestCase):
     def test_receipt_of_another_route_proves_nothing(self):
         self.store.begin('k', {'n': 1})
         self.event('dsh', key='k')
-        self.store.finish('k', {'status': 'finished', 'backend': 'chatgpt'})
+        self.store.finish('k', {'status': 'finished', 'backend': 'chatgpt', 'response': 'ok'})
         self.assertEqual(self.report()['total']['missing_causes'], {'other_route': 1})
 
     def test_orphan_substitution_trace_is_kept(self):
