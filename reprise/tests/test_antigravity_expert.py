@@ -114,8 +114,8 @@ class AntigravityExpertTests(unittest.TestCase):
         self.assertIs(backends['antigravity-cli']['auto_route'], False)
         self.assertTrue(backends['antigravity-cli']['acp_supported'])
         # #540 : route par défaut Gemini 4 Helium, effort medium (décision opérateur 20/12).
-        self.assertEqual(backends['antigravity-cli']['models'], ['Gemini 4 Helium (Medium)'])
-        self.assertEqual(backends['antigravity-cli']['default_route'], {'model': 'Gemini 4 Helium (Medium)', 'effort': 'medium'})
+        self.assertEqual(backends['antigravity-cli']['models'], ['Gemini 4 Hydrogen (Medium)'])
+        self.assertEqual(backends['antigravity-cli']['default_route'], {'model': 'Gemini 4 Hydrogen (Medium)', 'effort': 'medium'})
         self.assertEqual(backends['antigravity-app']['privacy'], 'standard')
 
         # Décision opérateur 20/12 : un appel explicite vaut consentement pour la route
@@ -140,7 +140,7 @@ class AntigravityExpertTests(unittest.TestCase):
         self.assertEqual(res['privacy'], 'non_private')
         self.assertEqual(res['billing'], 'free')
         self.assertEqual(res['thread_id'], 'ag-cli-thread-1')
-        self.assertEqual((res['requested_model'], res['requested_effort']), ('Gemini 4 Helium (Medium)', 'medium'))
+        self.assertEqual((res['requested_model'], res['requested_effort']), ('Gemini 4 Hydrogen (Medium)', 'medium'))
         self.assertNotIn('AIzaSy', json.dumps(res))
 
         # Followup preserves owned thread and rejects cross-backend switch to antigravity-app.
@@ -160,7 +160,7 @@ class AntigravityExpertTests(unittest.TestCase):
                 'question': 'Hijack',
             })
 
-    def test_cli_defaults_to_helium_medium_and_explicit_choice_wins(self):
+    def test_cli_defaults_to_hydrogen_medium_and_explicit_choice_wins(self):
         captured = []
 
         def fake_run(argv, cwd, env, timeout):
@@ -176,9 +176,9 @@ class AntigravityExpertTests(unittest.TestCase):
         (argv1, s1), (argv2, s2) = captured
         # Le modèle passe toujours par --model : agy remplace en silence celui de --settings.
         self.assertEqual((s1, s2), ({'modelProvider': 'gemini'},) * 2)
-        self.assertEqual(argv1[argv1.index('--model') + 1], 'gemini-api://gemini-helium')
-        self.assertEqual(argv1[argv1.index('--effort') + 1], 'medium')
-        self.assertEqual((default['requested_model'], default['requested_effort']), ('Gemini 4 Helium (Medium)', 'medium'))
+        self.assertEqual(argv1[argv1.index('--model') + 1], 'Gemini 4 Hydrogen (Medium)')
+        self.assertNotIn('--effort', argv1)
+        self.assertEqual((default['requested_model'], default['requested_effort']), ('Gemini 4 Hydrogen (Medium)', 'medium'))
         # Choix explicite : prioritaire. Un libellé porte son effort, agy refuse --effort en plus.
         self.assertEqual(argv2[argv2.index('--model') + 1], 'Gemini 4 Neon (High)')
         self.assertNotIn('--effort', argv2)
@@ -186,8 +186,8 @@ class AntigravityExpertTests(unittest.TestCase):
     def test_cli_model_forms(self):
         url = 'gemini-api://gemini-helium'
         for given, expected in {
-            (None, None): (url, 'medium'),
-            (None, 'high'): (url, 'high'),
+            (None, None): ('Gemini 4 Hydrogen (Medium)', None),
+            (None, 'high'): ('Gemini 4 Hydrogen (High)', None),
             ('Gemini 4 Helium (Medium)', None): (url, 'medium'),
             ('Gemini 4 Helium (Medium)', 'low'): (url, 'low'),
             ('gemini-helium', None): (url, 'medium'),

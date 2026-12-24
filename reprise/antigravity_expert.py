@@ -39,9 +39,9 @@ SIGNAL_EXITS = {130: 'SIGINT', 143: 'SIGTERM', 129: 'SIGHUP'}
 MAX_OUTPUT = 8 * 1024 * 1024
 STDERR_TAIL = 2000
 DEFAULT_TIMEOUT, MAX_TIMEOUT = 300, 600
-# Route par défaut du CLI agy (décision opérateur 20/12, #540 — remplace Hydrogen 15/12) :
-# Gemini 4 Helium, effort medium.
-DEFAULT_CLI_MODEL, DEFAULT_CLI_EFFORT = 'Gemini 4 Helium (Medium)', 'medium'
+# Route par défaut du CLI agy (décision opérateur 24/12, #698 — remplace Helium 20/12) :
+# Gemini 4 Hydrogen, effort medium.
+DEFAULT_CLI_MODEL, DEFAULT_CLI_EFFORT = 'Gemini 4 Hydrogen (Medium)', 'medium'
 EFFORT_LABELS = {'low': 'Low', 'medium': 'Medium', 'high': 'High', 'xhigh': 'XHigh'}
 LABEL_RE = re.compile(r'(.+?) \((low|medium|high|xhigh)\)', re.IGNORECASE)
 HELIUM_RE = re.compile(r'gemini(?:[ -]4)?[ -]helium(?:-(low|medium|high|xhigh))?', re.IGNORECASE)
@@ -187,7 +187,7 @@ def cli_environment(cli_home, api_key, env=None):
 
 
 def cli_model(model=None, effort=None):
-    """(--model, --effort) pour agy ; défaut Helium (Medium).
+    """(--model, --effort) pour agy ; défaut Hydrogen (Medium).
 
     Le modèle passe toujours par --model : un nom inconnu y fait échouer l'appel, alors que
     « model » dans --settings est remplacé en silence par un autre modèle. « /model <nom> »
