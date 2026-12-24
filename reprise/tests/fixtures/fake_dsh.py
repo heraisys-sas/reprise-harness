@@ -58,6 +58,10 @@ if kind == 'raw':  # comme JSON.stringify : U+2028 et U+0085 non échappés ; oc
 if kind == 'aborted':
     emit({'type': 'final', 'sessionId': ident, 'reason': {'kind': 'aborted'}, 'text': ''})
     sys.exit(1)
+if kind == 'credit':  # refus réel de Morph (#706)
+    emit({'type': 'final', 'sessionId': ident, 'reason': {'kind': 'error', 'error': {'code': 'PI_AI_ERROR', 'message':
+          '402 {"detail":"This API key\'s account has no API allowance. Add a billing method or buy credits."}'}}, 'text': ''})
+    sys.exit(1)
 if kind == 'quota':
     emit({'type': 'final', 'sessionId': ident, 'reason': {'kind': 'error', 'error': {'code': 'PROVIDER_HTTP', 'message': '429 rate limit exceeded'}}, 'text': ''})
     sys.exit(1)
