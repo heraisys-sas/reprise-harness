@@ -1,6 +1,6 @@
 # Spécification — Prédire l'issue d'une délégation, en mode ombre
 
-> **Version** : 0.6 (brouillon évolutif, 24/12/2026).
+> **Version** : 0.7 (brouillon évolutif, 24/12/2026).
 > **Statut** : étape 1 acceptée et codée, `reprise delegation-report` ; prédicteur en pause `(décision opérateur 24/12, #700)`. Le reste est à valider.
 > **Origine** : idée de l'opérateur (24/12) d'expérimenter un « modèle du monde » de l'orchestration, inspiré de JEPA. OpenTelemetry (v0.1) en est le support, pas le but.
 > **Suivi** : #700.
@@ -293,6 +293,28 @@ S'y ajoutent 44 lignes `routing_substituted`, écartées : une substitution écr
 - **Le vrai manque à gagner est avant l'envoi.** 132 délégations sur 493 (27 %) n'ont pas abouti à un travail : refus, agent indisponible, quota. Un contrôle de disponibilité y répond mieux qu'un prédicteur.
 - **Le taux de bonnes réponses ne vaut rien ici** : prédire toujours « réussite » a raison 92 fois sur 100. Les scores des références sont [plus bas](#les-références-à-battre).
 
+### Les échecs de mise au point
+
+Un échec dû à un défaut de Reprise décrit une ancienne version du produit, pas l'agent. Appris tel quel, il ferait éviter DSH pour une limite qui n'existe plus. La règle `(décision opérateur 24/12, #700)` :
+- **on le garde**, avec sa cause, l'issue, le correctif et l'état du défaut ;
+- **il n'entre pas dans l'apprentissage du routage**, ni dans le seuil de 20 échecs avérés ;
+- **sa fréquence passée ne sert jamais de taux attendu** : une panne corrigée peut revenir par régression, mais pas dans ce volume ;
+- **s'il revient après le correctif, le rapport avertit**, et il reste hors du compte de l'agent.
+
+Il sert donc à repérer une régression, à rejouer l'historique pour voir si la surprise aurait signalé la panne assez tôt, et à reconnaître les causes.
+
+Choix d'agent, à valider :
+- un défaut n'est inscrit dans la table du rapport (`KNOWN_DEFECTS`) que si sa cause est **établie**. Un échec non diagnostiqué reste compté ;
+- la version de Reprise n'est pas enregistrée avec les délégations passées. Le rapport compare donc l'heure de l'échec à celle du correctif dans `dev`, qui peut précéder son installation. Les trajectoires, elles, notent la version (`versions.reprise`).
+
+| Échecs sur le Mac au 24/12 | Nombre | Compte dans le seuil |
+|---|---|---|
+| DSH, limite de 300 s, corrigée (#696) | 9 | Non |
+| DSH, `failed` en 1 à 3 s, cause inconnue | 6 | Oui, tant que la cause n'est pas établie |
+| Codex, interrompu | 1 | Oui |
+
+Il reste **7 échecs sur les 20 demandés**. Si les 6 arrêts de DSH viennent aussi de Reprise, il en restera 1.
+
 ### Le seuil de 200 par liaison
 
 Le texte joint au schéma propose d'attendre 200 délégations terminées par liaison. Au rythme réel, en partant de zéro :
@@ -323,7 +345,7 @@ Le rythme moyen part de la première utilisation de chaque route. AutoClaw et An
 
 M1 oublie trop vite pour servir de référence seule. Après 14 réussites à une par jour, il ne donne que 67 % le lendemain, et classe la route `unknown`. Le battre ne prouverait rien : M3 doit battre **le meilleur des trois**, sur chacune des deux mesures ci-dessous.
 
-**Scores réels**, sur 207 issues dont 16 échecs (plus bas est meilleur pour Brier et surprise) :
+**Scores réels**, sur 207 issues dont 16 échecs, avant d'écarter les 9 échecs de mise au point (à refaire sur le Mac ; plus bas est meilleur pour Brier et surprise) :
 
 | Modèle | Brier | Surprise | Échecs parmi les 21 délégations jugées les plus risquées |
 |---|---|---|---|
@@ -381,7 +403,7 @@ Le mode ombre ne voit que la route choisie. Si une route ne reçoit que des tâc
 
 ```mermaid
 flowchart TB
-    E1["Étape 1<br/>Retrouver les issues<br/>et faire le rapport"] --> Q1{"20 échecs avérés,<br/>sur 2 routes<br/>ou plus ?"}
+    E1["Étape 1<br/>Retrouver les issues<br/>et faire le rapport"] --> Q1{"20 échecs avérés,<br/>hors défauts connus,<br/>sur 2 routes<br/>ou plus ?"}
     Q1 -->|"non"| W["Pause<br/>le rapport reste utile"]
     Q1 -->|"oui"| E2["Étape 2<br/>Mode ombre"]
     W -.->|"nouvelles données"| Q1
@@ -415,7 +437,7 @@ flowchart TB
 
 | Moment | On s'arrête si |
 |---|---|
-| Fin de l'étape 1 | Moins de 20 échecs avérés, ou tous sur une seule route. **Avec 16 échecs, dont 15 sur DSH, cette règle met aujourd'hui le prédicteur en pause** `(décision opérateur 24/12, #700)` |
+| Fin de l'étape 1 | Moins de 20 échecs avérés, hors défauts connus de Reprise, ou tous sur une seule route. **Avec 7 échecs, dont 6 sur DSH, cette règle met aujourd'hui le prédicteur en pause** `(décision opérateur 24/12, #700)` |
 | 200 issues en mode ombre | M3 ne fait pas mieux que la meilleure référence, même de peu |
 | 400 issues | Le gain n'est toujours pas démontré |
 | À tout moment | Plus de 5 % de trajectoires manquantes sans cause corrigée, ou un contenu trouvé dans le journal |
@@ -570,3 +592,4 @@ Lu le 24/12 face au code de `dev`, pour une prédiction faite **au lancement** d
 | 0.4 | 24/12/2026 | Schéma de trajectoire de l'opérateur et validateur confrontés au code et réduits : prédiction et référence par candidat, 8 champs d'état, type `label`, formules et tranches définies. Recoupement avec l'avis de DSH et mesures réelles : la première étape est un rapport en lecture seule qui rattrape 79 issues sur 148, et le prédicteur est mis en pause tant que les échecs avérés sont trop rares. |
 | 0.5 | 24/12/2026 | Étape 1 acceptée par l'opérateur et codée (#700), prédicteur en pause. Correction : 44 lignes de substitution étaient comptées comme des délégations sans issue. Avis de ChatGPT recoupé. |
 | 0.6 | 24/12/2026 | Correction : 25 « réussites » de Meta AI n'étaient que des envois, comme 15 de Claude Desktop et 21 de ChatGPT. Comptes et scores définitifs, lus par le rapport sur le Mac. Le Brier seul ne suffit pas pour choisir la référence. |
+| 0.7 | 24/12/2026 | Les échecs de mise au point sont gardés avec leur cause, mais exclus de l'apprentissage et du seuil `(décision opérateur 24/12, #700)`. |
