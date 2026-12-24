@@ -36,7 +36,6 @@ flowchart LR
     classDef ajout fill:#ffedd5,stroke:#ea580c,color:#431407,stroke-width:2px
     classDef tard fill:#f3f4f6,stroke:#6b7280,color:#111827,stroke-width:2px
     class R,A,B,K,M ok
-    class C ajout
 ```
 
 | Essai du 24/12, avec un faux agent | `dsh_expert.run` | `claude_worker.stream` |
