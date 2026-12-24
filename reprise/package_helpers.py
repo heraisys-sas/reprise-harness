@@ -61,6 +61,7 @@ ASSETS += ('operator_delegate.py',)  # #441 : voie opérateur de reprise_delegat
 ASSETS += ('reprise_verify.py',)  # #327 : vérification déterministe, importée par expert_mcp et reprise_issue_save/finish.
 ASSETS += ('antigravity_integration.py', 'antigravity_expert.py', 'antigravity_quota.py', 'agy_session.py', 'agy_continuation.py')  # #598 lot 2 : relance agy -r ; #341 : intégration gérée, routes et quotas Antigravity ↔ Reprise ; #552 : clé et réglages agy.
 ASSETS += ('claude_code_continuation.py', 'next_wake.py')  # #575 : relance claude --resume (opt-in) et STATE/next-wake.json.
+ASSETS += ('claude_direct_sessions.py',)  # #690 : sessions Claude Code hors Reprise (lecture seule)
 ASSETS += ('links_status.py',)  # #538 : liaisons entre applications (lecture seule)
 ASSETS += ('reprise_gh.py', 'reprise_gh_mcp.py', 'reprise_gh_actors.py', 'reprise_gh_pulls.py', 'reprise_gh_autoreview.py', 'gh_integration.py', 'reprise_issue_work.py', 'reprise_issue_take.py', 'reprise_issue_save.py', 'reprise_issue_finish.py', 'reprise_issue_gc.py', 'perimetre_guard.py')  # #299 L6 : nettoyage operateur (reprise work gc) ; L1 : registre de travail sur issue ; L3 : prise d'issue (worktree) ; L4 : enregistrement (garde de perimetre) ; L5 : fin (PR vers dev, passation) ; #270 : service gh audité, pont MCP stdio, jetons d'acteur (lot 2), PR/revue/fusion/CI (lot 3) ; #633 : revue croisée auto.
 # Documentation durable embarquée dans le payload ; résolue depuis la racine du dépôt.

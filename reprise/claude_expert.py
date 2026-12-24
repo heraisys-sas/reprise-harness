@@ -173,7 +173,8 @@ def review(program, root, question, *, model, effort='medium', paths=None, evide
     if not isinstance(model, str) or not model or model.startswith('-') or len(model) > 160 or effort not in ('medium', 'high'):
         raise ValueError('Explicit model and supported effort required')
     ident = str(uuid.UUID(thread_id)) if thread_id else str(uuid.uuid4())
-    result = {'status': 'needs_review', 'resumable': False, 'project_root': str(root),
+    # session_id : trace du lancement même sans réponse (délai, refus) ; seul thread_id se poursuit (#690).
+    result = {'status': 'needs_review', 'resumable': False, 'session_id': ident, 'project_root': str(root),
               'requested_model': model, 'effort': effort, 'quota_remaining': None,
               'automatic_fallback': False}
     if not program:
