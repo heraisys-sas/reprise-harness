@@ -16,6 +16,14 @@ Rien à taper ensuite : le rapport s'affiche et s'enregistre dans `rapport-sessi
 - **`--agent claude`** ou **`--agent codex`** : un seul agent.
 - **`--simulate`** : vrais agents devant un faux modèle local, sans compte ni quota.
 
+## Demander l'avis de Meta AI
+
+```sh
+python3 experiments/acp/avis_metaai.py
+```
+
+La question ([question-metaai.md](question-metaai.md)) passe par la voie opérateur de Reprise (`reprise delegate`), avec la connexion Meta AI déjà installée. La réponse s'affiche et s'enregistre dans `rapport-metaai.txt`, non suivi par git. Relancer la commande reprend l'attente sans reposer la question.
+
 ## Fichiers
 
 | Fichier | Rôle |
@@ -24,6 +32,7 @@ Rien à taper ensuite : le rapport s'affiche et s'enregistre dans `rapport-sessi
 | `agents.py` | Tout ce qui est propre à un agent |
 | `essai_acp.py` | Mesure de A1 à A8 |
 | `fakes.py` | Faux modèles de la simulation |
+| `avis_metaai.py`, `question-metaai.md` | Demande d'avis à Meta AI |
 | `test_client.py` | Tests, sans Node, réseau ni compte |
 
 Le relais, le journal et le serveur git viennent de [`mcp-inverse/`](../mcp-inverse/README.md).
