@@ -21,6 +21,7 @@ Targeted tests run only in an Apple container (#313): no network, read-only
 worktree mount, tmpfs /tmp, bounded CPU, memory and time; no token, keychain or
 host fallback (`tests: not_run` when the container service is unavailable).
 """
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -35,8 +36,11 @@ import time
 import uuid
 
 import claude_expert
+import filesystem_guards
+import reprise_gh_actors
 import reprise_issue_save as save_mod
 import reprise_issue_take as take_mod
+from expert_schemas import ThreadNotOwned
 from reprise_issue_work import WorkError
 
 ACTOR = 'claude-code-worker'
@@ -311,3 +315,70 @@ def exposure_refusal(root):
     except (WorkError, OSError, subprocess.SubprocessError):
         return take_mod.WorktreeTampered.message
     return ('Worktree exposes files the CLI could load or follow: %s' % ', '.join(found)) if found else None
+
+
+def turn_timeout(level):
+    """Borne haute d'un tour complet : contrôles et prise d'issue, budget du modèle, puis tests ciblés."""
+    return 300 + BUDGETS[level][1] + MAX_TESTS * (TEST_TIMEOUT + 60)
+
+
+def refusal(program, root, token_file):
+    """Contrôles gratuits avant toute écriture GitHub : jeton de l'acteur, drapeaux, login natif (G1)."""
+    try:
+        token = reprise_gh_actors.read_token_file(token_file or '')
+    except reprise_gh_actors.ActorError:
+        token = None
+    if not token:
+        return {'status': 'blocked_auth', 'reason': "Jeton de l'acteur claude-code-worker absent ou invalide : "
+                "l'opérateur l'émet (reprise gh actors issue --actor claude-code-worker)."}
+    try:
+        return claude_expert.preflight(program, root, claude_expert.child_environment(),
+                                       time.monotonic() + 60, REQUIRED)
+    except (OSError, TimeoutError, OverflowError, ValueError, AttributeError):
+        return {'status': 'engine_unavailable', 'reason': 'Claude CLI preflight failed; no issue taken.'}
+
+
+def delegate(db, scope, program, root, question, *, token_file, subscription_only, route, issue, level,
+             worktree, previous_model, thread_id, resume, on_turn=None):
+    """Un tour complet : contrôles, prise de l'issue, verrou du worktree, session Claude.
+
+    Exécuté par le pont (synchrone) ou par le runner détaché, qui tient alors lui-même le verrou."""
+    refused = {'mode': 'implementation', 'issue': issue, 'automatic_fallback': False}
+    blocked = refusal(program, root, token_file)
+    if blocked:
+        return refused | blocked
+    try:
+        taken = take_mod.take(ACTOR, issue, reprise_gh_actors.read_token_file(token_file), str(root))
+    except WorkError as error:
+        return refused | {'status': 'refused', 'reason': str(error)}
+    if worktree and taken['workdir'] != worktree:
+        raise ThreadNotOwned('claude-code', thread_id)
+    # Verrou dans le git-dir du worktree : il tient entre deux ponts (profils DSH distincts).
+    try:  # Dossier d'administration prouvé (jamais lu dans un .git réécrit par le worker).
+        git_dir = take_mod.safe_git_env(taken['workdir'], require_pin=True)['GIT_DIR']
+    except WorkError as error:
+        return refused | {'status': 'blocked_worktree', 'reason': str(error)}
+    with filesystem_guards.open_private_lock(Path(git_dir) / 'reprise-worker.lock') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return refused | {'status': 'busy', 'reason': 'Un worker claude-code travaille déjà dans ce worktree.'}
+
+        def admitted(session, effective):
+            with db:
+                db.execute('INSERT OR REPLACE INTO claude_worker_routes VALUES (?,?,?,?,?,?,?,?,?)',
+                           (scope, session, program, route['model'], route['effort'],
+                            issue, level, taken['workdir'], effective))
+                db.execute('INSERT OR IGNORE INTO expert_thread_modes VALUES (?,?,?)',
+                           (scope, session, 'implementation'))
+            if on_turn:
+                on_turn({'phase': 'active', 'thread_id': session})
+        gh = ['-E', '-s', '-B', str(Path(__file__).resolve().parent / 'reprise_gh_mcp.py'),
+              '--actor', ACTOR, '--token-file', token_file,
+              '--allow-write', '--workspace', str(root), '--tools', ','.join(GH_NAMES)]
+        if on_turn:
+            on_turn({'phase': 'starting', 'thread_id': thread_id})
+        return work(program, taken['workdir'], question, issue=issue, level=level,
+                    mcp_args=gh, thread_id=thread_id, resume=resume, preflighted=True,
+                    previous_model=previous_model, subscription_only=subscription_only,
+                    on_init=admitted, **route)

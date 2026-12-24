@@ -32,6 +32,7 @@ PLUGIN_NAME = 'reprise-harness'
 CONNECTOR_NAME = 'reprise-harness'
 GH_CONNECTOR = gh_integration.CONNECTOR
 GH_ACTOR = 'antigravity'
+CLAUDE_WORKER_ACTOR = harness_integration.CLAUDE_WORKER_ACTOR
 DEFAULT_APP = '/Applications/Antigravity.app'
 SCOPES = ('global',)
 PROJECT_SCOPE_RETIRED = (
@@ -41,7 +42,8 @@ PROJECT_SCOPE_RETIRED = (
 MANIFEST_FORMAT = 2
 PLAN_FORMAT = 2
 AGY_TIMEOUT = 15
-CARRIED = ('project_root', 'gh', 'gh_entry', 'gh_token_id', 'claude_program', 'dsh_program', 'autoclaw_program', 'adopted')
+CARRIED = ('project_root', 'gh', 'gh_entry', 'gh_token_id', 'claude_program', 'claude_workspace_write',
+           'dsh_program', 'autoclaw_program', 'adopted')
 REQUIRED_TOOLS = (
     'wait_result', 'reprise_delegate', 'reprise_followup', 'reprise_backends',
     'reprise_requests', 'reprise_verify', 'reprise_handoff_checkpoint',
@@ -370,11 +372,31 @@ def _resolve_claude_program(claude_program, home):
         return None
 
 
-def desired_mcp_entry(release, home, project_root, dsh_program=None, autoclaw_program=None, claude_program=None):
+def _claude_write_selection(old, claude_program, requested):
+    """Écriture claude-code : accordée par défaut avec la route ; un refus explicite est conservé.
+
+    Le droit reste sans effet tant que l'opérateur n'a pas émis le jeton du worker."""
+    if requested is not None and type(requested) is not bool:
+        raise ValueError('Action ou option invalide.')
+    if requested and not claude_program:
+        raise ValueError('--claude-code-workspace-write exige le binaire claude (--claude-program).')
+    choice = (old or {}).get('claude_workspace_write', True) if requested is None else requested
+    return bool(choice and claude_program), choice
+
+
+def worker_token_path(home):
+    """Même fichier que l'intégration DSH : un seul acteur worker, un seul jeton."""
+    return gh_integration.token_path(Path(home) / 'Library/Application Support/Reprise', CLAUDE_WORKER_ACTOR)
+
+
+def desired_mcp_entry(release, home, project_root, dsh_program=None, autoclaw_program=None, claude_program=None,
+                      claude_workspace_write=False):
     base = claude_code_integration.desired_entry(release, home, project_root)
     args = list(base['args'])
     if claude_program:
         args.extend(['--claude-program', str(claude_program)])
+        if claude_workspace_write:
+            args.extend(['--claude-code-workspace-write', '--claude-worker-token-file', str(worker_token_path(home))])
     if dsh_program:
         args.extend(['--dsh-program', str(dsh_program)])
     if autoclaw_program:
@@ -463,10 +485,10 @@ def _hook_script(helpers_path, project_root, scope):
 
 
 def _desired_files(helpers, release, home, project_root, scope, gh, dsh_program=None, autoclaw_program=None,
-                   claude_program=None):
+                   claude_program=None, claude_workspace_write=False):
     mcp_entry = desired_mcp_entry(release, home, project_root,
                                   dsh_program=dsh_program, autoclaw_program=autoclaw_program,
-                                  claude_program=claude_program)
+                                  claude_program=claude_program, claude_workspace_write=claude_workspace_write)
     mcp_servers = {CONNECTOR_NAME: mcp_entry}
     if gh and gh['entry'] is not None:
         mcp_servers[GH_CONNECTOR] = gh['entry']
@@ -560,7 +582,8 @@ def _carried(old):
 
 
 def desired(root, home, project_root=None, scope='global', workspace=None, action='install',
-            adopt_existing=False, gh_access=None, dsh_program=None, autoclaw_program=None, claude_program=None):
+            adopt_existing=False, gh_access=None, dsh_program=None, autoclaw_program=None, claude_program=None,
+            claude_workspace_write=None):
     if action not in ('install', 'remove') or type(adopt_existing) is not bool:
         raise ValueError('Action ou option invalide.')
     if gh_access is not None and gh_access not in gh_integration.ACCESS:
@@ -581,6 +604,7 @@ def desired(root, home, project_root=None, scope='global', workspace=None, actio
         return where, observed, operations, manifest, None, gh, None, legacy
     resolved_project = _resolve_project_root(project_root, where['workspace'], old)
     resolved_claude = _resolve_claude_program(claude_program, where['home'])
+    claude_write, claude_choice = _claude_write_selection(old, resolved_claude, claude_workspace_write)
     resolved_dsh = _resolve_dsh_program(dsh_program)
     resolved_autoclaw = _resolve_autoclaw_program(autoclaw_program)
     helpers, runtime, identity, release = _release(root, where['home'])
@@ -589,7 +613,7 @@ def desired(root, home, project_root=None, scope='global', workspace=None, actio
         raise ValueError('Reconstruire le bundle avec le connecteur gh.')
     files = _desired_files(helpers, release, where['home'], resolved_project, 'global', gh,
                            dsh_program=resolved_dsh, autoclaw_program=resolved_autoclaw,
-                           claude_program=resolved_claude)
+                           claude_program=resolved_claude, claude_workspace_write=claude_write)
     files_hashes = {rel: digest(text.encode('utf-8')) for rel, text in files.items()}
     operations = _decide('install', observed, old, files_hashes, legacy, adopt_existing)
     manifest = {
@@ -605,6 +629,8 @@ def desired(root, home, project_root=None, scope='global', workspace=None, actio
     }
     if resolved_claude:
         manifest['claude_program'] = resolved_claude
+    if resolved_claude or not claude_choice:
+        manifest['claude_workspace_write'] = claude_choice
     if resolved_dsh:
         manifest['dsh_program'] = resolved_dsh
     if resolved_autoclaw:
@@ -626,11 +652,13 @@ def desired(root, home, project_root=None, scope='global', workspace=None, actio
 
 
 def plan(root, home, project_root=None, scope='global', workspace=None, action='install',
-         adopt_existing=False, gh_access=None, dsh_program=None, autoclaw_program=None, claude_program=None):
+         adopt_existing=False, gh_access=None, dsh_program=None, autoclaw_program=None, claude_program=None,
+         claude_workspace_write=None):
     """Planification lecture seule signée par empreinte SHA-256."""
     where, observed, operations, manifest, staged, gh, _, legacy = desired(
         root, home, project_root, scope, workspace, action, adopt_existing, gh_access,
-        dsh_program=dsh_program, autoclaw_program=autoclaw_program, claude_program=claude_program)
+        dsh_program=dsh_program, autoclaw_program=autoclaw_program, claude_program=claude_program,
+        claude_workspace_write=claude_workspace_write)
     release_present = staged is None or (staged[2] / 'release.json').is_file()
     manifest_change = _durable(metadata(where['managed'])) != _durable(manifest)
     public = {
@@ -657,6 +685,8 @@ def plan(root, home, project_root=None, scope='global', workspace=None, action='
     if action == 'install':
         if manifest.get('claude_program'):
             public['claude_program'] = manifest['claude_program']
+        if 'claude_workspace_write' in manifest:
+            public['claude_workspace_write'] = manifest['claude_workspace_write']
         if manifest.get('dsh_program'):
             public['dsh_program'] = manifest['dsh_program']
         if manifest.get('autoclaw_program'):
@@ -678,6 +708,7 @@ def completed(root, public):
         dsh_program=public.get('dsh_program'),
         autoclaw_program=public.get('autoclaw_program'),
         claude_program=public.get('claude_program'),
+        claude_workspace_write=public.get('claude_workspace_write'),
     )
     if current['changed']:
         return False
@@ -833,6 +864,7 @@ def apply(root, public):
             'dsh_program': public.get('dsh_program'),
             'autoclaw_program': public.get('autoclaw_program'),
             'claude_program': public.get('claude_program'),
+            'claude_workspace_write': public.get('claude_workspace_write'),
         }
         current = plan(*args, **kwargs)
         if not plans_match(current, public):
@@ -1060,6 +1092,10 @@ def inspect(root, home=None, scope='global', workspace=None):
     if old:
         if old.get('claude_program'):
             result['claude_program'] = old['claude_program']
+        if 'claude_workspace_write' in old:
+            result['claude_workspace_write'] = old['claude_workspace_write']
+            # Présence seulement, jamais lu : sans jeton, l'écriture est refusée au premier appel.
+            result['claude_worker_token_present'] = worker_token_path(where['home']).is_file()
         if old.get('dsh_program'):
             result['dsh_program'] = old['dsh_program']
         if old.get('autoclaw_program'):
@@ -1086,6 +1122,10 @@ def main(root, argv=None):
                                  help='Entrée reprise-gh : off (défaut), read, write ; omis = choix conservé')
             command.add_argument('--claude-program', default=None,
                                  help='Binaire claude absolu pour expert_mcp ; défaut : auto-détecté si installé')
+            command.add_argument('--claude-code-workspace-write', dest='claude_workspace_write',
+                                 action=argparse.BooleanOptionalAction, default=None,
+                                 help='Implémentation par claude-code dans le worktree de l’issue, sans shell ; '
+                                      'défaut : accordée avec la route claude-code, choix conservé')
             command.add_argument('--dsh-program', default=None,
                                  help='Lanceur dsh absolu pour expert_mcp ; défaut : auto-détecté si installé')
             command.add_argument('--autoclaw-program', default=None,
@@ -1107,7 +1147,7 @@ def main(root, argv=None):
                 root, args.home, default_root, args.scope, args.workspace,
                 args.action, args.adopt_existing, args.gh_access,
                 dsh_program=args.dsh_program, autoclaw_program=args.autoclaw_program,
-                claude_program=args.claude_program)}
+                claude_program=args.claude_program, claude_workspace_write=args.claude_workspace_write)}
         elif args.command.endswith('-apply'):
             result = apply(root, json.loads(sys.stdin.read(1024 * 1024))['plan'])
         else:

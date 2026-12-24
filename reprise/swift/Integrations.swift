@@ -1802,6 +1802,12 @@ private struct AntigravityConnectorCard: View {
                 let tokenAction = ((plan["gh_token"] as? [String: Any])?["action"] as? String) ?? "none"
                 Text("Opérations : \(ops.isEmpty ? "aucun changement" : ops) · Droit gh : \((plan["gh"] as? [String: Any])?["access"] as? String ?? "off") (jeton : \(tokenAction))")
                     .font(.caption)
+                if plan["claude_program"] != nil {
+                    Text(plan["claude_workspace_write"] as? Bool == true
+                         ? "Claude Code : expertise et implémentation (worktree de l’issue, sans shell ; jeton claude-code-worker requis)"
+                         : "Claude Code : expertise seule")
+                        .font(.caption)
+                }
                 Text("Empreintes : files \(filesSha) · plan \(String((plan["fingerprint"] as? String ?? "").prefix(16)))")
                     .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                 ConfirmApply(

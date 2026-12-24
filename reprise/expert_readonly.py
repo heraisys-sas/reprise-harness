@@ -300,6 +300,9 @@ def _dsh_terminal(key, result):
     common = {'result_sha256': manifest['result_sha256'], 'thread_id': result.get('thread_id'), 'state': state}
     common.update({k: result[k] for k in ('verify', 'verify_request_key') if k in result})
     extra = {k: result[k] for k in ('response', 'resumable', 'reason', 'error', 'patch_check', 'review_source') if k in result}
+    if result.get('mode') == 'implementation':  # ce que l'appelant doit relire : worktree, fichiers, tests
+        extra.update({k: result[k] for k in ('mode', 'issue', 'workdir', 'files', 'unsaved', 'tests', 'untrusted')
+                      if k in result})
     payload = wait_status(key, status, backend=backend, **common, **extra) | {'next_action': 'reprise_requests'}
     envelope = {'jsonrpc': '2.0', 'id': 'x' * 254, 'result': tool_content(payload)}
     if len(json.dumps(envelope, ensure_ascii=False)) <= TRANSPORT_LIMIT:

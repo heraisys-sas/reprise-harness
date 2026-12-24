@@ -150,20 +150,6 @@ def _ensure_private_file(path):
         os.close(fd)
 
 
-def _open_private_lock(path):
-    fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
-            raise ValueError(f'Verrou non régulier ou propriétaire invalide : {path}')
-        if info.st_mode & 0o077:
-            os.fchmod(fd, 0o600)
-        return os.fdopen(fd, 'a')
-    except BaseException:
-        os.close(fd)
-        raise
-
-
 def _read_private_json(path_str):
     fd = os.open(path_str, os.O_RDONLY | os.O_NOFOLLOW)
     try:
@@ -992,9 +978,7 @@ class Bridge:
             # (PilotageChat.swift) ; elle reste synchrone.
             verify_options = {'allowed': 'reprise_verify' in self.allowed_tools, 'harness': self.client_name,
                               'harness_source': self.client_source or ('clientInfo' if self.client_name else None)}
-            # claude-code en implémentation reste synchrone (verrou de worktree #315).
             if (return_mode == 'receipt' and clean.get('backend') in dsh_jobs.DETACHABLE
-                    and not (clean['backend'] == 'claude-code' and mode != 'expertise')
                     and self.client_source != 'cli'):
                 detach = {'evidence': before_evidence, 'baseline': baseline, 'mode': mode, 'verify': verify,
                           'verify_allowed': verify_options['allowed'], 'harness': verify_options['harness'],
@@ -1764,6 +1748,19 @@ class Bridge:
                                      '', str(self.root)))
             routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
             return result | {'backend': backend, 'automatic_fallback': False}
+        if worker and detach is not None and self.claude_subscription_only:
+            import claude_worker
+            turn = self._claude_turn(name, args, ident, routing)
+            refused = claude_worker.refusal(self.claude_program, self.root, self.claude_worker_token_file)
+            if refused:  # immédiat : aucun runner, aucune issue prise
+                result = refused | {'mode': 'implementation', 'issue': turn['issue'], 'backend': backend,
+                                    'automatic_fallback': False}
+                routing_events.finalize(self.db, event_id, str(result['status']))
+                return result
+            return self._spawn_detached(backend, detach, event_id, program=self.claude_program, route=routing,
+                                        question=question, thread_id=turn['thread_id'], paths=None,
+                                        timeout=claude_worker.turn_timeout(turn['level']),
+                                        subscription_only=True, token_file=self.claude_worker_token_file, worker=turn)
         if worker:
             result = self._claude_work(name, args, question, ident, routing, on_turn)
             routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
@@ -1867,13 +1864,9 @@ class Bridge:
         except (OSError, TimeoutError, OverflowError, ValueError, TypeError, AttributeError):
             return {'status': 'engine_unavailable', 'reason': 'Claude CLI preflight failed; nothing dispatched.'}
 
-    def _claude_work(self, name, args, question, ident, routing, on_turn):
-        """#315 : worker agentique dans le worktree de l'issue, prise par Reprise pour l'acteur dédié."""
-        import claude_expert
+    def _claude_turn(self, name, args, ident, routing):
+        """#315 : paramètres validés d'un tour worker, avant toute prise d'issue ou lancement."""
         import claude_worker
-        import reprise_gh_actors
-        import reprise_issue_take
-        import reprise_issue_work
         if name == 'reprise_followup':
             issue, level, worktree, previous_model = self.db.execute(
                 'SELECT issue,level,worktree,effective_model FROM claude_worker_routes WHERE scope=? AND id=?',
@@ -1885,57 +1878,16 @@ class Bridge:
             raise ValueError('Invalid claude-code implementation level')
         if routing['model'] == 'opus' and level != 'deep':
             raise ValueError('Opus is reserved to level deep for claude-code implementation.')
-        refused = {'mode': 'implementation', 'issue': issue, 'automatic_fallback': False}
-        # La vérification native claude.ai + firstParty est exécutée par preflight() ci-dessous (G1).
-        try:
-            token = reprise_gh_actors.read_token_file(self.claude_worker_token_file or '')
-        except reprise_gh_actors.ActorError:
-            token = None
-        if not token:
-            return refused | {'status': 'blocked_auth', 'reason': "Jeton de l'acteur claude-code-worker absent ou invalide : "
-                              "l'opérateur l'émet (reprise gh actors issue --actor claude-code-worker)."}
-        try:  # Vérification gratuite (drapeaux, login natif) avant toute écriture GitHub de la prise.
-            blocked = claude_expert.preflight(self.claude_program, self.root, claude_expert.child_environment(),
-                                              time.monotonic() + 60, claude_worker.REQUIRED)
-        except (OSError, TimeoutError, OverflowError, ValueError, AttributeError):
-            blocked = {'status': 'engine_unavailable', 'reason': 'Claude CLI preflight failed; no issue taken.'}
-        if blocked:
-            return refused | blocked
-        try:
-            taken = reprise_issue_take.take(claude_worker.ACTOR, issue, token, str(self.root))
-        except reprise_issue_work.WorkError as error:
-            return refused | {'status': 'refused', 'reason': str(error)}
-        if worktree and taken['workdir'] != worktree:
-            raise ThreadNotOwned('claude-code', ident)
-        # Verrou dans le git-dir du worktree : il tient entre deux ponts (profils DSH distincts).
-        try:  # Dossier d'administration prouvé (jamais lu dans un .git réécrit par le worker).
-            git_dir = reprise_issue_take.safe_git_env(taken['workdir'], require_pin=True)['GIT_DIR']
-        except reprise_issue_work.WorkError as error:
-            return refused | {'status': 'blocked_worktree', 'reason': str(error)}
-        with _open_private_lock(Path(git_dir) / 'reprise-worker.lock') as lock:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                return refused | {'status': 'busy', 'reason': 'Un worker claude-code travaille déjà dans ce worktree.'}
+        return {'issue': issue, 'level': level, 'worktree': worktree, 'previous_model': previous_model,
+                'thread_id': ident, 'resume': name == 'reprise_followup'}
 
-            def admitted(session, effective):
-                with self.db:
-                    self.db.execute('INSERT OR REPLACE INTO claude_worker_routes VALUES (?,?,?,?,?,?,?,?,?)',
-                                    (self.scope, session, self.claude_program, routing['model'], routing['effort'],
-                                     issue, level, taken['workdir'], effective))
-                    self.db.execute('INSERT OR IGNORE INTO expert_thread_modes VALUES (?,?,?)',
-                                    (self.scope, session, 'implementation'))
-                if on_turn:
-                    on_turn({'phase': 'active', 'thread_id': session})
-            gh = ['-E', '-s', '-B', str(Path(__file__).resolve().parent / 'reprise_gh_mcp.py'),
-                  '--actor', claude_worker.ACTOR, '--token-file', self.claude_worker_token_file,
-                  '--allow-write', '--workspace', str(self.root), '--tools', ','.join(claude_worker.GH_NAMES)]
-            if on_turn:
-                on_turn({'phase': 'starting', 'thread_id': ident})
-            return claude_worker.work(self.claude_program, taken['workdir'], question, issue=issue, level=level,
-                                      mcp_args=gh, thread_id=ident, resume=name == 'reprise_followup', preflighted=True,
-                                      previous_model=previous_model, subscription_only=self.claude_subscription_only,
-                                      on_init=admitted, **routing)
+    def _claude_work(self, name, args, question, ident, routing, on_turn):
+        """#315 : worker agentique dans le worktree de l'issue, prise par Reprise pour l'acteur dédié."""
+        import claude_worker
+        return claude_worker.delegate(
+            self.db, self.scope, self.claude_program, self.root, question,
+            token_file=self.claude_worker_token_file, subscription_only=self.claude_subscription_only,
+            on_turn=on_turn, route=routing, **self._claude_turn(name, args, ident, routing))
 
     def _claude_auth_verified(self):
         if not self.claude_program:
@@ -1992,7 +1944,7 @@ class Bridge:
             raise ValueError('Explicit authorized stop reason required')
         if action == 'stop' and args.get('reason') not in STOP_REASONS:
             raise ValueError('Explicit authorized stop reason required')
-        with _open_private_lock(self.lock_path) as lock:
+        with filesystem_guards.open_private_lock(self.lock_path) as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
