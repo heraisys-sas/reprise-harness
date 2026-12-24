@@ -69,9 +69,15 @@ MAX_LINE = 4 * 1024 * 1024
 MAX_TESTS = 5
 # Image epinglee par digest (index OCI du 24/11/2026), jamais tiree implicitement.
 TEST_IMAGE = 'docker.io/library/python@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7'
+# Meme image avec git, construite sur ce Mac depuis deploy/worker-tests/Containerfile (#313) ;
+# l'etiquette est le debut du SHA-256 de la recette.
+TEST_IMAGE_GIT = 'reprise-worker-tests:97a30f18a56e'
 UNTRUSTED = ['response', 'tests.results[].tail']
 TEST_LIMITS = ('--cpus', '2', '--memory', '2G')
 TEST_TIMEOUT = 300
+# Racine en lecture seule : dossier personnel dans le /tmp du conteneur. Pas de REPRISE_STATE,
+# que ci_test.py retire aussi : des tests verifient l'etat par defaut.
+TEST_ENV = ('--env', 'HOME=/tmp')
 
 
 def gate(init, cwd, model):
@@ -191,6 +197,18 @@ def container_program(env):
     return program if done.returncode == 0 and re.search(r'^status\s+running\s*$', done.stdout, re.M) else None
 
 
+def local_test_image(program, env):
+    """First test image already local, git included if possible; never an implicit pull or build."""
+    for image in (TEST_IMAGE_GIT, TEST_IMAGE):
+        try:
+            if subprocess.run([program, 'image', 'inspect', image], env=env, capture_output=True,
+                              timeout=30).returncode == 0:
+                return image
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return None
+
+
 def tests(root, files):
     """Targeted tests of worker-written code, confined to a network-less container."""
     selected = targeted_tests(root, files)
@@ -200,19 +218,16 @@ def tests(root, files):
     program = None if ',' in str(root) else container_program(env)
     if not program:
         return {'status': 'not_run', 'reason': 'Apple container service unavailable or stopped; tests never run on the host.'}
-    try:  # The pinned image must already be local: no implicit pull.
-        present = subprocess.run([program, 'image', 'inspect', TEST_IMAGE], env=env, capture_output=True,
-                                 timeout=30).returncode == 0
-    except (OSError, subprocess.SubprocessError):
-        present = False
-    if not present:
-        return {'status': 'not_run', 'reason': 'Pinned test image absent locally; the operator pulls it explicitly.'}
+    image = local_test_image(program, env)
+    if not image:
+        return {'status': 'not_run', 'reason': 'Test image absent locally; the operator builds or pulls it explicitly.'}
     results = []
     for test in selected:
         name = 'reprise-test-' + uuid.uuid4().hex[:12]
-        command = [program, 'run', '--rm', '--name', name, '--network', 'none', '--progress', 'none', *TEST_LIMITS,
+        command = [program, 'run', '--rm', '--init', '--name', name, '--network', 'none', '--progress', 'none',
+                   *TEST_LIMITS, *TEST_ENV, '--user', '%d:%d' % (os.getuid(), os.getgid()),
                    '--read-only', '--tmpfs', '/tmp', '--mount', 'type=bind,source=%s,target=/work,readonly' % root,
-                   '-w', '/work', TEST_IMAGE, 'python', '-I', '-B', '-m', 'unittest', 'discover',
+                   '-w', '/work', '--entrypoint', 'python', image, '-I', '-B', '-m', 'unittest', 'discover',
                    '-s', str(test.parent), '-p', test.name, '-q']
         try:
             done = subprocess.run(command, env=env, capture_output=True, text=True, timeout=TEST_TIMEOUT)
@@ -223,8 +238,12 @@ def tests(root, files):
             except (OSError, subprocess.SubprocessError):
                 pass
             results.append({'test': str(test), 'exit': None, 'tail': 'timed out after %d s' % TEST_TIMEOUT})
-    return {'status': 'ran', 'isolation': 'Apple container: no network, read-only worktree', 'image': TEST_IMAGE,
-            'results': results}
+    receipt = {'status': 'ran', 'isolation': 'Apple container: no network, read-only worktree', 'image': image,
+               'results': results}
+    if image == TEST_IMAGE:
+        receipt['note'] = ('Image without git: tests that need git fail. '
+                           'Build %s from deploy/worker-tests/Containerfile.' % TEST_IMAGE_GIT)
+    return receipt
 
 
 def work(program, worktree, question, *, issue, model, effort, level, mcp_args, thread_id=None,

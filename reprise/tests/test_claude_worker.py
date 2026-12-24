@@ -6,9 +6,11 @@ refuse ou exige avant et autour du lancement.
 """
 import ast
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
@@ -28,6 +30,9 @@ import reprise_gh_mcp
 import reprise_issue_save as save_mod
 import reprise_issue_take as take_mod
 from expert_mcp import Bridge
+
+GIT_VERSION = tuple(map(int, re.search(r'(\d+)\.(\d+)', subprocess.run(
+    ['git', '--version'], capture_output=True, text=True, check=True).stdout).groups()))
 
 FAKE = textwrap.dedent('''\
     #!%s
@@ -72,6 +77,7 @@ CONTAINER = textwrap.dedent('''\
     #!/bin/sh
     here="$(dirname "$0")"
     if [ "$1" = image ] && [ -e "$here/no-image" ]; then exit 1; fi
+    if [ "$1" = image ] && [ -e "$here/no-git-image" ]; then case "$3" in reprise-*) exit 1;; esac; fi
     printf '%s\\n' "$@" > "$here/container-args"
     echo OK
 ''')
@@ -164,7 +170,12 @@ class WorkerTests(unittest.TestCase):
         self.assertIn('type=bind,source=%s,target=/work,readonly' % self.root, container)
         self.assertIn('--read-only', container)
         self.assertIn('@sha256:', claude_worker.TEST_IMAGE)
-        self.assertEqual(container[container.index(claude_worker.TEST_IMAGE) + 1], 'python')
+        self.assertEqual(container[container.index('--entrypoint') + 1:][:2], ['python', claude_worker.TEST_IMAGE_GIT])
+        self.assertIn('--init', container)
+        self.assertIn('HOME=/tmp', container)
+        self.assertEqual(container[container.index('--user') + 1], '%d:%d' % (os.getuid(), os.getgid()))
+        self.assertEqual(result['tests']['image'], claude_worker.TEST_IMAGE_GIT)
+        self.assertNotIn('note', result['tests'])
         self.assertEqual((result['init']['apiKeySource'], result['effective_model']), ('none', 'claude-sonnet-5-5'))
         argv, env = calls[0]['argv'], calls[0]['env']
         self.assertFalse(set(FORBIDDEN) & set(argv))
@@ -341,6 +352,11 @@ class WorkerTests(unittest.TestCase):
         result, _, _ = self.run_worker({'edits': {'tool.py': 'VALUE = 2\n'}})
         self.assertEqual((result['status'], result['tests']['status']), ('finished', 'not_run'), result)
         del self.engine
+        (self.bin / 'no-git-image').touch()
+        result, _, _ = self.run_worker({'edits': {'tool.py': 'VALUE = 4\n'}})
+        self.assertEqual((result['tests']['status'], result['tests']['image']), ('ran', claude_worker.TEST_IMAGE))
+        self.assertIn(claude_worker.TEST_IMAGE_GIT, result['tests']['note'])
+        (self.bin / 'container-args').unlink()
         (self.bin / 'no-image').touch()
         result, _, _ = self.run_worker({'edits': {'tool.py': 'VALUE = 3\n'}})
         self.assertEqual(result['tests']['status'], 'not_run')
@@ -399,6 +415,7 @@ class PinnedGitTests(unittest.TestCase):
         with self.assertRaises(take_mod.WorktreeTampered):
             save_mod._git(str(self.tree), 'status')
 
+    @unittest.skipIf(GIT_VERSION < (2, 48), 'worktree.useRelativePaths demande git 2.48')
     def test_relative_gitdir_is_accepted_with_same_checks(self):
         tree = self.base / 'rel'
         git(self.base / 'main', '-c', 'worktree.useRelativePaths=true', 'worktree', 'add', '-q', '-b', 'rel', str(tree))
@@ -675,6 +692,12 @@ class BridgeWorkerTests(unittest.TestCase):
 
 class WorkerHardeningTests(unittest.TestCase):
     """Revue Meta AI du lot #315 : durcissements sans changement du contrat."""
+
+    def test_image_tag_follows_the_recipe(self):
+        recipe = (Path(claude_worker.__file__).resolve().parent.parent / 'deploy/worker-tests/Containerfile').read_bytes()
+        self.assertEqual(claude_worker.TEST_IMAGE_GIT,
+                         'reprise-worker-tests:' + hashlib.sha256(recipe).hexdigest()[:12])
+        self.assertIn(('FROM %s\n' % claude_worker.TEST_IMAGE).encode(), recipe)
 
     def test_blocked_container_kill_keeps_remaining_results(self):
         selected = [Path('tests/test_a.py'), Path('tests/test_b.py')]
