@@ -51,8 +51,9 @@ class RelayTest(unittest.TestCase):
         with socket.socket(socket.AF_UNIX) as client:
             client.settimeout(10)
             client.connect(str(self.folder / 's'))
-            client.sendall(data)
-            client.shutdown(socket.SHUT_WR)
+            with contextlib.suppress(OSError):  # le relais peut refuser et fermer avant la fin de l'envoi
+                client.sendall(data)
+                client.shutdown(socket.SHUT_WR)
             received = b''
             while chunk := client.recv(65536):
                 received += chunk
