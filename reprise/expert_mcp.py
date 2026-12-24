@@ -674,6 +674,12 @@ class Bridge:
             import routing_events
             if expert_router.is_trigger(result):
                 resolved = backend or result.get('backend') or 'codex'
+                if result.get('credit_exhausted'):
+                    # Crédit d'un seul fournisseur (#706) : Morph vide n'écarte pas asi1,
+                    # route automatique gratuite du même canal.
+                    automatic = backend_registry.auto_route(resolved)
+                    if automatic and automatic['provider'] != (result.get('route') or {}).get('provider'):
+                        return
                 routing_events.record_refusal(self.db, resolved, str(result.get('status')))
         except Exception:
             pass
@@ -787,6 +793,8 @@ class Bridge:
             requested_route=requested_detail, served_route=served_detail)
         import external_rankings
         import routing_events
+        if result.get('credit_exhausted') and isinstance(served_result, dict):
+            served_result = dict(served_result, substitution_warning=result.get('reason'))
         return expert_router.annotate(
             served_result, failed, served, requested_detail, served_detail,
             reason='refusal:%s' % result.get('status'),

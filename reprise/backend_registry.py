@@ -205,9 +205,10 @@ NEVER_AUTO_BACKENDS = tuple(name for name, item in BACKENDS.items() if not item[
 # casse ignorée) ; une entrée à modèle exact prime sur l'entrée provider.
 ROUTED_BACKENDS = ('dsh', 'autoclaw')
 ROUTE_BILLING = (
-    # dsh · Morph (api.morphllm.com, ex. morph-dsv41flash-1017,
-    # morph-glm53-744b) : plan à coût fixe déclaré par l'opérateur.
-    ('dsh', 'morph', None, 'included', 'opérateur 30/11 (#310) : dsh · Morph = included'),
+    # dsh · Morph : exclu, le forfait ne couvre pas la clé d'API actuelle (décision
+    # opérateur 24/12, #706 ; remplace « included » du 30/11). Non déclaré, donc unknown :
+    # ni proposé ni choisi, servi seulement si nommé. Pour réactiver, rétablir la ligne :
+    # ('dsh', 'morph', None, 'included', 'opérateur JJ/MM : dsh · Morph = included'),
     # dsh · MiMo : seul le Token Plan (provider xiaomi-token-plan-ams) est un
     # plan ; le provider « xiaomi » (MiMo API, clé MIMO_API_KEY) est une API
     # distincte (CACHE-POLICY : comptes API et Token Plan séparés) — non

@@ -52,6 +52,10 @@ PROFILE_PATTERN = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}')
 # Le YAML des patchs DSH évalue les tags !!js : provider/model/effort sont
 # restreints à un alphabet sans espace ni « ! », puis émis entre guillemets JSON.
 ROUTE_PATTERN = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}')
+# Refus de paiement d'un fournisseur (Morph, #706) : code 402 et motif de crédit, dans son
+# seul message d'erreur, jamais dans stderr.
+CREDIT_CODE = re.compile(r'(?<!\d)402(?!\d)')
+CREDIT_CAUSE = re.compile(r'credit|billing|allowance|payment|balance', re.IGNORECASE)
 SESSION_PATTERN = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:-]{0,127}')
 EFFORTS = ('minimal', 'low', 'medium', 'high', 'xhigh', 'max')
 # Routes connues et effort DÉCLARÉ. Ce n'est PAS une liste blanche : une route
@@ -368,6 +372,10 @@ def cut_short(stdout, requested):
     return kept
 
 
+CREDIT_REASON = ('%s refused the turn: no API credit left (402). Check the plan or key on the provider account; '
+                 'Reprise buys nothing and does not retry.')
+
+
 def outcome(code, events, invalid, requested, stderr):
     session = next((e for e in events if e.get('type') == 'session'), None)
     final = next((e for e in reversed(events) if e.get('type') == 'final'), None)
@@ -398,6 +406,8 @@ def outcome(code, events, invalid, requested, stderr):
     message = ' '.join(str(failure.get(k) or '') for k in ('code', 'message')).strip()
     lowered = f"{message}\n{stderr or ''}".lower()
     receipt['error'] = message[:1000] or (stderr or '')[-STDERR_TAIL:]
+    if kind == 'error' and CREDIT_CODE.search(message) and CREDIT_CAUSE.search(message):
+        return receipt | {'status': 'quota_blocked', 'credit_exhausted': True, 'reason': CREDIT_REASON % 'The provider'}
     if kind == 'error' and ('429' in lowered or 'rate limit' in lowered or 'quota' in lowered
                             or 'usage limit' in lowered):
         return receipt | {'status': 'quota_blocked', 'reason': 'Provider limit reported by dsh; no automatic retry.'}
@@ -439,7 +449,10 @@ def review(program, root, question, *, route, profile, state, thread_id=None, pa
                    *(['--session-id', thread_id] if thread_id else []), '-']
         code, stdout, stderr = run(command, root, child_environment(call_chain=call_chain), prompt, timeout)
         events, invalid = parse_events(stdout)
-        return result | outcome(code, events, invalid, thread_id, stderr)
+        ended = outcome(code, events, invalid, thread_id, stderr)
+        if ended.get('credit_exhausted'):
+            ended['reason'] = CREDIT_REASON % ('Provider ' + provider)
+        return result | ended
     except TurnTimeout as error:
         kept = cut_short(error.stdout, thread_id)
         advice = (' Session kept: continue with reprise_followup and this thread_id.'

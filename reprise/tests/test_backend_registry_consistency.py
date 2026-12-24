@@ -327,8 +327,8 @@ class RouteBilling(unittest.TestCase):
 
     def test_declared_route_classes(self):
         cases = [
-            (('dsh', 'morph', 'morph-dsv41flash-1017'), 'included'),
-            (('dsh', 'morph', 'morph-glm53-744b'), 'included'),
+            (('dsh', 'morph', 'morph-dsv41flash-1017'), 'unknown'),  # exclu (opérateur 24/12, #706)
+            (('dsh', 'morph', 'morph-glm53-744b'), 'unknown'),
             (('dsh', 'xiaomi-token-plan-ams', 'mimo-v2.6-pro'), 'included'),
             (('dsh', 'xiaomi', 'mimo-v2.6-pro'), 'unknown'),  # MiMo API : non déclarée
             (('dsh', 'deepseek-official', 'deepseek-v4-pro'), 'paid'),
@@ -360,6 +360,10 @@ class RouteBilling(unittest.TestCase):
         with patch.dict(registry.AUTO_ROUTES, {'dsh': {'provider': 'deepseek-official', 'model': 'x'}}):
             self.assertIsNone(registry.auto_route('dsh'))
             self.assertFalse(registry.auto_declared('dsh'))
+        # Morph exclu (#706) : absent des routes annoncées, refusé comme route automatique.
+        self.assertNotIn('morph', [row['provider'] for row in registry.route_billing_table('dsh')])
+        with patch.dict(registry.AUTO_ROUTES, {'dsh': {'provider': 'morph', 'model': 'morph-dsv41flash-1017'}}):
+            self.assertIsNone(registry.auto_route('dsh'))
         with patch.dict(registry.AUTO_ROUTES, {}, clear=True):
             self.assertFalse(registry.auto_declared('autoclaw'))
 

@@ -192,7 +192,7 @@ class Review(Fixture):
         self.assertEqual(len(result['response']), 7 + 9000)  # final.text intégral
         self.assertEqual(result['usage'], {'inputTokens': 15, 'outputTokens': 5, 'reasoningTokens': 2,
                                            'steps_with_usage': 2})
-        self.assertEqual((result['route'], result['billing'], result['quota_remaining']), (FLASH, 'included', None))
+        self.assertEqual((result['route'], result['billing'], result['quota_remaining']), (FLASH, 'unknown', None))
         self.assertIs(result['effective_model_verified'], False)
         overlay = next((self.state / 'dsh-overlays').glob('route-*.yml'))
         self.assertEqual(hashlib.sha256(overlay.read_bytes()).hexdigest(), result['overlay_digest'])
@@ -224,6 +224,22 @@ class Review(Fixture):
         result = self.review()
         self.assertEqual(result['status'], 'quota_blocked')
         self.assertIn('429', result['error'])
+
+    def test_provider_without_credit_is_named_and_not_a_failure(self):
+        self.scenario('credit')
+        result = self.review()
+        self.assertEqual((result['status'], result['credit_exhausted']), ('quota_blocked', True))
+        self.assertIn('Provider morph', result['reason'])
+        self.assertIn('402', result['error'])
+
+    def test_402_without_credit_cause_or_only_in_stderr_stays_failed(self):
+        for message, stderr in (('upstream error 402', ''), ('request 14025 failed: billing', ''),
+                                ('request failed', '402 no credits')):
+            events = [{'type': 'session', 'sessionId': 's'},
+                      {'type': 'final', 'sessionId': 's', 'reason': {'kind': 'error', 'error': {'message': message}}}]
+            result = dsh_expert.outcome(1, events, 0, None, stderr)
+            self.assertEqual(result['status'], 'failed', message)
+            self.assertNotIn('credit_exhausted', result)
 
     def test_error_without_final(self):
         self.scenario('error_no_final')
@@ -493,7 +509,7 @@ class BridgeRoute(Fixture):
         for route, billing in (({'provider': 'deepseek-official', 'model': 'deepseek-v4-pro'}, 'paid'),
                                ({'provider': 'xiaomi', 'model': 'mimo-v2.6-pro'}, 'unknown'),
                                ({'provider': 'xiaomi-token-plan-ams', 'model': 'mimo-v2.6-pro'}, 'included'),
-                               ({'provider': 'morph', 'model': 'morph-glm53-744b'}, 'included')):
+                               ({'provider': 'morph', 'model': 'morph-glm53-744b'}, 'unknown')):
             result = self.delegate(bridge, 'k-paid-' + route['provider'], dsh_route=route)
             self.assertEqual(result['status'], 'finished', result)
             self.assertEqual((result['billing'], result['billing_class'], result['automatic_fallback']),
@@ -513,6 +529,21 @@ class BridgeRoute(Fixture):
         self.assertEqual((result['requested_route'], result['served_route']), ('dsh', 'codex'))
         self.assertEqual(result['requested_route_detail'], route | {'billing': 'paid'})
         self.assertNotIn('served_route_detail', result)
+
+    def test_morph_without_credit_warns_and_does_not_veto_asi1(self):
+        import routing_events
+        self.scenario('credit')
+        bridge = self._priced_bridge([('codex-model', 'codex')])
+        with patch.object(expert_mcp, 'review', return_value={'status': 'finished', 'response': 'ok'}), \
+             patch('apple_expert.configured', return_value=False):
+            result = self.delegate(bridge, 'k-credit', dsh_route=FLASH)
+        self.assertEqual((result['served_route'], result['substitution_reason']), ('codex', 'refusal:quota_blocked'))
+        self.assertIn('Provider morph', result['substitution_warning'])
+        self.assertNotIn('refus-recent', routing_events.vetos(bridge.db, 'dsh'))
+        # Même refus sur la route automatique elle-même : le canal est bien mis en attente.
+        bridge._record_observed_refusal('dsh', {'status': 'quota_blocked', 'credit_exhausted': True,
+                                                'route': {'provider': 'asi-cloud', 'model': 'asi1'}})
+        self.assertIn('refus-recent', routing_events.vetos(bridge.db, 'dsh'))
 
     def test_backends_and_experts_list(self):
         bridge = self.bridge()
