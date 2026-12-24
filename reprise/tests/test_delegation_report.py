@@ -156,7 +156,7 @@ class DelegationReportTests(unittest.TestCase):
         self.assertNotIn('Attention', dr.render(result))
 
     def test_credit_refusal_noted_failed_is_not_a_failure(self):
-        # Reçu réel de DSH, sans crédit chez le fournisseur. Avec des tokens consommés, l'échec reste un échec.
+        # Reçu de DSH quand le fournisseur refuse faute de crédit. Avec des tokens consommés, l'échec reste un échec.
         for index, (error, usage) in enumerate((('PI_AI_ERROR 402 no API allowance', None),
                                                 ('PI_AI_ERROR 402 no API allowance', {'input': 0, 'steps_with_usage': 1}),
                                                 ('PI_AI_ERROR 402 no API allowance', {'input': 12, 'steps_with_usage': 1}),
