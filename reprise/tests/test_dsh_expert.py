@@ -247,6 +247,27 @@ class Review(Fixture):
             time.sleep(.1)
         else:
             self.fail('descendant survived the process-group kill')
+        # La session et les textes déjà validés survivent à la coupure ; jamais présentés comme réponse.
+        self.assertTrue(result['resumable'])
+        self.assertIn('reprise_followup', result['reason'])
+        self.assertEqual(result['partial_response'], 'CONSTAT PARTIEL')
+        self.assertNotIn('response', result)
+        self.scenario('completed')
+        again = self.review(thread_id=result['thread_id'])
+        self.assertEqual((again['status'], again['thread_id']), ('finished', result['thread_id']))
+
+    def test_cut_short_keeps_only_a_coherent_session(self):
+        opened = json.dumps({'type': 'session', 'sessionId': 'session-a'}) + '\n'
+        self.assertEqual(dsh_expert.cut_short('', None), {'usage': None})
+        self.assertEqual(dsh_expert.cut_short('', 'session-a')['thread_id'], 'session-a')
+        self.assertNotIn('resumable', dsh_expert.cut_short('', 'session-a'))
+        self.assertNotIn('resumable', dsh_expert.cut_short(opened, 'session-b'))
+        self.assertTrue(dsh_expert.cut_short(opened + '{"type":"te', 'session-a')['resumable'])  # ligne coupée
+        long = json.dumps({'type': 'text', 'text': 'x' * dsh_expert.MAX_PARTIAL_CHARS + 'FIN'})
+        kept = dsh_expert.cut_short(opened + long, None)
+        self.assertTrue(kept['partial_truncated'])
+        self.assertTrue(kept['partial_response'].endswith('FIN'))
+        self.assertEqual(len(kept['partial_response']), dsh_expert.MAX_PARTIAL_CHARS)
 
     def test_followup_from_another_cwd_refused_by_dsh(self):
         first = self.review()
@@ -305,6 +326,17 @@ class BridgeRoute(Fixture):
         with self.assertRaises(ThreadNotOwned):
             bridge.call('reprise_followup', {'question': 'Next', 'thread_id': 'session-unknown', 'backend': 'dsh',
                                              'request_key': 'k-13'})
+
+    def test_followup_after_a_synchronous_cut(self):
+        bridge = self.bridge()
+        self.scenario('hang')
+        cut = self.delegate(bridge, 'k-15', dsh_route=FLASH, execution_seconds=2)
+        self.assertEqual((cut['status'], cut['resumable']), ('timed_out', True))
+        self.scenario('completed')
+        follow = bridge.call('reprise_followup', {'question': 'Continue', 'thread_id': cut['thread_id'],
+                                                  'backend': 'dsh', 'request_key': 'k-16'})
+        self.assertEqual(follow['status'], 'finished', follow)
+        self.assertEqual(follow['thread_id'], cut['thread_id'])
 
     def test_followup_from_other_project_not_owned(self):
         first = self.delegate(self.bridge(), 'k-20', dsh_route=FLASH)

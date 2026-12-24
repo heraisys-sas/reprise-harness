@@ -11,7 +11,7 @@ import autoclaw_expert
 import backend_registry
 import chatgpt_quick
 import delegation_notifications
-from delegation_store import receipt_view, validate_key, validate_lookup
+from delegation_store import receipt_view, resumable_cut, validate_key, validate_lookup
 from desktop_task_store import TaskStore
 import dsh_expert
 import dsh_jobs
@@ -296,19 +296,25 @@ def dsh_wait_result(bridge, args, cancel=None):
 def _dsh_terminal(key, result):
     manifest, text = receipt_view({'result': result})
     status, backend = result.get('status'), result.get('backend') or 'dsh'
-    state = 'indeterminate' if status in ('indeterminate', 'failed', 'timed_out', 'needs_review') else 'recorded'
+    cut = resumable_cut(result)
+    state = ('indeterminate' if status in ('indeterminate', 'failed', 'timed_out', 'needs_review') and not cut
+             else 'recorded')
+    following = {'next_action': 'reprise_followup' if cut else 'reprise_requests'}
     common = {'result_sha256': manifest['result_sha256'], 'thread_id': result.get('thread_id'), 'state': state}
     common.update({k: result[k] for k in ('verify', 'verify_request_key') if k in result})
-    extra = {k: result[k] for k in ('response', 'resumable', 'reason', 'error', 'patch_check', 'review_source') if k in result}
+    if cut:
+        common['resumable'] = True
+    extra = {k: result[k] for k in ('response', 'partial_response', 'partial_truncated', 'resumable', 'reason',
+                                    'error', 'patch_check', 'review_source') if k in result}
     if result.get('mode') == 'implementation':  # ce que l'appelant doit relire : worktree, fichiers, tests
         extra.update({k: result[k] for k in ('mode', 'issue', 'workdir', 'files', 'unsaved', 'tests', 'untrusted')
                       if k in result})
-    payload = wait_status(key, status, backend=backend, **common, **extra) | {'next_action': 'reprise_requests'}
+    payload = wait_status(key, status, backend=backend, **(common | extra)) | following
     envelope = {'jsonrpc': '2.0', 'id': 'x' * 254, 'result': tool_content(payload)}
     if len(json.dumps(envelope, ensure_ascii=False)) <= TRANSPORT_LIMIT:
         return payload
-    return wait_status(key, status, backend=backend, **common) | {
-        'next_action': 'reprise_requests', 'total_length': len(text), 'truncated': True,
+    return wait_status(key, status, backend=backend, **common) | following | {
+        'total_length': len(text), 'truncated': True,
         'return_mode_effective': 'receipt',
         'reason': 'Result exceeds transport limit; read with reprise_requests view=page or view=full.'}
 

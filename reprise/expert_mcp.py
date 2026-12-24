@@ -1670,7 +1670,7 @@ class Bridge:
             return result | {'backend': backend, 'automatic_fallback': False}
         if backend == 'dsh':
             thread = ident if name == 'reprise_followup' else None
-            timeout = min(policy.get('execution_deadline', dsh_jobs.DEFAULT_TIMEOUT), dsh_jobs.DEFAULT_TIMEOUT)
+            timeout = min(policy.get('execution_deadline', dsh_expert.DEFAULT_TIMEOUT), dsh_expert.DEFAULT_TIMEOUT)
             # #646 : un refus de preflight reste immédiat (chemin synchrone, rien n'est lancé).
             if detach is not None and dsh_expert.preflight(self.dsh_program, self.dsh_profile) is None:
                 claude_expert.context(self.root, paths)  # entrée refusée avant lancement
@@ -1681,7 +1681,7 @@ class Bridge:
                                        profile=self.dsh_profile, state=self.db_path.parent,
                                        thread_id=thread, paths=paths, timeout=timeout,
                                        call_chain=self._next_call_chain(backend), **extra)
-            if result.get('status') == 'finished' and result.get('resumable') is True and result.get('thread_id'):
+            if result.get('status') in ('finished', 'timed_out') and result.get('resumable') is True and result.get('thread_id'):
                 with self.db:
                     self.db.execute('INSERT OR REPLACE INTO dsh_expert_routes VALUES (?,?,?,?,?,?,?,?)',
                                     (self.scope, result['thread_id'], self.dsh_program, self.dsh_profile,

@@ -24,7 +24,6 @@ import reprise_verify
 DISPATCH = 'async_subprocess'
 DETACHABLE = ('dsh', 'autoclaw', 'claude-code')
 JOB_DIR = 'dsh-jobs'
-DEFAULT_TIMEOUT = 300  # borne haute du tour dsh, comme le chemin synchrone
 # Marge au-delà du délai du tour (contexte, empreintes, écritures) : passé ce point
 # le runner est tenu pour perdu même si son PID répond (réutilisation de PID).
 GRACE_SECONDS = 120
@@ -258,7 +257,9 @@ def _review(db, payload):
                                    timeout=payload['timeout'], call_chain=payload.get('call_chain'), **extra)
     else:
         raise ValueError('Backend non détachable')
-    if result.get('status') == 'finished' and result.get('resumable') is True and result.get('thread_id'):
+    # Un tour dsh coupé au délai garde sa session : sa route est mémorisée pour reprise_followup.
+    kept = ('finished', 'timed_out') if backend == 'dsh' else ('finished',)
+    if result.get('status') in kept and result.get('resumable') is True and result.get('thread_id'):
         owner = (payload['expert_scope'], result['thread_id'], program)
         if backend == 'claude-code':
             table, row = 'claude_expert_routes', owner + (result['model'], route['effort'])
