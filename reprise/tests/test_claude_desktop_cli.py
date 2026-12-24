@@ -1,5 +1,6 @@
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -104,6 +105,13 @@ class CliTests(unittest.TestCase):
     def test_reprise_desktop_apply_status_uses_three_arg_client(self):
         import importlib.machinery
         import importlib.util
+
+        # reprise calcule STATE à l'import : poser la variable avant le chargement.
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        env = patch.dict(os.environ, {'REPRISE_STATE': str(Path(tmp.name) / 'state')})
+        env.start()
+        self.addCleanup(env.stop)
 
         loader = importlib.machinery.SourceFileLoader(
             'reprise_cli_mod', str(Path(__file__).parents[1] / 'reprise'))
