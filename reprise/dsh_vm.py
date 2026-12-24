@@ -134,7 +134,9 @@ def prepare_copy(project, mission, repos):
     top = git('-C', project, 'rev-parse', '--show-toplevel').decode().rstrip('\n')
     base, work = mission / 'base.git', mission / 'work'
     quiet = ('-c', 'core.logAllRefUpdates=false')
-    git(*quiet, 'clone', '-q', '--bare', '--no-hardlinks', '--single-branch', '--no-tags', '--template=', top, base)
+    # --no-local : un clone local copierait tous les objets, dont les autres branches, les stash
+    # et les commits effacés. Seul le contenu du dernier commit passe.
+    git(*quiet, 'clone', '-q', '--bare', '--no-local', '--depth', '1', '--single-branch', '--no-tags', '--template=', top, base)
     git(*quiet, 'clone', '-q', '--no-hardlinks', '--template=', base, work)
     try:
         origin = git('-C', top, 'remote', 'get-url', 'origin').decode().strip()
@@ -146,7 +148,10 @@ def prepare_copy(project, mission, repos):
         git('-C', work, 'remote', 'set-url', 'origin', 'https://github.com/%s.git' % named[1])
     else:
         git('-C', work, 'remote', 'remove', 'origin')
-    return git('--git-dir', base, 'rev-parse', 'HEAD').decode().strip()
+    commit = git('--git-dir', base, 'rev-parse', 'HEAD').decode().strip()
+    if commit != git('-C', top, 'rev-parse', 'HEAD').decode().strip():
+        raise Refused('La copie ne part pas du dernier commit du projet ; relancer.')
+    return commit
 
 
 def nested_repositories(work):
@@ -298,7 +303,7 @@ def run(state, project, question, timeout=dsh_expert.DEFAULT_TIMEOUT):
     write_home(mission / 'home', config)
     receipt = {'status': 'failed', 'mission': str(mission), 'base_commit': commit, 'route': ready['route'],
                'billing': ready['billing'], 'untrusted': ['response', 'partial_response', 'error', 'files', 'patch'],
-               'note': 'Seul le dernier commit est copié. Relire le patch avant de l’appliquer.'}
+               'note': 'Seul le dernier commit est copié, sans historique ni changement non validé. Relire le patch avant de l’appliquer.'}
     folder = Path(tempfile.mkdtemp(prefix='vm-', dir=runtime_paths.ensure_run_dir()))
     journal = mission / 'relay.jsonl'
     receipt['journal'] = str(journal)

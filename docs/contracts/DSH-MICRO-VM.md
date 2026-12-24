@@ -24,7 +24,7 @@ La commande est désactivée tant que `dsh-vm.json`, dans le dossier d'état de 
 
 ## Ce que la VM reçoit
 
-- une copie neuve du dernier commit du projet, sans objet Git partagé ni adresse contenant un identifiant ;
+- une copie neuve du dernier commit du projet, sans historique, autre branche, stash ni changement non validé ; aucun objet Git partagé, aucune adresse contenant un identifiant ;
 - un dossier DSH neuf, sans outils web ni gestion de plugins ;
 - la socket du relais, ouverte par root ; DSH tourne en uid 1000, sans gain de privilège possible.
 
@@ -48,5 +48,6 @@ Les dossiers des missions restent dans `dsh-vm/` de l'état de Reprise ; aucun n
 
 - Tout ce qui entre dans la VM peut être envoyé au fournisseur du modèle.
 - Le relais et la virtualisation de macOS forment la frontière : une faille de l'un ou de l'autre la percerait.
+- Un fichier de clé en 0600 reste lisible par tout programme du même compte, donc par un DSH lancé hors micro-VM. Pour une clé à réserver à cette route, ce point reste à régler avant de la déposer.
 - Pas de suite de conversation, d'interface, de dépôt privé, de Trousseau ni d'appel par `reprise_delegate`.
 - Pas de plafond de disque : une mission peut remplir le volume du Mac par sa copie de travail.

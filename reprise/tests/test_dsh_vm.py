@@ -210,6 +210,39 @@ class MissionTest(unittest.TestCase):
         self.assertNotIn('jeton-factice', config)
         self.assertNotIn(str(self.folder), config)
 
+    def commit(self, text):
+        (self.project / 'a.txt').write_text(text + '\n')
+        self.git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-a', '-m', 'x')
+        return self.git('rev-parse', 'HEAD:a.txt').strip()
+
+    def test_copy_holds_the_last_commit_only(self):
+        hidden = [self.git('rev-parse', 'HEAD:a.txt').strip(), self.commit('ancien')]
+        self.git('checkout', '-q', '-b', 'autre')
+        hidden.append(self.commit('autre branche'))
+        self.git('checkout', '-q', '-')
+        kept = self.commit('dernier')
+        (self.project / 'a.txt').write_text('mis de côté\n')
+        self.git('-c', 'user.name=t', '-c', 'user.email=t@t', 'stash', '-q')
+        hidden.append(self.git('rev-parse', 'stash@{0}:a.txt').strip())
+        mission, commit = self.copy()
+        for repository in (mission / 'base.git', mission / 'work'):
+            present = self.git('cat-file', '--batch-all-objects', '--batch-check', cwd=repository)
+            self.assertIn(kept, present)
+            for blob in hidden:
+                self.assertNotIn(blob, present)
+        (mission / 'work/a.txt').write_text('changé\n')
+        self.git('apply', '--check', dsh_vm.extract_patch(mission, commit)['patch'])
+
+    def test_linked_worktree_is_copied_from_its_own_branch(self):
+        main = self.git('rev-parse', 'HEAD').strip()
+        linked = self.folder / 'lié'
+        self.git('worktree', 'add', '-q', '-b', 'liee', str(linked))
+        self.project = linked
+        self.commit('dans le worktree')
+        _, commit = self.copy()
+        self.assertEqual(commit, self.git('rev-parse', 'HEAD').strip())
+        self.assertNotEqual(commit, main)
+
     def test_unlisted_origin_is_removed(self):
         mission, _ = self.copy(repos=())
         self.assertNotIn('remote', (mission / 'work/.git/config').read_text())
