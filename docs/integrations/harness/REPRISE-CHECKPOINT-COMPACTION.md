@@ -51,6 +51,15 @@ Dans la policy du plugin `@deepseek-ai/dsh-compaction-basic` (`modelPolicies`), 
 
 Puis recharger le profil (une nouvelle session DSH suffit). La compaction n'appelle plus de modèle distant : tout passe par le serveur local.
 
+## Compactage d'asi1 à 80 %, élagage en dernier recours
+
+DSH (`compaction-basic` 0.3.0-rc.4) élague les longs résultats d'outils avant de compacter, au même seuil, et renonce au compactage si l'élagage suffit ; aucun réglage n'inverse cet ordre. Pour `asi-cloud/asi1` (décision opérateur 24/12, #694) :
+
+- **Seuil** : `thresholdRatio: 0.8` et `headroomTokens: 0`, soit 86 400 tokens sur 108 000. Avec la marge par défaut de DSH (65 536), le seuil tombe vers 26 000.
+- **Ordre** : le plugin `asi1-prune-last-resort.cjs`, placé dans le même groupe que `tool-result-pruner`, laisse passer le compactage d'abord. L'élagage ne sert plus que si le fournisseur signale un débordement, si la fenêtre est pleine, ou si la limite d'entrée (fenêtre moins sortie réservée) est atteinte alors que le compactage précédent n'a rien donné.
+- **Délégations** (`reprise-dsh`) : `dsh_expert` pose ces réglages dans l'overlay de chaque tour ; le profil n'est pas modifié. Sans provider `reprise-checkpoint` dans le profil ou sans serveur local joignable, asi1 résume lui-même au même seuil (choix d'agent, à valider).
+- **Conversations ordinaires** : réglages et plugin sont dans le préréglage `asi1-orchestrator` du profil de référence ; le profil live se met à jour à la main.
+
 ## Ce que le serveur garantit (résumé)
 
 - Jeton local exigé (`Authorization: Bearer`) ; refus de tout autre modèle ; écoute loopback/socket privé uniquement.

@@ -260,7 +260,7 @@
                 config:
                   # Politiques par route : le seuil de déclenchement est
                   # floor(min(W × thresholdRatio, W − O − headroomTokens)).
-                  # ASI1 — W=108000, O=16384, B=16384 → 64800 tokens.
+                  # ASI1 — W=108000, O=16384, B=0, ratio 0.8 → 86400 tokens.
                   # Morph — W=1048576, O=131072, B=65536 → 838860 tokens.
                   # `maxTokens` ici plafonne la SORTIE DU RÉSUMÉ, distinct du
                   # plafond de sortie du modèle déclaré dans llm-pi-ai ; c'est lui
@@ -268,12 +268,12 @@
                   # Le résumé est le checkpoint déterministe de Reprise
                   # (pseudo-modèle reprise-checkpoint, #335) : 81 000 caractères
                   # au plus, d'où maxTokens 27000 (décision opérateur 09/12, #335).
-                  # asi1 : seuil 0.98 et headroom 0, valeurs du profil live
-                  # relevées le 09/12 (#335).
+                  # asi1 : compactage à 80 % de la fenêtre (décision opérateur
+                  # 24/12, #694) ; headroom 0, sinon la marge de DSH avance le seuil.
                   modelPolicies:
                     - provider: asi-cloud
                       model: asi1
-                      thresholdRatio: 0.98
+                      thresholdRatio: 0.8
                       headroomTokens: 0
                       retainRatio: 0.5
                       summarizationProvider: reprise-checkpoint
@@ -301,6 +301,15 @@
                   thresholdChars: 8192
                   headChars: 4096
                   tailChars: 1024
+              # L'élagage ci-dessus devient le dernier recours pour asi1 : DSH
+              # compacte d'abord (décision opérateur 24/12, #694).
+              - id: asi1-prune-last-resort
+                name: /Users/olivierhz/.dsh/profiles/desktop/.reprise/plugins/asi1-prune-last-resort.cjs
+                config:
+                  providers:
+                    - asi-cloud
+                  models:
+                    - asi1
           - id: delegation
             name: cordis:group
             group: true
