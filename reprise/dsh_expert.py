@@ -279,7 +279,9 @@ def run(command, cwd, env, prompt, timeout, receipt=None):
     peut en hériter et les garder ouverts (#701). Ce que dsh a écrit est alors déjà
     dans les tuyaux ; il est lu sans attendre, puis le groupe est tué.
 
-    `receipt` (dict) reçoit le nombre de processus restés après l'arrêt du groupe (#711)."""
+    `receipt` (dict) reçoit le nombre de processus restés après l'arrêt du groupe (#711).
+    Au délai, la commande en cours est arrêtée aussi : DSH la lance dans un autre groupe,
+    et plus personne n'attend son résultat (décision opérateur 24/12, #711)."""
     with tempfile.TemporaryFile() as source:
         source.write(prompt.encode('utf-8'))
         source.seek(0)
@@ -287,7 +289,7 @@ def run(command, cwd, env, prompt, timeout, receipt=None):
                               stderr=subprocess.PIPE, start_new_session=True) as process:
             output, errors = bytearray(), bytearray()
             deadline = time.monotonic() + timeout
-            watch = None
+            watch, cut = None, False
             try:
                 if receipt is not None:
                     watch = leftovers.Watch(process.pid)
@@ -318,6 +320,9 @@ def run(command, cwd, env, prompt, timeout, receipt=None):
                 except subprocess.TimeoutExpired:
                     raise TurnTimeout(bytes(output).decode('utf-8', errors='replace')) from None
                 return code, bytes(output).decode('utf-8', errors='replace'), bytes(errors).decode('utf-8', errors='replace')
+            except TurnTimeout:
+                cut = True
+                raise
             finally:
                 try:
                     if watch:
@@ -329,7 +334,8 @@ def run(command, cwd, env, prompt, timeout, receipt=None):
                         pass
                     process.wait()
                 if watch:
-                    receipt.update(watch.result())
+                    stopped = watch.stop_current() if cut else 0
+                    receipt.update(watch.result() | ({'processes_stopped': stopped} if stopped else {}))
 
 
 def parse_events(stdout):
@@ -470,9 +476,10 @@ def review(program, root, question, *, route, profile, state, thread_id=None, pa
         kept = cut_short(error.stdout, thread_id)
         advice = (' Session kept: continue with reprise_followup and this thread_id.'
                   if kept.get('resumable') else '')
+        command = ' Running command stopped too.' if result.get('processes_stopped') else ''
         return result | kept | {'status': 'timed_out', 'reason':
-                                'Deadline reached (%g s); process group killed. Usage may be consumed; '
-                                'no automatic retry.%s' % (timeout, advice)}
+                                'Deadline reached (%g s); process group killed.%s Usage may be consumed; '
+                                'no automatic retry.%s' % (timeout, command, advice)}
     except OverflowError:
         return result | {'reason': 'dsh output exceeds the bounded limit; process group killed.'}
     except (OSError, UnicodeError, ValueError) as error:

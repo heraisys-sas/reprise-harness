@@ -1,4 +1,4 @@
-"""Processus restés après un tour d'agent (#711) : compter et avertir, sans rien arrêter.
+"""Processus restés après un tour d'agent (#711) : compter et avertir.
 
 Reprise tue le groupe de processus de l'agent en fin de tour. Un descendant qui a ouvert sa
 propre session (setsid) n'est plus dans ce groupe et lui survit. Ce module relève les
@@ -6,9 +6,14 @@ descendants pendant le tour, puis compte ceux qui tournent encore après l'arrê
 
 - Relevé par `ps` : numéro, parent, état et heure de démarrage. Ni commande, ni dossier, ni
   environnement (il contient des clés, G2).
+- Rien n'est arrêté, sauf la commande en cours d'un tour coupé à sa limite de temps, si
+  l'appelant le demande (`stop_current`). Un processus déjà détaché de l'agent peut être
+  voulu : il est compté, jamais arrêté.
 - Le nombre est un minimum : un parent apparu et disparu entre deux relevés n'est pas vu.
 - `processes_left: None` = non mesuré, jamais zéro. Un relevé en échec ne gêne pas le tour.
 """
+import os
+import signal
 import subprocess
 import threading
 import time
@@ -17,6 +22,7 @@ INTERVAL = 2.0    # entre deux relevés
 SETTLE = 1.0      # délai laissé à un processus en train de mourir
 PS_TIMEOUT = 5.0
 MAX_LISTED = 20
+STOP_ROUNDS = 3   # une commande arrêtée peut avoir lancé un enfant entre deux relevés
 # Heure et langue fixes : `lstart` reste comparable d'un relevé à l'autre.
 PS_ENV = {'LC_ALL': 'C', 'TZ': 'UTC'}
 NOTE = ("%d processus lancé(s) par l'agent tournent encore. Ils peuvent être voulus : "
@@ -36,11 +42,25 @@ def table():
     return rows
 
 
+def _descendants(rows, start):
+    """`start` et tous leurs descendants dans ce relevé."""
+    children, found = {}, set(start)
+    for pid, row in rows.items():
+        children.setdefault(row[0], []).append(pid)
+    pending = list(found)
+    while pending:
+        for pid in children.get(pending.pop(), ()):
+            if pid not in found:
+                found.add(pid)
+                pending.append(pid)
+    return found
+
+
 class Watch:
     """À créer juste après le lancement, avant toute récolte de l'agent ; aucune méthode ne lève."""
 
     def __init__(self, pid):
-        self.root, self.known, self.failed = pid, {}, False
+        self.root, self.known, self.current, self.failed = pid, {}, {}, False
         self._stop = threading.Event()
         self._sample(first=True)
         self._thread = threading.Thread(target=self._loop, daemon=True)
@@ -54,19 +74,16 @@ class Watch:
             rows = table()
             if first:
                 self.known[self.root] = rows[self.root][1]
-            family = {pid for pid, started in self.known.items() if pid in rows and rows[pid][1] == started}
-            children = {}
-            for pid, (parent, _, _) in rows.items():
-                children.setdefault(parent, []).append(pid)
-            pending = list(family)
-            while pending:
-                for pid in children.get(pending.pop(), ()):
-                    if pid not in family:
-                        family.add(pid)
-                        self.known[pid] = rows[pid][1]
-                        pending.append(pid)
+            family = _descendants(rows, self._same(rows, self.known))
+            self.known.update((pid, rows[pid][1]) for pid in family)
+            attached = _descendants(rows, self._same(rows, {self.root: self.known[self.root]}))
+            self.current = {pid: rows[pid][1] for pid in attached if pid != self.root}
         except Exception:
-            self.failed = True
+            self.failed, self.current = True, {}
+
+    @staticmethod
+    def _same(rows, processes):
+        return {pid for pid, started in processes.items() if pid in rows and rows[pid][1] == started}
 
     def _loop(self):
         while not self._stop.wait(INTERVAL):
@@ -82,6 +99,28 @@ class Watch:
             self.failed = True
         else:
             self._sample()
+
+    def stop_current(self):
+        """Après `stop()` et l'arrêt du groupe : arrête ce qui était encore rattaché à l'agent au
+        dernier relevé, et ses enfants. Rend le nombre de processus arrêtés ; rien au moindre doute."""
+        targets, stopped = dict(self.current), set()
+        try:
+            for _ in range(STOP_ROUNDS if targets else 0):
+                rows = table()
+                live = {pid for pid in _descendants(rows, self._same(rows, targets)) if not rows[pid][2]}
+                if not live:
+                    break
+                for pid in live:
+                    targets[pid] = self.known[pid] = rows[pid][1]
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                        stopped.add(pid)
+                    except (ProcessLookupError, PermissionError):
+                        pass
+                time.sleep(.05)
+        except Exception:  # relevé illisible : ce qui reste est seulement compté
+            pass
+        return len(stopped)
 
     def _alive(self):
         rows = table()
