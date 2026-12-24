@@ -45,6 +45,16 @@ if kind == 'completed':
     emit({'type': 'text', 'text': 'ANSWER'})
     emit({'type': 'final', 'sessionId': scenario.get('final_session', ident), 'reason': {'kind': 'completed'}, 'text': scenario.get('text', 'ANSWER ' + 'x' * 9000)})
     sys.exit(0)
+if kind == 'lingering':  # dsh a fini, un descendant garde ses tuyaux ouverts (et peut encore écrire)
+    emit({'type': 'final', 'sessionId': ident, 'reason': {'kind': 'completed'}, 'text': scenario['text']})
+    child = subprocess.Popen(['/bin/sh', '-c', scenario['child']])
+    (here / 'child.pid').write_text(str(child.pid))
+    sys.exit(0)
+if kind == 'raw':  # comme JSON.stringify : U+2028 et U+0085 non échappés ; octet invalide possible
+    final = {'type': 'final', 'sessionId': ident, 'reason': {'kind': 'completed'}, 'text': scenario['text']}
+    sys.stdout.buffer.write(bytes.fromhex(scenario.get('noise', '')) + json.dumps(final, ensure_ascii=False).encode() + b'\n')
+    sys.stdout.flush()
+    sys.exit(0)
 if kind == 'aborted':
     emit({'type': 'final', 'sessionId': ident, 'reason': {'kind': 'aborted'}, 'text': ''})
     sys.exit(1)
