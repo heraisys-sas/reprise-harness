@@ -273,7 +273,12 @@ long-lived background call independently; source/schema checks do not prove it.
 - `reprise_requests` sans `request_key` liste les 100 dernières demandes avec
   `thread_id` (tour natif, sinon résultat persisté) et `backend` : l'appelant
   choisit la session à poursuivre via `reprise_followup` sans autre lecture.
-- `timed_out` ou une réponse perdue laissent la demande `indeterminate` ; la
+- Un tour `dsh` dure au plus 900 s (`execution_seconds` le réduit). Coupé, il rend
+  `timed_out` avec `resumable: true`, `thread_id` et, s'il y en a, `partial_response` :
+  poursuivre par `reprise_followup` avec ce `thread_id`, sans réconciliation
+  (choix d'agent, à valider). Préférer `return_mode="receipt"` puis `wait_result` : en
+  mode `full`, le pont reste occupé jusqu'à la fin du tour et le client MCP peut couper avant.
+- Hors ce cas, `timed_out` ou une réponse perdue laissent la demande `indeterminate` ; la
   barrière d'ancêtre et de signature de `begin()` refuse alors toute demande
   équivalente jusqu'à réconciliation (`reprise_reconcile`, voir aussi
   `release_undispatched`, #265). C'est voulu : jamais de double exécution.

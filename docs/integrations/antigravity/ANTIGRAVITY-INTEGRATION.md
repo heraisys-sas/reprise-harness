@@ -48,7 +48,7 @@ Relevés effectués en lecture seule sur `/Applications/Antigravity.app` et les 
 - L’outil `reprise_gh_mcp.py` n’est exposé qu’avec un jeton d’acteur dédié `antigravity` et sans jamais stocker ni afficher de secret (décision opérateur, #270).
 - **Écriture par Claude Code** : avec la route `claude-code`, le plugin accorde le mode `implementation` (`--claude-code-workspace-write`, `--claude-worker-token-file`). Claude Code modifie les fichiers du worktree de l'issue, sans shell ; `reprise_issue_save` enregistre. Le jeton de l'acteur `claude-code-worker`, commun avec DSH, reste émis par l'opérateur : sans lui, l'appel rend `blocked_auth` (décision opérateur 24/12, #692).
 - Le droit est accordé par défaut avec la route ; `--no-claude-code-workspace-write` au plan la limite à l'expertise ; ce choix est conservé par les plans suivants. `inspect` rend `claude_workspace_write` et `claude_worker_token_present` (choix d'agent, à valider).
-- Une implémentation dépasse les 180 s du client MCP d'Antigravity : l'appeler avec `return_mode: "receipt"`, puis enchaîner `wait_result` (choix d'agent, à valider).
+- Une implémentation, ou une revue `dsh` (900 s au plus), dépasse les 180 s du client MCP d'Antigravity : l'appeler avec `return_mode: "receipt"`, puis enchaîner `wait_result` (choix d'agent, à valider).
 
 ### 2.2 Deux routes distinctes et politique de confidentialité (Reprise → Antigravity)
 - Les deux routes `antigravity-app` (compte Google OAuth) et `antigravity-cli` (clé API Google AI Studio) restent strictement séparées et ne sont jamais fusionnées ni substituées silencieusement l’une par l’autre (choix d'agent, à valider).

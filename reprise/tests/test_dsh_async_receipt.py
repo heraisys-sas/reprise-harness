@@ -128,6 +128,22 @@ class AsyncReceipt(Fixture):
         self.assertEqual(self.wait('c-1')['status'], 'finished')
         self.assertEqual(self.ledger('c-1')['result']['status'], 'finished')
 
+    def test_deadline_keeps_the_session_for_followup(self):
+        self.scenario('hang')
+        self.delegate('t-1', execution_seconds=2)
+        cut = self.wait('t-1')
+        self.assertEqual((cut['status'], cut['state'], cut['resumable'], cut['next_action']),
+                         ('timed_out', 'recorded', True, 'reprise_followup'), cut)
+        self.assertEqual(cut['partial_response'], 'CONSTAT PARTIEL')
+        self.scenario('completed', text='SUITE')
+        follow = self.bridge.call('reprise_followup', {
+            'question': 'Continue', 'thread_id': cut['thread_id'], 'backend': 'dsh', 'request_key': 't-2',
+            'return_mode': 'receipt'})
+        self.assertEqual(follow['status'], 'admitted', follow)
+        self.assertEqual(self.wait('t-2')['response'], 'SUITE')
+        argv = self.calls()[-1]['argv']
+        self.assertEqual(argv[argv.index('--session-id') + 1], cut['thread_id'])
+
     def test_killed_runner_is_indeterminate_and_frees_the_slot(self):
         self.scenario('hang')
         pid = self.delegate('d-1')['runner_pid']
@@ -208,8 +224,8 @@ class AsyncReceipt(Fixture):
         answer = {'status': 'finished', 'response': 'sync', 'resumable': False}
         with patch('dsh_expert.review', return_value=answer) as review, \
                 patch.object(dsh_jobs, 'spawn') as spawn:
-            for key, extra, expected in (('h-1', {}, 300), ('h-2', {'execution_seconds': 45}, 45),
-                                         ('h-3', {'execution_seconds': 9999, 'wait_seconds': 5}, 300)):
+            for key, extra, expected in (('h-1', {}, 900), ('h-2', {'execution_seconds': 45}, 45),
+                                         ('h-3', {'execution_seconds': 9999, 'wait_seconds': 5}, 900)):
                 result = self.delegate(key, question=key, mode='full', **extra)
                 self.assertEqual((result['status'], result['response']), ('finished', 'sync'))
                 self.assertEqual(review.call_args.kwargs['timeout'], expected)

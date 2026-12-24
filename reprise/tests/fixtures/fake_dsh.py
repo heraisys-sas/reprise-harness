@@ -37,6 +37,7 @@ emit({'type': 'status', 'phase': 'turn_start', 'turn': 1})
 emit({'type': 'status', 'phase': 'step_end', 'turn': 1, 'step': 1, 'usage': {'inputTokens': 10, 'outputTokens': 4}})
 emit({'type': 'status', 'phase': 'step_end', 'turn': 1, 'step': 2, 'usage': {'inputTokens': 5, 'outputTokens': 1, 'reasoningTokens': 2}})
 if kind == 'hang':
+    emit({'type': 'text', 'text': 'CONSTAT PARTIEL'})
     child = subprocess.Popen(['sleep', '60'])
     (here / 'child.pid').write_text(str(child.pid))
     time.sleep(60)

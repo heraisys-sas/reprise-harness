@@ -307,6 +307,12 @@ def next_action(state, phase):
     return NEXT_ACTIONS.get(phase, 'reconcile')
 
 
+def resumable_cut(result):
+    """Tour dsh arrêté au délai dont la session peut être poursuivie."""
+    return (result.get('status') == 'timed_out' and result.get('backend') == 'dsh'
+            and result.get('resumable') is True and bool(result.get('thread_id')))
+
+
 def receipt_view(receipt):
     result = receipt.get('result')
     text = None if result is None else json.dumps(
@@ -906,6 +912,9 @@ class Store:
               and result.get('backend') == 'foundation-models'
               and result.get('process_reaped') is True):
             # Only a reaped tool-free local process is terminal; inference may have run.
+            state = 'recorded'
+        elif resumable_cut(result):
+            # Groupe tué et session connue : l'issue est certaine, reprise_followup peut continuer.
             state = 'recorded'
         elif result.get('status') in RUNNING_STATUSES:
             state = 'running'

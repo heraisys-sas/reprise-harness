@@ -62,6 +62,9 @@ DSH_ROUTES = {
     ('asi-cloud', 'asi1'): {'efforts': ('low', 'medium', 'high')},
     ('asi-cloud', 'asi1-mini'): {'efforts': ()},
 }
+# Borne haute d'un tour : une revue réelle avec ASI1 a pris 295 à 414 s (essais du 24/12).
+DEFAULT_TIMEOUT = 900
+MAX_PARTIAL_CHARS = 20000  # fin des textes validés avant une coupure
 MAX_OUTPUT = 4 * 1024 * 1024  # plafond global : final.text n'est pas plafonné par DSH
 STDERR_TAIL = 2000
 OVERLAY_DIR = 'dsh-overlays'
@@ -211,6 +214,14 @@ def child_environment(checkpoint_run_root=None, call_chain=None):
     return env
 
 
+class TurnTimeout(TimeoutError):
+    """Délai atteint, groupe tué ; `stdout` garde les événements déjà reçus."""
+
+    def __init__(self, stdout=''):
+        super().__init__('dsh turn deadline reached')
+        self.stdout = stdout
+
+
 def run(command, cwd, env, prompt, timeout):
     """Sortie bornée globalement, délai mural ; le groupe est tué en fin de tour
     (SIGTERM vaut exit 0 chez dsh : seul SIGKILL du groupe est fiable)."""
@@ -228,7 +239,7 @@ def run(command, cwd, env, prompt, timeout):
                     while streams.get_map():
                         remaining = deadline - time.monotonic()
                         if remaining <= 0:
-                            raise TimeoutError
+                            raise TurnTimeout(bytes(output).decode('utf-8', errors='replace'))
                         for key, _ in streams.select(min(remaining, .25)):
                             chunk = os.read(key.fileobj.fileno(), 65536)
                             if not chunk:
@@ -240,7 +251,7 @@ def run(command, cwd, env, prompt, timeout):
                 try:
                     code = process.wait(timeout=max(deadline - time.monotonic(), 0))
                 except subprocess.TimeoutExpired:
-                    raise TimeoutError from None
+                    raise TurnTimeout(bytes(output).decode('utf-8', errors='replace')) from None
                 return code, bytes(output).decode('utf-8'), bytes(errors).decode('utf-8', errors='replace')
             finally:
                 try:  # Même après une sortie normale : aucun descendant ne survit au tour.
@@ -280,6 +291,27 @@ def total_usage(events):
     return (totals | {'steps_with_usage': steps}) if steps else None
 
 
+def cut_short(stdout, requested):
+    """Ce qu'un tour coupé laisse d'exploitable : session à poursuivre et textes déjà validés.
+
+    DSH journalise la session au fil du tour : `--session-id` la rouvre après l'arrêt du
+    groupe. Sans événement `session` cohérent, rien n'est déclaré repris."""
+    events, _ = parse_events(stdout)
+    opened = next((e.get('sessionId') for e in events if e.get('type') == 'session'), None)
+    kept = {'usage': total_usage(events)}
+    if isinstance(opened, str) and SESSION_PATTERN.fullmatch(opened) and requested in (None, opened):
+        kept |= {'thread_id': opened, 'resumable': True}
+    elif requested:
+        kept['thread_id'] = requested
+    text = '\n\n'.join(e['text'] for e in events
+                       if e.get('type') == 'text' and isinstance(e.get('text'), str) and e['text'].strip())
+    if text:
+        kept['partial_response'] = text[-MAX_PARTIAL_CHARS:]
+        if len(text) > MAX_PARTIAL_CHARS:
+            kept['partial_truncated'] = True
+    return kept
+
+
 def outcome(code, events, invalid, requested, stderr):
     session = next((e for e in events if e.get('type') == 'session'), None)
     final = next((e for e in reversed(events) if e.get('type') == 'final'), None)
@@ -317,8 +349,8 @@ def outcome(code, events, invalid, requested, stderr):
                       'reason': 'dsh turn ended %s (exit %s); no automatic retry.' % (kind or 'without terminal reason', code)}
 
 
-def review(program, root, question, *, route, profile, state, thread_id=None, paths=None, timeout=300, call_chain=None,
-           evidence=''):
+def review(program, root, question, *, route, profile, state, thread_id=None, paths=None, timeout=DEFAULT_TIMEOUT,
+           call_chain=None, evidence=''):
     """Un tour headless en lecture seule ; reçu {status, thread_id, response, usage, route, billing, overlay_digest}."""
     root = Path(root).resolve(strict=True)
     if not root.is_dir() or not isinstance(question, str) or not question.strip() or len(question) > QUESTION_MAX_CHARS:
@@ -351,9 +383,13 @@ def review(program, root, question, *, route, profile, state, thread_id=None, pa
         code, stdout, stderr = run(command, root, child_environment(call_chain=call_chain), prompt, timeout)
         events, invalid = parse_events(stdout)
         return result | outcome(code, events, invalid, thread_id, stderr)
-    except TimeoutError:
-        return result | {'status': 'timed_out', **({'thread_id': thread_id} if thread_id else {}),
-                         'reason': 'Deadline reached; process group killed. Usage may be consumed; no automatic retry.'}
+    except TurnTimeout as error:
+        kept = cut_short(error.stdout, thread_id)
+        advice = (' Session kept: continue with reprise_followup and this thread_id.'
+                  if kept.get('resumable') else '')
+        return result | kept | {'status': 'timed_out', 'reason':
+                                'Deadline reached (%g s); process group killed. Usage may be consumed; '
+                                'no automatic retry.%s' % (timeout, advice)}
     except OverflowError:
         return result | {'reason': 'dsh output exceeds the bounded limit; process group killed.'}
     except (OSError, UnicodeError, ValueError) as error:
