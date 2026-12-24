@@ -1,0 +1,8 @@
+# Image des tests cibles du worker Claude Code (#313) : Python epingle + git.
+# L'etiquette suit le contenu de ce fichier : TEST_IMAGE_GIT dans reprise/claude_worker.py.
+FROM docker.io/library/python@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git \
+ && apt-get clean \
+ && ln -s /usr/local/bin/python3 /usr/bin/python3 \
+ && git config --system --add safe.directory /work
