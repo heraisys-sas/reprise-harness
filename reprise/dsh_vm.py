@@ -8,7 +8,9 @@ La VM reçoit une copie neuve du dépôt, un dossier DSH neuf et la socket du re
 (dsh_relay). Elle n'a ni réseau, ni clé, ni autre fichier du Mac.
 
 Clé : dsh_expert ne lit aucune clé, et cela reste vrai. Ici, le relais la lit en mémoire,
-dans le magasin de DSH (`{"dsh_credential": NOM}`) ou dans un fichier 0600 (`{"file": CHEMIN}`).
+dans le Trousseau (`{"keychain": NOM}`), dans le magasin de DSH (`{"dsh_credential": NOM}`) ou dans
+un fichier 0600 (`{"file": CHEMIN}`). Seul le Trousseau la garde hors de portée d'un DSH lancé hors
+VM : le programme natif RelayKey est seul autorisé à la lire, et demande Touch ID à chaque mission.
 
 Retour : un patch, jamais appliqué. La VM peut écrire dans le `.git` de sa copie, donc y
 placer une configuration qui lance des programmes. Le patch est donc calculé avec un dépôt
@@ -35,7 +37,7 @@ import dsh_expert
 import dsh_relay
 import filesystem_guards
 import runtime_paths
-from app_paths import state_location
+from app_paths import native_binary, state_location
 from delegation_limits import QUESTION_MAX_CHARS
 
 CONFIG_NAME = 'dsh-vm.json'
@@ -51,6 +53,19 @@ MAX_KEY = 4096
 MAX_FILES = 500  # noms cités dans le reçu ; le patch les contient tous
 REPO = re.compile(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+')
 KEY_NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_]{0,127}')
+KEY_FORMS = 'key : {"keychain": NOM}, {"dsh_credential": NOM} ou {"file": CHEMIN} requis.'
+KEY_TIMEOUT = 120
+KEY_MESSAGES = {
+    'missing': 'Clé absente du Trousseau. Au Terminal : reprise dsh-vm key-store NOM',
+    'not_authorized': 'Clé du Trousseau illisible par cette version de Reprise. La redéposer au Terminal : reprise dsh-vm key-store NOM',
+    'cancelled': 'Confirmation annulée ; rien n’a été lancé ni modifié.',
+    'refused': 'Confirmation refusée par macOS ; rien n’a été lancé ni modifié.',
+    'unavailable': 'Ni Touch ID ni mot de passe macOS disponibles pour confirmer.',
+    'no_terminal': 'Saisie de la clé : à lancer dans le Terminal.',
+    'invalid_key': 'Clé refusée : une seule ligne, sans espace ni accent.',
+    'keychain_unavailable': 'Trousseau indisponible ou verrouillé.',
+    'helper_absent': 'Programme RelayKey absent : reconstruire et installer Reprise.',
+}
 
 
 class Refused(ValueError):
@@ -90,11 +105,45 @@ def load_config(state):
     return config
 
 
-def read_key(source, home=None):
+def keychain(operation, name, *extra):
+    """(code, clé) du programme RelayKey. La clé ne sort que pour `read`, après confirmation."""
+    if not isinstance(name, str) or not KEY_NAME.fullmatch(name):
+        raise Refused('Nom de clé : lettres, chiffres et « _ ».')
+    binary = native_binary(Path(__file__).resolve().parent, 'RelayKey')
+    if not binary.is_file():
+        raise Refused(KEY_MESSAGES['helper_absent'])
+    try:
+        done = subprocess.run([str(binary), operation, name, *extra], env=child_env(), capture_output=True,
+                              stdin=None if operation == 'store' else subprocess.DEVNULL,
+                              timeout=None if operation == 'store' else KEY_TIMEOUT)
+        if operation == 'read' and done.returncode == 0:
+            return 'ready', done.stdout.decode('ascii')
+        answer = json.loads(done.stderr)
+    except subprocess.TimeoutExpired:
+        raise Refused('Pas de confirmation en %d s ; rien n’a été lancé ni modifié.' % KEY_TIMEOUT) from None
+    except (OSError, ValueError):
+        raise Refused(KEY_MESSAGES['keychain_unavailable']) from None
+    code = answer.get('code') if isinstance(answer, dict) else None
+    if done.returncode or code in ('missing', 'not_authorized'):
+        raise Refused(KEY_MESSAGES.get(code, KEY_MESSAGES['keychain_unavailable']).replace('NOM', name))
+    return code, None
+
+
+def check_key(source):
+    """Refused si la clé manque ; n'ouvre jamais de demande de confirmation."""
+    if isinstance(source, dict) and list(source) == ['keychain']:
+        keychain('status', source['keychain'])
+    else:
+        read_key(source)
+
+
+def read_key(source, home=None, project=''):
     """Clé en mémoire ; jamais affichée, copiée ni citée dans un message d'erreur."""
     if not isinstance(source, dict) or len(source) != 1:
-        raise Refused('key : {"dsh_credential": NOM} ou {"file": CHEMIN} requis.')
+        raise Refused(KEY_FORMS)
     kind, value = next(iter(source.items()))
+    if kind == 'keychain':
+        return keychain('read', value, project)[1]
     home = Path(home or dsh_expert.dsh_home())
     if kind == 'dsh_credential' and isinstance(value, str) and KEY_NAME.fullmatch(value):
         path, pattern = home / '.credentials.yaml', r'(?m)^\s+%s:[ \t]*["\']?([^"\'\s]+)["\']?[ \t]*$' % re.escape(value)
@@ -103,7 +152,7 @@ def read_key(source, home=None):
         if Path(os.path.realpath(path)).is_relative_to(os.path.realpath(home)):
             raise Refused('Fichier de clé dans le dossier DSH : la route habituelle pourrait la lire.')
     else:
-        raise Refused('key : {"dsh_credential": NOM} ou {"file": CHEMIN} requis.')
+        raise Refused(KEY_FORMS)
     try:
         with open(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), encoding='utf-8') as file:
             info = os.fstat(file.fileno())
@@ -271,7 +320,7 @@ def status(state):
     elif not image_ready(program):
         missing.append('Image absente. Depuis la racine du dépôt : ' + BUILD)
     try:
-        read_key(config['key'])
+        check_key(config['key'])
     except Refused as error:
         missing.append(str(error))
     return {'status': 'disabled' if config['enabled'] is not True else 'incomplete' if missing else 'ready',
@@ -292,6 +341,8 @@ def run(state, project, question, timeout=dsh_expert.DEFAULT_TIMEOUT):
     config, program = load_config(state), claude_worker.container_program(child_env())
     if not program:
         raise Refused('Service container arrêté.')
+    project = Path(project).resolve(strict=True)
+    key = read_key(config['key'], project=project.name)  # avant tout travail : un refus ne laisse rien
     ident = uuid.uuid4().hex[:12]
     missions = Path(state).resolve() / 'dsh-vm'
     missions.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -299,7 +350,7 @@ def run(state, project, question, timeout=dsh_expert.DEFAULT_TIMEOUT):
     if ',' in str(mission) or ':' in str(mission):
         raise Refused('Dossier d’état avec « , » ou « : » : montage impossible.')
     mission.mkdir(mode=0o700)
-    commit = prepare_copy(Path(project).resolve(strict=True), mission, config['repos'])
+    commit = prepare_copy(project, mission, config['repos'])
     write_home(mission / 'home', config)
     receipt = {'status': 'failed', 'mission': str(mission), 'base_commit': commit, 'route': ready['route'],
                'billing': ready['billing'], 'untrusted': ['response', 'partial_response', 'error', 'files', 'patch'],
@@ -309,7 +360,7 @@ def run(state, project, question, timeout=dsh_expert.DEFAULT_TIMEOUT):
     receipt['journal'] = str(journal)
     try:
         address = runtime_paths.check_socket_path(folder / 'r.sock')
-        with dsh_relay.Relay(address, base_url=config['base_url'], model=config['model'], key=read_key(config['key']),
+        with dsh_relay.Relay(address, base_url=config['base_url'], model=config['model'], key=key,
                              repos=config['repos'], journal=journal) as relay:
             try:
                 code, stdout, stderr = dsh_expert.run(vm_command(program, name, mission, address), mission,
@@ -346,13 +397,21 @@ def main(root, argv=None):
     command = sub.add_parser('run', help='Lance la mission lue sur stdin et rend un patch à relire')
     command.add_argument('--project', default='.', help='Dépôt Git à copier ; défaut : dossier courant')
     command.add_argument('--timeout', type=int, default=dsh_expert.DEFAULT_TIMEOUT)
+    for name, text in (('key-store', 'Dépose une clé dans le Trousseau (saisie invisible, au Terminal)'),
+                       ('key-delete', 'Supprime une clé du Trousseau')):
+        sub.add_parser(name, help=text).add_argument('name', metavar='NOM')
     args = parser.parse_args(argv)
     os.umask(0o077)
     state = state_location(root)
     signal.signal(signal.SIGTERM, signal.default_int_handler)  # même nettoyage qu'un Ctrl-C
     try:
-        result = status(state) if args.command == 'status' else run(state, args.project, sys.stdin.read(), args.timeout)
+        if args.command == 'status':
+            result = status(state)
+        elif args.command == 'run':
+            result = run(state, args.project, sys.stdin.read(), args.timeout)
+        else:
+            result = {'status': keychain(args.command.removeprefix('key-'), args.name)[0], 'key': {'keychain': args.name}}
     except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as error:
         result = {'status': 'refused', 'reason': str(error)}
     print(json.dumps(result, ensure_ascii=False, indent=2))
-    return 0 if result['status'] in ('ready', 'finished') or args.command == 'status' and result['status'] != 'refused' else 1
+    return 0 if result['status'] in ('ready', 'finished', 'stored', 'deleted') or args.command == 'status' and result['status'] != 'refused' else 1
