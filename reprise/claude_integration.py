@@ -12,6 +12,7 @@ import tempfile
 import uuid
 
 import gh_integration
+import reprise_issue_take
 import memory_integration
 from app_paths import state_location
 import runtime_paths
@@ -108,7 +109,18 @@ def _memory_owned(servers, old):
             and entry_hash(existing) == old['memory_entry_sha256'])
 
 
-def desired(root, home, project, replace_probe, action='install', gh_access=None):
+def _gh_workspace(old, requested):
+    """Workspace des issues (#299) : option omise = choix installé ; un nouveau choix est un dépôt git."""
+    if requested is None:
+        return old.get('gh_workspace') if old and old.get('status') == 'installed' else None
+    try:
+        workspace, _ = reprise_issue_take.check_workspace(str(Path(requested).expanduser().resolve(strict=True)))
+    except reprise_issue_take.WorkspaceRefused:
+        raise ValueError('Workspace gh invalide : racine d’un dépôt git requise.') from None
+    return workspace
+
+
+def desired(root, home, project, replace_probe, action='install', gh_access=None, gh_workspace=None):
     home, config, managed = paths(home)
     project = Path(project).expanduser().resolve(strict=True)
     if not project.is_dir() or type(replace_probe) is not bool:
@@ -142,7 +154,7 @@ def desired(root, home, project, replace_probe, action='install', gh_access=None
         servers.pop(CONNECTOR_NAME, None)
         servers.pop(gh_integration.CONNECTOR, None)
         manifest = dict(old, status='removed', entry_sha256=None)
-        for key in memory_integration.MANIFEST_KEYS:
+        for key in (*memory_integration.MANIFEST_KEYS, 'gh_workspace'):
             manifest.pop(key, None)
         if gh_managed:
             manifest.update(gh=gh, gh_entry_sha256=None)
@@ -180,7 +192,9 @@ def desired(root, home, project, replace_probe, action='install', gh_access=None
             '--chatgpt-state', str(chatgpt_state)]
     entry = {'command': str(program), 'args': args}
     servers[CONNECTOR_NAME] = entry
-    gh_entry = gh_integration.entry(release, main_state.parent, gh, GH_ACTOR, verify_state=main_state)  # #327
+    workspace = _gh_workspace(old, gh_workspace)
+    gh_entry = gh_integration.entry(release, main_state.parent, gh, GH_ACTOR, verify_state=main_state,  # #327
+                                    workspace=workspace)
     if gh_entry is None:
         servers.pop(gh_integration.CONNECTOR, None)
     else:
@@ -191,6 +205,8 @@ def desired(root, home, project, replace_probe, action='install', gh_access=None
                 'entry_sha256': entry_hash(entry), 'release': str(release), 'release_identity': identity}
     if gh_managed:
         manifest.update(gh=gh, gh_entry_sha256=entry_hash(gh_entry) if gh_entry else None, gh_verify_state=True)
+    if workspace is not None:
+        manifest['gh_workspace'] = workspace
     if replaced_probe is not None:
         manifest['replaced_probe'] = replaced_probe
     return home, config, managed, configured, manifest, helpers, runtime
@@ -205,9 +221,9 @@ def _gh_dir(state, gh):
         return None  # Aucun jeton n'a pu être émis hors de l'emplacement standard.
 
 
-def plan(root, home, project, replace_probe=False, action='install', gh_access=None):
+def plan(root, home, project, replace_probe=False, action='install', gh_access=None, gh_workspace=None):
     old = metadata(paths(home)[2])
-    home, config, managed, configured, manifest, _, _ = desired(root, home, project, replace_probe, action, gh_access)
+    home, config, managed, configured, manifest, _, _ = desired(root, home, project, replace_probe, action, gh_access, gh_workspace)
     changes = []
     for target, value in ((config, configured), (managed / 'managed.json', manifest)):
         before, after = file_hash(target), digest(encoded(value).encode())
@@ -226,6 +242,10 @@ def plan(root, home, project, replace_probe=False, action='install', gh_access=N
         if action == 'install' and gh_access is None and previous['access'] == 'write' and manifest['gh']['access'] == 'read':
             public['gh']['reason'] = 'token_' + gh_integration.observe(_gh_dir(manifest['state'], manifest['gh']), GH_ACTOR)['auth']
         public['gh_token'] = gh_integration.token_plan(_gh_dir(manifest['state'], manifest['gh']), manifest['gh'], gh_access, GH_ACTOR)
+    if gh_workspace is not None or 'gh_workspace' in manifest:
+        # active : le connecteur ne reçoit le workspace qu'avec le droit write.
+        public['gh_workspace'] = {'path': manifest.get('gh_workspace'), 'requested': gh_workspace,
+                                  'active': action == 'install' and manifest.get('gh', {}).get('access') == 'write'}
     public['fingerprint'] = digest(encoded(public).encode())
     return public
 
@@ -252,7 +272,8 @@ def apply(root, public):
     home, config, managed = paths(public['home'])
     with locked(managed, home):
         gh_requested = (public.get('gh') or {}).get('requested')
-        if plan(root, home, public['project'], public['replace_probe'], public['action'], gh_requested) != public:
+        gh_workspace = (public.get('gh_workspace') or {}).get('requested')
+        if plan(root, home, public['project'], public['replace_probe'], public['action'], gh_requested, gh_workspace) != public:
             raise ValueError('Configuration ou bundle modifié ; refaire le plan.')
         token = public.get('gh_token')
         token_action = (token or {}).get('action')
@@ -265,7 +286,8 @@ def apply(root, public):
             gh_integration.before_publication(token, gh_dir, GH_ACTOR)
             gh_integration.after_publication(token, gh_dir, GH_ACTOR)
             return {'status': 'completed', 'changed': True, 'client_loaded': 'unknown', 'message': 'Jeton gh traité ; configuration identique.'}
-        _, _, _, configured, manifest, helpers, runtime = desired(root, home, public['project'], public['replace_probe'], public['action'], gh_requested)
+        _, _, _, configured, manifest, helpers, runtime = desired(
+            root, home, public['project'], public['replace_probe'], public['action'], gh_requested, gh_workspace)
         if public['action'] == 'install':
             stage_release(helpers, runtime, Path(public['release']))
             release_check(Path(public['release']))
@@ -343,7 +365,8 @@ def verify(root, home=None, project=None):
     gh_dir = Path(old['state']).absolute().parent
     # #327 : entrée antérieure sans --verify-state attendue telle quelle ; dérive signalée plus bas.
     expected_gh = gh_integration.entry(old['release'], gh_dir, gh, GH_ACTOR,
-                                       verify_state=old['state'] if old.get('gh_verify_state') else None)
+                                       verify_state=old['state'] if old.get('gh_verify_state') else None,
+                                       workspace=old.get('gh_workspace'))
     configured_gh = servers.get(gh_integration.CONNECTOR)
     if configured_gh != expected_gh or (configured_gh is not None and entry_hash(configured_gh) != old.get('gh_entry_sha256')):
         raise ValueError('Connecteur gh absent, personnalisé ou hors périmètre.')
@@ -420,6 +443,8 @@ def main(root, argv=None):
             command.add_argument('--action', choices=('install', 'remove'), default='install')
             command.add_argument('--gh-access', choices=gh_integration.ACCESS, default=None,
                                  help='Service gh : off (défaut), read, write (jeton émis à l’apply)')
+            command.add_argument('--gh-workspace', default=None,
+                                 help='Dépôt où Reprise prend, enregistre et termine les issues (avec write) ; omis : choix installé')
     sub.add_parser('claude-integration-apply')
     args = parser.parse_args(argv)
     os.umask(0o077)
@@ -427,7 +452,7 @@ def main(root, argv=None):
         if args.command.endswith('-inspect'):
             result = inspect(root, args.home)
         elif args.command.endswith('-plan'):
-            result = {'status': 'planned', 'plan': plan(root, args.home, args.project, args.replace_probe, args.action, args.gh_access)}
+            result = {'status': 'planned', 'plan': plan(root, args.home, args.project, args.replace_probe, args.action, args.gh_access, args.gh_workspace)}
         elif args.command.endswith('-apply'):
             result = apply(root, json.loads(sys.stdin.read(1024 * 1024))['plan'])
         else:
