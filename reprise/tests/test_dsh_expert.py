@@ -256,6 +256,35 @@ class Review(Fixture):
         again = self.review(thread_id=result['thread_id'])
         self.assertEqual((again['status'], again['thread_id']), ('finished', result['thread_id']))
 
+    def test_finished_turn_does_not_wait_for_a_lingering_descendant(self):
+        # Muet, puis bavard : aucun des deux ne retient ni ne fait perdre une réponse complète (#701).
+        for child in ('sleep 60', 'while :; do echo bruit; done'):
+            with self.subTest(child=child):
+                answer = 'REPONSE ' + 'x' * 200000
+                self.scenario('lingering', text=answer, child=child)
+                started = time.monotonic()
+                result = self.review(timeout=20)
+                self.assertLess(time.monotonic() - started, 10)
+                self.assertEqual((result['status'], result['response']), ('finished', answer))
+                pid = int((self.bin / 'child.pid').read_text())
+                for _ in range(50):
+                    try:
+                        os.kill(pid, 0)
+                    except ProcessLookupError:
+                        break
+                    time.sleep(.1)
+                else:
+                    self.fail('descendant survived the end of the turn')
+
+    def test_unicode_line_separators_and_invalid_bytes_keep_the_answer(self):
+        answer = 'a\u2028b\u2029c\u0085d'
+        self.scenario('raw', text=answer)
+        result = self.review()
+        self.assertEqual((result['status'], result['response']), ('finished', answer))
+        self.scenario('raw', text=answer, noise='ff0a')
+        result = self.review()
+        self.assertEqual((result['status'], result['response'], result['invalid_lines']), ('finished', answer, 1))
+
     def test_cut_short_keeps_only_a_coherent_session(self):
         opened = json.dumps({'type': 'session', 'sessionId': 'session-a'}) + '\n'
         self.assertEqual(dsh_expert.cut_short('', None), {'usage': None})

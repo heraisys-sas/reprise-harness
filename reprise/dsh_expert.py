@@ -67,6 +67,7 @@ DSH_ROUTES = {
 DEFAULT_TIMEOUT = 900
 MAX_PARTIAL_CHARS = 20000  # fin des textes validés avant une coupure
 MAX_OUTPUT = 4 * 1024 * 1024  # plafond global : final.text n'est pas plafonné par DSH
+DRAIN_LIMIT = 1024 * 1024  # lu au plus après la sortie de dsh : couvre la capacité d'un tuyau
 STDERR_TAIL = 2000
 OVERLAY_DIR = 'dsh-overlays'
 # Seul le magasin de clés est réactivé : dsh-credentials-local résout seul les
@@ -267,7 +268,11 @@ class TurnTimeout(TimeoutError):
 
 def run(command, cwd, env, prompt, timeout):
     """Sortie bornée globalement, délai mural ; le groupe est tué en fin de tour
-    (SIGTERM vaut exit 0 chez dsh : seul SIGKILL du groupe est fiable)."""
+    (SIGTERM vaut exit 0 chez dsh : seul SIGKILL du groupe est fiable).
+
+    La fin du tour est la sortie de dsh, pas la fermeture de ses tuyaux : un descendant
+    peut en hériter et les garder ouverts (#701). Ce que dsh a écrit est alors déjà
+    dans les tuyaux ; il est lu sans attendre, puis le groupe est tué."""
     with tempfile.TemporaryFile() as source:
         source.write(prompt.encode('utf-8'))
         source.seek(0)
@@ -279,23 +284,30 @@ def run(command, cwd, env, prompt, timeout):
                 with selectors.DefaultSelector() as streams:
                     streams.register(process.stdout, selectors.EVENT_READ, output)
                     streams.register(process.stderr, selectors.EVENT_READ, errors)
+                    exited, drained = False, 0
                     while streams.get_map():
+                        exited = exited or process.poll() is not None
                         remaining = deadline - time.monotonic()
-                        if remaining <= 0:
+                        if remaining <= 0 and not exited:
                             raise TurnTimeout(bytes(output).decode('utf-8', errors='replace'))
-                        for key, _ in streams.select(min(remaining, .25)):
+                        ready = streams.select(0 if exited else min(remaining, .25))
+                        if exited and (not ready or drained >= DRAIN_LIMIT):
+                            break
+                        for key, _ in ready:
                             chunk = os.read(key.fileobj.fileno(), 65536)
                             if not chunk:
                                 streams.unregister(key.fileobj)
                             else:
                                 key.data.extend(chunk)
-                                if len(output) + len(errors) > MAX_OUTPUT:
+                                if exited:
+                                    drained += len(chunk)
+                                elif len(output) + len(errors) > MAX_OUTPUT:
                                     raise OverflowError('dsh output exceeds limit')
                 try:
                     code = process.wait(timeout=max(deadline - time.monotonic(), 0))
                 except subprocess.TimeoutExpired:
                     raise TurnTimeout(bytes(output).decode('utf-8', errors='replace')) from None
-                return code, bytes(output).decode('utf-8'), bytes(errors).decode('utf-8', errors='replace')
+                return code, bytes(output).decode('utf-8', errors='replace'), bytes(errors).decode('utf-8', errors='replace')
             finally:
                 try:  # Même après une sortie normale : aucun descendant ne survit au tour.
                     os.killpg(process.pid, signal.SIGKILL)
@@ -306,7 +318,8 @@ def run(command, cwd, env, prompt, timeout):
 
 def parse_events(stdout):
     events, invalid = [], 0
-    for line in stdout.splitlines():
+    # Pas splitlines() : JSON.stringify laisse U+2028, U+2029 et U+0085 tels quels dans une ligne.
+    for line in stdout.split('\n'):
         if not line.strip():
             continue
         try:
