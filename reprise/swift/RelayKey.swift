@@ -3,7 +3,9 @@
 // Comme n'importe qui peut lancer ce programme, la clé ne sort qu'après Touch ID ou le mot de passe
 // macOS, à chaque lecture. Elle est saisie ici, au Terminal, et ne passe par aucun argument ni fichier.
 // Signé avec le runtime durci (native-install) : aucune bibliothèque ne peut y être injectée.
-// Garder ce fichier petit et stable : sans certificat, le modifier impose de redéposer la clé.
+// Signature toujours ad hoc : l'autorisation suit l'empreinte exacte de ce programme. Un certificat
+// laisserait lire la clé, sans confirmation, à tout programme signé de même.
+// Garder ce fichier petit et stable : le modifier impose de redéposer la clé.
 import Foundation
 import LocalAuthentication
 import Security

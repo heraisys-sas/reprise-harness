@@ -9,8 +9,9 @@ La VM reçoit une copie neuve du dépôt, un dossier DSH neuf et la socket du re
 
 Clé : dsh_expert ne lit aucune clé, et cela reste vrai. Ici, le relais la lit en mémoire,
 dans le Trousseau (`{"keychain": NOM}`), dans le magasin de DSH (`{"dsh_credential": NOM}`) ou dans
-un fichier 0600 (`{"file": CHEMIN}`). Seul le Trousseau la garde hors de portée d'un DSH lancé hors
+un fichier 0600 (`{"file": CHEMIN}`). Seul le Trousseau protège la clé au repos d'un DSH lancé hors
 VM : le programme natif RelayKey est seul autorisé à la lire, et demande Touch ID à chaque mission.
+Elle est ensuite en mémoire dans ce processus jusqu'à la fin de la mission.
 
 Retour : un patch, jamais appliqué. La VM peut écrire dans le `.git` de sa copie, donc y
 placer une configuration qui lance des programmes. Le patch est donc calculé avec un dépôt

@@ -78,7 +78,9 @@ if [ "$NATIVE_RESTORED" = 0 ]; then
         codesign --verify --strict "$APP/Contents/MacOS/Vault"
     fi
     # Hardened runtime: no library injection into the only program allowed to read the relay key.
-    codesign --force --options runtime --sign "${REPRISE_SIGNING_IDENTITY:--}" --identifier local.reprise.relay-key "$APP/Contents/MacOS/RelayKey"
+    # Always ad hoc, never REPRISE_SIGNING_IDENTITY: any program signed with that certificate and
+    # identifier would read the key without confirmation. The exact cdhash is the protection.
+    codesign --force --options runtime --sign - --identifier local.reprise.relay-key "$APP/Contents/MacOS/RelayKey"
     codesign --verify --strict "$APP/Contents/MacOS/RelayKey"
     # Metadata.appintents + Siri training; fails on an empty result (both processors can exit 0 silently).
     python3 "$ROOT/app_intents_build.py" process "$APP" "$INTENTS_WORK" "$TARGET" "$@"

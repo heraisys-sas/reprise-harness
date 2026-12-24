@@ -35,7 +35,7 @@ reprise dsh-vm key-delete NOM
 - **Chaque lecture demande Touch ID ou le mot de passe macOS.** N'importe quel programme peut lancer `RelayKey` : c'est cette confirmation qui protège la clé. La boîte cite la clé et le projet. Refuser toute demande que l'on n'a pas lancée.
 - **`status` ne demande rien** et ne montre jamais la clé.
 
-**Mises à jour.** Sans certificat, l'autorisation suit l'empreinte exacte de `RelayKey`. Elle survit aux nouvelles versions de Reprise tant que `RelayKey.swift` et les outils Apple de compilation ne changent pas ; sinon `status` demande de redéposer la clé. Une signature par certificat Apple (`REPRISE_SIGNING_IDENTITY`) évite ce nouveau dépôt, mais change aussi l'identité de `Vault`, dont l'accès est alors à autoriser de nouveau.
+**Mises à jour.** L'autorisation suit l'empreinte exacte de `RelayKey`. Elle survit aux nouvelles versions de Reprise tant que `RelayKey.swift` et les outils Apple de compilation ne changent pas ; sinon `status` demande de redéposer la clé. `RelayKey` reste volontairement signé sans certificat, même avec `REPRISE_SIGNING_IDENTITY` : tout programme signé avec le même certificat pourrait lire la clé sans confirmation.
 
 Un autre programme du compte peut supprimer la clé ou la remplacer, sans pouvoir la lire.
 
@@ -66,5 +66,6 @@ Les dossiers des missions restent dans `dsh-vm/` de l'état de Reprise ; aucun n
 - Tout ce qui entre dans la VM peut être envoyé au fournisseur du modèle.
 - Le relais et la virtualisation de macOS forment la frontière : une faille de l'un ou de l'autre la percerait.
 - Un fichier de clé en 0600 reste lisible par tout programme du même compte, donc par un DSH lancé hors micro-VM. Pour une clé à réserver à cette route, utiliser le Trousseau.
+- Le Trousseau protège la clé au repos. Après confirmation, elle est dans la mémoire du processus de la mission : un programme du même compte capable de l'inspecter, ou de modifier les fichiers de Reprise, pourrait la prendre.
 - Pas de suite de conversation, d'interface, de dépôt privé ni d'appel par `reprise_delegate`.
 - Pas de plafond de disque : une mission peut remplir le volume du Mac par sa copie de travail.

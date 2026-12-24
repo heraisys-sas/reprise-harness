@@ -84,7 +84,9 @@ class RelayKeyTest(unittest.TestCase):
 class ProductionBuildTest(unittest.TestCase):
     def test_build_is_hardened_and_never_enables_testing(self):
         script = (ROOT / 'native-install').read_text()
-        self.assertIn('--options runtime', script)
+        signing = [line for line in script.splitlines() if 'codesign' in line and 'relay-key' in line and '--sign' in line]
+        self.assertEqual(len(signing), 1)
+        self.assertIn('--options runtime --sign - ', signing[0])  # jamais un certificat : voir RelayKey.swift
         self.assertNotIn('TESTING', script)
 
 
