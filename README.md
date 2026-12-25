@@ -79,7 +79,7 @@ Le détail de ce qui tourne réellement est dans la section « État du code » 
 
 ## Construire et lancer
 
-Sur macOS 26+ ARM64 avec les outils Swift/SDK 26+ et Python de build ([prérequis complets](docs/runbooks/PREREQUISITES.md)), construire puis lancer le bundle autonome avec une archive Python épinglée :
+Sur macOS 26+ ARM64 avec Xcode complet (SDK macOS 27) et Python de build ([prérequis complets](docs/runbooks/PREREQUISITES.md)), construire puis lancer le bundle autonome avec une archive Python épinglée :
 
 ```sh
 python3 reprise/release_build.py build --runtime-archive /chemin/archive-python-epinglee.tar.gz
@@ -117,7 +117,7 @@ L'historique des versions est consolidé dans le [CHANGELOG](CHANGELOG.md) ; les
 - [Registre de projets](docs/contracts/PROJECT-REGISTRY-CONTRACT.md) et [mémoire/checkpoints](docs/contracts/ORCHESTRATOR-MEMORY-CONTRACT.md) — prototypes et frontières d'accès.
 - [Pilote Apple](docs/integrations/apple/APPLE-PILOT-SERVICE.md) et [route Apple Intelligence](docs/integrations/apple/APPLE-INTELLIGENCE-INTEGRATION.md) — deux fonctions expérimentales distinctes.
 - [Premier déploiement](docs/runbooks/FIRST-DEPLOYMENT.md) — installation de Reprise puis de chaque harness dans les deux sens, avec `reprise setup check` (lecture seule).
-- [Prérequis](docs/runbooks/PREREQUISITES.md) — obligatoires, recommandés et facultatifs (Apple Intelligence, `container`, GitHub, harness), avec vérification et comportement si absent.
+- [Prérequis](docs/runbooks/PREREQUISITES.md) — à installer avant, avec ou après Reprise : obligatoires, recommandés et facultatifs (Apple Intelligence, `container`, GitHub, harness), avec vérification et comportement si absent.
 - [Planificateur](docs/runbooks/SCHEDULER-SERVICE.md) et [mise à jour gérée](docs/runbooks/MANAGED-UPDATE.md).
 
 ## Configuration, confidentialité et contribution
