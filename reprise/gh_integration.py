@@ -33,6 +33,8 @@ ACTOR_ACCESS = {METAAI_ACTOR: ('off', 'read')}
 READ_TOOLS = ('reprise_gh_read',)
 WRITE_TOOLS = ('reprise_gh_close_issue', 'reprise_gh_comment', 'reprise_gh_create_issue',
                'reprise_gh_create_pull', 'reprise_gh_merge', 'reprise_gh_read', 'reprise_gh_review')
+# Exposés en plus avec --workspace (#299) : prendre une issue, enregistrer, terminer.
+ISSUE_TOOLS = ('reprise_issue_finish', 'reprise_issue_save', 'reprise_issue_take')
 MAX_PROFILE = 60
 
 
@@ -84,9 +86,10 @@ def token_path(gh_dir, actor):
     return paths(gh_dir)['tokens'] / (actor + '.token')
 
 
-def entry(release, gh_dir, gh, actor, verify_state=None):
+def entry(release, gh_dir, gh, actor, verify_state=None, workspace=None):
     """Entrée reprise-gh. verify_state (#327) : dossier d'état du pont expert (--state), lu
-    en lecture seule par reprise_issue_save/finish pour les verdicts reprise_verify."""
+    en lecture seule par reprise_issue_save/finish pour les verdicts reprise_verify.
+    workspace (#299) : dépôt où Reprise crée issues/<n>/ ; sans effet hors du droit write."""
     if gh['access'] == 'off':
         return None
     if gh['access'] not in ACTOR_ACCESS.get(actor, ACCESS):
@@ -97,6 +100,8 @@ def entry(release, gh_dir, gh, actor, verify_state=None):
                  '--policy', str(where['policy']), '--audit', str(where['audit'])]
     if gh['access'] == 'write':
         arguments += ['--token-file', str(token_path(gh_dir, actor)), '--allow-write']
+        if workspace is not None:
+            arguments += ['--workspace', str(workspace)]
     if verify_state is not None:
         arguments += ['--verify-state', str(verify_state)]
     return {'command': str(release / 'Contents/Resources/runtime/bin/python3'), 'args': arguments}
@@ -319,7 +324,8 @@ def probe(configured, gh, gh_dir, actor):
     messages = [json.loads(line) for line in response.stdout.splitlines()]
     info = next(m['result']['serverInfo'] for m in messages if m.get('id') == 1)
     names = sorted(tool['name'] for m in messages if m.get('id') == 2 for tool in m['result']['tools'])
-    expected = sorted(WRITE_TOOLS if effective == 'write' else READ_TOOLS)
+    issues = ISSUE_TOOLS if '--workspace' in configured['args'] else ()
+    expected = sorted(WRITE_TOOLS + issues if effective == 'write' else READ_TOOLS)
     if info.get('name') != 'reprise-gh' or names != expected:
         raise ValueError('Catalogue gh différent des droits sélectionnés.')
     residue = gh['access'] != 'write' and (state['file'] or bool(state['active']))
