@@ -254,6 +254,7 @@ Il vérifie aussi que la route choisie figure parmi les candidats et que `low` �
 - Lire ou acquitter une réponse n'est pas l'accepter.
 - Quota épuisé, refus et admission ne sont ni des réussites ni des échecs, comme dans `route_confidence.py`.
 - Une absence d'étiquette reste « inconnue ».
+- Une livraison corrigée ou rouverte sous 7 jours est affichée « à vérifier » par `reprise delegation-report --deliveries` `(décision opérateur 25/12, #723)`. Elle n'entre ni dans le seuil, ni dans les références : elle juge le travail d'un agent sur une issue, presque jamais une délégation.
 
 **Piège** : optimiser « rendue » favoriserait les réponses rapides et creuses. Aucun routage ne doit s'appuyer sur cette étiquette seule.
 

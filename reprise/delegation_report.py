@@ -4,7 +4,8 @@ Lit STATE/expert.sqlite et répond à trois questions : que sont devenues les
 délégations, quelles routes échouent, et y a-t-il assez d'échecs pour essayer un
 prédicteur (docs/specs/OPENTELEMETRY.md, étape 1).
 
-- Lecture seule : aucune base n'est modifiée, aucun réseau, aucun agent appelé.
+- Lecture seule : aucune base n'est modifiée, aucun agent appelé ; aucun réseau, sauf GitHub en
+  lecture avec --deliveries (delivery_signals, #723).
 - Des nombres seulement (G2) : ni request_key, ni question, ni réponse, ni chemin.
   Une route ou un état hors format connu s'affiche « autre ».
 - L'issue écrite dans routing_events au retour de l'appel peut n'être qu'une
@@ -14,7 +15,7 @@ prédicteur (docs/specs/OPENTELEMETRY.md, étape 1).
   est partie, pas qu'une réponse est arrivée : il ne compte pas comme réussite.
 - Une substitution écrit deux lignes pour un seul envoi (l'envoi, puis sa trace
   routing_substituted) : la trace est comptée à part, jamais comme une délégation.
-- `needs_review` n'est pas un échec avéré : la réponse existe et reste à relire.
+- `needs_review` n'est pas un échec avéré : la réponse est incomplète, perdue à la capture, ou reste à relire.
 - Un refus de crédit du fournisseur (402, aucun token) que DSH a noté `failed` est lu comme
   un quota : le travail n'a pas commencé.
 - Un échec dû à un défaut connu de Reprise (KNOWN_DEFECTS) reste affiché avec sa cause,
@@ -31,6 +32,7 @@ import statistics
 import sys
 import time
 
+import delivery_signals
 import policy_facts
 import route_confidence
 
@@ -420,6 +422,9 @@ def main(root, argv=None):
     parser.add_argument('--state', help='Dossier d’état Reprise (défaut : emplacement standard)')
     parser.add_argument('--days', type=int, default=WINDOW_DAYS, help='Fenêtre du rythme récent (défaut : %(default)s)')
     parser.add_argument('--json', action='store_true')
+    parser.add_argument('--deliveries', action='store_true',
+                        help='Ajoute les livraisons à vérifier et les issues reprises par un autre agent, lues sur GitHub (#723)')
+    parser.add_argument('--repo', help='Dépôt OWNER/REPO pour --deliveries (défaut : celui du dossier courant)')
     args = parser.parse_args(argv)
     if args.days < 1:
         parser.error('--days doit valoir au moins 1')
@@ -428,5 +433,8 @@ def main(root, argv=None):
     except Unavailable as error:
         print(error, file=sys.stderr)
         return 1
-    print(json.dumps(result, ensure_ascii=False) if args.json else render(result))
+    if args.deliveries:
+        result['deliveries'] = delivery_signals.collect(args.repo, args.days)
+    print(json.dumps(result, ensure_ascii=False) if args.json
+          else '\n'.join([render(result), *(delivery_signals.render(result['deliveries']) if args.deliveries else ())]))
     return 0
