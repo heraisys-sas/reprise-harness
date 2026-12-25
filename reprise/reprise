@@ -29,6 +29,11 @@ if len(sys.argv) > 1 and sys.argv[1] == 'service-run':
     import managed_services
     sys.exit(managed_services.main(sys.argv[2:]))
 
+if len(sys.argv) > 1 and sys.argv[1] == 'container-service-startup':
+    # #313 : démarre le service Apple container s'il est arrêté ; sans base d'état.
+    import container_service
+    sys.exit(container_service.main())
+
 if len(sys.argv) > 1 and sys.argv[1] == 'checkpoint-completions-serve':
     # Issue #335 lot 3 : pseudo-modèle OpenAI local pour la compaction DSH (zéro inférence).
     import checkpoint_completions

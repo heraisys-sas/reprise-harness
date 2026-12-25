@@ -147,6 +147,7 @@ struct ServicesPage: View {
             .buttonStyle(.bordered)
 
             if let row = selected { detail(row) }
+            containerService
             ClonedAppsCard(app: app)  // #581 : copies pilotées par ces services (déplacée d'Intégrations)
                 .padding(.top, 8)
             }
@@ -178,6 +179,29 @@ struct ServicesPage: View {
         Button("Afficher dans le Finder") {
             NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: row.logPath)])
         }.disabled(!FileManager.default.fileExists(atPath: row.logPath))
+    }
+
+    /// #313 : service launchd partagé, pas un enfant de Reprise ; d'où une ligne à part, sans arrêt.
+    @ViewBuilder private var containerService: some View {
+        let status = app.containerStartupResult["status"] as? String ?? ""
+        if app.containerStarting {
+            InlineStatus(busy: true, message: "Vérification du service container…")
+        } else if !status.isEmpty {
+            HStack(spacing: 10) {
+                switch status {
+                case "started", "already_running": StatusBadge(label: "Actif à l’ouverture", tone: .ok, context: "container")
+                case "absent": StatusBadge(label: "Programme absent", tone: .neutral, context: "container")
+                default: StatusBadge(label: "Non démarré", tone: .attention, context: "container")
+                }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("container").font(.callout.weight(.semibold))
+                    Text(app.containerStartupResult["message"] as? String ?? "")
+                        .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                }
+                Spacer()
+                Button("Vérifier et démarrer") { app.startContainerService() }.buttonStyle(.bordered)
+            }
+        }
     }
 
     private func detail(_ row: ServiceRow) -> some View {
