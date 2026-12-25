@@ -117,7 +117,7 @@ Vérification : `python3 -W error::ResourceWarning -m unittest discover -s repri
 
 ### Prérequis du prototype macOS
 
-macOS 26.0+ sur Apple silicon, SDK macOS 26+ et Python ≥ 3.11 pour le build, archive CPython épinglée pour le runtime embarqué. Apple Intelligence, `container`, GitHub et les harness sont facultatifs et indépendants. Liste complète, vérifications et comportement en cas d'absence : [PREREQUISITES.md](../docs/runbooks/PREREQUISITES.md). Diagnostic sans génération : `Reprise.app/Contents/MacOS/FoundationExplain --status` ; minimums produits dans `Contents/Resources/native-manifest.json`.
+macOS 26.0+ sur Apple silicon, Xcode complet (SDK macOS 27), Python ≥ 3.11 et Ansible pour le build et l’installation, archive CPython épinglée pour le runtime embarqué. Apple Intelligence, `container`, GitHub et les harness sont facultatifs et indépendants. Liste complète, vérifications et comportement en cas d'absence : [PREREQUISITES.md](../docs/runbooks/PREREQUISITES.md). Diagnostic sans génération : `Reprise.app/Contents/MacOS/FoundationExplain --status` ; minimums produits dans `Contents/Resources/native-manifest.json`.
 
 ### Préparer les états depuis le bundle
 
