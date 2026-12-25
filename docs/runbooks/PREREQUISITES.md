@@ -24,7 +24,7 @@ sudo xcodebuild -license accept
 brew install python ansible
 ```
 
-**Première installation** : `deploy/installer` met à jour une installation dont les intégrations (DSH, Claude, Claude Code, Codex, Antigravity) existent déjà ; sans elles, son plan est refusé avant toute modification. Poser d'abord l'app seule : [FIRST-DEPLOYMENT §1](FIRST-DEPLOYMENT.md#1-socle-reprise).
+**Première installation** : lancer `deploy/installer` depuis la copie du dépôt. Il pose l'app, laisse de côté ce qui n'est pas encore en place (planificateur, DSH, Claude, Claude Code, Codex, Antigravity) et affiche la suite : [FIRST-DEPLOYMENT §1](FIRST-DEPLOYMENT.md#1-socle-reprise) (décision opérateur 25/12, #679).
 
 ## Obligatoire
 

@@ -54,8 +54,11 @@ pourvu que le socket réponde au moment du plan (décision opérateur 11/12, #45
 Sans `--components`, seul le bundle est installé. `--home`, `--app` et `--state`
 permettent de choisir explicitement une installation ; ils ne déplacent ni
 n’initialisent ses données. Les intégrations DSH et Claude sélectionnées doivent
-déjà être gérées. Pour une première installation, poser le bundle seul puis
-préparer les états et les intégrations par les parcours d’onboarding existants.
+déjà être gérées, sinon le plan est refusé. Avec `--managed-only`, les composants pas
+encore en place sont écartés et listés avec leur raison dans `skipped`, à côté du plan ;
+sans registre préparé, seul `app` est gardé. `deploy/installer` l’utilise toujours, donc
+aussi pour une première installation ; préparer ensuite l’état puis les intégrations dans
+l’app. Un manifeste illisible reste un refus. (décision opérateur 25/12, #679)
 Le code est aussi embarqué : utiliser le Python du paquet avec `-E -s -B`
 et le chemin `Contents/Resources/helpers/managed_update.py`.
 
