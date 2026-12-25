@@ -34,6 +34,7 @@ import uuid
 
 import backend_registry
 import claude_worker
+import container_service
 import dsh_expert
 import dsh_relay
 import filesystem_guards
@@ -336,6 +337,8 @@ def run(state, project, question, timeout=dsh_expert.DEFAULT_TIMEOUT):
         raise Refused('Mission requise sur stdin, %d caractères au plus.' % QUESTION_MAX_CHARS)
     if not 0 < timeout <= MAX_TIMEOUT:
         raise Refused('Délai : de 1 à %d secondes.' % MAX_TIMEOUT)
+    if load_config(state)['enabled'] is True:
+        container_service.ready_program(child_env())
     ready = status(state)
     if ready['status'] != 'ready':
         return ready

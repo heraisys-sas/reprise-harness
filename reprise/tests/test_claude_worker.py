@@ -148,7 +148,8 @@ class WorkerTests(unittest.TestCase):
         kwargs = dict(issue=7, model='sonnet', effort='medium', level='standard', mcp_args=['-E', 'gh.py'],
                       subscription_only=True, on_init=lambda ident, model: admitted.append(ident)) | options
         with patch.dict(os.environ, {'ANTHROPIC_API_KEY': 'sk-test', 'CLAUDE_CODE_USE_BEDROCK': '1'}), \
-                patch.object(claude_worker, 'container_program', return_value=getattr(self, 'engine', str(self.container))):
+                patch.object(claude_worker, 'container_program', return_value=getattr(self, 'engine', str(self.container))), \
+                patch('container_service.startup', return_value={'status': 'failed'}):   # jamais le vrai service
             result = claude_worker.work(str(self.program), self.root, 'Fix tool', **kwargs)
         calls = [json.loads(line) for line in (self.bin / 'calls.jsonl').read_text().splitlines()] \
             if (self.bin / 'calls.jsonl').exists() else []

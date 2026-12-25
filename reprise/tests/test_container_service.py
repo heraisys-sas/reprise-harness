@@ -57,6 +57,14 @@ class ContainerServiceStartupTests(unittest.TestCase):
         (self.bin / 'noisy').touch()
         self.assertEqual(container_service.startup()['status'], 'started')
 
+    def test_ready_program_starts_a_service_stopped_since_launch(self):
+        self.assertEqual(container_service.ready_program(dict(os.environ)), str(self.program))
+        self.assertIn('system start --enable-kernel-install', self.calls())
+
+    def test_ready_program_is_none_when_start_fails(self):
+        (self.bin / 'broken').touch()
+        self.assertIsNone(container_service.ready_program(dict(os.environ)))
+
     def test_missing_tool_is_not_a_failure(self):
         self.program.unlink()
         with patch.object(container_service, 'DEFAULT_PROGRAM', str(self.program)):

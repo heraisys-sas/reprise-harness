@@ -1,4 +1,4 @@
-"""Service Apple `container` démarré à l'ouverture de Reprise (#313) : `reprise container-service-startup`.
+"""Service Apple `container` démarré à l'ouverture de Reprise et avant usage (#313) : `reprise container-service-startup`.
 
 launchd possède ce service, partagé avec les autres clients (connecteur de Claude Desktop, Terminal) :
 Reprise le démarre s'il est arrêté, et ne l'arrête jamais. Un échec est rapporté, il ne bloque rien.
@@ -38,6 +38,12 @@ def startup():
         return {'status': 'started', 'message': 'Service démarré par Reprise.'}
     return {'status': 'failed', 'message': 'Démarrage non confirmé. Dans Terminal : container system start. '
                                            + (detail or 'Aucun détail fourni.')}
+
+
+def ready_program(env):
+    """CLI container au service actif, démarré au besoin, sinon None : il peut s'arrêter après l'ouverture de Reprise."""
+    return claude_worker.container_program(env) or (
+        claude_worker.container_program(env) if startup()['status'] in ('started', 'already_running') else None)
 
 
 def main():
