@@ -1,0 +1,5 @@
+---
+# Dossier monté en écriture dans la micro-VM ; vide : celui du connecteur gh de Claude Desktop (--gh-workspace).
+reprise_desktop_commander_workspace: ""
+# true : remplacer une entrée reprise-desktop-commander-container modifiée à la main.
+reprise_desktop_commander_replace: false

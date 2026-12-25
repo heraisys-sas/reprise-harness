@@ -11,3 +11,4 @@
   roles:
     - role: reprise_build
     - role: reprise_update
+    - role: reprise_desktop_commander

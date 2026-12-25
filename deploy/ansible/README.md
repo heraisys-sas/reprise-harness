@@ -45,6 +45,7 @@ daemon Quick Apply `claude-desktopd` (socket, lsof, père : enfant de Reprise ou
 | Le planificateur ne tick plus | `--tags services` | repointe le plist scheduler + kickstart | [SCHEDULER-SERVICE](../../docs/runbooks/SCHEDULER-SERVICE.md) |
 | Quick Apply ne répond plus (socket orphelin) | `--tags services` | Reprise quitte proprement puis est rouverte : elle relance ses enfants (claude-desktopd, checkpoint-completions, codexd) ; contrôle que le daemon est son enfant (#564) | [MANAGED-UPDATE](../../docs/runbooks/MANAGED-UPDATE.md#services-enfants-de-reprise-après-apply) |
 | Intégration claude/harness déréglée | `--tags integrations` | plan → apply → verify par API module | — |
+| Le connecteur Desktop Commander manque dans Claude Desktop | `--tags desktop_commander` | vérifie qu’il démarre en micro-VM, sauvegarde la configuration, ajoute l’entrée | [CLAUDE-CONNECTOR](../../docs/integrations/claude/CLAUDE-CONNECTOR.md) |
 | Le pont Meta AI ne répond plus | `--tags metaai` | répare modules/plist metaaid, recycle le daemon, vérifie qu'il tourne (pont fichiers, #277) | [METAI-INTEGRATION](../../docs/integrations/metaai/METAI-INTEGRATION.md) |
 | Copie Meta AI patchée périmée après update de l'app | `--tags metaai-copy -e reprise_metaai_redeploy=true` | plan lu + confirmé à la volée, apply, verify | [METAI-QUICKINVOKE](../../docs/integrations/metaai/METAI-QUICKINVOKE.md) |
 | Installer une nouvelle version | `deploy/installer` | build autonome puis managed_update, sans question | [RUNTIME-PACKAGING](../../docs/runbooks/RUNTIME-PACKAGING.md), [MANAGED-UPDATE](../../docs/runbooks/MANAGED-UPDATE.md) |
@@ -63,6 +64,7 @@ les seules sauvegardes supprimables).
 | `update` | `reprise_update` | `managed_update` plan/pause/apply/verify (reçu horodaté) ; ferme Reprise avant l'apply |
 | `services` | `reprise_services` | repointe le LaunchAgent scheduler, ouvre ou relance Reprise.app (père de ses services, #564) |
 | `integrations` | `reprise_integrations` | réapplique claude + harness + antigravity via les outils propriétaires |
+| `desktop_commander` | `reprise_desktop_commander` | ajoute à Claude Desktop le connecteur Desktop Commander en micro-VM, après Reprise ([CLAUDE-CONNECTOR](../../docs/integrations/claude/CLAUDE-CONNECTOR.md)) |
 | `metaai` | `reprise_metaai` | répare/recycle le pont Meta AI (modules, plist, `metaaid`) |
 | `metaai-copy` | `reprise_metaai` | redéploie la copie patchée (consentement double) |
 | `verify` | `reprise_verify` | preuve par `lsof` (daemon enfant de Reprise, runtime de l'app) + vérification API module des intégrations |

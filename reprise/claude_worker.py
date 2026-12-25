@@ -226,7 +226,8 @@ def tests(root, files):
     if not selected:
         return {'status': 'none', 'reason': 'No targeted test beside the changed files.'}
     env = {key: os.environ[key] for key in ('HOME', 'PATH', 'TMPDIR', 'LANG') if key in os.environ}
-    program = None if ',' in str(root) else container_program(env)
+    import container_service  # importe ce module
+    program = None if ',' in str(root) else container_service.ready_program(env)
     if not program:
         return {'status': 'not_run', 'reason': 'Apple container service unavailable or stopped; tests never run on the host.'}
     image = local_test_image(program, env)

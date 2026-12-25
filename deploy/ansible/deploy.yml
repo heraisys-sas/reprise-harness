@@ -4,6 +4,7 @@
 #   --tags diag      état complet lecture seule (premier réflexe)
 #   --tags services  repointer le scheduler, ouvrir ou relancer Reprise (père de ses services, #564)
 #   --tags integrations  réappliquer les intégrations managées (plan->apply->verify)
+#   --tags desktop_commander  connecteur Desktop Commander en micro-VM pour Claude Desktop
 #   --tags metaai    réparer le pont Meta AI (metaaid, montage, copie patchée)
 #   --tags update    mise à jour transactionnelle managed_update (plan lu avant apply)
 #   --tags build     reconstruire le bundle autonome
@@ -27,6 +28,8 @@
       tags: [services]
     - role: reprise_integrations
       tags: [integrations]
+    - role: reprise_desktop_commander
+      tags: [desktop_commander]
     - role: reprise_metaai
       tags: [metaai, metaai-copy]
     - role: reprise_verify

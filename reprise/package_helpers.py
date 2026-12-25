@@ -18,6 +18,7 @@ ASSETS += ('runtime_paths.py',)  # #323 : chemins des sockets des démons (~/.re
 ASSETS += ('desktop_patch.py',)  # #323 : importé par setup_check (patch ReClaude périmé) ; repatch depuis le bundle.
 ASSETS += ('dsh_profile.py',)  # #380 : reprise dsh-profile-plan/apply/verify, importé par setup_check.
 ASSETS += ('dsh_vm.py', 'dsh_relay.py')  # #313 : reprise dsh-vm, mission DSH en micro-VM.
+ASSETS += ('container_service.py',)  # #313 : service container démarré à l'ouverture de Reprise.
 ASSETS += ('setup_check.py',)  # #322 : `reprise setup check`, état de premier déploiement en lecture seule.
 ASSETS += ('siri_inbox_acl.py', 'siri_inbox_model.py', 'siri_inbox_store.py', 'siri_inbox_cli.py')
 ASSETS += ('intent_status.py',)  # #314 L2 : résumés en lecture pour les App Intents.
