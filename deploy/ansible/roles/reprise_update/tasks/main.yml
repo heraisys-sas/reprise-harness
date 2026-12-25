@@ -3,6 +3,8 @@
 # plan écrit sur disque -> PAUSE de lecture (sauf reprise_auto_approve) -> apply -> verify.
 # Le plan est calculé et appliqué par le même code, celui du bundle à installer : deux
 # versions différentes de managed_update peuvent produire deux plans différents.
+# --managed-only : sur un Mac neuf, seule l'app est posée ; les intégrations pas encore en
+# place sont écartées et annoncées au lieu de faire refuser le plan (#679).
 # cleanup n'est JAMAIS lancé par le playbook : il reste une décision humaine après
 # observation des nouveaux logs (le reçu liste les seules sauvegardes supprimables).
 - name: Localiser le dernier bundle construit
@@ -35,7 +37,7 @@
   ansible.builtin.command:
     argv: >-
       {{ update_tool + ['plan', '--bundle', update_app, '--app', reprise_target_app,
-         '--state', reprise_state_dir, '--components', reprise_update_components,
+         '--state', reprise_state_dir, '--components', reprise_update_components, '--managed-only',
          '--profile', reprise_harness_profile, '--codex-entry', reprise_update_codex_entry]
          + (['--activate-scheduler'] if reprise_update_activate_scheduler | bool else [])
          + (['--relaunch-app'] if reprise_update_relaunch_app | bool else []) }}
@@ -55,6 +57,13 @@
     content: "{{ update_plan.stdout }}"
     dest: "{{ update_plan_file }}"
     mode: "0600"
+
+- name: Annoncer ce qui n'est pas encore en place sur ce Mac
+  ansible.builtin.debug:
+    msg: >-
+      Pas encore en place sur ce Mac, donc laissés de côté :
+      {% for item in (update_plan.stdout | from_json).skipped %}{{ item.component }} ({{ item.reason }}){{ '.' if loop.last else ', ' }}{% endfor %}
+  when: (update_plan.stdout | from_json).skipped | default([]) | length > 0
 
 - name: Avertir si l'outil bash de DSH reste désactivé (#651)
   ansible.builtin.debug:

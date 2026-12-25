@@ -8,6 +8,7 @@
 
 - name: Retrouver le reçu
   ansible.builtin.set_fact:
+    verify_skipped: "{{ (verify_plan.content | b64decode | from_json).skipped | default([]) | map(attribute='component') | list }}"
     update_receipt: >-
       {{ reprise_support_dir }}/maintenance/updates/{{ (verify_plan.content | b64decode | from_json).plan.id }}/receipt.json
 
@@ -43,12 +44,22 @@
   ansible.builtin.set_fact:
     verify_result: "{{ (update_verify.stdout | from_json) if update_verify.stdout is match('\\{') else {'message': update_verify.stderr} }}"
 
+- name: Indiquer la suite d'une première installation
+  ansible.builtin.debug:
+    msg:
+      - "Reprise est installée. Il reste à la préparer :"
+      - "1. Dans la fenêtre de Reprise, créer un nouvel état ou importer un état existant."
+      - "2. Quitter puis rouvrir Reprise : elle installe alors son planificateur."
+      - "3. Brancher les outils voulus depuis l'onglet Intégrations. Les prochains deploy/installer les mettront à jour."
+  when: update_verify.rc == 0 and 'scheduler' in verify_skipped
+
 - name: Conclure
   ansible.builtin.assert:
     that: update_verify.rc == 0
     success_msg: >-
-      Reprise est installée et vérifiée. Rouvrir DSH, Claude et Codex pour charger la nouvelle version.
-      L'ancienne app est gardée ; pour la supprimer plus tard : managed_update.py cleanup
+      Reprise est installée et vérifiée.
+      {{ '' if 'scheduler' in verify_skipped else 'Rouvrir DSH, Claude et Codex pour charger la nouvelle version.' }}
+      Si une ancienne app a été remplacée, elle est gardée ; pour la supprimer plus tard : managed_update.py cleanup
       --receipt '{{ update_receipt }}'
     fail_msg: >-
       Reprise est installée, mais la vérification signale un écart.

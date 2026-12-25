@@ -340,6 +340,53 @@ def scheduler_drift(helpers, home, state):
     return {'configured_release': configured, 'expected_release': expected}
 
 
+def managed_only(home, state, components, profiles=(), codex_entries=()):
+    """Sélection réduite à ce qui est déjà en place sur ce Mac (`--managed-only`).
+
+    Lecture seule. Retourne (composants, profils, entrées Codex, écartés) ; chaque
+    composant écarté porte sa raison. Un manifeste illisible reste une erreur : seule
+    l'absence d'intégration gérée écarte un composant, jamais une anomalie."""
+    home, state = map(safe, (home, state))
+    if not scheduler.initialized(state) or not (state / 'tasks.sqlite').is_file():
+        # Mac neuf : aucun registre à lire, l'app le prépare à son premier lancement.
+        reason = 'registre Reprise non préparé'
+        return ([c for c in components if c == 'app'], [], [],
+                [{'component': c, 'reason': reason} for c in components if c != 'app'])
+
+    def installed(value):
+        return bool(value) and value.get('status') == 'installed'
+
+    kept, skipped, selected_profiles, entries = [], [], [], []
+    for name in components:
+        reason = None
+        if name == 'harness':
+            dsh = home / '.dsh'
+            existing = harness.inspect(dsh)['profiles'] if (dsh / 'profiles').is_dir() else []
+            managed = [p for p in existing if installed(harness.manifest(harness.context(dsh, p)[2]))]
+            selected_profiles = [p for p in profiles if p in managed] or managed
+            if not managed:
+                reason = 'aucun profil DSH géré par Reprise'
+        elif name == 'claude' and not installed(claude.metadata(claude.paths(home)[2])):
+            reason = 'connecteur Claude Desktop non géré par Reprise'
+        elif name == 'claude-code' and not installed(claude_code.metadata(claude_code.paths(home)[1])):
+            reason = 'entrée Claude Code non gérée par Reprise'
+        elif name == 'antigravity' and not installed(antigravity.metadata(antigravity.paths(home)['managed'])):
+            reason = 'intégration Antigravity non gérée par Reprise'
+        elif name == 'codex':
+            config = home / '.codex/config.toml'
+            servers = tomllib.loads(config.read_text()).get('mcp_servers', {}) if config.is_file() else {}
+            entries = [e for e in codex_entries if e in servers]
+            if not entries:
+                reason = 'aucune entrée Reprise dans Codex'
+            elif not engines.executable('codex-cli'):
+                entries, reason = [], 'programme Codex introuvable'
+        if reason:
+            skipped.append({'component': name, 'reason': reason})
+        else:
+            kept.append(name)
+    return kept, selected_profiles, entries, skipped
+
+
 def plan(source, destination, home, state, components=('app',), profiles=(), activate=False,
          relaunch=False, ident=None, codex_entries=(), no_app_backup=False, gh_access=None):
     ident = ident or str(uuid.uuid4())
@@ -1127,6 +1174,8 @@ def main(argv=None):
         if name == 'plan':
             p.add_argument('--bundle', required=True)
             p.add_argument('--components', default='app', help=','.join(COMPONENTS))
+            p.add_argument('--managed-only', action='store_true',
+                           help='Écarter, avec leur raison (`skipped`), les composants pas encore en place sur ce Mac au lieu de refuser le plan')
             p.add_argument('--profile', action='append', default=[])
             p.add_argument('--codex-entry', action='append', default=[], choices=tuple(codex_config.ENTRIES))
             p.add_argument('--gh-access', choices=codex_config.gh_integration.ACCESS, default=None,
@@ -1146,8 +1195,18 @@ def main(argv=None):
     try:
         if args.command in ('inspect','plan'):
             state = args.state or str(Path(args.home) / 'Library/Application Support/Reprise/state')
-            result = inspect(args.app,args.home,state) if args.command == 'inspect' else {'plan': plan(
-                args.bundle,args.app,args.home,state,args.components.split(','),args.profile,args.activate_scheduler,args.relaunch_app, codex_entries=args.codex_entry, no_app_backup=args.no_app_backup, gh_access=args.gh_access)}
+            if args.command == 'inspect':
+                result = inspect(args.app, args.home, state)
+            else:
+                components, profiles, entries, skipped = args.components.split(','), args.profile, args.codex_entry, []
+                if args.managed_only:
+                    components, profiles, entries, skipped = managed_only(args.home, state, components, profiles, entries)
+                result = {'plan': plan(
+                    args.bundle, args.app, args.home, state, components, profiles, args.activate_scheduler, args.relaunch_app,
+                    codex_entries=entries, no_app_backup=args.no_app_backup, gh_access=args.gh_access)}
+                if args.managed_only:
+                    # Hors du plan : `apply` le recalcule depuis les composants retenus.
+                    result['skipped'] = skipped
         elif args.command == 'apply':
             result = apply(json.loads(Path(args.plan).read_text())['plan'])
         else:

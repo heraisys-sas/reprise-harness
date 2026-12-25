@@ -19,6 +19,12 @@ Elle ne pose pas de question : l'ancienne app est sauvegardée et le reçu est i
 Rouvrir ensuite DSH, Claude et Codex. À lancer depuis Terminal, pas depuis DSH : le build
 Swift y échoue (constaté le 21/12/2026). (décision opérateur 23/12, #679)
 
+**Mac neuf** : même commande. Ce qui n'est pas encore en place (planificateur, DSH, Claude, Claude Code,
+Codex, Antigravity) est laissé de côté et annoncé ; l'app seule est posée si le registre Reprise n'existe
+pas encore. Ensuite : créer ou importer l'état dans la fenêtre de Reprise, la quitter puis la rouvrir (elle
+installe son planificateur), et brancher les outils voulus depuis l'onglet Intégrations. Les passages
+suivants de `deploy/installer` mettent à jour tout ce qui a été branché. (décision opérateur 25/12, #679)
+
 Pour refaire seulement la vérification finale, sans rien réinstaller : `deploy/verifier`.
 
 L'archive Python épinglée est téléchargée une fois puis gardée dans `~/Library/Caches/Reprise`.
