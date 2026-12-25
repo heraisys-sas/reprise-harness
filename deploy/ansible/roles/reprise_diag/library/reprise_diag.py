@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python
 """Module Ansible : diagnostic lecture seule de l'installation Reprise.
 
 But : donner à un opérateur humain un état complet, sans rien modifier,

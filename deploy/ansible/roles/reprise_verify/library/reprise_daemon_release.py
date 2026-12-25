@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python
 """Module Ansible : preuve du release chargé par le daemon Quick Apply.
 
 Identifie le PID (pgrep) puis lit le binaire Python via lsof — preuve

@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "reprise-desktop-commander-container": {
+      "command": "/bin/sh",
+      "args": [
+        "-c",
+        "C=/usr/local/bin/container; $C system status >/dev/null 2>&1 </dev/null || $C system start --disable-kernel-install >&2 </dev/null; exec $C run --user \"$(id -u):$(id -g)\" \"$@\"",
+        "sh",
+        "--rm", "-i", "--init", "--progress", "none",
+        "--network", "none", "--cap-drop", "ALL",
+        "--env", "HOME=/tmp",
+        "--mount", "type=bind,source=/CHEMIN/DU/WORKSPACE,target=/workspace",
+        "docker.io/mcp/desktop-commander@sha256:5df787069e37bbed40b0dd41d4b3589ddd1c1530589efa0b3e41abc833974068"
+      ]
+    }
+  }
+}
