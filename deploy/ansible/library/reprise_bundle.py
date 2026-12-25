@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python
 """Module Ansible : localise le bundle Reprise.app le plus récent.
 
 Retourne le chemin du bundle, le Python du runtime, le répertoire helpers

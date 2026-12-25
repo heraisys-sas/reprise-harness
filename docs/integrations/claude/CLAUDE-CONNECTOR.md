@@ -20,6 +20,29 @@ CHEMIN --action install --replace-probe`, `claude-integration-apply` avec le pla
 JSON en entrée standard, puis `claude-integration-verify`. Un plan de retrait
 utilise `--action remove`.
 
+## Desktop Commander en micro-VM
+
+Le modèle [reprise-desktop-commander-container.json](../../templates/reprise-desktop-commander-container.json)
+donne à Claude Desktop un terminal et des outils de fichiers dans une micro-VM Apple
+`container` : pas de réseau, et un seul dossier du Mac visible, en écriture, sous
+`/workspace` (décision opérateur 25/12, #313).
+
+Le connecteur se déploie après Reprise : `deploy/installer` l'ajoute en dernière étape,
+et `ansible-playbook deploy.yml --tags desktop_commander` refait cette seule étape. Le
+dossier est celui de `--gh-workspace`, ou celui que donne
+`-e reprise_desktop_commander_workspace=<dossier>`. L'étape télécharge l'image si elle
+manque (environ 500 Mo), vérifie que la commande démarre, sauvegarde la configuration,
+puis ajoute l'entrée. Elle est ignorée, avec sa raison, sans `container`
+([PREREQUISITES](../../runbooks/PREREQUISITES.md)), sans Claude Desktop ou sans dossier.
+Une entrée modifiée à la main, ou un autre connecteur Desktop Commander sur le même
+dossier, reste en place. Redémarrer ensuite Claude Desktop, ce qui coupe les sessions
+ouvertes ; Reprise ne le fait pas.
+
+L'entrée démarre le service `container` s'il est arrêté. L'image ne contient pas `git` :
+Reprise fait les commits, avec `--gh-workspace`
+([FIRST-DEPLOYMENT](../../runbooks/FIRST-DEPLOYMENT.md)). La micro-VM peut modifier tout
+le dossier monté, y compris les réglages qu'un agent du Mac y lit, comme `.claude/`.
+
 ## Même connecteur, deux sens
 
 - `get_task(request_key, claim_key)` réserve une tâche entrante du projet. Persister

@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python
 """Module Ansible : services de Reprise par Reprise.app, leur seul père (#564).
 
 claude-desktopd et checkpoint-completions sont des processus enfants de Reprise.app

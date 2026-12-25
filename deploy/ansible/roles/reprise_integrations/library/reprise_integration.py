@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python
 """Module Ansible : applique une intégration Reprise managée.
 
 Invoque plan -> apply -> verify via l'API module du bundle (jamais

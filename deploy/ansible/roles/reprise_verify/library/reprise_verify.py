@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python
 """Module Ansible : sonde de vérification des intégrations Reprise.
 
 Appelle uniquement verify() via l'API module du bundle (pas de
