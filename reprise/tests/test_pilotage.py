@@ -69,6 +69,69 @@ class ItineraryTests(unittest.TestCase):
             pilotage.itinerary(SHOW, PERSONAS, 'x' * (pilotage.QUESTION_MAX_CHARS + 1), 'execution')
 
 
+class PersonaInstructionsTests(unittest.TestCase):
+    def personas(self, instructions):
+        body = dict(PERSONAS['masscode']['body'], name='Exécution', instructions=instructions)
+        return {'masscode': {'body': body}}
+
+    def test_instructions_precede_the_question(self):
+        text = pilotage.with_instructions(self.personas('Répondez en trois lignes.'), 'masscode', 'Corrige le test')
+        self.assertTrue(text.startswith('Consignes permanentes de votre rôle « Exécution » :\nRépondez en trois lignes.'))
+        self.assertTrue(text.endswith('Demande :\nCorrige le test'))
+
+    def test_empty_instructions_add_nothing(self):
+        for personas in (PERSONAS, self.personas('  '), {}):
+            self.assertEqual(pilotage.with_instructions(personas, 'masscode', 'Corrige le test'), 'Corrige le test')
+        self.assertIsNone(pilotage.itinerary(SHOW, PERSONAS, 'x', 'execution')['proposal']['instructions_sha256'])
+
+    def test_changed_instructions_expire_the_confirmation(self):
+        first, second = (pilotage.itinerary(SHOW, self.personas(text), 'x', 'execution') for text in ('Un', 'Deux'))
+        self.assertNotEqual(first['sha256'], second['sha256'])
+        self.assertNotIn('Deux', str(second))
+
+    def test_secret_in_instructions_blocks_without_blaming_the_question(self):
+        proposal = pilotage.itinerary(SHOW, self.personas('Clé ghp_' + 'a' * 24), 'x', 'execution')['proposal']
+        self.assertEqual(proposal['blocked']['code'], 'instructions_secret')
+        self.assertFalse((proposal['rules'] or {}).get('secret'))
+        self.assertNotIn('ghp_', str(proposal))
+
+    def test_command_sends_them_once_per_thread(self):
+        import contextlib
+        import io
+        import json
+        import tempfile
+        from unittest.mock import patch
+        import project_commands
+        import project_workflow
+        sent = []
+
+        def run(*argv):
+            body = io.StringIO(json.dumps({'text': 'Corrige le test'}))
+            with patch('sys.stdin', body), contextlib.redirect_stdout(io.StringIO()) as out:
+                project_commands.main(Path(state), list(argv))
+            return json.loads(out.getvalue())
+
+        def sender(registry, args):
+            return lambda proposal, text: sent.append(text) or {'status': 'ok', 'backend': 'dsh'}
+
+        with tempfile.TemporaryDirectory() as state, \
+                patch.dict('os.environ', REPRISE_STATE=state), \
+                patch.object(project_workflow, 'show', return_value=SHOW), \
+                patch.object(project_workflow, 'catalog', return_value=self.personas('Trois lignes.')), \
+                patch('operator_delegate.unwind_on_sigterm'), \
+                patch.object(project_commands, '_pilotage_sender', sender):
+            step = ('--project-id', 'p1', '--step', 'execution')
+            sha = run('pilotage-propose', *step)['sha256']
+            for extra in ((), ('--thread-id', 'session-1')):
+                self.assertEqual(run('pilotage-send', *step, '--sha256', sha, *extra)['send']['status'], 'sent')
+        self.assertIn('Trois lignes.', sent[0])
+        self.assertEqual(sent[1], 'Corrige le test')
+
+    def test_too_long_together_is_named(self):
+        with self.assertRaisesRegex(ValueError, 'instructions du persona'):
+            pilotage.with_instructions(self.personas('a'), 'masscode', 'x' * pilotage.QUESTION_MAX_CHARS)
+
+
 class SendTests(unittest.TestCase):
     def fresh(self, text='Corrige le test'):
         return pilotage.itinerary(SHOW, PERSONAS, text, 'execution')

@@ -38,6 +38,7 @@ struct PilotageProject: Identifiable, Hashable {
         var request: String
         var thread: String?
         var sha: String
+        var instructions: String?
         var route: PilotageRoute
         var step: String
         var project: PilotageProject
@@ -266,9 +267,13 @@ struct PilotageProject: Identifiable, Hashable {
                 return nil
             }
             let route = makeRoute(found)
-            if let known = thread, known.harness != route.harness || known.route != route.label { thread = nil; continue }
+            let instructions = proposal["instructions_sha256"] as? String
+            if let known = thread, known.harness != route.harness || known.route != route.label || known.instructions != instructions {
+                thread = nil
+                continue
+            }
             return Delivery(conversation: id, question: question, text: text, request: request, thread: thread?.id, sha: sha,
-                            route: route, step: step, project: project, profile: profile)
+                            instructions: instructions, route: route, step: step, project: project, profile: profile)
         }
     }
 
@@ -303,7 +308,7 @@ struct PilotageProject: Identifiable, Hashable {
         let id = delivery.conversation
         let route = delivery.route
         let reply = PilotageMessage(role: .assistant, text: "\(route.label) répond…", route: route.label, billing: route.billing,
-                                    harness: route.harness, step: delivery.step, pending: true, started: begun)
+                                    harness: route.harness, step: delivery.step, pending: true, started: begun, instructions: delivery.instructions)
         change(id) { $0.messages.append(reply) }
         save()
         var args = ["pilotage-send", "--project-id", delivery.project.id, "--scope", "projet", "--step", delivery.step,
@@ -376,7 +381,8 @@ struct PilotageProject: Identifiable, Hashable {
     private func keepThread(_ thread: String?, reply: UUID, in id: UUID) {
         change(id) { conversation in
             guard let message = conversation.messages.first(where: { $0.id == reply }), message.harness == "dsh" else { return }
-            conversation.thread = thread.map { PilotageThread(id: $0, harness: message.harness, route: message.route, last: reply) }
+            conversation.thread = thread.map { PilotageThread(id: $0, harness: message.harness, route: message.route, last: reply,
+                                                                     instructions: message.instructions) }
         }
     }
 

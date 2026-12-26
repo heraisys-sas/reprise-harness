@@ -4,6 +4,7 @@
 
 ### Application
 - Pilotage : le modèle Apple local répond d'abord, puis ASI1 si besoin ; conversations gardées sur le Mac, mise en forme, bouton Arrêter (#725 / #726, #727).
+- Pilotage : les « Instructions données au modèle » d'un persona sont enfin envoyées, une fois par fil (#741).
 - Page Sessions : sessions Claude Code lancées hors Reprise signalées (#690 / #691).
 - Le service Apple `container` démarre à l'ouverture de Reprise (#719).
 
