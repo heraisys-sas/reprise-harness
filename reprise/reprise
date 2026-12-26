@@ -240,6 +240,14 @@ if len(sys.argv) > 1 and sys.argv[1] == 'gh':
 
 if len(sys.argv) > 1 and sys.argv[1] == 'work':
     # Nettoyage du travail sur issue (#299 L6) : commande operateur, dry-run par defaut.
+    # Photos des dossiers d'issue (photo, photos, restore) : docs/specs/PHOTOS-ISSUE.md.
+    import reprise_issue_photo
+    if sys.argv[2:3] and sys.argv[2] in reprise_issue_photo.COMMANDS:
+        sys.exit(reprise_issue_photo.main(sys.argv[2:]))
+    if sys.argv[2:3] == ['sweep']:
+        import reprise_issue_sweep
+        from app_paths import state_directory
+        sys.exit(reprise_issue_sweep.main(sys.argv[3:], state_directory(Path(__file__).resolve().parent)))
     import reprise_issue_gc
     sys.exit(reprise_issue_gc.main(sys.argv[2:]))
 
@@ -965,6 +973,22 @@ def main():
             cleanup(STATE)
         except (ValueError, OSError, sqlite3.Error):
             pass
+        # Ménage horaire (docs/specs/PHOTOS-ISSUE.md) : dossiers d'issue créés par Reprise et devenus
+        # inutiles, photos expirées, copies de tests restées après un plantage. Trace 'issue_sweep'.
+        try:
+            import reprise_issue_sweep
+            import reprise_verify
+            now = dt.datetime.now().timestamp()
+            if now - ((scheduler.get(db, 'issue_sweep') or {}).get('checked_at') or 0) >= reprise_issue_sweep.EVERY_SECONDS:
+                with db:
+                    scheduler.put(db, 'issue_sweep', {'status': 'running', 'checked_at': now})
+                reprise_verify.sweep_orphans()
+                summary = reprise_issue_sweep.run(STATE, apply_changes=True)
+                with db:
+                    scheduler.put(db, 'issue_sweep', dict(summary, status='done', checked_at=now))
+        except Exception as error:
+            with db:
+                scheduler.put(db, 'issue_sweep', {'status': 'error', 'checked_at': dt.datetime.now().timestamp(), 'error': type(error).__name__ + ': ' + str(error)[:200]})
         try:
             import reprise_health
             reprise_health.watch(db, ROOT)

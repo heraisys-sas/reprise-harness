@@ -74,6 +74,8 @@ TEST_ID_RE = re.compile(r'^[A-Za-z_][A-Za-z0-9_.]*$')
 REF_RE = re.compile(r'^[A-Za-z0-9._/-]{1,200}$')
 SNAPSHOT_PREFIX = 'rvsnap-'
 SNAPSHOT_MARKER = 'owner.json'
+SNAPSHOT_LOST_S = 6 * 3600  # au-delà de tout job (MAX_TIMEOUT, relances et base comprises)
+SCRATCH_PREFIXES = ('rv-base-', 'rv-')
 SNAPSHOT_FALLBACK_ERRNOS = (errno.EXDEV, errno.ENOTSUP, errno.EOPNOTSUPP)
 SNAPSHOT_ORPHAN_S = 3600
 CLONE_NOFOLLOW = 0x0001
@@ -383,6 +385,29 @@ def sweep_snapshots(state, active_roots, now=None):
         if _alive(meta.get('pid')) and now - (meta.get('at') or 0) < SNAPSHOT_ORPHAN_S:
             continue
         _remove_snapshot(root)
+
+
+def _mark_scratch(root):
+    (root / SNAPSHOT_MARKER).write_text(json.dumps({'pid': os.getpid(), 'at': time.time()}))
+
+
+def sweep_orphans():
+    """Supprime les copies de test (instantané, sandbox, base) dont le processus est mort.
+
+    Appelé par le tick : après un plantage, rien n'attend le prochain lancement de tests.
+    Seuls les dossiers de ce compte, marqués par Reprise, sont concernés."""
+    for prefix in (SNAPSHOT_PREFIX, *SCRATCH_PREFIXES):
+        for root in Path(_tmp_root()).glob(prefix + '*'):
+            try:
+                if root.is_symlink() or root.stat().st_uid != os.getuid():
+                    continue
+                meta = json.loads((root / SNAPSHOT_MARKER).read_text())
+                pid, age = meta['pid'], time.time() - float(meta['at'])
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+            # Un instantané appartient à un runner détaché, qui survit au processus qui l'a pris.
+            if isinstance(pid, int) and not _alive(pid) and (prefix != SNAPSHOT_PREFIX or age > SNAPSHOT_LOST_S):
+                shutil.rmtree(root, ignore_errors=True)
 
 
 # --------------------------------------------------------------------------
@@ -790,6 +815,7 @@ def execute(argv, cwd, worktree, timeout, *, git_common=None, deny_paths=(), all
                 'duration_s': 0.0, 'isolation': dict(iso, kind='none', network=None)}
     tmp = Path(tempfile.mkdtemp(prefix='rv-', dir=_tmp_root())).resolve()
     try:
+        _mark_scratch(tmp)
         home, tmpdir = tmp / 'home', tmp / 'tmp'
         home.mkdir(mode=0o700)
         tmpdir.mkdir(mode=0o700)
@@ -1140,6 +1166,7 @@ def _base_failures(store, job, plan, worktree, run, home):
         return set(json.loads(hit['verdict_json']).get('failed_tests') or [])
     tmp = Path(tempfile.mkdtemp(prefix='rv-base-', dir=_tmp_root())).resolve()
     try:
+        _mark_scratch(tmp)
         archive = subprocess.run(['git', '-C', str(worktree), '-c', 'core.fsmonitor=false',
                                   '-c', 'core.hooksPath=/dev/null', 'archive', '--format=tar', mb],
                                  capture_output=True, timeout=120, env=_git_env())

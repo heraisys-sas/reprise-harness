@@ -39,6 +39,7 @@ import claude_expert
 import filesystem_guards
 import leftovers
 import reprise_gh_actors
+import reprise_issue_photo
 import reprise_issue_save as save_mod
 import reprise_issue_take as take_mod
 from expert_schemas import ThreadNotOwned
@@ -412,11 +413,17 @@ def delegate(db, scope, program, root, question, *, token_file, subscription_onl
               '--allow-write', '--workspace', str(root), '--tools', ','.join(GH_NAMES)]
         if on_turn:
             on_turn({'phase': 'starting', 'thread_id': thread_id})
+        # Photos (docs/specs/PHOTOS-ISSUE.md) : un tour tué laisse son état à la photo de début suivante.
+        shot = {'actor': ACTOR, 'delegation': thread_id}
+        photos = [reprise_issue_photo.capture(taken['workdir'], issue, 'debut', **shot)]
         start = None if existed else take_mod._git(taken['workdir'], 'rev-parse', 'HEAD')
         result = work(program, taken['workdir'], question, issue=issue, level=level,
                       mcp_args=gh, thread_id=thread_id, resume=resume, preflighted=True,
                       previous_model=previous_model, subscription_only=subscription_only,
                       on_init=admitted, **route)
+        shot['delegation'] = result.get('thread_id') or thread_id
+        photos.append(reprise_issue_photo.capture(taken['workdir'], issue, 'fin', **shot))  # avant tout retrait
+        result['photos'] = photos
         if start is not None and result.get('status') != 'finished':
             # Sans réponse ni travail, le dossier créé pour ce tour est retiré ; la prise suivante
             # (ou reprise_followup) le reconstruit sur la même branche (décision opérateur 26/12, #740).

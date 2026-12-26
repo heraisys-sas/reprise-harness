@@ -63,6 +63,8 @@ class PackageHelpersTests(unittest.TestCase):
         self.assertIn('reprise_issue_take.py', ASSETS)
         self.assertIn('reprise_issue_save.py', ASSETS)  # #299 L4
         self.assertIn('reprise_issue_gc.py', ASSETS)  # #299 L6 (reprise work gc)
+        self.assertIn('reprise_issue_sweep.py', ASSETS)
+        self.assertIn('reprise_issue_photo.py', ASSETS)  # reprise work photo|photos|restore
         self.assertIn('perimetre_guard.py', ASSETS)
 
     def test_bundle_ships_every_local_import(self):
