@@ -34,7 +34,7 @@ function apply(ctx, config = {}) {
   }
   function eligible(session, event, agent) {
     if (disposed || !agent || agent.session !== session || agent.status !== 'idle' ||
-        agent.session.header?.origin === 'subagent' || !ctx.agents.roots().includes(agent) ||
+        session.header?.origin === 'subagent' || session.header?.delegationDepth > 0 ||
         ctx.workspaceRegistry.archivedSessionIds.includes(session.id) ||
         agent.inbox.hasPending || agent.inbox.nextStep.length || agent.inbox.nextTurn.length) return null;
     try { if (fs.realpathSync(session.header.cwd) !== projectRoot) return null; } catch (_) { return null; }
@@ -90,15 +90,28 @@ function apply(ctx, config = {}) {
       // Existing claim or disk failure: never replay or infer successful dispatch.
     } finally { if (fd !== undefined) fs.closeSync(fd); }
   }
+  // DSH contains listener errors, but not those of a setImmediate callback: an
+  // exception here would stop the whole host. If the host API has changed, give
+  // up automatic continuation with a warning instead.
+  function schedule(session) {
+    setImmediate(() => {
+      if (disposed) return;
+      try { drive(session); }
+      catch (error) {
+        disposed = true; pending.clear();
+        console.warn('reprise-output-resume: incompatible DSH host, automatic continuation disabled until restart:', error?.message);
+      }
+    });
+  }
   ctx.on('session/event', (session, event) => {
     if (disposed) return;
     if (event.type === 'turn/end' && event.data?.reason?.kind === 'max-tokens' && Number.isSafeInteger(event.seq)) {
       pending.set(session.id, event);
-      setImmediate(() => drive(session));
+      schedule(session);
     } else if (pending.has(session.id)) pending.delete(session.id);
   });
   ctx.on('agent/status', ({agent, status}) => {
-    if (status === 'idle' && pending.has(agent.session.id)) setImmediate(() => drive(agent.session));
+    if (status === 'idle' && pending.has(agent.session.id)) schedule(agent.session);
   });
   ctx.effect(() => () => { disposed = true; pending.clear(); });
 }
