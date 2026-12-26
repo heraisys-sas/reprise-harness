@@ -17,7 +17,7 @@ Sauf mention contraire, les choix ci-dessous sont des choix d'agent, à valider.
 
 **Position finale**, après les avis de DSH et de ChatGPT : l'idée est bonne, mais elle commence trop tôt. **Première étape : un rapport en lecture seule**, qui retrouve aussi des issues manquantes sans rien changer à l'écriture. Le prédicteur suit seulement si ce rapport montre assez d'échecs, sur plus d'une route.
 
-**Ce que l'expérience ne prouvera pas seule** : qu'un autre choix aurait mieux réussi. Il faut pour cela des [tâches jumelles](#7-les-autres-choix-auraient-ils-été-meilleurs).
+**Ce que l'expérience ne prouvera pas seule** : qu'un autre choix aurait mieux réussi. Il faut pour cela des [tâches jumelles](#7-les-autres-choix-auraient-ils-été-meilleurs-).
 
 ```mermaid
 flowchart TB

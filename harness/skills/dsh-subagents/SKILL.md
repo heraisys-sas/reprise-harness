@@ -5,6 +5,8 @@ description: Choisir et lancer un sous-agent DSH (Harness) sur la route Morph po
 
 # Sous-agents DSH sur la route Morph
 
+> **Morph est exclu depuis le 24/12** (décision opérateur 24/12, #706) : ne pas le choisir. Prendre un modèle autorisé du profil, vérifié avec `list_subagent_models`. Les règles propres à Morph ci-dessous restent pour mémoire.
+
 Règles générales (quand déléguer, prompt en lecture seule, escalade) : `docs/runbooks/AGENT-WORKFLOW.md`. Ce skill ne garde que les particularités de la route ; revérifier le catalogue du profil au moment du choix.
 
 ## Modèles

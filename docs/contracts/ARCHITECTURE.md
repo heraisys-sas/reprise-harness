@@ -67,7 +67,7 @@ Registre unifié par #292 (`31b6d58`) : metaai `free`, claude-desktop `included`
 
 ## État durable
 
-Tout l'état vit sous `~/Library/Application Support/Reprise/` (jamais dans le dépôt) : `state/` (SQLite privés : reçus de délégation, tours actifs, journal de routage, quotas, tâches Desktop), `integration-releases/` (bundles immuables adressés par empreinte), `connections/` (configurations explicites, p. ex. `metaai.json` avec `bridge_root`), états propres à ChatGPT et Meta AI. Les registres chiffrés passent par `vault.py` (Trousseau `local.reprise.vault.v1`). Aucune donnée d'état n'est copiée dans un bundle (`package_helpers`).
+Tout l'état vit sous `~/Library/Application Support/Reprise/` (jamais dans le dépôt) : `state/` (SQLite privés : reçus de délégation, tours actifs, journal de routage, quotas, tâches Desktop), `integration-releases/` (bundles immuables adressés par empreinte), `connections/` (configurations explicites, p. ex. `metaai.json` avec `bridge_root`), états propres à ChatGPT et Meta AI, `pilotage-conversations.json` (conversations du chat Pilotage, en clair, 0600). Les registres chiffrés passent par `vault.py` (Trousseau `local.reprise.vault.v1`). Aucune donnée d'état n'est copiée dans un bundle (`package_helpers`).
 
 ### Stockage SQLite (D07, phases 1–4 — fusionné dans `dev` @ `ef18cce`)
 

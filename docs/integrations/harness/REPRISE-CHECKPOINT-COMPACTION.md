@@ -7,6 +7,7 @@
 ```
 reprise checkpoint-completions-serve [--port 8778] [--token JETON | --token-file CHEMIN] [--max-chars N] [--assistant-facts none|system|pcc|auto] [--turn-rank none|system]
     [--prefilter none|hybrid|bm25_mmr] [--local-narrow] [--fact-ranker spread|density_quartiles]
+    [--facts-cache DOSSIER|none] [--memory-state DOSSIER|none]
     [--instant-prefilter] [--fallback-facts] [--model-profile default|asi1|claude-200k|gpt-128k|compact-32k]
 ```
 
@@ -44,6 +45,9 @@ Dans la policy du plugin `@deepseek-ai/dsh-compaction-basic` (`modelPolicies`), 
 ```yaml
                     - provider: asi-cloud            # provider/model de la session visée
                       model: asi1
+                      thresholdRatio: 0.8
+                      headroomTokens: 0
+                      retainTokens: 30000
                       summarizationProvider: reprise-checkpoint
                       summarizationModel: reprise-checkpoint
                       maxTokens: 27000
@@ -56,9 +60,10 @@ Puis recharger le profil (une nouvelle session DSH suffit). La compaction n'appe
 DSH (`compaction-basic` 0.3.0-rc.4) élague les longs résultats d'outils avant de compacter, au même seuil, et renonce au compactage si l'élagage suffit ; aucun réglage n'inverse cet ordre. Pour `asi-cloud/asi1` (décision opérateur 24/12, #694) :
 
 - **Seuil** : `thresholdRatio: 0.8` et `headroomTokens: 0`, soit 86 400 tokens sur 108 000. Avec la marge par défaut de DSH (65 536), le seuil tombe vers 26 000.
+- **Messages récents gardés** : `retainTokens: 30000` (décision opérateur 26/12, #335). Avec `retainRatio: 0.5`, DSH gardait trop de messages récents pour libérer de la place. `asi1-mini` garde `retainRatio: 0.5`.
 - **Ordre** : le plugin `asi1-prune-last-resort.cjs`, placé dans le même groupe que `tool-result-pruner`, laisse passer le compactage d'abord. L'élagage ne sert plus que si le fournisseur signale un débordement, si la fenêtre est pleine, ou si la limite d'entrée (fenêtre moins sortie réservée) est atteinte alors que le compactage précédent n'a rien donné.
 - **Délégations** (`reprise-dsh`) : `dsh_expert` pose ces réglages dans l'overlay de chaque tour ; le profil n'est pas modifié. Sans provider `reprise-checkpoint` dans le profil ou sans serveur local joignable, asi1 résume lui-même au même seuil (choix d'agent, à valider).
-- **Conversations ordinaires** : réglages et plugin sont dans le préréglage `asi1-orchestrator` du profil de référence ; le profil live se met à jour à la main.
+- **Conversations ordinaires** : réglages et plugin sont dans le préréglage `asi1-orchestrator` du profil de référence ; le profil live se met à jour à la main, car installer Reprise ne le modifie pas. Pour le réglage du 26/12, remplacer dans la politique `asi-cloud/asi1` la ligne `retainRatio` par `retainTokens: 30000`, puis rouvrir DSH.
 
 ## Ce que le serveur garantit (résumé)
 

@@ -62,7 +62,7 @@ L'icône et la fenêtre affichent C (Codex) et H (Harness). Le compteur estime l
 
 ### Claude Code
 
-Lecture passive de ~/.claude/projects/*/*.jsonl (100 sessions récentes maximum, fichiers de moins de 64 Mo). Les sous-agents sidechain ne sont pas comptés comme sessions supplémentaires. Les réponses end_turn et stop_sequence clôturent l'activité ; un échange en attente avec écriture récente est une activité estimée. Les erreurs structurées sont signalées sans analyser le texte de la conversation. Aucune commande /status, hook, clé ou requête API n'est utilisé. Le quota restant Claude et l'activité Claude Desktop ne sont pas disponibles dans cette intégration.
+Lecture passive de ~/.claude/projects/*/*.jsonl (100 sessions récentes maximum, fichiers de moins de 64 Mo). Les sous-agents sidechain ne sont pas comptés comme sessions supplémentaires. Les réponses end_turn et stop_sequence clôturent l'activité ; un échange en attente avec écriture récente est une activité estimée. Les erreurs structurées sont signalées sans analyser le texte de la conversation. Aucune commande /status, hook, clé ou requête API n'est utilisé. Cette lecture ne donne ni le quota restant Claude, observé à part (`reprise claude-quota-status`), ni l'activité Claude Desktop.
 
 ### Claude Cowork (Desktop)
 

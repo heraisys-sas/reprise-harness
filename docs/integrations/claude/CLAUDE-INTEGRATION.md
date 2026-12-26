@@ -38,7 +38,7 @@ Hardening after the independent audit (round 3):
 ## Activation after account checks
 
 **Activated on 30 November 2026** (operator go, DSH profile `desktop`, bundle built from `dev` 36aaf0a, release `5b7269c6…`):
-- the plan was run with `--claude-program /Users/olivierhz/.local/bin/claude` (2.1.332, `auth status`: `claude.ai`, `firstParty`, Pro), `--claude-included-quota-confirmed` and `--claude-code-workspace-write`;
+- the plan was run with `--claude-program ~/.local/bin/claude` (absolute path required), `--claude-included-quota-confirmed` and `--claude-code-workspace-write`;
 - `harness-integration-verify` reports `verified`, and the direct probe of `reprise_backends` shows `claude-code` with `configured: true`, `writes: true` and modes `expertise`/`implementation`;
 - the quota confirmation stays declarative: Reprise cannot read the extra-usage setting.
 
