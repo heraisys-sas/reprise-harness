@@ -55,7 +55,8 @@ class PersonaRoutingTests(unittest.TestCase):
         routing_events.declare(db, 'asi1', 'free')
         result = pr.persona_routes(db, {'routes': [route('claude-code'), route('dsh', 'asi-cloud', 'asi1')],
                                         'task_class': 'exigeant'})
-        self.assertNotEqual(result['automatic']['choice'], 'claude-code')
+        self.assertEqual(result['automatic']['choice'], 'asi1')
+        self.assertEqual(result['automatic']['warning'], 'qualité non mesurée pour cette route')
         self.assertTrue(result['automatic']['evaluated'])
 
 

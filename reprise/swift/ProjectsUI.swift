@@ -778,7 +778,7 @@ struct PersonasPage: View {
 
     static let classText: [String: String] = [
         "rapide": "rapide : priorité à une route locale gratuite, sinon la moins chère.",
-        "exigeant": "exigeant : exige un indice de qualité mesuré et suffisant.",
+        "exigeant": "exigeant : préfère une qualité proche du meilleur modèle ; avertit si elle est insuffisante ou non mesurée.",
         "interactif": "interactif : exige une réponse mesurée rapide (premier mot et réponse complète).",
     ]
 
@@ -907,6 +907,9 @@ struct PersonasPage: View {
                             Text("Classe de tâche " + (Self.classText[taskClass] ?? taskClass)).font(.callout)
                             if let choice = automatic["choice"] as? String {
                                 StatusBadge(label: "route choisie : " + choice, tone: .ok)
+                                if let warning = automatic["warning"] as? String {
+                                    Label(warning, systemImage: StatusTone.attention.symbol).font(.caption).foregroundStyle(.orange)
+                                }
                             } else {
                                 StatusBadge(label: automatic["note"] as? String ?? "aucune route choisie", tone: .attention)
                             }

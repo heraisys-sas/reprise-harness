@@ -34,10 +34,12 @@ METRICS = ('price_per_mtok', 'latency_ms', 'ttft_ms', 'quality_index')
 # None = comportement historique exact : moins cher parmi les admissibles.
 TASK_CLASSES = ('rapide', 'exigeant', 'interactif')
 
-# Seuils (lot ①) : échelle intelligence_index 0-100 des adaptateurs, ms
-# pour la latence (synthèse v3 : TTFT 1000 = réactivité perçue, 2000 = tâche).
-# Un candidat sous le seuil est éliminé, jamais interpolé ni replié payant.
-QUALITY_MIN_EXIGEANT = 70.0
+# « exigeant » (#728) : qualité suffisante = au moins cette part de celle du meilleur
+# modèle relevé. Un seuil fixe devient faux dès que l'échelle de la source change.
+# En dessous, la route reste proposée avec un avertissement.
+QUALITY_SHARE_EXIGEANT = 0.85
+# Seuils (lot ①) en ms (synthèse v3 : TTFT 1000 = réactivité perçue, 2000 = tâche).
+# Un candidat au-delà est éliminé, jamais interpolé ni replié payant.
 LATENCY_MAX_MS_INTERACTIF = 2000.0
 TTFT_MAX_MS_INTERACTIF = 1000.0
 
@@ -594,6 +596,38 @@ def route_metrics(db, channel, model=None):
     return result
 
 
+def quality_floor(db):
+    """Indice de qualité suffisant pour « exigeant » ; None si rien n'est relevé."""
+    marks = ','.join('?' * len(REFRESH_SOURCES))    # lmarena : autre échelle
+    best = db.execute("SELECT MAX(value) FROM external_rankings WHERE metric='quality_index' "
+                      f'AND source IN ({marks})', REFRESH_SOURCES).fetchone()[0]
+    return None if best is None else best * QUALITY_SHARE_EXIGEANT
+
+
+def quality_warning(db, metrics):
+    """Avertissement pour une route retenue en « exigeant », ou None si sa qualité suffit."""
+    quality, floor = metrics['quality_index'], quality_floor(db)
+    if quality is None or floor is None:
+        return 'qualité non mesurée pour cette route'
+    if quality < floor:
+        return 'qualité %.0f, en dessous du niveau conseillé (%.0f)' % (quality, floor)
+    return None
+
+
+def _demanding_choice(db, measured):
+    """« exigeant » en automatique : la moins chère des routes de qualité suffisante ;
+    sinon la meilleure qualité mesurée ; sinon la première de la liste. Un prix absent
+    ne vaut pas zéro : la route passe après celles dont le prix est connu."""
+    if not measured:
+        return None
+    good = [item for item in measured if quality_warning(db, item[1]) is None]
+    if good:
+        return min(good, key=lambda item: (item[1]['price_per_mtok'] is None,
+                                           item[1]['price_per_mtok'] or 0))[0]
+    return max(measured, key=lambda item: (item[1]['quality_index'] is not None,
+                                           item[1]['quality_index'] or 0))[0]
+
+
 def route_choice(db, channels, automatic=True, task_class=None):
     """Choix ENTRE routes déjà admissibles uniquement. Pré-filtre par
     routing_events.admissible ; automatic=True ne peut retourner qu'une route
@@ -602,7 +636,9 @@ def route_choice(db, channels, automatic=True, task_class=None):
 
     task_class (lot ①) :
     - None : comportement historique exact (moins cher parmi les survivants).
-    - 'exigeant' : exige un quality_index mesuré et >= QUALITY_MIN_EXIGEANT.
+    - 'exigeant' : préfère une qualité proche du meilleur modèle relevé. En automatique,
+      une route admissible est toujours proposée ; quality_warning dit si sa qualité est
+      insuffisante ou non mesurée (décision opérateur 26/12, #728).
     - 'interactif' : exige latency_ms et ttft_ms mesurés et sous leurs seuils.
     - 'rapide' : préférence à une route locale free (hors ironclaw) au prix
       corroboré, sinon moins cher.
@@ -645,13 +681,14 @@ def route_choice(db, channels, automatic=True, task_class=None):
             if (ch not in backend_registry.NEVER_AUTO_BACKENDS
                     and routing_events.admissible(db, ch, True)[1] == 'free'):
                 return ch
+    if task_class == 'exigeant' and automatic:
+        # Un backend léger n'est jamais servi ici, comme plus bas sans prix (#310).
+        return _demanding_choice(db, [(ch, m) for ch, m in measured if not backend_registry.light(ch)])
     scored = []
     for ch, m in measured:
         if m['price_per_mtok'] is None:
             continue
-        if task_class == 'exigeant' and (
-                m['quality_index'] is None
-                or m['quality_index'] < QUALITY_MIN_EXIGEANT):
+        if task_class == 'exigeant' and quality_warning(db, m):
             continue
         if task_class == 'interactif' and (
                 m['latency_ms'] is None or m['ttft_ms'] is None
@@ -666,8 +703,8 @@ def route_choice(db, channels, automatic=True, task_class=None):
             # substitution. Sans aucun candidat au prix corroboré, le premier
             # admissible (free/included, ordre des candidats) est retenu. Le
             # prix absent ne vaut toujours pas zéro : un candidat au prix
-            # corroboré reste préféré ; les classes explicites (exigeant,
-            # interactif) gardent leurs exigences de mesure. Capacité
+            # corroboré reste préféré ; la classe interactif garde ses
+            # exigences de mesure. Capacité
             # comparable seulement (arbitrage 30/11) : un backend léger ou
             # local (registre, light : foundation-models) n'est jamais servi
             # sans prix — pas de dégradation silencieuse.

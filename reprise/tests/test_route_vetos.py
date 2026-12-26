@@ -203,30 +203,62 @@ class TaskClassTests(DatabaseTestCase):
         with self.assertRaises(ValueError):
             external_rankings.route_choice(db, ['codex'], task_class='urgente')
 
-    def test_exigeant_requires_quality_above_threshold(self):
-        db = self.memory_db()
-        self._two_channels(db)
-        seed_channel(db, 'codex', 'gpt-6', 'quality_index', 75.0,
-                     sources=('artificial-analysis',))
-        self.assertEqual(external_rankings.route_choice(
-            db, ['codex', 'fm'], automatic=True, task_class='exigeant'), 'codex')
+    def _plans(self, db):
+        routing_events.declare(db, 'codex', 'included')
+        routing_events.declare(db, 'chatgpt', 'free')
+        seed_channel(db, 'codex', 'gpt-6', 'price_per_mtok', 2.0)
+        seed_channel(db, 'chatgpt', 'gpt-chat', 'price_per_mtok', 5.0)
 
-    def test_exigeant_rejects_quality_below_threshold(self):
-        db = self.memory_db()
-        self._two_channels(db)
-        seed_channel(db, 'codex', 'gpt-6', 'quality_index', 69.0,
-                     sources=('artificial-analysis',))
-        # codex est le moins cher mais sous QUALITY_MIN_EXIGEANT=70 :
-        # éliminé, jamais replié dessus, et fm (sans qualité) non plus.
-        self.assertIsNone(external_rankings.route_choice(
-            db, ['codex', 'fm'], automatic=True, task_class='exigeant'))
+    def _quality(self, db, **values):
+        for channel, value in values.items():
+            seed_channel(db, channel, {'codex': 'gpt-6', 'chatgpt': 'gpt-chat'}.get(channel, 'best-model'),
+                         'quality_index', value, sources=('artificial-analysis',))
 
-    def test_exigeant_rejects_missing_quality(self):
+    def _exigeant(self, db, channels=('codex', 'chatgpt')):
+        choice = external_rankings.route_choice(db, list(channels), automatic=True, task_class='exigeant')
+        return choice, choice and external_rankings.quality_warning(db, external_rankings.route_metrics(db, choice))
+
+    def test_exigeant_takes_the_cheapest_route_close_to_the_best_model(self):
         db = self.memory_db()
-        self._two_channels(db)
-        # Aucune qualité mesurée : exigeant ne peut rien élire.
-        self.assertIsNone(external_rankings.route_choice(
-            db, ['codex', 'fm'], automatic=True, task_class='exigeant'))
+        self._plans(db)
+        self._quality(db, codex=56.0, chatgpt=64.0, autre=65.0)      # 56 >= 85 % de 65
+        self.assertEqual(self._exigeant(db), ('codex', None))
+
+    def test_exigeant_prefers_sufficient_quality_over_price(self):
+        db = self.memory_db()
+        self._plans(db)
+        self._quality(db, codex=40.0, chatgpt=64.0, autre=65.0)
+        self.assertEqual(self._exigeant(db), ('chatgpt', None))
+
+    def test_exigeant_below_the_level_serves_the_best_quality_with_a_warning(self):
+        db = self.memory_db()
+        self._plans(db)
+        self._quality(db, codex=30.0, chatgpt=40.0, autre=65.0)
+        self.assertEqual(self._exigeant(db), ('chatgpt', 'qualité 40, en dessous du niveau conseillé (55)'))
+
+    def test_exigeant_without_measure_serves_the_first_route_with_a_warning(self):
+        db = self.memory_db()
+        self._plans(db)
+        self.assertEqual(self._exigeant(db), ('codex', 'qualité non mesurée pour cette route'))
+        self._quality(db, autre=65.0)
+        self.assertEqual(self._exigeant(db), ('codex', 'qualité non mesurée pour cette route'))
+
+    def test_exigeant_never_serves_a_paid_unknown_light_or_refused_route(self):
+        db = self.memory_db()
+        self._plans(db)
+        routing_events.declare(db, 'pay', 'paid')
+        routing_events.declare(db, 'foundation-models', 'free')
+        self._quality(db, pay=65.0)
+        self.assertEqual(self._exigeant(db, ('pay', 'ghost', 'ironclaw', 'foundation-models')), (None, None))
+        routing_events.record_refusal(db, 'codex', 'quota_blocked')
+        self.assertEqual(self._exigeant(db)[0], 'chatgpt')
+
+    def test_exigeant_ignores_a_source_on_another_scale(self):
+        db = self.memory_db()
+        self._plans(db)
+        self._quality(db, codex=60.0)
+        external_rankings.ingest(db, 'lmarena', [{'model': 'elo-model', 'metric': 'quality_index', 'value': 1400.0}])
+        self.assertEqual(self._exigeant(db), ('codex', None))
 
     def test_interactif_requires_latency_and_ttft_under_thresholds(self):
         db = self.memory_db()
@@ -365,19 +397,17 @@ class SyntheseV3Tests(DatabaseTestCase):
         import expert_router
         db = self.memory_db()
         routing_events.declare(db, 'codex', 'included')
-        seed_channel(db, 'codex', 'gpt-6', 'quality_index', 40.0,
-                     sources=('artificial-analysis',))
         seed_channel(db, 'codex', 'gpt-6', 'price_per_mtok', 2.0)
         bridge = types.SimpleNamespace(
             db=db, program='codex', claude_program=None, desktop_tasks=None,
             chatgpt_configured=False, chatgpt_tasks=None, metaai_values=None,
             metaai_tasks=None, experts={})
-        # Sans classe : codex élu (moins cher). Classe exigeante : qualité
-        # 40 < 70 → None (le pass-through est effectif).
+        # Sans classe : codex élu (moins cher). Classe interactive : délai non
+        # mesuré → None (le pass-through est effectif).
         self.assertEqual(expert_router.substitute_for_target(
             bridge, 'claude-desktop', task_class=None), 'codex')
         self.assertIsNone(expert_router.substitute_for_target(
-            bridge, 'claude-desktop', task_class='exigeant'))
+            bridge, 'claude-desktop', task_class='interactif'))
 
 
 class RoutesGratuitesTests(DatabaseTestCase):
