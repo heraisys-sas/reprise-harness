@@ -46,6 +46,25 @@ enum RepriseProcess {
         let terminationReason: Process.TerminationReason
     }
 
+    /// Lets the UI stop a running command: SIGTERM first, so that Python releases its resources.
+    final class StopHandle: @unchecked Sendable {
+        private let lock = NSLock()
+        private var process: Process?
+        private var stopped = false
+
+        fileprivate func attach(_ started: Process) {
+            let late = lock.withLock { process = started; return stopped }
+            if late { stop() }
+        }
+
+        /// Returns at once; the command ends in the background, within `graceSeconds`.
+        func stop(graceSeconds: TimeInterval = 15) {
+            let running = lock.withLock { stopped = true; return process }
+            guard let running else { return }
+            DispatchQueue.global(qos: .userInitiated).async { RepriseProcess.stop(running, graceSeconds: graceSeconds) }
+        }
+    }
+
     /// Runs a Python script synchronously (call off main thread), draining stderr in parallel.
     static func runSync(
         python: String,
@@ -54,7 +73,8 @@ enum RepriseProcess {
         args: [String],
         input: Data? = nil,
         timeout: TimeInterval = 15,
-        captureStderr: Bool = false
+        captureStderr: Bool = false,
+        handle: StopHandle? = nil
     ) -> Output? {
         let process = makeProcess(python: python, script: script, bundled: bundled, args: args)
         let outPipe = Pipe()
@@ -64,6 +84,7 @@ enum RepriseProcess {
         process.standardError = errPipe ?? FileHandle.nullDevice
         process.standardInput = inPipe ?? FileHandle.nullDevice
         do { try process.run() } catch { return nil }
+        handle?.attach(process)
         let timedOut = DispatchQueue.global()
         let killItem = DispatchWorkItem { if process.isRunning { process.terminate() } }
         timedOut.asyncAfter(deadline: .now() + timeout, execute: killItem)

@@ -196,12 +196,37 @@ def _close(bridge, factory):
         bridge.close()
 
 
+def _call(bridge, tool, request):
+    """Appel du pont. Arrêt demandé par l'opérateur (SIGTERM) : le tour est fini avec ce processus,
+    il est donc inscrit « interrupted » ; sinon la même question resterait refusée comme incertaine.
+    Exception : un tour natif Codex continue dans codexd, son incertitude est conservée."""
+    try:
+        return bridge.call(tool, request)
+    except SystemExit:
+        store, key = getattr(bridge, 'requests', None), request['request_key']
+        if store is not None and store.lookup({'request_key': key}).get('state') == 'indeterminate' \
+                and store.phase(key) is None:
+            store.finish(key, {'status': 'interrupted', 'backend': request.get('backend'), 'work_completed': False,
+                               'reason': "Réponse arrêtée par l'opérateur."})
+        raise
+
+
+def unwind_on_sigterm():
+    """SIGTERM (délai ou bouton Arrêter de l'app) déroule les finally du pont, qui libèrent le
+    créneau partagé et nettoient le processus du backend ; un second signal ne coupe pas ce ménage."""
+    def terminate(signum, frame):
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        raise SystemExit(128 + signum)
+    signal.signal(signal.SIGTERM, terminate)
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, [signal.SIGTERM])  # l'app peut lancer depuis un thread qui le bloque
+
+
 def delegate(project_root, grant, request, factory=None, now=time.time):
     """Un appel Bridge.call('reprise_delegate'), sans nouvel essai ; trace l'identité opérateur."""
     request = _validate(request)
     bridge, state = _bridge(project_root, grant, factory)
     try:
-        result = bridge.call('reprise_delegate', request)
+        result = _call(bridge, 'reprise_delegate', request)
     finally:
         _close(bridge, factory)
     result = dict(result) if isinstance(result, dict) else {'status': 'error', 'result': result}
@@ -218,7 +243,7 @@ def followup(project_root, grant, request, factory=None, now=time.time):
     request = _validate(request, FOLLOWUP_KEYS, FOLLOWUP_REQUIRED)
     bridge, state = _bridge(project_root, grant, factory)
     try:
-        result = bridge.call('reprise_followup', request)
+        result = _call(bridge, 'reprise_followup', request)
     finally:
         _close(bridge, factory)
     result = dict(result) if isinstance(result, dict) else {'status': 'error', 'result': result}
@@ -319,6 +344,7 @@ def _missing_answer(found, result):
 
 def answer(project_root, grant, request_key, factory=None):
     """Réponse à afficher dans le chat Pilotage : {state, text, message}, jamais le reçu brut.
+    thread_id : conversation du backend à poursuivre avec delegate-followup, s'il y en a une.
 
     state : answered, needs_review (texte à relire), waiting (réponse différée) ou failed.
     Lecture seule du registre, aucune inférence."""
@@ -328,7 +354,8 @@ def answer(project_root, grant, request_key, factory=None):
     finally:
         _close(bridge, factory)
     result = found.get('result') if isinstance(found.get('result'), dict) else {}
-    base = {'status': 'ok', 'request_key': request_key, 'backend': found.get('backend') or result.get('backend')}
+    base = {'status': 'ok', 'request_key': request_key, 'backend': found.get('backend') or result.get('backend'),
+            'thread_id': result.get('thread_id') if result.get('resumable') is True else None}
     text = _answer_text(found, result)
     if text is None or found.get('status') == 'failed':
         state, message = _missing_answer(found, result)
@@ -356,11 +383,7 @@ def main(argv):
             command.add_argument('--offset', type=int, default=0)
     args = parser.parse_args(argv)
 
-    def terminate(signum, frame):
-        # Comme expert_mcp.main : SIGTERM (délai de l'app) déroule les finally du pont,
-        # qui libèrent le créneau partagé et nettoient le processus du backend.
-        raise SystemExit(128 + signum)
-    signal.signal(signal.SIGTERM, terminate)
+    unwind_on_sigterm()
     try:
         if args.command == 'delegate-profiles':
             result = {'status': 'ok', 'profiles': profiles(args.home)}

@@ -10,7 +10,8 @@ import SwiftUI
 enum RepriseCLI {
     /// Lance \`reprise <args>\` hors main actor ; renvoie le JSON même en cas de refus (code ≠ 0).
     /// `input` (JSON) passe par stdin, jamais par argv : une demande peut contenir un secret.
-    static func run(_ args: [String], timeout: TimeInterval = 90, input: [String: Any]? = nil) async -> [String: Any] {
+    static func run(_ args: [String], timeout: TimeInterval = 90, input: [String: Any]? = nil,
+                    handle: RepriseProcess.StopHandle? = nil) async -> [String: Any] {
         let context = await MainActor.run { () -> (String, URL, Bool)? in
             guard let app = NSApp.delegate as? App, app.runtimeError == nil, app.stateReady else { return nil }
             return (app.python, app.root, app.usesBundledRuntime)
@@ -27,7 +28,8 @@ enum RepriseCLI {
                 args: args,
                 input: body,
                 timeout: timeout,
-                captureStderr: true
+                captureStderr: true,
+                handle: handle
             ) else {
                 return ["status": "failed", "message": "Impossible de lancer Reprise."]
             }

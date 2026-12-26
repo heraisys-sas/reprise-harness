@@ -10,7 +10,7 @@ Reprise est une application macOS qui **observe** les sessions d'agents (Codex, 
 
 | Composant | Rôle | Code principal | Point d'accès |
 |---|---|---|---|
-| Application | Tableau de bord, réglages, connexions, Pilotage, projets, services | `reprise/swift/` (`Native.swift`, `Dashboard.swift`, `Integrations.swift`, `ChildService.swift`, `CodexDaemon.swift`, `ServicesPage.swift`, `PilotageChat.swift`, `ProjectsUI.swift`, `ProjectsEditors.swift`) | `Reprise.app` |
+| Application | Tableau de bord, réglages, connexions, Pilotage, projets, services | `reprise/swift/` (`Native.swift`, `Dashboard.swift`, `Integrations.swift`, `ChildService.swift`, `CodexDaemon.swift`, `ServicesPage.swift`, `PilotageChat.swift`, `Pilotage/`, `ProjectsUI.swift`, `ProjectsEditors.swift`) | `Reprise.app` |
 | CLI | Opérations explicites (intégrations, état, mises à jour, Quick Apply) | `reprise/reprise` | `reprise <commande>` |
 | Scheduler | Relance des interruptions quota Codex confirmées, une fois par événement ; reste un LaunchAgent hors de Reprise.app pour pouvoir la réveiller (décision opérateur 20/12, #604) | `scheduler.py`, `scheduler_service.py` | LaunchAgent `local.agent-reprise` (`reprise tick`) |
 | Pont MCP de délégation | Outils `reprise_*` pour les harness clients | `expert_mcp.py`, `expert_router.py`, `delegation_*.py` | stdio, entrée gérée `reprise-harness` |

@@ -320,7 +320,7 @@ def run(command, cwd, env, prompt, timeout, receipt=None):
                 except subprocess.TimeoutExpired:
                     raise TurnTimeout(bytes(output).decode('utf-8', errors='replace')) from None
                 return code, bytes(output).decode('utf-8', errors='replace'), bytes(errors).decode('utf-8', errors='replace')
-            except TurnTimeout:
+            except (TurnTimeout, SystemExit, KeyboardInterrupt):  # délai, ou tour arrêté par l'opérateur (#725)
                 cut = True
                 raise
             finally:
