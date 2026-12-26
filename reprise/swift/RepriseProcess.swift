@@ -74,6 +74,7 @@ enum RepriseProcess {
         input: Data? = nil,
         timeout: TimeInterval = 15,
         captureStderr: Bool = false,
+        onStderrLine: (@Sendable (String) -> Void)? = nil,
         handle: StopHandle? = nil
     ) -> Output? {
         let process = makeProcess(python: python, script: script, bundled: bundled, args: args)
@@ -93,7 +94,19 @@ enum RepriseProcess {
         if let errPipe {
             group.enter()
             DispatchQueue.global(qos: .utility).async {
-                errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+                if let onStderrLine {
+                    var line = Data()
+                    while case let chunk = errPipe.fileHandleForReading.availableData, !chunk.isEmpty {
+                        errData.append(chunk)
+                        line.append(chunk)
+                        while let end = line.firstIndex(of: 0x0A) {
+                            onStderrLine(String(decoding: line[line.startIndex..<end], as: UTF8.self))
+                            line = Data(line[line.index(after: end)...])
+                        }
+                    }
+                } else {
+                    errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+                }
                 group.leave()
             }
         }

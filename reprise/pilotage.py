@@ -157,7 +157,7 @@ def delegate_sender(project_root, grant, delegate=None, attempt=1, message_id=No
         route = proposal.get('route') or {}
         backend = route.get('harness')
         try:
-            args = od.route_args(route, text, request_key(proposal, attempt, message_id))
+            args = od.route_args(route, text, request_key(proposal, attempt, message_id), kind='chat')
             if backend in WAIT_BACKENDS:
                 args['wait_seconds'] = WAIT_BACKENDS[backend]
             if thread_id is None:

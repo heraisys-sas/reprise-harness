@@ -42,6 +42,7 @@ import backend_registry
 import claude_expert
 import filesystem_guards
 import leftovers
+import request_rules
 
 DEFAULT_PROGRAM = '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'
 DEFAULT_PROFILE = 'reprise-dsh'
@@ -273,6 +274,38 @@ class TurnTimeout(TimeoutError):
         self.stdout = stdout
 
 
+# Avancement d'un tour : fonction appelée avec un court texte à afficher, posée par la commande du chat
+# Pilotage (#725). None ailleurs. L'avancement n'est ni enregistré ni joint au reçu.
+on_activity = None
+ACTIVITIES = {'bash': 'exécute une commande', 'read': 'lit un fichier', 'glob': 'cherche des fichiers',
+              'grep': 'cherche dans le projet', 'edit': 'modifie un fichier', 'write': 'écrit un fichier',
+              'todo_write': 'organise son travail'}
+
+
+def activity(event):
+    """Texte à afficher pour un événement DSH, ou None. Jamais la commande ni son résultat (G2)."""
+    if event.get('type') == 'status' and event.get('phase') == 'step_start':
+        return 'réfléchit'
+    if event.get('type') != 'tool_call' or not isinstance(event.get('tool'), str):
+        return None
+    label = ACTIVITIES.get(event['tool'], "utilise l'outil " + event['tool'][:40])
+    detail = event['input'].get('description') if isinstance(event.get('input'), dict) else None
+    if isinstance(detail, str) and detail.strip() and not request_rules.contains_secret(detail):
+        label += ' : ' + ' '.join(detail.split())[:100]
+    return label
+
+
+def _report(line):
+    """Avancement d'une ligne JSON ; une ligne illisible ou un affichage en échec ne gêne pas le tour."""
+    try:
+        event = json.loads(line)
+        text = activity(event) if isinstance(event, dict) else None
+        if text:
+            on_activity(text)
+    except Exception:
+        pass
+
+
 def run(command, cwd, env, prompt, timeout, receipt=None):
     """Sortie bornée globalement, délai mural ; le groupe est tué en fin de tour
     (SIGTERM vaut exit 0 chez dsh : seul SIGKILL du groupe est fiable).
@@ -289,7 +322,7 @@ def run(command, cwd, env, prompt, timeout, receipt=None):
         source.seek(0)
         with subprocess.Popen(command, cwd=cwd, env=env, stdin=source, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, start_new_session=True) as process:
-            output, errors = bytearray(), bytearray()
+            output, errors, told = bytearray(), bytearray(), 0  # told : octets déjà lus pour l'avancement
             deadline = time.monotonic() + timeout
             watch, cut = None, False
             try:
@@ -313,6 +346,10 @@ def run(command, cwd, env, prompt, timeout, receipt=None):
                                 streams.unregister(key.fileobj)
                             else:
                                 key.data.extend(chunk)
+                                if on_activity and key.data is output and (end := output.rfind(b'\n', told)) >= 0:
+                                    for line in output[told:end].split(b'\n'):
+                                        _report(line)
+                                    told = end + 1
                                 if exited:
                                     drained += len(chunk)
                                 elif len(output) + len(errors) > MAX_OUTPUT:

@@ -8,10 +8,13 @@ import SwiftUI
 // remplace toute valeur supposée. Les données viennent du CLI \`reprise\` (JSON).
 
 enum RepriseCLI {
+    static let activityPrefix = "reprise-activity: "
+
     /// Lance \`reprise <args>\` hors main actor ; renvoie le JSON même en cas de refus (code ≠ 0).
     /// `input` (JSON) passe par stdin, jamais par argv : une demande peut contenir un secret.
+    /// `onActivity` : avancement écrit ligne à ligne sur stderr (project_commands.ACTIVITY_PREFIX).
     static func run(_ args: [String], timeout: TimeInterval = 90, input: [String: Any]? = nil,
-                    handle: RepriseProcess.StopHandle? = nil) async -> [String: Any] {
+                    handle: RepriseProcess.StopHandle? = nil, onActivity: (@Sendable (String) -> Void)? = nil) async -> [String: Any] {
         let context = await MainActor.run { () -> (String, URL, Bool)? in
             guard let app = NSApp.delegate as? App, app.runtimeError == nil, app.stateReady else { return nil }
             return (app.python, app.root, app.usesBundledRuntime)
@@ -29,11 +32,15 @@ enum RepriseCLI {
                 input: body,
                 timeout: timeout,
                 captureStderr: true,
+                onStderrLine: onActivity.map { report in
+                    { line in if line.hasPrefix(activityPrefix) { report(String(line.dropFirst(activityPrefix.count))) } }
+                },
                 handle: handle
             ) else {
                 return ["status": "failed", "message": "Impossible de lancer Reprise."]
             }
-            let diagnostic = String(data: output.stderr, encoding: .utf8) ?? ""
+            let diagnostic = (String(data: output.stderr, encoding: .utf8) ?? "")
+                .split(separator: "\n", omittingEmptySubsequences: false).filter { !$0.hasPrefix(activityPrefix) }.joined(separator: "\n")
             if var object = (try? JSONSerialization.jsonObject(with: output.stdout)) as? [String: Any] {
                 if object["status"] as? String != "ok", !diagnostic.isEmpty { object["diagnostic"] = String(diagnostic.suffix(1500)) }
                 return object

@@ -16,6 +16,8 @@ struct PilotageMessage: Identifiable, Equatable, Codable {
     var problem = false
     var stopped = false
     var key = ""  // réponse différée pas encore lue : clé à relire au lieu de renvoyer la question
+    var started: Date?  // depuis votre envoi, essai du modèle local compris
+    var seconds: Int?  // durée totale une fois la réponse affichée
     var local = false  // réponse du modèle local : « Demander à ASI1 » reste possible
 
     /// Un échange réel, à joindre comme contexte : ni attente, ni erreur, ni réponse arrêtée.
