@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import time
@@ -271,6 +272,30 @@ class Review(Fixture):
         self.scenario('completed')
         again = self.review(thread_id=result['thread_id'])
         self.assertEqual((again['status'], again['thread_id']), ('finished', result['thread_id']))
+
+    def test_time_spent_in_reprise_tests_extends_the_deadline(self):
+        code = 'import time; time.sleep(1.5); print("fini")'
+        run = lambda extra: dsh_expert.run([sys.executable, '-c', code], '.', dict(os.environ), '', .7, extra_time=extra)
+        self.assertEqual(run(lambda: 20)[1].strip(), 'fini')
+        with self.assertRaises(dsh_expert.TurnTimeout):
+            run(lambda: 0)
+
+    def test_test_tool_is_given_only_when_the_project_declares_its_tests(self):
+        from project_registry import ProjectRegistry
+        self.assertIsNone(dsh_expert.verify_entry(self.state, self.project))  # aucun registre
+        subprocess.run(['git', 'init', '-q', str(self.project)], check=True)
+        with ProjectRegistry(self.state) as registry:
+            project = registry.create('P', self.project, self.project)
+            self.assertIsNone(dsh_expert.verify_entry(self.state, self.project))
+            registry.set_verify(project['id'], {'full': ['{python}', '-V']})
+        entry = dsh_expert.verify_entry(self.state, self.project)
+        args = entry['config']['args']
+        self.assertEqual(args[args.index('--tools') + 1], 'reprise_verify,wait_result')
+        self.assertEqual(args[args.index('--caller-backend') + 1], 'dsh')
+        self.assertFalse(entry['config']['failOnStartupError'])
+        self.assertEqual(self.review()['status'], 'finished')
+        overlay = next((self.state / 'dsh-overlays').glob('route-*.yml')).read_text()
+        self.assertIn('    - ' + json.dumps(entry, ensure_ascii=False), overlay)
 
     def test_finished_turn_does_not_wait_for_a_lingering_descendant(self):
         # Muet, puis bavard : aucun des deux ne retient ni ne fait perdre une réponse complète (#701).

@@ -292,11 +292,13 @@ def unittest_summary(results, seconds, details=False):
             blocks += parsed['failures']
         if code != 0 and not (parsed and (parsed['counts']['failures'] or parsed['counts']['errors'])):
             counts['errors'] += 1  # lot interrompu avant son bilan
-            blocks.append({'test': f'lot_{index}', 'lines': output.splitlines()[-20:]})
+            blocks.append({'test': f'lot-{index}', 'lines': output.splitlines()[-20:]})
     lines = []
     if details:
         for block in blocks:
-            lines += ['=' * 70, f"FAIL: {block['test'].rsplit('.', 1)[-1]} ({block['test']})", '-' * 70, *block['lines']]
+            test = block['test']
+            title = f"{test.rsplit('.', 1)[-1]} ({test})" if '.' in test else test
+            lines += ['=' * 70, 'FAIL: ' + title, '-' * 70, *block['lines']]
     elif blocks:
         lines += ['Tests en échec :', *(f"  {block['test']}" for block in blocks)]
     bilan = ', '.join(f'{name}={counts[name]}' for name in ('failures', 'errors', 'skipped') if counts[name])
