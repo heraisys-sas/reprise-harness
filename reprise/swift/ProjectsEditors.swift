@@ -245,7 +245,7 @@ struct PersonaEditor: View {
 
     static let classText: [String: String] = [
         "rapide": "rapide : une route locale gratuite d'abord, sinon la moins chère",
-        "exigeant": "exigeant : qualité mesurée et suffisante exigée",
+        "exigeant": "exigeant : qualité proche du meilleur modèle préférée, sinon avertissement",
         "interactif": "interactif : réponse rapide mesurée exigée",
     ]
 

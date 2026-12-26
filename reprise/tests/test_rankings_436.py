@@ -87,7 +87,8 @@ class RouteModelTests(Base):
                                      {'model': 'z-ai_glm-5.4', 'metric': 'quality_index', 'value': 80.0}])
         self.assertEqual(er.route_choice(db, [('autoclaw', 'GLM-5.4')], automatic=True, task_class='exigeant'),
                          'autoclaw')
-        self.assertIsNone(er.route_choice(db, [('autoclaw', 'GLM-5.3')], automatic=True, task_class='exigeant'))
+        self.assertIsNone(er.quality_warning(db, er.route_metrics(db, 'autoclaw', 'GLM-5.4')))
+        self.assertIsNotNone(er.quality_warning(db, er.route_metrics(db, 'autoclaw', 'GLM-5.3')))
 
 
 class MapEditingTests(Base):
