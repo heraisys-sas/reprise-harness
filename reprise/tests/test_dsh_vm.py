@@ -387,7 +387,7 @@ class MissionTest(unittest.TestCase):
 
     def test_command_line_reports_disabled(self):
         output = io.StringIO()
-        with patch.object(dsh_vm, 'state_location', return_value=self.state), contextlib.redirect_stdout(output), \
+        with patch.dict(dsh_vm.os.environ, {'REPRISE_STATE': str(self.state)}), contextlib.redirect_stdout(output), \
                 patch.object(dsh_vm.signal, 'signal'), patch.object(dsh_vm.os, 'umask'), \
                 patch.object(dsh_vm.claude_worker, 'container_program', return_value=None):
             self.assertEqual(dsh_vm.main(self.folder, ['status']), 0)

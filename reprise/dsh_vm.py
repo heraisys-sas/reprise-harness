@@ -405,10 +405,12 @@ def main(root, argv=None):
     command = sub.add_parser('run', help='Lance la mission lue sur stdin et rend un patch à relire')
     command.add_argument('--project', default='.', help='Dépôt Git à copier ; défaut : dossier courant')
     command.add_argument('--timeout', type=int, default=dsh_expert.DEFAULT_TIMEOUT)
-    command.add_argument('--route', default=DEFAULT_ROUTE, help='Route micro-VM : sous-dossier de %s' % WORKSPACE_ROOT)
     for name, text in (('key-store', 'Dépose une clé dans le Trousseau (saisie invisible, au Terminal)'),
                        ('key-delete', 'Supprime une clé du Trousseau')):
         sub.add_parser(name, help=text).add_argument('name', metavar='NOM')
+    for action in sub.choices.values():
+        action.add_argument('--route', default=DEFAULT_ROUTE,
+                            help='Route micro-VM : sous-dossier de %s' % WORKSPACE_ROOT)
     args = parser.parse_args(argv)
     os.umask(0o077)
     state = Path(os.environ.get('REPRISE_STATE') or WORKSPACE_ROOT / args.route / 'state')
