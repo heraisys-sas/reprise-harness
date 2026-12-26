@@ -17,6 +17,10 @@ function apply(ctx, config = {}) {
     throw new Error('asi1-prune-last-resort: config.providers and config.models must not be empty');
   }
   const pruner = ctx.toolResultPruner;
+  if (typeof pruner?.pruneSession !== 'function') {
+    console.warn('asi1-prune-last-resort: pruneSession absent de cet hôte DSH, ordre natif conservé');
+    return;
+  }
   const overflowed = new WeakSet();
   const awaitingSummary = new WeakSet();
 

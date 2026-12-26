@@ -20,7 +20,7 @@ function apply(ctx, config = {}) {
     throw new Error('asi1-orchestrator-effort: config.providers and config.models must not be empty');
   }
   const preset = config.preset;
-  ctx.on('agent/created', (payload) => {
+  function select(payload) {
     const agent = payload?.agent;
     if (!agent || typeof agent.model?.select !== 'function') return;
     const current = agent.model.current();
@@ -33,6 +33,12 @@ function apply(ctx, config = {}) {
     }
     if (current.reasoningEffort === effort) return;
     agent.model.select({ ...current, reasoningEffort: effort });
+  }
+  // A listener that throws makes DSH reject the agent creation: keep the
+  // default effort rather than lose the session.
+  ctx.on('agent/created', (payload) => {
+    try { select(payload); }
+    catch (error) { console.warn('asi1-orchestrator-effort: effort not applied:', error?.message); }
   });
 }
 

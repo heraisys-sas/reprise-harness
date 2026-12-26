@@ -78,6 +78,9 @@ permissions ; il n’utilise ni CLI concurrent, ni clic dans l’interface, ni r
 vers une API payante. Une limite de sortie n’est pas un quota de compte : aucun
 reset fournisseur n’est attendu pour ce cas.
 
+Si une fonction attendue manque dans la version de DSH installée, le plugin écrit un
+avertissement et désactive la continuation jusqu’au redémarrage ; DSH continue de tourner.
+
 L’automatisation globale de Reprise en pause bloque la continuation. Deux reprises
 consécutives automatiques maximum protègent contre une succession sans fin ; un
 message opérateur réarme une nouvelle séquence. Les reçus privés sont conservés
