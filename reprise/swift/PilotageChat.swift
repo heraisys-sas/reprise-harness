@@ -18,6 +18,7 @@ struct PilotageMessage: Identifiable, Equatable {
     var pending = false
     var problem = false
     var key = ""
+    var retry = ""  // réponse locale : demande complète à renvoyer à ASI1 si elle ne convient pas
 }
 
 struct PilotageRoute: Equatable {
@@ -28,7 +29,8 @@ struct PilotageRoute: Equatable {
 
 struct PilotageChatPage: View {
     @AppStorage("pilotageProject") private var projectID = ""
-    @AppStorage("pilotageStep") private var step = ""
+    // Nouvelle clé : l'ancien choix mémorisé (« pilotageStep ») ne masque pas le mode automatique.
+    @AppStorage("pilotageMode") private var step = Self.auto
     @State private var projects: [[String: String]] = []
     @State private var profile = ""
     @State private var steps: [[String: String]] = []
@@ -50,8 +52,10 @@ struct PilotageChatPage: View {
     @AppStorage("pilotageRefine") private var refineBeforeSend = false
     @FocusState private var focused: Bool
     static let structurer = RequestStructurer()
+    static let local = LocalResponder()
+    static let auto = "@auto"  // pilotage.AUTO_STEP : modèle local, puis ASI1
 
-    struct PaidSend: Identifiable { let id = UUID(); var text: String; var sha: String; var route: PilotageRoute }
+    struct PaidSend: Identifiable { let id = UUID(); var text: String; var sha: String; var route: PilotageRoute; var step: String }
 
     static let examples = ["Résume l'état du projet et les trois prochaines actions utiles.",
                            "Relis le README et propose une amélioration concrète.",
@@ -80,7 +84,7 @@ struct PilotageChatPage: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task { await load() }
         .confirmationDialog("Envoyer sur une route payante ?", isPresented: Binding(get: { paid != nil }, set: { if !$0 { paid = nil } }), presenting: paid) { pending in
-            Button("Envoyer une fois") { deliver(pending.text, sha: pending.sha, route: pending.route) }
+            Button("Envoyer une fois") { deliver(pending.text, sha: pending.sha, route: pending.route, step: pending.step) }
             Button("Annuler", role: .cancel) { busy = false }
         } message: { pending in
             Text("La route « \(pending.route.label) » est \(Self.billingText(pending.route.billing).lowercased()). Elle n'est jamais choisie sans votre accord ; la demande partira une seule fois.")
@@ -101,6 +105,9 @@ struct PilotageChatPage: View {
                     Label(only["name"] ?? "", systemImage: "folder").lineLimit(1).fixedSize().help("Projet suivi par Reprise")
                 }
                 Menu {
+                    Button { step = Self.auto } label: { Text("Automatique — modèle local, puis ASI1") }
+                        .disabled(routes[Self.auto] == nil)
+                    Divider()
                     ForEach(steps, id: \.self) { item in
                         let id = item["id"] ?? ""
                         Button {
@@ -114,7 +121,7 @@ struct PilotageChatPage: View {
                     Label(currentStepName, systemImage: "arrow.triangle.branch")
                 }
                 .fixedSize()
-                .help("Type de demande : il fixe le rôle qui répond et donc la route.")
+                .help("Automatique : le modèle local répond s'il suffit, sinon ASI1. Un type de demande fixe le rôle qui répond et donc la route.")
                 if let route = routes[step] {
                     StatusBadge(label: Self.billingText(route.billing), tone: Self.billingTone(route.billing), context: "Coût")
                 }
@@ -136,6 +143,7 @@ struct PilotageChatPage: View {
     }
 
     private var currentStepName: String {
+        if step == Self.auto { return "Automatique · modèle local, puis ASI1" }
         let name = steps.first { $0["id"] == step }?["name"] ?? "Type de demande"
         guard let route = routes[step] else { return name }
         return name + " · " + route.label
@@ -152,7 +160,7 @@ struct PilotageChatPage: View {
         VStack(alignment: .leading, spacing: 14) {
             Image(systemName: "bubble.left.and.text.bubble.right").font(.system(size: 34)).foregroundStyle(.secondary)
             Text("Que voulez-vous faire ?").font(.title2.weight(.semibold))
-            Text("Écrivez votre demande en bas. Reprise l'envoie au rôle du type de demande choisi et affiche la réponse ici. Une route gratuite ou incluse part directement ; une route payante demande toujours votre accord.")
+            Text("Écrivez votre demande en bas. En mode automatique, le modèle local répond s'il suffit, sinon ASI1 ; vous pouvez aussi choisir un type de demande. La réponse s'affiche ici. Une route gratuite ou incluse part directement ; une route payante demande toujours votre accord.")
                 .foregroundStyle(.secondary)
             ForEach(Self.examples, id: \.self) { example in
                 Button { draft = example; focused = true } label: {
@@ -199,6 +207,12 @@ struct PilotageChatPage: View {
                         Text(Self.rich(message.text))
                             .textSelection(.enabled)
                             .foregroundStyle(message.problem ? Color.orange : Color.primary)
+                        if !message.retry.isEmpty {
+                            Button("Demander à ASI1") { escalate(message) }
+                                .controlSize(.small)
+                                .disabled(busy)
+                                .help("La réponse du modèle local ne suffit pas : envoyer la même demande à ASI1.")
+                        }
                     }
                 }
                 .padding(14)
@@ -275,6 +289,7 @@ struct PilotageChatPage: View {
         guard canSend, !text.isEmpty else { return }
         accepted = ""
         let full = withContext(text)
+        let step = self.step  // un changement de menu pendant l'envoi ne concerne que le message suivant
         messages.append(PilotageMessage(role: .user, text: text))
         draft = ""
         busy = true
@@ -293,22 +308,57 @@ struct PilotageChatPage: View {
                 notice("Aucune route pour ce type de demande.", problem: true); busy = false; return
             }
             let route = makeRoute(routeObject)
+            if step == Self.auto, await answerLocally(full) { busy = false; return }
             if route.billing == "free" || route.billing == "included" {
-                deliver(full, sha: sha, route: route)
+                deliver(full, sha: sha, route: route, step: step)
             } else {
-                paid = PaidSend(text: full, sha: sha, route: route)
+                paid = PaidSend(text: full, sha: sha, route: route, step: step)
             }
         }
     }
 
-    private func deliver(_ full: String, sha: String, route: PilotageRoute) {
+    /// Mode automatique : true si le modèle local a répondu ; sinon rien n'est ajouté au fil.
+    private func answerLocally(_ full: String) async -> Bool {
+        let name = Self.harnessNames["foundation-models"] ?? "Modèle local"
+        let waiting = PilotageMessage(role: .assistant, text: "\(name) réfléchit…", route: name, billing: "free",
+                                      harness: "foundation-models", pending: true)
+        messages.append(waiting)
+        guard let text = await Self.local.reply(to: full) else {
+            messages.removeAll { $0.id == waiting.id }
+            return false
+        }
+        update(waiting.id) { $0.pending = false; $0.text = text; $0.retry = full }
+        return true
+    }
+
+    /// « Demander à ASI1 » sous une réponse locale : même demande, sans repasser par le modèle local.
+    private func escalate(_ message: PilotageMessage) {
+        guard !busy else { return }
+        busy = true
+        update(message.id) { $0.retry = "" }
+        Task {
+            let result = await RepriseCLI.run(["pilotage-propose", "--project-id", projectID, "--scope", "projet", "--step", Self.auto], input: ["text": message.retry])
+            guard let proposal = result["proposal"] as? [String: Any], !(proposal["blocked"] is [String: Any]),
+                  let route = proposal["route"] as? [String: Any], let sha = result["sha256"] as? String else {
+                notice(Self.failure(result), problem: true); busy = false; return
+            }
+            let target = makeRoute(route)
+            if target.billing == "free" || target.billing == "included" {
+                deliver(message.retry, sha: sha, route: target, step: Self.auto)
+            } else {
+                paid = PaidSend(text: message.retry, sha: sha, route: target, step: Self.auto)
+            }
+        }
+    }
+
+    private func deliver(_ full: String, sha: String, route: PilotageRoute, step: String) {
         paid = nil
         busy = true
-        let reply = PilotageMessage(role: .assistant, text: "Envoi à \(route.label)…", route: route.label, billing: route.billing, harness: route.harness, pending: true)
+        let reply = PilotageMessage(role: .assistant, text: "\(route.label) répond…", route: route.label, billing: route.billing, harness: route.harness, pending: true)
         messages.append(reply)
         Task {
             let result = await RepriseCLI.run(["pilotage-send", "--project-id", projectID, "--scope", "projet", "--step", step,
-                                               "--sha256", sha, "--profile", profile, "--attempt", "1"], timeout: 3600, input: ["text": full])
+                                               "--sha256", sha, "--profile", profile, "--message-id", reply.id.uuidString], timeout: 3600, input: ["text": full])
             let outcome = result["send"] as? [String: Any] ?? ["status": "refused", "message": Self.failure(result)]
             guard outcome["status"] as? String == "sent", let receipt = outcome["receipt"] as? [String: Any],
                   let key = receipt["request_key"] as? String else {
@@ -320,45 +370,41 @@ struct PilotageChatPage: View {
                 return
             }
             update(reply.id) { $0.key = key }
-            await collect(reply.id, key: key, state: receipt["state"] as? String ?? "")
+            await collect(reply.id, key: key)
             busy = false
         }
     }
 
-    /// Attend le reçu (applications de bureau : réponse différée), puis lit la réponse page par page.
-    private func collect(_ id: UUID, key: String, state initial: String) async {
-        var state = initial
-        let args = ["--profile", profile, "--project-root", currentRoot, "--request-key", key]
+    /// Attend la réponse (applications de bureau : réponse différée). `delegate-receipt --view answer`
+    /// rend le texte à afficher ou une cause en clair ; le reçu brut n'arrive jamais dans le fil.
+    private func collect(_ id: UUID, key: String) async {
+        let args = ["delegate-receipt", "--profile", profile, "--project-root", currentRoot, "--request-key", key, "--view", "answer"]
         var waited = 0
-        while state != "finished" && state != "needs_review" && waited < 900 {
-            update(id) { $0.text = "En attente de la réponse… (\(waited / 60) min \(waited % 60) s)" }
-            try? await Task.sleep(for: .seconds(5))
-            waited += 5
-            let receipt = await RepriseCLI.run(["delegate-receipt"] + args)
-            if let code = receipt["code"] as? String {
-                update(id) { $0.pending = false; $0.problem = true; $0.text = Self.failure(receipt) + " (" + code + ")" }
+        while true {
+            let answer = await RepriseCLI.run(args)
+            let text = answer["text"] as? String ?? ""
+            let message = answer["message"] as? String
+            switch answer["state"] as? String {
+            case "answered":
+                update(id) { $0.pending = false; $0.text = text }
+                return
+            case "needs_review":
+                update(id) { $0.pending = false; $0.text = "À relire : \(message ?? "réponse à vérifier.")\n\n" + text }
+                return
+            case "waiting" where waited < 900:
+                update(id) { $0.text = "En attente de la réponse… (\(waited / 60) min \(waited % 60) s)" }
+                try? await Task.sleep(for: .seconds(5))
+                waited += 5
+            case "waiting":
+                update(id) {
+                    $0.pending = false; $0.problem = true
+                    $0.text = "Toujours pas de réponse après 15 minutes. La demande continue ; vous la retrouverez dans Sessions."
+                }
+                return
+            default:
+                update(id) { $0.pending = false; $0.problem = true; $0.text = Self.failure(answer) }
                 return
             }
-            state = receipt["status"] as? String ?? state
-            if ["failed", "refused", "dispatch_refused", "error"].contains(state) { break }
-        }
-        var collected = ""
-        var offset = 0
-        for _ in 0..<20 {
-            let page = await RepriseCLI.run(["delegate-receipt"] + args + ["--view", "page", "--offset", String(offset)])
-            guard let text = page["text"] as? String else { break }
-            collected += text
-            guard page["has_more"] as? Bool == true, let next = page["next_offset"] as? Int else { break }
-            offset = next
-        }
-        let answer = Self.readable(collected)
-        let finished = state == "finished" || state == "needs_review"
-        update(id) {
-            $0.pending = false
-            $0.problem = !finished
-            $0.text = answer.isEmpty
-                ? (waited >= 900 ? "Toujours pas de réponse après 15 minutes. La demande continue ; vous la retrouverez dans Sessions." : "Réponse vide (état : \(state)).")
-                : (state == "needs_review" ? "À relire : des fichiers ont changé pendant la demande.\n\n" + answer : answer)
         }
     }
 
@@ -412,8 +458,7 @@ struct PilotageChatPage: View {
         let info = await RepriseCLI.run(["delegate-backends", "--profile", profile, "--project-root", currentRoot])
         backends = info["backends"] as? [[String: Any]] ?? []
         var found: [String: PilotageRoute] = [:]
-        for item in steps {
-            guard let id = item["id"] else { continue }
+        for id in [Self.auto] + steps.compactMap({ $0["id"] }) {
             let result = await RepriseCLI.run(["pilotage-propose", "--project-id", projectID, "--scope", "projet", "--step", id], input: ["text": "aperçu de route"])
             if let proposal = result["proposal"] as? [String: Any], !(proposal["blocked"] is [String: Any]), let route = proposal["route"] as? [String: Any] {
                 found[id] = makeRoute(route)
@@ -421,11 +466,7 @@ struct PilotageChatPage: View {
         }
         routes = found
         if routes[step] == nil {
-            // Préférence : une route gratuite sans app à ouvrir (DSH, modèle local), puis gratuite ou incluse.
-            let ready = ["dsh", "foundation-models"]
-            step = steps.first { routes[$0["id"] ?? ""].map { $0.billing == "free" && ready.contains($0.harness) } ?? false }?["id"]
-                ?? steps.first { routes[$0["id"] ?? ""].map { ["free", "included"].contains($0.billing) } ?? false }?["id"]
-                ?? steps.first { routes[$0["id"] ?? ""] != nil }?["id"] ?? ""
+            step = routes[Self.auto] != nil ? Self.auto : steps.first { routes[$0["id"] ?? ""] != nil }?["id"] ?? Self.auto
         }
         if routes.isEmpty { setup = "Aucun type de demande n'a de route délégable pour ce projet (voir « Personas »)." }
     }
@@ -581,7 +622,7 @@ struct PilotageChatPage: View {
         if !request.questions.isEmpty { lines += ["", "Questions ouvertes :"] + request.questions.map { "- " + $0 } }
         draft = lines.joined(separator: "\n")
         accepted = draft
-        if let id = stepID(for: RepriseRole(rawValue: request.role.rawValue)) { step = id }
+        if step != Self.auto, let id = stepID(for: RepriseRole(rawValue: request.role.rawValue)) { step = id }
         card = nil
         focused = true
     }
@@ -638,17 +679,6 @@ struct PilotageChatPage: View {
 
     static func rich(_ text: String) -> AttributedString {
         (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
-    }
-
-    /// Texte lisible d'une réponse déléguée (champ response/result/answer/text), sinon le brut.
-    static func readable(_ raw: String) -> String {
-        guard let data = raw.data(using: .utf8),
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return raw }
-        for key in ["response", "result", "answer", "text"] {
-            if let text = object[key] as? String, !text.isEmpty { return text }
-            if let nested = object[key] as? [String: Any], let text = (nested["response"] ?? nested["text"]) as? String { return text }
-        }
-        return raw
     }
 
     static func failure(_ result: [String: Any]) -> String {

@@ -278,7 +278,7 @@ def share_files():
              'Integrations.swift', 'SchedulerService.swift', 'IronClawConnection.swift',
              'EcosystemStatus.swift', 'AgentMap.swift', 'CodexDaemon.swift', 'ChildService.swift', 'Intents.swift', 'ProjectsUI.swift', 'ProjectsEditors.swift', 'PilotageChat.swift', 'ClonedApps.swift', 'ServicesPage.swift', 'TokensPage.swift', 'ConnectorCard.swift', 'BrandMark.swift', 'app_intents_build.py', 'native_build_cache.py',
              'Composer/ComposerCore.swift', 'Composer/ComposerModel.swift', 'Composer/ComposerPanel.swift',
-             'Composer/ComposerView.swift', 'Composer/DictationEngine.swift', 'Composer/RequestStructurer.swift',
+             'Composer/ComposerView.swift', 'Composer/DictationEngine.swift', 'Composer/RequestStructurer.swift', 'Composer/LocalResponder.swift',
              'release_build.py', 'relaunch',
              'python-runtime.lock.json', 'PYTHON-THIRD-PARTY-NOTICES.txt')
     yaml = tuple('vendor/yaml/' + name for name in YAML_FILES)

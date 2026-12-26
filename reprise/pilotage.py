@@ -12,6 +12,7 @@ choisi, l'expéditeur refuse en le nommant.
 """
 import hashlib
 import json
+import re
 
 import request_rules
 try:
@@ -19,6 +20,9 @@ try:
 except ImportError:  # pile L5/L6 avant fusion de #434 : même valeur (décision opérateur 11/12, #411 R2)
     QUESTION_MAX_CHARS = 24000
 
+# Mode « Automatique » du chat : le modèle local de l'app répond s'il suffit, sinon la demande
+# part à ASI1 (demande opérateur 26/12). « @ » est exclu des identifiants d'étape : pas de collision.
+AUTO_STEP = '@auto'
 SCOPES = ('projet', 'travail', 'checkpoint')
 UNAVAILABLE = {'status': 'refused', 'code': 'envoi_operateur_indisponible', 'backend': None,
                'message': "Aucune voie opérateur pour reprise_delegate : l'envoi depuis l'app attend #441. "
@@ -48,7 +52,11 @@ def itinerary(show, personas, text, step, scope='projet', phase=None):
     steps = view.get('steps') or {}
     persona_id = route = None
     routes = []
-    if step is not None:
+    if step == AUTO_STEP:
+        import backend_registry
+        persona_id = (view.get('orchestrator') or {}).get('persona')
+        route = {'harness': 'dsh', **backend_registry.auto_route('dsh')}
+    elif step is not None:
         if step not in steps:
             raise ValueError('Étape inconnue dans cette phase')
         persona_id = steps[step].get('persona')
@@ -61,7 +69,7 @@ def itinerary(show, personas, text, step, scope='projet', phase=None):
         blocked = {'code': 'regle_operateur', 'message': rules.get('reason')}
     elif step is None:
         blocked = {'code': 'etape_a_choisir', 'message': "Choisissez l'étape du cycle concernée."}
-    elif persona_id is None or persona_id.startswith('@'):
+    elif step != AUTO_STEP and (persona_id is None or persona_id.startswith('@')):
         blocked = {'code': 'etape_sans_delegation', 'message': "Cette étape n'est pas tenue par un persona délégable."}
     elif route is None:
         blocked = {'code': 'persona_sans_route', 'message': "Ce persona n'a aucune route déclarée."}
@@ -107,26 +115,32 @@ SENT_STATUSES = ('finished', 'admitted', 'running', 'needs_review')
 WAIT_BACKENDS = {'codex': 600}
 
 
-def request_key(proposal, attempt=1):
+def request_key(proposal, attempt=1, message_id=None):
     """Clé stable par proposition ; « Renvoyer » (décision de l'opérateur) incrémente la tentative,
-    sinon le registre rejouerait le refus déjà enregistré pour la même clé."""
+    sinon le registre rejouerait le refus déjà enregistré pour la même clé. message_id (chat) :
+    poser deux fois la même question est légitime, chaque message a donc sa propre demande."""
     import operator_delegate
     key = operator_delegate.request_key_for(_digest(proposal))
     if not isinstance(attempt, int) or attempt < 1 or attempt > 99:
         raise ValueError('Tentative entre 1 et 99')
+    if message_id is not None:
+        if not isinstance(message_id, str) or not re.fullmatch(r'[0-9A-Za-z-]{1,64}', message_id):
+            raise ValueError('Identifiant de message invalide')
+        key = f'{key}-{message_id}'
     return key if attempt == 1 else f'{key}-{attempt}'
 
 
-def delegate_sender(project_root, grant, delegate=None, attempt=1):
+def delegate_sender(project_root, grant, delegate=None, attempt=1, message_id=None, answer=None):
     """Expéditeur réel (#441) : un appel operator_delegate.delegate, clé stable par proposition et tentative."""
     import operator_delegate as od
     call = delegate or od.delegate
+    read = answer or od.answer
 
     def sender(proposal, text):
         route = proposal.get('route') or {}
         backend = route.get('harness')
         try:
-            args = od.route_args(route, text, request_key(proposal, attempt))
+            args = od.route_args(route, text, request_key(proposal, attempt, message_id))
             if backend in WAIT_BACKENDS:
                 args['wait_seconds'] = WAIT_BACKENDS[backend]
             result = call(project_root, grant, args)
@@ -139,6 +153,9 @@ def delegate_sender(project_root, grant, delegate=None, attempt=1):
                     'receipt': {'request_key': args['request_key'], 'state': state,
                                 'available': result.get('available'), 'total_length': result.get('total_length'),
                                 'requested_by': result.get('requested_by')}}
+        message = result.get('reason') or result.get('message')
+        if not message and result.get('available'):  # le reçu compact ne porte pas la cause : la lire au registre
+            message = read(project_root, grant, args['request_key']).get('message')
         return {'status': 'refused', 'backend': backend, 'code': result.get('reason_code') or state or 'refus_backend',
-                'message': result.get('reason') or result.get('message') or f'Statut du backend : {state}'}
+                'message': message or f'Statut du backend : {state}'}
     return sender

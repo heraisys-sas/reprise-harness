@@ -149,6 +149,76 @@ class DelegateTests(unittest.TestCase):
             od.receipt('/root', self.grant, 'pilotage-1', factory=FakeBridge, view='full')
 
 
+class ChatAnswerTests(unittest.TestCase):
+    """Le chat Pilotage affiche le texte de la réponse ou une cause, jamais le reçu JSON."""
+
+    def setUp(self):
+        self.root, self.state = tempfile.TemporaryDirectory(), tempfile.TemporaryDirectory()
+        self.addCleanup(self.root.cleanup)
+        self.addCleanup(self.state.cleanup)
+        self.grant = od.grants({'state': self.state.name, 'chatgpt_state': self.state.name + '/chatgpt',
+                                'dsh_program': None, 'claude_program': None, 'autoclaw_program': None,
+                                'desktop_socket': None, 'antigravity_app': None, 'antigravity_cli_program': None})
+
+    def ask(self, receipt, key='k1'):
+        """Vrai pont, vrai registre ; seul le holder ChatGPT est simulé."""
+        import chatgpt_desktop_pipe
+        with mock.patch.object(chatgpt_desktop_pipe, 'send', return_value=receipt) as send:
+            result = od.delegate(self.root.name, self.grant, {
+                'question': 'Résume le projet', 'kind': 'expertise', 'request_key': key, 'backend': 'chatgpt'})
+        return send, result, od.answer(self.root.name, self.grant, key)
+
+    def test_chatgpt_question_is_really_sent_and_its_text_returned(self):
+        text = 'Voici le résumé. ' * 800  # plus d'une page de registre
+        send, result, answer = self.ask({'status': 'confirmed', 'response_text': text, 'response_sha256': 'a' * 64,
+                                         'output_complete': True})
+        send.assert_called_once()
+        self.assertIn('Résume le projet', send.call_args.args[0])
+        self.assertEqual(result['status'], 'finished')
+        self.assertEqual((answer['state'], answer['text']), ('answered', text.strip()))
+
+    def test_holder_refusal_is_named(self):
+        _, result, answer = self.ask({'status': 'refused', 'attempted': False, 'reason': 'draft_conflict'})
+        self.assertEqual(result['status'], 'dispatch_refused')
+        self.assertEqual((answer['state'], answer['text']), ('failed', None))
+        self.assertIn('brouillon', answer['message'])
+
+    def test_unconfirmed_send_and_lost_capture_are_not_answers(self):
+        for number, receipt in enumerate(({'status': 'incertain', 'attempted': True, 'reason': 'timeout'},
+                                          {'status': 'sent', 'attempted': True})):
+            with self.subTest(receipt=receipt):
+                _, _, answer = self.ask(receipt, key=f'k-{number}')
+                self.assertEqual((answer['state'], answer['text']), ('failed', None))
+                self.assertIn('ReChatGPT', answer['message'])
+
+    def read(self, found):
+        class Found(FakeBridge):
+            def call(self, name, args):
+                super().call(name, args)
+                return found
+        return od.answer('/root', self.grant, 'k', factory=Found)
+
+    def test_states(self):
+        cases = (
+            ({'state': 'recorded', 'result': {'status': 'finished', 'backend': 'dsh', 'response': 'ok'}}, 'answered', 'ok'),
+            ({'state': 'recorded', 'result': {'status': 'needs_review', 'response': 'ok', 'input_changed': True}},
+             'needs_review', 'ok'),
+            ({'state': 'running', 'result': None}, 'waiting', None),
+            ({'state': 'recorded', 'result': {'status': 'admitted', 'backend': 'metaai', 'admission_only': True}},
+             'waiting', None),
+            ({'status': 'finished', 'completed': True, 'response': 'Meta', 'result': {}}, 'answered', 'Meta'),
+            ({'state': 'recorded', 'result': {'status': 'finished', 'backend': 'claude-desktop', 'admission_only': True,
+                                              'delivery': 'not_delivered', 'delivery_reason': 'chat_absent'}}, 'failed', None),
+            ({'state': 'indeterminate', 'result': None}, 'failed', None),
+            ({'status': 'not_found'}, 'failed', None),
+        )
+        for found, state, text in cases:
+            with self.subTest(found=found):
+                answer = self.read(found)
+                self.assertEqual((answer['state'], answer['text']), (state, text))
+                self.assertEqual(bool(answer['message']), state in ('failed', 'needs_review'))
+
+
 class FollowupTests(unittest.TestCase):
     """#467 : suite d'un fil par la voie opérateur."""
 

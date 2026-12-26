@@ -42,6 +42,13 @@ class ItineraryTests(unittest.TestCase):
         oper = pilotage.itinerary(SHOW, PERSONAS, 'deploie en production', 'execution')['proposal']
         self.assertEqual(oper['blocked']['code'], 'regle_operateur')
 
+    def test_auto_goes_to_asi1_and_keeps_the_rules(self):
+        proposal = pilotage.itinerary(SHOW, PERSONAS, "Résume l'état du projet", pilotage.AUTO_STEP)['proposal']
+        self.assertEqual(proposal['route'], {'harness': 'dsh', 'provider': 'asi-cloud', 'model': 'asi1'})
+        self.assertIsNone(proposal['blocked'])  # même sans orchestrateur déclaré pour la phase
+        refused = pilotage.itinerary(SHOW, PERSONAS, 'fais un rm -rf du depot', pilotage.AUTO_STEP)['proposal']
+        self.assertEqual(refused['blocked']['code'], 'regle_refus')
+
     def test_invalid_inputs_refused(self):
         for text, step, scope in (('', 'execution', 'projet'), ('x', 'inconnue', 'projet'), ('x', 'execution', 'modele')):
             with self.assertRaises(ValueError):
@@ -132,6 +139,20 @@ class DelegateSenderTests(unittest.TestCase):
         self.assertEqual((out['status'], out['code'], out['retried'], len(self.calls)),
                          ('refused', 'engine_unavailable', False, 1))
         self.assertEqual(out['message'], 'dsh non configuré')
+
+    def test_refusal_cause_missing_from_receipt_is_read_from_registry(self):
+        sender = pilotage.delegate_sender('/root', {}, self.fake({'status': 'dispatch_refused', 'available': True}),
+                                          answer=lambda root, grant, key: {'message': 'Videz le brouillon.'})
+        out = pilotage.send(self.fresh, self.fresh['sha256'], 'Corrige le test', sender)
+        self.assertEqual((out['code'], out['message']), ('dispatch_refused', 'Videz le brouillon.'))
+
+    def test_same_question_in_two_messages_is_two_requests(self):
+        proposal = self.fresh['proposal']
+        first, second = (pilotage.request_key(proposal, message_id=name) for name in ('A-1', 'B-2'))
+        self.assertNotEqual(first, second)
+        self.assertEqual(first, pilotage.request_key(proposal, message_id='A-1'))
+        with self.assertRaises(ValueError):
+            pilotage.request_key(proposal, message_id='a b')
 
     def test_operator_refusal_is_returned(self):
         import operator_delegate
