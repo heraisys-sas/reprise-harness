@@ -448,7 +448,7 @@ class PinnedGitTests(unittest.TestCase):
     def test_no_unpinned_git_subprocess_in_issue_modules(self):
         """Tout git des modules d'issue passe par reprise_issue_take.run_git (seul appel autorise)."""
         offenders = []
-        for module in ('reprise_issue_take', 'reprise_issue_save', 'reprise_issue_finish', 'perimetre_guard',
+        for module in ('reprise_issue_take', 'reprise_issue_save', 'reprise_issue_finish', 'reprise_issue_photo', 'reprise_issue_sweep', 'perimetre_guard',
                        'claude_worker', 'expert_mcp', 'reprise_gh_mcp'):
             source = (Path(claude_worker.__file__).parent / (module + '.py')).read_text()
             tree = ast.parse(source)
@@ -627,6 +627,21 @@ class BridgeWorkerTests(unittest.TestCase):
             self.assertEqual(again['status'], 'finished', again)
         self.assertEqual([(c['resume'], c['issue'], c['level']) for c in self.calls],
                          [(False, 7, 'deep'), (True, 7, 'deep')])
+
+    def test_photos_frame_the_turn_and_never_block_it(self):
+        """Photos avant et après le tour, sous le verrou ; un échec reste un avertissement du reçu."""
+        self.calls, states = [], []
+
+        def capture(workdir, issue, phase, **kw):
+            states.append((issue, phase, len(self.calls), bool(kw['delegation'])))
+            return {'phase': phase, 'error': 'photo impossible'}
+        token, preflight, take_patch = self.patched()
+        with token, preflight, take_patch, patch('claude_worker.work', side_effect=self.fake_work), \
+                patch('reprise_issue_photo.capture', side_effect=capture):
+            result = self.call('reprise_delegate', backend='claude-code', kind='expertise', mode='implementation', issue=7)
+        self.assertEqual((result['status'], [p['phase'] for p in result['photos']]), ('finished', ['debut', 'fin']), result)
+        self.assertEqual([s[:3] for s in states], [(7, 'debut', 0), (7, 'fin', 1)])
+        self.assertTrue(states[1][3])
 
     def test_receipt_without_token_is_refused_at_once(self):
         with patch.object(dsh_jobs, 'spawn') as spawn, patch('reprise_issue_take.take') as take:

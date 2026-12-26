@@ -775,6 +775,23 @@ class SnapshotTests(FakeProject):
         self.assertTrue(other.is_dir())
 
 
+    def test_sweep_orphans_removes_only_marked_folders_of_dead_processes(self):
+        dead = subprocess.Popen(['true'])
+        dead.wait()
+        old = time.time() - rv.SNAPSHOT_LOST_S - 60
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(rv, '_tmp_root', return_value=tmp):
+            cases = {'rv-dead': (dead.pid, time.time()), 'rv-base-dead': (dead.pid, time.time()),
+                     'rvsnap-dead-old': (dead.pid, old), 'rvsnap-dead-recent': (dead.pid, time.time()),
+                     'rv-alive': (os.getpid(), old), 'rv-unmarked': None, 'other-dead': (dead.pid, old)}
+            for name, owner in cases.items():
+                (Path(tmp) / name / 'tree').mkdir(parents=True)
+                if owner:
+                    (Path(tmp) / name / rv.SNAPSHOT_MARKER).write_text(json.dumps({'pid': owner[0], 'at': owner[1]}))
+            rv.sweep_orphans()
+            # Instantané récent : son runner détaché peut survivre au processus qui l'a pris.
+            self.assertEqual(sorted(os.listdir(tmp)), ['other-dead', 'rv-alive', 'rv-unmarked', 'rvsnap-dead-recent'])
+
+
 @unittest.skipUnless(SANDBOX, 'sandbox-exec indisponible')
 class SnapshotRunTests(FakeProject):
     def test_job_runs_in_snapshot_names_mode_and_removes_it(self):
