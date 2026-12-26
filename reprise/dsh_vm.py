@@ -2,7 +2,8 @@
 
 Route séparée et désactivée par défaut : rien ici n'est appelé par reprise_delegate, et la
 route `dsh` habituelle (dsh_expert) ne change pas. Elle s'active par `{"enabled": true}` dans
-`dsh-vm.json`, dans l'état de Reprise ; les autres champs ont un défaut (voir DEFAULTS).
+la configuration de la route, gardée hors de tout projet (voir CONFIG_ROOT) ; les autres champs
+ont un défaut (voir DEFAULTS).
 
 La VM reçoit une copie neuve du dépôt, un dossier DSH neuf et la socket du relais
 (dsh_relay). Elle n'a ni réseau, ni clé, ni autre fichier du Mac.
@@ -20,8 +21,8 @@ de référence gardé hors de la VM, une fois la VM disparue.
 import argparse
 import json
 import os
-import re
 from pathlib import Path
+import re
 import shutil
 import signal
 import stat
@@ -39,34 +40,38 @@ import dsh_expert
 import dsh_relay
 import filesystem_guards
 import runtime_paths
-from app_paths import native_binary, state_location
+from app_paths import native_binary
 from delegation_limits import QUESTION_MAX_CHARS
 
 CONFIG_NAME = 'dsh-vm.json'
 # Début du SHA-256 de Containerfile suivi de entry.js (deploy/dsh-vm).
 IMAGE = 'reprise-dsh-vm:2bfc1a3975bf'
 BUILD = 'container build -t %s -f deploy/dsh-vm/Containerfile deploy/dsh-vm' % IMAGE
-# Espace de travail dédié aux routes micro-VM, relatif au projet (choix opérateur 26/12, #313) :
-# `<route>/state` sous ce dossier, sauf si REPRISE_STATE est posé.
+# Missions et journaux : `<route>/state` sous ce dossier (choix opérateur 26/12, #313).
 WORKSPACE_ROOT = Path.home() / 'Projets' / 'reprise-harness' / 'workspaces' / 'dsh-vm'
+# Configuration `<route>.json` : elle fixe l'adresse qui reçoit la clé, donc jamais dans un projet,
+# où un agent peut écrire. Même dossier privé que gh-policy.json.
+CONFIG_ROOT = Path.home() / 'Library/Application Support/Reprise/dsh-vm'
 DEFAULT_ROUTE = 'cyber'
 ROUTE_PATTERN = re.compile(r'^[a-z0-9][a-z0-9_-]{0,63}$')
 
 
-def resolve_state(route=DEFAULT_ROUTE, root=None):
-    """REPRISE_STATE prioritaire, sinon workspaces/<route>/state ; route bornée à un composant sûr."""
-    if not isinstance(route, str) or not ROUTE_PATTERN.fullmatch(route):
-        raise SystemExit(f'--route invalide : {route!r} ; attendu : 1-64 caractères parmi lettres minuscules, chiffres, tiret, souligné, sans commencer par un tiret')
+def resolve_paths(route=None, root=None, config_root=None):
+    """(état, configuration). REPRISE_STATE prioritaire pour les deux ; route None = défaut."""
+    name = DEFAULT_ROUTE if route is None else route
+    if not isinstance(name, str) or not ROUTE_PATTERN.fullmatch(name):
+        raise SystemExit(f'--route invalide : {name!r} ; attendu : 1-64 caractères parmi lettres minuscules, chiffres, tiret, souligné, sans commencer par un tiret')
     override = os.environ.get('REPRISE_STATE')
     if override:
-        if route != DEFAULT_ROUTE:
+        if route is not None:
             print('REPRISE_STATE posée : --route %s ignorée.' % route, file=sys.stderr)
-        return Path(override)
+        return Path(override), Path(override) / CONFIG_NAME
     base = (root or WORKSPACE_ROOT).resolve()
-    lexical = base / route / 'state'
+    lexical = base / name / 'state'
     if lexical.resolve() != lexical:
-        raise SystemExit(f'--route {route!r} sort du workspace dsh-vm (lien symbolique ?)')
-    return lexical
+        raise SystemExit(f'--route {name!r} sort du workspace dsh-vm (lien symbolique ?)')
+    return lexical, (config_root or CONFIG_ROOT) / (name + '.json')
+
 
 DEFAULTS = {'enabled': False, 'provider': 'asi-cloud', 'model': 'asi1',
             'base_url': 'https://inference.asicloud.cudos.org/v1', 'key': {'dsh_credential': 'ASI_API_KEY'},
@@ -102,8 +107,8 @@ def child_env():
 
 # --- Configuration et clé --------------------------------------------------------
 
-def load_config(state):
-    path = Path(state) / CONFIG_NAME
+def load_config(path):
+    path = Path(path)
     try:
         given = json.loads(path.read_text(encoding='utf-8'))
     except FileNotFoundError:
@@ -332,13 +337,16 @@ def image_ready(program):
         return False
 
 
-def status(state):
+def status(state, config_path):
     """Lecture seule : ce qui manque pour lancer une mission."""
-    config = load_config(state)
+    config = load_config(config_path)
     program = claude_worker.container_program(child_env())
     missing = []
     if config['enabled'] is not True:
-        missing.append('Route désactivée. Pour l’activer : écrire {"enabled": true} dans %s.' % (Path(state) / CONFIG_NAME))
+        missing.append('Route désactivée. Pour l’activer : écrire {"enabled": true} dans %s.' % config_path)
+        old = Path(state) / CONFIG_NAME
+        if old != Path(config_path) and old.is_file() and not Path(config_path).exists():
+            missing.append('%s n’est plus lu. Après relecture, le copier vers %s.' % (old, config_path))
     if not program:
         missing.append('Service container arrêté ou absent : container system start.')
     elif not image_ready(program):
@@ -353,18 +361,18 @@ def status(state):
             'repos': config['repos'], 'image': IMAGE, 'missing': missing}
 
 
-def run(state, project, question, timeout=dsh_expert.DEFAULT_TIMEOUT):
+def run(state, config_path, project, question, timeout=dsh_expert.DEFAULT_TIMEOUT):
     """Une mission ; reçu avec réponse, patch à relire, journal du relais et preuve d'arrêt de la VM."""
     if not isinstance(question, str) or not question.strip() or len(question) > QUESTION_MAX_CHARS:
         raise Refused('Mission requise sur stdin, %d caractères au plus.' % QUESTION_MAX_CHARS)
     if not 0 < timeout <= MAX_TIMEOUT:
         raise Refused('Délai : de 1 à %d secondes.' % MAX_TIMEOUT)
-    if load_config(state)['enabled'] is True:
+    if load_config(config_path)['enabled'] is True:
         container_service.ready_program(child_env())
-    ready = status(state)
+    ready = status(state, config_path)
     if ready['status'] != 'ready':
         return ready
-    config, program = load_config(state), claude_worker.container_program(child_env())
+    config, program = load_config(config_path), claude_worker.container_program(child_env())
     if not program:
         raise Refused('Service container arrêté.')
     project = Path(project).resolve(strict=True)
@@ -430,13 +438,13 @@ def main(root, argv=None):
         sub.add_parser(name, parents=[common], help=text).add_argument('name', metavar='NOM')
     args = parser.parse_args(argv)
     os.umask(0o077)
-    state = resolve_state(args.route or DEFAULT_ROUTE)
+    state, config_path = resolve_paths(args.route)
     signal.signal(signal.SIGTERM, signal.default_int_handler)  # même nettoyage qu'un Ctrl-C
     try:
         if args.command == 'status':
-            result = status(state)
+            result = status(state, config_path)
         elif args.command == 'run':
-            result = run(state, args.project, sys.stdin.read(), args.timeout)
+            result = run(state, config_path, args.project, sys.stdin.read(), args.timeout)
         else:
             result = {'status': keychain(args.command.removeprefix('key-'), args.name)[0], 'key': {'keychain': args.name}}
     except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as error:

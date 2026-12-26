@@ -11,14 +11,20 @@ reprise dsh-vm status
 reprise dsh-vm run --project CHEMIN --timeout 900 < mission.txt
 ```
 
-La commande est désactivée tant que `dsh-vm.json`, dans le dossier d’état de Reprise, ne contient pas `{"enabled": true}`. `status` donne son chemin et ce qui manque.
+La commande est désactivée tant que la configuration de la route ne contient pas `{"enabled": true}`. `status` donne son chemin et ce qui manque.
 
-**Emplacement de l’état (choix opérateur 26/12, #313 ; durcissement relecture MetaAI 26/12).** Par défaut, l’état des missions vit dans le workspace du projet, pas dans l’état de l’application : `~/Projets/reprise-harness/workspaces/dsh-vm/<route>/state/`, avec `<route>` choisi par `--route` (défaut `cyber`). Chaque route garde ainsi sa config, ses missions et son journal séparées. Règles :
+**Emplacements (choix opérateur 26/12, #313).** `--route` choisit la route (défaut `cyber`) ; chacune a sa configuration, ses missions et ses journaux :
 
-- `<route>` est limité à `^[a-z0-9][a-z0-9_-]*$` : traversée de dossier, chemin absolu ou vide sont refusés ;
-- `REPRISE_STATE`, si elle est posée, garde la priorité et restaure le comportement historique (`<état de Reprise>/`) ; un `--route` explicite est alors ignoré avec un avertissement sur la sortie d’erreur ;
-- les deux états restent distincts : aucune migration automatique ; pour ramener l’historique, copier `dsh-vm.json` et `dsh-vm/` de l’ancien état dans le nouveau (décision opérateur à trancher) ;
-- l’état du workspace n’est **pas** monté dans la micro-VM : celle-ci ne voit que le dossier de sa mission (`/work`) et son home jetable (`/dshhome`), donc l’état reste hors de portée de l’agent supervisé.
+| Contenu | Emplacement par défaut |
+| --- | --- |
+| Missions et journaux | `~/Projets/reprise-harness/workspaces/dsh-vm/<route>/state/` |
+| Configuration | `~/Library/Application Support/Reprise/dsh-vm/<route>.json` |
+
+- La configuration reste hors de tout projet : elle fixe l'adresse qui reçoit la clé, et un agent peut écrire dans un projet (accord opérateur 26/12, PR #730). Un `dsh-vm.json` resté dans le dossier des missions n'est pas lu ; `status` le signale et dit où le copier.
+- `<route>` suit `^[a-z0-9][a-z0-9_-]{0,63}$` ; traversée de dossier, chemin absolu, nom vide et lien symbolique sont refusés.
+- `REPRISE_STATE`, si elle est posée, garde la priorité : `dsh-vm.json` et `dsh-vm/` y sont lus tous les deux, et un `--route` explicite est ignoré avec un avertissement.
+- Aucune migration automatique de l'ancien état.
+- La micro-VM ne voit que le dossier de sa mission (`/work`) et son home jetable (`/dshhome`).
 
 | Champ | Défaut | Rôle |
 | --- | --- | --- |
@@ -36,7 +42,7 @@ reprise dsh-vm key-store NOM
 reprise dsh-vm key-delete NOM
 ```
 
-`key-store` se lance dans le Terminal : la saisie est invisible et la clé ne passe par aucun argument ni fichier. Il faut ensuite `"key": {"keychain": "NOM"}` dans `dsh-vm.json`.
+`key-store` se lance dans le Terminal : la saisie est invisible et la clé ne passe par aucun argument ni fichier. Il faut ensuite `"key": {"keychain": "NOM"}` dans la configuration de la route.
 
 - **Seul le programme natif `RelayKey` est autorisé.** `/usr/bin/security`, Python et DSH ne lisent pas la clé en silence. `RelayKey` est signé avec le runtime durci, ce qui empêche d'y injecter une bibliothèque.
 - **Chaque lecture demande Touch ID ou le mot de passe macOS.** N'importe quel programme peut lancer `RelayKey` : c'est cette confirmation qui protège la clé. La boîte cite la clé et le projet. Refuser toute demande que l'on n'a pas lancée.
