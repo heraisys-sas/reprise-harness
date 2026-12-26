@@ -51,23 +51,23 @@ BUILD = 'container build -t %s -f deploy/dsh-vm/Containerfile deploy/dsh-vm' % I
 # `<route>/state` sous ce dossier, sauf si REPRISE_STATE est posé.
 WORKSPACE_ROOT = Path.home() / 'Projets' / 'reprise-harness' / 'workspaces' / 'dsh-vm'
 DEFAULT_ROUTE = 'cyber'
-ROUTE_PATTERN = re.compile(r'^[a-z0-9][a-z0-9_-]*$')
+ROUTE_PATTERN = re.compile(r'^[a-z0-9][a-z0-9_-]{0,63}$')
 
 
 def resolve_state(route=DEFAULT_ROUTE, root=None):
     """REPRISE_STATE prioritaire, sinon workspaces/<route>/state ; route bornée à un composant sûr."""
+    if not isinstance(route, str) or not ROUTE_PATTERN.fullmatch(route):
+        raise SystemExit(f'--route invalide : {route!r} ; attendu : 1-64 caractères parmi lettres minuscules, chiffres, tiret, souligné, sans commencer par un tiret')
     override = os.environ.get('REPRISE_STATE')
     if override:
         if route != DEFAULT_ROUTE:
             print('REPRISE_STATE posée : --route %s ignorée.' % route, file=sys.stderr)
         return Path(override)
-    if not isinstance(route, str) or not ROUTE_PATTERN.fullmatch(route):
-        raise SystemExit(f'--route invalide : {route!r} ; attendu : lettres minuscules, chiffres, tirets')
     base = (root or WORKSPACE_ROOT).resolve()
-    state = base / route / 'state'
-    if state.parent.parent != base:
-        raise SystemExit(f'--route {route!r} sort du workspace dsh-vm')
-    return state
+    lexical = base / route / 'state'
+    if lexical.resolve() != lexical:
+        raise SystemExit(f'--route {route!r} sort du workspace dsh-vm (lien symbolique ?)')
+    return lexical
 
 DEFAULTS = {'enabled': False, 'provider': 'asi-cloud', 'model': 'asi1',
             'base_url': 'https://inference.asicloud.cudos.org/v1', 'key': {'dsh_credential': 'ASI_API_KEY'},
