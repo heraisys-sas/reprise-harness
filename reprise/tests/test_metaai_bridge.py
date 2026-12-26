@@ -78,6 +78,17 @@ class MetaaiBridgeTests(RequestCalls, unittest.TestCase):
         self.assertIn('Connexion Meta AI non configurée', payload['reason'])
         self.assertFalse(payload['automatic_fallback'])
 
+    def test_question_carries_only_the_brief_it_needs(self):
+        self.wire(self.values())
+        def sent(kind):
+            result = self.call('reprise_delegate', {'question': 'Que fait ce module ?', 'kind': kind, 'backend': 'metaai'})
+            return json.loads(self.bridge.metaai_tasks.get(result['task_id'])['payload'])['question']
+        for word in ('algorithm', 'invariants', 'implementation contract'):
+            self.assertNotIn(word, sent('expertise'))
+        self.assertIn('si ta réponse ne propose aucun changement de fichier', sent('expertise'))
+        self.assertNotIn('unified patches', sent('batch'))  # son contrat interdit le diff unifié
+        self.assertNotIn('CONTRAT DE RETOUR', sent('chat'))
+
     def test_delegate_metaai_disabled_connection_refused(self):
         self.wire(self.values(enabled=False))
         payload = self.call('reprise_delegate', {'question': 'Revue', 'kind': 'review', 'backend': 'metaai'})
