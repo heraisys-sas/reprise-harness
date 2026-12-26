@@ -51,6 +51,7 @@ def grant(bridge):
 def _entry(name, server, arguments, timeout):
     return {'id': name, 'name': CLIENT, 'config': {
         'transport': 'stdio', 'serverName': server, 'command': sys.executable, 'args': arguments,
+        'startupTimeoutMs': 20000,  # DSH attend cette connexion avant de commencer le tour
         'toolCallTimeoutMs': timeout, 'failOnStartupError': False, 'reconnect': {'enabled': False}}}
 
 
