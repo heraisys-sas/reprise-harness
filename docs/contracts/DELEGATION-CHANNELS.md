@@ -107,6 +107,7 @@ La page Pilotage envoie par la voie opérateur décrite plus bas. Ce qu'elle fai
 - **Automatique (défaut).** Le modèle Apple local répond d'abord, en 20 s au plus. S'il est indisponible, trop lent ou juge sa réponse insuffisante, la question part à ASI1 par DSH. « Demander à ASI1 » reste possible sous une réponse locale.
 - **Accord.** Une route `free` ou `included` part sans confirmation ; toute autre route demande un accord à chaque envoi.
 - **Contexte.** Les échanges précédents sont joints, dans la limite des 8 000 derniers caractères. Si le fil est déjà ouvert chez le même backend, seule la suite est jointe.
+- **Instructions du persona.** Le champ « Instructions données au modèle » du persona de l'étape (de l'orchestrateur de la phase en mode Automatique) précède la première demande d'un fil. Une suite native ne le répète pas ; le modifier ouvre un nouveau fil. Champ vide : rien n'est ajouté. Un secret dans ce champ bloque l'envoi. Le modèle local ne le reçoit pas, et une délégation lancée par un agent ne passe pas par un persona (décision opérateur 26/12, #741).
 - **Arrêt.** « Arrêter » (⌘.) coupe la réponse en cours. ChatGPT, Codex, Claude Desktop et Meta AI peuvent encore terminer de leur côté.
 - **Conservation.** Les 50 dernières conversations sont gardées **en clair** dans `~/Library/Application Support/Reprise/pilotage-conversations.json` (0600), ou dans `REPRISE_STATE`. Une question où un secret est reconnu n'est ni envoyée ni enregistrée.
 

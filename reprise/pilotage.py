@@ -47,6 +47,25 @@ def _rules(text, request):
     return verdict
 
 
+def persona_instructions(personas, persona_id):
+    """Champ « Instructions données au modèle » du persona, prêt à précéder la demande ; None s'il est vide."""
+    body = (personas.get(persona_id) or {}).get('body') or {}
+    written = (body.get('instructions') or '').strip()
+    return f"Consignes permanentes de votre rôle « {body.get('name') or persona_id} » :\n{written}\n\n" if written else None
+
+
+def with_instructions(personas, persona_id, text):
+    """Premier message d'un fil : consignes du persona, puis la demande. Une suite native ne les répète pas."""
+    prefix = persona_instructions(personas, persona_id)
+    if prefix is None:
+        return text
+    full = f'{prefix}Demande :\n{text}'
+    if len(full) > QUESTION_MAX_CHARS:
+        raise ValueError(f'Demande trop longue avec les instructions du persona : {len(full)} caractères, '
+                         f'maximum {QUESTION_MAX_CHARS}')
+    return full
+
+
 def itinerary(show, personas, text, step, scope='projet', phase=None, request=None):
     """Itinéraire pur, testable : show = project_workflow.show(...), personas = catalogue.
     request = la nouvelle demande quand text contient aussi des échanges précédents ; elle doit y figurer."""
@@ -78,6 +97,7 @@ def itinerary(show, personas, text, step, scope='projet', phase=None, request=No
         body = (personas.get(persona_id) or {}).get('body') or {}
         routes = list(body.get('routes') or [])
         route = routes[0] if routes else None
+    instructions = persona_instructions(personas, persona_id)
     if rules and rules.get('role') == 'refus':
         blocked = {'code': 'regle_refus', 'message': rules.get('reason')}
     elif rules and rules.get('role') == 'operateur':
@@ -88,11 +108,18 @@ def itinerary(show, personas, text, step, scope='projet', phase=None, request=No
         blocked = {'code': 'etape_sans_delegation', 'message': "Cette étape n'est pas tenue par un persona délégable."}
     elif route is None:
         blocked = {'code': 'persona_sans_route', 'message': "Ce persona n'a aucune route déclarée."}
+    elif instructions and request_rules.contains_secret(instructions):
+        blocked = {'code': 'instructions_secret',
+                   'message': f"Les instructions du persona « {persona_id} » contiennent un secret : "
+                              "retirez-le dans « Modèles », puis réessayez."}
     else:
         blocked = None
     proposal = {
         'project_id': show.get('project_id'), 'phase': phase, 'step': step, 'scope': scope,
-        'persona': persona_id, 'route': route, 'alternatives': routes[1:],
+        'persona': persona_id,
+        # Par empreinte seulement : les modifier périme la confirmation et ouvre un nouveau fil.
+        'instructions_sha256': hashlib.sha256(instructions.encode()).hexdigest() if instructions else None,
+        'route': route, 'alternatives': routes[1:],
         'rules': None if rules is None else {k: rules[k] for k in ('rule', 'role', 'reason', 'version', 'secret', 'context') if k in rules},
         'model': MODEL_PROPOSAL, 'blocked': blocked, 'production_qualified': False,
         'text_sha256': hashlib.sha256(text.encode()).hexdigest(), 'text_chars': len(text),

@@ -203,8 +203,8 @@ def main(root, argv):
                 import pilotage
                 body = json.load(sys.stdin)  # jamais en argv : la demande peut contenir un secret
                 text = body.get('text')
-                fresh = pilotage.itinerary(project_workflow.show(registry, args.project_id),
-                                           project_workflow.catalog(registry, 'persona'), text, args.step,
+                personas = project_workflow.catalog(registry, 'persona')
+                fresh = pilotage.itinerary(project_workflow.show(registry, args.project_id), personas, text, args.step,
                                            args.scope, args.phase, body.get('request'))
                 if args.command == 'pilotage-propose':
                     result = {'status': 'ok', **fresh}
@@ -213,7 +213,10 @@ def main(root, argv):
                     import dsh_expert
                     operator_delegate.unwind_on_sigterm()  # bouton Arrêter du chat
                     dsh_expert.on_activity = lambda text: print(ACTIVITY_PREFIX + text, file=sys.stderr, flush=True)
-                    result = {'status': 'ok', 'send': pilotage.send(fresh, args.sha256, text,
+                    # Le fil poursuivi a déjà reçu les consignes du persona.
+                    question = text if args.thread_id else pilotage.with_instructions(
+                        personas, fresh['proposal']['persona'], text)
+                    result = {'status': 'ok', 'send': pilotage.send(fresh, args.sha256, question,
                                                                     _pilotage_sender(registry, args))}
             elif args.command == 'persona-routes':
                 import persona_routing
