@@ -4,6 +4,7 @@ Dépôts réels, faux CLI : aucune inférence, aucun réseau."""
 from pathlib import Path
 import json
 import os
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -156,7 +157,6 @@ class ReviewWorktree(unittest.TestCase):
                          ('projet', ['autre']))
 
     def test_nothing_to_review_is_refused_before_dispatch(self):
-        self.refused('No readable worktree issues/8', issue=8)
         self.refused('positive integer', issue=0)
         self.refused('positive integer', backend='codex', mode='implementation')
 
@@ -227,6 +227,108 @@ class ReviewWorktree(unittest.TestCase):
         tool = next(t for t in expert_mcp.TOOLS if t['name'] == 'reprise_delegate')
         for name in ('paths', 'issue'):
             self.assertIn('worktree', tool['inputSchema']['properties'][name]['description'])
+
+    # #740 : worktree manquant créé par Reprise, retiré si l'expert ne répond pas.
+
+    def created(self, issue=8):
+        return self.root / 'issues' / str(issue)
+
+    def unanswered(self, **extra):
+        with patch.object(expert_mcp, 'claude_review', return_value={'status': 'timed_out', 'response': None}):
+            return self.delegate(issue=8, **extra)
+
+    def test_framing_review_creates_the_missing_worktree_and_is_sent(self):
+        result = self.delegate(issue=8)
+        self.assertEqual(result['status'], 'finished', result)
+        source = result['review_source']
+        self.assertEqual((source['worktree_created'], source['files']), (str(self.created()), 0))
+        self.assertIn('No code change is attached for issue 8', self.prompt())
+        self.assertTrue((self.created() / 'a.py').is_file())
+        branches = subprocess.check_output(['git', 'branch', '--format=%(refname:short)'], cwd=self.root, text=True)
+        self.assertNotIn('8', branches)  # ni branche, ni réservation
+        # Une seconde revue réutilise le dossier et ne le dit pas créé.
+        self.assertNotIn('worktree_created', self.delegate('k2', issue=8, question='k2')['review_source'])
+
+    def test_created_worktree_follows_the_issue_branch(self):
+        self.delegate(issue=8)
+        git(self.root, 'worktree', 'add', '-b', 'codex/8-sujet', str(self.tmp / 'ailleurs'))
+        (self.tmp / 'ailleurs' / 'a.py').write_text('branche = 8\n')
+        git(self.tmp / 'ailleurs', 'commit', '-am', 'travail')
+        result = self.delegate('k2', issue=8, question='k2')
+        self.assertEqual(result['review_source']['files'], 1)
+        self.assertIn('+branche = 8', self.prompt())
+
+    def test_no_answer_removes_only_the_folder_created_for_it(self):
+        source = self.unanswered()['review_source']
+        self.assertEqual(source['worktree_removed'], str(self.created()))
+        self.assertFalse(self.created().exists())
+        with patch.object(expert_mcp, 'claude_review', return_value={'status': 'timed_out', 'response': None}):
+            self.delegate('k2', question='k2')  # issue 7 : préexistant
+        self.assertTrue(self.tree.is_dir())
+        self.delegate('k3', issue=8, question='k3')
+        self.unanswered(key='k4', question='k4')  # créé pour k3, qui a répondu
+        self.assertTrue(self.created().is_dir())
+
+    def test_no_answer_keeps_a_folder_holding_work(self):
+        def work(commit):
+            def run(*args, **kwargs):
+                (self.created() / 'a.py').write_text('travail = 1\n')
+                if commit:
+                    git(self.created(), 'commit', '-am', 'travail')
+                return {'status': 'failed', 'response': None}
+            return run
+        for commit in (False, True):
+            with self.subTest(commit=commit), patch.object(expert_mcp, 'claude_review', side_effect=work(commit)):
+                source = self.delegate('k%d' % commit, issue=8, question='k%d' % commit)['review_source']
+                self.assertEqual(source['worktree_kept'], str(self.created()))
+                self.assertEqual((self.created() / 'a.py').read_text(), 'travail = 1\n')
+            git(self.root, 'worktree', 'remove', '--force', str(self.created()))
+
+    def test_nothing_is_left_when_nothing_is_sent(self):
+        with self.assertRaises(ValueError):
+            self.delegate(issue=8, paths=['absent.py'])
+        self.assertFalse(self.created().exists())
+        with patch.object(expert_mcp, 'claude_review', side_effect=RuntimeError), self.assertRaises(RuntimeError):
+            self.delegate('k2', issue=8, question='k2')
+        self.assertFalse(self.created().exists())
+
+    def test_replayed_key_leaves_no_new_folder(self):
+        self.unanswered()
+        self.assertEqual(self.unanswered()['status'], 'timed_out')
+        self.assertFalse(self.created().exists())
+
+    def test_review_is_sent_even_when_the_folder_cannot_be_created(self):
+        self.created().mkdir()
+        (self.created() / 'note').write_text('à moi\n')
+        result = self.delegate(issue=8, paths=['a.py'])
+        self.assertEqual(result['status'], 'finished', result)
+        self.assertIn('/issues/8', result['review_source']['worktree_unavailable'])
+        self.assertIn('ancienne = 1', self.prompt())
+        self.assertTrue((self.created() / 'note').is_file())
+
+    def test_detached_turn_settles_the_folder_at_its_end(self):
+        for status, there in (('timed_out', False), ('finished', True)):
+            with self.subTest(status=status):
+                with patch.object(dsh_jobs, 'spawn', return_value=1) as spawn:
+                    self.delegate(status, issue=8, question=status, return_mode='receipt')
+                self.assertTrue(self.created().is_dir())  # tour en cours : gardé
+                path = self.tmp / 'payload.json'
+                path.write_text(json.dumps(spawn.call_args.args[2]))
+                stored = []
+                with patch.object(dsh_jobs, '_execute', return_value={'status': status}), \
+                        patch.object(dsh_jobs, '_store_result', side_effect=lambda *a: stored.append(a[3])), \
+                        patch.object(dsh_jobs, '_publish'), patch.object(dsh_jobs, 'ADMISSION_WAIT', 0):
+                    dsh_jobs.main([str(path)])
+                self.assertEqual(self.created().is_dir(), there, stored)
+
+    def test_lost_runner_removes_the_folder(self):
+        (self.bin / 'hang').touch()
+        self.assertEqual(self.delegate(issue=8, return_mode='receipt')['status'], 'admitted')
+        pid = self.bridge.db.execute('SELECT pid FROM dsh_jobs').fetchone()[0]
+        os.killpg(pid, signal.SIGKILL)
+        lost = self.bridge.call('wait_result', {'request_key': 'k', 'wait_seconds': 20})
+        self.assertEqual(lost['status'], 'indeterminate', lost)
+        self.assertFalse(self.created().exists())
 
 
 if __name__ == '__main__':

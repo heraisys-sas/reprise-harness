@@ -915,6 +915,7 @@ class Bridge:
             delegation_resume.run_due(self.db)
         except Exception:
             pass
+        unanswered = None  # source d'une revue : son worktree créé est retiré si l'expert ne répond pas
         try:
             clean = {k: v for k, v in args.items() if k not in ('request_key', 'parent_request_key', 'return_mode')}
             mode = self.execution_mode(name, clean)
@@ -939,6 +940,7 @@ class Bridge:
             payload = {'tool': name, **clean}
             matter = self._review_matter(clean, clean.get('backend'), mode)  # #675 : lue une fois
             by_issue = matter is not None and 'issue' in clean
+            unanswered = matter['source'] if by_issue else None
             payload['file_evidence'] = (matter['evidence'] if by_issue else
                                         file_evidence(self.root, args.get('paths'), args.get('filePaths'))
                                         if mode == 'expertise' else [])
@@ -1011,7 +1013,13 @@ class Bridge:
                     changed = before_evidence != file_evidence(self.root, args.get('paths'), args.get('filePaths'))
                 except (ValueError, OSError):
                     changed = True
-            if result.get('dispatch') == dsh_jobs.DISPATCH and result.get('status') == 'admitted':
+            running = result.get('dispatch') == dsh_jobs.DISPATCH and result.get('status') == 'admitted'
+            if unanswered is not None:
+                # Tour détaché : le runner tranche à la fin. Réponse différée : l'expert a déjà toute la matière.
+                if not running and (result.get('status') != 'finished' or result.get('response') is None):
+                    review_worktree.release(result['review_source'])
+                unanswered = None
+            if running:
                 # #646 : entrées et patch sont vérifiés par le runner au terminal.
                 slot = (result['backend'], '', '')
                 result = self.requests.finish(key, dict(result, admission_only=True))
@@ -1053,6 +1061,8 @@ class Bridge:
                 return self._tag(self.requests.lookup({'request_key': key, 'view': 'receipt'}), result)
             return self._bounded_full(key, result)
         finally:
+            if unanswered is not None:  # rejeu d'une clé connue, ou échec avant tout résultat
+                review_worktree.release(unanswered)
             self._release_slot(slot)
 
     @staticmethod

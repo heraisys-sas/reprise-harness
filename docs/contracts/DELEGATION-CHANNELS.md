@@ -26,6 +26,7 @@ Un **seul connecteur actif côté Claude** depuis #124 : le dispatch natif QTi p
 Reprise lit la matière et la joint au prompt ; aucun expert n'a besoin d'ouvrir le dépôt (décision opérateur 22/12, #675). Source unique : `review_worktree.py`.
 
 - **`issue: <n>`** (expertise ou revue, tout backend) : diff du worktree `<workspace>/issues/<n>` depuis sa base commune avec la branche de référence du projet (`dev` par défaut). Commits, changements non commités et fichiers non suivis sont inclus ; le worktree n'est pas modifié. En `mode: "implementation"`, `issue` garde son sens de prise d'issue (`claude-code` seulement).
+- **Worktree absent** (revue de cadrage, branche poussée depuis un autre clone) : Reprise crée `<workspace du pont>/issues/<n>` sur la branche `<agent>/<n>-…` la plus récente, sinon sur la base du projet. HEAD y est détaché : aucune réservation, aucune branche. L'agent qui délègue ne le crée jamais lui-même (décision opérateur 26/12, #740). `reprise_issue_take` remplace ce dossier s'il est resté intact.
 - **`paths`** : contenu complet des fichiers, lus dans le worktree de l'issue, sinon dans `project_root`. `codex` les ouvre lui-même quand `issue` est absent. Un dossier est accepté : il vaut pour ses fichiers suivis par git, dans leur version de la copie de travail, après les fichiers nommés un à un et dans le budget ci-dessous ; `review_source.folders` le nomme (décision opérateur 23/12, #682). Pour un gros sous-ensemble du dépôt vers Meta AI, `bundle` (2 Mio) convient mieux.
 - **`review_source`** (résultat) : commit relu, base, empreinte du diff et tout ce qui n'a pas été transmis.
 
@@ -51,7 +52,12 @@ Garde-fous : avertir plutôt que refuser (décision opérateur 22/12, #675).
 | Worktree modifié pendant la revue | réponse conservée, `changed_during_review: true` |
 | Fichier au nom sensible (`.env`, clés) | retiré et nommé dans `omitted_sensitive` |
 | Secret reconnu dans le contenu | masqué (G2) |
-| Aucun worktree, aucun changement ni fichier | refus avant envoi : il n'y a rien à relire |
+| `issue` sans changement (cadrage) | la question part seule, avec les fichiers de `paths` ; le prompt le dit, `files: 0` |
+| Worktree impossible à créer | la question part quand même ; chemin et cause dans `worktree_unavailable` |
+| Fetch impossible | dernière version connue localement, `fetch_failed: true` |
+| Expert sans réponse | le worktree créé pour ce tour est retiré (`worktree_removed`), sauf s'il contient des changements ou des commits (`worktree_kept`) ; un dossier préexistant n'est jamais supprimé (décision opérateur 26/12, #740) |
+| Expert à réponse différée (`claude-desktop`, `chatgpt`, `metaai`) | il a reçu toute la matière : le worktree créé est retiré dès l'envoi (choix d'agent, à valider) |
+| Ni `issue`, ni fichier lisible | refus avant envoi : il n'y a rien à relire |
 
 À confirmer en conditions réelles : chaque transport avec un vrai compte (les tests s'arrêtent à la frontière de l'adaptateur).
 

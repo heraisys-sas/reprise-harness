@@ -364,7 +364,8 @@ TOOLS = [
                    'description': 'Expertise/review, any backend: Reprise attaches the diff of the worktree '
                                   '<workspace>/issues/<n> (uncommitted changes included) and reads paths there; do not '
                                   'paste the diff. review_source in the result names the version reviewed and anything '
-                                  'left out. claude-code implementation (required): issue taken by Reprise for the worker.'},
+                                  'left out. No worktree yet (framing review): Reprise creates it, or reviews the '
+                                  'question alone; never create it yourself. claude-code implementation (required): issue taken by Reprise for the worker.'},
          'filePaths': {'type': 'array', 'maxItems': 10, 'items': {'type': 'string'},
                        'description': 'claude-desktop attachments: project files only (relative to the project root, or absolute under it).'},
          'bundle': {'type': 'object', 'additionalProperties': False, 'required': ['commit', 'paths'],

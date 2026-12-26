@@ -341,6 +341,36 @@ class TakeTest(TakeBase):
             self.take(fake)
         self.assertEqual(os.listdir(outside), [])
 
+    def test_dossier_de_revue_intact_remplace_par_la_prise(self):
+        path, created, fetched = take_mod.review_worktree(self.ws, N, 'dev')
+        self.assertEqual((created, fetched, take_mod.delegation_mark(path)), (True, True, self.dev_sha))
+        fake = LinkedFake(self.bare)
+        result = self.take(fake)
+        self.assertEqual((result['status'], result['workdir']), ('taken', path))
+        self.assertTrue(git(path, 'symbolic-ref', 'HEAD').startswith('refs/heads/'))
+        self.assertIsNone(take_mod.delegation_mark(path))
+        mark = json.loads(Path(take_mod.worktree_git_dir(path)[0], take_mod.MARK_NAME).read_text())
+        self.assertEqual((set(mark), mark['issue']), ({'at', 'issue'}, N))
+        with self.assertRaises(take_mod.WorktreeRefused):  # dossier de l'agent : jamais touche
+            take_mod.review_worktree(self.ws, N, 'dev')
+        self.assertFalse(take_mod.release_review_worktree(path))
+
+    def test_dossier_de_revue_modifie_refuse_la_prise(self):
+        path = take_mod.review_worktree(self.ws, N, 'dev')[0]
+        Path(path, 'README').write_text('modifie\n')
+        with self.assertRaises(take_mod.WorktreeRefused):
+            self.take(LinkedFake(self.bare))
+        self.assertEqual(Path(path, 'README').read_text(), 'modifie\n')
+
+    def test_revue_d_une_branche_poussee_depuis_un_autre_clone(self):
+        seed = os.path.join(self.root, 'seed')
+        Path(seed, 'neuf').write_text('n\n')
+        git(seed, 'add', 'neuf')
+        git(seed, 'commit', '-q', '-m', 'travail')
+        git(seed, 'push', '-q', self.bare, 'HEAD:refs/heads/codex/%d-essai' % N)
+        path = take_mod.review_worktree(self.ws, N, 'dev')[0]
+        self.assertTrue(os.path.isfile(os.path.join(path, 'neuf')))
+
     def test_dossier_occupe_refuse(self):
         os.makedirs(os.path.join(self.ws, 'issues', str(N)))
         fake = LinkedFake(self.bare)
