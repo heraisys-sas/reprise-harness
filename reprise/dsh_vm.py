@@ -20,6 +20,7 @@ de référence gardé hors de la VM, une fois la VM disparue.
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import re
 import shutil
@@ -50,6 +51,24 @@ BUILD = 'container build -t %s -f deploy/dsh-vm/Containerfile deploy/dsh-vm' % I
 # `<route>/state` sous ce dossier, sauf si REPRISE_STATE est posé.
 WORKSPACE_ROOT = Path.home() / 'Projets' / 'reprise-harness' / 'workspaces' / 'dsh-vm'
 DEFAULT_ROUTE = 'cyber'
+ROUTE_PATTERN = re.compile(r'^[a-z0-9][a-z0-9_-]*$')
+
+
+def resolve_state(route=DEFAULT_ROUTE, root=None):
+    """REPRISE_STATE prioritaire, sinon workspaces/<route>/state ; route bornée à un composant sûr."""
+    override = os.environ.get('REPRISE_STATE')
+    if override:
+        if route != DEFAULT_ROUTE:
+            print('REPRISE_STATE posée : --route %s ignorée.' % route, file=sys.stderr)
+        return Path(override)
+    if not isinstance(route, str) or not ROUTE_PATTERN.fullmatch(route):
+        raise SystemExit(f'--route invalide : {route!r} ; attendu : lettres minuscules, chiffres, tirets')
+    base = (root or WORKSPACE_ROOT).resolve()
+    state = base / route / 'state'
+    if state.parent.parent != base:
+        raise SystemExit(f'--route {route!r} sort du workspace dsh-vm')
+    return state
+
 DEFAULTS = {'enabled': False, 'provider': 'asi-cloud', 'model': 'asi1',
             'base_url': 'https://inference.asicloud.cudos.org/v1', 'key': {'dsh_credential': 'ASI_API_KEY'},
             'context_window': 108000, 'max_tokens': 16384, 'repos': []}
@@ -401,19 +420,18 @@ def run(state, project, question, timeout=dsh_expert.DEFAULT_TIMEOUT):
 def main(root, argv=None):
     parser = argparse.ArgumentParser(prog='reprise dsh-vm', description='Mission DSH en micro-VM (#313), désactivée par défaut.')
     sub = parser.add_subparsers(dest='command', required=True)
-    sub.add_parser('status', help='Ce qui manque pour lancer une mission (lecture seule)')
-    command = sub.add_parser('run', help='Lance la mission lue sur stdin et rend un patch à relire')
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument('--route', default=DEFAULT_ROUTE, help='Route micro-VM : sous-dossier de %s' % WORKSPACE_ROOT)
+    sub.add_parser('status', parents=[common], help='Ce qui manque pour lancer une mission (lecture seule)')
+    command = sub.add_parser('run', parents=[common], help='Lance la mission lue sur stdin et rend un patch à relire')
     command.add_argument('--project', default='.', help='Dépôt Git à copier ; défaut : dossier courant')
     command.add_argument('--timeout', type=int, default=dsh_expert.DEFAULT_TIMEOUT)
     for name, text in (('key-store', 'Dépose une clé dans le Trousseau (saisie invisible, au Terminal)'),
                        ('key-delete', 'Supprime une clé du Trousseau')):
-        sub.add_parser(name, help=text).add_argument('name', metavar='NOM')
-    for action in sub.choices.values():
-        action.add_argument('--route', default=DEFAULT_ROUTE,
-                            help='Route micro-VM : sous-dossier de %s' % WORKSPACE_ROOT)
+        sub.add_parser(name, parents=[common], help=text).add_argument('name', metavar='NOM')
     args = parser.parse_args(argv)
     os.umask(0o077)
-    state = Path(os.environ.get('REPRISE_STATE') or WORKSPACE_ROOT / args.route / 'state')
+    state = resolve_state(args.route)
     signal.signal(signal.SIGTERM, signal.default_int_handler)  # même nettoyage qu'un Ctrl-C
     try:
         if args.command == 'status':

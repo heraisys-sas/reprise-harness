@@ -13,7 +13,12 @@ reprise dsh-vm run --project CHEMIN --timeout 900 < mission.txt
 
 La commande est désactivée tant que `dsh-vm.json`, dans le dossier d’état de Reprise, ne contient pas `{"enabled": true}`. `status` donne son chemin et ce qui manque.
 
-**Emplacement de l’état (choix opérateur 26/12, #313).** Par défaut, l’état des missions vit dans le workspace du projet, pas dans l’état de l’application : `~/Projets/reprise-harness/workspaces/dsh-vm/<route>/state/`, avec `<route>` choisi par `--route` (défaut `cyber`) ; chaque route garde ainsi sa config, ses missions et son journal séparées. La variable `REPRISE_STATE`, si elle est posée, garde la priorité et restaure le comportement historique (`<état de Reprise>/`).
+**Emplacement de l’état (choix opérateur 26/12, #313 ; durcissement relecture MetaAI 26/12).** Par défaut, l’état des missions vit dans le workspace du projet, pas dans l’état de l’application : `~/Projets/reprise-harness/workspaces/dsh-vm/<route>/state/`, avec `<route>` choisi par `--route` (défaut `cyber`). Chaque route garde ainsi sa config, ses missions et son journal séparées. Règles :
+
+- `<route>` est limité à `^[a-z0-9][a-z0-9_-]*$` : traversée de dossier, chemin absolu ou vide sont refusés ;
+- `REPRISE_STATE`, si elle est posée, garde la priorité et restaure le comportement historique (`<état de Reprise>/`) ; un `--route` explicite est alors ignoré avec un avertissement sur la sortie d’erreur ;
+- les deux états restent distincts : aucune migration automatique ; pour ramener l’historique, copier `dsh-vm.json` et `dsh-vm/` de l’ancien état dans le nouveau (décision opérateur à trancher) ;
+- l’état du workspace n’est **pas** monté dans la micro-VM : celle-ci ne voit que le dossier de sa mission (`/work`) et son home jetable (`/dshhome`), donc l’état reste hors de portée de l’agent supervisé.
 
 | Champ | Défaut | Rôle |
 | --- | --- | --- |

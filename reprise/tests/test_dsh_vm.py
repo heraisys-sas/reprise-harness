@@ -394,6 +394,31 @@ class MissionTest(unittest.TestCase):
         self.assertEqual(json.loads(output.getvalue())['status'], 'disabled')
 
 
+
+
+class ResolveStateTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def test_default_uses_the_workspace_state(self):
+        with patch.dict(dsh_vm.os.environ, {}, clear=True):
+            self.assertEqual(dsh_vm.resolve_state(root=self.root), (self.root / 'cyber' / 'state').resolve())
+
+    def test_valid_route_names_a_sibling_state(self):
+        with patch.dict(dsh_vm.os.environ, {}, clear=True):
+            self.assertEqual(dsh_vm.resolve_state('essai', root=self.root), (self.root / 'essai' / 'state').resolve())
+
+    def test_override_wins_and_warns_when_route_is_explicit(self):
+        with patch.dict(dsh_vm.os.environ, {'REPRISE_STATE': '/tmp/autre'}),                 contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(dsh_vm.resolve_state('essai', root=self.root), Path('/tmp/autre'))
+        self.assertIn('--route essai ignorée', err.getvalue())
+
+    def test_traversal_absolute_and_empty_routes_are_refused(self):
+        with patch.dict(dsh_vm.os.environ, {}, clear=True):
+            for bad in ('../../ailleurs', '/tmp/x', '', 'A', 'a b', '.'):
+                with self.assertRaises(SystemExit):
+                    dsh_vm.resolve_state(bad, root=self.root)
+
 class PackagingTest(unittest.TestCase):
     def test_image_tag_follows_the_recipe_and_modules_are_packaged(self):
         recipe = Path(dsh_vm.__file__).resolve().parent.parent / 'deploy/dsh-vm'
