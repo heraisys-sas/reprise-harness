@@ -1,9 +1,9 @@
 ---
 name: dsh-subagents
-description: Choisir et lancer un sous-agent DSH (Harness) sur la route Morph pour une synthèse d'état ou un lot court, avec les paramètres que la route accepte.
+description: Choisir et lancer un sous-agent DSH (Harness) pour une synthèse d'état ou un lot court, sans la route Morph, exclue depuis le 24/12 (#706).
 ---
 
-# Sous-agents DSH sur la route Morph
+# Sous-agents DSH
 
 > **Morph est exclu depuis le 24/12** (décision opérateur 24/12, #706) : ne pas le choisir. Prendre un modèle autorisé du profil, vérifié avec `list_subagent_models`. Les règles propres à Morph ci-dessous restent pour mémoire.
 
