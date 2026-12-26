@@ -85,6 +85,9 @@ def grants(manifest):
         'state': state,
         'desktop_socket': _pick('desktop_socket'),
         'chatgpt_state': _pick('chatgpt_state'),
+        # #282 : comme les ponts MCP, l'admission ChatGPT est suivie de l'envoi réel ; sans cela
+        # la question reste dans le registre local et aucune réponse n'arrive.
+        'chatgpt_dispatch': True,
         'claude_program': claude_program,
         'claude_subscription_only': bool(claude_program),
         'dsh_program': _pick('dsh_program'),
@@ -274,6 +277,70 @@ def receipt(project_root, grant, request_key, factory=None, view='receipt', offs
         _close(bridge, factory)
 
 
+CHATGPT_REFUSALS = {
+    'holder_unavailable': "ReChatGPT n'est pas disponible : ouvrez-la puis renvoyez la demande.",
+    'draft_conflict': "Un brouillon occupe le champ de saisie de ReChatGPT : videz-le puis renvoyez la demande.",
+}
+
+
+def _answer_text(found, result):
+    """Texte de la réponse : champ response, ou objet rendu par Meta AI (reponse/raw)."""
+    for value in (found.get('response'), result.get('response'), result.get('reponse'), result.get('raw')):
+        if isinstance(value, dict):
+            value = value.get('response') or value.get('text')
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
+def _missing_answer(found, result):
+    """(état, message) quand aucun texte n'est disponible : attente réelle ou cause nommée."""
+    dispatch = result.get('dispatch_receipt') if isinstance(result.get('dispatch_receipt'), dict) else {}
+    if result.get('status') == 'dispatch_refused':
+        cause = result.get('dispatch_reason') or dispatch.get('reason') or 'motif inconnu'
+        return 'failed', CHATGPT_REFUSALS.get(cause, f"ChatGPT n'a pas reçu la demande ({cause}).")
+    if result.get('delivery') == 'not_delivered':
+        return 'failed', f"La demande n'a pas été remise ({result.get('delivery_reason') or 'motif inconnu'})."
+    if result.get('delivery') in ('sent_uncaptured', 'captured_incomplete'):
+        return 'failed', "ChatGPT a reçu la demande, mais sa réponse n'a pas pu être lue : ouvrez ReChatGPT pour la consulter."
+    if result.get('admission_only') and not found.get('completed'):
+        if result.get('backend') == 'chatgpt':  # réponse captée pendant l'envoi : rien n'arrivera plus tard
+            cause = result.get('dispatch_error') or dispatch.get('reason') or dispatch.get('status')
+            return 'failed', ("L'envoi à ChatGPT n'est pas confirmé" + (f' ({cause})' if cause else '')
+                              + ' : vérifiez dans ReChatGPT avant de renvoyer la demande.')
+        return 'waiting', None
+    if found.get('state') in ('running', 'pending'):
+        return 'waiting', None
+    if found.get('status') == 'not_found':
+        return 'failed', 'Demande introuvable dans le registre.'
+    cause = result.get('reason') or result.get('message') or result.get('error')
+    return 'failed', str(cause) if cause else f"Aucune réponse (état : {result.get('status') or found.get('state') or 'inconnu'})."
+
+
+def answer(project_root, grant, request_key, factory=None):
+    """Réponse à afficher dans le chat Pilotage : {state, text, message}, jamais le reçu brut.
+
+    state : answered, needs_review (texte à relire), waiting (réponse différée) ou failed.
+    Lecture seule du registre, aucune inférence."""
+    bridge, _ = _bridge(project_root, grant, factory)
+    try:
+        found = bridge.call('reprise_requests', {'request_key': request_key, 'view': 'full'})
+    finally:
+        _close(bridge, factory)
+    result = found.get('result') if isinstance(found.get('result'), dict) else {}
+    base = {'status': 'ok', 'request_key': request_key, 'backend': found.get('backend') or result.get('backend')}
+    text = _answer_text(found, result)
+    if text is None or found.get('status') == 'failed':
+        state, message = _missing_answer(found, result)
+        return base | {'state': state, 'text': text, 'message': message}
+    review = result.get('status') == 'needs_review' or bool(result.get('needs_review'))
+    message = None
+    if review:
+        message = ('Des fichiers du projet ont changé pendant la demande.' if result.get('input_changed')
+                   else 'Réponse peut-être incomplète.')
+    return base | {'state': 'needs_review' if review else 'answered', 'text': text, 'message': message}
+
+
 def main(argv):
     parser = argparse.ArgumentParser(prog='reprise', description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest='command', required=True)
@@ -285,7 +352,7 @@ def main(argv):
             command.add_argument('--project-root', default=None)
         if name == 'delegate-receipt':
             command.add_argument('--request-key', required=True)
-            command.add_argument('--view', choices=('receipt', 'page'), default='receipt')
+            command.add_argument('--view', choices=('receipt', 'page', 'answer'), default='receipt')
             command.add_argument('--offset', type=int, default=0)
     args = parser.parse_args(argv)
 
@@ -333,6 +400,8 @@ def main(argv):
                 result = call(str(root), grant, request)
             elif args.command == 'delegate-backends':
                 result = backends(str(root), grant)
+            elif args.view == 'answer':
+                result = answer(str(root), grant, args.request_key)
             else:
                 result = receipt(str(root), grant, args.request_key, view=args.view, offset=args.offset)
     except Refused as refused:
