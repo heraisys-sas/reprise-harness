@@ -1041,6 +1041,13 @@ def _cmd_merge(args):
     return 0
 
 
+def _cmd_request_review(args):
+    import reprise_gh_metaai
+    _emit_json(_pulls_call(args, lambda pulls, who, store: reprise_gh_metaai.request_review(
+        who, store, _resolve_repo(args.repo), args.number, audit_extra=CLI_AUDIT, registry_path=args.registry)))
+    return 0
+
+
 def _cmd_ci_sweep(args):
     results = _pulls_call(args, lambda pulls, who, store: pulls.ci_sweep(
         who, store, args.repo, audit_extra=CLI_AUDIT, registry_path=args.registry))
@@ -1257,6 +1264,10 @@ def build_parser():
                          help='contournement operateur (terminal, --reason, trace et commente)')
     p_merge.add_argument('--reason', help='motif du contournement (10 caracteres au moins)')
     p_merge.set_defaults(func=_cmd_merge)
+    p_request = sub.add_parser('request-review', help='demander ou relever la revue de Meta AI sur une PR')
+    p_request.add_argument('--repo', default=None)
+    p_request.add_argument('--number', type=int, required=True)
+    p_request.set_defaults(func=_cmd_request_review)
     p_sweep = sub.add_parser('ci-sweep', help='relire la CI des fusions pending (issue si rouge)')
     p_sweep.add_argument('--repo')
     p_sweep.set_defaults(func=_cmd_ci_sweep)

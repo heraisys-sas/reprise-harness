@@ -67,6 +67,10 @@ SCHEMA = (
         status TEXT NOT NULL, ts REAL NOT NULL, resolved_at REAL,
         resolved_by TEXT, merge_sha TEXT,
         PRIMARY KEY (repo, number, head_sha))""",
+    """CREATE TABLE IF NOT EXISTS gh_review_requests (
+        task_id TEXT PRIMARY KEY, repo TEXT NOT NULL, number INTEGER NOT NULL,
+        head_sha TEXT NOT NULL, harness TEXT NOT NULL, requested_by TEXT NOT NULL,
+        status TEXT NOT NULL, ts REAL NOT NULL)""",
 )
 
 
@@ -151,6 +155,21 @@ class ReviewStore(object):
                                'WHERE repo=? AND number=? AND head_sha=? ORDER BY ts',
                                (repo, number, head_sha)).fetchall()
         return [{'actor': r[0], 'harness': r[1], 'verdict': r[2]} for r in rows]
+
+    def record_review_request(self, repo, number, head_sha, harness, task_id, requested_by, now=None):
+        """Revue confiee a un harness sans client MCP (#663) ; statut sent."""
+        self.db.execute('INSERT INTO gh_review_requests VALUES (?,?,?,?,?,?,?,?)',
+                        (task_id, repo, number, head_sha, harness, requested_by, 'sent',
+                         time.time() if now is None else now))
+
+    def review_requests(self, repo, number, head_sha, status):
+        rows = self.db.execute('SELECT task_id, ts FROM gh_review_requests WHERE repo=? AND number=? '
+                               'AND head_sha=? AND status=? ORDER BY ts',
+                               (repo, number, head_sha, status)).fetchall()
+        return [{'task_id': r[0], 'ts': r[1]} for r in rows]
+
+    def set_review_request(self, task_id, status):
+        self.db.execute('UPDATE gh_review_requests SET status=? WHERE task_id=?', (status, task_id))
 
     def auto_review_cycles(self, repo, number):
         """Nombre de head_sha distincts ayant recu request_changes par revue auto Reprise."""
@@ -408,6 +427,8 @@ def merge(who, store, repo, number, method='merge', override_reason=None,
             'reste a l\'operateur (reprise gh merge --override-review --reason).' % (number, base, ', '.join(allowed)))
     grant, verdict, auto_result, ci_before = None, None, None, None
     if decision == 'review_required' and override_reason is None:
+        import reprise_gh_metaai
+        metaai = reprise_gh_metaai.collect_for_merge(who, store, repo, key, number, head_sha, **kwargs)
         verdict = evaluate(reprise_gh.review_params(policy, rule), store.pull_author(key, number),
                            store.reviews(key, number, head_sha))
         auto_skipped = None
@@ -439,7 +460,12 @@ def merge(who, store, repo, number, method='merge', override_reason=None,
                    reason='reviews_missing', rule=rule, head_sha=head_sha, missing=verdict['missing'],
                    blocking=verdict['blocking_harnesses'],
                    **({'auto_review_skipped': auto_skipped} if auto_skipped else {}))
-            raise reprise_gh.GhError(_refusal_message(number, head_sha, verdict, auto_skipped=auto_skipped))
+            refusal = _refusal_message(number, head_sha, verdict, auto_skipped=auto_skipped)
+            if metaai and metaai['status'] != 'recorded':
+                refusal += ' Revue demandee a Meta AI : %s.' % {
+                    'waiting': 'reponse en attente', 'unclear': 'reponse sans verdict exploitable',
+                }.get(metaai['status'], 'pont illisible (%s)' % metaai.get('reason'))
+            raise reprise_gh.GhError(refusal)
         grant = 'review_satisfied'
     elif decision == 'review_required':
         grant = 'operator_override'

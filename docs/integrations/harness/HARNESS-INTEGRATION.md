@@ -266,6 +266,15 @@ authentifié avec `--allow-write` et passent par la politique v2 :
   son harness ;
 - `reprise_gh_review` {repo, number, verdict, body} lit le head courant, poste un
   commentaire balisé `<!-- reprise-review: … -->` et enregistre la revue ;
+- `reprise_gh_request_review` {repo, number} demande la revue du head courant à Meta AI
+  (décision opérateur 26/12, #663) ; en CLI : `reprise gh request-review --number N`.
+  Meta AI n'a pas de client MCP : Reprise dépose elle-même le diff masqué dans son pont
+  (`inbox/<task_id>/` et `inbox/<task_id>.json`), puis lit `outbox/<task_id>.txt`. La
+  question est fixe. Le verdict n'est enregistré, sous le harness `metaai`, que si
+  `reponse` porte une ligne `Verdict : APPROVE|REQUEST_CHANGES` et une ligne
+  `Commit : <sha>` du head demandé. L'échange est asynchrone : un nouvel appel, ou
+  `reprise_gh_merge`, relève la réponse. Mêmes limites de diff et mêmes fichiers
+  sensibles exclus que la revue automatique (#633), sans son plafond de cycles ;
 - `reprise_gh_merge` {repo, number, method}.
 
 Issues prises par Reprise (#299), même pont (jeton valide, `--allow-write`,
@@ -274,8 +283,8 @@ Issues prises par Reprise (#299), même pont (jeton valide, `--allow-write`,
 ménage par `reprise work gc` (dry-run par défaut). Détail : [CHANGELOG](../../../CHANGELOG.md).
 
 Le harness vient toujours du registre des jetons. Aucun outil n'accepte d'acteur,
-d'auteur, de harness ni de sha. Les registres `gh_pulls`, `gh_reviews` et
-`gh_merges` vivent dans `gh-state.sqlite` (0600, dossier 0700, WAL ; ancien `gh-reviews.sqlite` importé puis conservé), à côté de
+d'auteur, de harness ni de sha. Les registres `gh_pulls`, `gh_reviews`,
+`gh_review_requests` et `gh_merges` vivent dans `gh-state.sqlite` (0600, dossier 0700, WAL ; ancien `gh-reviews.sqlite` importé puis conservé), à côté de
 `gh-actors.sqlite`. Le pont et la CLI appliquent la même règle de chemin :
 `--reviews`, sinon le fichier voisin de `--registry`, sinon le chemin par défaut.
 La clé de dépôt est le `full_name` renvoyé par GitHub (`base.repo`), en minuscules,
