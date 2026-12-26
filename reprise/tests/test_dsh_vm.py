@@ -413,6 +413,20 @@ class ResolveStateTest(unittest.TestCase):
             self.assertEqual(dsh_vm.resolve_state('essai', root=self.root), Path('/tmp/autre'))
         self.assertIn('--route essai ignorée', err.getvalue())
 
+    def test_symlinked_route_folder_is_refused(self):
+        with patch.dict(dsh_vm.os.environ, {}, clear=True):
+            (self.root / 'autre').mkdir()
+            (self.root / 'cyber').symlink_to(self.root / 'autre')
+            with self.assertRaises(SystemExit):
+                dsh_vm.resolve_state('cyber', root=self.root)
+
+    def test_symlinked_state_is_refused(self):
+        with patch.dict(dsh_vm.os.environ, {}, clear=True):
+            (self.root / 'cyber').mkdir()
+            (self.root / 'cyber' / 'state').symlink_to(self.root / 'autre')
+            with self.assertRaises(SystemExit):
+                dsh_vm.resolve_state('cyber', root=self.root)
+
     def test_traversal_absolute_and_empty_routes_are_refused(self):
         with patch.dict(dsh_vm.os.environ, {}, clear=True):
             for bad in ('../../ailleurs', '/tmp/x', '', 'A', 'a b', '.'):
