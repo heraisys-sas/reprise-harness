@@ -363,8 +363,9 @@ def _refusal_message(number, head_sha, verdict, auto_skipped=None):
             parts.append('harness exclus (auteur) : %s' % ', '.join(verdict['excluded_harnesses']))
         if verdict['approved_harnesses']:
             parts.append('deja comptes : %s' % ', '.join(verdict['approved_harnesses']))
-    parts.append('Faire relire par une autre route : reprise_gh_review depuis un autre harness, '
-                 'ou reprise_delegate en mode revue.')
+    parts.append('Faire relire par un autre harness, qui enregistre lui-meme son verdict avec '
+                 'reprise_gh_review (acces gh « write » requis). Une revue par reprise_delegate '
+                 'n\'est pas enregistree et ne compte pas.')
     return ' '.join(parts)
 
 

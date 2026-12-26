@@ -510,7 +510,7 @@ def _done(review_store, actor, harness, token_id, repo, row, worktree, summary, 
     marker = review_marker(harness, head_sha)
     if not any(marker in b for b in _comments(actor, repo, pull['number'], gh_kwargs)):
         text = ("%s\n**Demande de revue croisée** : PR ouverte par %s pour l'issue #%d sur `%s`.\n\n"
-                "Relire depuis un autre harness avec `reprise_gh_review` (ou `reprise_delegate` en mode revue) ; "
+                "Relire depuis un autre harness avec `reprise_gh_review` (une revue par `reprise_delegate` n'est pas enregistrée) ; "
                 "la fusion reste soumise à la règle de revue (`reprise_gh_merge`)."
                 % (marker, harness, number, head_sha[:12]))
         reprise_gh.comment(actor, pull['number'], repo, text, **_gh(gh_kwargs))

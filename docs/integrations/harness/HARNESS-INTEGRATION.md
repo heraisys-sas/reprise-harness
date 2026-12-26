@@ -296,7 +296,8 @@ Règle de fusion :
   `ci_not_green` (#309) ;
 - la fusion envoie `sha=<head revu>` à GitHub, qui refuse si le head a bougé ;
 - le refus indique les revues manquantes, les harness exclus et la marche à suivre
-  (`reprise_gh_review` depuis une autre route, ou `reprise_delegate` en revue).
+  (`reprise_gh_review` depuis un autre harness en accès `write`). Un avis rendu par
+  `reprise_delegate` n'est pas enregistré et ne compte pas.
 
 Contournement, CLI seulement :
 `reprise gh merge --repo R --number N [--method M] --override-review --reason "…"`.
