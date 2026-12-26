@@ -87,6 +87,7 @@ FORBIDDEN_ROUTE_PROVIDERS = ('reprise-checkpoint',)
 # tokens sur 108 000. DSH plafonne de toute façon à fenêtre moins sortie réservée.
 COMPACTION_ROUTES = (('asi-cloud', 'asi1'),)
 COMPACTION_THRESHOLD = 0.8
+COMPACTION_RETAIN_TOKENS = 30000     # messages récents gardés intacts (décision opérateur 26/12, #335)
 COMPACTION_PLUGIN = Path(__file__).resolve().parent / 'asi1-prune-last-resort.cjs'
 # Préparation du profil reprise-dsh par Reprise (#380) : plan relu, puis apply.
 PROFILE_ACTION = 'reprise dsh-profile-plan > plan.json && reprise dsh-profile-apply < plan.json'
@@ -163,7 +164,8 @@ def checkpoint_ready(profile, home=None, port=None):
 def compaction_lines(provider, model, checkpoint):
     """Lignes d'overlay : compactage à 80 %, élagage de DSH gardé en dernier recours."""
     route = ['provider: ' + json.dumps(provider), 'model: ' + json.dumps(model)]
-    policy = route + ['thresholdRatio: %s' % COMPACTION_THRESHOLD, 'headroomTokens: 0', 'retainRatio: 0.5']
+    policy = route + ['thresholdRatio: %s' % COMPACTION_THRESHOLD, 'headroomTokens: 0',
+                      'retainTokens: %d' % COMPACTION_RETAIN_TOKENS]
     if checkpoint:
         policy += ['summarizationProvider: "reprise-checkpoint"', 'summarizationModel: "reprise-checkpoint"',
                    'maxTokens: 27000']

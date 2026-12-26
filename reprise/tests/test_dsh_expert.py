@@ -106,7 +106,7 @@ class Overlay(unittest.TestCase):
 
     def test_asi1_overlay_compacts_at_80_percent_before_pruning(self):
         text = dsh_expert.overlay_text('asi-cloud', 'asi1', checkpoint=True)
-        self.assertIn('        thresholdRatio: 0.8\n        headroomTokens: 0\n', text)
+        self.assertIn('        thresholdRatio: 0.8\n        headroomTokens: 0\n        retainTokens: 30000\n', text)
         self.assertIn('        summarizationProvider: "reprise-checkpoint"\n', text)
         self.assertIn('        maxTokens: 27000\n', text)
         self.assertIn('      name: ' + json.dumps(str(dsh_expert.COMPACTION_PLUGIN)), text)
