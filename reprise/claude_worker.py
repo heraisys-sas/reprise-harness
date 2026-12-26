@@ -39,6 +39,7 @@ import claude_expert
 import filesystem_guards
 import leftovers
 import reprise_gh_actors
+import reprise_issue_photo
 import reprise_issue_save as save_mod
 import reprise_issue_take as take_mod
 from expert_schemas import ThreadNotOwned
@@ -410,7 +411,12 @@ def delegate(db, scope, program, root, question, *, token_file, subscription_onl
               '--allow-write', '--workspace', str(root), '--tools', ','.join(GH_NAMES)]
         if on_turn:
             on_turn({'phase': 'starting', 'thread_id': thread_id})
-        return work(program, taken['workdir'], question, issue=issue, level=level,
-                    mcp_args=gh, thread_id=thread_id, resume=resume, preflighted=True,
-                    previous_model=previous_model, subscription_only=subscription_only,
-                    on_init=admitted, **route)
+        # Photos (docs/specs/PHOTOS-ISSUE.md) : un tour tué laisse son état à la photo de début suivante.
+        shot = {'actor': ACTOR, 'delegation': thread_id}
+        start = reprise_issue_photo.capture(taken['workdir'], issue, 'debut', **shot)
+        result = work(program, taken['workdir'], question, issue=issue, level=level,
+                      mcp_args=gh, thread_id=thread_id, resume=resume, preflighted=True,
+                      previous_model=previous_model, subscription_only=subscription_only,
+                      on_init=admitted, **route)
+        shot['delegation'] = result.get('thread_id') or thread_id
+        return result | {'photos': [start, reprise_issue_photo.capture(taken['workdir'], issue, 'fin', **shot)]}
