@@ -46,6 +46,10 @@ CONFIG_NAME = 'dsh-vm.json'
 # Début du SHA-256 de Containerfile suivi de entry.js (deploy/dsh-vm).
 IMAGE = 'reprise-dsh-vm:2bfc1a3975bf'
 BUILD = 'container build -t %s -f deploy/dsh-vm/Containerfile deploy/dsh-vm' % IMAGE
+# Espace de travail dédié aux routes micro-VM, relatif au projet (choix opérateur 26/12, #313) :
+# `<route>/state` sous ce dossier, sauf si REPRISE_STATE est posé.
+WORKSPACE_ROOT = Path.home() / 'Projets' / 'reprise-harness' / 'workspaces' / 'dsh-vm'
+DEFAULT_ROUTE = 'cyber'
 DEFAULTS = {'enabled': False, 'provider': 'asi-cloud', 'model': 'asi1',
             'base_url': 'https://inference.asicloud.cudos.org/v1', 'key': {'dsh_credential': 'ASI_API_KEY'},
             'context_window': 108000, 'max_tokens': 16384, 'repos': []}
@@ -401,12 +405,13 @@ def main(root, argv=None):
     command = sub.add_parser('run', help='Lance la mission lue sur stdin et rend un patch à relire')
     command.add_argument('--project', default='.', help='Dépôt Git à copier ; défaut : dossier courant')
     command.add_argument('--timeout', type=int, default=dsh_expert.DEFAULT_TIMEOUT)
+    command.add_argument('--route', default=DEFAULT_ROUTE, help='Route micro-VM : sous-dossier de %s' % WORKSPACE_ROOT)
     for name, text in (('key-store', 'Dépose une clé dans le Trousseau (saisie invisible, au Terminal)'),
                        ('key-delete', 'Supprime une clé du Trousseau')):
         sub.add_parser(name, help=text).add_argument('name', metavar='NOM')
     args = parser.parse_args(argv)
     os.umask(0o077)
-    state = state_location(root)
+    state = Path(os.environ.get('REPRISE_STATE') or WORKSPACE_ROOT / args.route / 'state')
     signal.signal(signal.SIGTERM, signal.default_int_handler)  # même nettoyage qu'un Ctrl-C
     try:
         if args.command == 'status':
