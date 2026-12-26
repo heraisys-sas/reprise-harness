@@ -13,6 +13,7 @@
 
 ### Délégation
 - Dossiers acceptés dans `paths`, `request_key` générée si elle manque (#682 / #684).
+- Revue d'une issue sans worktree : Reprise crée le dossier, envoie aussi une revue de cadrage sans code, et retire le dossier si l'expert ne répond pas et n'y a rien laissé (#740).
 - DSH : 900 s par tour et session conservée après une coupure (#696 / #697) ; réponse terminée rendue sans attendre (#701 / #702) ; crédit épuisé signalé et Morph exclu (#706 / #707) ; commande en cours arrêtée avec le tour (#711 / #718).
 - `antigravity-cli` : modèle fixé à chaque délégation (#698 / #699). Antigravity peut confier une implémentation à Claude Code (#692 / #693).
 - Classe « exigeant » : avertir au lieu d'écarter les routes (#728 / #729).

@@ -66,6 +66,7 @@ Reprise passe une fois par heure ; `reprise work sweep` montre à blanc ce qui s
 | Dossier préexistant (sans `reprise-created.json`) | Jamais touché (décision opérateur 26/12) |
 | Agent au travail ou bail en cours | Rien |
 | PR fusionnée par Reprise, ou dossier de revue resté intact | Photo, puis retrait après 1 jour |
+| Agent sans réponse, dossier créé pour ce tour et resté vide | Retrait immédiat, après la photo de fin (#740) |
 | Aucune activité depuis 14 jours | Photo, puis retrait |
 | Photo impossible ou incomplète, `.env` ignoré par Git | Gardé et signalé |
 

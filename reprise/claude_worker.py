@@ -380,6 +380,8 @@ def delegate(db, scope, program, root, question, *, token_file, subscription_onl
     blocked = refusal(program, root, token_file)
     if blocked:
         return refused | blocked
+    folder = Path(root).resolve() / take_mod.ISSUES_DIR / str(issue)
+    existed = os.path.lexists(folder) and take_mod.delegation_mark(str(folder)) is None
     try:
         taken = take_mod.take(ACTOR, issue, reprise_gh_actors.read_token_file(token_file), str(root))
     except WorkError as error:
@@ -413,10 +415,21 @@ def delegate(db, scope, program, root, question, *, token_file, subscription_onl
             on_turn({'phase': 'starting', 'thread_id': thread_id})
         # Photos (docs/specs/PHOTOS-ISSUE.md) : un tour tué laisse son état à la photo de début suivante.
         shot = {'actor': ACTOR, 'delegation': thread_id}
-        start = reprise_issue_photo.capture(taken['workdir'], issue, 'debut', **shot)
+        photos = [reprise_issue_photo.capture(taken['workdir'], issue, 'debut', **shot)]
+        start = None if existed else take_mod._git(taken['workdir'], 'rev-parse', 'HEAD')
         result = work(program, taken['workdir'], question, issue=issue, level=level,
                       mcp_args=gh, thread_id=thread_id, resume=resume, preflighted=True,
                       previous_model=previous_model, subscription_only=subscription_only,
                       on_init=admitted, **route)
         shot['delegation'] = result.get('thread_id') or thread_id
-        return result | {'photos': [start, reprise_issue_photo.capture(taken['workdir'], issue, 'fin', **shot)]}
+        photos.append(reprise_issue_photo.capture(taken['workdir'], issue, 'fin', **shot))  # avant tout retrait
+        result['photos'] = photos
+        if start is not None and result.get('status') != 'finished':
+            # Sans réponse ni travail, le dossier créé pour ce tour est retiré ; la prise suivante
+            # (ou reprise_followup) le reconstruit sur la même branche (décision opérateur 26/12, #740).
+            try:
+                removed = take_mod.remove_untouched(str(Path(root).resolve()), taken['workdir'], start)
+            except (WorkError, OSError, subprocess.SubprocessError):
+                removed = False
+            result['worktree_removed' if removed else 'worktree_kept'] = taken['workdir']
+        return result

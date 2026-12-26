@@ -587,8 +587,6 @@ class BridgeWorkerTests(unittest.TestCase):
             for bad in ({}, {'issue': 0}, {'issue': 7, 'model': 'opus'}, {'issue': 7, 'level': 'max'}):
                 with self.subTest(bad=bad), self.assertRaises(ValueError):
                     self.call('reprise_delegate', **delegate, **bad)
-            with self.assertRaises(ValueError):
-                self.call('reprise_delegate', backend='claude-code', kind='expertise', issue=7)
             take.return_value = {'workdir': '/elsewhere'}
             with self.assertRaises(ValueError):
                 self.call('reprise_followup', backend='claude-code', thread_id=first['thread_id'], question='Again')
@@ -662,6 +660,34 @@ class BridgeWorkerTests(unittest.TestCase):
             result = self.call('reprise_delegate', backend='claude-code', kind='expertise', mode='implementation', issue=7)
         self.assertEqual(result['status'], 'busy', result)
         work.assert_not_called()
+
+    def test_silent_worker_leaves_no_folder_it_did_not_fill(self):
+        """#740 : le dossier créé pour ce tour est retiré ; un dossier préexistant ou rempli reste."""
+        project = self.base / 'project'
+        git(project, 'init', '-q')
+        (project / 'a.txt').write_text('a\n')
+        git(project, 'add', '.')
+        git(project, 'commit', '-qm', 'base')
+        tree = project / 'issues' / '7'
+
+        def take(*args, **kwargs):
+            if not tree.exists():
+                git(project, 'worktree', 'add', '-q', '--detach', str(tree))
+                take_mod.pin_worktree(tree)
+            return {'workdir': str(tree)}
+        token, preflight, take_patch = self.patched(patch('reprise_issue_take.take', side_effect=take))
+        for name, fills, there in (('vide', False, False), ('rempli', True, True), ('préexistant', False, True)):
+            def work(*args, **kwargs):
+                if fills:
+                    (tree / 'b.txt').write_text('b\n')
+                return {'status': 'timed_out', 'thread_id': kwargs['thread_id']}
+            with self.subTest(name), token, preflight, take_patch, patch('claude_worker.work', side_effect=work):
+                result = self.call('reprise_delegate', backend='claude-code', kind='batch', mode='implementation',
+                                   issue=7, question=name)
+                self.assertEqual(tree.exists(), there, result)
+                self.assertEqual('worktree_removed' in result, name == 'vide', result)
+            if name == 'rempli':
+                (tree / 'b.txt').unlink()
 
     def test_tampered_worktree_is_refused_before_lock_and_launch(self):
         tamper(Path(self.workdir), self.base / 'fsmonitor-ran')

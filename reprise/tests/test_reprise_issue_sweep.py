@@ -31,7 +31,7 @@ class SweepTests(unittest.TestCase):
         self.now = time.time()
 
     def mark(self, tree, **extra):
-        path = os.path.join(take_mod.worktree_git_dir(tree)[0], sweep.CREATED_NAME)
+        path = os.path.join(take_mod.worktree_git_dir(tree)[0], take_mod.MARK_NAME)
         Path(path).write_text(json.dumps(dict({'at': self.now, 'issue': 7}, **extra)))
 
     def run_sweep(self, days, apply_changes=True):
@@ -106,6 +106,21 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.run_sweep(2), [])
         os.unlink(os.path.join(self.codex, 'note.txt'))
         self.assertEqual([i['action'] for i in self.run_sweep(2)], ['removed'])
+
+    def test_dossiers_reellement_crees_par_reprise(self):
+        """Repere ecrit par reprise_issue_take (#740) : prise et revue creees sont menagees, reutilisation non."""
+        clone = os.path.join(self.root, 'codex')
+        git(clone, 'remote', 'set-url', 'origin', self.bare)
+        common = take_mod.check_workspace(clone)[1]
+        taken = take_mod.prepare_worktree(clone, common, 8, 'codex/8-x', 'dev')[0]
+        review = take_mod.review_worktree(clone, 9, 'dev')[0]
+        take_mod.prepare_worktree(clone, common, 7, 'codex/7', 'dev')  # existait deja : pas de repere
+        git(clone, 'remote', 'set-url', 'origin', 'https://github.com/o/r.git')
+        for tree in (taken, review):
+            take_mod.pin_worktree(tree)
+        self.assertEqual([(i['issue'], i['action']) for i in self.run_sweep(2)], [(9, 'removed')])
+        self.assertEqual([(i['issue'], i['action']) for i in self.run_sweep(15)], [(8, 'removed')])
+        self.assertTrue(os.path.isdir(self.codex))
 
     def test_expiration_garde_plus_longtemps_la_derniere_photo(self):
         refs = []

@@ -31,7 +31,6 @@ import reprise_issue_save as save_mod
 import reprise_issue_take as take_mod
 import reprise_issue_work as work
 
-CREATED_NAME = 'reprise-created.json'
 DAY = 86400
 IDLE_DAYS = 14
 DONE_DAYS = 1
@@ -44,7 +43,7 @@ _ERRORS = (work.WorkError, reprise_gh.GhError, OSError, ValueError, subprocess.S
 def read_created(git_dir):
     """Repere de creation {at, issue, review_head?} ; absent ou illisible -> None (dossier preexistant)."""
     try:
-        with open(os.path.join(git_dir, CREATED_NAME), encoding='utf-8') as handle:
+        with open(os.path.join(git_dir, take_mod.MARK_NAME), encoding='utf-8') as handle:
             value = json.load(handle)
         return dict(value, at=float(value['at']))
     except (OSError, ValueError, KeyError, TypeError):

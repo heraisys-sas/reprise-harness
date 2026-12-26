@@ -205,6 +205,11 @@ def settle(db_path, scope, key):
                     'resumable': False, 'dispatch': DISPATCH, 'runner_lost': True,
                     'reason': 'Runner %s disparu sans résultat terminal ; le tour a pu être exécuté. '
                               'Aucune relance automatique.' % backend}
+            source = ((_receipt(db, scope, key) or (None, None))[1] or {}).get('review_source') or {}
+            if 'worktree_created' in source:
+                import review_worktree
+                review_worktree.release(source)
+                lost['review_source'] = source
             with db:  # compare-and-set : un résultat écrit entre-temps gagne
                 db.execute("UPDATE dsh_jobs SET status='lost',result_json=?,finished_at=?"
                            " WHERE scope=? AND request_key=? AND status='running'",
@@ -340,6 +345,11 @@ def main(argv):
             result = {'status': 'needs_review', 'resumable': False,
                       'reason': 'Runner %s interrompu (%s) ; aucune relance automatique.'
                                 % (backend, type(error).__name__)}
+        source = (payload.get('review') or {}).get('source') or {}
+        if result.get('status') != 'finished' and 'issue' in source:
+            import review_worktree
+            result.setdefault('review_source', dict(source))
+            review_worktree.release(result['review_source'])
         result = dict(result, backend=backend, automatic_fallback=False, dispatch=DISPATCH, request_key=key)
         level = payload.get('verify')
         if level and result.get('status') == 'finished':
