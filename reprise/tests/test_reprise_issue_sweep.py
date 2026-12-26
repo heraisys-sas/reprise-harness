@@ -77,6 +77,19 @@ class SweepTests(unittest.TestCase):
                 self.assertIn(name, item['reason'])
                 os.unlink(os.path.join(self.codex, name))
 
+    def test_fichier_ou_dossier_ignore_non_sensible_empeche_le_retrait(self):
+        """#746 : un ignore non sensible n'est ni photographie ni signale -> il interdit le retrait."""
+        self.mark(self.codex)
+        self.write(self.codex, '.gitignore', 'build/\n*.local\n')
+        self.write(self.codex, 'essai.local', 'travail\n')
+        self.write(self.codex, 'build/artefact.txt', 'x\n')
+        (item,) = self.run_sweep(15)
+        self.assertEqual((item['action'], os.path.isdir(self.codex)), ('keep', True), item)
+        self.assertIn('essai.local', item['reason'])
+        self.assertIn('build/', item['reason'])
+        self.assertEqual(self.read(self.codex, 'essai.local'), 'travail\n')
+        self.assertEqual(self.read(self.codex, 'build/artefact.txt'), 'x\n')
+
     def test_agent_au_travail_ou_bail_en_cours(self):
         self.mark(self.codex)
         with open(os.path.join(take_mod.worktree_git_dir(self.codex)[0], photo.LOCK_NAME), 'a') as held:

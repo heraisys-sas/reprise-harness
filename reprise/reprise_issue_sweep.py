@@ -9,7 +9,7 @@ Un dossier <workspace>/issues/<n> n'est retire que si TOUT est vrai :
 - aucun agent n'y travaille (verrou) et aucun bail n'est en cours ;
 - il est inactif depuis IDLE_DAYS, ou depuis DONE_DAYS si sa PR a ete fusionnee par Reprise
   ou si c'est un dossier de revue reste intact ;
-- une photo complete vient d'etre prise. Photo impossible, fichier omis ou fichier sensible
+- une photo complete vient d'etre prise. Photo impossible, fichier omis, fichier ou dossier
   ignore par Git : le dossier est garde et signale.
 
 Les branches locales ne sont pas supprimees. Les photos expirent : PHOTO_DAYS, mais
@@ -82,10 +82,13 @@ def _last_activity(worktree, git_dir, created, row, changed):
                + [_mtime(os.path.join(worktree, name)) for name in changed])
 
 
-def _ignored_secrets(worktree):
-    """Fichiers sensibles ignores par Git (.env...) : absents de la photo, donc jamais supprimes."""
+def _ignored_data(worktree):
+    """Donnees ignorees par Git, fichiers et dossiers peuples : absentes de la photo, donc
+    jamais supprimees. Retour (sensibles, autres) ; un dossier ignore est liste 'build/',
+    jamais un dossier vide (git ne liste que des entrees avec contenu)."""
     names = save_mod._z(worktree, 'ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z')
-    return [name for name in names if not name.endswith('/') and save_mod.sensitive_name(name)]
+    secrets = [name for name in names if save_mod.sensitive_name(name)]
+    return secrets, [name for name in names if name not in set(secrets)]
 
 
 def _examine(worktree, rows, merged, now):
@@ -107,9 +110,13 @@ def _examine(worktree, rows, merged, now):
     item['idle_days'] = int(idle // DAY)
     if idle < (DONE_DAYS if done else IDLE_DAYS) * DAY:
         return None
-    secrets = _ignored_secrets(worktree)
+    # S1/S7 (#746) : la photo ne couvre aucun ignore ; toute donnee non photographiable
+    # interdit le retrait (un 'essai.local' ou un 'build/' plein se perdrait sinon).
+    secrets, ignored = _ignored_data(worktree)
     if secrets:
         return dict(item, action='keep', reason='fichier sensible hors photo : %s' % ', '.join(secrets[:5]))
+    if ignored:
+        return dict(item, action='keep', reason='fichiers ignores hors photo : %s' % ', '.join(ignored[:5]))
     return dict(item, action='remove', reason='travail fusionné ou revue terminée' if done else 'inactif')
 
 
