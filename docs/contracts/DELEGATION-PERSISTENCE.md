@@ -318,12 +318,23 @@ Module `reprise/delegation_resume.py`, appelé par le pont `reprise/expert_mcp.p
 - `routing_events.terminal_state` peut n'être qu'une admission (`dispatched`, `running`…). L'issue finale est alors lue dans le reçu de même `request_key`, si ce reçu vient de la même route.
 - Un reçu `finished` sans réponse de Meta AI, Claude Desktop ou ChatGPT prouve l'envoi, pas la réponse : il est compté « admission seule ». Leur réponse vit dans la base du connecteur, que le rapport ne lit pas.
 - Une substitution écrit deux lignes pour un seul envoi : l'envoi, puis sa trace `routing_substituted`, qui reste `dispatched`. La trace est comptée à part.
-- `needs_review` n'est pas un échec avéré.
+- `needs_review` n'est pas un échec avéré : la réponse est incomplète, perdue à la capture, ou reste à relire. Il ne dit rien de sa qualité.
 - Les références (taux constant, `route_confidence`, mémoire de 30 jours) sont rejouées dans l'ordre du temps, sans utiliser une issue avant l'heure de sa fin.
 - Un refus de crédit (`PI_AI_ERROR 402`, aucun token) que DSH a noté `failed` est compté « sans travail effectué ».
 - Un échec dû à un défaut connu de Reprise (`KNOWN_DEFECTS`) reste affiché, avec sa cause, l'issue et le correctif. Il n'entre ni dans les références, ni dans les durées, ni dans le seuil `(décision opérateur 24/12, #700)`. S'il revient après le correctif, le rapport avertit.
 - Le prédicteur de [OPENTELEMETRY](../specs/OPENTELEMETRY.md) reste en pause sous 20 échecs avérés, hors défauts connus, sur deux routes `(décision opérateur 24/12, #700)`.
 - « Processus restés après un tour » compte les tours de DSH et du worker Claude Code qui ont laissé des processus (`processes_left`). Un avertissement seulement `(décision opérateur 24/12, #711)` ; détail et limites dans [ETAT-SYSTEME](../specs/ETAT-SYSTEME.md).
+
+### Livraisons à vérifier (#723)
+
+`reprise delegation-report --deliveries [--repo OWNER/REPO]` ajoute deux listes lues sur GitHub `(décision opérateur 25/12, #723 : le rapport seulement)`. Sans cette option, le rapport ne fait aucun appel réseau.
+
+- **PR fusionnées puis corrigées** : sous 7 jours, une PR titrée comme un correctif traite la même issue ou la cite, et touche un même fichier de code ; ou l'issue est rouverte. La quantité de code réécrit n'est pas utilisée : elle signale surtout des restructurations prévues.
+- **Issues reprises par un autre agent** moins de 24 h après sa réservation, sans libération ni fermeture entre les deux.
+- Ces cas sont **à vérifier**, jamais des échecs avérés : un transfert demandé par l'opérateur y figure aussi, car le marqueur ne le dit pas. Ils ne changent ni le seuil du prédicteur, ni ses références, et ne bloquent rien.
+- Quand plusieurs agents ont réservé l'issue, aucun n'est désigné comme auteur, même après une libération : le second a pu continuer le travail du premier. Une réservation antérieure à la période (`--days`) n'est pas lue ; l'agent est alors « inconnu ».
+- Limites : un correctif sans lien écrit, ou intégré sans PR, échappe à la liste ; un travail commencé sans réservation aussi. Une livraison n'est presque jamais rattachable à une délégation précise.
+- GitHub illisible : la cause est affichée et le reste du rapport est rendu.
 
 ## Sessions Claude Code hors registre (#690)
 

@@ -65,7 +65,7 @@ ASSETS += ('antigravity_integration.py', 'antigravity_expert.py', 'antigravity_q
 ASSETS += ('claude_code_continuation.py', 'next_wake.py')  # #575 : relance claude --resume (opt-in) et STATE/next-wake.json.
 ASSETS += ('claude_direct_sessions.py',)  # #690 : sessions Claude Code hors Reprise (lecture seule)
 ASSETS += ('leftovers.py',)  # #711 : processus restés après un tour, importé par dsh_expert et claude_worker.
-ASSETS += ('delegation_report.py',)  # #700 : rapport sur les délégations passées (lecture seule)
+ASSETS += ('delegation_report.py', 'delivery_signals.py')  # #700 : rapport sur les délégations passées ; #723 : livraisons à vérifier (lecture seule)
 ASSETS += ('links_status.py',)  # #538 : liaisons entre applications (lecture seule)
 ASSETS += ('reprise_gh.py', 'reprise_gh_mcp.py', 'reprise_gh_actors.py', 'reprise_gh_pulls.py', 'reprise_gh_autoreview.py', 'gh_integration.py', 'reprise_issue_work.py', 'reprise_issue_take.py', 'reprise_issue_save.py', 'reprise_issue_finish.py', 'reprise_issue_gc.py', 'perimetre_guard.py')  # #299 L6 : nettoyage operateur (reprise work gc) ; L1 : registre de travail sur issue ; L3 : prise d'issue (worktree) ; L4 : enregistrement (garde de perimetre) ; L5 : fin (PR vers dev, passation) ; #270 : service gh audité, pont MCP stdio, jetons d'acteur (lot 2), PR/revue/fusion/CI (lot 3) ; #633 : revue croisée auto.
 # Documentation durable embarquée dans le payload ; résolue depuis la racine du dépôt.
