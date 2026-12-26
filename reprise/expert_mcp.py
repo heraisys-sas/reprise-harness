@@ -72,6 +72,7 @@ from expert_schemas import (
     FULL_RESULT_LIMIT,
     INFERENCE_TOOLS,
     METAAI_RETIRED_KEYS,
+    META_AI_BATCH,
     META_AI_RETURN_CONTRACT,
     MODES,
     MODE_SCHEMA,
@@ -1328,8 +1329,10 @@ class Bridge:
                 routing = dict(zip(('provider', 'model'), autoclaw_expert.validate_route(args['autoclaw_route'])))
             if not worker:  # #315 : le brief du worker porte son propre contrat (pas de shell).
                 question = (('Implement the bounded task; apply project changes and run appropriate local checks.'
-                             if mode == 'implementation' else MODES[kind]) + '\n\n' + question)
-            if backend == 'metaai':
+                             if mode == 'implementation' else
+                             META_AI_BATCH if backend == 'metaai' and kind == 'batch' else MODES[kind])
+                            + '\n\n' + question)
+            if backend == 'metaai' and kind != 'chat':
                 # Contrat de retour v2 par ancres (#194) : jamais de diff unifié
                 # sur le canal clé/valeur Meta AI (compteurs de hunk faux 2/2).
                 question = META_AI_RETURN_CONTRACT + '\n\n' + question

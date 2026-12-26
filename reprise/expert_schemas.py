@@ -431,13 +431,15 @@ for _tool in TOOLS:
 
 MODES = {
     'chat': "Réponds directement à la demande, sans élargir le sujet. Commence par la réponse et reste bref, sauf si un développement est demandé. Vérifie l'état actuel (Git, GitHub) avant de citer un ancien commentaire ; dis ce que tu n'as pas vérifié.",
-    'expertise': 'Analyze the conceptual problem. Return the algorithm, invariants, tradeoffs and a compact implementation contract. Distinguish evidence from assumptions.',
+    'expertise': 'Answer the request as asked, in its language. Distinguish what you verified from what you assume.',
     'review': 'Review for correctness, security and maintainability. Return only actionable findings with severity, file references, evidence and verification steps; say when no finding is established.',
     'batch': 'Produce the requested bounded batch of code, tests or transformations as text or unified patches. Do not apply changes. Preserve existing contracts; include deterministic validation commands and report any unfinished items.',
 }
+# Meta AI : pas de « unified patches » dans la consigne, que son contrat de retour interdit (#194).
+META_AI_BATCH = MODES['batch'].replace('as text or unified patches', 'as text')
 META_AI_RETURN_CONTRACT = (
-    'CONTRAT DE RETOUR (obligatoire) : pour tout changement de fichier, réponds '
-    'uniquement par blocs\n'
+    'CONTRAT DE RETOUR : si ta réponse ne propose aucun changement de fichier, ignore ce '
+    'contrat et réponds normalement. Sinon, donne chaque changement uniquement par blocs\n'
     'FICHIER: <chemin relatif du dépôt>\n'
     'CHERCHER (ligne exacte, unique dans le fichier):\n'
     '<copie exacte des lignes actuelles à remplacer>\n'
