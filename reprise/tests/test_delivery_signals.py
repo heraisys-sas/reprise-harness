@@ -94,6 +94,18 @@ class DeliverySignalsTests(unittest.TestCase):
         found = {item['pull']: (item['agent'], item['shared']) for item in self.read()['to_check']}
         self.assertEqual(found, {11: ('chatgpt', False), 21: (None, True), 31: (None, False)})
 
+    def test_author_stays_unnamed_after_a_release_and_unknown_without_a_claim(self):
+        self.pull(1, 'feat (#10)', ago=9 * DAY, branch='claude/10-x')
+        self.pull(2, 'fix (#10)', ago=8 * DAY, branch='claude/10-y')
+        self.claim(10, 'codex', 12 * DAY)
+        self.marker(10, '<!-- agent-release: codex 2026-12-01T10:00Z -->', 11 * DAY)
+        self.claim(10, 'claude', 10 * DAY)                                       # a pu continuer le travail
+        self.pull(3, 'feat (#20)', ago=9 * DAY, branch='claude/20-x', files=('reprise/b.py',))
+        self.pull(4, 'fix (#20)', ago=8 * DAY, branch='claude/20-y', files=('reprise/b.py',))
+        found = {item['pull']: (item['agent'], item['shared']) for item in self.read()['to_check']}
+        self.assertEqual(found, {1: (None, True), 3: (None, False)})
+        self.assertEqual(self.read()['takeovers'], [])
+
     def test_takeover_needs_a_live_claim_of_another_agent(self):
         self.claim(1, 'codex', 5 * DAY, 'x')
         self.claim(1, 'claude', 5 * DAY - 2 * HOUR, 'y')                         # reprise

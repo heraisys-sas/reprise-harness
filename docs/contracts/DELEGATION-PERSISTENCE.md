@@ -332,7 +332,7 @@ Module `reprise/delegation_resume.py`, appelé par le pont `reprise/expert_mcp.p
 - **PR fusionnées puis corrigées** : sous 7 jours, une PR titrée comme un correctif traite la même issue ou la cite, et touche un même fichier de code ; ou l'issue est rouverte. La quantité de code réécrit n'est pas utilisée : elle signale surtout des restructurations prévues.
 - **Issues reprises par un autre agent** moins de 24 h après sa réservation, sans libération ni fermeture entre les deux.
 - Ces cas sont **à vérifier**, jamais des échecs avérés : un transfert demandé par l'opérateur y figure aussi, car le marqueur ne le dit pas. Ils ne changent ni le seuil du prédicteur, ni ses références, et ne bloquent rien.
-- Quand plusieurs agents ont réservé l'issue, aucun n'est désigné comme auteur.
+- Quand plusieurs agents ont réservé l'issue, aucun n'est désigné comme auteur, même après une libération : le second a pu continuer le travail du premier. Une réservation antérieure à la période (`--days`) n'est pas lue ; l'agent est alors « inconnu ».
 - Limites : un correctif sans lien écrit, ou intégré sans PR, échappe à la liste ; un travail commencé sans réservation aussi. Une livraison n'est presque jamais rattachable à une délégation précise.
 - GitHub illisible : la cause est affichée et le reste du rapport est rendu.
 
