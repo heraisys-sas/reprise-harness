@@ -111,7 +111,7 @@ class GhMcpTest(unittest.TestCase):
         names, tools = self.tool_names(server)
         self.assertEqual(names, ['reprise_gh_read', 'reprise_gh_comment', 'reprise_gh_create_issue',
                                  'reprise_gh_close_issue', 'reprise_gh_create_pull', 'reprise_gh_review',
-                                 'reprise_gh_merge'])
+                                 'reprise_gh_request_review', 'reprise_gh_merge'])
         for tool in tools:
             self.assertFalse(tool['inputSchema']['additionalProperties'])
             # Lot 3 : ni acteur, ni auteur, ni harness, ni sha, ni contournement declarables.

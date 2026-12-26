@@ -175,6 +175,13 @@ def publish(project_root, spec, inbox_dir, task_id, max_bytes=MAX_BYTES,
         raise BundleRefused('recommended_max_bytes invalide')
     commit, paths = validate_spec(spec)
     files = collect(project_root, commit, paths, max_bytes=max_bytes)
+    return publish_files(files, commit, inbox_dir, task_id, recommended_max_bytes=recommended_max_bytes)
+
+
+def publish_files(files, commit, inbox_dir, task_id, recommended_max_bytes=RECOMMENDED_MAX_BYTES):
+    """Meme publication pour des fichiers [(chemin, octets)] deja controles et masques (#663)."""
+    if not _TASK_ID_RE.match(task_id or ''):
+        raise BundleRefused('task_id invalide')
     total_bytes = sum(len(raw) for _, raw in files)
     over_recommended = total_bytes > recommended_max_bytes
     inbox = Path(inbox_dir).expanduser()

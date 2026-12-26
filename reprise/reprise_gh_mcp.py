@@ -7,7 +7,7 @@ n'accepte d'argument `actor` (cle inconnue = refus). `--actor` est un controle d
 coherence avec l'acteur du registre ; `operator` est refuse. Lecture :
 `reprise_gh_read` (GET/HEAD). Ecriture (`reprise_gh_comment`,
 `reprise_gh_create_issue`, et depuis le lot 3 `reprise_gh_create_pull`,
-`reprise_gh_review`, `reprise_gh_merge` sans contournement) exposee seulement
+`reprise_gh_review`, `reprise_gh_request_review` (Meta AI, #663), `reprise_gh_merge` sans contournement) exposee seulement
 avec `--allow-write` ET un jeton valide ; a chaque ecriture, le jeton est reverifie (revocation sans redemarrage)
 et la politique v2 relue. Jeton absent, invalide, revoque ou d'un autre acteur :
 lecture seule, cause (`auth`) dans initialize.instructions et dans l'audit — les
@@ -196,6 +196,21 @@ _REVIEW_TOOL = {
             'body': {'type': 'string', 'minLength': 1, 'maxLength': MAX_BODY_CHARS},
         },
         'required': ['repo', 'number', 'verdict', 'body'],
+        'additionalProperties': False,
+    },
+}
+_REQUEST_REVIEW_TOOL = {
+    'name': 'reprise_gh_request_review',
+    'description': ("Demander a Meta AI la revue du head actuel d'une PR (op pull.review). Reprise envoie "
+                    "elle-meme le diff et enregistre le verdict, qui compte dans la regle de fusion. "
+                    "Asynchrone : rappeler le meme outil releve la reponse (sent, waiting, unclear, recorded)."),
+    'inputSchema': {
+        'type': 'object',
+        'properties': {
+            'repo': {'type': 'string', 'description': 'OWNER/REPO'},
+            'number': {'type': 'integer', 'minimum': 1},
+        },
+        'required': ['repo', 'number'],
         'additionalProperties': False,
     },
 }
@@ -418,7 +433,8 @@ class GhServer(object):
     def tools(self):
         tools = [_READ_TOOL]
         if self.allow_write:
-            tools += [_COMMENT_TOOL, _CREATE_ISSUE_TOOL, _CLOSE_ISSUE_TOOL, _CREATE_PULL_TOOL, _REVIEW_TOOL, _MERGE_TOOL]
+            tools += [_COMMENT_TOOL, _CREATE_ISSUE_TOOL, _CLOSE_ISSUE_TOOL, _CREATE_PULL_TOOL, _REVIEW_TOOL,
+                      _REQUEST_REVIEW_TOOL, _MERGE_TOOL]
         if self.allow_take:
             tools += [_TAKE_TOOL, _SAVE_TOOL, _FINISH_TOOL]
         if self._allowed is not None:
@@ -496,6 +512,13 @@ class GhServer(object):
         return self._with_store(lambda store: reprise_gh_pulls.review(
             who, store, args['repo'], args['number'], args['verdict'], body,
             registry_path=self._registry_path, **self._kwargs))
+
+    def _request_review(self, arguments):
+        import reprise_gh_metaai
+        args = _arguments(arguments, ('repo', 'number'))
+        who = self._who()
+        return self._with_store(lambda store: reprise_gh_metaai.request_review(
+            who, store, args['repo'], args['number'], registry_path=self._registry_path, **self._kwargs))
 
     def _merge(self, arguments):
         args = _arguments(arguments, ('repo', 'number'), ('method',))
@@ -696,6 +719,7 @@ class GhServer(object):
                              'reprise_gh_close_issue': self._close_issue,
                              'reprise_gh_create_pull': self._create_pull,
                              'reprise_gh_review': self._review,
+                             'reprise_gh_request_review': self._request_review,
                              'reprise_gh_merge': self._merge})
         if self.allow_take:
             handlers['reprise_issue_take'] = self._take
