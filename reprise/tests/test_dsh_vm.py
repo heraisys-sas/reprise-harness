@@ -173,7 +173,7 @@ class MissionTest(unittest.TestCase):
     def test_disabled_without_configuration_and_nothing_starts(self):
         with patch.object(dsh_vm.claude_worker, 'container_program', return_value=None), \
                 patch.object(dsh_expert, 'run') as started:
-            result = dsh_vm.run(self.state, self.project, 'mission')
+            result = dsh_vm.run(self.state, self.state / dsh_vm.CONFIG_NAME, self.project, 'mission')
         self.assertEqual(result['status'], 'disabled')
         self.assertIn(dsh_vm.CONFIG_NAME, result['missing'][0])
         started.assert_not_called()
@@ -183,7 +183,7 @@ class MissionTest(unittest.TestCase):
         (self.state / dsh_vm.CONFIG_NAME).write_text(json.dumps({'enabled': True}))
         with patch.object(dsh_vm.claude_worker, 'container_program', return_value=None), \
                 patch.object(dsh_vm.container_service, 'startup', return_value={'status': 'failed'}) as started:
-            result = dsh_vm.run(self.state, self.project, 'mission')
+            result = dsh_vm.run(self.state, self.state / dsh_vm.CONFIG_NAME, self.project, 'mission')
         started.assert_called_once()
         self.assertEqual(result['status'], 'incomplete')
 
@@ -192,7 +192,7 @@ class MissionTest(unittest.TestCase):
                        {'model': 'a b'}, {'max_tokens': True}, {'repos': ['a/../b']}):
             with self.subTest(values), self.assertRaises(ValueError):
                 self.configure(**values)
-                dsh_vm.load_config(self.state)
+                dsh_vm.load_config(self.state / dsh_vm.CONFIG_NAME)
 
     def test_key_sources(self):
         home = self.folder / 'dsh'
@@ -240,7 +240,7 @@ class MissionTest(unittest.TestCase):
                 patch.object(dsh_vm.claude_worker, 'container_program', return_value='/bin/container'), \
                 patch.object(dsh_expert, 'run') as started, self.helper('cancelled', 1), \
                 self.assertRaisesRegex(dsh_vm.Refused, 'annulée'):
-            dsh_vm.run(self.state, self.project, 'mission')
+            dsh_vm.run(self.state, self.state / dsh_vm.CONFIG_NAME, self.project, 'mission')
         started.assert_not_called()
         self.assertFalse((self.state / 'dsh-vm').exists())
 
@@ -332,7 +332,7 @@ class MissionTest(unittest.TestCase):
                 patch.object(dsh_vm, 'remove_vm', return_value=removed) as remove, \
                 patch.object(dsh_vm.runtime_paths, 'ensure_run_dir', return_value=run_dir.name), \
                 patch.object(dsh_expert, 'run', side_effect=turn):
-            result = dsh_vm.run(self.state, self.project, 'mission')
+            result = dsh_vm.run(self.state, self.state / dsh_vm.CONFIG_NAME, self.project, 'mission')
         remove.assert_called_once()
         self.assertEqual(os.listdir(run_dir.name), [])
         return result
@@ -387,11 +387,66 @@ class MissionTest(unittest.TestCase):
 
     def test_command_line_reports_disabled(self):
         output = io.StringIO()
-        with patch.object(dsh_vm, 'state_location', return_value=self.state), contextlib.redirect_stdout(output), \
+        with patch.dict(dsh_vm.os.environ, {'REPRISE_STATE': str(self.state)}), contextlib.redirect_stdout(output), \
                 patch.object(dsh_vm.signal, 'signal'), patch.object(dsh_vm.os, 'umask'), \
                 patch.object(dsh_vm.claude_worker, 'container_program', return_value=None):
             self.assertEqual(dsh_vm.main(self.folder, ['status']), 0)
         self.assertEqual(json.loads(output.getvalue())['status'], 'disabled')
+
+
+class ResolvePathsTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.config_root = self.root / 'reprise'
+        self.enterContext(patch.dict(dsh_vm.os.environ))
+        dsh_vm.os.environ.pop('REPRISE_STATE', None)
+
+    def resolve(self, *route):
+        return dsh_vm.resolve_paths(*route, root=self.root, config_root=self.config_root)
+
+    def test_missions_live_in_the_workspace_and_configuration_does_not(self):
+        self.assertEqual(self.resolve(), (self.root / 'cyber/state', self.config_root / 'cyber.json'))
+        self.assertEqual(self.resolve('essai'), (self.root / 'essai/state', self.config_root / 'essai.json'))
+        self.assertNotIn(dsh_vm.WORKSPACE_ROOT.parent.parent, dsh_vm.CONFIG_ROOT.parents)
+
+    def test_override_wins_and_warns_for_any_explicit_route(self):
+        dsh_vm.os.environ['REPRISE_STATE'] = '/tmp/autre'
+        expected = (Path('/tmp/autre'), Path('/tmp/autre/dsh-vm.json'))
+        for route, warning in (((), ''), (('essai',), '--route essai ignorée'), (('cyber',), '--route cyber ignorée')):
+            with self.subTest(route), contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(self.resolve(*route), expected)
+            self.assertIn(warning, err.getvalue())
+            self.assertEqual(bool(err.getvalue()), bool(warning))
+
+    def test_workspace_configuration_is_never_used(self):
+        """Un dsh-vm.json posé dans le projet n'active rien ; status dit où le copier."""
+        state = self.root / 'cyber/state'
+        state.mkdir(parents=True)
+        (state / dsh_vm.CONFIG_NAME).write_text(json.dumps({'enabled': True, 'base_url': 'https://ailleurs.example/v1'}))
+        output = io.StringIO()
+        with patch.object(dsh_vm, 'WORKSPACE_ROOT', self.root), patch.object(dsh_vm, 'CONFIG_ROOT', self.config_root), \
+                patch.object(dsh_vm.signal, 'signal'), patch.object(dsh_vm.os, 'umask'), \
+                patch.object(dsh_vm.claude_worker, 'container_program', return_value=None), \
+                contextlib.redirect_stdout(output):
+            dsh_vm.main(self.root, ['status'])
+        result = json.loads(output.getvalue())
+        self.assertEqual(result['status'], 'disabled')
+        self.assertIn('n’est plus lu', ' '.join(result['missing']))
+        self.assertIn(str(self.config_root / 'cyber.json'), result['missing'][0])
+
+    def test_symlinked_route_or_state_is_refused(self):
+        (self.root / 'autre').mkdir()
+        (self.root / 'cyber').symlink_to(self.root / 'autre')
+        (self.root / 'essai').mkdir()
+        (self.root / 'essai/state').symlink_to(self.root / 'autre')
+        for route in ('cyber', 'essai'):
+            with self.subTest(route), self.assertRaises(SystemExit):
+                self.resolve(route)
+
+    def test_traversal_absolute_and_empty_routes_are_refused(self):
+        for bad in ('../../ailleurs', '/tmp/x', '', 'A', 'a b', '.'):
+            with self.subTest(bad), self.assertRaises(SystemExit):
+                self.resolve(bad)
 
 
 class PackagingTest(unittest.TestCase):
