@@ -23,7 +23,7 @@ La commande est désactivée tant que la configuration de la route ne contient p
 - La configuration reste hors de tout projet : elle fixe l'adresse qui reçoit la clé, et un agent peut écrire dans un projet (accord opérateur 26/12, PR #730). Un `dsh-vm.json` resté dans le dossier des missions n'est pas lu ; `status` le signale et dit où le copier.
 - `<route>` suit `^[a-z0-9][a-z0-9_-]{0,63}$` ; traversée de dossier, chemin absolu, nom vide et lien symbolique sont refusés.
 - `REPRISE_STATE`, si elle est posée, garde la priorité : `dsh-vm.json` et `dsh-vm/` y sont lus tous les deux, et un `--route` explicite est ignoré avec un avertissement.
-- Aucune migration automatique de l'ancien état.
+- Aucune migration automatique. Avant la PR #730, la configuration était `~/Library/Application Support/Reprise/state/dsh-vm.json` et les missions `state/dsh-vm/`, au même endroit. `status` ne cherche pas à cet emplacement : une route activée avant la mise à jour apparaît donc désactivée. Relire l'ancien fichier, puis le copier vers `~/Library/Application Support/Reprise/dsh-vm/cyber.json`.
 - La micro-VM ne voit que le dossier de sa mission (`/work`) et son home jetable (`/dshhome`).
 
 | Champ | Défaut | Rôle |

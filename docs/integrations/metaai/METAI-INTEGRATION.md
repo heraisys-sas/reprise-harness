@@ -40,9 +40,13 @@ Cycle : `pending → dispatched → answered` (+ `answered_orphan`). Aller : `di
 - **Bug tool-call Meta AI** : tout contenu JSON dans le paramètre `contents` du connecteur d'écriture est rejeté (« A write needs a `contents` string holding the COMPLETE new text of the file. Nothing was written. ») — extension innocente, c'est le contenu. L'outbox est donc en **clé/valeur** (`task_id:` / `reponse:` / `confiance:` par ligne), parseur tolérant dans `parse_kv`.
 - **`get_task` ≠ `dispatch_task`** : `get_task` réserve une tâche pour l'agent MCP appelant lui-même **sans** écriture inbox (sinon Meta AI traiterait en double) ; `dispatch_task` matérialise l'inbox pour Meta AI.
 - **webdavfs (historique, serveur retiré le 24/11)** : `/Volumes` est root-only → point de montage sous home ; **ne jamais stat-er un mount zombie** (serveur mort = tout accès au chemin bloque au timeout FS → crash loop) ; le mount CLI ne transmet pas les creds d'URL (exit 22 sur serveur auth-required) ; fichiers `._*` AppleDouble dans les listings = bruit à ignorer. Ces leçons ne s'appliquent plus au pont (partage direct du dossier), elles restent valables pour tout futur montage webdavfs (inspections manuelles, curl).
-- **metaaid** : LaunchAgent utilisateur (grants TCC appartiennent à la session) ; `RunAtLoad`+`KeepAlive` (différence assumée avec quick-entry : pont long-durée) ; config = **connexion Reprise** `~/Library/Application Support/Reprise/connections/metaai.json` (convention JSON plat) — champs `bridge_root` (dossier du pont), `poll_s`, `taskstore`, `ui_bridge`/`ui_socket`/`ui_app` ; les anciennes clés `dav_*`/`mount_point` sont ignorées avec un avertissement au log ; Reprise écrit le config puis `launchctl kickstart -k gui/$(id -u) app.reprise.metaaid`.
+- **metaaid** : LaunchAgent utilisateur (grants TCC appartiennent à la session) ; `RunAtLoad`+`KeepAlive` (différence assumée avec quick-entry : pont long-durée) ; config = **connexion Reprise** `~/Library/Application Support/Reprise/connections/metaai.json` (convention JSON plat) — champs `bridge_root` (dossier du pont), `poll_s`, `taskstore`, `ui_bridge`/`ui_socket`/`ui_app` ; `metaaid` refuse de démarrer tant que d'anciennes clés `dav_*`/`mount_point` restent dans ce fichier (#276) : les retirer ; Reprise écrit le config puis `launchctl kickstart -k gui/$(id -u) app.reprise.metaaid`.
 - **Déclencheur du tour** : automatisé par le pont UI (cf. METAI-QUICKINVOKE.md) ; sinon manuel ou « Programmé » natif de l'app (aucun push possible sans AX ni CDP).
 - **Share/grant** : lié au chemin partagé — changer `bridge_root` impose un re-partage du nouveau dossier dans l'app.
+
+## Revue de PR (#663)
+
+`reprise gh request-review --number N` dépose le diff masqué de la PR dans le pont. Reprise n'enregistre la revue que si la réponse porte `Verdict : APPROVE` ou `REQUEST_CHANGES`, et `Commit : <sha>` du commit demandé ; relancer la même commande relève la réponse. Une PR qui touche un fichier sensible est refusée (décision opérateur 26/12, #663). Détail : [HARNESS-INTEGRATION](../harness/HARNESS-INTEGRATION.md).
 
 ## Paquet de revue (#318)
 
@@ -74,7 +78,7 @@ Pour relire une branche en cours, passer `issue` (et `paths` si besoin) : le dif
 - **À vérifier en conditions réelles** :
   - la limite de lecture de Meta AI sur un sous-dossier de plusieurs fichiers ;
   - la qualité des citations `chemin:ligne` ;
-  - une réponse de revue sur une seule ligne `reponse:` (`parse_kv` ne lit qu'une ligne par clé).
+  - une réponse de revue longue (`parse_kv` lit `reponse:` sur plusieurs lignes).
 
   Les attributs `export-subst` et `export-ignore` de `.gitattributes` peuvent faire différer l'archive du blob.
 

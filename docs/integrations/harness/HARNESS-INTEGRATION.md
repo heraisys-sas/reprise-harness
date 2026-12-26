@@ -131,9 +131,9 @@ le fichier du plugin et les blocs marqués, puis rapporte
 `asi1_effort.configured` avec `client_loaded: unknown`. Aucun appel d’inférence
 n’est effectué.
 
-## Connecteur mémoire partagé — retiré (#324)
+## Ancien connecteur mémoire séparé — retiré (#324)
 
-Depuis la décision #324 du 30/11/2026, la mémoire de Reprise sert Reprise lui-même et n'est plus partagée entre harness. `harness-integration-plan` n'accepte plus `--memory-access`, `--memory-project-id` ni `--memory-scope-id`. Le bloc géré ne contient plus d'entrée `reprise-memory` (`serverName: reprise_memory`), et le skill installé ne mentionne plus d'outils `reprise_memory_*`.
+**État actuel.** Les harness partagent une mémoire commune, `memory.sqlite`, par les outils `reprise_memory_search`, `_get`, `_put`, `_link` et `_checkpoint` du pont principal (décision opérateur 20/12, D07). Une nouvelle installation les reçoit tous ; la mise à jour d'une installation Codex existante n'ajoute que `search` et `get`. La suite de cette section concerne seulement l'ancien connecteur séparé `reprise-memory`, retiré le 30/11/2026. `harness-integration-plan` n'accepte plus `--memory-access`, `--memory-project-id` ni `--memory-scope-id`. Le bloc géré ne contient plus d'entrée `reprise-memory` (`serverName: reprise_memory`), et le skill installé ne mentionne plus d'outils `reprise_memory_*`.
 
 Une installation antérieure qui contient encore ce connecteur est traitée comme une dérive :
 - `harness-integration-inspect` renvoie `memory_connector_legacy` (accès antérieur, action `remove`) ;
@@ -160,7 +160,7 @@ géré : sans option, le plan reprend le réglage réel du profil, conserve une 
 
 Le backend `claude-code` est auto-détecté aux emplacements standards (`PATH`, `~/.local/bin/claude`, Homebrew)
 et vérifié nativement via `claude auth status --json` (décision opérateur 20/12).
-`--claude-program PATH` surcharge ; `--claude-included-quota-confirmed` est un no-op rétrocompatible. Le plan les reporte dans l’entrée du pont, après
+`--claude-program PATH` surcharge ; `--claude-included-quota-confirmed` est sans effet sur le pont, mais le plan l'exige avec `--claude-program`. Le plan les reporte dans l’entrée du pont, après
 `--chatgpt-state` : le chemin tel que donné (un lien symbolique est conservé), puis
 la confirmation. Le manifeste enregistre `claude_program` et
 `harness-integration-inspect` l’expose. Le plan expose `claude_code` (`program`,
@@ -201,8 +201,9 @@ réseau) devant le service `reprise_gh.py`. L'intégration le lance avec
 `--actor <harness> --token-file <absolu>` ; `--registry`, `--policy` et `--audit`
 remplacent au besoin les chemins par défaut (`gh-actors.sqlite`, `gh-policy.json`,
 `gh-audit.jsonl`). Il expose `reprise_gh_read` (GET/HEAD sur `api.github.com`) et,
-seulement avec `--allow-write` **et** un jeton d'acteur valide, `reprise_gh_comment`
-et `reprise_gh_create_issue`. Aucun outil ne prend d'argument `actor` : une clé
+seulement avec `--allow-write` **et** un jeton d'acteur valide, `reprise_gh_comment`,
+`reprise_gh_create_issue`, `reprise_gh_close_issue` et les outils de PR et d'issue décrits
+plus bas. Aucun outil ne prend d'argument `actor` : une clé
 inconnue est refusée. Il n'existe ni verbe d'écriture générique, ni `init`, ni
 écriture de politique par ce canal.
 
@@ -249,7 +250,8 @@ Politique v2 (`gh-policy.json`, écrite directement par l'opérateur) :
 ```
 
 C'est aussi la politique appliquée en l'absence de fichier. Les opérations forment
-une liste fermée : `read`, `issue.comment`, `issue.create`, `pull.create`,
+une liste fermée : `read`, `issue.comment`, `issue.create`, `issue.close`,
+`issue.claim`, `issue.label`, `issue.branch`, `pull.create`,
 `pull.review`, `pull.merge`, `ci.sweep`, `api.raw` (motifs `issue.*`, `pull.*`, `ci.*`,
 `api.*`, `*`). Le filtre
 `actors` est facultatif ; `deny_actors` pose un veto nominatif. La priorité est
@@ -273,8 +275,9 @@ authentifié avec `--allow-write` et passent par la politique v2 :
   question est fixe. Le verdict n'est enregistré, sous le harness `metaai`, que si
   `reponse` porte une ligne `Verdict : APPROVE|REQUEST_CHANGES` et une ligne
   `Commit : <sha>` du head demandé. L'échange est asynchrone : un nouvel appel, ou
-  `reprise_gh_merge`, relève la réponse. Mêmes limites de diff et mêmes fichiers
-  sensibles exclus que la revue automatique (#633), sans son plafond de cycles ;
+  `reprise_gh_merge`, relève la réponse. Mêmes limites de diff que la revue
+  automatique (#633), sans son plafond de cycles ; comme elle, une PR qui touche un fichier
+  sensible est refusée ;
 - `reprise_gh_merge` {repo, number, method}.
 
 Issues prises par Reprise (#299), même pont (jeton valide, `--allow-write`,

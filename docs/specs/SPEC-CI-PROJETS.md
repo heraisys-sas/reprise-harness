@@ -79,8 +79,8 @@ python3 -m unittest discover -s tools/tests -q
 ## 7. Structure
 
 - `reprise/reprise_verify.py` : instantané (`snapshot_clone`, `snapshot_archive`), plan calculé sur l'instantané, lots, verdict.
-- `reprise/tests/test_reprise_verify_snapshot.py` : clone, repli, exclusions, identité, non-écriture de la source.
-- `reprise/tests/test_reprise_verify_shards.py` : union des verdicts, délai d'un lot, fichier de durées.
+- `reprise/tests/test_reprise_verify_snapshot.py` (prévu) : clone, repli, exclusions, identité, non-écriture de la source.
+- `reprise/tests/test_reprise_verify_shards.py` (prévu) : union des verdicts, délai d'un lot, fichier de durées.
 - `reprise/swift/ProjectsUI.swift` : `CIView` enrichi.
 - `docs/contracts/VERIFY-CONTRACT.md` : contrat mis à jour, chaque règle sourcée.
 
