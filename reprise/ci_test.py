@@ -220,6 +220,7 @@ def run_shard(index, count, python, extra_env, home, verbose=False):
         return index, 2, ''
     env = dict(os.environ, HOME=home, PYTHONDONTWRITEBYTECODE='1', **extra_env)
     env.pop('REPRISE_STATE', None)
+    env.pop('REPRISE_CALL_CHAIN', None)  # tests lancés par un agent délégué (#661)
     command = [python, '-B', '-m', 'unittest', *modules, '-v' if verbose else '-q',
                '--durations', str(TOP_DURATIONS)]
     proc = subprocess.run(command, env=env, cwd=str(TESTS_DIR),
@@ -230,6 +231,7 @@ def run_shard(index, count, python, extra_env, home, verbose=False):
 def _time_module(module, python, extra_env, home):
     env = dict(os.environ, HOME=home, PYTHONDONTWRITEBYTECODE='1', **extra_env)
     env.pop('REPRISE_STATE', None)
+    env.pop('REPRISE_CALL_CHAIN', None)  # tests lancés par un agent délégué (#661)
     started = time.monotonic()
     proc = subprocess.run([python, '-B', '-m', 'unittest', module, '-q'], env=env,
                           cwd=str(TESTS_DIR), capture_output=True, text=True)
@@ -345,6 +347,7 @@ def main():
         with _temp_home() as home:
             os.environ.update(HOME=home, PYTHONDONTWRITEBYTECODE='1')
             os.environ.pop('REPRISE_STATE', None)
+            os.environ.pop('REPRISE_CALL_CHAIN', None)
             sys.dont_write_bytecode = True
             os.chdir(TESTS_DIR)
             sys.path.insert(0, str(TESTS_DIR))
@@ -379,6 +382,7 @@ def main():
     with _temp_home() as home:
         env = dict(os.environ, HOME=home, PYTHONDONTWRITEBYTECODE='1')
         env.pop('REPRISE_STATE', None)
+        env.pop('REPRISE_CALL_CHAIN', None)  # tests lancés par un agent délégué (#661)
         if shard is None and not args.macos_only:
             command = [sys.executable, '-B', '-m', 'unittest', 'discover', '-s',
                        str(TESTS_DIR), '-q']

@@ -6,7 +6,7 @@ Complète [AGENTS.md](AGENTS.md) : consignes opérationnelles détaillées, susc
 - **Branche d'intégration : `dev`**. Les PR d'issue visent `dev` ; vers `main`, uniquement depuis `dev`, après le go de l'utilisateur.
 - **Une issue = une branche liée** : `gh issue develop <n> --base dev --name <agent>/<n>-<sujet>`, vérifiée par `--list`, intégrée à `dev`.
 - **Un clone par agent** dans `<workspace>/source/`, coordonné uniquement via `origin` ; worktrees temporaires sous `<workspace>/tmp/<sujet>/` (issue : `<workspace>/issues/<n>/`), supprimés après usage. Préserver le travail concurrent ; ne jamais changer la branche d'un workspace utilisé par un autre agent.
-- Tests : `python3 -m unittest discover -s reprise/tests -q`, puis `-s tools/tests` ; résultats exacts, sans figer leur nombre. CLI : `reprise/reprise`. Build, Swift et relance : voir le workflow des agents ; `restart-chain` relance `Reprise.app` et donc ses services enfants, dont `codexd` (#545, #564).
+- Tests : `python3 reprise/ci_test.py --parallel 8` (suite complète en lots parallèles ; `unittest discover` en série dépasse 8 min et peut épuiser le délai d'un tour délégué), puis `python3 -m unittest discover -s tools/tests -q` (décision opérateur 11/12) ; résultats exacts, sans figer leur nombre. CLI : `reprise/reprise`. Build, Swift et relance : voir le workflow des agents ; `restart-chain` relance `Reprise.app` et donc ses services enfants, dont `codexd` (#545, #564).
 
 ## Prise en charge des issues
 
