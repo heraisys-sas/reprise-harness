@@ -49,6 +49,18 @@ class ItineraryTests(unittest.TestCase):
         refused = pilotage.itinerary(SHOW, PERSONAS, 'fais un rm -rf du depot', pilotage.AUTO_STEP)['proposal']
         self.assertEqual(refused['blocked']['code'], 'regle_refus')
 
+    def test_rules_ignore_previous_exchanges_but_not_secrets(self):
+        text = 'Réponse : il reste à fusionner sur main.\nNouvelle demande :\nEt ensuite ?'
+        self.assertEqual(pilotage.itinerary(SHOW, PERSONAS, text, 'execution')['proposal']['blocked']['code'], 'regle_operateur')
+        self.assertIsNone(pilotage.itinerary(SHOW, PERSONAS, text, 'execution', request='Et ensuite ?')['proposal']['blocked'])
+        leak = 'ghp_' + 'a' * 24 + '\nEt ensuite ?'
+        found = pilotage.itinerary(SHOW, PERSONAS, leak, 'execution', request='Et ensuite ?')['proposal']
+        self.assertTrue(found['rules']['context'])
+        self.assertEqual(found['blocked']['code'],
+                         'regle_refus')
+        with self.assertRaises(ValueError):
+            pilotage.itinerary(SHOW, PERSONAS, text, 'execution', request='Autre chose')
+
     def test_invalid_inputs_refused(self):
         for text, step, scope in (('', 'execution', 'projet'), ('x', 'inconnue', 'projet'), ('x', 'execution', 'modele')):
             with self.assertRaises(ValueError):
@@ -145,6 +157,17 @@ class DelegateSenderTests(unittest.TestCase):
                                           answer=lambda root, grant, key: {'message': 'Videz le brouillon.'})
         out = pilotage.send(self.fresh, self.fresh['sha256'], 'Corrige le test', sender)
         self.assertEqual((out['code'], out['message']), ('dispatch_refused', 'Videz le brouillon.'))
+
+    def test_thread_is_continued_with_followup_fields_only(self):
+        import operator_delegate as od
+        sender = pilotage.delegate_sender('/root', {}, thread_id='session-1', message_id='m1',
+                                          followup=self.fake({'status': 'finished'}))
+        out = pilotage.send(self.fresh, self.fresh['sha256'], 'Corrige le test', sender)
+        (_, _, args), = self.calls
+        self.assertEqual((out['status'], args['thread_id'], args['backend']), ('sent', 'session-1', 'dsh'))
+        self.assertLessEqual(set(args), od.FOLLOWUP_KEYS)
+        lost = pilotage.delegate_sender('/root', {}, thread_id='x', followup=self.fake(ValueError('inconnue')))
+        self.assertEqual(pilotage.send(self.fresh, self.fresh['sha256'], 'Corrige le test', lost)['code'], 'suite_impossible')
 
     def test_same_question_in_two_messages_is_two_requests(self):
         proposal = self.fresh['proposal']

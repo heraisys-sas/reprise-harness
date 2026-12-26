@@ -95,7 +95,8 @@ def _pilotage_sender(registry, args):
     if not root or not Path(root).is_dir():
         return lambda proposal, text: {'status': 'refused', 'code': 'projet_absent', 'backend': None,
                                        'message': 'Dossier du projet introuvable : ' + str(root)}
-    return pilotage.delegate_sender(root, grant, attempt=args.attempt, message_id=args.message_id)
+    return pilotage.delegate_sender(root, grant, attempt=args.attempt, message_id=args.message_id,
+                                    thread_id=args.thread_id)
 
 
 def main(root, argv):
@@ -140,7 +141,7 @@ def main(root, argv):
     move.add_argument('--confirm-presence', action='store_true',
                       help='hors terminal : confirmer par Touch ID / mot de passe macOS (#438)')
     for name in ('pilotage-propose', 'pilotage-send'):
-        sub = commands.add_parser(name, help='carte Pilotage (#421) ; demande en JSON {"text": ...} sur stdin')
+        sub = commands.add_parser(name, help='carte Pilotage (#421) ; demande en JSON {"text": ..., "request"?: ...} sur stdin')
         sub.add_argument('--project-id', required=True)
         sub.add_argument('--step')
         sub.add_argument('--phase')
@@ -151,6 +152,7 @@ def main(root, argv):
             sub.add_argument('--home', default=os.environ.get('DSH_HOME') or str(Path.home() / '.dsh'))
             sub.add_argument('--attempt', type=int, default=1, help='« Renvoyer » après un refus : tentative suivante')
             sub.add_argument('--message-id', help='identifiant du message du chat : une demande par message, même à texte égal')
+            sub.add_argument('--thread-id', help='conversation du backend à poursuivre (thread_id rendu par delegate-receipt --view answer)')
     routes = commands.add_parser('persona-routes', help='caractéristiques des routes et routage automatique (#417)')
     routes.add_argument('--persona', required=True)
     listing = commands.add_parser('catalog-list', help='personas et gabarits du catalogue Modèles')
@@ -198,13 +200,16 @@ def main(root, argv):
             elif args.command in ('pilotage-propose', 'pilotage-send'):
                 import sys
                 import pilotage
-                text = json.load(sys.stdin).get('text')  # jamais en argv : la demande peut contenir un secret
+                body = json.load(sys.stdin)  # jamais en argv : la demande peut contenir un secret
+                text = body.get('text')
                 fresh = pilotage.itinerary(project_workflow.show(registry, args.project_id),
                                            project_workflow.catalog(registry, 'persona'), text, args.step,
-                                           args.scope, args.phase)
+                                           args.scope, args.phase, body.get('request'))
                 if args.command == 'pilotage-propose':
                     result = {'status': 'ok', **fresh}
                 else:
+                    import operator_delegate
+                    operator_delegate.unwind_on_sigterm()  # bouton Arrêter du chat
                     result = {'status': 'ok', 'send': pilotage.send(fresh, args.sha256, text,
                                                                     _pilotage_sender(registry, args))}
             elif args.command == 'persona-routes':

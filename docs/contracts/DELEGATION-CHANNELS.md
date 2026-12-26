@@ -100,7 +100,7 @@ Routes déclarées (facturation déclarée par l'opérateur, 30/11) :
 L'opérateur délègue depuis l'app (carte Pilotage) ou la CLI avec le **même** `expert_mcp.Bridge` que l'intégration installée, sans second chemin (décision opérateur 11/12, #441).
 - **Commandes.**
   - `reprise delegate --profile <profil Harness> --project-root <racine>` lit la requête JSON sur stdin ; le mode par défaut est `receipt`.
-  - `reprise delegate-receipt … --request-key K [--view page --offset N]` relit le reçu ou la réponse ; `--view answer` rend `{state, text, message}` pour le chat Pilotage (`state` : answered, needs_review, waiting, failed), jamais le reçu brut (choix d'agent, à valider).
+  - `reprise delegate-receipt … --request-key K [--view page --offset N]` relit le reçu ou la réponse ; `--view answer` rend `{state, text, message, thread_id}` pour le chat Pilotage (`state` : answered, needs_review, waiting, failed), jamais le reçu brut (choix d'agent, à valider).
   - `reprise delegate-followup --profile <profil> --project-root <racine>` poursuit un fil existant (`reprise_followup`) : JSON sur stdin avec `question`, `thread_id`, `backend`, `request_key` (options : `model`, `dsh_route`, `autoclaw_route`, `return_mode`, `wait_seconds`). Le mode reste celui du fil : `mode`, `kind`, `level` et `paths` sont refusés avant tout appel ; aucun nouvel essai (choix d'agent, à valider, #467, #485).
   - `reprise delegate-profiles` liste les profils qui portent une intégration.
   - `reprise delegate-backends --profile <profil> --project-root <racine>` renvoie `reprise_backends` (lecture seule) annoté de la facturation déclarée du registre (`billing_class` : free, included, paid, unknown), de `auto_eligible` et, pour les backends à routes, de `route_billing` et `auto_route` (choix d'agent, à valider, #468).
@@ -108,4 +108,4 @@ L'opérateur délègue depuis l'app (carte Pilotage) ou la CLI avec le **même**
 - **Autorisations et défauts (décision opérateur 20/12).** `managed.json` prime quand il fixe une clé (y compris `None` pour désactiver) ; toute clé absente est auto-détectée aux emplacements standards (`expert_mcp.default_backend_paths()`). `--profile` choisit le profil unique ou `desktop` par défaut.
 - **Créneaux.** La voie opérateur utilise le même dossier d'état que l'intégration, donc les mêmes `expert_active_turns` que les agents (décision opérateur 11/12, #441).
 - **Écritures refusées.** Pas d'écriture de projet : `mode implementation`, `issue` et `filePaths` sont refusés avant tout appel (choix d'agent, à valider).
-- **SIGTERM.** Il déroule le pont, qui libère le créneau, au lieu de tuer le processus (choix d'agent, à valider).
+- **SIGTERM.** Il déroule le pont, qui libère le créneau, au lieu de tuer le processus. Le tour est inscrit `interrupted` (sauf tour natif Codex, qui continue dans codexd), pour que la même question puisse être reposée ; une commande DSH en cours est arrêtée comme au délai (choix d'agent, à valider, #725).

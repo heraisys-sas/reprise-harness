@@ -35,12 +35,27 @@ def _digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
 
 
-def itinerary(show, personas, text, step, scope='projet', phase=None):
-    """Itinéraire pur, testable : show = project_workflow.show(...), personas = catalogue."""
+def _rules(text, request):
+    """Règles appliquées à la nouvelle demande seule : les échanges joints comme contexte peuvent citer
+    « main », « payant » ou « supprimer » sans rien demander. Un secret bloque partout (G2)."""
+    if request is None:
+        return request_rules.route(text)
+    verdict = request_rules.route(request)
+    if not (verdict or {}).get('secret') and request_rules.contains_secret(text):
+        return dict(request_rules.route(text), context=True,
+                    reason='Un échange précédent contient un secret : ouvrez une nouvelle conversation.')
+    return verdict
+
+
+def itinerary(show, personas, text, step, scope='projet', phase=None, request=None):
+    """Itinéraire pur, testable : show = project_workflow.show(...), personas = catalogue.
+    request = la nouvelle demande quand text contient aussi des échanges précédents ; elle doit y figurer."""
     if not isinstance(text, str) or not text.strip():
         raise ValueError('Demande vide')
     if len(text) > QUESTION_MAX_CHARS:
         raise ValueError(f'Demande trop longue : {len(text)} caractères, maximum {QUESTION_MAX_CHARS}')
+    if request is not None and (not isinstance(request, str) or not request.strip() or request not in text):
+        raise ValueError('La nouvelle demande doit figurer dans le texte envoyé')
     if scope not in SCOPES:
         raise ValueError('Portée inconnue : ' + ', '.join(SCOPES))
     workflow = show.get('workflow') or {}
@@ -48,7 +63,7 @@ def itinerary(show, personas, text, step, scope='projet', phase=None):
     view = (show.get('effective') or {}).get(phase)
     if view is None:
         raise ValueError('Phase inconnue pour ce projet')
-    rules = request_rules.route(text)
+    rules = _rules(text, request)
     steps = view.get('steps') or {}
     persona_id = route = None
     routes = []
@@ -78,7 +93,7 @@ def itinerary(show, personas, text, step, scope='projet', phase=None):
     proposal = {
         'project_id': show.get('project_id'), 'phase': phase, 'step': step, 'scope': scope,
         'persona': persona_id, 'route': route, 'alternatives': routes[1:],
-        'rules': None if rules is None else {k: rules.get(k) for k in ('rule', 'role', 'reason', 'version')},
+        'rules': None if rules is None else {k: rules[k] for k in ('rule', 'role', 'reason', 'version', 'secret', 'context') if k in rules},
         'model': MODEL_PROPOSAL, 'blocked': blocked, 'production_qualified': False,
         'text_sha256': hashlib.sha256(text.encode()).hexdigest(), 'text_chars': len(text),
         'workflow_sha256': show.get('sha256'),
@@ -130,8 +145,10 @@ def request_key(proposal, attempt=1, message_id=None):
     return key if attempt == 1 else f'{key}-{attempt}'
 
 
-def delegate_sender(project_root, grant, delegate=None, attempt=1, message_id=None, answer=None):
-    """Expéditeur réel (#441) : un appel operator_delegate.delegate, clé stable par proposition et tentative."""
+def delegate_sender(project_root, grant, delegate=None, attempt=1, message_id=None, answer=None,
+                    thread_id=None, followup=None):
+    """Expéditeur réel (#441) : un appel operator_delegate.delegate, clé stable par proposition et tentative.
+    thread_id : poursuit la conversation du backend (operator_delegate.followup) au lieu d'en ouvrir une."""
     import operator_delegate as od
     call = delegate or od.delegate
     read = answer or od.answer
@@ -143,9 +160,18 @@ def delegate_sender(project_root, grant, delegate=None, attempt=1, message_id=No
             args = od.route_args(route, text, request_key(proposal, attempt, message_id))
             if backend in WAIT_BACKENDS:
                 args['wait_seconds'] = WAIT_BACKENDS[backend]
-            result = call(project_root, grant, args)
+            if thread_id is None:
+                result = call(project_root, grant, args)
+            else:
+                args = {k: v for k, v in args.items() if k != 'kind'} | {'thread_id': thread_id}
+                result = (followup or od.followup)(project_root, grant, args)
         except od.Refused as refused:
             return {'status': 'refused', 'code': refused.code, 'message': refused.message, 'backend': backend}
+        except ValueError as error:
+            if thread_id is None:
+                raise
+            return {'status': 'refused', 'code': 'suite_impossible', 'backend': backend,
+                    'message': f'Cette conversation ne peut pas être poursuivie ({error}).'}
         backend = result.get('backend') or backend
         state = result.get('status')
         if state in SENT_STATUSES:

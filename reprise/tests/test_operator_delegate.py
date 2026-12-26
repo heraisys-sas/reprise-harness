@@ -191,6 +191,22 @@ class ChatAnswerTests(unittest.TestCase):
                 self.assertEqual((answer['state'], answer['text']), ('failed', None))
                 self.assertIn('ReChatGPT', answer['message'])
 
+    def test_stopped_answer_does_not_block_the_same_question(self):
+        import chatgpt_desktop_pipe
+        request = {'question': 'Résume', 'kind': 'expertise', 'request_key': 's1', 'backend': 'chatgpt'}
+        with mock.patch.object(chatgpt_desktop_pipe, 'send', side_effect=SystemExit(143)), self.assertRaises(SystemExit):
+            od.delegate(self.root.name, self.grant, request)
+        self.assertIn('arrêtée', od.answer(self.root.name, self.grant, 's1')['message'])
+        done = {'status': 'confirmed', 'response_text': 'Voilà.', 'response_sha256': 'a' * 64, 'output_complete': True}
+        with mock.patch.object(chatgpt_desktop_pipe, 'send', return_value=done):
+            od.delegate(self.root.name, self.grant, dict(request, request_key='s2'))
+        self.assertEqual(od.answer(self.root.name, self.grant, 's2')['text'], 'Voilà.')
+
+    def test_thread_is_returned_only_when_resumable(self):
+        result = {'status': 'finished', 'backend': 'dsh', 'response': 'ok', 'thread_id': 'session-1'}
+        self.assertIsNone(self.read({'state': 'recorded', 'result': result})['thread_id'])
+        self.assertEqual(self.read({'state': 'recorded', 'result': dict(result, resumable=True)})['thread_id'], 'session-1')
+
     def read(self, found):
         class Found(FakeBridge):
             def call(self, name, args):
