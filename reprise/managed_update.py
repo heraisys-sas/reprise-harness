@@ -24,6 +24,7 @@ import codex_config_update as codex_config
 import engines
 import harness_integration as harness
 import integration_kit
+import release_cleanup
 import scheduler_service as scheduler
 
 COMPONENTS = ('app', 'scheduler', 'harness', 'claude', 'codex', 'claude-code', 'antigravity')
@@ -925,7 +926,9 @@ def apply(value):
             save(folder, receipt)
             subprocess.run(['/usr/bin/open', '-a', value['destination']], check=True, timeout=15)
         save(folder, receipt)
-    return {'status': receipt['status'], 'receipt': str(file), 'client_loaded': 'unknown'}
+    # Installation réussie : date les versions remplacées et supprime celles qui ne servent plus.
+    releases = release_cleanup.run(value['state'], value['home'])
+    return {'status': receipt['status'], 'receipt': str(file), 'releases': releases, 'client_loaded': 'unknown'}
 
 
 def observe_logs(value):

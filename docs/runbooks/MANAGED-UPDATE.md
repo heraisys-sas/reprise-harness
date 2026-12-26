@@ -187,10 +187,32 @@ ne contourne pas les contrôles de propriété des adaptateurs. Aucun téléchar
 transféré, nouvelle permission de modèle ou appel payant n’est ajouté.
 
 Les sauvegardes personnalisées après création, chemins symboliques et chemins
-hors de l’opération sont refusés au nettoyage. Les anciens releases, registres,
+hors de l’opération sont refusés au nettoyage. Les registres,
 reçus, sauvegardes d’autres opérations et clones de développement ne sont jamais
 purgés par cette commande. Après `cleanup`, le retour arrière correspondant
 n’est plus disponible ; le reçu et les preuves de vérification sont conservés.
+
+## Anciennes releases d'intégration
+
+Reprise ne garde que la dernière copie de `integration-releases/` (décision opérateur 26/12).
+Le nettoyage passe à la fin d'un `apply` réussi, puis au plus une fois par heure avec le tick.
+Une ancienne release reste en place, et sera supprimée plus tard, tant que :
+
+- une configuration ou un manifeste d'intégration la cite (cas d'une installation interrompue) ;
+- un processus l'exécute ;
+- DSH, Claude, Codex, ChatGPT ou Antigravity est ouvert depuis avant qu'elle ait cessé d'être
+  citée : l'app peut encore relancer un pont avec l'ancienne configuration ;
+- elle est inutilisée depuis moins d'une heure (choix d'agent, à valider).
+
+Si une configuration est illisible ou si la liste des processus manque, rien n'est supprimé.
+Les suppressions sont notées dans `maintenance/release-cleanup/state.json`.
+Restaurer à la main une ancienne configuration sauvegardée demande donc de réappliquer
+l'intégration : la release qu'elle cite peut avoir disparu.
+
+```sh
+reprise release-cleanup           # aperçu : gardées, avec la raison, et supprimables
+reprise release-cleanup --apply   # passage immédiat, mêmes conditions
+```
 
 
 ## Variante app seule sans sauvegarde (irréversible)
