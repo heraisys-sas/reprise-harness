@@ -26,7 +26,7 @@ La mémoire de Reprise sert **Reprise lui-même**. Elle n'est plus une mémoire 
 - Le plan suivant porte `retired_memory_connector`, puis retire l'entrée gérée et les clés `memory` et `memory_entry_sha256` du manifeste. Rien n'est retiré hors du couple plan/apply.
 - Une entrée `reprise-memory` personnalisée ou non gérée reste refusée sans écrasement : l'opérateur la retire lui-même.
 - L'adoption (`harness-integration-reconcile-*`) est refusée tant que le connecteur hérité est actif.
-- Les anciennes releases sous `integration-releases/` gardent leur copie du serveur. Une entrée non encore retirée continue donc de fonctionner jusqu'au prochain apply.
+- Une ancienne release sous `integration-releases/` garde sa copie du serveur tant qu'une configuration la cite. Une entrée non encore retirée continue donc de fonctionner jusqu'au prochain apply.
 
 **Constat du 30/11** (revue de l'expert UI, #324, non revérifié par ce lot) : aucun `memory.enc` en production ; seul `memory.lock` existe, daté du 3/11. Le retrait ne concerne donc aucune donnée réelle connue.
 

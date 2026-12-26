@@ -64,6 +64,7 @@ ASSETS += ('reprise_verify.py',)  # #327 : vérification déterministe, importé
 ASSETS += ('antigravity_integration.py', 'antigravity_expert.py', 'antigravity_quota.py', 'agy_session.py', 'agy_continuation.py')  # #598 lot 2 : relance agy -r ; #341 : intégration gérée, routes et quotas Antigravity ↔ Reprise ; #552 : clé et réglages agy.
 ASSETS += ('claude_code_continuation.py', 'next_wake.py')  # #575 : relance claude --resume (opt-in) et STATE/next-wake.json.
 ASSETS += ('claude_direct_sessions.py',)  # #690 : sessions Claude Code hors Reprise (lecture seule)
+ASSETS += ('release_cleanup.py',)  # Anciennes releases d'intégration, importé par managed_update et le tick.
 ASSETS += ('leftovers.py',)  # #711 : processus restés après un tour, importé par dsh_expert et claude_worker.
 ASSETS += ('delegation_report.py', 'delivery_signals.py')  # #700 : rapport sur les délégations passées ; #723 : livraisons à vérifier (lecture seule)
 ASSETS += ('links_status.py',)  # #538 : liaisons entre applications (lecture seule)

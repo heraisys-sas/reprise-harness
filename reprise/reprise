@@ -141,6 +141,11 @@ if len(sys.argv) > 1 and sys.argv[1].startswith('codex-integration-'):
     import managed_update
     sys.exit(managed_update.codex_cli(Path(__file__).resolve().parent, sys.argv[1:]))
 
+if len(sys.argv) > 1 and sys.argv[1] == 'release-cleanup':
+    import release_cleanup  # Anciennes releases d'intégration : aperçu, ou suppression avec --apply.
+    from app_paths import state_directory
+    sys.exit(release_cleanup.main(state_directory(Path(__file__).resolve().parent), sys.argv[2:]))
+
 if len(sys.argv) > 1 and sys.argv[1].startswith('metaai-integration-'):
     import metaai_reprise_build
     sys.exit(metaai_reprise_build.metaai_cli(Path(__file__).resolve().parent, sys.argv[1:]))
@@ -983,6 +988,16 @@ def main():
             with db:
                 scheduler.put(db, 'last_error', message)
             print(message, file=sys.stderr)
+        # Anciennes releases d'intégration : seule la dernière est gardée (décision opérateur 26/12),
+        # les autres dès qu'elles ne servent plus ; au plus un passage par heure, non bloquant.
+        try:
+            import release_cleanup
+            summary = release_cleanup.run(STATE, every=release_cleanup.INTERVAL)
+            if summary['status'] not in ('waiting', 'absent'):
+                with db:
+                    scheduler.put(db, 'release_cleanup', dict(summary, checked_at=dt.datetime.now().timestamp()))
+        except Exception as error:
+            print('Nettoyage des anciennes releases indisponible : ' + type(error).__name__, file=sys.stderr)
         # Prochaine échéance de relance pour le harness (#575) : STATE/next-wake.json, non bloquant.
         try:
             import next_wake
