@@ -22,7 +22,6 @@ import json
 import os
 import re
 from pathlib import Path
-import re
 import shutil
 import signal
 import stat
@@ -421,7 +420,7 @@ def main(root, argv=None):
     parser = argparse.ArgumentParser(prog='reprise dsh-vm', description='Mission DSH en micro-VM (#313), désactivée par défaut.')
     sub = parser.add_subparsers(dest='command', required=True)
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument('--route', default=DEFAULT_ROUTE, help='Route micro-VM : sous-dossier de %s' % WORKSPACE_ROOT)
+    common.add_argument('--route', default=None, help='Route micro-VM : sous-dossier de %s (défaut : %s)' % (WORKSPACE_ROOT, DEFAULT_ROUTE))
     sub.add_parser('status', parents=[common], help='Ce qui manque pour lancer une mission (lecture seule)')
     command = sub.add_parser('run', parents=[common], help='Lance la mission lue sur stdin et rend un patch à relire')
     command.add_argument('--project', default='.', help='Dépôt Git à copier ; défaut : dossier courant')
@@ -431,7 +430,7 @@ def main(root, argv=None):
         sub.add_parser(name, parents=[common], help=text).add_argument('name', metavar='NOM')
     args = parser.parse_args(argv)
     os.umask(0o077)
-    state = resolve_state(args.route)
+    state = resolve_state(args.route or DEFAULT_ROUTE)
     signal.signal(signal.SIGTERM, signal.default_int_handler)  # même nettoyage qu'un Ctrl-C
     try:
         if args.command == 'status':
