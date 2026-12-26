@@ -36,6 +36,7 @@ import signal
 import socket
 import subprocess
 import tempfile
+import sys
 import time
 
 import backend_registry
@@ -71,6 +72,9 @@ DSH_ROUTES = {
 }
 # Borne haute d'un tour : une revue réelle avec ASI1 a pris 295 à 414 s (essais du 24/12).
 DEFAULT_TIMEOUT = 900
+# Les tests demandés à reprise_verify pendant le tour ne comptent pas dans ce délai, jusqu'à cette borne.
+MAX_VERIFY_WAIT = 1800
+VERIFY_TOOLS = 'reprise_verify,wait_result'
 MAX_PARTIAL_CHARS = 20000  # fin des textes validés avant une coupure
 MAX_OUTPUT = 4 * 1024 * 1024  # plafond global : final.text n'est pas plafonné par DSH
 DRAIN_LIMIT = 1024 * 1024  # lu au plus après la sortie de dsh : couvre la capacité d'un tuyau
@@ -181,7 +185,29 @@ def compaction_lines(provider, model, checkpoint):
     return lines
 
 
-def overlay_text(provider, model, effort=None, checkpoint=False):
+def verify_entry(state, root):
+    """Entrée d'overlay qui donne reprise_verify et wait_result au tour, ou None.
+
+    None si le projet n'a pas déclaré de commande de tests : l'outil refuserait toute demande.
+    Le profil DSH n'est pas modifié. Un pont qui ne démarre pas ne bloque pas le tour
+    (failOnStartupError) : l'agent lance alors ses tests lui-même."""
+    import reprise_verify
+    from project_registry import ProjectRegistry
+    try:
+        with ProjectRegistry(state, read_only=True) as registry:
+            if not reprise_verify.find_project(registry, root).get('verify'):
+                return None
+    except Exception:  # registre absent ou illisible : le tour se fait sans l'outil
+        return None
+    return {'id': 'reprise-verify', 'name': '@deepseek-ai/dsh-mcp-client', 'config': {
+        'transport': 'stdio', 'serverName': 'reprise_tests', 'command': sys.executable,
+        'args': ['-E', '-s', '-B', str(Path(__file__).resolve().with_name('expert_mcp.py')),
+                 '--project-root', str(root), '--state', str(Path(state).resolve()), '--tools', VERIFY_TOOLS,
+                 '--caller-backend', 'dsh', '--no-chatgpt-dispatch'],
+        'toolCallTimeoutMs': 630000, 'failOnStartupError': False, 'reconnect': {'enabled': False}}}
+
+
+def overlay_text(provider, model, effort=None, checkpoint=False, verify=None):
     """Overlay --patch : modèle de la route + réactivation du magasin de clés DSH,
     et politique de compactage pour asi1 (checkpoint : résumé par reprise-checkpoint).
     Aucun secret, aucun tag !!js ; scalaires émis en JSON (sous-ensemble YAML)."""
@@ -195,12 +221,14 @@ def overlay_text(provider, model, effort=None, checkpoint=False):
         lines += ['- id: ' + row, '  disabled: false']
     if (provider, model) in COMPACTION_ROUTES:
         lines += compaction_lines(provider, model, checkpoint)
+    if verify:
+        lines += ['- insert:', '    - ' + json.dumps(verify, ensure_ascii=False)]
     return '\n'.join(lines) + '\n'
 
 
-def write_overlay(state, provider, model, effort=None, checkpoint=False):
+def write_overlay(state, provider, model, effort=None, checkpoint=False, verify=None):
     """Écrit l'overlay dans l'état Reprise (0600, atomique, adressé par contenu)."""
-    data = overlay_text(provider, model, effort, checkpoint).encode('utf-8')
+    data = overlay_text(provider, model, effort, checkpoint, verify).encode('utf-8')
     digest = hashlib.sha256(data).hexdigest()
     folder = Path(state) / OVERLAY_DIR
     # mkdir(parents=True) suivrait un lien sur state ou sous state : refus avant
@@ -289,6 +317,8 @@ def activity(event):
     if event.get('type') != 'tool_call' or not isinstance(event.get('tool'), str):
         return None
     label = ACTIVITIES.get(event['tool'], "utilise l'outil " + event['tool'][:40])
+    if event['tool'].startswith('mcp__reprise_tests__'):
+        label = 'attend les tests lancés par Reprise'
     detail = event['input'].get('description') if isinstance(event.get('input'), dict) else None
     if isinstance(detail, str) and detail.strip() and not request_rules.contains_secret(detail):
         label += ' : ' + ' '.join(detail.split())[:100]
@@ -306,7 +336,7 @@ def _report(line):
         pass
 
 
-def run(command, cwd, env, prompt, timeout, receipt=None):
+def run(command, cwd, env, prompt, timeout, receipt=None, extra_time=None):
     """Sortie bornée globalement, délai mural ; le groupe est tué en fin de tour
     (SIGTERM vaut exit 0 chez dsh : seul SIGKILL du groupe est fiable).
 
@@ -315,6 +345,7 @@ def run(command, cwd, env, prompt, timeout, receipt=None):
     dans les tuyaux ; il est lu sans attendre, puis le groupe est tué.
 
     `receipt` (dict) reçoit le nombre de processus restés après l'arrêt du groupe (#711).
+    `extra_time` () -> secondes à ajouter au délai, relu quand il est atteint : temps des tests confiés à Reprise.
     Au délai, la commande en cours est arrêtée aussi : DSH la lance dans un autre groupe,
     et plus personne n'attend son résultat (décision opérateur 24/12, #711)."""
     with tempfile.TemporaryFile() as source:
@@ -323,7 +354,7 @@ def run(command, cwd, env, prompt, timeout, receipt=None):
         with subprocess.Popen(command, cwd=cwd, env=env, stdin=source, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, start_new_session=True) as process:
             output, errors, told = bytearray(), bytearray(), 0  # told : octets déjà lus pour l'avancement
-            deadline = time.monotonic() + timeout
+            limit = deadline = time.monotonic() + timeout
             watch, cut = None, False
             try:
                 if receipt is not None:
@@ -335,6 +366,9 @@ def run(command, cwd, env, prompt, timeout, receipt=None):
                     while streams.get_map():
                         exited = exited or process.poll() is not None
                         remaining = deadline - time.monotonic()
+                        if remaining <= 0 and not exited and extra_time:
+                            deadline = limit + extra_time()
+                            remaining = deadline - time.monotonic()
                         if remaining <= 0 and not exited:
                             raise TurnTimeout(bytes(output).decode('utf-8', errors='replace'))
                         ready = streams.select(0 if exited else min(remaining, .25))
@@ -499,13 +533,22 @@ def review(program, root, question, *, route, profile, state, thread_id=None, pa
     prompt = question + evidence + claude_expert.context(root, paths)
     try:
         checkpoint = (provider, model) in COMPACTION_ROUTES and checkpoint_ready(profile)
-        path, digest = write_overlay(state, provider, model, effort, checkpoint)
+        verify = verify_entry(state, root)
+        path, digest = write_overlay(state, provider, model, effort, checkpoint, verify)
         result['overlay_digest'] = digest
         command = [program, '--profile', profile, '--patch', str(path), '--json',
                    '--permission-mode', 'workspace-write', '--approval-policy', 'never',
                    *(['--session-id', thread_id] if thread_id else []), '-']
+        started = time.time()
+
+        def extra_time():
+            import reprise_verify
+            waited = min(reprise_verify.turn_wait_seconds(state, started), MAX_VERIFY_WAIT)
+            if waited:
+                result['verify_wait_seconds'] = round(waited)
+            return waited
         code, stdout, stderr = run(command, root, child_environment(call_chain=call_chain), prompt, timeout,
-                                   receipt=result)
+                                   receipt=result, extra_time=extra_time if verify else None)
         events, invalid = parse_events(stdout)
         ended = outcome(code, events, invalid, thread_id, stderr)
         if ended.get('credit_exhausted'):

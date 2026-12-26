@@ -133,11 +133,15 @@ def spawn(db, state, payload):
     path = folder / (uuid.uuid4().hex + '.json')
     scope, key, now = payload['root'], payload['request_key'], time.time()
     filesystem_guards.atomic_write_0600(path, json.dumps(payload, ensure_ascii=False).encode('utf-8'))
+    extra = 0
+    if payload.get('backend', 'dsh') == 'dsh':
+        import dsh_expert
+        extra = dsh_expert.MAX_VERIFY_WAIT  # attente des tests, hors délai du tour
     try:
         with db:
             db.execute('INSERT OR REPLACE INTO dsh_jobs(scope,request_key,status,started_at,deadline_at,'
                        'thread_id,event_id,expert_scope,backend) VALUES (?,?,?,?,?,?,?,?,?)',
-                       (scope, key, 'running', now, now + payload['timeout'] + GRACE_SECONDS,
+                       (scope, key, 'running', now, now + payload['timeout'] + extra + GRACE_SECONDS,
                         payload['thread_id'], payload['event_id'], payload['expert_scope'],
                         payload.get('backend', 'dsh')))
         process = subprocess.Popen(

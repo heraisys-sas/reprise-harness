@@ -827,6 +827,11 @@ class Bridge:
         return {'provider': route.get('provider'), 'model': route.get('model'),
                 'billing': backend_registry.route_billing_of(backend, route)}
 
+    def _verify_source(self):
+        if self.caller_backend == 'dsh':  # tour lancé par Reprise : le temps de ces tests ne compte pas dans son délai
+            return reprise_verify.DSH_TURN
+        return self.client_source or ('clientInfo' if self.client_name else None)
+
     def call(self, name, args):
         if name not in self.allowed_tools:
             raise ToolNotEnabled(name)
@@ -843,7 +848,7 @@ class Bridge:
             # #327 : hors slot d'inférence, hors registre de délégation (aucun jeton de modèle).
             return reprise_verify.submit(self.db_path.parent, self.root, args,
                                          harness=getattr(self, 'client_name', None),
-                                         harness_source=getattr(self, 'client_source', None) or ('clientInfo' if getattr(self, 'client_name', None) else None))
+                                         harness_source=self._verify_source())
         if name == handoff_service.TOOL:
             # #335 lot 2 : lecture locale du journal, hors slot d'inférence et hors registre de délégation.
             return handoff_service.call(self.db_path.parent, self.root, args,

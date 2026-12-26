@@ -51,6 +51,9 @@ ACTIVE = ('queued', 'running')
 DEFAULT_TIMEOUTS = {'targeted': 600, 'full': 1800}
 MAX_TIMEOUT = 7200
 MAX_CONCURRENT = 2
+MAX_ACTIVE = 10             # en cours et en file ; au-delà : busy
+MAX_QUEUE_S = 3600
+DSH_TURN = 'dsh-turn'       # origine d'une demande faite pendant un tour DSH lancé par Reprise
 MAX_TARGETED_MODULES = 60
 MAX_FAILURES = 8
 EXCERPT_LINES = 20
@@ -485,8 +488,27 @@ def _base_of(path, bases):
     return None
 
 
+def _common_dir(path):
+    return Path(_git(path, 'rev-parse', '--path-format=absolute', '--git-common-dir').strip()).resolve()
+
+
+def _linked_base(path, bases):
+    """Emplacement du projet dont path partage le dépôt Git (worktree lié) ; None sinon."""
+    try:
+        common = _common_dir(path)
+    except VerifyRefused:
+        return None
+    for base in sorted(bases):
+        try:
+            if _common_dir(base) == common:
+                return base
+        except VerifyRefused:
+            continue  # racine de projet sans dépôt Git
+    return None
+
+
 def resolve_location(project, default_root, worktree=None, issue=None):
-    """Worktree vérifié : racine/source/workspace enregistré du projet ou <base>/issues/<n>."""
+    """Worktree vérifié : racine/source/workspace enregistré, <base>/issues/<n>, ou worktree lié au même dépôt."""
     bases = _allowed_bases(project)
     if worktree is not None and issue is not None:
         raise VerifyRefused('worktree et issue sont exclusifs')
@@ -516,7 +538,10 @@ def resolve_location(project, default_root, worktree=None, issue=None):
           and str(resolved.parent.parent) in bases):
         base = str(resolved.parent.parent)
     else:
-        raise VerifyRefused('worktree hors du projet : racine, workspace enregistré ou <workspace>/issues/<n> attendus')
+        base = _linked_base(resolved, bases)
+        if base is None:
+            raise VerifyRefused('worktree hors du projet : racine, workspace enregistré, <workspace>/issues/<n> '
+                                'ou worktree Git lié au dépôt du projet attendus')
     try:
         top = Path(_git(resolved, 'rev-parse', '--show-toplevel').strip()).resolve()
         common = _git(resolved, 'rev-parse', '--path-format=absolute', '--git-common-dir').strip()
@@ -1043,7 +1068,23 @@ class VerifyStore:
             'plan_json,status,harness,harness_source,created_at,deadline) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
             (key, project_id, str(worktree), plan['level'], plan['requested_level'], plan['command_sha'],
              plan['tree_hash'], json.dumps(plan, ensure_ascii=False), 'queued', harness, harness_source, now,
-             now + plan['timeout'] * 3 + 120))
+             now + MAX_QUEUE_S + _run_budget(plan)))
+        self.db.commit()
+
+    def waiting(self, key, runner_pid):
+        """Le lanceur attend son tour : son PID prouve que le job en file n'est pas perdu."""
+        self.db.execute("UPDATE verify_jobs SET runner_pid=? WHERE request_key=? AND status='queued'",
+                        (runner_pid, key))
+        self.db.commit()
+
+    def ahead(self, key):
+        """Jobs actifs admis avant celui-ci."""
+        return self.db.execute(
+            "SELECT count(*) FROM verify_jobs o, verify_jobs me WHERE me.request_key=? AND o.status IN"
+            " ('queued','running') AND o.rowid < me.rowid", (key,)).fetchone()[0]
+
+    def set_deadline(self, key, deadline):
+        self.db.execute('UPDATE verify_jobs SET deadline=? WHERE request_key=?', (deadline, key))
         self.db.commit()
 
     def started(self, key, runner_pid=None, pgid=None):
@@ -1095,6 +1136,36 @@ class VerifyStore:
                              " ('queued','running') ORDER BY finished_at DESC LIMIT 1", (tree, level))
         return self._one("SELECT * FROM verify_jobs WHERE tree_hash=? AND status NOT IN ('queued','running')"
                          " ORDER BY finished_at DESC LIMIT 1", (tree,))
+
+
+def _run_budget(plan):
+    """Borne d'une exécution : la suite, sa relance et la base."""
+    return plan['timeout'] * 3 + 120
+
+
+def turn_wait_seconds(state, since, now=None):
+    """Durée, depuis since, pendant laquelle des tests demandés par un tour DSH étaient en file ou en cours.
+
+    Lecture seule ; 0 si rien n'est lisible. Deux tours DSH simultanés partagent ce temps : sans gravité,
+    il ne fait qu'allonger un délai borné par l'appelant."""
+    now = now or time.time()
+    try:
+        store = VerifyStore(state, readonly=True)
+    except (VerifyRefused, OSError, sqlite3.Error):
+        return 0.0
+    try:
+        rows = store.db.execute('SELECT created_at, finished_at FROM verify_jobs WHERE harness_source=?'
+                                ' AND created_at>=? ORDER BY created_at', (DSH_TURN, since)).fetchall()
+    except sqlite3.Error:
+        return 0.0
+    finally:
+        store.close()
+    total, end = 0.0, since
+    for row in rows:
+        stop = row['finished_at'] or now
+        total += max(0.0, stop - max(row['created_at'], end))
+        end = max(end, stop)
+    return total
 
 
 def _alive(pid):
@@ -1196,6 +1267,23 @@ def _base_failures(store, job, plan, worktree, run, home):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def _wait_turn(store, key, plan):
+    """File d'attente : au plus MAX_CONCURRENT exécutions, dans l'ordre d'admission."""
+    store.waiting(key, os.getpid())
+    while store.ahead(key) >= MAX_CONCURRENT:
+        for job in store.active_jobs():
+            if job['request_key'] != key:
+                reap_stale(store, job)
+        job = store.job(key)
+        if job is None or job['status'] not in ACTIVE:
+            return False
+        if time.time() > job['deadline'] - _run_budget(plan):
+            raise TimeoutError('file de vérification')
+        time.sleep(.5)
+    store.set_deadline(key, time.time() + _run_budget(plan))
+    return True
+
+
 def run_job(state, key, isolation='sandbox-exec'):
     """Exécute un job enregistré et consigne verdict + observation. Synchrone."""
     store = VerifyStore(state)
@@ -1207,6 +1295,8 @@ def run_job(state, key, isolation='sandbox-exec'):
         worktree = Path(job['worktree'])
         snapshot = plan.get('snapshot') or {}
         tree = Path(snapshot['root']) / 'tree' if snapshot else worktree
+        if not _wait_turn(store, key, plan):
+            return store.job(key)
         store.started(key, runner_pid=os.getpid())
         home = os.path.expanduser('~')
         deny = plan.get('deny_paths') or []
@@ -1321,9 +1411,9 @@ def _dedup_or_busy(store, project, plan):
                 'next_call': {'tool': 'wait_result', 'request_key': current['request_key']}}
     for job in store.active_jobs():
         reap_stale(store, job)
-    if len(store.active_jobs()) >= MAX_CONCURRENT:
+    if len(store.active_jobs()) >= MAX_ACTIVE:
         return {'status': 'busy', 'reason_code': 'verify_busy', 'automatic_retry': False,
-                'reason': 'Vérifications en cours au plafond (%d) ; réessayer plus tard.' % MAX_CONCURRENT}
+                'reason': 'File de vérification pleine (%d) ; réessayer plus tard.' % MAX_ACTIVE}
     return None
 
 
