@@ -263,7 +263,8 @@ def _review(db, payload):
         import dsh_expert
         result = dsh_expert.review(program, root, question, route=route, profile=payload['profile'],
                                    state=payload['state'], thread_id=thread_id, paths=payload['paths'],
-                                   timeout=payload['timeout'], call_chain=payload.get('call_chain'), **extra)
+                                   timeout=payload['timeout'], call_chain=payload.get('call_chain'),
+                                   tools=payload.get('tools'), **extra)
     else:
         raise ValueError('Backend non détachable')
     # Un tour dsh coupé au délai garde sa session : sa route est mémorisée pour reprise_followup.

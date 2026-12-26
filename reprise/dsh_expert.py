@@ -36,11 +36,11 @@ import signal
 import socket
 import subprocess
 import tempfile
-import sys
 import time
 
 import backend_registry
 import claude_expert
+import dsh_tools
 import filesystem_guards
 import leftovers
 import request_rules
@@ -74,7 +74,6 @@ DSH_ROUTES = {
 DEFAULT_TIMEOUT = 900
 # Les tests demandés à reprise_verify pendant le tour ne comptent pas dans ce délai, jusqu'à cette borne.
 MAX_VERIFY_WAIT = 1800
-VERIFY_TOOLS = 'reprise_verify,wait_result'
 MAX_PARTIAL_CHARS = 20000  # fin des textes validés avant une coupure
 MAX_OUTPUT = 4 * 1024 * 1024  # plafond global : final.text n'est pas plafonné par DSH
 DRAIN_LIMIT = 1024 * 1024  # lu au plus après la sortie de dsh : couvre la capacité d'un tuyau
@@ -185,29 +184,18 @@ def compaction_lines(provider, model, checkpoint):
     return lines
 
 
-def verify_entry(state, root):
-    """Entrée d'overlay qui donne reprise_verify et wait_result au tour, ou None.
-
-    None si le projet n'a pas déclaré de commande de tests : l'outil refuserait toute demande.
-    Le profil DSH n'est pas modifié. Un pont qui ne démarre pas ne bloque pas le tour
-    (failOnStartupError) : l'agent lance alors ses tests lui-même."""
+def verify_declared(state, root):
+    """Le projet a déclaré une commande de tests ; sinon reprise_verify refuserait toute demande."""
     import reprise_verify
     from project_registry import ProjectRegistry
     try:
         with ProjectRegistry(state, read_only=True) as registry:
-            if not reprise_verify.find_project(registry, root).get('verify'):
-                return None
+            return bool(reprise_verify.find_project(registry, root).get('verify'))
     except Exception:  # registre absent ou illisible : le tour se fait sans l'outil
-        return None
-    return {'id': 'reprise-verify', 'name': '@deepseek-ai/dsh-mcp-client', 'config': {
-        'transport': 'stdio', 'serverName': 'reprise_tests', 'command': sys.executable,
-        'args': ['-E', '-s', '-B', str(Path(__file__).resolve().with_name('expert_mcp.py')),
-                 '--project-root', str(root), '--state', str(Path(state).resolve()), '--tools', VERIFY_TOOLS,
-                 '--caller-backend', 'dsh', '--no-chatgpt-dispatch'],
-        'toolCallTimeoutMs': 630000, 'failOnStartupError': False, 'reconnect': {'enabled': False}}}
+        return False
 
 
-def overlay_text(provider, model, effort=None, checkpoint=False, verify=None):
+def overlay_text(provider, model, effort=None, checkpoint=False, connectors=()):
     """Overlay --patch : modèle de la route + réactivation du magasin de clés DSH,
     et politique de compactage pour asi1 (checkpoint : résumé par reprise-checkpoint).
     Aucun secret, aucun tag !!js ; scalaires émis en JSON (sous-ensemble YAML)."""
@@ -221,14 +209,13 @@ def overlay_text(provider, model, effort=None, checkpoint=False, verify=None):
         lines += ['- id: ' + row, '  disabled: false']
     if (provider, model) in COMPACTION_ROUTES:
         lines += compaction_lines(provider, model, checkpoint)
-    if verify:
-        lines += ['- insert:', '    - ' + json.dumps(verify, ensure_ascii=False)]
+    lines += dsh_tools.lines(connectors)
     return '\n'.join(lines) + '\n'
 
 
-def write_overlay(state, provider, model, effort=None, checkpoint=False, verify=None):
+def write_overlay(state, provider, model, effort=None, checkpoint=False, connectors=()):
     """Écrit l'overlay dans l'état Reprise (0600, atomique, adressé par contenu)."""
-    data = overlay_text(provider, model, effort, checkpoint, verify).encode('utf-8')
+    data = overlay_text(provider, model, effort, checkpoint, connectors).encode('utf-8')
     digest = hashlib.sha256(data).hexdigest()
     folder = Path(state) / OVERLAY_DIR
     # mkdir(parents=True) suivrait un lien sur state ou sous state : refus avant
@@ -317,7 +304,7 @@ def activity(event):
     if event.get('type') != 'tool_call' or not isinstance(event.get('tool'), str):
         return None
     label = ACTIVITIES.get(event['tool'], "utilise l'outil " + event['tool'][:40])
-    if event['tool'].startswith('mcp__reprise_tests__'):
+    if event['tool'] == 'mcp__reprise_experts__reprise_verify':
         label = 'attend les tests lancés par Reprise'
     detail = event['input'].get('description') if isinstance(event.get('input'), dict) else None
     if isinstance(detail, str) and detail.strip() and not request_rules.contains_secret(detail):
@@ -507,8 +494,9 @@ def outcome(code, events, invalid, requested, stderr):
 
 
 def review(program, root, question, *, route, profile, state, thread_id=None, paths=None, timeout=DEFAULT_TIMEOUT,
-           call_chain=None, evidence=''):
-    """Un tour headless en lecture seule ; reçu {status, thread_id, response, usage, route, billing, overlay_digest}."""
+           call_chain=None, evidence='', tools=None):
+    """Un tour headless en lecture seule ; reçu {status, thread_id, response, usage, route, billing, overlay_digest}.
+    tools : ce que le demandeur transmet (dsh_tools.grant) ; None = tests du projet seulement."""
     root = Path(root).resolve(strict=True)
     if not root.is_dir() or not isinstance(question, str) or not question.strip() or len(question) > QUESTION_MAX_CHARS:
         raise ValueError('Project directory and bounded question required')
@@ -533,8 +521,11 @@ def review(program, root, question, *, route, profile, state, thread_id=None, pa
     prompt = question + evidence + claude_expert.context(root, paths)
     try:
         checkpoint = (provider, model) in COMPACTION_ROUTES and checkpoint_ready(profile)
-        verify = verify_entry(state, root)
-        path, digest = write_overlay(state, provider, model, effort, checkpoint, verify)
+        environment = child_environment(call_chain=call_chain)
+        verify = verify_declared(state, root)
+        connectors = dsh_tools.connectors(tools, root, state, environment['REPRISE_CALL_CHAIN'], profile,
+                                          home=dsh_home(), verify=verify)
+        path, digest = write_overlay(state, provider, model, effort, checkpoint, connectors)
         result['overlay_digest'] = digest
         command = [program, '--profile', profile, '--patch', str(path), '--json',
                    '--permission-mode', 'workspace-write', '--approval-policy', 'never',
@@ -547,7 +538,7 @@ def review(program, root, question, *, route, profile, state, thread_id=None, pa
             if waited:
                 result['verify_wait_seconds'] = round(waited)
             return waited
-        code, stdout, stderr = run(command, root, child_environment(call_chain=call_chain), prompt, timeout,
+        code, stdout, stderr = run(command, root, environment, prompt, timeout,
                                    receipt=result, extra_time=extra_time if verify else None)
         events, invalid = parse_events(stdout)
         ended = outcome(code, events, invalid, thread_id, stderr)
