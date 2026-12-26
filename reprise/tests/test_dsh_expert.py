@@ -565,6 +565,34 @@ class BridgeRoute(Fixture):
         self.assertIn('absolu', row['reason'])
 
 
+class ActivityTests(unittest.TestCase):
+    """Avancement affiché par le chat Pilotage pendant le tour (#725)."""
+
+    def test_labels_never_show_command_nor_secret(self):
+        call = {'type': 'tool_call', 'tool': 'bash', 'input': {'command': 'cat .env', 'description': 'Lit la branche'}}
+        self.assertEqual(dsh_expert.activity(call), 'exécute une commande : Lit la branche')
+        call['input']['description'] = 'jeton ghp_' + 'a' * 24
+        self.assertEqual(dsh_expert.activity(call), 'exécute une commande')
+        self.assertEqual(dsh_expert.activity({'type': 'tool_call', 'tool': 'autre', 'input': 'x'}), "utilise l'outil autre")
+        self.assertEqual(dsh_expert.activity({'type': 'status', 'phase': 'step_start'}), 'réfléchit')
+        self.assertIsNone(dsh_expert.activity({'type': 'text', 'text': 'réponse'}))
+
+    def test_reported_during_the_turn_and_output_unchanged(self):
+        code = ('import json,sys,time\n'
+                'print(json.dumps({"type":"tool_call","tool":"read"})[:12],end="",flush=True); time.sleep(.3)\n'
+                'print(json.dumps({"type":"tool_call","tool":"read"})[12:],flush=True); time.sleep(.6)\n'
+                'print("illisible"); print("[]"); print(json.dumps({"type":"tool_call","tool":"grep"}))')
+        seen = []
+        def show(text):
+            seen.append((text, time.monotonic()))
+            raise RuntimeError('affichage en panne')
+        with patch.object(dsh_expert, 'on_activity', show):
+            status, output, _ = dsh_expert.run([sys.executable, '-c', code], '.', dict(os.environ), '', 20)
+        self.assertEqual([text for text, _ in seen], ['lit un fichier', 'cherche dans le projet'])
+        self.assertGreater(seen[1][1] - seen[0][1], .3)
+        self.assertEqual((status, len(output.splitlines())), (0, 4))
+
+
 class HardeningTests(Fixture):
     def test_operator_command_quotes_shell_metacharacters(self):
         cmd = dsh_expert.operator_command("/tmp/dsh'$(id)", 'my profile')

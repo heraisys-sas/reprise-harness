@@ -353,7 +353,7 @@ TOOLS = [
                                    'attach verify/verify_request_key; read an admitted verdict with wait_result. '
                                    'Omitted: no verification. Not part of the request identity: ignored on replay.'},
          'mode': MODE_SCHEMA,
-         'kind': {'type': 'string', 'enum': ['expertise', 'review', 'batch']},
+         'kind': {'type': 'string', 'enum': ['expertise', 'review', 'batch', 'chat']},
          'level': {'type': 'string', 'enum': ['standard', 'deep']},
          'model': MODEL_SCHEMA,
          'backend': {'type': 'string', 'enum': ['codex', 'ironclaw', 'claude-code', 'claude-desktop', 'foundation-models', 'chatgpt', 'metaai', 'dsh']},
@@ -431,6 +431,7 @@ for _tool in TOOLS:
         }
 
 MODES = {
+    'chat': "Réponds directement à la demande, sans élargir le sujet. Commence par la réponse et reste bref, sauf si un développement est demandé. Vérifie l'état actuel (Git, GitHub) avant de citer un ancien commentaire ; dis ce que tu n'as pas vérifié.",
     'expertise': 'Analyze the conceptual problem. Return the algorithm, invariants, tradeoffs and a compact implementation contract. Distinguish evidence from assumptions.',
     'review': 'Review for correctness, security and maintainability. Return only actionable findings with severity, file references, evidence and verification steps; say when no finding is established.',
     'batch': 'Produce the requested bounded batch of code, tests or transformations as text or unified patches. Do not apply changes. Preserve existing contracts; include deterministic validation commands and report any unfinished items.',

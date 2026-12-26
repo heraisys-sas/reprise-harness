@@ -10,6 +10,7 @@ from project_registry import ProjectRegistry
 import project_workflow
 import project_kanban
 
+ACTIVITY_PREFIX = 'reprise-activity: '  # stderr, une ligne par étape ; lu par RepriseCLI.activityPrefix (#725)
 WORKFLOW_COMMANDS = ('project-workflow-show', 'project-workflow-propose', 'project-workflow-apply',
                      'catalog-list', 'catalog-propose', 'catalog-apply', 'catalog-reset-propose',
                      'catalog-reset-apply', 'catalog-schema')
@@ -209,7 +210,9 @@ def main(root, argv):
                     result = {'status': 'ok', **fresh}
                 else:
                     import operator_delegate
+                    import dsh_expert
                     operator_delegate.unwind_on_sigterm()  # bouton Arrêter du chat
+                    dsh_expert.on_activity = lambda text: print(ACTIVITY_PREFIX + text, file=sys.stderr, flush=True)
                     result = {'status': 'ok', 'send': pilotage.send(fresh, args.sha256, text,
                                                                     _pilotage_sender(registry, args))}
             elif args.command == 'persona-routes':

@@ -72,6 +72,7 @@ struct PilotageProject: Identifiable, Hashable {
     @ObservationIgnored private var backends: [[String: Any]] = []
     @ObservationIgnored private var running: Task<Void, Never>?
     @ObservationIgnored private var handle = RepriseProcess.StopHandle()
+    @ObservationIgnored private var begun = Date.now  // votre clic ; une route payante repart à votre accord
     @ObservationIgnored private var unchecked: Set<UUID> = []
     @ObservationIgnored private let local = LocalResponder()
 
@@ -150,7 +151,7 @@ struct PilotageProject: Identifiable, Hashable {
     func retry(_ id: UUID) {
         guard !busy, let current, let message = current.messages.first(where: { $0.id == id }) else { return }
         if !message.key.isEmpty, let project = projects.first(where: { $0.id == current.projectID }) {
-            update(id, in: current.id) { $0.pending = true; $0.problem = false; $0.stopped = false; $0.text = "Lecture de la réponse…" }
+            update(id, in: current.id) { $0.pending = true; $0.problem = false; $0.stopped = false; $0.started = .now; $0.text = "Lecture de la réponse…" }
             let profile = profile
             start(in: current.id, step: message.step) { [self] in
                 await collect(id, in: current.id, key: message.key, project: project, profile: profile)
@@ -193,6 +194,7 @@ struct PilotageProject: Identifiable, Hashable {
     private func start(in conversation: UUID, step: String, _ work: @escaping @MainActor () async -> Void) {
         busy = true
         stopping = false
+        begun = .now
         handle = RepriseProcess.StopHandle()
         running = Task {
             await work()
@@ -285,7 +287,7 @@ struct PilotageProject: Identifiable, Hashable {
         guard let text = conversations.first(where: { $0.id == id })?.text(asking: question) else { return false }
         let name = Self.harnessNames[Self.appleModel] ?? "Modèle local"
         let waiting = PilotageMessage(role: .assistant, text: "\(name) réfléchit…", route: name, billing: "free",
-                                      harness: Self.appleModel, step: Self.auto, pending: true)
+                                      harness: Self.appleModel, step: Self.auto, pending: true, started: begun)
         change(id) { $0.messages.append(waiting) }
         let answer = await local.reply(to: text)
         guard !Task.isCancelled else { return true }
@@ -293,7 +295,7 @@ struct PilotageProject: Identifiable, Hashable {
             change(id) { $0.messages.removeAll { $0.id == waiting.id } }
             return false
         }
-        update(waiting.id, in: id) { $0.pending = false; $0.text = answer; $0.local = true }
+        update(waiting.id, in: id) { $0.pending = false; $0.text = answer; $0.local = true; $0.seconds = Self.elapsed($0) }
         return true
     }
 
@@ -301,13 +303,15 @@ struct PilotageProject: Identifiable, Hashable {
         let id = delivery.conversation
         let route = delivery.route
         let reply = PilotageMessage(role: .assistant, text: "\(route.label) répond…", route: route.label, billing: route.billing,
-                                    harness: route.harness, step: delivery.step, pending: true)
+                                    harness: route.harness, step: delivery.step, pending: true, started: begun)
         change(id) { $0.messages.append(reply) }
         save()
         var args = ["pilotage-send", "--project-id", delivery.project.id, "--scope", "projet", "--step", delivery.step,
                     "--sha256", delivery.sha, "--profile", delivery.profile, "--message-id", reply.id.uuidString]
         if let thread = delivery.thread { args += ["--thread-id", thread] }
-        let result = await RepriseCLI.run(args, timeout: 3600, input: ["text": delivery.text, "request": delivery.request], handle: handle)
+        let result = await RepriseCLI.run(args, timeout: 3600, input: ["text": delivery.text, "request": delivery.request], handle: handle) { activity in
+            Task { @MainActor in self.show(activity, for: reply.id, in: id) }
+        }
         guard !Task.isCancelled else { return }
         let outcome = result["send"] as? [String: Any] ?? ["status": "refused", "message": Self.failure(result)]
         guard outcome["status"] as? String == "sent", let receipt = outcome["receipt"] as? [String: Any],
@@ -316,6 +320,16 @@ struct PilotageProject: Identifiable, Hashable {
             return
         }
         await collect(reply.id, in: id, key: key, project: delivery.project, profile: delivery.profile)
+    }
+
+    /// Avancement du tour en cours (« exécute une commande… »), tant que la réponse n'est pas là.
+    private func show(_ activity: String, for reply: UUID, in id: UUID) {
+        guard !stopping else { return }
+        update(reply, in: id) { if $0.pending { $0.text = "\($0.route) \(activity)…" } }
+    }
+
+    private static func elapsed(_ message: PilotageMessage) -> Int? {
+        message.started.map { max(1, Int(Date.now.timeIntervalSince($0).rounded())) }
     }
 
     /// Attend la réponse (applications de bureau : réponse différée). `delegate-receipt --view answer`
@@ -330,7 +344,7 @@ struct PilotageProject: Identifiable, Hashable {
             let message = answer["message"] as? String
             switch answer["state"] as? String {
             case "answered":
-                update(reply, in: id) { $0.pending = false; $0.key = ""; $0.text = text }
+                update(reply, in: id) { $0.pending = false; $0.key = ""; $0.text = text; $0.seconds = Self.elapsed($0) }
                 keepThread(answer["thread_id"] as? String, reply: reply, in: id)
                 return
             case "needs_review":
@@ -349,8 +363,7 @@ struct PilotageProject: Identifiable, Hashable {
                     }
                     return
                 }
-                let elapsed = Duration.seconds(Int(waited)).formatted(.time(pattern: .minuteSecond))
-                update(reply, in: id) { $0.text = "En attente de la réponse… (\(elapsed))" }
+                update(reply, in: id) { $0.text = "En attente de la réponse…" }
                 try? await Task.sleep(for: .seconds(5))
             default:
                 fail(reply, in: id, Self.failure(answer))
