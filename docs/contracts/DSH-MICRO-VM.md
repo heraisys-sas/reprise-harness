@@ -11,7 +11,9 @@ reprise dsh-vm status
 reprise dsh-vm run --project CHEMIN --timeout 900 < mission.txt
 ```
 
-La commande est désactivée tant que `dsh-vm.json`, dans le dossier d'état de Reprise, ne contient pas `{"enabled": true}`. `status` donne son chemin et ce qui manque.
+La commande est désactivée tant que `dsh-vm.json`, dans le dossier d’état de Reprise, ne contient pas `{"enabled": true}`. `status` donne son chemin et ce qui manque.
+
+**Emplacement de l’état (choix opérateur 26/12, #313).** Par défaut, l’état des missions vit dans le workspace du projet, pas dans l’état de l’application : `~/Projets/reprise-harness/workspaces/dsh-vm/<route>/state/`, avec `<route>` choisi par `--route` (défaut `cyber`) ; chaque route garde ainsi sa config, ses missions et son journal séparées. La variable `REPRISE_STATE`, si elle est posée, garde la priorité et restaure le comportement historique (`<état de Reprise>/`).
 
 | Champ | Défaut | Rôle |
 | --- | --- | --- |
@@ -59,7 +61,7 @@ Un reçu JSON : réponse, fichiers changés, `changes.patch`, journal et `vm_rem
 
 La VM peut écrire dans le `.git` de sa copie. Le patch est donc calculé avec un dépôt de référence resté hors de la VM, et seulement quand la VM a disparu. Ne pas lancer `git` directement dans le dossier `work` d'une mission.
 
-Les dossiers des missions restent dans `dsh-vm/` de l'état de Reprise ; aucun n'est supprimé automatiquement.
+Les dossiers des missions restent dans `dsh-vm/` du dossier d’état (`workspaces/dsh-vm/<route>/state/dsh-vm/` par défaut, voir ci-dessus) ; aucun n’est supprimé automatiquement.
 
 ## Limites
 
