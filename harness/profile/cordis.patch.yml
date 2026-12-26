@@ -270,12 +270,14 @@
                   # au plus, d'où maxTokens 27000 (décision opérateur 09/12, #335).
                   # asi1 : compactage à 80 % de la fenêtre (décision opérateur
                   # 24/12, #694) ; headroom 0, sinon la marge de DSH avance le seuil.
+                  # retainRatio 0.25 : à 0.5, DSH gardait trop de messages récents pour
+                  # libérer de la place (décision opérateur 26/12, #335).
                   modelPolicies:
                     - provider: asi-cloud
                       model: asi1
                       thresholdRatio: 0.8
                       headroomTokens: 0
-                      retainRatio: 0.5
+                      retainRatio: 0.25
                       summarizationProvider: reprise-checkpoint
                       summarizationModel: reprise-checkpoint
                       maxTokens: 27000
