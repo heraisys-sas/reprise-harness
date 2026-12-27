@@ -35,7 +35,8 @@ def safe_id(value):
     return value if IDENT.fullmatch(value) else hashlib.sha256(value.encode()).hexdigest()[:32]
 
 
-AGENT_DEFAULT_AUTH = {'agy': 'gemini-api-key'}  # voie d'authentification par défaut, agent sans annonce
+AGENT_DEFAULT_AUTH = {'agy': os.environ.get('REPRISE_ACP_AGY_AUTH', 'gemini-api-key')}
+ # voie d'authentification agy : clé AI Studio (défaut) ou abonnement Google (oauth-personal)
 
 
 class Agent:

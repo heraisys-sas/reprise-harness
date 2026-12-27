@@ -27,6 +27,7 @@ KEEP_ENV = ('PATH', 'HOME', 'USER', 'LOGNAME', 'TMPDIR', 'LANG', 'LC_ALL')  # G1
 CODEX_ACTIONS = ('CommandExecution', 'FileChange', 'McpToolCall', 'DynamicToolCall', 'WebSearch')
 DSH_PROFILE_ENV, DSH_PROFILE = 'REPRISE_ACP_DSH_PROFILE', 'reprise-acp'
 DSH_ENDPOINT = 'asicloud.cudos.org'
+AGY_AUTH_ENV = 'REPRISE_ACP_AGY_AUTH'  # 'gemini-api-key' (clé Reprise) ou 'oauth-personal' (abonnement Google)
 AGENTS = {
     'claude': {'package': '@agentclientprotocol/claude-agent-acp@0.119.2', 'bin': 'claude-agent-acp',
                'cli': 'claude', 'cli_env': 'CLAUDE_CODE_EXECUTABLE', 'env': {}, 'mode': 'default',
@@ -93,9 +94,24 @@ def _launch_dsh(folder):
 
 
 def _launch_agy():
-    """HOME dédié et seule la clé AI Studio gérée par Reprise : jamais celle de l'environnement."""
+    """HOME dédié. Deux voies : clé AI Studio gérée par Reprise (défaut), ou OAuth de
+    l'abonnement Google (jeton de l'app desktop réutilisé, sans interaction) ; la clé
+    n'est alors pas exigée et l'environnement reste sans GEMINI_API_KEY."""
     program = antigravity_expert.default_agy_program()
     home = Path(antigravity_expert.DEFAULT_CLI_HOME)
+    auth = os.environ.get(AGY_AUTH_ENV, 'gemini-api-key')
+    if auth == 'oauth-personal':
+        if not program:
+            raise PermissionError('agy : CLI absent (G1).')
+        # OAuth : le jeton de l'abonnement vit sous ~/.gemini/antigravity-cli (jamais copié
+        # vers le HOME dédié) ; la liste blanche de cli_environment s'applique pareil et
+        # aucune clé API n'est transmise (G1 : l'abonnement est un plan, pas une clé).
+        clean = {k: os.environ[k] for k in antigravity_expert.SAFE_ENV_KEYS
+                 if k in os.environ and k not in antigravity_expert.DISALLOWED_ENV_KEYS}
+        clean['HOME'] = str(Path.home())  # jeton OAuth unifié : ~/.gemini/antigravity-cli
+        clean['ANTIGRAVITY_GEMINI_DIR'] = str(Path.home() / '.gemini')
+        env = clean
+        return [program, 'acp', '--stdio', '--sandbox'], env
     key = agy_session.read_key()
     if not program or not home.is_dir() or not key:
         raise PermissionError('agy : CLI, HOME dédié ou clé AI Studio gérée par Reprise absent (G1).')

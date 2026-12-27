@@ -164,7 +164,7 @@ Mesuré en simulation, puis compatible avec les vraies sessions sur Mac. Le clie
 
 ### Agents à ACP natif : DSH et agy
 
-Au 26/12/2026, **rien n'était mesuré**. Au 27/12, **DSH est mesuré au vert** : A1–A7 réussis, A8 partiel (route gratuite vérifiée dans la configuration ; ACP n'annonce pas la connexion) — [rapport dsh](../../experiments/acp/rapport-dsh-acp.md), #739. agy reste bloqué au quota de la clé AI Studio (retry ~27/12 soir, ou connexion OAuth compte Google pour débloquer Helium). Ce tableau décrit ce que fait le client, d'après le code et l'essai DSH.
+Au 26/12/2026, **rien n'était mesuré**. Au 27/12, **DSH et agy sont mesurés au vert** : A1–A7 réussis pour les deux, A8 partiel (route vérifiée dans la configuration ; ACP n'annonce pas la connexion) — [rapport dsh et agy](../../experiments/acp/rapport-dsh-acp.md), #739. DSH passe par la surcharge du plugin `acp` vers `asi-cloud/asi1` ; agy par `authenticate oauth-personal` (jeton de l'abonnement Google de l'app desktop, sans interaction) — la voie clé AI Studio reste le défaut, avec le 429 de quota comme limite connue. Ce tableau décrit ce que fait le client, d'après le code et les deux essais.
 
 | Point | Adaptateurs (Claude, Codex) | Natifs (DSH, agy) |
 |---|---|---|
@@ -195,7 +195,7 @@ Le gain n'est donc pas une information nouvelle : c'est **un seul pilotage pour 
 | Q1 | Les vrais modèles suivent-ils le même chemin que la simulation ? | **Oui** pour les deux, le 23/12 |
 | Q2 | `codex-acp` lance son propre serveur Codex, à côté de `codexd` tenu par Reprise. Les deux peuvent-ils ouvrir la même session sans conflit ? | À étudier avant toute intégration |
 | Q3 | Quelle route remplacer en premier ? | À décider par l'opérateur. Codex garde `codexd`, que son adaptateur ne fait que traduire. Pour Claude Code, le gain se limite à un worker avec Bash et accord action par action ; Antigravity et DSH paraissent de meilleurs premiers candidats |
-| Q4 | Antigravity (`agy acp`) et DSH passent-ils le même essai ? | **DSH : oui, le 27/12** (A1–A7, [rapport](../../experiments/acp/rapport-dsh-acp.md)). La voie DSH n'est pas le profil headless mais le profil dédié `acp` (bundle `dsh-acp-app`, paquet `@deepseek-ai/dsh-acp` 0.4.0-rc.1 ; client `dsh-subagent-acp` non livré en 0.3.0-rc.5). agy : essai préparé, en attente du quota de la clé AI Studio ([rapport](../../experiments/acp/REPORT-dsh-agy.md)) |
+| Q4 | Antigravity (`agy acp`) et DSH passent-ils le même essai ? | **Oui, tous deux le 27/12** (A1–A7, [rapport](../../experiments/acp/rapport-dsh-acp.md)). La voie DSH est le profil dédié `acp` (bundle `dsh-acp-app`, paquet `@deepseek-ai/dsh-acp` 0.4.0-rc.1 ; client `dsh-subagent-acp` non livré en 0.3.0-rc.5). agy : deux voies d'auth (`gemini-api-key` défaut, `oauth-personal` sans interaction via le jeton desktop) ; A1 mesure la couverture ACP seule pour les natifs |
 
 ## 10. Feuille de route
 

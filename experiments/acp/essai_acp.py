@@ -174,7 +174,9 @@ def report(data):
     yes = lambda value: 'oui' if value else 'non'
     native = data.get('natif_acp', False)
     checks = [
-        ('A1', None if native and not data['natif'] else
+        # Natif ACP : pas de journal natif distinct ; A1 mesure la couverture ACP seule
+        # (chaque action vue a bien été journalisée par le client, rien hors journal).
+        ('A1', (not data['natif_absent_d_acp'] and data['journal_complet']) if native else
          data['natif'] > 0 and not data['natif_absent_d_acp'] and data['journal_complet'],
          f'{data["actions"]} actions vues ({", ".join(f"{count} {kind}" for kind, count in data["types"].items())}) ; '
          f'{data["natif_absent_d_acp"]} du journal natif manquante(s)'),
