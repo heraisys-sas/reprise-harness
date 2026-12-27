@@ -21,8 +21,8 @@ talk.messages[0].text = String(repeating: "x", count: 20_000)
 check(talk.text(asking: q2.id).count < PilotageConversation.contextLimit + 200, "contexte borné")
 check(talk.title.count == 61 && PilotageConversation(projectID: "p", messages: [q1]).title == "Un", "titre")
 
-// Fichier local
-let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+// Fichier local, dans le dossier fourni par le test : temporaryDirectory ignore TMPDIR
+let folder = URL(fileURLWithPath: CommandLine.arguments[1]).appendingPathComponent(UUID().uuidString)
 let file = folder.appendingPathComponent("conversations.json")
 talk.messages.append(PilotageMessage(role: .assistant, text: "…", pending: true))
 talk.thread = PilotageThread(id: "s", harness: "dsh", route: "DSH", last: a1.id)

@@ -27,7 +27,7 @@ class PilotageCoreSwiftTests(unittest.TestCase):
                             str(ROOT / 'swift/Pilotage/PilotageMarkdown.swift'),
                             str(main), '-o', str(binary)],
                            check=True, capture_output=True, text=True, timeout=300)
-            result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=30)
+            result = subprocess.run([str(binary), folder], capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stdout)
             self.assertIn('OK pilotage core', result.stdout)
 
