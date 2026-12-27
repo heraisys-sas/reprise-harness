@@ -207,9 +207,14 @@ class DocProvenanceTests(unittest.TestCase):
         payload = json.loads(out.stdout)
         self.assertEqual(payload['scope'], 'all')
         self.assertEqual(payload['queue_count'], 5)
-        default = subprocess.run([sys.executable, str(script), '--json'], capture_output=True, text=True,
-                                 env=env, check=True, cwd=str(self.repo))
-        self.assertEqual(json.loads(default.stdout)['status'], 'ok')
+        # Sans chemin : le dépôt qui contient le script. Une copie dans le dépôt de test, car le code
+        # testé peut être une copie sans .git (reprise_verify).
+        (self.repo / 'reprise').mkdir()
+        copy = shutil.copy(script, self.repo / 'reprise')
+        default = subprocess.run([sys.executable, copy, '--json'], capture_output=True, text=True,
+                                 env=dict(env, PYTHONPATH=str(script.parent)), check=True, cwd=self.temp.name)
+        default = json.loads(default.stdout)
+        self.assertEqual((default['status'], default['repositories']), ('ok', [str(self.repo.resolve())]))
 
     def test_cli_json_shape(self):
         import contextlib, io

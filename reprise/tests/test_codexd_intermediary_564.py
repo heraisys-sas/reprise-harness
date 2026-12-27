@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT))
 
 import codex_daemon  # noqa: E402
 import managed_services  # noqa: E402
+from support_sandbox import IN_SANDBOX, process_table  # noqa: E402
 
 FAKE_CODEX = """#!/bin/sh
 echo $$ > "$FAKE_PID_FILE"
@@ -48,6 +49,9 @@ def alive(pid):
     except ProcessLookupError:
         return False
     # Un zombie non récolté compte comme mort.
+    if IN_SANDBOX:  # `ps` y est interdit
+        row = process_table().get(pid)
+        return row is not None and not row[2]
     state = subprocess.run(['ps', '-o', 'stat=', '-p', str(pid)], capture_output=True, text=True).stdout.strip()
     return bool(state) and not state.startswith('Z')
 

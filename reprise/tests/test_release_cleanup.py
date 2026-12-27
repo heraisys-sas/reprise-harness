@@ -12,6 +12,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import integration_kit
 import release_cleanup as cleanup
+from support_sandbox import requires_ps
 
 OLD, OTHER, NEW = 'a' * 64, 'b' * 64, 'c' * 64
 HOUR = 3600
@@ -169,6 +170,9 @@ class ReleaseCleanupTests(unittest.TestCase):
         self.assertEqual(cleanup.processes(lambda *a, **k: done), [(5, '/sbin/launchd'), (93784, DSH)])
         with self.assertRaises(ValueError):
             cleanup.processes(lambda *a, **k: types.SimpleNamespace(returncode=1, stdout=''))
+
+    @requires_ps
+    def test_real_process_list_is_read(self):
         self.assertTrue(cleanup.processes())
 
 

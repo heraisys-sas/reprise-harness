@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from support_sandbox import requires_keychain
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / 'swift/RelayKey.swift'
@@ -25,6 +26,7 @@ print(SecItemCopyMatching(query as CFDictionary, nil))
 '''
 
 
+@requires_keychain
 @unittest.skipUnless(sys.platform == 'darwin', 'Trousseau macOS requis')
 class RelayKeyTest(unittest.TestCase):
     @classmethod
