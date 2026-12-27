@@ -249,13 +249,14 @@ Politique v2 (`gh-policy.json`, écrite directement par l'opérateur) :
                        "distinct_from_author": true},
             "bases": ["dev"]},
            {"id": "default-ci-sweep", "op": "ci.sweep", "decision": "allow"},
+           {"id": "default-ci-rerun-failed", "op": "ci.rerun_failed", "decision": "allow"},
            {"id": "default-api-raw", "op": "api.raw", "decision": "allow", "actors": ["operator"]}]}
 ```
 
 C'est aussi la politique appliquée en l'absence de fichier. Les opérations forment
 une liste fermée : `read`, `issue.comment`, `issue.create`, `issue.close`,
 `issue.claim`, `issue.label`, `issue.branch`, `pull.create`,
-`pull.review`, `pull.merge`, `ci.sweep`, `api.raw` (motifs `issue.*`, `pull.*`, `ci.*`,
+`pull.review`, `pull.merge`, `ci.sweep`, `ci.rerun_failed`, `api.raw` (motifs `issue.*`, `pull.*`, `ci.*`,
 `api.*`, `*`). Le filtre
 `actors` est facultatif ; `deny_actors` pose un veto nominatif. La priorité est
 deny > review_required > allow ; une opération inconnue ou un `default` absent
@@ -281,7 +282,10 @@ authentifié avec `--allow-write` et passent par la politique v2 :
   `reprise_gh_merge`, relève la réponse. Mêmes limites de diff que la revue
   automatique (#633), sans son plafond de cycles ; comme elle, une PR qui touche un fichier
   sensible est refusée ;
-- `reprise_gh_merge` {repo, number, method}.
+- `reprise_gh_merge` {repo, number, method} ;
+- `reprise_gh_rerun_failed` {repo, run_id} (#764) relance les seuls jobs en échec d'un run
+  terminé, rattaché à une PR ouverte vers une base admise et portant son head actuel. Une
+  relance au plus par (dépôt, head, run) ; un résultat incertain (réseau, 5xx) la consomme.
 
 Issues prises par Reprise (#299), même pont (jeton valide, `--allow-write`,
 `--workspace`) : `reprise_issue_take` {number}, `reprise_issue_save` {message},

@@ -45,6 +45,9 @@ NONE_SWEEP_SECONDS = 7 * 24 * 3600   # CI `none` rebalayee 7 jours apres la fusi
 REPORT_STALE_SECONDS = 10 * 60      # reservation failure_reporting reprise apres 10 min
 _EXTRA_MERGE_COLUMNS = (('merged_at', 'REAL'), ('ci_reserved_at', 'REAL'), ('override_note', 'TEXT'))
 _FAILED = ('failure', 'error', 'cancelled', 'timed_out')
+_RERUNNABLE = ('cancelled', 'failure', 'timed_out')
+# Codes HTTP ou GitHub n'a pas accepte la relance : la reservation est liberee.
+_RERUN_REJECTED = (400, 401, 403, 404, 409, 422, 429)
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS gh_pulls (
@@ -67,6 +70,12 @@ SCHEMA = (
         status TEXT NOT NULL, ts REAL NOT NULL, resolved_at REAL,
         resolved_by TEXT, merge_sha TEXT,
         PRIMARY KEY (repo, number, head_sha))""",
+    # #764 : table additive ; la cle primaire porte le plafond d'une relance.
+    """CREATE TABLE IF NOT EXISTS gh_ci_reruns (
+        repo TEXT NOT NULL, head_sha TEXT NOT NULL, run_id INTEGER NOT NULL,
+        number INTEGER NOT NULL, actor TEXT NOT NULL, token_id TEXT,
+        state TEXT NOT NULL, http_status INTEGER, ts REAL NOT NULL,
+        PRIMARY KEY (repo, head_sha, run_id))""",
     """CREATE TABLE IF NOT EXISTS gh_review_requests (
         task_id TEXT PRIMARY KEY, repo TEXT NOT NULL, number INTEGER NOT NULL,
         head_sha TEXT NOT NULL, harness TEXT NOT NULL, requested_by TEXT NOT NULL,
@@ -209,6 +218,26 @@ class ReviewStore(object):
             "AND (COALESCE(ci_state, '') != 'failure_reporting' OR ci_reserved_at IS NULL "
             "OR ci_reserved_at < ?)", (now, repo, merge_sha, now - REPORT_STALE_SECONDS))
         return cursor.rowcount == 1
+
+    def reserve_rerun(self, repo, head_sha, run_id, number, actor, token_id, now=None):
+        """Reservation atomique avant le POST (#764) ; False si la relance est deja consommee."""
+        try:
+            self.db.execute('INSERT INTO gh_ci_reruns VALUES (?,?,?,?,?,?,?,?,?)',
+                            (repo, head_sha, run_id, number, actor, token_id, 'pending', None,
+                             time.time() if now is None else now))
+        except sqlite3.IntegrityError:
+            return False
+        return True
+
+    def set_rerun(self, repo, head_sha, run_id, state, http_status=None):
+        self.db.execute('UPDATE gh_ci_reruns SET state=?, http_status=? '
+                        'WHERE repo=? AND head_sha=? AND run_id=?',
+                        (state, http_status, repo, head_sha, run_id))
+
+    def release_rerun(self, repo, head_sha, run_id):
+        """Libere une reservation dont GitHub a refuse le POST (jamais une issue incertaine)."""
+        self.db.execute("DELETE FROM gh_ci_reruns WHERE repo=? AND head_sha=? AND run_id=? "
+                        "AND state='pending'", (repo, head_sha, run_id))
 
     def set_override_note(self, repo, merge_sha, note):
         self.db.execute('UPDATE gh_merges SET override_note=? WHERE repo=? AND merge_sha=?',
@@ -636,6 +665,113 @@ def ci_check(who, store, repo, number, merge_sha, **kwargs):
         issue_number = payload.get('number') if isinstance(payload, dict) else None
     store.set_ci(repo, merge_sha, 'failure', issue_number)
     return 'failure', issue_number
+
+
+def _rerun_pull(who, repo, run, allowed, head_ref, **kwargs):
+    """(pr, None) pour la PR ouverte dont le head est celui du run, sinon (None, motif)."""
+    linked = run.get('pull_requests')
+    numbers = [p.get('number') for p in linked if isinstance(p, dict)] if isinstance(linked, list) else []
+    numbers = [n for n in numbers if type(n) is int and n > 0][:10]
+    why = 'run_without_pr'
+    for number in numbers:
+        _status, pull = _request(who, 'GET', '/repos/%s/pulls/%d' % (repo, number), op='read',
+                                 repo=repo, **kwargs)
+        if not isinstance(pull, dict) or pull.get('state') != 'open' or pull.get('merged'):
+            why = 'pr_not_open'
+            continue
+        head, base = pull.get('head') or {}, pull.get('base') or {}
+        if head.get('sha') != run['head_sha']:
+            why = 'stale_head_sha'
+        elif canonical_repo(repo, pull) != repo.lower():
+            why = 'pr_other_repo'
+        elif base.get('ref') not in allowed:
+            why = 'base_not_allowed'
+        elif head_ref is not None and (
+                head.get('ref') != head_ref
+                or str((head.get('repo') or {}).get('full_name')).lower() != repo.lower()):
+            why = 'pr_not_taken_issue'
+        else:
+            return dict(pull, number=number), None
+    return None, why
+
+
+def _has_failed_job(who, repo, run_id, **kwargs):
+    """Au moins un job cancelled / failure / timed_out sur la derniere tentative (10 pages au plus)."""
+    for page in range(1, 11):
+        _status, data = _request(
+            who, 'GET', '/repos/%s/actions/runs/%d/jobs?filter=latest&per_page=100&page=%d' % (repo, run_id, page),
+            op='read', repo=repo, **kwargs)
+        jobs = data.get('jobs') if isinstance(data, dict) else None
+        if not isinstance(jobs, list):
+            raise reprise_gh.GhError('Run %d : liste des jobs illisible' % run_id)
+        if any(isinstance(j, dict) and j.get('conclusion') in _RERUNNABLE for j in jobs):
+            return True
+        if len(jobs) < 100:
+            break
+    return False
+
+
+def rerun_failed(who, store, repo, run_id, head_ref=None, **kwargs):
+    """Relance les jobs en echec d'un run de PR ouverte (op ci.rerun_failed, #764).
+
+    Une seule relance par (repo, head_sha, run_id). La reservation precede le
+    POST ; elle n'est liberee que si GitHub a refuse l'appel. Reponse perdue,
+    5xx ou interruption : la relance reste consommee (fail-closed).
+    head_ref : branche imposee a la PR (acteur confine a son issue).
+    """
+    repo = reprise_gh.repo_slug(repo)
+    if type(run_id) is not int or run_id < 1:
+        raise reprise_gh.GhError('run_id : entier positif attendu')
+    run_path = '/repos/%s/actions/runs/%d' % (repo, run_id)
+    path = run_path + '/rerun-failed-jobs'
+    policy = reprise_gh.load_policy(kwargs.get('policy_path'), registry_path=kwargs.get('registry_path'))
+    decision, reason, rule = reprise_gh.decide(policy, who['actor'], 'ci.rerun_failed', repo, who['auth'])
+
+    def refuse(why, message, **fields):
+        _audit(who, 'POST', path, 'refused', error=message, kwargs=kwargs, op='ci.rerun_failed',
+               decision='deny', reason=why, rule=rule, run_id=run_id, **fields)
+        raise reprise_gh.GhError('Relance du run %d refusee (%s) : %s.' % (run_id, why, message))
+
+    if decision != 'allow':
+        refuse(reason if decision == 'deny' else 'review_required',
+               'politique %s pour « %s »' % (decision, who['actor']))
+    _status, run = _request(who, 'GET', run_path, op='read', repo=repo, **kwargs)
+    head_sha = run.get('head_sha') if isinstance(run, dict) else None
+    if not isinstance(head_sha, str) or not _SHA_RE.match(head_sha) or run.get('id') != run_id:
+        refuse('run_unreadable', 'reponse GitHub inattendue')
+    if run.get('status') != 'completed':
+        refuse('run_active', 'run non termine (%s)' % str(run.get('status'))[:40], head_sha=head_sha)
+    if run.get('conclusion') == 'success':
+        refuse('run_green', 'run deja vert', head_sha=head_sha)
+    merge_rule = reprise_gh.decide(policy, who['actor'], 'pull.merge', repo, who['auth'])[2]
+    allowed = reprise_gh.merge_bases(policy, merge_rule)
+    pull, why = _rerun_pull(who, repo, run, allowed, head_ref, **kwargs)
+    if pull is None:
+        refuse(why, 'aucune PR ouverte admissible pour le head %s (bases : %s)'
+               % (head_sha[:12], ', '.join(allowed)), head_sha=head_sha)
+    number = pull['number']
+    if not _has_failed_job(who, repo, run_id, **kwargs):
+        refuse('no_failed_job', 'aucun job relancable', head_sha=head_sha, pull=number)
+    # Token resolu avant la reservation : un trousseau indisponible ne consomme rien.
+    token = (kwargs.get('token_provider') or reprise_gh.resolve_token)()
+    key = canonical_repo(repo, pull)
+    if not store.reserve_rerun(key, head_sha, run_id, number, who['actor'], who['token_id']):
+        refuse('rerun_limit', 'relance deja tentee pour ce head (1 au plus)', head_sha=head_sha, pull=number)
+    post_kwargs = dict(kwargs, token_provider=lambda: token)
+    post_kwargs['audit_extra'] = dict(kwargs.get('audit_extra') or {}, run_id=run_id, head_sha=head_sha,
+                                      pull=number)
+    try:
+        status, _payload = _request(who, 'POST', path, op='ci.rerun_failed', repo=repo, **post_kwargs)
+    except reprise_gh.GhError as exc:
+        if exc.status in _RERUN_REJECTED:
+            store.release_rerun(key, head_sha, run_id)
+            raise
+        store.set_rerun(key, head_sha, run_id, 'unknown', exc.status)
+        raise reprise_gh.GhError(
+            'Relance du run %d au resultat incertain : elle reste comptee, aucune nouvelle tentative. %s'
+            % (run_id, exc), status=exc.status) from None
+    store.set_rerun(key, head_sha, run_id, 'accepted', status)
+    return {'status': status, 'run_id': run_id, 'head_sha': head_sha, 'number': number}
 
 
 def merge_request_digest(repo, number, head_sha):

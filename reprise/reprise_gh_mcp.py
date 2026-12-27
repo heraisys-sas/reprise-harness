@@ -7,7 +7,8 @@ n'accepte d'argument `actor` (cle inconnue = refus). `--actor` est un controle d
 coherence avec l'acteur du registre ; `operator` est refuse. Lecture :
 `reprise_gh_read` (GET/HEAD). Ecriture (`reprise_gh_comment`,
 `reprise_gh_create_issue`, et depuis le lot 3 `reprise_gh_create_pull`,
-`reprise_gh_review`, `reprise_gh_request_review` (Meta AI, #663), `reprise_gh_merge` sans contournement) exposee seulement
+`reprise_gh_review`, `reprise_gh_request_review` (Meta AI, #663), `reprise_gh_merge` sans contournement,
+`reprise_gh_rerun_failed` (#764)) exposee seulement
 avec `--allow-write` ET un jeton valide ; a chaque ecriture, le jeton est reverifie (revocation sans redemarrage)
 et la politique v2 relue. Jeton absent, invalide, revoque ou d'un autre acteur :
 lecture seule, cause (`auth`) dans initialize.instructions et dans l'audit — les
@@ -230,6 +231,21 @@ _MERGE_TOOL = {
         'additionalProperties': False,
     },
 }
+_RERUN_FAILED_TOOL = {
+    'name': 'reprise_gh_rerun_failed',
+    'description': ("Relancer les jobs en echec d'un run GitHub Actions (op ci.rerun_failed) : run termine "
+                    "d'une PR ouverte vers une base admise, sur son head actuel. Une seule relance par "
+                    "head et par run ; ni rerun complet ni workflow_dispatch."),
+    'inputSchema': {
+        'type': 'object',
+        'properties': {
+            'repo': {'type': 'string', 'description': 'OWNER/REPO'},
+            'run_id': {'type': 'integer', 'minimum': 1},
+        },
+        'required': ['repo', 'run_id'],
+        'additionalProperties': False,
+    },
+}
 _TAKE_TOOL = {
     'name': 'reprise_issue_take',
     'description': ("Prendre une issue (#299) : Reprise la reserve (registre + labels agent:/work:active, "
@@ -434,7 +450,7 @@ class GhServer(object):
         tools = [_READ_TOOL]
         if self.allow_write:
             tools += [_COMMENT_TOOL, _CREATE_ISSUE_TOOL, _CLOSE_ISSUE_TOOL, _CREATE_PULL_TOOL, _REVIEW_TOOL,
-                      _REQUEST_REVIEW_TOOL, _MERGE_TOOL]
+                      _REQUEST_REVIEW_TOOL, _MERGE_TOOL, _RERUN_FAILED_TOOL]
         if self.allow_take:
             tools += [_TAKE_TOOL, _SAVE_TOOL, _FINISH_TOOL]
         if self._allowed is not None:
@@ -469,6 +485,22 @@ class GhServer(object):
             store.close()
         if not isinstance(repo, str) or repo.lower() != confined_repo or number != row['number']:
             raise ToolRefused('Commentaire limité à l’issue prise (#%d).' % row['number'])
+
+    def _confined_branch(self, repo):
+        """Branche de l'issue prise d'un acteur confine (#764) ; None pour les autres acteurs."""
+        if not self.confined:
+            return None
+        confined_repo = self._confined_repo()
+        if not isinstance(repo, str) or repo.lower() != confined_repo:
+            raise ToolRefused('Relance limitée au dépôt de l’issue prise (%s).' % confined_repo)
+        store = reprise_issue_work.WorkStore(self._work_path)
+        try:
+            row = reprise_issue_save.active_issue(store, self.actor, confined_repo)
+        finally:
+            store.close()
+        if not row.get('branch'):
+            raise ToolRefused('Issue prise sans branche enregistrée : relance refusée.')
+        return row['branch']
 
     def _write_kwargs(self):
         # Revocation sans redemarrage : le registre est relu a chaque ecriture.
@@ -531,6 +563,16 @@ class GhServer(object):
         # Aucun contournement par MCP : override_reason n'est jamais transmis.
         return self._with_store(lambda store: reprise_gh_pulls.merge(
             who, store, args['repo'], args['number'], method,
+            registry_path=self._registry_path, **self._kwargs))
+
+    def _rerun_failed(self, arguments):
+        args = _arguments(arguments, ('repo', 'run_id'))
+        if type(args['run_id']) is not int or args['run_id'] < 1:
+            raise ToolRefused('run_id : entier positif attendu')
+        head_ref = self._confined_branch(args['repo'])
+        who = self._who()
+        return self._with_store(lambda store: reprise_gh_pulls.rerun_failed(
+            who, store, args['repo'], args['run_id'], head_ref=head_ref,
             registry_path=self._registry_path, **self._kwargs))
 
     def _take(self, arguments):
@@ -720,7 +762,8 @@ class GhServer(object):
                              'reprise_gh_create_pull': self._create_pull,
                              'reprise_gh_review': self._review,
                              'reprise_gh_request_review': self._request_review,
-                             'reprise_gh_merge': self._merge})
+                             'reprise_gh_merge': self._merge,
+                             'reprise_gh_rerun_failed': self._rerun_failed})
         if self.allow_take:
             handlers['reprise_issue_take'] = self._take
             handlers['reprise_issue_save'] = self._save
