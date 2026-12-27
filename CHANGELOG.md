@@ -23,6 +23,7 @@
 - Classe « exigeant » : avertir au lieu d'écarter les routes (#728 / #729).
 - Photos Git des dossiers d'issue avant et après chaque tour de Claude Code, reprise par un autre agent (`reprise work restore`) et ménage horaire des dossiers créés par Reprise devenus inutiles (#299, [spec](docs/specs/PHOTOS-ISSUE.md)). À confirmer sur le Mac.
 - `reprise delegation-report` : devenir des délégations (#700 / #703, #705), processus restés après un tour (#711 / #715), livraisons à vérifier (#723 / #724).
+- `reprise_verify` : statut `known_failures` quand tous les échecs existent déjà sur la base ; `failed` montre les régressions en premier (#431).
 
 ### GitHub et revue croisée
 - Revues de PR par Meta AI enregistrées par Reprise : `reprise gh request-review` (#663 / #734).
