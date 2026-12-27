@@ -9,8 +9,8 @@ Un dossier <workspace>/issues/<n> n'est retire que si TOUT est vrai :
 - aucun agent n'y travaille (verrou) et aucun bail n'est en cours ;
 - il est inactif depuis IDLE_DAYS, ou depuis DONE_DAYS si sa PR a ete fusionnee par Reprise
   ou si c'est un dossier de revue reste intact ;
-- une photo complete vient d'etre prise. Photo impossible, fichier omis, fichier ou dossier
-  ignore par Git : le dossier est garde et signale.
+- une photo complete vient d'etre prise. Photo impossible, fichier omis ou fichier
+  ignore par Git (hors CACHES) : le dossier est garde et signale.
 
 Les branches locales ne sont pas supprimees. Les photos expirent : PHOTO_DAYS, mais
 LAST_PHOTO_DAYS pour la derniere de chaque issue.
@@ -37,6 +37,8 @@ DONE_DAYS = 1
 PHOTO_DAYS = 30
 LAST_PHOTO_DAYS = 90
 EVERY_SECONDS = 3600
+# Regenerables sans perte : ne gardent pas un dossier (#746). Tout autre fichier ignore le garde.
+CACHES = frozenset(('__pycache__', '.pytest_cache', '.DS_Store'))
 _ERRORS = (work.WorkError, reprise_gh.GhError, OSError, ValueError, subprocess.SubprocessError)
 
 
@@ -82,13 +84,15 @@ def _last_activity(worktree, git_dir, created, row, changed):
                + [_mtime(os.path.join(worktree, name)) for name in changed])
 
 
-def _ignored_data(worktree):
-    """Donnees ignorees par Git, fichiers et dossiers peuples : absentes de la photo, donc
-    jamais supprimees. Retour (sensibles, autres) ; un dossier ignore est liste 'build/',
-    jamais un dossier vide (git ne liste que des entrees avec contenu)."""
-    names = save_mod._z(worktree, 'ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z')
+def _outside_photo(worktree):
+    """Raison de garder le dossier a cause de fichiers ignores par Git, absents de la photo ; None sinon.
+    Sans --directory : Git liste chaque fichier, donc ni dossier vide, ni 'a/' pour un simple a/__pycache__/."""
+    names = save_mod._z(worktree, 'ls-files', '--others', '--ignored', '--exclude-standard', '-z')
     secrets = [name for name in names if save_mod.sensitive_name(name)]
-    return secrets, [name for name in names if name not in set(secrets)]
+    if secrets:
+        return 'fichier sensible hors photo : %s' % ', '.join(secrets[:5])
+    ignored = [name for name in names if CACHES.isdisjoint(name.split('/'))]
+    return 'fichiers ignores hors photo : %s' % ', '.join(ignored[:5]) if ignored else None
 
 
 def _examine(worktree, rows, merged, now):
@@ -110,13 +114,9 @@ def _examine(worktree, rows, merged, now):
     item['idle_days'] = int(idle // DAY)
     if idle < (DONE_DAYS if done else IDLE_DAYS) * DAY:
         return None
-    # S1/S7 (#746) : la photo ne couvre aucun ignore ; toute donnee non photographiable
-    # interdit le retrait (un 'essai.local' ou un 'build/' plein se perdrait sinon).
-    secrets, ignored = _ignored_data(worktree)
-    if secrets:
-        return dict(item, action='keep', reason='fichier sensible hors photo : %s' % ', '.join(secrets[:5]))
-    if ignored:
-        return dict(item, action='keep', reason='fichiers ignores hors photo : %s' % ', '.join(ignored[:5]))
+    reason = _outside_photo(worktree)
+    if reason:
+        return dict(item, action='keep', reason=reason)
     return dict(item, action='remove', reason='travail fusionné ou revue terminée' if done else 'inactif')
 
 
@@ -129,6 +129,9 @@ def _remove(workspace, common_dir, item, now, base):
         if photo['omitted_count']:
             return dict(item, action='keep', reason='fichiers hors photo : %s'
                         % ', '.join(o['path'] for o in photo['omitted'][:5]))
+        reason = _outside_photo(worktree)  # un fichier ignore a pu apparaitre depuis _examine
+        if reason:
+            return dict(item, action='keep', reason=reason)
         # --force : les changements non commites viennent d'etre photographies.
         save_mod._git(workspace, 'worktree', 'remove', '--force', worktree)
     return dict(item, action='removed')
