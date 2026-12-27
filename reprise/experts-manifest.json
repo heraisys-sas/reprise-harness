@@ -4,43 +4,52 @@
   "automatic_fallback": true,
   "backends": {
     "codex": {
-      "capacity": 2,
+      "capacity": 3,
+      "queue_depth": 6,
+      "queue_wait_seconds": 30,
       "resumable": true,
       "session": "stdio_thread",
       "enabled": true
     },
     "claude-code": {
-      "capacity": 2,
+      "capacity": 3,
+      "queue_depth": 6,
+      "queue_wait_seconds": 30,
       "resumable": true,
       "session": "stdio_thread",
       "enabled": true
     },
     "claude-desktop": {
       "capacity": 1,
+      "queue_depth": 0,
       "resumable": false,
       "session": "durable_taskstore",
       "enabled": true
     },
     "chatgpt": {
       "capacity": 1,
+      "queue_depth": 0,
       "resumable": true,
       "session": "window_continuation",
       "enabled": true
     },
     "foundation-models": {
       "capacity": 1,
+      "queue_depth": 0,
       "resumable": false,
       "session": "push_only",
       "enabled": true
     },
     "ironclaw": {
       "capacity": 1,
+      "queue_depth": 0,
       "resumable": false,
       "session": "push_only",
       "enabled": true
     },
     "remote-ssh": {
       "capacity": 1,
+      "queue_depth": 0,
       "resumable": false,
       "session": "push_only",
       "enabled": true
@@ -53,30 +62,39 @@
     },
     "metaai": {
       "capacity": 1,
+      "queue_depth": 0,
       "resumable": false,
       "session": "durable_taskstore",
       "enabled": true
     },
     "dsh": {
-      "capacity": 3,
+      "capacity": 4,
+      "queue_depth": 8,
+      "queue_wait_seconds": 30,
       "resumable": true,
       "session": "stdio_thread",
       "enabled": true
     },
     "autoclaw": {
-      "capacity": 1,
+      "capacity": 2,
+      "queue_depth": 4,
+      "queue_wait_seconds": 30,
       "resumable": true,
       "session": "stdio_thread",
       "enabled": true
     },
     "antigravity-app": {
       "capacity": 1,
+      "queue_depth": 2,
+      "queue_wait_seconds": 30,
       "resumable": true,
       "session": "stdio_thread",
       "enabled": true
     },
     "antigravity-cli": {
-      "capacity": 1,
+      "capacity": 2,
+      "queue_depth": 4,
+      "queue_wait_seconds": 30,
       "resumable": true,
       "session": "stdio_thread",
       "enabled": true

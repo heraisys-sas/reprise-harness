@@ -324,10 +324,13 @@ class DurableTests(unittest.TestCase):
             future = pool.submit(worker)
             try:
                 self.assertTrue(entered.wait(5))
-                # Capacité codex = 2 slots : l'expertise active tient '0',
-                # on occupe '1' pour éprouver le refus d'admission pré-dispatch.
+                # Capacité codex = 3 slots : l'expertise active tient '0',
+                # on occupe '1' et '2' (queue_depth=0) pour éprouver le refus d'admission pré-dispatch.
+                bridge.experts['codex']['queue_depth'] = 0
                 with bridge.db:
                     bridge.db.execute("INSERT INTO expert_active_turns VALUES ('codex','1',NULL,'held-two',?,?)",
+                                      (time.time(), time.time()))
+                    bridge.db.execute("INSERT INTO expert_active_turns VALUES ('codex','2',NULL,'held-three',?,?)",
                                       (time.time(), time.time()))
                 self.assertEqual(bridge.call('reprise_requests', {'request_key': 'one'})['state'], 'indeterminate')
                 self.assertEqual(bridge.call('reprise_delegate', self.args('two'))['status'], 'busy')

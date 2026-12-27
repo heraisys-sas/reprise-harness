@@ -30,9 +30,30 @@ import remote_agent
 import reprise_verify
 import review_worktree
 
-MAX_RESULT_WAITS = 8
+MAX_RESULT_WAITS = 16
 DEFAULT_WAIT_SECONDS = 150  # reste sous les timeouts clients MCP de 180 s
 MAX_RESULT_SECONDS = 600
+
+
+def stream_arguments(args):
+    import delegation_stream
+    if not isinstance(args, dict):
+        raise ValueError('reprise_stream expects an object: request_key (required)')
+    unknown = args.keys() - {'request_key', 'after_seq', 'limit', 'wait_seconds'}
+    if unknown:
+        raise ValueError('Unknown reprise_stream arguments: ' + ', '.join(sorted(unknown)))
+    validate_key(args.get('request_key'))
+    after_seq = args.get('after_seq', 0)
+    limit = args.get('limit', delegation_stream.DEFAULT_READ_LIMIT)
+    wait_seconds = args.get('wait_seconds', 0.0)
+    if type(after_seq) is not int or after_seq < 0:
+        raise ValueError('after_seq must be a non-negative integer')
+    if type(limit) is not int or not (1 <= limit <= delegation_stream.MAX_READ_LIMIT):
+        raise ValueError('limit must be an integer in [1, %d]' % delegation_stream.MAX_READ_LIMIT)
+    if (isinstance(wait_seconds, bool) or not isinstance(wait_seconds, (int, float))
+            or not (0.0 <= wait_seconds <= delegation_stream.MAX_WAIT_SECONDS)):
+        raise ValueError('wait_seconds must be a finite number in [0, %d]' % int(delegation_stream.MAX_WAIT_SECONDS))
+    return args['request_key'], after_seq, limit, float(wait_seconds)
 
 
 def _close_bridge_databases(desktop_tasks, db, chatgpt_tasks=None, metaai_tasks=None):
@@ -494,6 +515,9 @@ def backends_payload(bridge, apple_mod):
             'receipt': True, 'pagination': True, 'followup_receipt': True,
             'format': 'receipt-json-v1', 'transport_limit': TRANSPORT_LIMIT,
             'full_result_limit': FULL_RESULT_LIMIT},
+        'streaming': _streaming_metadata(),
+        'session_pool': bridge.session_pool.stats() if getattr(bridge, 'session_pool', None) is not None else None,
+        'queues': _queue_metadata(bridge),
         'backends': [
             codex_entry,
             {'id': 'foundation-models', 'configured': apple_mod.configured(),
@@ -649,6 +673,8 @@ def experts_list_payload(bridge, apple_mod, manifest_path):
     }
     listed = [{
         'id': backend, 'enabled': entry['enabled'], 'capacity': entry['capacity'],
+        'queue_depth': entry.get('queue_depth', 0),
+        'queue_wait_seconds': entry.get('queue_wait_seconds', 30.0),
         'resumable': entry['resumable'], 'session': entry['session'],
         'handler': backend in backend_registry.HANDLER_BACKENDS,
         'safety': backend_registry.safety(backend),
@@ -660,3 +686,19 @@ def experts_list_payload(bridge, apple_mod, manifest_path):
         'manifest_path': str(manifest_path),
         'manifest_loaded': bool(bridge.experts), 'backends': listed,
     }
+
+
+def _streaming_metadata():
+    import delegation_stream
+    return {
+        'tool': 'reprise_stream',
+        'notifications': True,
+        'max_chunk_chars': delegation_stream.MAX_CHUNK_CHARS,
+        'max_stream_chunks': delegation_stream.MAX_STREAM_CHUNKS,
+        'max_wait_seconds': int(delegation_stream.MAX_WAIT_SECONDS),
+    }
+
+
+def _queue_metadata(bridge):
+    import expert_queue
+    return expert_queue.snapshot(bridge.db, bridge.experts)

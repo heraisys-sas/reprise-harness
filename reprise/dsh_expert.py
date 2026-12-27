@@ -365,7 +365,16 @@ def _report(line):
         pass
 
 
-def run(command, cwd, env, prompt, timeout, receipt=None, extra_time=None):
+def _report_stream(line, on_stream):
+    try:
+        import delegation_stream
+        for kind, text in delegation_stream.parse_jsonl_stream_event(line, 'dsh'):
+            on_stream(kind, text)
+    except Exception:
+        pass
+
+
+def run(command, cwd, env, prompt, timeout, receipt=None, extra_time=None, on_stream=None):
     """Sortie bornée globalement, délai mural ; le groupe est tué en fin de tour
     (SIGTERM vaut exit 0 chez dsh : seul SIGKILL du groupe est fiable).
 
@@ -409,9 +418,12 @@ def run(command, cwd, env, prompt, timeout, receipt=None, extra_time=None):
                                 streams.unregister(key.fileobj)
                             else:
                                 key.data.extend(chunk)
-                                if on_activity and key.data is output and (end := output.rfind(b'\n', told)) >= 0:
+                                if (on_activity or on_stream) and key.data is output and (end := output.rfind(b'\n', told)) >= 0:
                                     for line in output[told:end].split(b'\n'):
-                                        _report(line)
+                                        if on_activity:
+                                            _report(line)
+                                        if on_stream:
+                                            _report_stream(line, on_stream)
                                     told = end + 1
                                 if exited:
                                     drained += len(chunk)
@@ -536,7 +548,7 @@ def outcome(code, events, invalid, requested, stderr):
 
 
 def review(program, root, question, *, route, profile, state, thread_id=None, paths=None, timeout=DEFAULT_TIMEOUT,
-           call_chain=None, evidence='', tools=None):
+           call_chain=None, evidence='', tools=None, on_stream=None):
     """Un tour headless en lecture seule ; reçu {status, thread_id, response, usage, route, billing, overlay_digest}.
     tools : ce que le demandeur transmet (dsh_tools.grant) ; None = tests du projet seulement."""
     root = Path(root).resolve(strict=True)
@@ -588,8 +600,9 @@ def review(program, root, question, *, route, profile, state, thread_id=None, pa
             if waited:
                 result['verify_wait_seconds'] = round(waited)
             return waited
+        extra_run = {'on_stream': on_stream} if on_stream is not None else {}
         code, stdout, stderr = run(command, root, env, prompt, timeout,
-                                   receipt=result, extra_time=extra_time if verify else None)
+                                   receipt=result, extra_time=extra_time if verify else None, **extra_run)
         events, invalid = parse_events(stdout)
         ended = outcome(code, events, invalid, thread_id, stderr)
         if ended.get('credit_exhausted'):

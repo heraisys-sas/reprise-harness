@@ -234,10 +234,19 @@ class TurnTimeout(TimeoutError):
         self.stdout = stdout
 
 
-def _run_bounded(argv, cwd, env, timeout):
+def _report_stream(line, on_stream):
+    try:
+        import delegation_stream
+        for kind, text in delegation_stream.parse_jsonl_stream_event(line, 'antigravity-cli'):
+            on_stream(kind, text)
+    except Exception:
+        pass
+
+
+def _run_bounded(argv, cwd, env, timeout, on_stream=None):
     with subprocess.Popen(argv, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, start_new_session=True) as process:
-        output, errors = bytearray(), bytearray()
+        output, errors, told = bytearray(), bytearray(), 0
         deadline = time.monotonic() + timeout
         try:
             with selectors.DefaultSelector() as streams:
@@ -253,6 +262,10 @@ def _run_bounded(argv, cwd, env, timeout):
                             streams.unregister(key.fileobj)
                         else:
                             key.data.extend(chunk)
+                            if on_stream and key.data is output and (end := output.rfind(b'\n', told)) >= 0:
+                                for line in output[told:end].split(b'\n'):
+                                    _report_stream(line, on_stream)
+                                told = end + 1
                             if len(output) + len(errors) > MAX_OUTPUT:
                                 raise OverflowError('agy output exceeds limit')
             try:
@@ -404,7 +417,7 @@ def _timed_out(stdout, cli_home):
 
 
 def review_cli(program, root, question, *, cli_home=None, key_file=None, env=None, model=None, effort=None,
-               thread_id=None, paths=None, timeout=DEFAULT_TIMEOUT, evidence=''):
+               thread_id=None, paths=None, timeout=DEFAULT_TIMEOUT, evidence='', on_stream=None):
     """Exécute agy headless isolé sur clé Google AI Studio (Gratuit · Non privé)."""
     refused, info = preflight_cli(program, cli_home, key_file=key_file, env=env)
     if refused:
@@ -429,7 +442,8 @@ def review_cli(program, root, question, *, cli_home=None, key_file=None, env=Non
                            model=model, effort=effort, thread_id=thread_id)
         child_env = cli_environment(isolated, api_key, env)
         try:
-            code, stdout, stderr = _run_bounded(argv, root, child_env, min(timeout, MAX_TIMEOUT))
+            extra_run = {'on_stream': on_stream} if on_stream is not None else {}
+            code, stdout, stderr = _run_bounded(argv, root, child_env, min(timeout, MAX_TIMEOUT), **extra_run)
         except TurnTimeout as error:
             return _timed_out(error.stdout, isolated)
         except OverflowError:
