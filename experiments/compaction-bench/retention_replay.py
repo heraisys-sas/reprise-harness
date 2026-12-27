@@ -220,6 +220,8 @@ def main(argv=None):
     parser.add_argument('--questions', nargs='+', help='fichiers {session: [questions]}')
     parser.add_argument('--json', help='rapport chiffré, sans contenu')
     args = parser.parse_args(argv)
+    if args.node and '.app/' in args.node and Path(args.node).name != 'node':
+        parser.error("--node : il faut un exécutable node, pas l'application (elle s'ouvrirait à chaque lecture)")
     if args.corpus:
         picked = json.loads(Path(args.picked).read_text(encoding='utf-8'))
         sets = [json.loads(Path(q).read_text(encoding='utf-8')) for q in args.questions]
