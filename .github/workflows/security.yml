@@ -102,7 +102,7 @@ jobs:
 
       - name: Gitleaks (secrets, redact 100 %)
         run: |
-          set -uo pipefail
+          set +e -uo pipefail
           OUT="$RUNNER_TEMP/security-reports"
           gitleaks dir --no-banner --redact=100 \
             --report-format json --report-path "$OUT/gitleaks.json" . \
@@ -113,7 +113,7 @@ jobs:
 
       - name: Ruff (qualité et règles Python)
         run: |
-          set -uo pipefail
+          set +e -uo pipefail
           OUT="$RUNNER_TEMP/security-reports"
           ruff check --output-format json --output-file "$OUT/ruff.json" \
             --exclude 'reprise/vendor,archive' \
@@ -125,7 +125,7 @@ jobs:
 
       - name: Bandit (SAST Python hors tests/vendor)
         run: |
-          set -uo pipefail
+          set +e -uo pipefail
           OUT="$RUNNER_TEMP/security-reports"
           bandit -q -r reprise tools deploy/ansible \
             -x reprise/tests,tools/tests,reprise/vendor \
@@ -137,7 +137,7 @@ jobs:
 
       - name: Mypy (typage Python)
         run: |
-          set -uo pipefail
+          set +e -uo pipefail
           OUT="$RUNNER_TEMP/security-reports"
           mypy --ignore-missing-imports --follow-imports=silent \
             --explicit-package-bases --no-color-output \
@@ -150,7 +150,7 @@ jobs:
 
       - name: Semgrep OSS (règles publiques locales, sans upload ni métriques)
         run: |
-          set -uo pipefail
+          set +e -uo pipefail
           OUT="$RUNNER_TEMP/security-reports"
           semgrep scan --config p/python --config p/github-actions \
             --error --metrics=off --exclude reprise/vendor --exclude archive \
@@ -163,7 +163,7 @@ jobs:
 
       - name: Trivy (vulnérabilités et misconfigurations, hors secrets)
         run: |
-          set -uo pipefail
+          set +e -uo pipefail
           OUT="$RUNNER_TEMP/security-reports"
           trivy fs --scanners vuln,misconfig --severity HIGH,CRITICAL \
             --exit-code 1 \
@@ -176,7 +176,7 @@ jobs:
 
       - name: ShellCheck (scripts shell suivis)
         run: |
-          set -uo pipefail
+          set +e -uo pipefail
           OUT="$RUNNER_TEMP/security-reports"
           mapfile -t SHELL_FILES < <(python3 - <<'PY'
           import pathlib, subprocess
@@ -209,7 +209,7 @@ jobs:
 
       - name: actionlint (workflows GitHub Actions)
         run: |
-          set -uo pipefail
+          set +e -uo pipefail
           OUT="$RUNNER_TEMP/security-reports"
           actionlint -format '{{json .}}' .github/workflows/*.yml \
             > "$OUT/actionlint.json" 2> "$OUT/actionlint.stderr.log"
