@@ -13,6 +13,7 @@
 - La consigne de compaction de DSH 0.3 n'entre plus dans le checkpoint (#335 / #731).
 
 ### Délégation
+- Backend `autoclaw-app` : l'app AutoClaw vient chercher les demandes de Reprise avec sa tâche planifiée et rend la réponse, sur son propre crédit. `reprise autoclaw-app setup` affiche ce qu'il faut ajouter dans l'app ([contrat](docs/contracts/AUTOCLAW-APP.md)) (#779). À confirmer sur le Mac.
 - Backend `remote-ssh` : confier une demande à un agent installé sur une autre machine, par SSH, avec une fiche par machine. `reprise remote-agent container` prépare un container local avec DSH et ASI1 ; la clé du modèle reste sur le Mac ([contrat](docs/contracts/REMOTE-SSH.md)). Ce container est joint sans port ni réseau local (#770). À confirmer sur le Mac.
 - DSH 0.4 : profil de référence sans les plugins `workflow`, supprimés par DSH, et `retainTail` ajouté pour garder les messages récents au compactage (profil de référence et délégations). Le profil déjà en place se modifie à la main ([guide](docs/integrations/harness/REPRISE-CHECKPOINT-COMPACTION.md)).
 - Les sessions DSH lancées par Reprise (Pilotage, `reprise_delegate`) reçoivent les outils Reprise du demandeur ; GitHub en lecture seule pour l'opérateur (#754). Elles peuvent aussi ouvrir une autre session DSH : trois sauts et trois sessions DSH au plus (#767).

@@ -41,6 +41,7 @@ BACKEND_BUDGETS = {
     'antigravity-app': ('wait_seconds', 'execution_seconds'),
     'antigravity-cli': ('wait_seconds', 'execution_seconds'),
     'remote-ssh': ('wait_seconds', 'execution_seconds'),
+    'autoclaw-app': ('wait_seconds',),
 }
 
 
@@ -426,8 +427,8 @@ TOOLS = [
 for _tool in TOOLS:
     if _tool['name'] in ('reprise_delegate', 'reprise_followup'):
         _tool['inputSchema']['properties']['backend']['enum'].extend(['autoclaw', 'antigravity-app', 'antigravity-cli'])
-        if _tool['name'] == 'reprise_delegate':  # #770 : pas de suite de conversation
-            _tool['inputSchema']['properties']['backend']['enum'].append('remote-ssh')
+        if _tool['name'] == 'reprise_delegate':  # #770, #779 : pas de suite de conversation
+            _tool['inputSchema']['properties']['backend']['enum'].extend(['remote-ssh', 'autoclaw-app'])
         _tool['inputSchema']['properties']['autoclaw_route'] = AUTOCLAW_ROUTE_SCHEMA
         _tool['inputSchema']['properties']['fresh_context'] = FRESH_CONTEXT_SCHEMA
     if _tool['name'] == 'reprise_delegate':

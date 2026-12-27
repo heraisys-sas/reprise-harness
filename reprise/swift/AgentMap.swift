@@ -35,6 +35,7 @@ struct AgentMap: View {
         case "antigravity", "antigravity-app", "antigravity-cli": return "sparkles.rectangle.stack"
         case "foundation-models": return "apple.logo"
         case "ironclaw", "remote-ssh": return "network"
+        case "autoclaw-app": return "tray"
         case "reprise-checkpoint": return "archivebox"
         case "fm-serve": return "apple.terminal"
         case "scheduler": return "calendar.badge.clock"

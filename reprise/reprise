@@ -59,6 +59,10 @@ if len(sys.argv) > 1 and sys.argv[1] in ('approval-delegation-grant', 'approval-
     operation = sys.argv[1].removeprefix('approval-delegation-')
     sys.exit(approval_delegation.main(Path(__file__).resolve().parent, [operation, *sys.argv[2:]]))
 
+if len(sys.argv) > 1 and sys.argv[1] == 'autoclaw-app':
+    import autoclaw_app  # #779 : file de demandes lue par l'app AutoClaw, sans base d'état
+    sys.exit(autoclaw_app.main(sys.argv[2:]))
+
 if len(sys.argv) > 1 and sys.argv[1] == 'remote-agent':
     import remote_agent  # #770 : agents joints par SSH ; fiches privées, sans base d'état
     sys.exit(remote_agent.main(sys.argv[2:]))

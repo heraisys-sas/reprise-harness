@@ -217,6 +217,7 @@ CHANNEL_MODEL_MAP = {
     'claude-desktop': (),
     'foundation-models': (),  # local : aucune donnée externe pertinente
     'ironclaw': (),
+    'autoclaw-app': (),       # modèle choisi dans l'app
     'remote-ssh': (),         # agent quelconque d'une autre machine
     'super-decider': (),      # classifieur interne : pas de classement public
     'asi1': (),               # pas de classement public fiable

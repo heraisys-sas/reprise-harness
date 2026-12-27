@@ -340,6 +340,15 @@ def _route_ironclaw(ctx, clients):
     return rows
 
 
+def _route_autoclaw_app(ctx, clients):
+    import autoclaw_app
+    visit = autoclaw_app.last_visit()
+    return [item('autoclaw-app', 'route', 'ok' if visit else 'absent',
+                 "Dernier passage de l'app AutoClaw : %s." % visit if visit
+                 else "App AutoClaw non branchée (facultatif, utilise son crédit).",
+                 None if visit else 'reprise autoclaw-app setup')]
+
+
 def _route_remote_ssh(ctx, clients):
     import remote_agent
     names = remote_agent.machines()
@@ -381,7 +390,7 @@ def _route_antigravity_cli(ctx, clients):
 
 ROUTES = (('codex', _route_codex), ('claude-desktop', _route_claude_desktop), ('claude-code', _route_claude_code),
           ('chatgpt', _route_chatgpt), ('metaai', _route_metaai), ('dsh', _route_dsh), ('autoclaw', _route_autoclaw),
-          ('ironclaw', _route_ironclaw), ('remote-ssh', _route_remote_ssh), ('foundation-models', _route_foundation_models),
+          ('ironclaw', _route_ironclaw), ('remote-ssh', _route_remote_ssh), ('autoclaw-app', _route_autoclaw_app), ('foundation-models', _route_foundation_models),
           ('antigravity-app', _route_antigravity_app), ('antigravity-cli', _route_antigravity_cli))
 
 

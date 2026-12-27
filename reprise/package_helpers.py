@@ -18,6 +18,7 @@ ASSETS += ('runtime_paths.py',)  # #323 : chemins des sockets des démons (~/.re
 ASSETS += ('desktop_patch.py',)  # #323 : importé par setup_check (patch ReClaude périmé) ; repatch depuis le bundle.
 ASSETS += ('dsh_profile.py',)  # #380 : reprise dsh-profile-plan/apply/verify, importé par setup_check.
 ASSETS += ('dsh_vm.py', 'dsh_relay.py')  # #313 : reprise dsh-vm, mission DSH en micro-VM.
+ASSETS += ('autoclaw_app.py',)  # #779 : file de demandes lue par l'app AutoClaw.
 ASSETS += ('remote_agent.py',)  # #770 : agent d'une autre machine, joint par SSH.
 ASSETS += ('container_service.py',)  # #313 : service container démarré à l'ouverture de Reprise.
 ASSETS += ('setup_check.py',)  # #322 : `reprise setup check`, état de premier déploiement en lecture seule.
@@ -89,6 +90,7 @@ DOCS = (
     'docs/integrations/claude/CLAUDE-INTEGRATION.md',
     'docs/integrations/ironclaw/IRONCLAW-SSH.md',
     'docs/contracts/REMOTE-SSH.md',
+    'docs/contracts/AUTOCLAW-APP.md',
     'docs/contracts/DELEGATION-PERSISTENCE.md',
     'docs/contracts/QUOTA-KNOWLEDGE.md',
     'docs/contracts/QUOTA-CONTINUATION-CONTRACT.md',
