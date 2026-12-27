@@ -1,16 +1,19 @@
 """Tests lancés dans le bac à sable de Reprise (`reprise_verify`, #431).
 
-Deux capacités y manquent, voulu par le profil : `/bin/ps` (programme setuid, que sandbox-exec
-refuse de lancer) et le Trousseau. Les processus se lisent donc par libproc ; ce qui exige
-vraiment `ps` ou le Trousseau est sauté avec sa raison, et tourne hors du bac à sable.
+Trois capacités y manquent : `/bin/ps` (programme setuid, que sandbox-exec refuse de lancer),
+le Trousseau, et `FileManager.createFile` de Foundation (refusé même dans un dossier inscriptible). Les processus se lisent donc par libproc ; ce qui exige
+vraiment l'une d'elles est sauté avec sa raison, et tourne hors du bac à sable.
 """
 import ctypes
 import os
+import time
 import unittest
 
 IN_SANDBOX = os.environ.get('REPRISE_VERIFY') == '1'
 requires_ps = unittest.skipIf(IN_SANDBOX, 'ps interdit dans le bac à sable de reprise_verify')
 requires_keychain = unittest.skipIf(IN_SANDBOX, 'Trousseau interdit dans le bac à sable de reprise_verify')
+requires_foundation_files = unittest.skipIf(
+    IN_SANDBOX, 'FileManager.createFile refusé dans le bac à sable de reprise_verify')
 
 PROC_PIDTBSDINFO = 3
 SZOMB = 5
@@ -27,6 +30,7 @@ class _BSDInfo(ctypes.Structure):
 
 def process_table():
     """Même forme que `leftovers.table()`, sans `ps` ; processus de l'utilisateur seulement."""
+    time.sleep(.1)  # durée d'un `ps` : laisse le système récolter un processus tout juste tué
     libproc = ctypes.CDLL('/usr/lib/libproc.dylib', use_errno=True)
     pids = (ctypes.c_int * 16384)()
     count = libproc.proc_listallpids(pids, ctypes.sizeof(pids))
