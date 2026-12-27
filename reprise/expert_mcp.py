@@ -317,6 +317,7 @@ class Bridge:
         delegation_stream.install(self.db)
         self.session_pool = codex_session_pool.SessionPool()
         self._stream_emitter = None
+        self._queue_cancel = threading.Event()
         import routing_events
         routing_events.setup(self.db)
         routing_events.seed_local(self.db)
@@ -929,11 +930,15 @@ class Bridge:
             busy = (name == 'reprise_followup' and isinstance(args.get('thread_id'), str)
                     and dsh_jobs.running_on_thread(self.db, str(self.root), args['thread_id'],
                                                    args.get('request_key')))
-        slot = None if busy else self._acquire_slot(name, args)
-        if slot is None and detached is not None:
-            slot = (args['backend'], '', '')  # rejeu d'une clé connue : begin() rend le reçu, rien n'est lancé
-        if slot is None and not busy:
-            queued = expert_queue.enqueue_or_wait(self.db, self.experts, name, args, owner=self.owner)
+        slot = None
+        if not busy and detached is not None:
+            slot = self._acquire_slot(name, args)
+            if slot is None:
+                slot = (args['backend'], '', '')  # rejeu d'une clé connue : begin() rend le reçu, rien n'est lancé
+        elif not busy:
+            queued = expert_queue.enqueue_or_wait(
+                self.db, self.experts, name, args, owner=self.owner,
+                cancel=self._queue_cancel, acquire_fn=self._acquire_slot)
             if queued['status'] == 'acquired':
                 slot = queued['slot']
             elif queued['status'] != 'busy':
@@ -2129,6 +2134,9 @@ class ExpertStdioHandler(StdioHandler):
         self.active_lock = threading.Lock()
 
     def _cancel_all(self):
+        cancel = getattr(self.bridge, '_queue_cancel', None)
+        if cancel is not None:
+            cancel.set()
         with self.active_lock:
             for cancel, _ in self.active.values():
                 cancel.set()

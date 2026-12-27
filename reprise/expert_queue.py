@@ -104,32 +104,37 @@ def _is_head(db, backend, ticket_id):
     return row is not None and row[0] == ticket_id
 
 
+def _active_thread_slot(db, name, args, backend):
+    thread_id = args.get('thread_id')
+    if name in ('reprise_followup', 'codex_followup') and isinstance(thread_id, str) and thread_id:
+        row = db.execute('SELECT slot FROM expert_active_turns WHERE backend=? AND thread_id=?',
+                         (backend, thread_id)).fetchone()
+        return row is not None
+    return False
+
+
 def enqueue_or_wait(db, experts, name, args, *, owner, max_queue_depth=None,
                     max_wait_seconds=None, cancel=None, clock=time.monotonic,
-                    now_fn=time.time, sleep_fn=None):
-    """Try immediate slot acquisition; otherwise wait in a bounded FIFO queue.
+                    now_fn=time.time, sleep_fn=None, acquire_fn=None):
+    """Strict FIFO bounded wait queue over expert_active_turns.
 
-    Returns dict:
-    - {'status': 'acquired', 'slot': slot, 'queued': bool, 'waited_seconds': float}
-    - {'status': 'busy', 'slot': None, 'backend': backend, 'queue_state': 'disabled'}
-    - {'status': 'queue_full', 'slot': None, 'backend': backend, 'reason_code': 'queue_full', ...}
-    - {'status': 'queue_timeout', 'slot': None, 'backend': backend, 'reason_code': 'queue_timeout', ...}
-    - {'status': 'cancelled', 'slot': None, 'backend': backend, 'reason_code': 'cancelled', ...}
+    New callers never jump ahead of live waiters (followup reuse on an already
+    active thread bypasses the queue because it acquires no extra slot).
     """
     backend = args.get('backend', 'codex')
     if not isinstance(backend, str) or not backend:
         backend = 'codex'
+    acquire = acquire_fn or (lambda n, a: expert_slots.acquire_slot(db, experts, n, a))
     entry = (experts or {}).get(backend) or {}
     q_depth = entry.get('queue_depth', 0) if max_queue_depth is None else max_queue_depth
     q_wait = entry.get('queue_wait_seconds', DEFAULT_QUEUE_WAIT_SECONDS) if max_wait_seconds is None else max_wait_seconds
     q_depth = int(q_depth)
     q_wait = min(max(float(q_wait), 0.0), MAX_QUEUE_WAIT_SECONDS)
 
-    slot = expert_slots.acquire_slot(db, experts, name, args)
-    if slot is not None:
-        return {'status': 'acquired', 'slot': slot, 'backend': backend, 'queued': False, 'waited_seconds': 0.0}
-    if q_depth <= 0 or q_wait <= 0:
-        return {'status': 'busy', 'slot': None, 'backend': backend, 'queue_state': 'disabled'}
+    if _active_thread_slot(db, name, args, backend):
+        slot = acquire(name, args)
+        if slot is not None:
+            return {'status': 'acquired', 'slot': slot, 'backend': backend, 'queued': False, 'waited_seconds': 0.0}
 
     started = clock()
     deadline = started + q_wait
@@ -137,14 +142,39 @@ def enqueue_or_wait(db, experts, name, args, *, owner, max_queue_depth=None,
     now = now_fn()
     expires_at = now + q_wait
 
-    db.execute('BEGIN IMMEDIATE')
+    db_started = not db.in_transaction
+    if db_started:
+        db.execute('BEGIN IMMEDIATE')
+    try:
+        _prune_locked(db, backend=backend, now=now)
+        current = db.execute(
+            'SELECT COUNT(*) FROM expert_slot_queue WHERE backend=?',
+            (backend,)).fetchone()[0]
+        if db_started:
+            db.execute('COMMIT')
+    except BaseException:
+        if db_started and db.in_transaction:
+            db.execute('ROLLBACK')
+        raise
+
+    if current == 0:
+        slot = acquire(name, args)
+        if slot is not None:
+            return {'status': 'acquired', 'slot': slot, 'backend': backend, 'queued': False, 'waited_seconds': 0.0}
+    if q_depth <= 0 or q_wait <= 0:
+        return {'status': 'busy', 'slot': None, 'backend': backend, 'queue_state': 'disabled'}
+
+    db_started = not db.in_transaction
+    if db_started:
+        db.execute('BEGIN IMMEDIATE')
     try:
         _prune_locked(db, backend=backend, now=now)
         current = db.execute(
             'SELECT COUNT(*) FROM expert_slot_queue WHERE backend=?',
             (backend,)).fetchone()[0]
         if current >= q_depth:
-            db.execute('ROLLBACK')
+            if db_started:
+                db.execute('ROLLBACK')
             return {
                 'status': 'queue_full', 'slot': None, 'backend': backend,
                 'reason_code': 'queue_full', 'queue_depth': current,
@@ -154,9 +184,10 @@ def enqueue_or_wait(db, experts, name, args, *, owner, max_queue_depth=None,
             'INSERT INTO expert_slot_queue(backend, ticket_id, request_key, owner, enqueued_at, expires_at) '
             'VALUES (?,?,?,?,?,?)',
             (backend, ticket_id, args.get('request_key'), str(owner), now, expires_at))
-        db.execute('COMMIT')
+        if db_started:
+            db.execute('COMMIT')
     except BaseException:
-        if db.in_transaction:
+        if db_started and db.in_transaction:
             db.execute('ROLLBACK')
         raise
 
@@ -170,7 +201,7 @@ def enqueue_or_wait(db, experts, name, args, *, owner, max_queue_depth=None,
                 }
             prune(db, backend=backend, now=now_fn())
             if _is_head(db, backend, ticket_id):
-                slot = expert_slots.acquire_slot(db, experts, name, args)
+                slot = acquire(name, args)
                 if slot is not None:
                     return {
                         'status': 'acquired', 'slot': slot, 'backend': backend,

@@ -101,6 +101,22 @@ class ExpertQueueTests(unittest.TestCase):
         snap = expert_queue.snapshot(db, experts)
         self.assertEqual((snap['codex']['capacity'], snap['codex']['active'], snap['codex']['queued']), (1, 1, 0))
 
+    def test_newcomer_cannot_jump_ahead_of_live_waiter(self):
+        db = _make_db()
+        self.addCleanup(db.close)
+        experts = {'codex': {'capacity': 1, 'queue_depth': 2, 'queue_wait_seconds': 0.1}}
+        now = time.time()
+        # No active slot, but a live waiter is already queued at the head.
+        db.execute('INSERT INTO expert_slot_queue VALUES (?,?,?,?,?,?)',
+                   ('codex', 'head-ticket', 'w1', 'live-owner', now - 1, now + 30))
+        db.commit()
+        with mock.patch('expert_queue.owner_alive', return_value=True):
+            res = expert_queue.enqueue_or_wait(
+                db, experts, 'reprise_delegate', {'backend': 'codex', 'request_key': 'newcomer'},
+                owner='live-owner')
+        self.assertEqual(res['status'], 'queue_timeout')
+        self.assertEqual(db.execute('SELECT COUNT(*) FROM expert_active_turns').fetchone()[0], 0)
+
 
 if __name__ == '__main__':
     unittest.main()

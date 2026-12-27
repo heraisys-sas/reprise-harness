@@ -252,8 +252,11 @@ def _review(db, payload):
         return claude_worker.delegate(db, payload['expert_scope'], program, root, question, route=route,
                                       token_file=payload['token_file'],
                                       subscription_only=payload['subscription_only'], **payload['worker'])
-    import delegation_stream
-    writer = delegation_stream.StreamWriter(db, root, payload['request_key'])
+    writer = None
+    if db is not None and payload.get('request_key'):
+        import delegation_stream
+        writer = delegation_stream.StreamWriter(db, root, payload['request_key'])
+    on_stream = writer.append if writer is not None else None
     if backend == 'claude-code':
         import claude_expert
         result = claude_expert.review(program, root, question, paths=payload['paths'], thread_id=thread_id,
@@ -264,7 +267,7 @@ def _review(db, payload):
         result = autoclaw_expert.review(program, root, question, route=route, home=payload['home'],
                                         state=payload['state'], thread_id=thread_id,
                                         paths_=payload['paths'], timeout=payload['timeout'],
-                                        on_stream=writer.append, **extra)
+                                        on_stream=on_stream, **extra)
     elif backend == 'remote-ssh':
         import remote_agent
         result = remote_agent.review(route['machine'], root, question, state=payload['state'],
@@ -274,10 +277,11 @@ def _review(db, payload):
         result = dsh_expert.review(program, root, question, route=route, profile=payload['profile'],
                                    state=payload['state'], thread_id=thread_id, paths=payload['paths'],
                                    timeout=payload['timeout'], call_chain=payload.get('call_chain'),
-                                   tools=payload.get('tools'), on_stream=writer.append, **extra)
+                                   tools=payload.get('tools'), on_stream=on_stream, **extra)
     else:
         raise ValueError('Backend non détachable')
-    writer.finish(result.get('status') or 'finished')
+    if writer is not None:
+        writer.finish(result.get('status') or 'finished')
     # Un tour dsh coupé au délai garde sa session : sa route est mémorisée pour reprise_followup.
     kept = ('finished', 'timed_out') if backend == 'dsh' else ('finished',)
     if result.get('status') in kept and result.get('resumable') is True and result.get('thread_id'):

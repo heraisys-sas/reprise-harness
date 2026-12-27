@@ -385,7 +385,7 @@ def review(program, values, project_root, question, paths=None, timeout=None, th
                 elif native == 'interrupted':
                     result.update(status='interrupted', phase='interrupted', work_completed=False,
                                   terminal_evidence='native:interrupted', next_action='collect')
-                    keep_client = True
+                    keep_client = False
                 else:
                     result.update(status='needs_review', phase='finished', work_completed=False,
                                   terminal_evidence='native:' + str(native), next_action='reconcile')

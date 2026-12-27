@@ -7,6 +7,7 @@ detached subprocesses (`dsh_jobs`) via cursor reads / bounded long-polling in
 active turn or lose its terminal receipt.
 """
 import json
+import re
 import sqlite3
 import threading
 import time
@@ -21,7 +22,12 @@ MAX_STREAM_BYTES = 512 * 1024
 MAX_READ_LIMIT = 100
 DEFAULT_READ_LIMIT = 50
 MAX_WAIT_SECONDS = 30.0
+SECRET_WINDOW_CHARS = 256
 TRUNCATED_MARKER = 'stream_truncated'
+_TRAILING_WS_RE = re.compile(r'\s+$')
+_TRAILING_SECRET_PREFIX_RE = re.compile(
+    r'(?i)(?:bearer|authorization\s*:|api[_-]?key\s*[:=]|token\s*[:=]|secret\s*[:=]|password\s*[:=])\s+$'
+)
 
 
 def install(db):
@@ -62,6 +68,7 @@ class StreamWriter:
         self._lock = threading.Lock()
         self._seq = 0
         self._bytes = 0
+        self._delta_buf = ''
         self._truncated = False
         self.degraded = False
         self._init_counters()
@@ -80,33 +87,75 @@ class StreamWriter:
         except sqlite3.Error:
             self.degraded = True
 
-    def append(self, kind, text):
-        if kind not in KINDS:
-            raise ValueError('Unknown stream kind: %r' % (kind,))
-        if not isinstance(text, str) or not text:
-            return []
-        safe = redact_chunk(text)
-        pieces = _split_text(safe, MAX_CHUNK_CHARS)
-        emitted = []
-        with self._lock:
-            for piece in pieces:
-                stamp = float(self._now())
-                piece_bytes = len(piece.encode('utf-8'))
-                if self._truncated and kind != 'final' and kind != 'error':
-                    return emitted
-                if (kind not in ('final', 'error')
-                        and (self._seq >= self.max_chunks - 1 or self._bytes + piece_bytes > self.max_bytes)):
-                    if not self._truncated:
-                        self._truncated = True
-                        self._record_locked('status', TRUNCATED_MARKER, stamp, emitted)
-                    return emitted
-                self._record_locked(kind, piece, stamp, emitted)
+    def _emit_events(self, emitted):
         for event in emitted:
             if self._on_emit is not None:
                 try:
                     self._on_emit(event)
                 except Exception:
                     pass
+
+    def _flush_text_locked(self, kind, text, emitted):
+        safe = redact_chunk(text)
+        for piece in _split_text(safe, MAX_CHUNK_CHARS):
+            stamp = float(self._now())
+            piece_bytes = len(piece.encode('utf-8'))
+            if self._truncated and kind not in ('final', 'error'):
+                return
+            if (kind not in ('final', 'error')
+                    and (self._seq >= self.max_chunks - 1 or self._bytes + piece_bytes > self.max_bytes)):
+                if not self._truncated:
+                    self._truncated = True
+                    self._record_locked('status', TRUNCATED_MARKER, stamp, emitted)
+                return
+            self._record_locked(kind, piece, stamp, emitted)
+
+    def _flush_delta_locked(self, emitted, *, final=False):
+        if not self._delta_buf:
+            return
+        combined = self._delta_buf
+        if final:
+            self._delta_buf = ''
+            self._flush_text_locked('delta', combined, emitted)
+            return
+        # Hold back incomplete tokens and secret-bearing headers (G2) so a secret
+        # split across multiple deltas is redacted before storage or push.
+        if '-----BEGIN' in combined and '-----END' not in combined:
+            if len(combined) > MAX_CHUNK_CHARS:
+                self._delta_buf = combined[-SECRET_WINDOW_CHARS:]
+                self._flush_text_locked('delta', combined[:-SECRET_WINDOW_CHARS], emitted)
+            return
+        if _TRAILING_WS_RE.search(combined) and not _TRAILING_SECRET_PREFIX_RE.search(combined):
+            self._delta_buf = ''
+            self._flush_text_locked('delta', combined, emitted)
+            return
+        match = re.search(r'\s', combined[::-1])
+        if match is not None:
+            cut = len(combined) - match.start()
+            head, tail = combined[:cut], combined[cut:]
+            if head and not _TRAILING_SECRET_PREFIX_RE.search(head):
+                self._delta_buf = tail
+                self._flush_text_locked('delta', head, emitted)
+                return
+        if len(combined) > SECRET_WINDOW_CHARS:
+            head, tail = combined[:-SECRET_WINDOW_CHARS], combined[-SECRET_WINDOW_CHARS:]
+            self._delta_buf = tail
+            self._flush_text_locked('delta', head, emitted)
+
+    def append(self, kind, text):
+        if kind not in KINDS:
+            raise ValueError('Unknown stream kind: %r' % (kind,))
+        if not isinstance(text, str) or not text:
+            return []
+        emitted = []
+        with self._lock:
+            if kind == 'delta':
+                self._delta_buf += text
+                self._flush_delta_locked(emitted, final=False)
+            else:
+                self._flush_delta_locked(emitted, final=True)
+                self._flush_text_locked(kind, text, emitted)
+        self._emit_events(emitted)
         return emitted
 
     def _record_locked(self, kind, text, stamp, emitted):
@@ -132,6 +181,10 @@ class StreamWriter:
         emitted.append(event)
 
     def finish(self, status='finished', summary=None):
+        emitted = []
+        with self._lock:
+            self._flush_delta_locked(emitted, final=True)
+        self._emit_events(emitted)
         if isinstance(summary, str) and summary.strip():
             self.append('final', summary)
         else:

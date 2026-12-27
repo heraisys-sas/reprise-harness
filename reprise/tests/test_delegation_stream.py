@@ -29,10 +29,10 @@ class DelegationStreamTests(unittest.TestCase):
         writer = delegation_stream.StreamWriter(db, 's', 'k1', on_emit=emitted.append,
                                                 max_chunks=4, max_bytes=1024)
         fake_secret = 'ghp_' + 'a' * 36
-        writer.append('delta', 'token=' + fake_secret)
-        writer.append('delta', 'chunk-2')
-        writer.append('delta', 'chunk-3')
-        writer.append('delta', 'chunk-4-dropped')
+        writer.append('delta', 'token=' + fake_secret + ' ')
+        writer.append('delta', 'chunk-2 ')
+        writer.append('delta', 'chunk-3 ')
+        writer.append('delta', 'chunk-4-dropped ')
         writer.finish('finished')
 
         page = delegation_stream.read(db, 's', 'k1', after_seq=0, limit=10)
@@ -41,6 +41,25 @@ class DelegationStreamTests(unittest.TestCase):
         self.assertNotIn(fake_secret, json.dumps(page))
         self.assertTrue(all(fake_secret not in e['text'] for e in emitted))
         self.assertEqual([c['seq'] for c in page['chunks']], list(range(1, len(page['chunks']) + 1)))
+
+    def test_redacts_secret_split_across_two_deltas(self):
+        db = _make_db()
+        self.addCleanup(db.close)
+        db.execute("INSERT INTO delegation_requests VALUES ('s', 'ks', 'running')")
+        db.commit()
+        emitted = []
+        writer = delegation_stream.StreamWriter(db, 's', 'ks', on_emit=emitted.append)
+        full_secret = 'ghp_' + 'b' * 36
+        writer.append('delta', 'token=gh')
+        writer.append('delta', 'p_' + 'b' * 36)
+        writer.append('delta', ' done ')
+        writer.finish('finished')
+        page = delegation_stream.read(db, 's', 'ks', after_seq=0, limit=50)
+        joined = ''.join(c['text'] for c in page['chunks'] if c['kind'] == 'delta')
+        emitted_joined = ''.join(e['text'] for e in emitted if e['kind'] == 'delta')
+        self.assertNotIn(full_secret, joined)
+        self.assertNotIn(full_secret, emitted_joined)
+        self.assertIn('done', joined)
 
     def test_wait_chunks_reads_wal_safe_cursor_and_done(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -52,6 +71,7 @@ class DelegationStreamTests(unittest.TestCase):
                 writer = delegation_stream.StreamWriter(db, 's', 'k2')
                 writer.append('delta', 'hello ')
                 writer.append('delta', 'world')
+                writer.finish('finished')
 
                 first = delegation_stream.wait_chunks(db_path, 's', 'k2', after_seq=0, limit=1, wait_seconds=0.0)
                 self.assertEqual(first['chunks'][0]['text'], 'hello ')
@@ -68,7 +88,6 @@ class DelegationStreamTests(unittest.TestCase):
                 done = delegation_stream.wait_chunks(db_path, 's', 'k2', after_seq=second['next_seq'],
                                                      limit=5, wait_seconds=0.0)
                 self.assertTrue(done['done'])
-                self.assertEqual(done['chunks'], [])
             finally:
                 db.close()
 
