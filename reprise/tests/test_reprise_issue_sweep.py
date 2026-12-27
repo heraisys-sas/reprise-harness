@@ -7,6 +7,7 @@ import sys
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
 sys.path.insert(0, str(Path(__file__).parent))
@@ -76,6 +77,53 @@ class SweepTests(unittest.TestCase):
                 self.assertEqual((item['action'], os.path.isdir(self.codex)), ('keep', True), item)
                 self.assertIn(name, item['reason'])
                 os.unlink(os.path.join(self.codex, name))
+
+    def test_fichier_ou_dossier_ignore_non_sensible_empeche_le_retrait(self):
+        """#746 : un ignore non sensible n'est ni photographie ni signale -> il interdit le retrait."""
+        self.mark(self.codex)
+        self.write(self.codex, '.gitignore', 'build/\n*.local\n')
+        self.write(self.codex, 'essai.local', 'travail\n')
+        self.write(self.codex, 'build/artefact.txt', 'x\n')
+        (item,) = self.run_sweep(15)
+        self.assertEqual((item['action'], os.path.isdir(self.codex)), ('keep', True), item)
+        self.assertIn('essai.local', item['reason'])
+        self.assertIn('build/', item['reason'])
+        self.assertEqual(self.read(self.codex, 'essai.local'), 'travail\n')
+        self.assertEqual(self.read(self.codex, 'build/artefact.txt'), 'x\n')
+
+    def test_caches_et_dossiers_vides_ne_gardent_pas_le_dossier(self):
+        self.mark(self.codex)
+        self.write(self.codex, '.gitignore', 'build/\n__pycache__/\n.DS_Store\n')
+        os.makedirs(os.path.join(self.codex, 'build', 'vide'))
+        self.write(self.codex, 'outil/__pycache__/a.pyc', 'x\n')
+        self.write(self.codex, '.pytest_cache/.gitignore', '*\n')  # pytest ignore son propre cache
+        self.write(self.codex, '.pytest_cache/v/n', 'x\n')
+        self.write(self.codex, '.DS_Store', 'x\n')
+        (item,) = self.run_sweep(15)
+        self.assertEqual((item['action'], os.path.exists(self.codex)), ('removed', False), item)
+
+    def test_secret_dans_un_cache_empeche_le_retrait(self):
+        self.mark(self.codex)
+        self.write(self.codex, '.gitignore', '__pycache__/\n')
+        self.write(self.codex, '__pycache__/.env', 'secret\n')
+        (item,) = self.run_sweep(15)
+        self.assertEqual((item['action'], os.path.isdir(self.codex)), ('keep', True), item)
+
+    def test_fichier_ignore_apparu_pendant_la_photo_empeche_le_retrait(self):
+        self.mark(self.codex)
+        self.write(self.codex, '.gitignore', '*.local\n')
+        real = photo.take
+
+        def take(*args, **kwargs):
+            result = real(*args, **kwargs)
+            self.write(self.codex, 'essai.local', 'travail\n')
+            return result
+
+        with mock.patch.object(photo, 'take', take):
+            (item,) = self.run_sweep(15)
+        self.assertEqual(item['action'], 'keep', item)
+        self.assertIn('essai.local', item['reason'])
+        self.assertEqual(self.read(self.codex, 'essai.local'), 'travail\n')
 
     def test_agent_au_travail_ou_bail_en_cours(self):
         self.mark(self.codex)

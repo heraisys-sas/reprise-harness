@@ -68,8 +68,9 @@ Reprise passe une fois par heure ; `reprise work sweep` montre à blanc ce qui s
 | PR fusionnée par Reprise, ou dossier de revue resté intact | Photo, puis retrait après 1 jour |
 | Agent sans réponse, dossier créé pour ce tour et resté vide | Retrait immédiat, après la photo de fin (#740) |
 | Aucune activité depuis 14 jours | Photo, puis retrait |
-| Photo impossible ou incomplète, `.env` ignoré par Git | Gardé et signalé |
+| Photo impossible ou incomplète, fichier ignoré par Git, sensible ou non (#746) | Gardé et signalé |
 
+- **Fichiers ignorés par Git (#746)** : `__pycache__`, `.pytest_cache`, `.DS_Store` et les dossiers vides ne gardent pas un dossier, car ils se régénèrent (décision opérateur 27/12, #746). La vérification est refaite juste avant le retrait.
 - **Photos** : 30 jours ; 90 jours pour la dernière de chaque issue. Un retrait prend toujours une photo neuve. Passé ce délai, un travail jamais commité est perdu.
 - **Copies de tests (#431)** : après un plantage, elles attendaient le prochain lancement de tests, et les dossiers `rv-*` et `rv-base-*` restaient. Le passage horaire les retire quand leur processus est mort.
 - **Limites** : lectures locales seulement. Une PR fusionnée sur GitHub sans Reprise, ou une issue simplement fermée, attend donc les 14 jours. Les branches locales restent.
