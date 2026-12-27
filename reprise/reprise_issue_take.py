@@ -512,19 +512,30 @@ def delegation_mark(worktree):
         return None
 
 
-def remove_untouched(workspace, worktree, head, replacing=False):
-    """Retire le worktree s'il est reste sur head sans changement ; True si retire. Jamais de --force.
+def _untouched(worktree, head):
+    return _git(worktree, 'rev-parse', 'HEAD') == head and not _git(worktree, 'status', '--porcelain')
 
-    Des fichiers ignores par Git le gardent aussi, sauf replacing : le dossier est alors recree
-    aussitot, et le garder refuserait la prise de l'issue (choix d'agent, a valider, #740)."""
+
+def remove_untouched(workspace, worktree, head):
+    """Retire le worktree s'il est reste sur head sans changement ni fichier ignore par Git (hors caches) ;
+    True si retire. Jamais de --force."""
     import reprise_issue_save  # import tardif : reprise_issue_save importe ce module
-    if _git(worktree, 'rev-parse', 'HEAD') != head or _git(worktree, 'status', '--porcelain'):
-        return False
-    if not replacing and reprise_issue_save.ignored_data(worktree):
+    if not _untouched(worktree, head) or reprise_issue_save.ignored_data(worktree):
         return False
     _git(workspace, 'worktree', 'remove', worktree)
     _PINNED.discard(os.path.realpath(worktree))
     return True
+
+
+def _checkout(workspace, target, in_place, start, *options):
+    """Cree le worktree ; in_place : bascule celui qui existe, dont les fichiers ignores restent (#740)."""
+    if not in_place:
+        _git(workspace, 'worktree', 'add', *(options + (target, start)))
+        return
+    try:
+        _git(target, 'checkout', '--no-overwrite-ignore', *(options + (start, '--')))
+    except subprocess.CalledProcessError:  # un fichier ignore serait ecrase
+        raise WorktreeRefused()
 
 
 def _issue_ref(workspace, number, base, remote):
@@ -560,9 +571,9 @@ def review_worktree(workspace, number, base, remote='origin'):
             mark = delegation_mark(target)
             if mark is None:
                 raise WorktreeRefused()
-            if mark == head or not remove_untouched(workspace, target, mark, replacing=True):
+            if mark == head or not (remove_untouched(workspace, target, mark) or _untouched(target, mark)):
                 return target, False, fetched
-        _git(workspace, 'worktree', 'add', '--detach', target, head)
+        _checkout(workspace, target, os.path.lexists(target), head, '--detach')
         _mark_created(target, number, review_head=head)
     return target, not existed, fetched
 
@@ -591,18 +602,18 @@ def prepare_worktree(workspace, common_dir, number, branch, base, remote='origin
             busy.holders = holders
             raise busy
         mark = delegation_mark(target)
-        if mark is not None:  # worktree de revue : remplace par celui de la branche s'il est intact
-            remove_untouched(workspace, target, mark, replacing=True)
-        existed = os.path.lexists(target)
+        # worktree de revue intact : remplace par celui de la branche, ou bascule s'il a des fichiers ignores
+        in_place = mark is not None and not remove_untouched(workspace, target, mark) and _untouched(target, mark)
+        existed = os.path.lexists(target) and not in_place
         if existed:
             if listed.get(os.path.realpath(target)) != ref:
                 raise WorktreeRefused()
         elif _git_ok(workspace, 'show-ref', '--verify', '--quiet', ref):
-            _git(workspace, 'worktree', 'add', target, branch)
+            _checkout(workspace, target, in_place, branch)
         elif _git_ok(workspace, 'show-ref', '--verify', '--quiet', 'refs/remotes/%s/%s' % (remote, branch)):
-            _git(workspace, 'worktree', 'add', '--track', '-b', branch, target, '%s/%s' % (remote, branch))
+            _checkout(workspace, target, in_place, '%s/%s' % (remote, branch), '--track', '-b', branch)
         else:
-            _git(workspace, 'worktree', 'add', '--no-track', '-b', branch, target, '%s/%s' % (remote, base))
+            _checkout(workspace, target, in_place, '%s/%s' % (remote, base), '--no-track', '-b', branch)
         if os.path.islink(target) or os.path.dirname(os.path.realpath(target)) != os.path.dirname(target):
             raise WorktreeRefused()
         if not existed:
