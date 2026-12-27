@@ -118,6 +118,16 @@ def credentials_path(home):
     return Path(home) / '.zcode' / 'v2' / 'credentials.json'
 
 
+def secret_command(home):
+    """Commande shell qui crée le secret chiffrant la connexion, sans jamais remplacer un secret existant.
+
+    AutoClaw2 lit ce fichier (0600) à côté des identifiants quand il n'atteint pas le Trousseau ; l'app 2.9.1
+    ne livre pas la bibliothèque du Trousseau, et `login` échoue sans lui (#767)."""
+    secret = shlex.quote(str(credentials_path(home).with_name('credential-secret')))
+    return ('(umask 077 && mkdir -p %s && { [ -s %s ] || /usr/bin/openssl rand -hex 32 > %s; })'
+            % (shlex.quote(str(credentials_path(home).parent)), secret, secret))
+
+
 def child_paths(home):
     home = Path(home)
     return {'HOME': str(home), 'ZCODE_DATA_BASE_DIR': str(home),
@@ -129,8 +139,8 @@ def operator_command(program=DEFAULT_PROGRAM, home=None):
     home = Path(home or default_home())
     found = paths(program)
     env = ' '.join('%s=%s' % (key, shlex.quote(value)) for key, value in child_paths(home).items())
-    return ('mkdir -p -m 700 %s && cd %s && env %s %s %s login zai'
-            % (shlex.quote(str(home)), shlex.quote(str(home)), env,
+    return ('mkdir -p -m 700 %s && cd %s && %s && env %s %s %s login zai'
+            % (shlex.quote(str(home)), shlex.quote(str(home)), secret_command(home), env,
                shlex.quote(str(found['node'])), shlex.quote(str(found['zcode']))))
 
 
