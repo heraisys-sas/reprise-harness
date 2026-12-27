@@ -302,7 +302,7 @@ def child_environment(checkpoint_run_root=None, call_chain=None):
     Le jeton loopback local de compaction (REPRISE_CHECKPOINT_TOKEN) est transmis
     depuis le fichier 0600 géré par Reprise (ou l'environnement courant si présent)
     afin d'éviter les 401 sur la compaction interne sans exposer de clé API externe.
-    Propage REPRISE_CALL_CHAIN (#661) en ajoutant « dsh » pour bloquer les cycles.
+    Propage REPRISE_CALL_CHAIN (#661) en y comptant ce saut vers « dsh ».
     """
     import checkpoint_completions
     keep = ('HOME', 'USER', 'LOGNAME', 'PATH', 'TMPDIR', 'LANG', 'LC_ALL',
@@ -311,7 +311,9 @@ def child_environment(checkpoint_run_root=None, call_chain=None):
         'DSH_PERMISSION_MODE': 'workspace-write'}
     raw_chain = os.environ.get('REPRISE_CALL_CHAIN', '') if call_chain is None else call_chain
     items = raw_chain.split(',') if isinstance(raw_chain, str) else list(raw_chain)
-    chain = list(dict.fromkeys([s.strip() for s in items if isinstance(s, str) and s.strip()] + ['dsh']))
+    chain = [s.strip() for s in items if isinstance(s, str) and s.strip()]
+    if chain[-1:] != ['dsh']:
+        chain.append('dsh')
     env['REPRISE_CALL_CHAIN'] = ','.join(chain)
     token = (os.environ.get(checkpoint_completions.TOKEN_ENV, '').strip() or None) if checkpoint_run_root is None else None
     if not token:

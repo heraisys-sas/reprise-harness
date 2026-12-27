@@ -72,7 +72,7 @@ DESKTOP_SOCKET = runtime_paths.QUICK_APPLY_SOCKET  # ~/.reprise/run/quick-entry.
 # présent et exécutable, puis persisté dans le manifeste (comme DESKTOP_SOCKET).
 DSH_PROGRAM = Path('/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh')
 # #320 / #661 : profil DSH cible de la route Reprise → DSH (--dsh-profile du pont).
-# Ouvert à tout Reprise en mode non récursif obligatoire (--caller-backend dsh).
+# Ouvert à tout Reprise ; --caller-backend dsh obligatoire pour compter les sauts.
 DSH_ROUTE_PROFILE = 'reprise-dsh'
 
 
@@ -325,7 +325,7 @@ def _bridge_entries(release, state, tools, project, profile, managed, output_res
         # headless dédié préparé par l'opérateur.
         args.extend(['--dsh-program', str(dsh_program)])
     if is_dsh_route_profile(profile):
-        # #661 : garde anti-auto-délégation épinglée en dur pour le profil de route.
+        # #661 : appelant épinglé en dur pour le profil de route, compté dans les trois sauts.
         args.extend(['--caller-backend', 'dsh'])
     if autoclaw_program:
         # #321 : route Reprise → AutoClaw v2 (auto via sa route automatique, #310) ; home
@@ -1651,7 +1651,7 @@ def verify(home, profile, root=None, project=None):
         # Bloc reformatté équivalent : accepté sans réécriture ici.
         reconciled = digest(block.encode())
     if is_dsh_route_profile(profile):
-        # #661 : vérifie la garde anti-auto-délégation dans le bloc installé de reprise-dsh.
+        # #661 : l'appelant doit être déclaré dans le bloc installé de reprise-dsh.
         bridge_rows = [row for row in block_entries(block) if row.get('id') == 'reprise-codex-expert']
         bridge_args = bridge_rows[0].get('config', {}).get('args', []) if len(bridge_rows) == 1 else []
         try:
@@ -1660,7 +1660,7 @@ def verify(home, profile, root=None, project=None):
         except ValueError:
             valid_guard = False
         if not valid_guard:
-            raise ValueError('Profil reprise-dsh sans garde anti-récursion --caller-backend dsh.')
+            raise ValueError('Profil reprise-dsh sans --caller-backend dsh : ses délégations ne seraient pas comptées.')
     # #324 : un connecteur mémoire encore installé est une dérive ; verify la refuse.
     if memory_integration.active(old) or any(row.get('id') == memory_integration.CONNECTOR for row in block_entries(block)):
         raise ValueError(memory_integration.RETIRED_MESSAGE)

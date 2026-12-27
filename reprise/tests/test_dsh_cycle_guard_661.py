@@ -1,4 +1,4 @@
-"""#661 : garde anti-auto-délégation, anti-cycle, profondeur max 3 sauts et reprise-dsh."""
+"""#661, #767 : trois sauts au plus, auto-délégation comprise, et reprise-dsh."""
 import json
 import os
 from pathlib import Path
@@ -25,27 +25,38 @@ class CycleGuardTests(unittest.TestCase):
     def bridge(self, **kw):
         return expert_mcp.Bridge(str(self.root), {}, str(self.state), **kw)
 
-    def test_parse_call_chain_deduplicates_and_preserves_order(self):
-        self.assertEqual(expert_mcp.parse_call_chain('dsh, claude-code, dsh, , codex'), ('dsh', 'claude-code', 'codex'))
-        self.assertEqual(expert_mcp.parse_call_chain(['dsh', 'dsh', 'chatgpt']), ('dsh', 'chatgpt'))
+    def test_parse_call_chain_keeps_order_and_repeats(self):
+        self.assertEqual(expert_mcp.parse_call_chain('dsh, claude-code, dsh, , codex'),
+                         ('dsh', 'claude-code', 'dsh', 'codex'))
+        self.assertEqual(expert_mcp.parse_call_chain(['dsh', 'dsh', 'chatgpt']), ('dsh', 'dsh', 'chatgpt'))
         self.assertEqual(expert_mcp.parse_call_chain(''), ())
 
-    def test_self_delegation_refused_without_admission(self):
-        b = self.bridge(caller_backend='dsh')
+    def test_self_delegation_is_open_and_stops_at_three_hops(self):
+        chain = ('dsh',)
+        for expected in (('dsh', 'dsh'), ('dsh', 'dsh', 'dsh')):
+            b = self.bridge(caller_backend='dsh', call_chain=chain)
+            self.addCleanup(b.db.close)
+            self.assertIsNone(b._delegation_guard('dsh'))
+            chain = b._next_call_chain('dsh')
+            self.assertEqual(chain, expected)
+            env = dsh_expert.child_environment(checkpoint_run_root=self.tmp.name, call_chain=chain)
+            self.assertEqual(env['REPRISE_CALL_CHAIN'], ','.join(expected))
+        b = self.bridge(caller_backend='dsh', call_chain=chain)
         self.addCleanup(b.db.close)
         res = b._call('reprise_delegate', {'question': 'hi', 'kind': 'expertise', 'backend': 'dsh'})
-        self.assertEqual(res['status'], 'refused')
-        self.assertEqual(res['reason_code'], 'self_delegation_refused')
+        self.assertEqual((res['status'], res['reason_code']), ('refused', 'delegation_depth_exceeded'))
         self.assertFalse(res['dispatched'])
         self.assertEqual(b.db.execute('SELECT COUNT(*) FROM delegation_requests').fetchone()[0], 0)
 
-    def test_indirect_cycle_refused(self):
+    def test_return_to_an_earlier_backend_counts_as_a_hop(self):
         b = self.bridge(caller_backend='claude-code', call_chain=('dsh',))
         self.addCleanup(b.db.close)
-        res = b._call('reprise_delegate', {'question': 'hi', 'kind': 'expertise', 'backend': 'dsh'})
-        self.assertEqual(res['status'], 'refused')
-        self.assertEqual(res['reason_code'], 'delegation_cycle_refused')
-        self.assertFalse(res['dispatched'])
+        self.assertIsNone(b._delegation_guard('dsh'))
+        self.assertEqual(b._next_call_chain('dsh'), ('dsh', 'claude-code', 'dsh'))
+
+    def test_every_hop_can_hold_its_own_slot(self):
+        capacity = expert_mcp.load_experts_manifest()['dsh']['capacity']
+        self.assertGreaterEqual(capacity, expert_mcp.MAX_DELEGATION_DEPTH)
 
     def test_depth_limit_allows_hop_3_and_refuses_hop_4(self):
         b3 = self.bridge(caller_backend='claude-code', call_chain=('dsh',))
@@ -79,7 +90,7 @@ class CycleGuardTests(unittest.TestCase):
             env = dsh_expert.child_environment(checkpoint_run_root=self.tmp.name)
             self.assertEqual(env['REPRISE_CALL_CHAIN'], 'codex,claude-code,dsh')
         env2 = dsh_expert.child_environment(checkpoint_run_root=self.tmp.name, call_chain=('dsh', 'claude-code'))
-        self.assertEqual(env2['REPRISE_CALL_CHAIN'], 'dsh,claude-code')
+        self.assertEqual(env2['REPRISE_CALL_CHAIN'], 'dsh,claude-code,dsh')
 
     def test_verify_detects_missing_caller_backend_on_reprise_dsh(self):
         home = Path(self.tmp.name) / '.dsh'
