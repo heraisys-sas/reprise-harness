@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
 import desktop_mode as dm
+from support_tmp import short_tmp  # noqa: E402
 
 
 class StatusTests(unittest.TestCase):
@@ -122,7 +123,7 @@ class QuickApplyShutdownTests(unittest.TestCase):
 
     def setUp(self):
         import tempfile
-        self._temp = tempfile.TemporaryDirectory(prefix='reprise-qa-', dir='/tmp')
+        self._temp = tempfile.TemporaryDirectory(prefix='reprise-qa-', dir=short_tmp())
         self.addCleanup(self._temp.cleanup)
         self.state = Path(self._temp.name)
         self.socket_path = self.state / 'quick.sock'

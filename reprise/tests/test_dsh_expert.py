@@ -288,7 +288,7 @@ class Review(Fixture):
             project = registry.create('P', self.project, self.project)
             self.assertIsNone(dsh_expert.verify_entry(self.state, self.project))
             registry.set_verify(project['id'], {'full': ['{python}', '-V']})
-        entry = dsh_expert.verify_entry(self.state, self.project)
+        entry = dsh_expert.verify_entry(self.state, self.project.resolve())
         args = entry['config']['args']
         self.assertEqual(args[args.index('--tools') + 1], 'reprise_verify,wait_result')
         self.assertEqual(args[args.index('--caller-backend') + 1], 'dsh')

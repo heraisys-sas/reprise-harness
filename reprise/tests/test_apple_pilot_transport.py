@@ -15,6 +15,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).parents[1]))
 import apple_pilot
 import apple_pilot_transport as transport
+from support_tmp import short_tmp  # noqa: E402
 from support_portability import requires_directory
 
 FAKE_SERVER = r'''
@@ -50,7 +51,7 @@ time.sleep(1)
 class TransportTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        with tempfile.TemporaryDirectory(prefix='reprise-socket-test-', dir='/private/tmp') as directory:
+        with tempfile.TemporaryDirectory(prefix='reprise-socket-test-', dir=short_tmp('/private/tmp')) as directory:
             sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             try:
                 sock.bind(str(Path(directory) / 'probe.sock'))

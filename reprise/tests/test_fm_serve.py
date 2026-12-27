@@ -18,6 +18,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from support_tmp import short_tmp  # noqa: E402
 import fm_serve  # noqa: E402
 import service_supervisor  # noqa: E402
 
@@ -67,7 +68,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 class FmServeTest(unittest.TestCase):
     def setUp(self):
-        self.dir = tempfile.mkdtemp(prefix='fms', dir='/tmp')
+        self.dir = tempfile.mkdtemp(prefix='fms', dir=short_tmp())
         os.chmod(self.dir, 0o700)
         self.sock = Path(self.dir) / 'fm.sock'
         self.servers = []

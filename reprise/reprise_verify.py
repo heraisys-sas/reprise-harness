@@ -703,7 +703,9 @@ def parse_unittest(output):
         if lines[i] == _SEP_EQ and i + 1 < len(lines) and re.match(r'^(FAIL|ERROR): ', lines[i + 1]):
             header = lines[i + 1]
             name = header.split(': ', 1)[1].split(' ')[0]
-            match = re.search(r'\(([^)]+)\)\s*$', header)
+            # Un sous-test ajoute « (i=1) » ou « [message] » après l'identifiant.
+            match = (re.search(r' \(([A-Za-z_]\w*(?:\.\w+)+)\)', header)
+                     or re.search(r'\(([^)]+)\)\s*$', header))
             test = match.group(1) if match else name
             if match and not test.endswith('.' + name) and TEST_ID_RE.match(test + '.' + name):
                 test = test + '.' + name
@@ -1217,8 +1219,18 @@ def _base_verdict(plan, cached):
     return verdict
 
 
+FIXTURES = ('setUpClass', 'tearDownClass', 'setUpModule', 'tearDownModule')
+
+
+def _base_names(verdict):
+    """Tests en échec d'un verdict de base ; None s'il a échoué sans en nommer aucun (suite interrompue)."""
+    names = set(verdict.get('failed_tests') or [])
+    return None if verdict.get('status') == 'failed' and not names else names
+
+
 def _rerun_argv(plan, ids):
-    if not plan.get('rerun_argv') or not ids or not all(TEST_ID_RE.match(i) for i in ids):
+    if (not plan.get('rerun_argv') or not ids or not all(TEST_ID_RE.match(i) for i in ids)
+            or any(i.rsplit('.', 1)[-1] in FIXTURES for i in ids)):  # setUpClass n'est pas un test relançable
         return None
     return _expand(plan['rerun_argv'], ids)
 
@@ -1234,7 +1246,7 @@ def _base_failures(store, job, plan, worktree, run, home):
         return None
     hit = store.cached(job['project_id'], base_tree, plan['level'], plan['command_sha'])
     if hit:
-        return set(json.loads(hit['verdict_json']).get('failed_tests') or [])
+        return _base_names(json.loads(hit['verdict_json']))
     tmp = Path(tempfile.mkdtemp(prefix='rv-base-', dir=_tmp_root())).resolve()
     try:
         _mark_scratch(tmp)
@@ -1257,10 +1269,16 @@ def _base_failures(store, job, plan, worktree, run, home):
         cwd = target / plan['cwd']
         if not cwd.is_dir():
             return set()
-        verdict = classify(run(plan['argv'], cwd, target, plan['timeout'], git_common=None), home)
-        if verdict['status'] in ('passed', 'failed'):
-            return set(verdict['failed_tests'])
-        return None
+        base_plan = dict(plan, tree_hash=base_tree, requested_level=plan['level'], reason=None, snapshot=None)
+        verdict = dict(_base_verdict(base_plan, cached=False),
+                       **classify(run(plan['argv'], cwd, target, plan['timeout'], git_common=None), home))
+        if verdict['status'] not in ('passed', 'failed') or _base_names(verdict) is None:
+            return None
+        # Gardé en cache : la base n'est testée qu'une fois pour toutes les demandes qui la partagent.
+        key = KEY_PREFIX + uuid.uuid4().hex
+        store.create(key, job['project_id'], worktree, base_plan, None, 'base')
+        store.finish(key, dict(verdict, imputation=None))
+        return _base_names(verdict)
     except (OSError, subprocess.SubprocessError, tarfile.TarError):
         return None
     finally:

@@ -8,6 +8,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from support_tmp import short_tmp  # noqa: E402
 import codex_daemon
 import engines
 import runtime_paths
@@ -24,7 +25,7 @@ class DefaultSocketTests(unittest.TestCase):
         self.assertFalse(codex_daemon.is_default_socket({'socket': '/tmp/other.sock'}))
 
     def test_health_by_connect(self):
-        with tempfile.TemporaryDirectory(dir='/tmp') as folder:
+        with tempfile.TemporaryDirectory(dir=short_tmp()) as folder:
             path = Path(folder) / 's.sock'
             self.assertEqual(codex_daemon.health(path), 'stopped')
             server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)

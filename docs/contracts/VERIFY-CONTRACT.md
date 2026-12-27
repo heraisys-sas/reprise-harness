@@ -144,7 +144,8 @@ Le verdict reste ainsi sous la limite de transport compacte de `wait_result` (70
 - **Imputation.** Seules les **régressions par rapport à la base** sont imputées. Les échecs déjà présents sur `merge-base` sont exclus.
   - Leur connaissance vient du cache, ou d'une exécution bornée d'une copie `git archive` de la base dans le TMPDIR, sous la même sandbox.
   - `error`, `timeout` et `flaky` sont exclus (`imputation: excluded`).
-  - Base inconnue : `imputation: base_unknown`.
+  - Base inconnue, ou suite de la base interrompue avant de nommer ses échecs : `imputation: base_unknown`.
+  - Le résultat de la base est gardé en cache : elle n'est testée qu'une fois pour toutes les demandes qui la partagent (#431).
 - **Observation.** Chaque verdict délivré, du cache compris, est enregistré dans `verify_observations` : harness appelant, `clientInfo.name` de `initialize` (déclaratif, non authentifié), statut, niveau, `imputable`, `regressions`, `notify`. Ces observations servent à #325 et au futur registre des affirmations.
 
 ## Notifications (champ `notify` ; l'UI viendra plus tard)
@@ -172,7 +173,8 @@ Le verdict reste ainsi sous la limite de transport compacte de `wait_result` (70
   - **Projet sans commande déclarée** (ou sans registre) : `finish` passe, et le reçu porte `verify: not_configured`.
   - **Commande déclarée, verdict full `passed` du même arbre en cache** : `finish` passe, avec `verify: passed`.
   - **Commande déclarée, aucun verdict exploitable** (rien, `error` ou `timeout`) : `finish` **lance lui-même** la vérification full et refuse avec `verify_pending`. Le refus porte la `request_key` `verify-…`, que l'agent suit avec `wait_result` avant de rappeler `finish`. Une vérification déjà en cours rend la même clé.
-  - **Verdict `failed` ou `flaky` en cache pour l'arbre courant** : refus `verify_failed`, avec un résumé des tests en échec. Il n'y a pas de relance en boucle : seul un nouvel arbre, enregistré après correction, relance une vérification.
+  - **Verdict `failed` dont tous les échecs existent déjà sur la base** (`imputation: preexisting`) : `finish` passe, avec `verify: preexisting_failures` (choix d'agent, à valider, #431). Quelques tests ne peuvent pas passer dans le bac à sable (`ps`, trousseau) : ils sont signalés, sans bloquer.
+  - **Autre verdict `failed`, ou `flaky`, en cache pour l'arbre courant** : refus `verify_failed`, avec un résumé des tests en échec. Il n'y a pas de relance en boucle : seul un nouvel arbre, enregistré après correction, relance une vérification.
   - **Plafond de jobs atteint** : refus `verify_busy`.
   - **Registre illisible** : refus `VerifyRequired` (fail-closed).
 - **Moment du contrôle.** Il a lieu avant toute écriture et avant `begin_op` : un refus ne consomme pas la clé d'idempotence. Le rejeu d'une clé déjà réussie rend son résultat. `finish` vérifie d'abord que tout est enregistré, et ne lance jamais la vérification d'un arbre non enregistré.
