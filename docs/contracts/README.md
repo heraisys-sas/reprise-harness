@@ -34,6 +34,8 @@ réelles ou simulées avec preuve), **partiel** (une partie livrée, le reste tr
 | [CODEX-SESSION-OWNERSHIP](CODEX-SESSION-OWNERSHIP.md) | Propriétaires des sessions Codex (#170) | Partiel (inventaire livré) |
 | [ROUTEUR-DELEGATION-CONTRACT](ROUTEUR-DELEGATION-CONTRACT.md) | Routeur : vetos, seuils, `quality_index` | Livré (lot ①) |
 | [POLICY-ENGINE-CONTRACT](POLICY-ENGINE-CONTRACT.md) | Moteur de politique Datalog en mode ombre, faits incertains, propositions de règles (#325) | Livré en ombre (aucune décision) |
+| [AUTOCLAW-APP](AUTOCLAW-APP.md) | Demandes confiées à l'application AutoClaw (#779) | Livré (PR #780) |
+| [REMOTE-SSH](REMOTE-SSH.md) | Délégation explicite à un agent distant sur SSH (#770) | Livré (PR #777) |
 
 Procédure pour les agents disposant de droits locaux : [QUOTA-LOCAL-ACCEPTANCE](../runbooks/QUOTA-LOCAL-ACCEPTANCE.md) (tests, preuves, commits et passation).
 

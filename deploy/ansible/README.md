@@ -69,7 +69,7 @@ les seules sauvegardes supprimables).
 | `build` | `reprise_build` | construit le bundle via `release_build.py`, sans l'ouvrir |
 | `update` | `reprise_update` | `managed_update` plan/pause/apply/verify (reçu horodaté) ; ferme Reprise avant l'apply |
 | `services` | `reprise_services` | repointe le LaunchAgent scheduler, ouvre ou relance Reprise.app (père de ses services, #564) |
-| `integrations` | `reprise_integrations` | réapplique claude + harness + antigravity via les outils propriétaires |
+| `integrations` | `reprise_integrations` | réapplique `claude`, `harness`, `claude-code` et `antigravity` via les outils propriétaires (supporte `--check`) |
 | `desktop_commander` | `reprise_desktop_commander` | ajoute à Claude Desktop le connecteur Desktop Commander en micro-VM, après Reprise ([CLAUDE-CONNECTOR](../../docs/integrations/claude/CLAUDE-CONNECTOR.md)) |
 | `metaai` | `reprise_metaai` | répare/recycle le pont Meta AI (modules, plist, `metaaid`) |
 | `metaai-copy` | `reprise_metaai` | redéploie la copie patchée (consentement double) |
@@ -101,7 +101,7 @@ ansible-playbook deploy.yml                             # tout (build + update i
 
 ## Limites connues
 
-- `reprise_release_sha` vide → dernier build (pas de pilotage par SHA).
+- `reprise_release_sha` vide → dernier build ; renseigné → sélectionne `builds/<sha>/Reprise.app` (échec explicite si absent).
 - Le rôle `services` relance Reprise, donc aussi `codexd`, son enfant (#545) : les tours Codex en cours sont interrompus. Mettre `reprise_restart_app_services=false` pour seulement ouvrir Reprise si elle est fermée.
 - Le pont Meta AI (`metaaid`) reste un LaunchAgent jusqu'au lot 3 de #564 ; le scheduler reste volontairement un LaunchAgent hors de Reprise.app, afin de pouvoir la réveiller (décision opérateur 20/12, #604).
 - Pas encore de `check_mode` fin (`--check` partiellement supporté ; `diag` l'est).

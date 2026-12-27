@@ -5,6 +5,7 @@
 - name: Localiser le bundle courant
   reprise_bundle:
     builds_dir: "{{ reprise_build_app_path }}"
+    release_sha: "{{ reprise_release_sha }}"
   register: bundle
 
 - name: Dériver le répertoire helpers du bundle
@@ -12,7 +13,7 @@
     reprise_app: "{{ bundle.app_path }}"
     reprise_helpers: "{{ bundle.helpers }}"
 
-- name: Appliquer les intégrations managées (claude, harness, antigravity)
+- name: Appliquer les intégrations managées (claude, harness, claude-code, antigravity)
   reprise_integration:
     integration: "{{ item }}"
     helpers: "{{ reprise_helpers }}"
