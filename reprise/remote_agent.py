@@ -21,8 +21,8 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
-import socket
 import subprocess
 import sys
 import tempfile
@@ -120,10 +120,14 @@ def load(name):
 
 # --- Un tour -----------------------------------------------------------------------
 
-def ssh_command(sheet, relay_socket=None):
+def ssh_command(sheet, relay_socket=None, program=None):
+    """`program` : outil container ; la connexion passe alors par lui, sans port ni réseau local (#770)."""
     options = ['BatchMode=yes', 'IdentitiesOnly=yes', 'IdentityAgent=none', 'ForwardAgent=no',
                'StrictHostKeyChecking=yes', 'UpdateHostKeys=no', 'ConnectTimeout=10', 'ConnectionAttempts=5',
                'ServerAliveInterval=30', 'UserKnownHostsFile="%s"' % sheet['known_hosts']]
+    if program:
+        options.append('ProxyCommand=%s exec --interactive %s /usr/sbin/sshd -i'
+                       % (shlex.quote(program).replace('%', '%%'), sheet['container']))
     forward = []
     if relay_socket:
         options.append('ExitOnForwardFailure=yes')
@@ -188,12 +192,11 @@ def review(name, root, question, *, state, paths=None, timeout=DEFAULT_TIMEOUT, 
         result['billing'] = result['billing_class'] = sheet['billing']
         if sheet['relay']:
             result['route'] = {key: sheet['relay'][key] for key in ('provider', 'model')}
-        if sheet['container']:
-            start_container(sheet['container'])
+        program = start_container(sheet['container']) if sheet['container'] else None
         journal = Path(state) / 'remote-agent-relay.jsonl'
         with relay(sheet, journal) as address:
-            code, stdout, stderr = dsh_expert.run(ssh_command(sheet, address), root, child_env(), prompt, timeout,
-                                                  receipt=result)
+            code, stdout, stderr = dsh_expert.run(ssh_command(sheet, address, program), root, child_env(), prompt,
+                                                  timeout, receipt=result)
     except Refused as error:
         return result | {'status': 'engine_unavailable', 'reason': str(error)}
     except dsh_expert.TurnTimeout as error:
@@ -223,10 +226,9 @@ RUN npm install -g @deepseek-ai/dsh@0.4.0-rc.1 && dsh --version
 COPY --chown=node:node home /home/node/dsh
 COPY sshd_config /etc/ssh/sshd_config
 RUN mkdir -p /run/sshd && usermod -p '*' node && touch /etc/ssh/authorized_keys
-CMD ["/usr/sbin/sshd", "-D", "-e"]
+CMD ["sleep", "infinity"]
 '''
-SSHD_CONFIG = '''Port 22
-HostKey /etc/ssh/ssh_host_ed25519_key
+SSHD_CONFIG = '''HostKey /etc/ssh/ssh_host_ed25519_key
 AuthorizedKeysFile /etc/ssh/authorized_keys
 AllowUsers node
 PermitRootLogin no
@@ -260,13 +262,14 @@ def container_program():
 
 
 def start_container(name):
-    """Démarre au besoin le container d'une fiche ; il n'est jamais créé ici."""
+    """Démarre au besoin le container d'une fiche, jamais créé ici ; rend l'outil container."""
     program = container_program()
     if name in container(program, 'list', '--quiet').split():
-        return
+        return program
     if name not in container(program, 'list', '--all', '--quiet').split():
         raise Refused('Container %s absent. Lancer : reprise remote-agent remove, puis reprise remote-agent container' % name)
     container(program, 'start', name)
+    return program
 
 
 def write_context(folder):
@@ -290,12 +293,6 @@ def build_image(program):
     return image
 
 
-def free_port():
-    with socket.socket() as probe:
-        probe.bind(('127.0.0.1', 0))
-        return probe.getsockname()[1]
-
-
 def container_up():
     """Container local prêt et sa fiche ; relancée, la commande démarre seulement l'existant."""
     path, name = sheet_path(CONTAINER_NAME), 'reprise-remote-' + CONTAINER_NAME
@@ -313,9 +310,8 @@ def container_up():
     if not key.exists():
         subprocess.run(['/usr/bin/ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', name, '-f', str(key)],
                        check=True, stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
-    port = free_port()
-    container(program, 'run', '--detach', '--init', '--name', name, '--label', LABEL, *dsh_vm.LIMITS,
-              '--publish', '127.0.0.1:%d:22' % port, image, timeout=180)
+    container(program, 'run', '--detach', '--init', '--name', name, '--label', LABEL, *dsh_vm.LIMITS, image,
+              timeout=180)
     try:
         # La clé d'hôte est lue par l'outil container, pas par le réseau : elle est sûre dès le premier tour.
         container(program, 'exec', '--interactive', name, 'sh', '-c', 'cat > /etc/ssh/authorized_keys',
@@ -323,9 +319,9 @@ def container_up():
         host_key = container(program, 'exec', name, 'cat', '/etc/ssh/ssh_host_ed25519_key.pub').split()
         if len(host_key) < 2 or host_key[0] != 'ssh-ed25519':
             raise Refused('Clé d’hôte du container illisible.')
-        filesystem_guards.atomic_write_0600(hosts, ('[127.0.0.1]:%d %s %s\n' % (port, *host_key[:2])).encode())
+        filesystem_guards.atomic_write_0600(hosts, ('%s %s %s\n' % (name, *host_key[:2])).encode())
         filesystem_guards.atomic_write_0600(path, (json.dumps({
-            'host': '127.0.0.1', 'port': port, 'user': 'node', 'identity_file': str(key), 'known_hosts': str(hosts),
+            'host': name, 'user': 'node', 'identity_file': str(key), 'known_hosts': str(hosts),
             'command': CONTAINER_COMMAND, 'relay': {}, 'container': name}, ensure_ascii=False, indent=2) + '\n').encode())
     except BaseException:
         dsh_vm.remove_vm(program, name)  # sans fiche, ce container neuf ne servirait à rien
