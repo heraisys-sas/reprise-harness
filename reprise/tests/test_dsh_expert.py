@@ -103,7 +103,9 @@ class Overlay(unittest.TestCase):
             '- id: credentials', '  disabled: false',
             '- id: tool-registry-native', '  disabled: true',
             '- id: tool-registry-ptc', '  disabled: false',
-            '- id: ptc-runtime', '  config:', '    timeoutMs: 300000'])
+            '- id: ptc-runtime', '  config:', '    timeoutMs: 300000',
+            '- insert:', '    - id: dsh-run-code-description',
+            '      name: ' + json.dumps(str(dsh_expert.RUN_CODE_PLUGIN))])
         self.assertNotIn('ptc', dsh_expert.overlay_text('morph', 'morph-dsv41flash-1017', ptc=False))
         self.assertNotIn('authorization', text)
         self.assertNotIn('deepseek-account', text)
@@ -124,7 +126,7 @@ class Overlay(unittest.TestCase):
         self.assertIn('        maxTokens: 8192\n', fallback)
         self.assertNotIn('compaction-basic', dsh_expert.overlay_text('asi-cloud', 'asi1-mini'))
         with patch('dsh_expert.COMPACTION_PLUGIN', Path('/absent.cjs')):
-            self.assertNotIn('- insert:', dsh_expert.overlay_text('asi-cloud', 'asi1'))
+            self.assertNotIn('asi1-prune-last-resort', dsh_expert.overlay_text('asi-cloud', 'asi1'))
 
     def test_checkpoint_ready_needs_provider_token_and_server(self):
         import socket
