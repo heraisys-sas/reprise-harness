@@ -100,6 +100,8 @@ PTC_ROWS = ('tool-registry-native', 'tool-registry-ptc', 'ptc-runtime')
 # Délai d'un programme, appels imbriqués compris. DSH donne 120 s par défaut, moins que la
 # suite de tests ; le modèle peut demander jusqu'à 600 s (choix d'agent, à valider).
 PTC_TIMEOUT_MS = 300000
+# DSH refuse un run_code sans `description`, qu'ASI1 oublie souvent : le plugin remplit ce libellé.
+RUN_CODE_PLUGIN = Path(__file__).resolve().parent / 'dsh-run-code-description.cjs'
 CHECK_TIMEOUT = 20
 IGNORED_ENTRY = re.compile(r'^dsh: \[(.+)\] patch: entry "([^"]+)" not found', re.MULTILINE)
 # Préparation du profil reprise-dsh par Reprise (#380) : plan relu, puis apply.
@@ -206,8 +208,11 @@ def verify_declared(state, root):
 
 def ptc_lines():
     native, ptc, runtime = PTC_ROWS
-    return ['- id: ' + native, '  disabled: true', '- id: ' + ptc, '  disabled: false',
-            '- id: ' + runtime, '  config:', '    timeoutMs: %d' % PTC_TIMEOUT_MS]
+    lines = ['- id: ' + native, '  disabled: true', '- id: ' + ptc, '  disabled: false',
+             '- id: ' + runtime, '  config:', '    timeoutMs: %d' % PTC_TIMEOUT_MS]
+    if RUN_CODE_PLUGIN.is_file():
+        lines += ['- insert:', '    - id: dsh-run-code-description', '      name: ' + json.dumps(str(RUN_CODE_PLUGIN))]
+    return lines
 
 
 def overlay_text(provider, model, effort=None, checkpoint=False, ptc=True, connectors=()):

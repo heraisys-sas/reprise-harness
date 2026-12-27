@@ -97,6 +97,16 @@ reçus de continuation. Retirer l’option du plan retire le plugin de la config
 sans effacer les reçus. Les journaux Zstandard peuvent contenir plusieurs trames :
 le lecteur Reprise les parcourt toutes et refuse une trame corrompue ou tronquée.
 
+## Libellé oublié de `run_code` (27 décembre 2026)
+
+En mode PTC, DSH exige `description`, un libellé d’affichage, à chaque appel de
+`run_code`. ASI1 l’oublie souvent : DSH répond `missing required property
+"description"` sans lancer le programme. Le plugin
+`dsh-run-code-description.cjs` remplit alors ce libellé avec la première ligne
+du programme. Il ne modifie ni le code, ni les autorisations, ni les autres
+erreurs d’arguments. L’installation gérée l’ajoute au profil, et Reprise l’ajoute
+à ses délégations DSH en mode PTC (choix d’agent, à valider).
+
 ## Effort bas du mode `asi1-orchestrator` (25 octobre 2026)
 
 L’option **Effort bas pour le mode asi1-orchestrator** ajoute une capacité

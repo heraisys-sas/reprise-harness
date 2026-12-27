@@ -107,7 +107,7 @@ class DshToolsTests(unittest.TestCase):
         found = self.connectors(self.grant(operator=True))
         text = dsh_expert.overlay_text('asi-cloud', 'asi1-mini', connectors=found)
         self.assertEqual(json.loads(text.splitlines()[-1].removeprefix('    - ')), found[0])
-        self.assertNotIn('- insert:', dsh_expert.overlay_text('asi-cloud', 'asi1-mini'))
+        self.assertNotIn(found[0]['id'], dsh_expert.overlay_text('asi-cloud', 'asi1-mini'))
 
 
 if __name__ == '__main__':

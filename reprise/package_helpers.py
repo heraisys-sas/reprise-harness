@@ -17,6 +17,7 @@ ASSETS += ('autoclaw_expert.py',)  # #321 : route Reprise → AutoClaw v2 (zcode
 ASSETS += ('runtime_paths.py',)  # #323 : chemins des sockets des démons (~/.reprise/run), source unique.
 ASSETS += ('desktop_patch.py',)  # #323 : importé par setup_check (patch ReClaude périmé) ; repatch depuis le bundle.
 ASSETS += ('dsh_profile.py',)  # #380 : reprise dsh-profile-plan/apply/verify, importé par setup_check.
+ASSETS += ('dsh-run-code-description.cjs',)  # Libellé run_code oublié par ASI1.
 ASSETS += ('dsh_vm.py', 'dsh_relay.py')  # #313 : reprise dsh-vm, mission DSH en micro-VM.
 ASSETS += ('autoclaw_app.py',)  # #779 : file de demandes lue par l'app AutoClaw.
 ASSETS += ('remote_agent.py',)  # #770 : agent d'une autre machine, joint par SSH.

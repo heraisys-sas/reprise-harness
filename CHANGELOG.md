@@ -20,6 +20,7 @@
 - La limite de sessions simultanées par agent est tenue : un pont qui démarre n'efface plus le créneau d'un tour en cours (#767).
 - Antigravity CLI : un délai dépassé dit si les serveurs gratuits de Google sont saturés (503) ou si le quota est atteint, au lieu d'un simple délai (#767).
 - AutoClaw : la commande de connexion crée d'abord le secret privé (fichier 0600) dont AutoClaw2 2.9.1 a besoin pour chiffrer l'identification, faute d'accès au Trousseau (#767). À confirmer sur le Mac.
+- DSH : un appel `run_code` sans `description` (oubli fréquent d'ASI1) n'échoue plus ; Reprise remplit ce libellé, dans l'app DSH et dans les délégations.
 - DSH : mode PTC rétabli dans les délégations (le modèle groupe ses outils dans un programme) ; DSH 0.3 avait renommé le réglage et l'ignorait. Le reçu signale désormais une entrée de configuration ignorée.
 - Dossiers acceptés dans `paths`, `request_key` générée si elle manque (#682 / #684).
 - Revue d'une issue sans worktree : Reprise crée le dossier, envoie aussi une revue de cadrage sans code, et retire le dossier si l'expert ne répond pas et n'y a rien laissé (#740).
