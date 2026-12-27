@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import plistlib
 import stat
+import subprocess
 import sys
 import tempfile
 import time
@@ -301,6 +302,20 @@ class Review(FakeAutoClaw):
         self.assertEqual(autoclaw_expert.PINNED_APP_VERSION, '2.7.1')
         self.assertEqual(self.pin.temp_original,
                          '80081453c862847d51197f20418823c8585212644f7ca5feeeefe323bb770769')
+
+    @unittest.skipUnless(os.access('/usr/bin/openssl', os.X_OK), 'openssl absent')
+    def test_login_command_creates_a_private_secret_once(self):
+        # #767 : sans Trousseau ni ce fichier, AutoClaw2 refuse la connexion.
+        home = Path(self.temp.name) / "home d'essai"
+        command = autoclaw_expert.secret_command(home)
+        self.assertIn(command, autoclaw_expert.operator_command(home=home))
+        secret = home / '.zcode' / 'v2' / 'credential-secret'
+        subprocess.run(['/bin/sh', '-c', command], check=True)
+        first = secret.read_text()
+        self.assertEqual(secret.stat().st_mode & 0o777, 0o600)
+        self.assertGreaterEqual(len(first.strip()), 32)
+        subprocess.run(['/bin/sh', '-c', command], check=True)
+        self.assertEqual(secret.read_text(), first)
 
     def test_auth_failure_carries_operator_command(self):
         self.behave(mode='exit1', error='Not logged in: run zcode login')
