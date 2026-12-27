@@ -284,6 +284,37 @@ def _step(kind, **payload):
     return {'type': kind, 'status': 'CORTEX_STEP_STATUS_DONE', **payload}
 
 
+class CliDeadlineTests(unittest.TestCase):
+    """#767 : agy réessaie en silence ; la cause n'est que dans son journal."""
+    ERROR = {'type': 'ERROR_MESSAGE', 'error': 'API error (attempt 1): Error 503'}
+
+    def outcome(self, steps, conversation='abc-123'):
+        with tempfile.TemporaryDirectory() as tmp:
+            home, program = Path(tmp) / 'home', Path(tmp) / 'agy'
+            logs = home / '.gemini/antigravity-cli/brain/abc-123/.system_generated/logs'
+            logs.mkdir(parents=True)
+            (logs / 'transcript.jsonl').write_text(''.join(json.dumps(step) + '\n' for step in steps))
+            event = json.dumps({'event': 'init', 'conversation_id': conversation, 'init': {}})
+            program.write_text("#!/bin/sh\necho '%s'\nexec sleep 30\n" % event)
+            program.chmod(0o700)
+            with patch.object(ag_expert, 'preflight_cli', return_value=(None, {'cli_home': str(home)})), \
+                    patch.object(ag_expert, 'read_ai_studio_key', return_value='k'):
+                return ag_expert.review_cli(str(program), tmp, 'q', timeout=1)
+
+    def test_saturated_servers_are_named(self):
+        result = self.outcome([{'type': 'USER_INPUT'}, self.ERROR | {'error_code': 503}])
+        self.assertEqual((result['status'], result['provider_error_code']), ('engine_unavailable', 503))
+
+    def test_quota_is_named(self):
+        self.assertEqual(self.outcome([{'type': 'USER_INPUT'}, self.ERROR | {'error_code': 429}])['status'],
+                         'quota_blocked')
+
+    def test_no_error_or_an_older_one_is_not_called_saturation(self):
+        for steps in ([{'type': 'USER_INPUT'}], [self.ERROR | {'error_code': 503}, {'type': 'USER_INPUT'}]):
+            self.assertEqual(self.outcome(steps)['status'], 'failed')
+        self.assertEqual(self.outcome([self.ERROR | {'error_code': 503}], conversation='../abc-123')['status'], 'failed')
+
+
 class ReviewAppAgentapiTests(unittest.TestCase):
     """#530 : contrat agentapi d'Antigravity 2.40 (hub local, new-conversation, étapes, quota 429)."""
 
