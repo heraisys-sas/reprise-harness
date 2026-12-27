@@ -691,7 +691,7 @@ class ExpertRouterTests(unittest.TestCase):
         seed_ranking(bridge.db, 'codex', 'openai_gpt-6.1-sol-pro', 2.0)
         external_rankings.populate_model_map(bridge.db)
 
-        def fake_call(name, clean, *, preflight=False, on_turn=None):
+        def fake_call(name, clean, *, preflight=False, on_turn=None, on_stream=None):
             if preflight:
                 return None
             if clean.get('backend') == 'foundation-models':

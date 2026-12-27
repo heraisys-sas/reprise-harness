@@ -391,10 +391,10 @@ class TransportTests(unittest.TestCase):
         server.start()
         self.addCleanup(server.join, 3)
         self.addCleanup(source.items.put, b'')
-        for i in range(8):
+        for i in range(mcp.MAX_RESULT_WAITS):
             source.put(call(i, request_key='k'))
             entered.get(timeout=2)
-        source.put(call(8, request_key='k'))
+        source.put(call(mcp.MAX_RESULT_WAITS, request_key='k'))
         busy = output.items.get(timeout=2)
         self.assertEqual(decode(busy['result'])['status'], 'busy')
         self.assertFalse(busy['result']['isError'])
@@ -409,7 +409,7 @@ class TransportTests(unittest.TestCase):
         source.items.put(b'')
         server.join(2)
         self.assertFalse(server.is_alive())
-        for _ in range(7):
+        for _ in range(mcp.MAX_RESULT_WAITS - 1):
             left.get(timeout=2)
         self.assertTrue(output.items.empty())
 

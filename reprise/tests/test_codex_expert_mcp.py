@@ -136,7 +136,7 @@ class BridgeTests(RequestCalls, unittest.TestCase):
 
     def test_protocol_lists_only_bounded_tools(self):
         self.assertIn('tools', self.bridge.dispatch({'method': 'initialize'})['capabilities'])
-        self.assertEqual({item['name'] for item in self.bridge.dispatch({'method': 'tools/list'})['tools']}, {'codex_review','codex_followup','reprise_delegate','reprise_backends','reprise_experts_list','reprise_followup','reprise_resume','reprise_history','reprise_health','reprise_requests','reprise_quotas','reprise_reconcile','reprise_notifications','approval_list','approval_respond','wait_result','reprise_verify','reprise_handoff_checkpoint','reprise_memory_search','reprise_memory_get','reprise_memory_put','reprise_memory_link','reprise_memory_checkpoint'})
+        self.assertEqual({item['name'] for item in self.bridge.dispatch({'method': 'tools/list'})['tools']}, {'codex_review','codex_followup','reprise_delegate','reprise_backends','reprise_experts_list','reprise_followup','reprise_resume','reprise_history','reprise_health','reprise_requests','reprise_stream','reprise_quotas','reprise_reconcile','reprise_notifications','approval_list','approval_respond','wait_result','reprise_verify','reprise_handoff_checkpoint','reprise_memory_search','reprise_memory_get','reprise_memory_put','reprise_memory_link','reprise_memory_checkpoint'})
     def test_selected_tools_are_filtered_and_cannot_be_called_by_name(self):
         restricted = Bridge(self.temp.name, {}, Path(self.temp.name)/'restricted', allowed_tools=['reprise_backends', 'reprise_requests'])
         self.addCleanup(restricted.close)
@@ -313,7 +313,8 @@ class BridgeTests(RequestCalls, unittest.TestCase):
 
     def test_busy_bridge_refuses_before_dispatch_with_reason_code(self):
         now = time.time()
-        for slot in ('0', '1'):
+        self.bridge.experts['codex']['queue_depth'] = 0
+        for slot in ('0', '1', '2'):
             self.bridge.db.execute('INSERT INTO expert_active_turns VALUES (?,?,?,?,?,?)',
                                    ('codex', slot, None, 'held-%s' % slot, now, now))
         self.bridge.db.commit()
@@ -323,6 +324,80 @@ class BridgeTests(RequestCalls, unittest.TestCase):
         self.assertEqual(result, {'status': 'busy', 'reason_code': 'bridge_busy',
                                   'automatic_retry': False, 'dispatched': False,
                                   'reason': 'Bridge busy: one active expertise per state directory; no automatic retry.'})
+
+    def test_backends_exposes_pool_queues_and_streaming_and_reprise_stream_reads(self):
+        backends = self.call('reprise_backends', {})
+        self.assertIn('session_pool', backends)
+        self.assertIn('queues', backends)
+        self.assertEqual(backends['queues']['codex']['capacity'], 3)
+        self.assertEqual(backends['streaming']['tool'], 'reprise_stream')
+        init = self.bridge.dispatch({'method': 'initialize'})
+        self.assertIn('logging', init['capabilities'])
+
+        def fake_review(*args, on_stream=None, **kwargs):
+            if on_stream:
+                on_stream('delta', 'part1 ')
+                on_stream('delta', 'part2')
+            return {'status': 'finished', 'response': 'part1 part2'}
+
+        with patch('expert_mcp.review', side_effect=fake_review):
+            result = self.call('reprise_delegate', {
+                'question': 'Stream me', 'kind': 'expertise', 'request_key': 'stream-k1', 'stream': True})
+        self.assertEqual(result['status'], 'finished')
+        stream = self.call('reprise_stream', {'request_key': 'stream-k1', 'after_seq': 0, 'limit': 10})
+        self.assertEqual(stream['status'], 'ok')
+        self.assertTrue(stream['done'])
+        self.assertEqual([c['text'] for c in stream['chunks'] if c['kind'] == 'delta'], ['part1 ', 'part2'])
+
+    def test_cancel_queue_waiters_is_not_sticky_and_detached_replay_skips_slot(self):
+        # 1) Occupy all 3 codex slots; cancel_queue_waiters() from another thread
+        #    cancels the waiter without poisoning later calls on the same bridge.
+        import threading
+        import time
+        held = [self.bridge._acquire_slot('reprise_delegate', {'backend': 'codex', 'request_key': f'h{i}'})
+                for i in range(3)]
+        self.assertTrue(all(slot is not None for slot in held))
+        stop_canceller = threading.Event()
+
+        def canceller():
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline and not stop_canceller.is_set():
+                with self.bridge._queue_cancel_lock:
+                    has_waiter = bool(self.bridge._queue_waiters)
+                if has_waiter:
+                    self.bridge.cancel_queue_waiters()
+                    return
+                time.sleep(0.01)
+
+        thread = threading.Thread(target=canceller)
+        thread.start()
+        try:
+            with patch('expert_queue.owner_alive', return_value=True):
+                res = self.call('reprise_delegate', {
+                    'question': 'Wait then cancel', 'kind': 'expertise', 'request_key': 'q-cancel-1'})
+        finally:
+            stop_canceller.set()
+            thread.join(timeout=3.0)
+        self.assertEqual(res['status'], 'cancelled')
+        self.bridge._release_slot(held[0])
+        with patch('expert_mcp.review', return_value={'status': 'finished', 'response': 'after-cancel'}):
+            after = self.call('reprise_delegate', {
+                'question': 'After cancel', 'kind': 'expertise', 'request_key': 'q-after-1'})
+        self.assertEqual(after['status'], 'finished')
+        for slot in held[1:]:
+            self.bridge._release_slot(slot)
+
+        # 2) Replay of an already-admitted detached job must never call _acquire_slot.
+        saved = {'status': 'admitted', 'backend': 'dsh', 'dispatch': 'detached-runner-v1',
+                 'request_key': 'det-k1', 'response': None}
+        with patch('dsh_jobs.settle_all'), \
+             patch('dsh_jobs.job', return_value={'status': 'running'}), \
+             patch.object(self.bridge.requests, 'begin', return_value=saved), \
+             patch.object(self.bridge, '_acquire_slot', side_effect=AssertionError('slot taken on replay')):
+            replay = self.call('reprise_delegate', {
+                'question': 'Replay', 'kind': 'expertise', 'backend': 'dsh',
+                'request_key': 'det-k1', 'return_mode': 'receipt'})
+        self.assertEqual(replay['status'], 'admitted')
 
     def test_padded_oversized_followup_rejected_before_budget(self):
         self.bridge.db.execute('INSERT INTO expert_threads VALUES (?,?)', (self.bridge.scope, ID))

@@ -230,12 +230,19 @@ def load_experts_manifest(path=None):
             raise ValueError(f'invalid manifest entry for backend {backend!r}')
         if not backend_registry.known(backend):
             raise ValueError(f'backend {backend!r} unknown to backend_registry')
-        unknown = entry.keys() - {'enabled', 'capacity', 'resumable', 'session'}
+        unknown = entry.keys() - {'enabled', 'capacity', 'resumable', 'session', 'queue_depth', 'queue_wait_seconds'}
         if unknown:
             raise ValueError(f'unknown manifest fields for {backend}: {sorted(unknown)}')
         capacity = entry.get('capacity', 1)
         if isinstance(capacity, bool) or not isinstance(capacity, int) or capacity < 1:
             raise ValueError(f'capacity must be a positive integer for {backend}')
+        queue_depth = entry.get('queue_depth', 0)
+        if isinstance(queue_depth, bool) or not isinstance(queue_depth, int) or queue_depth < 0:
+            raise ValueError(f'queue_depth must be a non-negative integer for {backend}')
+        queue_wait_seconds = entry.get('queue_wait_seconds', 30.0)
+        if (isinstance(queue_wait_seconds, bool) or not isinstance(queue_wait_seconds, (int, float))
+                or not (0 < queue_wait_seconds <= 300)):
+            raise ValueError(f'queue_wait_seconds must be in (0, 300] for {backend}')
         session = entry.get('session')
         if session not in EXPERTS_SESSION_MODES:
             raise ValueError(f'session must be one of {EXPERTS_SESSION_MODES} for {backend}')
@@ -244,6 +251,8 @@ def load_experts_manifest(path=None):
             'capacity': capacity,
             'resumable': bool(entry.get('resumable', False)),
             'session': session,
+            'queue_depth': queue_depth,
+            'queue_wait_seconds': float(queue_wait_seconds),
         }
     return validated
 
@@ -341,6 +350,13 @@ TOOLS = [
          'wait_seconds': {'type': 'number', 'exclusiveMinimum': 0, 'maximum': 600, 'default': 150,
                           'description': 'Default 150 s to stay under 180 s MCP client timeouts; chain wait_result if still pending.'}},
          'required': ['request_key'], 'additionalProperties': False}},
+    {'name': 'reprise_stream', 'description': 'Read incremental, redacted live output chunks for a running or finished delegation by cursor (after_seq), with optional bounded long-polling. Read-only; never dispatches inference or consumes a slot.',
+     'inputSchema': {'type': 'object', 'properties': {
+         'request_key': {'type': 'string', 'minLength': 1, 'maxLength': 128, 'pattern': r'\S'},
+         'after_seq': {'type': 'integer', 'minimum': 0, 'default': 0},
+         'limit': {'type': 'integer', 'minimum': 1, 'maximum': 100, 'default': 50},
+         'wait_seconds': {'type': 'number', 'minimum': 0, 'maximum': 30, 'default': 0}},
+         'required': ['request_key'], 'additionalProperties': False}},
     {'name': 'reprise_quotas', 'description': 'Observe quota knowledge by explicit engine/route, account and pool. Cached by default; refresh reads native metadata only. Unknown is not zero. Never resumes/routes inference.',
      'inputSchema': {'type': 'object', 'properties': {'engine': {'type': 'string', 'enum': ['codex-cli', 'codex-server', 'codex-parent', 'claude-code', 'claude-desktop', 'harness-cli']}, 'refresh': {'type': 'boolean'}}, 'additionalProperties': False}},
     {'name': 'reprise_requests', 'description': 'Recover durable requests/results by caller-persisted request_key, or list requests after a lost acknowledgement. Never dispatches inference.',
@@ -425,6 +441,11 @@ TOOLS = [
     *memory_mcp.TOOLS,
 ]
 for _tool in TOOLS:
+    if _tool['name'] in INFERENCE_TOOLS:
+        _tool['inputSchema']['properties']['stream'] = {
+            'type': 'boolean', 'default': False,
+            'description': 'Opt-in MCP notifications/message push for live redacted chunks (#781); chunks are always stored for reprise_stream.',
+        }
     if _tool['name'] in ('reprise_delegate', 'reprise_followup'):
         _tool['inputSchema']['properties']['backend']['enum'].extend(['autoclaw', 'antigravity-app', 'antigravity-cli'])
         if _tool['name'] == 'reprise_delegate':  # #770, #779 : pas de suite de conversation

@@ -106,6 +106,9 @@ from expert_schemas import (
     workspace_writes,
 )
 import expert_slots
+import expert_queue
+import codex_session_pool
+import delegation_stream
 import expert_readonly
 from expert_readonly import (
     MAX_RESULT_SECONDS,
@@ -114,6 +117,7 @@ from expert_readonly import (
     _ledger_backend,
     _ledger_result,
     _ledger_review,
+    stream_arguments,
     wait_arguments,
     wait_content,
     wait_status,
@@ -309,6 +313,13 @@ class Bridge:
         self.db.execute('''CREATE TABLE IF NOT EXISTS expert_active_turns(
             backend TEXT, slot TEXT, thread_id TEXT, request_key TEXT,
             started_at REAL, heartbeat_at REAL, PRIMARY KEY(backend, slot))''')
+        expert_queue.install(self.db)
+        delegation_stream.install(self.db)
+        self.session_pool = codex_session_pool.SessionPool()
+        self._stream_emitter = None
+        self._queue_cancel_lock = threading.Lock()
+        self._queue_waiters = set()
+        self._call_cancel = threading.local()
         import routing_events
         routing_events.setup(self.db)
         routing_events.seed_local(self.db)
@@ -391,6 +402,9 @@ class Bridge:
         return self.experts
 
     def close(self):
+        pool = getattr(self, 'session_pool', None)
+        if pool is not None:
+            pool.close_all()
         self.desktop_tasks, tasks = None, self.desktop_tasks
         self.chatgpt_tasks, chatgpt = None, self.chatgpt_tasks
         self.metaai_tasks, metaai = None, self.metaai_tasks
@@ -659,6 +673,12 @@ class Bridge:
                 raise ValueError('claude-code implementation needs the operator grant --claude-code-workspace-write.')
         return mode
 
+    def cancel_queue_waiters(self):
+        with self._queue_cancel_lock:
+            waiters = list(self._queue_waiters)
+        for event in waiters:
+            event.set()
+
     def _acquire_slot(self, name, args):
         return expert_slots.acquire_slot(self.db, self.experts, name, args)
 
@@ -848,6 +868,8 @@ class Bridge:
             return {'status': 'finished', 'automatic_fallback': False, 'quota_knowledge': quota_knowledge.status(self.db, engine, settings, refresh=args.get('refresh', False))}
         if name == 'wait_result':
             return self.wait_result(args)
+        if name == 'reprise_stream':
+            return self.read_stream(args)
         if name == 'reprise_verify':
             # #327 : hors slot d'inférence, hors registre de délégation (aucun jeton de modèle).
             return reprise_verify.submit(self.db_path.parent, self.root, args,
@@ -894,6 +916,12 @@ class Bridge:
                 raise ValueError('verify: targeted or full, reprise_delegate only')
             verify = args['verify']
             args = {k: v for k, v in args.items() if k != 'verify'}
+        stream_push = False
+        if 'stream' in args:
+            if name not in INFERENCE_TOOLS or type(args['stream']) is not bool:
+                raise ValueError('stream: boolean, inference tools only')
+            stream_push = args['stream']
+            args = {k: v for k, v in args.items() if k != 'stream'}
         if name == 'reprise_delegate' and 'filePaths' in args:
             args = dict(args, filePaths=project_file_paths(self.root, args['filePaths']))
         return_mode = args.get('return_mode', 'full')
@@ -910,9 +938,34 @@ class Bridge:
             busy = (name == 'reprise_followup' and isinstance(args.get('thread_id'), str)
                     and dsh_jobs.running_on_thread(self.db, str(self.root), args['thread_id'],
                                                    args.get('request_key')))
-        slot = None if busy else self._acquire_slot(name, args)
-        if slot is None and detached is not None:
-            slot = (args['backend'], '', '')  # rejeu d'une clé connue : begin() rend le reçu, rien n'est lancé
+        slot = None
+        if not busy and detached is not None:
+            # Rejeu d'une clé détachée déjà admise : ne prend aucun slot réel devant la file.
+            slot = (args['backend'], '', '')
+        elif not busy:
+            waiter_cancel = getattr(self._call_cancel, 'event', None) or threading.Event()
+            with self._queue_cancel_lock:
+                self._queue_waiters.add(waiter_cancel)
+            try:
+                queued = expert_queue.enqueue_or_wait(
+                    self.db, self.experts, name, args, owner=self.owner,
+                    cancel=waiter_cancel, acquire_fn=self._acquire_slot)
+            finally:
+                with self._queue_cancel_lock:
+                    self._queue_waiters.discard(waiter_cancel)
+            if queued['status'] == 'acquired':
+                slot = queued['slot']
+            elif queued['status'] != 'busy':
+                code = queued.get('reason_code') or queued['status']
+                reasons = {
+                    'queue_full': 'Backend queue is full; bounded backpressure refused admission without dispatch.',
+                    'queue_timeout': 'Waited in bounded FIFO queue until deadline; no slot freed, no dispatch.',
+                    'cancelled': 'Queue wait cancelled before slot acquisition; no dispatch.',
+                }
+                return {'status': queued['status'], 'reason_code': code,
+                        'backend': queued.get('backend'), 'automatic_retry': False, 'dispatched': False,
+                        'waited_seconds': queued.get('waited_seconds', 0.0),
+                        'reason': reasons.get(queued['status'], 'Backend busy; no automatic retry.')}
         if slot is None:
             return {'status': 'busy', 'reason_code': 'bridge_busy',
                     'automatic_retry': False, 'dispatched': False,
@@ -1004,13 +1057,18 @@ class Bridge:
                           'verify_allowed': verify_options['allowed'], 'harness': verify_options['harness'],
                           'harness_source': verify_options['harness_source']}
             self._chain_matter = None
+            emitter = (self._stream_emitter if stream_push else None)
+            stream_writer = delegation_stream.StreamWriter(self.db, self.requests.scope, key, on_emit=emitter)
             try:
-                result = self._call(name, clean, on_turn=attach, **({'detach': detach} if detach else {}),
+                result = self._call(name, clean, on_turn=attach, on_stream=stream_writer.append,
+                                    **({'detach': detach} if detach else {}),
                                     **({'matter': matter} if matter else {}))
                 self._record_observed_refusal(clean.get('backend'), result)
                 result = self.attempt_substitution(name, clean, mode, attach, result, key, matter)
             finally:
                 self.requests.release(key, self.owner)
+            if result.get('dispatch') != dsh_jobs.DISPATCH or result.get('status') != 'admitted':
+                stream_writer.finish(result.get('status') or 'finished')
             matter = matter or self._chain_matter
             if matter:
                 result = dict(result, review_source=dict(matter['source']))
@@ -1196,7 +1254,13 @@ class Bridge:
                                   MAX_DELEGATION_DEPTH, ' → '.join(effective), backend)}
         return None
 
-    def _call(self, name, args, *, preflight=False, on_turn=None, detach=None, matter=None):
+    def read_stream(self, args, cancel=None):
+        key, after_seq, limit, wait_seconds = stream_arguments(args)
+        return delegation_stream.wait_chunks(
+            self.db_path, self.requests.scope, key,
+            after_seq=after_seq, limit=limit, wait_seconds=wait_seconds, cancel=cancel)
+
+    def _call(self, name, args, *, preflight=False, on_turn=None, on_stream=None, detach=None, matter=None):
         if name not in ('reprise_backends', 'reprise_experts_list', 'reprise_delegate', 'reprise_followup', 'codex_review', 'codex_followup', 'reprise_resume', 'reprise_history', 'reprise_health') or not isinstance(args, dict):
             raise ValueError('Unknown tool or invalid arguments')
         if name == 'reprise_health':
@@ -1717,7 +1781,7 @@ class Bridge:
                                        profile=self.dsh_profile, state=self.db_path.parent,
                                        thread_id=thread, paths=paths, timeout=timeout,
                                        call_chain=self._next_call_chain(backend),
-                                       tools=dsh_tools.grant(self), **extra)
+                                       tools=dsh_tools.grant(self), on_stream=on_stream, **extra)
             if result.get('status') in ('finished', 'timed_out') and result.get('resumable') is True and result.get('thread_id'):
                 with self.db:
                     self.db.execute('INSERT OR REPLACE INTO dsh_expert_routes VALUES (?,?,?,?,?,?,?,?)',
@@ -1756,7 +1820,8 @@ class Bridge:
                                             thread_id=thread, paths=paths, timeout=timeout, **detached)
             result = autoclaw_expert.review(self.autoclaw_program, self.root, question, route=routing,
                                             home=self.autoclaw_home, state=self.db_path.parent,
-                                            thread_id=thread, paths_=paths, timeout=timeout, **extra)
+                                            thread_id=thread, paths_=paths, timeout=timeout,
+                                            on_stream=on_stream, **extra)
             if result.get('status') == 'finished' and result.get('resumable') is True and result.get('thread_id'):
                 with self.db:
                     self.db.execute('INSERT OR REPLACE INTO autoclaw_expert_routes VALUES (?,?,?,?,?,?,?,?)',
@@ -1773,6 +1838,7 @@ class Bridge:
                 paths=paths,
                 timeout=min(policy.get('execution_deadline', antigravity_expert.DEFAULT_TIMEOUT),
                             antigravity_expert.MAX_TIMEOUT),
+                on_stream=on_stream,
                 **extra,
             )
             if result.get('status') == 'finished' and result.get('resumable') is True and result.get('thread_id'):
@@ -1795,6 +1861,7 @@ class Bridge:
                 paths=paths,
                 timeout=min(policy.get('execution_deadline', antigravity_expert.DEFAULT_TIMEOUT),
                             antigravity_expert.MAX_TIMEOUT),
+                on_stream=on_stream,
                 **extra,
             )
             if result.get('status') == 'finished' and result.get('resumable') is True and result.get('thread_id'):
@@ -1866,7 +1933,8 @@ class Bridge:
                 except (OSError, ValueError, sqlite3.Error):
                     pass
         result = review(self.program, self.values, self.root, question, paths=paths, thread_id=ident,
-                        on_turn=persist_turn, **policy,
+                        on_turn=persist_turn, session_pool=self.session_pool, on_stream=on_stream,
+                        **policy,
                         **({'implementation': True} if mode == 'implementation' else {}), **extra, **routing)
         result['mode'] = mode
         result.update(backend=backend, automatic_fallback=False)
@@ -2047,7 +2115,7 @@ class Bridge:
             client = (params.get('clientInfo') or {}) if isinstance(params, dict) else {}
             name = client.get('name') if isinstance(client, dict) else None
             self.client_name = name[:80] if isinstance(name, str) and name.strip() else None
-            return {'protocolVersion': '2024-11-05', 'capabilities': {'tools': {}},
+            return {'protocolVersion': '2024-11-05', 'capabilities': {'tools': {}, 'logging': {}},
                     'serverInfo': {'name': 'reprise-codex-expert', 'version': VERSION,
                                    'source_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}}
         if method == 'ping':
@@ -2080,6 +2148,9 @@ class ExpertStdioHandler(StdioHandler):
         self.active_lock = threading.Lock()
 
     def _cancel_all(self):
+        cancel_fn = getattr(self.bridge, 'cancel_queue_waiters', None)
+        if cancel_fn is not None:
+            cancel_fn()
         with self.active_lock:
             for cancel, _ in self.active.values():
                 cancel.set()
@@ -2119,6 +2190,33 @@ class ExpertStdioHandler(StdioHandler):
         params = message.get('params') or {}
         if not isinstance(params, dict):
             raise ValueError('Object params required')
+        if message.get('method') == 'tools/call' and params.get('name') == 'reprise_stream':
+            if 'reprise_stream' not in self.bridge.allowed_tools:
+                raise ToolNotEnabled('reprise_stream')
+            arguments = params.get('arguments', {})
+            request_key, _, _, _ = stream_arguments(arguments)
+            cancel = threading.Event()
+            thread = threading.Thread(
+                target=self._stream_worker, args=(ident, key, arguments, cancel, connection), daemon=True)
+            with self.active_lock:
+                workers = {item for item in self.workers if item.is_alive()}
+                full = len(self.active) >= MAX_RESULT_WAITS
+                if not full:
+                    self.active[key] = (cancel, thread)
+                    workers.add(thread)
+                    self.workers = workers
+            if full:
+                connection.send({'jsonrpc': '2.0', 'id': ident, 'result': tool_content(
+                    {'status': 'busy', 'request_key': request_key, 'chunks': [], 'done': False})})
+            else:
+                try:
+                    thread.start()
+                except RuntimeError:
+                    with self.active_lock:
+                        self.active.pop(key, None)
+                        self.workers.discard(thread)
+                    raise
+            return
         if message.get('method') == 'tools/call' and params.get('name') == 'wait_result':
             if 'wait_result' not in self.bridge.allowed_tools:
                 raise ToolNotEnabled('wait_result')
@@ -2179,12 +2277,33 @@ class ExpertStdioHandler(StdioHandler):
                 if self.active.get(key, (None,))[0] is cancel:
                     self.active.pop(key, None)
 
+    def _stream_worker(self, ident, key, arguments, cancel, connection):
+        try:
+            result = self.bridge.read_stream(arguments, cancel)
+            if result is not None and not cancel.is_set():
+                content = tool_content(result)
+                content['isError'] = result.get('status') not in ('ok', 'not_found')
+                connection.send({'jsonrpc': '2.0', 'id': ident, 'result': content})
+        except Exception as exc:
+            if not cancel.is_set():
+                try:
+                    connection.send({'jsonrpc': '2.0', 'id': ident, 'error': error_payload(exc)})
+                except OSError:
+                    pass
+        finally:
+            with self.active_lock:
+                if self.active.get(key, (None,))[0] is cancel:
+                    self.active.pop(key, None)
+
     def shutdown(self, connection):
         self._cancel_all()
         deadline = time.monotonic() + 1.0
         for thread in self.workers:
             if thread.ident is not None:
                 thread.join(max(0.0, deadline - time.monotonic()))
+        pool = getattr(self.bridge, 'session_pool', None)
+        if pool is not None:
+            pool.close_all()
 
 
 def serve(bridge, source, output):
@@ -2196,8 +2315,23 @@ def serve(bridge, source, output):
 
     handler = ExpertStdioHandler(bridge)
     connection = mcp_transport.Connection(write, on_failure=handler._cancel_all)
-    mcp_transport.run_stdio_loop(source, connection, handler,
-                                 max_line_bytes=mcp_transport.CODEX_MAX_LINE_BYTES)
+
+    def emit_stream(event):
+        try:
+            connection.send({
+                'jsonrpc': '2.0',
+                'method': 'notifications/message',
+                'params': {'level': 'info', 'logger': 'reprise.stream', 'data': event},
+            })
+        except OSError:
+            pass
+
+    bridge._stream_emitter = emit_stream
+    try:
+        mcp_transport.run_stdio_loop(source, connection, handler,
+                                     max_line_bytes=mcp_transport.CODEX_MAX_LINE_BYTES)
+    finally:
+        bridge._stream_emitter = None
 
 
 def metaai_connection(explicit=None):
@@ -2230,6 +2364,9 @@ def metaai_connection(explicit=None):
 
 def close_bridge(bridge):
     """Ferme les connexions SQLite du pont (main() et voie opérateur #441)."""
+    pool = getattr(bridge, 'session_pool', None)
+    if pool is not None:
+        pool.close_all()
     bridge.db.close()
     if bridge.desktop_tasks is not None:
         bridge.desktop_tasks.close()

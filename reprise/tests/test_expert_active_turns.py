@@ -66,20 +66,24 @@ class ExpertActiveTurnsTests(unittest.TestCase):
         bridge.requests.finish(key, {'status': 'running', 'phase': 'active', 'work_completed': False,
                                      'thread_id': THREAD, 'turn_id': TURN, 'next_action': 'reconcile'})
 
-    def test_codex_admits_two_parallel_and_refuses_third(self):
+    def test_codex_admits_three_parallel_and_refuses_fourth(self):
         bridge = self.bridge()
+        bridge.experts['codex']['queue_depth'] = 0
         first = bridge._acquire_slot('reprise_delegate', {'backend': 'codex', 'request_key': 'req-a'})
         second = bridge._acquire_slot('reprise_delegate', {'backend': 'codex', 'request_key': 'req-b'})
+        third = bridge._acquire_slot('reprise_delegate', {'backend': 'codex', 'request_key': 'req-c'})
         self.assertEqual((first[0], first[1]), ('codex', '0'))
         self.assertEqual((second[0], second[1]), ('codex', '1'))
-        self.assertEqual(bridge._acquire_slot('reprise_delegate', {'backend': 'codex', 'request_key': 'req-c'}), None)
-        # Refus d'admission publique pendant que les deux slots sont tenus.
+        self.assertEqual((third[0], third[1]), ('codex', '2'))
+        self.assertEqual(bridge._acquire_slot('reprise_delegate', {'backend': 'codex', 'request_key': 'req-d'}), None)
+        # Refus d'admission publique pendant que les trois slots sont tenus (queue_depth=0).
         with patch.object(bridge, '_call', side_effect=AssertionError('not dispatched')):
             result = bridge.call('reprise_delegate', {'question': 'Review', 'kind': 'expertise'})
         self.assertEqual(result, BUSY_ENVELOPE)
         self.assertEqual(bridge.db.execute('SELECT COUNT(*) FROM delegation_requests').fetchone()[0], 0)
         bridge._release_slot(first)
         bridge._release_slot(second)
+        bridge._release_slot(third)
         self.assertEqual(bridge.db.execute('SELECT COUNT(*) FROM expert_active_turns').fetchone()[0], 0)
 
     def test_claude_desktop_single_slot_refuses_second(self):
@@ -205,8 +209,10 @@ class ExpertActiveTurnsTests(unittest.TestCase):
 
     def test_busy_envelope_field_identical(self):
         bridge = self.bridge()
+        bridge.experts['codex']['queue_depth'] = 0
         self.occupy(bridge, 'codex', '0', 'held-a')
         self.occupy(bridge, 'codex', '1', 'held-b')
+        self.occupy(bridge, 'codex', '2', 'held-c')
         result = bridge.call('reprise_delegate', {'question': 'Review', 'kind': 'expertise'})
         self.assertEqual(result, BUSY_ENVELOPE)
         self.assertEqual(sorted(result), sorted(BUSY_ENVELOPE))
@@ -226,17 +232,19 @@ class ExpertActiveTurnsTests(unittest.TestCase):
         rows = restarted.db.execute('SELECT request_key FROM expert_active_turns WHERE backend=? ORDER BY slot',
                                     ('codex',)).fetchall()
         self.assertEqual(rows, [('live-a',)])
-        # Un second tour vivant survit à son tour à un redémarrage ; les deux
-        # slots actifs bloquent ensuite toute nouvelle admission.
+        # Des tours vivants survivent à un redémarrage ; les trois slots
+        # actifs bloquent ensuite toute nouvelle admission (queue_depth=0).
         self.occupy(restarted, 'codex', '1', 'live-b')
+        self.occupy(restarted, 'codex', '2', 'live-c')
         restarted.close()
         final = Bridge(self.root, {}, self.state)
         final.program = 'codex'
+        final.experts['codex']['queue_depth'] = 0
         seed_catalog(final)
         self.addCleanup(final.close)
         rows = final.db.execute('SELECT request_key FROM expert_active_turns WHERE backend=? ORDER BY slot',
                                 ('codex',)).fetchall()
-        self.assertEqual(rows, [('live-a',), ('live-b',)])
+        self.assertEqual(rows, [('live-a',), ('live-b',), ('live-c',)])
         with patch.object(final, '_call', side_effect=AssertionError('not dispatched')):
             result = final.call('reprise_delegate', {'question': 'Review', 'kind': 'expertise'})
         self.assertEqual(result, BUSY_ENVELOPE)
