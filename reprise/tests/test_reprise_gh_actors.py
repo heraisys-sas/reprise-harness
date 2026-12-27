@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Tests du registre des jetons d'acteur gh (#270 lot 2) et de la CLI operateur, sans reseau."""
 
+import gc
 import io
 import json
 import os
@@ -254,6 +255,8 @@ class BridgeStartupTest(unittest.TestCase):
         self.policy = os.path.join(self.dir, 'gh-policy.json')
 
     def main(self, *argv):
+        # Une connexion oubliée par un autre module ne doit pas être signalée dans la sortie capturée.
+        gc.collect()
         err = io.StringIO()
         servers = []
         with mock.patch.object(reprise_gh_mcp.os, 'umask'), \

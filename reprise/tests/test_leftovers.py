@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import claude_worker
 import dsh_expert
 import leftovers
+from support_sandbox import IN_SANDBOX, process_table
 
 CANARY = 'canari-711-secret'
 # Faux agent : un enfant par drapeau (True = sa propre session), puis `life` secondes de travail.
@@ -53,6 +54,11 @@ class LeftoversTests(unittest.TestCase):
         faster = patch.object(leftovers, 'INTERVAL', .1)  # les faux tours durent moins d'une seconde
         faster.start()
         self.addCleanup(faster.stop)
+        self.ps_table = leftovers.table
+        if IN_SANDBOX:  # `ps` y est interdit : mêmes vrais processus, lus par libproc
+            native = patch.object(leftovers, 'table', process_table)
+            native.start()
+            self.addCleanup(native.stop)
 
     def reap(self):
         for pid in json.loads(self.path.read_text()) if self.path.exists() else ():
@@ -148,7 +154,8 @@ class LeftoversTests(unittest.TestCase):
                   'illisible': {'return_value': subprocess.CompletedProcess([], 0, stdout='12 abc\n')},
                   'vide': {'return_value': subprocess.CompletedProcess([], 0, stdout='')}}
         for name, answer in broken.items():
-            with self.subTest(name), patch.object(leftovers.subprocess, 'run', **answer):
+            with self.subTest(name), patch.object(leftovers, 'table', self.ps_table), \
+                    patch.object(leftovers.subprocess, 'run', **answer):
                 self.assertEqual(self.turn('dsh', []), (0, {'processes_left': None}))
 
     def test_one_failed_sample_is_not_reported_as_zero(self):
