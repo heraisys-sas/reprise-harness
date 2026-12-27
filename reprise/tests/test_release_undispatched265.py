@@ -39,7 +39,7 @@ class TestReleaseUndispatched265(unittest.TestCase):
         result = self.release('crash-a1')
         self.assertEqual(result['status'], 'not_dispatched')
         self.assertEqual(result['proof'], 'admitting_owner_dead')
-        self.assertFalse(result['work_completed'])
+        self.assertFalse(result['turn_completed'])
         receipt = self.bridge.requests.lookup({'request_key': 'crash-a1'})
         self.assertEqual(receipt['state'], 'recorded')
         self.assertIsNone(self.bridge.requests.begin('crash-a3', PAYLOAD, owner=DEAD_OWNER))

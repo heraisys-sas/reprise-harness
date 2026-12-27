@@ -26,6 +26,7 @@
 - Revue d'une issue sans worktree : Reprise crée le dossier, envoie aussi une revue de cadrage sans code, et retire le dossier si l'expert ne répond pas et n'y a rien laissé (#740).
 - DSH : 900 s par tour et session conservée après une coupure (#696 / #697) ; réponse terminée rendue sans attendre (#701 / #702) ; crédit épuisé signalé et Morph exclu (#706 / #707) ; commande en cours arrêtée avec le tour (#711 / #718).
 - `antigravity-cli` : modèle fixé à chaque délégation (#698 / #699). Antigravity peut confier une implémentation à Claude Code (#692 / #693).
+- Reçus : `work_completed` devient `turn_completed`. Le champ dit que le tour est terminé, pas que le travail demandé est livré (#797).
 - Classe « exigeant » : avertir au lieu d'écarter les routes (#728 / #729).
 - Photos Git des dossiers d'issue avant et après chaque tour de Claude Code, reprise par un autre agent (`reprise work restore`) et ménage horaire des dossiers créés par Reprise devenus inutiles (#299, [spec](docs/specs/PHOTOS-ISSUE.md)). Le ménage, le retrait après un tour sans réponse et `reprise work gc` gardent un dossier qui contient des fichiers ignorés par Git, hors caches (#746, #740). À confirmer sur le Mac.
 - `reprise delegation-report` : devenir des délégations (#700 / #703, #705), processus restés après un tour (#711 / #715), livraisons à vérifier (#723 / #724).

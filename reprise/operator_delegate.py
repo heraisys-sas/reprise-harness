@@ -206,7 +206,7 @@ def _call(bridge, tool, request):
         store, key = getattr(bridge, 'requests', None), request['request_key']
         if store is not None and store.lookup({'request_key': key}).get('state') == 'indeterminate' \
                 and store.phase(key) is None:
-            store.finish(key, {'status': 'interrupted', 'backend': request.get('backend'), 'work_completed': False,
+            store.finish(key, {'status': 'interrupted', 'backend': request.get('backend'), 'turn_completed': False,
                                'reason': "Réponse arrêtée par l'opérateur."})
         raise
 

@@ -110,16 +110,20 @@ conserve `attempt`, `thread_id`, `turn_id`, `owner`, `started_at`, `deadline_at`
 attente et avant la réponse MCP.
 
 Phases de réconciliation, exposées par `reprise_requests view="receipt"`
-(`phase`, `work_completed`, `terminal_evidence`, `next_action`) :
+(`phase`, `turn_completed`, `terminal_evidence`, `next_action`) :
 
-| phase | sens | `work_completed` | action |
+| phase | sens | `turn_completed` | action |
 |---|---|---|---|
 | `starting` | fil créé, tour non confirmé | non | `reprise_reconcile` |
 | `active` | tour natif en cours | non | `reprise_reconcile` |
 | `awaiting_approval` | approbation humaine demandée (`pending_method`) | non | approbation humaine ou `action="stop"` |
-| `finished` | tour terminé et livrable capté | oui | `delegation_collect.py` |
+| `finished` | tour terminé et réponse captée | oui | `delegation_collect.py` |
 | `interrupted` | arrêt confirmé, travail non achevé | non | aucune relance implicite |
 | `owner_unavailable` | natif ou texte final non restituable | non | `next_action="collect"`, incertitude conservée |
+
+`turn_completed` dit que le tour est terminé et sa réponse captée, pas que le travail demandé est livré :
+lire la réponse (et le patch) pour le savoir. Le champ s'appelait `work_completed`, nom gardé par la
+colonne SQLite et par les reçus déjà écrits (décision opérateur 28/12, #797).
 
 `reprise_reconcile(request_key, action="observe"|"stop")` ne fait jamais de `turn/start`.
 Il lit le tour (`thread/read includeTurns`, avec `thread/resume` sans tour uniquement pour
@@ -288,7 +292,7 @@ Une admission reste `indeterminate` quand le pont meurt entre l'`INSERT`
 d'admission et le premier tour natif ; sa signature bloquait alors toute
 délégation équivalente sans issue documentée. `reprise_reconcile` accepte
 désormais `action="release_undispatched"` qui passe la ligne à `recorded`
-(`status: not_dispatched`, `work_completed: false`) **uniquement sur preuve** :
+(`status: not_dispatched`, `turn_completed: false`) **uniquement sur preuve** :
 
 1. route Codex (dernier `routing_events` de la clé sur le canal `codex`) :
    Codex persiste son tour (`on_turn` « starting ») **avant** `turn/start`,

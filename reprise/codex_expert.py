@@ -167,7 +167,7 @@ def review(program, values, project_root, question, paths=None, timeout=None, th
     if thread_id:
         thread_id = str(uuid.UUID(thread_id))
     following = bool(thread_id)
-    result = {'status': 'needs_review', 'phase': 'starting', 'work_completed': False,
+    result = {'status': 'needs_review', 'phase': 'starting', 'turn_completed': False,
               'thread_id': thread_id, 'turn_id': None, 'response': '', 'events': []}
     result['resumable'] = False
     result['mode'] = 'implementation' if implementation else 'expertise'
@@ -281,7 +281,7 @@ def review(program, values, project_root, question, paths=None, timeout=None, th
                          'last_event': 'stop_requested:execution_deadline'})
             journal = stop_turn(client, thread_id, result['turn_id'], 'execution_deadline')
             result.update(status='interrupted' if journal['confirmed'] else 'needs_review',
-                          phase='interrupted' if journal['confirmed'] else 'unknown', work_completed=False,
+                          phase='interrupted' if journal['confirmed'] else 'unknown', turn_completed=False,
                           interrupt=journal, interrupted_at=time.time(),
                           terminal_evidence='native:interrupted' if journal['confirmed'] else None,
                           next_action='collect' if journal['confirmed'] else 'reconcile',
@@ -379,15 +379,15 @@ def review(program, values, project_root, question, paths=None, timeout=None, th
             if method == 'turn/completed':
                 native = params['turn'].get('status')
                 if native == 'completed' and result['response'].strip() and not result.get('output_truncated'):
-                    result.update(status='finished', phase='finished', work_completed=True,
+                    result.update(status='finished', phase='finished', turn_completed=True,
                                   terminal_evidence='native:completed', next_action='collect')
                     keep_client = True
                 elif native == 'interrupted':
-                    result.update(status='interrupted', phase='interrupted', work_completed=False,
+                    result.update(status='interrupted', phase='interrupted', turn_completed=False,
                                   terminal_evidence='native:interrupted', next_action='collect')
                     keep_client = False
                 else:
-                    result.update(status='needs_review', phase='finished', work_completed=False,
+                    result.update(status='needs_review', phase='finished', turn_completed=False,
                                   terminal_evidence='native:' + str(native), next_action='reconcile')
                 return result
     except Unavailable as error:

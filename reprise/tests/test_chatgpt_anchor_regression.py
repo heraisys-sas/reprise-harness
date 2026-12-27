@@ -90,7 +90,7 @@ class AnchorLossTests(unittest.TestCase):
                         {'status': 'finished', 'request_key': 'anchor-loss'})
                 self.assertEqual(result['status'], 'needs_review')
                 self.assertTrue(result['capture_anchor_lost'])
-                self.assertFalse(result['work_completed'])
+                self.assertFalse(result['turn_completed'])
 
     # Issue #288.2: the echo is not found verbatim on the DOM-anchored path
     # (markdown re-render, mid-prompt sentinel cut). The reply must start

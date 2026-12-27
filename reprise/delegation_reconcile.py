@@ -73,7 +73,7 @@ def final_text(turn):
 def _response(store, key, **fields):
     receipt = store.lookup({'request_key': key, 'view': 'receipt'})
     base = {'request_key': key, 'state': receipt.get('state'), 'phase': receipt.get('phase'),
-            'work_completed': receipt.get('work_completed'),
+            'turn_completed': receipt.get('turn_completed'),
             'terminal_evidence': receipt.get('terminal_evidence'),
             'next_action': receipt.get('next_action')}
     base.update(fields)
@@ -133,7 +133,7 @@ def reconcile(store, root, request_key, *, action='observe', reason=None, progra
             # A completed turn on a long history exceeds the usual limit: this is a capture
             # problem, not an outage. Keep the turn identity, never redispatch it (#243).
             big_thread_id = getattr(error, 'thread_id', None) or thread_id
-            store.set_phase(request_key, 'oversized_capture', work_completed=False,
+            store.set_phase(request_key, 'oversized_capture', turn_completed=False,
                             terminal_evidence='native:unreadable; response exceeds receive limit')
             return _response(store, request_key, status='oversized_capture', thread_id=big_thread_id,
                              turn_id=turn_id, next_action='collect',
@@ -160,11 +160,11 @@ def reconcile(store, root, request_key, *, action='observe', reason=None, progra
             # Never interrupt an already terminal turn: report the observed state instead.
             action = 'observe'
         if action == 'stop':
-            store.set_phase(request_key, 'unknown', work_completed=False, last_event='stop_requested:' + reason)
+            store.set_phase(request_key, 'unknown', turn_completed=False, last_event='stop_requested:' + reason)
             journal = stop_turn(client, thread_id, turn_id, reason)
             result = dict(receipt.get('result') or {})
             result.update(status='interrupted' if journal['confirmed'] else 'needs_review',
-                          phase='interrupted' if journal['confirmed'] else 'unknown', work_completed=False,
+                          phase='interrupted' if journal['confirmed'] else 'unknown', turn_completed=False,
                           interrupt=journal, thread_id=thread_id, turn_id=turn_id,
                           next_action='collect' if journal['confirmed'] else 'reconcile',
                           reason='Explicit stop requested; native terminal evidence is required.')
@@ -172,15 +172,15 @@ def reconcile(store, root, request_key, *, action='observe', reason=None, progra
                 result['terminal_evidence'] = 'native:interrupted'
             store.finish(request_key, result)
             return _response(store, request_key, status=result['status'], interrupt=journal,
-                             thread_id=thread_id, turn_id=turn_id, work_completed=False,
+                             thread_id=thread_id, turn_id=turn_id, turn_completed=False,
                              reason=result['reason'])
         if status in ACTIVE_STATUSES:
             method = (pending_approval(turn) or native.get('pending_method') or
                       ((receipt.get('result') or {}).get('pending_request') or {}).get('method'))
             phase = 'awaiting_approval' if method else 'active'
-            store.set_phase(request_key, phase, pending_method=method, work_completed=False)
+            store.set_phase(request_key, phase, pending_method=method, turn_completed=False)
             store.finish(request_key, dict(receipt.get('result') or {}, status='awaiting_approval' if method else 'running',
-                                           phase=phase, work_completed=False, thread_id=thread_id,
+                                           phase=phase, turn_completed=False, thread_id=thread_id,
                                            pending_request={'method': method} if method else None,
                                            turn_id=turn_id, next_action='reconcile'))
             return _response(store, request_key,
@@ -191,7 +191,7 @@ def reconcile(store, root, request_key, *, action='observe', reason=None, progra
         if status == 'completed':
             text = final_text(turn)
             if text is None or not text.strip():
-                store.set_phase(request_key, 'owner_unavailable', work_completed=False,
+                store.set_phase(request_key, 'owner_unavailable', turn_completed=False,
                                 terminal_evidence='native:completed; final text not retrievable')
                 return _response(store, request_key, status='owner_unavailable',
                                  thread_id=thread_id, turn_id=turn_id, next_action='collect',
@@ -209,7 +209,7 @@ def reconcile(store, root, request_key, *, action='observe', reason=None, progra
                     result.update(input_changed=True, original_reason=result.get('original_reason', result.get('reason')))
             requires_review = truncated or bool(result.get('input_changed'))
             result.update(status='needs_review' if requires_review else 'finished',
-                          phase='finished', work_completed=not requires_review,
+                          phase='finished', turn_completed=not requires_review,
                           terminal_evidence='native:completed', response=text[:MAX_RESPONSE_CHARACTERS],
                           output_complete=not truncated, output_truncated=truncated, thread_id=thread_id, turn_id=turn_id,
                           next_action='reconcile' if requires_review else 'collect')
@@ -220,23 +220,23 @@ def reconcile(store, root, request_key, *, action='observe', reason=None, progra
                               reason='Late result exceeds capture limit; stored output is incomplete.')
             store.finish(request_key, result)
             return _response(store, request_key, status=result['status'], thread_id=thread_id,
-                             turn_id=turn_id, work_completed=result['work_completed'],
+                             turn_id=turn_id, turn_completed=result['turn_completed'],
                              response=result['response'],
                              reason='Late native result captured after detachment; no second turn was started.')
         if status == 'interrupted':
             result = dict(receipt.get('result') or {})
-            result.update(status='interrupted', phase='interrupted', work_completed=False,
+            result.update(status='interrupted', phase='interrupted', turn_completed=False,
                           terminal_evidence='native:interrupted', thread_id=thread_id,
                           turn_id=turn_id, next_action='collect')
             store.finish(request_key, result)
             return _response(store, request_key, status='interrupted', thread_id=thread_id,
-                             turn_id=turn_id, work_completed=False,
+                             turn_id=turn_id, turn_completed=False,
                              reason='Native turn is confirmed stopped; this is not a completed deliverable.')
         phase = 'finished' if status == 'failed' else 'unknown'
-        store.set_phase(request_key, phase, work_completed=False,
+        store.set_phase(request_key, phase, turn_completed=False,
                         terminal_evidence='native:' + (status or 'unknown'))
         result = dict(receipt.get('result') or {})
-        result.update(status='needs_review', phase=phase, work_completed=False,
+        result.update(status='needs_review', phase=phase, turn_completed=False,
                       terminal_evidence='native:' + (status or 'unknown'),
                       thread_id=thread_id, turn_id=turn_id, next_action='reconcile')
         store.finish(request_key, result)

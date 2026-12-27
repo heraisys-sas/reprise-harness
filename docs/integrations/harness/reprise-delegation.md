@@ -70,7 +70,7 @@ modes never starts a second inference. Existing admission and uncertainty
 barriers remain in force.
 
 1. Read `reprise_requests(request_key=key, view="receipt")`. The manifest contains
-   `status, request_key, state, attempt_id, phase, work_completed,
+   `status, request_key, state, attempt_id, phase, turn_completed,
    terminal_evidence, next_action, acknowledged, available, format,
    total_length, result_sha256`, without result content.
 2. If available, retain the fingerprint and request `view="page", offset=0,
@@ -86,8 +86,9 @@ A result with `status` `blocked_owner` or `blocked_session` is `recorded`: no tu
 submitted, so an equivalent delegation may be requested again under a new `request_key`.
 `running`, `awaiting_approval`, `needs_review`, `blocked_permission` and any exception
 keep the attempt unacknowledged and block an equivalent redispatch; reconcile it without
-redispatching. `interrupted` is terminal but `work_completed` stays false: a confirmed stop
-is not a finished deliverable.
+redispatching. `interrupted` is terminal but `turn_completed` stays false: a confirmed stop
+is not a finished deliverable. `turn_completed: true` only means the turn ended and its answer
+was captured; read the answer to know whether the requested work was delivered.
 
 ### Detached turns and reconciliation
 
@@ -117,7 +118,7 @@ When the native history or its final text is not restitutable, the result stays
 manual SQLite edit. Approval requests are recorded as `awaiting_approval` with
 `pending_request`; the bridge never approves on a human's behalf and never kills that turn
 implicitly. `delegation_collect.py --observe` prints the same read-only manifest, and
-`reprise_requests view="receipt"` carries `phase`, `work_completed`, `terminal_evidence`
+`reprise_requests view="receipt"` carries `phase`, `turn_completed`, `terminal_evidence`
 and `next_action`. There is no polling loop: reconcile is an explicit call.
 
 `format="receipt-json-v1"` describes JSON of the entire persisted `result`
@@ -175,7 +176,7 @@ Requester circuit, versioned (issue #277): every Claude Desktop receipt carries 
 
 ### Deliverable and timeout discipline
 
-Give the expert the exact baseline, scope, acceptance checks and enough reads to resolve uncertainty. Request a Git-generated diff checked against a clean baseline, and require an explicit statement of checks actually run. After two failed applications, return diagnostics to the same expert conversation or change implementation method; do not repeatedly regenerate hunk headers. An expired client wait is not a stop: read the receipt, call `reprise_reconcile` and collect a late result instead of rewriting a database state. Only an explicitly authorized stop interrupts the native turn, and it records `work_completed=false`. Preserve request identity and uncertainty until that reconciliation is evidenced.
+Give the expert the exact baseline, scope, acceptance checks and enough reads to resolve uncertainty. Request a Git-generated diff checked against a clean baseline, and require an explicit statement of checks actually run. After two failed applications, return diagnostics to the same expert conversation or change implementation method; do not repeatedly regenerate hunk headers. An expired client wait is not a stop: read the receipt, call `reprise_reconcile` and collect a late result instead of rewriting a database state. Only an explicitly authorized stop interrupts the native turn, and it records `turn_completed=false`. Preserve request identity and uncertainty until that reconciliation is evidenced.
 
 
 ### Deterministic local collection

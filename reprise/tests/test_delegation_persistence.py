@@ -624,7 +624,7 @@ class DurableTests(unittest.TestCase):
         def fake(*args, **kwargs):
             kwargs['on_turn']({'phase': phase, 'thread_id': ID, 'turn_id': 'turn-1',
                                'started_at': 1.0, 'deadline_at': None})
-            return {'status': status, 'phase': phase, 'work_completed': False,
+            return {'status': status, 'phase': phase, 'turn_completed': False,
                     'thread_id': ID, 'turn_id': 'turn-1', 'next_action': 'reconcile'}
         return fake
 
@@ -636,7 +636,7 @@ class DurableTests(unittest.TestCase):
             self.assertEqual(bridge.call('reprise_requests', {'request_key': 'one'})['state'], 'running')
             manifest = bridge.call('reprise_requests', {'request_key': 'one', 'view': 'receipt'})
             self.assertEqual((manifest['state'], manifest['phase'], manifest['next_action'],
-                              manifest['work_completed']),
+                              manifest['turn_completed']),
                              ('running', 'active', 'reconcile', False))
             self.assertFalse(manifest['acknowledged'])
             with self.assertRaises(ValueError):
