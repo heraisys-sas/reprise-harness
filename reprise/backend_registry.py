@@ -85,6 +85,14 @@ BACKENDS = {
         'handler': True, 'session': 'push_only', 'auto_route': False, 'async_result': False,
         'safety': 'abliterated', 'light': False, 'privacy': 'standard',
     },
+    # remote-ssh (#770) : agent d'une autre machine, une fiche par machine (remote_agent) ; la classe de
+    # facturation est celle de la fiche, donc unknown ici. Appel nommé uniquement.
+    'remote-ssh': {
+        'billing': 'unknown', 'modes': ('expertise',), 'workspace_write_default': False,
+        'write_capable': False, 'consent': False, 'memory_snapshot': False,
+        'handler': True, 'session': 'push_only', 'auto_route': False, 'async_result': False,
+        'safety': 'standard', 'light': False, 'privacy': 'standard',
+    },
     # Canaux de chat connus du routage local (commentaire du 25/11/2026,
     # Olivier : chatgpt reste ouvert et gratuit même quand la jauge codex est
     # épuisée ; asi1/asi1-mini, route CUDOS, toujours gratuites). Hors

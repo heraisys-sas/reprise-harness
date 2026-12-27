@@ -39,6 +39,7 @@ import metaai_bundle
 import apple_expert
 import backend_registry
 import ironclaw
+import remote_agent
 import reprise_logs
 import reprise_health
 import patch_check
@@ -1230,6 +1231,7 @@ class Bridge:
         if name == 'reprise_delegate':
             allowed |= {'kind', 'level', 'backend', 'model', 'chatId', 'filePaths', 'mode', 'issue', 'bundle', 'dsh_route'}
             allowed |= {'autoclaw_route'}  # #321
+            allowed |= {'machine'}  # #770
             allowed |= {'allow_non_private'}  # #341 lot 4 : opt-in route non privée (Google AI Studio)
         allowed |= set(POLICY_PROPERTIES)
         if (args.keys()-allowed or not isinstance(args.get('question'), str)
@@ -1304,6 +1306,10 @@ class Bridge:
                 provider, model = autoclaw_expert.validate_route(args['autoclaw_route'])
                 if self.autoclaw_program:
                     autoclaw_expert.check_route(self.autoclaw_program, provider, model)
+        if 'machine' in args and backend != 'remote-ssh':
+            raise ValueError('machine is only valid with backend remote-ssh')
+        if name == 'reprise_followup' and backend == 'remote-ssh':
+            raise ValueError('Pas de suite de conversation avec remote-ssh ; nouvelle demande par reprise_delegate.')
         if 'bundle' in args:
             # #318 : paquet de revue réservé au pont fichiers Meta AI ; forme
             # validée ici, contenu (git archive, secrets) au dispatch.
@@ -1332,6 +1338,8 @@ class Bridge:
             elif backend == 'dsh':
                 provider, model, effort = dsh_expert.validate_route(args['dsh_route'])
                 routing = {'provider': provider, 'model': model} | ({'effort': effort} if effort else {})
+            elif backend == 'remote-ssh' and 'machine' in args:
+                routing = {'machine': remote_agent.choose(args['machine'])}
             elif backend == 'autoclaw':
                 routing = dict(zip(('provider', 'model'), autoclaw_expert.validate_route(args['autoclaw_route'])))
             if not worker:  # #315 : le brief du worker porte son propre contrat (pas de shell).
@@ -1472,6 +1480,12 @@ class Bridge:
                 return {'status': 'engine_unavailable', 'backend': backend,
                         'reason': f'Configuration IronClaw requise (host, port, user, key) : {exc}',
                         'automatic_fallback': False}
+        if backend == 'remote-ssh' and not routing:
+            try:  # machine omise : la seule configurée
+                routing = {'machine': remote_agent.choose()}
+            except ValueError as exc:
+                return {'status': 'engine_unavailable', 'backend': backend, 'reason': str(exc),
+                        'automatic_fallback': False}
         if backend == 'claude-desktop' and not self.desktop_values:
             return {'status': 'engine_unavailable', 'backend': backend,
                     'reason': 'Quick Apply non configuré sur ce pont ; relancez-le avec --desktop-socket.', 'automatic_fallback': False}
@@ -1542,7 +1556,7 @@ class Bridge:
             # Décision opérateur 20/12 : un appel explicite vaut consentement pour la route
             # gratuite non privée (auto_route reste False dans backend_registry).
         if backend not in ('claude-desktop', 'foundation-models', 'chatgpt', 'metaai', 'autoclaw',
-                           'antigravity-app', 'antigravity-cli') and not (self.ironclaw_program if backend == 'ironclaw'
+                           'antigravity-app', 'antigravity-cli', 'remote-ssh') and not (self.ironclaw_program if backend == 'ironclaw'
                                                 else self.dsh_program if backend == 'dsh'
                                                 else (self.program if backend == 'codex' else self.claude_program)):
             return {'status': 'engine_unavailable', 'backend': backend, 'reason': 'Requested executable not configured', 'automatic_fallback': False}
@@ -1580,7 +1594,7 @@ class Bridge:
             requested = dict(routing)
         elif name == 'reprise_followup' and backend == 'claude-code' and routing:
             requested = dict(routing)
-        elif backend == 'dsh' and routing:
+        elif backend in ('dsh', 'remote-ssh') and routing:
             requested = dict(routing)
         elif ident and backend == 'codex' and self.db.execute(
                 'SELECT model,effort FROM expert_routes WHERE scope=? AND id=?', (self.scope, ident)).fetchone():
@@ -1709,6 +1723,16 @@ class Bridge:
                                      result.get('overlay_digest')))
             routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
             return result | {'backend': backend, 'automatic_fallback': False}
+        if backend == 'remote-ssh':
+            timeout = min(policy.get('execution_deadline', remote_agent.DEFAULT_TIMEOUT), remote_agent.DEFAULT_TIMEOUT)
+            if detach is not None:
+                claude_expert.context(self.root, paths)  # entrée refusée avant lancement
+                return self._spawn_detached(backend, detach, event_id, program=remote_agent.SSH, route=routing,
+                                            question=question, thread_id=None, paths=paths, timeout=timeout, **detached)
+            result = remote_agent.review(routing['machine'], self.root, question, state=self.db_path.parent,
+                                         paths=paths, timeout=timeout, **extra)
+            routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
+            return result
         if backend == 'autoclaw':
             thread = ident if name == 'reprise_followup' else None
             timeout = min(policy.get('execution_deadline', autoclaw_expert.DEFAULT_TIMEOUT),

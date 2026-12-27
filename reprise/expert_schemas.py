@@ -40,6 +40,7 @@ BACKEND_BUDGETS = {
     'autoclaw': ('wait_seconds', 'execution_seconds'),
     'antigravity-app': ('wait_seconds', 'execution_seconds'),
     'antigravity-cli': ('wait_seconds', 'execution_seconds'),
+    'remote-ssh': ('wait_seconds', 'execution_seconds'),
 }
 
 
@@ -358,6 +359,9 @@ TOOLS = [
          'model': MODEL_SCHEMA,
          'backend': {'type': 'string', 'enum': ['codex', 'ironclaw', 'claude-code', 'claude-desktop', 'foundation-models', 'chatgpt', 'metaai', 'dsh']},
          'dsh_route': DSH_ROUTE_SCHEMA,
+         'machine': {'type': 'string', 'maxLength': 64,
+                     'description': 'backend remote-ssh only (#770): name of the operator machine sheet; may be '
+                                    'omitted when a single machine is configured. Names: reprise_backends.'},
          'paths': PATHS_SCHEMA,
          'chatId': {'type': 'string'},
          'issue': {'type': 'integer', 'minimum': 1,
@@ -422,6 +426,8 @@ TOOLS = [
 for _tool in TOOLS:
     if _tool['name'] in ('reprise_delegate', 'reprise_followup'):
         _tool['inputSchema']['properties']['backend']['enum'].extend(['autoclaw', 'antigravity-app', 'antigravity-cli'])
+        if _tool['name'] == 'reprise_delegate':  # #770 : pas de suite de conversation
+            _tool['inputSchema']['properties']['backend']['enum'].append('remote-ssh')
         _tool['inputSchema']['properties']['autoclaw_route'] = AUTOCLAW_ROUTE_SCHEMA
         _tool['inputSchema']['properties']['fresh_context'] = FRESH_CONTEXT_SCHEMA
     if _tool['name'] == 'reprise_delegate':

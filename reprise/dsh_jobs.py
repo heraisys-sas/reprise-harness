@@ -22,7 +22,7 @@ import filesystem_guards
 import reprise_verify
 
 DISPATCH = 'async_subprocess'
-DETACHABLE = ('dsh', 'autoclaw', 'claude-code')
+DETACHABLE = ('dsh', 'autoclaw', 'claude-code', 'remote-ssh')
 JOB_DIR = 'dsh-jobs'
 # Marge au-delà du délai du tour (contexte, empreintes, écritures) : passé ce point
 # le runner est tenu pour perdu même si son PID répond (réutilisation de PID).
@@ -260,6 +260,10 @@ def _review(db, payload):
         result = autoclaw_expert.review(program, root, question, route=route, home=payload['home'],
                                         state=payload['state'], thread_id=thread_id,
                                         paths_=payload['paths'], timeout=payload['timeout'], **extra)
+    elif backend == 'remote-ssh':
+        import remote_agent
+        result = remote_agent.review(route['machine'], root, question, state=payload['state'],
+                                     paths=payload['paths'], timeout=payload['timeout'], **extra)
     elif backend == 'dsh':
         import dsh_expert
         result = dsh_expert.review(program, root, question, route=route, profile=payload['profile'],

@@ -287,7 +287,7 @@ SENTINEL_LABELS = {ORCHESTRATOR: 'Orchestrateur de la phase', RUNNER: 'Tests aut
 BACKEND_LABELS = {'foundation-models': 'Modèle Apple local', 'codex': 'Codex', 'claude-code': 'Claude Code',
                   'claude-desktop': 'Claude Desktop', 'chatgpt': 'ChatGPT', 'metaai': 'Meta AI', 'dsh': 'Harness (DSH)',
                   'autoclaw': 'AutoClaw', 'antigravity-app': 'Antigravity (app)', 'antigravity-cli': 'Antigravity (CLI)',
-                  'ironclaw': 'IronClaw', 'asi1': 'ASI1', 'asi1-mini': 'ASI1 mini'}
+                  'ironclaw': 'IronClaw', 'remote-ssh': 'Agent distant (SSH)', 'asi1': 'ASI1', 'asi1-mini': 'ASI1 mini'}
 
 
 def usage(registry, kind):

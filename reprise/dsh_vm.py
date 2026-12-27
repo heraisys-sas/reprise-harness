@@ -115,6 +115,11 @@ def load_config(path):
         given = {}
     except (OSError, ValueError):
         raise Refused('%s illisible.' % path) from None
+    return check_config(given, path)
+
+
+def check_config(given, path):
+    """Configuration du modèle servi par le relais, complétée ; `path` est cité dans les refus."""
     if not isinstance(given, dict) or set(given) - set(DEFAULTS):
         raise Refused('%s : champs admis %s.' % (path, ', '.join(DEFAULTS)))
     config = DEFAULTS | given
