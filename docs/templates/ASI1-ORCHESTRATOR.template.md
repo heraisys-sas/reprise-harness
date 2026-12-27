@@ -50,7 +50,7 @@ Les identifiants de provider et de modèle évoluent (renommages, préversions s
 
 ## 3. Motifs de composition
 
-- **Parallèle** : au plus trois sous-agents actifs, deux niveaux de délégation ; fichiers distincts par enfant ; le coordinateur intègre.
+- **Parallèle** : au plus huit sous-agents actifs, deux niveaux de délégation (décision opérateur 27/12) ; fichiers distincts par enfant ; le coordinateur intègre.
 - **Cascade contrôlée** : analyse (lecture seule) → accord explicite → implémentation par le même expert → tests. Deux cycles de correction au maximum avant de changer d'expert ou de méthode.
 - **Fork** (`subagent_fork`) : seulement si l'historique complet de la session est réellement nécessaire au sous-traitant.
 - **Workflow** : sur demande explicite uniquement ; phases déclarées, sorties structurées par schémas, fan-out borné et agrégation par le coordinateur.
@@ -63,7 +63,7 @@ Ordre fixe : (1) contraintes stables et références déjà établies ; (2) obje
 
 ## 5. Bornes et budgets
 
-Trois sous-agents actifs, deux niveaux de délégation, deux cycles de correction, aucune boucle de relance automatique sans demande et budget explicites. Quotas : ne pas inventer de plafond ni supposer qu'un nouveau chat le renouvelle ; `reprise_quotas` fournit des observations pour préparer une attente ou une escalade, jamais une décision de routage en soi ; un refus est conservé avec son diagnostic. Aucun repli payant à l'usage implicite (plans `included` utilisables automatiquement, #310). Publication seulement dans le périmètre autorisé (branche liée, MR vers `main`, contrôles requis) ; une CI verte ne remplace pas la revue des conflits.
+Huit sous-agents actifs, deux niveaux de délégation (décision opérateur 27/12), deux cycles de correction, aucune boucle de relance automatique sans demande et budget explicites. Quotas : ne pas inventer de plafond ni supposer qu'un nouveau chat le renouvelle ; `reprise_quotas` fournit des observations pour préparer une attente ou une escalade, jamais une décision de routage en soi ; un refus est conservé avec son diagnostic. Aucun repli payant à l'usage implicite (plans `included` utilisables automatiquement, #310). Publication seulement dans le périmètre autorisé (branche liée, MR vers `main`, contrôles requis) ; une CI verte ne remplace pas la revue des conflits.
 
 ## 6. Preuves et garde-fous
 

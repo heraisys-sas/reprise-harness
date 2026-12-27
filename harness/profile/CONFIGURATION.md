@@ -4,7 +4,7 @@ Configuration de référence pour Harness desktop 0.2.0-rc.2. Installation local
 
 Plugins officiels retenus dans le preset Standard : shell, fichiers et recherche, jobs, compétences, recherche web/lecture, compaction, planification, objectifs et délégation. L'adaptateur multi-fournisseurs `dsh-llm-pi-ai` est maintenant configuré pour `openai-codex`. Aucune nouvelle bibliothèque téléchargée. Quatre compétences locales : code, DevOps, preuves scientifiques et orchestration. L'outil Crossref utilise uniquement Python standard et les certificats système.
 
-Réglages effectifs : raisonnement DeepSeek faible par défaut, trois sous-agents actifs maximum, profondeur de délégation deux. Sélection des sous-modèles autorisée pour Flash/Pro sur les deux routes DeepSeek et Luna/Sol/Astra sur OpenAI Codex. Les modèles OpenAI sont ceux du catalogue livré; leur présence ne prouve pas leur disponibilité dans le compte. Les règles recommandent une escalade selon la difficulté et deux cycles de correction maximum. Ces deux cycles sont une consigne comportementale; les limites de concurrence/profondeur sont techniques. Aucun plafond monétaire ou compteur global de tokens n'est imposé par cette configuration.
+Réglages effectifs : raisonnement DeepSeek faible par défaut, huit sous-agents actifs maximum, profondeur de délégation deux, aucun modèle Morph proposé aux sous-agents (décision opérateur 27/12). Sélection des sous-modèles autorisée pour Flash/Pro sur les deux routes DeepSeek et Luna/Sol/Astra sur OpenAI Codex. Les modèles OpenAI sont ceux du catalogue livré; leur présence ne prouve pas leur disponibilité dans le compte. Les règles recommandent une escalade selon la difficulté et deux cycles de correction maximum. Ces deux cycles sont une consigne comportementale; les limites de concurrence/profondeur sont techniques. Aucun plafond monétaire ou compteur global de tokens n'est imposé par cette configuration.
 
 Préférences : français, code concis, commentaires utiles seulement, bibliothèque standard et dépendances existantes en priorité, sources scientifiques vérifiées quand pertinentes, préparation des plans et du rollback DevOps.
 
@@ -56,7 +56,7 @@ Le préréglage `asi1-orchestrator` compacte `asi-cloud/asi1` et `asi-cloud/asi1
 
 Deux éléments propres à chaque Mac n'y sont plus : le bloc `REPRISE MANAGED INTEGRATION`, que Reprise écrit elle-même (`reprise harness-integration-plan` puis `-apply`), et le dossier DSH des plugins, noté `<DSH_HOME>` et rempli par `install.py`.
 
-La copie n'est pas un miroir : les réglages personnels du profil en service (préréglages livrés surchargés, RTK, modèles proposés aux sous-agents) restent sur le Mac.
+La copie n'est pas un miroir : les réglages personnels du profil en service (préréglages livrés surchargés, RTK, modèles proposés aux sous-agents) restent sur le Mac. Quand un préréglage livré est surchargé, ASI1 y suit la même politique que `asi1-orchestrator` : compactage à 80 % (décision opérateur 27/12).
 
 ## Synchronisation de la copie de référence — 29 octobre 2026
 

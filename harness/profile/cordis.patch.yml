@@ -10,11 +10,11 @@
 - id: subagent
   config:
     maxDepth: 2
-    maxActiveSubagents: 3
+    maxActiveSubagents: 8  # décision opérateur 27/12
 - id: subagent-model-selection-settings
   config:
     enabled: true
-    allowedModels:
+    allowedModels:  # sans Morph (décision opérateur 27/12)
       - provider: deepseek-official
         model: deepseek-flash
       - provider: deepseek-official
@@ -23,10 +23,6 @@
         model: deepseek-flash
       - provider: deepseek-account
         model: deepseek-v4-pro
-      - provider: morph
-        model: morph-dsv41flash-1017
-      - provider: morph
-        model: morph-glm53-744b
       - provider: openai-codex
         model: gpt-6-luna
       - provider: openai-codex
