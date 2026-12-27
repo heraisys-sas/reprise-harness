@@ -5,6 +5,7 @@ uniquement par observation d'un tour terminal (jamais par âge), réutilisation
 du slot par un followup sur un thread déjà actif, refus bridge_busy à
 l'enveloppe inchangée.
 """
+import subprocess
 import sys
 import tempfile
 import time
@@ -185,6 +186,22 @@ class ExpertActiveTurnsTests(unittest.TestCase):
                                        ('codex', '0')).fetchone()
             restarted.close()
             self.assertEqual(row, ('req-a',))
+
+    def test_starting_bridge_keeps_the_slot_of_a_running_turn(self):
+        # #767 : un pont qui démarre (session DSH imbriquée) effaçait le créneau du tour en cours.
+        bridge = self.bridge()
+        gone = subprocess.Popen(['true'])
+        gone.wait()
+        for slot, key, owner in (('0', 'live', bridge.owner), ('1', 'lost', 'local:%d' % gone.pid)):
+            self.occupy(bridge, 'codex', slot, key)
+            bridge.requests.begin(key, {'question': key}, owner=owner)
+        other = Bridge(self.root, {}, self.state)
+        self.addCleanup(other.close)
+        rows = other.db.execute('SELECT request_key FROM expert_active_turns').fetchall()
+        self.assertEqual(rows, [('live',)])
+        bridge.requests.finish('live', {'status': 'timed_out'})  # résultat incertain, mais tour rendu
+        other._release_terminal_slots()
+        self.assertEqual(other.db.execute('SELECT COUNT(*) FROM expert_active_turns').fetchone()[0], 0)
 
     def test_busy_envelope_field_identical(self):
         bridge = self.bridge()

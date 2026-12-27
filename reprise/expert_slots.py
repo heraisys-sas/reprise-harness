@@ -2,6 +2,8 @@
 import sqlite3
 import time
 
+from delegation_store import owner_alive
+
 # Refusals recorded before any native dispatch (#265).
 PRE_DISPATCH_REFUSALS = (
     'quota_blocked', 'billing_unverified', 'blocked_auth', 'engine_unavailable',
@@ -68,15 +70,20 @@ def release_slot(db, slot):
 
 
 def release_terminal_slots(db, scope):
-    """Release only slots backed by an observed terminal receipt (never by age)."""
+    """Release only slots backed by an observed terminal receipt (never by age).
+
+    `indeterminate` is also the state of a turn still running (#767): without a result, its slot
+    is released only once the bridge that admitted it is gone."""
     db.execute('''DELETE FROM expert_active_turns WHERE request_key IN (
         SELECT t.request_key FROM expert_active_turns t
         JOIN delegation_turns d ON d.scope=? AND d.request_key=t.request_key
         WHERE d.phase IN ('finished','interrupted'))''', (scope,))
-    db.execute('''DELETE FROM expert_active_turns WHERE request_key IN (
-        SELECT t.request_key FROM expert_active_turns t
-        JOIN delegation_requests r ON r.scope=? AND r.request_key=t.request_key
-        WHERE r.state IN ('recorded','indeterminate'))''', (scope,))
+    rows = db.execute('''SELECT t.request_key, r.state, r.result IS NOT NULL, r.admitted_owner
+        FROM expert_active_turns t JOIN delegation_requests r ON r.scope=? AND r.request_key=t.request_key
+        WHERE r.state IN ('recorded','indeterminate')''', (scope,)).fetchall()
+    for key, state, answered, owner in rows:
+        if state == 'recorded' or answered or not owner_alive(owner):
+            db.execute('DELETE FROM expert_active_turns WHERE request_key=?', (key,))
     db.commit()
 
 
