@@ -526,6 +526,55 @@ class GhMcpTest(unittest.TestCase):
         self.assertTrue(other_replies[0]['result']['isError'])
         self.assertEqual(len(calls), 1)
 
+    def test_issue_figee_confine_take_save_finish_comment_et_rerun(self):
+        import reprise_issue_work as work
+
+        actor = 'claude-code-worker'
+        secret, _ = self.issue(actor, name='jeton-774')
+        work_path = os.path.join(self.dir, 'gh-work-774.sqlite')
+        store = work.WorkStore(work_path)
+        try:
+            for num, br in ((739, 'codex/739-acp'), (764, 'claude-code-worker/764-rerun')):
+                store.claim('o/r', num, actor, 'claude')
+                store.advance('o/r', num, actor, work.TAKEN, branch=br, worktree=self.dir)
+        finally:
+            store.close()
+        server = reprise_gh_mcp.GhServer(
+            actor, allow_write=True, policy_path=self.policy, audit_path=self.audit,
+            token_provider=self.provider, token=secret, registry_path=self.registry,
+            workspace=self.dir, repo='o/r', work_path=work_path, issue=764)
+        _, tools = self.tool_names(server)
+        by_name = {t['name']: t for t in tools}
+        self.assertNotIn('number', by_name['reprise_issue_save']['inputSchema']['properties'])
+        self.assertNotIn('number', by_name['reprise_issue_finish']['inputSchema']['properties'])
+        # _confined_branch cible exactement #764 malgre #739 actif.
+        self.assertEqual(server._confined_branch('o/r'), 'claude-code-worker/764-rerun')
+        with mock.patch('reprise_issue_take.take') as take, \
+                mock.patch('reprise_issue_save.save') as save, \
+                mock.patch('reprise_issue_finish.finish') as finish, \
+                mock.patch('reprise_gh.comment') as comment:
+            _, replies = self.run_frames(
+                server,
+                _call(1, 'reprise_issue_take', {'number': 739}),
+                _call(2, 'reprise_issue_save', {'message': 'm', 'number': 739}),
+                _call(3, 'reprise_issue_finish', {'summary': 's', 'outcome': 'handoff', 'number': 739}),
+                _call(4, 'reprise_gh_comment', {'repo': 'o/r', 'number': 739, 'body': 'ko'}))
+            for reply in replies:
+                self.assertTrue(reply['result']['isError'], reply)
+            take.assert_not_called()
+            save.assert_not_called()
+            finish.assert_not_called()
+            comment.assert_not_called()
+
+        # Parser CLI --issue : entier positif strict.
+        parser = reprise_gh_mcp.build_parser()
+        self.assertEqual(parser.parse_args(['--actor', actor, '--issue', '764']).issue, 764)
+        for bad in ('0', '-1', 'abc', '1.0'):
+            with self.subTest(bad=bad), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                parser.parse_args(['--actor', actor, '--issue', bad])
+        with self.assertRaises(ValueError):
+            reprise_gh_mcp.GhServer(actor, issue=True)
+
 
 class ReadCompactAndFieldsTests(unittest.TestCase):
     """Option compact/fields sur reprise_gh_read pour éviter la troncature 32 Ko."""

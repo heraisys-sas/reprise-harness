@@ -410,7 +410,7 @@ def delegate(db, scope, program, root, question, *, token_file, subscription_onl
                 on_turn({'phase': 'active', 'thread_id': session})
         gh = ['-E', '-s', '-B', str(Path(__file__).resolve().parent / 'reprise_gh_mcp.py'),
               '--actor', ACTOR, '--token-file', token_file,
-              '--allow-write', '--workspace', str(root), '--tools', ','.join(GH_NAMES)]
+              '--allow-write', '--workspace', str(root), '--issue', str(issue), '--tools', ','.join(GH_NAMES)]
         if on_turn:
             on_turn({'phase': 'starting', 'thread_id': thread_id})
         # Photos (docs/specs/PHOTOS-ISSUE.md) : un tour tué laisse son état à la photo de début suivante.

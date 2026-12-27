@@ -100,6 +100,20 @@ class SeveralIssuesTaken(work.WorkError):
                "(reprise_issue_save agit sur l'unique issue prise)")
 
 
+def check_number(number):
+    """Numero d'issue optionnel (#774) : entier positif strict (bool refuse)."""
+    if number is not None and (type(number) is not int or number < 1):
+        raise work.WorkError("Numero d'issue invalide : entier positif attendu.")
+    return number
+
+
+def several_issues_error(exc_cls, rows, tool_name):
+    """Refus SeveralIssuesTaken actionnable : liste les issues actives (#n et branche, sans chemin prive)."""
+    listed = ', '.join('#%d (%s)' % (row['number'], row.get('branch') or 'sans branche') for row in rows)
+    return exc_cls("plusieurs issues prises : %s — précise number=<n> ou termine/libère les autres (%s)"
+                   % (listed, tool_name))
+
+
 class MessageRefused(work.WorkError):
     message = 'Message de commit invalide : une ligne non vide de 200 caracteres au plus, sans caractere de controle.'
 
@@ -483,14 +497,32 @@ def check_index(worktree, known, expected, secrets=(), warnings=None):
 
 # ------------------------------------------------------------------ enregistrement
 
-def active_issue(store, actor, repo):
+def active_issue(store, actor, repo, number=None):
+    check_number(number)
+    if number is not None:
+        row = store.db.execute(
+            'SELECT %s FROM work_issues WHERE LOWER(repo)=? AND number=? AND state IN (?, ?)'
+            % ', '.join(work._ISSUE_COLUMNS),
+            (repo.lower(), number, work.TAKEN, work.SAVE_PENDING)).fetchone()
+        if row is None:
+            other = store.db.execute(
+                'SELECT actor FROM work_issues WHERE LOWER(repo)=? AND number=? AND state IN (?, ?, ?, ?)',
+                (repo.lower(), number, work.CLAIM_PENDING, work.TAKEN,
+                 work.SAVE_PENDING, work.FINISH_PENDING)).fetchone()
+            if other is not None and other[0] != actor:
+                raise work.NotOwner()
+            raise NoIssueTaken()
+        found = work._row_dict(row)
+        if found['actor'] != actor:
+            raise work.NotOwner()
+        return found
     rows = store.db.execute(
         'SELECT %s FROM work_issues WHERE actor=? AND LOWER(repo)=? AND state IN (?, ?) ORDER BY number'
         % ', '.join(work._ISSUE_COLUMNS), (actor, repo.lower(), work.TAKEN, work.SAVE_PENDING)).fetchall()
     if not rows:
         raise NoIssueTaken()
     if len(rows) > 1:
-        raise SeveralIssuesTaken()
+        raise several_issues_error(SeveralIssuesTaken, [work._row_dict(r) for r in rows], 'reprise_issue_save')
     return work._row_dict(rows[0])
 
 
@@ -510,8 +542,11 @@ def _detail(exc):
 
 def save(actor, message, token, workspace, idempotency_key=None, repo=None, store=None,
          registry_path=None, remote='origin', perimeter=None, now=None, require_verify=False,
-         verify_state=None, **gh_kwargs):
+         verify_state=None, number=None, **gh_kwargs):
     """Enregistre (commit + push) le travail de l'issue prise par l'acteur du jeton.
+
+    number (#774, decision operateur 27/12) : facultatif si une seule issue est active ;
+    requis pour lever l'ambiguite quand l'acteur en detient plusieurs.
 
     require_verify (#327, desactive par defaut) : refuse avant tout commit si le dernier verdict
     reprise_verify de l'arbre courant n'est pas passed ; un refus ne consomme pas la cle d'idempotence.
@@ -521,6 +556,7 @@ def save(actor, message, token, workspace, idempotency_key=None, repo=None, stor
     de format inconnu (etage 2, entropie) ; enregistre quand meme, la valeur n'est jamais rendue.
     gh_kwargs : audit_path, token_provider, audit_extra (policy_path ignore).
     """
+    check_number(number)
     message = check_message(message)
     if idempotency_key is not None and (not isinstance(idempotency_key, str) or not idempotency_key
                                         or len(idempotency_key) > 200):
@@ -537,7 +573,7 @@ def save(actor, message, token, workspace, idempotency_key=None, repo=None, stor
     path = '/repos/%s/issues' % repo
     try:
         with work.operation_lock(common_dir):
-            row = active_issue(store, actor, repo)  # relue sous le verrou (head_sha a jour)
+            row = active_issue(store, actor, repo, number=number)  # relue sous le verrou (head_sha a jour)
             path = '/repos/%s/issues/%d' % (repo, row['number'])
             if require_verify:
                 _require_verify_before_save(store, actor, idempotency_key, workspace, row, verify_state)

@@ -283,6 +283,74 @@ class OrphanTest(GcBase):
         self.assertIn(session, git(self.ws, 'worktree', 'list', '--porcelain'))
 
 
+class ListAndReleaseTest(GcBase):
+    """#774 : reprise work list (lecture seule) et reprise work release (operateur, idempotent)."""
+
+    def test_list_active_en_lecture_seule(self):
+        with mock.patch.object(work, 'WorkStore', side_effect=AssertionError('RW interdit')):
+            data = gc_mod.list_active(self.ws, repo=REPO, work_path=self.work_path, now=time.time())
+        self.assertEqual(len(data['items']), 1)
+        self.assertEqual((data['items'][0]['number'], data['items'][0]['state'], data['items'][0]['expired']),
+                         (N, work.TAKEN, False))
+        self.assertIn('#299', gc_mod.render_list(data))
+        self.assertIn('claude/299-travail', gc_mod.render_list(data))
+
+    def test_release_dry_run_puis_refus_sans_tty(self):
+        self.write('sale.txt', 'brouillon\n')
+        with mock.patch.object(reprise_gh.urllib.request, 'urlopen', self.fake):
+            dry = gc_mod.release_issue(self.ws, N, repo=REPO, apply_changes=False,
+                                       work_path=self.work_path, policy_path=self.policy,
+                                       audit_path=self.audit, token_provider=lambda: TOKEN, auth='no_tty')
+        self.assertEqual(dry['mode'], 'dry-run')
+        self.assertTrue(dry['active_row'])
+        self.assertTrue(dry['worktree_info']['dirty'])
+        self.assertEqual(dry['labels_to_remove'], ['agent:claude', 'work:active'])
+        self.assertEqual(self.state_of(), work.TAKEN)
+        with mock.patch.object(reprise_gh.urllib.request, 'urlopen', self.fake):
+            with self.assertRaises(gc_mod.GcRefused):
+                gc_mod.release_issue(self.ws, N, repo=REPO, apply_changes=True,
+                                     work_path=self.work_path, policy_path=self.policy,
+                                     audit_path=self.audit, token_provider=lambda: TOKEN, auth='no_tty')
+        self.assertEqual(self.state_of(), work.TAKEN)
+
+    def test_release_apply_worktree_sale_preserve_et_idempotent(self):
+        self.write('sale.txt', 'travail a garder\n')
+        with mock.patch.object(reprise_gh.urllib.request, 'urlopen', self.fake):
+            res = gc_mod.release_issue(self.ws, N, repo=REPO, apply_changes=True,
+                                       target_state='blocked', reason='attente décision',
+                                       work_path=self.work_path, policy_path=self.policy,
+                                       audit_path=self.audit, token_provider=lambda: TOKEN, auth='tty')
+        self.assertEqual(res['outcome'], 'liberee')
+        self.assertTrue(res['comment_posted'])
+        self.assertEqual(self.state_of(), work.RELEASED)
+        self.assertEqual(self.fake.labels, ['work:blocked'])
+        self.assertTrue(os.path.isfile(os.path.join(self.wt, 'sale.txt')))
+        bodies = [c[2]['body'] for c in self.fake.posts('/issues/%d/comments' % N)]
+        rel_comments = [b for b in bodies if b.startswith('<!-- agent-release: reprise ')]
+        self.assertEqual(len(rel_comments), 1)
+        self.assertIn('attente décision', rel_comments[0])
+        self.assertIn('changements non enregistrés', rel_comments[0])
+        self.assertIn('"op": "work.release"', self.audit_text())
+
+        # Rejeu : plus rien a faire (idempotent).
+        with mock.patch.object(reprise_gh.urllib.request, 'urlopen', self.fake):
+            again = gc_mod.release_issue(self.ws, N, repo=REPO, apply_changes=True,
+                                         target_state='blocked', reason='attente décision',
+                                         work_path=self.work_path, policy_path=self.policy,
+                                         audit_path=self.audit, token_provider=lambda: TOKEN, auth='tty')
+        self.assertEqual(again['outcome'], 'deja_liberee')
+
+    def test_release_nettoie_labels_residuels_sans_ligne_active(self):
+        self.store.release(REPO, N)
+        with mock.patch.object(reprise_gh.urllib.request, 'urlopen', self.fake):
+            res = gc_mod.release_issue(self.ws, N, repo=REPO, apply_changes=True,
+                                       target_state='available', work_path=self.work_path,
+                                       policy_path=self.policy, audit_path=self.audit,
+                                       token_provider=lambda: TOKEN, auth='tty')
+        self.assertEqual(res['outcome'], 'liberee')
+        self.assertEqual(self.fake.labels, ['work:available'])
+
+
 class DispatchTest(unittest.TestCase):
     def test_reprise_work_route_vers_gc(self):
         text = Path(__file__).parents[1].joinpath('reprise').read_text(encoding='utf-8')

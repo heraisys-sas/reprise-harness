@@ -288,9 +288,17 @@ authentifié avec `--allow-write` et passent par la politique v2 :
   relance au plus par (dépôt, head, run) ; un résultat incertain (réseau, 5xx) la consomme.
 
 Issues prises par Reprise (#299), même pont (jeton valide, `--allow-write`,
-`--workspace`) : `reprise_issue_take` {number}, `reprise_issue_save` {message},
-`reprise_issue_finish` {summary, outcome} (PR vers `dev`, jamais de fusion) ;
-ménage par `reprise work gc` (dry-run par défaut). Détail : [CHANGELOG](../../../CHANGELOG.md).
+`--workspace`) : `reprise_issue_take` {number}, `reprise_issue_save` {message, number?},
+`reprise_issue_finish` {summary, outcome, number?} (PR vers `dev`, jamais de fusion).
+Un worker autonome (`claude_worker.py`) reçoit `--issue <n>` figé au lancement et
+reste confiné à cette issue (`number` masqué et refusé s'il diffère) ; hors `--issue`,
+`number` est facultatif tant qu'une seule issue est active, sinon le refus liste les
+issues actives (décision opérateur 27/12, #774).
+Ménage et libération opérateur (sans outil MCP) : `reprise work gc` (dry-run par
+défaut), `reprise work list` (lecture seule) et `reprise work release --issue N
+[--state available|blocked] [--reason …]` (dry-run par défaut, `--apply` en terminal
+interactif, worktree et branche conservés ; décision opérateur 27/12, #774).
+Détail : [CHANGELOG](../../../CHANGELOG.md).
 
 Le harness vient toujours du registre des jetons. Aucun outil n'accepte d'acteur,
 d'auteur, de harness ni de sha. Les registres `gh_pulls`, `gh_reviews`,

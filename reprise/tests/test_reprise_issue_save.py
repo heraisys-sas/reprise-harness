@@ -407,7 +407,8 @@ class SaveMcpTest(SaveBase):
 
     def test_exposition(self):
         tool = self.tools(self.server())['reprise_issue_save']
-        self.assertEqual(sorted(tool['inputSchema']['properties']), ['idempotency_key', 'message', 'require_verify'])
+        self.assertEqual(sorted(tool['inputSchema']['properties']),
+                         ['idempotency_key', 'message', 'number', 'require_verify'])
         self.assertEqual(tool['inputSchema']['properties']['message']['maxLength'], 200)
         self.assertNotIn('reprise_issue_save', self.tools(self.server(token=False)))
         self.assertNotIn('reprise_issue_save', self.tools(self.server(allow_write=False)))
@@ -571,6 +572,45 @@ class ParsePerimeterTest(unittest.TestCase):
         for body in cases:
             with self.assertRaises(take_mod.PerimeterBlockRefused, msg=repr(body)):
                 take_mod.parse_perimeter(body)
+
+
+class MultiIssueSaveTest(SaveBase):
+    """#774 : plusieurs issues actives pour un meme acteur, ciblees par number."""
+
+    def _add_second_issue(self, number=300, actor='claude', branch='claude/300-autre'):
+        wt2 = os.path.join(self.ws, take_mod.ISSUES_DIR, str(number))
+        git(self.ws, 'worktree', 'add', '-q', '-b', branch, wt2, 'origin/dev')
+        git(self.ws, 'push', '-q', 'origin', 'refs/heads/%s:refs/heads/%s' % (branch, branch))
+        wt2 = os.path.realpath(wt2)
+        take_mod.pin_worktree(wt2)
+        head = git(wt2, 'rev-parse', 'HEAD')
+        self.store.claim(REPO, number, actor, actor)
+        self.store.advance(REPO, number, actor, work.TAKEN, branch=branch, worktree=wt2,
+                           base_sha=head, head_sha=head)
+        return wt2, head
+
+    def test_deux_issues_actives_number_requis_et_cible(self):
+        self._add_second_issue(300)
+        with self.assertRaises(save_mod.SeveralIssuesTaken) as caught:
+            self.save('sans numero')
+        self.assertIn('plusieurs issues prises', str(caught.exception))
+        self.assertIn('#299', str(caught.exception))
+        self.assertIn('#300', str(caught.exception))
+        self.assertIn('claude/299-travail', str(caught.exception))
+        self.assertIn('claude/300-autre', str(caught.exception))
+
+        self.write('src/a.py', 'print(299)\n')
+        result = self.save('cible 299', number=N)
+        self.assertEqual((result['status'], result['files']), ('saved', ['src/a.py']))
+        self.assertEqual(self.store.issue(REPO, 300)['state'], work.TAKEN)
+
+    def test_wrong_actor_et_number_invalide(self):
+        self._add_second_issue(300, actor='codex', branch='codex/300-autre')
+        with self.assertRaises(work.NotOwner):
+            self.save('vol', number=300)
+        for bad in (True, 0, -1, '299'):
+            with self.subTest(bad=bad), self.assertRaises(work.WorkError):
+                self.save('bad', number=bad)
 
 
 if __name__ == '__main__':
