@@ -10,7 +10,7 @@ Complète [AGENTS.md](AGENTS.md). S'applique à tout harness qui **exécute** un
 
 ## Exécution
 - Branche liée à l'issue, intégrée à `dev` ; jamais de commit direct sur `main`.
-- Tests : `python3 reprise/ci_test.py --parallel 8` (suite complète en lots parallèles ; `unittest discover` en série dépasse 8 min et peut épuiser le délai d'un tour délégué), puis `python3 -m unittest discover -s tools/tests -q` (décision opérateur 11/12) ; résultats exacts, sans figer leur nombre. Ne pas supposer un test non exécuté.
+- Tests : demander la suite complète à Reprise avec `reprise_verify` (`level: full`, `worktree` : chemin absolu), puis lire le verdict avec `wait_result` ; Reprise met les demandes en file et ne relance pas un contenu déjà testé (décision opérateur 26/12, #431). Si l'outil est absent ou refuse, lancer soi-même `python3 reprise/ci_test.py --parallel 8`, une seule fois, et le signaler. Puis `python3 -m unittest discover -s tools/tests -q` (décision opérateur 11/12) ; résultats exacts, sans figer leur nombre. Ne pas supposer un test non exécuté.
 - Conserver le vrai code de sortie (`pipefail`, pas de `tail`/`grep` qui masque un échec).
 - Un patch reçu d'un expert n'est appliqué que s'il est produit par Git et vérifié par `git apply --check`.
 - Distinguer ce qui est **corrigé** de ce qui est **à confirmer en conditions réelles** (hors sandbox).
