@@ -15,17 +15,36 @@ import hashlib
 import json
 import os
 import re
-import shutil
-import tempfile
+import stat
 import urllib.error
 import urllib.request
+
+import filesystem_guards
 
 # #548 : /api/v2/data/llms/models répond 410 Gone depuis le 04/11/2026 (migration V2).
 # La liste complète (/api/v2/language/models) exige l'offre Pro (403) ; la liste
 # gratuite est paginée (200 modèles par page, 100 requêtes par 24 h).
 MODELS_URL = 'https://artificialanalysis.ai/api/v2/language/models/free'
 MAX_PAGES = 20
+MAX_RESPONSE_BYTES = 10 * 1024 * 1024
 _SLUG_RE = re.compile(r'^[A-Za-z0-9._-]{1,128}$')
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse toute redirection afin de ne jamais recopier x-api-key vers un tiers."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, 'redirect_refused', headers, fp)
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+_STDLIB_URLOPEN = urllib.request.urlopen
+
+
+def _urlopen(req, timeout):
+    if urllib.request.urlopen is not _STDLIB_URLOPEN:
+        return urllib.request.urlopen(req, timeout=timeout)
+    return _OPENER.open(req, timeout=timeout)
 
 
 def key_path():
@@ -35,11 +54,18 @@ def key_path():
 
 
 def load_key(path=None):
-    """Cle depuis le stockage hors depot ; ValueError si absente (jamais de
-    cle par defaut, jamais de cle dans le depot)."""
+    """Cle depuis le stockage hors depot ; ValueError si absente, lien ou trop ouverte."""
     path = path or key_path()
     try:
-        with open(path, encoding='utf-8') as handle:
+        fd = os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
+    except OSError as exc:
+        raise ValueError(f'Cle Artificial Analysis introuvable : {exc}') from exc
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or (info.st_mode & 0o077):
+            os.close(fd)
+            raise ValueError('Cle Artificial Analysis : fichier regulier 0600 proprietaire requis')
+        with os.fdopen(fd, encoding='utf-8') as handle:
             key = handle.read().strip()
     except OSError as exc:
         raise ValueError(f'Cle Artificial Analysis introuvable : {exc}') from exc
@@ -49,38 +75,35 @@ def load_key(path=None):
 
 
 def save_key(value, path=None):
-    """Ecrit la cle hors depot (0600, sauvegarde .bak avant ecrasement) et
+    """Ecrit la cle hors depot (0600, sauvegarde .bak 0600 atomique avant ecrasement) et
     retourne l'empreinte SHA-256 ; la valeur n'est jamais retournee."""
     if not isinstance(value, str) or not value.strip():
         raise ValueError('Cle Artificial Analysis vide')
     path = path or key_path()
     directory = os.path.dirname(path)
-    os.makedirs(directory, exist_ok=True)
+    os.makedirs(directory, mode=0o700, exist_ok=True)
     os.chmod(directory, 0o700)
-    if os.path.exists(path):
-        shutil.copy2(path, path + '.bak')
-    handle, temp = tempfile.mkstemp(dir=directory, prefix='.aa-key-')
-    try:
-        with os.fdopen(handle, 'w', encoding='utf-8') as writer:
-            writer.write(value.strip() + '\n')
-        os.chmod(temp, 0o600)
-        os.replace(temp, path)
-    finally:
-        if os.path.exists(temp):
-            os.unlink(temp)
+    if os.path.lexists(path):
+        previous = load_key(path)
+        filesystem_guards.atomic_write_0600(path + '.bak', (previous + '\n').encode('utf-8'))
+    filesystem_guards.atomic_write_0600(path, (value.strip() + '\n').encode('utf-8'))
     fingerprint = hashlib.sha256(value.strip().encode('utf-8')).hexdigest()[:12]
     return {'saved': True, 'fingerprint': fingerprint, 'path': path}
 
 
 def _get_page(page, key, timeout):
     request = urllib.request.Request(
-        f'{MODELS_URL}?page={int(page)}', headers={'x-api-key': key, 'Accept': 'application/json'})
+        f'{MODELS_URL}?page={int(page)}', headers={'Accept': 'application/json'})
+    request.add_unredirected_header('x-api-key', key)
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with _urlopen(request, timeout=timeout) as response:
             content_type = response.headers.get('Content-Type', '')
             if 'json' not in content_type:
                 raise ValueError(f'Content-Type inattendu : {content_type!r}')
-            return json.loads(response.read().decode('utf-8', errors='replace'))
+            raw = response.read(MAX_RESPONSE_BYTES + 1)
+            if len(raw) > MAX_RESPONSE_BYTES:
+                raise ValueError('Reponse Artificial Analysis trop volumineuse')
+            return json.loads(raw.decode('utf-8', errors='replace'))
     except urllib.error.HTTPError as exc:
         # Code lisible sans l'URL ni la clé : 401 clé refusée, 403 offre insuffisante,
         # 410 point d'accès retiré, 429 quota de 24 h épuisé.

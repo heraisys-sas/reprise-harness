@@ -197,10 +197,28 @@ def _non_suivis(repo):
                 continue
             with os.fdopen(fd, "rb") as f:
                 fd = None
-                contenu = f.read()
+                sha = hashlib.sha256()
+                prefix = bytearray()
+                lignes = 0
+                non_vide = False
+                dernier = b""
+                while True:
+                    bloc = f.read(65536)
+                    if not bloc:
+                        break
+                    non_vide = True
+                    dernier = bloc[-1:]
+                    sha.update(bloc)
+                    if len(prefix) < 8000:
+                        prefix.extend(bloc[:8000 - len(prefix)])
+                    lignes += bloc.count(b"\n")
         except OSError as exc:
             if exc.errno == errno.ELOOP and os.path.islink(complet):
-                contenu = b""
+                sha = hashlib.sha256()
+                prefix = b""
+                lignes = 0
+                non_vide = False
+                dernier = b""
             else:
                 ignorees.append(chemin)
                 empreinte += b"ignored\x00" + brut + b"\x00"
@@ -211,12 +229,13 @@ def _non_suivis(repo):
                     os.close(fd)
                 except OSError:
                     pass
-        empreinte += b"untracked\x00" + brut + b"\x00" + hashlib.sha256(contenu).hexdigest().encode() + b"\x00"
-        if b"\x00" in contenu[:8000]:
+        empreinte += b"untracked\x00" + brut + b"\x00" + sha.hexdigest().encode() + b"\x00"
+        if b"\x00" in prefix:
             binaire.append(chemin)
             entrees.append({"ajoutees": 0, "supprimees": 0, "chemin": chemin})
             continue
-        lignes = contenu.count(b"\n") + (1 if contenu and not contenu.endswith(b"\n") else 0)
+        if non_vide and dernier != b"\n":
+            lignes += 1
         entrees.append({"ajoutees": lignes, "supprimees": 0, "chemin": chemin})
     return entrees, binaire, ignorees, empreinte
 

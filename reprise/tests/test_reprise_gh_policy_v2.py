@@ -155,7 +155,7 @@ class RequestAuditTest(unittest.TestCase):
         class Response(object):
             status = 200
 
-            def read(self):
+            def read(self, size=-1):
                 return b'{}'
 
             def __enter__(self):

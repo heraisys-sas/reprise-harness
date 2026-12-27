@@ -118,8 +118,11 @@ class ReviewStore(object):
         except reprise_gh_actors.ActorError as exc:
             raise reprise_gh.GhError(str(exc)) from None
         descriptor = os.open(self.path, os.O_RDWR | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0), 0o600)
-        os.close(descriptor)
-        if stat.S_IMODE(os.stat(self.path).st_mode) & 0o077:
+        try:
+            mode = stat.S_IMODE(os.fstat(descriptor).st_mode)
+        finally:
+            os.close(descriptor)
+        if mode & 0o077:
             raise reprise_gh.GhError('Le registre des revues gh doit etre prive (0600)')
         self.db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
         sqlite_wal_kit.check_component_version(self.db, 'gh_reviews', 1)
@@ -589,10 +592,15 @@ def ci_state(who, repo, sha, **kwargs):
     failure, error, cancelled ou timed_out.
     """
     _s, combined = _request(who, 'GET', '/repos/%s/commits/%s/status' % (repo, sha), op='read', **kwargs)
-    _c, runs = _request(who, 'GET', '/repos/%s/commits/%s/check-runs?per_page=100' % (repo, sha),
-                        op='read', **kwargs)
+    check_runs = []
+    for page in range(1, 11):
+        _c, runs = _request(who, 'GET', '/repos/%s/commits/%s/check-runs?per_page=100&page=%d' % (repo, sha, page),
+                            op='read', **kwargs)
+        batch = (runs or {}).get('check_runs') or [] if isinstance(runs, dict) else []
+        check_runs.extend(batch)
+        if len(batch) < 100:
+            break
     statuses = (combined or {}).get('statuses') or [] if isinstance(combined, dict) else []
-    check_runs = (runs or {}).get('check_runs') or [] if isinstance(runs, dict) else []
     failed, pending = [], False
     for item in statuses:
         state = item.get('state')
@@ -797,16 +805,16 @@ def merge_request(who, store, repo, number, reason, **kwargs):
                reason='blocking_reviews', head_sha=head_sha, blocking=verdict['blocking_harnesses'])
         raise reprise_gh.GhError('Demande de fusion de #%d refusee (request_changes) : %s' % (
             number, ', '.join(verdict['blocking_harnesses'])))
-    ci = ci_state(who, repo, head_sha, **kwargs)
+    ci_val, _ci_failed = ci_state(who, repo, head_sha, **kwargs)
     store.record_merge_request(
         key, number, head_sha, who['actor'], who['harness'], who.get('token_id'),
-        reason_text[:500], ci.get('state'), reviews,
+        reason_text[:500], ci_val, reviews,
     )
     _audit(who, 'POST', path, 'requested', kwargs=kwargs, op='pull.merge_request',
-           decision=decision, reason=deny_reason, head_sha=head_sha, ci_state=ci.get('state'))
+           decision=decision, reason=deny_reason, head_sha=head_sha, ci_state=ci_val)
     return {
         'status': 'requested', 'repo': key, 'number': number, 'head_sha': head_sha,
-        'ci_state': ci.get('state'), 'reviews_satisfied': verdict['satisfied'],
+        'ci_state': ci_val, 'reviews_satisfied': verdict['satisfied'],
         'digest': merge_request_digest(key, number, head_sha),
     }
 
@@ -831,7 +839,18 @@ def confirm_merge_request(who, store, repo, number, head_sha, method='merge', co
         raise reprise_gh.GhError('Aucune demande de fusion en attente pour %s#%d@%s.' % (
             key, number, head_sha[:12]))
     policy = reprise_gh.load_policy(kwargs.get('policy_path'), registry_path=kwargs.get('registry_path'))
-    _, _, rule = reprise_gh.decide(policy, who['actor'], 'pull.merge', repo, who['auth'])
+    decision, deny_reason, rule = reprise_gh.decide(policy, who['actor'], 'pull.merge', repo, who['auth'])
+    if decision == 'deny':
+        _audit(who, 'PUT', path, 'refused', kwargs=kwargs, op='pull.merge_request.confirm',
+               decision=decision, reason=deny_reason, rule=rule, head_sha=head_sha)
+        raise reprise_gh.GhError('Fusion de #%d refusee pour « %s » (%s)' % (number, who['actor'], deny_reason))
+    base = (pull.get('base') or {}).get('ref')
+    allowed = reprise_gh.merge_bases(policy, rule)
+    if base not in allowed:
+        _audit(who, 'PUT', path, 'refused', kwargs=kwargs, op='pull.merge_request.confirm',
+               reason='base_not_allowed', rule=rule, head_sha=head_sha, base=base, allowed_bases=allowed)
+        raise reprise_gh.GhError('Fusion de #%d refusee (base_not_allowed) : base « %s » hors de %s.'
+                                 % (number, base, ', '.join(allowed)))
     verdict = evaluate(reprise_gh.review_params(policy, rule), store.pull_author(key, number),
                        store.reviews(key, number, head_sha))
     if verdict['blocking_harnesses']:
@@ -839,6 +858,7 @@ def confirm_merge_request(who, store, repo, number, head_sha, method='merge', co
                reason='blocking_reviews', head_sha=head_sha, blocking=verdict['blocking_harnesses'])
         raise reprise_gh.GhError('Fusion de #%d refusee (request_changes) : %s' % (
             number, ', '.join(verdict['blocking_harnesses'])))
+    ci_before = _ci_gate(who, path, repo, number, head_sha, decision, rule, req['reason'], **kwargs)
     digest = merge_request_digest(key, number, head_sha)
     if confirm_fn is None:
         import operator_presence
@@ -850,11 +870,15 @@ def confirm_merge_request(who, store, repo, number, head_sha, method='merge', co
                reason='presence_refused', head_sha=head_sha)
         raise reprise_gh.GhError('Fusion de #%d refusee (presence_refused) : %s' % (number, err))
     payload = {'merge_method': method, 'sha': head_sha}
-    status, data = _request(who, 'PUT', path, body=payload, op='pull.merge', repo=repo, **kwargs)
+    grant = 'operator_override' if decision == 'review_required' else None
+    status, data = _request(who, 'PUT', path, body=payload, op='pull.merge', repo=repo,
+                            review_grant=grant, **kwargs)
     merge_sha = data.get('sha') if isinstance(data, dict) else None
+    if isinstance(merge_sha, str) and _SHA_RE.match(merge_sha):
+        store.record_merge(key, number, merge_sha, head_sha, who['actor'], who['harness'], req['reason'])
     store.resolve_merge_request(key, number, head_sha, 'merged', who['actor'], merge_sha=merge_sha)
     return {'status': status, 'merged': True, 'repo': key, 'number': number,
-            'head_sha': head_sha, 'merge_sha': merge_sha}
+            'head_sha': head_sha, 'merge_sha': merge_sha, 'base': base, 'ci_before': ci_before}
 
 
 def ci_sweep(who, store, repo=None, **kwargs):

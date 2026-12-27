@@ -35,8 +35,8 @@ class _Response(object):
         self.status = status
         self._raw = json.dumps(payload).encode('utf-8')
 
-    def read(self):
-        return self._raw
+    def read(self, size=-1):
+        return self._raw if size < 0 else self._raw[:size]
 
     def __enter__(self):
         return self
@@ -692,7 +692,7 @@ class MergeRequestTests(unittest.TestCase):
 
     def test_request_and_confirm_flow_with_presence(self):
         with mock.patch.object(reprise_gh_pulls, '_open_pull', return_value=(self.head, self.pull)), \
-             mock.patch.object(reprise_gh_pulls, 'ci_state', return_value={'state': 'pending', 'reason': 'none'}):
+             mock.patch.object(reprise_gh_pulls, 'ci_state', return_value=('none', [])):
             req = reprise_gh_pulls.merge_request(self.agent, self.store, self.repo, 588, 'PR docs sans CI, revue ok')
         self.assertEqual(req['status'], 'requested')
         self.assertEqual(req['head_sha'], self.head)
@@ -703,6 +703,7 @@ class MergeRequestTests(unittest.TestCase):
             seen['digest'] = digest
             return True
         with mock.patch.object(reprise_gh_pulls, '_open_pull', return_value=(self.head, self.pull)), \
+             mock.patch.object(reprise_gh_pulls, 'ci_state', return_value=('none', [])), \
              mock.patch.object(reprise_gh_pulls, '_request', return_value=(200, {'sha': 'b' * 40, 'merged': True})) as put:
             res = reprise_gh_pulls.confirm_merge_request(
                 self.operator, self.store, self.repo, 588, self.head, confirm_fn=ok_presence
@@ -711,8 +712,10 @@ class MergeRequestTests(unittest.TestCase):
         self.assertEqual(res['merge_sha'], 'b' * 40)
         self.assertEqual(seen['digest'], req['digest'])
         self.assertEqual(put.call_args.kwargs['body'], {'merge_method': 'merge', 'sha': self.head})
+        self.assertEqual(put.call_args.kwargs['review_grant'], 'operator_override')
         self.assertEqual(self.store.list_merge_requests('pending'), [])
         self.assertEqual(self.store.get_merge_request('o/r', 588, self.head)['status'], 'merged')
+        self.assertEqual(self.store.merge_row('o/r', 'b' * 40)['number'], 588)
 
     def test_refuses_when_blocking_review_or_head_changed_or_presence_refused(self):
         self.store.record_review('o/r', 588, self.head, 'dsh', 'dsh', 't2', 'request_changes')
@@ -725,7 +728,7 @@ class MergeRequestTests(unittest.TestCase):
         pull2 = {'number': 589, 'state': 'open', 'head': {'sha': self.head},
                  'base': {'ref': 'dev', 'repo': {'full_name': 'o/r'}}}
         with mock.patch.object(reprise_gh_pulls, '_open_pull', return_value=(self.head, pull2)), \
-             mock.patch.object(reprise_gh_pulls, 'ci_state', return_value={'state': 'pending'}):
+             mock.patch.object(reprise_gh_pulls, 'ci_state', return_value=('none', [])):
             reprise_gh_pulls.merge_request(self.agent, self.store, self.repo, 589, 'PR docs prete pour validation')
 
         with mock.patch.object(reprise_gh_pulls, '_open_pull', return_value=('c' * 40, pull2)):
@@ -736,10 +739,26 @@ class MergeRequestTests(unittest.TestCase):
 
         def deny(d, r):
             raise ValueError('cancelled')
-        with mock.patch.object(reprise_gh_pulls, '_open_pull', return_value=(self.head, pull2)):
+        with mock.patch.object(reprise_gh_pulls, '_open_pull', return_value=(self.head, pull2)), \
+             mock.patch.object(reprise_gh_pulls, 'ci_state', return_value=('none', [])):
             with self.assertRaises(reprise_gh.GhError) as ctx3:
                 reprise_gh_pulls.confirm_merge_request(self.operator, self.store, self.repo, 589, self.head, confirm_fn=deny)
         self.assertIn('presence_refused', str(ctx3.exception))
+
+        # Refuse base non admise (ex. main) et CI pending.
+        pull_main = {'number': 589, 'state': 'open', 'head': {'sha': self.head},
+                     'base': {'ref': 'main', 'repo': {'full_name': 'o/r'}}}
+        with mock.patch.object(reprise_gh_pulls, '_open_pull', return_value=(self.head, pull_main)):
+            with self.assertRaises(reprise_gh.GhError) as ctx4:
+                reprise_gh_pulls.confirm_merge_request(self.operator, self.store, self.repo, 589, self.head,
+                                                       confirm_fn=lambda d, r: True)
+        self.assertIn('base_not_allowed', str(ctx4.exception))
+        with mock.patch.object(reprise_gh_pulls, '_open_pull', return_value=(self.head, pull2)), \
+             mock.patch.object(reprise_gh_pulls, 'ci_state', return_value=('pending', [])):
+            with self.assertRaises(reprise_gh.GhError) as ctx5:
+                reprise_gh_pulls.confirm_merge_request(self.operator, self.store, self.repo, 589, self.head,
+                                                       confirm_fn=lambda d, r: True)
+        self.assertIn('ci_not_green', str(ctx5.exception))
 
 
 if __name__ == '__main__':

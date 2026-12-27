@@ -22,6 +22,7 @@ import json
 import re
 import sqlite3
 import time
+import urllib.parse
 import urllib.request
 
 VERSION = 6
@@ -162,6 +163,8 @@ def fetch_url(url, timeout=10):
     Aucune donnée n'est écrite ici — la séparation fetch/ingest garantit que le
     réseau n'a jamais accès à SQLite. Réponse bornée en taille ; content-type
     JSON exigé."""
+    if urllib.parse.urlsplit(url).scheme != 'https':
+        raise ValueError('URL https:// requise')
     with urllib.request.urlopen(url, timeout=timeout) as response:
         content_type = response.headers.get('Content-Type', '')
         if 'json' not in content_type:

@@ -380,5 +380,16 @@ class TestPerimetreGuard(unittest.TestCase):
             self.assertFalse(res["ok"])
             self.assertEqual(res["refuse"], "SYMLINK_INTERDIT")
 
+    def test_untracked_streaming_large_text_and_binary_prefix(self):
+        with tempfile.TemporaryDirectory() as dossier:
+            base = self._init(dossier)
+            self._ecrire(dossier, "big.txt", ("ligne\n" * 20000) + "derniere")
+            self._ecrire(dossier, "bin.dat", "a" * 50 + "\x00" + "b" * 90000)
+            res = verifier_perimetre_diff(dossier, base, ["big.txt", "bin.dat"])
+            self.assertFalse(res["ok"])
+            self.assertEqual(res["refuse"], "BINAIRE_INTERDIT")
+            self.assertIn("bin.dat", res["binaires"])
+            self.assertEqual(res["lignes_ajoutees"], 20001)
+
 if __name__ == "__main__":
     unittest.main()

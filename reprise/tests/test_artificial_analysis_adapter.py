@@ -150,6 +150,32 @@ class AATests(unittest.TestCase):
         accepted, rejected = external_rankings.ingest(db, 'artificial-analysis', records)
         self.assertEqual((accepted, rejected), (2, 0))
 
+    def test_security_load_key_redirect_and_response_bound(self):
+        import urllib.error
+        import urllib.request
+        with tempfile.TemporaryDirectory() as root:
+            real = os.path.join(root, 'real.key')
+            with open(real, 'w', encoding='utf-8') as handle:
+                handle.write('cle\n')
+            os.chmod(real, 0o644)
+            with self.assertRaises(ValueError):
+                aa.load_key(real)
+            os.chmod(real, 0o600)
+            link = os.path.join(root, 'link.key')
+            os.symlink(real, link)
+            with self.assertRaises(ValueError):
+                aa.load_key(link)
+        req = urllib.request.Request(aa.MODELS_URL)
+        with self.assertRaises(urllib.error.HTTPError):
+            aa._NoRedirect().redirect_request(req, None, 302, 'Found', {}, 'https://evil.invalid/')
+        big = mock.MagicMock()
+        big.__enter__.return_value = big
+        big.headers = {'Content-Type': 'application/json'}
+        big.read.return_value = b'x' * (aa.MAX_RESPONSE_BYTES + 1)
+        with mock.patch('artificial_analysis_adapter.urllib.request.urlopen', return_value=big):
+            with self.assertRaises(ValueError):
+                aa._get_page(1, 'k', 5)
+
 
 if __name__ == '__main__':
     unittest.main()

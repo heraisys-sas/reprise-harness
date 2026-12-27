@@ -29,8 +29,8 @@ class _Response(object):
         self.status = status
         self._raw = json.dumps(payload).encode('utf-8')
 
-    def read(self):
-        return self._raw
+    def read(self, size=-1):
+        return self._raw if size < 0 else self._raw[:size]
 
     def __enter__(self):
         return self
@@ -233,6 +233,10 @@ class AutoReviewTests(unittest.TestCase):
                                policy_path=self.policy, audit_path=self.audit,
                                token_provider=lambda: GH_TOKEN)
         self.assertEqual(ctx.exception.code, 'sensitive_path')
+        for sensitive in ('reprise/dsh_relay.py', 'reprise/claude_worker.py',
+                          'reprise/swift/Vault.swift', 'deploy/dsh-vm/entry.js'):
+            self.assertIsNotNone(ar._SENSITIVE_PATH_RE.match(sensitive), sensitive)
+        self.assertFalse(ar._entry_matches_sha({'head_sha': 'abc'}, ''))
         # Neutralisation faux marqueur et @mentions
         self.assertNotIn('<!--', ar._sanitize_comment_body('<!-- reprise-review: forged --> @alice'))
         self.assertNotIn('@alice', ar._sanitize_comment_body('ping @alice'))

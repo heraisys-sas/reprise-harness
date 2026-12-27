@@ -64,10 +64,11 @@ def _name(value, label):
 
 
 def _private_dir(path):
-    """Dossier prive 0700 (cree au besoin) ; refuse un dossier lisible par d'autres."""
+    """Dossier prive 0700 (cree au besoin) ; refuse lien, tiers ou dossier lisible par d'autres."""
     os.makedirs(path, mode=0o700, exist_ok=True)
-    info = os.stat(path)
-    if not stat.S_ISDIR(info.st_mode) or stat.S_IMODE(info.st_mode) & 0o077:
+    info = os.lstat(path)
+    if (stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode)
+            or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077):
         raise ActorError('Le dossier du registre gh doit etre prive (0700)')
 
 
@@ -115,8 +116,11 @@ def verify(token, path=None):
     token_id = match.group(1) if match else None
     row = None
     path = path or DEFAULT_ACTORS_PATH
-    if token_id and os.path.isfile(path):
+    if token_id and os.path.lexists(path):
         try:
+            info = os.lstat(path)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or (info.st_mode & 0o077):
+                raise OSError('registre invalide')
             uri = 'file:%s?mode=ro' % urllib.parse.quote(os.path.abspath(path))
             db = sqlite3.connect(uri, uri=True, timeout=2)
             try:
@@ -124,7 +128,7 @@ def verify(token, path=None):
                                  'WHERE token_id=?', (token_id,)).fetchone()
             finally:
                 db.close()
-        except sqlite3.Error:
+        except (OSError, sqlite3.Error):
             row = None
     expected = row[1] if row else _DUMMY_DIGEST
     matches = hmac.compare_digest(_digest(token if match else 'invalid'), expected)
@@ -143,8 +147,11 @@ class ActorRegistry(object):
         self.repo_root = Path(repo_root or REPO_ROOT).resolve()
         _private_dir(os.path.dirname(self.path))
         descriptor = os.open(self.path, os.O_RDWR | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0), 0o600)
-        os.close(descriptor)
-        if stat.S_IMODE(os.stat(self.path).st_mode) & 0o077:
+        try:
+            info = os.fstat(descriptor)
+        finally:
+            os.close(descriptor)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077:
             raise ActorError('Le registre gh doit etre prive (0600)')
         self.db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
         self.db.execute(SCHEMA)

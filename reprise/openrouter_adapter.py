@@ -17,6 +17,7 @@ import re
 import urllib.request
 
 MODELS_URL = 'https://openrouter.ai/api/v1/models'
+MAX_RESPONSE_BYTES = 10 * 1024 * 1024
 _SLASH_RE = re.compile(r'[^A-Za-z0-9._-]')
 
 
@@ -61,7 +62,10 @@ def fetch(timeout=20):
         content_type = response.headers.get('Content-Type', '')
         if 'json' not in content_type:
             raise ValueError(f'Content-Type inattendu : {content_type!r}')
-        payload = json.loads(response.read().decode('utf-8', errors='replace'))
+        raw = response.read(MAX_RESPONSE_BYTES + 1)
+        if len(raw) > MAX_RESPONSE_BYTES:
+            raise ValueError('Réponse OpenRouter trop volumineuse')
+        payload = json.loads(raw.decode('utf-8', errors='replace'))
     return unwrap(payload)
 
 

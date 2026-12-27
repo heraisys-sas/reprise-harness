@@ -46,7 +46,7 @@ class _Response(object):
     def __exit__(self, *exc):
         return False
 
-    def read(self):
+    def read(self, size=-1):
         return b'{}'
 
 

@@ -948,6 +948,30 @@ class SnapshotRunTests(FakeProject):
         self.assertEqual(verdict['reason'], 'snapshot_without_deps: .venv')
         self.assertEqual(SnapshotTests.snapshots_of_state(self), [])
 
+    def test_safe_tar_members_refuses_absolute_and_escaping_symlinks(self):
+        import io
+        import tarfile
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode='w') as tar:
+            esc = tarfile.TarInfo('sub/escape')
+            esc.type = tarfile.SYMTYPE
+            esc.linkname = '../../outside'
+            tar.addfile(esc)
+        buf.seek(0)
+        with tempfile.TemporaryDirectory() as target, tarfile.open(fileobj=buf, mode='r') as tar:
+            with self.assertRaises(rv.VerifyRefused):
+                rv._safe_tar_members(tar, Path(target), allow_symlinks=True)
+        buf2 = io.BytesIO()
+        with tarfile.open(fileobj=buf2, mode='w') as tar:
+            ab = tarfile.TarInfo('abs')
+            ab.type = tarfile.SYMTYPE
+            ab.linkname = '/etc/passwd'
+            tar.addfile(ab)
+        buf2.seek(0)
+        with tempfile.TemporaryDirectory() as target, tarfile.open(fileobj=buf2, mode='r') as tar:
+            with self.assertRaises(rv.VerifyRefused):
+                rv._safe_tar_members(tar, Path(target), allow_symlinks=True)
+
 
 if __name__ == '__main__':
     unittest.main()

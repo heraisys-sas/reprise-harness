@@ -139,6 +139,21 @@ class RelayTest(unittest.TestCase):
         self.assertIsNone(dsh_relay.NoRedirect().redirect_request(None, None, 302, '', {}, 'https://x.invalid'))
         self.assertEqual((self.folder / 's').stat().st_mode & 0o777, 0o600)
 
+    def test_base_url_scheme_and_journal_guards(self):
+        with self.assertRaises(ValueError):
+            dsh_relay.Relay(self.folder / 'bad.sock', base_url='http://remote.invalid/v1',
+                            model='asi1', key=KEY, journal=self.folder / 'bad.jsonl')
+        with dsh_relay.Relay(self.folder / 'ok.sock', base_url='http://127.0.0.1:9999/v1',
+                             model='asi1', key=KEY, journal=self.folder / 'ok.jsonl') as relay:
+            self.assertEqual((self.folder / 'ok.sock').stat().st_mode & 0o777, 0o600)
+            relay.note(vers='ok')
+        sym = self.folder / 'sym.jsonl'
+        os.symlink(self.folder / 'ok.jsonl', sym)
+        with dsh_relay.Relay(self.folder / 'sym.sock', base_url='https://modele.invalid/v1',
+                             model='asi1', key=KEY, journal=sym) as relay:
+            with self.assertRaises(OSError):
+                relay.note(vers='nope')
+
 
 class MissionTest(unittest.TestCase):
     def setUp(self):
