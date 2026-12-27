@@ -155,6 +155,22 @@ class RemoteAgentTest(Base):
         self.assertIn('remote-ssh', expert_router.NEVER_AUTO_BACKENDS)
 
 
+    def test_substituted_machine_is_said(self):
+        bridge = Bridge(self.root, {}, self.state)
+        self.addCleanup(bridge.close)
+        self.sheet()
+        self.ssh('', 'ssh: connect to host x port 22: No route to host', 255)
+        with patch('expert_router.substitute_for_target', return_value='claude-code'), \
+                patch.object(bridge, '_acquire_slot', return_value='s'), patch.object(bridge, '_release_slot'):
+            call = bridge._call
+            with patch.object(bridge, '_call', side_effect=lambda name, args, **options: (
+                    {'status': 'finished', 'response': 'autre'} if args['backend'] == 'claude-code'
+                    else call(name, args, **options))):
+                result = bridge.call('reprise_delegate', {'question': 'Bonjour', 'kind': 'chat', 'backend': 'remote-ssh',
+                                                          'request_key': 'k'})
+        self.assertEqual((result['requested_route'], result['served_route']), ('remote-ssh', 'claude-code'))
+        self.assertIn('injoignable', result['substitution_warning'])
+
     def test_detached_turn_uses_the_same_sheet(self):
         self.sheet()
         result = dsh_jobs._review(None, {'backend': 'remote-ssh', 'root': str(self.root), 'question': 'Bonjour',
@@ -191,11 +207,11 @@ esac
         with patch.object(dsh_vm.time, 'sleep'), patch('sys.stderr'):
             self.assertTrue(remote_agent.container_up()['created'])
             sheet = remote_agent.load('local')
-            self.assertEqual((sheet['host'], sheet['user'], sheet['billing']), ('127.0.0.1', 'node', 'free'))
-            self.assertEqual(Path(sheet['known_hosts']).read_text(), '[127.0.0.1]:%d ssh-ed25519 AAAAHOTE\n' % sheet['port'])
+            self.assertEqual((sheet['host'], sheet['user'], sheet['billing']), ('reprise-remote-local', 'node', 'free'))
+            self.assertEqual(Path(sheet['known_hosts']).read_text(), 'reprise-remote-local ssh-ed25519 AAAAHOTE\n')
             self.assertEqual((self.seen / 'authorized').read_text(), Path(sheet['identity_file'] + '.pub').read_text())
             calls = (self.seen / 'calls').read_text()
-            self.assertIn('--publish 127.0.0.1:%d:22' % sheet['port'], calls)
+            self.assertNotIn('--publish', calls)
             self.assertNotIn('--ssh', calls)
             self.assertFalse(remote_agent.container_up()['created'])
             self.assertEqual((self.seen / 'calls').read_text().count('run --detach'), 1)
@@ -210,6 +226,16 @@ esac
                 action()
         self.assertEqual(path.read_text(), before)
         self.assertFalse((self.seen / 'calls').exists())
+
+    def test_container_is_reached_without_network(self):
+        # Fiche écrite avant ce changement (port publié) : elle passe aussi par l'outil container.
+        for fields in ({'host': 'reprise-remote-local'}, {'host': '127.0.0.1', 'port': 50022}):
+            self.sheet(container='reprise-remote-local', **fields)
+            (self.boxes / 'reprise-remote-local').touch()
+            self.assertEqual(self.review()['response'], 'OK')
+            self.assertIn('ProxyCommand=%s exec --interactive reprise-remote-local /usr/sbin/sshd -i'
+                          % (self.folder / 'container'), self.args())
+            self.assertIn('StrictHostKeyChecking=yes', self.args())
 
     def test_missing_container_is_reported_not_created(self):
         self.sheet(container='reprise-remote-local')

@@ -796,7 +796,8 @@ class Bridge:
             requested_route=requested_detail, served_route=served_detail)
         import external_rankings
         import routing_events
-        if result.get('credit_exhausted') and isinstance(served_result, dict):
+        # Une machine nommée (#770) n'a pas d'équivalent : dire que la réponse vient d'ailleurs, et pourquoi.
+        if (result.get('credit_exhausted') or failed == 'remote-ssh') and isinstance(served_result, dict):
             served_result = dict(served_result, substitution_warning=result.get('reason'))
         return expert_router.annotate(
             served_result, failed, served, requested_detail, served_detail,

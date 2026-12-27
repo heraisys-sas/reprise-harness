@@ -8,7 +8,7 @@ Contrat du backend `remote-ssh` (demande opérateur 27/12, #770 ; conception : c
 reprise remote-agent container
 ```
 
-La commande construit une image (quelques minutes la première fois), démarre un container Apple avec DSH et ASI1, et écrit la fiche `local`. Relancée, elle démarre seulement l'existant. `reprise remote-agent remove` supprime ce container, sa fiche et sa clé SSH. `reprise remote-agent status` liste les fiches sans se connecter.
+La commande construit une image (quelques minutes la première fois), démarre un container Apple avec DSH et ASI1, et écrit la fiche `local`. Aucun port n'est ouvert : la connexion SSH passe par l'outil `container`. Relancée, elle démarre seulement l'existant. `reprise remote-agent remove` supprime ce container, sa fiche et sa clé SSH. `reprise remote-agent status` liste les fiches sans se connecter.
 
 ## Ajouter une machine
 
@@ -24,11 +24,11 @@ Une fiche JSON par machine dans `~/Library/Application Support/Reprise/remote-ag
 | `output` | `dsh` | `dsh` (flux `--json` de DSH) ou `text` (toute la sortie est la réponse) |
 | `billing` | `unknown` | `free`, `included`, `paid` ou `unknown`, rendu dans `billing_class` |
 | `relay` | absent | `{}` : le modèle est joint par le Mac, sans clé sur la machine. Champs de [DSH-MICRO-VM](DSH-MICRO-VM.md), sauf `enabled` ; ASI1 par défaut |
-| `container` | absent | container Apple à démarrer avant le tour |
+| `container` | absent | container Apple à démarrer avant le tour ; SSH passe alors par `container exec … sshd -i`, sans réseau, et `host` et `port` ne servent qu'à retrouver la clé d'hôte |
 
 ## Garanties
 
-- **Appel nommé seulement.** Jamais choisi par défaut ni en repli. `machine` peut être omise quand il n'y a qu'une fiche.
+- **Appel nommé seulement.** Jamais choisi par défaut ni en repli. Si la machine ne répond pas, un autre backend peut répondre à sa place, comme pour toute route ; le reçu le dit et donne la cause (`substitution_warning`). `machine` peut être omise quand il n'y a qu'une fiche.
 - **La commande vient de la fiche.** Le modèle demandeur ne choisit que le nom de la machine ; sa demande n'apparaît dans aucune liste de processus.
 - **SSH strict.** Clé d'hôte connue d'avance, ni configuration SSH personnelle, ni agent SSH, ni nouvelle tentative du tour.
 - **Clé du modèle.** Avec `relay`, elle reste en mémoire dans Reprise. La machine ne peut utiliser que le modèle configuré, et seulement pendant le tour.
