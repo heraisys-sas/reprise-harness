@@ -1,0 +1,4 @@
+# Label macOS GA récent absent du catalogue embarqué d'actionlint 1.7.12 (#547, #792).
+self-hosted-runner:
+  labels:
+    - xcode-27

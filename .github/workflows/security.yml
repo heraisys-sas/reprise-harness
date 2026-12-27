@@ -93,7 +93,7 @@ jobs:
           (cd "$DL" && sha256sum --ignore-missing --check actionlint.sha256)
           tar -xzf "$DL/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" -C "$BIN" actionlint
 
-          # shellcheck (préinstallé sur ubuntu-24.04 sinon apt)
+          # Outil ShellCheck (préinstallé sur ubuntu-24.04 sinon apt)
           if ! command -v shellcheck >/dev/null 2>&1; then
             sudo apt-get update -qq
             sudo apt-get install -y --no-install-recommends shellcheck
@@ -141,7 +141,7 @@ jobs:
           OUT="$RUNNER_TEMP/security-reports"
           mypy --ignore-missing-imports --follow-imports=silent \
             --explicit-package-bases --no-color-output \
-            --exclude '(reprise/vendor|archive)' \
+            --exclude '(reprise/vendor|archive|tools/eval/routing-eval/cases)' \
             reprise tools deploy/ansible \
             > "$OUT/mypy.txt" 2> "$OUT/mypy.stderr.log"
           rc=$?
