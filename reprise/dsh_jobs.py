@@ -133,11 +133,15 @@ def spawn(db, state, payload):
     path = folder / (uuid.uuid4().hex + '.json')
     scope, key, now = payload['root'], payload['request_key'], time.time()
     filesystem_guards.atomic_write_0600(path, json.dumps(payload, ensure_ascii=False).encode('utf-8'))
+    extra = 0
+    if payload.get('backend', 'dsh') == 'dsh':
+        import dsh_expert
+        extra = dsh_expert.MAX_VERIFY_WAIT  # attente des tests, hors délai du tour
     try:
         with db:
             db.execute('INSERT OR REPLACE INTO dsh_jobs(scope,request_key,status,started_at,deadline_at,'
                        'thread_id,event_id,expert_scope,backend) VALUES (?,?,?,?,?,?,?,?,?)',
-                       (scope, key, 'running', now, now + payload['timeout'] + GRACE_SECONDS,
+                       (scope, key, 'running', now, now + payload['timeout'] + extra + GRACE_SECONDS,
                         payload['thread_id'], payload['event_id'], payload['expert_scope'],
                         payload.get('backend', 'dsh')))
         process = subprocess.Popen(
@@ -259,7 +263,8 @@ def _review(db, payload):
         import dsh_expert
         result = dsh_expert.review(program, root, question, route=route, profile=payload['profile'],
                                    state=payload['state'], thread_id=thread_id, paths=payload['paths'],
-                                   timeout=payload['timeout'], call_chain=payload.get('call_chain'), **extra)
+                                   timeout=payload['timeout'], call_chain=payload.get('call_chain'),
+                                   tools=payload.get('tools'), **extra)
     else:
         raise ValueError('Backend non détachable')
     # Un tour dsh coupé au délai garde sa session : sa route est mémorisée pour reprise_followup.

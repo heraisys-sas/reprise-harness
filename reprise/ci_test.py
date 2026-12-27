@@ -273,8 +273,38 @@ def report_estimated(tests_dir=TESTS_DIR, durations_path=DURATIONS):
 
 def _temp_home():
     """Domicile temporaire court (<= 103 octets pour AF_UNIX ~/.reprise/run/*.sock sur macOS)."""
+    if os.environ.get('REPRISE_VERIFY') == '1':  # bac à sable : seul TMPDIR, déjà court, est inscriptible
+        return tempfile.TemporaryDirectory(prefix='h-')
     parent = '/tmp' if os.path.isdir('/tmp') else None
     return tempfile.TemporaryDirectory(prefix='reprise-test-home-', dir=parent)
+
+
+def unittest_summary(results, seconds, details=False):
+    """Bilan de tous les lots au format unittest, lisible par reprise_verify.
+
+    details : traces des échecs ; sinon leurs noms seulement (le log garde tout)."""
+    from reprise_verify import parse_unittest
+    counts, blocks = {'tests': 0, 'failures': 0, 'errors': 0, 'skipped': 0}, []
+    for index, code, output in results:
+        parsed = parse_unittest(output)
+        if parsed:
+            counts = {name: value + parsed['counts'][name] for name, value in counts.items()}
+            blocks += parsed['failures']
+        if code != 0 and not (parsed and (parsed['counts']['failures'] or parsed['counts']['errors'])):
+            counts['errors'] += 1  # lot interrompu avant son bilan
+            blocks.append({'test': f'lot-{index}', 'lines': output.splitlines()[-20:]})
+    lines = []
+    if details:
+        for block in blocks:
+            test = block['test']
+            title = f"{test.rsplit('.', 1)[-1]} ({test})" if '.' in test else test
+            lines += ['=' * 70, 'FAIL: ' + title, '-' * 70, *block['lines']]
+    elif blocks:
+        lines += ['Tests en échec :', *(f"  {block['test']}" for block in blocks)]
+    bilan = ', '.join(f'{name}={counts[name]}' for name in ('failures', 'errors', 'skipped') if counts[name])
+    lines += ['-' * 70, f"Ran {counts['tests']} tests in {seconds:.3f}s", '',
+              ('FAILED' if blocks else 'OK') + (f' ({bilan})' if bilan else '')]
+    return '\n'.join(lines)
 
 
 def run_parallel(count, python, extra_env, guard=False):
@@ -288,6 +318,7 @@ def run_parallel(count, python, extra_env, guard=False):
     failures, stray = [], []
     selected = set(macos_modules(TESTS_DIR)) if guard else set()
     report_estimated()
+    started, results = time.monotonic(), []
     with _temp_home() as home:
         with concurrent.futures.ThreadPoolExecutor(max_workers=count) as pool:
             futures = [pool.submit(run_shard, i, count, python, extra_env, home, guard)
@@ -296,6 +327,7 @@ def run_parallel(count, python, extra_env, guard=False):
                 for index, code, output in (f.result() for f in futures):
                     tail = output.strip().splitlines()[-1] if output.strip() else '(aucune sortie)'
                     print(f'Shard {index}/{count}: exit={code} — {tail}')
+                    results.append((index, code, output))
                     if code != 0:
                         failures.append(index)
                     if guard:
@@ -303,6 +335,7 @@ def run_parallel(count, python, extra_env, guard=False):
                             print(f'Test sauté hors de la sélection macOS : {line}')
                             stray.append(line)
                     log.write(f'===== Shard {index}/{count} exit={code} =====\n{output}\n')
+    print(unittest_summary(results, time.monotonic() - started, details=os.environ.get('REPRISE_VERIFY') == '1'))
     if failures or stray:
         print(f'Échec des shards {failures}, {len(stray)} saut(s) hors sélection macOS — analyser le log : {log_path}')
         return 1

@@ -285,3 +285,16 @@ long-lived background call independently; source/schema checks do not prove it.
 - Tactique validée le 23/10 : déléguer en **tranches bornées** (diff d'abord,
   aucune commande de vérification dans le même tour). Un lot complet a produit
   `timed_out` à réponse vide là où la même charge en tranches a abouti.
+
+## Outils Reprise dans une session DSH lancée par Reprise (issue #754)
+
+- À chaque tour, l'overlay `--patch` déclare le pont Reprise (`reprise_experts`) : DSH le lance hors du bac à
+  sable de `bash`, et l'agent n'ouvre jamais l'état de Reprise. Le profil `reprise-dsh` n'est pas modifié ; s'il
+  porte déjà l'intégration installée, rien n'est ajouté (choix d'agent, à valider).
+- L'agent reçoit les outils et les backends du demandeur, pas davantage. Les tests déclarés du projet
+  (`reprise_verify`) lui sont toujours ouverts. Une demande de l'opérateur ouvre tous les groupes du profil
+  `desktop`, et GitHub en lecture seule (`reprise_gh`) si ce service est utilisé (choix d'agent, à valider).
+- Les gardes de #661 restent : pas de renvoi à DSH, pas de cycle, trois sauts au plus. La chaîne passe par
+  `--call-chain`, au cas où le client MCP ne transmettrait pas l'environnement.
+- En mode PTC, ces outils s'appellent depuis `run_code` (`tools.mcp__reprise_experts__…`), dont chaque programme
+  est borné (300 s, voir `PTC_TIMEOUT_MS`). Pour une délégation longue : `return_mode="receipt"`, puis `wait_result`.

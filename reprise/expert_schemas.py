@@ -374,10 +374,10 @@ TOOLS = [
                                    'paths': {'type': 'array', 'minItems': 1, 'maxItems': metaai_bundle.MAX_PATHS,
                                              'items': {'type': 'string', 'minLength': 1, 'maxLength': 1024}}}}},
          'required': ['question', 'kind']}},
-    {'name': 'reprise_verify', 'description': 'Run the project-declared test command (registry; never a model-supplied command) on a project worktree, sandboxed (sandbox-exec, no external network), bounded and cached by tree hash. level targeted (default; tests selected from changed files, escalates to full when unsure) or full (before merge). Returns a cached verdict or admitted + request_key: read the compact verdict with wait_result.',
+    {'name': 'reprise_verify', 'description': 'Run the project-declared test command (registry; never a model-supplied command) on a project worktree, sandboxed (sandbox-exec, no external network), bounded and cached by tree hash. level targeted (default; tests selected from changed files, escalates to full when unsure) or full (before merge). Returns a cached verdict or admitted + request_key: read the compact verdict with wait_result. Prefer this over running the test suite yourself; if it is refused or unavailable, run the tests yourself and say so.',
      'inputSchema': {'type': 'object', 'properties': {
          'project': {'type': 'string', 'minLength': 1, 'maxLength': 200, 'description': 'Registry project name or id; default: the project of this bridge root.'},
-         'worktree': {'type': 'string', 'minLength': 1, 'maxLength': 4096, 'description': 'Absolute path: project root/workspace or <workspace>/issues/<n>.'},
+         'worktree': {'type': 'string', 'minLength': 1, 'maxLength': 4096, 'description': 'Absolute path of the Git worktree to test: project root/workspace, <workspace>/issues/<n>, or any worktree linked to the project repository.'},
          'issue': {'type': 'integer', 'minimum': 1, 'description': 'Issue worktree <workspace>/issues/<n> of this bridge.'},
          'level': {'type': 'string', 'enum': list(reprise_verify.LEVELS), 'default': 'targeted'}},
          'additionalProperties': False}},

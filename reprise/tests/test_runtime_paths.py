@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'tools'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from support_tmp import short_tmp  # noqa: E402
 import runtime_paths  # noqa: E402
 from runtime_paths import RunDirError  # noqa: E402
 
@@ -26,7 +27,7 @@ OLD_PATTERNS = ('.claude-desktop/quick-entry', 'quick-entry-reprise', '.reprise/
 
 class RunDirTests(unittest.TestCase):
     def setUp(self):
-        self.root = Path(tempfile.mkdtemp(prefix='rp', dir='/tmp')).resolve()
+        self.root = Path(tempfile.mkdtemp(prefix='rp', dir=short_tmp())).resolve()
         self.addCleanup(lambda: subprocess.run(['rm', '-rf', str(self.root)], check=False))
 
     def test_constants_live_under_run_dir(self):

@@ -7,7 +7,7 @@
 | Champ | Sens |
 |---|---|
 | `project` | Nom ou UUID du registre des projets. Par défaut : le projet dont un emplacement contient la racine du pont. |
-| `worktree` | Chemin absolu : racine, source ou workspace enregistré du projet, ou `<l'un d'eux>/issues/<n>` (worktree d'issue #299). |
+| `worktree` | Chemin absolu : racine, source ou workspace enregistré du projet, `<l'un d'eux>/issues/<n>` (worktree d'issue #299), ou tout autre worktree lié au même dépôt Git, par exemple `workspaces/<agent>/tmp/<sujet>/source` (choix d'agent, à valider, #431). |
 | `issue` | Raccourci pour `<workspace du pont>/issues/<n>`. Exclusif avec `worktree`. |
 | `level` | `targeted` (défaut) ou `full` (avant fusion). |
 
@@ -17,7 +17,7 @@ La v1 ne vérifie pas une branche sans worktree : elle ne fait jamais de checkou
 
 Le worktree est refusé dans ces cas :
 - c'est un lien symbolique ;
-- il est hors des emplacements du projet ;
+- il est hors des emplacements du projet et n'est pas lié à son dépôt Git ;
 - ce n'est pas la racine d'un worktree Git ;
 - son `git-common-dir` diffère de celui de l'emplacement de base.
 
@@ -26,7 +26,7 @@ Le worktree est refusé dans ces cas :
 Colonne `projects.verify_command` (JSON). Elle est ajoutée par une migration sans perte, dans la transaction d'ouverture du registre. Elle se déclare avec `reprise project-verify-set --project-id <id> --config '<json>'`, et se retire avec `--clear`.
 
 ```json
-{"full": ["{python}", "-B", "-m", "unittest", "discover", "-s", "reprise/tests", "-q"],
+{"full": ["{python}", "-B", "reprise/ci_test.py", "--parallel", "8"],
  "cwd": ".",
  "base": "dev",
  "targeted": {"argv": ["{python}", "-B", "-m", "unittest", "{modules}", "-q"],
@@ -34,6 +34,7 @@ Colonne `projects.verify_command` (JSON). Elle est ajoutée par une migration sa
  "timeouts": {"targeted": 600, "full": 1800}}
 ```
 
+- `ci_test.py --parallel` termine par un bilan unique au format unittest, que Reprise sait lire ; les traces des échecs n'y figurent que sous `reprise_verify`.
 - Les commandes sont des listes argv, jamais une chaîne shell.
 - `{python}` désigne l'interpréteur de Reprise.
 - `{modules}` reçoit la sélection targeted. Les noms de modules de découverte (`test_x`) ne s'importent que depuis le dossier des tests, d'où le `cwd` du gabarit.
@@ -68,7 +69,12 @@ Limite : les importations transitives ne sont pas suivies. Un verdict targeted e
 - **Lanceur.** Un processus détaché (nouvelle session) exécute le job. Il survit à la fin du pont, borné par son propre délai.
 - **Récupération.** `wait_result` lit le verdict avec sa propre connexion. C'est sûr pour son thread worker.
 - **Job actif dont le lanceur est mort ou dont l'échéance est dépassée.** À la lecture, il passe en `error` (`runner_lost` / `deadline_exceeded`) et son groupe est tué.
-- **Doublons et plafond.** Deux demandes pour la même clé pendant un job en cours renvoient le même `request_key`. Au plus 2 jobs actifs : au-delà, la réponse est `busy` (`verify_busy`), sans relance automatique.
+- **Doublons et plafond.** Deux demandes pour la même clé pendant un job en cours renvoient le même `request_key`. Au plus 2 jobs s'exécutent à la fois ; les suivants attendent leur tour, dans l'ordre d'admission et au plus une heure. Au-delà de 10 jobs en cours ou en file, la réponse est `busy` (`verify_busy`) (choix d'agent, à valider, #431).
+- **Demande faite pendant un tour DSH lancé par Reprise** (#431, demande opérateur 26/12).
+  - Le tour reçoit `reprise_verify` et `wait_result` par son overlay, si le projet a déclaré sa commande. Le profil DSH n'est pas modifié.
+  - Le temps pendant lequel ses tests sont en file ou en cours ne compte pas dans son délai de 900 s, dans la limite de 1800 s de plus (`verify_wait_seconds` dans le reçu).
+  - En mode PTC, un programme DSH est borné à 300 s : attendre par tranches de 240 s au plus.
+  - Si l'outil est absent ou refuse, l'agent lance ses tests lui-même et le signale.
 - **Groupe de processus.** La commande tourne dans un nouveau groupe. Au délai : SIGTERM, 2 s de grâce, puis SIGKILL. Le groupe est **toujours** tué en fin d'exécution, même après une sortie normale.
 - **Descendant sorti du groupe** (`setsid`) : non détectable sans `ps`. C'est signalé `isolation.escaped_descendants: unverified`, jamais supposé absent.
 - **Hors slot d'inférence.** `reprise_verify` ne passe ni par le slot d'inférence, ni par le registre de délégation, ni par la substitution de backend.
@@ -139,7 +145,8 @@ Le verdict reste ainsi sous la limite de transport compacte de `wait_result` (70
 - **Imputation.** Seules les **régressions par rapport à la base** sont imputées. Les échecs déjà présents sur `merge-base` sont exclus.
   - Leur connaissance vient du cache, ou d'une exécution bornée d'une copie `git archive` de la base dans le TMPDIR, sous la même sandbox.
   - `error`, `timeout` et `flaky` sont exclus (`imputation: excluded`).
-  - Base inconnue : `imputation: base_unknown`.
+  - Base inconnue, ou suite de la base interrompue avant de nommer ses échecs : `imputation: base_unknown`.
+  - Le résultat de la base est gardé en cache : elle n'est testée qu'une fois pour toutes les demandes qui la partagent (#431).
 - **Observation.** Chaque verdict délivré, du cache compris, est enregistré dans `verify_observations` : harness appelant, `clientInfo.name` de `initialize` (déclaratif, non authentifié), statut, niveau, `imputable`, `regressions`, `notify`. Ces observations servent à #325 et au futur registre des affirmations.
 
 ## Notifications (champ `notify` ; l'UI viendra plus tard)
@@ -167,7 +174,8 @@ Le verdict reste ainsi sous la limite de transport compacte de `wait_result` (70
   - **Projet sans commande déclarée** (ou sans registre) : `finish` passe, et le reçu porte `verify: not_configured`.
   - **Commande déclarée, verdict full `passed` du même arbre en cache** : `finish` passe, avec `verify: passed`.
   - **Commande déclarée, aucun verdict exploitable** (rien, `error` ou `timeout`) : `finish` **lance lui-même** la vérification full et refuse avec `verify_pending`. Le refus porte la `request_key` `verify-…`, que l'agent suit avec `wait_result` avant de rappeler `finish`. Une vérification déjà en cours rend la même clé.
-  - **Verdict `failed` ou `flaky` en cache pour l'arbre courant** : refus `verify_failed`, avec un résumé des tests en échec. Il n'y a pas de relance en boucle : seul un nouvel arbre, enregistré après correction, relance une vérification.
+  - **Verdict `failed` dont tous les échecs existent déjà sur la base** (`imputation: preexisting`) : `finish` passe, avec `verify: preexisting_failures` (choix d'agent, à valider, #431). Quelques tests ne peuvent pas passer dans le bac à sable (`ps`, trousseau) : ils sont signalés, sans bloquer.
+  - **Autre verdict `failed`, ou `flaky`, en cache pour l'arbre courant** : refus `verify_failed`, avec un résumé des tests en échec. Il n'y a pas de relance en boucle : seul un nouvel arbre, enregistré après correction, relance une vérification.
   - **Plafond de jobs atteint** : refus `verify_busy`.
   - **Registre illisible** : refus `VerifyRequired` (fail-closed).
 - **Moment du contrôle.** Il a lieu avant toute écriture et avant `begin_op` : un refus ne consomme pas la clé d'idempotence. Le rejeu d'une clé déjà réussie rend son résultat. `finish` vérifie d'abord que tout est enregistré, et ne lance jamais la vérification d'un arbre non enregistré.

@@ -30,7 +30,7 @@ Le clone `source/` racine est le seul qui alimente le déploiement opérateur ; 
 
 ## Commandes
 
-- Tests : `python3 reprise/ci_test.py --parallel 8` (suite complète en lots parallèles ; `unittest discover` en série dépasse 8 min et peut épuiser le délai d'un tour délégué), puis `python3 -m unittest discover -s tools/tests -q` (décision opérateur 11/12) ; ne pas figer le nombre de tests, documenter les résultats exacts de la branche.
+- Tests : demander la suite complète à Reprise avec `reprise_verify` (`level: full`, `worktree` : chemin absolu), puis lire le verdict avec `wait_result`, par attentes de 240 s au plus ; Reprise met les demandes en file et ne relance pas un contenu déjà testé (décision opérateur 26/12, #431). Si l'outil est absent ou refuse, lancer soi-même `python3 reprise/ci_test.py --parallel 8`, une seule fois, et le signaler. Puis `python3 -m unittest discover -s tools/tests -q` (décision opérateur 11/12) ; ne pas figer le nombre de tests, documenter les résultats exacts de la branche.
 - CLI : l'entrée utilisateur est `reprise/reprise` (l'ancien wrapper `reprise/resume` est retiré, #99).
 - Compile Swift (sans relancer l'app) : `sh reprise/native-install` ; `--open` pour lancer l'app.
 - Check syntaxe Swift : `swiftc -parse -module-cache-path /private/tmp/reprise-swift-cache swift/*.swift` (dans `reprise/`).

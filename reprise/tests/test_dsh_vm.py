@@ -17,6 +17,7 @@ import urllib.error
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import dsh_expert
 import dsh_relay
+from support_tmp import short_tmp  # noqa: E402
 import dsh_vm
 import package_helpers
 
@@ -32,7 +33,7 @@ class Answer(io.BytesIO):
 
 class RelayTest(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(dir='/tmp')  # chemin court : limite de sun_path
+        folder = tempfile.TemporaryDirectory(dir=short_tmp())  # chemin court : limite de sun_path
         self.addCleanup(folder.cleanup)
         self.folder, self.sent, self.answer = Path(folder.name), [], Answer
         relay = dsh_relay.Relay(self.folder / 's', base_url='https://modele.invalid/v1', model='asi1', key=KEY,
@@ -325,7 +326,7 @@ class MissionTest(unittest.TestCase):
 
     def mission(self, turn, removed=True):
         self.configure(enabled=True, key={'file': self.key_file()})
-        run_dir = tempfile.TemporaryDirectory(dir='/tmp')
+        run_dir = tempfile.TemporaryDirectory(dir=short_tmp())
         self.addCleanup(run_dir.cleanup)
         with patch.object(dsh_vm.claude_worker, 'container_program', return_value='/bin/container'), \
                 patch.object(dsh_vm, 'image_ready', return_value=True), \

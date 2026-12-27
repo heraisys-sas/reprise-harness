@@ -15,6 +15,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from support_tmp import short_tmp  # noqa: E402
 import claude_desktop_quick  # noqa: E402
 import managed_services  # noqa: E402
 import parent_guard  # noqa: E402
@@ -89,7 +90,7 @@ class ServiceRunTests(unittest.TestCase):
 
     def test_token_written_only_after_lock_is_owned(self):
         import fcntl
-        with tempfile.TemporaryDirectory(prefix='r564-', dir='/tmp') as tmp:
+        with tempfile.TemporaryDirectory(prefix='r564-', dir=short_tmp()) as tmp:
             path = Path(tmp) / 'q.sock'
             owned = []
             with open(str(path) + '.lock', 'a') as held:
@@ -103,7 +104,7 @@ class ServiceRunTests(unittest.TestCase):
 
     def test_lock_held_exit_code_only_under_reprise(self):
         import fcntl
-        with tempfile.TemporaryDirectory(prefix='r564-', dir='/tmp') as tmp:
+        with tempfile.TemporaryDirectory(prefix='r564-', dir=short_tmp()) as tmp:
             path = Path(tmp) / 'q.sock'
             with open(str(path) + '.lock', 'a') as held:
                 fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -125,7 +126,7 @@ class ServiceRunTests(unittest.TestCase):
 
 class ReclaimStaleSocketTests(unittest.TestCase):
     def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory(prefix='r564-', dir='/tmp')
+        self._tmp = tempfile.TemporaryDirectory(prefix='r564-', dir=short_tmp())
         self.addCleanup(self._tmp.cleanup)
         self.path = Path(self._tmp.name) / 'q.sock'
 
