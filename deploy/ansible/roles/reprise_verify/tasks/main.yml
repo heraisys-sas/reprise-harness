@@ -3,6 +3,7 @@
 - name: Localiser le bundle courant
   reprise_bundle:
     builds_dir: "{{ reprise_build_app_path }}"
+    release_sha: "{{ reprise_release_sha }}"
   register: bundle
 
 - name: Identifier le PID et le binaire du daemon Quick Apply
@@ -29,7 +30,9 @@
   register: verify_result
   tags: [verify]
 
-- name: Restituer les vérifications
+- name: Restituer le résultat des vérifications
   ansible.builtin.debug:
-    msg: "{{ verify_result.statuses }}"
+    msg: >-
+      {{ verify_result.statuses }}
+      {{ ('— constats : ' ~ (verify_result.findings | to_json)) if (verify_result.findings | default({}) | length > 0) else '' }}
   tags: [verify]
