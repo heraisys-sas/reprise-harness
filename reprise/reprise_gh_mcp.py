@@ -487,26 +487,24 @@ class GhServer(object):
                 normal == prefix or normal.startswith(prefix + '/')) or not path.lower().startswith(prefix):
             raise ToolRefused('Lecture limitée au dépôt de l’issue prise (%s/…).' % prefix)
 
-    def _confined_row(self, repo, action='Action'):
+    def _confined_row(self, repo, action='Action', number=None):
         """Ligne active de l'issue confinee (#315, #774) : centralise --issue pour tous les garde-fous."""
         confined_repo = self._confined_repo()
         if not isinstance(repo, str) or repo.lower() != confined_repo:
             raise ToolRefused('%s limitée au dépôt de l’issue prise (%s).' % (action, confined_repo))
+        target = self._issue if self._issue is not None else number
         store = reprise_issue_work.WorkStore(self._work_path)
         try:
-            return reprise_issue_save.active_issue(store, self.actor, confined_repo, number=self._issue)
+            return reprise_issue_save.active_issue(store, self.actor, confined_repo, number=target)
         finally:
             store.close()
 
     def _confine_comment(self, repo, number):
         if not self.confined and self._issue is None:
             return
-        if self._issue is not None:
-            confined_repo = self._confined_repo()
-            if not isinstance(repo, str) or repo.lower() != confined_repo or number != self._issue:
-                raise ToolRefused('Commentaire limité à l’issue prise (#%d).' % self._issue)
-            return
-        row = self._confined_row(repo, 'Commentaire')
+        if self._issue is not None and number != self._issue:
+            raise ToolRefused('Commentaire limité à l’issue prise (#%d).' % self._issue)
+        row = self._confined_row(repo, 'Commentaire', number=number)
         if number != row['number']:
             raise ToolRefused('Commentaire limité à l’issue prise (#%d).' % row['number'])
 
@@ -514,7 +512,12 @@ class GhServer(object):
         """Branche de l'issue prise d'un acteur confine (#764, #774) ; None pour les autres acteurs."""
         if not self.confined and self._issue is None:
             return None
-        row = self._confined_row(repo, 'Relance')
+        try:
+            row = self._confined_row(repo, 'Relance')
+        except reprise_issue_save.SeveralIssuesTaken:
+            raise ToolRefused(
+                'Plusieurs issues actives : la relance CI exige une session confinée (--issue <n>) '
+                'ou une seule issue active.') from None
         if not row.get('branch'):
             raise ToolRefused('Issue prise sans branche enregistrée : relance refusée.')
         return row['branch']

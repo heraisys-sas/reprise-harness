@@ -612,6 +612,26 @@ class MultiIssueSaveTest(SaveBase):
             with self.subTest(bad=bad), self.assertRaises(work.WorkError):
                 self.save('bad', number=bad)
 
+    def test_rejeu_save_avant_active_issue_et_message_finish_pending(self):
+        self.write('src/a.py', 'print(1)\n')
+        first = self.save('rejeu 299', idempotency_key='k-774-replay', number=N)
+        self.assertEqual(first['status'], 'saved')
+        self._add_second_issue(300)
+        # Rejeu avec number=None malgre deux issues actives.
+        replay_two = self.save('rejeu 299', idempotency_key='k-774-replay')
+        self.assertEqual(replay_two, first)
+        # Rejeu apres liberation de #299.
+        self.store.release(REPO, N)
+        replay_released = self.save('rejeu 299', idempotency_key='k-774-replay', number=N)
+        self.assertEqual(replay_released, first)
+
+        # FINISH_PENDING avec number=300 : message explicite vers reprise_issue_finish.
+        self.store.advance(REPO, 300, 'claude', work.FINISH_PENDING)
+        with self.assertRaises(work.WorkError) as caught:
+            save_mod.active_issue(self.store, 'claude', REPO, number=300)
+        self.assertNotIsInstance(caught.exception, save_mod.NoIssueTaken)
+        self.assertIn('reprise_issue_finish', str(caught.exception))
+
 
 if __name__ == '__main__':
     unittest.main()

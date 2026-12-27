@@ -575,6 +575,78 @@ class GhMcpTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             reprise_gh_mcp.GhServer(actor, issue=True)
 
+    def test_issue_figee_comment_refuse_apres_liberation_ou_reprise_par_autre_acteur(self):
+        import reprise_issue_work as work
+
+        actor = 'claude-code-worker'
+        secret, _ = self.issue(actor, name='jeton-774-m1')
+        work_path = os.path.join(self.dir, 'gh-work-774-m1.sqlite')
+        store = work.WorkStore(work_path)
+        try:
+            store.claim('o/r', 764, actor, 'claude')
+            store.advance('o/r', 764, actor, work.TAKEN, branch='claude-code-worker/764-rerun', worktree=self.dir)
+            store.release('o/r', 764)
+        finally:
+            store.close()
+        server = reprise_gh_mcp.GhServer(
+            actor, allow_write=True, policy_path=self.policy, audit_path=self.audit,
+            token_provider=self.provider, token=secret, registry_path=self.registry,
+            workspace=self.dir, repo='o/r', work_path=work_path, issue=764)
+        with mock.patch('reprise_gh.comment') as comment, mock.patch('reprise_gh.close_issue') as close:
+            _, replies = self.run_frames(
+                server,
+                _call(1, 'reprise_gh_comment', {'repo': 'o/r', 'number': 764, 'body': 'apres release'}),
+                _call(2, 'reprise_gh_close_issue', {'repo': 'o/r', 'number': 764}))
+            self.assertTrue(replies[0]['result']['isError'], replies[0])
+            self.assertTrue(replies[1]['result']['isError'], replies[1])
+            comment.assert_not_called()
+            close.assert_not_called()
+
+        store = work.WorkStore(work_path)
+        try:
+            store.claim('o/r', 764, 'codex', 'codex')
+            store.advance('o/r', 764, 'codex', work.TAKEN, branch='codex/764-autre', worktree=self.dir)
+        finally:
+            store.close()
+        with mock.patch('reprise_gh.comment') as comment:
+            _, replies = self.run_frames(
+                server,
+                _call(3, 'reprise_gh_comment', {'repo': 'o/r', 'number': 764, 'body': 'vol'}))
+            self.assertTrue(replies[0]['result']['isError'], replies[0])
+            comment.assert_not_called()
+
+    def test_acteur_confine_sans_issue_avec_deux_issues_comment_et_rerun(self):
+        import reprise_issue_work as work
+
+        actor = 'claude-code-worker'
+        secret, _ = self.issue(actor, name='jeton-774-m6')
+        work_path = os.path.join(self.dir, 'gh-work-774-m6.sqlite')
+        store = work.WorkStore(work_path)
+        try:
+            for num, br in ((739, 'codex/739-acp'), (764, 'claude-code-worker/764-rerun')):
+                store.claim('o/r', num, actor, 'claude')
+                store.advance('o/r', num, actor, work.TAKEN, branch=br, worktree=self.dir)
+        finally:
+            store.close()
+        server = reprise_gh_mcp.GhServer(
+            actor, allow_write=True, policy_path=self.policy, audit_path=self.audit,
+            token_provider=self.provider, token=secret, registry_path=self.registry,
+            workspace=self.dir, repo='o/r', work_path=work_path)
+        with mock.patch('reprise_gh.comment', return_value=(201, {'html_url': 'u'})) as comment:
+            _, replies = self.run_frames(
+                server,
+                _call(1, 'reprise_gh_comment', {'repo': 'o/r', 'number': 739, 'body': 'ok 739'}),
+                _call(2, 'reprise_gh_comment', {'repo': 'o/r', 'number': 764, 'body': 'ok 764'}),
+                _call(3, 'reprise_gh_comment', {'repo': 'o/r', 'number': 999, 'body': 'ko'}))
+            self.assertFalse(replies[0]['result']['isError'], replies[0])
+            self.assertFalse(replies[1]['result']['isError'], replies[1])
+            self.assertTrue(replies[2]['result']['isError'], replies[2])
+            self.assertEqual(comment.call_count, 2)
+        with self.assertRaises(reprise_gh_mcp.ToolRefused) as caught:
+            server._confined_branch('o/r')
+        self.assertIn('--issue', str(caught.exception))
+        self.assertNotIn('reprise_issue_save', str(caught.exception))
+
 
 class ReadCompactAndFieldsTests(unittest.TestCase):
     """Option compact/fields sur reprise_gh_read pour éviter la troncature 32 Ko."""

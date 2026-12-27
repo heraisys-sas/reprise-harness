@@ -506,11 +506,13 @@ def active_issue(store, actor, repo, number=None):
             (repo.lower(), number, work.TAKEN, work.SAVE_PENDING)).fetchone()
         if row is None:
             other = store.db.execute(
-                'SELECT actor FROM work_issues WHERE LOWER(repo)=? AND number=? AND state IN (?, ?, ?, ?)',
+                'SELECT actor, state FROM work_issues WHERE LOWER(repo)=? AND number=? AND state IN (?, ?, ?, ?)',
                 (repo.lower(), number, work.CLAIM_PENDING, work.TAKEN,
                  work.SAVE_PENDING, work.FINISH_PENDING)).fetchone()
             if other is not None and other[0] != actor:
                 raise work.NotOwner()
+            if other is not None and other[1] == work.FINISH_PENDING:
+                raise work.WorkError('Finition déjà en cours pour #%d : relance reprise_issue_finish.' % number)
             raise NoIssueTaken()
         found = work._row_dict(row)
         if found['actor'] != actor:
@@ -573,6 +575,10 @@ def save(actor, message, token, workspace, idempotency_key=None, repo=None, stor
     path = '/repos/%s/issues' % repo
     try:
         with work.operation_lock(common_dir):
+            replay = _replay(store, actor, repo, message, idempotency_key, now, number=number)
+            if replay is not None:
+                _audit(gh_kwargs, actor, path, 'ok', save='replay', commit=(replay or {}).get('commit'))
+                return replay
             row = active_issue(store, actor, repo, number=number)  # relue sous le verrou (head_sha a jour)
             path = '/repos/%s/issues/%d' % (repo, row['number'])
             if require_verify:
@@ -585,6 +591,20 @@ def save(actor, message, token, workspace, idempotency_key=None, repo=None, stor
     finally:
         if own_store:
             store.close()
+
+
+def _replay(store, actor, repo, message, idempotency_key, now, number=None):
+    """Rejeu d'une cle explicite deja reussie avant active_issue (#774), comme finish._replay."""
+    if idempotency_key is None:
+        return None
+    key = '%s:%s' % (OP, hashlib.sha256(idempotency_key.encode('utf-8')).hexdigest())
+    recorded = store.op(actor, key)
+    if not recorded or recorded['op'] != OP or recorded['state'] != 'succeeded':
+        return None
+    target = recorded['number'] if number is None else number
+    again = store.begin_op(actor, key, OP, {'repo': repo, 'number': target, 'message': message},
+                           recorded['repo'], target, now=now)
+    return again['result']
 
 
 def _require_verify_before_save(store, actor, idempotency_key, workspace, row, verify_state):

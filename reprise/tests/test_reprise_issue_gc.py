@@ -350,6 +350,99 @@ class ListAndReleaseTest(GcBase):
         self.assertEqual(res['outcome'], 'liberee')
         self.assertEqual(self.fake.labels, ['work:available'])
 
+    def test_release_pose_label_cible_meme_sans_ligne_ni_retrait(self):
+        self.store.release(REPO, N)
+        self.fake.labels = []
+        with mock.patch.object(reprise_gh.urllib.request, 'urlopen', self.fake):
+            res = gc_mod.release_issue(self.ws, N, repo=REPO, apply_changes=True,
+                                       target_state='blocked', work_path=self.work_path,
+                                       policy_path=self.policy, audit_path=self.audit,
+                                       token_provider=lambda: TOKEN, auth='tty')
+            again = gc_mod.release_issue(self.ws, N, repo=REPO, apply_changes=True,
+                                         target_state='blocked', work_path=self.work_path,
+                                         policy_path=self.policy, audit_path=self.audit,
+                                         token_provider=lambda: TOKEN, auth='tty')
+        self.assertEqual(res['outcome'], 'liberee')
+        self.assertEqual(self.fake.labels, ['work:blocked'])
+        self.assertEqual(again['outcome'], 'deja_liberee')
+
+    def test_release_retire_tous_labels_agent_et_deduplique_par_etat(self):
+        self.fake.labels = ['agent:claude', 'agent:codex', 'work:active']
+        with mock.patch.object(reprise_gh.urllib.request, 'urlopen', self.fake):
+            r1 = gc_mod.release_issue(self.ws, N, repo=REPO, apply_changes=True,
+                                      target_state='available', reason='pause',
+                                      work_path=self.work_path, policy_path=self.policy,
+                                      audit_path=self.audit, token_provider=lambda: TOKEN, auth='tty')
+            r2 = gc_mod.release_issue(self.ws, N, repo=REPO, apply_changes=True,
+                                      target_state='blocked', reason='pause',
+                                      work_path=self.work_path, policy_path=self.policy,
+                                      audit_path=self.audit, token_provider=lambda: TOKEN, auth='tty')
+        self.assertEqual(r1['outcome'], 'liberee')
+        self.assertEqual(sorted(r1['labels_removed']), ['agent:claude', 'agent:codex', 'work:active'])
+        self.assertTrue(r1['comment_posted'])
+        self.assertEqual(r2['outcome'], 'liberee')
+        self.assertTrue(r2['comment_posted'])
+        self.assertEqual(self.fake.labels, ['work:blocked'])
+        posts = [c[2]['body'] for c in self.fake.posts('/issues/%d/comments' % N)
+                 if c[2]['body'].startswith('<!-- agent-release: reprise ')]
+        self.assertEqual(len(posts), 2)
+        self.assertIn('work:available', posts[0])
+        self.assertIn('work:blocked', posts[1])
+
+    def test_release_refuse_mauvais_workspace_et_motif_sensible(self):
+        other_ws = os.path.join(self.root, 'autre-ws')
+        self.store.db.execute('UPDATE work_issues SET worktree=? WHERE repo=? AND number=?',
+                              (os.path.join(other_ws, 'issues', str(N)), REPO, N))
+        self.store.db.commit()
+        with mock.patch.object(reprise_gh.urllib.request, 'urlopen', self.fake):
+            dry = gc_mod.release_issue(self.ws, N, repo=REPO, apply_changes=False,
+                                       work_path=self.work_path, policy_path=self.policy,
+                                       audit_path=self.audit, token_provider=lambda: TOKEN, auth='no_tty')
+            self.assertTrue(dry['worktree_info']['mismatch'])
+            self.assertNotIn(other_ws, gc_mod.render_release(dry))
+            with self.assertRaises(gc_mod.GcRefused):
+                gc_mod.release_issue(self.ws, N, repo=REPO, apply_changes=True,
+                                     work_path=self.work_path, policy_path=self.policy,
+                                     audit_path=self.audit, token_provider=lambda: TOKEN, auth='tty')
+        self.assertEqual(self.state_of(), work.TAKEN)
+        self.assertEqual(self.fake.posts('/issues/%d/comments' % N), [])
+
+        for bad_reason in ('ligne1\nligne2', 'tok ' + 'ghp_' + 'a' * 36, 'voir /Users/alice/secret'):
+            with self.subTest(bad=bad_reason), self.assertRaises(work.WorkError):
+                gc_mod.release_issue(self.ws, N, repo=REPO, apply_changes=False, reason=bad_reason,
+                                     work_path=self.work_path, policy_path=self.policy,
+                                     audit_path=self.audit, token_provider=lambda: TOKEN, auth='no_tty')
+
+    def test_worktree_illisible_et_erreurs_sqlite(self):
+        with mock.patch.object(gc_mod, '_git', side_effect=gc_mod.take_mod.WorktreeTampered()):
+            info = gc_mod._worktree_info(self.ws, N, {'head_sha': 'abc'})
+            self.assertFalse(info['readable'])
+            self.assertTrue(info['dirty'])
+            with mock.patch.object(reprise_gh.urllib.request, 'urlopen', self.fake):
+                res = gc_mod.release_issue(self.ws, N, repo=REPO, apply_changes=True,
+                                           work_path=self.work_path, policy_path=self.policy,
+                                           audit_path=self.audit, token_provider=lambda: TOKEN, auth='tty')
+        self.assertEqual(res['outcome'], 'liberee')
+        bodies = [c[2]['body'] for c in self.fake.posts('/issues/%d/comments' % N)]
+        self.assertIn('worktree illisible', bodies[-1])
+
+        import sqlite3
+        ro = gc_mod._ReadOnlyWorkStore(self.work_path)
+        try:
+            with mock.patch.object(ro, 'db') as fake_db:
+                fake_db.execute.side_effect = sqlite3.DatabaseError('corrompu')
+                with self.assertRaises(work.StoreError):
+                    ro.rows()
+        finally:
+            ro.close()
+
+        err = io.StringIO()
+        with mock.patch.object(gc_mod, 'list_active', side_effect=sqlite3.DatabaseError('boom')), \
+                redirect_stderr(err):
+            code = gc_mod.main(['list', '--workspace', self.ws])
+        self.assertEqual(code, 1)
+        self.assertIn('Erreur', err.getvalue())
+
 
 class DispatchTest(unittest.TestCase):
     def test_reprise_work_route_vers_gc(self):
