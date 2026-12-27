@@ -106,6 +106,7 @@ python3 -m unittest discover -s reprise/tests -q
 | [`tools/`](tools/README.md) | Outils de vérification, d'analyse locale et pilotes d'évaluation. |
 | [`experiments/`](experiments/README.md) | Spikes et bancs reproductibles (moteur de règles, compaction, pré-filtre) avec leurs rapports ; ce qui en a été retenu vit dans `reprise/` et `docs/contracts/`. |
 | [`archive/`](archive/README.md) | Composants retirés conservés pour référence (y compris les documents de travail en attente de transfert vers leurs issues). |
+| `.github/workflows/` | Workflows GitHub Actions : `reprise.yml` (`linux-tests`), `docs.yml` (`docs-check`, provenance + liens sous `docs/`), `ansible-deploy.yml` (vérifications Ansible). |
 
 L'historique des versions est consolidé dans le [CHANGELOG](CHANGELOG.md) ; les documents datés de session ne vivent pas dans l'arbre.
 
