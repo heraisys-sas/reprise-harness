@@ -142,7 +142,7 @@ BACKENDS = {
     # (ROUTE_BILLING) ; billing='unknown' ici = aucune classe au niveau du
     # backend. Élection automatique (#310, 30/11) seulement via sa route
     # automatique déclarée (AUTO_ROUTES) si elle est free/included ; mode
-    # workspace-write (décision opérateur 12/12 : profil dédié, PTC activé).
+    # workspace-write (décision opérateur 12/12 : profil dédié, PTC porté par l'overlay de dsh_expert).
     'dsh': {
         'billing': 'unknown', 'modes': ('expertise',), 'workspace_write_default': False,
         'write_capable': True, 'consent': False, 'memory_snapshot': False,

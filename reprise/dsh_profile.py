@@ -7,8 +7,10 @@ Route Reprise → DSH (dsh_expert). Reprise prépare le profil dédié reprise-d
   « dsh --from-default-profile headless » remplace un profil existant) ;
 - write-llm-pi-ai / update-llm-pi-ai : seul le bloc de premier niveau
   « - id: llm-pi-ai » du patch du profil est écrit ou remplacé (sauvegarde
-  .bak-<horodatage> 0600 avant remplacement) ; le reste du patch n'est jamais
-  modifié.
+  .bak-<horodatage> 0600 avant remplacement) ;
+- retire-tool-executor-ptc : retire, avec la même sauvegarde, la seule entrée exacte
+  « tool-executor » que DSH 0.3 ne connaît plus (#570) ; le mode PTC est désormais porté
+  par l'overlay de dsh_expert. Le reste du patch n'est jamais modifié.
 
 Le bloc vient du profil desktop, extrait TEXTUELLEMENT (jamais de parseur YAML
 générique : le YAML de DSH évalue les tags !!js) puis filtré par une liste
@@ -50,6 +52,10 @@ LAUNCH_TIMEOUT = 60
 LOCK_DIR = 'dsh-profile'
 KEPT_PROVIDERS = ('morph', 'asi-cloud', 'xiaomi', 'xiaomi-token-plan-ams', 'reprise-checkpoint')
 EXCLUDED_PROVIDERS = ('openai-codex',)
+# Ancienne activation du mode PTC (DSH 0.2), ignorée par DSH 0.3 : retirée si elle est intacte.
+OBSOLETE_PTC = ("- id: tool-executor\n  replace:\n    id: tool-executor-ptc\n"
+                "    name: '@deepseek-ai/dsh-tool-executor-ptc'\n")
+RETIRE = 'retire-tool-executor-ptc'
 STALE = 'Plan périmé ; refaire le plan.'
 # Premier caractère interdit d'un scalaire simple : tag, ancre, alias, bloc, flux…
 SCALAR_INDICATORS = '!&*|>{[%@\x60,?#:-'
@@ -352,6 +358,12 @@ def _target_block(text, span):
     return _normalize(text.splitlines(keepends=True)[span[0]:span[1]])
 
 
+def _obsolete_ptc(text):
+    """Position de l'entrée obsolète, seule et complète, ou None (retouchée : laissée en place)."""
+    match = re.search(r'(?m)^' + re.escape(OBSOLETE_PTC) + r'(?=- |#|\n|\Z)', text or '')
+    return match.span() if match else None
+
+
 # --- Plan ----------------------------------------------------------------------
 
 def _canonical(value):
@@ -387,6 +399,8 @@ def plan(home=None, program=None):
         operations = []
     else:
         operations = ['update-llm-pi-ai']
+    if _obsolete_ptc(text):
+        operations.append(RETIRE)
     public = {'format': FORMAT, 'profile': PROFILE, 'dsh_program': str(program), 'dsh_home': str(p['home']),
               'desktop_sha256': _sha(desktop), 'block_sha256': _sha(block),
               'excluded_providers': excluded, 'kept_providers': kept,
@@ -507,6 +521,18 @@ def _replace_block(p, block, expected_sha):
     return backup
 
 
+def _retire_ptc(p, expected_sha=None):
+    text = _read(p['patch'], p['home'])
+    if expected_sha is not None and _sha(text) != expected_sha:
+        raise ValueError('Patch du profil modifié depuis le plan ; aucune écriture, refaire le plan.')
+    span = _obsolete_ptc(text)
+    if span is None:
+        raise ValueError('Entrée tool-executor disparue du patch du profil ; aucune écriture, refaire le plan.')
+    backup = _backup(p['patch'], text.encode('utf-8'))
+    _atomic(p['patch'], text[:span[0]] + text[span[1]:])
+    return backup
+
+
 def apply(public, root=None, state=None, home=None, program=None):
     """home/program viennent de l'appelant (défauts : $DSH_HOME ou ~/.dsh, DeepSeek Harness.app),
     jamais du seul plan : un plan forgé ne peut ni lancer un autre programme ni viser un autre
@@ -552,6 +578,9 @@ def apply(public, root=None, state=None, home=None, program=None):
                                   else public['target']['patch_sha256'])
                 elif operation == 'update-llm-pi-ai':
                     backup = _replace_block(p, block, public['target']['patch_sha256'])
+                elif operation == RETIRE:
+                    first = _retire_ptc(p, public['target']['patch_sha256'] if operations == [RETIRE] else None)
+                    backup = backup or first  # La première sauvegarde porte l'état d'avant l'apply.
                 else:
                     raise ValueError('Opération inconnue : %s.' % operation)
         except (OSError, ValueError, TimeoutError, subprocess.SubprocessError) as error:
@@ -603,6 +632,9 @@ def verify(home=None):
         if current != block:
             return base | {'status': 'drift', 'reason': 'llm-pi-ai du profil différent du bloc filtré du desktop.',
                            'next_action': action}
+        if _obsolete_ptc(text):
+            return base | {'status': 'drift', 'reason': 'Entrée tool-executor du profil : nom retiré par DSH 0.3, '
+                           'sans effet.', 'next_action': action}
         return base | {'status': 'ok', 'ok': True, 'reason': 'Profil %s headless, llm-pi-ai conforme.' % PROFILE,
                        'next_action': None}
     except Refused as error:
