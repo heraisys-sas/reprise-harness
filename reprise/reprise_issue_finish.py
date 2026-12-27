@@ -389,7 +389,8 @@ def verify_gate(worktree, verify_state=None):
     verdict = result.get('verdict') or {}
     if verdict.get('status') == 'passed':
         return 'passed'
-    if verdict.get('status') == 'failed' and verdict.get('imputation') == 'preexisting':
+    # 'failed' + 'preexisting' : verdicts en cache antérieurs au statut known_failures.
+    if verdict.get('status') in ('known_failures', 'failed') and verdict.get('imputation') == 'preexisting':
         return 'preexisting_failures'  # déjà en échec sur la base : signalé dans le reçu, sans bloquer
     raise VerifyFailed(verdict.get('status'), list(verdict.get('failed_tests') or []),
                        len(verdict.get('failures') or []))

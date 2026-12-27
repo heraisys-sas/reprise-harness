@@ -45,8 +45,9 @@ import secret_patterns  # #335 : motifs de secrets partagés (stdlib seulement)
 
 KEY_PREFIX = 'verify-'
 LEVELS = ('targeted', 'full')
-VERDICTS = ('passed', 'failed', 'flaky', 'error', 'timeout')
-CACHEABLE = ('passed', 'failed', 'flaky')
+# known_failures : des tests échouent, mais tous échouaient déjà sur la base (aucune régression).
+VERDICTS = ('passed', 'known_failures', 'failed', 'flaky', 'error', 'timeout')
+CACHEABLE = ('passed', 'known_failures', 'failed', 'flaky')
 ACTIVE = ('queued', 'running')
 DEFAULT_TIMEOUTS = {'targeted': 600, 'full': 1800}
 MAX_TIMEOUT = 7200
@@ -921,7 +922,13 @@ def classify(raw, home=None):
     if omitted:
         verdict['failures_omitted'] = omitted
     verdict['failed_tests'] = sorted({b['test'] for b in (parsed['failures'] if parsed else [])
-                                      if b['test'] and TEST_ID_RE.match(b['test'])})[:200]
+                                      if b['test'] and TEST_ID_RE.match(b['test'])})
+    counts = verdict['counts'] or {}
+    if verdict['status'] == 'failed' and (
+            len(verdict['failed_tests']) > 200 or len(blocks) < counts.get('failures', 0) + counts.get('errors', 0)
+            or not all(TEST_ID_RE.match(b['test'] or '') for b in blocks)):
+        verdict['unnamed_failures'] = True  # lot interrompu, sortie tronquée… : comparaison à la base incomplète
+    verdict['failed_tests'] = verdict['failed_tests'][:200]
     return verdict
 
 
@@ -1361,8 +1368,19 @@ def run_job(state, key, isolation='sandbox-exec'):
                 regressions = sorted(set(verdict['failed_tests']) - base)
                 imputable = bool(regressions)
                 verdict.update(regressions=regressions[:50],
-                               preexisting_failures=len(set(verdict['failed_tests']) & base),
-                               imputation='regression' if imputable else 'preexisting')
+                               preexisting_failures=len(set(verdict['failed_tests']) & base))
+                if imputable:
+                    verdict['imputation'] = 'regression'
+                    # Les extraits sont bornés : montrer d'abord les régressions, pas les échecs déjà connus.
+                    blocks = sorted(parse_unittest(raw['output'])['failures'],
+                                    key=lambda block: block['test'] not in regressions)
+                    verdict['failures'], omitted = compact_failures(blocks, home)
+                    if omitted:
+                        verdict['failures_omitted'] = omitted
+                elif verdict.get('unnamed_failures'):
+                    verdict.update(regressions=None, imputation='base_unknown')
+                else:
+                    verdict.update(status='known_failures', imputation='preexisting')
         else:
             verdict['imputation'] = 'excluded' if verdict['status'] in ('error', 'timeout', 'flaky') else None
         if verdict['status'] != 'passed' and raw.get('output'):

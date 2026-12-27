@@ -355,8 +355,8 @@ class VerifyQueueTests(FakeProject):
         self.assertEqual(job['status'], 'passed')
         self.assertLess(job['deadline'], time.time() + 60 * 3 + 121)  # l'attente ne compte pas dans la borne
 
-    def run_with_base(self, base_output):
-        failing = '\n'.join(['=' * 70, 'FAIL: test_x (test_a.A.test_x) (i=1)', '-' * 70, 'AssertionError', '',
+    def run_with_base(self, base_output, failing=None):
+        failing = failing or '\n'.join(['=' * 70, 'FAIL: test_x (test_a.A.test_x) (i=1)', '-' * 70, 'AssertionError', '',
                              '-' * 70, 'Ran 1 test in 0.1s', '', 'FAILED (failures=1)'])
         runs = []
 
@@ -373,12 +373,41 @@ class VerifyQueueTests(FakeProject):
 
     def test_base_is_tested_once_and_shared_failures_are_not_imputed(self):
         verdicts, base_runs = self.run_with_base(None)
-        self.assertEqual([v['imputation'] for v in verdicts], ['preexisting'] * 2)
+        self.assertEqual([(v['status'], v['imputation'], v['regressions'], v['preexisting_failures'])
+                          for v in verdicts], [('known_failures', 'preexisting', [], 1)] * 2)
+        self.assertEqual(verdicts[0]['failures'][0]['test'], 'test_a.A.test_x')  # signalés, pas masqués
         self.assertEqual((verdicts[0]['failed_tests'], base_runs), (['test_a.A.test_x'], 1))
 
     def test_base_that_crashes_before_any_test_is_unknown(self):
         verdicts, _ = self.run_with_base('Traceback\nPermissionError')
-        self.assertEqual([v['imputation'] for v in verdicts], ['base_unknown'] * 2)
+        self.assertEqual([(v['status'], v['imputation']) for v in verdicts], [('failed', 'base_unknown')] * 2)
+
+    @staticmethod
+    def output(tests):
+        blocks = [line for test in tests for line in
+                  ('=' * 70, 'FAIL: %s (%s)' % (test.rsplit('.', 1)[-1], test), '-' * 70, 'AssertionError', '')]
+        return '\n'.join(blocks + ['-' * 70, 'Ran 20 tests in 0.1s', '', 'FAILED (failures=%d)' % len(tests)])
+
+    def test_regression_is_shown_before_known_failures(self):
+        known = ['test_a.A.test_%02d' % index for index in range(rv.MAX_FAILURES + 2)]
+        verdicts, _ = self.run_with_base(self.output(known), self.output(known + ['test_z.Z.test_new']))
+        verdict = verdicts[0]
+        self.assertEqual((verdict['status'], verdict['imputation'], verdict['regressions'],
+                          verdict['preexisting_failures']),
+                         ('failed', 'regression', ['test_z.Z.test_new'], len(known)))
+        self.assertEqual(verdict['failures'][0]['test'], 'test_z.Z.test_new')
+
+    def test_failure_without_a_test_name_is_never_called_known(self):
+        base = self.output(['test_a.A.test_x'])
+        for failing in (self.output(['test_a.A.test_x', 'lot-3']),
+                        base.replace('failures=1', 'failures=2')):  # échec compté mais absent de la sortie
+            with self.subTest(failing=failing[-20:]):
+                verdict = self.run_with_base(base, failing)[0][0]
+                self.assertEqual((verdict['status'], verdict['imputation'], verdict['regressions']),
+                                 ('failed', 'base_unknown', None))
+                with rv.VerifyStore(self.state) as store:
+                    store.db.execute('DELETE FROM verify_jobs')
+                    store.db.commit()
 
     def test_full_queue_is_busy(self):
         self.assertEqual(self.queue(rv.MAX_ACTIVE + 1)[-1], 'busy')
@@ -556,9 +585,11 @@ class RequireVerifyTests(finish_tests.FinishBase):
     def test_finish_passes_with_failures_already_on_the_base(self):
         self.saved()
         self.declare(['/usr/bin/true'])
-        verdict = {'status': 'failed', 'imputation': 'preexisting', 'failed_tests': ['test_a.A.test_x']}
+        verdict = {'imputation': 'preexisting', 'failed_tests': ['test_a.A.test_x']}
         with mock.patch.object(rv, 'submit', return_value={'status': 'finished', 'verdict': verdict}):
-            self.assertEqual(finish_mod.verify_gate(self.wt, self.state), 'preexisting_failures')
+            for status in ('known_failures', 'failed'):  # failed : verdict en cache plus ancien
+                verdict['status'] = status
+                self.assertEqual(finish_mod.verify_gate(self.wt, self.state), 'preexisting_failures')
             verdict['imputation'] = 'regression'
             with self.assertRaises(finish_mod.VerifyFailed):
                 finish_mod.verify_gate(self.wt, self.state)

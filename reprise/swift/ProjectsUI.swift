@@ -608,7 +608,7 @@ struct CIView: View {
                 HStack {
                     Text("Verdict").font(.headline)
                     Spacer()
-                    StatusBadge(label: statusLabel(status), tone: status == "passed" ? .ok : status == "flaky" ? .attention : .problem, context: "Tests")
+                    StatusBadge(label: statusLabel(status), tone: status == "passed" ? .ok : ["flaky", "known_failures"].contains(status) ? .attention : .problem, context: "Tests")
                 }
                 Text("\(counts["tests"] as? Int ?? 0) tests · \(counts["failures"] as? Int ?? 0) échecs · \(counts["errors"] as? Int ?? 0) erreurs · \(counts["skipped"] as? Int ?? 0) ignorés")
                     .font(.callout.monospacedDigit())
@@ -626,6 +626,7 @@ struct CIView: View {
     private func statusLabel(_ status: String) -> String {
         switch status {
         case "passed": return "réussi"
+        case "known_failures": return "échecs déjà connus"
         case "failed": return "en échec"
         case "flaky": return "instable"
         case "timeout": return "délai dépassé"
@@ -642,7 +643,7 @@ struct CIView: View {
         state = .loading
         Task {
             let result = await RepriseCLI.run(["verify", "--project-root", root, "--level", level], timeout: 660)
-            if let status = result["status"] as? String, ["passed", "failed", "flaky", "timeout", "error"].contains(status) {
+            if let status = result["status"] as? String, ["passed", "known_failures", "failed", "flaky", "timeout", "error"].contains(status) {
                 state = .ready(result)
             } else if let verdict = result["verdict"] as? [String: Any] {
                 state = .ready(verdict)
