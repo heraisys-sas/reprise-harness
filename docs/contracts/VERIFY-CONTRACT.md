@@ -101,7 +101,7 @@ Limite : les importations transitives ne sont pas suivies. Un verdict targeted e
 ## Isolation
 
 - **sandbox-exec obligatoire** (`/usr/bin/sandbox-exec`, profil généré pour chaque exécution) :
-  - **Réseau.** Le réseau externe est refusé. Le loopback (`localhost`) et les sockets Unix restent permis pour les tests locaux.
+  - **Réseau.** Le réseau externe est refusé. Le loopback (`localhost`) et les sockets Unix restent permis pour les tests locaux, sauf la connexion à quatre ports de services : 8778 (compaction), 9222 et 9333 (débogage Chrome et Claude Desktop) et 3000 (IronClaw).
   - **Écriture.** Elle n'est permise que dans l'arbre de l'instantané (jamais dans la source ni dans la racine de l'instantané, #431), un TMPDIR dédié (`/private/tmp/rv-*`, chemin court pour la limite AF_UNIX) et les périphériques usuels (`/dev/null`, `/dev/fd`, tty).
   - **Lecture refusée** sous le HOME réel et sous `$HOME` : `~/.dsh`, `~/.claude*`, `~/.codex`, `~/.reprise`, `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config/gh`, `~/.netrc`, `~/Library/Keychains`, `~/Library/Application Support/Reprise`. Elle est aussi refusée pour les **autres workspaces** du projet.
   - **Réautorisations.** Le worktree, le TMPDIR, le `git-common-dir` et le préfixe de l'interpréteur de Reprise restent lisibles.

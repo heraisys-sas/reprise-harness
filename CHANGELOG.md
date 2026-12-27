@@ -80,7 +80,7 @@
 - Mémoire Phase 1/2 : `memory.sqlite` unifiée (Option A) avec shadow write, outils MCP `reprise_memory_*` et rappel unifié ; plafond 8 Ko de `_redact_obj` levé sur `record_checkpoint_mirror`.
 
 ### Revue croisée automatique (#633, #648, #628–#631)
-- Revue croisée automatique par Reprise sur `pull.merge`, activée via MCP ; `skip_reason` exposé ; politique fail-closed sans `gh-policy.json`.
+- Revue croisée automatique par Reprise sur `pull.merge`, activée via MCP ; `skip_reason` exposé ; sans `gh-policy.json`, la politique par défaut s'applique (`default_policy()`), et une politique présente mais illisible reste un refus.
 - Durcissements sur les constats des revues Claude Code : `WRITE_TOOLS`, pagination, TOCTOU `head_sha`, nonce/verdict, `issue.close` (API, CLI, MCP `reprise_gh_close_issue`), `run_root` 0700.
 
 ### Quota et backends (#575)
