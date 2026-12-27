@@ -820,6 +820,11 @@ def merge_request(who, store, repo, number, reason, **kwargs):
 
 
 def confirm_merge_request(who, store, repo, number, head_sha, method='merge', confirm_fn=None, **kwargs):
+    """Confirme par presence operateur une demande de fusion (#596 ; CI 'none' admise pour PR sans CI).
+
+    Refuse toujours failure, pending, unknown, base hors politique et request_changes ;
+    re-verifie head, base, revues et CI juste apres la confirmation.
+    """
     repo = reprise_gh.repo_slug(repo)
     number = _number(number)
     if method not in MERGE_METHODS:
@@ -882,8 +887,12 @@ def confirm_merge_request(who, store, repo, number, head_sha, method='merge', co
     if confirm_fn is None:
         import operator_presence
         confirm_fn = operator_presence.confirm
+    import secret_patterns
+    import unicodedata
+    safe_reason = ''.join(' ' if ch in '\r\n\t' else ch for ch in req['reason'][:120]
+                          if ch in '\r\n\t' or unicodedata.category(ch)[0] != 'C').strip()
     prompt = 'Fusionner %s#%d (%s, base=%s, CI=%s) : %s' % (
-        key, number, head_sha[:12], base, ci_before, req['reason'][:120])
+        key, number, head_sha[:12], base, ci_before, safe_reason)
     try:
         confirm_fn(digest, prompt)
     except Exception as err:
@@ -898,8 +907,8 @@ def confirm_merge_request(who, store, repo, number, head_sha, method='merge', co
         raise reprise_gh.GhError('Fusion de #%d refusee : le head a bouge (%s -> %s).' % (
             number, head_sha[:12], rechecked_head[:12]))
     base, verdict, ci_before = _check_confirm_state(rechecked_pull, 'after_confirm')
-    is_override = not verdict['satisfied'] or ci_before != 'success'
-    override_reason = req['reason'] if is_override else None
+    is_override = (decision == 'review_required' and not verdict['satisfied']) or ci_before != 'success'
+    override_reason = secret_patterns.redact(req['reason']) if is_override else None
     payload = {'merge_method': method, 'sha': head_sha}
     grant = None
     if decision == 'review_required':

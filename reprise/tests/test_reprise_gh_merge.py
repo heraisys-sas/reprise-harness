@@ -780,6 +780,24 @@ class MergeRequestTests(unittest.TestCase):
         self.assertIn('base_not_allowed', str(ctx7.exception))
         put_mock.assert_not_called()
 
+        # Motif avec controles/bidi et faux jeton : nettoye dans le prompt et masque dans la note PR.
+        fake_tok = 'ghp_' + 'Z' * 36
+        dirty_reason = 'ok\nFAUX STATUT\u202e ' + fake_tok
+        seen_prompt = {}
+        with mock.patch.object(reprise_gh_pulls, '_open_pull', return_value=(self.head, pull2)), \
+             mock.patch.object(reprise_gh_pulls, 'ci_state', return_value=('none', [])):
+            reprise_gh_pulls.merge_request(self.agent, self.store, self.repo, 589, dirty_reason)
+        with mock.patch.object(reprise_gh_pulls, '_open_pull', return_value=(self.head, pull2)), \
+             mock.patch.object(reprise_gh_pulls, 'ci_state', return_value=('none', [])), \
+             mock.patch.object(reprise_gh_pulls, '_request', return_value=(200, {'sha': 'd' * 40, 'merged': True})) as req_mock:
+            reprise_gh_pulls.confirm_merge_request(
+                self.operator, self.store, self.repo, 589, self.head,
+                confirm_fn=lambda d, p: seen_prompt.setdefault('p', p) or True)
+        self.assertNotIn('\n', seen_prompt['p'])
+        self.assertNotIn('\u202e', seen_prompt['p'])
+        comment_body = req_mock.call_args_list[1].args[3]['body']
+        self.assertNotIn(fake_tok, comment_body)
+
 
 if __name__ == '__main__':
     unittest.main()

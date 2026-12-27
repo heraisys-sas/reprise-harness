@@ -121,7 +121,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
 
     def forward(self, url, data, headers):
-        self.server.note(vers=url, methode=self.command, octets=len(data or b''))
+        if not self.server.note(vers=url, methode=self.command, octets=len(data or b'')):
+            raise Refused('journal saturé')
         try:
             answer = self.server.opener(urllib.request.Request(url, data=data, headers=headers), timeout=UPSTREAM_TIMEOUT)
         except urllib.error.HTTPError as error:
@@ -213,7 +214,7 @@ class Relay(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
             self.counts['transmises'] += 'vers' in event
             self.counts['refusees'] += 'refus' in event
             if self._journal_capped:
-                return
+                return False
             fd = os.open(self.journal, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, 'O_NOFOLLOW', 0), 0o600)
             if os.fstat(fd).st_size >= MAX_JOURNAL_BYTES:
                 marker = json.dumps({'t': time.strftime('%Y-%m-%dT%H:%M:%S%z'), 'erreur': 'journal_capped'},
@@ -221,9 +222,10 @@ class Relay(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
                 with os.fdopen(fd, 'a', encoding='utf-8') as log:
                     log.write(marker)
                 self._journal_capped = True
-                return
+                return False
             with os.fdopen(fd, 'a', encoding='utf-8') as log:
                 log.write(line)
+            return True
 
     def __enter__(self):
         threading.Thread(target=self.serve_forever, kwargs={'poll_interval': .1}, daemon=True).start()

@@ -153,14 +153,13 @@ class RelayTest(unittest.TestCase):
                              model='asi1', key=KEY, journal=sym) as relay:
             with self.assertRaises(OSError):
                 relay.note(vers='nope')
-        # Journal sature : marqueur ecrit et requete suivante refusee (fail-closed).
+        # Journal sature : premiere requete refusee sans appeler opener, marqueur ecrit.
         capped = self.folder / 'capped.jsonl'
         capped.write_bytes(b'x' * dsh_relay.MAX_JOURNAL_BYTES)
+        called = []
         with dsh_relay.Relay(self.folder / 'cap.sock', base_url='https://modele.invalid/v1',
-                             model='asi1', key=KEY, journal=capped) as relay:
-            relay.note(vers='first')
-            self.assertTrue(relay._journal_capped)
-            self.assertIn('journal_capped', capped.read_text(encoding='utf-8'))
+                             model='asi1', key=KEY, journal=capped,
+                             opener=lambda req, timeout: called.append(req)) as relay:
             client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             try:
                 client.connect(str(self.folder / 'cap.sock'))
@@ -169,6 +168,9 @@ class RelayTest(unittest.TestCase):
                 reply = client.recv(4096)
             finally:
                 client.close()
+            self.assertEqual(called, [])
+            self.assertTrue(relay._journal_capped)
+            self.assertIn('journal_capped', capped.read_text(encoding='utf-8'))
             self.assertTrue(reply.startswith(b'HTTP/1.0 403') or reply.startswith(b'HTTP/1.1 403'), reply)
 
 

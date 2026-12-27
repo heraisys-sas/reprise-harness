@@ -979,6 +979,20 @@ class SnapshotRunTests(FakeProject):
             (Path(target) / 'e').symlink_to('d/s/..')
             with self.assertRaises(rv.VerifyRefused):
                 rv._verify_extracted_symlinks(target)
+        # Membre traversant un lien symbolique (casse differente, protection sans data_filter).
+        buf3 = io.BytesIO()
+        with tarfile.open(fileobj=buf3, mode='w') as tar:
+            ln = tarfile.TarInfo('A')
+            ln.type = tarfile.SYMTYPE
+            ln.linkname = 'B/s/..'
+            tar.addfile(ln)
+            f = tarfile.TarInfo('a/x')
+            f.size = 2
+            tar.addfile(f, io.BytesIO(b'hi'))
+        buf3.seek(0)
+        with tempfile.TemporaryDirectory() as target, tarfile.open(fileobj=buf3, mode='r') as tar:
+            with self.assertRaises(rv.VerifyRefused):
+                rv._safe_tar_members(tar, Path(target), allow_symlinks=True)
 
 
 if __name__ == '__main__':

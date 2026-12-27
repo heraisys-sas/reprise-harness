@@ -87,15 +87,23 @@ MAX_SNAPSHOT_PATTERNS = 32
 MAX_ARCHIVE_BYTES = 512 * 1024 * 1024
 
 
+def _norm_member_key(path_text):
+    import unicodedata
+    parts = [unicodedata.normalize('NFC', p).casefold() for p in PurePosixPath(path_text).parts if p not in ('', '.')]
+    return tuple(parts)
+
+
 def _safe_tar_members(handle, target, *, allow_symlinks):
-    """Filtre les membres tar et vérifie la cible des liens symboliques sur Python < 3.12."""
+    """Filtre les membres tar ; refuse les traversées sous un lien (NFC+casefold) et place les liens en dernier."""
     root = os.path.realpath(str(target))
-    members = []
+    regular, symlinks, symlink_keys = [], [], set()
+    candidates = []
     for member in handle.getmembers():
         if not (member.isfile() or member.isdir() or (allow_symlinks and member.issym())):
             continue
         if member.name.startswith('/') or '..' in PurePosixPath(member.name).parts:
             continue
+        key = _norm_member_key(member.name)
         if member.issym():
             link = member.linkname or ''
             if os.path.isabs(link):
@@ -104,20 +112,74 @@ def _safe_tar_members(handle, target, *, allow_symlinks):
             dest = os.path.normpath(os.path.join(parent, link))
             if dest != root and not dest.startswith(root + os.sep):
                 raise VerifyRefused('lien symbolique sortant de l’arbre refusé dans l’archive')
-        members.append(member)
-    return members
+            symlink_keys.add(key)
+            symlinks.append((key, member))
+        else:
+            candidates.append((key, member))
+    for key, member in candidates:
+        if any(key[:i] in symlink_keys for i in range(1, len(key) + 1)):
+            raise VerifyRefused('membre traversant un lien symbolique refusé dans l’archive')
+        regular.append(member)
+    # Extraction des fichiers/dossiers avant les liens symboliques (protège Python < 3.12 sans data_filter).
+    return regular + [member for _key, member in symlinks]
+
+
+def _resolve_within_root(full, root, max_hops=40):
+    """Résout composant par composant avec limite de sauts ; refuse évasion, boucle ou ENAMETOOLONG."""
+    root_parts = [p for p in Path(root).parts if p]
+    rel = os.path.relpath(full, root)
+    pending = list(PurePosixPath(rel).parts)
+    cur = root
+    hops = 0
+    while pending:
+        part = pending.pop(0)
+        if part in ('', '.'):
+            continue
+        if part == '..':
+            if cur == root:
+                raise VerifyRefused('lien symbolique sortant de l’arbre refusé après extraction')
+            cur = os.path.dirname(cur)
+            continue
+        nxt = os.path.join(cur, part)
+        try:
+            st = os.lstat(nxt)
+        except FileNotFoundError:
+            cur = nxt
+            continue
+        except OSError:
+            raise VerifyRefused('chemin de lien symbolique invalide dans l’arbre') from None
+        import stat as _stat
+        if _stat.S_ISLNK(st.st_mode):
+            hops += 1
+            if hops > max_hops:
+                raise VerifyRefused('chaîne de liens symboliques trop profonde dans l’arbre')
+            try:
+                link_target = os.readlink(nxt)
+            except OSError:
+                raise VerifyRefused('lien symbolique illisible dans l’arbre') from None
+            if os.path.isabs(link_target):
+                raise VerifyRefused('lien symbolique absolu refusé après extraction')
+            pending = list(PurePosixPath(link_target).parts) + pending
+            continue
+        cur = nxt
+    norm = os.path.normpath(cur)
+    if norm != root and not norm.startswith(root + os.sep):
+        raise VerifyRefused('lien symbolique sortant de l’arbre refusé après extraction')
+    del root_parts
 
 
 def _verify_extracted_symlinks(target):
-    """Refuse toute chaîne de liens symboliques dont la cible réelle sort de target."""
+    """Refuse toute chaîne de liens symboliques sortant de target (sans dépendre de realpath)."""
     root = os.path.realpath(str(target))
-    for dirpath, dirnames, filenames in os.walk(str(target), followlinks=False):
+
+    def _on_error(exc):
+        raise VerifyRefused('parcours d’arbre incomplet (%s)' % type(exc).__name__) from None
+
+    for dirpath, dirnames, filenames in os.walk(str(target), followlinks=False, onerror=_on_error):
         for name in (*dirnames, *filenames):
             full = os.path.join(dirpath, name)
             if os.path.islink(full):
-                resolved = os.path.realpath(full)
-                if resolved != root and not resolved.startswith(root + os.sep):
-                    raise VerifyRefused('lien symbolique sortant de l’arbre refusé après extraction')
+                _resolve_within_root(full, root)
 
 
 def _extract_archive(source, tree_id, target, *, extra=None, timeout=300, allow_symlinks=True):
