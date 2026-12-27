@@ -81,6 +81,8 @@ SENSITIVE_NAMES = re.compile(
     r'\.netrc|_netrc|\.pgpass|\.pypirc|\.npmrc|credentials(\.json)?|.*\.ovpn|gh-actors\.sqlite)$',
     re.IGNORECASE)
 SENSITIVE_ALLOWED = re.compile(r'^\.env\.(example|sample|template|dist)$', re.IGNORECASE)
+# Regenerables sans perte : ne gardent pas un dossier (#746). Tout autre fichier ignore le garde.
+CACHES = frozenset(('__pycache__', '.pytest_cache', '.DS_Store'))
 # Motifs de contenu (lignes ajoutees, message de commit).
 # #335 : source unique secret_patterns (sans borne de mot à gauche : un secret collé reste détecté).
 SECRET_PATTERNS = secret_patterns.NAMED
@@ -294,6 +296,18 @@ def scan_line(text):
 def sensitive_name(path):
     base = os.path.basename(path.rstrip('/'))
     return bool(SENSITIVE_NAMES.match(base)) and not SENSITIVE_ALLOWED.match(base)
+
+
+def ignored_data(worktree):
+    """Raison de garder un dossier a cause de fichiers ignores par Git, absents des photos et des commits,
+    que `git worktree remove` efface meme sans --force ; None sinon.
+    Sans --directory : Git liste chaque fichier, donc ni dossier vide, ni 'a/' pour un simple a/__pycache__/."""
+    names = _z(worktree, 'ls-files', '--others', '--ignored', '--exclude-standard', '-z')
+    secrets = [name for name in names if sensitive_name(name)]
+    if secrets:
+        return 'fichier sensible hors photo : %s' % ', '.join(secrets[:5])
+    ignored = [name for name in names if CACHES.isdisjoint(name.split('/'))]
+    return 'fichiers ignores hors photo : %s' % ', '.join(ignored[:5]) if ignored else None
 
 
 def _diff_target(target):

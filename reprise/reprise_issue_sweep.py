@@ -10,7 +10,7 @@ Un dossier <workspace>/issues/<n> n'est retire que si TOUT est vrai :
 - il est inactif depuis IDLE_DAYS, ou depuis DONE_DAYS si sa PR a ete fusionnee par Reprise
   ou si c'est un dossier de revue reste intact ;
 - une photo complete vient d'etre prise. Photo impossible, fichier omis ou fichier
-  ignore par Git (hors CACHES) : le dossier est garde et signale.
+  ignore par Git (hors caches) : le dossier est garde et signale.
 
 Les branches locales ne sont pas supprimees. Les photos expirent : PHOTO_DAYS, mais
 LAST_PHOTO_DAYS pour la derniere de chaque issue.
@@ -37,8 +37,6 @@ DONE_DAYS = 1
 PHOTO_DAYS = 30
 LAST_PHOTO_DAYS = 90
 EVERY_SECONDS = 3600
-# Regenerables sans perte : ne gardent pas un dossier (#746). Tout autre fichier ignore le garde.
-CACHES = frozenset(('__pycache__', '.pytest_cache', '.DS_Store'))
 _ERRORS = (work.WorkError, reprise_gh.GhError, OSError, ValueError, subprocess.SubprocessError)
 
 
@@ -84,17 +82,6 @@ def _last_activity(worktree, git_dir, created, row, changed):
                + [_mtime(os.path.join(worktree, name)) for name in changed])
 
 
-def _outside_photo(worktree):
-    """Raison de garder le dossier a cause de fichiers ignores par Git, absents de la photo ; None sinon.
-    Sans --directory : Git liste chaque fichier, donc ni dossier vide, ni 'a/' pour un simple a/__pycache__/."""
-    names = save_mod._z(worktree, 'ls-files', '--others', '--ignored', '--exclude-standard', '-z')
-    secrets = [name for name in names if save_mod.sensitive_name(name)]
-    if secrets:
-        return 'fichier sensible hors photo : %s' % ', '.join(secrets[:5])
-    ignored = [name for name in names if CACHES.isdisjoint(name.split('/'))]
-    return 'fichiers ignores hors photo : %s' % ', '.join(ignored[:5]) if ignored else None
-
-
 def _examine(worktree, rows, merged, now):
     """None (rien a dire) ou {path, issue, action: remove|keep, reason, idle_days}."""
     git_dir = take_mod.worktree_git_dir(worktree)[0]
@@ -114,7 +101,7 @@ def _examine(worktree, rows, merged, now):
     item['idle_days'] = int(idle // DAY)
     if idle < (DONE_DAYS if done else IDLE_DAYS) * DAY:
         return None
-    reason = _outside_photo(worktree)
+    reason = save_mod.ignored_data(worktree)
     if reason:
         return dict(item, action='keep', reason=reason)
     return dict(item, action='remove', reason='travail fusionné ou revue terminée' if done else 'inactif')
@@ -129,7 +116,7 @@ def _remove(workspace, common_dir, item, now, base):
         if photo['omitted_count']:
             return dict(item, action='keep', reason='fichiers hors photo : %s'
                         % ', '.join(o['path'] for o in photo['omitted'][:5]))
-        reason = _outside_photo(worktree)  # un fichier ignore a pu apparaitre depuis _examine
+        reason = save_mod.ignored_data(worktree)  # un fichier ignore a pu apparaitre depuis _examine
         if reason:
             return dict(item, action='keep', reason=reason)
         # --force : les changements non commites viennent d'etre photographies.

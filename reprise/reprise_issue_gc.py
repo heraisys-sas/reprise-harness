@@ -13,7 +13,8 @@ politique, operation read) et `git worktree list --porcelain`, puis liste :
    de <workspace>/issues/<n>/ et `git branch -D` de la branche locale, retrait
    des labels agent:<harness> et work:*, enfin merged -> released. Refus avant
    toute ecriture (signale, rien supprime) si le worktree a des changements
-   (`git status --porcelain`, fichiers non suivis compris) ou si la pointe locale
+   (`git status --porcelain`, fichiers non suivis compris), des fichiers ignores
+   par Git hors caches (`ignored_data`, #740) ou si la pointe locale
    differe du head.sha de la PR (commit non enregistre). La branche distante
    n'est JAMAIS supprimee (GitHub ou l'operateur s'en chargent). Rejouable :
    chaque etape deja faite est sautee.
@@ -48,6 +49,7 @@ import time
 
 import reprise_gh
 import reprise_issue_finish as finish_mod
+import reprise_issue_save as save_mod
 import reprise_issue_take as take_mod
 import reprise_issue_work as work
 
@@ -132,6 +134,9 @@ def _worktree_problems(workspace, row, expected_sha, worktrees):
         try:
             if _git(target, 'status', '--porcelain', '--untracked-files=all'):
                 problems.append('changements_non_enregistres')
+            ignored = save_mod.ignored_data(target)
+            if ignored:
+                problems.append(ignored)
             tip = _git(target, 'rev-parse', 'HEAD')
         except subprocess.CalledProcessError:
             return problems + ['worktree_illisible']

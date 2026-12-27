@@ -355,6 +355,23 @@ class TakeTest(TakeBase):
             take_mod.review_worktree(self.ws, N, 'dev')
         self.assertFalse(take_mod.release_review_worktree(path))
 
+    def test_fichier_ignore_garde_le_dossier_de_revue_sans_bloquer_la_prise(self):
+        path = take_mod.review_worktree(self.ws, N, 'dev')[0]
+        Path(self.ws, '.git', 'info', 'exclude').write_text('*.local\n__pycache__/\nissues/\n')
+        note = Path(path, 'essai.local')
+        note.write_text('travail\n')
+        self.assertFalse(take_mod.release_review_worktree(path))
+        self.assertEqual(note.read_text(), 'travail\n')
+        self.assertEqual(self.take(LinkedFake(self.bare))['status'], 'taken')
+
+    def test_cache_ignore_ne_garde_pas_le_dossier_de_revue(self):
+        path = take_mod.review_worktree(self.ws, N, 'dev')[0]
+        Path(self.ws, '.git', 'info', 'exclude').write_text('__pycache__/\nissues/\n')
+        Path(path, '__pycache__').mkdir()
+        Path(path, '__pycache__', 'a.pyc').write_text('x')
+        self.assertTrue(take_mod.release_review_worktree(path))
+        self.assertFalse(os.path.exists(path))
+
     def test_dossier_de_revue_modifie_refuse_la_prise(self):
         path = take_mod.review_worktree(self.ws, N, 'dev')[0]
         Path(path, 'README').write_text('modifie\n')

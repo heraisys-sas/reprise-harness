@@ -512,9 +512,15 @@ def delegation_mark(worktree):
         return None
 
 
-def remove_untouched(workspace, worktree, head):
-    """Retire le worktree s'il est reste sur head sans changement ; True si retire. Jamais de --force."""
+def remove_untouched(workspace, worktree, head, replacing=False):
+    """Retire le worktree s'il est reste sur head sans changement ; True si retire. Jamais de --force.
+
+    Des fichiers ignores par Git le gardent aussi, sauf replacing : le dossier est alors recree
+    aussitot, et le garder refuserait la prise de l'issue (choix d'agent, a valider, #740)."""
+    import reprise_issue_save  # import tardif : reprise_issue_save importe ce module
     if _git(worktree, 'rev-parse', 'HEAD') != head or _git(worktree, 'status', '--porcelain'):
+        return False
+    if not replacing and reprise_issue_save.ignored_data(worktree):
         return False
     _git(workspace, 'worktree', 'remove', worktree)
     _PINNED.discard(os.path.realpath(worktree))
@@ -554,7 +560,7 @@ def review_worktree(workspace, number, base, remote='origin'):
             mark = delegation_mark(target)
             if mark is None:
                 raise WorktreeRefused()
-            if mark == head or not remove_untouched(workspace, target, mark):
+            if mark == head or not remove_untouched(workspace, target, mark, replacing=True):
                 return target, False, fetched
         _git(workspace, 'worktree', 'add', '--detach', target, head)
         _mark_created(target, number, review_head=head)
@@ -586,7 +592,7 @@ def prepare_worktree(workspace, common_dir, number, branch, base, remote='origin
             raise busy
         mark = delegation_mark(target)
         if mark is not None:  # worktree de revue : remplace par celui de la branche s'il est intact
-            remove_untouched(workspace, target, mark)
+            remove_untouched(workspace, target, mark, replacing=True)
         existed = os.path.lexists(target)
         if existed:
             if listed.get(os.path.realpath(target)) != ref:
