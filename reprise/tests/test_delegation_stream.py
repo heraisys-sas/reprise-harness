@@ -41,6 +41,10 @@ class DelegationStreamTests(unittest.TestCase):
         self.assertNotIn(fake_secret, json.dumps(page))
         self.assertTrue(all(fake_secret not in e['text'] for e in emitted))
         self.assertEqual([c['seq'] for c in page['chunks']], list(range(1, len(page['chunks']) + 1)))
+        self.assertEqual(page['chunks'][-1], {
+            'seq': len(page['chunks']), 'kind': 'status', 'text': 'finished',
+            'created_at': page['chunks'][-1]['created_at'],
+        })
 
     def test_redacts_secret_split_across_two_deltas(self):
         db = _make_db()
@@ -60,6 +64,58 @@ class DelegationStreamTests(unittest.TestCase):
         self.assertNotIn(full_secret, joined)
         self.assertNotIn(full_secret, emitted_joined)
         self.assertIn('done', joined)
+
+    def test_holds_unclosed_pem_and_long_token_until_complete_or_truncated(self):
+        db = _make_db()
+        self.addCleanup(db.close)
+        db.execute("INSERT INTO delegation_requests VALUES ('s', 'kpem', 'running')")
+        db.execute("INSERT INTO delegation_requests VALUES ('s', 'kjwt', 'running')")
+        db.execute("INSERT INTO delegation_requests VALUES ('s', 'kbig', 'running')")
+        db.commit()
+
+        # 1) Unclosed PEM > MAX_CHUNK_CHARS (5000 chars) + END without trailing whitespace.
+        pem_body = 'MIIE' + 'A' * 5000
+        emitted = []
+        writer = delegation_stream.StreamWriter(db, 's', 'kpem', on_emit=emitted.append)
+        writer.append('delta', 'prefix -----BEGIN PRIVATE KEY-----\n' + pem_body)
+        mid = delegation_stream.read(db, 's', 'kpem', after_seq=0, limit=50)
+        self.assertNotIn('MIIE', json.dumps(mid))
+        self.assertNotIn('BEGIN PRIVATE', json.dumps(mid))
+        self.assertTrue(all('MIIE' not in e['text'] for e in emitted))
+        writer.append('delta', '\n-----END PRIVATE KEY-----')
+        after_end = delegation_stream.read(db, 's', 'kpem', after_seq=0, limit=50)
+        joined = ''.join(c['text'] for c in after_end['chunks'] if c['kind'] == 'delta')
+        self.assertNotIn('MIIE', joined)
+        self.assertNotIn('AAAA', joined)
+        self.assertIn('[REDACTED]', joined)
+        writer.finish('finished')
+
+        # 2) Long non-whitespace JWT (400+ chars) split across two deltas.
+        jwt = 'eyJ' + 'a' * 197 + '.' + 'b' * 200
+        w2 = delegation_stream.StreamWriter(db, 's', 'kjwt')
+        w2.append('delta', jwt[:200])
+        w2.append('delta', jwt[200:])
+        mid2 = delegation_stream.read(db, 's', 'kjwt', after_seq=0, limit=50)
+        self.assertEqual(mid2['chunks'], [])
+        w2.append('delta', ' ok ')
+        done2 = delegation_stream.read(db, 's', 'kjwt', after_seq=0, limit=50)
+        joined2 = ''.join(c['text'] for c in done2['chunks'] if c['kind'] == 'delta')
+        self.assertNotIn('eyJ', joined2)
+        self.assertNotIn('a' * 40, joined2)
+        self.assertIn('[REDACTED]', joined2)
+        self.assertIn('ok', joined2)
+        w2.finish('finished')
+
+        # 3) Unclosed PEM exceeding MAX_SECRET_HOLD_CHARS truncates without leaking key bytes.
+        huge = '-----BEGIN PRIVATE KEY-----\n' + 'Z' * (delegation_stream.MAX_SECRET_HOLD_CHARS + 100)
+        w3 = delegation_stream.StreamWriter(db, 's', 'kbig')
+        w3.append('delta', huge)
+        w3.finish('finished')
+        page3 = delegation_stream.read(db, 's', 'kbig', after_seq=0, limit=50)
+        self.assertTrue(page3['truncated'])
+        self.assertNotIn('ZZZZ', json.dumps(page3))
+        self.assertEqual(page3['chunks'][-1]['kind'], 'status')
+        self.assertEqual(page3['chunks'][-1]['text'], 'finished')
 
     def test_wait_chunks_reads_wal_safe_cursor_and_done(self):
         with tempfile.TemporaryDirectory() as tmp:

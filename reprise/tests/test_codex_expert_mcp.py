@@ -349,6 +349,56 @@ class BridgeTests(RequestCalls, unittest.TestCase):
         self.assertTrue(stream['done'])
         self.assertEqual([c['text'] for c in stream['chunks'] if c['kind'] == 'delta'], ['part1 ', 'part2'])
 
+    def test_cancel_queue_waiters_is_not_sticky_and_detached_replay_skips_slot(self):
+        # 1) Occupy all 3 codex slots; cancel_queue_waiters() from another thread
+        #    cancels the waiter without poisoning later calls on the same bridge.
+        import threading
+        import time
+        held = [self.bridge._acquire_slot('reprise_delegate', {'backend': 'codex', 'request_key': f'h{i}'})
+                for i in range(3)]
+        self.assertTrue(all(slot is not None for slot in held))
+        stop_canceller = threading.Event()
+
+        def canceller():
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline and not stop_canceller.is_set():
+                with self.bridge._queue_cancel_lock:
+                    has_waiter = bool(self.bridge._queue_waiters)
+                if has_waiter:
+                    self.bridge.cancel_queue_waiters()
+                    return
+                time.sleep(0.01)
+
+        thread = threading.Thread(target=canceller)
+        thread.start()
+        try:
+            with patch('expert_queue.owner_alive', return_value=True):
+                res = self.call('reprise_delegate', {
+                    'question': 'Wait then cancel', 'kind': 'expertise', 'request_key': 'q-cancel-1'})
+        finally:
+            stop_canceller.set()
+            thread.join(timeout=3.0)
+        self.assertEqual(res['status'], 'cancelled')
+        self.bridge._release_slot(held[0])
+        with patch('expert_mcp.review', return_value={'status': 'finished', 'response': 'after-cancel'}):
+            after = self.call('reprise_delegate', {
+                'question': 'After cancel', 'kind': 'expertise', 'request_key': 'q-after-1'})
+        self.assertEqual(after['status'], 'finished')
+        for slot in held[1:]:
+            self.bridge._release_slot(slot)
+
+        # 2) Replay of an already-admitted detached job must never call _acquire_slot.
+        saved = {'status': 'admitted', 'backend': 'dsh', 'dispatch': 'detached-runner-v1',
+                 'request_key': 'det-k1', 'response': None}
+        with patch('dsh_jobs.settle_all'), \
+             patch('dsh_jobs.job', return_value={'status': 'running'}), \
+             patch.object(self.bridge.requests, 'begin', return_value=saved), \
+             patch.object(self.bridge, '_acquire_slot', side_effect=AssertionError('slot taken on replay')):
+            replay = self.call('reprise_delegate', {
+                'question': 'Replay', 'kind': 'expertise', 'backend': 'dsh',
+                'request_key': 'det-k1', 'return_mode': 'receipt'})
+        self.assertEqual(replay['status'], 'admitted')
+
     def test_padded_oversized_followup_rejected_before_budget(self):
         self.bridge.db.execute('INSERT INTO expert_threads VALUES (?,?)', (self.bridge.scope, ID))
         self.bridge.db.commit()

@@ -139,35 +139,37 @@ def enqueue_or_wait(db, experts, name, args, *, owner, max_queue_depth=None,
     started = clock()
     deadline = started + q_wait
     ticket_id = uuid.uuid4().hex
-    now = now_fn()
-    expires_at = now + q_wait
 
-    db_started = not db.in_transaction
-    if db_started:
-        db.execute('BEGIN IMMEDIATE')
-    try:
-        _prune_locked(db, backend=backend, now=now)
-        current = db.execute(
-            'SELECT COUNT(*) FROM expert_slot_queue WHERE backend=?',
-            (backend,)).fetchone()[0]
-        if db_started:
-            db.execute('COMMIT')
-    except BaseException:
-        if db_started and db.in_transaction:
-            db.execute('ROLLBACK')
-        raise
-
-    if current == 0:
-        slot = acquire(name, args)
-        if slot is not None:
-            return {'status': 'acquired', 'slot': slot, 'backend': backend, 'queued': False, 'waited_seconds': 0.0}
     if q_depth <= 0 or q_wait <= 0:
+        now = now_fn()
+        db_started = not db.in_transaction
+        if db_started:
+            db.execute('BEGIN IMMEDIATE')
+        try:
+            _prune_locked(db, backend=backend, now=now)
+            current = db.execute(
+                'SELECT COUNT(*) FROM expert_slot_queue WHERE backend=?',
+                (backend,)).fetchone()[0]
+            if db_started:
+                db.execute('COMMIT')
+        except BaseException:
+            if db_started and db.in_transaction:
+                db.execute('ROLLBACK')
+            raise
+        if current == 0:
+            slot = acquire(name, args)
+            if slot is not None:
+                return {'status': 'acquired', 'slot': slot, 'backend': backend, 'queued': False, 'waited_seconds': 0.0}
         return {'status': 'busy', 'slot': None, 'backend': backend, 'queue_state': 'disabled'}
 
+    # Atomic check-and-ticket before trying acquire(): prevents a later caller
+    # from jumping ahead of a waiter that failed acquire() before enqueueing.
     db_started = not db.in_transaction
     if db_started:
         db.execute('BEGIN IMMEDIATE')
     try:
+        now = now_fn()
+        expires_at = now + q_wait
         _prune_locked(db, backend=backend, now=now)
         current = db.execute(
             'SELECT COUNT(*) FROM expert_slot_queue WHERE backend=?',
@@ -192,6 +194,7 @@ def enqueue_or_wait(db, experts, name, args, *, owner, max_queue_depth=None,
         raise
 
     delay = INITIAL_POLL_SECONDS
+    first_try = True
     try:
         while True:
             if cancel is not None and cancel.is_set():
@@ -205,8 +208,9 @@ def enqueue_or_wait(db, experts, name, args, *, owner, max_queue_depth=None,
                 if slot is not None:
                     return {
                         'status': 'acquired', 'slot': slot, 'backend': backend,
-                        'queued': True, 'waited_seconds': round(clock() - started, 3),
+                        'queued': not first_try, 'waited_seconds': round(clock() - started, 3),
                     }
+            first_try = False
             remaining = deadline - clock()
             if remaining <= 0:
                 return {

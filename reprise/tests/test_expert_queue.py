@@ -117,6 +117,46 @@ class ExpertQueueTests(unittest.TestCase):
         self.assertEqual(res['status'], 'queue_timeout')
         self.assertEqual(db.execute('SELECT COUNT(*) FROM expert_active_turns').fetchone()[0], 0)
 
+    def test_first_waiter_is_ticketed_before_acquire_attempt(self):
+        db = _make_db()
+        self.addCleanup(db.close)
+        experts = {'codex': {'capacity': 1, 'queue_depth': 2, 'queue_wait_seconds': 1.0}}
+        entered_acquire = threading.Event()
+        release_first = threading.Event()
+        results = {}
+
+        def fake_acquire(name, args):
+            if args.get('request_key') == 'first':
+                # Ticket must already be persisted before acquire_fn is invoked.
+                count = db.execute('SELECT COUNT(*) FROM expert_slot_queue WHERE request_key=?',
+                                   ('first',)).fetchone()[0]
+                self.assertEqual(count, 1)
+                entered_acquire.set()
+                release_first.wait(timeout=2.0)
+                return None
+            # Second caller must never jump ahead while 'first' holds the head ticket.
+            return ('codex', '0', args.get('request_key'))
+
+        def run_first():
+            with mock.patch('expert_queue.owner_alive', return_value=True):
+                results['first'] = expert_queue.enqueue_or_wait(
+                    db, experts, 'reprise_delegate', {'backend': 'codex', 'request_key': 'first'},
+                    owner='p1', max_wait_seconds=0.15, acquire_fn=fake_acquire)
+
+        t1 = threading.Thread(target=run_first)
+        t1.start()
+        self.assertTrue(entered_acquire.wait(timeout=1.0))
+        try:
+            with mock.patch('expert_queue.owner_alive', return_value=True):
+                results['second'] = expert_queue.enqueue_or_wait(
+                    db, experts, 'reprise_delegate', {'backend': 'codex', 'request_key': 'second'},
+                    owner='p2', max_wait_seconds=0.05, acquire_fn=fake_acquire)
+        finally:
+            release_first.set()
+            t1.join(timeout=2.0)
+        self.assertEqual(results['first']['status'], 'queue_timeout')
+        self.assertEqual(results['second']['status'], 'queue_timeout')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -23,10 +23,16 @@ MAX_READ_LIMIT = 100
 DEFAULT_READ_LIMIT = 50
 MAX_WAIT_SECONDS = 30.0
 SECRET_WINDOW_CHARS = 256
+MAX_SECRET_HOLD_CHARS = MAX_CHUNK_CHARS * 4
 TRUNCATED_MARKER = 'stream_truncated'
 _TRAILING_WS_RE = re.compile(r'\s+$')
 _TRAILING_SECRET_PREFIX_RE = re.compile(
     r'(?i)(?:bearer|authorization\s*:|api[_-]?key\s*[:=]|token\s*[:=]|secret\s*[:=]|password\s*[:=])\s+$'
+)
+_PEM_END_RE = re.compile(r'-----END [^\r\n-]{1,64}-----')
+_PEM_BLOCK_RE = re.compile(
+    r'-----BEGIN [^\r\n-]{1,64}-----.*?(?:-----END [^\r\n-]{1,64}-----|$)',
+    re.DOTALL,
 )
 
 
@@ -44,6 +50,7 @@ def install(db):
 def redact_chunk(text):
     if not isinstance(text, str):
         text = str(text)
+    text = _PEM_BLOCK_RE.sub(secret_patterns.REDACTED, text)
     return secret_patterns.redact(text)
 
 
@@ -95,14 +102,22 @@ class StreamWriter:
                 except Exception:
                     pass
 
-    def _flush_text_locked(self, kind, text, emitted):
+    def _truncate_secret_locked(self, emitted):
+        stamp = float(self._now())
+        if not self._truncated:
+            self._truncated = True
+            self._record_locked('delta', secret_patterns.REDACTED, stamp, emitted)
+            self._record_locked('status', TRUNCATED_MARKER, stamp, emitted)
+        self._delta_buf = ''
+
+    def _flush_text_locked(self, kind, text, emitted, *, allow_truncated=False):
         safe = redact_chunk(text)
         for piece in _split_text(safe, MAX_CHUNK_CHARS):
             stamp = float(self._now())
             piece_bytes = len(piece.encode('utf-8'))
-            if self._truncated and kind not in ('final', 'error'):
+            if self._truncated and not allow_truncated and kind not in ('final', 'error'):
                 return
-            if (kind not in ('final', 'error')
+            if (not allow_truncated and kind not in ('final', 'error')
                     and (self._seq >= self.max_chunks - 1 or self._bytes + piece_bytes > self.max_bytes)):
                 if not self._truncated:
                     self._truncated = True
@@ -113,34 +128,50 @@ class StreamWriter:
     def _flush_delta_locked(self, emitted, *, final=False):
         if not self._delta_buf:
             return
-        combined = self._delta_buf
         if final:
+            combined = self._delta_buf
             self._delta_buf = ''
             self._flush_text_locked('delta', combined, emitted)
             return
-        # Hold back incomplete tokens and secret-bearing headers (G2) so a secret
-        # split across multiple deltas is redacted before storage or push.
-        if '-----BEGIN' in combined and '-----END' not in combined:
-            if len(combined) > MAX_CHUNK_CHARS:
-                self._delta_buf = combined[-SECRET_WINDOW_CHARS:]
-                self._flush_text_locked('delta', combined[:-SECRET_WINDOW_CHARS], emitted)
-            return
-        if _TRAILING_WS_RE.search(combined) and not _TRAILING_SECRET_PREFIX_RE.search(combined):
-            self._delta_buf = ''
-            self._flush_text_locked('delta', combined, emitted)
-            return
-        match = re.search(r'\s', combined[::-1])
-        if match is not None:
-            cut = len(combined) - match.start()
-            head, tail = combined[:cut], combined[cut:]
-            if head and not _TRAILING_SECRET_PREFIX_RE.search(head):
-                self._delta_buf = tail
-                self._flush_text_locked('delta', head, emitted)
+        # Hold back incomplete tokens, secret-bearing headers, and unclosed PEM
+        # blocks (G2) so a secret split across deltas or longer than 256 chars is
+        # never flushed piecemeal; cap hold size by redacting and truncating.
+        while self._delta_buf:
+            combined = self._delta_buf
+            begin_idx = combined.find('-----BEGIN')
+            if begin_idx != -1:
+                prefix = combined[:begin_idx]
+                if prefix and _TRAILING_WS_RE.search(prefix) and not _TRAILING_SECRET_PREFIX_RE.search(prefix):
+                    self._delta_buf = combined[begin_idx:]
+                    self._flush_text_locked('delta', prefix, emitted)
+                    continue
+                end_match = _PEM_END_RE.search(combined, begin_idx)
+                if end_match is not None:
+                    end_pos = end_match.end()
+                    self._delta_buf = combined[end_pos:]
+                    self._flush_text_locked('delta', combined[:end_pos], emitted)
+                    continue
+                if len(combined) - begin_idx > MAX_SECRET_HOLD_CHARS:
+                    self._truncate_secret_locked(emitted)
                 return
-        if len(combined) > SECRET_WINDOW_CHARS:
-            head, tail = combined[:-SECRET_WINDOW_CHARS], combined[-SECRET_WINDOW_CHARS:]
-            self._delta_buf = tail
-            self._flush_text_locked('delta', head, emitted)
+            if _TRAILING_WS_RE.search(combined) and not _TRAILING_SECRET_PREFIX_RE.search(combined):
+                self._delta_buf = ''
+                self._flush_text_locked('delta', combined, emitted)
+                return
+            match = re.search(r'\s', combined[::-1])
+            if match is not None:
+                cut = len(combined) - match.start()
+                head, tail = combined[:cut], combined[cut:]
+                if head and not _TRAILING_SECRET_PREFIX_RE.search(head):
+                    self._delta_buf = tail
+                    self._flush_text_locked('delta', head, emitted)
+                    return
+                if len(combined) > MAX_SECRET_HOLD_CHARS:
+                    self._truncate_secret_locked(emitted)
+                return
+            if len(combined) > MAX_SECRET_HOLD_CHARS:
+                self._truncate_secret_locked(emitted)
+            return
 
     def append(self, kind, text):
         if kind not in KINDS:
@@ -188,7 +219,11 @@ class StreamWriter:
         if isinstance(summary, str) and summary.strip():
             self.append('final', summary)
         else:
-            self.append('status', str(status or 'finished'))
+            terminal = str(status or 'finished')
+            emitted_status = []
+            with self._lock:
+                self._flush_text_locked('status', terminal, emitted_status, allow_truncated=True)
+            self._emit_events(emitted_status)
 
 
 def _turn_done(db, scope, request_key):

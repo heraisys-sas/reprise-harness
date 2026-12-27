@@ -317,7 +317,9 @@ class Bridge:
         delegation_stream.install(self.db)
         self.session_pool = codex_session_pool.SessionPool()
         self._stream_emitter = None
-        self._queue_cancel = threading.Event()
+        self._queue_cancel_lock = threading.Lock()
+        self._queue_waiters = set()
+        self._call_cancel = threading.local()
         import routing_events
         routing_events.setup(self.db)
         routing_events.seed_local(self.db)
@@ -671,6 +673,12 @@ class Bridge:
                 raise ValueError('claude-code implementation needs the operator grant --claude-code-workspace-write.')
         return mode
 
+    def cancel_queue_waiters(self):
+        with self._queue_cancel_lock:
+            waiters = list(self._queue_waiters)
+        for event in waiters:
+            event.set()
+
     def _acquire_slot(self, name, args):
         return expert_slots.acquire_slot(self.db, self.experts, name, args)
 
@@ -932,13 +940,19 @@ class Bridge:
                                                    args.get('request_key')))
         slot = None
         if not busy and detached is not None:
-            slot = self._acquire_slot(name, args)
-            if slot is None:
-                slot = (args['backend'], '', '')  # rejeu d'une clé connue : begin() rend le reçu, rien n'est lancé
+            # Rejeu d'une clé détachée déjà admise : ne prend aucun slot réel devant la file.
+            slot = (args['backend'], '', '')
         elif not busy:
-            queued = expert_queue.enqueue_or_wait(
-                self.db, self.experts, name, args, owner=self.owner,
-                cancel=self._queue_cancel, acquire_fn=self._acquire_slot)
+            waiter_cancel = getattr(self._call_cancel, 'event', None) or threading.Event()
+            with self._queue_cancel_lock:
+                self._queue_waiters.add(waiter_cancel)
+            try:
+                queued = expert_queue.enqueue_or_wait(
+                    self.db, self.experts, name, args, owner=self.owner,
+                    cancel=waiter_cancel, acquire_fn=self._acquire_slot)
+            finally:
+                with self._queue_cancel_lock:
+                    self._queue_waiters.discard(waiter_cancel)
             if queued['status'] == 'acquired':
                 slot = queued['slot']
             elif queued['status'] != 'busy':
@@ -2134,9 +2148,9 @@ class ExpertStdioHandler(StdioHandler):
         self.active_lock = threading.Lock()
 
     def _cancel_all(self):
-        cancel = getattr(self.bridge, '_queue_cancel', None)
-        if cancel is not None:
-            cancel.set()
+        cancel_fn = getattr(self.bridge, 'cancel_queue_waiters', None)
+        if cancel_fn is not None:
+            cancel_fn()
         with self.active_lock:
             for cancel, _ in self.active.values():
                 cancel.set()
