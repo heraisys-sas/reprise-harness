@@ -993,6 +993,27 @@ class SnapshotRunTests(FakeProject):
         with tempfile.TemporaryDirectory() as target, tarfile.open(fileobj=buf3, mode='r') as tar:
             with self.assertRaises(rv.VerifyRefused):
                 rv._safe_tar_members(tar, Path(target), allow_symlinks=True)
+        # Lien valide sous un chemin cible passant par un alias symbolique (ex. /var -> /private/var).
+        with tempfile.TemporaryDirectory() as base:
+            real_dir = Path(base) / 'real'
+            real_dir.mkdir()
+            (real_dir / 'file.txt').write_text('ok', encoding='utf-8')
+            (real_dir / 'link').symlink_to('file.txt')
+            alias = Path(base) / 'alias'
+            alias.symlink_to(real_dir)
+            rv._verify_extracted_symlinks(alias)
+        # Collisions de liens symboliques apres normalisation.
+        buf4 = io.BytesIO()
+        with tarfile.open(fileobj=buf4, mode='w') as tar:
+            for nm in ('Dup', 'dup'):
+                m = tarfile.TarInfo(nm)
+                m.type = tarfile.SYMTYPE
+                m.linkname = 'ok'
+                tar.addfile(m)
+        buf4.seek(0)
+        with tempfile.TemporaryDirectory() as target, tarfile.open(fileobj=buf4, mode='r') as tar:
+            with self.assertRaises(rv.VerifyRefused):
+                rv._safe_tar_members(tar, Path(target), allow_symlinks=True)
 
 
 if __name__ == '__main__':

@@ -112,6 +112,8 @@ def _safe_tar_members(handle, target, *, allow_symlinks):
             dest = os.path.normpath(os.path.join(parent, link))
             if dest != root and not dest.startswith(root + os.sep):
                 raise VerifyRefused('lien symbolique sortant de l’arbre refusé dans l’archive')
+            if key in symlink_keys:
+                raise VerifyRefused('liens symboliques en collision dans l’archive')
             symlink_keys.add(key)
             symlinks.append((key, member))
         else:
@@ -126,7 +128,6 @@ def _safe_tar_members(handle, target, *, allow_symlinks):
 
 def _resolve_within_root(full, root, max_hops=40):
     """Résout composant par composant avec limite de sauts ; refuse évasion, boucle ou ENAMETOOLONG."""
-    root_parts = [p for p in Path(root).parts if p]
     rel = os.path.relpath(full, root)
     pending = list(PurePosixPath(rel).parts)
     cur = root
@@ -165,7 +166,6 @@ def _resolve_within_root(full, root, max_hops=40):
     norm = os.path.normpath(cur)
     if norm != root and not norm.startswith(root + os.sep):
         raise VerifyRefused('lien symbolique sortant de l’arbre refusé après extraction')
-    del root_parts
 
 
 def _verify_extracted_symlinks(target):
@@ -175,7 +175,7 @@ def _verify_extracted_symlinks(target):
     def _on_error(exc):
         raise VerifyRefused('parcours d’arbre incomplet (%s)' % type(exc).__name__) from None
 
-    for dirpath, dirnames, filenames in os.walk(str(target), followlinks=False, onerror=_on_error):
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False, onerror=_on_error):
         for name in (*dirnames, *filenames):
             full = os.path.join(dirpath, name)
             if os.path.islink(full):
