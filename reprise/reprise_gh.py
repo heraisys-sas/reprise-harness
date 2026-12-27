@@ -597,6 +597,7 @@ def request(
             status = resp.status
             raw = resp.read(MAX_RESPONSE_BYTES + 1)
             if len(raw) > MAX_RESPONSE_BYTES:
+                audit(audit_path, actor, method, path, status, error='response_too_large', extra=extra)
                 raise GhError('Reponse GitHub trop volumineuse sur %s %s' % (method, path))
     except urllib.error.HTTPError as exc:
         if 300 <= exc.code < 400:

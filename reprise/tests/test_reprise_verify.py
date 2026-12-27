@@ -971,6 +971,14 @@ class SnapshotRunTests(FakeProject):
         with tempfile.TemporaryDirectory() as target, tarfile.open(fileobj=buf2, mode='r') as tar:
             with self.assertRaises(rv.VerifyRefused):
                 rv._safe_tar_members(tar, Path(target), allow_symlinks=True)
+        # Chaine de liens symboliques : d/s -> .. puis e -> d/s/.. sort de target.
+        with tempfile.TemporaryDirectory() as target:
+            d = Path(target) / 'd'
+            d.mkdir()
+            (d / 's').symlink_to('..')
+            (Path(target) / 'e').symlink_to('d/s/..')
+            with self.assertRaises(rv.VerifyRefused):
+                rv._verify_extracted_symlinks(target)
 
 
 if __name__ == '__main__':

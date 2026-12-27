@@ -711,8 +711,9 @@ class MergeRequestTests(unittest.TestCase):
         self.assertTrue(res['merged'])
         self.assertEqual(res['merge_sha'], 'b' * 40)
         self.assertEqual(seen['digest'], req['digest'])
-        self.assertEqual(put.call_args.kwargs['body'], {'merge_method': 'merge', 'sha': self.head})
-        self.assertEqual(put.call_args.kwargs['review_grant'], 'operator_override')
+        self.assertEqual(put.call_args_list[0].kwargs['body'], {'merge_method': 'merge', 'sha': self.head})
+        self.assertEqual(put.call_args_list[0].kwargs['review_grant'], 'operator_override')
+        self.assertEqual(res['ci_state'], 'none')
         self.assertEqual(self.store.list_merge_requests('pending'), [])
         self.assertEqual(self.store.get_merge_request('o/r', 588, self.head)['status'], 'merged')
         self.assertEqual(self.store.merge_row('o/r', 'b' * 40)['number'], 588)
@@ -759,6 +760,25 @@ class MergeRequestTests(unittest.TestCase):
                 reprise_gh_pulls.confirm_merge_request(self.operator, self.store, self.repo, 589, self.head,
                                                        confirm_fn=lambda d, r: True)
         self.assertIn('ci_not_green', str(ctx5.exception))
+
+        # Refuse CI rouge (jamais contournee par req['reason']) et retargeting base pendant confirm_fn.
+        with mock.patch.object(reprise_gh_pulls, '_open_pull', return_value=(self.head, pull2)), \
+             mock.patch.object(reprise_gh_pulls, 'ci_state', return_value=('failure', [{'name': 'ci'}])):
+            with self.assertRaises(reprise_gh.GhError) as ctx6:
+                reprise_gh_pulls.confirm_merge_request(self.operator, self.store, self.repo, 589, self.head,
+                                                       confirm_fn=lambda d, r: True)
+        self.assertIn('ci_not_green', str(ctx6.exception))
+
+        retargeted = {'number': 589, 'state': 'open', 'head': {'sha': self.head},
+                      'base': {'ref': 'main', 'repo': {'full_name': 'o/r'}}}
+        with mock.patch.object(reprise_gh_pulls, '_open_pull', side_effect=[(self.head, pull2), (self.head, retargeted)]), \
+             mock.patch.object(reprise_gh_pulls, 'ci_state', return_value=('none', [])), \
+             mock.patch.object(reprise_gh_pulls, '_request') as put_mock:
+            with self.assertRaises(reprise_gh.GhError) as ctx7:
+                reprise_gh_pulls.confirm_merge_request(self.operator, self.store, self.repo, 589, self.head,
+                                                       confirm_fn=lambda d, r: True)
+        self.assertIn('base_not_allowed', str(ctx7.exception))
+        put_mock.assert_not_called()
 
 
 if __name__ == '__main__':

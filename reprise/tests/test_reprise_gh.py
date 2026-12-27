@@ -555,8 +555,12 @@ class SecurityHardeningBloc3Tests(unittest.TestCase):
             reprise_gh.audit(sym_audit, 'metaai', 'GET', '/repos/o/r', 200)
         huge = _FakeResponse({})
         huge._raw = b'x' * (reprise_gh.MAX_RESPONSE_BYTES + 1)
+        before_audit = len(_lines(self.audit))
         with mock.patch.object(reprise_gh.urllib.request, 'urlopen', lambda req, timeout: huge):
             with self.assertRaises(reprise_gh.GhError):
                 reprise_gh.request('metaai', 'GET', '/repos/o/r/issues/1',
                                    token_provider=lambda: 'SECRET',
                                    policy_path=self.policy, audit_path=self.audit)
+        after_lines = _lines(self.audit)
+        self.assertEqual(len(after_lines), before_audit + 1)
+        self.assertEqual(json.loads(after_lines[-1])['error'], 'response_too_large')

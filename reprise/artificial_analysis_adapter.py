@@ -84,8 +84,14 @@ def save_key(value, path=None):
     os.makedirs(directory, mode=0o700, exist_ok=True)
     os.chmod(directory, 0o700)
     if os.path.lexists(path):
-        previous = load_key(path)
-        filesystem_guards.atomic_write_0600(path + '.bak', (previous + '\n').encode('utf-8'))
+        info = os.lstat(path)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            raise ValueError('Cle Artificial Analysis : fichier regulier proprietaire requis')
+        fd = os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
+        with os.fdopen(fd, encoding='utf-8') as handle:
+            previous = handle.read().strip()
+        if previous:
+            filesystem_guards.atomic_write_0600(path + '.bak', (previous + '\n').encode('utf-8'))
     filesystem_guards.atomic_write_0600(path, (value.strip() + '\n').encode('utf-8'))
     fingerprint = hashlib.sha256(value.strip().encode('utf-8')).hexdigest()[:12]
     return {'saved': True, 'fingerprint': fingerprint, 'path': path}

@@ -143,6 +143,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.wfile.flush()
 
     def route(self):
+        if self.server._journal_capped:
+            raise Refused('journal saturé')
         if self.command == 'POST' and self.path == CHAT_PATH:
             data, dropped = clean_chat(read_body(self.rfile, self.headers, MAX_CHAT_BODY), self.server.model)
             if dropped:
@@ -193,7 +195,10 @@ class Relay(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         self._journal_capped = False
         self.socket_path = Path(socket_path)
         super().__init__(str(socket_path), Handler)
-        os.chmod(self.socket_path, 0o600)
+
+    def server_bind(self):
+        super().server_bind()
+        os.chmod(self.server_address, 0o600)
 
     def get_request(self):
         client, _ = self.socket.accept()
@@ -211,7 +216,10 @@ class Relay(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
                 return
             fd = os.open(self.journal, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, 'O_NOFOLLOW', 0), 0o600)
             if os.fstat(fd).st_size >= MAX_JOURNAL_BYTES:
-                os.close(fd)
+                marker = json.dumps({'t': time.strftime('%Y-%m-%dT%H:%M:%S%z'), 'erreur': 'journal_capped'},
+                                    ensure_ascii=False) + '\n'
+                with os.fdopen(fd, 'a', encoding='utf-8') as log:
+                    log.write(marker)
                 self._journal_capped = True
                 return
             with os.fdopen(fd, 'a', encoding='utf-8') as log:

@@ -108,6 +108,18 @@ def _safe_tar_members(handle, target, *, allow_symlinks):
     return members
 
 
+def _verify_extracted_symlinks(target):
+    """Refuse toute chaîne de liens symboliques dont la cible réelle sort de target."""
+    root = os.path.realpath(str(target))
+    for dirpath, dirnames, filenames in os.walk(str(target), followlinks=False):
+        for name in (*dirnames, *filenames):
+            full = os.path.join(dirpath, name)
+            if os.path.islink(full):
+                resolved = os.path.realpath(full)
+                if resolved != root and not resolved.startswith(root + os.sep):
+                    raise VerifyRefused('lien symbolique sortant de l’arbre refusé après extraction')
+
+
 def _extract_archive(source, tree_id, target, *, extra=None, timeout=300, allow_symlinks=True):
     """Export git archive borné vers target, sans lien symbolique sortant."""
     target.mkdir()
@@ -129,6 +141,7 @@ def _extract_archive(source, tree_id, target, *, extra=None, timeout=300, allow_
                 handle.extractall(target, members=members, filter='data')
             else:
                 handle.extractall(target, members=members)
+        _verify_extracted_symlinks(target)
     except tarfile.TarError as exc:
         raise VerifyRefused('export git archive illisible (%s)' % type(exc).__name__) from None
     finally:
