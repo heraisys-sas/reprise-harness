@@ -319,7 +319,7 @@ def receipt_view(receipt):
         result, sort_keys=True, separators=(',', ':'), ensure_ascii=False)
     manifest = {name: receipt.get(name) for name in
                 ('status', 'request_key', 'state', 'attempt_id', 'phase', 'next_action',
-                 'work_completed', 'terminal_evidence', 'thread_id', 'turn_id')}
+                 'turn_completed', 'terminal_evidence', 'thread_id', 'turn_id')}
     manifest.update(
         acknowledged=bool(receipt.get('acknowledged', False)),
         available=text is not None, format=RECEIPT_FORMAT,
@@ -459,7 +459,7 @@ class Store:
         if native:
             receipt.update(phase=native['phase'], native=native,
                            thread_id=native['thread_id'], turn_id=native['turn_id'],
-                           work_completed=native['work_completed'],
+                           turn_completed=native['turn_completed'],
                            terminal_evidence=native['terminal_evidence'],
                            next_action=next_action(receipt['state'], native['phase']))
         else:
@@ -496,7 +496,8 @@ class Store:
         if not row:
             return None
         native = dict(zip(TURN_FIELDS, row))
-        native['work_completed'] = bool(native['work_completed'])
+        # La colonne garde son ancien nom ; la valeur dit que le tour est terminé, pas que le travail est livré.
+        native['turn_completed'] = bool(native.pop('work_completed'))
         native['context'] = json.loads(native.get('context') or '{}')
         return native
 
@@ -535,7 +536,7 @@ class Store:
                      updated_at=excluded.updated_at,
                      context=COALESCE(delegation_turns.context,excluded.context)''',
                 (self.scope, key, row[0], event.get('thread_id'), event.get('turn_id'),
-                 event['phase'], int(bool(event.get('work_completed'))),
+                 event['phase'], int(bool(event.get('turn_completed'))),
                  event.get('terminal_evidence'), event.get('pending_method'),
                  event.get('owner'), event.get('started_at'), event.get('deadline_at'),
                  stamp, event.get('last_event') or event['phase'], count,
@@ -557,10 +558,13 @@ class Store:
                                    (self.scope, key)).fetchone():
                 raise ValueError('No native turn is persisted for this request')
             assignments, values = ['phase=?', 'updated_at=?'], [phase, stamp]
-            for name in ('work_completed', 'terminal_evidence', 'pending_method', 'owner', 'deadline_at'):
+            if 'turn_completed' in fields:
+                assignments.append('work_completed=?')
+                values.append(int(bool(fields['turn_completed'])))
+            for name in ('terminal_evidence', 'pending_method', 'owner', 'deadline_at'):
                 if name in fields:
                     assignments.append(name + '=?')
-                    values.append(int(bool(fields[name])) if name == 'work_completed' else fields[name])
+                    values.append(fields[name])
             last_event = fields.get('last_event', 'reconciled:' + phase)
             events = (self._events(key) + [{'phase': phase, 'last_event': last_event, 'at': stamp}])[-20:]
             count = self._count(key) + 1
@@ -654,7 +658,7 @@ class Store:
             else:
                 raise ValueError('Legacy admission without owner or pre-dispatch refusal evidence')
             result = {'status': 'not_dispatched', 'request_key': key, 'attempt_id': row[1],
-                      'work_completed': False, 'proof': proof, 'evidence': evidence,
+                      'turn_completed': False, 'proof': proof, 'evidence': evidence,
                       'reason': 'No native turn was ever started; the admission is released, '
                                 'an equivalent request may be admitted again.'}
             self.db.execute("UPDATE delegation_requests SET state='recorded',result=? WHERE scope=? AND request_key=?",
@@ -689,7 +693,7 @@ class Store:
             native = self.phase(key)
             if native:
                 stored = dict(stored, phase=native['phase'], native=native,
-                              work_completed=native['work_completed'],
+                              turn_completed=native['turn_completed'],
                               terminal_evidence=native['terminal_evidence'])
             return stored
         root, depth, ancestor = key, 0, parent
@@ -933,9 +937,9 @@ class Store:
                 if phase not in PHASES:
                     phase = existing['phase']
                 assignments, values = ['phase=?', 'updated_at=?'], [phase, float(self.now())]
-                if 'work_completed' in result:
+                if 'turn_completed' in result:
                     assignments.append('work_completed=?')
-                    values.append(int(bool(result['work_completed'])))
+                    values.append(int(bool(result['turn_completed'])))
                 if result.get('terminal_evidence') is not None:
                     assignments.append('terminal_evidence=?')
                     values.append(result['terminal_evidence'])
@@ -981,7 +985,7 @@ class Store:
                 receipt_revision=RECEIPT_FORMAT,
                 result_sha256=result_sha256,
                 terminal_evidence=result.get('terminal_evidence'),
-                work_completed=result.get('work_completed'),
+                turn_completed=result.get('turn_completed'),
                 receipt_ref=f'delegation_requests:{self.scope}:{key}')
 
 

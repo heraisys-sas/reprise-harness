@@ -295,7 +295,7 @@ def finish_with_holder_dispatch(root, state, admission, *, continue_of=None):
         else:
             result['response_full_length'] = receipt.get('response_full_length')
         result['status'] = 'needs_review'
-        result['work_completed'] = False
+        result['turn_completed'] = False
         result['next_action'] = 'reconcile'
         result['reason'] = (
             'ChatGPT capture lost its prompt anchor; stored output is incomplete. '
@@ -328,7 +328,7 @@ def finish_with_holder_dispatch(root, state, admission, *, continue_of=None):
         result['admission_only'] = False
         result['output_complete'] = False
         result['status'] = 'needs_review'
-        result['work_completed'] = False
+        result['turn_completed'] = False
         result['next_action'] = 'reconcile'
         result['reason'] = (f'ChatGPT capture is incomplete ({cause}); review the '
                             'stored output or reconcile it manually in ChatGPT. '
@@ -342,7 +342,7 @@ def finish_with_holder_dispatch(root, state, admission, *, continue_of=None):
         result['status'] = 'dispatch_refused'
         result['dispatch_reason'] = cause
         result['delivery'] = 'not_sent'
-        result['work_completed'] = False
+        result['turn_completed'] = False
         result['next_action'] = 'redelegate'
         result['reason'] = (f'ChatGPT holder refused the dispatch before any send ({cause}); '
                             'nothing was sent to ChatGPT. Fix the cause, then delegate '
@@ -357,7 +357,7 @@ def finish_with_holder_dispatch(root, state, admission, *, continue_of=None):
         result['delivery'] = 'sent_uncaptured'
         result['admission_only'] = False
         result['status'] = 'needs_review'
-        result['work_completed'] = False
+        result['turn_completed'] = False
         result['next_action'] = 'reconcile'
         result['reason'] = ('ChatGPT dispatch was sent but no response text was '
                             'captured; reconcile the answer manually in ChatGPT. '

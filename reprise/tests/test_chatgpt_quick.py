@@ -231,7 +231,7 @@ class ChatgptHolderDispatchTests(unittest.TestCase):
                    'response_full_length': 90123, 'capture_limit_characters': 58000}
         _send, _admission, result = self.invoke(receipt)
         self.assertEqual(result['status'], 'needs_review')
-        self.assertFalse(result['work_completed'])
+        self.assertFalse(result['turn_completed'])
         self.assertEqual(result['next_action'], 'reconcile')
         self.assertEqual(result['delivery'], 'captured')
         self.assertFalse(result['admission_only'])
@@ -254,7 +254,7 @@ class ChatgptHolderDispatchTests(unittest.TestCase):
         self.assertEqual(result['dispatch_reason'], 'holder_unavailable')
         self.assertEqual(result['next_action'], 'redelegate')
         self.assertEqual(result['delivery'], 'not_sent')
-        self.assertFalse(result['work_completed'])
+        self.assertFalse(result['turn_completed'])
         row = self.endpoint.db.execute(
             'SELECT delivery FROM chatgpt_submissions WHERE request_key=?',
             ('req-chain',)).fetchone()

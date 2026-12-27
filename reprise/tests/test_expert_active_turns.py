@@ -63,7 +63,7 @@ class ExpertActiveTurnsTests(unittest.TestCase):
             bridge.requests.attach(key, {'phase': phase, 'thread_id': THREAD, 'turn_id': turn,
                                          'started_at': 1000.0,
                                          'context': {'scope': bridge.scope, 'backend': 'codex'}})
-        bridge.requests.finish(key, {'status': 'running', 'phase': 'active', 'work_completed': False,
+        bridge.requests.finish(key, {'status': 'running', 'phase': 'active', 'turn_completed': False,
                                      'thread_id': THREAD, 'turn_id': TURN, 'next_action': 'reconcile'})
 
     def test_codex_admits_three_parallel_and_refuses_fourth(self):

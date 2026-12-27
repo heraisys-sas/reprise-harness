@@ -137,7 +137,7 @@ class CollectionTests(unittest.TestCase):
             store.begin('late', {'prompt': 'x'})
             store.attach('late', {'phase': 'active', 'thread_id': ID, 'turn_id': 'turn-1',
                                   'started_at': 1.0})
-            store.finish('late', {'status': 'running', 'phase': 'active', 'work_completed': False})
+            store.finish('late', {'status': 'running', 'phase': 'active', 'turn_completed': False})
         with self.assertRaises(ValueError):
             collect(self.state, self.project, 'late')
         manifest = observe(self.state, self.project, 'late')
@@ -150,7 +150,7 @@ class CollectionTests(unittest.TestCase):
         with closing(sqlite3.connect(self.database)) as db, db:
             store = Store(db, str(self.project.resolve()))
             store.finish('late', {'status': 'finished', 'phase': 'finished',
-                                  'work_completed': True, 'response': 'late answer'})
+                                  'turn_completed': True, 'response': 'late answer'})
         self.assertEqual(collect(self.state, self.project, 'late', 'response'), 'late answer')
         self.assertEqual(observe(self.state, self.project, 'late')['next_action'], 'collect')
 

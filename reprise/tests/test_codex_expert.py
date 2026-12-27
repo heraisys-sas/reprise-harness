@@ -282,7 +282,8 @@ class ExpertTests(unittest.TestCase):
         with patch('codex_expert.Client', factory):
             result = expert.review('codex', {}, self.temp.name, 'Review', clock=clock,
                                    wait_timeout=600, execution_deadline=5, stop_on_deadline=True)
-        self.assertEqual((result['status'], result['phase'], result['work_completed']),
+        self.assertNotIn("work_completed", result)
+        self.assertEqual((result['status'], result['phase'], result['turn_completed']),
                          ('needs_review', 'unknown', False))
         self.assertFalse(result['interrupt']['confirmed'])
         self.assertEqual(result['interrupt']['reason'], 'execution_deadline')
