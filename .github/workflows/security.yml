@@ -128,21 +128,40 @@ jobs:
         run: |
           set +e -uo pipefail
           RAW="$RUNNER_TEMP/sec-raw"
+          # Exclusion étroite ancrée pour les modules homonymes (solution.py / run.py) ;
+          # tools/eval/search-eval est contrôlé dans une seconde passe dédiée.
           mypy --ignore-missing-imports --follow-imports=silent \
             --explicit-package-bases --no-color-output \
-            --exclude '(reprise/vendor|archive|tools/eval)' \
+            --exclude '^(reprise/vendor|archive|tools/eval/routing-eval/cases|tools/eval/search-eval)/' \
             reprise tools deploy/ansible \
             > "$RAW/mypy.txt" 2> "$RAW/mypy.stderr.log"
-          rc=$?
+          rc1=$?
+          mypy --ignore-missing-imports --follow-imports=silent \
+            --explicit-package-bases --no-color-output \
+            tools/eval/search-eval \
+            >> "$RAW/mypy.txt" 2>> "$RAW/mypy.stderr.log"
+          rc2=$?
+          if [ "$rc1" -ge 2 ] || [ "$rc2" -ge 2 ]; then
+            rc=2
+          elif [ "$rc1" -eq 1 ] || [ "$rc2" -eq 1 ]; then
+            rc=1
+          else
+            rc=0
+          fi
           printf 'mypy\t%s\t%d\tmypy.txt\n' "$MYPY_VERSION" "$rc" >> "$RAW/status.tsv"
           exit 0
 
-      - name: Semgrep OSS (règles publiques p/python + p/github-actions, sans upload ni métriques)
+      - name: Semgrep OSS (règles publiques flottantes p/python + p/github-actions, sans upload ni métriques)
         run: |
           set +e -uo pipefail
           RAW="$RUNNER_TEMP/sec-raw"
+          # Les templates Jinja2 Ansible sont validés par ansible-lint (ansible-deploy.yml).
           semgrep scan --config p/python --config p/github-actions \
-            --error --metrics=off --exclude reprise/vendor --exclude archive \
+            --error --metrics=off \
+            --exclude reprise/vendor --exclude archive \
+            --exclude deploy/ansible/roles/reprise_metaai/tasks/main.yml \
+            --exclude deploy/ansible/roles/reprise_update/tasks/main.yml \
+            --exclude deploy/ansible/roles/reprise_update/tasks/verify.yml \
             --json --output "$RAW/semgrep.json" \
             reprise tools deploy .github/workflows \
             > "$RAW/semgrep.stderr.log" 2>&1
@@ -238,8 +257,10 @@ jobs:
           def sanitize(tool, report_file):
               path = raw / report_file
               if not path.is_file():
-                  return None, 0, 'rapport absent'
+                  return None, 0, 0, 'rapport absent'
               text = path.read_text(encoding='utf-8', errors='replace').strip()
+              if not text:
+                  return None, 0, 0, 'rapport vide'
               if tool == 'mypy':
                   findings = []
                   for line in text.splitlines():
@@ -251,16 +272,14 @@ jobs:
                               'rule': 'mypy',
                           })
                   (pub / 'mypy.sanitized.json').write_text(json.dumps(findings, indent=2), encoding='utf-8')
-                  return len(findings), 0, None
-              if not text:
-                  (pub / f'{tool}.sanitized.json').write_text('[]', encoding='utf-8')
-                  return 0, 0, None
+                  return len(findings), 0, 0, None
               try:
                   data = json.loads(text)
               except ValueError:
-                  return None, 0, 'JSON illisible'
+                  return None, 0, 0, 'JSON illisible'
               findings = []
-              tool_errors = 0
+              fatal_errors = 0
+              partial_errors = 0
               if tool == 'gitleaks' and isinstance(data, list):
                   for it in data:
                       findings.append({'rule': it.get('RuleID'), 'file': it.get('File'), 'line': it.get('StartLine')})
@@ -276,12 +295,17 @@ jobs:
                   for it in data:
                       findings.append({'rule': it.get('kind'), 'file': it.get('filepath'), 'line': it.get('line')})
               elif tool == 'bandit' and isinstance(data, dict):
-                  tool_errors = len(data.get('errors') or [])
+                  fatal_errors = len(data.get('errors') or [])
                   for it in data.get('results') or []:
                       findings.append({'rule': it.get('test_id'), 'severity': it.get('issue_severity'),
                                        'file': it.get('filename'), 'line': it.get('line_number')})
               elif tool == 'semgrep' and isinstance(data, dict):
-                  tool_errors = len(data.get('errors') or [])
+                  for e in data.get('errors') or []:
+                      etype = e.get('type')
+                      if isinstance(etype, list) and etype and etype[0] == 'PartialParsing':
+                          partial_errors += 1
+                      else:
+                          fatal_errors += 1
                   for it in data.get('results') or []:
                       start = it.get('start') or {}
                       findings.append({'rule': it.get('check_id'),
@@ -297,15 +321,15 @@ jobs:
                           findings.append({'kind': 'misconfig', 'rule': m.get('ID'),
                                            'severity': m.get('Severity'), 'file': target})
               else:
-                  return None, 0, 'format inattendu'
+                  return None, 0, 0, 'format inattendu'
               (pub / f'{tool}.sanitized.json').write_text(json.dumps(findings, indent=2), encoding='utf-8')
-              return len(findings), tool_errors, None
+              return len(findings), fatal_errors, partial_errors, None
 
           lines = [
               '## Résumé des analyseurs de sécurité (#792 — baseline non bloquante sur les constats)',
               '',
-              '| Outil | Version | Code sortie | Constats | Erreurs outil | Statut |',
-              '| --- | --- | ---: | ---: | ---: | --- |',
+              '| Outil | Version | Code sortie | Constats | Erreurs outil | Partiels | Statut |',
+              '| --- | --- | ---: | ---: | ---: | ---: | --- |',
           ]
           broken = []
           seen_tools = set()
@@ -313,20 +337,26 @@ jobs:
               tool, version, rc_str, report = row.split('\t')
               seen_tools.add(tool)
               rc = int(rc_str)
-              count, tool_errors, err = sanitize(tool, report)
+              count, fatal_errors, partial_errors, err = sanitize(tool, report)
               if rc not in EXPECTED_CODES.get(tool, (0,)):
                   status = f'ÉCHEC SCANNER (code {rc})'
                   broken.append(tool)
               elif err is not None:
                   status = f'ÉCHEC RAPPORT ({err})'
                   broken.append(tool)
-              elif rc == 0 and count == 0 and tool_errors == 0:
+              elif fatal_errors > 0:
+                  status = f'ÉCHEC PARTIEL ({fatal_errors} fichier(s) non analysé(s))'
+                  broken.append(tool)
+              elif rc == 1 and count == 0 and fatal_errors == 0:
+                  status = 'ÉCHEC SCANNER (code 1 sans constat)'
+                  broken.append(tool)
+              elif rc == 0 and count == 0 and partial_errors == 0:
                   status = 'OK (0 constat)'
-              elif tool_errors > 0:
-                  status = f'Constats à trier ({tool_errors} fichier(s) non analysé(s))'
+              elif partial_errors > 0:
+                  status = f'Constats à trier ({partial_errors} parsing partiel)'
               else:
                   status = 'Constats à trier'
-              lines.append(f'| `{tool}` | `{version}` | `{rc}` | `{count if count is not None else "n/a"}` | `{tool_errors}` | {status} |')
+              lines.append(f'| `{tool}` | `{version}` | `{rc}` | `{count if count is not None else "n/a"}` | `{fatal_errors}` | `{partial_errors}` | {status} |')
 
           missing = sorted(set(EXPECTED_CODES) - seen_tools)
           if missing:
