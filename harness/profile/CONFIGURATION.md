@@ -50,8 +50,16 @@ Sources : [Reasoning](https://docs.asi1.ai/documentation/build-with-asi-one/reas
 
 Le préréglage `asi1-orchestrator` compacte `asi-cloud/asi1` et `asi-cloud/asi1-mini` par le pseudo-modèle local `reprise-checkpoint` (#335), déclaré dans `llm-pi-ai`, avec `maxTokens` 27000 (décision opérateur 09/12, #335). Pour asi1, le compactage se déclenche à 80 % de la fenêtre (`thresholdRatio` 0.8, `headroomTokens` 0), DSH garde intacts environ 30 000 tokens de messages récents (`retainTokens` 30000, décision opérateur 26/12, #335) et le plugin [`reprise/asi1-prune-last-resort.cjs`](../../reprise/asi1-prune-last-resort.cjs) réserve l'élagage de DSH au dernier recours (décision opérateur 24/12, #694). DSH lit le jeton du serveur local dans `REPRISE_CHECKPOINT_TOKEN`, à remplir avec le contenu de `~/.reprise/run/checkpoint-completions.token`. La copie de référence n'est donc plus byte-identique au profil live tant que ce dernier n'a pas été comparé et fusionné (`install.py` refuse un patch live divergent). Guide : [REPRISE-CHECKPOINT-COMPACTION](../../docs/integrations/harness/REPRISE-CHECKPOINT-COMPACTION.md).
 
+## Synchronisation de la copie de référence — 27 décembre 2026
+
+`cordis.patch.yml` reprend du profil en service les déclarations de modèles et de fournisseurs (`llm-pi-ai`) : fenêtre d'ASI1, sortie de 16 384 tokens, attentes entre deux essais, délai du checkpoint local, API de Morph. Aucune clé n'y figure, seulement des noms de variables.
+
+Deux éléments propres à chaque Mac n'y sont plus : le bloc `REPRISE MANAGED INTEGRATION`, que Reprise écrit elle-même (`reprise harness-integration-plan` puis `-apply`), et le dossier DSH des plugins, noté `<DSH_HOME>` et rempli par `install.py`.
+
+La copie n'est pas un miroir : les réglages personnels du profil en service (préréglages livrés surchargés, RTK, modèles proposés aux sous-agents) restent sur le Mac.
+
 ## Synchronisation de la copie de référence — 29 octobre 2026
 
-> État du 29/10, dépassé depuis : la copie n'est plus un miroir exact du profil live (section précédente).
+> État du 29/10, dépassé : voir la section du 27 décembre.
 
 `cordis.patch.yml` est redevenu un miroir exact (byte-identique) du patch live `~/.dsh/profiles/desktop/cordis.patch.yml`, vérifié par `cmp`. Il intègre : catalogues Morph (API `openai-responses`, 7 modèles) et Xiaomi (`xiaomi`, `xiaomi-token-plan-ams`), `models: []` sur `llm-deepseek`, `agent-default-model` = `asi-cloud/asi1`, `session-log-deepseek` désactivé, `transcriptView: detailed`, fenêtres de contexte ASI:Cloud corrigées (asi1 300k), suppression des clés `compat` dupliquées et le bloc `# BEGIN REPRISE MANAGED INTEGRATION` (généré par Reprise,chemins absolus — ne pas éditer à la main). Le bundle web Brave ne figure pas ici : il s'applique comme couche bundle, pas dans ce patch de profil. Depuis le 29/10/2026, ce bundle (`dsh-web-search-brave-local`) vit dans le dépôt dédié `heraisys-sas/dsh-customization` (décision opérateur : la personnalisation DSH est hors du dépôt Reprise, issue #88 fermée). `install.py` refuse tout déploiement si le patch live a divergé (`Profile changed since inspection`) : fusion manuelle requise dans ce cas.
