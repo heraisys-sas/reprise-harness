@@ -178,7 +178,7 @@ def compaction_lines(provider, model, checkpoint):
     """Lignes d'overlay : compactage à 80 %, élagage de DSH gardé en dernier recours."""
     route = ['provider: ' + json.dumps(provider), 'model: ' + json.dumps(model)]
     policy = route + ['thresholdRatio: %s' % COMPACTION_THRESHOLD, 'headroomTokens: 0',
-                      'retainTokens: %d' % COMPACTION_RETAIN_TOKENS]
+                      'retainTail: true', 'retainTokens: %d' % COMPACTION_RETAIN_TOKENS]
     if checkpoint:
         policy += ['summarizationProvider: "reprise-checkpoint"', 'summarizationModel: "reprise-checkpoint"',
                    'maxTokens: 27000']
