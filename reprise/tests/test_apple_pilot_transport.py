@@ -47,6 +47,7 @@ time.sleep(1)
 '''
 
 
+@patch.object(transport, 'SOCKET_ROOT', short_tmp('/private/tmp'))
 @requires_directory('/private/tmp')
 class TransportTests(unittest.TestCase):
     @classmethod

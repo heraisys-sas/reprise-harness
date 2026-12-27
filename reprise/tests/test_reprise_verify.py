@@ -87,6 +87,8 @@ class FakeProject(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix='rvt-', dir=rv._tmp_root())).resolve()
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        # Instantanés des jobs admis mais jamais lancés par un test.
+        self.addCleanup(lambda: rv.sweep_snapshots(self.state, set(), time.time() + 2 * rv.SNAPSHOT_ORPHAN_S))
         self.repo = self.tmp / 'repo'
         self.state = self.tmp / 'state'
         (self.repo / 'pkg').mkdir(parents=True)

@@ -73,6 +73,7 @@ Limite : les importations transitives ne sont pas suivies. Un verdict targeted e
 - **Demande faite pendant un tour DSH lancé par Reprise** (#431, demande opérateur 26/12).
   - Le tour reçoit `reprise_verify` et `wait_result` par son overlay, si le projet a déclaré sa commande. Le profil DSH n'est pas modifié.
   - Le temps pendant lequel ses tests sont en file ou en cours ne compte pas dans son délai de 900 s, dans la limite de 1800 s de plus (`verify_wait_seconds` dans le reçu).
+  - En mode PTC, un programme DSH est borné à 300 s : attendre par tranches de 240 s au plus.
   - Si l'outil est absent ou refuse, l'agent lance ses tests lui-même et le signale.
 - **Groupe de processus.** La commande tourne dans un nouveau groupe. Au délai : SIGTERM, 2 s de grâce, puis SIGKILL. Le groupe est **toujours** tué en fin d'exécution, même après une sortie normale.
 - **Descendant sorti du groupe** (`setsid`) : non détectable sans `ps`. C'est signalé `isolation.escaped_descendants: unverified`, jamais supposé absent.

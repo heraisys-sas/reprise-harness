@@ -73,10 +73,11 @@ class ShardPartitionTests(unittest.TestCase):
         import runtime_paths
         import tempfile
         long_tmpdir = '/var/folders/1y/dm3zvkt57h13bgrxyf6308w40000gn/T/extra-nested-tmpdir'
-        with patch.dict(os.environ, {'TMPDIR': long_tmpdir, 'REPRISE_VERIFY': ''}), \
+        sandboxed = os.environ.get('REPRISE_VERIFY') == '1'  # seul le TMPDIR de Reprise y est inscriptible
+        with patch.dict(os.environ, {} if sandboxed else {'TMPDIR': long_tmpdir}), \
              patch.object(tempfile, 'tempdir', None), \
              ci_test._temp_home() as home:
-            if os.path.isdir('/tmp'):
+            if os.path.isdir('/tmp') and not sandboxed:
                 self.assertTrue(home.startswith('/tmp/reprise-test-home-'))
             runtime_paths.check_socket_path(Path(home) / runtime_paths.QUICK_APPLY_SOCKET_REL)
 
