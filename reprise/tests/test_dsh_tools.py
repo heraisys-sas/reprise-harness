@@ -48,11 +48,15 @@ class DshToolsTests(unittest.TestCase):
 
     def test_operator_turn_gets_a_working_bridge_without_self_delegation(self):
         entry, = self.connectors(self.grant(operator=True, allowed_tools=['reprise_delegate']), verify=True)
-        listed, refused = self.serve(entry, ('tools/list', {}), ('tools/call', {
+        listed, refused, backends = self.serve(entry, ('tools/list', {}), ('tools/call', {
             'name': 'reprise_delegate', 'arguments': {'question': 'q', 'kind': 'expertise', 'backend': 'dsh',
-                                                      'request_key': 'k'}}))
+                                                      'request_key': 'k'}}),
+            ('tools/call', {'name': 'reprise_backends', 'arguments': {}}))
         self.assertEqual({tool['name'] for tool in listed['tools']}, set(dsh_tools.TOOLS))
         self.assertIn('self_delegation_refused', json.dumps(refused))
+        shown = json.dumps(backends, ensure_ascii=False)
+        self.assertIn('tourne déjà dans DSH', shown)
+        self.assertNotIn('Lanceur dsh non configuré', shown)
 
     def test_call_chain_reaches_the_bridge_as_an_argument(self):
         entry, = self.connectors(self.grant(operator=True), chain='codex,dsh')

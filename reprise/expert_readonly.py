@@ -551,7 +551,9 @@ def backends_payload(bridge, apple_mod):
              'writes': workspace_writes('dsh'),
              'context': 'DeepSeek Harness headless CLI, workspace-write permission preset and approval never; '
                         'profile web tools stay enabled; keys stay in the DSH store (never read by Reprise).'}
-            | ({'reason': bridge.dsh_program_error} if bridge.dsh_program_error else
+            | ({'reason': 'Indisponible ici : cette session tourne déjà dans DSH et ne peut pas se déléguer à '
+                          'elle-même ; rien à configurer.'} if bridge.caller_backend == 'dsh' else
+               {'reason': bridge.dsh_program_error} if bridge.dsh_program_error else
                {} if bridge.dsh_program else {'reason': 'Lanceur dsh non configuré (--dsh-program).'}),
             {'id': 'autoclaw', 'configured': bool(bridge.autoclaw_program), 'models': [],
              'program': bridge.autoclaw_program, 'home': bridge.autoclaw_home,

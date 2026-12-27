@@ -14,7 +14,7 @@
 
 ### Délégation
 - DSH 0.4 : profil de référence sans les plugins `workflow`, supprimés par DSH, et `retainTail` ajouté pour garder les messages récents au compactage (profil de référence et délégations). Le profil déjà en place se modifie à la main ([guide](docs/integrations/harness/REPRISE-CHECKPOINT-COMPACTION.md)).
-- Les sessions DSH lancées par Reprise (Pilotage, `reprise_delegate`) reçoivent les outils Reprise du demandeur ; GitHub en lecture seule pour l'opérateur (#754).
+- Les sessions DSH lancées par Reprise (Pilotage, `reprise_delegate`) reçoivent les outils Reprise du demandeur ; GitHub en lecture seule pour l'opérateur (#754). Dans ces sessions, `reprise_backends` dit pourquoi `dsh` est indisponible au lieu de « non configuré ».
 - DSH : mode PTC rétabli dans les délégations (le modèle groupe ses outils dans un programme) ; DSH 0.3 avait renommé le réglage et l'ignorait. Le reçu signale désormais une entrée de configuration ignorée.
 - Dossiers acceptés dans `paths`, `request_key` générée si elle manque (#682 / #684).
 - Revue d'une issue sans worktree : Reprise crée le dossier, envoie aussi une revue de cadrage sans code, et retire le dossier si l'expert ne répond pas et n'y a rien laissé (#740).
