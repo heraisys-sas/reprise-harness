@@ -116,7 +116,7 @@ def _run_credential_fill(host):
 
 OPERATOR = reprise_gh_actors.OPERATOR
 OPERATIONS = ('read', 'issue.comment', 'issue.create', 'issue.close', 'issue.claim', 'issue.label', 'issue.branch',
-              'pull.create', 'pull.review', 'pull.merge', 'ci.sweep', 'api.raw')
+              'pull.create', 'pull.review', 'pull.merge', 'ci.sweep', 'ci.rerun_failed', 'api.raw')
 CLOSE_REASONS = ('completed', 'not_planned')
 DECISIONS = ('allow', 'review_required', 'deny')
 _OP_PATTERNS = set(OPERATIONS) | {'issue.*', 'pull.*', 'ci.*', 'api.*', '*'}
@@ -134,6 +134,8 @@ DEFAULT_RULES = (
     {'id': 'default-pull-merge', 'op': 'pull.merge', 'decision': 'review_required',
      'review': dict(DEFAULT_REVIEW), 'bases': list(DEFAULT_MERGE_BASES)},
     {'id': 'default-ci-sweep', 'op': 'ci.sweep', 'decision': 'allow'},
+    # #764 (decision operateur 27/12) : relance des jobs en echec, bornee par reprise_gh_pulls.
+    {'id': 'default-ci-rerun-failed', 'op': 'ci.rerun_failed', 'decision': 'allow'},
     {'id': 'default-api-raw', 'op': 'api.raw', 'decision': 'allow', 'actors': [OPERATOR]},
 )
 _V1_WARNED = []
@@ -408,6 +410,9 @@ OP_PATHS = {
     # ci.sweep ne fait aucun appel REST sous son nom (decide seul ; l'issue
     # CI passe par issue.create) : aucun chemin autorise.
     'ci.sweep': (),
+    # #764 : jobs en echec d'un run seulement ; ni rerun complet ni workflow_dispatch.
+    'ci.rerun_failed': (('POST', re.compile(r'^/repos/%s/actions/runs/[1-9]\d*/rerun-failed-jobs$'
+                                            % _REPO_GROUP)),),
     # #299 L2 : labels agent:/work: d'une issue (ajout, retrait nominatif) ;
     # _label_refusal borne en plus le corps et les noms.
     'issue.label': (('POST', re.compile(r'^/repos/%s/issues/[1-9]\d*/labels$' % _REPO_GROUP)),
@@ -526,6 +531,9 @@ def request(
         if close_reason:
             extra.update({'decision': 'deny', 'reason': close_reason, 'rule': None})
             raise GhError('Fermeture d\'issue refusee : seul state=closed (+ state_reason) est admis')
+        if op == 'ci.rerun_failed' and body is not None:
+            extra.update({'decision': 'deny', 'reason': 'rerun_body', 'rule': None})
+            raise GhError('Relance CI refusee : aucun corps ni input admis')
         graphql_reason = _graphql_refusal(op, method, path, body)
         if graphql_reason:
             extra.update({'decision': 'deny', 'reason': graphql_reason, 'rule': None})

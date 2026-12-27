@@ -34,7 +34,7 @@ ACTOR_ACCESS = {METAAI_ACTOR: ('off', 'read')}
 READ_TOOLS = ('reprise_gh_read',)
 WRITE_TOOLS = ('reprise_gh_close_issue', 'reprise_gh_comment', 'reprise_gh_create_issue',
                'reprise_gh_create_pull', 'reprise_gh_merge', 'reprise_gh_read', 'reprise_gh_request_review',
-               'reprise_gh_review')
+               'reprise_gh_rerun_failed', 'reprise_gh_review')
 # Exposés en plus avec --workspace (#299) : prendre une issue, enregistrer, terminer.
 ISSUE_TOOLS = ('reprise_issue_finish', 'reprise_issue_save', 'reprise_issue_take')
 MAX_PROFILE = 60
