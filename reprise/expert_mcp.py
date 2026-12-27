@@ -939,6 +939,7 @@ class Bridge:
                     and dsh_jobs.running_on_thread(self.db, str(self.root), args['thread_id'],
                                                    args.get('request_key')))
         slot = None
+        queue_wait_ms = None
         if not busy and detached is not None:
             # Rejeu d'une clé détachée déjà admise : ne prend aucun slot réel devant la file.
             slot = (args['backend'], '', '')
@@ -955,6 +956,7 @@ class Bridge:
                     self._queue_waiters.discard(waiter_cancel)
             if queued['status'] == 'acquired':
                 slot = queued['slot']
+                queue_wait_ms = int(round(float(queued.get('waited_seconds', 0.0)) * 1000))
             elif queued['status'] != 'busy':
                 code = queued.get('reason_code') or queued['status']
                 reasons = {
@@ -1056,6 +1058,8 @@ class Bridge:
                 detach = {'evidence': before_evidence, 'baseline': baseline, 'mode': mode, 'verify': verify,
                           'verify_allowed': verify_options['allowed'], 'harness': verify_options['harness'],
                           'harness_source': verify_options['harness_source']}
+            if queue_wait_ms is not None:
+                expert_queue.record_wait(self.db, self.requests.scope, key, queue_wait_ms)
             self._chain_matter = None
             emitter = (self._stream_emitter if stream_push else None)
             stream_writer = delegation_stream.StreamWriter(self.db, self.requests.scope, key, on_emit=emitter)

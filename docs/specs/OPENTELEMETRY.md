@@ -429,6 +429,15 @@ Le journal suffit à l'expérience. OpenTelemetry devient un **format d'export**
 | Collecteur | Aucun |
 | Format | JSONL local ; OTLP/JSON à l'export |
 
+### Recoupement du 27/12/2026 (ChatGPT et Claude) — export différé (#783)
+
+Après la fusion de la PR #782 (`codex_session_pool`, `expert_queue`, `delegation_stream`), une double consultation indépendante de ChatGPT (`agy-otel-chatgpt-20261227-01`) et de Claude (`claude-sonnet-5-6`, `agy-otel-claude-20261227-01`) converge sur un report `(décision opérateur 27/12, #783)` :
+
+- **Pas de récepteur OTLP natif dans Reprise** : le journal natif et ACP (#685, #688, #739) couvrent l'observation locale `(décision opérateur 27/12, #783)`.
+- **Mesure locale d'abord** : `reprise delegation-report` agrège `reused_session` (pool Codex), `queue_wait_ms` (file FIFO) et `stream_truncated` (flux rédigés), en lecture seule et sans contenu (G2) `(décision opérateur 27/12, #783)`.
+- **Déclencheurs cumulatifs avant tout exporteur OTLP/JSON** : (1) `#782` stabilisé avec des métriques locales fiables, (2) un collecteur ou une interface OTLP réellement utilisé, (3) un besoin mal couvert par SQLite + `delegation-report` (ex. visualiser les chaînes `#754`) `(choix d'agent, à valider)`.
+- **Design minimal de réserve (si déclenché)** : exporteur désactivé par défaut (opt-in propre à Reprise), stdlib HTTP uniquement vers `127.0.0.1:4318/v1/traces` (`ProxyHandler({})`, sans redirection, sans hériter de `OTEL_EXPORTER_OTLP_*`), file bornée `put_nowait()` + thread daemon sans retry ni blocage à l'arrêt, un span `reprise.delegation` par délégation au format OTLP/JSON Protobuf (`resourceSpans`/`scopeSpans`, `traceId`/`spanId` hex, int64 en chaînes), attributs fermés `reprise.*` (`indeterminate` distinct avec statut OTel `UNSET`), aucun prompt/réponse/chunk/chemin/secret (G2) ; OTel ne lève jamais une barrière d'incertitude `(choix d'agent, à valider)`.
+
 ## 10. Sources de l'idée
 
 | Référence du texte d'origine | État |
@@ -554,3 +563,4 @@ Lu le 24/12 face au code de `dev`, pour une prédiction faite **au lancement** d
 | 0.6 | 24/12/2026 | Correction : des « réussites » de Meta AI, Claude Desktop et ChatGPT n'étaient que des envois. Le Brier seul ne suffit pas pour choisir la référence. |
 | 0.7 | 24/12/2026 | Les échecs de mise au point sont gardés avec leur cause, mais exclus de l'apprentissage et du seuil `(décision opérateur 24/12, #700)`. Les refus de crédit ne comptent plus comme des échecs. |
 | 0.8 | 24/12/2026 | Nombres d'usage, scores et état des comptes retirés : trop précis et sans valeur scientifique `(décision opérateur 24/12, #700)`. |
+| 0.9 | 27/12/2026 | Recoupement ChatGPT + Claude : export OTLP/JSON différé, aucun récepteur natif ; métriques `pool_hit`, `queue_wait_ms` et `stream_truncated` exposées en local dans `reprise delegation-report` `(décision opérateur 27/12, #783)`. |

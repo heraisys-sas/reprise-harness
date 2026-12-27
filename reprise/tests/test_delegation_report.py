@@ -244,6 +244,41 @@ class DelegationReportTests(unittest.TestCase):
         self.assertIn('Processus restés après un tour : 1 tour(s) concerné(s) sur 3 mesuré(s), bilan à 50', text)
         self.assertIn('  dsh : 1 sur 2 ; 1 non mesuré(s)', text)
 
+    def test_transport_metrics_aggregate_pool_queue_and_streams_without_content(self):
+        import delegation_stream
+        import expert_queue
+        delegation_stream.install(self.db)
+        expert_queue.install(self.db)
+        rows = (
+            ('codex', {'reused_session': True}, 0),
+            ('codex', {'reused_session': False}, 120),
+            ('dsh', {}, 480),
+            ('dsh', {'reused_session': 'invalid'}, True),
+        )
+        for index, (route, extra, wait_ms) in enumerate(rows):
+            key = '%s-t%d' % (CANARY, index)
+            self.store.begin(key, {'n': index})
+            self.event(route, 'finished', key)
+            self.store.finish(key, {'status': 'finished', 'backend': route, 'response': CANARY} | extra)
+            expert_queue.record_wait(self.db, 'scope', key, wait_ms)
+        self.db.execute("INSERT INTO delegation_stream_chunks VALUES ('scope', ?, 1, 'delta', ?, ?)",
+                        (CANARY + '-t0', CANARY, self.clock))
+        self.db.execute("INSERT INTO delegation_stream_chunks VALUES ('scope', ?, 2, 'status', 'stream_truncated', ?)",
+                        (CANARY + '-t0', self.clock))
+        self.db.execute("INSERT INTO delegation_stream_chunks VALUES ('scope', ?, 1, 'delta', 'ok', ?)",
+                        (CANARY + '-t1', self.clock))
+        result = self.report()
+        self.assertEqual(result['transport'], {
+            'pool': {'measured': 2, 'hits': 1, 'hit_rate': 0.5},
+            'queue': {'measured': 3, 'waited': 2, 'waited_median_ms': 300.0, 'waited_p90_ms': 480.0, 'max_ms': 480.0},
+            'streams': {'total': 2, 'truncated': 1},
+        })
+        text = dr.render(result)
+        self.assertIn('Pool Codex : 1 réutilisation(s) sur 2 mesurée(s) (50 %)', text)
+        self.assertIn('File FIFO : 2 attente(s) sur 3 mesurée(s) (médiane 300 ms, 9 sur 10 480 ms, max 480 ms)', text)
+        self.assertIn('Flux rédigés : 1 tronqué(s) sur 2', text)
+        self.assertNotIn(CANARY, text + json.dumps(result))
+
     def test_command_line(self):
         environment = os.environ | {'REPRISE_STATE': str(self.state)}
         run = lambda: subprocess.run([sys.executable, str(HELPERS / 'reprise'), 'delegation-report'],

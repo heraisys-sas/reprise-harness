@@ -134,6 +134,60 @@ def leftovers(db):
             'with_left': sum(r['with_left'] for r in rows.values()), 'routes': rows}
 
 
+def transport_metrics(db):
+    """Signaux de transport #781/#783 : pool Codex, attente en file FIFO et flux tronqués (nombres seuls, G2)."""
+    pool_measured = pool_hits = 0
+    queue_measured = 0
+    waited = []
+    tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if 'delegation_requests' in tables:
+        for (raw,) in db.execute('SELECT result FROM delegation_requests WHERE result IS NOT NULL'):
+            try:
+                result = json.loads(raw)
+            except ValueError:
+                continue
+            if not isinstance(result, dict):
+                continue
+            reused = result.get('reused_session')
+            if type(reused) is bool:
+                pool_measured += 1
+                if reused:
+                    pool_hits += 1
+    if 'expert_queue_waits' in tables:
+        for (wait_ms,) in db.execute('SELECT queue_wait_ms FROM expert_queue_waits'):
+            if type(wait_ms) in (int, float) and math.isfinite(wait_ms) and wait_ms >= 0:
+                queue_measured += 1
+                if wait_ms > 0:
+                    waited.append(float(wait_ms))
+    streams_total = streams_truncated = 0
+    if 'delegation_stream_chunks' in tables:
+        row = db.execute(
+            "SELECT COUNT(*), COALESCE(SUM(CASE WHEN truncated > 0 THEN 1 ELSE 0 END), 0) "
+            "FROM (SELECT scope, request_key, "
+            "SUM(CASE WHEN kind='status' AND text='stream_truncated' THEN 1 ELSE 0 END) AS truncated "
+            "FROM delegation_stream_chunks GROUP BY scope, request_key)").fetchone()
+        if row:
+            streams_total, streams_truncated = int(row[0] or 0), int(row[1] or 0)
+    return {
+        'pool': {
+            'measured': pool_measured,
+            'hits': pool_hits,
+            'hit_rate': round(pool_hits / pool_measured, 3) if pool_measured else None,
+        },
+        'queue': {
+            'measured': queue_measured,
+            'waited': len(waited),
+            'waited_median_ms': round(statistics.median(waited), 1) if waited else None,
+            'waited_p90_ms': round(_quantile(waited, 0.9), 1) if waited else None,
+            'max_ms': round(max(waited), 1) if waited else (0 if queue_measured else None),
+        },
+        'streams': {
+            'total': streams_total,
+            'truncated': streams_truncated,
+        },
+    }
+
+
 def _ends(db, tables):
     """request_key -> heure du dernier reçu. Tous les genres comptent : un échec
     incertain n'émet qu'`attention_required`, jamais `turn_terminal`."""
@@ -322,6 +376,7 @@ def report(state_dir, *, now=None, window_days=WINDOW_DAYS):
     with closing(db):
         rows, traces = load(db)
         left = leftovers(db)
+        transport = transport_metrics(db)
     routes = defaultdict(list)
     for row in rows:
         routes[row['route']].append(row)
@@ -331,7 +386,7 @@ def report(state_dir, *, now=None, window_days=WINDOW_DAYS):
             'total': _summary(rows, now, window_days),
             'routes': {name: _summary(items, now, window_days) for name, items in
                        sorted(routes.items(), key=lambda item: (-len(item[1]), item[0]))},
-            'failures': _failure_groups(rows), 'leftovers': left, 'baselines': baselines(rows),
+            'failures': _failure_groups(rows), 'leftovers': left, 'transport': transport, 'baselines': baselines(rows),
             'predictor': {'ready': sum(failures.values()) >= MIN_FAILURES and len(failures) >= MIN_ROUTES,
                           'failures': sum(failures.values()), 'routes': len(failures),
                           'min_failures': MIN_FAILURES, 'min_routes': MIN_ROUTES}}
@@ -408,6 +463,24 @@ def render(result):
         for name, row in left['routes'].items():
             lines.append('  %s : %d sur %d%s' % (name, row['with_left'], row['measured'],
                                                  ' ; %d non mesuré(s)' % row['unmeasured'] if row['unmeasured'] else ''))
+    transport = result.get('transport')
+    if transport and (transport['pool']['measured'] or transport['queue']['measured'] or transport['streams']['total']):
+        lines += ['', 'Transport (#781/#783)']
+        pool = transport['pool']
+        if pool['measured']:
+            lines.append('  Pool Codex : %d réutilisation(s) sur %d mesurée(s) (%.0f %%)' % (
+                pool['hits'], pool['measured'], pool['hit_rate'] * 100))
+        queue = transport['queue']
+        if queue['measured']:
+            detail = ''
+            if queue['waited']:
+                detail = ' (médiane %d ms, 9 sur 10 %d ms, max %d ms)' % (
+                    round(queue['waited_median_ms']), round(queue['waited_p90_ms']), round(queue['max_ms']))
+            lines.append('  File FIFO : %d attente(s) sur %d mesurée(s)%s' % (
+                queue['waited'], queue['measured'], detail))
+        streams = transport['streams']
+        if streams['total']:
+            lines.append('  Flux rédigés : %d tronqué(s) sur %d' % (streams['truncated'], streams['total']))
     gate = result['predictor']
     lines += ['', 'Prédicteur : %s. %d échecs avérés hors défauts connus, sur %d route(s) ; il en faut %d sur %d.' % (
         'assez de données pour essayer' if gate['ready'] else 'en pause', gate['failures'], gate['routes'],
