@@ -108,12 +108,13 @@ L'interface native utilise SwiftUI dans une fenêtre AppKit : NavigationSplitVie
 
 ### Organisation du code
 
-- `Native.swift` pilote l’application ; `Dashboard.swift` contient ses vues.
-- `scheduler.py` décide des reprises ; `run_status.py` exécute le CLI et décrit ses preuves.
-- `runtime.py` centralise l’environnement Codex, le décodage JSONL borné et le nettoyage des processus.
-- `detect.py`, `local_analysis.py`, `private_search.py` et `vault.py` gardent leurs responsabilités distinctes.
+- **Interface macOS (`swift/`)** : `swift/Native.swift` pilote l’application ; `swift/Dashboard.swift` contient ses vues ; `swift/Composer/` et `swift/Pilotage/` hébergent le panneau vocal et le chat Pilotage. Voir [`swift/README.md`](swift/README.md).
+- **Sous-dossiers** : [`policy/`](policy/README.md) (règles Datalog `routing.dl` en mode ombre), [`relay/`](relay/README.md) (sondes PCC), [`tools/`](tools/README.md) (patch Quick Entry), [`tests/`](tests/README.md) (suite `unittest` et fixtures), `vendor/yaml/` (copie figée de PyYAML, contenu exact vérifié par `test_package_helpers.py` et `test_release_build.py` — ne pas y ajouter de fichier).
+- **Planificateur et détection locaux** : `scheduler.py`, `run_status.py`, `runtime.py`, `detect.py`, `local_analysis.py`, `private_search.py`, `vault.py`.
+- **Pont MCP, délégation et observabilité** : `expert_mcp.py`, `expert_readonly.py`, `expert_schemas.py`, `expert_router.py`, `expert_slots.py`, `expert_queue.py` (file FIFO bornée et `expert_queue_waits`), `delegation_store.py`, `delegation_stream.py` (streaming rédigé G2), `delegation_report.py` (rapport lecture seule), `codex_expert.py`, `codex_session_pool.py`, `dsh_expert.py`, `dsh_jobs.py`, `autoclaw_expert.py`, `autoclaw_app.py`, `antigravity_expert.py`, `claude_expert.py`, `claude_worker.py`, `chatgpt_*.py`, `metaai_*.py`, `remote_agent.py`.
+- **GitHub, vérification, politique et checkpoints** : `reprise_gh_mcp.py`, `reprise_gh_metaai.py`, `reprise_gh_autoreview.py`, `reprise_verify.py`, `policy_engine.py`, `handoff_checkpoint.py`, `checkpoint_completions.py`, `backend_registry.py`, `experts-manifest.json`.
 
-Vérification : `python3 -W error::ResourceWarning -m unittest discover -s reprise/tests`. L’installation native compile les sources `swift/` de l’interface ; l’export `reprise share` inclut tous les modules nécessaires. Aucune bibliothèque supplémentaire.
+Vérification : `python3 -W error::ResourceWarning -m unittest discover -s reprise/tests` (ou `python3 reprise/ci_test.py --guard-skips --parallel 4`). L’installation native compile les sources `swift/` de l’interface ; l’export `reprise share` inclut tous les modules nécessaires. Aucune bibliothèque supplémentaire.
 
 ### Prérequis du prototype macOS
 

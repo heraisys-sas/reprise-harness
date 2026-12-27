@@ -99,12 +99,13 @@ python3 -m unittest discover -s reprise/tests -q
 | Chemin | Rôle |
 | --- | --- |
 | [`reprise/`](reprise/README.md) | Application SwiftUI/AppKit, helpers Python, supervision, planification, recherche, connecteurs et intégrations gérées. |
-| [`docs/`](docs/) | Documentation durable : contrats, intégrations par canal, runbooks, gabarits. |
-| [`harness/`](harness/profile/CONFIGURATION.md) | Configuration et compétences de référence pour DeepSeek Harness ; les modèles déclarés ne garantissent ni disponibilité ni authentification. |
+| [`docs/`](docs/README.md) | Documentation durable : contrats, décisions, conception, intégrations par canal, runbooks, specs, gabarits. |
+| [`deploy/`](deploy/README.md) | Installation/vérification locale, playbooks/rôles Ansible et images de conteneurs isolées (`dsh-vm`, `worker-tests`). |
+| [`harness/`](harness/README.md) | Configuration et compétences de référence pour DeepSeek Harness ; les modèles déclarés ne garantissent ni disponibilité ni authentification. |
 | [`archive/routing-plugins/`](archive/routing-plugins/README.md) | Plugins DSH de routage (embeddings Apple, rôles planner/executor), archivés : inutilisés par les profils, réinstallables. |
 | [`tools/`](tools/README.md) | Outils de vérification, d'analyse locale et pilotes d'évaluation. |
 | [`experiments/`](experiments/README.md) | Spikes et bancs reproductibles (moteur de règles, compaction, pré-filtre) avec leurs rapports ; ce qui en a été retenu vit dans `reprise/` et `docs/contracts/`. |
-| [`archive/`](archive/) | Composants retirés conservés pour référence (y compris les documents de travail en attente de transfert vers leurs issues). |
+| [`archive/`](archive/README.md) | Composants retirés conservés pour référence (y compris les documents de travail en attente de transfert vers leurs issues). |
 
 L'historique des versions est consolidé dans le [CHANGELOG](CHANGELOG.md) ; les documents datés de session ne vivent pas dans l'arbre.
 
