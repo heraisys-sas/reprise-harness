@@ -186,7 +186,7 @@ class ReviewWorktree(unittest.TestCase):
                    'claude-desktop': (expert_mcp.claude_desktop, 'review'),
                    'chatgpt': (expert_mcp.chatgpt_quick, 'review'), 'ironclaw': (expert_mcp.ironclaw, 'review'),
                    'foundation-models': (expert_mcp.apple_expert, 'review'), 'dsh': (expert_mcp.dsh_expert, 'review'),
-                   'autoclaw': (expert_mcp.autoclaw_expert, 'review'),
+                   'autoclaw': (expert_mcp.autoclaw_expert, 'review'), 'remote-ssh': (expert_mcp.remote_agent, 'review'),
                    'antigravity-cli': (expert_mcp.antigravity_expert, 'review_cli'),
                    'antigravity-app': (expert_mcp.antigravity_expert, 'review_app')}
         self.assertEqual(set(targets) | {'metaai'}, set(backend_registry.HANDLER_BACKENDS))
@@ -201,6 +201,7 @@ class ReviewWorktree(unittest.TestCase):
         for backend, (module, name) in targets.items():
             with self.subTest(backend=backend), patch.object(module, name) as adapter, \
                     patch.object(expert_mcp.ironclaw, 'validate_values'), \
+                    patch.object(expert_mcp.remote_agent, 'choose', return_value='box'), \
                     patch.object(bridge, '_codex_catalog', return_value=catalog), \
                     patch.object(expert_mcp.apple_expert, 'configured', return_value=True), \
                     patch.object(expert_mcp.autoclaw_expert, 'check_route'):

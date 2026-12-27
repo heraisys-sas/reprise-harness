@@ -59,6 +59,10 @@ if len(sys.argv) > 1 and sys.argv[1] in ('approval-delegation-grant', 'approval-
     operation = sys.argv[1].removeprefix('approval-delegation-')
     sys.exit(approval_delegation.main(Path(__file__).resolve().parent, [operation, *sys.argv[2:]]))
 
+if len(sys.argv) > 1 and sys.argv[1] == 'remote-agent':
+    import remote_agent  # #770 : agents joints par SSH ; fiches privées, sans base d'état
+    sys.exit(remote_agent.main(sys.argv[2:]))
+
 if len(sys.argv) > 1 and sys.argv[1] in ('ironclaw-inspect', 'ironclaw-configure', 'ironclaw-probe', 'ironclaw-submit', 'ironclaw-poll', 'ironclaw-result', 'ironclaw-requests', 'ironclaw-reconcile', 'ironclaw-followup', 'ironclaw-fail'):
     import ironclaw_connection
     sys.exit(ironclaw_connection.main(Path(__file__).resolve().parent, sys.argv[1:]))

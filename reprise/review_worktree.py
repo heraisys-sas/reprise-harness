@@ -15,7 +15,7 @@ import reprise_verify as rv
 # Octets de matière par backend. claude-code, claude-desktop, ironclaw, dsh, autoclaw : bornes de
 # leurs adaptateurs ; metaai : budget conseillé du paquet ; foundation-models : contexte d'environ
 # 8 000 tokens (déduit, non mesuré) ; codex et antigravity : aucune borne connue.
-BUDGETS = {'dsh': 96000, 'autoclaw': 96000, 'antigravity-app': 96000, 'antigravity-cli': 96000,
+BUDGETS = {'dsh': 96000, 'remote-ssh': 96000, 'autoclaw': 96000, 'antigravity-app': 96000, 'antigravity-cli': 96000,
            'metaai': 120 * 1024, 'foundation-models': 16000}
 DEFAULT_BUDGET = 200000
 CHATGPT_RESERVE = 1000  # consigne ChatGPT et clé de requête, sur la borne du prompt

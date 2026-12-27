@@ -25,6 +25,7 @@ from expert_schemas import (
     tool_content,
     workspace_writes,
 )
+import remote_agent
 import reprise_verify
 import review_worktree
 
@@ -518,6 +519,15 @@ def backends_payload(bridge, apple_mod):
              'kinds': list(MODES), 'levels': ['standard', 'deep'],
              'writes': workspace_writes('ironclaw'),
              'context': 'Experimental CLI retained for audit; use explicit durable ironclaw-submit/poll/result commands.'},
+            {'id': 'remote-ssh', 'configured': bool(remote_agent.machines()), 'models': [],
+             'machines': remote_agent.machines(),
+             'reason': None if remote_agent.machines() else 'Aucune machine configurée. '
+             + remote_agent.HELP % remote_agent.CONFIG_ROOT,
+             'billing': 'Class declared per machine sheet, returned as billing_class; explicit calls only',
+             'auto_route': False, 'kinds': list(MODES), 'levels': ['standard', 'deep'],
+             'writes': workspace_writes('remote-ssh'),
+             'context': 'Agent of another machine over SSH: question, `paths` and diff on stdin, no project access, '
+                        'no followup. `machine` names the sheet; the remote command comes from the sheet only.'},
             {'id': 'chatgpt', 'configured': bridge.chatgpt_tasks is not None, 'models': [],
              'billing': 'Compte ChatGPT existant ; pas de fallback API payante',
              'kinds': ['expertise', 'review'], 'levels': ['standard', 'deep'],
@@ -604,6 +614,7 @@ def experts_list_payload(bridge, apple_mod, manifest_path):
     measured = {
         'codex': bool(bridge.program),
         'ironclaw': bridge._ironclaw_configured(),
+        'remote-ssh': bool(remote_agent.machines()),
         'claude-code': bool(bridge.claude_program),
         'claude-desktop': bool(bridge.desktop_values),
         'foundation-models': apple_mod.configured(),

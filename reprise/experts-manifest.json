@@ -39,6 +39,12 @@
       "session": "push_only",
       "enabled": true
     },
+    "remote-ssh": {
+      "capacity": 1,
+      "resumable": false,
+      "session": "push_only",
+      "enabled": true
+    },
     "metaai": {
       "capacity": 1,
       "resumable": false,

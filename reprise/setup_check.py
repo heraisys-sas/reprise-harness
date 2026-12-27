@@ -340,6 +340,14 @@ def _route_ironclaw(ctx, clients):
     return rows
 
 
+def _route_remote_ssh(ctx, clients):
+    import remote_agent
+    names = remote_agent.machines()
+    return [item('remote-ssh', 'route', 'ok' if names else 'absent',
+                 'Machines configurées : %s ; connexion non vérifiée.' % ', '.join(names) if names
+                 else 'Aucune machine distante configurée (facultatif).', None)]
+
+
 def _route_foundation_models(ctx, clients):
     rows = []
     fm = ctx['fm_configured']()
@@ -373,7 +381,7 @@ def _route_antigravity_cli(ctx, clients):
 
 ROUTES = (('codex', _route_codex), ('claude-desktop', _route_claude_desktop), ('claude-code', _route_claude_code),
           ('chatgpt', _route_chatgpt), ('metaai', _route_metaai), ('dsh', _route_dsh), ('autoclaw', _route_autoclaw),
-          ('ironclaw', _route_ironclaw), ('foundation-models', _route_foundation_models),
+          ('ironclaw', _route_ironclaw), ('remote-ssh', _route_remote_ssh), ('foundation-models', _route_foundation_models),
           ('antigravity-app', _route_antigravity_app), ('antigravity-cli', _route_antigravity_cli))
 
 
