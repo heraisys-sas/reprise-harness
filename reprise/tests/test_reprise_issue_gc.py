@@ -123,6 +123,18 @@ class MergedTest(GcBase):
         self.assertEqual(self.state_of(), work.FINISHED)
         self.assertIn('bloquée', gc_mod.render(dict(result, mode='dry-run')))
 
+    def test_fichier_ignore_par_git_rien_supprime(self):
+        self.done()
+        self.fake.merged.add(400)
+        with open(os.path.join(self.ws, '.git', 'info', 'exclude'), 'a') as handle:
+            handle.write('\n*.local\n')
+        self.write('essai.local', 'travail\n')
+        result = self.gc(apply_changes=True)
+        (item,) = result['merged']
+        self.assertEqual(item['outcome'], 'bloquee')
+        self.assertIn('essai.local', item['problems'][0])
+        self.assertTrue(os.path.isfile(os.path.join(self.wt, 'essai.local')))
+
     def test_commit_non_pousse_rien_supprime(self):
         self.done()
         self.fake.merged.add(400)
