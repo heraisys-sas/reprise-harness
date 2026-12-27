@@ -52,6 +52,22 @@
 - id: llm-pi-ai
   config:
     providers:
+      # Pseudo-modèle de compaction de Reprise (#335) : serveur local lancé par le
+      # superviseur de Reprise sur 127.0.0.1:8778. Le jeton est celui de
+      # ~/.reprise/run/checkpoint-completions.token, exporté dans l'environnement de DSH.
+      reprise-checkpoint:
+        displayName: Reprise checkpoint (local)
+        api: openai-completions
+        baseURL: http://127.0.0.1:8778/v1
+        apiKeyEnv: REPRISE_CHECKPOINT_TOKEN
+        models:
+          - id: reprise-checkpoint
+            contextWindow: 200000
+            maxTokens: 27000
+            streamIdleTimeoutMs: 900000
+        compat:
+          supportsUsageInStreaming: true
+          supportsStore: false
       asi-cloud:
         displayName: ASI:Cloud — test
         api: openai-completions
@@ -60,10 +76,10 @@
         models:
           - id: asi1-mini
             contextWindow: 100000
-            maxTokens: 4096
+            maxTokens: 16384
           - id: asi1
-            contextWindow: 100000
-            maxTokens: 4096
+            contextWindow: 108000
+            maxTokens: 16384
             reasoningEfforts:
               low: low
               medium: medium
@@ -76,24 +92,16 @@
             maxTokens: 8192
         retryPolicy:
           mode: normal
-          maxRetries: 0
+          maxRetries: 3
+          backoff:
+            initialDelayMs: 60000
+            maxDelayMs: 60000
+            jitterRatio: 0
         compat:
           supportsUsageInStreaming: true
           supportsStore: false
           supportsReasoningEffort: true
           supportsDeveloperRole: false
-      # Pseudo-modèle de compaction de Reprise (#335) : serveur local lancé par le
-      # superviseur de Reprise sur 127.0.0.1:8778. Le jeton est celui de
-      # ~/.reprise/run/checkpoint-completions.token, exporté dans l'environnement de DSH.
-      reprise-checkpoint:
-        displayName: Reprise — checkpoint de compaction (local)
-        api: openai-completions
-        baseURL: http://127.0.0.1:8778/v1
-        apiKeyEnv: REPRISE_CHECKPOINT_TOKEN
-        models:
-          - id: reprise-checkpoint
-            contextWindow: 200000
-            maxTokens: 27000
       xiaomi:
         displayName: Xiaomi MiMo — API
         apiKeyEnv: MIMO_API_KEY
@@ -105,26 +113,55 @@
           maxRetries: 0
       xiaomi-token-plan-ams:
         displayName: Xiaomi MiMo — Token Plan AMS
+        api: openai-completions
+        baseURL: https://token-plan-ams.xiaomimimo.com/v1
         apiKeyEnv: MIMO_TOKEN_PLAN_AMS_API_KEY
         models:
           - id: mimo-v2.6-flash
+            contextWindow: 1000000
+            maxTokens: 131072
           - id: mimo-v2.6-pro
+            contextWindow: 1000000
+            maxTokens: 131072
         retryPolicy:
           mode: normal
-          maxRetries: 0
+          maxRetries: 2
+          backoff:
+            initialDelayMs: 5000
+            maxDelayMs: 20000
+            jitterRatio: 0
+        compat:
+          supportsUsageInStreaming: true
+          supportsStore: false
+          supportsReasoningEffort: false
       morph:
         displayName: Morph
         baseURL: https://api.morphllm.com/v1
         models:
           - id: morph-dsv41flash-1017
             name: morph-dsv41flash-1017
-            contextWindow: 1000000
-            maxTokens: 384000
+            contextWindow: 1048576
+            maxTokens: 131072
             input:
               - text
               - image
+            reasoningEfforts:
+              off: none
+              low: low
+              medium: high
+              high: high
+              xhigh: xhigh
+              max: max
           - id: morph-glm53-744b
             name: morph-glm53-744b
+            contextWindow: 1048576
+            reasoningEfforts:
+              off: none
+              low: low
+              medium: medium
+              high: high
+              xhigh: xhigh
+              max: max
           - id: morph-deepseek-v4-pro
             name: morph-deepseek-v4-pro
             contextWindow: 1000000
@@ -140,7 +177,11 @@
           - id: morph-computer-use-v1
             name: morph-computer-use-v1
         apiKeyEnv: MORPH_API_KEY
-        api: openai-responses
+        api: openai-completions
+        compat:
+          supportsUsageInStreaming: true
+          supportsStore: false
+          supportsReasoningEffort: true
       openai-codex:
         reasoning: medium
         models:
@@ -306,7 +347,7 @@
               # L'élagage ci-dessus devient le dernier recours pour asi1 : DSH
               # compacte d'abord (décision opérateur 24/12, #694).
               - id: asi1-prune-last-resort
-                name: /Users/olivierhz/.dsh/profiles/desktop/.reprise/plugins/asi1-prune-last-resort.cjs
+                name: <DSH_HOME>/profiles/desktop/.reprise/plugins/asi1-prune-last-resort.cjs
                 config:
                   providers:
                     - asi-cloud
@@ -354,7 +395,7 @@
           - id: present
             name: '@deepseek-ai/dsh-tool-present'
           - id: asi1-orchestrator-effort
-            name: /Users/olivierhz/.dsh/profiles/desktop/.reprise/plugins/asi1-orchestrator-effort.cjs
+            name: <DSH_HOME>/profiles/desktop/.reprise/plugins/asi1-orchestrator-effort.cjs
             config:
               effort: low
               providers:
@@ -373,69 +414,6 @@
   config:
     default: standard
     selectedDefault: asi1-orchestrator
-# BEGIN REPRISE MANAGED INTEGRATION
-- insert:
-    [
-      {
-          "id": "reprise-codex-expert",
-          "name": "@deepseek-ai/dsh-mcp-client",
-          "config":
-            {
-              "transport": "stdio",
-              "serverName": "reprise_codex",
-              "command": "/Users/olivierhz/Library/Application
-                Support/Reprise/integration-releases/2ef1be09a177b3644479234652\
-                49429c5852fbfff4b3cada156580afda78cb1a/Contents/Resources/runti\
-                me/bin/python3",
-              "args":
-                [
-                  "-E",
-                  "-s",
-                  "-B",
-                  "/Users/olivierhz/Library/Application
-                    Support/Reprise/integration-releases/2ef1be09a177b364447923\
-                    465249429c5852fbfff4b3cada156580afda78cb1a/Contents/Resourc\
-                    es/helpers/codex_expert_mcp.py",
-                  "--project-root",
-                  "/Users/olivierhz/Documents/ChatGPT/productivité",
-                  "--state",
-                  "/Users/olivierhz/Library/Application Support/Reprise/state",
-                  "--tools",
-                  "reprise_backends,reprise_requests,reprise_quotas,reprise_d\
-                    elegate,reprise_followup,reprise_reconcile"
-                ],
-              "toolCallTimeoutMs": 330000,
-              "failOnStartupError": false,
-              "reconnect": { "enabled": false }
-            }
-        },
-      {
-          "id": "reprise-skill-filesystem",
-          "name": "@deepseek-ai/dsh-skill-filesystem",
-          "config":
-            {
-              "providerName": "reprise-desktop",
-              "includeDefaultRoots": false,
-              "customSkillDirs": [ "/Users/olivierhz/.dsh/profiles/desktop/.reprise/skills" ],
-              "watch": false
-            }
-        },
-      {
-          "id": "reprise-output-resume",
-          "name": "/Users/olivierhz/Library/Application
-            Support/Reprise/integration-releases/2ef1be09a177b36444792346524942\
-            9c5852fbfff4b3cada156580afda78cb1a/Contents/Resources/helpers/harne\
-            ss-output-resume.cjs",
-          "config":
-            {
-              "enabled": true,
-              "projectRoot": "/Users/olivierhz/Documents/deepseek-harness/default-workspace/r\
-                eprise-harness",
-              "stateDirectory": "/Users/olivierhz/Library/Application
-                Support/Reprise/state/harness-output-resume",
-              "maxConsecutive": 2
-            }
-        }
-    ]
-
-# END REPRISE MANAGED INTEGRATION
+# Le bloc « REPRISE MANAGED INTEGRATION » (connecteurs, compétences, reprise des réponses
+# coupées) n'est pas copié ici : Reprise l'écrit avec les chemins de chaque Mac
+# (reprise harness-integration-plan / -apply).

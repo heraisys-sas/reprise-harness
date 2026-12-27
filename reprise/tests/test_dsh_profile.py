@@ -348,6 +348,34 @@ class Apply(Base):
         self.assertEqual(stat.S_IMODE(os.stat(backup).st_mode), 0o600)
         self.assertEqual(self.calls(), [])
 
+    def test_obsolete_ptc_entry_is_retired_with_backup(self):
+        head, tail = '- id: agent-default-model\n  config:\n    provider: x\n', '- id: ui-chat\n  config: {}\n'
+        before = head + dsh_profile.OBSOLETE_PTC + self.expected() + tail
+        self.make_target(patch_text=before)
+        self.assertIn('tool-executor', dsh_profile.verify(self.home)['reason'])
+        public = self.plan()
+        self.assertEqual(public['operations'], [dsh_profile.RETIRE])
+        result = self.apply(public)
+        self.assertEqual(result['status'], 'applied', result)
+        self.assertEqual((self.target / 'cordis.patch.yml').read_text(), head + self.expected() + tail)
+        self.assertEqual(Path(result['backup']).read_text(), before)
+        self.assertEqual(self.plan()['operations'], [])
+
+    def test_obsolete_ptc_entry_and_drift_keep_the_first_backup(self):
+        before = dsh_profile.OBSOLETE_PTC + self.expected().replace('maxRetries: 2', 'maxRetries: 5')
+        self.make_target(patch_text=before)
+        public = self.plan()
+        self.assertEqual(public['operations'], ['update-llm-pi-ai', dsh_profile.RETIRE])
+        result = self.apply(public)
+        self.assertEqual(result['status'], 'applied', result)
+        self.assertEqual((self.target / 'cordis.patch.yml').read_text(), self.expected())
+        self.assertEqual(Path(result['backup']).read_text(), before)
+
+    def test_edited_tool_executor_entry_is_left_alone(self):
+        edited = dsh_profile.OBSOLETE_PTC + '    config:\n      x: 1\n' + self.expected()
+        self.make_target(patch_text=edited)
+        self.assertEqual(self.plan()['operations'], [])
+
     def test_manual_edit_between_plan_and_apply_is_stale(self):
         self.make_target(patch_text='- id: agent-default-model\n')
         public = self.plan()
