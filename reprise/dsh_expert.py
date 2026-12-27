@@ -40,8 +40,10 @@ import time
 
 import backend_registry
 import claude_expert
+import dsh_tools
 import filesystem_guards
 import leftovers
+import request_rules
 
 DEFAULT_PROGRAM = '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'
 DEFAULT_PROFILE = 'reprise-dsh'
@@ -70,6 +72,8 @@ DSH_ROUTES = {
 }
 # Borne haute d'un tour : une revue réelle avec ASI1 a pris 295 à 414 s (essais du 24/12).
 DEFAULT_TIMEOUT = 900
+# Les tests demandés à reprise_verify pendant le tour ne comptent pas dans ce délai, jusqu'à cette borne.
+MAX_VERIFY_WAIT = 1800
 MAX_PARTIAL_CHARS = 20000  # fin des textes validés avant une coupure
 MAX_OUTPUT = 4 * 1024 * 1024  # plafond global : final.text n'est pas plafonné par DSH
 DRAIN_LIMIT = 1024 * 1024  # lu au plus après la sortie de dsh : couvre la capacité d'un tuyau
@@ -89,6 +93,15 @@ COMPACTION_ROUTES = (('asi-cloud', 'asi1'),)
 COMPACTION_THRESHOLD = 0.8
 COMPACTION_RETAIN_TOKENS = 30000     # messages récents gardés intacts (décision opérateur 26/12, #335)
 COMPACTION_PLUGIN = Path(__file__).resolve().parent / 'asi1-prune-last-resort.cjs'
+# Mode PTC : le modèle n'a qu'un outil, run_code, et appelle les autres depuis un programme
+# (décision opérateur 12/12, rétabli le 27/12 : DSH 0.3 avait renommé le réglage du profil).
+# L'overlay le porte à chaque tour, donc aussi sur un profil neuf.
+PTC_ROWS = ('tool-registry-native', 'tool-registry-ptc', 'ptc-runtime')
+# Délai d'un programme, appels imbriqués compris. DSH donne 120 s par défaut, moins que la
+# suite de tests ; le modèle peut demander jusqu'à 600 s (choix d'agent, à valider).
+PTC_TIMEOUT_MS = 300000
+CHECK_TIMEOUT = 20
+IGNORED_ENTRY = re.compile(r'^dsh: \[(.+)\] patch: entry "([^"]+)" not found', re.MULTILINE)
 # Préparation du profil reprise-dsh par Reprise (#380) : plan relu, puis apply.
 PROFILE_ACTION = 'reprise dsh-profile-plan > plan.json && reprise dsh-profile-apply < plan.json'
 
@@ -165,7 +178,7 @@ def compaction_lines(provider, model, checkpoint):
     """Lignes d'overlay : compactage à 80 %, élagage de DSH gardé en dernier recours."""
     route = ['provider: ' + json.dumps(provider), 'model: ' + json.dumps(model)]
     policy = route + ['thresholdRatio: %s' % COMPACTION_THRESHOLD, 'headroomTokens: 0',
-                      'retainTokens: %d' % COMPACTION_RETAIN_TOKENS]
+                      'retainTail: true', 'retainTokens: %d' % COMPACTION_RETAIN_TOKENS]
     if checkpoint:
         policy += ['summarizationProvider: "reprise-checkpoint"', 'summarizationModel: "reprise-checkpoint"',
                    'maxTokens: 27000']
@@ -180,8 +193,25 @@ def compaction_lines(provider, model, checkpoint):
     return lines
 
 
-def overlay_text(provider, model, effort=None, checkpoint=False):
-    """Overlay --patch : modèle de la route + réactivation du magasin de clés DSH,
+def verify_declared(state, root):
+    """Le projet a déclaré une commande de tests ; sinon reprise_verify refuserait toute demande."""
+    import reprise_verify
+    from project_registry import ProjectRegistry
+    try:
+        with ProjectRegistry(state, read_only=True) as registry:
+            return bool(reprise_verify.find_project(registry, root).get('verify'))
+    except Exception:  # registre absent ou illisible : le tour se fait sans l'outil
+        return False
+
+
+def ptc_lines():
+    native, ptc, runtime = PTC_ROWS
+    return ['- id: ' + native, '  disabled: true', '- id: ' + ptc, '  disabled: false',
+            '- id: ' + runtime, '  config:', '    timeoutMs: %d' % PTC_TIMEOUT_MS]
+
+
+def overlay_text(provider, model, effort=None, checkpoint=False, ptc=True, connectors=()):
+    """Overlay --patch : modèle de la route + réactivation du magasin de clés DSH, mode PTC,
     et politique de compactage pour asi1 (checkpoint : résumé par reprise-checkpoint).
     Aucun secret, aucun tag !!js ; scalaires émis en JSON (sous-ensemble YAML)."""
     validate_route({'provider': provider, 'model': model, **({'effort': effort} if effort else {})})
@@ -192,14 +222,17 @@ def overlay_text(provider, model, effort=None, checkpoint=False):
         lines.append('    reasoningEffort: ' + json.dumps(effort))
     for row in CREDENTIAL_ROWS:
         lines += ['- id: ' + row, '  disabled: false']
+    if ptc:
+        lines += ptc_lines()
     if (provider, model) in COMPACTION_ROUTES:
         lines += compaction_lines(provider, model, checkpoint)
+    lines += dsh_tools.lines(connectors)
     return '\n'.join(lines) + '\n'
 
 
-def write_overlay(state, provider, model, effort=None, checkpoint=False):
+def write_overlay(state, provider, model, effort=None, checkpoint=False, ptc=True, connectors=()):
     """Écrit l'overlay dans l'état Reprise (0600, atomique, adressé par contenu)."""
-    data = overlay_text(provider, model, effort, checkpoint).encode('utf-8')
+    data = overlay_text(provider, model, effort, checkpoint, ptc, connectors).encode('utf-8')
     digest = hashlib.sha256(data).hexdigest()
     folder = Path(state) / OVERLAY_DIR
     # mkdir(parents=True) suivrait un lien sur state ou sous state : refus avant
@@ -210,6 +243,29 @@ def write_overlay(state, provider, model, effort=None, checkpoint=False):
     target = folder / ('route-%s.yml' % digest[:32])
     filesystem_guards.atomic_write_0600(target, data)
     return target, digest
+
+
+def ignored_entries(program, profile, overlay, env):
+    """Entrées de configuration que DSH ne connaît pas : [(fichier, id)], ou None si le contrôle échoue.
+
+    DSH les ignore, et ne le dit pas pendant un tour : seul --dump-config l'écrit sur stderr.
+    Aucun tour lancé ; la configuration composée n'est ni lue ni gardée."""
+    command = [program, '--profile', profile, '--patch', str(overlay), '--dump-config']
+    try:
+        done = subprocess.run(command, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.PIPE, timeout=CHECK_TIMEOUT)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0:
+        return None
+    return IGNORED_ENTRY.findall(done.stderr.decode('utf-8', errors='replace'))
+
+
+def configuration_warnings(ignored, overlay):
+    """Avertissements du reçu, sans chemin : une ligne ignorée ne bloque jamais la délégation."""
+    return ['DSH ignore l\'entrée « %s » %s : réglage sans effet, sans doute renommé par une mise à jour de DSH.'
+            % (entry[:80], 'écrite par Reprise' if Path(source) == Path(overlay) else 'du profil (%s)' % Path(source).name)
+            for source, entry in ignored]
 
 
 def preflight(program, profile, home=None):
@@ -273,7 +329,41 @@ class TurnTimeout(TimeoutError):
         self.stdout = stdout
 
 
-def run(command, cwd, env, prompt, timeout, receipt=None):
+# Avancement d'un tour : fonction appelée avec un court texte à afficher, posée par la commande du chat
+# Pilotage (#725). None ailleurs. L'avancement n'est ni enregistré ni joint au reçu.
+on_activity = None
+ACTIVITIES = {'bash': 'exécute une commande', 'read': 'lit un fichier', 'glob': 'cherche des fichiers',
+              'grep': 'cherche dans le projet', 'edit': 'modifie un fichier', 'write': 'écrit un fichier',
+              'todo_write': 'organise son travail', 'run_code': 'exécute un programme'}
+
+
+def activity(event):
+    """Texte à afficher pour un événement DSH, ou None. Jamais la commande ni son résultat (G2)."""
+    if event.get('type') == 'status' and event.get('phase') == 'step_start':
+        return 'réfléchit'
+    if event.get('type') != 'tool_call' or not isinstance(event.get('tool'), str):
+        return None
+    label = ACTIVITIES.get(event['tool'], "utilise l'outil " + event['tool'][:40])
+    if event['tool'] == 'mcp__reprise_experts__reprise_verify':
+        label = 'attend les tests lancés par Reprise'
+    detail = event['input'].get('description') if isinstance(event.get('input'), dict) else None
+    if isinstance(detail, str) and detail.strip() and not request_rules.contains_secret(detail):
+        label += ' : ' + ' '.join(detail.split())[:100]
+    return label
+
+
+def _report(line):
+    """Avancement d'une ligne JSON ; une ligne illisible ou un affichage en échec ne gêne pas le tour."""
+    try:
+        event = json.loads(line)
+        text = activity(event) if isinstance(event, dict) else None
+        if text:
+            on_activity(text)
+    except Exception:
+        pass
+
+
+def run(command, cwd, env, prompt, timeout, receipt=None, extra_time=None):
     """Sortie bornée globalement, délai mural ; le groupe est tué en fin de tour
     (SIGTERM vaut exit 0 chez dsh : seul SIGKILL du groupe est fiable).
 
@@ -282,6 +372,7 @@ def run(command, cwd, env, prompt, timeout, receipt=None):
     dans les tuyaux ; il est lu sans attendre, puis le groupe est tué.
 
     `receipt` (dict) reçoit le nombre de processus restés après l'arrêt du groupe (#711).
+    `extra_time` () -> secondes à ajouter au délai, relu quand il est atteint : temps des tests confiés à Reprise.
     Au délai, la commande en cours est arrêtée aussi : DSH la lance dans un autre groupe,
     et plus personne n'attend son résultat (décision opérateur 24/12, #711)."""
     with tempfile.TemporaryFile() as source:
@@ -289,8 +380,8 @@ def run(command, cwd, env, prompt, timeout, receipt=None):
         source.seek(0)
         with subprocess.Popen(command, cwd=cwd, env=env, stdin=source, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, start_new_session=True) as process:
-            output, errors = bytearray(), bytearray()
-            deadline = time.monotonic() + timeout
+            output, errors, told = bytearray(), bytearray(), 0  # told : octets déjà lus pour l'avancement
+            limit = deadline = time.monotonic() + timeout
             watch, cut = None, False
             try:
                 if receipt is not None:
@@ -302,6 +393,9 @@ def run(command, cwd, env, prompt, timeout, receipt=None):
                     while streams.get_map():
                         exited = exited or process.poll() is not None
                         remaining = deadline - time.monotonic()
+                        if remaining <= 0 and not exited and extra_time:
+                            deadline = limit + extra_time()
+                            remaining = deadline - time.monotonic()
                         if remaining <= 0 and not exited:
                             raise TurnTimeout(bytes(output).decode('utf-8', errors='replace'))
                         ready = streams.select(0 if exited else min(remaining, .25))
@@ -313,6 +407,10 @@ def run(command, cwd, env, prompt, timeout, receipt=None):
                                 streams.unregister(key.fileobj)
                             else:
                                 key.data.extend(chunk)
+                                if on_activity and key.data is output and (end := output.rfind(b'\n', told)) >= 0:
+                                    for line in output[told:end].split(b'\n'):
+                                        _report(line)
+                                    told = end + 1
                                 if exited:
                                     drained += len(chunk)
                                 elif len(output) + len(errors) > MAX_OUTPUT:
@@ -436,8 +534,9 @@ def outcome(code, events, invalid, requested, stderr):
 
 
 def review(program, root, question, *, route, profile, state, thread_id=None, paths=None, timeout=DEFAULT_TIMEOUT,
-           call_chain=None, evidence=''):
-    """Un tour headless en lecture seule ; reçu {status, thread_id, response, usage, route, billing, overlay_digest}."""
+           call_chain=None, evidence='', tools=None):
+    """Un tour headless en lecture seule ; reçu {status, thread_id, response, usage, route, billing, overlay_digest}.
+    tools : ce que le demandeur transmet (dsh_tools.grant) ; None = tests du projet seulement."""
     root = Path(root).resolve(strict=True)
     if not root.is_dir() or not isinstance(question, str) or not question.strip() or len(question) > QUESTION_MAX_CHARS:
         raise ValueError('Project directory and bounded question required')
@@ -462,13 +561,33 @@ def review(program, root, question, *, route, profile, state, thread_id=None, pa
     prompt = question + evidence + claude_expert.context(root, paths)
     try:
         checkpoint = (provider, model) in COMPACTION_ROUTES and checkpoint_ready(profile)
-        path, digest = write_overlay(state, provider, model, effort, checkpoint)
+        env = child_environment(call_chain=call_chain)
+        verify = verify_declared(state, root)
+        connectors = dsh_tools.connectors(tools, root, state, env['REPRISE_CALL_CHAIN'], profile,
+                                          home=dsh_home(), verify=verify)
+        path, digest = write_overlay(state, provider, model, effort, checkpoint, connectors=connectors)
+        ignored = ignored_entries(program, profile, path, env)
+        if ignored:
+            result['configuration_warnings'] = configuration_warnings(ignored, path)
+            if any(Path(source) == path and entry in PTC_ROWS for source, entry in ignored):
+                # Un nom de PTC a changé : outils classiques plutôt qu'un tour sans outil.
+                path, digest = write_overlay(state, provider, model, effort, checkpoint, ptc=False,
+                                             connectors=connectors)
+                result['configuration_warnings'].append('Mode PTC non demandé pour ce tour.')
         result['overlay_digest'] = digest
         command = [program, '--profile', profile, '--patch', str(path), '--json',
                    '--permission-mode', 'workspace-write', '--approval-policy', 'never',
                    *(['--session-id', thread_id] if thread_id else []), '-']
-        code, stdout, stderr = run(command, root, child_environment(call_chain=call_chain), prompt, timeout,
-                                   receipt=result)
+        started = time.time()
+
+        def extra_time():
+            import reprise_verify
+            waited = min(reprise_verify.turn_wait_seconds(state, started), MAX_VERIFY_WAIT)
+            if waited:
+                result['verify_wait_seconds'] = round(waited)
+            return waited
+        code, stdout, stderr = run(command, root, env, prompt, timeout,
+                                   receipt=result, extra_time=extra_time if verify else None)
         events, invalid = parse_events(stdout)
         ended = outcome(code, events, invalid, thread_id, stderr)
         if ended.get('credit_exhausted'):

@@ -4,6 +4,7 @@
 
 ### Application
 - Pilotage : le modèle Apple local répond d'abord, puis ASI1 si besoin ; conversations gardées sur le Mac, mise en forme, bouton Arrêter (#725 / #726, #727).
+- Pilotage : les « Instructions données au modèle » d'un persona sont enfin envoyées, une fois par fil (#741).
 - Page Sessions : sessions Claude Code lancées hors Reprise signalées (#690 / #691).
 - Le service Apple `container` démarre à l'ouverture de Reprise (#719).
 
@@ -12,6 +13,9 @@
 - La consigne de compaction de DSH 0.3 n'entre plus dans le checkpoint (#335 / #731).
 
 ### Délégation
+- DSH 0.4 : profil de référence sans les plugins `workflow`, supprimés par DSH, et `retainTail` ajouté pour garder les messages récents au compactage (profil de référence et délégations). Le profil déjà en place se modifie à la main ([guide](docs/integrations/harness/REPRISE-CHECKPOINT-COMPACTION.md)).
+- Les sessions DSH lancées par Reprise (Pilotage, `reprise_delegate`) reçoivent les outils Reprise du demandeur ; GitHub en lecture seule pour l'opérateur (#754).
+- DSH : mode PTC rétabli dans les délégations (le modèle groupe ses outils dans un programme) ; DSH 0.3 avait renommé le réglage et l'ignorait. Le reçu signale désormais une entrée de configuration ignorée.
 - Dossiers acceptés dans `paths`, `request_key` générée si elle manque (#682 / #684).
 - Revue d'une issue sans worktree : Reprise crée le dossier, envoie aussi une revue de cadrage sans code, et retire le dossier si l'expert ne répond pas et n'y a rien laissé (#740).
 - DSH : 900 s par tour et session conservée après une coupure (#696 / #697) ; réponse terminée rendue sans attendre (#701 / #702) ; crédit épuisé signalé et Morph exclu (#706 / #707) ; commande en cours arrêtée avec le tour (#711 / #718).
@@ -19,6 +23,7 @@
 - Classe « exigeant » : avertir au lieu d'écarter les routes (#728 / #729).
 - Photos Git des dossiers d'issue avant et après chaque tour de Claude Code, reprise par un autre agent (`reprise work restore`) et ménage horaire des dossiers créés par Reprise devenus inutiles (#299, [spec](docs/specs/PHOTOS-ISSUE.md)). À confirmer sur le Mac.
 - `reprise delegation-report` : devenir des délégations (#700 / #703, #705), processus restés après un tour (#711 / #715), livraisons à vérifier (#723 / #724).
+- `reprise_verify` : statut `known_failures` quand tous les échecs existent déjà sur la base ; `failed` montre les régressions en premier (#431).
 
 ### GitHub et revue croisée
 - Revues de PR par Meta AI enregistrées par Reprise : `reprise gh request-review` (#663 / #734).

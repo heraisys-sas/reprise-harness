@@ -353,7 +353,7 @@ TOOLS = [
                                    'attach verify/verify_request_key; read an admitted verdict with wait_result. '
                                    'Omitted: no verification. Not part of the request identity: ignored on replay.'},
          'mode': MODE_SCHEMA,
-         'kind': {'type': 'string', 'enum': ['expertise', 'review', 'batch']},
+         'kind': {'type': 'string', 'enum': ['expertise', 'review', 'batch', 'chat']},
          'level': {'type': 'string', 'enum': ['standard', 'deep']},
          'model': MODEL_SCHEMA,
          'backend': {'type': 'string', 'enum': ['codex', 'ironclaw', 'claude-code', 'claude-desktop', 'foundation-models', 'chatgpt', 'metaai', 'dsh']},
@@ -374,10 +374,10 @@ TOOLS = [
                                    'paths': {'type': 'array', 'minItems': 1, 'maxItems': metaai_bundle.MAX_PATHS,
                                              'items': {'type': 'string', 'minLength': 1, 'maxLength': 1024}}}}},
          'required': ['question', 'kind']}},
-    {'name': 'reprise_verify', 'description': 'Run the project-declared test command (registry; never a model-supplied command) on a project worktree, sandboxed (sandbox-exec, no external network), bounded and cached by tree hash. level targeted (default; tests selected from changed files, escalates to full when unsure) or full (before merge). Returns a cached verdict or admitted + request_key: read the compact verdict with wait_result.',
+    {'name': 'reprise_verify', 'description': 'Run the project-declared test command (registry; never a model-supplied command) on a project worktree, sandboxed (sandbox-exec, no external network), bounded and cached by tree hash. level targeted (default; tests selected from changed files, escalates to full when unsure) or full (before merge). Returns a cached verdict or admitted + request_key: read the compact verdict with wait_result. status known_failures: every failing test already fails on the base branch, no regression; failed: read regressions first. Prefer this over running the test suite yourself; if it is refused or unavailable, run the tests yourself and say so.',
      'inputSchema': {'type': 'object', 'properties': {
          'project': {'type': 'string', 'minLength': 1, 'maxLength': 200, 'description': 'Registry project name or id; default: the project of this bridge root.'},
-         'worktree': {'type': 'string', 'minLength': 1, 'maxLength': 4096, 'description': 'Absolute path: project root/workspace or <workspace>/issues/<n>.'},
+         'worktree': {'type': 'string', 'minLength': 1, 'maxLength': 4096, 'description': 'Absolute path of the Git worktree to test: project root/workspace, <workspace>/issues/<n>, or any worktree linked to the project repository.'},
          'issue': {'type': 'integer', 'minimum': 1, 'description': 'Issue worktree <workspace>/issues/<n> of this bridge.'},
          'level': {'type': 'string', 'enum': list(reprise_verify.LEVELS), 'default': 'targeted'}},
          'additionalProperties': False}},
@@ -431,13 +431,16 @@ for _tool in TOOLS:
         }
 
 MODES = {
-    'expertise': 'Analyze the conceptual problem. Return the algorithm, invariants, tradeoffs and a compact implementation contract. Distinguish evidence from assumptions.',
+    'chat': "Réponds directement à la demande, sans élargir le sujet. Commence par la réponse et reste bref, sauf si un développement est demandé. Vérifie l'état actuel (Git, GitHub) avant de citer un ancien commentaire ; dis ce que tu n'as pas vérifié.",
+    'expertise': 'Answer the request as asked, in its language. Distinguish what you verified from what you assume.',
     'review': 'Review for correctness, security and maintainability. Return only actionable findings with severity, file references, evidence and verification steps; say when no finding is established.',
     'batch': 'Produce the requested bounded batch of code, tests or transformations as text or unified patches. Do not apply changes. Preserve existing contracts; include deterministic validation commands and report any unfinished items.',
 }
+# Meta AI : pas de « unified patches » dans la consigne, que son contrat de retour interdit (#194).
+META_AI_BATCH = MODES['batch'].replace('as text or unified patches', 'as text')
 META_AI_RETURN_CONTRACT = (
-    'CONTRAT DE RETOUR (obligatoire) : pour tout changement de fichier, réponds '
-    'uniquement par blocs\n'
+    'CONTRAT DE RETOUR : si ta réponse ne propose aucun changement de fichier, ignore ce '
+    'contrat et réponds normalement. Sinon, donne chaque changement uniquement par blocs\n'
     'FICHIER: <chemin relatif du dépôt>\n'
     'CHERCHER (ligne exacte, unique dans le fichier):\n'
     '<copie exacte des lignes actuelles à remplacer>\n'

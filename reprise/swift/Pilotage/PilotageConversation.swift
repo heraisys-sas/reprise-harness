@@ -16,6 +16,9 @@ struct PilotageMessage: Identifiable, Equatable, Codable {
     var problem = false
     var stopped = false
     var key = ""  // réponse différée pas encore lue : clé à relire au lieu de renvoyer la question
+    var started: Date?  // depuis votre envoi, essai du modèle local compris
+    var seconds: Int?  // durée totale une fois la réponse affichée
+    var instructions: String?  // empreinte des consignes du persona envoyées avec la question
     var local = false  // réponse du modèle local : « Demander à ASI1 » reste possible
 
     /// Un échange réel, à joindre comme contexte : ni attente, ni erreur, ni réponse arrêtée.
@@ -28,6 +31,7 @@ struct PilotageThread: Equatable, Codable {
     var harness: String
     var route: String
     var last: UUID  // dernière réponse connue du backend
+    var instructions: String?  // consignes du persona reçues à l'ouverture ; d'autres consignes ouvrent un nouveau fil
 }
 
 struct PilotageConversation: Identifiable, Equatable, Codable {

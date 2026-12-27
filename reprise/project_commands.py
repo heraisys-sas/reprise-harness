@@ -10,6 +10,7 @@ from project_registry import ProjectRegistry
 import project_workflow
 import project_kanban
 
+ACTIVITY_PREFIX = 'reprise-activity: '  # stderr, une ligne par étape ; lu par RepriseCLI.activityPrefix (#725)
 WORKFLOW_COMMANDS = ('project-workflow-show', 'project-workflow-propose', 'project-workflow-apply',
                      'catalog-list', 'catalog-propose', 'catalog-apply', 'catalog-reset-propose',
                      'catalog-reset-apply', 'catalog-schema')
@@ -202,15 +203,20 @@ def main(root, argv):
                 import pilotage
                 body = json.load(sys.stdin)  # jamais en argv : la demande peut contenir un secret
                 text = body.get('text')
-                fresh = pilotage.itinerary(project_workflow.show(registry, args.project_id),
-                                           project_workflow.catalog(registry, 'persona'), text, args.step,
+                personas = project_workflow.catalog(registry, 'persona')
+                fresh = pilotage.itinerary(project_workflow.show(registry, args.project_id), personas, text, args.step,
                                            args.scope, args.phase, body.get('request'))
                 if args.command == 'pilotage-propose':
                     result = {'status': 'ok', **fresh}
                 else:
                     import operator_delegate
+                    import dsh_expert
                     operator_delegate.unwind_on_sigterm()  # bouton Arrêter du chat
-                    result = {'status': 'ok', 'send': pilotage.send(fresh, args.sha256, text,
+                    dsh_expert.on_activity = lambda text: print(ACTIVITY_PREFIX + text, file=sys.stderr, flush=True)
+                    # Le fil poursuivi a déjà reçu les consignes du persona.
+                    question = text if args.thread_id else pilotage.with_instructions(
+                        personas, fresh['proposal']['persona'], text)
+                    result = {'status': 'ok', 'send': pilotage.send(fresh, args.sha256, question,
                                                                     _pilotage_sender(registry, args))}
             elif args.command == 'persona-routes':
                 import persona_routing

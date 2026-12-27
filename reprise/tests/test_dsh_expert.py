@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import time
@@ -93,20 +94,24 @@ class Overlay(unittest.TestCase):
             '/proj', 'desktop', Path('/managed'))
         self.assertNotIn('--caller-backend', other[0]['config']['args'])
 
-    def test_overlay_form_has_route_and_credentials_only(self):
+    def test_overlay_form_has_route_credentials_and_ptc_only(self):
         text = dsh_expert.overlay_text('morph', 'morph-dsv41flash-1017')
         self.assertNotIn('!!js', text)
         self.assertEqual(text.splitlines()[1:], [
             '- id: agent-default-model', '  config:',
             '    provider: "morph"', '    model: "morph-dsv41flash-1017"',
-            '- id: credentials', '  disabled: false'])
+            '- id: credentials', '  disabled: false',
+            '- id: tool-registry-native', '  disabled: true',
+            '- id: tool-registry-ptc', '  disabled: false',
+            '- id: ptc-runtime', '  config:', '    timeoutMs: 300000'])
+        self.assertNotIn('ptc', dsh_expert.overlay_text('morph', 'morph-dsv41flash-1017', ptc=False))
         self.assertNotIn('authorization', text)
         self.assertNotIn('deepseek-account', text)
         self.assertIn('    reasoningEffort: "high"', dsh_expert.overlay_text('asi-cloud', 'asi1', 'high'))
 
     def test_asi1_overlay_compacts_at_80_percent_before_pruning(self):
         text = dsh_expert.overlay_text('asi-cloud', 'asi1', checkpoint=True)
-        self.assertIn('        thresholdRatio: 0.8\n        headroomTokens: 0\n        retainTokens: 30000\n', text)
+        self.assertIn('        thresholdRatio: 0.8\n        headroomTokens: 0\n        retainTail: true\n        retainTokens: 30000\n', text)
         self.assertIn('        summarizationProvider: "reprise-checkpoint"\n', text)
         self.assertIn('        maxTokens: 27000\n', text)
         self.assertIn('      name: ' + json.dumps(str(dsh_expert.COMPACTION_PLUGIN)), text)
@@ -271,6 +276,29 @@ class Review(Fixture):
         self.scenario('completed')
         again = self.review(thread_id=result['thread_id'])
         self.assertEqual((again['status'], again['thread_id']), ('finished', result['thread_id']))
+
+    def test_time_spent_in_reprise_tests_extends_the_deadline(self):
+        code = 'import time; time.sleep(1.5); print("fini")'
+        run = lambda extra: dsh_expert.run([sys.executable, '-c', code], '.', dict(os.environ), '', .7, extra_time=extra)
+        self.assertEqual(run(lambda: 20)[1].strip(), 'fini')
+        with self.assertRaises(dsh_expert.TurnTimeout):
+            run(lambda: 0)
+
+    def test_test_tool_is_given_only_when_the_project_declares_its_tests(self):
+        from project_registry import ProjectRegistry
+        self.assertFalse(dsh_expert.verify_declared(self.state, self.project))  # aucun registre
+        subprocess.run(['git', 'init', '-q', str(self.project)], check=True)
+        with ProjectRegistry(self.state) as registry:
+            project = registry.create('P', self.project, self.project)
+            self.assertFalse(dsh_expert.verify_declared(self.state, self.project))
+            registry.set_verify(project['id'], {'full': ['{python}', '-V']})
+        self.assertEqual(self.review()['status'], 'finished')
+        overlay = next((self.state / 'dsh-overlays').glob('route-*.yml')).read_text()
+        entry = json.loads(overlay.splitlines()[-1].removeprefix('    - '))
+        args = entry['config']['args']
+        self.assertEqual(set(args[args.index('--tools') + 1].split(',')), {'reprise_verify', 'wait_result'})
+        self.assertEqual(args[args.index('--caller-backend') + 1], 'dsh')
+        self.assertFalse(entry['config']['failOnStartupError'])
 
     def test_finished_turn_does_not_wait_for_a_lingering_descendant(self):
         # Muet, puis bavard : aucun des deux ne retient ni ne fait perdre une réponse complète (#701).
@@ -563,6 +591,73 @@ class BridgeRoute(Fixture):
         row = next(r for r in bridge.call('reprise_backends', {})['backends'] if r['id'] == 'dsh')
         self.assertFalse(row['configured'])
         self.assertIn('absolu', row['reason'])
+
+
+class ConfigurationWarnings(Fixture):
+    """DSH ignore en silence une entrée inconnue : le reçu le dit, la délégation a lieu."""
+
+    def overlay(self):
+        argv = self.calls()[-1]['argv']
+        return Path(argv[argv.index('--patch') + 1]).read_text()
+
+    def test_known_entries_give_no_warning(self):
+        result = self.review()
+        self.assertEqual(result['status'], 'finished')
+        self.assertNotIn('configuration_warnings', result)
+        self.assertIn('- id: tool-registry-ptc\n  disabled: false\n', self.overlay())
+
+    def test_renamed_profile_entry_is_reported_without_path_and_ptc_kept(self):
+        self.scenario('completed', ignored=[['/Users/x/.dsh/profiles/reprise-dsh/cordis.patch.yml', 'tool-executor']])
+        result = self.review()
+        self.assertEqual(result['status'], 'finished')
+        self.assertEqual(len(result['configuration_warnings']), 1)
+        self.assertIn('« tool-executor » du profil (cordis.patch.yml)', result['configuration_warnings'][0])
+        self.assertNotIn('/Users', result['configuration_warnings'][0])
+        self.assertIn('tool-registry-ptc', self.overlay())
+
+    def test_renamed_ptc_entry_falls_back_to_classic_tools(self):
+        self.scenario('completed', ignored=[['overlay', 'tool-registry-ptc']])
+        result = self.review()
+        self.assertEqual(result['status'], 'finished')
+        self.assertIn('Mode PTC non demandé', result['configuration_warnings'][-1])
+        self.assertNotIn('tool-registry', self.overlay())
+        self.assertEqual(result['overlay_digest'], hashlib.sha256(self.overlay().encode()).hexdigest())
+
+    def test_failed_check_never_blocks_the_turn(self):
+        self.scenario('completed', dump_code=1, ignored=[['overlay', 'tool-registry-ptc']])
+        result = self.review()
+        self.assertEqual(result['status'], 'finished')
+        self.assertNotIn('configuration_warnings', result)
+
+
+class ActivityTests(unittest.TestCase):
+    """Avancement affiché par le chat Pilotage pendant le tour (#725)."""
+
+    def test_labels_never_show_command_nor_secret(self):
+        call = {'type': 'tool_call', 'tool': 'bash', 'input': {'command': 'cat .env', 'description': 'Lit la branche'}}
+        self.assertEqual(dsh_expert.activity(call), 'exécute une commande : Lit la branche')
+        call['input']['description'] = 'jeton ghp_' + 'a' * 24
+        self.assertEqual(dsh_expert.activity(call), 'exécute une commande')
+        self.assertEqual(dsh_expert.activity({'type': 'tool_call', 'tool': 'autre', 'input': 'x'}), "utilise l'outil autre")
+        program = {'type': 'tool_call', 'tool': 'run_code', 'input': {'code': 'x', 'description': 'Compte les tests'}}
+        self.assertEqual(dsh_expert.activity(program), 'exécute un programme : Compte les tests')
+        self.assertEqual(dsh_expert.activity({'type': 'status', 'phase': 'step_start'}), 'réfléchit')
+        self.assertIsNone(dsh_expert.activity({'type': 'text', 'text': 'réponse'}))
+
+    def test_reported_during_the_turn_and_output_unchanged(self):
+        code = ('import json,sys,time\n'
+                'print(json.dumps({"type":"tool_call","tool":"read"})[:12],end="",flush=True); time.sleep(.3)\n'
+                'print(json.dumps({"type":"tool_call","tool":"read"})[12:],flush=True); time.sleep(.6)\n'
+                'print("illisible"); print("[]"); print(json.dumps({"type":"tool_call","tool":"grep"}))')
+        seen = []
+        def show(text):
+            seen.append((text, time.monotonic()))
+            raise RuntimeError('affichage en panne')
+        with patch.object(dsh_expert, 'on_activity', show):
+            status, output, _ = dsh_expert.run([sys.executable, '-c', code], '.', dict(os.environ), '', 20)
+        self.assertEqual([text for text, _ in seen], ['lit un fichier', 'cherche dans le projet'])
+        self.assertGreater(seen[1][1] - seen[0][1], .3)
+        self.assertEqual((status, len(output.splitlines())), (0, 4))
 
 
 class HardeningTests(Fixture):

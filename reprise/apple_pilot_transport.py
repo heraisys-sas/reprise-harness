@@ -15,6 +15,7 @@ import time
 import apple_pilot
 
 FM = '/usr/bin/fm'
+SOCKET_ROOT = '/private/tmp'  # chemin court : limite AF_UNIX de macOS
 LOCAL_PEERPID = 2  # Darwin sys/un.h
 SOL_LOCAL = 0
 MAX_REQUEST = 131_072
@@ -229,7 +230,7 @@ class LocalFM:
             raise TransportError('deadline_exceeded')
         process = None
         try:
-            with tempfile.TemporaryDirectory(prefix='reprise-fm-', dir='/private/tmp') as directory:
+            with tempfile.TemporaryDirectory(prefix='reprise-fm-', dir=SOCKET_ROOT) as directory:
                 info = os.lstat(directory)
                 if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
                     raise TransportError('unsafe_socket_directory')

@@ -46,9 +46,19 @@ struct PilotageReplyView: View {
                 if !message.billing.isEmpty {
                     StatusBadge(label: PilotageModel.billingText(message.billing), tone: PilotageModel.billingTone(message.billing), showsSymbol: false)
                 }
+                if let seconds = message.seconds, message.isExchange {
+                    Text(Duration.seconds(seconds).formatted(.units(allowed: [.minutes, .seconds], width: .abbreviated)))
+                        .font(.caption).foregroundStyle(.tertiary)
+                        .accessibilityLabel("Répondu en \(seconds) secondes")
+                }
             }
             if message.pending {
-                InlineStatus(busy: true, message: message.text)
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    InlineStatus(busy: true, message: message.text).lineLimit(2)
+                    if let started = message.started {
+                        Text(started, style: .timer).font(.callout.monospacedDigit()).foregroundStyle(.tertiary)
+                    }
+                }
                 if let app = PilotageModel.linkedApp(message.harness) {
                     Button("Ouvrir \(app.name)") { NSWorkspace.shared.open(app.url) }
                         .controlSize(.small)

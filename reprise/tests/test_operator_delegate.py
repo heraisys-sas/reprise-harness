@@ -191,6 +191,17 @@ class ChatAnswerTests(unittest.TestCase):
                 self.assertEqual((answer['state'], answer['text']), ('failed', None))
                 self.assertIn('ReChatGPT', answer['message'])
 
+    def test_chat_question_is_sent_without_the_analysis_brief(self):
+        import chatgpt_desktop_pipe
+        import pilotage
+        proposal = {'route': {'harness': 'chatgpt'}}
+        done = {'status': 'confirmed', 'response_text': 'Voilà.', 'response_sha256': 'a' * 64, 'output_complete': True}
+        with mock.patch.object(chatgpt_desktop_pipe, 'send', return_value=done) as sent:
+            pilotage.delegate_sender(self.root.name, self.grant, message_id='m1')(proposal, "Résume l'état du projet.")
+        text = repr(sent.call_args)
+        self.assertIn('Réponds directement', text)
+        self.assertNotIn('conceptual problem', text)
+
     def test_stopped_answer_does_not_block_the_same_question(self):
         import chatgpt_desktop_pipe
         request = {'question': 'Résume', 'kind': 'expertise', 'request_key': 's1', 'backend': 'chatgpt'}

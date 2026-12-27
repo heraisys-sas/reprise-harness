@@ -269,8 +269,13 @@ struct PersonaEditor: View {
                             }
                         }
                     }
-                    Section("Instructions données au modèle") {
+                    Section {
                         TextEditor(text: $draft.instructions).font(.body.monospaced()).frame(minHeight: 110)
+                            .accessibilityLabel("Instructions données au modèle")
+                    } header: {
+                        Text("Instructions données au modèle")
+                    } footer: {
+                        Text("Envoyées une fois, au début de chaque conversation du Pilotage confiée à ce persona. Le modèle local ne les reçoit pas.")
                     }
                 }
                 .formStyle(.grouped)

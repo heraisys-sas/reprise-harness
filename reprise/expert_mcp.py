@@ -27,6 +27,7 @@ from codex_rpc import Client
 import claude_expert
 from claude_expert import review as claude_review
 import dsh_expert
+import dsh_tools
 import dsh_jobs  # #646 : tour détaché (return_mode=receipt)
 import review_worktree  # #675 : diff et fichiers joints à une revue
 import autoclaw_expert  # #321 : route Reprise → AutoClaw v2 (zcode headless)
@@ -72,6 +73,7 @@ from expert_schemas import (
     FULL_RESULT_LIMIT,
     INFERENCE_TOOLS,
     METAAI_RETIRED_KEYS,
+    META_AI_BATCH,
     META_AI_RETURN_CONTRACT,
     MODES,
     MODE_SCHEMA,
@@ -826,6 +828,11 @@ class Bridge:
         return {'provider': route.get('provider'), 'model': route.get('model'),
                 'billing': backend_registry.route_billing_of(backend, route)}
 
+    def _verify_source(self):
+        if self.caller_backend == 'dsh':  # tour lancé par Reprise : le temps de ces tests ne compte pas dans son délai
+            return reprise_verify.DSH_TURN
+        return self.client_source or ('clientInfo' if self.client_name else None)
+
     def call(self, name, args):
         if name not in self.allowed_tools:
             raise ToolNotEnabled(name)
@@ -842,7 +849,7 @@ class Bridge:
             # #327 : hors slot d'inférence, hors registre de délégation (aucun jeton de modèle).
             return reprise_verify.submit(self.db_path.parent, self.root, args,
                                          harness=getattr(self, 'client_name', None),
-                                         harness_source=getattr(self, 'client_source', None) or ('clientInfo' if getattr(self, 'client_name', None) else None))
+                                         harness_source=self._verify_source())
         if name == handoff_service.TOOL:
             # #335 lot 2 : lecture locale du journal, hors slot d'inférence et hors registre de délégation.
             return handoff_service.call(self.db_path.parent, self.root, args,
@@ -1338,8 +1345,10 @@ class Bridge:
                 routing = dict(zip(('provider', 'model'), autoclaw_expert.validate_route(args['autoclaw_route'])))
             if not worker:  # #315 : le brief du worker porte son propre contrat (pas de shell).
                 question = (('Implement the bounded task; apply project changes and run appropriate local checks.'
-                             if mode == 'implementation' else MODES[kind]) + '\n\n' + question)
-            if backend == 'metaai':
+                             if mode == 'implementation' else
+                             META_AI_BATCH if backend == 'metaai' and kind == 'batch' else MODES[kind])
+                            + '\n\n' + question)
+            if backend == 'metaai' and kind != 'chat':
                 # Contrat de retour v2 par ancres (#194) : jamais de diff unifié
                 # sur le canal clé/valeur Meta AI (compteurs de hunk faux 2/2).
                 question = META_AI_RETURN_CONTRACT + '\n\n' + question
@@ -1694,11 +1703,13 @@ class Bridge:
                 claude_expert.context(self.root, paths)  # entrée refusée avant lancement
                 return self._spawn_detached(backend, detach, event_id, program=self.dsh_program,
                                             profile=self.dsh_profile, route=routing, question=question,
-                                            thread_id=thread, paths=paths, timeout=timeout, **detached)
+                                            thread_id=thread, paths=paths, timeout=timeout,
+                                            tools=dsh_tools.grant(self), **detached)
             result = dsh_expert.review(self.dsh_program, self.root, question, route=routing,
                                        profile=self.dsh_profile, state=self.db_path.parent,
                                        thread_id=thread, paths=paths, timeout=timeout,
-                                       call_chain=self._next_call_chain(backend), **extra)
+                                       call_chain=self._next_call_chain(backend),
+                                       tools=dsh_tools.grant(self), **extra)
             if result.get('status') in ('finished', 'timed_out') and result.get('resumable') is True and result.get('thread_id'):
                 with self.db:
                     self.db.execute('INSERT OR REPLACE INTO dsh_expert_routes VALUES (?,?,?,?,?,?,?,?)',
@@ -2228,6 +2239,8 @@ def main():
                         help='Dedicated headless DSH profile prepared by the operator (never desktop)')
     parser.add_argument('--caller-backend', default=None,
                         help='Backend identity of the MCP caller to block self-delegation and cycles (#661)')
+    parser.add_argument('--call-chain', default=None,
+                        help='Comma-separated backends already in the delegation chain (default: $REPRISE_CALL_CHAIN)')
     parser.add_argument('--autoclaw-program', help='Override AutoClaw2.app path (default: /Applications/AutoClaw2.app)')
     parser.add_argument('--autoclaw-home', help='Reprise-owned zcode home (operator login once); default ~/.reprise/autoclaw-zcode')
     parser.add_argument('--antigravity-app', help='Override Antigravity.app path (default: auto-detected)')
@@ -2245,7 +2258,7 @@ def main():
             raise SystemExit('--ironclaw-config doit être un JSON 0600 lisible')
     detected = default_backend_paths()
     metaai_values = metaai_connection(args.metaai_config)
-    chatgpt_state = args.chatgpt_state or detected['chatgpt_state']
+    chatgpt_state = args.chatgpt_state if args.chatgpt_state is not None else detected['chatgpt_state']
     claude_program = args.claude_program if args.claude_program is not None else detected['claude_program']
     desktop_socket = args.desktop_socket if args.desktop_socket is not None else detected['desktop_socket']
     dsh_program = args.dsh_program if args.dsh_program is not None else detected['dsh_program']
@@ -2257,10 +2270,10 @@ def main():
                     claude_workspace_write=args.claude_code_workspace_write, claude_worker_token_file=args.claude_worker_token_file,
                     desktop_socket=desktop_socket or None, allowed_tools=args.tools.split(',') if args.tools is not None else None,
                     ironclaw_values=ironclaw_values,
-                    chatgpt_state=chatgpt_state,
+                    chatgpt_state=chatgpt_state or None,
                     chatgpt_dispatch=args.chatgpt_dispatch, metaai_values=metaai_values,
                     dsh_program=dsh_program or None, dsh_profile=args.dsh_profile,
-                    caller_backend=args.caller_backend,
+                    caller_backend=args.caller_backend, call_chain=args.call_chain,
                     autoclaw_program=autoclaw_program or None, autoclaw_home=args.autoclaw_home,
                     antigravity_app=antigravity_app or None, antigravity_cli_program=agy_program or None,
                     antigravity_cli_home=args.antigravity_cli_home,

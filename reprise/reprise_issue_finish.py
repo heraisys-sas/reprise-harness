@@ -346,7 +346,7 @@ def finish(actor, summary, outcome, token, workspace, idempotency_key=None, repo
 
 
 def verify_gate(worktree, verify_state=None):
-    """#327 : 'passed' ou 'not_configured' ; sinon VerifyPending / VerifyFailed / VerifyBusy / VerifyRequired.
+    """#327 : 'passed', 'preexisting_failures' ou 'not_configured' ; sinon VerifyPending / VerifyFailed / VerifyBusy / VerifyRequired.
 
     Projet sans commande declaree : finish passe (verify: not_configured), sans bloquer un harness
     qui n'a pas l'outil. Commande declaree : verdict full du meme arbre en cache -> passed ou
@@ -389,6 +389,9 @@ def verify_gate(worktree, verify_state=None):
     verdict = result.get('verdict') or {}
     if verdict.get('status') == 'passed':
         return 'passed'
+    # 'failed' + 'preexisting' : verdicts en cache antérieurs au statut known_failures.
+    if verdict.get('status') in ('known_failures', 'failed') and verdict.get('imputation') == 'preexisting':
+        return 'preexisting_failures'  # déjà en échec sur la base : signalé dans le reçu, sans bloquer
     raise VerifyFailed(verdict.get('status'), list(verdict.get('failed_tests') or []),
                        len(verdict.get('failures') or []))
 

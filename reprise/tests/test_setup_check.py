@@ -16,6 +16,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
+from support_tmp import short_tmp  # noqa: E402
 import setup_check
 
 SOURCE = Path(__file__).parents[1]
@@ -28,7 +29,7 @@ def tree(root):
 class SetupCheckTests(unittest.TestCase):
     def setUp(self):
         # Chemin court : un socket AF_UNIX est limité à 104 octets sur macOS.
-        self.root = Path(tempfile.mkdtemp(prefix='rsc', dir='/tmp')).resolve()
+        self.root = Path(tempfile.mkdtemp(prefix='rsc', dir=short_tmp())).resolve()
         self.addCleanup(lambda: subprocess.run(['rm', '-rf', str(self.root)], check=False))
         self.home = self.root / 'h'
         self.home.mkdir()

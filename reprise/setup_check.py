@@ -298,7 +298,7 @@ def _route_dsh(ctx, clients):
         elif not checked['ok']:
             state = 'todo' if checked.get('next_action') else 'blocked'
             reason = checked['reason']
-            if checked.get('status') in ('missing-block', 'drift'):
+            if checked.get('status') in ('missing-block', 'drift') and 'llm-pi-ai' in reason:
                 reason += ' Sans llm-pi-ai conforme, seules les routes deepseek-official sont connues (voir %s).' % RUNBOOK
             rows.append(item('dsh', 'route', state, reason, checked.get('next_action')))
         elif not _installed(clients, 'dsh_program'):
