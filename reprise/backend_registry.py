@@ -93,6 +93,14 @@ BACKENDS = {
         'handler': True, 'session': 'push_only', 'auto_route': False, 'async_result': False,
         'safety': 'standard', 'light': False, 'privacy': 'standard',
     },
+    # autoclaw-app (#779) : file lue par l'app AutoClaw (autoclaw_app) ; crédit du compte de l'app, non mesuré.
+    # Appel nommé uniquement ; retour asynchrone (admission puis wait_result).
+    'autoclaw-app': {
+        'billing': 'unknown', 'modes': ('expertise',), 'workspace_write_default': False,
+        'write_capable': False, 'consent': False, 'memory_snapshot': False,
+        'handler': True, 'session': 'durable_taskstore', 'auto_route': False, 'async_result': True,
+        'safety': 'standard', 'light': False, 'privacy': 'standard',
+    },
     # Canaux de chat connus du routage local (commentaire du 25/11/2026,
     # Olivier : chatgpt reste ouvert et gratuit même quand la jauge codex est
     # épuisée ; asi1/asi1-mini, route CUDOS, toujours gratuites). Hors

@@ -39,6 +39,7 @@ import metaai_bundle
 import apple_expert
 import backend_registry
 import ironclaw
+import autoclaw_app
 import remote_agent
 import reprise_logs
 import reprise_health
@@ -1045,7 +1046,7 @@ class Bridge:
                 result = dict(result, status='needs_review', original_status=result.get('status'),
                               original_reason=result.get('reason'),
                               reason='Input files changed during delegation; result requires reconciliation.', input_changed=True)
-            if (result.get('backend') or clean.get('backend')) in ('claude-desktop', 'chatgpt', 'metaai') \
+            if (result.get('backend') or clean.get('backend')) in ('claude-desktop', 'chatgpt', 'metaai', autoclaw_app.BACKEND) \
                     and result.get('status') in ('finished', 'admitted') \
                     and result.get('response') is None:
                 # A desktop submission is only admitted: the MCP round-trip (submit_result) completes it.
@@ -1124,21 +1125,18 @@ class Bridge:
             previous = _ledger_backend(self.db_path, str(self.root), key)
             if previous in dsh_jobs.DETACHABLE or expert_readonly.has_dsh_job(self.db_path, str(self.root), key):
                 return expert_readonly.dsh_wait_result(self, args, cancel=cancel)
-            if previous == 'metaai':
-                return self._metaai_wait_result(args, cancel)
+            if previous in ('metaai', autoclaw_app.BACKEND):
+                return expert_readonly.metaai_wait_result(self, args, cancel=cancel, backend=previous)
             backend = 'chatgpt' if previous == 'chatgpt' else 'claude-desktop'
         state = self.chatgpt_state if backend == 'chatgpt' else self.desktop_state
         return wait_for_result(state, self.root, args, cancel, backend=backend or 'claude-desktop',
                                ledger=(self.db_path, str(self.root)))
 
-    def _metaai_wait_result(self, args, cancel=None):
-        return expert_readonly.metaai_wait_result(self, args, cancel=cancel)
-
     def _task_snapshot(self, key, backend='claude-desktop'):
         return expert_readonly.task_snapshot(self, key, backend=backend, task_store_cls=TaskStore)
 
-    def _metaai_snapshot(self, key, previous):
-        return expert_readonly.metaai_snapshot(self, key, previous)
+    def _metaai_snapshot(self, key, previous, backend='metaai'):
+        return expert_readonly.metaai_snapshot(self, key, previous, backend)
 
     def _lookup_requests(self, args):
         return expert_readonly.lookup_requests(self, args)
@@ -1309,8 +1307,8 @@ class Bridge:
                     autoclaw_expert.check_route(self.autoclaw_program, provider, model)
         if 'machine' in args and backend != 'remote-ssh':
             raise ValueError('machine is only valid with backend remote-ssh')
-        if name == 'reprise_followup' and backend == 'remote-ssh':
-            raise ValueError('Pas de suite de conversation avec remote-ssh ; nouvelle demande par reprise_delegate.')
+        if name == 'reprise_followup' and backend in ('remote-ssh', autoclaw_app.BACKEND):
+            raise ValueError(f'Pas de suite de conversation avec {backend} ; nouvelle demande par reprise_delegate.')
         if 'bundle' in args:
             # #318 : paquet de revue réservé au pont fichiers Meta AI ; forme
             # validée ici, contenu (git archive, secrets) au dispatch.
@@ -1487,6 +1485,10 @@ class Bridge:
             except ValueError as exc:
                 return {'status': 'engine_unavailable', 'backend': backend, 'reason': str(exc),
                         'automatic_fallback': False}
+        if backend == autoclaw_app.BACKEND and autoclaw_app.last_visit() is None:
+            # Aucun passage de l'app : une demande mise en attente ne serait jamais lue.
+            return {'status': 'engine_unavailable', 'backend': backend, 'reason': autoclaw_app.SETUP,
+                    'automatic_fallback': False}
         if backend == 'claude-desktop' and not self.desktop_values:
             return {'status': 'engine_unavailable', 'backend': backend,
                     'reason': 'Quick Apply non configuré sur ce pont ; relancez-le avec --desktop-socket.', 'automatic_fallback': False}
@@ -1557,7 +1559,7 @@ class Bridge:
             # Décision opérateur 20/12 : un appel explicite vaut consentement pour la route
             # gratuite non privée (auto_route reste False dans backend_registry).
         if backend not in ('claude-desktop', 'foundation-models', 'chatgpt', 'metaai', 'autoclaw',
-                           'antigravity-app', 'antigravity-cli', 'remote-ssh') and not (self.ironclaw_program if backend == 'ironclaw'
+                           'antigravity-app', 'antigravity-cli', 'remote-ssh', autoclaw_app.BACKEND) and not (self.ironclaw_program if backend == 'ironclaw'
                                                 else self.dsh_program if backend == 'dsh'
                                                 else (self.program if backend == 'codex' else self.claude_program)):
             return {'status': 'engine_unavailable', 'backend': backend, 'reason': 'Requested executable not configured', 'automatic_fallback': False}
@@ -1734,6 +1736,15 @@ class Bridge:
                                          paths=paths, timeout=timeout, **extra)
             routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
             return result
+        if backend == autoclaw_app.BACKEND:
+            task_id = autoclaw_app.enqueue(question + extra.get('evidence', '') + claude_expert.context(self.root, paths),
+                                           self.requests.active_key)
+            routing_events.finalize(self.db, event_id, 'dispatched')
+            return {'status': 'admitted', 'response': None, 'task_id': task_id, 'backend': backend,
+                    'dispatch': 'autoclaw_app_queue', 'last_visit': autoclaw_app.last_visit(),
+                    'next_call': {'tool': 'wait_result', 'request_key': self.requests.active_key},
+                    'wait': "Réponse au prochain passage de l'app AutoClaw ; rappeler wait_result avec la même clé.",
+                    'automatic_fallback': False}
         if backend == 'autoclaw':
             thread = ident if name == 'reprise_followup' else None
             timeout = min(policy.get('execution_deadline', autoclaw_expert.DEFAULT_TIMEOUT),

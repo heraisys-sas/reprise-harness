@@ -25,6 +25,7 @@ from expert_schemas import (
     tool_content,
     workspace_writes,
 )
+import autoclaw_app
 import remote_agent
 import reprise_verify
 import review_worktree
@@ -178,7 +179,23 @@ def wait_content(result, ident):
     return content
 
 
-def metaai_wait_result(bridge, args, cancel=None):
+def _deferred_task(bridge, backend, task_id):
+    """Tâche d'une file à réponse différée ; None si absente, False si le canal est indisponible."""
+    try:
+        if backend == autoclaw_app.BACKEND:
+            tasks = autoclaw_app.store()
+            try:
+                return tasks.get(task_id)
+            finally:
+                tasks.close()
+        if bridge.metaai_tasks is None and not bridge._retry_task_store('metaai'):
+            return False
+        return bridge.metaai_tasks.get(task_id)
+    except (sqlite3.Error, OSError):
+        return None
+
+
+def metaai_wait_result(bridge, args, cancel=None, backend='metaai'):
     key = args.get('request_key')
     validate_key(key)
     _, seconds = wait_arguments(args)
@@ -187,18 +204,15 @@ def metaai_wait_result(bridge, args, cancel=None):
     task_id = admission.get('task_id')
     baseline = admission.get('patch_baseline')
     if not isinstance(task_id, str) or not task_id:
-        return wait_status(key, 'not_found', backend='metaai')
+        return wait_status(key, 'not_found', backend=backend)
     started = time.monotonic()
     deadline = started + seconds
     delay = 0.25
     while not cancel.is_set():
-        if bridge.metaai_tasks is None and not bridge._retry_task_store('metaai'):
-            return wait_status(key, 'timeout', backend='metaai', state='channel_unavailable',
+        task = _deferred_task(bridge, backend, task_id)
+        if task is False:
+            return wait_status(key, 'timeout', backend=backend, state='channel_unavailable',
                                waited_seconds=time.monotonic() - started)
-        try:
-            task = bridge.metaai_tasks.get(task_id)
-        except sqlite3.Error:
-            task = None
         if task is not None and task.get('status') in ('answered', 'failed'):
             try:
                 result = json.loads(task['result']) if task.get('result') else {}
@@ -210,7 +224,7 @@ def metaai_wait_result(bridge, args, cancel=None):
             out_status = 'finished' if task_status == 'answered' else 'failed'
             out_state = 'recorded' if task_status == 'answered' else 'failed'
             payload = bridge._with_patch_check(
-                wait_status(key, out_status, backend='metaai', state=out_state,
+                wait_status(key, out_status, backend=backend, state=out_state,
                             result_sha256=digest, task_id=task_id,
                             task_status=task_status, result=result),
                 result, baseline)
@@ -218,15 +232,17 @@ def metaai_wait_result(bridge, args, cancel=None):
             if len(json.dumps(envelope, ensure_ascii=False)) <= TRANSPORT_LIMIT:
                 return payload
             return wait_status(
-                key, out_status, backend='metaai', state=out_state,
+                key, out_status, backend=backend, state=out_state,
                 result_sha256=digest, task_id=task_id, task_status=task_status,
                 total_length=len(text), truncated=True, next_action='reprise_requests',
                 return_mode_effective='receipt',
                 reason='Result exceeds transport limit; read with reprise_requests view=page or view=full.')
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            return wait_status(key, 'timeout', backend='metaai', state='pending',
-                               waited_seconds=time.monotonic() - started)
+            return wait_status(key, 'timeout', backend=backend, state='pending',
+                               waited_seconds=time.monotonic() - started,
+                               **({'task_status': task['status'], 'last_visit': autoclaw_app.last_visit()}
+                                  if task and backend == autoclaw_app.BACKEND else {}))
         cancel.wait(min(delay, remaining))
         delay = min(1.0, delay * 2)
     return None
@@ -320,17 +336,12 @@ def _dsh_terminal(key, result):
         'reason': 'Result exceeds transport limit; read with reprise_requests view=page or view=full.'}
 
 
-def metaai_snapshot(bridge, key, previous):
+def metaai_snapshot(bridge, key, previous, backend='metaai'):
     task_id = previous.get('task_id')
     if not isinstance(task_id, str) or not task_id:
         return None
-    if bridge.metaai_tasks is None and not bridge._retry_task_store('metaai'):
-        return None
-    try:
-        task = bridge.metaai_tasks.get(task_id)
-    except sqlite3.Error:
-        return None
-    if task is None or task.get('status') not in ('answered', 'failed'):
+    task = _deferred_task(bridge, backend, task_id)
+    if not task or task.get('status') not in ('answered', 'failed'):
         return None
     try:
         result_obj = json.loads(task['result']) if task.get('result') else {}
@@ -365,10 +376,10 @@ def lookup_requests(bridge, args):
                                                'next_call': {'tool': 'wait_result', 'request_key': key}}
     previous = historic.get('result') or {}
     backend = previous.get('backend')
-    if backend not in ('claude-desktop', 'chatgpt', 'metaai') or not previous.get('admission_only'):
+    if backend not in ('claude-desktop', 'chatgpt', 'metaai', autoclaw_app.BACKEND) or not previous.get('admission_only'):
         return bridge.requests.lookup(args)
-    if backend == 'metaai':
-        snapshot = bridge._metaai_snapshot(key, previous)
+    if backend in ('metaai', autoclaw_app.BACKEND):
+        snapshot = bridge._metaai_snapshot(key, previous, backend)
         if snapshot is None:
             if args.get('acknowledge', False):
                 raise ValueError('cannot_acknowledge: state=running, permitted=wait_result')
@@ -384,7 +395,7 @@ def lookup_requests(bridge, args):
         result_obj = snapshot['result']
         response = result_obj.get('reponse') if isinstance(result_obj, dict) else None
         patch_source = response if isinstance(response, str) else result_obj
-        source = 'metaai_tasks'
+        source = 'metaai_tasks' if backend == 'metaai' else 'autoclaw_app_tasks'
     else:
         snapshot = bridge._task_snapshot(key, backend)
         if snapshot is None or not snapshot['completed']:
@@ -399,7 +410,7 @@ def lookup_requests(bridge, args):
     extra = {'backend': backend, 'source': source,
              'delegation_receipt': provenance, 'completed': True,
              'next_action': 'get_result'}
-    if backend == 'metaai':
+    if backend in ('metaai', autoclaw_app.BACKEND):
         extra.update(task_id=snapshot['task_id'], task_status=snapshot['task_status'])
     if view in ('full', 'receipt'):
         extra = bridge._with_patch_check(extra, patch_source, previous.get('patch_baseline'))
@@ -528,6 +539,16 @@ def backends_payload(bridge, apple_mod):
              'writes': workspace_writes('remote-ssh'),
              'context': 'Agent of another machine over SSH: question, `paths` and diff on stdin, no project access, '
                         'no followup. `machine` names the sheet; the remote command comes from the sheet only.'},
+            {'id': 'autoclaw-app', 'configured': autoclaw_app.last_visit() is not None, 'models': [],
+             'reason': None if autoclaw_app.last_visit() else autoclaw_app.SETUP,
+             'last_visit': autoclaw_app.last_visit(),
+             'billing': 'Credit of the AutoClaw app account; not reported; explicit calls only',
+             'auto_route': False, 'kinds': list(MODES), 'levels': ['standard', 'deep'],
+             'writes': workspace_writes('autoclaw-app'), 'task_return_supported': True,
+             'dispatch': 'queue read by the AutoClaw app itself, from its scheduled task',
+             'return_channel': 'reprise_submit_answer, then wait_result',
+             'context': 'Deferred answer: question, `paths` and diff wait for the next visit of the app. No project '
+                        'access, no followup.'},
             {'id': 'chatgpt', 'configured': bridge.chatgpt_tasks is not None, 'models': [],
              'billing': 'Compte ChatGPT existant ; pas de fallback API payante',
              'kinds': ['expertise', 'review'], 'levels': ['standard', 'deep'],
@@ -615,6 +636,7 @@ def experts_list_payload(bridge, apple_mod, manifest_path):
         'codex': bool(bridge.program),
         'ironclaw': bridge._ironclaw_configured(),
         'remote-ssh': bool(remote_agent.machines()),
+        'autoclaw-app': autoclaw_app.last_visit() is not None,
         'claude-code': bool(bridge.claude_program),
         'claude-desktop': bool(bridge.desktop_values),
         'foundation-models': apple_mod.configured(),

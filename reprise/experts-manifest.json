@@ -45,6 +45,12 @@
       "session": "push_only",
       "enabled": true
     },
+    "autoclaw-app": {
+      "capacity": 1,
+      "resumable": false,
+      "session": "durable_taskstore",
+      "enabled": true
+    },
     "metaai": {
       "capacity": 1,
       "resumable": false,

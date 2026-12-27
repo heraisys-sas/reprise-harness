@@ -44,7 +44,7 @@ FAILURE = route_confidence.FAILURE - REVIEW
 # Rendu avant la fin du tour : l'issue reste à chercher dans le reçu.
 PENDING = frozenset({'dispatched', 'admitted', 'running', 'awaiting_approval', 'unknown', 'indeterminate'})
 # Canaux qui rendent la main avant la réponse, comme dans `expert_mcp`.
-DEFERRED = frozenset({'claude-desktop', 'chatgpt', 'metaai'})
+DEFERRED = frozenset({'claude-desktop', 'chatgpt', 'metaai', 'autoclaw-app'})
 NO_CREDIT = re.compile(r'PI_AI_ERROR 402\b')
 OUTCOMES = ('success', 'failure', 'review', 'not_done', 'missing')
 MISSING = ('no_key', 'no_receipt', 'other_route', 'ambiguous', 'pending')

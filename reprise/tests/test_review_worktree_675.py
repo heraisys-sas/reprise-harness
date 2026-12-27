@@ -189,7 +189,7 @@ class ReviewWorktree(unittest.TestCase):
                    'autoclaw': (expert_mcp.autoclaw_expert, 'review'), 'remote-ssh': (expert_mcp.remote_agent, 'review'),
                    'antigravity-cli': (expert_mcp.antigravity_expert, 'review_cli'),
                    'antigravity-app': (expert_mcp.antigravity_expert, 'review_app')}
-        self.assertEqual(set(targets) | {'metaai'}, set(backend_registry.HANDLER_BACKENDS))
+        self.assertEqual(set(targets) | {'metaai', 'autoclaw-app'}, set(backend_registry.HANDLER_BACKENDS))
         bridge = self.bridge
         bridge.program = bridge.dsh_program = bridge.autoclaw_program = '/bin/true'
         bridge.dsh_profile, bridge.autoclaw_home = 'reprise-dsh', str(self.tmp)
