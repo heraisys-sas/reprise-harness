@@ -327,6 +327,8 @@ def _execute(db, payload):
     verdict = patch_check.check(root, patch_check.response_text(result.get('response')), payload['baseline'])
     if verdict is not None:
         result = dict(result, patch_check=verdict)
+    if payload.get('queue_wait_ms') is not None and 'queue_wait_ms' not in result:
+        result = dict(result, queue_wait_ms=payload['queue_wait_ms'])
     return result
 
 
