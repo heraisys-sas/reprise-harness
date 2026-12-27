@@ -110,7 +110,9 @@ class AsyncReceipt(Fixture):
         manifest = self.bridge.call('reprise_requests', {'request_key': 'b-1', 'view': 'receipt'})
         self.assertEqual((manifest['state'], manifest['next_action']), ('running', 'wait_result'))
         other = self.delegate('b-2')  # équivalente sous une nouvelle clé
-        self.assertEqual(other['status'], 'busy')
+        self.assertEqual(other['status'], 'indeterminate')  # un créneau est libre, mais jamais deux fois le même travail
+        self.assertEqual([row[0] for row in self.bridge.db.execute(
+            'SELECT request_key FROM expert_active_turns')], ['b-1'])
         with self.assertRaisesRegex(ValueError, 'permitted=wait_result'):
             self.bridge.call('reprise_requests', {'request_key': 'b-1', 'acknowledge': True})
         self.assertEqual(self.wait('b-1')['status'], 'finished')

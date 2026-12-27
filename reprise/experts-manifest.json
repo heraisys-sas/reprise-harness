@@ -46,7 +46,7 @@
       "enabled": true
     },
     "dsh": {
-      "capacity": 1,
+      "capacity": 3,
       "resumable": true,
       "session": "stdio_thread",
       "enabled": true

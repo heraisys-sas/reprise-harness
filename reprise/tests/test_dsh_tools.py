@@ -46,19 +46,28 @@ class DshToolsTests(unittest.TestCase):
         answers = {a['id']: a for a in map(json.loads, done.stdout.splitlines())}
         return [answers[n]['result'] for n in range(1, len(calls) + 1)]
 
-    def test_operator_turn_gets_a_working_bridge_without_self_delegation(self):
-        entry, = self.connectors(self.grant(operator=True, allowed_tools=['reprise_delegate']), verify=True)
-        listed, refused = self.serve(entry, ('tools/list', {}), ('tools/call', {
+    def test_operator_turn_gets_a_working_bridge_with_dsh_and_three_hops(self):
+        launcher = self.base / 'dsh-launcher'
+        launcher.write_text('#!/bin/sh\nexit 1\n')
+        launcher.chmod(0o700)
+        granted = self.grant(operator=True, allowed_tools=['reprise_delegate'], dsh_program=str(launcher))
+        entry, = self.connectors(granted, verify=True)
+        listed, backends = self.serve(entry, ('tools/list', {}), ('tools/call', {
+            'name': 'reprise_backends', 'arguments': {}}))
+        self.assertEqual({tool['name'] for tool in listed['tools']}, set(dsh_tools.TOOLS))
+        shown = {item['id']: item for item in json.loads(backends['content'][0]['text'])['backends']}
+        self.assertTrue(shown['dsh']['configured'])
+        entry, = self.connectors(granted, chain='dsh,dsh,dsh')
+        refused, = self.serve(entry, ('tools/call', {
             'name': 'reprise_delegate', 'arguments': {'question': 'q', 'kind': 'expertise', 'backend': 'dsh',
                                                       'request_key': 'k'}}))
-        self.assertEqual({tool['name'] for tool in listed['tools']}, set(dsh_tools.TOOLS))
-        self.assertIn('self_delegation_refused', json.dumps(refused))
+        self.assertIn('delegation_depth_exceeded', json.dumps(refused))
 
     def test_call_chain_reaches_the_bridge_as_an_argument(self):
-        entry, = self.connectors(self.grant(operator=True), chain='codex,dsh')
+        entry, = self.connectors(self.grant(operator=True), chain='codex,dsh,dsh')
         refused, = self.serve(entry, ('tools/call', {'name': 'reprise_delegate', 'arguments': {
             'question': 'q', 'kind': 'expertise', 'backend': 'codex', 'request_key': 'k'}}))
-        self.assertIn('delegation_cycle_refused', json.dumps(refused))
+        self.assertIn('delegation_depth_exceeded', json.dumps(refused))
 
     def test_agent_turn_gets_no_more_than_its_caller(self):
         granted = self.grant(allowed_tools=['reprise_backends', 'reprise_memory_get'])

@@ -38,6 +38,7 @@ DISALLOWED_ENV_KEYS = frozenset((
 SIGNAL_EXITS = {130: 'SIGINT', 143: 'SIGTERM', 129: 'SIGHUP'}
 MAX_OUTPUT = 8 * 1024 * 1024
 STDERR_TAIL = 2000
+TRANSCRIPT_TAIL = 256 * 1024
 DEFAULT_TIMEOUT, MAX_TIMEOUT = 300, 600
 # Route par défaut du CLI agy (décision opérateur 24/12, #698 — remplace Helium 20/12) :
 # Gemini 4 Hydrogen, effort medium.
@@ -225,6 +226,14 @@ def cli_command(program, prompt, cli_home, settings_path, *, model=None, effort=
     return argv
 
 
+class TurnTimeout(TimeoutError):
+    """Délai atteint, groupe tué ; `stdout` garde ce qu'agy avait déjà écrit."""
+
+    def __init__(self, stdout=''):
+        super().__init__('agy turn deadline reached')
+        self.stdout = stdout
+
+
 def _run_bounded(argv, cwd, env, timeout):
     with subprocess.Popen(argv, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, start_new_session=True) as process:
@@ -237,7 +246,7 @@ def _run_bounded(argv, cwd, env, timeout):
                 while streams.get_map():
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
-                        raise TimeoutError
+                        raise TurnTimeout(bytes(output).decode('utf-8', 'replace'))
                     for key, _ in streams.select(min(remaining, .25)):
                         chunk = os.read(key.fileobj.fileno(), 65536)
                         if not chunk:
@@ -249,7 +258,7 @@ def _run_bounded(argv, cwd, env, timeout):
             try:
                 code = process.wait(timeout=max(deadline - time.monotonic(), 0))
             except subprocess.TimeoutExpired:
-                raise TimeoutError from None
+                raise TurnTimeout(bytes(output).decode('utf-8', 'replace')) from None
             return code, bytes(output).decode('utf-8', 'replace'), bytes(errors).decode('utf-8', 'replace')
         finally:
             try:
@@ -343,6 +352,57 @@ def parse_cli_outcome(code, stdout, stderr, *, requested_thread_id=None):
                       'reason': 'Sortie stream-json agy absente ou invalide (exit=%s, invalid=%d).' % (code, invalid)}
 
 
+def _conversation_id(stdout):
+    """Identifiant annoncé par agy dès son premier événement (racine ou objet de l'événement)."""
+    for line in stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict):
+            for item in (event, event.get(event.get('event'))):
+                found = item.get('conversation_id') if isinstance(item, dict) else None
+                if isinstance(found, str) and re.fullmatch(r'[A-Za-z0-9-]{1,128}', found):
+                    return found
+    return None
+
+
+def _last_error_code(cli_home, conversation):
+    """Code HTTP de l'erreur sur laquelle le tour est resté, d'après le journal d'agy ; None sinon.
+
+    agy réessaie en silence quand Google refuse : le code n'est que dans ce journal, jamais sur sa sortie."""
+    path = (Path(cli_home) / '.gemini/antigravity-cli/brain' / conversation
+            / '.system_generated/logs/transcript.jsonl')
+    try:
+        with path.open('rb') as handle:
+            handle.seek(max(path.stat().st_size - TRANSCRIPT_TAIL, 0))
+            lines = handle.read(TRANSCRIPT_TAIL).splitlines()
+    except OSError:
+        return None
+    for line in reversed(lines):
+        try:
+            step = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(step, dict):
+            return step.get('error_code') if step.get('type') == 'ERROR_MESSAGE' else None
+    return None
+
+
+def _timed_out(stdout, cli_home):
+    conversation = _conversation_id(stdout)
+    code = _last_error_code(cli_home, conversation) if conversation else None
+    base = {'privacy': 'non_private', 'billing': 'free', 'provider': 'google-ai-studio'}
+    if code == 503:
+        return base | {'status': 'engine_unavailable', 'provider_error_code': 503,
+                       'reason': 'Serveurs gratuits de Google saturés (503) : aucune réponse dans le délai. '
+                                 'Réessayer plus tard ou choisir une autre route.'}
+    if code == 429:
+        return base | {'status': 'quota_blocked', 'provider_error_code': 429,
+                       'reason': 'Google AI Studio quota_blocked (429) : aucune réponse dans le délai.'}
+    return base | {'status': 'failed', 'reason': "Google n'a pas répondu dans le délai ; agy arrêté."}
+
+
 def review_cli(program, root, question, *, cli_home=None, key_file=None, env=None, model=None, effort=None,
                thread_id=None, paths=None, timeout=DEFAULT_TIMEOUT, evidence=''):
     """Exécute agy headless isolé sur clé Google AI Studio (Gratuit · Non privé)."""
@@ -370,8 +430,8 @@ def review_cli(program, root, question, *, cli_home=None, key_file=None, env=Non
         child_env = cli_environment(isolated, api_key, env)
         try:
             code, stdout, stderr = _run_bounded(argv, root, child_env, min(timeout, MAX_TIMEOUT))
-        except TimeoutError:
-            return {'status': 'failed', 'reason': 'Timeout CLI agy dépassé.', 'privacy': 'non_private', 'billing': 'free'}
+        except TurnTimeout as error:
+            return _timed_out(error.stdout, isolated)
         except OverflowError:
             return {'status': 'failed', 'reason': 'Sortie CLI agy au-delà de la borne.', 'privacy': 'non_private', 'billing': 'free'}
         return parse_cli_outcome(code, stdout, stderr, requested_thread_id=thread_id) | {

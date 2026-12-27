@@ -171,11 +171,11 @@ MAX_DELEGATION_DEPTH = 3
 
 
 def parse_call_chain(raw):
-    """Parse une chaîne de backends appelants (comma-separated, ordre préservé, dédupliquée)."""
+    """Parse une chaîne de backends appelants (séparés par des virgules ; ordre et répétitions gardés)."""
     if not raw:
         return ()
     items = raw.split(',') if isinstance(raw, str) else list(raw)
-    return tuple(dict.fromkeys(s.strip() for s in items if isinstance(s, str) and s.strip()))
+    return tuple(s.strip() for s in items if isinstance(s, str) and s.strip())
 
 
 class Bridge:
@@ -1175,34 +1175,25 @@ class Bridge:
                     reason='Result exceeds the full-mode delivery limit; read it with reprise_requests view=page or view=full (or delegation_collect.py).')
 
     def _effective_call_chain(self):
-        items = list(self.call_chain)
-        if self.caller_backend and self.caller_backend not in items:
-            items.append(self.caller_backend)
-        return tuple(items)
+        """Sauts déjà faits, appelant compris ; un même backend peut y figurer plusieurs fois."""
+        if self.caller_backend and self.call_chain[-1:] != (self.caller_backend,):
+            return self.call_chain + (self.caller_backend,)
+        return self.call_chain
 
     def _next_call_chain(self, target):
-        return tuple(dict.fromkeys(list(self._effective_call_chain()) + [target]))
+        return self._effective_call_chain() + (target,)
 
     def _delegation_guard(self, backend):
-        """Garde anti-auto-délégation, anti-cycle et profondeur max 3 sauts (#661)."""
-        if self.caller_backend and backend == self.caller_backend:
-            return {'status': 'refused', 'reason_code': 'self_delegation_refused',
-                    'backend': backend, 'caller_backend': self.caller_backend,
-                    'automatic_fallback': False, 'dispatched': False,
-                    'reason': 'Auto-délégation refusée : %s ne peut pas se réadresser une demande.' % backend}
-        if backend in self.call_chain:
-            return {'status': 'refused', 'reason_code': 'delegation_cycle_refused',
-                    'backend': backend, 'call_chain': list(self._effective_call_chain()),
-                    'automatic_fallback': False, 'dispatched': False,
-                    'reason': 'Cycle de délégation refusé : %s figure déjà dans la chaîne (%s).' % (
-                        backend, ' → '.join(self._effective_call_chain()))}
+        """Trois sauts au plus (#661). Un agent peut se redemander un travail à lui-même : chaque saut
+        compte, donc la chaîne s'arrête toujours (décision opérateur 27/12, #767)."""
         effective = self._effective_call_chain()
         if len(effective) >= MAX_DELEGATION_DEPTH:
             return {'status': 'refused', 'reason_code': 'delegation_depth_exceeded',
                     'backend': backend, 'depth': len(effective), 'max_depth': MAX_DELEGATION_DEPTH,
                     'call_chain': list(effective), 'automatic_fallback': False, 'dispatched': False,
-                    'reason': 'Profondeur maximale de délégation atteinte (%d sauts) : %s refusé.' % (
-                        MAX_DELEGATION_DEPTH, backend)}
+                    'reason': 'Profondeur maximale de délégation atteinte (%d sauts : %s) : %s refusé. '
+                              'Faire ce travail dans ce tour.' % (
+                                  MAX_DELEGATION_DEPTH, ' → '.join(effective), backend)}
         return None
 
     def _call(self, name, args, *, preflight=False, on_turn=None, detach=None, matter=None):

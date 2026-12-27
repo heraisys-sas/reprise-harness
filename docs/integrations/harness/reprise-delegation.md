@@ -294,7 +294,9 @@ long-lived background call independently; source/schema checks do not prove it.
 - L'agent reçoit les outils et les backends du demandeur, pas davantage. Les tests déclarés du projet
   (`reprise_verify`) lui sont toujours ouverts. Une demande de l'opérateur ouvre tous les groupes du profil
   `desktop`, et GitHub en lecture seule (`reprise_gh`) si ce service est utilisé (choix d'agent, à valider).
-- Les gardes de #661 restent : pas de renvoi à DSH, pas de cycle, trois sauts au plus. La chaîne passe par
+- L'agent peut appeler toutes les routes du demandeur, y compris une autre session DSH (`backend="dsh"`). Chaque
+  délégation compte pour un saut, trois au plus, et trois sessions DSH au plus tournent en même temps. Le choix
+  automatique n'élit jamais un backend déjà dans la chaîne (décision opérateur 27/12, #767). La chaîne passe par
   `--call-chain`, au cas où le client MCP ne transmettrait pas l'environnement.
 - En mode PTC, ces outils s'appellent depuis `run_code` (`tools.mcp__reprise_experts__…`), dont chaque programme
   est borné (300 s, voir `PTC_TIMEOUT_MS`). Pour une délégation longue : `return_mode="receipt"`, puis `wait_result`.

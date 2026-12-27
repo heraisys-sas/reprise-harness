@@ -6,8 +6,8 @@ lui-même, comme dans son application. L'agent ne reçoit donc que des outils ; 
 
 Une délégation ne donne pas plus que n'a le demandeur : ses outils, ses backends, et GitHub (lecture
 seule) pour l'opérateur seulement. Les tests du projet sont toujours ouverts : le tour pourrait déjà
-les lancer depuis `bash`. Les gardes de #661 restent : `--caller-backend dsh`, chaîne
-d'appels et trois sauts au plus.
+les lancer depuis `bash`. La session peut aussi ouvrir une autre session DSH ; la chaîne d'appels borne
+le tout à trois sauts (#661, #767).
 """
 import json
 from pathlib import Path
@@ -31,7 +31,7 @@ def grant(bridge):
     # Vide = backend absent chez le demandeur : sans l'option, le pont le détecterait seul.
     options = ['--claude-program', bridge.claude_program or '',
                '--desktop-socket', str(bridge.desktop_values.get('socket') or ''),
-               '--dsh-program', '',
+               '--dsh-program', bridge.dsh_program or '', '--dsh-profile', bridge.dsh_profile,
                '--autoclaw-program', bridge.autoclaw_program or '',
                '--autoclaw-home', bridge.autoclaw_home,
                '--antigravity-app', bridge.antigravity_app or '',
