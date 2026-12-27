@@ -1,6 +1,6 @@
 # Spécification — ACP, piloter les agents locaux depuis Reprise
 
-> **Version** : 0.4 (brouillon évolutif, 23/12/2026).
+> **Version** : 0.5 (brouillon évolutif, 26/12/2026).
 > **Statut** : [prototype](../../experiments/acp/README.md) codé dans `experiments/`, huit critères réussis **en vraie session sur Mac**, pour Claude Code et pour Codex ([rapport](../../experiments/acp/REPORT.md)). Reste à choisir la suite. Rien n'est intégré à l'application.
 > **Suivi** : [#688](https://github.com/heraisys-sas/reprise-harness/issues/688). Suite du [MCP inversé](MCP-INVERSE.md) (décision opérateur 23/12, #685).
 > **Évolution** : cette spécification et ses schémas s'affinent au fur et à mesure (décision opérateur 23/12, #685). Voir le [journal des versions](#11-journal-des-versions).
@@ -162,6 +162,18 @@ Mesuré en simulation, puis compatible avec les vraies sessions sur Mac. Le clie
 
 **Après une coupure** : Reprise doit relever et arrêter elle-même les processus qu'elle a fait lancer. Sinon une commande peut finir alors que son état affiché reste incertain.
 
+### Agents à ACP natif : DSH et agy
+
+Au 26/12/2026, **rien n'était mesuré**. Au 27/12, **DSH est mesuré au vert** : A1–A7 réussis, A8 partiel (route gratuite vérifiée dans la configuration ; ACP n'annonce pas la connexion) — [rapport dsh](../../experiments/acp/rapport-dsh-acp.md), #739. agy reste bloqué au quota de la clé AI Studio (retry ~27/12 soir, ou connexion OAuth compte Google pour débloquer Helium). Ce tableau décrit ce que fait le client, d'après le code et l'essai DSH.
+
+| Point | Adaptateurs (Claude, Codex) | Natifs (DSH, agy) |
+|---|---|---|
+| G1 | connexion annoncée par l'agent | non annoncée : configuration vérifiée avant lancement, A8 au mieux partiel |
+| Mode | identifiant fixe | pris parmi les modes annoncés |
+| Modèle | réglage de l'agent | agy : choisi par ACP, sinon arrêt ; DSH : surcharge du plugin `acp` dans le profil (`provider: asi-cloud`, `model: asi1`) — le bundle `dsh-acp-app` force `deepseek-official` en dur et prime sur `agent-default-model` ; sélection possible aussi par session via `session/set_config_option` (`configId: "model"`) |
+| Reprise | `session/resume` | `session/resume` si annoncé, sinon `session/load` sans compter l'historique rejoué |
+| Journal natif | identifiants communs | identifiant, sinon l'argument de l'action |
+
 ## 8. Ce qu'ACP apporte vraiment
 
 | | Aujourd'hui dans Reprise | Avec ACP |
@@ -183,7 +195,7 @@ Le gain n'est donc pas une information nouvelle : c'est **un seul pilotage pour 
 | Q1 | Les vrais modèles suivent-ils le même chemin que la simulation ? | **Oui** pour les deux, le 23/12 |
 | Q2 | `codex-acp` lance son propre serveur Codex, à côté de `codexd` tenu par Reprise. Les deux peuvent-ils ouvrir la même session sans conflit ? | À étudier avant toute intégration |
 | Q3 | Quelle route remplacer en premier ? | À décider par l'opérateur. Codex garde `codexd`, que son adaptateur ne fait que traduire. Pour Claude Code, le gain se limite à un worker avec Bash et accord action par action ; Antigravity et DSH paraissent de meilleurs premiers candidats |
-| Q4 | Antigravity (`agy acp`) et DSH passent-ils le même essai ? | Non essayé. Tous deux ont un ACP natif, sans adaptateur tiers : [reprise de session et serveurs MCP](https://antigravity.google/docs/ide/extensions/acp/) pour Antigravity ; de même pour `@deepseek-ai/dsh-acp` 0.3.0-rc.5, mais la version livrée dans DSH reste à relever |
+| Q4 | Antigravity (`agy acp`) et DSH passent-ils le même essai ? | **DSH : oui, le 27/12** (A1–A7, [rapport](../../experiments/acp/rapport-dsh-acp.md)). La voie DSH n'est pas le profil headless mais le profil dédié `acp` (bundle `dsh-acp-app`, paquet `@deepseek-ai/dsh-acp` 0.4.0-rc.1 ; client `dsh-subagent-acp` non livré en 0.3.0-rc.5). agy : essai préparé, en attente du quota de la clé AI Studio ([rapport](../../experiments/acp/REPORT-dsh-agy.md)) |
 
 ## 10. Feuille de route
 
@@ -212,3 +224,4 @@ flowchart LR
 | 0.2 | 23/12/2026 | Vraie session sur Mac : Claude Code tient A1 à A8. Écarts de Codex expliqués : enveloppe `exec`, bac à sable, identifiant `callId`. |
 | 0.3 | 23/12/2026 | Relance de Codex sur Mac : A1 à A8 tenus par les deux agents. Première route proposée : Claude Code. |
 | 0.4 | 23/12/2026 | Première route rouverte après relecture du code : Codex garde `codexd`, Antigravity et DSH ont un ACP natif. |
+| 0.5 | 26/12/2026 | Essai de DSH et d'agy préparé, non joué : écarts côté client en section 7, Q4 précisée (#739). |

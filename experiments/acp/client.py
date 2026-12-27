@@ -35,6 +35,9 @@ def safe_id(value):
     return value if IDENT.fullmatch(value) else hashlib.sha256(value.encode()).hexdigest()[:32]
 
 
+AGENT_DEFAULT_AUTH = {'agy': 'gemini-api-key'}  # voie d'authentification par défaut, agent sans annonce
+
+
 class Agent:
     def __init__(self, name, command, env, cwd, journal, work_id, decide):
         """decide(action) -> bool : autorise ou refuse une action soumise par l'agent."""
@@ -158,8 +161,21 @@ class Agent:
     # Commandes de Reprise
 
     def initialize(self):
-        return self.request('initialize', {'protocolVersion': 1, 'clientCapabilities': {},
-                                           'clientInfo': {'name': 'reprise-essai', 'version': '1'}})
+        found = self.request('initialize', {'protocolVersion': 1, 'clientCapabilities': {},
+                                            'clientInfo': {'name': 'reprise-essai', 'version': '1'}})
+        # Agent natif à clé (agy) : authCapabilities déclare la voie ; sans elle, session/new
+        # répond « Authentication required » (essai du 26/12). Une seule voie annoncée = celle-ci.
+        methods = ((found.get('agentCapabilities') or {}).get('auth') or {}).get('authenticationMethods') or []
+        ids = [row.get('id') for row in methods if row.get('id')]
+        if len(ids) == 1:
+            method_id = ids[0]
+        else:
+            method_id = AGENT_DEFAULT_AUTH.get(self.name)  # agy n'annonce pas ses voies : voie par défaut du CLI
+            if not method_id:
+                return found
+        self.request('authenticate', {'methodId': method_id})
+        self.auth = method_id
+        return found
 
     def open(self, cwd, servers, mode, resume=None):
         """Ouvre ou reprend une session dans un mode qui soumet les actions ; servers = {nom: commande}."""
@@ -170,6 +186,11 @@ class Agent:
             params['sessionId'] = resume
         found = self.request('session/resume' if resume else 'session/new', params)
         self.session = resume or found['sessionId']
+        # Le mode demandé n'est imposé que s'il figure parmi ceux de la session ; sinon
+        # le mode courant de l'agent reste (le défaut de chaque agent est déjà « ask »).
+        offered = {row.get('id') for row in (found.get('modes') or {}).get('availableModes') or ()}
+        if mode not in offered:
+            return
         self.request('session/set_mode', {'sessionId': self.session, 'modeId': mode})
 
     def check_free(self, allowed=FREE_KINDS, timeout=15):
@@ -219,7 +240,12 @@ class Agent:
 
 
 def processes():
-    rows = subprocess.run(['ps', '-axo', 'pid=,ppid=,stat=,command='], capture_output=True, text=True).stdout
+    # Environnement restreint (sandbox sans ps) : arbre inconnu, relevé vide —
+    # les fonctions appelantes traitent ce cas comme « rien à arrêter ».
+    try:
+        rows = subprocess.run(['ps', '-axo', 'pid=,ppid=,stat=,command='], capture_output=True, text=True).stdout
+    except OSError:
+        return {}
     found = {}
     for row in rows.splitlines():
         pid, parent, state, command = (row.split(None, 3) + [''])[:4]

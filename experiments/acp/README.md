@@ -16,6 +16,19 @@ Rien à taper ensuite : le rapport s'affiche et s'enregistre dans `rapport-sessi
 - **`--agent claude`** ou **`--agent codex`** : un seul agent.
 - **`--simulate`** : vrais agents devant un faux modèle local, sans compte ni quota.
 
+## DSH et agy, à ACP natif (#739)
+
+```sh
+python3 experiments/acp/essai_acp.py --agent dsh --agent agy
+```
+
+État : **préparé, pas encore joué** ([rapport](REPORT-dsh-agy.md)). Ces deux agents ne sont essayés que sur demande, sans Node.js ni mode `--simulate`.
+
+- **agy** : `~/.local/bin/agy acp --stdio --sandbox`, HOME dédié `~/.reprise/antigravity-cli-gemini`, clé AI Studio gratuite gérée par Reprise (la variable `GEMINI_API_KEY` du shell n'est pas lue). L'essai s'arrête si la session ne propose pas « Gemini 4 Hydrogen (Medium) ».
+- **DSH** : profil dédié `reprise-acp` (autre nom : `REPRISE_ACP_DSH_PROFILE`), surcouche `asi-cloud`/`asi1`. À préparer une fois, **seulement s'il est absent** :
+  1. `"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" --profile reprise-acp --from-default-profile acp --help`
+  2. recopier le bloc `- id: llm-pi-ai` de `~/.dsh/profiles/reprise-dsh/cordis.patch.yml` dans le `cordis.patch.yml` du nouveau profil.
+
 ## Demander l'avis de Meta AI
 
 ```sh

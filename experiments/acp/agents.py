@@ -1,18 +1,32 @@
-"""Tout ce qui est propre à un agent : adaptateur, commande, mode qui soumet les actions, journal natif."""
+"""Tout ce qui est propre à un agent : commande, mode qui soumet les actions, garde G1, journal natif.
+
+Claude Code et Codex passent par un adaptateur (#688). DSH et agy parlent ACP eux-mêmes (#739) :
+ils n'annoncent pas leur type de connexion, donc G1 se vérifie dans leur configuration avant
+tout lancement. Les commandes de ces deux-là restent à confirmer en vraie session.
+"""
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent.parent / 'reprise'))
+import agy_session  # noqa: E402
+import antigravity_expert  # noqa: E402
+import dsh_expert  # noqa: E402
 from engines import executable  # noqa: E402 — mêmes emplacements que Reprise, dont ChatGPT.app
+import handoff_readers  # noqa: E402
+
+from client import Agent, AgentError, AgentGone  # noqa: E402
 
 NODE = HERE / 'node_modules'
 KEEP_ENV = ('PATH', 'HOME', 'USER', 'LOGNAME', 'TMPDIR', 'LANG', 'LC_ALL')  # G1 : aucune clé API
 CODEX_ACTIONS = ('CommandExecution', 'FileChange', 'McpToolCall', 'DynamicToolCall', 'WebSearch')
+DSH_PROFILE_ENV, DSH_PROFILE = 'REPRISE_ACP_DSH_PROFILE', 'reprise-acp'
+DSH_ENDPOINT = 'asicloud.cudos.org'
 AGENTS = {
     'claude': {'package': '@agentclientprotocol/claude-agent-acp@0.119.2', 'bin': 'claude-agent-acp',
                'cli': 'claude', 'cli_env': 'CLAUDE_CODE_EXECUTABLE', 'env': {}, 'mode': 'default',
@@ -20,48 +34,253 @@ AGENTS = {
     'codex': {'package': '@agentclientprotocol/codex-acp@2.17.0', 'bin': 'codex-acp',
               'cli': 'codex', 'cli_env': 'CODEX_PATH', 'env': {'NO_BROWSER': '1'}, 'mode': 'read-only',
               'native': '.codex/sessions/*/*/*/*{session}.jsonl'},
+    # ACP natif : « mode » est une liste de préférences, prise parmi les modes que l'agent propose.
+    'dsh': {'acp': 'natif', 'package_name': '@deepseek-ai/dsh-acp', 'mode': ('read-only', 'default', 'ask'),
+            'model': None, 'current_model': 'asi1'},
+    'agy': {'acp': 'natif', 'mode': ('default', 'ask', 'read-only'),
+            'model': antigravity_expert.DEFAULT_CLI_MODEL, 'current_model': None},
 }
 
 
+def native_acp(name):
+    return AGENTS[name].get('acp') == 'natif'
+
+
 def installed():
-    return [name for name, row in AGENTS.items() if executable(row['cli'])]
+    """Agents essayés sans option : ceux à adaptateur. DSH et agy se demandent par --agent."""
+    return [name for name, row in AGENTS.items() if not native_acp(name) and executable(row['cli'])]
 
 
 def ensure_adapters():
     """Installe une fois les adaptateurs, sans second exemplaire des agents eux-mêmes."""
-    if all((NODE / '.bin' / row['bin']).exists() for row in AGENTS.values()):
+    rows = [row for name, row in AGENTS.items() if not native_acp(name)]
+    if all((NODE / '.bin' / row['bin']).exists() for row in rows):
         return
     if not shutil.which('npm'):
         sys.exit('Les adaptateurs ACP demandent Node.js 22 ou plus récent (npm introuvable).')
     print('Installation des adaptateurs ACP dans experiments/acp/node_modules…', file=sys.stderr)
     subprocess.run(['npm', 'install', '--prefix', str(HERE), '--omit=optional', '--ignore-scripts', '--no-save',
                     '--no-package-lock', '--no-audit', '--no-fund', '--silent',
-                    *(row['package'] for row in AGENTS.values())], check=True)
+                    *(row['package'] for row in rows)], check=True)
 
 
-def launch(name, extra=None):
-    """Commande et environnement de l'adaptateur, branché sur l'agent déjà installé."""
+def launch(name, extra=None, folder=None):
+    """Commande et environnement ACP ; PermissionError si la route gratuite n'est pas établie (G1)."""
+    if native_acp(name):
+        try:
+            return _launch_dsh(folder) if name == 'dsh' else _launch_agy()
+        except (OSError, ValueError) as error:
+            raise PermissionError(f'{name} : route gratuite non vérifiable ({type(error).__name__}) (G1).') from None
     row = AGENTS[name]
     env = {key: os.environ[key] for key in KEEP_ENV if key in os.environ}
     env.update(row['env'], **{row['cli_env']: executable(row['cli'])}, **(extra or {}))
     return [str(NODE / '.bin' / row['bin'])], env
 
 
-def native_actions(name, home, session):
-    """Identifiants des actions déjà présentes dans le journal natif de l'agent."""
-    found = set()
-    for path in Path(home).glob(AGENTS[name]['native'].format(session=session)):
-        for line in path.read_text(encoding='utf-8').splitlines():
-            try:
-                row = json.loads(line)
-            except ValueError:
+def _launch_dsh(folder):
+    """Profil dédié + surcouche asi-cloud/asi1 ; DSH lit sa clé dans son propre magasin."""
+    program = dsh_expert.default_program()
+    if not program:
+        raise PermissionError('dsh : lanceur introuvable.')
+    profile = dsh_expert.validate_profile(os.environ.get(DSH_PROFILE_ENV, DSH_PROFILE))
+    patch = dsh_expert.dsh_home() / 'profiles' / profile / 'cordis.patch.yml'
+    if not patch.is_file() or DSH_ENDPOINT not in patch.read_text(encoding='utf-8'):
+        raise PermissionError(f'dsh : profil « {profile} » absent ou sans ASI:Cloud (voir README) (G1).')
+    overlay, _ = dsh_expert.write_overlay(folder, 'asi-cloud', 'asi1')
+    env = dsh_expert.child_environment()
+    env['DSH_PERMISSION_MODE'] = 'read-only'  # les écritures doivent être soumises à Reprise
+    return [program, '--profile', profile, '--patch', str(overlay)], env
+
+
+def _launch_agy():
+    """HOME dédié et seule la clé AI Studio gérée par Reprise : jamais celle de l'environnement."""
+    program = antigravity_expert.default_agy_program()
+    home = Path(antigravity_expert.DEFAULT_CLI_HOME)
+    key = agy_session.read_key()
+    if not program or not home.is_dir() or not key:
+        raise PermissionError('agy : CLI, HOME dédié ou clé AI Studio gérée par Reprise absent (G1).')
+    return [program, 'acp', '--stdio', '--sandbox'], antigravity_expert.cli_environment(home, key)
+
+
+def _normal(value):
+    return re.sub(r'[^a-z0-9]', '', str(value or '').lower())
+
+
+class NativeAgent(Agent):
+    """Agent à ACP natif : modes, modèles et reprise sont ceux qu'il annonce."""
+
+    def __init__(self, spec, *args):
+        self.spec, self.replaying, self.capabilities, self.seen = spec, False, {}, {}
+        super().__init__(*args)
+
+    def initialize(self):
+        found = super().initialize()
+        self.capabilities = found.get('agentCapabilities') or {}
+        info = found.get('agentInfo') or {}
+        self.seen['agent_info'] = {key: str(info[key])[:64] for key in ('name', 'version') if info.get(key)}
+        return found
+
+    def open(self, cwd, servers, mode, resume=None):
+        params = {'cwd': str(cwd), 'mcpServers': [
+            {'name': name, 'command': command[0], 'args': command[1:], 'env': []}
+            for name, command in servers.items()]}
+        method = 'session/new'
+        if resume:
+            params['sessionId'] = resume
+            if 'resume' in (self.capabilities.get('sessionCapabilities') or {}):
+                method = 'session/resume'
+            elif self.capabilities.get('loadSession'):
+                method, self.replaying = 'session/load', True  # l'historique rejoué n'est pas une nouvelle action
+            else:
+                raise AgentError('session/resume et session/load non annoncés')
+        try:
+            found = self.request(method, params)
+        finally:
+            self.replaying, self.text = False, ''
+        self.session = resume or found['sessionId']
+        self.seen['reprise' if resume else 'ouverture'] = method
+        modes = found.get('modes') or {}
+        offered = [row.get('id') for row in modes.get('availableModes') or ()]
+        chosen = next((value for value in mode if value in offered), None)
+        if chosen:
+            self.request('session/set_mode', {'sessionId': self.session, 'modeId': chosen})
+        if offered:
+            self.seen.update(modes=offered, mode=chosen or modes.get('currentModeId'))
+        self._model(found, required=not resume)
+
+    def _model(self, found, required):
+        """Jamais de substitution silencieuse : le modèle demandé, ou l'arrêt avant toute demande."""
+        models = found.get('models') or {}
+        current, expected = models.get('currentModelId'), self.spec['current_model']
+        if current:
+            self.seen['modele_courant'] = str(current)[:128]
+            if expected and expected not in str(current):
+                raise PermissionError(f'{self.name} : modèle courant inattendu « {str(current)[:128]} » (G1).')
+        if not self.spec['model']:
+            return
+        wanted, offered = _normal(self.spec['model']), []
+        for row in models.get('availableModels') or ():
+            offered.append(str(row.get('modelId'))[:128])
+            if wanted in (_normal(row.get('modelId')), _normal(row.get('name'))):
+                self.request('session/set_model', {'sessionId': self.session, 'modelId': row['modelId']})
+                self.seen['modele'] = row['modelId']
+                return
+        for option in found.get('configOptions') or ():
+            if option.get('category') != 'model':
                 continue
+            choices = [row for entry in option.get('options') or () for row in entry.get('options') or [entry]]
+            for row in choices:
+                offered.append(str(row.get('value'))[:128])
+                if wanted in (_normal(row.get('value')), _normal(row.get('name'))):
+                    self.request('session/set_config_option',
+                                 {'sessionId': self.session, 'configId': option['id'], 'value': row['value']})
+                    self.seen['modele'] = row['value']
+                    return
+        if required:
+            raise PermissionError(f'{self.name} : « {self.spec["model"]} » non proposé ; proposés : '
+                                  f'{", ".join(offered) or "aucun"}.')
+
+    def check_free(self, allowed=(), timeout=15):
+        """G1 déjà vérifiée par launch() sur la configuration : ACP n'annonce rien ici."""
+        if self.gone:
+            raise AgentGone('initialize')
+        self.auth = 'configuration'
+
+    def _action(self, update):
+        if not self.replaying:
+            super()._action(update)
+
+
+def connect(name, command, env, cwd, journal, work_id, decide):
+    args = (name, command, env, cwd, journal, work_id, decide)
+    return NativeAgent(AGENTS[name], *args) if native_acp(name) else Agent(*args)
+
+
+def versions(name, env):
+    """Versions relevées sur cette machine ; « non relevée » plutôt que supposée."""
+    if not native_acp(name):
+        return {'adaptateur': AGENTS[name]['package']}
+    program = dsh_expert.default_program() if name == 'dsh' else antigravity_expert.default_agy_program()
+    try:
+        done = subprocess.run([program, '--version'], env=env, capture_output=True, text=True, timeout=30,
+                              stdin=subprocess.DEVNULL)
+        found = {'cli': (done.stdout.strip().splitlines() or ['non relevée'])[0][:64]}
+    except (OSError, TypeError, subprocess.TimeoutExpired):
+        found = {'cli': 'non relevée'}
+    if name == 'dsh':
+        found['dsh-acp'] = package_versions(Path(program).parents[3], AGENTS[name]['package_name']) or 'non relevée'
+    return found
+
+
+def package_versions(root, package):
+    """Versions d'un paquet npm livré sous ce dossier."""
+    found = set()
+    for path in Path(root).glob(f'**/node_modules/{package}/package.json'):
+        try:
+            found.add(str(json.loads(path.read_text(encoding='utf-8'))['version']))
+        except (OSError, ValueError, KeyError):
+            continue
+    return ', '.join(sorted(found))
+
+
+def _rows(path):
+    for line in path.read_text(encoding='utf-8').splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict):
+            yield row
+
+
+def native_actions(name, home, session):
+    """Actions du journal natif : [(identifiant ou None, outil, arguments)], gardés en mémoire seulement."""
+    if name == 'dsh':
+        try:
+            log = handoff_readers.locate(handoff_readers.dsh_sessions_dir(), session)
+            events = handoff_readers.load(log)[1]
+        except handoff_readers.ReaderError:
+            return []
+        return [(row['data'].get('callId'), str(row['data'].get('name')), str(row['data'].get('arguments')))
+                for row in events if row.get('type') == 'tool/call' and isinstance(row.get('data'), dict)]
+    if name == 'agy':
+        if not handoff_readers.SESSION_ID.fullmatch(str(session)):
+            return []
+        found = []
+        for path in Path(antigravity_expert.DEFAULT_CLI_HOME).glob(
+                f'**/brain/{session}/.system_generated/logs/transcript.jsonl'):
+            for row in _rows(path):
+                found += [(call.get('id'), str(call.get('name')), json.dumps(call.get('args'), ensure_ascii=False))
+                          for call in row.get('tool_calls') or () if isinstance(call, dict)]
+        return found
+    found = {}
+    for path in Path(home).glob(AGENTS[name]['native'].format(session=session)):
+        for row in _rows(path):
             if name == 'claude':
                 content = (row.get('message') or {}).get('content')
-                found |= {block['id'] for block in content if isinstance(block, dict)
-                          and block.get('type') == 'tool_use'} if isinstance(content, list) else set()
+                for block in content if isinstance(content, list) else ():
+                    if isinstance(block, dict) and block.get('type') == 'tool_use':
+                        found[block['id']] = str(block.get('name'))
             else:  # l'appel `exec` d'un modèle récent n'est qu'une enveloppe : compter ce qu'il a lancé
                 item = (row.get('payload') or {}).get('item') or {}
                 if item.get('type') in CODEX_ACTIONS and row['payload'].get('type') == 'item_completed':
-                    found.add(item['id'])
-    return found
+                    found[item['id']] = item['type']
+    return [(ident, tool, '') for ident, tool in found.items()]
+
+
+def compare(native, actions, markers=()):
+    """Rapproche les actions elles-mêmes (leçon A1 de #688) : par identifiant, sinon, une pour une,
+    par l'argument de l'essai que portent les deux. Rend (outils natifs sans équivalent, ACP en trop)."""
+    free = dict(actions)
+    rest = [row for row in native if free.pop(str(row[0]), None) is None]
+    mark = lambda text: next((word for word in markers if word in text), None)
+    missing = []
+    for _, tool, text in rest:
+        word = mark(text)
+        match = next((ident for ident, action in free.items() if word and mark(json.dumps(
+            [action.get('title'), action.get('rawInput')], ensure_ascii=False, default=str)) == word), None)
+        if match is None:
+            missing.append(tool)
+        else:
+            del free[match]
+    return missing, len(free)

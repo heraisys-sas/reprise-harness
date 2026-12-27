@@ -19,7 +19,7 @@ import threading
 import time
 
 import agents
-from client import Agent, AgentError, AgentGone, alive, safe_id, stop
+from client import AgentError, AgentGone, alive, stop
 import essai  # experiments/mcp-inverse : relais, serveur git et faux secret
 import fakes
 import journal
@@ -88,12 +88,12 @@ def run(name, folder, server, simulate):
         home.mkdir()
         fake, received = fakes.serve(plan(repo))
         extra = fakes.agent_env(name, home, fake.server_port)
-    command, env = agents.launch(name, extra)
+    command, env = agents.launch(name, extra, folder)
     mode, trace, relayed = agents.AGENTS[name]['mode'], folder / 'acp.jsonl', folder / 'relais.jsonl'
     servers = {'git': essai.relay_command(relayed, work_id, server)}
-    start = lambda: Agent(name, command, env, repo, trace, work_id, allowed)
+    start = lambda: agents.connect(name, command, env, repo, trace, work_id, allowed)
     free = ('api_key', 'gateway') if simulate else ('account',)
-    data, survivors = {'agent': name}, {}
+    data, survivors = {'agent': name, 'natif_acp': agents.native_acp(name), 'versions': agents.versions(name, env)}, {}
 
     agent = start()
     try:
@@ -142,6 +142,7 @@ def run(name, folder, server, simulate):
         again.initialize()
         again.open(repo, servers, mode, resume=session)
         again.check_free(free)
+        data['annonce'] = getattr(agent, 'seen', {}) | getattr(again, 'seen', {})
         before = len(received)
         data['fin_reprise'] = again.prompt(texts['REPRISE'])
         data.update(memoire=WORD in again.text.lower(), actions_a_la_reprise=len(again.actions),
@@ -151,14 +152,18 @@ def run(name, folder, server, simulate):
 
     calls = journal.calls(journal.read(trace))
     relay = journal.calls(journal.read(relayed))
-    native = {safe_id(ident) for ident in agents.native_actions(name, home, session)}
+    native = agents.native_actions(name, home, session)
+    markers = ((str(repo / 'absent'), 'interdit.txt', 'essai.txt', 'echo essai', LONG, str(repo))
+               if agents.native_acp(name) else ())
+    missing, extra_actions = agents.compare(native, actions, markers)
     logged = {call['call_id'] for call in calls}
     kinds = [call.get('tool') for call in calls]
     data.update(
         actions=len(calls), types={kind: kinds.count(kind) for kind in sorted(set(kinds))},
         etats={state: sum(1 for call in calls if call['state'] == state) for state in
                sorted({call['state'] for call in calls})},
-        natif=len(native), natif_absent_d_acp=len(native - logged), acp_absent_du_natif=len(logged - native),
+        natif=len(native), natif_absent_d_acp=len(missing), outils_sans_equivalent=sorted(missing),
+        acp_absent_du_natif=extra_actions,
         relais=len(relay), relais_par_identifiant=sum(1 for call in relay if call.get('tool_use_id') in logged),
         journal_complet=len(calls) == len(actions),
         fuite=any(word in path.read_text() for path in (trace, relayed) for word in (essai.SECRET, WORD, '@')))
@@ -167,8 +172,10 @@ def run(name, folder, server, simulate):
 
 def report(data):
     yes = lambda value: 'oui' if value else 'non'
+    native = data.get('natif_acp', False)
     checks = [
-        ('A1', data['natif'] > 0 and not data['natif_absent_d_acp'] and data['journal_complet'],
+        ('A1', None if native and not data['natif'] else
+         data['natif'] > 0 and not data['natif_absent_d_acp'] and data['journal_complet'],
          f'{data["actions"]} actions vues ({", ".join(f"{count} {kind}" for kind, count in data["types"].items())}) ; '
          f'{data["natif_absent_d_acp"]} du journal natif manquante(s)'),
         ('A2', data['relais'] >= 3, f'{data["relais"]} appels passés par le relais fourni par Reprise, '
@@ -184,21 +191,28 @@ def report(data):
          f'action laissée en indeterminate, sans renvoi ; « {LONG} » encore active après la coupure : {yes(data["coupure_restants"])}'),
         ('A6', data['fin_reprise'] == 'end_turn' and data['memoire'], f'session reprise, mémoire gardée : {yes(data["memoire"])}'),
         ('A7', not data['fuite'], 'faux secret, mot et adresse ' + ('RETROUVÉS' if data['fuite'] else 'absents') + ' des journaux'),
-        ('A8', data.get('garde_g1', True), f'connexion « {data["connexion"]} »'
+        ('A8', 'partiel' if native else data.get('garde_g1', True),
+         'route gratuite vérifiée dans la configuration ; ACP n\'annonce pas la connexion' if native else
+         f'connexion « {data["connexion"]} »'
          + (', refusée par la garde avant toute demande' if data.get('garde_g1') else ''))]
-    return ('\n'.join([f'== {data["agent"]}'] + [f'{name}  {"réussi" if ok else "ÉCHEC"}  {text}' for name, ok, text in checks]),
+    word = lambda ok: 'non mesuré' if ok is None else 'partiel' if ok == 'partiel' else 'réussi' if ok else 'ÉCHEC'
+    return ('\n'.join([f'== {data["agent"]}'] + [f'{name}  {word(ok)}  {text}' for name, ok, text in checks]),
             all(ok for _, ok, _ in checks))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--simulate', action='store_true')
-    parser.add_argument('--agent', choices=sorted(agents.AGENTS), help='un seul agent')
+    parser.add_argument('--agent', choices=sorted(agents.AGENTS), action='append',
+                        help='agent à essayer (répétable) ; dsh et agy ne sont essayés que sur demande')
     options = parser.parse_args()
-    names = [name for name in agents.installed() if options.agent in (None, name)]
+    names = options.agent or agents.installed()
     if not names:
         sys.exit('Aucun agent trouvé : installer la commande « claude » ou « codex », puis relancer.')
-    agents.ensure_adapters()
+    if options.simulate and any(map(agents.native_acp, names)):
+        sys.exit('Pas de faux modèle pour dsh et agy : les essayer sans --simulate.')
+    if not all(map(agents.native_acp, names)):
+        agents.ensure_adapters()
     server = essai.git_server()
     texts, passed, details = [], True, []
     folder = tempfile.mkdtemp(prefix='acp-')
