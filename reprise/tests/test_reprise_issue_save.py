@@ -632,6 +632,26 @@ class MultiIssueSaveTest(SaveBase):
         self.assertNotIsInstance(caught.exception, save_mod.NoIssueTaken)
         self.assertIn('reprise_issue_finish', str(caught.exception))
 
+    def test_plafond_number_claim_pending_doublon_casse_et_replay_casse(self):
+        with self.assertRaises(work.WorkError):
+            save_mod.check_number(2 ** 63)
+        self.write('src/a.py', 'print(42)\n')
+        first = self.save('casse replay', idempotency_key='k-casse', number=N)
+        self.assertEqual(self.save('casse replay', idempotency_key='k-casse', repo='O/R', number=N), first)
+
+        self.store.claim(REPO, 301, 'claude', 'claude')
+        with self.assertRaises(work.WorkError) as caught:
+            save_mod.active_issue(self.store, 'claude', REPO, number=301)
+        self.assertIn('Prise déjà en cours', str(caught.exception))
+
+        # Doublon de casse sur repo : selectionne la ligne de l'acteur de facon deterministe.
+        self.store.claim('O/R', 302, 'codex', 'codex')
+        self.store.advance('O/R', 302, 'codex', work.TAKEN, branch='codex/302-x', worktree=self.wt)
+        self.store.claim('o/r', 302, 'claude', 'claude')
+        self.store.advance('o/r', 302, 'claude', work.TAKEN, branch='claude/302-y', worktree=self.wt)
+        found = save_mod.active_issue(self.store, 'claude', 'O/R', number=302)
+        self.assertEqual((found['actor'], found['repo']), ('claude', 'o/r'))
+
 
 if __name__ == '__main__':
     unittest.main()

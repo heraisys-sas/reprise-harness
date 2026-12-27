@@ -157,19 +157,23 @@ def check_base(base):
 def active_issue(store, actor, repo, number=None):
     save_mod.check_number(number)
     if number is not None:
-        raw = store.db.execute(
-            'SELECT %s FROM work_issues WHERE LOWER(repo)=? AND number=? AND state IN (?, ?, ?)'
+        rows = store.db.execute(
+            'SELECT %s FROM work_issues WHERE LOWER(repo)=? AND number=? AND state IN (?, ?, ?) '
+            'ORDER BY CASE WHEN actor=? THEN 0 ELSE 1 END, repo'
             % ', '.join(work._ISSUE_COLUMNS),
-            (repo.lower(), number, work.TAKEN, work.SAVE_PENDING, work.FINISH_PENDING)).fetchone()
-        if raw is None:
+            (repo.lower(), number, work.TAKEN, work.SAVE_PENDING, work.FINISH_PENDING, actor)).fetchall()
+        if not rows:
             other = store.db.execute(
-                'SELECT actor FROM work_issues WHERE LOWER(repo)=? AND number=? AND state IN (?, ?, ?, ?)',
+                'SELECT actor, state FROM work_issues WHERE LOWER(repo)=? AND number=? AND state IN (?, ?, ?, ?) '
+                'ORDER BY CASE WHEN actor=? THEN 0 ELSE 1 END, repo',
                 (repo.lower(), number, work.CLAIM_PENDING, work.TAKEN,
-                 work.SAVE_PENDING, work.FINISH_PENDING)).fetchone()
+                 work.SAVE_PENDING, work.FINISH_PENDING, actor)).fetchone()
             if other is not None and other[0] != actor:
                 raise work.NotOwner()
+            if other is not None and other[1] == work.CLAIM_PENDING:
+                raise work.WorkError('Prise déjà en cours pour #%d : réessaie dans un instant.' % number)
             raise NoIssueTaken()
-        row = work._row_dict(raw)
+        row = work._row_dict(rows[0])
         if row['actor'] != actor:
             raise work.NotOwner()
         if row['state'] == work.SAVE_PENDING:
@@ -460,8 +464,10 @@ def _replay(store, actor, repo, summary, outcome, idempotency_key, now, number=N
     if not recorded or recorded['op'] != OP or recorded['state'] != 'succeeded':
         return None
     target = recorded['number'] if number is None else number
-    again = store.begin_op(actor, _key(idempotency_key), OP, _args(repo, target, outcome, summary),
-                           repo, target, now=now)
+    arg_repo = (recorded['repo'] if isinstance(recorded['repo'], str)
+                and recorded['repo'].lower() == repo.lower() else repo)
+    again = store.begin_op(actor, _key(idempotency_key), OP, _args(arg_repo, target, outcome, summary),
+                           recorded['repo'], target, now=now)
     return again['result']
 
 

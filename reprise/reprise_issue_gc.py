@@ -62,7 +62,8 @@ WORK_AVAILABLE = finish_mod.WORK_AVAILABLE
 WORK_BLOCKED = 'work:blocked'
 RELEASE_STATES = ('available', 'blocked')
 RELEASE_REASON = 'libération opérateur'
-_PRIVATE_PATH_RE = re.compile(r'(?:^|[\s(`"\'])/(?:Users|home|private/var)/')
+_PRIVATE_PATH_RE = re.compile(r'(?i)(?:/(?:Users|home|private/var|Volumes)/|~/\S)')
+MAX_COMMENT_PAGES = 10
 # Worktrees de sessions d'agents (scratchpads) : listes, jamais supprimes.
 SCRATCH_RE = re.compile(r'(^|/)scratchpad(/|$)')
 CLI_AUDIT = {'channel': 'cli', 'command': 'work.gc'}
@@ -167,9 +168,18 @@ def read_pull(actor, repo, number, gh_kwargs):
 
 
 def _comments(actor, repo, number, gh_kwargs):
-    _status, items = reprise_gh.request(actor, 'GET', '/repos/%s/issues/%d/comments?per_page=100' % (repo, number),
-                                        op='read', repo=repo, **_gh(gh_kwargs))
-    return [c.get('body') or '' for c in items if isinstance(c, dict)] if isinstance(items, list) else []
+    bodies = []
+    for page in range(1, MAX_COMMENT_PAGES + 1):
+        query = 'per_page=100' if page == 1 else 'per_page=100&page=%d' % page
+        _status, items = reprise_gh.request(
+            actor, 'GET', '/repos/%s/issues/%d/comments?%s' % (repo, number, query),
+            op='read', repo=repo, **_gh(gh_kwargs))
+        if not isinstance(items, list):
+            break
+        bodies.extend(c.get('body') or '' for c in items if isinstance(c, dict))
+        if len(items) < 100:
+            break
+    return bodies
 
 
 def _generation(row):
@@ -214,8 +224,8 @@ def plan(store, workspace, repo, actor=ACTOR, now=None, scratch_re=SCRATCH_RE, *
               'orphans': _orphans(workspace, rows, worktrees, scratch_re)}
     for row in rows:
         state, expired = row['state'], row['lease_until'] < now
-        base = {'number': row['number'], 'branch': row['branch'], 'harness': row['harness'], 'state': state,
-                'pull': row['pull'], 'worktree': row['worktree']}
+        base = {'repo': row['repo'], 'number': row['number'], 'branch': row['branch'], 'harness': row['harness'],
+                'state': state, 'pull': row['pull'], 'worktree': row['worktree']}
         if state == work.RELEASED:
             continue
         if state in (work.FINISHED, work.MERGED) and row['pull']:
@@ -257,7 +267,7 @@ def _strip_labels(actor, repo, number, harness, gh_kwargs, add_available=False):
     for name in current:
         if not isinstance(name, str):
             continue
-        if name == 'agent:%s' % harness or (name.startswith('work:') and not (add_available and name == WORK_AVAILABLE)):
+        if name.startswith('agent:') or (name.startswith('work:') and not (add_available and name == WORK_AVAILABLE)):
             done[name] = reprise_gh.remove_label(actor, repo, number, name, **kw)
     if add_available:
         added = reprise_gh.add_labels(actor, repo, number, [WORK_AVAILABLE], current=current, **kw)
@@ -267,7 +277,8 @@ def _strip_labels(actor, repo, number, harness, gh_kwargs, add_available=False):
 
 def _clean_merged(store, workspace, common_dir, repo, item, actor, now, gh_kwargs):
     number, branch = item['number'], item['branch']
-    row = store.issue(repo, number)
+    store_repo = item.get('repo') or repo
+    row = store.issue(store_repo, number)
     if row is None or row['state'] not in (work.FINISHED, work.MERGED):
         return 'ignoree (etat change)'
     with work.operation_lock(common_dir):
@@ -276,20 +287,21 @@ def _clean_merged(store, workspace, common_dir, repo, item, actor, now, gh_kwarg
             item['problems'] = problems
             return 'bloquee'
         if row['state'] == work.FINISHED:
-            row = store.mark_merged(repo, number, pull=row['pull'], now=now)
+            row = store.mark_merged(store_repo, number, pull=row['pull'], now=now)
         target = _issue_dir(workspace, number)
         if os.path.isdir(target):
             _git(workspace, 'worktree', 'remove', target)
         if branch and _local_tip(workspace, branch):
             _git(workspace, 'branch', '-D', branch)
     item['labels'] = _strip_labels(actor, repo, number, row['harness'], gh_kwargs)
-    store.release(repo, number, now=now)
+    store.release(store_repo, number, now=now)
     return 'nettoyee'
 
 
 def _release_expired(store, repo, item, actor, now, gh_kwargs):
     number = item['number']
-    row = store.issue(repo, number)
+    store_repo = item.get('repo') or repo
+    row = store.issue(store_repo, number)
     if row is None or row['state'] == work.RELEASED or not row['lease_until'] < now:
         return 'ignoree (bail renouvele)'
     if row['state'] != work.HANDOFF:
@@ -303,7 +315,7 @@ def _release_expired(store, repo, item, actor, now, gh_kwargs):
                        row['state'], row['branch'] or '-'))
             reprise_gh.comment(actor, number, repo, text, **_gh(gh_kwargs))
         item['labels'] = _strip_labels(actor, repo, number, row['harness'], gh_kwargs, add_available=True)
-    if store.release_expired(repo, number, now=now) is None:
+    if store.release_expired(store_repo, number, now=now) is None:
         return 'ignoree (bail renouvele)'
     return 'liberee'
 
@@ -359,13 +371,17 @@ class _ReadOnlyWorkStore(object):
     def rows(self):
         try:
             present = [r[1] for r in self.db.execute('PRAGMA table_info(work_issues)')]
+            if not present:
+                return []
+            cols = [c for c in work._ISSUE_COLUMNS if c in present]
+            if not cols:
+                return []
+            raw_rows = self.db.execute(
+                'SELECT %s FROM work_issues ORDER BY repo, number' % ', '.join(cols)).fetchall()
         except sqlite3.Error:
             raise work.StoreError('Registre de travail illisible.') from None
-        if not present:
-            return []
-        cols = [c for c in work._ISSUE_COLUMNS if c in present]
         result = []
-        for raw in self.db.execute('SELECT %s FROM work_issues ORDER BY repo, number' % ', '.join(cols)).fetchall():
+        for raw in raw_rows:
             row = dict(zip(cols, raw))
             for missing in work._ISSUE_COLUMNS:
                 row.setdefault(missing, None)
@@ -407,7 +423,8 @@ def list_active(workspace, repo=None, work_path=None, now=None):
             'repo': row['repo'], 'number': row['number'], 'actor': row['actor'],
             'harness': row['harness'], 'state': row['state'], 'branch': row['branch'],
             'worktree': row['worktree'], 'pull': row['pull'], 'head_sha': row['head_sha'],
-            'lease_until': row['lease_until'], 'expired': bool(row['lease_until'] < now),
+            'lease_until': row['lease_until'],
+            'expired': bool(row['lease_until'] is not None and row['lease_until'] < now),
         })
     return {'repo': repo_slug, 'items': items}
 
@@ -427,12 +444,10 @@ def _check_reason(reason):
     return reason
 
 
-def _release_marker_key(tag, target_label, reason, labels_to_remove):
-    payload = [tag, target_label, reason]
-    if tag == 'sans-registre':
-        payload.append(sorted(labels_to_remove))
+def _release_marker_key(row, target_label, reason):
+    token = repr(float(row['created_at'])) if row is not None and row.get('created_at') is not None else 'sans-registre'
     digest = hashlib.sha256(
-        json.dumps(payload, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+        json.dumps([token, target_label, reason], ensure_ascii=False, separators=(',', ':')).encode('utf-8')
     ).hexdigest()
     return '<!-- reprise-release-key: %s -->' % digest
 
@@ -456,9 +471,9 @@ def _worktree_info(workspace, number, row):
         ignored = save_mod.ignored_data(target)
         tip = _git(target, 'rev-parse', 'HEAD')
         expected = row.get('head_sha') if row else None
-        if expected and tip and tip != expected:
+        if tip and (not expected or tip != expected):
             unpushed = True
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, work.WorkError, OSError):
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, work.WorkError, OSError, UnicodeDecodeError):
         dirty = True
         readable = False
     return {'path': target, 'exists': True, 'dirty': dirty, 'ignored': ignored, 'unpushed': unpushed,
@@ -541,7 +556,7 @@ def release_issue(workspace, number, repo=None, apply_changes=False, target_stat
             kw = _gh(gh_kwargs)
             bodies = _comments(actor, repo, number, gh_kwargs)
             tag = _generation(row) if row else 'sans-registre'
-            release_key = _release_marker_key(tag, data['target_label'], data['reason'], data['labels_to_remove'])
+            release_key = _release_marker_key(row, data['target_label'], data['reason'])
             if not any(release_key in b for b in bodies):
                 notes = []
                 if not data['worktree_info'].get('readable', True):
@@ -695,7 +710,7 @@ def _positive_int(value):
         num = int(value)
     except ValueError:
         raise argparse.ArgumentTypeError('entier positif attendu')
-    if num < 1 or str(num) != value.strip():
+    if num < 1 or num > save_mod.MAX_ISSUE_NUMBER or str(num) != value.strip():
         raise argparse.ArgumentTypeError('entier positif attendu')
     return num
 

@@ -647,6 +647,50 @@ class GhMcpTest(unittest.TestCase):
         self.assertIn('--issue', str(caught.exception))
         self.assertNotIn('reprise_issue_save', str(caught.exception))
 
+    def test_request_review_valide_number_et_issue_figee_bloque_autres_ecritures(self):
+        import reprise_issue_work as work
+
+        actor = 'claude-code-worker'
+        secret, _ = self.issue(actor, name='jeton-774-metaai')
+        work_path = os.path.join(self.dir, 'gh-work-774-metaai.sqlite')
+        store = work.WorkStore(work_path)
+        try:
+            store.claim('o/r', 764, actor, 'claude')
+            store.advance('o/r', 764, actor, work.TAKEN, branch='claude/764-x', worktree=self.dir)
+        finally:
+            store.close()
+        open_server = reprise_gh_mcp.GhServer(
+            'codex', allow_write=True, policy_path=self.policy, audit_path=self.audit,
+            token_provider=self.provider, token=self.issue('codex', name='j-codex-rr')[0],
+            registry_path=self.registry, workspace=self.dir, repo='o/r', work_path=work_path)
+        with mock.patch('reprise_gh_metaai.request_review') as req:
+            _, replies = self.run_frames(
+                open_server,
+                _call(1, 'reprise_gh_request_review', {'repo': 'o/r', 'number': True}),
+                _call(2, 'reprise_gh_request_review', {'repo': 'o/r', 'number': 0}),
+                _call(3, 'reprise_gh_request_review', {'repo': 'o/r', 'number': 2 ** 63}))
+            for reply in replies:
+                self.assertTrue(reply['result']['isError'], reply)
+            req.assert_not_called()
+
+        fixed = reprise_gh_mcp.GhServer(
+            'codex', allow_write=True, policy_path=self.policy, audit_path=self.audit,
+            token_provider=self.provider, token=self.issue('codex', name='j-codex-fx')[0],
+            registry_path=self.registry, workspace=self.dir, repo='o/r', work_path=work_path, issue=764)
+        _, tools = self.tool_names(fixed)
+        names = {t['name'] for t in tools}
+        for blocked in ('reprise_gh_create_issue', 'reprise_gh_create_pull', 'reprise_gh_review',
+                        'reprise_gh_request_review', 'reprise_gh_merge'):
+            self.assertNotIn(blocked, names)
+        _, replies = self.run_frames(
+            fixed,
+            _call(1, 'reprise_gh_merge', {'repo': 'o/r', 'number': 764}),
+            _call(2, 'reprise_gh_read', {'path': '/repos/autre/depot/issues/1'}),
+            _call(3, 'reprise_gh_close_issue', {'repo': 'o/r', 'number': 999}))
+        for reply in replies:
+            self.assertTrue(reply['result']['isError'], reply)
+        self.assertIn('Fermeture', json.dumps(replies[2], ensure_ascii=False))
+
 
 class ReadCompactAndFieldsTests(unittest.TestCase):
     """Option compact/fields sur reprise_gh_read pour éviter la troncature 32 Ko."""

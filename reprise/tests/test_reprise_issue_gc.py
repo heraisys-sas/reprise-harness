@@ -407,11 +407,70 @@ class ListAndReleaseTest(GcBase):
         self.assertEqual(self.state_of(), work.TAKEN)
         self.assertEqual(self.fake.posts('/issues/%d/comments' % N), [])
 
-        for bad_reason in ('ligne1\nligne2', 'tok ' + 'ghp_' + 'a' * 36, 'voir /Users/alice/secret'):
+        for bad_reason in ('ligne1\nligne2', 'tok ' + 'ghp_' + 'a' * 36, 'voir /Users/alice/secret',
+                           'bloqué:/Users/alice/p', '/users/alice/p', '/Volumes/Disque/x', '~/secret'):
             with self.subTest(bad=bad_reason), self.assertRaises(work.WorkError):
                 gc_mod.release_issue(self.ws, N, repo=REPO, apply_changes=False, reason=bad_reason,
                                      work_path=self.work_path, policy_path=self.policy,
                                      audit_path=self.audit, token_provider=lambda: TOKEN, auth='no_tty')
+
+    def test_gc_casse_repo_lease_none_marker_et_comments_pagines(self):
+        # _worktree_info : head_sha absent avec HEAD local -> unpushed=True (avant suppression par gc).
+        info = gc_mod._worktree_info(self.ws, N, {'head_sha': None})
+        self.assertTrue(info['unpushed'])
+
+        # _clean_merged / _release_expired respectent la casse stockee (row['repo']).
+        self.done()
+        self.store.db.execute('UPDATE work_issues SET repo=? WHERE repo=? AND number=?',
+                              ('O/R', REPO, N))
+        self.fake.merged.add(400)
+        self.fake.labels = ['agent:claude', 'agent:codex', 'work:active']
+        with mock.patch.object(reprise_gh.urllib.request, 'urlopen', self.fake):
+            res = self.gc(apply_changes=True, repo=REPO.lower(), now=time.time() + LATER)
+        self.assertEqual(res['merged'][0]['outcome'], 'nettoyee')
+        self.assertEqual(self.store.issue('O/R', N)['state'], work.RELEASED)
+        self.assertEqual(self.fake.labels, [])
+
+        # Marker de liberation : distinct dans la meme seconde et stable en sans-registre.
+        k1 = gc_mod._release_marker_key({'created_at': 1000.1}, 'work:available', 'r')
+        k2 = gc_mod._release_marker_key({'created_at': 1000.2}, 'work:available', 'r')
+        self.assertNotEqual(k1, k2)
+        self.assertEqual(gc_mod._release_marker_key(None, 'work:available', 'r'),
+                         gc_mod._release_marker_key(None, 'work:available', 'r'))
+
+        # list_active supporte lease_until=None.
+        fake_ro = mock.MagicMock()
+        fake_ro.rows.return_value = [{'repo': REPO, 'number': 1, 'actor': 'a', 'harness': 'h',
+                                      'state': work.TAKEN, 'branch': 'b', 'worktree': None,
+                                      'pull': None, 'head_sha': None, 'lease_until': None}]
+        with mock.patch.object(gc_mod, '_open_read_only', return_value=fake_ro):
+            listed = gc_mod.list_active(self.ws, repo=REPO, work_path=self.work_path)
+        self.assertFalse(listed['items'][0]['expired'])
+
+        # _comments pagine au-dela de 100 commentaires.
+        page1 = [{'body': 'c%d' % i} for i in range(100)]
+        page2 = [{'body': 'dernier'}]
+        with mock.patch.object(reprise_gh, 'request', side_effect=[(200, page1), (200, page2)]) as req:
+            bodies = gc_mod._comments('operator', REPO, N, {})
+        self.assertEqual(len(bodies), 101)
+        self.assertEqual(bodies[-1], 'dernier')
+        self.assertEqual(req.call_count, 2)
+
+        # Table sans colonne connue -> [] sans sqlite3.Error.
+        import sqlite3
+        ro = gc_mod._ReadOnlyWorkStore(self.work_path)
+        try:
+            with mock.patch.object(ro, 'db') as fake_db:
+                fake_db.execute.return_value = [(0, 'x')]
+                self.assertEqual(ro.rows(), [])
+                fake_db.execute.side_effect = [
+                    [(0, 'repo'), (1, 'number')],
+                    sqlite3.DatabaseError('page corrompue'),
+                ]
+                with self.assertRaises(work.StoreError):
+                    ro.rows()
+        finally:
+            ro.close()
 
     def test_worktree_illisible_et_erreurs_sqlite(self):
         with mock.patch.object(gc_mod, '_git', side_effect=gc_mod.take_mod.WorktreeTampered()):

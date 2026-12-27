@@ -421,9 +421,18 @@ class MultiIssueFinishTest(FinishBase):
         self._add_second_issue(300, actor='codex', branch='codex/300-autre')
         with self.assertRaises(work.NotOwner):
             self.finish('handoff', number=300)
-        for bad in (True, 0, -2, '299'):
+        for bad in (True, 0, -2, '299', 2 ** 63):
             with self.subTest(bad=bad), self.assertRaises(work.WorkError):
                 self.finish('handoff', number=bad)
+
+    def test_finish_replay_casse_repo_et_claim_pending(self):
+        self.saved()
+        first = self.finish('done', idempotency_key='fk-casse', number=N)
+        self.assertEqual(self.finish('done', idempotency_key='fk-casse', repo='O/R', number=N), first)
+        self.store.claim(REPO, 301, 'claude', 'claude')
+        with self.assertRaises(work.WorkError) as caught:
+            finish_mod.active_issue(self.store, 'claude', REPO, number=301)
+        self.assertIn('Prise déjà en cours', str(caught.exception))
 
 
 if __name__ == '__main__':

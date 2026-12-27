@@ -100,9 +100,12 @@ class SeveralIssuesTaken(work.WorkError):
                "(reprise_issue_save agit sur l'unique issue prise)")
 
 
+MAX_ISSUE_NUMBER = (1 << 31) - 1
+
+
 def check_number(number):
-    """Numero d'issue optionnel (#774) : entier positif strict (bool refuse)."""
-    if number is not None and (type(number) is not int or number < 1):
+    """Numero d'issue optionnel (#774) : entier positif strict borne pour SQLite (bool refuse)."""
+    if number is not None and (type(number) is not int or number < 1 or number > MAX_ISSUE_NUMBER):
         raise work.WorkError("Numero d'issue invalide : entier positif attendu.")
     return number
 
@@ -500,21 +503,25 @@ def check_index(worktree, known, expected, secrets=(), warnings=None):
 def active_issue(store, actor, repo, number=None):
     check_number(number)
     if number is not None:
-        row = store.db.execute(
-            'SELECT %s FROM work_issues WHERE LOWER(repo)=? AND number=? AND state IN (?, ?)'
+        rows = store.db.execute(
+            'SELECT %s FROM work_issues WHERE LOWER(repo)=? AND number=? AND state IN (?, ?) '
+            'ORDER BY CASE WHEN actor=? THEN 0 ELSE 1 END, repo'
             % ', '.join(work._ISSUE_COLUMNS),
-            (repo.lower(), number, work.TAKEN, work.SAVE_PENDING)).fetchone()
-        if row is None:
+            (repo.lower(), number, work.TAKEN, work.SAVE_PENDING, actor)).fetchall()
+        if not rows:
             other = store.db.execute(
-                'SELECT actor, state FROM work_issues WHERE LOWER(repo)=? AND number=? AND state IN (?, ?, ?, ?)',
+                'SELECT actor, state FROM work_issues WHERE LOWER(repo)=? AND number=? AND state IN (?, ?, ?, ?) '
+                'ORDER BY CASE WHEN actor=? THEN 0 ELSE 1 END, repo',
                 (repo.lower(), number, work.CLAIM_PENDING, work.TAKEN,
-                 work.SAVE_PENDING, work.FINISH_PENDING)).fetchone()
+                 work.SAVE_PENDING, work.FINISH_PENDING, actor)).fetchone()
             if other is not None and other[0] != actor:
                 raise work.NotOwner()
             if other is not None and other[1] == work.FINISH_PENDING:
                 raise work.WorkError('Finition déjà en cours pour #%d : relance reprise_issue_finish.' % number)
+            if other is not None and other[1] == work.CLAIM_PENDING:
+                raise work.WorkError('Prise déjà en cours pour #%d : réessaie dans un instant.' % number)
             raise NoIssueTaken()
-        found = work._row_dict(row)
+        found = work._row_dict(rows[0])
         if found['actor'] != actor:
             raise work.NotOwner()
         return found
@@ -602,7 +609,9 @@ def _replay(store, actor, repo, message, idempotency_key, now, number=None):
     if not recorded or recorded['op'] != OP or recorded['state'] != 'succeeded':
         return None
     target = recorded['number'] if number is None else number
-    again = store.begin_op(actor, key, OP, {'repo': repo, 'number': target, 'message': message},
+    arg_repo = (recorded['repo'] if isinstance(recorded['repo'], str)
+                and recorded['repo'].lower() == repo.lower() else repo)
+    again = store.begin_op(actor, key, OP, {'repo': arg_repo, 'number': target, 'message': message},
                            recorded['repo'], target, now=now)
     return again['result']
 

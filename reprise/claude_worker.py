@@ -377,6 +377,12 @@ def delegate(db, scope, program, root, question, *, token_file, subscription_onl
 
     Exécuté par le pont (synchrone) ou par le runner détaché, qui tient alors lui-même le verrou."""
     refused = {'mode': 'implementation', 'issue': issue, 'automatic_fallback': False}
+    if issue is None:
+        return refused | {'status': 'refused', 'reason': "Numero d'issue invalide : entier positif attendu."}
+    try:
+        save_mod.check_number(issue)
+    except WorkError as error:
+        return refused | {'status': 'refused', 'reason': str(error)}
     blocked = refusal(program, root, token_file)
     if blocked:
         return refused | blocked
