@@ -1,0 +1,290 @@
+name: Security checks
+on:
+  push:
+    branches: ['**']
+    paths:
+      - 'reprise/**'
+      - 'tools/**'
+      - 'deploy/**'
+      - 'harness/**'
+      - 'experiments/**'
+      - '.github/workflows/**'
+  pull_request:
+    paths:
+      - 'reprise/**'
+      - 'tools/**'
+      - 'deploy/**'
+      - 'harness/**'
+      - 'experiments/**'
+      - '.github/workflows/**'
+  workflow_dispatch:
+  schedule:
+    # Passe hebdomadaire pour capter les nouvelles CVE (trivy) et règles.
+    - cron: '23 3 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUFF_VERSION: '0.17.8'
+  BANDIT_VERSION: '1.9.4'
+  MYPY_VERSION: '2.5.0'
+  SEMGREP_VERSION: '1.190.0'
+  GITLEAKS_VERSION: '8.30.1'
+  TRIVY_VERSION: '0.77.0'
+  ACTIONLINT_VERSION: '1.7.12'
+  SEMGREP_SEND_METRICS: 'off'
+
+jobs:
+  scanners:
+    # Baseline (#792) : exécute les 8 analyseurs sans upload de code vers un
+    # service tiers, conserve les codes de sortie exacts dans $GITHUB_STEP_SUMMARY
+    # et publie des rapports compacts (retention 7 j, gitleaks --redact=100).
+    # Mode rapport initial (non bloquant) en attendant le tri du premier run.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Préparer les répertoires de rapports et d'outils
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/security-reports" "$RUNNER_TEMP/sec-bin"
+          : > "$RUNNER_TEMP/security-reports/status.tsv"
+          echo "$RUNNER_TEMP/sec-bin" >> "$GITHUB_PATH"
+
+      - name: Installer les analyseurs Python (ruff, bandit, mypy, semgrep)
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/sec-venv"
+          "$RUNNER_TEMP/sec-venv/bin/pip" install --quiet --disable-pip-version-check \
+            "ruff==${RUFF_VERSION}" \
+            "bandit==${BANDIT_VERSION}" \
+            "mypy==${MYPY_VERSION}" \
+            "semgrep==${SEMGREP_VERSION}"
+          echo "$RUNNER_TEMP/sec-venv/bin" >> "$GITHUB_PATH"
+
+      - name: Installer gitleaks, trivy, actionlint (checksums vérifiés) et shellcheck
+        run: |
+          set -euo pipefail
+          DL="$RUNNER_TEMP/sec-dl"
+          BIN="$RUNNER_TEMP/sec-bin"
+          mkdir -p "$DL"
+
+          # gitleaks
+          curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" -o "$DL/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_checksums.txt" -o "$DL/gitleaks.sha256"
+          (cd "$DL" && sha256sum --ignore-missing --check gitleaks.sha256)
+          tar -xzf "$DL/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" -C "$BIN" gitleaks
+
+          # trivy
+          curl -fsSL "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" -o "$DL/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          curl -fsSL "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_checksums.txt" -o "$DL/trivy.sha256"
+          (cd "$DL" && sha256sum --ignore-missing --check trivy.sha256)
+          tar -xzf "$DL/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" -C "$BIN" trivy
+
+          # actionlint
+          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" -o "$DL/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_checksums.txt" -o "$DL/actionlint.sha256"
+          (cd "$DL" && sha256sum --ignore-missing --check actionlint.sha256)
+          tar -xzf "$DL/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" -C "$BIN" actionlint
+
+          # shellcheck (préinstallé sur ubuntu-24.04 sinon apt)
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends shellcheck
+          fi
+          rm -rf "$DL"
+
+      - name: Gitleaks (secrets, redact 100 %)
+        run: |
+          set -uo pipefail
+          OUT="$RUNNER_TEMP/security-reports"
+          gitleaks dir --no-banner --redact=100 \
+            --report-format json --report-path "$OUT/gitleaks.json" . \
+            > "$OUT/gitleaks.stderr.log" 2>&1
+          rc=$?
+          printf 'gitleaks\t%s\t%d\tgitleaks.json\n' "$GITLEAKS_VERSION" "$rc" >> "$OUT/status.tsv"
+          exit 0
+
+      - name: Ruff (qualité et règles Python)
+        run: |
+          set -uo pipefail
+          OUT="$RUNNER_TEMP/security-reports"
+          ruff check --output-format json --output-file "$OUT/ruff.json" \
+            --exclude 'reprise/vendor,archive' \
+            reprise tools deploy/ansible \
+            > "$OUT/ruff.stderr.log" 2>&1
+          rc=$?
+          printf 'ruff\t%s\t%d\truff.json\n' "$RUFF_VERSION" "$rc" >> "$OUT/status.tsv"
+          exit 0
+
+      - name: Bandit (SAST Python hors tests/vendor)
+        run: |
+          set -uo pipefail
+          OUT="$RUNNER_TEMP/security-reports"
+          bandit -q -r reprise tools deploy/ansible \
+            -x reprise/tests,tools/tests,reprise/vendor \
+            -f json -o "$OUT/bandit.json" \
+            > "$OUT/bandit.stderr.log" 2>&1
+          rc=$?
+          printf 'bandit\t%s\t%d\tbandit.json\n' "$BANDIT_VERSION" "$rc" >> "$OUT/status.tsv"
+          exit 0
+
+      - name: Mypy (typage Python)
+        run: |
+          set -uo pipefail
+          OUT="$RUNNER_TEMP/security-reports"
+          mypy --ignore-missing-imports --follow-imports=silent \
+            --explicit-package-bases --no-color-output \
+            --exclude '(reprise/vendor|archive)' \
+            reprise tools deploy/ansible \
+            > "$OUT/mypy.txt" 2> "$OUT/mypy.stderr.log"
+          rc=$?
+          printf 'mypy\t%s\t%d\tmypy.txt\n' "$MYPY_VERSION" "$rc" >> "$OUT/status.tsv"
+          exit 0
+
+      - name: Semgrep OSS (règles publiques locales, sans upload ni métriques)
+        run: |
+          set -uo pipefail
+          OUT="$RUNNER_TEMP/security-reports"
+          semgrep scan --config p/python --config p/github-actions \
+            --error --metrics=off --exclude reprise/vendor --exclude archive \
+            --json --output "$OUT/semgrep.json" \
+            reprise tools deploy .github/workflows \
+            > "$OUT/semgrep.stderr.log" 2>&1
+          rc=$?
+          printf 'semgrep\t%s\t%d\tsemgrep.json\n' "$SEMGREP_VERSION" "$rc" >> "$OUT/status.tsv"
+          exit 0
+
+      - name: Trivy (vulnérabilités et misconfigurations, hors secrets)
+        run: |
+          set -uo pipefail
+          OUT="$RUNNER_TEMP/security-reports"
+          trivy fs --scanners vuln,misconfig --severity HIGH,CRITICAL \
+            --exit-code 1 \
+            --skip-dirs reprise/vendor --skip-dirs archive \
+            --format json --output "$OUT/trivy.json" . \
+            > "$OUT/trivy.stderr.log" 2>&1
+          rc=$?
+          printf 'trivy\t%s\t%d\ttrivy.json\n' "$TRIVY_VERSION" "$rc" >> "$OUT/status.tsv"
+          exit 0
+
+      - name: ShellCheck (scripts shell suivis)
+        run: |
+          set -uo pipefail
+          OUT="$RUNNER_TEMP/security-reports"
+          mapfile -t SHELL_FILES < <(python3 - <<'PY'
+          import pathlib, subprocess
+          for f in subprocess.check_output(['git', 'ls-files'], text=True).splitlines():
+              if f.startswith(('reprise/vendor/', 'archive/')):
+                  continue
+              p = pathlib.Path(f)
+              if not p.is_file():
+                  continue
+              if p.suffix in ('.sh', '.bash'):
+                  print(f)
+                  continue
+              try:
+                  head = p.read_bytes()[:80].splitlines()[0]
+              except (OSError, IndexError):
+                  continue
+              if head.startswith(b'#!') and any(k in head for k in (b'/sh', b'/bash', b'/dash', b'env sh', b'env bash')):
+                  print(f)
+          PY
+          )
+          if [ "${#SHELL_FILES[@]}" -eq 0 ]; then
+            printf '[]\n' > "$OUT/shellcheck.json"
+            rc=0
+          else
+            shellcheck -f json "${SHELL_FILES[@]}" > "$OUT/shellcheck.json" 2> "$OUT/shellcheck.stderr.log"
+            rc=$?
+          fi
+          printf 'shellcheck\tsystem\t%d\tshellcheck.json\n' "$rc" >> "$OUT/status.tsv"
+          exit 0
+
+      - name: actionlint (workflows GitHub Actions)
+        run: |
+          set -uo pipefail
+          OUT="$RUNNER_TEMP/security-reports"
+          actionlint -format '{{json .}}' .github/workflows/*.yml \
+            > "$OUT/actionlint.json" 2> "$OUT/actionlint.stderr.log"
+          rc=$?
+          printf 'actionlint\t%s\t%d\tactionlint.json\n' "$ACTIONLINT_VERSION" "$rc" >> "$OUT/status.tsv"
+          exit 0
+
+      - name: Résumé agrégé sans exposition de secret
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib
+
+          out = pathlib.Path(os.environ['RUNNER_TEMP']) / 'security-reports'
+          summary_path = pathlib.Path(os.environ['GITHUB_STEP_SUMMARY'])
+
+          def count_findings(tool, report_file):
+              path = out / report_file
+              if not path.is_file():
+                  return 'rapport absent'
+              text = path.read_text(encoding='utf-8', errors='replace').strip()
+              if not text:
+                  return '0'
+              if tool == 'mypy':
+                  return str(sum(1 for line in text.splitlines() if ': error:' in line))
+              try:
+                  data = json.loads(text)
+              except ValueError:
+                  return 'JSON illisible'
+              if tool in ('gitleaks', 'ruff', 'shellcheck', 'actionlint'):
+                  return str(len(data)) if isinstance(data, list) else 'format inattendu'
+              if tool == 'bandit':
+                  return str(len(data.get('results', []))) if isinstance(data, dict) else 'format inattendu'
+              if tool == 'semgrep':
+                  return str(len(data.get('results', []))) if isinstance(data, dict) else 'format inattendu'
+              if tool == 'trivy':
+                  if not isinstance(data, dict):
+                      return 'format inattendu'
+                  total = 0
+                  for result in data.get('Results') or []:
+                      total += len(result.get('Vulnerabilities') or [])
+                      total += len(result.get('Misconfigurations') or [])
+                  return str(total)
+              return 'n/a'
+
+          lines = [
+              '## Résumé des analyseurs de sécurité (#792 — baseline non bloquante)',
+              '',
+              '| Outil | Version | Code sortie | Constats | Statut |',
+              '| --- | --- | ---: | ---: | --- |',
+          ]
+          for row in (out / 'status.tsv').read_text(encoding='utf-8').splitlines():
+              tool, version, rc_str, report = row.split('\t')
+              rc = int(rc_str)
+              count = count_findings(tool, report)
+              if rc == 0 and count == '0':
+                  status = 'OK (0 constat)'
+              elif count.isdigit() and int(count) > 0:
+                  status = 'Constats à trier'
+              elif rc == 0:
+                  status = 'OK (code 0 ; %s)' % count
+              else:
+                  status = 'Erreur scanner / sortie non standard'
+              lines.append(f'| `{tool}` | `{version}` | `{rc}` | `{count}` | {status} |')
+
+          lines.append('')
+          lines.append('Rapports détaillés (`gitleaks --redact=100`, aucun secret brut) publiés en artefact (`retention-days: 7`).')
+          with summary_path.open('a', encoding='utf-8') as handle:
+              handle.write('\n'.join(lines) + '\n')
+          PY
+
+      - name: Publier les rapports compacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: security-reports-${{ github.sha }}
+          path: ${{ runner.temp }}/security-reports/
+          retention-days: 7
+          if-no-files-found: warn
