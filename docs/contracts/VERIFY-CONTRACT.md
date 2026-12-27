@@ -125,12 +125,12 @@ Limite : les importations transitives ne sont pas suivies. Un verdict targeted e
   - Les fichiers ignorés n'en font pas partie.
 - **Clé de cache.** Projet, `tree_hash`, niveau et `command_sha`. Le `command_sha` couvre l'argv résolu (sélection comprise), le `cwd`, le niveau et l'interpréteur (chemin réel + `--version`).
 - **Réutilisation.** Un verdict full du même arbre et du même interpréteur répond aussi à une demande targeted.
-- **Statuts mis en cache** : `passed`, `failed` et `flaky`. Jamais `error` ni `timeout`, qui viennent de l'infrastructure.
+- **Statuts mis en cache** : `passed`, `known_failures`, `failed` et `flaky`. Jamais `error` ni `timeout`, qui viennent de l'infrastructure.
 - **Verdict renvoyé du cache** : `cached: true`, sans réexécution.
 
 ## Verdict (compact)
 
-`status` (`passed|failed|flaky|error|timeout`), `level`, `requested_level`, `escalation_reason?`, `partial`, `selected`, `total`, `counts {tests, failures, errors, skipped}`, `failures[{test, excerpt}]`, `failed_tests`, `flaky_tests?`, `regressions?`, `imputation`, `duration_s`, `tree_hash`, `command`, `cwd`, `interpreter {path, version}`, `isolation`, `exit_code`, `cached`, `notify?`.
+`status` (`passed|known_failures|failed|flaky|error|timeout`), `level`, `requested_level`, `escalation_reason?`, `partial`, `selected`, `total`, `counts {tests, failures, errors, skipped}`, `failures[{test, excerpt}]`, `failed_tests`, `flaky_tests?`, `regressions?`, `preexisting_failures?`, `unnamed_failures?`, `imputation`, `duration_s`, `tree_hash`, `command`, `cwd`, `interpreter {path, version}`, `isolation`, `exit_code`, `cached`, `notify?`.
 
 Bornes :
 - au plus 8 échecs ;
@@ -144,6 +144,9 @@ Le verdict reste ainsi sous la limite de transport compacte de `wait_result` (70
 - **Flaky.** Les tests en échec sont relancés **une fois**, dans le délai restant, avec le gabarit targeted. S'ils passent tous, le statut est `flaky` et aucune imputation n'est faite. Sinon, ceux qui ont passé sont listés dans `flaky_tests`.
 - **Imputation.** Seules les **régressions par rapport à la base** sont imputées. Les échecs déjà présents sur `merge-base` sont exclus.
   - Leur connaissance vient du cache, ou d'une exécution bornée d'une copie `git archive` de la base dans le TMPDIR, sous la même sandbox.
+  - **`known_failures`** (`imputation: preexisting`) : des tests échouent, mais tous échouent déjà sur la base. Ils restent listés dans `failed_tests` et `failures`, et comptés dans `preexisting_failures` (choix d'agent, à valider, #431).
+  - **`failed`** : au moins une régression, listée dans `regressions` et montrée en premier dans `failures`, ou comparaison impossible.
+  - Un échec sans nom de test (lot interrompu, sortie tronquée) pose `unnamed_failures: true` : sans régression nommée, le verdict reste `failed` avec `imputation: base_unknown`.
   - `error`, `timeout` et `flaky` sont exclus (`imputation: excluded`).
   - Base inconnue, ou suite de la base interrompue avant de nommer ses échecs : `imputation: base_unknown`.
   - Le résultat de la base est gardé en cache : elle n'est testée qu'une fois pour toutes les demandes qui la partagent (#431).
@@ -174,12 +177,12 @@ Le verdict reste ainsi sous la limite de transport compacte de `wait_result` (70
   - **Projet sans commande déclarée** (ou sans registre) : `finish` passe, et le reçu porte `verify: not_configured`.
   - **Commande déclarée, verdict full `passed` du même arbre en cache** : `finish` passe, avec `verify: passed`.
   - **Commande déclarée, aucun verdict exploitable** (rien, `error` ou `timeout`) : `finish` **lance lui-même** la vérification full et refuse avec `verify_pending`. Le refus porte la `request_key` `verify-…`, que l'agent suit avec `wait_result` avant de rappeler `finish`. Une vérification déjà en cours rend la même clé.
-  - **Verdict `failed` dont tous les échecs existent déjà sur la base** (`imputation: preexisting`) : `finish` passe, avec `verify: preexisting_failures` (choix d'agent, à valider, #431). Quelques tests ne peuvent pas passer dans le bac à sable (`ps`, trousseau) : ils sont signalés, sans bloquer.
+  - **Verdict `known_failures`** (ou `failed` avec `imputation: preexisting`, verdicts en cache plus anciens) : `finish` passe, avec `verify: preexisting_failures` (choix d'agent, à valider, #431). Quelques tests ne peuvent pas passer dans le bac à sable (`ps`, trousseau) : ils sont signalés, sans bloquer.
   - **Autre verdict `failed`, ou `flaky`, en cache pour l'arbre courant** : refus `verify_failed`, avec un résumé des tests en échec. Il n'y a pas de relance en boucle : seul un nouvel arbre, enregistré après correction, relance une vérification.
   - **Plafond de jobs atteint** : refus `verify_busy`.
   - **Registre illisible** : refus `VerifyRequired` (fail-closed).
 - **Moment du contrôle.** Il a lieu avant toute écriture et avant `begin_op` : un refus ne consomme pas la clé d'idempotence. Le rejeu d'une clé déjà réussie rend son résultat. `finish` vérifie d'abord que tout est enregistré, et ne lance jamais la vérification d'un arbre non enregistré.
-- `flaky` ne vaut pas `passed`.
+- `flaky` ne vaut pas `passed`. `known_failures` non plus, sauf pour `reprise_issue_finish` comme décrit ci-dessus.
 - **Même état des deux côtés.** Les intégrations gérées DSH et Claude Desktop transmettent à l'entrée `reprise-gh` `--verify-state`, égal au `--state` (ou au `--expert-state`) du pont. Une entrée antérieure sans ce paramètre est signalée à la vérification (`update_required`, `missing_verify_tools`, `gh_verify_state_missing` pour Claude Desktop). Il faut alors relancer plan/apply.
 
 ## Exposition

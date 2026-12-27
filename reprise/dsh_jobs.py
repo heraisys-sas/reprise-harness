@@ -100,10 +100,11 @@ def attach_verify(result, state, root, level, *, allowed=True, issue=None, harne
         verdict = answer.get('verdict')
         if verdict:  # résumé borné : le verdict complet se lit par wait_result
             compact = {name: verdict[name] for name in
-                       ('status', 'level', 'partial', 'cached', 'imputation', 'reason')
+                       ('status', 'level', 'partial', 'cached', 'imputation', 'preexisting_failures', 'reason')
                        if verdict.get(name) is not None}
-            if verdict.get('failed_tests'):
-                compact['failed_tests'] = [str(test)[:160] for test in verdict['failed_tests'][:5]]
+            for name in ('regressions', 'failed_tests'):
+                if verdict.get(name):
+                    compact[name] = [str(test)[:160] for test in verdict[name][:5]]
             verify['verdict'] = compact
         else:
             verify['next_call'] = {'tool': 'wait_result', 'request_key': key}

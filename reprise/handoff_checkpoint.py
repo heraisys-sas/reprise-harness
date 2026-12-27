@@ -98,7 +98,7 @@ _REL_PATH = re.compile(r'(?<![\w./~-])(?:[\w.-]+/)+[\w.-]*\.[A-Za-z][A-Za-z0-9]{
 KIND_ORDER = ('request_key', 'parent_request_key', 'thread_id', 'verdict', 'sha', 'issue', 'branch', 'path')
 TERMINAL_STATUSES = frozenset((
     'recorded', 'passed', 'failed', 'error', 'timeout', 'completed', 'complete', 'done', 'cancelled',
-    'canceled', 'flaky', 'refused', 'rejected', 'succeeded', 'success', 'closed', 'merged', 'answered',
+    'canceled', 'flaky', 'known_failures', 'refused', 'rejected', 'succeeded', 'success', 'closed', 'merged', 'answered',
     'delivered', 'expired', 'abandoned', 'not_configured', 'ok'))
 
 
