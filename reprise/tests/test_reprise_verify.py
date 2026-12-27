@@ -282,6 +282,52 @@ class VerifyRefusalTests(FakeProject):
         result = rv.submit(self.state, self.repo, {'worktree': str(linked), 'level': 'full'}, spawn=lambda *a: None)
         self.assertEqual(result['status'], 'admitted')
 
+    def test_sandbox_unavailable_is_explicit_error(self):
+        with mock.patch.object(rv, 'sandbox_available', return_value=False):
+            verdict = self.verdict('full')
+        self.assertEqual((verdict['status'], verdict['reason']), ('error', 'isolation_unavailable'))
+        self.assertEqual(verdict['isolation']['kind'], 'none')
+        with rv.VerifyStore(self.state) as store:  # error jamais mis en cache
+            self.assertIsNone(store.cached(self.project['id'], verdict['tree_hash'], 'full',
+                                           store.job(store.db.execute('SELECT request_key FROM verify_jobs')
+                                                     .fetchone()[0])['command_sha']))
+
+    def test_tree_hash_counts_untracked_and_matches_commit(self):
+        before = rv.tree_hash(self.wt)
+        self.assertEqual(before, git(self.wt, 'rev-parse', 'HEAD^{tree}'))
+        (self.wt / 'new.py').write_text('x = 1\n')
+        objects_before = git(self.wt, 'count-objects', '-v')
+        index_before = Path(git(self.wt, 'rev-parse', '--git-path', 'index')).read_bytes()
+        dirty = rv.tree_hash(self.wt)
+        self.assertNotEqual(dirty, before)
+        self.assertEqual(git(self.wt, 'count-objects', '-v'), objects_before)  # rien écrit dans le dépôt
+        self.assertEqual(Path(git(self.wt, 'rev-parse', '--git-path', 'index')).read_bytes(), index_before)
+        git(self.wt, 'add', '-A')
+        git(self.wt, 'commit', '-qm', 'save')
+        self.assertEqual(git(self.wt, 'rev-parse', 'HEAD^{tree}'), dirty)
+
+    def test_in_tree_program_never_run_outside_sandbox(self):
+        marker = self.tmp / 'ran-outside'
+        script = self.wt / 'run.sh'
+        script.write_text('#!/bin/sh\ntouch %s\n' % marker)
+        script.chmod(0o755)
+        self.registry.set_verify(self.project['id'], {'full': ['./run.sh']})
+        plan = rv.make_plan(self.registry.get(self.project['id']), self.wt, 'full')
+        self.assertEqual(plan['interpreter']['version'], 'in-tree')
+        self.assertFalse(marker.exists())
+
+    def test_stale_running_job_becomes_error(self):
+        result = rv.submit(self.state, self.repo, {'worktree': str(self.wt), 'level': 'full'},
+                           spawn=lambda *a: None)
+        with rv.VerifyStore(self.state) as store:
+            store.started(result['request_key'], runner_pid=2 ** 22 + 12345)
+        waited = rv.wait(self.state, result['request_key'], 5)
+        self.assertEqual((waited['verdict']['status'], waited['verdict']['reason']), ('error', 'runner_lost'))
+
+
+class VerifyQueueTests(FakeProject):
+    """File d'attente, temps d'attente et base. Hors de VerifyRefusalTests, rejouée dans le bac à sable."""
+
     def queue(self, count, source=None):
         keys = []
         for index in range(count):
@@ -349,48 +395,6 @@ class VerifyRefusalTests(FakeProject):
             store.db.commit()
         self.assertAlmostEqual(rv.turn_wait_seconds(self.state, since, now=since + 100), 90, delta=.01)
         self.assertEqual(rv.turn_wait_seconds(self.state, since + 50, now=since + 100), 0)  # demandés avant le tour
-
-    def test_sandbox_unavailable_is_explicit_error(self):
-        with mock.patch.object(rv, 'sandbox_available', return_value=False):
-            verdict = self.verdict('full')
-        self.assertEqual((verdict['status'], verdict['reason']), ('error', 'isolation_unavailable'))
-        self.assertEqual(verdict['isolation']['kind'], 'none')
-        with rv.VerifyStore(self.state) as store:  # error jamais mis en cache
-            self.assertIsNone(store.cached(self.project['id'], verdict['tree_hash'], 'full',
-                                           store.job(store.db.execute('SELECT request_key FROM verify_jobs')
-                                                     .fetchone()[0])['command_sha']))
-
-    def test_tree_hash_counts_untracked_and_matches_commit(self):
-        before = rv.tree_hash(self.wt)
-        self.assertEqual(before, git(self.wt, 'rev-parse', 'HEAD^{tree}'))
-        (self.wt / 'new.py').write_text('x = 1\n')
-        objects_before = git(self.wt, 'count-objects', '-v')
-        index_before = Path(git(self.wt, 'rev-parse', '--git-path', 'index')).read_bytes()
-        dirty = rv.tree_hash(self.wt)
-        self.assertNotEqual(dirty, before)
-        self.assertEqual(git(self.wt, 'count-objects', '-v'), objects_before)  # rien écrit dans le dépôt
-        self.assertEqual(Path(git(self.wt, 'rev-parse', '--git-path', 'index')).read_bytes(), index_before)
-        git(self.wt, 'add', '-A')
-        git(self.wt, 'commit', '-qm', 'save')
-        self.assertEqual(git(self.wt, 'rev-parse', 'HEAD^{tree}'), dirty)
-
-    def test_in_tree_program_never_run_outside_sandbox(self):
-        marker = self.tmp / 'ran-outside'
-        script = self.wt / 'run.sh'
-        script.write_text('#!/bin/sh\ntouch %s\n' % marker)
-        script.chmod(0o755)
-        self.registry.set_verify(self.project['id'], {'full': ['./run.sh']})
-        plan = rv.make_plan(self.registry.get(self.project['id']), self.wt, 'full')
-        self.assertEqual(plan['interpreter']['version'], 'in-tree')
-        self.assertFalse(marker.exists())
-
-    def test_stale_running_job_becomes_error(self):
-        result = rv.submit(self.state, self.repo, {'worktree': str(self.wt), 'level': 'full'},
-                           spawn=lambda *a: None)
-        with rv.VerifyStore(self.state) as store:
-            store.started(result['request_key'], runner_pid=2 ** 22 + 12345)
-        waited = rv.wait(self.state, result['request_key'], 5)
-        self.assertEqual((waited['verdict']['status'], waited['verdict']['reason']), ('error', 'runner_lost'))
 
 
 @unittest.skipUnless(SANDBOX, 'sandbox-exec indisponible')
