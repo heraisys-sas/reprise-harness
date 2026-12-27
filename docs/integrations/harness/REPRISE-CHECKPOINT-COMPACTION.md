@@ -24,7 +24,7 @@ Garder `--max-chars` cohérent avec le `maxTokens` du profil : environ 3 caract�
 
 ## Ligne de profil DSH (`cordis.patch.yml`)
 
-Le profil de référence `harness/profile/cordis.patch.yml` contient déjà ces deux blocs pour le préréglage `asi1-orchestrator`. DSH lit le jeton dans la variable `REPRISE_CHECKPOINT_TOKEN`, à remplir avec le contenu de `~/.reprise/run/checkpoint-completions.token`.
+Le profil de référence `harness/profile/cordis.patch.yml` contient déjà ces deux blocs pour le préréglage `asi1-orchestrator`. Le dossier des plugins y est noté `<DSH_HOME>` : le remplacer par le chemin réel en cas de copie à la main. DSH lit le jeton dans la variable `REPRISE_CHECKPOINT_TOKEN`, à remplir avec le contenu de `~/.reprise/run/checkpoint-completions.token`.
 
 Dans le bloc `llm-pi-ai` (providers), ajouter le provider local :
 

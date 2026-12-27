@@ -5,6 +5,11 @@ from pathlib import Path
 here = Path(__file__).resolve().parent
 scenario = json.loads((here / 'scenario.json').read_text())
 argv = sys.argv[1:]
+if '--dump-config' in argv:  # contrôle avant le tour : DSH signale ici les entrées qu'il ignore
+    overlay = argv[argv.index('--patch') + 1]
+    for source, entry in scenario.get('ignored', []):
+        sys.stderr.write('dsh: [%s] patch: entry "%s" not found\n' % (overlay if source == 'overlay' else source, entry))
+    sys.exit(scenario.get('dump_code', 0))
 stdin = sys.stdin.read()
 log = here / 'calls.jsonl'
 with log.open('a') as sink:

@@ -94,13 +94,17 @@ class Overlay(unittest.TestCase):
             '/proj', 'desktop', Path('/managed'))
         self.assertNotIn('--caller-backend', other[0]['config']['args'])
 
-    def test_overlay_form_has_route_and_credentials_only(self):
+    def test_overlay_form_has_route_credentials_and_ptc_only(self):
         text = dsh_expert.overlay_text('morph', 'morph-dsv41flash-1017')
         self.assertNotIn('!!js', text)
         self.assertEqual(text.splitlines()[1:], [
             '- id: agent-default-model', '  config:',
             '    provider: "morph"', '    model: "morph-dsv41flash-1017"',
-            '- id: credentials', '  disabled: false'])
+            '- id: credentials', '  disabled: false',
+            '- id: tool-registry-native', '  disabled: true',
+            '- id: tool-registry-ptc', '  disabled: false',
+            '- id: ptc-runtime', '  config:', '    timeoutMs: 300000'])
+        self.assertNotIn('ptc', dsh_expert.overlay_text('morph', 'morph-dsv41flash-1017', ptc=False))
         self.assertNotIn('authorization', text)
         self.assertNotIn('deepseek-account', text)
         self.assertIn('    reasoningEffort: "high"', dsh_expert.overlay_text('asi-cloud', 'asi1', 'high'))
@@ -590,6 +594,43 @@ class BridgeRoute(Fixture):
         self.assertIn('absolu', row['reason'])
 
 
+class ConfigurationWarnings(Fixture):
+    """DSH ignore en silence une entrée inconnue : le reçu le dit, la délégation a lieu."""
+
+    def overlay(self):
+        argv = self.calls()[-1]['argv']
+        return Path(argv[argv.index('--patch') + 1]).read_text()
+
+    def test_known_entries_give_no_warning(self):
+        result = self.review()
+        self.assertEqual(result['status'], 'finished')
+        self.assertNotIn('configuration_warnings', result)
+        self.assertIn('- id: tool-registry-ptc\n  disabled: false\n', self.overlay())
+
+    def test_renamed_profile_entry_is_reported_without_path_and_ptc_kept(self):
+        self.scenario('completed', ignored=[['/Users/x/.dsh/profiles/reprise-dsh/cordis.patch.yml', 'tool-executor']])
+        result = self.review()
+        self.assertEqual(result['status'], 'finished')
+        self.assertEqual(len(result['configuration_warnings']), 1)
+        self.assertIn('« tool-executor » du profil (cordis.patch.yml)', result['configuration_warnings'][0])
+        self.assertNotIn('/Users', result['configuration_warnings'][0])
+        self.assertIn('tool-registry-ptc', self.overlay())
+
+    def test_renamed_ptc_entry_falls_back_to_classic_tools(self):
+        self.scenario('completed', ignored=[['overlay', 'tool-registry-ptc']])
+        result = self.review()
+        self.assertEqual(result['status'], 'finished')
+        self.assertIn('Mode PTC non demandé', result['configuration_warnings'][-1])
+        self.assertNotIn('tool-registry', self.overlay())
+        self.assertEqual(result['overlay_digest'], hashlib.sha256(self.overlay().encode()).hexdigest())
+
+    def test_failed_check_never_blocks_the_turn(self):
+        self.scenario('completed', dump_code=1, ignored=[['overlay', 'tool-registry-ptc']])
+        result = self.review()
+        self.assertEqual(result['status'], 'finished')
+        self.assertNotIn('configuration_warnings', result)
+
+
 class ActivityTests(unittest.TestCase):
     """Avancement affiché par le chat Pilotage pendant le tour (#725)."""
 
@@ -599,6 +640,8 @@ class ActivityTests(unittest.TestCase):
         call['input']['description'] = 'jeton ghp_' + 'a' * 24
         self.assertEqual(dsh_expert.activity(call), 'exécute une commande')
         self.assertEqual(dsh_expert.activity({'type': 'tool_call', 'tool': 'autre', 'input': 'x'}), "utilise l'outil autre")
+        program = {'type': 'tool_call', 'tool': 'run_code', 'input': {'code': 'x', 'description': 'Compte les tests'}}
+        self.assertEqual(dsh_expert.activity(program), 'exécute un programme : Compte les tests')
         self.assertEqual(dsh_expert.activity({'type': 'status', 'phase': 'step_start'}), 'réfléchit')
         self.assertIsNone(dsh_expert.activity({'type': 'text', 'text': 'réponse'}))
 

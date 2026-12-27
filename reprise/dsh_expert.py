@@ -93,6 +93,15 @@ COMPACTION_ROUTES = (('asi-cloud', 'asi1'),)
 COMPACTION_THRESHOLD = 0.8
 COMPACTION_RETAIN_TOKENS = 30000     # messages récents gardés intacts (décision opérateur 26/12, #335)
 COMPACTION_PLUGIN = Path(__file__).resolve().parent / 'asi1-prune-last-resort.cjs'
+# Mode PTC : le modèle n'a qu'un outil, run_code, et appelle les autres depuis un programme
+# (décision opérateur 12/12, rétabli le 27/12 : DSH 0.3 avait renommé le réglage du profil).
+# L'overlay le porte à chaque tour, donc aussi sur un profil neuf.
+PTC_ROWS = ('tool-registry-native', 'tool-registry-ptc', 'ptc-runtime')
+# Délai d'un programme, appels imbriqués compris. DSH donne 120 s par défaut, moins que la
+# suite de tests ; le modèle peut demander jusqu'à 600 s (choix d'agent, à valider).
+PTC_TIMEOUT_MS = 300000
+CHECK_TIMEOUT = 20
+IGNORED_ENTRY = re.compile(r'^dsh: \[(.+)\] patch: entry "([^"]+)" not found', re.MULTILINE)
 # Préparation du profil reprise-dsh par Reprise (#380) : plan relu, puis apply.
 PROFILE_ACTION = 'reprise dsh-profile-plan > plan.json && reprise dsh-profile-apply < plan.json'
 
@@ -195,8 +204,14 @@ def verify_declared(state, root):
         return False
 
 
-def overlay_text(provider, model, effort=None, checkpoint=False, connectors=()):
-    """Overlay --patch : modèle de la route + réactivation du magasin de clés DSH,
+def ptc_lines():
+    native, ptc, runtime = PTC_ROWS
+    return ['- id: ' + native, '  disabled: true', '- id: ' + ptc, '  disabled: false',
+            '- id: ' + runtime, '  config:', '    timeoutMs: %d' % PTC_TIMEOUT_MS]
+
+
+def overlay_text(provider, model, effort=None, checkpoint=False, ptc=True, connectors=()):
+    """Overlay --patch : modèle de la route + réactivation du magasin de clés DSH, mode PTC,
     et politique de compactage pour asi1 (checkpoint : résumé par reprise-checkpoint).
     Aucun secret, aucun tag !!js ; scalaires émis en JSON (sous-ensemble YAML)."""
     validate_route({'provider': provider, 'model': model, **({'effort': effort} if effort else {})})
@@ -207,15 +222,17 @@ def overlay_text(provider, model, effort=None, checkpoint=False, connectors=()):
         lines.append('    reasoningEffort: ' + json.dumps(effort))
     for row in CREDENTIAL_ROWS:
         lines += ['- id: ' + row, '  disabled: false']
+    if ptc:
+        lines += ptc_lines()
     if (provider, model) in COMPACTION_ROUTES:
         lines += compaction_lines(provider, model, checkpoint)
     lines += dsh_tools.lines(connectors)
     return '\n'.join(lines) + '\n'
 
 
-def write_overlay(state, provider, model, effort=None, checkpoint=False, connectors=()):
+def write_overlay(state, provider, model, effort=None, checkpoint=False, ptc=True, connectors=()):
     """Écrit l'overlay dans l'état Reprise (0600, atomique, adressé par contenu)."""
-    data = overlay_text(provider, model, effort, checkpoint, connectors).encode('utf-8')
+    data = overlay_text(provider, model, effort, checkpoint, ptc, connectors).encode('utf-8')
     digest = hashlib.sha256(data).hexdigest()
     folder = Path(state) / OVERLAY_DIR
     # mkdir(parents=True) suivrait un lien sur state ou sous state : refus avant
@@ -226,6 +243,29 @@ def write_overlay(state, provider, model, effort=None, checkpoint=False, connect
     target = folder / ('route-%s.yml' % digest[:32])
     filesystem_guards.atomic_write_0600(target, data)
     return target, digest
+
+
+def ignored_entries(program, profile, overlay, env):
+    """Entrées de configuration que DSH ne connaît pas : [(fichier, id)], ou None si le contrôle échoue.
+
+    DSH les ignore, et ne le dit pas pendant un tour : seul --dump-config l'écrit sur stderr.
+    Aucun tour lancé ; la configuration composée n'est ni lue ni gardée."""
+    command = [program, '--profile', profile, '--patch', str(overlay), '--dump-config']
+    try:
+        done = subprocess.run(command, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.PIPE, timeout=CHECK_TIMEOUT)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0:
+        return None
+    return IGNORED_ENTRY.findall(done.stderr.decode('utf-8', errors='replace'))
+
+
+def configuration_warnings(ignored, overlay):
+    """Avertissements du reçu, sans chemin : une ligne ignorée ne bloque jamais la délégation."""
+    return ['DSH ignore l\'entrée « %s » %s : réglage sans effet, sans doute renommé par une mise à jour de DSH.'
+            % (entry[:80], 'écrite par Reprise' if Path(source) == Path(overlay) else 'du profil (%s)' % Path(source).name)
+            for source, entry in ignored]
 
 
 def preflight(program, profile, home=None):
@@ -294,7 +334,7 @@ class TurnTimeout(TimeoutError):
 on_activity = None
 ACTIVITIES = {'bash': 'exécute une commande', 'read': 'lit un fichier', 'glob': 'cherche des fichiers',
               'grep': 'cherche dans le projet', 'edit': 'modifie un fichier', 'write': 'écrit un fichier',
-              'todo_write': 'organise son travail'}
+              'todo_write': 'organise son travail', 'run_code': 'exécute un programme'}
 
 
 def activity(event):
@@ -521,11 +561,19 @@ def review(program, root, question, *, route, profile, state, thread_id=None, pa
     prompt = question + evidence + claude_expert.context(root, paths)
     try:
         checkpoint = (provider, model) in COMPACTION_ROUTES and checkpoint_ready(profile)
-        environment = child_environment(call_chain=call_chain)
+        env = child_environment(call_chain=call_chain)
         verify = verify_declared(state, root)
-        connectors = dsh_tools.connectors(tools, root, state, environment['REPRISE_CALL_CHAIN'], profile,
+        connectors = dsh_tools.connectors(tools, root, state, env['REPRISE_CALL_CHAIN'], profile,
                                           home=dsh_home(), verify=verify)
-        path, digest = write_overlay(state, provider, model, effort, checkpoint, connectors)
+        path, digest = write_overlay(state, provider, model, effort, checkpoint, connectors=connectors)
+        ignored = ignored_entries(program, profile, path, env)
+        if ignored:
+            result['configuration_warnings'] = configuration_warnings(ignored, path)
+            if any(Path(source) == path and entry in PTC_ROWS for source, entry in ignored):
+                # Un nom de PTC a changé : outils classiques plutôt qu'un tour sans outil.
+                path, digest = write_overlay(state, provider, model, effort, checkpoint, ptc=False,
+                                             connectors=connectors)
+                result['configuration_warnings'].append('Mode PTC non demandé pour ce tour.')
         result['overlay_digest'] = digest
         command = [program, '--profile', profile, '--patch', str(path), '--json',
                    '--permission-mode', 'workspace-write', '--approval-policy', 'never',
@@ -538,7 +586,7 @@ def review(program, root, question, *, route, profile, state, thread_id=None, pa
             if waited:
                 result['verify_wait_seconds'] = round(waited)
             return waited
-        code, stdout, stderr = run(command, root, environment, prompt, timeout,
+        code, stdout, stderr = run(command, root, env, prompt, timeout,
                                    receipt=result, extra_time=extra_time if verify else None)
         events, invalid = parse_events(stdout)
         ended = outcome(code, events, invalid, thread_id, stderr)

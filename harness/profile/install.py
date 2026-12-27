@@ -32,6 +32,8 @@ for src, dst in files:
     dst.parent.mkdir(parents=True, exist_ok=True)
     temporary = dst.with_name(dst.name + '.install-tmp')
     shutil.copy2(src, temporary)
+    if dst == patch:  # Chemins des plugins propres à ce Mac.
+        temporary.write_text(src.read_text(encoding='utf-8').replace('<DSH_HOME>', str(home)), encoding='utf-8')
     os.chmod(temporary, 0o600)
     os.replace(temporary, dst)
     manifest.append({'path': str(relative), 'previously_existed': exists})
