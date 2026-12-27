@@ -1,0 +1,45 @@
+# dsh-acp dans Apple Containers (#762)
+
+Image qui lance le serveur ACP de DSH en stdio, route `asi-cloud/asi1` pré-appliquée
+à la construction (plus de patch runtime — la divergence Mac/conteneur vue en #739
+est impossible par construction). Base `node:22-slim` : host cordis JS pur, sans le
+binaire Electron macOS du lanceur `dsh` local.
+
+## Construire
+
+    container build --tag dsh-acp-asi1 experiments/acp/container
+
+Le profil pré-composé (`profile/`) réplique `~/.dsh/profiles/reprise-acp` (#739) :
+bundles `dsh-base` + `dsh-acp-app`, surcouche `llm-pi-ai` ASI:Cloud et surcharge du
+plugin `acp` (le bundle force `deepseek-official` en dur, la surcharge la gagne).
+
+## État et clé (G1/G2)
+
+La clé n'est ni dans l'image ni en env par défaut : le volume d'état du conteneur
+porte `~/.dsh`, et le host lit son propre coffre (`.credentials.yaml`), comme sur le
+Mac. Préparer l'état une fois :
+
+    mkdir -p ~/dsh-acp-state/profiles
+    cp ~/.dsh/.credentials.yaml ~/dsh-acp-state/   # le conteneur lit son propre coffre
+    chmod 700 ~/dsh-acp-state
+
+À la première exécution, l'entrée installe le profil pré-composé dans ce volume
+(s'il est absent) puis exécute `dsh --profile acp`. Le volume doit persister pour
+que `session/resume` (critère A6) survive au redémarrage du conteneur.
+
+## Lancer l'essai
+
+    REPRISE_ACP_DSH_CONTAINER=dsh-acp-asi1 \
+    REPRISE_ACP_DSH_STATE=$HOME/dsh-acp-state \
+    python3 experiments/acp/essai_acp.py --agent dsh
+
+`agents.py::_launch_dsh` détecte l'environnement et lance
+`container run --interactive --rm --volume <état>:/root/.dsh <image>` en stdio.
+
+## Limites connues
+
+- `container run -i` = une session ACP par exécution (exec -i vise un conteneur
+  déjà lancé, pas un one-shot).
+- Bufferisation/signaux stdio à travers le runtime Apple : à mesurer (A2/A5).
+- Le coffre copié dans le volume contient aussi les clés des autres providers :
+  volume à restreindre (0700) et à supprimer après essai (G2).
