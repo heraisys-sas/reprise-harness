@@ -1,6 +1,6 @@
 # Architecture de Reprise — état actuel
 
-Référence de l'architecture **livrée**, établie depuis le code de `dev` (`017a7f8`, 28/11/2026) pour #289, recalée sur `b1ba10c` (20/12/2026, v0.3.0 : #564, #600, #625). La cible multi-harness et ses réserves restent dans [HARNESS-SUPERVISION-ARCHITECTURE](HARNESS-SUPERVISION-ARCHITECTURE.md) ; ce document décrit ce qui existe, ses frontières et ses écarts connus. Il remplace l'ancienne critique d'architecture Astra (retirée de l'arbre le 04/11 ; recommandation A+B conservée ci-dessous).
+Référence de l'architecture **livrée**, établie depuis le code de `dev` (`017a7f8`, 28/11/2026) pour #289, recalée sur `b1ba10c` (20/12/2026, v0.3.0 : #564, #600, #625), puis sur `71fc2e0` (27/12/2026) pour la délégation DSH, `remote-ssh` et la revue automatique. La cible multi-harness et ses réserves restent dans [HARNESS-SUPERVISION-ARCHITECTURE](HARNESS-SUPERVISION-ARCHITECTURE.md) ; ce document décrit ce qui existe, ses frontières et ses écarts connus. Il remplace l'ancienne critique d'architecture Astra (retirée de l'arbre le 04/11 ; recommandation A+B conservée ci-dessous).
 
 ## En une phrase
 
@@ -21,6 +21,9 @@ Reprise est une application macOS qui **observe** les sessions d'agents (Codex, 
 | Pont ChatGPT | Admission durable + holder CDP qui dispatch et capture la réponse | `chatgpt_quick.py`, `chatgpt_desktop_pipe.py` | état `chatgpt-state`, socket du holder `~/.reprise/run/chatgpt-cdp.sock` (#323) |
 | `metaaid` | Pont fichiers Meta AI (inbox/outbox JSON) et injection UI ; passera sous Reprise.app au lot 3 de #564 | `metaaid.py`, `metaai_taskstore.py`, `metaai_ui_dispatch.py`, `metaai_mcp_server.py` | LaunchAgent `app.reprise.metaaid`, `connections/metaai.json`, socket ReMetaAI `~/.reprise/run/metaai-reprise-trigger.sock` (#323) |
 | Experts locaux et distants | Foundation Models (local), Claude Code (CLI), IronClaw (SSH, payant, jamais automatique) | `apple_expert.py`, `claude_expert.py`, `ironclaw*.py` | appel explicite |
+| Délégation DSH | Session DSH par tour, outils Reprise transmis dans la limite des droits du demandeur ; tours détachés de DSH, AutoClaw, Claude Code et `remote-ssh` (#646, #754) | `dsh_expert.py`, `dsh_tools.py`, `dsh_jobs.py` | `reprise_delegate` |
+| Agent d'une autre machine | Demande confiée par SSH, une fiche par machine, appel nommé seulement ([REMOTE-SSH](REMOTE-SSH.md), #770) | `remote_agent.py`, `dsh_relay.py` | `reprise_delegate(backend="remote-ssh")` ; CLI `reprise remote-agent` |
+| Mission DSH isolée | Micro-VM Apple `container`, désactivée par défaut ([DSH-MICRO-VM](DSH-MICRO-VM.md), #313) | `dsh_vm.py`, `dsh_relay.py`, `container_service.py` | CLI `reprise dsh-vm` |
 | Mémoire projet | Mémoire locale chiffrée, opt-in, sans inférence ; réactivation du partage inter-harness via la base alimentée par le compactage actée le 20/12 (décision opérateur D07, #324) | `orchestrator_memory*.py`, `memory_admin.py`, `coordinator_recall.py` | CLI `memory-inspect`, `memory-recall` (« Déjà traité ? » de Pilotage, #520) |
 | Service gh et travail sur issue | Accès GitHub audité par acteur (`OP_PATHS`, #306) ; `reprise_issue_take`/`save`/`finish` (#299) | `reprise_gh*.py`, `reprise_issue_*.py`, `perimetre_guard.py` | stdio `reprise_gh_mcp.py` ; CLI `reprise gh`, `reprise work gc`, `reprise work photo`/`photos`/`restore`/`sweep` ([photos](../specs/PHOTOS-ISSUE.md)) |
 | Registre projets | UUID de projet ↔ workspaces de harness | `project_registry.py` | CLI `reprise project-list` / `project-create` / `project-associate` |
@@ -45,6 +48,7 @@ Harness client (Codex, DSH, Claude Code, Claude Desktop)
     admission durable (delegation_store) AVANT tout envoi
   → backend : codex (codexd) | claude-code (CLI) | claude-desktop (Quick Apply + MCP)
               | chatgpt (holder CDP) | metaai (inbox fichiers) | foundation-models | ironclaw
+              | dsh | autoclaw | antigravity-cli | remote-ssh (nommé seulement)
   → reçu durable ; résultat lu par wait_result / reprise_requests / reprise_reconcile
 ```
 
@@ -83,7 +87,7 @@ L'état vit sous `~/Library/Application Support/Reprise/`, jamais dans le dépô
 Trois seuls garde-fous non négociables : (G1) jamais de coût payant à l'usage implicite ; (G2) jamais de fuite de secret ; (G3) jamais d'action irréversible silencieuse. Tout le reste suit un défaut opérationnel : auto-détection de l'environnement standard (`expert_mcp.default_backend_paths()`, `antigravity_integration._resolve_claude_program()` depuis #640, `claude auth status --json`, `AUTO_ROUTES` par défaut sur `dsh`/`autoclaw`, jeton `checkpoint-completions.token` lu par défaut), les flags ne servent qu'à surcharger.
 
 - **Lecture et action séparées** : les observateurs (`detect.py`, `claude_session_observer.py`, `codex_thread_observer.py`, `quota_knowledge.py`) ne déclenchent jamais de commande.
-- **Pas d'inférence de fond** : Reprise n'appelle un modèle que sur demande explicite (délégation, pilote Apple opt-in).
+- **Pas d'inférence de fond** : Reprise n'appelle un modèle que sur demande explicite (délégation, pilote Apple opt-in). Exception : une fusion demandée (`pull.merge`) sans revue croisée, CI verte, déclenche une revue par `claude-code` sans outils, en route `free` ou `included`, deux cycles de corrections au plus par PR. Reprise s'abstient si la PR touche `.github/`, la garde GitHub, le périmètre ou le masquage des secrets (`reprise_gh_autoreview.py`, #633).
 - **Daemons d'autrui** : Claude Desktop n'est jamais tué ni redémarré ; `codexd` est un enfant de Reprise (décision opérateur 15/12, #545), Reprise n'arrête que le processus qu'elle a lancé ; l'état d'un service se vérifie par `connect()` sur son socket.
 - **Intégrations** : `inspect → plan → apply → verify → remove`, sauvegardes privées, aucune activation implicite du client ([INSTALLATION-CONTRACT](INSTALLATION-CONTRACT.md)).
 - **Écriture déléguée** : `mode=implementation` (Codex) écrit dans le projet du pont, réseau coupé (#252) ; `expertise` reste en lecture seule.

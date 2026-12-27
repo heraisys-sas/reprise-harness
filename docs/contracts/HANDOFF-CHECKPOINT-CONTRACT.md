@@ -78,8 +78,8 @@ Une liste d'événements normalisés `{seq, role, text, tool?, ts?, origin?, via
 ```
 
 Règles du format :
-- **Entrées à longueur préfixée.** `len` compte les caractères Python du corps. Un tour peut citer `</turn>` ou `<reprise-checkpoint` sans casser la relecture, et le texte reste cherchable tel quel. Toute édition du corps invalide le bloc, qui n'est alors plus reconnu.
-- **`h`** : les 12 premiers caractères hexadécimaux du SHA-256 du texte masqué complet. Il ne change pas quand le tour est réduit.
+- **Entrées à longueur préfixée.** `len` compte les caractères Python du corps. Un tour peut citer `</turn>` ou `<reprise-checkpoint` sans casser la relecture, et le texte reste cherchable tel quel. Une édition du corps qui change sa longueur invalide le bloc, qui n'est alors plus reconnu ; une édition de même longueur n'est pas détectée.
+- **`h`** : les 12 premiers caractères hexadécimaux du SHA-256 du texte masqué complet. Il ne change pas quand le tour est réduit. Il sert à dédupliquer : il n'est pas recalculé à la relecture et ne prouve pas l'intégrité du texte. La protection vient de la source : seul un événement `operator` (ou `previous`) peut réinjecter un checkpoint, jamais une sortie d'outil.
 - **Ordre canonique.** Tours et reçus sont triés par ordre d'apparition de la source, puis par `seq`. Les identifiants sont triés par type, puis par `seq` de première apparition, puis par valeur. La sérialisation est canonique : `render(parse(x)) == x`.
 - **`<assistant-facts>`** est vide au lot 1 ; le lot 4 le remplira par PCC ou AFM.
 - **`<open-items>`** est dérivé sans modèle : ce sont les `request_key` dont le dernier statut connu n'est pas terminal (`TERMINAL_STATUSES`). Il est recalculé à chaque fusion.
