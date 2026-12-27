@@ -28,6 +28,26 @@ def install(db):
         expires_at REAL NOT NULL)''')
     db.execute('''CREATE INDEX IF NOT EXISTS idx_expert_slot_queue_fifo
         ON expert_slot_queue(backend, enqueued_at, ticket_id)''')
+    db.execute('''CREATE TABLE IF NOT EXISTS expert_queue_waits(
+        scope TEXT NOT NULL,
+        request_key TEXT NOT NULL,
+        queue_wait_ms INTEGER NOT NULL,
+        recorded_at REAL NOT NULL,
+        PRIMARY KEY(scope, request_key))''')
+
+
+def record_wait(db, scope, request_key, wait_ms):
+    """Best-effort recording of queue wait time outside the delegation payload (#783)."""
+    if not request_key or isinstance(wait_ms, bool) or not isinstance(wait_ms, (int, float)) or wait_ms < 0:
+        return
+    try:
+        with db:
+            db.execute(
+                'INSERT OR REPLACE INTO expert_queue_waits(scope, request_key, queue_wait_ms, recorded_at) '
+                'VALUES (?,?,?,?)',
+                (str(scope), str(request_key), int(round(wait_ms)), time.time()))
+    except sqlite3.Error:
+        pass
 
 
 def _prune_locked(db, backend=None, now=None):

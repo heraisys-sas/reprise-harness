@@ -246,18 +246,21 @@ class DelegationReportTests(unittest.TestCase):
 
     def test_transport_metrics_aggregate_pool_queue_and_streams_without_content(self):
         import delegation_stream
+        import expert_queue
         delegation_stream.install(self.db)
+        expert_queue.install(self.db)
         rows = (
-            ('codex', {'reused_session': True, 'queue_wait_ms': 0}),
-            ('codex', {'reused_session': False, 'queue_wait_ms': 120}),
-            ('dsh', {'queue_wait_ms': 480}),
-            ('dsh', {'reused_session': 'invalid', 'queue_wait_ms': True}),
+            ('codex', {'reused_session': True}, 0),
+            ('codex', {'reused_session': False}, 120),
+            ('dsh', {}, 480),
+            ('dsh', {'reused_session': 'invalid'}, True),
         )
-        for index, (route, extra) in enumerate(rows):
+        for index, (route, extra, wait_ms) in enumerate(rows):
             key = '%s-t%d' % (CANARY, index)
             self.store.begin(key, {'n': index})
             self.event(route, 'finished', key)
             self.store.finish(key, {'status': 'finished', 'backend': route, 'response': CANARY} | extra)
+            expert_queue.record_wait(self.db, 'scope', key, wait_ms)
         self.db.execute("INSERT INTO delegation_stream_chunks VALUES ('scope', ?, 1, 'delta', ?, ?)",
                         (CANARY + '-t0', CANARY, self.clock))
         self.db.execute("INSERT INTO delegation_stream_chunks VALUES ('scope', ?, 2, 'status', 'stream_truncated', ?)",

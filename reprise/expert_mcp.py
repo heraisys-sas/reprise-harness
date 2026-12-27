@@ -1057,7 +1057,9 @@ class Bridge:
                     and self.client_source != 'cli'):
                 detach = {'evidence': before_evidence, 'baseline': baseline, 'mode': mode, 'verify': verify,
                           'verify_allowed': verify_options['allowed'], 'harness': verify_options['harness'],
-                          'harness_source': verify_options['harness_source'], 'queue_wait_ms': queue_wait_ms}
+                          'harness_source': verify_options['harness_source']}
+            if queue_wait_ms is not None:
+                expert_queue.record_wait(self.db, self.requests.scope, key, queue_wait_ms)
             self._chain_matter = None
             emitter = (self._stream_emitter if stream_push else None)
             stream_writer = delegation_stream.StreamWriter(self.db, self.requests.scope, key, on_emit=emitter)
@@ -1126,8 +1128,6 @@ class Bridge:
                 # Worker claude-code : c'est le worktree de l'issue qui a été modifié.
                 result = dsh_jobs.attach_verify(result, self.db_path.parent, self.root, verify,
                                                 issue=clean.get('issue'), **verify_options)
-            if queue_wait_ms is not None and 'queue_wait_ms' not in result:
-                result = dict(result, queue_wait_ms=queue_wait_ms)
             result = self.requests.finish(key, result)
             if return_mode == 'receipt':
                 return self._tag(self.requests.lookup({'request_key': key, 'view': 'receipt'}), result)

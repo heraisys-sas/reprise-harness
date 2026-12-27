@@ -153,7 +153,8 @@ def transport_metrics(db):
                 pool_measured += 1
                 if reused:
                     pool_hits += 1
-            wait_ms = result.get('queue_wait_ms')
+    if 'expert_queue_waits' in tables:
+        for (wait_ms,) in db.execute('SELECT queue_wait_ms FROM expert_queue_waits'):
             if type(wait_ms) in (int, float) and math.isfinite(wait_ms) and wait_ms >= 0:
                 queue_measured += 1
                 if wait_ms > 0:
