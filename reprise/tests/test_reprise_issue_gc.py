@@ -283,6 +283,226 @@ class OrphanTest(GcBase):
         self.assertIn(session, git(self.ws, 'worktree', 'list', '--porcelain'))
 
 
+class ListAndReleaseTest(GcBase):
+    """#774 : reprise work list (lecture seule) et reprise work release (operateur, idempotent)."""
+
+    def test_list_active_en_lecture_seule(self):
+        with mock.patch.object(work, 'WorkStore', side_effect=AssertionError('RW interdit')):
+            data = gc_mod.list_active(self.ws, repo=REPO, work_path=self.work_path, now=time.time())
+        self.assertEqual(len(data['items']), 1)
+        self.assertEqual((data['items'][0]['number'], data['items'][0]['state'], data['items'][0]['expired']),
+                         (N, work.TAKEN, False))
+        self.assertIn('#299', gc_mod.render_list(data))
+        self.assertIn('claude/299-travail', gc_mod.render_list(data))
+
+    def test_release_dry_run_puis_refus_sans_tty(self):
+        self.write('sale.txt', 'brouillon\n')
+        with mock.patch.object(reprise_gh.urllib.request, 'urlopen', self.fake):
+            dry = gc_mod.release_issue(self.ws, N, repo=REPO, apply_changes=False,
+                                       work_path=self.work_path, policy_path=self.policy,
+                                       audit_path=self.audit, token_provider=lambda: TOKEN, auth='no_tty')
+        self.assertEqual(dry['mode'], 'dry-run')
+        self.assertTrue(dry['active_row'])
+        self.assertTrue(dry['worktree_info']['dirty'])
+        self.assertEqual(dry['labels_to_remove'], ['agent:claude', 'work:active'])
+        self.assertEqual(self.state_of(), work.TAKEN)
+        with mock.patch.object(reprise_gh.urllib.request, 'urlopen', self.fake):
+            with self.assertRaises(gc_mod.GcRefused):
+                gc_mod.release_issue(self.ws, N, repo=REPO, apply_changes=True,
+                                     work_path=self.work_path, policy_path=self.policy,
+                                     audit_path=self.audit, token_provider=lambda: TOKEN, auth='no_tty')
+        self.assertEqual(self.state_of(), work.TAKEN)
+
+    def test_release_apply_worktree_sale_preserve_et_idempotent(self):
+        self.write('sale.txt', 'travail a garder\n')
+        with mock.patch.object(reprise_gh.urllib.request, 'urlopen', self.fake):
+            res = gc_mod.release_issue(self.ws, N, repo=REPO, apply_changes=True,
+                                       target_state='blocked', reason='attente décision',
+                                       work_path=self.work_path, policy_path=self.policy,
+                                       audit_path=self.audit, token_provider=lambda: TOKEN, auth='tty')
+        self.assertEqual(res['outcome'], 'liberee')
+        self.assertTrue(res['comment_posted'])
+        self.assertEqual(self.state_of(), work.RELEASED)
+        self.assertEqual(self.fake.labels, ['work:blocked'])
+        self.assertTrue(os.path.isfile(os.path.join(self.wt, 'sale.txt')))
+        bodies = [c[2]['body'] for c in self.fake.posts('/issues/%d/comments' % N)]
+        rel_comments = [b for b in bodies if b.startswith('<!-- agent-release: reprise ')]
+        self.assertEqual(len(rel_comments), 1)
+        self.assertIn('attente décision', rel_comments[0])
+        self.assertIn('changements non enregistrés', rel_comments[0])
+        self.assertIn('"op": "work.release"', self.audit_text())
+
+        # Rejeu : plus rien a faire (idempotent).
+        with mock.patch.object(reprise_gh.urllib.request, 'urlopen', self.fake):
+            again = gc_mod.release_issue(self.ws, N, repo=REPO, apply_changes=True,
+                                         target_state='blocked', reason='attente décision',
+                                         work_path=self.work_path, policy_path=self.policy,
+                                         audit_path=self.audit, token_provider=lambda: TOKEN, auth='tty')
+        self.assertEqual(again['outcome'], 'deja_liberee')
+
+    def test_release_nettoie_labels_residuels_sans_ligne_active(self):
+        self.store.release(REPO, N)
+        with mock.patch.object(reprise_gh.urllib.request, 'urlopen', self.fake):
+            res = gc_mod.release_issue(self.ws, N, repo=REPO, apply_changes=True,
+                                       target_state='available', work_path=self.work_path,
+                                       policy_path=self.policy, audit_path=self.audit,
+                                       token_provider=lambda: TOKEN, auth='tty')
+        self.assertEqual(res['outcome'], 'liberee')
+        self.assertEqual(self.fake.labels, ['work:available'])
+
+    def test_release_pose_label_cible_meme_sans_ligne_ni_retrait(self):
+        self.store.release(REPO, N)
+        self.fake.labels = []
+        with mock.patch.object(reprise_gh.urllib.request, 'urlopen', self.fake):
+            res = gc_mod.release_issue(self.ws, N, repo=REPO, apply_changes=True,
+                                       target_state='blocked', work_path=self.work_path,
+                                       policy_path=self.policy, audit_path=self.audit,
+                                       token_provider=lambda: TOKEN, auth='tty')
+            again = gc_mod.release_issue(self.ws, N, repo=REPO, apply_changes=True,
+                                         target_state='blocked', work_path=self.work_path,
+                                         policy_path=self.policy, audit_path=self.audit,
+                                         token_provider=lambda: TOKEN, auth='tty')
+        self.assertEqual(res['outcome'], 'liberee')
+        self.assertEqual(self.fake.labels, ['work:blocked'])
+        self.assertEqual(again['outcome'], 'deja_liberee')
+
+    def test_release_retire_tous_labels_agent_et_deduplique_par_etat(self):
+        self.fake.labels = ['agent:claude', 'agent:codex', 'work:active']
+        with mock.patch.object(reprise_gh.urllib.request, 'urlopen', self.fake):
+            r1 = gc_mod.release_issue(self.ws, N, repo=REPO, apply_changes=True,
+                                      target_state='available', reason='pause',
+                                      work_path=self.work_path, policy_path=self.policy,
+                                      audit_path=self.audit, token_provider=lambda: TOKEN, auth='tty')
+            r2 = gc_mod.release_issue(self.ws, N, repo=REPO, apply_changes=True,
+                                      target_state='blocked', reason='pause',
+                                      work_path=self.work_path, policy_path=self.policy,
+                                      audit_path=self.audit, token_provider=lambda: TOKEN, auth='tty')
+        self.assertEqual(r1['outcome'], 'liberee')
+        self.assertEqual(sorted(r1['labels_removed']), ['agent:claude', 'agent:codex', 'work:active'])
+        self.assertTrue(r1['comment_posted'])
+        self.assertEqual(r2['outcome'], 'liberee')
+        self.assertTrue(r2['comment_posted'])
+        self.assertEqual(self.fake.labels, ['work:blocked'])
+        posts = [c[2]['body'] for c in self.fake.posts('/issues/%d/comments' % N)
+                 if c[2]['body'].startswith('<!-- agent-release: reprise ')]
+        self.assertEqual(len(posts), 2)
+        self.assertIn('work:available', posts[0])
+        self.assertIn('work:blocked', posts[1])
+
+    def test_release_refuse_mauvais_workspace_et_motif_sensible(self):
+        other_ws = os.path.join(self.root, 'autre-ws')
+        self.store.db.execute('UPDATE work_issues SET worktree=? WHERE repo=? AND number=?',
+                              (os.path.join(other_ws, 'issues', str(N)), REPO, N))
+        self.store.db.commit()
+        with mock.patch.object(reprise_gh.urllib.request, 'urlopen', self.fake):
+            dry = gc_mod.release_issue(self.ws, N, repo=REPO, apply_changes=False,
+                                       work_path=self.work_path, policy_path=self.policy,
+                                       audit_path=self.audit, token_provider=lambda: TOKEN, auth='no_tty')
+            self.assertTrue(dry['worktree_info']['mismatch'])
+            self.assertNotIn(other_ws, gc_mod.render_release(dry))
+            with self.assertRaises(gc_mod.GcRefused):
+                gc_mod.release_issue(self.ws, N, repo=REPO, apply_changes=True,
+                                     work_path=self.work_path, policy_path=self.policy,
+                                     audit_path=self.audit, token_provider=lambda: TOKEN, auth='tty')
+        self.assertEqual(self.state_of(), work.TAKEN)
+        self.assertEqual(self.fake.posts('/issues/%d/comments' % N), [])
+
+        for bad_reason in ('ligne1\nligne2', 'tok ' + 'ghp_' + 'a' * 36, 'voir /Users/alice/secret',
+                           'bloqué:/Users/alice/p', '/users/alice/p', '/Volumes/Disque/x', '~/secret'):
+            with self.subTest(bad=bad_reason), self.assertRaises(work.WorkError):
+                gc_mod.release_issue(self.ws, N, repo=REPO, apply_changes=False, reason=bad_reason,
+                                     work_path=self.work_path, policy_path=self.policy,
+                                     audit_path=self.audit, token_provider=lambda: TOKEN, auth='no_tty')
+
+    def test_gc_casse_repo_lease_none_marker_et_comments_pagines(self):
+        # _worktree_info : head_sha absent avec HEAD local -> unpushed=True (avant suppression par gc).
+        info = gc_mod._worktree_info(self.ws, N, {'head_sha': None})
+        self.assertTrue(info['unpushed'])
+
+        # _clean_merged / _release_expired respectent la casse stockee (row['repo']).
+        self.done()
+        self.store.db.execute('UPDATE work_issues SET repo=? WHERE repo=? AND number=?',
+                              ('O/R', REPO, N))
+        self.fake.merged.add(400)
+        self.fake.labels = ['agent:claude', 'agent:codex', 'work:active']
+        with mock.patch.object(reprise_gh.urllib.request, 'urlopen', self.fake):
+            res = self.gc(apply_changes=True, repo=REPO.lower(), now=time.time() + LATER)
+        self.assertEqual(res['merged'][0]['outcome'], 'nettoyee')
+        self.assertEqual(self.store.issue('O/R', N)['state'], work.RELEASED)
+        self.assertEqual(self.fake.labels, [])
+
+        # Marker de liberation : distinct dans la meme seconde et stable en sans-registre.
+        k1 = gc_mod._release_marker_key({'created_at': 1000.1}, 'work:available', 'r')
+        k2 = gc_mod._release_marker_key({'created_at': 1000.2}, 'work:available', 'r')
+        self.assertNotEqual(k1, k2)
+        self.assertEqual(gc_mod._release_marker_key(None, 'work:available', 'r'),
+                         gc_mod._release_marker_key(None, 'work:available', 'r'))
+
+        # list_active supporte lease_until=None.
+        fake_ro = mock.MagicMock()
+        fake_ro.rows.return_value = [{'repo': REPO, 'number': 1, 'actor': 'a', 'harness': 'h',
+                                      'state': work.TAKEN, 'branch': 'b', 'worktree': None,
+                                      'pull': None, 'head_sha': None, 'lease_until': None}]
+        with mock.patch.object(gc_mod, '_open_read_only', return_value=fake_ro):
+            listed = gc_mod.list_active(self.ws, repo=REPO, work_path=self.work_path)
+        self.assertFalse(listed['items'][0]['expired'])
+
+        # _comments pagine au-dela de 100 commentaires.
+        page1 = [{'body': 'c%d' % i} for i in range(100)]
+        page2 = [{'body': 'dernier'}]
+        with mock.patch.object(reprise_gh, 'request', side_effect=[(200, page1), (200, page2)]) as req:
+            bodies = gc_mod._comments('operator', REPO, N, {})
+        self.assertEqual(len(bodies), 101)
+        self.assertEqual(bodies[-1], 'dernier')
+        self.assertEqual(req.call_count, 2)
+
+        # Table sans colonne connue -> [] sans sqlite3.Error.
+        import sqlite3
+        ro = gc_mod._ReadOnlyWorkStore(self.work_path)
+        try:
+            with mock.patch.object(ro, 'db') as fake_db:
+                fake_db.execute.return_value = [(0, 'x')]
+                self.assertEqual(ro.rows(), [])
+                fake_db.execute.side_effect = [
+                    [(0, 'repo'), (1, 'number')],
+                    sqlite3.DatabaseError('page corrompue'),
+                ]
+                with self.assertRaises(work.StoreError):
+                    ro.rows()
+        finally:
+            ro.close()
+
+    def test_worktree_illisible_et_erreurs_sqlite(self):
+        with mock.patch.object(gc_mod, '_git', side_effect=gc_mod.take_mod.WorktreeTampered()):
+            info = gc_mod._worktree_info(self.ws, N, {'head_sha': 'abc'})
+            self.assertFalse(info['readable'])
+            self.assertTrue(info['dirty'])
+            with mock.patch.object(reprise_gh.urllib.request, 'urlopen', self.fake):
+                res = gc_mod.release_issue(self.ws, N, repo=REPO, apply_changes=True,
+                                           work_path=self.work_path, policy_path=self.policy,
+                                           audit_path=self.audit, token_provider=lambda: TOKEN, auth='tty')
+        self.assertEqual(res['outcome'], 'liberee')
+        bodies = [c[2]['body'] for c in self.fake.posts('/issues/%d/comments' % N)]
+        self.assertIn('worktree illisible', bodies[-1])
+
+        import sqlite3
+        ro = gc_mod._ReadOnlyWorkStore(self.work_path)
+        try:
+            with mock.patch.object(ro, 'db') as fake_db:
+                fake_db.execute.side_effect = sqlite3.DatabaseError('corrompu')
+                with self.assertRaises(work.StoreError):
+                    ro.rows()
+        finally:
+            ro.close()
+
+        err = io.StringIO()
+        with mock.patch.object(gc_mod, 'list_active', side_effect=sqlite3.DatabaseError('boom')), \
+                redirect_stderr(err):
+            code = gc_mod.main(['list', '--workspace', self.ws])
+        self.assertEqual(code, 1)
+        self.assertIn('Erreur', err.getvalue())
+
+
 class DispatchTest(unittest.TestCase):
     def test_reprise_work_route_vers_gc(self):
         text = Path(__file__).parents[1].joinpath('reprise').read_text(encoding='utf-8')

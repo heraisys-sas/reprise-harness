@@ -377,6 +377,12 @@ def delegate(db, scope, program, root, question, *, token_file, subscription_onl
 
     Exécuté par le pont (synchrone) ou par le runner détaché, qui tient alors lui-même le verrou."""
     refused = {'mode': 'implementation', 'issue': issue, 'automatic_fallback': False}
+    if issue is None:
+        return refused | {'status': 'refused', 'reason': "Numero d'issue invalide : entier positif attendu."}
+    try:
+        save_mod.check_number(issue)
+    except WorkError as error:
+        return refused | {'status': 'refused', 'reason': str(error)}
     blocked = refusal(program, root, token_file)
     if blocked:
         return refused | blocked
@@ -410,7 +416,7 @@ def delegate(db, scope, program, root, question, *, token_file, subscription_onl
                 on_turn({'phase': 'active', 'thread_id': session})
         gh = ['-E', '-s', '-B', str(Path(__file__).resolve().parent / 'reprise_gh_mcp.py'),
               '--actor', ACTOR, '--token-file', token_file,
-              '--allow-write', '--workspace', str(root), '--tools', ','.join(GH_NAMES)]
+              '--allow-write', '--workspace', str(root), '--issue', str(issue), '--tools', ','.join(GH_NAMES)]
         if on_turn:
             on_turn({'phase': 'starting', 'thread_id': thread_id})
         # Photos (docs/specs/PHOTOS-ISSUE.md) : un tour tué laisse son état à la photo de début suivante.

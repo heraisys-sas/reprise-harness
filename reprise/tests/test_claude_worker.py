@@ -582,6 +582,7 @@ class BridgeWorkerTests(unittest.TestCase):
             self.assertTrue(self.calls[0]['preflighted'])
             gh = self.calls[0]['mcp_args']
             self.assertEqual(gh[gh.index('--actor') + 1], 'claude-code-worker')
+            self.assertEqual(gh[gh.index('--issue') + 1], '7')
             self.assertEqual(gh[gh.index('--tools') + 1].split(','), list(claude_worker.GH_NAMES))
             self.assertEqual(self.calls[0]['model'], 'sonnet')
             for bad in ({}, {'issue': 0}, {'issue': 7, 'model': 'opus'}, {'issue': 7, 'level': 'max'}):

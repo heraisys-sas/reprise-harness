@@ -351,7 +351,7 @@ class FinishMcpTest(FinishBase):
     def test_exposition(self):
         tool = self.tools(self.server())['reprise_issue_finish']
         props = tool['inputSchema']['properties']
-        self.assertEqual(sorted(props), ['idempotency_key', 'outcome', 'summary'])
+        self.assertEqual(sorted(props), ['idempotency_key', 'number', 'outcome', 'summary'])
         self.assertEqual(props['summary']['maxLength'], 4000)
         self.assertEqual(props['outcome']['enum'], ['done', 'handoff'])
         for kw in ({'token': False}, {'allow_write': False}, {'workspace': False}):
@@ -372,6 +372,67 @@ class FinishMcpTest(FinishBase):
         result = json.loads(replies[2]['result']['content'][0]['text'])
         self.assertEqual((result['pull'], result['review_requested']), (400, True))
         self.assertEqual(self.fake.posts('/repos/o/r/pulls')[0][2]['base'], 'dev')
+
+
+class MultiIssueFinishTest(FinishBase):
+    """#774 : finish cible par number, insensible a la casse du depot, NotOwner."""
+
+    def _add_second_issue(self, number=300, actor='claude', branch='claude/300-autre', repo=REPO):
+        import reprise_issue_take as take_mod
+        wt2 = os.path.join(self.ws, take_mod.ISSUES_DIR, str(number))
+        git(self.ws, 'worktree', 'add', '-q', '-b', branch, wt2, 'origin/dev')
+        git(self.ws, 'push', '-q', 'origin', 'refs/heads/%s:refs/heads/%s' % (branch, branch))
+        wt2 = os.path.realpath(wt2)
+        take_mod.pin_worktree(wt2)
+        head = git(wt2, 'rev-parse', 'HEAD')
+        self.store.claim(repo, number, actor, actor)
+        self.store.advance(repo, number, actor, work.TAKEN, branch=branch, worktree=wt2,
+                           base_sha=head, head_sha=head)
+        return wt2, head
+
+    def test_deux_issues_actives_finish_et_casse_repo(self):
+        self.saved()
+        self._add_second_issue(300)
+        with self.assertRaises(finish_mod.SeveralIssuesTaken) as caught:
+            self.finish('done')
+        self.assertIn('plusieurs issues prises', str(caught.exception))
+        self.assertIn('#299', str(caught.exception))
+        self.assertIn('#300', str(caught.exception))
+
+        # Casse mixte sur repo acceptee par active_issue (LOWER(repo)=?).
+        self.assertEqual(finish_mod.active_issue(self.store, 'claude', 'O/R', number=N)['number'], N)
+        result = self.finish('done', number=N)
+        self.assertEqual(result['pull'], 400)
+        self.assertEqual(self.store.issue(REPO, N)['state'], work.FINISHED)
+        self.assertEqual(self.store.issue(REPO, 300)['state'], work.TAKEN)
+
+        # finished_result cible par number meme avec une deuxieme issue terminee.
+        self.store.advance(REPO, 300, 'claude', work.FINISH_PENDING)
+        self.store.advance(REPO, 300, 'claude', work.FINISHED, pull=401)
+        rs = reprise_gh_pulls.ReviewStore(self.reviews)
+        try:
+            self.assertIsNone(finish_mod.finished_result(self.store, rs, 'claude', 'O/R'))
+            self.assertEqual(finish_mod.finished_result(self.store, rs, 'claude', 'O/R', number=N)['pull'], 400)
+            self.assertEqual(finish_mod.finished_result(self.store, rs, 'claude', 'O/R', number=300)['pull'], 401)
+        finally:
+            rs.close()
+
+    def test_finish_wrong_actor_et_number_invalide(self):
+        self._add_second_issue(300, actor='codex', branch='codex/300-autre')
+        with self.assertRaises(work.NotOwner):
+            self.finish('handoff', number=300)
+        for bad in (True, 0, -2, '299', 2 ** 63):
+            with self.subTest(bad=bad), self.assertRaises(work.WorkError):
+                self.finish('handoff', number=bad)
+
+    def test_finish_replay_casse_repo_et_claim_pending(self):
+        self.saved()
+        first = self.finish('done', idempotency_key='fk-casse', number=N)
+        self.assertEqual(self.finish('done', idempotency_key='fk-casse', repo='O/R', number=N), first)
+        self.store.claim(REPO, 301, 'claude', 'claude')
+        with self.assertRaises(work.WorkError) as caught:
+            finish_mod.active_issue(self.store, 'claude', REPO, number=301)
+        self.assertIn('Prise déjà en cours', str(caught.exception))
 
 
 if __name__ == '__main__':

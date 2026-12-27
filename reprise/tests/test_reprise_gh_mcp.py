@@ -526,6 +526,171 @@ class GhMcpTest(unittest.TestCase):
         self.assertTrue(other_replies[0]['result']['isError'])
         self.assertEqual(len(calls), 1)
 
+    def test_issue_figee_confine_take_save_finish_comment_et_rerun(self):
+        import reprise_issue_work as work
+
+        actor = 'claude-code-worker'
+        secret, _ = self.issue(actor, name='jeton-774')
+        work_path = os.path.join(self.dir, 'gh-work-774.sqlite')
+        store = work.WorkStore(work_path)
+        try:
+            for num, br in ((739, 'codex/739-acp'), (764, 'claude-code-worker/764-rerun')):
+                store.claim('o/r', num, actor, 'claude')
+                store.advance('o/r', num, actor, work.TAKEN, branch=br, worktree=self.dir)
+        finally:
+            store.close()
+        server = reprise_gh_mcp.GhServer(
+            actor, allow_write=True, policy_path=self.policy, audit_path=self.audit,
+            token_provider=self.provider, token=secret, registry_path=self.registry,
+            workspace=self.dir, repo='o/r', work_path=work_path, issue=764)
+        _, tools = self.tool_names(server)
+        by_name = {t['name']: t for t in tools}
+        self.assertNotIn('number', by_name['reprise_issue_save']['inputSchema']['properties'])
+        self.assertNotIn('number', by_name['reprise_issue_finish']['inputSchema']['properties'])
+        # _confined_branch cible exactement #764 malgre #739 actif.
+        self.assertEqual(server._confined_branch('o/r'), 'claude-code-worker/764-rerun')
+        with mock.patch('reprise_issue_take.take') as take, \
+                mock.patch('reprise_issue_save.save') as save, \
+                mock.patch('reprise_issue_finish.finish') as finish, \
+                mock.patch('reprise_gh.comment') as comment:
+            _, replies = self.run_frames(
+                server,
+                _call(1, 'reprise_issue_take', {'number': 739}),
+                _call(2, 'reprise_issue_save', {'message': 'm', 'number': 739}),
+                _call(3, 'reprise_issue_finish', {'summary': 's', 'outcome': 'handoff', 'number': 739}),
+                _call(4, 'reprise_gh_comment', {'repo': 'o/r', 'number': 739, 'body': 'ko'}))
+            for reply in replies:
+                self.assertTrue(reply['result']['isError'], reply)
+            take.assert_not_called()
+            save.assert_not_called()
+            finish.assert_not_called()
+            comment.assert_not_called()
+
+        # Parser CLI --issue : entier positif strict.
+        parser = reprise_gh_mcp.build_parser()
+        self.assertEqual(parser.parse_args(['--actor', actor, '--issue', '764']).issue, 764)
+        for bad in ('0', '-1', 'abc', '1.0'):
+            with self.subTest(bad=bad), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                parser.parse_args(['--actor', actor, '--issue', bad])
+        with self.assertRaises(ValueError):
+            reprise_gh_mcp.GhServer(actor, issue=True)
+
+    def test_issue_figee_comment_refuse_apres_liberation_ou_reprise_par_autre_acteur(self):
+        import reprise_issue_work as work
+
+        actor = 'claude-code-worker'
+        secret, _ = self.issue(actor, name='jeton-774-m1')
+        work_path = os.path.join(self.dir, 'gh-work-774-m1.sqlite')
+        store = work.WorkStore(work_path)
+        try:
+            store.claim('o/r', 764, actor, 'claude')
+            store.advance('o/r', 764, actor, work.TAKEN, branch='claude-code-worker/764-rerun', worktree=self.dir)
+            store.release('o/r', 764)
+        finally:
+            store.close()
+        server = reprise_gh_mcp.GhServer(
+            actor, allow_write=True, policy_path=self.policy, audit_path=self.audit,
+            token_provider=self.provider, token=secret, registry_path=self.registry,
+            workspace=self.dir, repo='o/r', work_path=work_path, issue=764)
+        with mock.patch('reprise_gh.comment') as comment, mock.patch('reprise_gh.close_issue') as close:
+            _, replies = self.run_frames(
+                server,
+                _call(1, 'reprise_gh_comment', {'repo': 'o/r', 'number': 764, 'body': 'apres release'}),
+                _call(2, 'reprise_gh_close_issue', {'repo': 'o/r', 'number': 764}))
+            self.assertTrue(replies[0]['result']['isError'], replies[0])
+            self.assertTrue(replies[1]['result']['isError'], replies[1])
+            comment.assert_not_called()
+            close.assert_not_called()
+
+        store = work.WorkStore(work_path)
+        try:
+            store.claim('o/r', 764, 'codex', 'codex')
+            store.advance('o/r', 764, 'codex', work.TAKEN, branch='codex/764-autre', worktree=self.dir)
+        finally:
+            store.close()
+        with mock.patch('reprise_gh.comment') as comment:
+            _, replies = self.run_frames(
+                server,
+                _call(3, 'reprise_gh_comment', {'repo': 'o/r', 'number': 764, 'body': 'vol'}))
+            self.assertTrue(replies[0]['result']['isError'], replies[0])
+            comment.assert_not_called()
+
+    def test_acteur_confine_sans_issue_avec_deux_issues_comment_et_rerun(self):
+        import reprise_issue_work as work
+
+        actor = 'claude-code-worker'
+        secret, _ = self.issue(actor, name='jeton-774-m6')
+        work_path = os.path.join(self.dir, 'gh-work-774-m6.sqlite')
+        store = work.WorkStore(work_path)
+        try:
+            for num, br in ((739, 'codex/739-acp'), (764, 'claude-code-worker/764-rerun')):
+                store.claim('o/r', num, actor, 'claude')
+                store.advance('o/r', num, actor, work.TAKEN, branch=br, worktree=self.dir)
+        finally:
+            store.close()
+        server = reprise_gh_mcp.GhServer(
+            actor, allow_write=True, policy_path=self.policy, audit_path=self.audit,
+            token_provider=self.provider, token=secret, registry_path=self.registry,
+            workspace=self.dir, repo='o/r', work_path=work_path)
+        with mock.patch('reprise_gh.comment', return_value=(201, {'html_url': 'u'})) as comment:
+            _, replies = self.run_frames(
+                server,
+                _call(1, 'reprise_gh_comment', {'repo': 'o/r', 'number': 739, 'body': 'ok 739'}),
+                _call(2, 'reprise_gh_comment', {'repo': 'o/r', 'number': 764, 'body': 'ok 764'}),
+                _call(3, 'reprise_gh_comment', {'repo': 'o/r', 'number': 999, 'body': 'ko'}))
+            self.assertFalse(replies[0]['result']['isError'], replies[0])
+            self.assertFalse(replies[1]['result']['isError'], replies[1])
+            self.assertTrue(replies[2]['result']['isError'], replies[2])
+            self.assertEqual(comment.call_count, 2)
+        with self.assertRaises(reprise_gh_mcp.ToolRefused) as caught:
+            server._confined_branch('o/r')
+        self.assertIn('--issue', str(caught.exception))
+        self.assertNotIn('reprise_issue_save', str(caught.exception))
+
+    def test_request_review_valide_number_et_issue_figee_bloque_autres_ecritures(self):
+        import reprise_issue_work as work
+
+        actor = 'claude-code-worker'
+        secret, _ = self.issue(actor, name='jeton-774-metaai')
+        work_path = os.path.join(self.dir, 'gh-work-774-metaai.sqlite')
+        store = work.WorkStore(work_path)
+        try:
+            store.claim('o/r', 764, actor, 'claude')
+            store.advance('o/r', 764, actor, work.TAKEN, branch='claude/764-x', worktree=self.dir)
+        finally:
+            store.close()
+        open_server = reprise_gh_mcp.GhServer(
+            'codex', allow_write=True, policy_path=self.policy, audit_path=self.audit,
+            token_provider=self.provider, token=self.issue('codex', name='j-codex-rr')[0],
+            registry_path=self.registry, workspace=self.dir, repo='o/r', work_path=work_path)
+        with mock.patch('reprise_gh_metaai.request_review') as req:
+            _, replies = self.run_frames(
+                open_server,
+                _call(1, 'reprise_gh_request_review', {'repo': 'o/r', 'number': True}),
+                _call(2, 'reprise_gh_request_review', {'repo': 'o/r', 'number': 0}),
+                _call(3, 'reprise_gh_request_review', {'repo': 'o/r', 'number': 2 ** 63}))
+            for reply in replies:
+                self.assertTrue(reply['result']['isError'], reply)
+            req.assert_not_called()
+
+        fixed = reprise_gh_mcp.GhServer(
+            'codex', allow_write=True, policy_path=self.policy, audit_path=self.audit,
+            token_provider=self.provider, token=self.issue('codex', name='j-codex-fx')[0],
+            registry_path=self.registry, workspace=self.dir, repo='o/r', work_path=work_path, issue=764)
+        _, tools = self.tool_names(fixed)
+        names = {t['name'] for t in tools}
+        for blocked in ('reprise_gh_create_issue', 'reprise_gh_create_pull', 'reprise_gh_review',
+                        'reprise_gh_request_review', 'reprise_gh_merge'):
+            self.assertNotIn(blocked, names)
+        _, replies = self.run_frames(
+            fixed,
+            _call(1, 'reprise_gh_merge', {'repo': 'o/r', 'number': 764}),
+            _call(2, 'reprise_gh_read', {'path': '/repos/autre/depot/issues/1'}),
+            _call(3, 'reprise_gh_close_issue', {'repo': 'o/r', 'number': 999}))
+        for reply in replies:
+            self.assertTrue(reply['result']['isError'], reply)
+        self.assertIn('Fermeture', json.dumps(replies[2], ensure_ascii=False))
+
 
 class ReadCompactAndFieldsTests(unittest.TestCase):
     """Option compact/fields sur reprise_gh_read pour éviter la troncature 32 Ko."""

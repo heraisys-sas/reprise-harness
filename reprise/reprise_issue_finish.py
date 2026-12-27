@@ -154,15 +154,40 @@ def check_base(base):
     return base
 
 
-def active_issue(store, actor, repo):
+def active_issue(store, actor, repo, number=None):
+    save_mod.check_number(number)
+    if number is not None:
+        rows = store.db.execute(
+            'SELECT %s FROM work_issues WHERE LOWER(repo)=? AND number=? AND state IN (?, ?, ?) '
+            'ORDER BY CASE WHEN actor=? THEN 0 ELSE 1 END, repo'
+            % ', '.join(work._ISSUE_COLUMNS),
+            (repo.lower(), number, work.TAKEN, work.SAVE_PENDING, work.FINISH_PENDING, actor)).fetchall()
+        if not rows:
+            other = store.db.execute(
+                'SELECT actor, state FROM work_issues WHERE LOWER(repo)=? AND number=? AND state IN (?, ?, ?, ?) '
+                'ORDER BY CASE WHEN actor=? THEN 0 ELSE 1 END, repo',
+                (repo.lower(), number, work.CLAIM_PENDING, work.TAKEN,
+                 work.SAVE_PENDING, work.FINISH_PENDING, actor)).fetchone()
+            if other is not None and other[0] != actor:
+                raise work.NotOwner()
+            if other is not None and other[1] == work.CLAIM_PENDING:
+                raise work.WorkError('Prise déjà en cours pour #%d : réessaie dans un instant.' % number)
+            raise NoIssueTaken()
+        row = work._row_dict(rows[0])
+        if row['actor'] != actor:
+            raise work.NotOwner()
+        if row['state'] == work.SAVE_PENDING:
+            raise UnsavedChanges()
+        return row
     rows = store.db.execute(
-        'SELECT %s FROM work_issues WHERE actor=? AND repo=? AND state IN (?, ?, ?) ORDER BY number'
+        'SELECT %s FROM work_issues WHERE actor=? AND LOWER(repo)=? AND state IN (?, ?, ?) ORDER BY number'
         % ', '.join(work._ISSUE_COLUMNS),
-        (actor, repo, work.TAKEN, work.SAVE_PENDING, work.FINISH_PENDING)).fetchall()
+        (actor, repo.lower(), work.TAKEN, work.SAVE_PENDING, work.FINISH_PENDING)).fetchall()
     if not rows:
         raise NoIssueTaken()
     if len(rows) > 1:
-        raise SeveralIssuesTaken()
+        raise save_mod.several_issues_error(SeveralIssuesTaken, [work._row_dict(r) for r in rows],
+                                            'reprise_issue_finish')
     row = work._row_dict(rows[0])
     if row['state'] == work.SAVE_PENDING:
         raise UnsavedChanges()
@@ -282,12 +307,16 @@ VERIFY_LEVEL = 'full'
 
 def finish(actor, summary, outcome, token, workspace, idempotency_key=None, repo=None, store=None,
            registry_path=None, reviews_path=None, review_store=None, remote='origin', base=BASE,
-           now=None, require_verify=None, verify_state=None, **gh_kwargs):
+           now=None, require_verify=None, verify_state=None, number=None, **gh_kwargs):
     """Termine (done : PR vers dev) ou passe la main (handoff) sur l'issue prise par l'acteur du jeton.
+
+    number (#774, decision operateur 27/12) : facultatif si une seule issue est active ;
+    requis pour lever l'ambiguite quand l'acteur en detient plusieurs.
 
     Retour done -> {pull, html_url, review_requested} ; handoff -> {released, branch, head_sha}.
     gh_kwargs : policy_path, audit_path, token_provider, audit_extra.
     """
+    save_mod.check_number(number)
     check_base(base)
     if outcome not in OUTCOMES:
         raise OutcomeRefused()
@@ -309,7 +338,7 @@ def finish(actor, summary, outcome, token, workspace, idempotency_key=None, repo
     path = '/repos/%s/issues' % repo
     try:
         with work.operation_lock(common_dir):
-            replay = _replay(store, actor, repo, summary, outcome, idempotency_key, now)
+            replay = _replay(store, actor, repo, summary, outcome, idempotency_key, now, number=number)
             if replay is not None:
                 _audit(gh_kwargs, actor, path, 'ok', finish='replay', outcome=outcome)
                 return replay
@@ -317,9 +346,9 @@ def finish(actor, summary, outcome, token, workspace, idempotency_key=None, repo
                 review_store = reprise_gh_pulls.ReviewStore(
                     reprise_gh_pulls.default_reviews_path(registry_path, reviews_path))
             try:
-                row = active_issue(store, actor, repo)  # relue sous le verrou
+                row = active_issue(store, actor, repo, number=number)  # relue sous le verrou
             except NoIssueTaken:
-                done = finished_result(store, review_store, actor, repo) if outcome == 'done' else None
+                done = finished_result(store, review_store, actor, repo, number=number) if outcome == 'done' else None
                 if done is None:
                     raise
                 _audit(gh_kwargs, actor, path, 'ok', finish='already_finished', pull=done['pull'])
@@ -396,12 +425,18 @@ def verify_gate(worktree, verify_state=None):
                        len(verdict.get('failures') or []))
 
 
-def finished_result(store, review_store, actor, repo):
+def finished_result(store, review_store, actor, repo, number=None):
     """Rappel de done apres succes (y compris crash entre finished et finish_op) : resultat
-    reconstruit depuis l'unique ligne finished de l'acteur et son numero de PR (None sinon)."""
-    rows = store.db.execute(
-        'SELECT %s FROM work_issues WHERE actor=? AND repo=? AND state=? AND pull IS NOT NULL'
-        % ', '.join(work._ISSUE_COLUMNS), (actor, repo, work.FINISHED)).fetchall()
+    reconstruit depuis la ligne finished de l'acteur (ciblee par number si fourni, #774)."""
+    save_mod.check_number(number)
+    if number is not None:
+        rows = store.db.execute(
+            'SELECT %s FROM work_issues WHERE actor=? AND LOWER(repo)=? AND number=? AND state=? AND pull IS NOT NULL'
+            % ', '.join(work._ISSUE_COLUMNS), (actor, repo.lower(), number, work.FINISHED)).fetchall()
+    else:
+        rows = store.db.execute(
+            'SELECT %s FROM work_issues WHERE actor=? AND LOWER(repo)=? AND state=? AND pull IS NOT NULL'
+            % ', '.join(work._ISSUE_COLUMNS), (actor, repo.lower(), work.FINISHED)).fetchall()
     if len(rows) != 1:
         return None
     pull = work._row_dict(rows[0])['pull']
@@ -420,7 +455,7 @@ def _args(repo, number, outcome, summary):
     return {'repo': repo, 'number': number, 'outcome': outcome, 'summary': summary}
 
 
-def _replay(store, actor, repo, summary, outcome, idempotency_key, now):
+def _replay(store, actor, repo, summary, outcome, idempotency_key, now, number=None):
     """Rejeu d'une cle explicite deja reussie : resultat enregistre, meme si l'issue n'est plus
     active (finished/handoff). Autres arguments -> IdempotencyConflict (via begin_op)."""
     if idempotency_key is None:
@@ -428,16 +463,20 @@ def _replay(store, actor, repo, summary, outcome, idempotency_key, now):
     recorded = store.op(actor, _key(idempotency_key))
     if not recorded or recorded['op'] != OP or recorded['state'] != 'succeeded':
         return None
-    again = store.begin_op(actor, _key(idempotency_key), OP, _args(repo, recorded['number'], outcome, summary),
-                           repo, recorded['number'], now=now)
+    target = recorded['number'] if number is None else number
+    arg_repo = (recorded['repo'] if isinstance(recorded['repo'], str)
+                and recorded['repo'].lower() == repo.lower() else repo)
+    again = store.begin_op(actor, _key(idempotency_key), OP, _args(arg_repo, target, outcome, summary),
+                           recorded['repo'], target, now=now)
     return again['result']
 
 
 def _finish(store, review_store, actor, harness, token_id, repo, row, workspace, summary, outcome,
             idempotency_key, remote, now, path, gh_kwargs):
     number = row['number']
+    store_repo = row['repo']
     key = _key(idempotency_key)
-    recorded = store.begin_op(actor, key, OP, _args(repo, number, outcome, summary), repo, number, now=now)
+    recorded = store.begin_op(actor, key, OP, _args(repo, number, outcome, summary), store_repo, number, now=now)
     if recorded['status'] == 'succeeded':
         _audit(gh_kwargs, actor, path, 'ok', finish='replay', outcome=outcome)
         return recorded['result']
@@ -450,7 +489,7 @@ def _finish(store, review_store, actor, harness, token_id, repo, row, workspace,
         worktree = save_mod._check_worktree(workspace, row)
         check_saved(worktree, row['head_sha'])  # avant tout appel reseau
         if row['state'] == work.TAKEN:
-            row = store.advance(repo, number, actor, work.FINISH_PENDING, now=now)
+            row = store.advance(store_repo, number, actor, work.FINISH_PENDING, now=now)
         auth = save_mod._GitAuth(save_mod.remote_url(worktree, remote), gh_kwargs.get('token_provider'))
         remote_sha = save_mod.fetch_branch(worktree, remote, row['branch'], auth)
         if remote_sha != row['head_sha']:
@@ -465,20 +504,20 @@ def _finish(store, review_store, actor, harness, token_id, repo, row, workspace,
             result, fields = _handoff(actor, harness, repo, row, summary, now, gh_kwargs)
             to_state = work.HANDOFF
     except work.WorkError as exc:
-        _abort(store, actor, key, repo, number, now, exc)
+        _abort(store, actor, key, store_repo, number, now, exc)
         raise
     except reprise_gh.GhError as exc:
         _audit(gh_kwargs, actor, path, 'error', error=str(exc), step='github', outcome=outcome)
-        _abort(store, actor, key, repo, number, now, FinishGitHubFailed())
+        _abort(store, actor, key, store_repo, number, now, FinishGitHubFailed())
         raise FinishGitHubFailed() from None
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as exc:
         _audit(gh_kwargs, actor, path, 'error', error=_detail(exc), step='git', outcome=outcome)
-        _abort(store, actor, key, repo, number, now, FinishGitFailed())
+        _abort(store, actor, key, store_repo, number, now, FinishGitFailed())
         raise FinishGitFailed() from None
     finally:
         if auth is not None:
             auth.close()
-    store.advance(repo, number, actor, to_state, now=now, **fields)
+    store.advance(store_repo, number, actor, to_state, now=now, **fields)
     store.finish_op(actor, key, 'succeeded', result, now=now)
     _audit(gh_kwargs, actor, path, 'ok', finish=outcome, head_sha=row['head_sha'], **fields)
     return result

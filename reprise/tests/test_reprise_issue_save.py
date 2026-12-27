@@ -407,7 +407,8 @@ class SaveMcpTest(SaveBase):
 
     def test_exposition(self):
         tool = self.tools(self.server())['reprise_issue_save']
-        self.assertEqual(sorted(tool['inputSchema']['properties']), ['idempotency_key', 'message', 'require_verify'])
+        self.assertEqual(sorted(tool['inputSchema']['properties']),
+                         ['idempotency_key', 'message', 'number', 'require_verify'])
         self.assertEqual(tool['inputSchema']['properties']['message']['maxLength'], 200)
         self.assertNotIn('reprise_issue_save', self.tools(self.server(token=False)))
         self.assertNotIn('reprise_issue_save', self.tools(self.server(allow_write=False)))
@@ -571,6 +572,85 @@ class ParsePerimeterTest(unittest.TestCase):
         for body in cases:
             with self.assertRaises(take_mod.PerimeterBlockRefused, msg=repr(body)):
                 take_mod.parse_perimeter(body)
+
+
+class MultiIssueSaveTest(SaveBase):
+    """#774 : plusieurs issues actives pour un meme acteur, ciblees par number."""
+
+    def _add_second_issue(self, number=300, actor='claude', branch='claude/300-autre'):
+        wt2 = os.path.join(self.ws, take_mod.ISSUES_DIR, str(number))
+        git(self.ws, 'worktree', 'add', '-q', '-b', branch, wt2, 'origin/dev')
+        git(self.ws, 'push', '-q', 'origin', 'refs/heads/%s:refs/heads/%s' % (branch, branch))
+        wt2 = os.path.realpath(wt2)
+        take_mod.pin_worktree(wt2)
+        head = git(wt2, 'rev-parse', 'HEAD')
+        self.store.claim(REPO, number, actor, actor)
+        self.store.advance(REPO, number, actor, work.TAKEN, branch=branch, worktree=wt2,
+                           base_sha=head, head_sha=head)
+        return wt2, head
+
+    def test_deux_issues_actives_number_requis_et_cible(self):
+        self._add_second_issue(300)
+        with self.assertRaises(save_mod.SeveralIssuesTaken) as caught:
+            self.save('sans numero')
+        self.assertIn('plusieurs issues prises', str(caught.exception))
+        self.assertIn('#299', str(caught.exception))
+        self.assertIn('#300', str(caught.exception))
+        self.assertIn('claude/299-travail', str(caught.exception))
+        self.assertIn('claude/300-autre', str(caught.exception))
+
+        self.write('src/a.py', 'print(299)\n')
+        result = self.save('cible 299', number=N)
+        self.assertEqual((result['status'], result['files']), ('saved', ['src/a.py']))
+        self.assertEqual(self.store.issue(REPO, 300)['state'], work.TAKEN)
+
+    def test_wrong_actor_et_number_invalide(self):
+        self._add_second_issue(300, actor='codex', branch='codex/300-autre')
+        with self.assertRaises(work.NotOwner):
+            self.save('vol', number=300)
+        for bad in (True, 0, -1, '299'):
+            with self.subTest(bad=bad), self.assertRaises(work.WorkError):
+                self.save('bad', number=bad)
+
+    def test_rejeu_save_avant_active_issue_et_message_finish_pending(self):
+        self.write('src/a.py', 'print(1)\n')
+        first = self.save('rejeu 299', idempotency_key='k-774-replay', number=N)
+        self.assertEqual(first['status'], 'saved')
+        self._add_second_issue(300)
+        # Rejeu avec number=None malgre deux issues actives.
+        replay_two = self.save('rejeu 299', idempotency_key='k-774-replay')
+        self.assertEqual(replay_two, first)
+        # Rejeu apres liberation de #299.
+        self.store.release(REPO, N)
+        replay_released = self.save('rejeu 299', idempotency_key='k-774-replay', number=N)
+        self.assertEqual(replay_released, first)
+
+        # FINISH_PENDING avec number=300 : message explicite vers reprise_issue_finish.
+        self.store.advance(REPO, 300, 'claude', work.FINISH_PENDING)
+        with self.assertRaises(work.WorkError) as caught:
+            save_mod.active_issue(self.store, 'claude', REPO, number=300)
+        self.assertNotIsInstance(caught.exception, save_mod.NoIssueTaken)
+        self.assertIn('reprise_issue_finish', str(caught.exception))
+
+    def test_plafond_number_claim_pending_doublon_casse_et_replay_casse(self):
+        with self.assertRaises(work.WorkError):
+            save_mod.check_number(2 ** 63)
+        self.write('src/a.py', 'print(42)\n')
+        first = self.save('casse replay', idempotency_key='k-casse', number=N)
+        self.assertEqual(self.save('casse replay', idempotency_key='k-casse', repo='O/R', number=N), first)
+
+        self.store.claim(REPO, 301, 'claude', 'claude')
+        with self.assertRaises(work.WorkError) as caught:
+            save_mod.active_issue(self.store, 'claude', REPO, number=301)
+        self.assertIn('Prise déjà en cours', str(caught.exception))
+
+        # Doublon de casse sur repo : selectionne la ligne de l'acteur de facon deterministe.
+        self.store.claim('O/R', 302, 'codex', 'codex')
+        self.store.advance('O/R', 302, 'codex', work.TAKEN, branch='codex/302-x', worktree=self.wt)
+        self.store.claim('o/r', 302, 'claude', 'claude')
+        self.store.advance('o/r', 302, 'claude', work.TAKEN, branch='claude/302-y', worktree=self.wt)
+        found = save_mod.active_issue(self.store, 'claude', 'O/R', number=302)
+        self.assertEqual((found['actor'], found['repo']), ('claude', 'o/r'))
 
 
 if __name__ == '__main__':
