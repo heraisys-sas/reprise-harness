@@ -73,6 +73,7 @@ Limite : les importations transitives ne sont pas suivies. Un verdict targeted e
 - **Demande faite pendant un tour DSH lancé par Reprise** (#431, demande opérateur 26/12).
   - Le tour reçoit `reprise_verify` et `wait_result` par son overlay, si le projet a déclaré sa commande. Le profil DSH n'est pas modifié.
   - Le temps pendant lequel ses tests sont en file ou en cours ne compte pas dans son délai de 900 s, dans la limite de 1800 s de plus (`verify_wait_seconds` dans le reçu).
+  - En mode PTC, un programme DSH est borné à 300 s : attendre par tranches de 240 s au plus.
   - Si l'outil est absent ou refuse, l'agent lance ses tests lui-même et le signale.
 - **Groupe de processus.** La commande tourne dans un nouveau groupe. Au délai : SIGTERM, 2 s de grâce, puis SIGKILL. Le groupe est **toujours** tué en fin d'exécution, même après une sortie normale.
 - **Descendant sorti du groupe** (`setsid`) : non détectable sans `ps`. C'est signalé `isolation.escaped_descendants: unverified`, jamais supposé absent.
@@ -144,7 +145,8 @@ Le verdict reste ainsi sous la limite de transport compacte de `wait_result` (70
 - **Imputation.** Seules les **régressions par rapport à la base** sont imputées. Les échecs déjà présents sur `merge-base` sont exclus.
   - Leur connaissance vient du cache, ou d'une exécution bornée d'une copie `git archive` de la base dans le TMPDIR, sous la même sandbox.
   - `error`, `timeout` et `flaky` sont exclus (`imputation: excluded`).
-  - Base inconnue : `imputation: base_unknown`.
+  - Base inconnue, ou suite de la base interrompue avant de nommer ses échecs : `imputation: base_unknown`.
+  - Le résultat de la base est gardé en cache : elle n'est testée qu'une fois pour toutes les demandes qui la partagent (#431).
 - **Observation.** Chaque verdict délivré, du cache compris, est enregistré dans `verify_observations` : harness appelant, `clientInfo.name` de `initialize` (déclaratif, non authentifié), statut, niveau, `imputable`, `regressions`, `notify`. Ces observations servent à #325 et au futur registre des affirmations.
 
 ## Notifications (champ `notify` ; l'UI viendra plus tard)
@@ -172,7 +174,8 @@ Le verdict reste ainsi sous la limite de transport compacte de `wait_result` (70
   - **Projet sans commande déclarée** (ou sans registre) : `finish` passe, et le reçu porte `verify: not_configured`.
   - **Commande déclarée, verdict full `passed` du même arbre en cache** : `finish` passe, avec `verify: passed`.
   - **Commande déclarée, aucun verdict exploitable** (rien, `error` ou `timeout`) : `finish` **lance lui-même** la vérification full et refuse avec `verify_pending`. Le refus porte la `request_key` `verify-…`, que l'agent suit avec `wait_result` avant de rappeler `finish`. Une vérification déjà en cours rend la même clé.
-  - **Verdict `failed` ou `flaky` en cache pour l'arbre courant** : refus `verify_failed`, avec un résumé des tests en échec. Il n'y a pas de relance en boucle : seul un nouvel arbre, enregistré après correction, relance une vérification.
+  - **Verdict `failed` dont tous les échecs existent déjà sur la base** (`imputation: preexisting`) : `finish` passe, avec `verify: preexisting_failures` (choix d'agent, à valider, #431). Quelques tests ne peuvent pas passer dans le bac à sable (`ps`, trousseau) : ils sont signalés, sans bloquer.
+  - **Autre verdict `failed`, ou `flaky`, en cache pour l'arbre courant** : refus `verify_failed`, avec un résumé des tests en échec. Il n'y a pas de relance en boucle : seul un nouvel arbre, enregistré après correction, relance une vérification.
   - **Plafond de jobs atteint** : refus `verify_busy`.
   - **Registre illisible** : refus `VerifyRequired` (fail-closed).
 - **Moment du contrôle.** Il a lieu avant toute écriture et avant `begin_op` : un refus ne consomme pas la clé d'idempotence. Le rejeu d'une clé déjà réussie rend son résultat. `finish` vérifie d'abord que tout est enregistré, et ne lance jamais la vérification d'un arbre non enregistré.

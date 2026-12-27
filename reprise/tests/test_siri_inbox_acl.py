@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).parents[1]))
 import siri_inbox_acl as acl
 import siri_inbox_store as store
 from test_siri_inbox_store import crypt
+from support_tmp import short_tmp  # noqa: E402
 from support_portability import requires_directory
 
 
@@ -64,7 +65,7 @@ class ACLDoubleTests(unittest.TestCase):
 @unittest.skipUnless(sys.platform=='darwin','Darwin system ACL fixture')
 class ACLDarwinTests(unittest.TestCase):
     def setUp(self):
-        self.tmp=tempfile.TemporaryDirectory(prefix='reprise-144-acl-',dir='/private/tmp')
+        self.tmp=tempfile.TemporaryDirectory(prefix='reprise-144-acl-',dir=short_tmp('/private/tmp'))
         self.addCleanup(self.tmp.cleanup); self.root=Path(self.tmp.name)
         self.library=acl._library(); P=C.c_void_p; I=C.c_int; PP=C.POINTER(P)
         for name,args,result in [('acl_init',[I],P),('acl_create_entry',[PP,PP],I),('acl_set_tag_type',[P,I],I),
@@ -179,7 +180,7 @@ class ACLPackagingTests(unittest.TestCase):
         import shutil
         import subprocess
         from package_helpers import package
-        with tempfile.TemporaryDirectory(prefix='reprise-144-payload-',dir='/private/tmp') as folder:
+        with tempfile.TemporaryDirectory(prefix='reprise-144-payload-',dir=short_tmp('/private/tmp')) as folder:
             root=Path(folder); source=Path(__file__).parents[1]
             payload=package(source,root/'first.app')
             shutil.move(root/'first.app',root/'relocated.app')

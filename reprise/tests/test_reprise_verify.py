@@ -87,6 +87,8 @@ class FakeProject(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix='rvt-', dir=rv._tmp_root())).resolve()
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        # Instantanés des jobs admis mais jamais lancés par un test.
+        self.addCleanup(lambda: rv.sweep_snapshots(self.state, set(), time.time() + 2 * rv.SNAPSHOT_ORPHAN_S))
         self.repo = self.tmp / 'repo'
         self.state = self.tmp / 'state'
         (self.repo / 'pkg').mkdir(parents=True)
@@ -307,6 +309,31 @@ class VerifyRefusalTests(FakeProject):
         self.assertEqual(job['status'], 'passed')
         self.assertLess(job['deadline'], time.time() + 60 * 3 + 121)  # l'attente ne compte pas dans la borne
 
+    def run_with_base(self, base_output):
+        failing = '\n'.join(['=' * 70, 'FAIL: test_x (test_a.A.test_x) (i=1)', '-' * 70, 'AssertionError', '',
+                             '-' * 70, 'Ran 1 test in 0.1s', '', 'FAILED (failures=1)'])
+        runs = []
+
+        def execute(argv, cwd, tree, timeout, **kw):
+            runs.append(tree)
+            output = base_output if 'rv-base-' in str(tree) else failing
+            return {'status': None, 'exit_code': 1, 'output': output or failing, 'duration_s': 0, 'isolation': {}}
+        verdicts = []
+        with mock.patch.object(rv, 'execute', side_effect=execute):
+            for index in range(2):
+                (self.wt / 'pkg/mod_a.py').write_text(MOD_A + '# %d\n' % index)
+                verdicts.append(self.verdict('full'))
+        return verdicts, sum('rv-base-' in str(tree) for tree in runs)
+
+    def test_base_is_tested_once_and_shared_failures_are_not_imputed(self):
+        verdicts, base_runs = self.run_with_base(None)
+        self.assertEqual([v['imputation'] for v in verdicts], ['preexisting'] * 2)
+        self.assertEqual((verdicts[0]['failed_tests'], base_runs), (['test_a.A.test_x'], 1))
+
+    def test_base_that_crashes_before_any_test_is_unknown(self):
+        verdicts, _ = self.run_with_base('Traceback\nPermissionError')
+        self.assertEqual([v['imputation'] for v in verdicts], ['base_unknown'] * 2)
+
     def test_full_queue_is_busy(self):
         self.assertEqual(self.queue(rv.MAX_ACTIVE + 1)[-1], 'busy')
 
@@ -521,6 +548,16 @@ class RequireVerifyTests(finish_tests.FinishBase):
             self.assertEqual(rv.wait(self.state, key, 5)['verdict']['status'], 'passed')
             result = self.finish(verify_state=self.state)
         self.assertEqual((result['review_requested'], result['verify']), (True, 'passed'))
+
+    def test_finish_passes_with_failures_already_on_the_base(self):
+        self.saved()
+        self.declare(['/usr/bin/true'])
+        verdict = {'status': 'failed', 'imputation': 'preexisting', 'failed_tests': ['test_a.A.test_x']}
+        with mock.patch.object(rv, 'submit', return_value={'status': 'finished', 'verdict': verdict}):
+            self.assertEqual(finish_mod.verify_gate(self.wt, self.state), 'preexisting_failures')
+            verdict['imputation'] = 'regression'
+            with self.assertRaises(finish_mod.VerifyFailed):
+                finish_mod.verify_gate(self.wt, self.state)
 
     @unittest.skipUnless(SANDBOX, 'sandbox-exec indisponible')
     def test_finish_refuses_failed_verdict_without_relaunch(self):
