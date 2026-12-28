@@ -22,7 +22,7 @@ SHIP_POLICIES = ('no_blocker', 'all_approve', 'majority', 'operator_signoff')  #
 SHIP_ADAPTERS = ('git_pr', 'export_archive', 'operator_signoff')  # §8 : aboutissement
 VERIFIER_KINDS = ('argv', 'builtin', 'none')
 COUNCIL_STAGES = ('propose', 'anonymise', 'blind_vote', 'merge')  # §5
-MAX_CYCLES = 2
+MAX_CYCLES = 3
 
 _ID = re.compile(r'[a-z0-9][a-z0-9_-]{0,63}')
 _SENSITIVE_PARAMS = frozenset((

@@ -27,7 +27,7 @@ import uuid
 import reprise_gh
 
 AUTO_REVIEW_ACTOR = 'reprise-auto-review'
-MAX_AUTO_REVIEW_CYCLES = 2
+MAX_AUTO_REVIEW_CYCLES = 3
 MAX_SLICE_CHARS = 32000
 MAX_SLICES = 6
 MAX_FILE_PAGES = 3
