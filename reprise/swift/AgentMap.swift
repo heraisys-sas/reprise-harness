@@ -11,6 +11,8 @@ struct AgentMap: View {
     let services: [[String: Any]]
     let open: (String) -> Void
 
+    @State private var availableWidth: CGFloat = 800
+
     private let rowHeight: CGFloat = 68
     private let relayWidth: CGFloat = 28
 
@@ -120,15 +122,20 @@ struct AgentMap: View {
         let orphanClients = presentClients.filter { !matchedFamilies.contains(Self.clientFamily($0["id"] as? String ?? "")) }
         let height = CGFloat(max(routes.count, 3)) * rowHeight + 16
         return VStack(alignment: .leading, spacing: 14) {
-            GeometryReader { geo in
-                let width = geo.size.width
-                if width < 600 {
+            Group {
+                if availableWidth < 600 {
                     compactLayout(routes: routes, byID: byID, clientsByKey: clientsByKey)
                 } else {
-                    wideGraph(width: width, height: height, routes: routes, byID: byID, clientsByKey: clientsByKey)
+                    wideGraph(width: availableWidth, height: height, routes: routes, byID: byID, clientsByKey: clientsByKey)
+                        .frame(width: availableWidth, height: height)
                 }
             }
-            .frame(minHeight: height)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { newWidth in
+                if newWidth > 0 && abs(newWidth - availableWidth) > 0.5 {
+                    availableWidth = newWidth
+                }
+            }
             if !orphanClients.isEmpty {
                 orphanClientsRow(orphanClients)
             }
