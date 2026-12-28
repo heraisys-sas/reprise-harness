@@ -130,9 +130,14 @@ def _emit_notification(tid: str, raw: str, state_dir=None) -> None:
             return
         import hashlib
         import sqlite3
-        from app_paths import state_directory
         import delegation_notifications
-        db_path = Path(state_dir if state_dir is not None else state_directory(Path(__file__).resolve().parent)) / "expert.sqlite"
+        if state_dir is not None:
+            resolved_state = Path(state_dir)
+        else:
+            env_state = os.environ.get("REPRISE_STATE") or os.environ.get("AGENT_RESUME_STATE")
+            resolved_state = (Path(env_state).expanduser() if env_state
+                              else Path.home() / "Library" / "Application Support" / "Reprise" / "state")
+        db_path = resolved_state / "expert.sqlite"
         if not db_path.is_file():
             return
         digest = hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()
