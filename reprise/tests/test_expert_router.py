@@ -819,9 +819,28 @@ class ExpertRouterTests(unittest.TestCase):
         bridge = self.bridge(doc, caller_backend='claude-code')
         with patch.object(expert_mcp, 'review', side_effect=AssertionError('must not hit codex')):
             res = self.delegate(bridge, kind='expertise', request_key='k827-none')
-        self.assertEqual(res['status'], 'no_admissible_route')
-        self.assertIs(res['dispatched'], False)
-        self.assertIs(res['automatic_fallback'], False)
+            self.assertEqual(res['status'], 'no_admissible_route')
+            self.assertIs(res['dispatched'], False)
+            self.assertIs(res['automatic_fallback'], False)
+            receipt = bridge.call('reprise_requests', {'request_key': 'k827-none', 'view': 'receipt'})
+            self.assertEqual(receipt['state'], 'recorded')
+            # Une deuxième demande équivalente n'est pas bloquée en indeterminate.
+            res2 = self.delegate(bridge, kind='expertise', request_key='k827-none-2')
+            self.assertEqual(res2['status'], 'no_admissible_route')
+            # Les arguments invalides doivent lever ValueError avant toute création de ligne.
+            for bad in ({'kind': 'write'}, {'kind': 'review', 'level': 'ultra'},
+                        {'kind': 'review', 'chatId': 'c1'}, {'kind': 'review', 'model': 'm1'}):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    self.delegate(bridge, request_key='k827-bad', **bad)
+            self.assertIsNone(bridge.db.execute(
+                'SELECT 1 FROM delegation_requests WHERE request_key=?', ('k827-bad',)).fetchone())
+
+    def test_real_manifest_excludes_foundation_models_from_batch_and_review(self):
+        manifest = json.loads((Path(__file__).parents[1] / 'experts-manifest.json').read_text())
+        by_kind = manifest['default_chains_by_kind']
+        for kind in ('batch', 'review'):
+            self.assertEqual(by_kind[kind][:2], ['metaai', 'chatgpt'])
+            self.assertNotIn('foundation-models', by_kind[kind])
 
     def test_reprise_quotas_populates_codex_admissibility_only_when_fresh(self):
         import quota_knowledge

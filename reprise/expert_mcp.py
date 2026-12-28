@@ -1323,6 +1323,7 @@ class Bridge:
         mode = self.execution_mode(name, args)
         routing = {}
         backend = args.get('backend')
+        no_route_info = None
         if backend is None:
             if name == 'reprise_delegate' and mode != 'implementation':
                 kind_for_route = args.get('kind')
@@ -1336,17 +1337,40 @@ class Bridge:
                         picked = expert_router.chain_candidates(
                             self, selected_chain, exclude=('chatgpt',), allow_async=allow_async)
                     if picked is None:
-                        return self._annotate_eligible(
-                            {'status': 'no_admissible_route', 'automatic_fallback': False, 'dispatched': False,
-                             'selected_chain': list(selected_chain),
-                             'reason': (f'Aucune route automatique admissible pour kind={kind_for_route} '
-                                        f'(chaîne : {", ".join(selected_chain)}).')},
-                            None, False)
-                    backend = picked
+                        no_route_info = (kind_for_route, list(selected_chain))
+                    else:
+                        backend = picked
                 else:
                     backend = 'codex'
             else:
                 backend = 'codex'
+        if no_route_info is not None:
+            kind_for_route, selected_chain = no_route_info
+            if kind_for_route not in MODES or args.get('level', 'standard') not in ('standard', 'deep'):
+                raise ValueError('Invalid delegation kind or level')
+            if 'allow_non_private' in args and type(args['allow_non_private']) is not bool:
+                raise ValueError('allow_non_private must be a boolean')
+            if 'issue' in args and (type(args['issue']) is not int or args['issue'] < 1):
+                raise ValueError('issue (positive integer): required for claude-code implementation, optional for '
+                                 'expertise (worktree under review), not valid otherwise')
+            if 'model' in args:
+                raise ValueError('Explicit backend required when passing model')
+            if args.keys() & {'chatId', 'filePaths'}:
+                raise ValueError('chatId and filePaths are only valid with backend claude-desktop')
+            if 'dsh_route' in args:
+                raise ValueError('dsh_route is only valid with backend dsh')
+            if 'autoclaw_route' in args:
+                raise ValueError('autoclaw_route is only valid with backend autoclaw')
+            if 'machine' in args:
+                raise ValueError('machine is only valid with backend remote-ssh')
+            if 'bundle' in args:
+                raise ValueError('bundle is only valid with reprise_delegate backend metaai')
+            return self._annotate_eligible(
+                {'status': 'no_admissible_route', 'automatic_fallback': False, 'dispatched': False,
+                 'selected_chain': selected_chain,
+                 'reason': (f'Aucune route automatique admissible pour kind={kind_for_route} '
+                            f'(chaîne : {", ".join(selected_chain)}).')},
+                None, False)
         if name in ('reprise_delegate', 'reprise_followup', 'codex_review', 'codex_followup'):
             cycle_refusal = self._delegation_guard(backend)
             if cycle_refusal is not None:
