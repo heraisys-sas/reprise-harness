@@ -36,7 +36,10 @@ def safe_id(value):
 
 
 AGENT_DEFAULT_AUTH = {'agy': os.environ.get('REPRISE_ACP_AGY_AUTH', 'gemini-api-key')}
- # voie d'authentification agy : clé AI Studio (défaut) ou abonnement Google (oauth-personal)
+AGENT_ALLOWED_AUTH = {
+    'agy': frozenset(('gemini-api-key', 'oauth-personal')),
+}
+# Liste autorisée explicite par agent (#809/#13, G1) : jamais d'acceptation aveugle d'une voie annoncée.
 
 
 class Agent:
@@ -168,16 +171,24 @@ class Agent:
     def initialize(self):
         found = self.request('initialize', {'protocolVersion': 1, 'clientCapabilities': {},
                                             'clientInfo': {'name': 'reprise-essai', 'version': '1'}})
-        # Agent natif à clé (agy) : authCapabilities déclare la voie ; sans elle, session/new
-        # répond « Authentication required » (essai du 26/12). Une seule voie annoncée = celle-ci.
+        # Agent natif (agy) : authCapabilities déclare la voie ; sans elle, session/new
+        # répond « Authentication required » (essai du 26/12). Liste autorisée explicite (#809/#13, G1).
         methods = ((found.get('agentCapabilities') or {}).get('auth') or {}).get('authenticationMethods') or []
         ids = [row.get('id') for row in methods if row.get('id')]
+        allowed = AGENT_ALLOWED_AUTH.get(self.name)
         if len(ids) == 1:
             method_id = ids[0]
+            if not allowed or method_id not in allowed:
+                raise PermissionError(f'{self.name} : méthode d\'authentification « {method_id} » non autorisée (G1).')
         else:
-            method_id = AGENT_DEFAULT_AUTH.get(self.name)  # agy n'annonce pas ses voies : voie par défaut du CLI
+            env_auth = os.environ.get('REPRISE_ACP_AGY_AUTH') if self.name == 'agy' else None
+            method_id = env_auth if env_auth is not None else AGENT_DEFAULT_AUTH.get(self.name)
             if not method_id:
                 return found
+            if not allowed or method_id not in allowed:
+                raise PermissionError(f'{self.name} : méthode d\'authentification « {method_id} » non autorisée (G1).')
+            if ids and method_id not in ids:
+                raise PermissionError(f'{self.name} : méthode d\'authentification « {method_id} » non annoncée (G1).')
         self.request('authenticate', {'methodId': method_id})
         self.auth = method_id
         return found

@@ -32,3 +32,12 @@ Répartition des shards : `partition_modules` équilibre selon les durées mural
 Un test propre à macOS se déclare par un saut conditionnel par capacité (`reprise/tests/support_portability.py`) ; un saut levé depuis un module qui n'en contient pas fait échouer le job Linux. La suite macOS complète reste le filet contre les écarts Linux/macOS (interpréteur épinglé, `/private/tmp`, APFS, `AF_UNIX`). Les branches autres que `dev` n'ont que le job Linux par push ; lancer `workflow_dispatch` pour une vérification macOS complète.
 
 Le job livre un ZIP du bundle exact et son SHA256, nommés par commit, rétention sept jours. Ce sont des artefacts de validation non notarialisés ; aucun auto-déploiement, publication GitHub Release ou installation sur la machine réelle. La signature stable, notarisation, compte macOS vierge et validations UI/quotas/reprise métier restent distincts. Les exécutions hébergées consomment les minutes Actions selon le forfait du dépôt.
+
+## Protection de la branche `dev` (#817)
+
+Audit vérifié le 28/12/2026 sur `heraisys-sas/reprise-harness` (`#817`, `(choix d'agent, à valider)`) :
+
+- **Constat PR #802 (`harness/762-dsh-acp-conteneur`, `5a2d051b`)** : aucun run GitHub Actions n'a été déclenché pour `5a2d051b` (`total: 0`, `statusCheckRollup: []`) alors que le commit précédent avait un run `push` rouge (`52189866891`). La PR était en conflit avec `dev` avant d'être remplacée par #807 ; GitHub ne déclenche pas `pull_request` sur une PR non fusionnable (`CONFLICTING`).
+- **État mesuré de `dev`** : `enforce_admins: true`, `allow_force_pushes: false`, `allow_deletions: false`, `required_conversation_resolution: true` ; **aucun** `required_status_checks`, **aucun** `required_pull_request_reviews` et **aucun** ruleset (`[]`).
+- **Point d'attention avant d'activer `required_status_checks`** : `reprise.yml` (`linux-tests`), `docs.yml` et `ansible-deploy.yml` utilisent des filtres `paths:`. Rendre `linux-tests` obligatoire tel quel bloquerait indéfiniment toute PR purement `docs/**` ou `experiments/**` (ex. #845). Seul `scanners` (`security.yml`) tourne sur toutes les PR.
+- **Recommandation** : avant d'exiger `linux-tests` côté GitHub, soit ajouter un job synthétique toujours exécuté (`ci-gate` / chemin sans filtre), soit exiger uniquement `scanners` + `strict: true` (rebases sur `dev` avant merge) en complément de la porte `reprise_gh_merge` (qui refuse déjà les PR en conflit, sans revue croisée ni CI verte sur le `head_sha` exact).

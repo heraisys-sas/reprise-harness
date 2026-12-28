@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import uuid
@@ -214,7 +215,7 @@ def _launch_dsh(folder):
         return [program, 'run', '--interactive', '--rm', '--name', cname,
                 '--env', 'DSH_PERMISSION_MODE=read-only',
                 '--env', f'REPRISE_CALL_CHAIN={chain}',
-                '--volume', f'{state}:/root/.dsh',
+                '--volume', f'{state}:/home/node/.dsh',
                 '--volume', f'{work}:{CONTAINER_WORK}',
                 '--volume', f'{mcp}:{CONTAINER_MCP}:ro', container], env
     program = dsh_expert.default_program()
@@ -231,6 +232,60 @@ def _launch_dsh(folder):
     return [program, '--profile', profile, '--patch', str(overlay)], env
 
 
+def _read_settings_dict(path):
+    """Lit un JSON de réglages sans en divulguer le contenu ; refuse tout contenu invalide."""
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError) as exc:
+        raise PermissionError(f'agy : réglages illisibles ({path.name}, {type(exc).__name__}) (G1).') from None
+    if not isinstance(data, dict):
+        raise PermissionError(f'agy : réglages invalides ({path.name}) (G1).')
+    return data
+
+
+def _validate_agy_oauth(home=None):
+    """Vérifie avant lancement qu'oauth-personal repose sur un jeton local privé sans réglage payant (#809/#14, G1)."""
+    base = Path(home).expanduser() if home is not None else Path.home()
+    gemini_settings = base / '.gemini' / 'settings.json'
+    if gemini_settings.exists() or gemini_settings.is_symlink():
+        if gemini_settings.is_symlink() or not gemini_settings.is_file():
+            raise PermissionError('agy : ~/.gemini/settings.json invalide (G1).')
+        data = _read_settings_dict(gemini_settings)
+        selected = data.get('selectedAuthType')
+        if selected is not None and selected != 'oauth-personal':
+            raise PermissionError('agy : selectedAuthType non autorisé pour oauth-personal (G1).')
+        auth_cfg = (data.get('security') or {}).get('auth') if isinstance(data.get('security'), dict) else None
+        if isinstance(auth_cfg, dict):
+            for key in ('selectedType', 'enforcedType'):
+                val = auth_cfg.get(key)
+                if val is not None and val != 'oauth-personal':
+                    raise PermissionError(f'agy : security.auth.{key} non autorisé pour oauth-personal (G1).')
+            if auth_cfg.get('useVertexAI'):
+                raise PermissionError('agy : Vertex AI interdit pour oauth-personal (G1).')
+    cli_dir = base / '.gemini' / 'antigravity-cli'
+    cli_settings = cli_dir / 'settings.json'
+    if cli_settings.exists() or cli_settings.is_symlink():
+        if cli_settings.is_symlink() or not cli_settings.is_file():
+            raise PermissionError('agy : settings.json antigravity-cli invalide (G1).')
+        data = _read_settings_dict(cli_settings)
+        provider = data.get('modelProvider')
+        if provider is not None and str(provider).strip() not in ('', 'gemini'):
+            raise PermissionError('agy : modelProvider inattendu pour oauth-personal (G1).')
+        for key in ('apiKey', 'geminiApiKey', 'useVertexAI'):
+            if data.get(key):
+                raise PermissionError(f'agy : réglage payant {key} détecté dans antigravity-cli (G1).')
+        for key in ('selectedAuthType', 'authType'):
+            val = data.get(key)
+            if val is not None and val != 'oauth-personal':
+                raise PermissionError(f'agy : {key} non autorisé dans antigravity-cli (G1).')
+    token = cli_dir / 'antigravity-oauth-token-unified'
+    if token.is_symlink() or not token.is_file():
+        raise PermissionError('agy : jeton OAuth local absent ou symbolique (G1).')
+    info = token.stat()
+    if info.st_size <= 0 or (stat.S_IMODE(info.st_mode) & 0o077):
+        raise PermissionError('agy : jeton OAuth local vide ou permissions trop ouvertes (0600 requis) (G1).')
+
+
 def _launch_agy():
     """HOME dédié. Deux voies : clé AI Studio gérée par Reprise (défaut), ou OAuth de
     l'abonnement Google (jeton de l'app desktop réutilisé, sans interaction) ; la clé
@@ -241,6 +296,7 @@ def _launch_agy():
     if auth == 'oauth-personal':
         if not program:
             raise PermissionError('agy : CLI absent (G1).')
+        _validate_agy_oauth()
         # OAuth : le jeton de l'abonnement vit sous ~/.gemini/antigravity-cli (jamais copié
         # vers le HOME dédié) ; la liste blanche de cli_environment s'applique pareil et
         # aucune clé API n'est transmise (G1 : l'abonnement est un plan, pas une clé).
@@ -250,6 +306,8 @@ def _launch_agy():
         clean['ANTIGRAVITY_GEMINI_DIR'] = str(Path.home() / '.gemini')
         env = clean
         return [program, 'acp', '--stdio', '--sandbox'], env
+    if auth != 'gemini-api-key':
+        raise PermissionError(f'agy : mode d\'authentification « {auth} » non autorisé (G1).')
     key = agy_session.read_key()
     if not program or not home.is_dir() or not key:
         raise PermissionError('agy : CLI, HOME dédié ou clé AI Studio gérée par Reprise absent (G1).')
