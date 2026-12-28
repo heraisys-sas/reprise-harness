@@ -43,6 +43,8 @@ class DurableTests(unittest.TestCase):
     def bridge(self):
         bridge = Bridge(self.root, {}, self.state)
         bridge.program = 'codex'
+        bridge.default_chain = []
+        bridge.default_chains_by_kind = {}
         seed_catalog(bridge)
         self.addCleanup(bridge.close)
         return bridge
@@ -315,6 +317,8 @@ class DurableTests(unittest.TestCase):
         def worker():
             active = Bridge(self.root, {}, self.state)
             active.program = 'codex'
+            active.default_chain = []
+            active.default_chains_by_kind = {}
             seed_catalog(active)
             try:
                 return active.call('reprise_delegate', self.args())

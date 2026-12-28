@@ -189,11 +189,13 @@ def substitute_for_target(bridge, requested_backend, exclude=None, task_class=No
     return served
 
 
-def chain_candidates(bridge, chain, exclude=None):
-    """Résout la default_chain au temps T : premier backend admissible
+def chain_candidates(bridge, chain, exclude=None, allow_async=False):
+    """Résout une chaîne au temps T : premier backend admissible
     (admissible(automatic=True)) ET configuré ET non exclu ET sans veto
     (refus-recent / quota-perime — même filtre que route_choice, lot 3 #258),
-    dans l'ordre déclaré. Retourne None si aucun."""
+    dans l'ordre déclaré. `allow_async=True` autorise les backends à retour
+    asynchrone (ex. `metaai` sur choix initial `batch`/`review`, #827) ;
+    la substitution post-échec conserve `allow_async=False`. Retourne None si aucun."""
     import routing_events
     # Backend à routes sans route automatique éligible = non configuré pour
     # l'automatique (même lecture pour le moteur de politique en ombre).
@@ -202,7 +204,9 @@ def chain_candidates(bridge, chain, exclude=None):
     blocked = excluded_backends(bridge, exclude)
     chosen = None
     for backend in chain or []:
-        if backend in NEVER_AUTO_BACKENDS or backend in ASYNC_RESULT_BACKENDS or backend in blocked:
+        if backend in NEVER_AUTO_BACKENDS or backend in blocked:
+            continue
+        if backend in ASYNC_RESULT_BACKENDS and not allow_async:
             continue
         if backend not in configured or not _manifest_admits(bridge, backend):
             continue
