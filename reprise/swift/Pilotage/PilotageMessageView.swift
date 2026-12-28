@@ -82,6 +82,13 @@ struct PilotageReplyView: View {
                     .accessibilityLabel("Calcul effectué par Reprise : " + calculations.joined(separator: " ; "))
                 }
             }
+            if isLast, !message.pending, let action = message.action {
+                HStack(spacing: 10) {
+                    Button(action.button) { model.apply(message.id) }.buttonStyle(.borderedProminent)
+                    Button("Ne rien changer") { model.decline(message.id) }
+                }
+                .disabled(model.busy)
+            }
             if !message.pending { actions }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
