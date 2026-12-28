@@ -84,6 +84,130 @@ SNAPSHOT_FALLBACK_ERRNOS = (errno.EXDEV, errno.ENOTSUP, errno.EOPNOTSUPP)
 SNAPSHOT_ORPHAN_S = 3600
 CLONE_NOFOLLOW = 0x0001
 MAX_SNAPSHOT_PATTERNS = 32
+MAX_ARCHIVE_BYTES = 512 * 1024 * 1024
+
+
+def _norm_member_key(path_text):
+    import unicodedata
+    parts = [unicodedata.normalize('NFC', p).casefold() for p in PurePosixPath(path_text).parts if p not in ('', '.')]
+    return tuple(parts)
+
+
+def _safe_tar_members(handle, target, *, allow_symlinks):
+    """Filtre les membres tar ; refuse les traversées sous un lien (NFC+casefold) et place les liens en dernier."""
+    root = os.path.realpath(str(target))
+    regular, symlinks, symlink_keys = [], [], set()
+    candidates = []
+    for member in handle.getmembers():
+        if not (member.isfile() or member.isdir() or (allow_symlinks and member.issym())):
+            continue
+        if member.name.startswith('/') or '..' in PurePosixPath(member.name).parts:
+            continue
+        key = _norm_member_key(member.name)
+        if member.issym():
+            link = member.linkname or ''
+            if os.path.isabs(link):
+                raise VerifyRefused('lien symbolique absolu refusé dans l’archive')
+            parent = os.path.normpath(os.path.join(root, os.path.dirname(member.name)))
+            dest = os.path.normpath(os.path.join(parent, link))
+            if dest != root and not dest.startswith(root + os.sep):
+                raise VerifyRefused('lien symbolique sortant de l’arbre refusé dans l’archive')
+            if key in symlink_keys:
+                raise VerifyRefused('liens symboliques en collision dans l’archive')
+            symlink_keys.add(key)
+            symlinks.append((key, member))
+        else:
+            candidates.append((key, member))
+    for key, member in candidates:
+        if any(key[:i] in symlink_keys for i in range(1, len(key) + 1)):
+            raise VerifyRefused('membre traversant un lien symbolique refusé dans l’archive')
+        regular.append(member)
+    # Extraction des fichiers/dossiers avant les liens symboliques (protège Python < 3.12 sans data_filter).
+    return regular + [member for _key, member in symlinks]
+
+
+def _resolve_within_root(full, root, max_hops=40):
+    """Résout composant par composant avec limite de sauts ; refuse évasion, boucle ou ENAMETOOLONG."""
+    rel = os.path.relpath(full, root)
+    pending = list(PurePosixPath(rel).parts)
+    cur = root
+    hops = 0
+    while pending:
+        part = pending.pop(0)
+        if part in ('', '.'):
+            continue
+        if part == '..':
+            if cur == root:
+                raise VerifyRefused('lien symbolique sortant de l’arbre refusé après extraction')
+            cur = os.path.dirname(cur)
+            continue
+        nxt = os.path.join(cur, part)
+        try:
+            st = os.lstat(nxt)
+        except FileNotFoundError:
+            cur = nxt
+            continue
+        except OSError:
+            raise VerifyRefused('chemin de lien symbolique invalide dans l’arbre') from None
+        import stat as _stat
+        if _stat.S_ISLNK(st.st_mode):
+            hops += 1
+            if hops > max_hops:
+                raise VerifyRefused('chaîne de liens symboliques trop profonde dans l’arbre')
+            try:
+                link_target = os.readlink(nxt)
+            except OSError:
+                raise VerifyRefused('lien symbolique illisible dans l’arbre') from None
+            if os.path.isabs(link_target):
+                raise VerifyRefused('lien symbolique absolu refusé après extraction')
+            pending = list(PurePosixPath(link_target).parts) + pending
+            continue
+        cur = nxt
+    norm = os.path.normpath(cur)
+    if norm != root and not norm.startswith(root + os.sep):
+        raise VerifyRefused('lien symbolique sortant de l’arbre refusé après extraction')
+
+
+def _verify_extracted_symlinks(target):
+    """Refuse toute chaîne de liens symboliques sortant de target (sans dépendre de realpath)."""
+    root = os.path.realpath(str(target))
+
+    def _on_error(exc):
+        raise VerifyRefused('parcours d’arbre incomplet (%s)' % type(exc).__name__) from None
+
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False, onerror=_on_error):
+        for name in (*dirnames, *filenames):
+            full = os.path.join(dirpath, name)
+            if os.path.islink(full):
+                _resolve_within_root(full, root)
+
+
+def _extract_archive(source, tree_id, target, *, extra=None, timeout=300, allow_symlinks=True):
+    """Export git archive borné vers target, sans lien symbolique sortant."""
+    target.mkdir()
+    tar_path = target.parent / 'tree.tar'
+    fd = os.open(str(tar_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+    try:
+        with os.fdopen(fd, 'wb') as tar_fh:
+            archive = subprocess.run(
+                ['git', '-C', str(source), '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null',
+                 'archive', '--format=tar', tree_id],
+                stdout=tar_fh, stderr=subprocess.PIPE, timeout=timeout, env=_git_env(extra))
+        if archive.returncode != 0:
+            raise VerifyRefused('git archive a échoué')
+        if tar_path.stat().st_size > MAX_ARCHIVE_BYTES:
+            raise VerifyRefused('archive git trop volumineuse')
+        with tarfile.open(tar_path) as handle:
+            members = _safe_tar_members(handle, target, allow_symlinks=allow_symlinks)
+            if hasattr(tarfile, 'data_filter'):
+                handle.extractall(target, members=members, filter='data')
+            else:
+                handle.extractall(target, members=members)
+        _verify_extracted_symlinks(target)
+    except tarfile.TarError as exc:
+        raise VerifyRefused('export git archive illisible (%s)' % type(exc).__name__) from None
+    finally:
+        tar_path.unlink(missing_ok=True)
 
 
 class VerifyRefused(ValueError):
@@ -294,26 +418,7 @@ def _drop_excluded(source, tree, patterns):
 
 
 def _extract_tree(source, tree_id, target, extra):
-    archive = subprocess.run(['git', '-C', str(source), '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null',
-                              'archive', '--format=tar', tree_id], capture_output=True, timeout=300,
-                             env=_git_env(extra))
-    if archive.returncode != 0:
-        raise VerifyRefused('git archive a échoué')
-    target.mkdir()
-    tar_path = target.parent / 'tree.tar'
-    tar_path.write_bytes(archive.stdout)
-    try:
-        with tarfile.open(tar_path) as handle:
-            members = [m for m in handle.getmembers() if (m.isfile() or m.isdir() or m.issym())
-                       and not m.name.startswith('/') and '..' not in PurePosixPath(m.name).parts]
-            if hasattr(tarfile, 'data_filter'):
-                handle.extractall(target, members=members, filter='data')
-            else:
-                handle.extractall(target, members=members)
-    except tarfile.TarError as exc:
-        raise VerifyRefused('export git archive illisible (%s)' % type(exc).__name__) from None
-    finally:
-        tar_path.unlink(missing_ok=True)
+    _extract_archive(source, tree_id, target, extra=extra, timeout=300, allow_symlinks=True)
 
 
 def take_snapshot(state, source, config):
@@ -952,7 +1057,7 @@ class VerifyStore:
             return
         self._ro_tmpdir = None
         self.state.mkdir(parents=True, exist_ok=True, mode=0o700)
-        fd = os.open(str(self.path), os.O_CREAT | os.O_RDWR, 0o600)
+        fd = os.open(str(self.path), os.O_CREAT | os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0), 0o600)
         os.close(fd)
         self.db = sqlite3.connect(str(self.path), timeout=5)
         try:
@@ -1034,7 +1139,7 @@ class VerifyStore:
         logs.mkdir(mode=0o700, exist_ok=True)
 
         def opener(path, flags):
-            return os.open(path, flags, 0o600)
+            return os.open(path, flags | getattr(os, 'O_NOFOLLOW', 0), 0o600)
         with open(logs / (key + '.log'), 'w', opener=opener) as stream:
             stream.write(redact(output, home))
         with open(logs / (key + '.json'), 'w', opener=opener) as stream:
@@ -1257,22 +1362,11 @@ def _base_failures(store, job, plan, worktree, run, home):
     tmp = Path(tempfile.mkdtemp(prefix='rv-base-', dir=_tmp_root())).resolve()
     try:
         _mark_scratch(tmp)
-        archive = subprocess.run(['git', '-C', str(worktree), '-c', 'core.fsmonitor=false',
-                                  '-c', 'core.hooksPath=/dev/null', 'archive', '--format=tar', mb],
-                                 capture_output=True, timeout=120, env=_git_env())
-        if archive.returncode != 0:
-            return None
         target = tmp / 'tree'
-        target.mkdir()
-        tar_path = tmp / 'base.tar'
-        tar_path.write_bytes(archive.stdout)
-        with tarfile.open(tar_path) as handle:
-            members = [m for m in handle.getmembers() if (m.isfile() or m.isdir())
-                       and not m.name.startswith('/') and '..' not in PurePosixPath(m.name).parts]
-            if hasattr(tarfile, 'data_filter'):
-                handle.extractall(target, members=members, filter='data')
-            else:
-                handle.extractall(target, members=members)
+        try:
+            _extract_archive(worktree, mb, target, timeout=120, allow_symlinks=False)
+        except VerifyRefused:
+            return None
         cwd = target / plan['cwd']
         if not cwd.is_dir():
             return set()

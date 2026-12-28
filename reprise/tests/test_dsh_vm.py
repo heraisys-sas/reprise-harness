@@ -139,6 +139,40 @@ class RelayTest(unittest.TestCase):
         self.assertIsNone(dsh_relay.NoRedirect().redirect_request(None, None, 302, '', {}, 'https://x.invalid'))
         self.assertEqual((self.folder / 's').stat().st_mode & 0o777, 0o600)
 
+    def test_base_url_scheme_and_journal_guards(self):
+        with self.assertRaises(ValueError):
+            dsh_relay.Relay(self.folder / 'bad.sock', base_url='http://remote.invalid/v1',
+                            model='asi1', key=KEY, journal=self.folder / 'bad.jsonl')
+        with dsh_relay.Relay(self.folder / 'ok.sock', base_url='http://127.0.0.1:9999/v1',
+                             model='asi1', key=KEY, journal=self.folder / 'ok.jsonl') as relay:
+            self.assertEqual((self.folder / 'ok.sock').stat().st_mode & 0o777, 0o600)
+            relay.note(vers='ok')
+        sym = self.folder / 'sym.jsonl'
+        os.symlink(self.folder / 'ok.jsonl', sym)
+        with dsh_relay.Relay(self.folder / 'sym.sock', base_url='https://modele.invalid/v1',
+                             model='asi1', key=KEY, journal=sym) as relay:
+            with self.assertRaises(OSError):
+                relay.note(vers='nope')
+        # Journal sature : premiere requete refusee sans appeler opener, marqueur ecrit.
+        capped = self.folder / 'capped.jsonl'
+        capped.write_bytes(b'x' * dsh_relay.MAX_JOURNAL_BYTES)
+        called = []
+        with dsh_relay.Relay(self.folder / 'cap.sock', base_url='https://modele.invalid/v1',
+                             model='asi1', key=KEY, journal=capped,
+                             opener=lambda req, timeout: called.append(req)) as relay:
+            client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                client.connect(str(self.folder / 'cap.sock'))
+                body = json.dumps(CHAT).encode()
+                client.sendall(b'POST /v1/chat/completions HTTP/1.1\r\nhost: x\r\ncontent-length: %d\r\n\r\n' % len(body) + body)
+                reply = client.recv(4096)
+            finally:
+                client.close()
+            self.assertEqual(called, [])
+            self.assertTrue(relay._journal_capped)
+            self.assertIn('journal_capped', capped.read_text(encoding='utf-8'))
+            self.assertTrue(reply.startswith(b'HTTP/1.0 403') or reply.startswith(b'HTTP/1.1 403'), reply)
+
 
 class MissionTest(unittest.TestCase):
     def setUp(self):

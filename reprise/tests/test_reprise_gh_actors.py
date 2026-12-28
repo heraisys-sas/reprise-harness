@@ -208,7 +208,7 @@ class OperatorCliTest(unittest.TestCase):
             class Response(object):
                 status = 201
 
-                def read(self):
+                def read(self, size=-1):
                     return b'{"html_url": "https://github.com/o/r/issues/270#c"}'
 
                 def __enter__(self):

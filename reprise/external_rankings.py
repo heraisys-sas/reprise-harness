@@ -22,6 +22,8 @@ import json
 import re
 import sqlite3
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 
 VERSION = 6
@@ -157,12 +159,24 @@ def ingest(db, source, records, url=''):
 MAX_RESPONSE_BYTES = 5 * 1024 * 1024
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, 'redirect_refused', headers, fp)
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+_STDLIB_URLOPEN = urllib.request.urlopen
+
+
 def fetch_url(url, timeout=10):
     """Télécharge et parse ; retourne la liste brute (le filtrage est dans ingest).
     Aucune donnée n'est écrite ici — la séparation fetch/ingest garantit que le
     réseau n'a jamais accès à SQLite. Réponse bornée en taille ; content-type
     JSON exigé."""
-    with urllib.request.urlopen(url, timeout=timeout) as response:
+    if urllib.parse.urlsplit(url).scheme != 'https':
+        raise ValueError('URL https:// requise')
+    opener = urllib.request.urlopen if urllib.request.urlopen is not _STDLIB_URLOPEN else _OPENER.open
+    with opener(url, timeout=timeout) as response:
         content_type = response.headers.get('Content-Type', '')
         if 'json' not in content_type:
             raise ValueError(f'Content-Type inattendu : {content_type!r}')

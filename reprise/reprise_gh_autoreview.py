@@ -37,7 +37,11 @@ FREE_OR_INCLUDED = ('free', 'included')
 SLICE_TIMEOUT_S = 180
 TOTAL_TIMEOUT_S = 300
 _SENSITIVE_PATH_RE = re.compile(
-    r'^(?:\.github/|policy/|reprise/(?:reprise_gh[^/]*|perimetre_guard|secret_patterns|gh_integration)\.py$)'
+    r'^(?:\.github/|policy/|deploy/|'
+    r'reprise/(?:reprise_gh[^/]*|perimetre_guard|secret_patterns|gh_integration|'
+    r'filesystem_guards|claude_worker|dsh_vm|dsh_relay|operator_presence|'
+    r'reprise_verify|delegation_stream|approval_delegation|vault)\.py$|'
+    r'reprise/swift/(?:Vault|RelayKey)\.swift$)'
 )
 
 _H = r'[^\S\r\n]*'  # espaces horizontales (inclut l'insécable), jamais \n
@@ -97,7 +101,7 @@ def select_reviewer(excluded_harnesses):
 
 def _entry_matches_sha(entry, head_sha):
     if not head_sha:
-        return True
+        return False
     for key, marker in (('blob_url', '/%s/' % head_sha), ('raw_url', '/%s/' % head_sha),
                         ('contents_url', 'ref=%s' % head_sha)):
         value = entry.get(key)

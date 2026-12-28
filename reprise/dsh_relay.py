@@ -20,12 +20,15 @@ import socketserver
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 MAX_CHAT_BODY = 32 * 1024 * 1024
 MAX_GIT_BODY = 4 * 1024 * 1024
 MAX_ERROR_BODY = 64 * 1024
+MAX_JOURNAL_BYTES = 16 * 1024 * 1024
 MAX_PARALLEL = 8
+_LOOPBACK_HOSTS = frozenset(('localhost', '127.0.0.1', '::1'))
 READ_TIMEOUT = 60
 UPSTREAM_TIMEOUT = 300
 GITHUB = 'https://github.com'
@@ -118,7 +121,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
 
     def forward(self, url, data, headers):
-        self.server.note(vers=url, methode=self.command, octets=len(data or b''))
+        if not self.server.note(vers=url, methode=self.command, octets=len(data or b'')):
+            raise Refused('journal saturé')
         try:
             answer = self.server.opener(urllib.request.Request(url, data=data, headers=headers), timeout=UPSTREAM_TIMEOUT)
         except urllib.error.HTTPError as error:
@@ -140,6 +144,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.wfile.flush()
 
     def route(self):
+        if self.server._journal_capped:
+            raise Refused('journal saturé')
         if self.command == 'POST' and self.path == CHAT_PATH:
             data, dropped = clean_chat(read_body(self.rfile, self.headers, MAX_CHAT_BODY), self.server.model)
             if dropped:
@@ -176,17 +182,24 @@ class Relay(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     block_on_close = False
 
     def __init__(self, socket_path, *, base_url, model, key, repos=(), journal, opener=None):
+        parts = urllib.parse.urlsplit(base_url)
+        if not parts.hostname or (
+            parts.scheme != 'https'
+            and not (parts.scheme == 'http' and parts.hostname in _LOOPBACK_HOSTS)
+        ):
+            raise ValueError('base_url doit utiliser https:// (ou http:// loopback)')
         self.chat_url, self.model, self.key = base_url.rstrip('/') + '/chat/completions', model, key
         self.repos, self.journal = frozenset(repos), Path(journal)
         self.opener = opener or urllib.request.build_opener(NoRedirect).open
         self.slots, self.lock = threading.BoundedSemaphore(MAX_PARALLEL), threading.Lock()
         self.counts = {'transmises': 0, 'refusees': 0}
+        self._journal_capped = False
         self.socket_path = Path(socket_path)
-        previous = os.umask(0o177)
-        try:
-            super().__init__(str(socket_path), Handler)
-        finally:
-            os.umask(previous)
+        super().__init__(str(socket_path), Handler)
+
+    def server_bind(self):
+        super().server_bind()
+        os.chmod(self.server_address, 0o600)
 
     def get_request(self):
         client, _ = self.socket.accept()
@@ -200,8 +213,19 @@ class Relay(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         with self.lock:
             self.counts['transmises'] += 'vers' in event
             self.counts['refusees'] += 'refus' in event
-            with open(os.open(self.journal, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), 'a', encoding='utf-8') as log:
+            if self._journal_capped:
+                return False
+            fd = os.open(self.journal, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+            if os.fstat(fd).st_size >= MAX_JOURNAL_BYTES:
+                marker = json.dumps({'t': time.strftime('%Y-%m-%dT%H:%M:%S%z'), 'erreur': 'journal_capped'},
+                                    ensure_ascii=False) + '\n'
+                with os.fdopen(fd, 'a', encoding='utf-8') as log:
+                    log.write(marker)
+                self._journal_capped = True
+                return False
+            with os.fdopen(fd, 'a', encoding='utf-8') as log:
                 log.write(line)
+            return True
 
     def __enter__(self):
         threading.Thread(target=self.serve_forever, kwargs={'poll_interval': .1}, daemon=True).start()

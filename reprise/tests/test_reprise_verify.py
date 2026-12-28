@@ -948,6 +948,73 @@ class SnapshotRunTests(FakeProject):
         self.assertEqual(verdict['reason'], 'snapshot_without_deps: .venv')
         self.assertEqual(SnapshotTests.snapshots_of_state(self), [])
 
+    def test_safe_tar_members_refuses_absolute_and_escaping_symlinks(self):
+        import io
+        import tarfile
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode='w') as tar:
+            esc = tarfile.TarInfo('sub/escape')
+            esc.type = tarfile.SYMTYPE
+            esc.linkname = '../../outside'
+            tar.addfile(esc)
+        buf.seek(0)
+        with tempfile.TemporaryDirectory() as target, tarfile.open(fileobj=buf, mode='r') as tar:
+            with self.assertRaises(rv.VerifyRefused):
+                rv._safe_tar_members(tar, Path(target), allow_symlinks=True)
+        buf2 = io.BytesIO()
+        with tarfile.open(fileobj=buf2, mode='w') as tar:
+            ab = tarfile.TarInfo('abs')
+            ab.type = tarfile.SYMTYPE
+            ab.linkname = '/etc/passwd'
+            tar.addfile(ab)
+        buf2.seek(0)
+        with tempfile.TemporaryDirectory() as target, tarfile.open(fileobj=buf2, mode='r') as tar:
+            with self.assertRaises(rv.VerifyRefused):
+                rv._safe_tar_members(tar, Path(target), allow_symlinks=True)
+        # Chaine de liens symboliques : d/s -> .. puis e -> d/s/.. sort de target.
+        with tempfile.TemporaryDirectory() as target:
+            d = Path(target) / 'd'
+            d.mkdir()
+            (d / 's').symlink_to('..')
+            (Path(target) / 'e').symlink_to('d/s/..')
+            with self.assertRaises(rv.VerifyRefused):
+                rv._verify_extracted_symlinks(target)
+        # Membre traversant un lien symbolique (casse differente, protection sans data_filter).
+        buf3 = io.BytesIO()
+        with tarfile.open(fileobj=buf3, mode='w') as tar:
+            ln = tarfile.TarInfo('A')
+            ln.type = tarfile.SYMTYPE
+            ln.linkname = 'B/s/..'
+            tar.addfile(ln)
+            f = tarfile.TarInfo('a/x')
+            f.size = 2
+            tar.addfile(f, io.BytesIO(b'hi'))
+        buf3.seek(0)
+        with tempfile.TemporaryDirectory() as target, tarfile.open(fileobj=buf3, mode='r') as tar:
+            with self.assertRaises(rv.VerifyRefused):
+                rv._safe_tar_members(tar, Path(target), allow_symlinks=True)
+        # Lien valide sous un chemin cible passant par un alias symbolique (ex. /var -> /private/var).
+        with tempfile.TemporaryDirectory() as base:
+            real_dir = Path(base) / 'real'
+            real_dir.mkdir()
+            (real_dir / 'file.txt').write_text('ok', encoding='utf-8')
+            (real_dir / 'link').symlink_to('file.txt')
+            alias = Path(base) / 'alias'
+            alias.symlink_to(real_dir)
+            rv._verify_extracted_symlinks(alias)
+        # Collisions de liens symboliques apres normalisation.
+        buf4 = io.BytesIO()
+        with tarfile.open(fileobj=buf4, mode='w') as tar:
+            for nm in ('Dup', 'dup'):
+                m = tarfile.TarInfo(nm)
+                m.type = tarfile.SYMTYPE
+                m.linkname = 'ok'
+                tar.addfile(m)
+        buf4.seek(0)
+        with tempfile.TemporaryDirectory() as target, tarfile.open(fileobj=buf4, mode='r') as tar:
+            with self.assertRaises(rv.VerifyRefused):
+                rv._safe_tar_members(tar, Path(target), allow_symlinks=True)
+
 
 if __name__ == '__main__':
     unittest.main()

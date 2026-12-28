@@ -53,8 +53,8 @@ class _FakeResponse(object):
         self._raw = json.dumps(payload).encode('utf-8')
         self.status = status
 
-    def read(self):
-        return self._raw
+    def read(self, size=-1):
+        return self._raw if size < 0 else self._raw[:size]
 
     def __enter__(self):
         return self
@@ -458,7 +458,7 @@ class SecurityHardeningBloc3Tests(unittest.TestCase):
             def __exit__(self, *_):
                 return False
 
-            def read(self):
+            def read(self, size=-1):
                 raise http.client.IncompleteRead(b'partial', 10)
 
         for err_factory in (
@@ -533,3 +533,34 @@ class SecurityHardeningBloc3Tests(unittest.TestCase):
             self.assertIn('HTTP 201 #None None', out.getvalue())
         finally:
             reprise_gh.DEFAULT_POLICY_PATH, reprise_gh.DEFAULT_AUDIT_PATH = old
+
+    def test_security_policy_audit_symlink_perms_and_response_bound(self):
+        reprise_gh.save_policy(reprise_gh.default_policy(), self.policy)
+        self.assertEqual(os.stat(self.policy).st_mode & 0o777, 0o600)
+        os.chmod(self.policy, 0o666)
+        with self.assertRaises(reprise_gh.GhError):
+            reprise_gh.load_policy(self.policy)
+        os.chmod(self.policy, 0o600)
+        sym_policy = os.path.join(self.dir, 'sym-policy.json')
+        os.symlink(self.policy, sym_policy)
+        with self.assertRaises(reprise_gh.GhError):
+            reprise_gh.load_policy(sym_policy)
+        reprise_gh.audit(self.audit, 'metaai', 'GET', '/repos/o/r', 500, error='ghp_' + 'A' * 36)
+        self.assertEqual(os.stat(self.audit).st_mode & 0o777, 0o600)
+        with open(self.audit, encoding='utf-8') as handle:
+            self.assertNotIn('ghp_' + 'A' * 36, handle.read())
+        sym_audit = os.path.join(self.dir, 'sym-audit.jsonl')
+        os.symlink(self.audit, sym_audit)
+        with self.assertRaises(OSError):
+            reprise_gh.audit(sym_audit, 'metaai', 'GET', '/repos/o/r', 200)
+        huge = _FakeResponse({})
+        huge._raw = b'x' * (reprise_gh.MAX_RESPONSE_BYTES + 1)
+        before_audit = len(_lines(self.audit))
+        with mock.patch.object(reprise_gh.urllib.request, 'urlopen', lambda req, timeout: huge):
+            with self.assertRaises(reprise_gh.GhError):
+                reprise_gh.request('metaai', 'GET', '/repos/o/r/issues/1',
+                                   token_provider=lambda: 'SECRET',
+                                   policy_path=self.policy, audit_path=self.audit)
+        after_lines = _lines(self.audit)
+        self.assertEqual(len(after_lines), before_audit + 1)
+        self.assertEqual(json.loads(after_lines[-1])['error'], 'response_too_large')
