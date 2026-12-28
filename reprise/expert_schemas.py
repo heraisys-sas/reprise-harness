@@ -486,7 +486,7 @@ for _tool in TOOLS:
         }
 
 MODES = {
-    'chat': "Réponds directement à la demande, sans élargir le sujet. Commence par la réponse et reste bref, sauf si un développement est demandé. Vérifie l'état actuel (Git, GitHub) avant de citer un ancien commentaire ; dis ce que tu n'as pas vérifié.",
+    'chat': "Réponds directement à la demande, sans élargir le sujet. Commence par la réponse et reste bref, sauf si un développement est demandé. Vérifie l'état actuel (Git, GitHub) avant de citer un ancien commentaire ; dis ce que tu n'as pas vérifié. Regroupe tes lectures : prévois ce qu'il te faut, lis-le en un seul programme avec des appels parallèles, et n'en lance un autre que si la réponse en dépend.",
     'expertise': 'Answer the request as asked, in its language. Distinguish what you verified from what you assume.',
     'review': 'Review for correctness, security and maintainability. Return only actionable findings with severity, file references, evidence and verification steps; say when no finding is established.',
     'batch': 'Produce the requested bounded batch of code, tests or transformations as text or unified patches. Do not apply changes. Preserve existing contracts; include deterministic validation commands and report any unfinished items.',
