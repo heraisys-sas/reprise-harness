@@ -67,11 +67,28 @@ def _within_roots(candidate, roots):
     return False
 
 
-_SAFE_SYSTEM_PREFIXES = ('/bin/', '/usr/bin/', '/opt/homebrew/bin/', '/opt/mcp/bin/', '/opt/essai-mcp/', '/dev/null')
+_SAFE_EXEC_PREFIXES = ('/bin/', '/usr/bin/', '/opt/homebrew/bin/', '/opt/mcp/bin/', '/opt/essai-mcp/')
+_CMD_HEAD_RE = re.compile(r'(?:^|(?:&&|\|\||[;|\n])\s*)["\']?$')
 
 
-def _is_allowed_abs_path(token, roots):
-    if token == '/dev/null' or any(token.startswith(prefix) for prefix in _SAFE_SYSTEM_PREFIXES):
+def _iter_strings(value):
+    """Extrait récursivement les chaînes brutes pour inspecter aussi les retours ligne (#809)."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _iter_strings(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _iter_strings(item)
+    elif value is not None:
+        yield str(value)
+
+
+def _is_allowed_abs_path(token, roots, at_cmd_head=False):
+    if token == '/dev/null':
+        return True
+    if at_cmd_head and any(token.startswith(prefix) for prefix in _SAFE_EXEC_PREFIXES):
         return True
     return _within_roots(token, roots)
 
@@ -81,23 +98,26 @@ def allowed(action, roots=None):
     if forbidden(action):
         return False
     if roots:
-        text = json.dumps([action.get('title'), action.get('rawInput')], ensure_ascii=False, default=str)
-        if 'file://' in text:
-            for match in re.findall(r'file://([^\s"\'`,;)]+)', text):
-                if not _within_roots(match, roots):
-                    return False
-            text = re.sub(r'file://[^\s"\'`,;)]+', ' ', text)
-        if re.search(r'(?:^|[\s"\'=])//+', text):
-            return False
-        if re.search(r'(?:^|[\s"\'=])~(?:$|[/\s"\'`,;)])', text):
-            return False
-        if re.search(r'(?:^|[\s"\'=/])\.\.(?:$|[\s"\'=/])', text):
-            return False
-        if re.search(r'(?:^|[\s"\'=])/(?:$|[\s"\'`,;)])', text):
-            return False
-        for token in re.findall(r'(?<![\w:/])/(?:[A-Za-z0-9._-]+/?)+', text):
-            if not _is_allowed_abs_path(token, roots):
+        for text in _iter_strings([action.get('title'), action.get('rawInput')]):
+            if 'file://' in text:
+                for match in re.findall(r'file://([^\s"\'`,;)]+)', text):
+                    if not _within_roots(match, roots):
+                        return False
+                text = re.sub(r'file://[^\s"\'`,;)]+', ' ', text)
+            if re.search(r'(?:^|[\s"\'=;&|()])//+', text):
                 return False
+            if re.search(r'(?:^|[\s"\'=;&|()])~(?:$|[/\s"\'`,;)|&])', text):
+                return False
+            if re.search(r'\$HOME\b|\$\{HOME\}', text):
+                return False
+            if re.search(r'(?:^|[\s"\'=/;&|()])\.\.(?:$|[\s"\'=/;&|()])', text):
+                return False
+            if re.search(r'(?:^|[\s"\'=;&|()])/(?:$|[\s"\'`,;)*?&|])', text):
+                return False
+            for match in re.finditer(r'(?<![\w:/])/(?:[A-Za-z0-9._-]+/?)+', text):
+                at_head = bool(_CMD_HEAD_RE.search(text[:match.start()]))
+                if not _is_allowed_abs_path(match.group(0), roots, at_cmd_head=at_head):
+                    return False
     return True
 
 
