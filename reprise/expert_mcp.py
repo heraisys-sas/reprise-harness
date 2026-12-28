@@ -1206,6 +1206,8 @@ class Bridge:
                 return expert_readonly.dsh_wait_result(self, args, cancel=cancel)
             if previous in ('metaai', autoclaw_app.BACKEND):
                 return expert_readonly.metaai_wait_result(self, args, cancel=cancel, backend=previous)
+            if previous and previous not in ('claude-desktop', 'chatgpt'):
+                return expert_readonly.ledger_wait_result(self, args, backend=previous)
             backend = 'chatgpt' if previous == 'chatgpt' else 'claude-desktop'
         state = self.chatgpt_state if backend == 'chatgpt' else self.desktop_state
         return wait_for_result(state, self.root, args, cancel, backend=backend or 'claude-desktop',
