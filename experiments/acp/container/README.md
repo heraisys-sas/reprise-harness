@@ -15,18 +15,20 @@ plugin `acp` (le bundle force `deepseek-official` en dur, la surcharge la gagne)
 
 ## État et clé (G1/G2)
 
-La clé n'est ni dans l'image ni en env par défaut : le volume d'état du conteneur
-porte `~/.dsh`, et le host lit son propre coffre (`.credentials.yaml`), comme sur le
-Mac. Préparer l'état une fois :
+La clé n'est ni dans l'image ni en env : le volume d'état dédié du conteneur porte
+`/root/.dsh`, avec un coffre `.credentials.yaml` **dédié contenant uniquement la clé
+ASI:Cloud** (ne jamais copier tout `~/.dsh/.credentials.yaml`, qui exposerait les clés
+des autres fournisseurs à un conteneur exécuté en `root`). Préparer l'état une fois :
 
     mkdir -p ~/dsh-acp-state/profiles
-    cp ~/.dsh/.credentials.yaml ~/dsh-acp-state/   # le conteneur lit son propre coffre
+    # Créer ~/dsh-acp-state/.credentials.yaml avec la seule clé asi-cloud
     chmod 700 ~/dsh-acp-state
     chmod 600 ~/dsh-acp-state/.credentials.yaml
 
-À la première exécution, l'entrée installe le profil pré-composé dans ce volume
-(s'il est absent) puis exécute `dsh --profile acp`. Le volume doit persister pour
-que `session/resume` (critère A6) survive au redémarrage du conteneur.
+`agents.py::_launch_dsh` refuse `$HOME`, `~/.dsh`, leurs ancêtres et tout descendant de
+`~/.dsh` (G3). À la première exécution, l'entrée réinstalle le profil pré-composé dans
+ce volume puis exécute `dsh --profile acp`. Le volume doit persister pour que
+`session/resume` (critère A6) survive au redémarrage du conteneur.
 
 ## Lancer l'essai
 
@@ -58,10 +60,9 @@ les chemins hôtes.
   --os=linux --cpu=arm64 --libc=glibc`) ; `npm ci` refuse tout écart. Le digest de
   `node:22-slim` reste à épingler par l'opérateur (placeholder commenté du Dockerfile).
 - A4/A5 en conteneur : les commandes de l'agent (ex. `sleep 45`) vivent dans le
-  conteneur, invisibles depuis `ps` côté hôte. La mesure se base alors sur le
-  protocole ACP (`arret_mesure`/`coupure_mesure: acp` dans le rapport) : l'action
-  longue est repérée ouverte dans le journal `acp.jsonl`. Cela prouve ce que
-  l'agent rapporte, pas l'absence physique du processus dans le conteneur.
-  Hors conteneur, la mesure reste `ps`.
-- Le coffre copié dans le volume contient aussi les clés des autres providers :
-  volume à restreindre (0700) et à supprimer après essai (G2).
+  conteneur, invisibles depuis `ps` côté hôte. Tant qu'une observation `ps` côté
+  conteneur n'est pas branchée, le rapport affiche explicitement `non mesuré`
+  pour A4 et A5 (au lieu de croire le seul protocole ACP).
+- Le volume d'état doit contenir un coffre dédié à la seule clé ASI:Cloud (0700 /
+  0600) et être supprimé après essai (G2). Les 23 CVEs `trivy` sur `package-lock.json`
+  et `DS-0002` (`root`) sont tracés en suivi.

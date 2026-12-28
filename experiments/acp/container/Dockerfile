@@ -39,8 +39,8 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 # État persistant : volume sur le HOME du conteneur (sessions ACP, coffre de clé).
-# À l'exécution : -v <état>:/root/.dsh — le coffre .credentials.yaml doit y être
-# déposé une fois (voir README) ; ASI_API_KEY en env est le seul autre canal admis.
+# À l'exécution : -v <état-dédié>:/root/.dsh — un coffre .credentials.yaml dédié
+# contenant la seule clé ASI:Cloud doit y être créé une fois (voir README, G1/G2).
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod 0555 /entrypoint.sh
 ENTRYPOINT ["/entrypoint.sh"]

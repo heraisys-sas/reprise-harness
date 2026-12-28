@@ -5,13 +5,17 @@
 set -eu
 STATE=/root/.dsh
 PROF="$STATE/profiles/acp"
-# Le profil pré-composé est réinstallé (atomiquement, via renommages) à chaque
-# démarrage : une initialisation interrompue ou un patch corrompu dans le volume
+# Le profil pré-composé est réinstallé (via dossier temporaire et renommages par fichier)
+# à chaque démarrage : une initialisation interrompue ou un patch corrompu dans le volume
 # persistant est réparé, et l'image mise à jour gagne au redémarrage suivant.
 # Les sessions ACP vivent hors de profiles/acp : le resume (A6) n'est pas touché.
+if [ -L "$PROF" ]; then
+    echo "Refus : $PROF est un lien symbolique." >&2
+    exit 1
+fi
 mkdir -p "$PROF"
-TMP="$PROF/.install.$$"
-mkdir -p "$TMP"
+TMP="$(mktemp -d "$PROF/.install.XXXXXX")"
+trap 'rm -rf "$TMP"' EXIT
 cp /opt/dsh-profile/package.json "$TMP/package.json"
 cp /opt/dsh-profile/cordis.patch.yml "$TMP/cordis.patch.yml"
 printf '# dsh profile root — composé par patches\n[]\n' > "$TMP/cordis.yml"

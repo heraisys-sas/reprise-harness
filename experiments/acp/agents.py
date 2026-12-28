@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import sys
+import uuid
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent.parent / 'reprise'))
@@ -40,7 +41,7 @@ AGENTS = {
               'native': '.codex/sessions/*/*/*/*{session}.jsonl'},
     # ACP natif : « mode » est une liste de préférences, prise parmi les modes que l'agent propose.
     'dsh': {'acp': 'natif', 'package_name': '@deepseek-ai/dsh-acp', 'mode': ('read-only', 'default', 'ask'),
-            'model': None, 'current_model': 'asi1'},
+            'model': None, 'current_model': ('asi1', 'asi-cloud/asi1')},
     'agy': {'acp': 'natif', 'mode': ('default', 'ask', 'read-only'),
             'model': antigravity_expert.DEFAULT_CLI_MODEL, 'current_model': None},
 }
@@ -120,12 +121,47 @@ def launch(name, extra=None, folder=None):
     return [str(NODE / '.bin' / row['bin'])], env
 
 
+def container_name(command):
+    """Nom du conteneur passé à `container run --name`, s'il y en a un."""
+    try:
+        idx = list(command).index('--name')
+        return command[idx + 1]
+    except (ValueError, IndexError):
+        return None
+
+
+def stop_container(name):
+    """Arrête et supprime un conteneur nommé (nettoyage après crash/coupure, #762)."""
+    if not name:
+        return
+    program = shutil.which('container')
+    if not program:
+        return
+    for verb in ('stop', 'delete'):
+        try:
+            subprocess.run([program, verb, str(name)], capture_output=True, timeout=15, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+
+
+def _validate_container_state(state):
+    """Refuse $HOME, dsh_home(), leurs ancêtres ou descendants de dsh_home() (G3)."""
+    home = Path.home().resolve()
+    dsh = dsh_expert.dsh_home().resolve()
+    for base in (home, dsh):
+        if state == base or state in base.parents:
+            raise PermissionError(f'dsh : volume d\'état refusé ({state}) — doit être un dossier dédié hors $HOME/~/.dsh et leurs ancêtres (G3).')
+    if dsh in state.parents:
+        raise PermissionError(f'dsh : volume d\'état refusé ({state}) — ne doit pas être dans {dsh} (G3).')
+
+
 def _launch_dsh(folder):
     """Profil dédié + surcouche asi-cloud/asi1 ; DSH lit sa clé dans son propre magasin.
 
     REPRISE_ACP_DSH_CONTAINER=<image> (#762) : lance le serveur ACP dans un conteneur
-    Apple Container (stdio via exec -i, volume d'état dédié). La surcouche est déjà
-    dans l'image ; la clé reste dans le volume d'état du conteneur, jamais en env (G1).
+    Apple Container (stdio via `container run --interactive`, volume d'état dédié).
+    La surcouche est déjà dans l'image ; la clé reste dans le volume d'état du conteneur,
+    jamais en env (G1).
     """
     container = container_image()
     if container:
@@ -134,23 +170,27 @@ def _launch_dsh(folder):
             raise PermissionError('dsh : CLI « container » introuvable (Apple Containers requis).')
         state = os.environ.get('REPRISE_ACP_DSH_STATE', '').strip()
         if not state:
-            raise PermissionError("dsh : REPRISE_ACP_DSH_STATE (volume d'état ~/.dsh du conteneur) requis.")
+            raise PermissionError("dsh : REPRISE_ACP_DSH_STATE (volume d'état dédié du conteneur) requis.")
         if not folder:
             raise PermissionError("dsh : dossier de l'essai requis pour le montage conteneur (#762).")
         state = Path(state).expanduser().resolve()
         work, mcp = Path(folder).expanduser().resolve(), MCP_INVERSE.resolve()
         if not state.is_dir() or not work.is_dir() or not mcp.is_dir():
             raise PermissionError('dsh : état, dossier essai ou experiments/mcp-inverse introuvable (#762).')
+        _validate_container_state(state)
         env = {key: os.environ[key] for key in ('PATH', 'HOME', 'USER', 'LOGNAME', 'TMPDIR', 'LANG', 'LC_ALL')
                if key in os.environ}
         # L'env du CLI ne traverse pas la frontière du conteneur : le mode de
-        # permission doit être passé explicitement (--env), sinon dsh écrit sans
-        # soumettre au client (A3 en échec constaté).
+        # permission et la chaîne anti-récursion doivent être passés explicitement (--env).
         env['DSH_PERMISSION_MODE'] = 'read-only'
-        # Session ACP one-shot : container run -i (exec vise un conteneur déjà lancé).
-        # Bind mounts : état ~/.dsh (coffre + sessions), essai rw, relais MCP ro.
-        return [program, 'run', '--interactive', '--rm', '--name', f'essai-acp-{os.getpid()}',
+        chain_raw = os.environ.get('REPRISE_CALL_CHAIN', '').strip()
+        chain = ','.join([part for part in (chain_raw, 'dsh') if part])
+        cname = f'essai-acp-{os.getpid()}-{uuid.uuid4().hex[:8]}'
+        # Session ACP one-shot : container run --interactive (exec vise un conteneur déjà lancé).
+        # Bind mounts : état dédié (coffre ASI:Cloud seul + sessions), essai rw, relais MCP ro.
+        return [program, 'run', '--interactive', '--rm', '--name', cname,
                 '--env', 'DSH_PERMISSION_MODE=read-only',
+                '--env', f'REPRISE_CALL_CHAIN={chain}',
                 '--volume', f'{state}:/root/.dsh',
                 '--volume', f'{work}:{CONTAINER_WORK}',
                 '--volume', f'{mcp}:{CONTAINER_MCP}:ro', container], env
@@ -163,6 +203,7 @@ def _launch_dsh(folder):
         raise PermissionError(f'dsh : profil « {profile} » absent ou sans ASI:Cloud (voir README) (G1).')
     overlay, _ = dsh_expert.write_overlay(folder, 'asi-cloud', 'asi1')
     env = dsh_expert.child_environment()
+    env.pop('REPRISE_CHECKPOINT_TOKEN', None)  # G2 : jeton non nécessaire pour cet essai
     env['DSH_PERMISSION_MODE'] = 'read-only'  # les écritures doivent être soumises à Reprise
     return [program, '--profile', profile, '--patch', str(overlay)], env
 
@@ -242,9 +283,17 @@ class NativeAgent(Agent):
         """Jamais de substitution silencieuse : le modèle demandé, ou l'arrêt avant toute demande."""
         models = found.get('models') or {}
         current, expected = models.get('currentModelId'), self.spec['current_model']
-        if current:
+        allowed_current = (
+            tuple(str(item).strip().lower() for item in expected)
+            if isinstance(expected, (tuple, list, set))
+            else ((str(expected).strip().lower(),) if expected else ())
+        )
+        if allowed_current and not current:
+            if required:
+                raise PermissionError(f'{self.name} : modèle courant absent de la réponse ACP (G1).')
+        elif current:
             self.seen['modele_courant'] = str(current)[:128]
-            if expected and expected not in str(current):
+            if allowed_current and str(current).strip().lower() not in allowed_current:
                 raise PermissionError(f'{self.name} : modèle courant inattendu « {str(current)[:128]} » (G1).')
         if not self.spec['model']:
             return

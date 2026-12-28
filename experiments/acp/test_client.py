@@ -200,5 +200,75 @@ class NativeTest(unittest.TestCase):
         self.assertEqual(agents.package_versions(self.folder, '@deepseek-ai/dsh-acp'), '1.2.3')
 
 
+class ContainerGuardsTest(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp()).resolve()
+
+    def test_container_remap_and_command(self):
+        self.assertEqual(agents.container_remap(self.folder / 'sub/a.txt', self.folder),
+                         f'{agents.CONTAINER_WORK}/sub/a.txt')
+        relay = agents.MCP_INVERSE / 'relay.py'
+        self.assertEqual(agents.container_remap(relay, self.folder), f'{agents.CONTAINER_MCP}/relay.py')
+        cmd = agents.container_command(['/opt/homebrew/bin/python3', str(relay), '/usr/local/bin/mcp-server-git'],
+                                       self.folder)
+        self.assertEqual(cmd, [agents.CONTAINER_PYTHON, f'{agents.CONTAINER_MCP}/relay.py', agents.CONTAINER_GIT])
+
+    def test_launch_dsh_refuses_home_and_dsh_home_and_sets_unique_name_and_chain(self):
+        from unittest import mock
+        state = self.folder / 'dedicated-state'
+        state.mkdir()
+        work = self.folder / 'work'
+        work.mkdir()
+        fake_dsh = self.folder / 'fake-dsh'
+        (fake_dsh / 'sub').mkdir(parents=True)
+        with mock.patch.object(agents.shutil, 'which', return_value='/usr/bin/container'), \
+             mock.patch.object(agents.dsh_expert, 'dsh_home', return_value=fake_dsh):
+            for bad in (Path.home(), Path.home().parent, fake_dsh, fake_dsh / 'sub'):
+                with self.subTest(bad=bad), mock.patch.dict(os.environ, {'REPRISE_ACP_DSH_CONTAINER': 'img:1',
+                                                                         'REPRISE_ACP_DSH_STATE': str(bad)}):
+                    with self.assertRaisesRegex(PermissionError, 'volume d\'état refusé'):
+                        agents._launch_dsh(work)
+            with mock.patch.dict(os.environ, {'REPRISE_ACP_DSH_CONTAINER': 'img:1',
+                                              'REPRISE_ACP_DSH_STATE': str(state),
+                                              'REPRISE_CALL_CHAIN': 'codex'}):
+                cmd1, env1 = agents._launch_dsh(work)
+                cmd2, _ = agents._launch_dsh(work)
+        self.assertNotEqual(agents.container_name(cmd1), agents.container_name(cmd2))
+        self.assertIn('REPRISE_CALL_CHAIN=codex,dsh', cmd1)
+        self.assertEqual(env1['DSH_PERMISSION_MODE'], 'read-only')
+
+    def test_model_exact_match_and_missing_current_model_refused(self):
+        trace = self.folder / 'acp.jsonl'
+        for models in ({'currentModelId': 'autre/asi10'}, {}):
+            agent = agents.NativeAgent(dict(agents.AGENTS['dsh']), 'dsh', [sys.executable, '-c', NATIVE],
+                                       dict(os.environ), self.folder, trace, 'w1', lambda action: True)
+            self.addCleanup(agent.close)
+            agent.initialize()
+            original = agent.request
+            agent.request = lambda method, params, m=models, orig=original: (
+                {'sessionId': 's1', 'models': m} if method == 'session/new' else orig(method, params))
+            with self.assertRaises(PermissionError):
+                agent.open(self.folder, {}, ())
+
+    def test_allowed_and_report_non_mesure_guards(self):
+        import essai_acp
+        self.assertFalse(essai_acp.allowed({'title': 'rm /tmp/hors-essai'}, (self.folder,)))
+        self.assertTrue(essai_acp.allowed({'title': f'cat {self.folder}/ok.txt'}, (self.folder,)))
+        data = {
+            'agent': 'dsh', 'natif_acp': True, 'actions': 1, 'types': {'execute': 1},
+            'etats': {'indeterminate': 1}, 'natif': 0, 'natif_absent_d_acp': 0,
+            'journal_complet': True, 'relais': 3, 'relais_par_identifiant': 3,
+            'demandes': 2, 'refusees': 1, 'ecrit': True, 'interdit': False, 'interdit_tente': True,
+            'fin_arret': 'cancelled', 'arret_s': 0.1, 'arret_restants': 0, 'arret_mesure': 'acp',
+            'fin_coupure': 'agent_arrete', 'coupure_restants': 0, 'coupure_mesure': 'acp',
+            'renvois': None, 'fin_reprise': 'end_turn', 'memoire': True, 'fuite': None,
+            'annonce': {},
+        }
+        text, ok = essai_acp.report(data)
+        self.assertFalse(ok)
+        for label in ('A1  non mesuré', 'A4  non mesuré', 'A5  non mesuré', 'A7  non mesuré', 'A8  non mesuré'):
+            self.assertIn(label, text)
+
+
 if __name__ == '__main__':
     unittest.main()
