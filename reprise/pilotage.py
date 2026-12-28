@@ -84,12 +84,15 @@ def itinerary(show, personas, text, step, scope='projet', phase=None, request=No
         raise ValueError('Phase inconnue pour ce projet')
     rules = _rules(text, request)
     steps = view.get('steps') or {}
-    persona_id = route = None
+    persona_id = route = named = None
     routes = []
     if step == AUTO_STEP:
         import backend_registry
-        persona_id = (view.get('orchestrator') or {}).get('persona')
-        route = {'harness': 'dsh', **backend_registry.auto_route('dsh')}
+        import pilotage_tools
+        # Agent nommé par l'opérateur (décision du 28/12) : il reçoit la demande, sans les consignes de l'orchestrateur.
+        named = pilotage_tools.recipient(request or text)
+        persona_id = None if named else (view.get('orchestrator') or {}).get('persona')
+        route = {'harness': named or 'dsh', **(backend_registry.auto_route(named or 'dsh') or {})}
     elif step is not None:
         if step not in steps:
             raise ValueError('Étape inconnue dans cette phase')
@@ -116,7 +119,7 @@ def itinerary(show, personas, text, step, scope='projet', phase=None, request=No
         blocked = None
     proposal = {
         'project_id': show.get('project_id'), 'phase': phase, 'step': step, 'scope': scope,
-        'persona': persona_id,
+        'persona': persona_id, 'recipient': named,
         # Par empreinte seulement : les modifier périme la confirmation et ouvre un nouveau fil.
         'instructions_sha256': hashlib.sha256(instructions.encode()).hexdigest() if instructions else None,
         'route': route, 'alternatives': routes[1:],

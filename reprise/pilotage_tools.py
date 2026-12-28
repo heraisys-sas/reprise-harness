@@ -79,11 +79,40 @@ _RULES = tuple((tool, re.compile(pattern)) for tool, pattern in (
     ('memoire', r"\b(?:quelle|quelles|rappelle|retrouve)\b.*\bdecisions?\b"),
 ))
 MAX_REQUEST = 160
+_RESUME = re.compile(_LEAD + r"(?:reprends|reprendre|continue|continuer|relance|relancer|reessaie|reessayer) (?:la |ma |cette )?(?:derniere )?"
+                     r"(?:tache|demande|question|reponse|delegation)(?: (?:coupee|interrompue|arretee|echouee|precedente))*" + _END)
+_TO = r"(?:l'agent |la route |l'app )?@(\d+)@"
+_RECIPIENT = tuple(re.compile(pattern) for pattern in (
+    _LEAD + r'(?:envoie|envoyer|demande|demander|confie|confier|transmets|transmettre|delegue|deleguer|soumets|soumettre|pose|poser)\b[^@]{0,120}\ba ' + _TO,
+    _LEAD + r'(?:fais|faire)\b[^@]{0,200}\b(?:par|a|avec) ' + _TO,
+    r'^' + _TO + r' ?[,:] ?\S',
+    _WORK.pattern + r'[^@]{0,200}\b(?:avec|via|par) ' + _TO + '$',
+))
+RECIPIENT_NOTE = 'Cette demande vous est destinée : traitez-la vous-même, sans la déléguer.\n\n'
+
+
+def _normal(request):
+    return ' '.join(_fold(request).replace('’', "'").split()).strip(' ?!.')
+
+
+def recipient(request):
+    """Backend à qui la demande est confiée par son nom (« fais relire ce projet par Codex »), ou None.
+    Citer un agent ne suffit pas : « pourquoi Codex est lent ? » n'est pas une délégation."""
+    text = _normal(request)
+    for index, (name, _) in enumerate(NAMES):
+        text = re.sub(r'(?<!@)\b%s\b(?!@)' % re.escape(name), f'@{index}@', text)
+    found = next((match for pattern in _RECIPIENT if (match := pattern.search(text))), None)
+    return NAMES[int(found.group(1))][1] if found else None
+
+
+def resumes(request):
+    """« Reprends la tâche coupée » : l'app repose la dernière question restée sans réponse."""
+    return bool(_RESUME.match(_normal(request)))
 
 
 def choose(request):
     """Outil qui répond à toute la demande, ou None. Une demande longue ou un travail à faire part au modèle."""
-    text = ' '.join(_fold(request).replace('’', "'").split()).strip(' ?!.')
+    text = _normal(request)
     if not text or len(text) > MAX_REQUEST or _WORK.match(text):
         return None
     for name, _ in NAMES:

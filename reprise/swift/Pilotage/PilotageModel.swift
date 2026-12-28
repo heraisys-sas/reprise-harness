@@ -44,6 +44,8 @@ struct PilotageProject: Identifiable, Hashable {
         var project: PilotageProject
         var profile: String
         var tool: String?  // outil de Reprise qui suffit à répondre, reconnu par ses règles
+        var named = false  // agent nommé dans la demande
+        var resumes = false
     }
 
     var projectID = UserDefaults.standard.string(forKey: "pilotageProject") ?? "" {
@@ -231,12 +233,33 @@ struct PilotageProject: Identifiable, Hashable {
         start(in: conversation, step: step) { [self] in
             if locally, calculate(question, in: conversation) { return }
             guard let delivery = await propose(question, in: conversation, step: step, project: project, profile: profile) else { return }
-            if locally, let tool = delivery.tool, await use(tool, for: delivery) { return }
-            guard !Task.isCancelled else { return }
-            if locally, await answerLocally(question, in: conversation) { return }
-            guard !Task.isCancelled else { return }
-            if delivery.route.isCovered { await deliver(delivery) } else { paid = delivery; asksPaid = true }
+            if delivery.resumes {
+                guard let halted = unanswered(before: question, in: conversation) else { _ = await use("demandes", for: delivery); return }
+                if let again = await propose(halted, in: conversation, step: step, project: project, profile: profile) { await dispatch(again) }
+                return
+            }
+            if locally, !delivery.named {
+                if let tool = delivery.tool, await use(tool, for: delivery) { return }
+                guard !Task.isCancelled else { return }
+                if await answerLocally(question, in: conversation) { return }
+                guard !Task.isCancelled else { return }
+            }
+            await dispatch(delivery)
         }
+    }
+
+    /// Part sans validation, sauf route payante ou agent d'une autre machine au coût inconnu.
+    private func dispatch(_ delivery: Delivery) async {
+        let chosen = delivery.named && delivery.route.billing != "paid" && delivery.route.harness != "remote-ssh"
+        if delivery.route.isCovered || chosen { await deliver(delivery) } else { paid = delivery; asksPaid = true }
+    }
+
+    /// Dernière question arrêtée ou en échec avant ce message : « reprends la tâche coupée » la repose une fois.
+    private func unanswered(before question: UUID, in id: UUID) -> UUID? {
+        guard let conversation = conversations.first(where: { $0.id == id }),
+              let end = conversation.messages.firstIndex(where: { $0.id == question }),
+              let halted = conversation.messages[..<end].last(where: { $0.stopped || $0.problem }) else { return nil }
+        return conversation.question(before: halted.id)?.id
     }
 
     /// Règles et route de la demande. Rien ne part ; nil : la cause est déjà dans le fil.
@@ -278,7 +301,7 @@ struct PilotageProject: Identifiable, Hashable {
             }
             return Delivery(conversation: id, question: question, text: text, request: request, thread: thread?.id, sha: sha,
                             instructions: instructions, route: route, step: step, project: project, profile: profile,
-                            tool: result["tool"] as? String)
+                            tool: result["tool"] as? String, named: proposal["recipient"] is String, resumes: result["resumes"] as? Bool ?? false)
         }
     }
 
