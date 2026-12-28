@@ -32,6 +32,10 @@ class SchedulerTests(unittest.TestCase):
         transport = patch('engines.select', return_value='codex-cli')
         transport.start()
         self.addCleanup(transport.stop)
+        # Le tick peut demander un relevé au vrai CLI claude du poste (#612).
+        usage = patch('claude_code_quota.refresh_usage', return_value='recent')
+        usage.start()
+        self.addCleanup(usage.stop)
         # Le tick supervise les services réels (#338) : sans ce garde, chaque tick de test
         # ouvrait Terminal (relais) et lançait un checkpoint-completions détaché sur le
         # port 8778 de la machine (#423). Aucun service réel n'est démarré par ces tests.
@@ -266,6 +270,13 @@ class ClaudeQuotaStatusCLITests(unittest.TestCase):
         self.assertEqual(set(result), {'enabled', 'events', 'transport', 'observation'})
         reader.assert_not_called()
 
+    def test_quota_status_refresh_returns_and_stores_the_new_state(self):
+        with patch('claude_code_quota.refresh_usage', return_value='observed') as refresh, \
+                patch.object(claude_quota, 'quota_summary', return_value={'status': 'ok', 'display': 'claude_code'}):
+            result = self._run(['--refresh'], unittest.mock.Mock())
+        self.assertIs(refresh.call_args.kwargs['force'], True)
+        self.assertEqual((result['refresh'], result['state']['display']), ('observed', 'claude_code'))
+
     def test_quota_status_opt_in_returns_only_normalized_source_observation(self):
         fixture = {
             'schema_version': 1, 'engine': 'claude-desktop',
@@ -294,6 +305,10 @@ class AutomaticSchedulerTests(unittest.TestCase):
         transport = patch('engines.select', return_value='codex-cli')
         transport.start()
         self.addCleanup(transport.stop)
+        # Le tick peut demander un relevé au vrai CLI claude du poste (#612).
+        usage = patch('claude_code_quota.refresh_usage', return_value='recent')
+        usage.start()
+        self.addCleanup(usage.stop)
         # Le tick supervise les services réels (#338) : sans ce garde, chaque tick de test
         # ouvrait Terminal (relais) et lançait un checkpoint-completions détaché sur le
         # port 8778 de la machine (#423). Aucun service réel n'est démarré par ces tests.

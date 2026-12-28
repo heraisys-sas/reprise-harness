@@ -5,6 +5,8 @@ import SwiftUI
 /// Droite : destinations de délégation ; un badge ⇄ / → indique si l’application
 /// appelle aussi Reprise (pont MCP). Les clients MCP sans route détectée sont
 /// affichés dans une ligne compacte sous le graphe.
+/// En fenêtre étroite, les mêmes relais sont dessinés entre Reprise et chaque harnais.
+/// Un harnais n'a qu'une boîte, même s'il a plusieurs routes : icône, nom et état.
 /// Le détail complet de chaque observation passe en infobulle, pas en texte courant.
 struct AgentMap: View {
     let nodes: [[String: Any]]
@@ -13,7 +15,7 @@ struct AgentMap: View {
 
     @State private var availableWidth: CGFloat = 800
 
-    private let rowHeight: CGFloat = 68
+    private let rowHeight: CGFloat = 60
     private let relayWidth: CGFloat = 28
 
     /// Correspondance explicite entre une route et la famille client MCP associée (#821).
@@ -75,6 +77,37 @@ struct AgentMap: View {
         (node["id"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "idx:\(fallback)"
     }
 
+    /// Une seule boîte par harnais : les routes de même nom court et de même relais sont
+    /// réunies (Claude Code CLI et worker, par exemple). L'état affiché est le moins
+    /// favorable ; l'infobulle garde l'état et le détail de chaque route.
+    static func merged(_ nodes: [[String: Any]]) -> [[String: Any]] {
+        var order: [String] = []
+        var groups: [String: [[String: Any]]] = [:]
+        for node in nodes {
+            let key = shortName(node) + "|" + ((node["depends_on"] as? [String])?.first ?? "")
+            if groups[key] == nil { order.append(key) }
+            groups[key, default: []].append(node)
+        }
+        let severity = ["ready": 1, "configured": 2, "todo": 3, "problem": 4, "blocked": 5]
+        return order.compactMap { key in
+            guard let group = groups[key], var result = group.first else { return nil }
+            guard group.count > 1 else { return result }
+            let rank = { (node: [String: Any]) -> Int in severity[node["level"] as? String ?? ""] ?? 0 }
+            result["level"] = group.max { rank($0) < rank($1) }?["level"]
+            result["name"] = shortName(result)
+            result["label"] = group.map { "\(variant($0)) : \($0["label"] as? String ?? "")" }.joined(separator: " ; ")
+            result["detail"] = group.map { "\(variant($0)) : \($0["detail"] as? String ?? "")" }.joined(separator: "\n")
+            result["config"] = group.compactMap { $0["config"] as? String }.first { !$0.isEmpty }
+            return result
+        }
+    }
+
+    /// Ce qui distingue deux routes d'un même harnais : la partie du nom après « · ».
+    static func variant(_ node: [String: Any]) -> String {
+        let parts = (node["name"] as? String ?? "?").components(separatedBy: " · ")
+        return parts.count > 1 ? parts.dropFirst().joined(separator: " · ") : parts[0]
+    }
+
     /// Famille client MCP correspondant à une route (ex. antigravity-app/cli -> antigravity).
     static func clientKey(_ routeID: String) -> String {
         let key = routeID.split(separator: ":").dropFirst().first.map(String.init) ?? routeID
@@ -106,7 +139,7 @@ struct AgentMap: View {
 
     var body: some View {
         let present = nodes.filter { $0["level"] as? String != "absent" }
-        let routes = present.filter { $0["group"] as? String == "routes" }
+        let routes = Self.merged(present.filter { $0["group"] as? String == "routes" })
         let presentClients = present.filter { $0["group"] as? String == "clients" }
         var byID: [String: [String: Any]] = [:]
         var clientsByKey: [String: [[String: Any]]] = [:]
@@ -119,7 +152,7 @@ struct AgentMap: View {
             }
         }
         let matchedFamilies = Set(routes.map { Self.clientKey($0["id"] as? String ?? "") })
-        let orphanClients = presentClients.filter { !matchedFamilies.contains(Self.clientFamily($0["id"] as? String ?? "")) }
+        let orphanClients = Self.merged(presentClients.filter { !matchedFamilies.contains(Self.clientFamily($0["id"] as? String ?? "")) })
         let height = CGFloat(max(routes.count, 3)) * rowHeight + 16
         return VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 0) {
@@ -167,7 +200,11 @@ struct AgentMap: View {
                     edge(from: hubOut, to: CGPoint(x: relayX - relayWidth / 2, y: y), level: relay["level"] as? String ?? "")
                     edge(from: CGPoint(x: relayX + relayWidth / 2, y: y), to: target, level: level)
                 } else {
-                    edge(from: hubOut, to: target, level: level)
+                    // Atteindre sa ligne avant la colonne des relais, puis la traverser droit :
+                    // le trait ne passe ni sur un relais ni sur sa légende (#833).
+                    let turn = CGPoint(x: relayX - relayWidth / 2, y: y)
+                    edge(from: hubOut, to: turn, level: level)
+                    edge(from: turn, to: target, level: level)
                 }
             }
             hubView.frame(width: hubWidth).position(hub)
@@ -189,14 +226,43 @@ struct AgentMap: View {
     private func compactLayout(routes: [[String: Any]], byID: [String: [String: Any]],
                                clientsByKey: [String: [[String: Any]]]) -> some View {
         let keyedRoutes = Array(routes.enumerated()).map { (index: $0.offset, id: Self.nodeID($0.element, fallback: $0.offset), node: $0.element) }
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 0) {
             hubView
             ForEach(keyedRoutes, id: \.id) { entry in
-                let relay = (entry.node["depends_on"] as? [String])?.first.flatMap { byID[$0] }
-                let clients = clientsByKey[Self.clientKey(entry.node["id"] as? String ?? "")] ?? []
-                nodeView(entry.node, clients: clients, relayName: relay.map(Self.shortName))
+                compactRow(entry.node, isLast: entry.index == routes.count - 1, byID: byID, clientsByKey: clientsByKey)
             }
         }
+    }
+
+    /// Fenêtre étroite : un tronc descend de Reprise, chaque branche traverse son relais
+    /// (s'il y en a un) avant d'atteindre le harnais.
+    private func compactRow(_ node: [String: Any], isLast: Bool, byID: [String: [String: Any]],
+                            clientsByKey: [String: [[String: Any]]]) -> some View {
+        let trunkX: CGFloat = 16, relayX: CGFloat = 70, boxX: CGFloat = 118
+        let y = rowHeight / 2
+        let level = node["level"] as? String ?? ""
+        let relay = (node["depends_on"] as? [String])?.first.flatMap { byID[$0] }
+        let clients = clientsByKey[Self.clientKey(node["id"] as? String ?? "")] ?? []
+        let start = CGPoint(x: trunkX, y: y), end = CGPoint(x: boxX, y: y)
+        return ZStack(alignment: .topLeading) {
+            Path { path in
+                path.move(to: CGPoint(x: trunkX, y: 0))
+                path.addLine(to: CGPoint(x: trunkX, y: isLast ? y : rowHeight))
+            }
+            .stroke(Color.secondary.opacity(0.4), lineWidth: 2)
+            .accessibilityHidden(true)
+            if let relay {
+                edge(from: start, to: CGPoint(x: relayX - relayWidth / 2, y: y), level: relay["level"] as? String ?? "")
+                edge(from: CGPoint(x: relayX + relayWidth / 2, y: y), to: end, level: level)
+                relayView(relay).position(x: relayX, y: y)
+            } else {
+                edge(from: start, to: end, level: level)
+            }
+            nodeView(node, clients: clients, relayName: relay.map(Self.shortName))
+                .padding(.leading, boxX)
+                .frame(height: rowHeight)
+        }
+        .frame(height: rowHeight)
     }
 
     private func orphanClientsRow(_ orphanClients: [[String: Any]]) -> some View {
@@ -252,15 +318,9 @@ struct AgentMap: View {
             Image(systemName: Self.symbol(node["id"] as? String ?? ""))
                 .font(.callout.weight(.medium)).foregroundStyle(color)
                 .frame(width: 26, height: 26).background(color.opacity(0.14), in: Circle())
-            VStack(alignment: .leading, spacing: 2) {
-                Text(Self.shortName(node)).font(.subheadline.weight(.semibold)).lineLimit(1)
-                    .minimumScaleFactor(0.8).truncationMode(.tail).foregroundStyle(.primary)
-                HStack(spacing: 4) {
-                    statusIcon(level)
-                    Text(relayName.map { "\(label) · via \($0)" } ?? label)
-                        .font(.caption2).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
-                }
-            }
+            Text(Self.shortName(node)).font(.subheadline.weight(.semibold)).lineLimit(1)
+                .minimumScaleFactor(0.8).truncationMode(.tail).foregroundStyle(.primary)
+            statusIcon(level)
             Spacer(minLength: 0)
             if !isOrphanClient {
                 directionMark(clients)

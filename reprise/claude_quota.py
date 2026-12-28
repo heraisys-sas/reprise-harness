@@ -324,7 +324,7 @@ def _safe(call, default=None):
 
 
 def quota_summary(db, now=None, *, code=None, desktop_log=None, refusal=None, desktop_usage=None):
-    """#15 : état lisible enrichi (plan, source, fenêtres, fraîcheur) ; ne lance aucun CLI.
+    """#15 : état lisible enrichi (plan, source, fenêtres, fraîcheur) ; ne lance aucun CLI (voir claude_code_quota.refresh_usage).
 
     Ordre : refus réel récent (journal Desktop, 429 de transcript, échéance
     enregistrée) > cache local Claude Code (abonnement claude.ai) > journal
@@ -400,7 +400,8 @@ def quota_summary(db, now=None, *, code=None, desktop_log=None, refusal=None, de
                      'source_label': claude_code_quota.SOURCE_LABEL},
         # #612 : jauges de repli quand le cache Claude Code est ancien ; Swift revalide la fraîcheur.
         desktop_usage={k: desktop_usage.get(k) for k in ('source_label', 'fetched_at', 'age_seconds', 'max_age_seconds')}
-        | {'windows': [{k: w.get(k) for k in ('name', 'duration_minutes', 'state', 'used_percent', 'remaining_percent')}
+        | {'windows': [{k: w.get(k) for k in ('name', 'duration_minutes', 'state', 'used_percent', 'used_percent_last',
+                                                          'remaining_percent')}
                        for w in (desktop_usage.get('windows') or [])]},
         desktop={'source_label': claude_code_quota.DESKTOP_SOURCE_LABEL,
                  'event_status': desktop_log.get('event_status'),

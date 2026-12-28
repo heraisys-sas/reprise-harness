@@ -85,8 +85,17 @@ Ce format a été constaté le 30/11 sur Claude Code 2.1.x (structure seulement,
 **Ce qui n'est jamais fait.**
 - Aucune écriture de `~/.claude.json` ni de `settings.json`.
 - Aucune lecture du Keychain, de `.credentials.json` ou d'un token.
-- Aucun lancement du CLI `claude`, aucune statusline, aucun appel réseau.
+- Aucune modification de la statusline, aucun appel réseau par Reprise elle-même.
+- Aucun tour de modèle : le CLI `claude` n'est lancé que pour la demande de relevé ci-dessous.
 - Le `config.json` de Claude Desktop n'est **pas** lu : il contient un cache de tokens OAuth.
+
+**Rafraîchissement (#612).** Claude Code ne met ce cache à jour que lorsqu'il lit lui-même l'usage ; il peut donc rester plusieurs jours sans bouger pendant que des sessions tournent (constaté le 28/12). `claude_code_quota.refresh_usage` demande un relevé à Claude Code quand le cache a plus de 7 minutes (demande opérateur 28/12, #612 ; le lancement du CLI, exclu le 30/11, est un choix d'agent, à valider) :
+- commande `claude --print` en `stream-json`, avec la seule requête de contrôle `get_usage` (les données de `/usage`), puis fin de l'entrée ; aucun message, donc aucun tour de modèle ni coût, et aucune session enregistrée ;
+- environnement en liste blanche, sans clé API ; Claude Code garde ses identifiants et réécrit lui-même son cache, que Reprise relit ensuite ;
+- au plus une demande toutes les 7 minutes (tick et relecture par l’app prennent jusqu’à 2 minutes de plus), 30 minutes après un échec, 30 secondes pour le bouton « Lire les quotas » (`reprise claude-quota-status --refresh`) ; 20 secondes au plus par demande ;
+- rien n'est lancé sans connexion claude.ai (clé API ou CLI déconnecté).
+
+La requête `get_usage` est déclarée expérimentale par le SDK de Claude Code. Si elle change, le statut de `scheduler_meta.claude_usage_refresh` le montre et l'affichage revient aux relevés disponibles.
 
 **Persistance.** `quota_knowledge.Registry.record_claude_code` enregistre une liste blanche :
 - pour chaque fenêtre, `utilization`, `resets_at` et la durée ;
@@ -100,7 +109,7 @@ Aucun UUID, email, nom ni nom d'organisation n'entre dans SQLite. Un cache incha
 | État | Condition | Affichage |
 |---|---|---|
 | `fresh` | relevé de moins de 10 min et échéance future | pourcentage et échéance |
-| `stale_lower_bound` | relevé périmé, échéance future | « ≥ X %, relevé il y a N » (l'usage ne fait que croître dans une fenêtre) |
+| `stale_lower_bound` | relevé périmé, échéance future | jauge atténuée « au dernier relevé », « ≥ X %, relevé il y a N » (l'usage ne fait que croître dans une fenêtre) |
 | `reset_elapsed` | échéance passée | « fenêtre réinitialisée à HH:MM, usage depuis inconnu » : jamais l'ancienne valeur |
 | `unknown` | valeur invalide, échéance absente sur un relevé périmé, horloge incohérente | pas de jauge |
 
@@ -113,7 +122,7 @@ Aucun UUID, email, nom ni nom d'organisation n'entre dans SQLite. Un cache incha
 - « organisation différente » ;
 - « correspondance avec Desktop non prouvée ».
 
-Les valeurs `u.fh`/`u.sd` de ce fichier n'ont pas d'échéance. Leur unité (supposée en pourcentage) n'est **pas vérifiée** et elles ne sont pas affichées.
+Les valeurs `u.fh`/`u.sd` de ce fichier n'ont pas d'échéance. Elles servent de repli (#612) quand le cache de Claude Code n'a pas de chiffre plus récent. Au-delà de 10 minutes et tant que le relevé est plus jeune que sa fenêtre, l'état est `last_known` : jauge atténuée « au dernier relevé », avec son âge. Ensuite : `unknown`.
 
 **Plan.** `organizationType` passe par une liste blanche :
 - `claude_pro` a été observé ;
