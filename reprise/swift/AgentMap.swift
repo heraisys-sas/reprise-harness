@@ -200,7 +200,11 @@ struct AgentMap: View {
                     edge(from: hubOut, to: CGPoint(x: relayX - relayWidth / 2, y: y), level: relay["level"] as? String ?? "")
                     edge(from: CGPoint(x: relayX + relayWidth / 2, y: y), to: target, level: level)
                 } else {
-                    edge(from: hubOut, to: target, level: level)
+                    // Atteindre sa ligne avant la colonne des relais, puis la traverser droit :
+                    // le trait ne passe ni sur un relais ni sur sa légende (#833).
+                    let turn = CGPoint(x: relayX - relayWidth / 2, y: y)
+                    edge(from: hubOut, to: turn, level: level)
+                    edge(from: turn, to: target, level: level)
                 }
             }
             hubView.frame(width: hubWidth).position(hub)
