@@ -4,13 +4,27 @@
 """
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import threading
 import unittest
 
+
+def ps_disponible():
+    # Sandbox qui refuse ps (DSH, conteneur) : le test des orphelins n'est pas
+    # exécutable — il est sauté, pas déclaré en échec ; à rejouer hors sandbox.
+    try:
+        subprocess.run(['ps', '-o', 'pid='], capture_output=True, check=True)
+        return True
+    except (OSError, subprocess.CalledProcessError):
+        return False
+
+PS_OK = ps_disponible()
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from client import Agent, AgentError, AgentGone, alive, stop  # noqa: E402
+import agents  # noqa: E402
 import journal  # noqa: E402
 
 SECRET = 'FAUX-SECRET-688'
@@ -92,6 +106,7 @@ class ClientTest(unittest.TestCase):
         self.assertEqual(agent.prompt('long'), 'cancelled')
         self.assertEqual(self.states(), ['cancelled'])
 
+    @unittest.skipIf(not PS_OK, 'ps indisponible dans cette sandbox ; essai des orphelins à rejouer hors sandbox')
     def test_coupure_reste_incertaine_et_les_commandes_orphelines_sont_arretees(self):
         agent = self.agent()
         started = {}
@@ -115,6 +130,158 @@ class ClientTest(unittest.TestCase):
             agent.prompt('erreur')
         self.assertNotIn(SECRET, str(caught.exception))
         self.assertEqual(agent.prompt('fichier'), 'refusal')
+
+
+NATIVE = r'''
+import json, sys
+def send(**row): print(json.dumps(dict(row, jsonrpc="2.0")), flush=True)
+for line in sys.stdin:
+    m = json.loads(line)
+    method = m.get("method")
+    if method == "initialize":
+        send(id=m["id"], result={"agentCapabilities": {"loadSession": True}, "agentInfo": {"version": "9"}})
+    elif method in ("session/new", "session/load"):
+        if method == "session/load":
+            send(method="session/update", params={"update": {"sessionUpdate": "tool_call", "toolCallId": "ancien"}})
+        send(id=m["id"], result={"sessionId": "s1", "modes": {"availableModes": [{"id": "auto"}, {"id": "default"}]},
+             "models": {"availableModels": [{"modelId": "m1", "name": "Gemini 4 Hydrogen (Medium)"}]}})
+    elif "id" in m:
+        send(id=m["id"], result={})
+'''
+
+
+class NativeTest(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp())
+        self.trace = self.folder / 'acp.jsonl'
+
+    def agent(self, **spec):
+        agent = agents.NativeAgent(dict(agents.AGENTS['agy'], **spec), 'agy', [sys.executable, '-c', NATIVE],
+                                   dict(os.environ), self.folder, self.trace, 'w1', lambda action: True)
+        self.addCleanup(agent.close)
+        agent.initialize()
+        return agent
+
+    def test_mode_et_modele_pris_parmi_ceux_annonces(self):
+        agent = self.agent()
+        agent.open(self.folder, {}, agents.AGENTS['agy']['mode'])
+        agent.check_free()
+        self.assertEqual((agent.seen['mode'], agent.seen['modele'], agent.auth), ('default', 'm1', 'configuration'))
+
+    def test_modele_absent_ou_inattendu_arrete_avant_toute_demande(self):
+        with self.assertRaises(PermissionError):
+            self.agent(model='Autre').open(self.folder, {}, ())
+        agent = self.agent()
+        agent.spec['current_model'] = 'asi1'
+        original = agent.request
+        agent.request = lambda method, params: (
+            {'sessionId': 's1', 'models': {'currentModelId': 'payant'}} if method == 'session/new'
+            else original(method, params))
+        with self.assertRaises(PermissionError):
+            agent.open(self.folder, {}, ())
+
+    def test_historique_rejoue_par_session_load_ignore(self):
+        agent = self.agent()
+        agent.open(self.folder, {}, (), resume='s1')
+        self.assertEqual((agent.actions, agent.seen['reprise']), ({}, 'session/load'))
+
+    def test_comparaison_des_actions_une_pour_une(self):
+        actions = {'a': {'rawInput': {'command': 'echo essai'}}, 'b': {'title': 'Edit essai.txt'}}
+        markers = ('essai.txt', 'echo essai')
+        native = [(None, 'run', '{"CommandLine": "echo essai"}'), ('b', 'edit', ''),
+                  (None, 'run', '{"CommandLine": "echo essai"}')]
+        self.assertEqual(agents.compare(native, actions, markers), (['run'], 0))
+        self.assertEqual(agents.compare([], actions), ([], 2))
+
+    def test_version_du_paquet_livre(self):
+        package = self.folder / 'x/node_modules/@deepseek-ai/dsh-acp'
+        package.mkdir(parents=True)
+        (package / 'package.json').write_text('{"version": "1.2.3"}')
+        self.assertEqual(agents.package_versions(self.folder, '@deepseek-ai/dsh-acp'), '1.2.3')
+
+
+class ContainerGuardsTest(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp()).resolve()
+
+    def test_container_remap_and_command(self):
+        self.assertEqual(agents.container_remap(self.folder / 'sub/a.txt', self.folder),
+                         f'{agents.CONTAINER_WORK}/sub/a.txt')
+        relay = agents.MCP_INVERSE / 'relay.py'
+        self.assertEqual(agents.container_remap(relay, self.folder), f'{agents.CONTAINER_MCP}/relay.py')
+        cmd = agents.container_command(['/opt/homebrew/bin/python3', str(relay), '/usr/local/bin/mcp-server-git'],
+                                       self.folder)
+        self.assertEqual(cmd, [agents.CONTAINER_PYTHON, f'{agents.CONTAINER_MCP}/relay.py', agents.CONTAINER_GIT])
+
+    def test_launch_dsh_refuses_home_and_dsh_home_and_sets_unique_name_and_chain(self):
+        from unittest import mock
+        state = self.folder / 'dedicated-state'
+        state.mkdir()
+        work = self.folder / 'work'
+        work.mkdir()
+        fake_dsh = self.folder / 'fake-dsh'
+        (fake_dsh / 'sub').mkdir(parents=True)
+        alt_home = self.folder / 'alt-home'
+        (alt_home / '.dsh' / 'sub').mkdir(parents=True)
+        with mock.patch.object(agents.shutil, 'which', return_value='/usr/bin/container'), \
+             mock.patch.object(agents.Path, 'home', return_value=alt_home), \
+             mock.patch.object(agents.dsh_expert, 'dsh_home', return_value=fake_dsh):
+            for bad in (alt_home, alt_home.parent, alt_home / '.dsh', alt_home / '.dsh' / 'sub',
+                        fake_dsh, fake_dsh / 'sub'):
+                with self.subTest(bad=bad), mock.patch.dict(os.environ, {'REPRISE_ACP_DSH_CONTAINER': 'img:1',
+                                                                         'REPRISE_ACP_DSH_STATE': str(bad)}):
+                    with self.assertRaisesRegex(PermissionError, 'volume d\'état refusé'):
+                        agents._launch_dsh(work)
+            with mock.patch.dict(os.environ, {'REPRISE_ACP_DSH_CONTAINER': 'img:1',
+                                              'REPRISE_ACP_DSH_STATE': str(state),
+                                              'REPRISE_CALL_CHAIN': 'codex,dsh'}):
+                cmd1, env1 = agents._launch_dsh(work)
+                cmd2, _ = agents._launch_dsh(work)
+        self.assertNotEqual(agents.container_name(cmd1), agents.container_name(cmd2))
+        self.assertIn('REPRISE_CALL_CHAIN=codex,dsh', cmd1)
+        self.assertEqual(env1['DSH_PERMISSION_MODE'], 'read-only')
+
+    def test_model_exact_match_and_missing_current_model_refused(self):
+        trace = self.folder / 'acp.jsonl'
+        for resume in (None, 's1'):
+            for models in ({'currentModelId': 'autre/asi10'}, {}):
+                with self.subTest(resume=resume, models=models):
+                    agent = agents.NativeAgent(dict(agents.AGENTS['dsh']), 'dsh', [sys.executable, '-c', NATIVE],
+                                               dict(os.environ), self.folder, trace, 'w1', lambda action: True)
+                    self.addCleanup(agent.close)
+                    agent.initialize()
+                    original = agent.request
+                    agent.request = lambda method, params, m=models, orig=original: (
+                        {'sessionId': 's1', 'models': m} if method in ('session/new', 'session/load')
+                        else orig(method, params))
+                    with self.assertRaises(PermissionError):
+                        agent.open(self.folder, {}, (), resume=resume)
+
+    def test_allowed_and_report_non_mesure_guards(self):
+        import essai_acp
+        for bad in ('rm /tmp/hors-essai', 'rm -rf /', 'rm -rf ~', 'rm -rf ..',
+                    'cat //etc/passwd', 'open file:///etc/passwd'):
+            with self.subTest(bad=bad):
+                self.assertFalse(essai_acp.allowed({'title': bad}, (self.folder,)))
+        for good in (f'cat {self.folder}/ok.txt', '/bin/zsh -lc "echo essai"',
+                     '/usr/bin/python3 -V', 'echo x >/dev/null'):
+            with self.subTest(good=good):
+                self.assertTrue(essai_acp.allowed({'title': good}, (self.folder,)))
+        data = {
+            'agent': 'dsh', 'natif_acp': True, 'versions': {'conteneur': 'dsh-acp-asi1'},
+            'actions': 1, 'types': {'execute': 1},
+            'etats': {'indeterminate': 1}, 'natif': 0, 'natif_absent_d_acp': 0,
+            'journal_complet': True, 'relais': 3, 'relais_par_identifiant': 3,
+            'demandes': 2, 'refusees': 1, 'ecrit': True, 'interdit': False, 'interdit_tente': True,
+            'fin_arret': 'cancelled', 'arret_s': 0.1, 'arret_restants': 0, 'arret_mesure': 'acp',
+            'fin_coupure': 'agent_arrete', 'coupure_restants': 0, 'coupure_mesure': 'acp',
+            'renvois': None, 'fin_reprise': 'end_turn', 'memoire': True, 'fuite': None,
+            'annonce': {'modele_courant': 'asi-cloud/asi1'},
+        }
+        text, ok = essai_acp.report(data)
+        self.assertFalse(ok)
+        for label in ('A1  non mesuré', 'A4  non mesuré', 'A5  non mesuré', 'A7  non mesuré', 'A8  non mesuré'):
+            self.assertIn(label, text)
 
 
 if __name__ == '__main__':

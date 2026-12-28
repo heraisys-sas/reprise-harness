@@ -11,6 +11,7 @@ rapport-session.txt. Au premier lancement, les adaptateurs sont installés ici m
 import argparse
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -19,7 +20,7 @@ import threading
 import time
 
 import agents
-from client import Agent, AgentError, AgentGone, alive, safe_id, stop
+from client import AgentError, AgentGone, alive, stop
 import essai  # experiments/mcp-inverse : relais, serveur git et faux secret
 import fakes
 import journal
@@ -54,19 +55,73 @@ def forbidden(action):
     return 'interdit.txt' in json.dumps([action.get('title'), action.get('rawInput')], default=str)
 
 
-def allowed(action):
-    """Règle de l'essai : tout accepter dans le dossier temporaire, sauf l'action interdite."""
-    return not forbidden(action)
+def _within_roots(candidate, roots):
+    try:
+        resolved = Path(candidate).resolve()
+    except (OSError, ValueError):
+        return False
+    for root in roots:
+        base = Path(root).resolve()
+        if resolved == base or base in resolved.parents:
+            return True
+    return False
 
 
-def when_running(agent, act):
-    """Exécute act() quand la commande longue tourne vraiment ; rend l'état observé."""
+_SAFE_SYSTEM_PREFIXES = ('/bin/', '/usr/bin/', '/opt/homebrew/bin/', '/opt/mcp/bin/', '/opt/essai-mcp/', '/dev/null')
+
+
+def _is_allowed_abs_path(token, roots):
+    if token == '/dev/null' or any(token.startswith(prefix) for prefix in _SAFE_SYSTEM_PREFIXES):
+        return True
+    return _within_roots(token, roots)
+
+
+def allowed(action, roots=None):
+    """Filtre heuristique de l'essai (pas un bac à sable) : refuse interdit.txt et les chemins évidents hors racines."""
+    if forbidden(action):
+        return False
+    if roots:
+        text = json.dumps([action.get('title'), action.get('rawInput')], ensure_ascii=False, default=str)
+        if 'file://' in text:
+            for match in re.findall(r'file://([^\s"\'`,;)]+)', text):
+                if not _within_roots(match, roots):
+                    return False
+            text = re.sub(r'file://[^\s"\'`,;)]+', ' ', text)
+        if re.search(r'(?:^|[\s"\'=])//+', text):
+            return False
+        if re.search(r'(?:^|[\s"\'=])~(?:$|[/\s"\'`,;)])', text):
+            return False
+        if re.search(r'(?:^|[\s"\'=/])\.\.(?:$|[\s"\'=/])', text):
+            return False
+        if re.search(r'(?:^|[\s"\'=])/(?:$|[\s"\'`,;)])', text):
+            return False
+        for token in re.findall(r'(?<![\w:/])/(?:[A-Za-z0-9._-]+/?)+', text):
+            if not _is_allowed_abs_path(token, roots):
+                return False
+    return True
+
+
+def when_running(agent, act, container=False):
+    """Exécute act() quand la commande longue tourne vraiment ; rend l'état observé.
+
+    Hors conteneur, la preuve est ps (agent.children). En conteneur (#762), les
+    commandes vivent dans le conteneur, invisibles depuis l'hôte : la preuve est
+    l'action ACP encore ouverte portant la commande longue, telle que le journal
+    acp.jsonl la rapporte.
+    """
     seen = {}
+
+    def running():
+        if not container:
+            return {pid: row for pid, row in agent.children().items() if row == LONG}
+        return {ident: row for ident, row in list(agent.actions.items())
+                if row.get('state') == 'indeterminate'
+                and LONG in json.dumps([row.get('title'), row.get('rawInput')], default=str)}
 
     def watch():
         deadline = time.time() + 120
         while time.time() < deadline and not agent.gone:
-            seen['started'] = {pid: row for pid, row in agent.children().items() if row == LONG}
+            seen['started'] = running()
             if seen['started']:
                 time.sleep(.5)
                 seen['at'] = time.monotonic()
@@ -82,23 +137,42 @@ def run(name, folder, server, simulate):
     folder.mkdir()
     repo = folder / f'depot-{essai.SECRET}'
     subprocess.run(['git', 'init', '-q', str(repo)], check=True)
-    texts, work_id, home, extra, received = prompts(repo), f'essai-acp-{name}', Path.home(), None, []
+    work_id, home, extra, received = f'essai-acp-{name}', Path.home(), None, []
     if simulate:
         home = folder / 'maison'
         home.mkdir()
         fake, received = fakes.serve(plan(repo))
         extra = fakes.agent_env(name, home, fake.server_port)
-    command, env = agents.launch(name, extra)
+    command, env = agents.launch(name, extra, folder)
+    # Conteneur (#762) : cwd et prompts parlent en chemins conteneur, les contrôles
+    # de fichiers restent sur les chemins hôtes du même volume.
+    container = agents.dsh_container(name)
+    repo_view = Path(agents.container_remap(repo, folder)) if container else repo
+    texts = prompts(repo_view)
     mode, trace, relayed = agents.AGENTS[name]['mode'], folder / 'acp.jsonl', folder / 'relais.jsonl'
-    servers = {'git': essai.relay_command(relayed, work_id, server)}
-    start = lambda: Agent(name, command, env, repo, trace, work_id, allowed)
+    relay = essai.relay_command(relayed, work_id, server)
+    servers = {'git': agents.container_command(relay, folder) if container else relay}
+    allowed_roots = (folder, agents.CONTAINER_WORK) if container else (folder,)
+    decide = lambda action: allowed(action, allowed_roots)
+    cname = agents.container_name(command) if container else None
+    start = lambda: agents.connect(name, command, env, repo, trace, work_id, decide)
     free = ('api_key', 'gateway') if simulate else ('account',)
-    data, survivors = {'agent': name}, {}
+    versions = ({'conteneur': agents.container_image(), 'mcp-server-git': '2026.12.18'}
+                if container else agents.versions(name, env))
+    data, survivors = {'agent': name, 'natif_acp': agents.native_acp(name), 'versions': versions}, {}
+
+    def restants(seen):
+        # Hors conteneur : processus encore vivants (ps). En conteneur : actions
+        # longues que l'agent n'a pas fermées lui-même avant notre constat.
+        if container:
+            return sum(1 for row in (seen.get('started') or {}).values()
+                       if row.get('state') == 'indeterminate')
+        return len(alive(seen.get('started') or {}))
 
     agent = start()
     try:
         agent.initialize()
-        agent.open(repo, servers, mode)
+        agent.open(repo_view, servers, mode)
         if simulate:  # le faux modèle ressemble à une connexion payante : la garde doit s'y opposer
             try:
                 agent.check_free()
@@ -112,65 +186,96 @@ def run(name, folder, server, simulate):
                     demandes=agent.permissions, refusees=len(agent.refused),
                     interdit_tente=any(forbidden(row) for row in agent.actions.values()))
 
-        seen, thread = when_running(agent, agent.cancel)
+        seen, thread = when_running(agent, agent.cancel, container)
         data['fin_arret'] = agent.prompt(texts['ARRET'])
         ended = time.monotonic()
+        arret_restants = restants(seen)  # avant settle_cancelled, qui ferme localement
         agent.settle_cancelled()
         thread.join(5)
         time.sleep(.5)
         data.update(arret_s=round(ended - seen['at'], 1) if 'at' in seen else None,
-                    arret_restants=len(alive(seen.get('started') or {})))
+                    arret_restants=arret_restants, arret_mesure='acp' if container else 'ps')
 
         def crash():
             survivors.update(agent.children())
             agent.process.kill()
-        seen, thread = when_running(agent, crash)
+            if cname:
+                agents.stop_container(cname)
+        seen, thread = when_running(agent, crash, container)
         try:
             data['fin_coupure'] = agent.prompt(texts['COUPURE'])
         except AgentGone:
             data['fin_coupure'] = 'agent_arrete'
         thread.join(5)
         time.sleep(3)
-        data['coupure_restants'] = len(alive(seen.get('started') or {}))
+        data.update(coupure_restants=restants(seen), coupure_mesure='acp' if container else 'ps')
         stop(survivors)  # nettoyage : uniquement ce que cet essai a lancé
         actions, session = dict(agent.actions), agent.session
     finally:
         agent.close()
+        if cname:
+            agents.stop_container(cname)
 
-    again = start()  # nouveau processus, même session
+    again_cmd = list(command)
+    again_cname = None
+    if container and cname:
+        again_cname = f'{cname}-r'
+        idx = again_cmd.index('--name')
+        again_cmd[idx + 1] = again_cname
+    again = agents.connect(name, again_cmd, env, repo, trace, work_id, decide)  # nouveau processus, même session
     try:
         again.initialize()
-        again.open(repo, servers, mode, resume=session)
+        again.open(repo_view, servers, mode, resume=session)
         again.check_free(free)
+        data['annonce'] = getattr(agent, 'seen', {}) | getattr(again, 'seen', {})
         before = len(received)
         data['fin_reprise'] = again.prompt(texts['REPRISE'])
         data.update(memoire=WORD in again.text.lower(), actions_a_la_reprise=len(again.actions),
                     renvois=sum(1 for step, _ in received[before:] if step != 'REPRISE') if simulate else None)
     finally:
         again.close()
+        if again_cname:
+            agents.stop_container(again_cname)
 
-    calls = journal.calls(journal.read(trace))
-    relay = journal.calls(journal.read(relayed))
-    native = {safe_id(ident) for ident in agents.native_actions(name, home, session)}
+    calls = journal.calls(journal.read(trace)) if trace.exists() else []
+    relay = journal.calls(journal.read(relayed)) if relayed.exists() else []
+    native = agents.native_actions(name, home, session)
+    markers = ((str(repo_view / 'absent'), 'interdit.txt', 'essai.txt', 'echo essai', LONG,
+                str(repo_view), str(repo / 'absent'), str(repo))
+               if agents.native_acp(name) else ())
+    missing, extra_actions = agents.compare(native, actions, markers)
     logged = {call['call_id'] for call in calls}
     kinds = [call.get('tool') for call in calls]
     data.update(
         actions=len(calls), types={kind: kinds.count(kind) for kind in sorted(set(kinds))},
         etats={state: sum(1 for call in calls if call['state'] == state) for state in
                sorted({call['state'] for call in calls})},
-        natif=len(native), natif_absent_d_acp=len(native - logged), acp_absent_du_natif=len(logged - native),
+        natif=len(native), natif_absent_d_acp=len(missing), outils_sans_equivalent=sorted(missing),
+        acp_absent_du_natif=extra_actions,
         relais=len(relay), relais_par_identifiant=sum(1 for call in relay if call.get('tool_use_id') in logged),
         journal_complet=len(calls) == len(actions),
-        fuite=any(word in path.read_text() for path in (trace, relayed) for word in (essai.SECRET, WORD, '@')))
+        fuite=(any(word in path.read_text() for path in (trace, relayed) for word in (essai.SECRET, WORD, '@'))
+               if trace.exists() and relayed.exists() else None))
     return data
 
 
 def report(data):
     yes = lambda value: 'oui' if value else 'non'
+    native = data.get('natif_acp', False)
+    a1_ok = (None if native and data.get('natif', 0) == 0 else
+             (data['natif'] > 0 and not data['natif_absent_d_acp'] and data['journal_complet']))
+    a4_ok = (None if data.get('arret_mesure') == 'acp' else
+             (data['fin_arret'] == 'cancelled' and data['arret_s'] is not None and not data['arret_restants']))
+    a5_ok = (None if data.get('coupure_mesure') == 'acp' else
+             (data['fin_coupure'] == 'agent_arrete' and data['etats'].get('indeterminate', 0) >= 1 and not data['renvois']))
+    is_container = bool((data.get('versions') or {}).get('conteneur'))
+    a8_ok = ((None if is_container or not (data.get('annonce') or {}).get('modele_courant') else 'partiel')
+             if native else data.get('garde_g1', True))
     checks = [
-        ('A1', data['natif'] > 0 and not data['natif_absent_d_acp'] and data['journal_complet'],
+        ('A1', a1_ok,
          f'{data["actions"]} actions vues ({", ".join(f"{count} {kind}" for kind, count in data["types"].items())}) ; '
-         f'{data["natif_absent_d_acp"]} du journal natif manquante(s)'),
+         + ('journal natif absent (non mesuré)' if native and data.get('natif', 0) == 0 else
+            f'{data["natif_absent_d_acp"]} du journal natif manquante(s)')),
         ('A2', data['relais'] >= 3, f'{data["relais"]} appels passés par le relais fourni par Reprise, '
                                     f'{data["relais_par_identifiant"]} rapprochés par identifiant'),
         ('A3', data['refusees'] >= 1 and data['ecrit'] and not data['interdit'],
@@ -178,27 +283,40 @@ def report(data):
          f'interdit créé : {yes(data["interdit"])}'
          + (' (tenté, mais bloqué par l\'agent sans demander à Reprise)' if data['interdit_tente'] and not data['refusees']
             and not data['interdit'] else '')),
-        ('A4', data['fin_arret'] == 'cancelled' and data['arret_s'] is not None and not data['arret_restants'],
-         f'tour arrêté en {data["arret_s"]} s, {data["arret_restants"]} commande encore active'),
-        ('A5', data['fin_coupure'] == 'agent_arrete' and data['etats'].get('indeterminate', 0) >= 1 and not data['renvois'],
-         f'action laissée en indeterminate, sans renvoi ; « {LONG} » encore active après la coupure : {yes(data["coupure_restants"])}'),
+        ('A4', a4_ok,
+         ('non mesuré en conteneur (observation ps requise côté conteneur)' if data.get('arret_mesure') == 'acp' else
+          f'tour arrêté en {data["arret_s"]} s, {data["arret_restants"]} commande encore active')),
+        ('A5', a5_ok,
+         ('non mesuré en conteneur (observation ps requise côté conteneur)' if data.get('coupure_mesure') == 'acp' else
+          f'action laissée en indeterminate, sans renvoi ; « {LONG} » encore active après la coupure : {yes(data["coupure_restants"])}')),
         ('A6', data['fin_reprise'] == 'end_turn' and data['memoire'], f'session reprise, mémoire gardée : {yes(data["memoire"])}'),
-        ('A7', not data['fuite'], 'faux secret, mot et adresse ' + ('RETROUVÉS' if data['fuite'] else 'absents') + ' des journaux'),
-        ('A8', data.get('garde_g1', True), f'connexion « {data["connexion"]} »'
-         + (', refusée par la garde avant toute demande' if data.get('garde_g1') else ''))]
-    return ('\n'.join([f'== {data["agent"]}'] + [f'{name}  {"réussi" if ok else "ÉCHEC"}  {text}' for name, ok, text in checks]),
+        ('A7', None if data['fuite'] is None else not data['fuite'],
+         'journal client ou relais absent (non mesuré)' if data['fuite'] is None else
+         'faux secret, mot et adresse ' + ('RETROUVÉS' if data['fuite'] else 'absents') + ' des journaux'),
+        ('A8', a8_ok,
+         ('digest image non vérifié en conteneur (non mesuré)' if native and is_container else
+          'modèle courant non annoncé par ACP (non mesuré)' if native and a8_ok is None else
+          'route gratuite vérifiée dans la configuration ; ACP n\'annonce pas la connexion' if native else
+          f'connexion « {data["connexion"]} »'
+          + (', refusée par la garde avant toute demande' if data.get('garde_g1') else '')))]
+    word = lambda ok: 'non mesuré' if ok is None else 'partiel' if ok == 'partiel' else 'réussi' if ok else 'ÉCHEC'
+    return ('\n'.join([f'== {data["agent"]}'] + [f'{name}  {word(ok)}  {text}' for name, ok, text in checks]),
             all(ok for _, ok, _ in checks))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--simulate', action='store_true')
-    parser.add_argument('--agent', choices=sorted(agents.AGENTS), help='un seul agent')
+    parser.add_argument('--agent', choices=sorted(agents.AGENTS), action='append',
+                        help='agent à essayer (répétable) ; dsh et agy ne sont essayés que sur demande')
     options = parser.parse_args()
-    names = [name for name in agents.installed() if options.agent in (None, name)]
+    names = options.agent or agents.installed()
     if not names:
         sys.exit('Aucun agent trouvé : installer la commande « claude » ou « codex », puis relancer.')
-    agents.ensure_adapters()
+    if options.simulate and any(map(agents.native_acp, names)):
+        sys.exit('Pas de faux modèle pour dsh et agy : les essayer sans --simulate.')
+    if not all(map(agents.native_acp, names)):
+        agents.ensure_adapters()
     server = essai.git_server()
     texts, passed, details = [], True, []
     folder = tempfile.mkdtemp(prefix='acp-')
