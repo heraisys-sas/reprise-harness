@@ -553,11 +553,12 @@ def outcome(code, events, invalid, requested, stderr):
 
 
 def review(program, root, question, *, route, profile, state, thread_id=None, paths=None, timeout=DEFAULT_TIMEOUT,
-           call_chain=None, evidence='', tools=None, on_stream=None):
+           call_chain=None, evidence='', tools=None, on_stream=None, workdir=None):
     """Un tour headless en lecture seule ; reçu {status, thread_id, response, usage, route, billing, overlay_digest}.
     tools : ce que le demandeur transmet (dsh_tools.grant) ; None = tests du projet seulement."""
     root = Path(root).resolve(strict=True)
-    if not root.is_dir() or not isinstance(question, str) or not question.strip() or len(question) > QUESTION_MAX_CHARS:
+    run_cwd = Path(workdir).resolve(strict=True) if workdir is not None else root
+    if not root.is_dir() or not run_cwd.is_dir() or not isinstance(question, str) or not question.strip() or len(question) > QUESTION_MAX_CHARS:
         raise ValueError('Project directory and bounded question required')
     provider, model, effort = validate_route(route)
     validate_profile(profile)
@@ -606,15 +607,19 @@ def review(program, root, question, *, route, profile, state, thread_id=None, pa
                 result['verify_wait_seconds'] = round(waited)
             return waited
         extra_run = {'on_stream': on_stream} if on_stream is not None else {}
-        code, stdout, stderr = run(command, root, env, prompt, timeout,
+        code, stdout, stderr = run(command, run_cwd, env, prompt, timeout,
                                    receipt=result, extra_time=extra_time if verify else None, **extra_run)
         events, invalid = parse_events(stdout)
         ended = outcome(code, events, invalid, thread_id, stderr)
+        if workdir is not None and run_cwd != root:
+            ended['resumable'] = False
         if ended.get('credit_exhausted'):
             ended['reason'] = CREDIT_REASON % ('Provider ' + provider)
         return result | ended
     except TurnTimeout as error:
         kept = cut_short(error.stdout, thread_id)
+        if workdir is not None and run_cwd != root:
+            kept['resumable'] = False
         advice = (' Session kept: continue with reprise_followup and this thread_id.'
                   if kept.get('resumable') else '')
         command = ' Running command stopped too.' if result.get('processes_stopped') else ''

@@ -273,6 +273,33 @@ def load_default_chain(path=None):
     return list(chain)
 
 
+DEFAULT_CHAIN_KINDS = ('batch', 'review', 'expertise', 'chat')
+
+
+def load_default_chains_by_kind(path=None):
+    """Chaînes de routage automatique par `kind` (décision opérateur 28/12, #827)."""
+    document = _read_manifest(path)
+    mapping = document.get('default_chains_by_kind')
+    if mapping is None:
+        return {}
+    if not isinstance(mapping, dict):
+        raise ValueError('default_chains_by_kind must be an object mapping kind to backend list')
+    declared = set(document.get('backends') or {})
+    result = {}
+    for kind, chain in mapping.items():
+        if kind not in DEFAULT_CHAIN_KINDS:
+            raise ValueError(f'default_chains_by_kind contains unknown kind: {kind!r}')
+        if not isinstance(chain, list) or not chain or not all(isinstance(b, str) and b for b in chain):
+            raise ValueError(f'default_chains_by_kind[{kind}] must be a nonempty list of backend ids')
+        if len(set(chain)) != len(chain):
+            raise ValueError(f'default_chains_by_kind[{kind}] must not repeat a backend')
+        unknown = [b for b in chain if b not in declared]
+        if unknown:
+            raise ValueError(f'default_chains_by_kind[{kind}] references unknown backends: {unknown}')
+        result[kind] = list(chain)
+    return result
+
+
 FRESH_CONTEXT_TOOLS = ('reprise_delegate', 'reprise_followup')
 FRESH_CONTEXT_SCHEMA = {
     'type': 'boolean', 'default': False,

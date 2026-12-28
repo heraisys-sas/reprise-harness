@@ -495,10 +495,11 @@ def outcome(code, stdout, stderr, requested):
 
 
 def review(program, root, question, *, route, home, state, thread_id=None, paths_=None, timeout=300,
-           evidence='', on_stream=None):
+           evidence='', on_stream=None, workdir=None):
     """Un tour headless en lecture seule ; reçu {status, thread_id, response, usage, route, billing, config_digest}."""
     root = Path(root).resolve(strict=True)
-    if not root.is_dir() or not isinstance(question, str) or not question.strip() or len(question) > QUESTION_MAX_CHARS:
+    run_cwd = Path(workdir).resolve(strict=True) if workdir is not None else root
+    if not root.is_dir() or not run_cwd.is_dir() or not isinstance(question, str) or not question.strip() or len(question) > QUESTION_MAX_CHARS:
         raise ValueError('Project directory and bounded question required')
     provider, model = validate_route(route)
     if thread_id is not None and (not isinstance(thread_id, str) or not SESSION_PATTERN.fullmatch(thread_id)):
@@ -540,9 +541,11 @@ def review(program, root, question, *, route, home, state, thread_id=None, paths
         config, digest, digests = write_config(state, program, provider, model)
         result |= {'config_digest': digest, **digests}
         extra_run = {'on_stream': on_stream} if on_stream is not None else {}
-        code, stdout, stderr = run(command(program, root, prompt, thread_id), str(root),
+        code, stdout, stderr = run(command(program, run_cwd, prompt, thread_id), str(run_cwd),
                                    child_environment(home, config), timeout, **extra_run)
         result |= outcome(code, stdout, stderr, thread_id)
+        if workdir is not None and run_cwd != root:
+            result['resumable'] = False
         # Déconnexion : credentials.json subsiste (jetons effacés) ; le refus
         # d'authentification porte alors la commande de connexion opérateur.
         if result['status'] in ('failed', 'needs_review') and AUTH_ERROR.search(result.get('error') or ''):

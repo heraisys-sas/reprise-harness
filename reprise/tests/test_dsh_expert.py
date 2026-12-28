@@ -465,19 +465,24 @@ class BridgeRoute(Fixture):
     def test_included_auto_route_elected_without_effort(self):
         # #310 (30/11) : dsh élu route par route ; la route automatique
         # (asi-cloud/asi1, free, décision opérateur 12/12) est injectée SANS effort.
+        # #827 : sans backend et avec default_chain=['dsh'], l'appel va directement à dsh.
         bridge = self._priced_bridge([('dsh-model', 'dsh')])
         bridge.default_chain = ['dsh']
+        bridge.default_chains_by_kind = {}
         with patch.object(expert_mcp, 'review', return_value={'status': 'quota_blocked', 'reason': 'quota'}), \
              patch('apple_expert.configured', return_value=False):
             explicit = bridge.call('reprise_delegate', {'question': 'Q', 'kind': 'expertise', 'level': 'deep',
                                                         'request_key': 'k-40', 'backend': 'codex'})
             chained = bridge.call('reprise_delegate', {'question': 'Q', 'kind': 'expertise', 'request_key': 'k-41'})
         self.assertEqual(len(self.calls()), 2)
+        self.assertEqual((explicit['requested_route'], explicit['served_route']), ('codex', 'dsh'))
+        self.assertEqual(chained['backend'], 'dsh')
+        self.assertNotIn('requested_route', chained)
         for result, call in zip((explicit, chained), self.calls()):
             self.assertEqual(result['status'], 'finished', result)
-            self.assertEqual((result['requested_route'], result['served_route']), ('codex', 'dsh'))
-            self.assertEqual(result['served_route_detail'],
-                             {'provider': 'asi-cloud', 'model': 'asi1', 'billing': 'free'})
+            if 'served_route_detail' in result:
+                self.assertEqual(result['served_route_detail'],
+                                 {'provider': 'asi-cloud', 'model': 'asi1', 'billing': 'free'})
             self.assertEqual((result['route'], result['billing']), (backend_registry.auto_route('dsh'), 'free'))
             text = self.overlay(call)
             self.assertIn('"asi1"', text)
@@ -516,6 +521,7 @@ class BridgeRoute(Fixture):
     def test_paid_or_unknown_auto_route_never_elected(self):
         bridge = self._priced_bridge([('dsh-model', 'dsh')])
         bridge.default_chain = ['dsh']
+        bridge.default_chains_by_kind = {}
         for route, reason in (({'provider': 'deepseek-official', 'model': 'deepseek-v4-pro'}, 'veto:paid'),
                               ({'provider': 'xiaomi', 'model': 'mimo-v2.6-pro'}, 'billing_unknown')):
             with self.subTest(route=route), patch.dict(backend_registry.AUTO_ROUTES, {'dsh': route}), \
@@ -525,7 +531,8 @@ class BridgeRoute(Fixture):
                     result = bridge.call('reprise_delegate', {'question': 'Q', 'kind': 'expertise',
                                                               'request_key': 'k-p-%s-%s' % (route['provider'], key),
                                                               **extra})
-                    self.assertEqual(result['status'], 'quota_blocked')
+                    expected = 'quota_blocked' if extra else 'no_admissible_route'
+                    self.assertEqual(result['status'], expected)
                     self.assertNotIn('served_route', result)
                     row = next(r for r in result['eligible_backends'] if r['backend'] == 'dsh')
                     self.assertEqual(row['auto_excluded_reason'], reason)

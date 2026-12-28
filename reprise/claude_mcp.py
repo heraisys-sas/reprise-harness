@@ -306,6 +306,7 @@ def main():
     chatgpt_state = args.chatgpt_state or detected['chatgpt_state']
     bridge = Bridge(project_root, {'socket': args.socket} if args.socket else {}, args.expert_state,
                     desktop_state=args.state, allowed_tools=OUTBOUND,
+                    caller_backend='claude-desktop',
                     claude_program=detected['claude_program'],
                     claude_subscription_only=bool(detected['claude_program']),
                     desktop_socket=detected['desktop_socket'],

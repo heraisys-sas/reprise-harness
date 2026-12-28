@@ -11,7 +11,7 @@ import claude_expert as claude
 
 ID = '12345678-1234-4234-8234-123456789abc'
 AUTH = (0, json.dumps({'loggedIn': True, 'authMethod': 'claude.ai', 'apiProvider': 'firstParty'}), '')
-HELP = (0, ' '.join(claude.SAFE) + ' --session-id --effort', '')
+HELP = (0, ' '.join(claude.SAFE) + ' --session-id --effort --verbose', '')
 
 
 def terminal(**changes):
@@ -37,6 +37,8 @@ class ClaudeTests(unittest.TestCase):
         command = run.call_args.args[0]
         self.assertEqual(command[command.index('--resume')+1], ID)
         self.assertEqual(command[command.index('--tools')+1], '')
+        self.assertIn('--verbose', command)
+        self.assertEqual(command[command.index('--output-format')+1], 'stream-json')
         self.assertNotIn('--bare', command)
         self.assertNotIn('--fallback-model', command)
         self.assertIsNone(result['quota_remaining'])
@@ -136,3 +138,60 @@ class ClaudeTests(unittest.TestCase):
             claude.run([sys.executable,'-c',parent], self.root, os.environ, timeout=.1)
         time.sleep(.35)
         self.assertFalse(marker.exists())
+
+    def test_max_output_tokens_raised_to_32000(self):
+        self.assertEqual(claude.child_environment()['CLAUDE_CODE_MAX_OUTPUT_TOKENS'], '32000')
+
+    def test_stream_json_reconstructs_max_tokens_continuation_issue_808(self):
+        head = '# Revue de la PR #807\n\n' + ('A' * 4800) + ' ex'
+        tail = '. comparer son digest à une valeur attendue.' + ('B' * 5100)
+        lines = [
+            {'type': 'system', 'subtype': 'init', 'session_id': ID},
+            {'type': 'assistant', 'message': {'id': 'm1', 'stop_reason': 'max_tokens',
+                                              'content': [{'type': 'thinking', 'thinking': 'deep'}]}},
+            {'type': 'assistant', 'message': {'id': 'm2', 'stop_reason': 'max_tokens',
+                                              'content': [{'type': 'text', 'text': head}]}},
+            {'type': 'assistant', 'message': {'id': 'm2', 'stop_reason': 'max_tokens',
+                                              'content': [{'type': 'text', 'text': head}]}},
+            {'type': 'assistant', 'message': {'id': 'm3', 'stop_reason': 'end_turn',
+                                              'content': [{'type': 'text', 'text': tail}]}},
+            {'type': 'result', 'subtype': 'success', 'is_error': False, 'session_id': ID,
+             'num_turns': 2, 'result': tail, 'modelUsage': {'claude-sonnet-test': {}}},
+        ]
+        stream = '\n'.join(json.dumps(item) for item in lines)
+        with patch.object(claude, 'run', side_effect=[HELP, AUTH, (0, stream, '')]):
+            result = self.review()
+        self.assertEqual(result['status'], 'finished')
+        self.assertEqual(result['response'], head + tail)
+        self.assertIs(result['continued_after_max_tokens'], True)
+        self.assertEqual(result['assistant_segments'], 2)
+
+    def test_truncation_guards_fail_closed_issue_808(self):
+        # Final assistant message still at max_tokens -> needs_review, never finished.
+        cut_end = '\n'.join(json.dumps(item) for item in [
+            {'type': 'assistant', 'message': {'id': 'm1', 'stop_reason': 'max_tokens',
+                                              'content': [{'type': 'text', 'text': 'partial'}]}},
+            {'type': 'result', 'subtype': 'success', 'is_error': False, 'session_id': ID,
+             'result': 'partial', 'modelUsage': {'claude-sonnet-test': {}}},
+        ])
+        with patch.object(claude, 'run', side_effect=[HELP, AUTH, (0, cut_end, '')]):
+            res = self.review()
+        self.assertEqual(res['status'], 'needs_review')
+        self.assertIs(res['truncated'], True)
+        self.assertEqual(res['partial_response'], 'partial')
+        # Multi-turn single JSON result without assistant events -> needs_review.
+        with patch.object(claude, 'run', side_effect=[HELP, AUTH, terminal(num_turns=2)]):
+            res2 = self.review()
+        self.assertEqual(res2['status'], 'needs_review')
+        self.assertIn('head truncation', res2['reason'])
+        # Assistant stream diverging from terminal result -> needs_review.
+        diverged = '\n'.join(json.dumps(item) for item in [
+            {'type': 'assistant', 'message': {'id': 'm1', 'stop_reason': 'end_turn',
+                                              'content': [{'type': 'text', 'text': 'other text'}]}},
+            {'type': 'result', 'subtype': 'success', 'is_error': False, 'session_id': ID,
+             'result': 'different final text', 'modelUsage': {'claude-sonnet-test': {}}},
+        ])
+        with patch.object(claude, 'run', side_effect=[HELP, AUTH, (0, diverged, '')]):
+            res3 = self.review()
+        self.assertEqual(res3['status'], 'needs_review')
+        self.assertIn('diverges', res3['reason'])

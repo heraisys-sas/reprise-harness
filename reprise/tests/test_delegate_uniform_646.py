@@ -29,7 +29,7 @@ def flag(name):
 argv = sys.argv[1:]
 if '--help' in argv:
     print('--safe-mode --restricted --strict-mcp-config --permission-prompts --tools '
-          '--disable-slash-commands --no-chrome --session-id --effort')
+          '--disable-slash-commands --no-chrome --session-id --effort --verbose')
 elif 'status' in argv:
     print(json.dumps({'loggedIn': not flag('logged-out'), 'authMethod': 'claude.ai', 'apiProvider': 'firstParty'}))
 else:
