@@ -2,6 +2,10 @@
 # La surcouche asi-cloud/asi1 est pré-appliquée : aucun patch au runtime.
 # La clé n'est pas dans l'image : elle vit dans le volume d'état (~/.dsh du conteneur),
 # même mécanisme que le Mac (DSH lit son propre magasin) — G1/G2.
+# Digest à récupérer par l'opérateur puis à décommenter (épinglage de la base) :
+#   container image pull node:22-slim && container image inspect node:22-slim
+# ARG NODE_IMAGE=node:22-slim@sha256:<digest>
+# FROM ${NODE_IMAGE}
 FROM node:22-slim
 
 ARG DSH_VERSION=0.4.0-rc.1
@@ -9,13 +13,10 @@ ENV NPM_CONFIG_UPDATE_NOTIFIER=false NPM_CONFIG_FUND=false NPM_CONFIG_AUDIT=fals
     PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 
 # Host + bundles dans /opt/dsh (résolution hoisted : le host trouve ses plugins).
-RUN mkdir -p /opt/dsh && cd /opt/dsh \
-    && echo '{"name":"dsh-host","private":true}' > package.json \
-    && npm install --ignore-scripts --no-audit --no-fund \
-       @deepseek-ai/dsh@${DSH_VERSION} \
-       @deepseek-ai/dsh-base@${DSH_VERSION} \
-       @deepseek-ai/dsh-acp-app@${DSH_VERSION} \
-       @deepseek-ai/cordis@4.3.0
+# Versions épinglées par package.json + package-lock.json versionnés ici même,
+# lock généré pour la plateforme cible linux/arm64 : npm ci refuse tout écart.
+COPY package.json package-lock.json /opt/dsh/
+RUN mkdir -p /opt/dsh && cd /opt/dsh && npm ci --ignore-scripts --no-audit --no-fund
 # Le host charge un addon natif optionnel par plateforme ; sans les optionnels
 # (build croisé depuis macOS), dsh refusait de démarrer (node-addon-require-builtin-linux-arm64-gnu).
 RUN test -f /opt/dsh/node_modules/@deepseek-ai/dsh-base/package.json \

@@ -143,10 +143,14 @@ def _launch_dsh(folder):
             raise PermissionError('dsh : état, dossier essai ou experiments/mcp-inverse introuvable (#762).')
         env = {key: os.environ[key] for key in ('PATH', 'HOME', 'USER', 'LOGNAME', 'TMPDIR', 'LANG', 'LC_ALL')
                if key in os.environ}
+        # L'env du CLI ne traverse pas la frontière du conteneur : le mode de
+        # permission doit être passé explicitement (--env), sinon dsh écrit sans
+        # soumettre au client (A3 en échec constaté).
         env['DSH_PERMISSION_MODE'] = 'read-only'
         # Session ACP one-shot : container run -i (exec vise un conteneur déjà lancé).
         # Bind mounts : état ~/.dsh (coffre + sessions), essai rw, relais MCP ro.
         return [program, 'run', '--interactive', '--rm', '--name', f'essai-acp-{os.getpid()}',
+                '--env', 'DSH_PERMISSION_MODE=read-only',
                 '--volume', f'{state}:/root/.dsh',
                 '--volume', f'{work}:{CONTAINER_WORK}',
                 '--volume', f'{mcp}:{CONTAINER_MCP}:ro', container], env

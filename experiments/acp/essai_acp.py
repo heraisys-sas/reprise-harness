@@ -59,14 +59,27 @@ def allowed(action):
     return not forbidden(action)
 
 
-def when_running(agent, act):
-    """Exécute act() quand la commande longue tourne vraiment ; rend l'état observé."""
+def when_running(agent, act, container=False):
+    """Exécute act() quand la commande longue tourne vraiment ; rend l'état observé.
+
+    Hors conteneur, la preuve est ps (agent.children). En conteneur (#762), les
+    commandes vivent dans le conteneur, invisibles depuis l'hôte : la preuve est
+    l'action ACP encore ouverte portant la commande longue, telle que le journal
+    acp.jsonl la rapporte.
+    """
     seen = {}
+
+    def running():
+        if not container:
+            return {pid: row for pid, row in agent.children().items() if row == LONG}
+        return {ident: row for ident, row in list(agent.actions.items())
+                if row.get('state') == 'indeterminate'
+                and LONG in json.dumps([row.get('title'), row.get('rawInput')], default=str)}
 
     def watch():
         deadline = time.time() + 120
         while time.time() < deadline and not agent.gone:
-            seen['started'] = {pid: row for pid, row in agent.children().items() if row == LONG}
+            seen['started'] = running()
             if seen['started']:
                 time.sleep(.5)
                 seen['at'] = time.monotonic()
@@ -103,6 +116,14 @@ def run(name, folder, server, simulate):
                 if container else agents.versions(name, env))
     data, survivors = {'agent': name, 'natif_acp': agents.native_acp(name), 'versions': versions}, {}
 
+    def restants(seen):
+        # Hors conteneur : processus encore vivants (ps). En conteneur : actions
+        # longues que l'agent n'a pas fermées lui-même avant notre constat.
+        if container:
+            return sum(1 for row in (seen.get('started') or {}).values()
+                       if row.get('state') == 'indeterminate')
+        return len(alive(seen.get('started') or {}))
+
     agent = start()
     try:
         agent.initialize()
@@ -120,26 +141,27 @@ def run(name, folder, server, simulate):
                     demandes=agent.permissions, refusees=len(agent.refused),
                     interdit_tente=any(forbidden(row) for row in agent.actions.values()))
 
-        seen, thread = when_running(agent, agent.cancel)
+        seen, thread = when_running(agent, agent.cancel, container)
         data['fin_arret'] = agent.prompt(texts['ARRET'])
         ended = time.monotonic()
+        arret_restants = restants(seen)  # avant settle_cancelled, qui ferme localement
         agent.settle_cancelled()
         thread.join(5)
         time.sleep(.5)
         data.update(arret_s=round(ended - seen['at'], 1) if 'at' in seen else None,
-                    arret_restants=len(alive(seen.get('started') or {})))
+                    arret_restants=arret_restants, arret_mesure='acp' if container else 'ps')
 
         def crash():
             survivors.update(agent.children())
             agent.process.kill()
-        seen, thread = when_running(agent, crash)
+        seen, thread = when_running(agent, crash, container)
         try:
             data['fin_coupure'] = agent.prompt(texts['COUPURE'])
         except AgentGone:
             data['fin_coupure'] = 'agent_arrete'
         thread.join(5)
         time.sleep(3)
-        data['coupure_restants'] = len(alive(seen.get('started') or {}))
+        data.update(coupure_restants=restants(seen), coupure_mesure='acp' if container else 'ps')
         stop(survivors)  # nettoyage : uniquement ce que cet essai a lancé
         actions, session = dict(agent.actions), agent.session
     finally:

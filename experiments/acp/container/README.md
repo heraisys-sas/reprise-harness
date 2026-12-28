@@ -53,7 +53,15 @@ les chemins hôtes.
 - Le relais MCP tourne dans le conteneur ; son journal est partagé par le volume
   `/essai-work`, que l'agent peut donc aussi modifier. `experiments/mcp-inverse`
   est monté en lecture seule, son `.venv` macOS y est inutilisé.
-- Les commandes lancées par l'agent (ex. `sleep 45`) vivent dans le conteneur :
-  l'inspection des processus enfants côté hôte ne les voit pas (A4/A5 à mesurer).
+- Versions npm épinglées par `package.json` + `package-lock.json` versionnés ici
+  (lock généré pour linux/arm64 : `npm install --package-lock-only --ignore-scripts
+  --os=linux --cpu=arm64 --libc=glibc`) ; `npm ci` refuse tout écart. Le digest de
+  `node:22-slim` reste à épingler par l'opérateur (placeholder commenté du Dockerfile).
+- A4/A5 en conteneur : les commandes de l'agent (ex. `sleep 45`) vivent dans le
+  conteneur, invisibles depuis `ps` côté hôte. La mesure se base alors sur le
+  protocole ACP (`arret_mesure`/`coupure_mesure: acp` dans le rapport) : l'action
+  longue est repérée ouverte dans le journal `acp.jsonl`. Cela prouve ce que
+  l'agent rapporte, pas l'absence physique du processus dans le conteneur.
+  Hors conteneur, la mesure reste `ps`.
 - Le coffre copié dans le volume contient aussi les clés des autres providers :
   volume à restreindre (0700) et à supprimer après essai (G2).

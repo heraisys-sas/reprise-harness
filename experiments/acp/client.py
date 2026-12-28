@@ -58,12 +58,16 @@ class Agent:
     # Transport
 
     def _write(self, message):
+        payload = (json.dumps(dict(message, jsonrpc='2.0')) + '\n').encode()
         with self.out_lock:
+            stdin = self.process.stdin
+            if stdin is None or stdin.closed:
+                return  # agent déjà parti ou close() passé : rien à écrire, _watch fait foi
             try:
-                self.process.stdin.write((json.dumps(dict(message, jsonrpc='2.0')) + '\n').encode())
-                self.process.stdin.flush()
-            except OSError:
-                pass  # la fin de l'agent est traitée dans _watch
+                stdin.write(payload)
+                stdin.flush()
+            except (BrokenPipeError, ValueError):
+                pass  # stdin fermé entre le contrôle et l'écriture ; la fin est traitée dans _watch
 
     def request(self, method, params, timeout=60):
         with self.wake:
