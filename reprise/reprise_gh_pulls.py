@@ -437,8 +437,9 @@ def _refusal_message(number, head_sha, verdict, auto_skipped=None):
         if verdict['approved_harnesses']:
             parts.append('deja comptes : %s' % ', '.join(verdict['approved_harnesses']))
     parts.append('Faire relire par un autre harness, qui enregistre lui-meme son verdict avec '
-                 'reprise_gh_review (acces gh « write » requis), ou enregistrer un recu verifie '
-                 'via `reprise gh record-review --number %d --request-key <cle>` (operateur, #804).' % number)
+                 'reprise_gh_review (acces gh « write » requis). Une revue par reprise_delegate '
+                 'n\'est pas comptee tant qu\'elle n\'est pas enregistree via '
+                 '`reprise gh record-review --number %d --request-key <cle>` (operateur, #804).' % number)
     return ' '.join(parts)
 
 
