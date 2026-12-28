@@ -25,6 +25,7 @@
 - DSH 0.4 : profil de référence sans les plugins `workflow`, supprimés par DSH, et `retainTail` ajouté pour garder les messages récents au compactage (profil de référence et délégations). Le profil déjà en place se modifie à la main ([guide](docs/integrations/harness/REPRISE-CHECKPOINT-COMPACTION.md)).
 - Les sessions DSH lancées par Reprise (Pilotage, `reprise_delegate`) reçoivent les outils Reprise du demandeur ; GitHub en lecture seule pour l'opérateur (#754). Elles peuvent aussi ouvrir une autre session DSH : trois sauts et trois sessions DSH au plus (#767).
 - La limite de sessions simultanées par agent est tenue : un pont qui démarre n'efface plus le créneau d'un tour en cours (#767).
+- Antigravity CLI : une délégation peut écrire et lancer des commandes, dans le seul dossier du projet. Une action refusée n'arrête plus le tour sans réponse : Reprise relance une fois, puis nomme l'action. À confirmer sur le Mac.
 - Antigravity CLI : un délai dépassé dit si les serveurs gratuits de Google sont saturés (503) ou si le quota est atteint, au lieu d'un simple délai (#767).
 - AutoClaw : la commande de connexion crée d'abord le secret privé (fichier 0600) dont AutoClaw2 2.9.1 a besoin pour chiffrer l'identification, faute d'accès au Trousseau (#767). À confirmer sur le Mac.
 - DSH : un appel `run_code` sans `description` (oubli fréquent d'ASI1) n'échoue plus ; Reprise remplit ce libellé, dans l'app DSH et dans les délégations.
