@@ -475,6 +475,8 @@ def main():
     claude_quota_status = sub.add_parser('claude-quota-status')
     claude_quota_status.add_argument('--observe-renderer-log', action='store_true',
                                      help='Read a bounded local Claude renderer-log observation')
+    claude_quota_status.add_argument('--refresh', action='store_true',
+                                     help='Ask Claude Code for its plan usage now; never starts a model turn')
     claude_auto = sub.add_parser('claude-quota-config')
     claude_auto.add_argument('--transport', choices=('quick-apply', 'cdp'))
     claude_auto.add_argument('--enabled', choices=('true', 'false'), required=True)
@@ -864,6 +866,13 @@ def main():
                   'events': claude_quota.status(db),
                   'transport': scheduler.get(db, 'claude_desktop_transport', 'quick-apply'),
                   'observation': scheduler.get(db, 'claude_desktop_last_observation')}
+        if args.refresh:
+            import claude_code_quota
+            result['refresh'] = claude_code_quota.refresh_usage(db, force=True)
+            now = dt.datetime.now().timestamp()
+            result['state'] = dict(claude_quota.quota_summary(db, now=now), checked_at=now)
+            with db:
+                scheduler.put(db, 'claude_quota_state', result['state'])
         if args.observe_renderer_log:
             import claude_quota_log
             result['source_observation'] = claude_quota_log.source_observation()
@@ -917,6 +926,9 @@ def main():
         except Exception as error:
             with db:
                 scheduler.put(db, 'banner_cdp_last_error', type(error).__name__)
+        # #612 : fait relever le quota par Claude Code quand son cache vieillit (≤ 1 fois / 7 min, sans tour de modèle).
+        import claude_code_quota
+        claude_code_quota.refresh_usage(db)
         try:
             with db:
                 # #15 : état enrichi (cache local Claude Code, journal Desktop, refus 429) ; lecture seule, jamais de CLI.
