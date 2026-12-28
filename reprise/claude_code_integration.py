@@ -200,7 +200,7 @@ def installed_agy_program(home):
 
 
 def desired_entry(release, home, project_root, dsh_program=None, autoclaw_program=None, antigravity_app=None,
-                  agy_program=None):
+                  agy_program=None, caller_backend='claude-code'):
     helpers = release / 'Contents/Resources/helpers'
     # No --state/--chatgpt-state: the release is a bundle, app_paths resolves
     # Application Support. No --chatgpt-dispatch (default since #282). No
@@ -208,6 +208,8 @@ def desired_entry(release, home, project_root, dsh_program=None, autoclaw_progra
     args = ['-E', '-s', '-B', str(helpers / 'expert_mcp.py'), '--project-root', str(project_root),
             '--socket', str(home / runtime_paths.CODEX_APP_SERVER_SOCKET_REL),
             '--desktop-socket', str(home / runtime_paths.QUICK_APPLY_SOCKET_REL)]
+    if caller_backend:
+        args += ['--caller-backend', str(caller_backend)]
     metaai = home / 'Library/Application Support/Reprise/connections/metaai.json'
     # An explicit but missing --metaai-config stops expert_mcp at startup.
     if metaai.is_file():

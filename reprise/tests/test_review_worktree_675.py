@@ -52,7 +52,12 @@ class ReviewWorktree(unittest.TestCase):
         claude = self.bin / 'claude'
         # Le faux CLI partagé, qui garde en plus le prompt reçu.
         claude.write_text('#!' + sys.executable + FAKE_CLAUDE.replace(
-            'sys.stdin.read()', "open(os.path.join(here, 'prompt'), 'w').write(sys.stdin.read())"))
+            'sys.stdin.read()',
+            "open(os.path.join(here, 'prompt'), 'w').write(sys.stdin.read())\n"
+            "    if '--tools' in argv and argv[argv.index('--tools') + 1]:\n"
+            "        print(json.dumps({'type': 'system', 'subtype': 'init', 'apiKeySource': 'none', "
+            "'mcp_servers': [], 'tools': argv[argv.index('--tools') + 1].split(','), "
+            "'permissionMode': 'dontAsk', 'cwd': os.getcwd(), 'model': 'claude-sonnet-test'}))"))
         claude.chmod(0o755)
         self.bridge = expert_mcp.Bridge(self.root, {}, self.state, claude_program=str(claude),
                                         chatgpt_state=str(self.state),
@@ -81,7 +86,8 @@ class ReviewWorktree(unittest.TestCase):
             self.assertIn(expected, prompt)
         self.assertEqual((result['review_source']['issue'], result['review_source']['files']), (7, 2))
         argv = json.loads((self.bin / 'calls').read_text())['argv']
-        self.assertEqual(argv[argv.index('--tools') + 1], '')  # toujours sans outils
+        self.assertEqual(argv[argv.index('--tools') + 1], 'Read,Glob,Grep')  # #830 : snapshot lecture seule
+        self.assertIn(result['snapshot']['mode'], ('apfs_clone', 'git_archive'))
 
     def test_worktree_is_left_untouched(self):
         before = subprocess.check_output(['git', 'status', '--porcelain'], cwd=self.tree)

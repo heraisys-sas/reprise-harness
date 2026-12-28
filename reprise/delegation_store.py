@@ -215,10 +215,12 @@ def validate_key(key):
 # la réponse se lit par wait_result, jamais par un re-dispatch.
 # dispatch_refused (#308) : refus du holder ChatGPT avant la frontière
 # irréversible (attempted false) ; rien n'est parti, next_action 'redelegate'.
+# no_admissible_route (#827) : refus avant envoi lorsque la chaîne automatique
+# ne trouve aucun backend admissible (dispatched False).
 RECORDED_STATUSES = ('finished', 'interrupted', 'quota_blocked', 'blocked_auth', 'billing_unverified',
                      'engine_unavailable', 'busy', 'blocked_owner', 'blocked_session',
                      'return_channel_unavailable', 'admissibility_refused', 'admitted',
-                     'dispatch_refused')
+                     'dispatch_refused', 'no_admissible_route')
 # A submitted native turn whose outcome is not captured yet. Not recorded: no acknowledgement,
 # no collection, and no equivalent redispatch before reconciliation.
 RUNNING_STATUSES = ('running', 'awaiting_approval')
