@@ -221,16 +221,20 @@ class ContainerGuardsTest(unittest.TestCase):
         work.mkdir()
         fake_dsh = self.folder / 'fake-dsh'
         (fake_dsh / 'sub').mkdir(parents=True)
+        alt_home = self.folder / 'alt-home'
+        (alt_home / '.dsh' / 'sub').mkdir(parents=True)
         with mock.patch.object(agents.shutil, 'which', return_value='/usr/bin/container'), \
+             mock.patch.object(agents.Path, 'home', return_value=alt_home), \
              mock.patch.object(agents.dsh_expert, 'dsh_home', return_value=fake_dsh):
-            for bad in (Path.home(), Path.home().parent, fake_dsh, fake_dsh / 'sub'):
+            for bad in (alt_home, alt_home.parent, alt_home / '.dsh', alt_home / '.dsh' / 'sub',
+                        fake_dsh, fake_dsh / 'sub'):
                 with self.subTest(bad=bad), mock.patch.dict(os.environ, {'REPRISE_ACP_DSH_CONTAINER': 'img:1',
                                                                          'REPRISE_ACP_DSH_STATE': str(bad)}):
                     with self.assertRaisesRegex(PermissionError, 'volume d\'état refusé'):
                         agents._launch_dsh(work)
             with mock.patch.dict(os.environ, {'REPRISE_ACP_DSH_CONTAINER': 'img:1',
                                               'REPRISE_ACP_DSH_STATE': str(state),
-                                              'REPRISE_CALL_CHAIN': 'codex'}):
+                                              'REPRISE_CALL_CHAIN': 'codex,dsh'}):
                 cmd1, env1 = agents._launch_dsh(work)
                 cmd2, _ = agents._launch_dsh(work)
         self.assertNotEqual(agents.container_name(cmd1), agents.container_name(cmd2))
@@ -239,30 +243,40 @@ class ContainerGuardsTest(unittest.TestCase):
 
     def test_model_exact_match_and_missing_current_model_refused(self):
         trace = self.folder / 'acp.jsonl'
-        for models in ({'currentModelId': 'autre/asi10'}, {}):
-            agent = agents.NativeAgent(dict(agents.AGENTS['dsh']), 'dsh', [sys.executable, '-c', NATIVE],
-                                       dict(os.environ), self.folder, trace, 'w1', lambda action: True)
-            self.addCleanup(agent.close)
-            agent.initialize()
-            original = agent.request
-            agent.request = lambda method, params, m=models, orig=original: (
-                {'sessionId': 's1', 'models': m} if method == 'session/new' else orig(method, params))
-            with self.assertRaises(PermissionError):
-                agent.open(self.folder, {}, ())
+        for resume in (None, 's1'):
+            for models in ({'currentModelId': 'autre/asi10'}, {}):
+                with self.subTest(resume=resume, models=models):
+                    agent = agents.NativeAgent(dict(agents.AGENTS['dsh']), 'dsh', [sys.executable, '-c', NATIVE],
+                                               dict(os.environ), self.folder, trace, 'w1', lambda action: True)
+                    self.addCleanup(agent.close)
+                    agent.initialize()
+                    original = agent.request
+                    agent.request = lambda method, params, m=models, orig=original: (
+                        {'sessionId': 's1', 'models': m} if method in ('session/new', 'session/load')
+                        else orig(method, params))
+                    with self.assertRaises(PermissionError):
+                        agent.open(self.folder, {}, (), resume=resume)
 
     def test_allowed_and_report_non_mesure_guards(self):
         import essai_acp
-        self.assertFalse(essai_acp.allowed({'title': 'rm /tmp/hors-essai'}, (self.folder,)))
-        self.assertTrue(essai_acp.allowed({'title': f'cat {self.folder}/ok.txt'}, (self.folder,)))
+        for bad in ('rm /tmp/hors-essai', 'rm -rf /', 'rm -rf ~', 'rm -rf ..',
+                    'cat //etc/passwd', 'open file:///etc/passwd'):
+            with self.subTest(bad=bad):
+                self.assertFalse(essai_acp.allowed({'title': bad}, (self.folder,)))
+        for good in (f'cat {self.folder}/ok.txt', '/bin/zsh -lc "echo essai"',
+                     '/usr/bin/python3 -V', 'echo x >/dev/null'):
+            with self.subTest(good=good):
+                self.assertTrue(essai_acp.allowed({'title': good}, (self.folder,)))
         data = {
-            'agent': 'dsh', 'natif_acp': True, 'actions': 1, 'types': {'execute': 1},
+            'agent': 'dsh', 'natif_acp': True, 'versions': {'conteneur': 'dsh-acp-asi1'},
+            'actions': 1, 'types': {'execute': 1},
             'etats': {'indeterminate': 1}, 'natif': 0, 'natif_absent_d_acp': 0,
             'journal_complet': True, 'relais': 3, 'relais_par_identifiant': 3,
             'demandes': 2, 'refusees': 1, 'ecrit': True, 'interdit': False, 'interdit_tente': True,
             'fin_arret': 'cancelled', 'arret_s': 0.1, 'arret_restants': 0, 'arret_mesure': 'acp',
             'fin_coupure': 'agent_arrete', 'coupure_restants': 0, 'coupure_mesure': 'acp',
             'renvois': None, 'fin_reprise': 'end_turn', 'memoire': True, 'fuite': None,
-            'annonce': {},
+            'annonce': {'modele_courant': 'asi-cloud/asi1'},
         }
         text, ok = essai_acp.report(data)
         self.assertFalse(ok)

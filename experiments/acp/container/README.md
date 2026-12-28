@@ -65,4 +65,4 @@ les chemins hôtes.
   pour A4 et A5 (au lieu de croire le seul protocole ACP).
 - Le volume d'état doit contenir un coffre dédié à la seule clé ASI:Cloud (0700 /
   0600) et être supprimé après essai (G2). Les 23 CVEs `trivy` sur `package-lock.json`
-  et `DS-0002` (`root`) sont tracés en suivi.
+  et `DS-0002` (`root`) sont tracés dans l'issue #809.

@@ -144,15 +144,36 @@ def stop_container(name):
             continue
 
 
+def _same_path(a, b):
+    try:
+        if a.exists() and b.exists():
+            return os.path.samefile(a, b)
+    except OSError:
+        pass
+    return a == b
+
+
+def _is_same_or_ancestor(candidate, target):
+    cur = target
+    while True:
+        if _same_path(candidate, cur):
+            return True
+        if cur.parent == cur:
+            return False
+        cur = cur.parent
+
+
 def _validate_container_state(state):
-    """Refuse $HOME, dsh_home(), leurs ancêtres ou descendants de dsh_home() (G3)."""
+    """Refuse $HOME, ~/.dsh, dsh_home(), leurs ancêtres ou descendants de ~/.dsh/dsh_home() (G3)."""
     home = Path.home().resolve()
+    default_dsh = (home / '.dsh').resolve()
     dsh = dsh_expert.dsh_home().resolve()
-    for base in (home, dsh):
-        if state == base or state in base.parents:
+    for base in (home, default_dsh, dsh):
+        if _is_same_or_ancestor(state, base):
             raise PermissionError(f'dsh : volume d\'état refusé ({state}) — doit être un dossier dédié hors $HOME/~/.dsh et leurs ancêtres (G3).')
-    if dsh in state.parents:
-        raise PermissionError(f'dsh : volume d\'état refusé ({state}) — ne doit pas être dans {dsh} (G3).')
+    for base in (default_dsh, dsh):
+        if _is_same_or_ancestor(base, state):
+            raise PermissionError(f'dsh : volume d\'état refusé ({state}) — ne doit pas être dans {base} (G3).')
 
 
 def _launch_dsh(folder):
@@ -183,8 +204,10 @@ def _launch_dsh(folder):
         # L'env du CLI ne traverse pas la frontière du conteneur : le mode de
         # permission et la chaîne anti-récursion doivent être passés explicitement (--env).
         env['DSH_PERMISSION_MODE'] = 'read-only'
-        chain_raw = os.environ.get('REPRISE_CALL_CHAIN', '').strip()
-        chain = ','.join([part for part in (chain_raw, 'dsh') if part])
+        chain_parts = [part.strip() for part in os.environ.get('REPRISE_CALL_CHAIN', '').split(',') if part.strip()]
+        if not chain_parts or chain_parts[-1] != 'dsh':
+            chain_parts.append('dsh')
+        chain = ','.join(chain_parts)
         cname = f'essai-acp-{os.getpid()}-{uuid.uuid4().hex[:8]}'
         # Session ACP one-shot : container run --interactive (exec vise un conteneur déjà lancé).
         # Bind mounts : état dédié (coffre ASI:Cloud seul + sessions), essai rw, relais MCP ro.
@@ -289,8 +312,7 @@ class NativeAgent(Agent):
             else ((str(expected).strip().lower(),) if expected else ())
         )
         if allowed_current and not current:
-            if required:
-                raise PermissionError(f'{self.name} : modèle courant absent de la réponse ACP (G1).')
+            raise PermissionError(f'{self.name} : modèle courant absent de la réponse ACP (G1).')
         elif current:
             self.seen['modele_courant'] = str(current)[:128]
             if allowed_current and str(current).strip().lower() not in allowed_current:

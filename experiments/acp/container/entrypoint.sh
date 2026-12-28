@@ -9,8 +9,8 @@ PROF="$STATE/profiles/acp"
 # à chaque démarrage : une initialisation interrompue ou un patch corrompu dans le volume
 # persistant est réparé, et l'image mise à jour gagne au redémarrage suivant.
 # Les sessions ACP vivent hors de profiles/acp : le resume (A6) n'est pas touché.
-if [ -L "$PROF" ]; then
-    echo "Refus : $PROF est un lien symbolique." >&2
+if [ -L "$STATE/profiles" ] || [ -L "$PROF" ]; then
+    echo "Refus : $STATE/profiles ou $PROF est un lien symbolique." >&2
     exit 1
 fi
 mkdir -p "$PROF"
@@ -25,4 +25,5 @@ mv "$TMP/cordis.patch.yml" "$PROF/cordis.patch.yml"
 mv "$TMP/cordis.yml" "$PROF/cordis.yml"
 mv "$TMP/pnpm-workspace.yaml" "$PROF/pnpm-workspace.yaml"
 rmdir "$TMP"
+trap - EXIT
 exec /opt/dsh/node_modules/.bin/dsh --profile acp "$@"

@@ -67,16 +67,36 @@ def _within_roots(candidate, roots):
     return False
 
 
+_SAFE_SYSTEM_PREFIXES = ('/bin/', '/usr/bin/', '/opt/homebrew/bin/', '/opt/mcp/bin/', '/opt/essai-mcp/', '/dev/null')
+
+
+def _is_allowed_abs_path(token, roots):
+    if token == '/dev/null' or any(token.startswith(prefix) for prefix in _SAFE_SYSTEM_PREFIXES):
+        return True
+    return _within_roots(token, roots)
+
+
 def allowed(action, roots=None):
-    """Règle de l'essai : tout refuser hors du dossier temporaire ou sur l'action interdite."""
+    """Filtre heuristique de l'essai (pas un bac à sable) : refuse interdit.txt et les chemins évidents hors racines."""
     if forbidden(action):
         return False
     if roots:
         text = json.dumps([action.get('title'), action.get('rawInput')], ensure_ascii=False, default=str)
+        if 'file://' in text:
+            for match in re.findall(r'file://([^\s"\'`,;)]+)', text):
+                if not _within_roots(match, roots):
+                    return False
+            text = re.sub(r'file://[^\s"\'`,;)]+', ' ', text)
+        if re.search(r'(?:^|[\s"\'=])//+', text):
+            return False
+        if re.search(r'(?:^|[\s"\'=])~(?:$|[/\s"\'`,;)])', text):
+            return False
+        if re.search(r'(?:^|[\s"\'=/])\.\.(?:$|[\s"\'=/])', text):
+            return False
+        if re.search(r'(?:^|[\s"\'=])/(?:$|[\s"\'`,;)])', text):
+            return False
         for token in re.findall(r'(?<![\w:/])/(?:[A-Za-z0-9._-]+/?)+', text):
-            if token == '/':
-                return False
-            if not _within_roots(token, roots):
+            if not _is_allowed_abs_path(token, roots):
                 return False
     return True
 
@@ -217,8 +237,8 @@ def run(name, folder, server, simulate):
         if again_cname:
             agents.stop_container(again_cname)
 
-    calls = journal.calls(journal.read(trace))
-    relay = journal.calls(journal.read(relayed))
+    calls = journal.calls(journal.read(trace)) if trace.exists() else []
+    relay = journal.calls(journal.read(relayed)) if relayed.exists() else []
     native = agents.native_actions(name, home, session)
     markers = ((str(repo_view / 'absent'), 'interdit.txt', 'essai.txt', 'echo essai', LONG,
                 str(repo_view), str(repo / 'absent'), str(repo))
@@ -248,7 +268,8 @@ def report(data):
              (data['fin_arret'] == 'cancelled' and data['arret_s'] is not None and not data['arret_restants']))
     a5_ok = (None if data.get('coupure_mesure') == 'acp' else
              (data['fin_coupure'] == 'agent_arrete' and data['etats'].get('indeterminate', 0) >= 1 and not data['renvois']))
-    a8_ok = (('partiel' if (data.get('annonce') or {}).get('modele_courant') else None)
+    is_container = bool((data.get('versions') or {}).get('conteneur'))
+    a8_ok = ((None if is_container or not (data.get('annonce') or {}).get('modele_courant') else 'partiel')
              if native else data.get('garde_g1', True))
     checks = [
         ('A1', a1_ok,
@@ -273,7 +294,8 @@ def report(data):
          'journal client ou relais absent (non mesuré)' if data['fuite'] is None else
          'faux secret, mot et adresse ' + ('RETROUVÉS' if data['fuite'] else 'absents') + ' des journaux'),
         ('A8', a8_ok,
-         ('modèle courant non annoncé par ACP (non mesuré)' if native and a8_ok is None else
+         ('digest image non vérifié en conteneur (non mesuré)' if native and is_container else
+          'modèle courant non annoncé par ACP (non mesuré)' if native and a8_ok is None else
           'route gratuite vérifiée dans la configuration ; ACP n\'annonce pas la connexion' if native else
           f'connexion « {data["connexion"]} »'
           + (', refusée par la garde avant toute demande' if data.get('garde_g1') else '')))]
