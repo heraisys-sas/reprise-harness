@@ -352,10 +352,39 @@ struct OperatorActionsCard: View {
                         TextField("Chemin absolu du workspace", text: $workspaceDraft)
                             .textFieldStyle(.roundedBorder)
                             .frame(minWidth: 0, maxWidth: .infinity)
+                            .onChange(of: workspaceDraft) {
+                                if planPayload != nil {
+                                    planPayload = nil
+                                    integrationStatus = "Workspace modifié ; veuillez recalculer le plan."
+                                }
+                            }
                         Button("Prévisualiser") { planIntegration() }
                             .disabled(integrationBusy || !app.stateReady)
                         Button("Appliquer") { applyIntegration() }
                             .disabled(integrationBusy || planPayload == nil || !app.stateReady)
+                    }
+                    if let planPayload {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Résumé du plan à appliquer").font(.caption.weight(.semibold))
+                            if let ws = planPayload["workspace"] as? String {
+                                Text("Workspace : \(ws)").font(.caption).textSelection(.enabled)
+                            }
+                            if let pr = planPayload["project_root"] as? String {
+                                Text("Projet lu : \(pr)").font(.caption).foregroundStyle(.secondary)
+                            }
+                            let action = planPayload["action"] as? String ?? "install"
+                            let ghAccess = planPayload["gh_access"] as? String ?? "inchangé"
+                            Text("Action : \(action) · GitHub : \(ghAccess)").font(.caption)
+                            if let rel = planPayload["release_identity"] as? String {
+                                Text("Release : \(String(rel.prefix(12)))").font(.caption).foregroundStyle(.secondary)
+                            }
+                            if let changes = planPayload["changes"] as? [[String: Any]], !changes.isEmpty {
+                                Text("Fichiers/opérations : \(changes.count)").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: Layout.insetRadius))
                     }
                     if !integrationStatus.isEmpty {
                         InlineStatus(busy: integrationBusy, message: integrationStatus)
