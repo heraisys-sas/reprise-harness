@@ -36,6 +36,7 @@ BUILTIN = {'schemaVersion': 1, 'revision': 1, 'config': {
 class FakeAutoClaw(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
         base = Path(self.temp.name)
         self.app = base / 'AutoClaw2.app'
         node = self.app / autoclaw_expert.NODE
@@ -52,6 +53,7 @@ class FakeAutoClaw(unittest.TestCase):
             plistlib.dump({'CFBundleShortVersionString': autoclaw_expert.PINNED_APP_VERSION}, sink)
         self.pin = patch.object(autoclaw_expert, 'PINNED_ZCODE_SHA256', hashlib.sha256(zcode.read_bytes()).hexdigest())
         self.pin.start()
+        self.addCleanup(self.pin.stop)
         self.home = base / 'autoclaw-home'
         credentials = autoclaw_expert.credentials_path(self.home)
         credentials.parent.mkdir(parents=True)
@@ -60,12 +62,9 @@ class FakeAutoClaw(unittest.TestCase):
         self.root.mkdir()
         (self.root / 'notes.txt').write_text('contexte', encoding='utf-8')
         self.state = base / 'state'
-        self.state.mkdir()
+        self.state.mkdir(mode=0o700)
+        self.state.chmod(0o700)
         self.behave()
-
-    def tearDown(self):
-        self.pin.stop()
-        self.temp.cleanup()
 
     def behave(self, **values):
         (self.app / 'behavior.json').write_text(json.dumps(values), encoding='utf-8')
