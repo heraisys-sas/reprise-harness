@@ -13,6 +13,7 @@ import signal
 import sqlite3
 import sqlite_wal_kit
 import stat
+import subprocess
 import sys
 import threading
 import time
@@ -1668,10 +1669,15 @@ class Bridge:
                      and 'issue' in matter['source'] and 'merge_base' in matter['source']
                      and matter['source'].get('files', 0) > 0 and Path(matter['worktree']).is_dir()
                      else None)
+        evidence_out, evidence_in = None, None
         if matter:
-            in_wt = bool(review_wt and backend in ('codex', 'autoclaw', 'dsh', 'claude-code'))
-            paths, extra = None, {'evidence': review_worktree.render(matter, backend, question, in_worktree=in_wt)}
-        detached = {'review': {'text': extra['evidence'], 'source': matter['source'], 'worktree': matter['worktree'],
+            evidence_out = review_worktree.render(matter, backend, question, in_worktree=False)
+            evidence_in = (review_worktree.render(matter, backend, question, in_worktree=True)
+                           if review_wt and backend in ('codex', 'autoclaw', 'dsh', 'claude-code') else None)
+            paths, extra = None, {'evidence': evidence_out}
+        detached = {'review': {'text': extra['evidence'],
+                               **({'text_in_worktree': evidence_in} if evidence_in is not None else {}),
+                               'source': matter['source'], 'worktree': matter['worktree'],
                                'evidence': matter['evidence'],
                                'paths': args.get('paths')}} if matter else {}
         if backend == 'autoclaw' and not self.autoclaw_program:  # #321
@@ -1851,12 +1857,13 @@ class Bridge:
                     snap_note = {'mode': 'none', 'fallback_reason': str(error)
                                  if isinstance(error, reprise_verify.VerifyRefused) else type(error).__name__}
             try:
+                call_extra = ({'evidence': evidence_in} if (snap is not None and evidence_in is not None) else extra)
                 result = dsh_expert.review(self.dsh_program, self.root, question, route=routing,
                                            profile=self.dsh_profile, state=self.db_path.parent,
                                            thread_id=thread, paths=paths, timeout=timeout,
                                            call_chain=self._next_call_chain(backend),
                                            tools=dsh_tools.grant(self), on_stream=on_stream,
-                                           workdir=snap['tree'] if snap is not None else None, **extra)
+                                           workdir=snap['tree'] if snap is not None else None, **call_extra)
             finally:
                 if snap is not None:
                     review_snapshot.cleanup(snap)
@@ -1900,11 +1907,13 @@ class Bridge:
                 return self._spawn_detached(backend, detach, event_id, program=self.autoclaw_program,
                                             home=self.autoclaw_home, route=routing, question=question,
                                             thread_id=thread, paths=paths, timeout=timeout, **detached)
+            ac_wt = review_wt if thread is None else None
+            call_extra = ({'evidence': evidence_in} if (ac_wt and evidence_in is not None) else extra)
             result = autoclaw_expert.review(self.autoclaw_program, self.root, question, route=routing,
                                             home=self.autoclaw_home, state=self.db_path.parent,
                                             thread_id=thread, paths_=paths, timeout=timeout,
                                             on_stream=on_stream,
-                                            workdir=review_wt if thread is None else None, **extra)
+                                            workdir=ac_wt, **call_extra)
             if result.get('status') == 'finished' and result.get('resumable') is True and result.get('thread_id'):
                 with self.db:
                     self.db.execute('INSERT OR REPLACE INTO autoclaw_expert_routes VALUES (?,?,?,?,?,?,?,?)',
@@ -1991,10 +2000,11 @@ class Bridge:
                     snap_note = {'mode': 'none', 'fallback_reason': str(error)
                                  if isinstance(error, reprise_verify.VerifyRefused) else type(error).__name__}
             try:
+                call_extra = ({'evidence': evidence_in} if (snap is not None and evidence_in is not None) else extra)
                 result = claude_review(self.claude_program, self.root, question, paths=paths,
                                        thread_id=ident, subscription_only=self.claude_subscription_only,
                                        read_only_root=snap['tree'] if snap is not None else None,
-                                       **extra, **routing)
+                                       **call_extra, **routing)
             finally:
                 if snap is not None:
                     review_snapshot.cleanup(snap)
@@ -2033,10 +2043,12 @@ class Bridge:
                             sandbox=approval.get('sandbox'))
                 except (OSError, ValueError, sqlite3.Error):
                     pass
-        result = review(self.program, self.values, review_wt or self.root, question, paths=paths, thread_id=ident,
+        codex_wt = review_wt if ident is None else None
+        call_extra = ({'evidence': evidence_in} if (codex_wt and evidence_in is not None) else extra)
+        result = review(self.program, self.values, codex_wt or self.root, question, paths=paths, thread_id=ident,
                         on_turn=persist_turn, session_pool=self.session_pool, on_stream=on_stream,
                         **policy,
-                        **({'implementation': True} if mode == 'implementation' else {}), **extra, **routing)
+                        **({'implementation': True} if mode == 'implementation' else {}), **call_extra, **routing)
         result['mode'] = mode
         result.update(backend=backend, automatic_fallback=False)
         resumable = result.get('status') in ('finished', 'interrupted', 'blocked_permission',

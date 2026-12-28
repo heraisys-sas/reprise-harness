@@ -82,10 +82,20 @@ class ReviewSnapshotTests(unittest.TestCase):
         self.assertFalse(root.exists())
 
     def test_snapshot_scrubs_git_ignored_sensitive_and_symlinks(self):
-        snap = review_snapshot.create(self.state, self.repo)
+        try:
+            snap = review_snapshot.create(self.state, self.repo)
+        except rv.VerifyRefused:
+            # Non-APFS platforms (e.g. Linux CI) fall back to git_archive, which refuses absolute symlinks.
+            (self.repo / 'escape_link').unlink()
+            snap = review_snapshot.create(self.state, self.repo)
+            self.addCleanup(review_snapshot.cleanup, snap)
+            self.assertEqual(snap['mode'], 'git_archive')
+            self._assert_scrubbed(snap, expect_escape_removed=False, expect_ignored_removed=False)
+            return
         self.addCleanup(review_snapshot.cleanup, snap)
         self.assertIn(snap['mode'], ('apfs_clone', 'git_archive'))
-        self._assert_scrubbed(snap)
+        self._assert_scrubbed(snap, expect_escape_removed=snap['mode'] == 'apfs_clone',
+                              expect_ignored_removed=snap['mode'] == 'apfs_clone')
 
     def test_snapshot_git_archive_fallback_also_scrubs(self):
         # git_archive refuses absolute symlinks up front (defense in depth).
@@ -242,6 +252,9 @@ class WorktreeRoutingTests(unittest.TestCase):
 
     def test_expert_mcp_routes_codex_and_cleans_claude_snapshot_on_error(self):
         repo = _init_repo(self.base / 'issue-wt')
+        if sys.platform != 'darwin':
+            # Non-APFS git_archive fallback refuses absolute symlinks.
+            (repo / 'escape_link').unlink()
         bridge = expert_mcp.Bridge(self.root, {}, self.state)
         self.addCleanup(bridge.close)
         bridge.program = 'codex'
@@ -281,6 +294,19 @@ class WorktreeRoutingTests(unittest.TestCase):
                                                  'backend': 'claude-code', 'issue': 99, 'request_key': 'k-wt-claude'})
         self.assertEqual(len(created_roots), 1)
         self.assertFalse(created_roots[0].exists())
+
+        # Snapshot failure must fall back to out-of-worktree wording (Meta AI finding #831).
+        with patch.object(review_worktree, 'collect', return_value=matter), \
+             patch.object(review_worktree, 'changed', return_value=False), \
+             patch.object(review_snapshot, 'create', side_effect=rv.VerifyRefused('no snap')), \
+             patch.object(expert_mcp, 'claude_review', return_value={'status': 'finished', 'response': 'ok'}) as run_claude:
+            fallback_res = bridge.call('reprise_delegate', {'question': 'Check fallback', 'kind': 'review',
+                                                            'backend': 'claude-code', 'issue': 99,
+                                                            'request_key': 'k-wt-claude-fallback'})
+        self.assertEqual(fallback_res['snapshot']['mode'], 'none')
+        self.assertIn('may be another version', run_claude.call_args.kwargs['evidence'])
+        self.assertNotIn('Your working directory contains', run_claude.call_args.kwargs['evidence'])
+        self.assertIsNone(run_claude.call_args.kwargs['read_only_root'])
 
 
 if __name__ == '__main__':

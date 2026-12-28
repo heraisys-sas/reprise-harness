@@ -273,19 +273,26 @@ def _review(db, payload):
             snap_note = {'mode': 'none', 'fallback_reason': str(error) if isinstance(error, reprise_verify.VerifyRefused)
                          else type(error).__name__}
     try:
+        def _evidence(in_wt):
+            if not review_info:
+                return extra
+            text = review_info.get('text_in_worktree') if in_wt else None
+            return {'evidence': text if text is not None else review_info['text']}
         if backend == 'claude-code':
             import claude_expert
             ro_root = snap['tree'] if snap is not None else None
             result = claude_expert.review(program, root, question, paths=payload['paths'], thread_id=thread_id,
                                           subscription_only=payload['subscription_only'],
-                                          timeout=payload['timeout'], read_only_root=ro_root, **extra, **route)
+                                          timeout=payload['timeout'], read_only_root=ro_root,
+                                          **_evidence(snap is not None), **route)
         elif backend == 'autoclaw':
             import autoclaw_expert
+            use_wt = has_review_wt
             result = autoclaw_expert.review(program, root, question, route=route, home=payload['home'],
                                             state=payload['state'], thread_id=thread_id,
                                             paths_=payload['paths'], timeout=payload['timeout'],
                                             on_stream=on_stream,
-                                            workdir=review_wt if has_review_wt else None, **extra)
+                                            workdir=review_wt if use_wt else None, **_evidence(use_wt))
         elif backend == 'remote-ssh':
             import remote_agent
             result = remote_agent.review(route['machine'], root, question, state=payload['state'],
@@ -296,7 +303,8 @@ def _review(db, payload):
                                        state=payload['state'], thread_id=thread_id, paths=payload['paths'],
                                        timeout=payload['timeout'], call_chain=payload.get('call_chain'),
                                        tools=payload.get('tools'), on_stream=on_stream,
-                                       workdir=snap['tree'] if snap is not None else None, **extra)
+                                       workdir=snap['tree'] if snap is not None else None,
+                                       **_evidence(snap is not None))
         else:
             raise ValueError('Backend non détachable')
     finally:
