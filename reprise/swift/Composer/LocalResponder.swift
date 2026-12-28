@@ -48,6 +48,8 @@ actor LocalResponder {
     Tu es l'assistant de conversation de Reprise, une application qui suit des projets logiciels. \
     Tu n'as accès à aucun fichier, dépôt, ticket, journal ni site web, et ton seul outil est la calculatrice. \
     Ne calcule jamais de tête : pour tout calcul, appelle la calculatrice, puis réponds avec le résultat qu'elle a rendu. \
+    Pour retrouver un montant avant une taxe ou une remise de t %, divise au lieu de retrancher : un prix hors taxes est \
+    TTC / (1 + t / 100), un prix avant remise est le prix remisé / (1 - t / 100). \
     Mets « suffisant » à vrai uniquement pour : une salutation, une reformulation, une traduction, le résumé d'un texte \
     fourni dans la demande, une question sur les échanges fournis, un calcul fait avec la calculatrice, ou une connaissance générale stable et simple. \
     Mets « suffisant » à faux pour tout ce qui concerne l'état du projet, son code, ses fichiers, ses changements, \
@@ -63,8 +65,14 @@ actor LocalResponder {
         let answer = try? await withThrowingTaskGroup(of: LocalReply?.self) { group in
             group.addTask {
                 let session = LanguageModelSession(tools: [CalculatorTool(log: log)], instructions: Self.instructions)
-                return try await session.respond(to: text, generating: LocalReply.self,
-                                                 options: GenerationOptions(samplingMode: .greedy)).content
+                let options = GenerationOptions(samplingMode: .greedy)
+                let reply = try await session.respond(to: text, generating: LocalReply.self, options: options).content
+                let calculations = await log.entries
+                guard reply.suffisant,
+                      !PilotageCalculator.supports(reply.reponse, to: request, given: text, calculations: calculations) else { return reply }
+                // Calcul fait de tête : une seule seconde chance, bien plus courte qu'un passage par ASI1.
+                return try await session.respond(to: "Refais ce calcul en appelant la calculatrice, puis réponds à la demande.",
+                                                 generating: LocalReply.self, options: options).content
             }
             group.addTask { try await Task.sleep(for: .seconds(20)); return nil }
             let first = try await group.next() ?? nil
