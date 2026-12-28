@@ -96,6 +96,21 @@ class RenderTests(unittest.TestCase):
         self.assertIn('commande non déclarée', pt.run('tests', FakeContext('x', verify=ValueError('commande non déclarée')))['text'])
 
 
+class IssuesTests(unittest.TestCase):
+    def test_open_issues_and_pulls_are_counted_apart(self):
+        rows = [{'number': n, 'title': f't{n}', 'html_url': f'https://x/{n}'} for n in range(1, 13)]
+        rows.append({'number': 20, 'title': 'pr', 'html_url': 'https://x/20', 'pull_request': {}})
+        text = pt.issues(FakeContext(issues=('o/r', rows, False)))
+        self.assertIn('**Issues ouvertes : 12**\n- [#1](https://x/1) t1', text)
+        self.assertIn('- et 2 autres', text)
+        self.assertIn('**PR ouvertes : 1**', text)
+
+    def test_github_refusal_is_a_named_answer(self):
+        import reprise_gh
+        found = pt.run('issues', FakeContext('x', issues=reprise_gh.GhError('aucun jeton')))
+        self.assertIn('aucun jeton', found['text'])
+
+
 class ChooseTests(unittest.TestCase):
     def test_questions_answered_by_a_tool(self):
         for tool, questions in {
@@ -106,6 +121,7 @@ class ChooseTests(unittest.TestCase):
             'tests': ('Lance les tests du projet', 'Peux-tu relancer tous les tests ?', 'Exécute la suite complète de tests', 'lance les tests stp'),
             'essai': ('La route SSH marche ?', 'Essaie Codex', 'Teste la route ASI1', 'Est-ce que Claude Desktop répond ?', 'Vérifie si DSH fonctionne'),
             'memoire': ("Qu'avait-on décidé sur Morph ?", 'Qu’a-t-on choisi pour la compaction ?', 'Rappelle-moi la décision sur les quotas'),
+            'issues': ("Nombre d'issues en cours", "Combien y a-t-il d'issues ouvertes ?", 'Liste les PR ouvertes', 'Quelles sont les issues et PR en attente ?', 'issues'),
         }.items():
             for question in questions:
                 with self.subTest(question):
@@ -116,6 +132,7 @@ class ChooseTests(unittest.TestCase):
                          'Fais relire ce projet par Codex', 'Lance les tests et corrige les erreurs', 'Teste le correctif avec Codex',
                          'Analyse les risques de la PR 811', "Quel est l'état des issues du projet ?", 'Bonjour', 'Ajoute un quota par agent',
                          "J'ai 1 250 € et je dépense 37,50 € par semaine, combien me reste-t-il ?", 'Pourquoi le bouton ne marche pas ?',
+                         'Résume la PR 811', 'Liste les causes des issues bloquées', 'Crée une issue', 'Ferme les issues ouvertes',
                          'Ne lance pas les tests', 'Comment lancer les tests ?', 'Explique pourquoi DSH ne répond pas', 'Lance les tests ' + 'x' * 200, ''):
             with self.subTest(question):
                 self.assertIsNone(pt.choose(question))

@@ -31,6 +31,7 @@ struct PilotageMessage: Identifiable, Equatable, Codable {
     var local = false  // réponse du modèle local : « Demander à ASI1 » reste possible
     var action: PilotageAction?
     var calculations: [String]?  // opérations faites par la calculatrice pour cette réponse
+    var handoff: String?  // modèle local essayé avant cet envoi, et pourquoi il a passé la main
 
     /// Un échange réel, à joindre comme contexte : ni attente, ni erreur, ni réponse arrêtée.
     var isExchange: Bool { role != .notice && !pending && !problem && !stopped }
@@ -53,6 +54,7 @@ struct PilotageConversation: Identifiable, Equatable, Codable {
     var messages: [PilotageMessage] = []
     var thread: PilotageThread?
     var updated = Date.now
+    var step: String?  // type de demande choisi dans cette conversation ; nil : automatique
 
     var title: String {
         let first = messages.first { $0.role == .user }?.text ?? "Nouvelle conversation"
@@ -62,7 +64,7 @@ struct PilotageConversation: Identifiable, Equatable, Codable {
 
     /// Texte à envoyer pour la question `ask` : les échanges qui la précèdent, puis la question.
     /// `known` : dernière réponse déjà connue du backend, dont la suite seule est jointe.
-    func text(asking ask: UUID, after known: UUID? = nil) -> String {
+    func text(asking ask: UUID, after known: UUID? = nil, limit: Int = contextLimit) -> String {
         guard let end = messages.firstIndex(where: { $0.id == ask }) else { return "" }
         let start = known.flatMap { id in messages.firstIndex { $0.id == id } }.map { $0 + 1 } ?? 0
         let question = messages[end].text
@@ -70,7 +72,7 @@ struct PilotageConversation: Identifiable, Equatable, Codable {
         var context = messages[start..<end].filter(\.isExchange)
             .map { ($0.role == .user ? "Vous : " : "Réponse : ") + $0.text }.joined(separator: "\n")
         guard !context.isEmpty else { return question }
-        if context.count > Self.contextLimit { context = "…" + String(context.suffix(Self.contextLimit)) }
+        if context.count > limit { context = "…" + String(context.suffix(limit)) }
         return "Contexte (échanges précédents de cette conversation) :\n" + context + "\n\nNouvelle demande :\n" + question
     }
 

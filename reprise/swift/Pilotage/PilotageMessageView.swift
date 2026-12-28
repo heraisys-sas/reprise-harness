@@ -52,6 +52,9 @@ struct PilotageReplyView: View {
                         .accessibilityLabel("Répondu en \(seconds) secondes")
                 }
             }
+            if let handoff = message.handoff {
+                Label(handoff, systemImage: "arrow.turn.down.right").font(.caption).foregroundStyle(.secondary)
+            }
             if message.pending {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     InlineStatus(busy: true, message: message.text).lineLimit(2)

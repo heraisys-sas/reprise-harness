@@ -96,10 +96,19 @@ def itinerary(show, personas, text, step, scope='projet', phase=None, request=No
     elif step is not None:
         if step not in steps:
             raise ValueError('Étape inconnue dans cette phase')
+        import backend_registry
+        import pilotage_tools
         persona_id = steps[step].get('persona')
         body = (personas.get(persona_id) or {}).get('body') or {}
         routes = list(body.get('routes') or [])
         route = routes[0] if routes else None
+        # Un agent nommé l'emporte aussi sur le rôle choisi dans le menu, sauf s'il tient déjà ce rôle.
+        named = pilotage_tools.recipient(request or text)
+        if named and named != (route or {}).get('harness'):
+            persona_id, routes = None, []
+            route = {'harness': named, **(backend_registry.auto_route(named) or {})}
+        else:
+            named = None
     instructions = persona_instructions(personas, persona_id)
     if rules and rules.get('role') == 'refus':
         blocked = {'code': 'regle_refus', 'message': rules.get('reason')}
@@ -107,7 +116,7 @@ def itinerary(show, personas, text, step, scope='projet', phase=None, request=No
         blocked = {'code': 'regle_operateur', 'message': rules.get('reason')}
     elif step is None:
         blocked = {'code': 'etape_a_choisir', 'message': "Choisissez l'étape du cycle concernée."}
-    elif step != AUTO_STEP and (persona_id is None or persona_id.startswith('@')):
+    elif step != AUTO_STEP and not named and (persona_id is None or persona_id.startswith('@')):
         blocked = {'code': 'etape_sans_delegation', 'message': "Cette étape n'est pas tenue par un persona délégable."}
     elif route is None:
         blocked = {'code': 'persona_sans_route', 'message': "Ce persona n'a aucune route déclarée."}

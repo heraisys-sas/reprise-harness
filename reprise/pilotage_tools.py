@@ -20,7 +20,7 @@ import unicodedata
 from app_paths import state_directory
 
 ROOT = Path(__file__).resolve().parent
-TOOLS = ('routes', 'quotas', 'demandes', 'diagnostic', 'tests', 'essai', 'memoire')
+TOOLS = ('routes', 'quotas', 'demandes', 'diagnostic', 'tests', 'essai', 'memoire', 'issues')
 TRIAL_WINDOW = 600
 TRIAL_LIMIT = 3
 VERIFY_WAIT = 1800  # au-delà, les tests continuent sans le chat
@@ -75,6 +75,9 @@ _RULES = tuple((tool, re.compile(pattern)) for tool, pattern in (
     ('routes', r"\b(?:quels?|quelles?|liste|lister|montre|affiche|voir)\b.*\b(?:agents?|routes?|modeles?|experts?)\b.*"
                r"\b(?:disponibles?|actifs?|actives?|configure(?:e?s?)|gratuite?s?|prete?s?)\b"),
     ('routes', r"^qui (?:peut|sait) (?:me |nous )?repondre(?: gratuitement| maintenant)?" + _END),
+    ('issues', _LEAD + r"(?:(?:combien|nombre|quel(?:le)?s?|liste|lister|montre|affiche|donne|voir|est|sont|y|a-t-il|il|le|la|les|des|de|du|moi|mes|nos|toutes?|tous)[ -]|d')*(?:issues?|tickets?|pull requests?|prs?)\b"
+               r"(?:,| (?:et|ou|d'|de|du|des|les?|ce|sur|dans|projet|depot|reprise|issues?|prs?|pull requests?|sont|sont-elles|y a-t-il|il y a|"
+               r"avons-nous|a-t-on|on a|ouverte?s?|en cours|en attente|restantes?|actuelles?))*" + _END),
     ('memoire', r"\bqu'?(?:e |')?(?:avait-on|a-t-on|avons-nous|avions-nous|on avait|on a) (?:deja )?(?:decide|choisi|retenu|note)\b"),
     ('memoire', r"\b(?:quelle|quelles|rappelle|retrouve)\b.*\bdecisions?\b"),
 ))
@@ -289,8 +292,20 @@ def memory(context):
     return '**Dans la mémoire du projet**\n' + '\n'.join(lines)
 
 
+def issues(context):
+    repo, items, truncated = context.issues()
+    opened = {False: [], True: []}
+    for item in items:
+        opened['pull_request' in item].append(item)
+    def group(name, rows):
+        lines = [f"- [#{row['number']}]({row['html_url']}) {row['title']}" for row in rows[:10]]
+        more = [f'- et {len(rows) - 10} autres'] if len(rows) > 10 else []
+        return '\n'.join([f"**{name} : {len(rows)}{' ou plus' if truncated else ''}**", *lines, *more])
+    return '\n\n'.join([group('Issues ouvertes', opened[False]), group('PR ouvertes', opened[True]), f'Lu à l\'instant sur GitHub ({repo}).'])
+
+
 RUN = {'routes': routes, 'quotas': quotas, 'demandes': requests, 'diagnostic': diagnostic, 'tests': tests,
-       'essai': trial, 'memoire': memory}
+       'essai': trial, 'memoire': memory, 'issues': issues}
 
 
 class Context:
@@ -351,6 +366,15 @@ class Context:
             return {'status': 'ok'}, answer
         return {'status': 'refused', 'message': result.get('reason') or result.get('message') or answer.get('message')}, answer
 
+    def issues(self):
+        import project_kanban
+        import project_registry
+        import reprise_gh
+        repo = project_kanban.repo_from_origin(
+            project_registry._git_origin(self.project['source_repository'], 'Source repository'))
+        return repo, *project_kanban._paged(
+            lambda path: reprise_gh.request('operator', 'GET', path, op='read', repo=repo)[1], f'/repos/{repo}/issues?state=open')
+
     def memory(self):
         import project_recall
         return project_recall.find(ROOT, self.project['id'], self.request)
@@ -359,13 +383,14 @@ class Context:
 def run(tool, context):
     """{'status': 'ok', 'text'} ; une cause nommée est une réponse. 'none' : rien trouvé, la question continue vers les modèles."""
     import operator_delegate as od
+    import reprise_gh
     import reprise_verify
     try:
         text = RUN[tool](context)
         return {'status': 'ok', 'tool': tool, 'text': text} if text else {'status': 'none', 'tool': tool}
     except od.Refused as refused:
         return {'status': 'ok', 'tool': tool, 'text': refused.message}
-    except (reprise_verify.VerifyRefused, ValueError, OSError) as error:
+    except (reprise_verify.VerifyRefused, reprise_gh.GhError, ValueError, OSError) as error:
         return {'status': 'ok', 'tool': tool, 'text': f"Reprise n'a pas pu répondre : {str(error)[:300]}"}
 
 
