@@ -1,3 +1,8 @@
+## Non publié (`dev`)
+
+### Application
+- Pilotage : les calculs sont faits par Reprise, pas par le modèle ; le calcul effectué s'affiche sous la réponse (#810).
+
 ## 0.4.0 — durcissements sécurité, analyseurs CI, sessions MCP et délégation multi-canaux
 
 *Release couvrant les fusions dans `dev` du 23 au 28/12/2026 ; faits saillants :*
@@ -9,7 +14,6 @@
 
 ### Application
 - Pilotage : le modèle Apple local répond d'abord, puis ASI1 si besoin ; conversations gardées sur le Mac, mise en forme, bouton Arrêter (#725 / #726, #727).
-- Pilotage : les calculs sont faits par Reprise, pas par le modèle ; le calcul effectué s'affiche sous la réponse (#810).
 - Pilotage : les « Instructions données au modèle » d'un persona sont enfin envoyées, une fois par fil (#741).
 - Page Sessions : sessions Claude Code lancées hors Reprise signalées (#690 / #691).
 - Le service Apple `container` démarre à l'ouverture de Reprise (#719).
