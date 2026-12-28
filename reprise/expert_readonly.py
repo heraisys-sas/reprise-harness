@@ -647,7 +647,8 @@ def backends_payload(bridge, apple_mod):
              'safety': backend_registry.safety('antigravity-cli'),
              'kinds': list(MODES), 'levels': ['standard', 'deep'], 'modes': ['expertise'],
              'writes': workspace_writes('antigravity-cli'),
-             'context': 'CLI agy headless isolé (HOME dédié : ni OAuth ni plugins globaux hérités) ; non privé par défaut.'}
+             'context': 'CLI agy headless isolé (HOME dédié : ni OAuth ni plugins globaux hérités) ; écrit et exécute dans '
+                        'le seul dossier du projet (bac à sable, .git en lecture seule) ; non privé par défaut.'}
             | ({'reason': bridge.antigravity_cli_error} if bridge.antigravity_cli_error else
                {} if bridge.antigravity_cli_program else {'reason': 'CLI agy non configuré (--agy-program).'}),
         ],
