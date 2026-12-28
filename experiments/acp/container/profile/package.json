@@ -1,0 +1,9 @@
+{
+  "name": "dsh-profile-acp-container",
+  "private": true,
+  "dsh": {
+    "profile": {
+      "bundles": ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-acp-app"]
+    }
+  }
+}

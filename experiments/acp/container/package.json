@@ -1,0 +1,10 @@
+{
+  "name": "dsh-host",
+  "private": true,
+  "dependencies": {
+    "@deepseek-ai/dsh": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-base": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-acp-app": "0.4.0-rc.1",
+    "@deepseek-ai/cordis": "4.3.0"
+  }
+}
