@@ -8,7 +8,7 @@ sonde est un connect() suivi de close(), sans octet envoyé ; rien n'est démarr
 Un nœud : {id, group, name, level, label, detail, depends_on, config}.
 - group : clients (appellent Reprise par le pont MCP), relays (relais tenus par
   Reprise ou par l'application), routes (Reprise délègue à), services (de Reprise).
-- level : ready (sonde réussie), configured (présent, non testé), todo (action
+- level : ready (sonde réussie), configured (présent et configuré), todo (action
   attendue), problem (relais requis arrêté), blocked (en aval d'un relais arrêté),
   absent.
 - config : cible de navigation de l'interface (onglet ou carte de configuration).
@@ -21,7 +21,7 @@ import setup_check
 import fm_serve
 
 LEVEL_OF_STATE = {'ok': 'configured', 'todo': 'todo', 'blocked': 'problem', 'absent': 'absent'}
-LABELS = {'ready': 'Joignable', 'configured': 'Configuré · non testé', 'todo': 'À faire',
+LABELS = {'ready': 'Joignable', 'configured': 'Configuré', 'todo': 'À faire',
           'problem': 'Arrêté', 'blocked': 'Bloqué en amont', 'absent': 'Absent'}
 
 # Nom affiché et cible de configuration par identifiant de setup_check (rôle, id).

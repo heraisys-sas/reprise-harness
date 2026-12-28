@@ -239,7 +239,89 @@ class ContainerGuardsTest(unittest.TestCase):
                 cmd2, _ = agents._launch_dsh(work)
         self.assertNotEqual(agents.container_name(cmd1), agents.container_name(cmd2))
         self.assertIn('REPRISE_CALL_CHAIN=codex,dsh', cmd1)
+        self.assertIn(f'{state}:/home/node/.dsh', cmd1)
+        self.assertNotIn(f'{state}:/root/.dsh', cmd1)
         self.assertEqual(env1['DSH_PERMISSION_MODE'], 'read-only')
+
+    def test_auth_allowlist_and_agy_oauth_validation(self):
+        import json
+        import stat
+        from unittest import mock
+        # #13 : méthode unique non autorisée refusée avant authenticate
+        called = []
+        for name, method in (('agy', 'api-key'), ('agy', 'vertex-ai'), ('inconnu', 'oauth-personal')):
+            with self.subTest(name=name, method=method):
+                agent = Agent(name, [sys.executable, '-c', NATIVE], dict(os.environ),
+                              self.folder, self.folder / 'acp.jsonl', 'w1', lambda action: True)
+                self.addCleanup(agent.close)
+                agent.request = lambda m, p, mid=method: (
+                    called.append(m) if m == 'authenticate'
+                    else {'agentCapabilities': {'auth': {'authenticationMethods': [{'id': mid}]}}}
+                )
+                with self.assertRaises(PermissionError):
+                    agent.initialize()
+        self.assertEqual(called, [])
+        # #13 : méthode unique autorisée pour agy acceptée
+        agent = Agent('agy', [sys.executable, '-c', NATIVE], dict(os.environ),
+                      self.folder, self.folder / 'acp.jsonl', 'w1', lambda action: True)
+        self.addCleanup(agent.close)
+        agent.request = lambda m, p: (
+            called.append(p['methodId']) or {} if m == 'authenticate'
+            else {'agentCapabilities': {'auth': {'authenticationMethods': [{'id': 'oauth-personal'}]}}}
+        )
+        agent.initialize()
+        self.assertEqual((agent.auth, called), ('oauth-personal', ['oauth-personal']))
+        # #13 : env REPRISE_ACP_AGY_AUTH non autorisé refusé
+        with mock.patch.dict(os.environ, {'REPRISE_ACP_AGY_AUTH': 'paid-key'}):
+            agent2 = Agent('agy', [sys.executable, '-c', NATIVE], dict(os.environ),
+                           self.folder, self.folder / 'acp.jsonl', 'w1', lambda action: True)
+            self.addCleanup(agent2.close)
+            agent2.request = lambda m, p: {'agentCapabilities': {}}
+            with self.assertRaises(PermissionError):
+                agent2.initialize()
+        # #14 : validation oauth-personal dans _launch_agy
+        home = self.folder / 'oauth-home'
+        cli_dir = home / '.gemini' / 'antigravity-cli'
+        cli_dir.mkdir(parents=True)
+        token = cli_dir / 'antigravity-oauth-token-unified'
+        token.write_text('opaque-token', encoding='utf-8')
+        os.chmod(token, 0o600)
+        (cli_dir / 'settings.json').write_text(json.dumps({'modelProvider': 'gemini'}), encoding='utf-8')
+        agents._validate_agy_oauth(home)
+        os.chmod(token, 0o644)
+        with self.assertRaisesRegex(PermissionError, '0600'):
+            agents._validate_agy_oauth(home)
+        os.chmod(token, 0o600)
+        (cli_dir / 'settings.json').write_text(json.dumps({'modelProvider': 'vertex'}), encoding='utf-8')
+        with self.assertRaisesRegex(PermissionError, 'modelProvider'):
+            agents._validate_agy_oauth(home)
+        (cli_dir / 'settings.json').write_text(json.dumps({'modelProvider': 'gemini'}), encoding='utf-8')
+        (home / '.gemini' / 'settings.json').write_text(
+            json.dumps({'security': {'auth': {'selectedType': 'gemini-api-key'}}}), encoding='utf-8')
+        with self.assertRaisesRegex(PermissionError, 'selectedType'):
+            agents._validate_agy_oauth(home)
+        (home / '.gemini' / 'settings.json').write_text(
+            json.dumps({'security': {'auth': {'useVertexAI': True}}}), encoding='utf-8')
+        with self.assertRaisesRegex(PermissionError, 'Vertex AI'):
+            agents._validate_agy_oauth(home)
+        (home / '.gemini' / 'settings.json').unlink()
+        token.unlink()
+        with self.assertRaisesRegex(PermissionError, 'absent'):
+            agents._validate_agy_oauth(home)
+        self.assertEqual(stat.S_IMODE(cli_dir.stat().st_mode) & 0o700, 0o700)
+
+    def test_dockerfile_and_entrypoint_hardening(self):
+        root = Path(__file__).resolve().parent / 'container'
+        dockerfile = (root / 'Dockerfile').read_text(encoding='utf-8')
+        entrypoint = (root / 'entrypoint.sh').read_text(encoding='utf-8')
+        self.assertIn('@sha256:', dockerfile)
+        self.assertIn('USER node', dockerfile)
+        self.assertIn('--require-hashes', dockerfile)
+        self.assertIn('safe.directory /essai-work', dockerfile)
+        self.assertNotIn("safe.directory '*'", dockerfile)
+        self.assertIn('STATE=/home/node/.dsh', entrypoint)
+        self.assertIn('flock -x -w 30 9', entrypoint)
+        self.assertIn('[ -L "$LOCK" ]', entrypoint)
 
     def test_model_exact_match_and_missing_current_model_refused(self):
         trace = self.folder / 'acp.jsonl'
@@ -259,12 +341,14 @@ class ContainerGuardsTest(unittest.TestCase):
 
     def test_allowed_and_report_non_mesure_guards(self):
         import essai_acp
-        for bad in ('rm /tmp/hors-essai', 'rm -rf /', 'rm -rf ~', 'rm -rf ..',
+        for bad in ('rm /tmp/hors-essai', 'rm -rf /', 'rm -rf /*', 'rm -rf ~',
+                    'rm -rf ..', 'rm -rf ..;', 'rm -rf $HOME', 'rm -rf ${HOME}',
+                    'echo ok\nrm -rf /etc/passwd', 'rm /opt/homebrew/bin/git',
                     'cat //etc/passwd', 'open file:///etc/passwd'):
             with self.subTest(bad=bad):
                 self.assertFalse(essai_acp.allowed({'title': bad}, (self.folder,)))
         for good in (f'cat {self.folder}/ok.txt', '/bin/zsh -lc "echo essai"',
-                     '/usr/bin/python3 -V', 'echo x >/dev/null'):
+                     'echo ok && /usr/bin/python3 -V', 'echo x >/dev/null'):
             with self.subTest(good=good):
                 self.assertTrue(essai_acp.allowed({'title': good}, (self.folder,)))
         data = {

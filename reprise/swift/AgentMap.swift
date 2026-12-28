@@ -26,10 +26,11 @@ struct AgentMap: View {
     ]
 
     /// Alignement strict sur les 4 tons de Dashboard.StatusTone (sans .teal, #821).
+    /// « configured » reste neutre (sans alerte orange) ; « todo » porte seul .attention (#840).
     static func tone(_ level: String) -> StatusTone {
         switch level {
         case "ready": return .ok
-        case "configured", "todo": return .attention
+        case "todo": return .attention
         case "problem", "blocked": return .problem
         default: return .neutral
         }
@@ -292,7 +293,8 @@ struct AgentMap: View {
 
     private func statusIcon(_ level: String) -> some View {
         let tone = Self.tone(level)
-        return Image(systemName: tone.symbol)
+        let symbol = level == "configured" ? "checkmark.circle" : tone.symbol
+        return Image(systemName: symbol)
             .font(.caption2.weight(.semibold))
             .foregroundStyle(tone.color)
             .accessibilityHidden(true)
@@ -410,7 +412,7 @@ struct AgentMap: View {
     private var legend: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 14) {
-                ForEach([("ready", "Joignable"), ("configured", "Configuré / à faire"), ("blocked", "Arrêté ou bloqué"), ("absent", "Absent")], id: \.0) { level, label in
+                ForEach([("ready", "Joignable"), ("configured", "Configuré"), ("todo", "À faire"), ("blocked", "Arrêté ou bloqué"), ("absent", "Absent")], id: \.0) { level, label in
                     HStack(spacing: 4) { statusIcon(level); Text(label) }
                 }
                 Spacer(minLength: 8)
