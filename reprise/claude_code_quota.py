@@ -13,7 +13,9 @@ Règles :
 - jamais d'écriture de '~/.claude.json' ni de 'settings.json' ; aucune
   lecture de Keychain, token OAuth, '.credentials.json' ni du 'config.json'
   de Desktop (il porte un cache de tokens) ;
-- aucun lancement du CLI 'claude' ;
+- observe() ne lance jamais le CLI 'claude' ; seul request_usage() le fait, sans
+  tour de modèle (#612), car ce cache n'est rafraîchi que lorsque Claude Code
+  affiche lui-même '/usage' ;
 - les identifiants bruts ne sortent jamais de ce module : l'appelant fournit
   opaque(kind, value) (HMAC local du registre quota_knowledge) ;
 - l'âge d'un relevé se calcule sur 'fetchedAtMs', jamais sur le mtime ;
@@ -227,6 +229,91 @@ DESKTOP_USAGE_SOURCE = 'claude_desktop.plan_usage_history'
 DESKTOP_USAGE_LABEL = 'Claude Desktop · historique d’usage'
 DESKTOP_USAGE_WINDOWS = (('fh', 'five_hour', 300), ('sd', 'seven_day', 10080))
 
+# --- #612 : relevé demandé à Claude Code, sans tour de modèle ---------------------
+REFRESH_KEY = 'claude_usage_refresh'    # scheduler_meta : dernière tentative et son statut
+REFRESH_INTERVAL = 420.0                # MAX_AGE moins les 60 s du tick et les 60 s de relecture de l'app
+REFRESH_FORCED_INTERVAL = 30.0          # bouton « Lire les quotas »
+REFRESH_RETRY = 1800.0                  # après un échec, sans insister auprès du fournisseur
+REFRESH_TIMEOUT = 20
+USAGE_REQUEST = json.dumps({'type': 'control_request', 'request_id': 'reprise-usage',
+                            'request': {'subtype': 'get_usage', 'skip_behaviors': True}}) + '\n'
+# Liste blanche : aucune clé API héritée (G1), seule la connexion claude.ai native sert.
+USAGE_ENV = ('HOME', 'USER', 'LOGNAME', 'PATH', 'TMPDIR', 'LANG', 'LC_ALL', 'SSL_CERT_FILE', 'SSL_CERT_DIR')
+
+
+def usage_status(output):
+    """Statut de la réponse 'get_usage' ; les valeurs se lisent ensuite dans le cache."""
+    for line in output.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        answer = event.get('response') if isinstance(event, dict) and event.get('type') == 'control_response' else None
+        if not isinstance(answer, dict) or answer.get('request_id') != 'reprise-usage':
+            continue
+        data = answer.get('response')
+        if answer.get('subtype') != 'success' or not isinstance(data, dict):
+            return 'refused'
+        if data.get('rate_limits_available') is not True:
+            return 'not_applicable'  # clé API, fournisseur tiers ou CLI déconnecté
+        return 'observed' if isinstance(data.get('rate_limits'), dict) else 'unavailable'
+    return 'no_answer'
+
+
+def request_usage(program=None, *, runner=None):
+    """Fait relever à Claude Code ses limites d'abonnement (les données de '/usage').
+
+    Requête de contrôle seule, puis fin de l'entrée : aucun message utilisateur,
+    donc aucun tour de modèle, aucun coût, aucune session enregistrée. Claude Code
+    garde ses identifiants et réécrit lui-même 'cachedUsageUtilization' dans
+    '~/.claude.json' (constaté le 28/12, Claude Code 2.1.357). L'API est déclarée
+    expérimentale : une forme inattendue donne un statut d'échec, jamais une valeur.
+    """
+    import tempfile
+    import claude_expert
+    program = program or claude_expert.default_program()
+    if not program:
+        return 'cli_absent'
+    env = {key: os.environ[key] for key in USAGE_ENV if key in os.environ} | {'DISABLE_AUTOUPDATER': '1'}
+    command = [program, '--print', '--verbose', '--input-format', 'stream-json', '--output-format', 'stream-json',
+               '--no-session-persistence', '--setting-sources', '', '--strict-mcp-config', '--tools', '']
+    try:
+        with tempfile.TemporaryDirectory(prefix='reprise-usage-') as folder:
+            _, output, _ = (runner or claude_expert.run)(command, folder, env, USAGE_REQUEST, REFRESH_TIMEOUT)
+    except TimeoutError:
+        return 'timed_out'
+    except (OSError, ValueError, OverflowError):
+        return 'failed'
+    return usage_status(output)
+
+
+def refresh_usage(db, *, now=None, force=False, path=None, requester=None):
+    """Rafraîchit le cache de Claude Code s'il vieillit ; ne lève jamais. Renvoie le statut."""
+    import scheduler
+    now = time.time() if now is None else now
+    try:
+        status, document = read_json(path or CLAUDE_JSON)
+        data = extract(document) if status == 'readable' else None
+        if data is None or data['auth'] != 'claude_ai':
+            return 'not_applicable'
+        interval = REFRESH_FORCED_INTERVAL if force else REFRESH_INTERVAL
+        if (data['fetched_at'] is not None and data['cache_account'] == data['account']
+                and 0 <= now - data['fetched_at'] < interval):
+            return 'recent'
+        last = scheduler.get(db, REFRESH_KEY)
+        last = last if isinstance(last, dict) else {}
+        wait = interval if force or last.get('status') == 'observed' else REFRESH_RETRY
+        if _number(last.get('attempted_at'), 1) and 0 <= now - last['attempted_at'] < wait:
+            return 'throttled'
+        with db:  # Avant l'appel : un arrêt en cours de route ne provoque pas de rafale.
+            scheduler.put(db, REFRESH_KEY, {'status': 'running', 'attempted_at': now})
+        outcome = (requester or request_usage)()
+        with db:
+            scheduler.put(db, REFRESH_KEY, {'status': outcome, 'attempted_at': now})
+        return outcome
+    except Exception:  # Un relevé manqué ne bloque ni le tick ni l'affichage.
+        return 'failed'
+
 
 def desktop_usage(path=DESKTOP_PLAN_USAGE, *, now=None, max_age=MAX_AGE):
     """#612 : jauges 5 h / 7 j depuis l'historique d'usage de Claude Desktop (choix d'agent, à valider).
@@ -237,9 +324,10 @@ def desktop_usage(path=DESKTOP_PLAN_USAGE, *, now=None, max_age=MAX_AGE):
     u: {fh, sd}} (pourcentages utilisés des fenêtres 5 h et 7 j ; 'sd' retombe
     à 0 à l'échéance hebdomadaire, constaté le 20/12). Dernier échantillon
     seulement, âge calculé sur 't', même fraîcheur que le cache Claude Code ;
-    aucune échéance n'est inventée (le fichier n'en donne pas) : un relevé
-    périmé est 'unknown', jamais une valeur actuelle. L'organisation n'est
-    jamais renvoyée.
+    aucune échéance n'est inventée (le fichier n'en donne pas). Un relevé périmé
+    mais plus jeune que sa fenêtre est 'last_known' : sa valeur est rendue à
+    part ('used_percent_last'), jamais comme valeur actuelle ; au-delà, 'unknown'.
+    L'organisation n'est jamais renvoyée.
     """
     now = time.time() if now is None else now
     result = {'source': DESKTOP_USAGE_SOURCE, 'source_label': DESKTOP_USAGE_LABEL, 'source_status': None,
@@ -262,7 +350,10 @@ def desktop_usage(path=DESKTOP_PLAN_USAGE, *, now=None, max_age=MAX_AGE):
     for key, name, duration in DESKTOP_USAGE_WINDOWS:
         used = best['u'].get(key)
         if _number(used, 0, 100):
-            result['windows'].append(window_state(name, duration, used, None, fetched, now, max_age))
+            window = window_state(name, duration, used, None, fetched, now, max_age)
+            if window['state'] == 'unknown' and now - fetched <= duration * 60:
+                window.update(state='last_known', used_percent_last=float(used))
+            result['windows'].append(window)
     return result
 
 

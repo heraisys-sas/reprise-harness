@@ -670,15 +670,17 @@ struct Dashboard: View {
     }
     /// Amendement #263 : jauge par fournisseur et par harness — une ligne par
     /// couple, avec dégradation gracieuse quand aucune jauge fiable n’existe.
-    func quotaGaugeRow(_ name: String, symbol: String, percent: Double?, note: String) -> some View {
+    /// `dated` (#612) : dernier relevé connu, plus tout à fait actuel ; jauge atténuée et libellée comme telle.
+    func quotaGaugeRow(_ name: String, symbol: String, percent: Double?, note: String, dated: Bool = false) -> some View {
         HStack(spacing: 14) {
             Label(name, systemImage: symbol).font(.callout.weight(.semibold)).frame(width: 210, alignment: .leading)
             if let percent {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("\(Int(percent)) % restants").font(.callout.monospacedDigit())
+                    Text("\(Int(percent)) % restants" + (dated ? " au dernier relevé" : "")).font(.callout.monospacedDigit())
                     ProgressView(value: percent, total: 100)
                         .tint(percent < 15 ? .orange : .accentColor)
                         .frame(width: 180)
+                        .opacity(dated ? 0.5 : 1)
                 }
             }
             Spacer()
@@ -703,7 +705,7 @@ struct Dashboard: View {
                 HStack {
                     Text("Jauges de quota").font(.headline)
                     Spacer()
-                    Button(app.quotaBusy ? "Lecture…" : "Lire les quotas") { app.refreshQuotas() }.disabled(app.quotaBusy)
+                    Button(app.quotaBusy ? "Lecture…" : "Lire les quotas") { app.refreshQuotas(claude: true) }.disabled(app.quotaBusy)
                 }
                 if codexPools.isEmpty {
                     quotaGaugeRow("Codex CLI", symbol: "terminal", percent: nil,
@@ -785,21 +787,31 @@ struct Dashboard: View {
         // #612 : repli sur l'historique d'usage de Claude Desktop quand le cache Claude Code n'est pas frais.
         let usage = summary["desktop_usage"] as? [String: Any] ?? [:]
         let usageFetched = (usage["fetched_at"] as? Double).flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
-        let usageWindows = (usage["windows"] as? [[String: Any]] ?? []).filter { $0["state"] as? String == "fresh" }
+        // Un relevé périmé reste affiché, daté, tant qu'il est plus jeune que sa fenêtre.
+        let usageWindows = (usage["windows"] as? [[String: Any]] ?? []).filter { window in
+            guard let usageFetched, let minutes = window["duration_minutes"] as? Int else { return false }
+            return ["fresh", "last_known"].contains(window["state"] as? String ?? "") && now - usageFetched <= Double(minutes) * 60
+        }
+        let usageFresh = usageFetched.map { now - $0 <= (usage["max_age_seconds"] as? Double ?? 600) } ?? false
         let codeFresh = windows.contains { $0["state"] as? String == "fresh" } && (fetched.map { now - $0 <= maxAge } ?? false)
+        // Cache Claude Code sans chiffre utilisable : toutes ses fenêtres sont échues ou inconnues.
+        let codeCurrent = windows.contains { window in
+            ["fresh", "stale_lower_bound"].contains(window["state"] as? String ?? "") && (window["resets_at"] as? Double ?? 0) > now
+        }
         let useDesktop = display != "refusal" && !codeFresh && !usageWindows.isEmpty
-            && (usageFetched.map { now - $0 <= (usage["max_age_seconds"] as? Double ?? 600) } ?? false)
+            && (usageFresh || !codeCurrent || (usageFetched ?? 0) > (fetched ?? 0))
         if useDesktop {
             ForEach(Array(usageWindows.enumerated()), id: \.offset) { _, window in
                 let minutes = window["duration_minutes"] as? Int ?? 0
                 quotaGaugeRow("Claude · " + (minutes > 0 ? quotaWindowLabel(minutes) : "fenêtre"), symbol: "bubble.left.and.bubble.right",
-                              percent: window["remaining_percent"] as? Double,
-                              note: plan + " · historique Claude Desktop, relevé il y a " + claudeQuotaAge(usageFetched.map { now - $0 }))
+                              percent: (window["remaining_percent"] as? Double) ?? (window["used_percent_last"] as? Double).map { 100 - $0 },
+                              note: plan + " · historique Claude Desktop, relevé il y a " + claudeQuotaAge(usageFetched.map { now - $0 }),
+                              dated: !usageFresh)
             }
         } else if display != "refusal" {
             ForEach(Array(windows.enumerated()), id: \.offset) { _, window in
                 let minutes = window["duration_minutes"] as? Int ?? 0
-                let title = "Claude Code · cache local · " + (minutes > 0 ? quotaWindowLabel(minutes) : "fenêtre")
+                let title = "Claude · " + (minutes > 0 ? quotaWindowLabel(minutes) : "fenêtre")
                 let resetEpoch = (window["resets_at"] as? Double).flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
                 let reset = resetEpoch.map { Date(timeIntervalSince1970: $0) }
                 let tickState = window["state"] as? String ?? "unknown"
@@ -816,9 +828,9 @@ struct Dashboard: View {
                     quotaGaugeRow(title, symbol: "terminal", percent: window["remaining_percent"] as? Double,
                                   note: plan + " · relevé il y a " + age + (reset.map { " · reset " + localDateTime($0) } ?? ""))
                 case "stale_lower_bound":
-                    quotaGaugeRow(title, symbol: "terminal", percent: nil,
+                    quotaGaugeRow(title, symbol: "terminal", percent: lowerBound.map { 100 - $0 },
                                   note: "≥ \(Int(lowerBound ?? 0)) % utilisés, relevé il y a " + age
-                                    + (reset.map { " · reset " + localDateTime($0) } ?? ""))
+                                    + (reset.map { " · reset " + localDateTime($0) } ?? ""), dated: true)
                 case "reset_elapsed":
                     quotaGaugeRow(title, symbol: "terminal", percent: nil,
                                   note: "Fenêtre réinitialisée à " + (reset.map { localTime($0) } ?? "?") + ", usage depuis inconnu")

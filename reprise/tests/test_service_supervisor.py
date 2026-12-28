@@ -174,6 +174,7 @@ class SuperviseTests(unittest.TestCase):
                         mock.patch.object(claude_quota, 'run_native', return_value={'status': 'observed'}), \
                         mock.patch.object(claude_quota, 'refresh_from_banner'), \
                         mock.patch.object(claude_quota, 'quota_summary', return_value={'status': 'ok'}), \
+                        mock.patch('claude_code_quota.refresh_usage', return_value='recent'), \
                         mock.patch.object(claude_quota, 'admit_queue_continuation', return_value={'status': 'none'}), \
                         mock.patch.object(delegation_resume, 'run_due', return_value={'status': 'finished'}), \
                         mock.patch.object(private_search, 'cleanup'), \
