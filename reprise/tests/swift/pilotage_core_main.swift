@@ -45,6 +45,7 @@ check(supported("Le total est de 117,60 € pour 3 licences.", quote, [sale]), "
 check(!supported("Le total est de 117,60 €.", quote), "chiffre sans calculatrice")
 check(!supported("Le total est de 118,20 €.", quote, [sale]), "chiffre différent de la calculatrice")
 check(supported("Environ 33,33.", "100 divisé par 3", [PilotageCalculator.evaluate("100/3")!]), "arrondi lisible")
+check(PilotageCalculator.states("Environ 33,33 €", PilotageCalculator.evaluate("100/3")!) && !PilotageCalculator.states("100 € à 3", PilotageCalculator.evaluate("100/3")!), "résultat donné ou non")
 check(supported("1. ASI1\n2. AFM", "Classe ces 2 noms : AFM, ASI1"), "numéros de liste et noms")
 check(supported("En 1789.", "En quelle année a eu lieu la prise de la Bastille ?"), "connaissance sans calcul")
 
