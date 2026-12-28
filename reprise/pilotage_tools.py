@@ -8,6 +8,7 @@ période de dix minutes (« pas de test en boucle infinie », décision opérate
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import difflib
 import json
 import os
 from pathlib import Path
@@ -75,9 +76,12 @@ _RULES = tuple((tool, re.compile(pattern)) for tool, pattern in (
     ('routes', r"\b(?:quels?|quelles?|liste|lister|montre|affiche|voir)\b.*\b(?:agents?|routes?|modeles?|experts?)\b.*"
                r"\b(?:disponibles?|actifs?|actives?|configure(?:e?s?)|gratuite?s?|prete?s?)\b"),
     ('routes', r"^qui (?:peut|sait) (?:me |nous )?repondre(?: gratuitement| maintenant)?" + _END),
-    ('issues', _LEAD + r"(?:(?:combien|nombre|quel(?:le)?s?|liste|lister|montre|affiche|donne|voir|est|sont|y|a-t-il|il|le|la|les|des|de|du|moi|mes|nos|toutes?|tous)[ -]|d')*(?:issues?|tickets?|pull requests?|prs?)\b"
+    ('issues', _LEAD + r"(?:(?:combien|nombre|quel(?:le)?s?|liste|lister|montre|affiche|donne|voir|est|sont|y|a-t-il|il|le|la|les|des|de|du|moi|mes|nos|toutes?|tous|vois|tu|avons|nous)[ -]|d')*(?:issues?|tickets?|pull requests?|prs?)\b"
                r"(?:,| (?:et|ou|d'|de|du|des|les?|ce|sur|dans|projet|depot|reprise|issues?|prs?|pull requests?|sont|sont-elles|y a-t-il|il y a|"
                r"avons-nous|a-t-on|on a|ouverte?s?|en cours|en attente|restantes?|actuelles?))*" + _END),
+    ('issues', r"^(?:lesquel(?:le)?s|quel(?:le)?s (?:issues?|prs?|pull requests?|tickets?))\b.*\b(?:attribue|assigne|reserve|prise?)e?s?\b"),
+    ('issues', r"\b(?:issues?|prs?|pull requests?|tickets?) (?:sans (?:agent|harness)|(?:non|pas) (?:attribue|assigne|reserve)e?s?)" + _END),
+    ('diagnostic', r"\b(?:connexions?|liaisons?)\b.*\b(?:vert|verte?s|rouges?|oranges?)" + _END),
     ('memoire', r"\bqu'?(?:e |')?(?:avait-on|a-t-on|avons-nous|avions-nous|on avait|on a) (?:deja )?(?:decide|choisi|retenu|note)\b"),
     ('memoire', r"\b(?:quelle|quelles|rappelle|retrouve)\b.*\bdecisions?\b"),
 ))
@@ -94,8 +98,15 @@ _RECIPIENT = tuple(re.compile(pattern) for pattern in (
 RECIPIENT_NOTE = 'Cette demande vous est destinée : traitez-la vous-même, sans la déléguer.\n\n'
 
 
+# Fautes de frappe courantes (« conbien ») : seulement vers ces mots, à une lettre près.
+_SPELLING = ('combien', 'agents', 'connexions', 'issues', 'quotas')
+
+
 def _normal(request):
-    return ' '.join(_fold(request).replace('’', "'").split()).strip(' ?!.')
+    text = ' '.join(_fold(request).replace('’', "'").split()).strip(' ?!.')
+    text = re.sub(r'\by[ -]a[ -]?t?[ -]?il\b', 'y a-t-il', text)
+    return re.sub(r'\b[a-z]{6,}\b', lambda m: (difflib.get_close_matches(m[0], _SPELLING, 1, 0.85) or [m[0]])[0]
+                  if m[0] + 's' not in _SPELLING else m[0], text)
 
 
 def marked(request):
@@ -117,6 +128,23 @@ def recipient(request):
 def resumes(request):
     """« Reprends la tâche coupée » : l'app repose la dernière question restée sans réponse."""
     return bool(_RESUME.match(_normal(request)))
+
+
+# Demandes que le modèle local traite sans rien consulter. Ses propres tris en refusaient la moitié (essais du 28/12).
+_SOCIAL = re.compile(r"^(?:(?:bonjour|bonsoir|salut|coucou|hello|merci|ok|d'accord|parfait|super|au revoir|bonne (?:nuit|soiree|journee)|"
+                     r"beaucoup|bien|ca va|c'est (?:clair|bon|parfait|note)|tout le monde|a demain|a toi)[ ,!.?]*)+$")
+_GIVEN_TEXT = re.compile(_LEAD + r"(?:reformule|corrige|traduis|resume|raccourcis|simplifie)(?:r|z)?\b[^:«\"]{0,60}[:«\"] ?\S+(?: \S+)", re.S)
+_SUM = re.compile(r"\b(?:combien|total|calcule|fait|font|reste|moyenne|pourcentage)\b|%")
+_PROJECT = re.compile(r"\b(?:issues?|prs?|pull requests?|tickets?|commits?|branches?|depot|projet|reprise|tests?|agents?|routes?|quotas?|versions?|lignes?|fichiers?)\b|#\d|@")
+
+
+def local(request):
+    """Vrai si la demande contient tout ce qu'il faut : politesse, texte fourni à transformer, calcul posé en phrase."""
+    text = _normal(request)
+    if _SOCIAL.match(text) or _GIVEN_TEXT.match(text):
+        return True
+    return (len(text) <= MAX_REQUEST and len(re.findall(r'\d+(?:[.,]\d+)?', text)) >= 2
+            and _SUM.search(text) is not None and _PROJECT.search(marked(request)) is None)
 
 
 def choose(request):
@@ -292,16 +320,28 @@ def memory(context):
     return '**Dans la mémoire du projet**\n' + '\n'.join(lines)
 
 
+_AGENT_BRANCH = re.compile(r'^(claude|codex|agy|antigravity|dsh|asi1|autoclaw|chatgpt|metaai)/')
+
+
+def _agent(row):
+    """Agent qui s'en occupe : label « agent:… », sinon préfixe de la branche de la PR ; None si personne."""
+    names = [label.get('name', '') for label in row.get('labels') or []]
+    label = next((name[6:] for name in names if name.startswith('agent:')), None)
+    branch = _AGENT_BRANCH.match((row.get('head') or {}).get('ref') or '')
+    return label or (branch and branch.group(1))
+
+
 def issues(context):
-    repo, items, truncated = context.issues()
-    opened = {False: [], True: []}
-    for item in items:
-        opened['pull_request' in item].append(item)
+    repo, rows, pulls, truncated = context.issues()
+    free = re.search(r'\b(?:sans|non|pas|aucune?|personne)\b', _fold(context.request)) is not None
     def group(name, rows):
-        lines = [f"- [#{row['number']}]({row['html_url']}) {row['title']}" for row in rows[:10]]
+        rows = [row for row in rows if not (free and _agent(row))]
+        lines = [f"- [#{row['number']}]({row['html_url']}) {row['title']}" + (f' ({_agent(row)})' if _agent(row) else '') for row in rows[:10]]
         more = [f'- et {len(rows) - 10} autres'] if len(rows) > 10 else []
+        name += ' sans agent' if free else ''
         return '\n'.join([f"**{name} : {len(rows)}{' ou plus' if truncated else ''}**", *lines, *more])
-    return '\n\n'.join([group('Issues ouvertes', opened[False]), group('PR ouvertes', opened[True]), f'Lu à l\'instant sur GitHub ({repo}).'])
+    return '\n\n'.join([group('Issues ouvertes', [row for row in rows if 'pull_request' not in row]), group('PR ouvertes', pulls),
+                        f"Lu à l'instant sur GitHub ({repo})."])
 
 
 RUN = {'routes': routes, 'quotas': quotas, 'demandes': requests, 'diagnostic': diagnostic, 'tests': tests,
@@ -372,8 +412,10 @@ class Context:
         import reprise_gh
         repo = project_kanban.repo_from_origin(
             project_registry._git_origin(self.project['source_repository'], 'Source repository'))
-        return repo, *project_kanban._paged(
-            lambda path: reprise_gh.request('operator', 'GET', path, op='read', repo=repo)[1], f'/repos/{repo}/issues?state=open')
+        read = lambda path: reprise_gh.request('operator', 'GET', path, op='read', repo=repo)[1]
+        rows, more_issues = project_kanban._paged(read, f'/repos/{repo}/issues?state=open')
+        pulls, more_pulls = project_kanban._paged(read, f'/repos/{repo}/pulls?state=open')
+        return repo, rows, pulls, more_issues or more_pulls
 
     def memory(self):
         import project_recall
