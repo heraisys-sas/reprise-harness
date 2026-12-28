@@ -1,7 +1,8 @@
 """Outils du Pilotage (demande opérateur 28/12) : un outil par question, résultat rendu en Markdown.
 
-Le modèle local choisit seulement l'outil ; Reprise l'exécute et écrit elle-même la réponse,
-donc aucun chiffre ni état n'est reformulé par un modèle. Aucun outil n'en appelle un autre et
+Des règles de mots choisissent l'outil (`choose`), puis Reprise l'exécute et écrit la réponse : aucun
+modèle ne décide ni ne reformule. Mesure du 28/12 : le modèle Apple ne trouvait que 4 outils sur 9 et
+lançait les tests à tort ; une demande hors des règles part donc au modèle local puis à ASI1. Aucun outil n'en appelle un autre et
 rien n'est relancé : un essai de route par demande, relu s'il est récent, trois échecs au plus par
 période de dix minutes (« pas de test en boucle infinie », décision opérateur 28/12). Aucun ne change la configuration.
 """
@@ -50,6 +51,46 @@ def named_routes(request):
     return found
 
 
+_LEAD = r"^(?:(?:bonjour|dis|stp|est-ce que|peux-tu|tu peux|pourrais-tu|merci de)[ ,]+)*"
+_END = r'(?: (?:stp|svp|bien|maintenant|encore|toujours|actuellement|aujourd\'hui))*$'
+_WORKS = r'(?:marche|fonctionne|repond)(?:-t-(?:il|elle))?'
+# Demande de travail sur un texte ou du code : jamais un outil, même si elle en cite un.
+_WORK = re.compile(_LEAD + r'(?:traduis|traduire|ecris|ecrire|redige|corrige|corriger|ajoute|ajouter|cree|creer|explique|expliquer|resume|'
+                   r'analyse|analyser|reformule|implemente|modifie|modifier|code|coder|fais|faire|documente|propose|supprime)\b')
+# « @ » remplace un nom de route. L'ordre compte : une panne avant un simple essai.
+_RULES = tuple((tool, re.compile(pattern)) for tool, pattern in (
+    ('tests', _LEAD + r"(?:re)?(?:lance|lancer|execute|executer|passe|passer) (?:moi )?(?:(?:tous|toute|toutes) )?(?:les |la suite (?:complete )?"
+              r"(?:de |des )?|mes )?tests?(?: (?:du|de ce|de mon) (?:projet|depot)| de reprise| complets?| unitaires| au complet)*" + _END),
+    ('diagnostic', r"\bpourquoi\b.*@.*\b(?:repond|marche|fonctionne|demarre|connecte)\w*\b.*\b(?:pas|plus)\b"),
+    ('diagnostic', r"@ (?:ne |n')?(?:repond|marche|fonctionne|demarre) (?:pas|plus)\b"),
+    ('diagnostic', r"\bqu'?est-ce qui (?:ne (?:marche|fonctionne|repond) (?:pas|plus)|est (?:mal configure|bloque))(?: dans reprise)?" + _END),
+    ('diagnostic', r"\bdiagnosti(?:c|que)\b.*(?:@|\breprise\b)"),
+    ('essai', _LEAD + r"(?:essaie|essaye|essayer|teste|tester|verifie|verifier)(?: si)?(?: (?:la route|l'agent|le|la))? @(?: " + _WORKS + ')?' + _END),
+    ('essai', _LEAD + r"(?:est-ce que )?(?:(?:la route|l'agent|le|la) )?@ " + _WORKS + _END),
+    ('quotas', r"\b(?:quel|quels|combien|reste|restant|restants|etat|voir|mes|mon|montre|affiche)\b.*\bquotas?\b"),
+    ('quotas', r"^quotas?\b"),
+    ('quotas', r"\breste(?:-t-il)? combien\b.*@|\bcombien\b.*\breste\b.*@"),
+    ('demandes', r"\bou en (?:est|sont)\b.*\b(?:demandes?|taches?|delegations?)\b"),
+    ('demandes', r"\b(?:demandes?|delegations?) (?:sont )?(?:en cours|en attente|interrompues?|coupees?)" + _END),
+    ('routes', r"\b(?:quels?|quelles?|liste|lister|montre|affiche|voir)\b.*\b(?:agents?|routes?|modeles?|experts?)\b.*"
+               r"\b(?:disponibles?|actifs?|actives?|configure(?:e?s?)|gratuite?s?|prete?s?)\b"),
+    ('routes', r"^qui (?:peut|sait) (?:me |nous )?repondre(?: gratuitement| maintenant)?" + _END),
+    ('memoire', r"\bqu'?(?:e |')?(?:avait-on|a-t-on|avons-nous|avions-nous|on avait|on a) (?:deja )?(?:decide|choisi|retenu|note)\b"),
+    ('memoire', r"\b(?:quelle|quelles|rappelle|retrouve)\b.*\bdecisions?\b"),
+))
+MAX_REQUEST = 160
+
+
+def choose(request):
+    """Outil qui répond à toute la demande, ou None. Une demande longue ou un travail à faire part au modèle."""
+    text = ' '.join(_fold(request).replace('’', "'").split()).strip(' ?!.')
+    if not text or len(text) > MAX_REQUEST or _WORK.match(text):
+        return None
+    for name, _ in NAMES:
+        text = re.sub(r'\b%s\b' % re.escape(name), '@', text)
+    return next((tool for tool, pattern in _RULES if pattern.search(text)), None)
+
+
 def _links():
     import links_status
     return links_status.status(ROOT, state_directory(ROOT))['nodes']
@@ -87,13 +128,14 @@ def _read_quota(engine):
 
 def _window(window):
     minutes = window.get('duration_minutes')
-    label = {300: '5 heures', 10080: '7 jours'}.get(minutes) or (f'{minutes:g} minutes' if minutes else 'période non précisée')
+    label = ('période non précisée' if not minutes else f'{minutes / 1440:g} jours' if minutes >= 2880 and minutes % 1440 == 0
+             else f'{minutes / 60:g} heures' if minutes % 60 == 0 else f'{minutes:g} minutes')
     left = window.get('remaining_percent')
-    if left is None and window.get('utilization') is not None:
-        left = 100 - window['utilization']
-    text = f'{label} : ' + ('reste non mesuré' if left is None else f'reste {round(left)} %')
+    most = window.get('used_percent_min')  # relevé ancien : la consommation n'a pu qu'augmenter
+    text = f'{label} : ' + (f'reste {round(left)} %' if left is not None else
+                            f'reste au plus {round(100 - most)} %' if most is not None else 'reste non mesuré')
     reset = window.get('resets_at')
-    if isinstance(reset, (int, float)):
+    if isinstance(reset, (int, float)) and reset > time.time():
         text += time.strftime(', remise à zéro le %d/%m à %H:%M', time.localtime(reset))
     return text
 
@@ -204,7 +246,7 @@ def memory(context):
     if found.get('status') != 'ok':
         return f"La mémoire du projet n'est pas lisible : {found.get('message') or 'cause inconnue'}"
     if not found['facts']:
-        return 'Rien trouvé dans la mémoire du projet sur ce sujet.'
+        return None  # ASI1 peut encore chercher dans le dépôt
     lines = []
     for fact in found['facts']:
         text = ' '.join(str(fact['text']).split())
@@ -280,11 +322,12 @@ class Context:
 
 
 def run(tool, context):
-    """{'status': 'ok', 'text'} ; une cause nommée est une réponse, jamais un silence."""
+    """{'status': 'ok', 'text'} ; une cause nommée est une réponse. 'none' : rien trouvé, la question continue vers les modèles."""
     import operator_delegate as od
     import reprise_verify
     try:
-        return {'status': 'ok', 'tool': tool, 'text': RUN[tool](context)}
+        text = RUN[tool](context)
+        return {'status': 'ok', 'tool': tool, 'text': text} if text else {'status': 'none', 'tool': tool}
     except od.Refused as refused:
         return {'status': 'ok', 'tool': tool, 'text': refused.message}
     except (reprise_verify.VerifyRefused, ValueError, OSError) as error:

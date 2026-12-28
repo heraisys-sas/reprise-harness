@@ -6,22 +6,11 @@ import FoundationModels
 // projet, une donnée récente ou une action passe à ASI1. En cas d'erreur ou de doute, on passe aussi.
 // Il ne calcule pas de tête : il pose l'opération, la calculatrice de Reprise la fait (demande opérateur 28/12).
 
-/// Outils de Reprise (pilotage_tools.py). Le modèle en choisit un au plus ; Reprise l'exécute et écrit la réponse.
-@Generable enum LocalTool: String, CaseIterable, Sendable {
-    case aucun, routes, quotas, demandes, diagnostic, tests, essai, memoire
-}
-
 @Generable struct LocalReply {
-    @Guide(description: "Outil de Reprise qui répond à la nouvelle demande ; aucun sinon")
-    var outil: LocalTool
     @Guide(description: "Vrai seulement si la réponse est certaine sans lire le projet, un fichier, le web ni une donnée récente")
     var suffisant: Bool
     @Guide(description: "Réponse complète, en français ; vide si suffisant est faux")
     var reponse: String
-}
-
-enum LocalOutcome: Sendable {
-    case answer(LocalAnswer), tool(LocalTool)
 }
 
 struct LocalAnswer: Sendable {
@@ -57,7 +46,7 @@ struct CalculatorTool: Tool {
 actor LocalResponder {
     static let instructions = """
     Tu es l'assistant de conversation de Reprise, une application qui suit des projets logiciels. \
-    Tu n'as accès à aucun fichier, dépôt, ticket, journal ni site web, et tu ne peux rien exécuter toi-même. \
+    Tu n'as accès à aucun fichier, dépôt, ticket, journal ni site web, et ton seul outil est la calculatrice. \
     Ne calcule jamais de tête : pour tout calcul, appelle la calculatrice, puis réponds avec le résultat qu'elle a rendu. \
     Pour retrouver un montant avant une taxe ou une remise de t %, divise au lieu de retrancher : un prix hors taxes est \
     TTC / (1 + t / 100), un prix avant remise est le prix remisé / (1 - t / 100). \
@@ -66,21 +55,11 @@ actor LocalResponder {
     Mets « suffisant » à faux pour tout ce qui concerne l'état du projet, son code, ses fichiers, ses changements, \
     ses risques ou ses prochaines actions, pour une information récente, une analyse longue, une action à faire, ou au moindre doute. \
     N'invente jamais un fait.
-    Choisis « outil » selon la nouvelle demande seulement :
-    - routes : quels agents ou routes sont disponibles, et leur coût.
-    - quotas : ce qu'il reste comme quota ou crédit.
-    - demandes : où en sont les demandes déjà déléguées.
-    - diagnostic : pourquoi un agent, une application ou un service ne répond pas, ou ce qui est mal configuré.
-    - tests : lancer les tests du projet.
-    - essai : vérifier qu'une route nommée répond.
-    - memoire : retrouver une décision ou un fait déjà noté sur le projet.
-    - aucun : tout le reste, dont une analyse, une modification, une délégation ou une question générale.
-    Si « outil » n'est pas aucun, laisse la réponse vide et mets « suffisant » à faux.
     """
 
     /// La réponse locale, ou nil si la demande doit partir à ASI1. Délai borné à 20 s.
     /// `text` : la demande et ses échanges précédents ; `request` : la demande seule.
-    func reply(to text: String, request: String) async -> LocalOutcome? {
+    func reply(to text: String, request: String) async -> LocalAnswer? {
         guard case .ready = RequestStructurer.modelState else { return nil }
         let log = CalculationLog()
         let answer = try? await withThrowingTaskGroup(of: LocalReply?.self) { group in
@@ -100,13 +79,11 @@ actor LocalResponder {
             group.cancelAll()
             return first
         }
-        guard let answer else { return nil }
-        if answer.outil != .aucun { return .tool(answer.outil) }
-        guard answer.suffisant else { return nil }
+        guard let answer, answer.suffisant else { return nil }
         let clean = answer.reponse.trimmingCharacters(in: .whitespacesAndNewlines)
         let calculations = await log.entries
         guard !clean.isEmpty,
               PilotageCalculator.supports(clean, to: request, given: text, calculations: calculations) else { return nil }
-        return .answer(LocalAnswer(text: clean, calculations: calculations))
+        return LocalAnswer(text: clean, calculations: calculations)
     }
 }

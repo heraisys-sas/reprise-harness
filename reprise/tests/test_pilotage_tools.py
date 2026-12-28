@@ -82,10 +82,43 @@ class RenderTests(unittest.TestCase):
         self.assertIn('continuent', pt.tests(full))
         self.assertEqual(full.calls, [('verify', 'full')])
 
+    def test_old_quota_reading_gives_a_bound_and_no_past_reset(self):
+        window = {'duration_minutes': 43200, 'used_percent_min': 60, 'resets_at': 1}
+        self.assertEqual(pt._window(window), '30 jours : reste au plus 40 %')
+
+    def test_unknown_memory_lets_the_question_continue(self):
+        found = {'status': 'ok', 'facts': []}
+        self.assertEqual(pt.run('memoire', FakeContext('x', memory=found)), {'status': 'none', 'tool': 'memoire'})
+
     def test_named_cause_is_an_answer(self):
         refused = operator_delegate.Refused('profil_requis', 'Aucune intégration')
         self.assertEqual(pt.run('demandes', FakeContext('x', requests=refused))['text'], 'Aucune intégration')
         self.assertIn('commande non déclarée', pt.run('tests', FakeContext('x', verify=ValueError('commande non déclarée')))['text'])
+
+
+class ChooseTests(unittest.TestCase):
+    def test_questions_answered_by_a_tool(self):
+        for tool, questions in {
+            'routes': ('Quels agents sont disponibles ?', 'Qui peut répondre gratuitement ?', 'Liste les routes actives'),
+            'quotas': ('Il me reste combien sur Codex ?', 'Combien me reste-t-il sur Claude ?', 'Quels sont mes quotas ?', 'Quota Codex'),
+            'demandes': ('Où en est ma demande à ASI1 ?', 'Quelles demandes sont en cours ?'),
+            'diagnostic': ('Pourquoi DSH ne répond pas ?', 'ChatGPT ne marche plus', "Qu'est-ce qui est mal configuré ?"),
+            'tests': ('Lance les tests du projet', 'Peux-tu relancer tous les tests ?', 'Exécute la suite complète de tests', 'lance les tests stp'),
+            'essai': ('La route SSH marche ?', 'Essaie Codex', 'Teste la route ASI1', 'Est-ce que Claude Desktop répond ?', 'Vérifie si DSH fonctionne'),
+            'memoire': ("Qu'avait-on décidé sur Morph ?", 'Qu’a-t-on choisi pour la compaction ?', 'Rappelle-moi la décision sur les quotas'),
+        }.items():
+            for question in questions:
+                with self.subTest(question):
+                    self.assertEqual(pt.choose(question), tool)
+
+    def test_work_and_conversation_are_left_to_the_models(self):
+        for question in ('Écris un test pour la calculatrice', 'Traduis en anglais : lance les tests', 'Corrige le bug du bouton Arrêter',
+                         'Fais relire ce projet par Codex', 'Lance les tests et corrige les erreurs', 'Teste le correctif avec Codex',
+                         'Analyse les risques de la PR 811', "Quel est l'état des issues du projet ?", 'Bonjour', 'Ajoute un quota par agent',
+                         "J'ai 1 250 € et je dépense 37,50 € par semaine, combien me reste-t-il ?", 'Pourquoi le bouton ne marche pas ?',
+                         'Ne lance pas les tests', 'Comment lancer les tests ?', 'Explique pourquoi DSH ne répond pas', 'Lance les tests ' + 'x' * 200, ''):
+            with self.subTest(question):
+                self.assertIsNone(pt.choose(question))
 
 
 class TrialTests(unittest.TestCase):
@@ -150,10 +183,10 @@ class CommandTests(unittest.TestCase):
                 self.assertEqual(pt.main(['pilotage-tool', '--tool', 'routes', '--project-id', 'p']), 2)
             self.assertIn(cause, json.loads(out.getvalue())['message'])
 
-    def test_swift_names_match(self):
-        source = (ROOT / 'swift/Composer/LocalResponder.swift').read_text(encoding='utf-8')
-        cases = source.split('case aucun, ', 1)[1].split('\n', 1)[0].split(', ')
-        self.assertEqual(tuple(cases), pt.TOOLS)
+    def test_every_tool_has_a_progress_line_in_the_app(self):
+        source = (ROOT / 'swift/Pilotage/PilotageModel.swift').read_text(encoding='utf-8')
+        activities = source.split('toolActivities = [', 1)[1].split(']', 1)[0]
+        self.assertTrue(all(f'"{tool}":' in activities for tool in pt.TOOLS))
 
 
 if __name__ == '__main__':
