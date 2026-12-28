@@ -1,6 +1,7 @@
 ## Non publié
 
 - Jauges Claude : Reprise fait relever le quota par Claude Code toutes les 7 minutes environ (données de `/usage`, sans tour de modèle ni coût), au lieu d'attendre qu'une app Claude le fasse. Un relevé plus ancien reste en jauge, atténuée et datée (#612). À confirmer sur le Mac, depuis le service planifié.
+- Antigravity CLI : une délégation peut écrire et lancer des commandes, dans le seul dossier du projet. Une action refusée n'arrête plus le tour sans réponse : Reprise relance une fois, puis nomme l'action. À confirmer sur le Mac.
 - DSH lancé par Reprise ne demande plus de titre de conversation à une route facturée à l'usage (#843).
 
 ## 0.4.0 — durcissements sécurité, analyseurs CI, sessions MCP et délégation multi-canaux

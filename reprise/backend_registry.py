@@ -185,9 +185,10 @@ BACKENDS = {
     },
     # antigravity-cli : CLI agy avec clé Google AI Studio (GEMINI_API_KEY) ;
     # gratuit mais NON PRIVÉ (privacy='non_private'), jamais élu automatiquement.
+    # Écrit et exécute dans le seul dossier du projet, bac à sable d'agy (décision opérateur 28/12).
     'antigravity-cli': {
         'billing': 'free', 'modes': ('expertise',), 'workspace_write_default': False,
-        'write_capable': False, 'consent': False, 'memory_snapshot': False,
+        'write_capable': True, 'consent': False, 'memory_snapshot': False,
         'handler': True, 'session': 'stdio_thread', 'auto_route': False, 'async_result': False,
         'safety': 'standard', 'light': False, 'privacy': 'non_private',
     },

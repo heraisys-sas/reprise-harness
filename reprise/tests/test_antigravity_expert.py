@@ -36,7 +36,7 @@ for arg in sys.argv[1:]:
         sys.exit(2)
 if "--settings" in sys.argv:
     doc = json.load(open(sys.argv[sys.argv.index("--settings") + 1]))
-    unknown = set(doc) - {"model", "modelProvider"}
+    unknown = set(doc) - {"model", "modelProvider", "toolPermission", "permissions"}
     if unknown:
         sys.stderr.write("Error: --settings: unknown setting " + json.dumps(sorted(unknown)[0]) + "\\n")
         sys.exit(1)
@@ -175,13 +175,54 @@ class AntigravityExpertTests(unittest.TestCase):
             ag_expert.review_cli('/bin/agy', tmp, 'q', model='Gemini 4 Neon (High)', effort='high')
         (argv1, s1), (argv2, s2) = captured
         # Le modèle passe toujours par --model : agy remplace en silence celui de --settings.
-        self.assertEqual((s1, s2), ({'modelProvider': 'gemini'},) * 2)
+        self.assertEqual({s1['modelProvider'], s2['modelProvider']}, {'gemini'})
         self.assertEqual(argv1[argv1.index('--model') + 1], 'Gemini 4 Hydrogen (Medium)')
         self.assertNotIn('--effort', argv1)
         self.assertEqual((default['requested_model'], default['requested_effort']), ('Gemini 4 Hydrogen (Medium)', 'medium'))
         # Choix explicite : prioritaire. Un libellé porte son effort, agy refuse --effort en plus.
         self.assertEqual(argv2[argv2.index('--model') + 1], 'Gemini 4 Neon (High)')
         self.assertNotIn('--effort', argv2)
+
+    def test_cli_writes_and_runs_only_inside_the_project(self):
+        argv = ag_expert.cli_command('/bin/agy', 'q', '/h', '/h/s.json')
+        self.assertEqual(argv[argv.index('--mode') + 1], 'accept-edits')
+        self.assertIn('--sandbox', argv)
+        self.assertNotIn('--dangerously-skip-permissions', argv)
+        self.assertEqual(ag_expert.cli_settings('/p/projet'), {
+            'modelProvider': 'gemini', 'toolPermission': 'proceed-in-sandbox',
+            'permissions': {'allow': ['write_file(/p/projet)']}})
+        self.assertTrue(expert_mcp.workspace_writes('antigravity-cli'))
+
+    def _turns(self, *results):
+        """review_cli avec des tours simulés ; rend (résultat, argv de chaque tour)."""
+        calls, queue = [], list(results)
+
+        def fake_run(argv, cwd, env, timeout):
+            calls.append(argv)
+            line = json.dumps({'event': 'result', 'result': {'conversation_id': 'c1', 'status': 'SUCCESS'} | queue.pop(0)})
+            return 0, line, ''
+        with patch.object(ag_expert, 'preflight_cli', return_value=(None, {'cli_home': str(self.cli_home)})), \
+                patch.object(ag_expert, 'read_ai_studio_key', return_value='k'), \
+                patch.object(ag_expert, '_run_bounded', side_effect=fake_run):
+            return ag_expert.review_cli('/bin/agy', self.project, 'question initiale'), calls
+
+    def test_cli_refused_action_is_retried_once_in_the_same_conversation(self):
+        # Forme relevée sur agy 1.6.3 et 1.6.4 : refus = SUCCESS, réponse vide ou début de texte.
+        refused = {'response': '', 'denied_actions': [{'action': 'unsandboxed', 'display_name': 'Bash'}]}
+        for first in (refused, refused | {'response': 'Je regarde le diff.'}):
+            with self.subTest(first=first['response']):
+                result, calls = self._turns(first, {'response': 'Réponse complète'})
+                self.assertEqual((result['status'], result['response']), ('finished', 'Réponse complète'))
+                self.assertEqual(result['denied_actions'], ['unsandboxed'])
+                self.assertEqual(len(calls), 2)
+                self.assertEqual(calls[1][calls[1].index('--resume') + 1], 'c1')
+                self.assertNotIn('question initiale', calls[1][-1])
+
+    def test_cli_second_refusal_is_named_not_called_an_invalid_output(self):
+        refused = {'response': '', 'denied_actions': [{'action': 'write_file', 'display_name': 'Edit'}]}
+        result, calls = self._turns(refused, refused)
+        self.assertEqual((result['status'], len(calls)), ('failed', 2))
+        self.assertIn('action refusée (write_file)', result['reason'])
 
     def test_cli_model_forms(self):
         url = 'gemini-api://gemini-helium'
