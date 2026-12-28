@@ -18,6 +18,27 @@ MAX_OUTPUT = 4 * 1024 * 1024
 REQUIRED = ('--safe-mode', '--restricted', '--strict-mcp-config', '--permission-prompts',
             '--tools', '--disable-slash-commands', '--no-chrome', '--session-id', '--effort',
             '--verbose')
+READ_ONLY_TOOLS = ('Read', 'Glob', 'Grep')
+READ_ONLY_MAX_TURNS = 8
+
+
+def read_only_gate(init, cwd, model):
+    """Refuse `system/init` unless Claude proves exact read-only snapshot isolation (#830)."""
+    tools = init.get('tools') if isinstance(init.get('tools'), list) else None
+    servers = init.get('mcp_servers') if isinstance(init.get('mcp_servers'), list) else None
+    effective = init.get('model') if isinstance(init.get('model'), str) else ''
+    failures = (
+        (init.get('apiKeySource') != 'none', 'credentials other than the native subscription login'),
+        (servers != [], 'unexpected MCP servers configured'),
+        (tools is None or not all(isinstance(t, str) for t in tools) or set(tools) != set(READ_ONLY_TOOLS),
+         'exposed tools differ from Read, Glob, Grep'),
+        (init.get('permissionMode') != 'dontAsk', 'permission mode differs from dontAsk'),
+        (not isinstance(init.get('cwd'), str) or os.path.realpath(init['cwd']) != os.path.realpath(cwd),
+         'working directory differs from the read-only snapshot'),
+        (not (effective == model or effective.startswith('claude-%s-' % model)),
+         'model differs from the pinned route'),
+    )
+    return next((reason for failed, reason in failures if failed), None)
 
 
 def child_environment():
@@ -34,19 +55,8 @@ def child_environment():
         'CLAUDE_CODE_MAX_TURNS': '1', 'CLAUDE_CODE_MAX_OUTPUT_TOKENS': '32000'}
 
 
-def _parse_output(output):
-    """Parse Claude CLI `--output-format stream-json` (or single JSON `result`).
-
-    When Claude CLI auto-continues after `stop_reason == 'max_tokens'`, the final
-    `result` event carries only the last segment and silently drops earlier text.
-    Reconstruct the complete assistant text from ordered `assistant` events (#808).
-    """
-    stripped = output.strip()
-    if not stripped:
-        raise ValueError('Empty Claude output')
-    events = [json.loads(line) for line in stripped.splitlines() if line.strip()]
-    if not events:
-        raise ValueError('Empty Claude output')
+def _collect_events(events):
+    """Aggregate ordered Claude stream-json events without losing pre-max_tokens text (#808)."""
     terminal = None
     segments = []  # (text, stop_reason)
     seen = set()
@@ -85,6 +95,22 @@ def _parse_output(output):
                     seen.add(key)
                 segments.append((text, stop))
     return terminal, segments, saw_max_tokens
+
+
+def _parse_output(output):
+    """Parse Claude CLI `--output-format stream-json` (or single JSON `result`).
+
+    When Claude CLI auto-continues after `stop_reason == 'max_tokens'`, the final
+    `result` event carries only the last segment and silently drops earlier text.
+    Reconstruct the complete assistant text from ordered `assistant` events (#808).
+    """
+    stripped = output.strip()
+    if not stripped:
+        raise ValueError('Empty Claude output')
+    events = [json.loads(line) for line in stripped.splitlines() if line.strip()]
+    if not events:
+        raise ValueError('Empty Claude output')
+    return _collect_events(events)
 
 
 def run(command, root, env, prompt='', timeout=20):
@@ -218,8 +244,11 @@ def preflight(program, root, env, deadline, required=REQUIRED):
 
 
 def review(program, root, question, *, model, effort='medium', paths=None, evidence='',
-           thread_id=None, subscription_only=True, timeout=300):
+           thread_id=None, subscription_only=True, timeout=300, read_only_root=None):
     root = Path(root).resolve(strict=True)
+    ro_root = Path(read_only_root).resolve(strict=True) if read_only_root is not None else None
+    if ro_root is not None and (not ro_root.is_dir() or thread_id is not None):
+        raise ValueError('Read-only snapshot review requires a new session and existing snapshot directory')
     if program is None:
         program = default_program()
     if not root.is_dir() or not isinstance(question, str) or not question.strip() or len(question) > QUESTION_MAX_CHARS:
@@ -238,15 +267,48 @@ def review(program, root, question, *, model, effort='medium', paths=None, evide
         return result | {'status': 'billing_unverified', 'backend': 'claude-code', 'reason':
                          'Confirm subscription access and disable paid extra usage before enabling Claude.'}
     env = child_environment()
+    if ro_root is not None:
+        env['CLAUDE_CODE_MAX_TURNS'] = str(READ_ONLY_MAX_TURNS)
     deadline = time.monotonic() + timeout
     try:
-        refused = preflight(program, root, env, deadline)
+        refused = preflight(program, ro_root or root, env, deadline)
         if refused:
             return result | refused
-        command = [program, *SAFE, '--print', '--verbose', '--output-format', 'stream-json',
-                   '--model', model, '--effort', effort, '--resume' if thread_id else '--session-id', ident]
-        code, output, _ = run(command, root, env, prompt, deadline-time.monotonic())
-        terminal, segments, saw_max_tokens = _parse_output(output)
+        if ro_root is not None:
+            import claude_worker
+            tools_csv = ','.join(READ_ONLY_TOOLS)
+            command = [program, '--safe-mode', '--restricted', '--strict-mcp-config',
+                       '--mcp-config', '{"mcpServers":{}}', '--tools', tools_csv,
+                       '--allowedTools', tools_csv, '--permission-mode', 'dontAsk',
+                       '--permission-prompts', 'none', '--disable-slash-commands', '--no-chrome',
+                       '--print', '--verbose', '--output-format', 'stream-json',
+                       '--model', model, '--effort', effort, '--session-id', ident]
+            seen, events = {}, []
+
+            def on_event(event):
+                if 'init' not in seen and (event is None or event.get('type') != 'system'):
+                    seen['init'], seen['refusal'] = {}, 'event before init' if event else 'oversized line before init'
+                    return False
+                if event is None:
+                    return True
+                if event.get('type') == 'system' and event.get('subtype') == 'init' and 'init' not in seen:
+                    seen['init'], seen['refusal'] = event, read_only_gate(event, ro_root, model)
+                    return seen['refusal'] is None
+                events.append(event)
+                return True
+
+            code = claude_worker.stream(command, ro_root, env, prompt, deadline, on_event)
+            if seen.get('refusal'):
+                return result | {'status': 'blocked_isolation', 'inference_may_have_started': True,
+                                 'reason': 'Init event refused (%s); process group killed.' % seen['refusal']}
+            if 'init' not in seen:
+                return result | {'reason': 'No init event: read-only isolation unproven; no automatic retry.'}
+            terminal, segments, saw_max_tokens = _collect_events(events)
+        else:
+            command = [program, *SAFE, '--print', '--verbose', '--output-format', 'stream-json',
+                       '--model', model, '--effort', effort, '--resume' if thread_id else '--session-id', ident]
+            code, output, _ = run(command, root, env, prompt, deadline-time.monotonic())
+            terminal, segments, saw_max_tokens = _parse_output(output)
         if not isinstance(terminal, dict) or terminal.get('type') != 'result' or terminal.get('session_id') != ident:
             return result | {'reason': 'Unrecognized terminal result or session identity.'}
         # A zero exit code alone is never evidence of success or remaining quota.
@@ -284,6 +346,10 @@ def review(program, root, question, *, model, effort='medium', paths=None, evide
             return result | {'reason': 'Effective model differs from the pinned route.'}
         extra = ({'continued_after_max_tokens': True, 'assistant_segments': len(segments)}
                  if saw_max_tokens else {})
+        if ro_root is not None:
+            return result | {'status': 'finished', 'resumable': False, 'read_only_tools': list(READ_ONLY_TOOLS),
+                             'model': effective, 'response': answer,
+                             'billing': 'Claude subscription; extra usage disabled by operator'} | extra
         return result | {'status': 'finished', 'thread_id': ident, 'resumable': True,
                          'model': effective, 'response': answer,
                          'billing': 'Claude subscription; extra usage disabled by operator'} | extra

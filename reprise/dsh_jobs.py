@@ -257,29 +257,56 @@ def _review(db, payload):
         import delegation_stream
         writer = delegation_stream.StreamWriter(db, root, payload['request_key'])
     on_stream = writer.append if writer is not None else None
-    if backend == 'claude-code':
-        import claude_expert
-        result = claude_expert.review(program, root, question, paths=payload['paths'], thread_id=thread_id,
-                                      subscription_only=payload['subscription_only'],
-                                      timeout=payload['timeout'], **extra, **route)
-    elif backend == 'autoclaw':
-        import autoclaw_expert
-        result = autoclaw_expert.review(program, root, question, route=route, home=payload['home'],
-                                        state=payload['state'], thread_id=thread_id,
-                                        paths_=payload['paths'], timeout=payload['timeout'],
-                                        on_stream=on_stream, **extra)
-    elif backend == 'remote-ssh':
-        import remote_agent
-        result = remote_agent.review(route['machine'], root, question, state=payload['state'],
-                                     paths=payload['paths'], timeout=payload['timeout'], **extra)
-    elif backend == 'dsh':
-        import dsh_expert
-        result = dsh_expert.review(program, root, question, route=route, profile=payload['profile'],
-                                   state=payload['state'], thread_id=thread_id, paths=payload['paths'],
-                                   timeout=payload['timeout'], call_chain=payload.get('call_chain'),
-                                   tools=payload.get('tools'), on_stream=on_stream, **extra)
-    else:
-        raise ValueError('Backend non détachable')
+    review_info = payload.get('review') or {}
+    snap, snap_note = None, None
+    review_src = review_info.get('source') or {}
+    review_wt = (review_info.get('worktree')
+                 if 'issue' in review_src and 'merge_base' in review_src and review_src.get('files', 0) > 0
+                 else None)
+    has_review_wt = bool(review_wt and thread_id is None and Path(review_wt).is_dir())
+    if backend in ('claude-code', 'dsh') and has_review_wt:
+        import reprise_verify
+        import review_snapshot
+        try:
+            snap = review_snapshot.create(payload['state'], review_wt)
+        except (reprise_verify.VerifyRefused, OSError, subprocess.SubprocessError) as error:
+            snap_note = {'mode': 'none', 'fallback_reason': str(error) if isinstance(error, reprise_verify.VerifyRefused)
+                         else type(error).__name__}
+    try:
+        if backend == 'claude-code':
+            import claude_expert
+            ro_root = snap['tree'] if snap is not None else None
+            result = claude_expert.review(program, root, question, paths=payload['paths'], thread_id=thread_id,
+                                          subscription_only=payload['subscription_only'],
+                                          timeout=payload['timeout'], read_only_root=ro_root, **extra, **route)
+        elif backend == 'autoclaw':
+            import autoclaw_expert
+            result = autoclaw_expert.review(program, root, question, route=route, home=payload['home'],
+                                            state=payload['state'], thread_id=thread_id,
+                                            paths_=payload['paths'], timeout=payload['timeout'],
+                                            on_stream=on_stream,
+                                            workdir=review_wt if has_review_wt else None, **extra)
+        elif backend == 'remote-ssh':
+            import remote_agent
+            result = remote_agent.review(route['machine'], root, question, state=payload['state'],
+                                         paths=payload['paths'], timeout=payload['timeout'], **extra)
+        elif backend == 'dsh':
+            import dsh_expert
+            result = dsh_expert.review(program, root, question, route=route, profile=payload['profile'],
+                                       state=payload['state'], thread_id=thread_id, paths=payload['paths'],
+                                       timeout=payload['timeout'], call_chain=payload.get('call_chain'),
+                                       tools=payload.get('tools'), on_stream=on_stream,
+                                       workdir=snap['tree'] if snap is not None else None, **extra)
+        else:
+            raise ValueError('Backend non détachable')
+    finally:
+        if snap is not None:
+            import review_snapshot
+            review_snapshot.cleanup(snap)
+    if snap is not None:
+        result['snapshot'] = review_snapshot.summary(snap)
+    elif snap_note is not None:
+        result['snapshot'] = snap_note
     if writer is not None:
         writer.finish(result.get('status') or 'finished')
     # Un tour dsh coupé au délai garde sa session : sa route est mémorisée pour reprise_followup.
