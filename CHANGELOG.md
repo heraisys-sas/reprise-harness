@@ -1,6 +1,7 @@
 ## Non publié
 
 - Jauges Claude : Reprise fait relever le quota par Claude Code toutes les 7 minutes environ (données de `/usage`, sans tour de modèle ni coût), au lieu d'attendre qu'une app Claude le fasse. Un relevé plus ancien reste en jauge, atténuée et datée (#612). À confirmer sur le Mac, depuis le service planifié.
+- Antigravity CLI : une délégation peut écrire et lancer des commandes, dans le seul dossier du projet. Une action refusée n'arrête plus le tour sans réponse : Reprise relance une fois, puis nomme l'action. À confirmer sur le Mac.
 - Pilotage : les calculs sont faits par Reprise, pas par le modèle ; le calcul effectué s'affiche sous la réponse (#810).
 - Pilotage : routes, quotas, demandes, diagnostic, tests, essai d'une route et mémoire du projet, lus par Reprise sans passer par ASI1 (#812).
 - Pilotage : « fais relire ce projet par Codex » part à l'agent nommé, sans validation sauf route payante ; « reprends la tâche coupée » repose la question interrompue (#812).
