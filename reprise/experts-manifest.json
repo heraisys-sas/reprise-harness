@@ -1,6 +1,12 @@
 {
   "schema_version": 1,
-  "default_chain": ["codex", "dsh", "autoclaw", "foundation-models"],
+  "default_chain": ["dsh", "autoclaw", "codex", "foundation-models"],
+  "default_chains_by_kind": {
+    "batch": ["metaai", "chatgpt", "dsh", "autoclaw", "codex", "foundation-models"],
+    "review": ["metaai", "chatgpt", "dsh", "autoclaw", "codex", "foundation-models"],
+    "expertise": ["dsh", "autoclaw", "codex", "foundation-models"],
+    "chat": ["dsh", "autoclaw", "codex", "foundation-models"]
+  },
   "automatic_fallback": true,
   "backends": {
     "codex": {

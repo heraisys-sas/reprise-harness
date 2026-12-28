@@ -378,10 +378,12 @@ class BridgeIntegrationTests(unittest.TestCase):
         self.assertEqual(named['status'], off['status'])
         self.assertEqual(default['status'], 'finished')
         entries = [e for e in policy_shadow.read_journal(self.temp / 'state') if e.get('point') == 'explicit_admission']
+        # #827 : codex est unknown (fail-closed), donc chain_candidates choisit foundation-models (free)
+        # pour la délégation sans backend au lieu de forcer codex.
         self.assertEqual([(e['mode'], e['requested'], e['agree']) for e in entries],
-                         [('default', ['codex'], True), ('explicit', ['foundation-models'], True)])
+                         [('default', ['foundation-models'], True), ('explicit', ['foundation-models'], True)])
         report = policy_shadow.report(self.temp / 'state', environ=ON)
-        self.assertEqual(report['named_paid']['admissions'], 0)  # codex par défaut (unknown) n'est pas « nommé »
+        self.assertEqual(report['named_paid']['admissions'], 0)
         db_entries = [e for e in policy_shadow.read_journal(self.temp / 'state') if 'error' in e]
         self.assertEqual(db_entries, [])
 
