@@ -1073,7 +1073,7 @@ def _cmd_record_review(args):
     import hashlib
     from app_paths import state_directory
     repo = _resolve_repo(args.repo)
-    state_dir = args.state or str(state_directory())
+    state_dir = args.state or str(state_directory(Path(__file__).resolve().parent))
     if args.presence:
         import operator_presence
         digest = hashlib.sha256(('%s#%d:%s' % (repo, args.number, args.request_key)).encode('utf-8')).hexdigest()[:16]
