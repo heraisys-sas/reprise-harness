@@ -61,6 +61,10 @@ Relevés effectués en lecture seule sur `/Applications/Antigravity.app` et les 
   - `agy -p "/model <nom> <prompt>"` est refusé (`/model takes no arguments`) : ce préfixe ne marche qu'en session interactive ;
   - un modèle inconnu dans `--settings` est remplacé en silence (« Gemini 4 Helium (Medium) » devenait Gemini 4 Neon ou Gemini 3.1 Pro), alors qu'inconnu dans `--model` il fait échouer l'appel ;
   - Helium manque au catalogue d'agy en mode clé API ; demandé explicitement, il passe par l'URL `gemini-api://gemini-helium`, avec la même clé.
+- **Écrire et exécuter** : une délégation à `antigravity-cli` modifie les fichiers et lance des commandes dans le seul dossier du projet (décision opérateur 28/12). Réglages du tour : `--mode accept-edits`, `--sandbox`, `toolPermission: "proceed-in-sandbox"` et `write_file(<projet>)`. Jamais `--dangerously-skip-permissions`. Essais sous Linux avec un faux fournisseur, à confirmer sur le Mac :
+  - les commandes n'écrivent que dans le projet et `/tmp` ; `.git` reste en lecture seule (ni `git add` ni commit), et le réseau est coupé ;
+  - une commande hors du bac à sable, ou un fichier hors du projet, est refusée. agy arrête alors le tour sans réponse : Reprise relance une fois la même conversation, puis nomme l'action refusée (`denied_actions` dans le reçu) ;
+  - une règle `deny` `unsandboxed(*)` bloque aussi les commandes du bac à sable : ne pas l'ajouter.
 - **Réglages de session par projet** : `~/.reprise/settings/agy/<id du projet>.json` (liste blanche `model`, `modelProvider` ; ni clé ni chemin), passés par `--settings`. `~/.reprise/settings/<harnais>/` est l'emplacement commun des réglages de ce type pour les autres harnais (`runtime_paths.harness_settings_dir`). `reprise agy` (et le bouton « Ouvrir agy dans ce projet ») déduit le projet Reprise du dossier courant, injecte la clé et lance agy ; `~/.gemini/antigravity-cli/settings.json` et `~/.zshrc` ne sont jamais écrits, aucun chemin de workspace n'y est requis : un plugin global démarre aussi dans un workspace non approuvé (essai du 15/12) (décision opérateur 15/12, #552).
 
 ### 2.3 Compactage et passage de session (`#335`)

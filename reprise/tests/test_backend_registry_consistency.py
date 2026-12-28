@@ -32,7 +32,8 @@ LEGACY_HANDLED = {'codex', 'remote-ssh', 'autoclaw-app', 'ironclaw', 'claude-cod
 LEGACY_HANDLED |= {'autoclaw'}  # #321 : route Reprise → AutoClaw v2 (élue en auto via sa route automatique, #310)
 LEGACY_HANDLED |= {'antigravity-app', 'antigravity-cli'}  # #341 lot 4 : OAuth app et CLI Google AI Studio non privé
 # #315 : claude-code déclaré capable d'écrire (worker agentique, grant explicite).
-LEGACY_WRITES = {'codex', 'chatgpt', 'claude-desktop', 'metaai', 'claude-code', 'dsh'}
+# antigravity-cli : écrit dans le dossier du projet (décision opérateur 28/12).
+LEGACY_WRITES = {'codex', 'chatgpt', 'claude-desktop', 'metaai', 'claude-code', 'dsh', 'antigravity-cli'}
 
 
 class Derivations(unittest.TestCase):
