@@ -231,7 +231,7 @@ DESKTOP_USAGE_WINDOWS = (('fh', 'five_hour', 300), ('sd', 'seven_day', 10080))
 
 # --- #612 : relevé demandé à Claude Code, sans tour de modèle ---------------------
 REFRESH_KEY = 'claude_usage_refresh'    # scheduler_meta : dernière tentative et son statut
-REFRESH_INTERVAL = 540.0                # un peu moins que MAX_AGE : la jauge reste fraîche
+REFRESH_INTERVAL = 420.0                # MAX_AGE moins les 60 s du tick et les 60 s de relecture de l'app
 REFRESH_FORCED_INTERVAL = 30.0          # bouton « Lire les quotas »
 REFRESH_RETRY = 1800.0                  # après un échec, sans insister auprès du fournisseur
 REFRESH_TIMEOUT = 20

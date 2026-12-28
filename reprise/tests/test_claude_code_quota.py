@@ -335,6 +335,9 @@ class RefreshUsageTests(Base):
         self.assertEqual(self.refresh(now=NOW + 700), 'observed')
         self.assertEqual(self.calls, 3)
 
+    def test_interval_leaves_room_for_the_tick_and_the_app_refresh(self):
+        self.assertLessEqual(ccq.REFRESH_INTERVAL + 60 + 60, ccq.MAX_AGE)
+
     def test_failure_waits_longer_and_keeps_the_cache(self):
         self.write(document(fetched=NOW - 1800))
         self.assertEqual(self.refresh(outcome='timed_out'), 'timed_out')

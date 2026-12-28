@@ -926,7 +926,7 @@ def main():
         except Exception as error:
             with db:
                 scheduler.put(db, 'banner_cdp_last_error', type(error).__name__)
-        # #612 : fait relever le quota par Claude Code quand son cache vieillit (≤ 1 fois / 9 min, sans tour de modèle).
+        # #612 : fait relever le quota par Claude Code quand son cache vieillit (≤ 1 fois / 7 min, sans tour de modèle).
         import claude_code_quota
         claude_code_quota.refresh_usage(db)
         try:
