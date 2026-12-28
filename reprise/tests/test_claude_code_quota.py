@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).parents[1]))
 import claude_code_quota as ccq
 import claude_quota
 import quota_knowledge as q
+import scheduler
 
 ACCOUNT_A = '00000000-0000-4000-8000-00000000000a'
 ACCOUNT_B = '00000000-0000-4000-8000-00000000000b'
@@ -302,6 +303,80 @@ class RefusalTests(unittest.TestCase):
             self.assertEqual(found['resets_at'], NOW + 3600)
 
 
+def usage_answer(**response):
+    return json.dumps({'type': 'control_response', 'response': {
+        'subtype': 'success', 'request_id': 'reprise-usage', 'response': response}})
+
+
+class RefreshUsageTests(Base):
+    """#612 : relevé demandé à Claude Code ; aucun CLI réel n'est lancé ici."""
+
+    def setUp(self):
+        super().setUp()
+        scheduler.setup(self.db)
+        self.calls = 0
+
+    def refresh(self, now=NOW, outcome='observed', **kw):
+        def requester():
+            self.calls += 1
+            if outcome == 'observed':
+                self.write(document(fetched=now, five=(11, now + 3600)))
+            return outcome
+        return ccq.refresh_usage(self.db, now=now, path=self.path, requester=requester, **kw)
+
+    def test_old_cache_is_refreshed_then_read_as_fresh_gauge(self):
+        self.write(document(fetched=NOW - 5 * 86400, five=(26, NOW - 4 * 86400)))
+        self.assertEqual(self.status()['windows'][0]['state'], 'reset_elapsed')
+        self.assertEqual(self.refresh(), 'observed')
+        window = self.status()['windows'][0]
+        self.assertEqual((window['state'], window['remaining_percent']), ('fresh', 89.0))
+        self.assertEqual(self.refresh(now=NOW + 60), 'recent')
+        self.assertEqual(self.refresh(now=NOW + 60, force=True), 'observed')
+        self.assertEqual(self.refresh(now=NOW + 700), 'observed')
+        self.assertEqual(self.calls, 3)
+
+    def test_interval_leaves_room_for_the_tick_and_the_app_refresh(self):
+        self.assertLessEqual(ccq.REFRESH_INTERVAL + 60 + 60, ccq.MAX_AGE)
+
+    def test_failure_waits_longer_and_keeps_the_cache(self):
+        self.write(document(fetched=NOW - 1800))
+        self.assertEqual(self.refresh(outcome='timed_out'), 'timed_out')
+        self.assertEqual(self.refresh(now=NOW + 900), 'throttled')
+        self.assertEqual(self.status()['windows'][0]['used_percent_min'], 40.0)
+        self.assertEqual(self.refresh(now=NOW + 1900), 'observed')
+
+    def test_nothing_is_launched_without_claude_ai_login(self):
+        for data in (document(account=None), document(account=None) | {'primaryApiKey': 'sk-fixture'}):
+            self.write(data)
+            self.assertEqual(self.refresh(force=True), 'not_applicable')
+        self.path.unlink()
+        self.assertEqual(self.refresh(), 'not_applicable')
+        self.assertEqual(self.calls, 0)
+
+    def test_request_has_no_prompt_and_no_api_key(self):
+        seen = {}
+
+        def runner(command, root, env, prompt, timeout):
+            seen.update(command=command, env=env, prompt=prompt)
+            return 0, 'bruit\n' + usage_answer(rate_limits_available=True, rate_limits={'five_hour': None}), ''
+        with patch.dict('os.environ', {'ANTHROPIC_API_KEY': 'sk-fixture', 'ANTHROPIC_BASE_URL': 'https://example.invalid'}):
+            self.assertEqual(ccq.request_usage('/fixture/claude', runner=runner), 'observed')
+        self.assertFalse([key for key in seen['env'] if key.startswith('ANTHROPIC')])
+        self.assertEqual([json.loads(line)['type'] for line in seen['prompt'].splitlines()], ['control_request'])
+        self.assertIn('--no-session-persistence', seen['command'])
+
+    def test_unexpected_answers_are_never_observed(self):
+        self.assertEqual(ccq.usage_status(usage_answer(rate_limits_available=False, rate_limits=None)), 'not_applicable')
+        self.assertEqual(ccq.usage_status(usage_answer(rate_limits_available=True, rate_limits=None)), 'unavailable')
+        self.assertEqual(ccq.usage_status('{"type":"result"}\n[]\nbruit'), 'no_answer')
+        self.assertEqual(ccq.usage_status(json.dumps({'type': 'control_response', 'response': {
+            'subtype': 'error', 'request_id': 'reprise-usage', 'error': 'x'}})), 'refused')
+
+        def slow(*_):
+            raise TimeoutError
+        self.assertEqual(ccq.request_usage('/fixture/claude', runner=slow), 'timed_out')
+
+
 class BannerLocaleTests(unittest.TestCase):
     def test_verified_french_free_markers_unchanged(self):
         import claude_quota_banner as banner
@@ -388,10 +463,15 @@ class SummaryTests(Base):
         self.assertEqual([(w['name'], w['state'], w['remaining_percent'], w['resets_at']) for w in usage['windows']],
                          [('five_hour', 'fresh', 68.0, None), ('seven_day', 'fresh', 99.0, None)])
         self.assertNotIn(ORG_B, json.dumps(usage))
-        # Périmé : jamais de valeur actuelle, faute d'échéance connue.
+        # Périmé : jamais de valeur actuelle, seulement le dernier relevé, à part, le temps de sa fenêtre.
         stale = ccq.desktop_usage(path, now=NOW + 3600)
-        self.assertEqual({w['state'] for w in stale['windows']}, {'unknown'})
+        self.assertEqual([(w['state'], w['used_percent_last']) for w in stale['windows']],
+                         [('last_known', 32.0), ('last_known', 1.0)])
         self.assertEqual({w['remaining_percent'] for w in stale['windows']}, {None})
+        summary = claude_quota.quota_summary(self.db, now=NOW, code={}, desktop_log={}, refusal=None, desktop_usage=stale)
+        self.assertEqual(summary['desktop_usage']['windows'][0]['used_percent_last'], 32.0)
+        old = ccq.desktop_usage(path, now=NOW + 6 * 3600)
+        self.assertEqual([w['state'] for w in old['windows']], ['unknown', 'last_known'])
         result = claude_quota.quota_summary(self.db, now=NOW, code={}, desktop_log={}, refusal=None, desktop_usage=usage)
         self.assertEqual(result['desktop_usage']['windows'][0]['used_percent'], 32.0)
         self.assertEqual(result['desktop_usage']['source_label'], 'Claude Desktop · historique d’usage')
