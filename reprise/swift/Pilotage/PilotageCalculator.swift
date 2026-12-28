@@ -294,6 +294,12 @@ enum PilotageCalculator {
         }
     }
 
+    /// L'opération posée reprend-elle tous les nombres de la question, et eux seuls (1 et 100 servent aux pourcentages) ?
+    static func poses(_ calculation: PilotageCalculation, for question: String) -> Bool {
+        let asked = Set(numbers(in: question)), used = Set(calculation.operands)
+        return calculation.operands.count > 1 && asked.isSubset(of: used) && used.isSubset(of: asked.union([1, 100]))
+    }
+
     /// La réponse donne-t-elle le résultat de ce calcul, arrondi ou non ?
     static func states(_ answer: String, _ calculation: PilotageCalculation) -> Bool {
         numbers(in: answer).contains { gives($0, calculation) }

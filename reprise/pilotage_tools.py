@@ -130,21 +130,30 @@ def resumes(request):
     return bool(_RESUME.match(_normal(request)))
 
 
-# Demandes que le modèle local traite sans rien consulter. Ses propres tris en refusaient la moitié (essais du 28/12).
+# Nature d'une demande que des mots suffisent à reconnaître. Le petit modèle, seul, refusait la moitié des
+# demandes simples et inventait à quoi sert Reprise (essais du 28/12).
 _SOCIAL = re.compile(r"^(?:(?:bonjour|bonsoir|salut|coucou|hello|merci|ok|d'accord|parfait|super|au revoir|bonne (?:nuit|soiree|journee)|"
                      r"beaucoup|bien|ca va|c'est (?:clair|bon|parfait|note)|tout le monde|a demain|a toi)[ ,!.?]*)+$")
-_GIVEN_TEXT = re.compile(_LEAD + r"(?:reformule|corrige|traduis|resume|raccourcis|simplifie)(?:r|z)?\b[^:«\"]{0,60}[:«\"] ?\S+(?: \S+)", re.S)
+_GIVEN_TEXT = re.compile(_LEAD + r"(?:reformule|corrige|traduis|resume|raccourcis|simplifie)(?:r|z)?\b[^:]{0,60}: ?\S+ \S+")
 _SUM = re.compile(r"\b(?:combien|total|calcule|fait|font|reste|moyenne|pourcentage)\b|%")
-_PROJECT = re.compile(r"\b(?:issues?|prs?|pull requests?|tickets?|commits?|branches?|depot|projet|reprise|tests?|agents?|routes?|quotas?|versions?|lignes?|fichiers?)\b|#\d|@")
+_COUNTED = re.compile(r"\b(?:tests?|agents?|routes?|quotas?|versions?|lignes?|fichiers?|commits?|branches?)\b|#\d|@")
+_PROJECT = re.compile(r"\b(?:reprise|issues?|prs?|pull requests?|tickets?|depot|(?:ce|le|du|mon) projet)\b")
 
 
-def local(request):
-    """Vrai si la demande contient tout ce qu'il faut : politesse, texte fourni à transformer, calcul posé en phrase."""
+def kind(request):
+    """« texte » fourni à transformer, « politesse », « calcul » en phrase, « projet » (jamais au modèle local),
+    ou None : le modèle local trie lui-même."""
     text = _normal(request)
-    if _SOCIAL.match(text) or _GIVEN_TEXT.match(text):
-        return True
-    return (len(text) <= MAX_REQUEST and len(re.findall(r'\d+(?:[.,]\d+)?', text)) >= 2
-            and _SUM.search(text) is not None and _PROJECT.search(marked(request)) is None)
+    if _GIVEN_TEXT.match(text):
+        return 'texte'
+    if _SOCIAL.match(text):
+        return 'politesse'
+    if _PROJECT.search(text):
+        return 'projet'
+    if (len(text) <= MAX_REQUEST and len(re.findall(r'\d+(?:[.,]\d+)?', text)) >= 2
+            and _SUM.search(text) and not _COUNTED.search(marked(request))):
+        return 'calcul'
+    return None
 
 
 def choose(request):
@@ -320,7 +329,7 @@ def memory(context):
     return '**Dans la mémoire du projet**\n' + '\n'.join(lines)
 
 
-_AGENT_BRANCH = re.compile(r'^(claude|codex|agy|antigravity|dsh|asi1|autoclaw|chatgpt|metaai)/')
+_AGENT_BRANCH = re.compile(r'^(claude(?:-desktop|-code)?|codex|agy|antigravity|dsh|asi1|autoclaw|chatgpt|metaai)/')
 
 
 def _agent(row):
@@ -340,8 +349,14 @@ def issues(context):
         more = [f'- et {len(rows) - 10} autres'] if len(rows) > 10 else []
         name += ' sans agent' if free else ''
         return '\n'.join([f"**{name} : {len(rows)}{' ou plus' if truncated else ''}**", *lines, *more])
-    return '\n\n'.join([group('Issues ouvertes', [row for row in rows if 'pull_request' not in row]), group('PR ouvertes', pulls),
-                        f"Lu à l'instant sur GitHub ({repo})."])
+    asked = _fold(context.request)
+    about_issues, about_pulls = (re.search(pattern, asked) is not None for pattern in (r'\b(?:issues?|tickets?)\b', r'\b(?:prs?|pull requests?)\b'))
+    parts = []
+    if about_issues or not about_pulls:
+        parts.append(group('Issues ouvertes', [row for row in rows if 'pull_request' not in row]))
+    if about_pulls or not about_issues:
+        parts.append(group('PR ouvertes', pulls))
+    return '\n\n'.join([*parts, f"Lu à l'instant sur GitHub ({repo})."])
 
 
 RUN = {'routes': routes, 'quotas': quotas, 'demandes': requests, 'diagnostic': diagnostic, 'tests': tests,

@@ -103,13 +103,20 @@ class IssuesTests(unittest.TestCase):
         pulls = [{'number': 20, 'title': 'pr', 'html_url': 'https://x/20', 'head': {'ref': 'claude/1-x'}},
                  {'number': 21, 'title': 'libre', 'html_url': 'https://x/21', 'head': {'ref': 'fix/y'}}]
         rows.append({'number': 20, 'title': 'pr', 'html_url': 'https://x/20', 'pull_request': {}})
-        text = pt.issues(FakeContext('issues ?', issues=('o/r', rows, pulls, False)))
+        text = pt.issues(FakeContext('issues et PR ?', issues=('o/r', rows, pulls, False)))
         self.assertIn('**Issues ouvertes : 12**\n- [#1](https://x/1) t1 (codex)', text)
         self.assertIn('- et 2 autres', text)
         self.assertIn('**PR ouvertes : 2**\n- [#20](https://x/20) pr (claude)', text)
         free = pt.issues(FakeContext('lesquelles ne sont pas attribuées à un harness?', issues=('o/r', rows, pulls, False)))
         self.assertIn('**Issues ouvertes sans agent : 11**', free)
         self.assertIn('**PR ouvertes sans agent : 1**\n- [#21]', free)
+
+    def test_only_the_named_kind_is_listed(self):
+        rows = [{'number': 1, 'title': 'i', 'html_url': 'u'}]
+        pulls = [{'number': 2, 'title': 'p', 'html_url': 'u', 'head': {'ref': 'claude-desktop/9-x'}}]
+        text = pt.issues(FakeContext('conbien vois tu de PR?', issues=('o/r', rows, pulls, False)))
+        self.assertTrue(text.startswith('**PR ouvertes : 1**\n- [#2](u) p (claude-desktop)'))
+        self.assertNotIn('Issues ouvertes', text)
 
     def test_github_refusal_is_a_named_answer(self):
         import reprise_gh
@@ -146,20 +153,20 @@ class ChooseTests(unittest.TestCase):
                 self.assertIsNone(pt.choose(question))
 
 
-class LocalTests(unittest.TestCase):
-    def test_requests_that_need_nothing_else(self):
-        for question in ('bonjour', "merci, c'est clair", 'Salut, ça va ?', 'reformule : le test est pas passé', 'corrige : les fichier son modifié',
-                         'traduis en anglais : la branche est prête', '3 licences à 49 € avec 20 % de remise, ça fait combien ?',
-                         '240 € TTC, combien HT à 20 % ?', 'Résume ce texte : un\ndeux\ntrois'):
-            with self.subTest(question):
-                self.assertTrue(pt.local(question))
-
-    def test_project_questions_are_never_forced_local(self):
-        for question in ('conbien vois tu de PR?', "combien d'issue y-a-til en cours?", 'où en est ACP?', 'corrige le bug du bouton Arrêter',
-                         'resous tout ce qui est en attente', 'à quoi sert Reprise ?', 'Résume le projet', 'combien de tests sur 2 ou 3 fichiers ?',
-                         'La PR 811 et la 813 font combien de lignes ?', 'merci, lance les tests', "c'est quoi un worktree git ?", ''):
-            with self.subTest(question):
-                self.assertFalse(pt.local(question))
+class KindTests(unittest.TestCase):
+    def test_kinds(self):
+        for kind, questions in {
+            'politesse': ('bonjour', "merci, c'est clair", 'Salut, ça va ?', 'bonne nuit, à demain'),
+            'texte': ('reformule : le test est pas passé', 'corrige : les fichier son modifié', 'traduis en anglais : la branche est prête',
+                      'reformule plus poliment : envoie-moi ça vite', 'Résume ce texte : un\ndeux\ntrois', 'Traduis : la PR du projet est prête'),
+            'calcul': ('3 licences à 49 € avec 20 % de remise, ça fait combien ?', '240 € TTC, combien HT à 20 % ?', 'Un repas à 84 € pour 6, ça fait combien chacun ?'),
+            'projet': ('conbien vois tu de PR?', 'à quoi sert Reprise ?', 'Résume le projet', 'La PR 811 et la 813 font combien de lignes ?'),
+            None: ('où en est ACP?', 'corrige le bug du bouton Arrêter', 'resous tout ce qui est en attente', 'combien de tests sur 2 ou 3 fichiers ?',
+                   'merci, lance les tests', "c'est quoi un worktree git ?", ''),
+        }.items():
+            for question in questions:
+                with self.subTest(question):
+                    self.assertEqual(pt.kind(question), kind)
 
 
 class RecipientTests(unittest.TestCase):

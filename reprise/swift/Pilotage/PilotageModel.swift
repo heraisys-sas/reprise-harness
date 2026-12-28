@@ -47,7 +47,7 @@ struct PilotageProject: Identifiable, Hashable {
         var handoff: String?  // le modèle local a passé la main : pourquoi
         var named = false  // agent nommé dans la demande
         var resumes = false
-        var simple = false  // politesse, texte fourni ou calcul : le modèle local répond sans trier
+        var kind: String?  // nature reconnue par les règles : politesse, texte, calcul ou projet (pilotage_tools.kind)
         var config: PilotageMessage?  // réglage demandé : affiché avec son bouton, jamais envoyé
     }
 
@@ -258,7 +258,7 @@ struct PilotageProject: Identifiable, Hashable {
                 if let tool = delivery.tool, await use(tool, for: delivery) { return }
                 guard !Task.isCancelled else { return }
                 if step == Self.auto {
-                    guard let handoff = await answerLocally(question, in: conversation, simple: delivery.simple) else { return }
+                    guard let handoff = await answerLocally(question, in: conversation, kind: delivery.kind) else { return }
                     delivery.handoff = handoff
                 }
             }
@@ -376,7 +376,7 @@ struct PilotageProject: Identifiable, Hashable {
             return Delivery(conversation: id, question: question, text: text, request: request, thread: thread?.id, sha: sha,
                             instructions: instructions, route: route, step: step, project: project, profile: profile,
                             tool: result["tool"] as? String, named: proposal["recipient"] is String, resumes: result["resumes"] as? Bool ?? false,
-                            simple: result["local"] as? Bool ?? false,
+                            kind: result["kind"] as? String,
                             config: Self.configuration(result["config"] as? [String: Any], request: request, step: step))
         }
     }
@@ -405,15 +405,16 @@ struct PilotageProject: Identifiable, Hashable {
     }
 
     /// Mode automatique : nil si le modèle local a répondu ou si l'envoi est arrêté ; sinon, pourquoi il passe la main.
-    private func answerLocally(_ question: UUID, in id: UUID, simple: Bool) async -> String? {
+    private func answerLocally(_ question: UUID, in id: UUID, kind: String?) async -> String? {
         guard let conversation = conversations.first(where: { $0.id == id }),
               let request = conversation.messages.first(where: { $0.id == question })?.text else { return nil }
+        if kind == "projet" { return "Question sur le projet, que le modèle local ne voit pas : directement à ASI1" }
         let name = Self.harnessNames[Self.appleModel] ?? "Modèle local"
         let waiting = PilotageMessage(role: .assistant, text: "\(name) réfléchit…", route: name, billing: "free",
                                       harness: Self.appleModel, step: Self.auto, pending: true, started: begun)
         change(id) { $0.messages.append(waiting) }
         let clock = Date.now
-        let outcome = await local.reply(to: conversation.text(asking: question, limit: LocalResponder.contextLimit), request: request, simple: simple)
+        let outcome = await local.reply(to: conversation.text(asking: question, limit: LocalResponder.contextLimit), request: request, kind: kind)
         guard !Task.isCancelled else { return nil }
         guard case .answered(let answer) = outcome else {
             change(id) { $0.messages.removeAll { $0.id == waiting.id } }

@@ -37,6 +37,13 @@ for other in ["28/12", "10-12", "2026-12-28", "#725", "42", "-5", "1 / 0", "17 %
 }
 let quote = "3 licences à 49 € avec 20 % de remise, combien ?"
 let sale = PilotageCalculator.evaluate("3 * 49 - 20 %")!
+func posed(_ expression: String, _ question: String) -> Bool {
+    PilotageCalculator.evaluate(expression).map { PilotageCalculator.poses($0, for: question) } ?? false
+}
+check(posed("3 * 49 - 20 %", quote), "opération posée")
+check(posed("240 / (1 + 20 / 100)", "240 € TTC, combien HT à 20 % ?"), "hors taxes posé")
+check(!posed("3 * 49", quote), "remise oubliée")
+check(!posed("84 / 7", "un repas à 84 € pour 6, combien chacun ?"), "nombre inventé")
 func supported(_ answer: String, _ question: String, _ calculations: [PilotageCalculation] = []) -> Bool {
     PilotageCalculator.supports(answer, to: question, given: question, calculations: calculations)
 }
