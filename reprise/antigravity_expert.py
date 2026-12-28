@@ -53,6 +53,13 @@ QUOTA_ERROR_RE = re.compile(r'\b429\b|RESOURCE_EXHAUSTED|QuotaFailure|RATE_LIMIT
 AUTH_ERROR_RE = re.compile(r'API_KEY_INVALID|unauthori[sz]ed|\b401\b|\b403\b|login required', re.IGNORECASE)
 RETRY_DELAY_RE = re.compile(r'retryDelay\\?["\']?\s*:\s*\\?["\']?(\d+)(?:\.\d+)?s', re.IGNORECASE)
 RETRY_AFTER_RE = re.compile(r'retry-after\s*:\s*([^\r\n;]+)', re.IGNORECASE)
+# Droits du tour (décision opérateur 28/12) : écrire et exécuter, dans le seul dossier du projet.
+# Un refus d'agy arrête le tour sans réponse : ces limites sont donc dites au modèle.
+CLI_NOTICE = ('You may edit files and run shell commands inside %s only. Commands run in a sandbox: .git is read-only '
+              'and the network may be blocked. Never set BypassSandbox and never touch paths outside this folder: '
+              'such a call is refused and ends your turn. If something is out of reach, say so in your answer.\n\n')
+DENIED_FOLLOWUP = ('The last action was refused (%s) because it goes outside the project folder or its sandbox. '
+                   'Do not try it again. Finish the request without it and give your full answer now.')
 ACP_MIN_FLAGS = ('--stdio', '--sandbox')
 
 
@@ -207,10 +214,21 @@ def cli_model(model=None, effort=None):
     return model, effort
 
 
+def cli_settings(root):
+    """Réglages d'un tour : commandes dans le bac à sable d'agy, écriture dans le dossier du projet.
+
+    La règle write_file ouvre aussi ce dossier aux commandes ; sans elle, le bac à sable le garde en
+    lecture seule. Une règle deny « unsandboxed(*) » bloquerait toutes les commandes.
+    « gemini » = fournisseur clé AI Studio (GEMINI_API_KEY), d'après le message d'agy.
+    agy refuse toute clé inconnue de --settings (« telemetry » faisait échouer la route)."""
+    return {'modelProvider': 'gemini', 'toolPermission': 'proceed-in-sandbox',
+            'permissions': {'allow': ['write_file(%s)' % root]}}
+
+
 def cli_command(program, prompt, cli_home, settings_path, *, model=None, effort=None, thread_id=None):
     argv = [
         str(program),
-        '--mode', 'plan',
+        '--mode', 'accept-edits',
         '--output-format', 'stream-json',
         '--sandbox',
         '--disable-slash-commands',
@@ -281,6 +299,13 @@ def _run_bounded(argv, cwd, env, timeout, on_stream=None):
             process.wait()
 
 
+def _denied_actions(final):
+    """Noms des actions qu'agy a refusées pendant le tour (« command », « write_file »…)."""
+    items = final.get('denied_actions') if final else None
+    return [str(item.get('action'))[:40] for item in (items if isinstance(items, list) else [])[:10]
+            if isinstance(item, dict) and item.get('action')]
+
+
 def parse_cli_outcome(code, stdout, stderr, *, requested_thread_id=None):
     """Analyse stricte stream-json d'agy ; fail-closed sur 429/auth/sortie tronquée."""
     lines = [line for line in (stdout or '').splitlines() if line.strip()]
@@ -314,6 +339,9 @@ def parse_cli_outcome(code, stdout, stderr, *, requested_thread_id=None):
             final = event
         elif etype in ('assistant', 'message') and isinstance(event.get('text'), str):
             chunks.append(event['text'])
+    denied = _denied_actions(final)
+    if denied:
+        receipt['denied_actions'] = denied
 
     # Une réponse aboutie peut citer « 429 » ou « 401 » : ces motifs ne valent que pour un échec.
     succeeded = code == 0 and final is not None and final.get('status') == 'SUCCESS'
@@ -351,6 +379,11 @@ def parse_cli_outcome(code, stdout, stderr, *, requested_thread_id=None):
                 'privacy': 'non_private',
                 'provider': 'google-ai-studio',
             }
+        if denied:
+            return receipt | {
+                'status': 'failed', 'thread_id': thread_id,
+                'reason': 'Antigravity a été arrêté sans réponse : action refusée (%s), hors du dossier du projet '
+                          'ou de son bac à sable.' % ', '.join(denied)}
     if code == 0 and chunks and not invalid:
         return receipt | {
             'status': 'finished',
@@ -426,29 +459,41 @@ def review_cli(program, root, question, *, cli_home=None, key_file=None, env=Non
     isolated = Path(info['cli_home'])
     isolated.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.chmod(isolated, 0o700)
+    workspace = Path(root).resolve()
     prompt = question + evidence
     if paths:
-        prompt = 'Context paths (read-only): ' + ', '.join(str(p) for p in paths) + '\n\n' + prompt
-    # « gemini » = fournisseur clé AI Studio (GEMINI_API_KEY), d'après le message d'agy.
-    # agy refuse toute clé inconnue de --settings (« telemetry » faisait échouer la route).
-    settings_doc = {'modelProvider': 'gemini'}
+        prompt = 'Context paths: ' + ', '.join(str(p) for p in paths) + '\n\n' + prompt
+    prompt = CLI_NOTICE % workspace + prompt
+    settings_doc = cli_settings(workspace)
     fd, tmp_name = tempfile.mkstemp(dir=isolated, prefix='.agy-settings-', suffix='.json')
     settings_path = Path(tmp_name)
     try:
         os.fchmod(fd, 0o600)
         with os.fdopen(fd, 'w', encoding='utf-8') as fh:
             fh.write(json.dumps(settings_doc))
-        argv = cli_command(program, prompt, isolated, settings_path,
-                           model=model, effort=effort, thread_id=thread_id)
         child_env = cli_environment(isolated, api_key, env)
+        extra_run = {'on_stream': on_stream} if on_stream is not None else {}
+        deadline = time.monotonic() + min(timeout, MAX_TIMEOUT)
+
+        def turn(text, thread):
+            argv = cli_command(program, text, isolated, settings_path, model=model, effort=effort, thread_id=thread)
+            code, stdout, stderr = _run_bounded(argv, workspace, child_env, max(deadline - time.monotonic(), 0),
+                                                **extra_run)
+            return parse_cli_outcome(code, stdout, stderr, requested_thread_id=thread)
+
         try:
-            extra_run = {'on_stream': on_stream} if on_stream is not None else {}
-            code, stdout, stderr = _run_bounded(argv, root, child_env, min(timeout, MAX_TIMEOUT), **extra_run)
+            result = turn(prompt, thread_id)
+            denied = result.get('denied_actions')
+            if denied and result.get('thread_id'):
+                # Le tour s'est arrêté au refus, parfois après un début de texte. Une seule relance :
+                # le travail déjà fait dans la conversation n'est pas perdu.
+                result = turn(DENIED_FOLLOWUP % ', '.join(denied), result['thread_id'])
+                result['denied_actions'] = denied + result.get('denied_actions', [])
         except TurnTimeout as error:
             return _timed_out(error.stdout, isolated)
         except OverflowError:
             return {'status': 'failed', 'reason': 'Sortie CLI agy au-delà de la borne.', 'privacy': 'non_private', 'billing': 'free'}
-        return parse_cli_outcome(code, stdout, stderr, requested_thread_id=thread_id) | {
+        return result | {
             'requested_model': model or DEFAULT_CLI_MODEL,
             'requested_effort': effort or (None if model else DEFAULT_CLI_EFFORT)}
     finally:

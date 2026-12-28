@@ -36,7 +36,7 @@ class LinksStatusTests(unittest.TestCase):
         self.assertNotIn('chatgpt-holder', ids)
         dsh = next(n for n in nodes if n['id'] == 'route:dsh')
         self.assertEqual(dsh['level'], 'configured')
-        self.assertEqual(dsh['label'], 'Configuré · non testé')
+        self.assertEqual(dsh['label'], 'Configuré')
 
     def test_clients_depend_on_mcp_bridge_and_carry_config_target(self):
         nodes = links_status.build([row('dsh:desktop', 'client', 'ok'), row('codex', 'client', 'todo'),

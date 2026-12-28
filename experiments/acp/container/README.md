@@ -16,9 +16,10 @@ plugin `acp` (le bundle force `deepseek-official` en dur, la surcharge la gagne)
 ## État et clé (G1/G2)
 
 La clé n'est ni dans l'image ni en env : le volume d'état dédié du conteneur porte
-`/root/.dsh`, avec un coffre `.credentials.yaml` **dédié contenant uniquement la clé
-ASI:Cloud** (ne jamais copier tout `~/.dsh/.credentials.yaml`, qui exposerait les clés
-des autres fournisseurs à un conteneur exécuté en `root`). Préparer l'état une fois :
+`/home/node/.dsh` (utilisateur non-root `node`, uid=1000, #809), avec un coffre
+`.credentials.yaml` **dédié contenant uniquement la clé ASI:Cloud** (ne jamais
+copier tout `~/.dsh/.credentials.yaml`, qui exposerait les clés des autres
+fournisseurs). Préparer l'état une fois :
 
     mkdir -p ~/dsh-acp-state/profiles
     # Créer ~/dsh-acp-state/.credentials.yaml avec la seule clé asi-cloud
@@ -27,8 +28,9 @@ des autres fournisseurs à un conteneur exécuté en `root`). Préparer l'état 
 
 `agents.py::_launch_dsh` refuse `$HOME`, `~/.dsh`, leurs ancêtres et tout descendant de
 `~/.dsh` (G3). À la première exécution, l'entrée réinstalle le profil pré-composé dans
-ce volume puis exécute `dsh --profile acp`. Le volume doit persister pour que
-`session/resume` (critère A6) survive au redémarrage du conteneur.
+ce volume (sous verrou exclusif `flock`, libéré avant `exec dsh`) puis exécute
+`dsh --profile acp`. Le volume doit persister pour que `session/resume` (critère A6)
+survive au redémarrage du conteneur.
 
 ## Lancer l'essai
 
@@ -37,7 +39,7 @@ ce volume puis exécute `dsh --profile acp`. Le volume doit persister pour que
     python3 experiments/acp/essai_acp.py --agent dsh
 
 `agents.py::_launch_dsh` détecte l'environnement et lance
-le conteneur en stdio avec trois montages : l'état sur `/root/.dsh`, le dossier
+le conteneur en stdio avec trois montages : l'état sur `/home/node/.dsh`, le dossier
 temporaire de l'essai en lecture-écriture sur `/essai-work`, et
 `experiments/mcp-inverse` en lecture seule sur `/opt/essai-mcp`. Le cwd, les
 prompts et la commande MCP passée à `session/new` sont remappés en chemins
@@ -57,12 +59,21 @@ les chemins hôtes.
   est monté en lecture seule, son `.venv` macOS y est inutilisé.
 - Versions npm épinglées par `package.json` + `package-lock.json` versionnés ici
   (lock généré pour linux/arm64 : `npm install --package-lock-only --ignore-scripts
-  --os=linux --cpu=arm64 --libc=glibc`) ; `npm ci` refuse tout écart. Le digest de
-  `node:22-slim` reste à épingler par l'opérateur (placeholder commenté du Dockerfile).
+  --os=linux --cpu=arm64 --libc=glibc`) ; `npm ci` refuse tout écart.
+- Image de base `node:22-slim` épinglée par digest (`sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e`,
+  relevé via `container image inspect node:22-slim` le 28/12/2026), exécution sous
+  `USER node`, `git config safe.directory /essai-work`, dépendances Python épinglées
+  avec `--require-hashes --only-binary=:all:` (`requirements-mcp.lock`), verrou `flock`
+  sur `profiles/acp` (#809).
 - A4/A5 en conteneur : les commandes de l'agent (ex. `sleep 45`) vivent dans le
   conteneur, invisibles depuis `ps` côté hôte. Tant qu'une observation `ps` côté
   conteneur n'est pas branchée, le rapport affiche explicitement `non mesuré`
   pour A4 et A5 (au lieu de croire le seul protocole ACP).
 - Le volume d'état doit contenir un coffre dédié à la seule clé ASI:Cloud (0700 /
-  0600) et être supprimé après essai (G2). Les 23 CVEs `trivy` sur `package-lock.json`
-  et `DS-0002` (`root`) sont tracés dans l'issue #809.
+  0600) et être supprimé après essai (G2).
+- CVEs npm amont (#809) : `npm audit` relève 0 critique, 6 `high` et 15 `moderate`
+  (28/12/2026) via `tar@7.5.24` (correctif `>=8.0.2`, rupture majeure) et
+  `@modelcontextprotocol/server@2.2.0` (épinglé en dur par `@deepseek-ai/dsh-cua-mcp`).
+  Aucune version plus récente que `@deepseek-ai/dsh@0.4.0-rc.1` n'est publiée ;
+  aucun `overrides` majeur non vérifié n'est forcé. Le risque est réduit par `USER node`
+  et `/opt/dsh` en lecture seule ; à mettre à jour dès qu'une release amont est publiée.

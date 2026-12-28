@@ -3,6 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 import sqlite3
+import subprocess
 import threading
 import time
 
@@ -486,6 +487,44 @@ def notifications(bridge, args):
     return {'status': 'read', 'events': queue.read(args.get('consumer_id'), limit=limit, request_keys=request_keys)}
 
 
+def ledger_wait_result(bridge, args, backend):
+    """#820 : retourne l'état du registre pour un backend synchrone/non-Desktop (ex. codex)."""
+    key, _ = wait_arguments(args)
+    result = _ledger_result(bridge.db_path, str(bridge.root), key)
+    if result is None:
+        return wait_status(key, 'not_found', backend=backend)
+    status = result.get('status') or 'recorded'
+    resolved_backend = result.get('backend') or backend
+    if status in ('running', 'admitted', 'awaiting_approval'):
+        state = 'pending' if status == 'admitted' else status
+        return wait_status(key, status, backend=resolved_backend, state=state, next_action='reprise_reconcile')
+    return _dsh_terminal(key, dict(result, backend=resolved_backend))
+
+
+def _clone_drift(root, ref='origin/dev', timeout=2):
+    """#820 : dérive locale hors ligne du clone vis-à-vis de origin/dev (aucun fetch réseau)."""
+    def _git(*cmd):
+        done = subprocess.run(['git', '-C', str(root), *cmd], capture_output=True, text=True,
+                              timeout=timeout, stdin=subprocess.DEVNULL)
+        return done.stdout.strip() if done.returncode == 0 else None
+    try:
+        branch = _git('rev-parse', '--abbrev-ref', 'HEAD')
+        head = _git('rev-parse', '--short', 'HEAD')
+        if not head:
+            return None
+        info = {'branch': branch, 'head': head, 'ref': ref}
+        target = _git('rev-parse', '--short', ref)
+        counts = _git('rev-list', '--left-right', '--count', f'HEAD...{ref}') if target else None
+        if counts:
+            parts = counts.split()
+            if len(parts) == 2 and all(p.isdigit() for p in parts):
+                ahead, behind = int(parts[0]), int(parts[1])
+                info.update(ref_sha=target, ahead=ahead, behind=behind, drifted=behind > 0)
+        return info
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
 def backends_payload(bridge, apple_mod):
     catalog = bridge._codex_catalog()
     codex_entry = {
@@ -503,6 +542,7 @@ def backends_payload(bridge, apple_mod):
         codex_entry['models_error'] = catalog['error']
     return {
         'status': 'finished', 'project_root': str(bridge.root),
+        'workspace_git': _clone_drift(bridge.root),
         'automatic_fallback_enabled': bool(bridge.automatic_fallback_enabled),
         'verify': {'tool': 'reprise_verify', 'enabled': 'reprise_verify' in bridge.allowed_tools,
                    'levels': list(reprise_verify.LEVELS), 'result': 'wait_result',
@@ -647,7 +687,8 @@ def backends_payload(bridge, apple_mod):
              'safety': backend_registry.safety('antigravity-cli'),
              'kinds': list(MODES), 'levels': ['standard', 'deep'], 'modes': ['expertise'],
              'writes': workspace_writes('antigravity-cli'),
-             'context': 'CLI agy headless isolé (HOME dédié : ni OAuth ni plugins globaux hérités) ; non privé par défaut.'}
+             'context': 'CLI agy headless isolé (HOME dédié : ni OAuth ni plugins globaux hérités) ; écrit et exécute dans '
+                        'le seul dossier du projet (bac à sable, .git en lecture seule) ; non privé par défaut.'}
             | ({'reason': bridge.antigravity_cli_error} if bridge.antigravity_cli_error else
                {} if bridge.antigravity_cli_program else {'reason': 'CLI agy non configuré (--agy-program).'}),
         ],

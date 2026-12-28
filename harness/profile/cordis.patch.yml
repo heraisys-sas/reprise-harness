@@ -11,6 +11,9 @@
   config:
     maxDepth: 2
     maxActiveSubagents: 8  # décision opérateur 27/12
+- id: ptc-runtime
+  config:
+    timeoutMs: 300000  # comme les délégations ; 120 s par défaut (décision opérateur 28/12)
 - id: subagent-model-selection-settings
   config:
     enabled: true
