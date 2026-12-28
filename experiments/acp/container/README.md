@@ -22,6 +22,7 @@ Mac. Préparer l'état une fois :
     mkdir -p ~/dsh-acp-state/profiles
     cp ~/.dsh/.credentials.yaml ~/dsh-acp-state/   # le conteneur lit son propre coffre
     chmod 700 ~/dsh-acp-state
+    chmod 600 ~/dsh-acp-state/.credentials.yaml
 
 À la première exécution, l'entrée installe le profil pré-composé dans ce volume
 (s'il est absent) puis exécute `dsh --profile acp`. Le volume doit persister pour
@@ -34,12 +35,25 @@ que `session/resume` (critère A6) survive au redémarrage du conteneur.
     python3 experiments/acp/essai_acp.py --agent dsh
 
 `agents.py::_launch_dsh` détecte l'environnement et lance
-`container run --interactive --rm --volume <état>:/root/.dsh <image>` en stdio.
+le conteneur en stdio avec trois montages : l'état sur `/root/.dsh`, le dossier
+temporaire de l'essai en lecture-écriture sur `/essai-work`, et
+`experiments/mcp-inverse` en lecture seule sur `/opt/essai-mcp`. Le cwd, les
+prompts et la commande MCP passée à `session/new` sont remappés en chemins
+conteneur (`agents.container_remap`) : le relais tourne dans le conteneur
+(`python3 /opt/essai-mcp/relay.py`, serveur `/opt/mcp/bin/mcp-server-git`
+installé dans l'image), et son journal `/essai-work/relais.jsonl` est relu côté
+hôte par le volume partagé. Les vérifications de fichiers de l'essai restent sur
+les chemins hôtes.
 
 ## Limites connues
 
 - `container run -i` = une session ACP par exécution (exec -i vise un conteneur
   déjà lancé, pas un one-shot).
 - Bufferisation/signaux stdio à travers le runtime Apple : à mesurer (A2/A5).
+- Le relais MCP tourne dans le conteneur ; son journal est partagé par le volume
+  `/essai-work`, que l'agent peut donc aussi modifier. `experiments/mcp-inverse`
+  est monté en lecture seule, son `.venv` macOS y est inutilisé.
+- Les commandes lancées par l'agent (ex. `sleep 45`) vivent dans le conteneur :
+  l'inspection des processus enfants côté hôte ne les voit pas (A4/A5 à mesurer).
 - Le coffre copié dans le volume contient aussi les clés des autres providers :
   volume à restreindre (0700) et à supprimer après essai (G2).

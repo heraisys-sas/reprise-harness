@@ -27,6 +27,9 @@ KEEP_ENV = ('PATH', 'HOME', 'USER', 'LOGNAME', 'TMPDIR', 'LANG', 'LC_ALL')  # G1
 CODEX_ACTIONS = ('CommandExecution', 'FileChange', 'McpToolCall', 'DynamicToolCall', 'WebSearch')
 DSH_PROFILE_ENV, DSH_PROFILE = 'REPRISE_ACP_DSH_PROFILE', 'reprise-acp'
 DSH_ENDPOINT = 'asicloud.cudos.org'
+MCP_INVERSE = HERE.parent / 'mcp-inverse'
+CONTAINER_WORK, CONTAINER_MCP, CONTAINER_GIT = '/essai-work', '/opt/essai-mcp', '/opt/mcp/bin/mcp-server-git'
+CONTAINER_PYTHON = '/usr/bin/python3'  # dsh-acp-app exige une commande MCP en chemin absolu
 AGY_AUTH_ENV = 'REPRISE_ACP_AGY_AUTH'  # 'gemini-api-key' (clé Reprise) ou 'oauth-personal' (abonnement Google)
 AGENTS = {
     'claude': {'package': '@agentclientprotocol/claude-agent-acp@0.119.2', 'bin': 'claude-agent-acp',
@@ -45,6 +48,45 @@ AGENTS = {
 
 def native_acp(name):
     return AGENTS[name].get('acp') == 'natif'
+
+
+def container_image():
+    return os.environ.get('REPRISE_ACP_DSH_CONTAINER', '').strip()
+
+
+def dsh_container(name):
+    """Mode conteneur (#762) : présence de REPRISE_ACP_DSH_CONTAINER, pour dsh seul."""
+    return name == 'dsh' and bool(container_image())
+
+
+def container_remap(path, folder=None):
+    """Chemin hôte -> chemin conteneur pour les deux montages de l'essai (#762)."""
+    path = Path(path).expanduser().resolve()
+    for root, target in ((folder, CONTAINER_WORK), (MCP_INVERSE, CONTAINER_MCP)):
+        if not root:
+            continue
+        try:
+            relative = path.relative_to(Path(root).expanduser().resolve())
+        except ValueError:
+            continue
+        return target if relative == Path('.') else str(Path(target) / relative)
+    return str(path)
+
+
+def container_command(command, folder):
+    """Commande MCP hôte -> commande conteneur : python3, relay.py monté, serveur git de l'image."""
+    mapped = []
+    for token in command:
+        path = Path(token)
+        if path.name == 'mcp-server-git':
+            mapped.append(CONTAINER_GIT)
+        elif path.is_absolute() and path.name.startswith('python'):
+            mapped.append(CONTAINER_PYTHON)
+        elif path.is_absolute():
+            mapped.append(container_remap(path, folder))
+        else:
+            mapped.append(token)
+    return mapped
 
 
 def installed():
@@ -85,7 +127,7 @@ def _launch_dsh(folder):
     Apple Container (stdio via exec -i, volume d'état dédié). La surcouche est déjà
     dans l'image ; la clé reste dans le volume d'état du conteneur, jamais en env (G1).
     """
-    container = os.environ.get('REPRISE_ACP_DSH_CONTAINER', '').strip()
+    container = container_image()
     if container:
         program = shutil.which('container')
         if not program:
@@ -93,13 +135,21 @@ def _launch_dsh(folder):
         state = os.environ.get('REPRISE_ACP_DSH_STATE', '').strip()
         if not state:
             raise PermissionError("dsh : REPRISE_ACP_DSH_STATE (volume d'état ~/.dsh du conteneur) requis.")
+        if not folder:
+            raise PermissionError("dsh : dossier de l'essai requis pour le montage conteneur (#762).")
+        state = Path(state).expanduser().resolve()
+        work, mcp = Path(folder).expanduser().resolve(), MCP_INVERSE.resolve()
+        if not state.is_dir() or not work.is_dir() or not mcp.is_dir():
+            raise PermissionError('dsh : état, dossier essai ou experiments/mcp-inverse introuvable (#762).')
         env = {key: os.environ[key] for key in ('PATH', 'HOME', 'USER', 'LOGNAME', 'TMPDIR', 'LANG', 'LC_ALL')
                if key in os.environ}
         env['DSH_PERMISSION_MODE'] = 'read-only'
         # Session ACP one-shot : container run -i (exec vise un conteneur déjà lancé).
-        # Le bind mount -v porte l'état ~/.dsh du conteneur (coffre de clé + sessions).
+        # Bind mounts : état ~/.dsh (coffre + sessions), essai rw, relais MCP ro.
         return [program, 'run', '--interactive', '--rm', '--name', f'essai-acp-{os.getpid()}',
-                '--volume', f'{state}:/root/.dsh', container], env
+                '--volume', f'{state}:/root/.dsh',
+                '--volume', f'{work}:{CONTAINER_WORK}',
+                '--volume', f'{mcp}:{CONTAINER_MCP}:ro', container], env
     program = dsh_expert.default_program()
     if not program:
         raise PermissionError('dsh : lanceur introuvable.')

@@ -5,11 +5,20 @@
 set -eu
 STATE=/root/.dsh
 PROF="$STATE/profiles/acp"
-if [ ! -f "$PROF/package.json" ]; then
-    mkdir -p "$PROF"
-    cp /opt/dsh-profile/package.json "$PROF/"
-    cp /opt/dsh-profile/cordis.patch.yml "$PROF/"
-    printf '# dsh profile root — composé par patches\n[]\n' > "$PROF/cordis.yml"
-    printf 'packages:\n  - .\n\nnodeLinker: hoisted\nautoInstallPeers: false\n' > "$PROF/pnpm-workspace.yaml"
-fi
+# Le profil pré-composé est réinstallé (atomiquement, via renommages) à chaque
+# démarrage : une initialisation interrompue ou un patch corrompu dans le volume
+# persistant est réparé, et l'image mise à jour gagne au redémarrage suivant.
+# Les sessions ACP vivent hors de profiles/acp : le resume (A6) n'est pas touché.
+mkdir -p "$PROF"
+TMP="$PROF/.install.$$"
+mkdir -p "$TMP"
+cp /opt/dsh-profile/package.json "$TMP/package.json"
+cp /opt/dsh-profile/cordis.patch.yml "$TMP/cordis.patch.yml"
+printf '# dsh profile root — composé par patches\n[]\n' > "$TMP/cordis.yml"
+printf 'packages:\n  - .\n\nnodeLinker: hoisted\nautoInstallPeers: false\n' > "$TMP/pnpm-workspace.yaml"
+mv "$TMP/package.json" "$PROF/package.json"
+mv "$TMP/cordis.patch.yml" "$PROF/cordis.patch.yml"
+mv "$TMP/cordis.yml" "$PROF/cordis.yml"
+mv "$TMP/pnpm-workspace.yaml" "$PROF/pnpm-workspace.yaml"
+rmdir "$TMP"
 exec /opt/dsh/node_modules/.bin/dsh --profile acp "$@"

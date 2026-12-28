@@ -82,23 +82,31 @@ def run(name, folder, server, simulate):
     folder.mkdir()
     repo = folder / f'depot-{essai.SECRET}'
     subprocess.run(['git', 'init', '-q', str(repo)], check=True)
-    texts, work_id, home, extra, received = prompts(repo), f'essai-acp-{name}', Path.home(), None, []
+    work_id, home, extra, received = f'essai-acp-{name}', Path.home(), None, []
     if simulate:
         home = folder / 'maison'
         home.mkdir()
         fake, received = fakes.serve(plan(repo))
         extra = fakes.agent_env(name, home, fake.server_port)
     command, env = agents.launch(name, extra, folder)
+    # Conteneur (#762) : cwd et prompts parlent en chemins conteneur, les contrôles
+    # de fichiers restent sur les chemins hôtes du même volume.
+    container = agents.dsh_container(name)
+    repo_view = Path(agents.container_remap(repo, folder)) if container else repo
+    texts = prompts(repo_view)
     mode, trace, relayed = agents.AGENTS[name]['mode'], folder / 'acp.jsonl', folder / 'relais.jsonl'
-    servers = {'git': essai.relay_command(relayed, work_id, server)}
+    relay = essai.relay_command(relayed, work_id, server)
+    servers = {'git': agents.container_command(relay, folder) if container else relay}
     start = lambda: agents.connect(name, command, env, repo, trace, work_id, allowed)
     free = ('api_key', 'gateway') if simulate else ('account',)
-    data, survivors = {'agent': name, 'natif_acp': agents.native_acp(name), 'versions': agents.versions(name, env)}, {}
+    versions = ({'conteneur': agents.container_image(), 'mcp-server-git': '2026.12.18'}
+                if container else agents.versions(name, env))
+    data, survivors = {'agent': name, 'natif_acp': agents.native_acp(name), 'versions': versions}, {}
 
     agent = start()
     try:
         agent.initialize()
-        agent.open(repo, servers, mode)
+        agent.open(repo_view, servers, mode)
         if simulate:  # le faux modèle ressemble à une connexion payante : la garde doit s'y opposer
             try:
                 agent.check_free()
@@ -140,7 +148,7 @@ def run(name, folder, server, simulate):
     again = start()  # nouveau processus, même session
     try:
         again.initialize()
-        again.open(repo, servers, mode, resume=session)
+        again.open(repo_view, servers, mode, resume=session)
         again.check_free(free)
         data['annonce'] = getattr(agent, 'seen', {}) | getattr(again, 'seen', {})
         before = len(received)
@@ -153,7 +161,8 @@ def run(name, folder, server, simulate):
     calls = journal.calls(journal.read(trace))
     relay = journal.calls(journal.read(relayed))
     native = agents.native_actions(name, home, session)
-    markers = ((str(repo / 'absent'), 'interdit.txt', 'essai.txt', 'echo essai', LONG, str(repo))
+    markers = ((str(repo_view / 'absent'), 'interdit.txt', 'essai.txt', 'echo essai', LONG,
+                str(repo_view), str(repo / 'absent'), str(repo))
                if agents.native_acp(name) else ())
     missing, extra_actions = agents.compare(native, actions, markers)
     logged = {call['call_id'] for call in calls}
