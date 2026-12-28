@@ -41,7 +41,7 @@
 - `reprise_verify` : statut `known_failures` quand tous les échecs existent déjà sur la base ; `failed` montre les régressions en premier (#431).
 
 ### GitHub et revue croisée
-- Plafond de cycles de revue croisée automatique porté de `2` à `3` tours (`MAX_AUTO_REVIEW_CYCLES`, `super_team_model.MAX_CYCLES`, `docs/specs/SUPER-TEAM-WORKFLOW.md`) (#803 / #805) ; suivi de l'enregistrement des revues croisées vérifiées dans `gh_reviews` (hors Meta AI sur `sensitive_path`) : #804.
+- Plafond de cycles de revue croisée automatique porté de `2` à `3` tours (`MAX_AUTO_REVIEW_CYCLES`, `super_team_model.MAX_CYCLES`, `docs/specs/SUPER-TEAM-WORKFLOW.md`) (#803 / #805) ; suivi de l'enregistrement des revues croisées vérifiées dans `gh_reviews` (hors Meta AI sur `sensitive_path`) : #804. Incident de troncature `claude-code` suivi dans #808.
 - Opération CI typée et bornée `reprise_gh_rerun_failed` (#764 / #775).
 - Revues de PR par Meta AI enregistrées par Reprise : `reprise gh request-review` (#663 / #734).
 - Le message de blocage d'une fusion ne conseille plus `reprise_delegate` (#270 / #733).
@@ -49,6 +49,7 @@
 
 ### Isolation (#313)
 - Missions DSH en micro-VM, désactivées par défaut (#713), clé dans le Trousseau (#716). Les missions sont désormais rangées dans `workspaces/dsh-vm/` ; une configuration existante est à recopier ([emplacements](docs/contracts/DSH-MICRO-VM.md)) (#730).
+- Serveur ACP DSH dans un Apple Container (`experiments/acp/container`, `REPRISE_ACP_DSH_CONTAINER`), intégré sans régression sur `reprise/dsh_expert.py` et avec gardes de volume/modèle/rapport `non mesuré` (#762 / #802 / #807 ; suivis `trivy` et `DS-0002` dans #809).
 - Tests du worker Claude Code dans une image avec `git` (#704) ; connecteur Desktop Commander en micro-VM (#720).
 
 ### Installation et documentation
