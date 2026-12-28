@@ -361,6 +361,9 @@ struct Dashboard: View {
                             sectionIntro("Second regard", "Un autre examen des comptes rendus, sur votre Mac.")
                             analysis
                             Divider()
+                            sectionIntro("Signaux de livraison", "Suivi en lecture seule des correctifs, réouvertures et reprises concurrentes.")
+                            DeliverySignalsCard(app: app)
+                            Divider()
                             sectionIntro("Conversations Codex", "Les fils récents du service Codex, lus localement.")
                             CodexThreadsSection(app: app)
                         }
@@ -381,6 +384,9 @@ struct Dashboard: View {
                             Divider()
                             sectionIntro("Après une mise à jour", "Ce qu’il faut relancer et ce que vous devez faire vous-même.")
                             health
+                            Divider()
+                            sectionIntro("Actions opérateur", "Déploiement explicite, revues vérifiées et échéances locales.")
+                            OperatorActionsCard(app: app)
                             Divider()
                             sectionIntro("Confidentialité", "Vos données restent sous votre contrôle.")
                             privacy

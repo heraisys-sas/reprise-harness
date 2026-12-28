@@ -391,7 +391,7 @@ def worker_token_path(home):
 
 def desired_mcp_entry(release, home, project_root, dsh_program=None, autoclaw_program=None, claude_program=None,
                       claude_workspace_write=False):
-    base = claude_code_integration.desired_entry(release, home, project_root)
+    base = claude_code_integration.desired_entry(release, home, project_root, caller_backend=None)
     args = list(base['args'])
     if claude_program:
         args.extend(['--claude-program', str(claude_program)])

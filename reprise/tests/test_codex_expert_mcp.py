@@ -71,6 +71,8 @@ class BridgeTests(RequestCalls, unittest.TestCase):
         self.addCleanup(catalog_patcher.stop)
         self.bridge = Bridge(self.temp.name, {}, Path(self.temp.name)/'state')
         self.bridge.program = 'codex'
+        self.bridge.default_chain = []
+        self.bridge.default_chains_by_kind = {}
         self.seed_catalog()
         self.addCleanup(self.bridge.close)
     def test_backends_reports_project_writes_enabled_by_default_issue_252(self):
@@ -419,7 +421,7 @@ class BridgeTests(RequestCalls, unittest.TestCase):
         # Mimic CLI preflight, then a long inference with an observable side effect.
         program.write_text('#!' + sys.executable + '\n' +
             'import sys,json,time\nfrom pathlib import Path\n' +
-            'if "--help" in sys.argv: print("--safe-mode --restricted --strict-mcp-config --permission-prompts --tools --disable-slash-commands --no-chrome --session-id --effort")\n' +
+            'if "--help" in sys.argv: print("--safe-mode --restricted --strict-mcp-config --permission-prompts --tools --disable-slash-commands --no-chrome --session-id --effort --verbose")\n' +
             'elif "auth" in sys.argv: print(json.dumps({"loggedIn":True,"authMethod":"claude.ai","apiProvider":"firstParty"}))\n' +
             'else:\n Path(' + repr(str(ready)) + ').touch()\n time.sleep(.8)\n Path(' + repr(str(completed)) + ').touch()\n')
         program.chmod(0o700)
@@ -1123,6 +1125,8 @@ class CompactReceiptTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.bridge = Bridge(self.temp.name, {}, Path(self.temp.name)/'state')
         self.bridge.program = 'codex'
+        self.bridge.default_chain = []
+        self.bridge.default_chains_by_kind = {}
         self.bridge._codex_catalog_cache = simulated_codex_catalog(CODEX_TEST_MODELS)
         self.bridge._codex_catalog_time = time.monotonic()
         self.addCleanup(self.bridge.close)
@@ -1281,6 +1285,8 @@ class ChatGptStateTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.bridge = Bridge(self.temp.name, {}, Path(self.temp.name)/'state')
         self.bridge.program = 'codex'
+        self.bridge.default_chain = []
+        self.bridge.default_chains_by_kind = {}
         self.bridge._codex_catalog_cache = simulated_codex_catalog(CODEX_TEST_MODELS)
         self.bridge._codex_catalog_time = time.monotonic()
         self.addCleanup(self.bridge.close)
