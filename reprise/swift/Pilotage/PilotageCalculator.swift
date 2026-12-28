@@ -290,7 +290,16 @@ enum PilotageCalculator {
         guard !numbers(in: question).isEmpty || vocabulary.contains(where: { asked.contains($0) }) else { return true }
         let known = Set(numbers(in: text) + numbers(in: question) + calculations.flatMap(\.operands))
         return numbers(in: answer).allSatisfy { number in
-            known.contains(number) || calculations.contains { rounded(abs($0.value), to: max(0, -number.exponent)) == number }
+            known.contains(number) || calculations.contains { gives(number, $0) }
         }
+    }
+
+    /// La réponse donne-t-elle le résultat de ce calcul, arrondi ou non ?
+    static func states(_ answer: String, _ calculation: PilotageCalculation) -> Bool {
+        numbers(in: answer).contains { gives($0, calculation) }
+    }
+
+    private static func gives(_ number: Decimal, _ calculation: PilotageCalculation) -> Bool {
+        rounded(abs(calculation.value), to: max(0, -number.exponent)) == number
     }
 }
