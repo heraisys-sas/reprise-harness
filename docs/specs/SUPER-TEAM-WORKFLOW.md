@@ -17,6 +17,8 @@ flowchart LR
     Panel -->|"constats bloquants (max_cycles=3)"| Lanes
 ```
 
+*(Plafond `max_cycles=3` : décision opérateur 28/12, #803.)*
+
 Principes directeurs :
 - Les tâches simples restent en mode `single` (1 persona, sans surcharge) (choix d'agent, à valider).
 - Les primitives `council`, `lanes`, `review_panel` et `verifiers` sont composables par phase et par étape, et restent facultatives (décision opérateur 21/12, #653).
@@ -29,7 +31,7 @@ Principes directeurs :
 | **Lead** (`verbatim handoffs`) | `handoff_checkpoint.py` (longueur préfixée, rangs d'autorité, masquage G2) et `memory.sqlite` (D07, 5 outils `reprise_memory_*`). | Aucune enveloppe canonique d'artefacts immuables (demande exacte + SHA-256) transmise d'étape en étape. |
 | **1. Council of Models** | `project_workflow.py` (catalogue Q8, personas, routes ordonnées) et `external_rankings`. | Exécution strictement `1 étape → 1 persona` ; aucune passe `propose → vote anonyme → fusion`. |
 | **2. Lanes + Verifier** | Worktrees Git (#299), `reprise_verify.py` (instantané APFS `clonefile(2)` + `sandbox-exec`), `perimetre_guard.py`. | `project_registry.py` et `reprise_verify.py` exigent Git et `unittest` ; aucun contrôle de disjonction avant lancement parallèle. |
-| **3. Team of Reviewers** (*fresh*) | `reprise_gh_autoreview.py` (`MAX_AUTO_REVIEW_CYCLES=3`, décision opérateur 28/12, #803, verdict structuré, SHA-256) et avertissements SOD (Q3). | Un seul relecteur auto séquentiel ; pas de panel parallèle multi-rôles ni d'invariant `fresh_context: true` ; `ROLES` est figé sur 9 termes logiciels (`project_workflow.py:25`). |
+| **3. Team of Reviewers** (*fresh*) | `reprise_gh_autoreview.py` (`MAX_AUTO_REVIEW_CYCLES=3`, porté de 2 à 3 après `12b339e`, décision opérateur 28/12, #803, verdict structuré, SHA-256) et avertissements SOD (Q3). | Un seul relecteur auto séquentiel ; pas de panel parallèle multi-rôles ni d'invariant `fresh_context: true` ; `ROLES` est figé sur 9 termes logiciels (`project_workflow.py:25`). |
 | **Ship** | `reprise_gh_merge` (politique v2, CI verte, revue croisée liée au SHA, auto-revue active via MCP depuis #648). | Couplé à une PR GitHub ; aucun adaptateur pour export daté, archive validée ou clôture comptable. |
 | **Exécution parallèle** | `reprise_delegate` / `wait_result` / `reprise_notifications`. | Prérequis [#646](https://github.com/heraisys-sas/reprise-harness/issues/646) : retour immédiat `return_mode="receipt"` sur `dsh`/`autoclaw`/`claude-code`, espace isolé auto, `verify` post-tour et réveil réactif. |
 
