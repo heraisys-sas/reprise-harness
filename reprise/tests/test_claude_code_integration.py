@@ -433,6 +433,9 @@ class BridgeRouteProgramsTests(unittest.TestCase):
         entry = integration.desired_entry(Path('/r'), Path('/Users/x'), Path('/p'))
         self.assertNotIn('--dsh-program', entry['args'])
         self.assertNotIn('--autoclaw-program', entry['args'])
+        self.assertEqual(entry['args'][entry['args'].index('--caller-backend') + 1], 'claude-code')
+        without_caller = integration.desired_entry(Path('/r'), Path('/Users/x'), Path('/p'), caller_backend=None)
+        self.assertNotIn('--caller-backend', without_caller['args'])
 
     def test_desired_entry_passes_route_programs(self):
         entry = integration.desired_entry(Path('/r'), Path('/Users/x'), Path('/p'),

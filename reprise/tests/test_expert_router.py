@@ -758,6 +758,118 @@ class ExpertRouterTests(unittest.TestCase):
         self.assertIsNone(bridge.db.execute(
             'SELECT 1 FROM expert_active_turns WHERE backend=?', ('codex',)).fetchone())
 
+    # — #827 : routage automatique par type de tâche (décision opérateur 28/12) —
+
+    def test_default_chains_by_kind_routes_claude_caller_properly(self):
+        import metaai_taskstore
+        import os
+        from types import SimpleNamespace
+        doc = json.loads(json.dumps(FULL_MANIFEST))
+        doc['default_chain'] = ['dsh', 'autoclaw', 'codex', 'foundation-models']
+        doc['default_chains_by_kind'] = {
+            'batch': ['metaai', 'chatgpt', 'dsh', 'autoclaw', 'codex', 'foundation-models'],
+            'review': ['metaai', 'chatgpt', 'dsh', 'autoclaw', 'codex', 'foundation-models'],
+            'expertise': ['dsh', 'autoclaw', 'codex', 'foundation-models'],
+            'chat': ['dsh', 'autoclaw', 'codex', 'foundation-models'],
+        }
+        doc['backends']['metaai'] = {'enabled': True, 'capacity': 1, 'session': 'durable_taskstore'}
+        doc['backends']['chatgpt'] = {'enabled': True, 'capacity': 1, 'session': 'window_continuation'}
+        doc['backends']['dsh'] = {'enabled': True, 'capacity': 1, 'session': 'stdio_thread'}
+        doc['backends']['autoclaw'] = {'enabled': True, 'capacity': 1, 'session': 'stdio_thread'}
+        meta_dir = self.root.parent / 'metaai-827'
+        meta_dir.mkdir(mode=0o700, exist_ok=True)
+        os.chmod(meta_dir, 0o700)
+        bridge = self.bridge(doc, caller_backend='claude-code')
+        self.codex_admissible(bridge)
+        bridge.dsh_program = '/fake/dsh'
+        bridge.chatgpt_configured = True
+        bridge.chatgpt_tasks = SimpleNamespace(db=None, close=lambda: None)
+        bridge.metaai_values = {'enabled': True, 'bridge_root': str(meta_dir)}
+        bridge.metaai_tasks = metaai_taskstore.TaskStore(str(meta_dir / 'metaai.sqlite'))
+        bridge.metaai_inbox = meta_dir / 'inbox'
+        bridge.metaai_inbox.mkdir(exist_ok=True)
+        self.addCleanup(bridge.metaai_tasks.close)
+        # 1) review/batch : metaai (free, async) en #1 même si caller == claude-code et codex admissible
+        rev = self.delegate(bridge, kind='review', request_key='k827-review')
+        self.assertEqual(rev['backend'], 'metaai')
+        # 2) metaai sous veto → chatgpt (#2)
+        routing_events.record_refusal(bridge.db, 'metaai', 'engine_unavailable')
+        with patch.object(expert_mcp.chatgpt_quick, 'review',
+                          return_value={'status': 'finished', 'response': 'gpt'}) as gpt_call:
+            bat = self.delegate(bridge, kind='batch', request_key='k827-batch')
+        self.assertEqual(bat['backend'], 'chatgpt')
+        gpt_call.assert_called_once()
+        # 3) question > 19 000 chars → chatgpt écarté → dsh (#3)
+        with patch.object(expert_mcp.dsh_expert, 'review',
+                          return_value={'status': 'finished', 'response': 'dsh-big'}) as dsh_call:
+            big = self.delegate(bridge, kind='review', question='x' * 19500, request_key='k827-big')
+        self.assertEqual(big['backend'], 'dsh')
+        dsh_call.assert_called_once()
+        # 4) expertise (actions/outils) : dsh en #1 (pas codex !)
+        with patch.object(expert_mcp.dsh_expert, 'review',
+                          return_value={'status': 'finished', 'response': 'dsh-act'}) as dsh_act:
+            act = self.delegate(bridge, kind='expertise', request_key='k827-exp')
+        self.assertEqual(act['backend'], 'dsh')
+        dsh_act.assert_called_once()
+
+    def test_no_admissible_route_refuses_without_codex_fallback(self):
+        doc = json.loads(json.dumps(FULL_MANIFEST))
+        doc['backends']['dsh'] = {'enabled': True, 'capacity': 1, 'session': 'stdio_thread'}
+        doc['default_chain'] = ['dsh', 'codex']
+        bridge = self.bridge(doc, caller_backend='claude-code')
+        with patch.object(expert_mcp, 'review', side_effect=AssertionError('must not hit codex')):
+            res = self.delegate(bridge, kind='expertise', request_key='k827-none')
+            self.assertEqual(res['status'], 'no_admissible_route')
+            self.assertIs(res['dispatched'], False)
+            self.assertIs(res['automatic_fallback'], False)
+            receipt = bridge.call('reprise_requests', {'request_key': 'k827-none', 'view': 'receipt'})
+            self.assertEqual(receipt['state'], 'recorded')
+            # Une deuxième demande équivalente n'est pas bloquée en indeterminate.
+            res2 = self.delegate(bridge, kind='expertise', request_key='k827-none-2')
+            self.assertEqual(res2['status'], 'no_admissible_route')
+            # Les arguments invalides doivent lever ValueError avant toute création de ligne.
+            for bad in ({'kind': 'write'}, {'kind': 'review', 'level': 'ultra'},
+                        {'kind': 'review', 'chatId': 'c1'}, {'kind': 'review', 'model': 'm1'}):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    self.delegate(bridge, request_key='k827-bad', **bad)
+            self.assertIsNone(bridge.db.execute(
+                'SELECT 1 FROM delegation_requests WHERE request_key=?', ('k827-bad',)).fetchone())
+
+    def test_real_manifest_excludes_foundation_models_from_batch_and_review(self):
+        manifest = json.loads((Path(__file__).parents[1] / 'experts-manifest.json').read_text())
+        by_kind = manifest['default_chains_by_kind']
+        for kind in ('batch', 'review'):
+            self.assertEqual(by_kind[kind][:2], ['metaai', 'chatgpt'])
+            self.assertNotIn('foundation-models', by_kind[kind])
+
+    def test_reprise_quotas_populates_codex_admissibility_only_when_fresh(self):
+        import quota_knowledge
+        bridge = self.bridge(FULL_MANIFEST)
+        account = 'a' * 64
+        stale = {'identity_status': 'known', 'account_key': account, 'ordinary_usage_allowed_observed': True,
+                 'freshness': 'stale', 'observation_status': 'observed', 'pools': []}
+        fresh = dict(stale, freshness='recent_read')
+        with patch.object(quota_knowledge, 'status', return_value=stale):
+            bridge.call('reprise_quotas', {'engine': 'codex-cli', 'refresh': False})
+        self.assertEqual(routing_events.billing_class(bridge.db, 'codex'), 'unknown')
+        with patch.object(quota_knowledge, 'status', return_value=fresh):
+            bridge.call('reprise_quotas', {'engine': 'codex-cli', 'refresh': True})
+        self.assertEqual(routing_events.billing_class(bridge.db, 'codex'), 'included')
+
+    def test_default_chains_by_kind_validation_errors(self):
+        from expert_schemas import load_default_chains_by_kind
+        base = json.loads(json.dumps(FULL_MANIFEST))
+        cases = [
+            ('unknown kind', {**base, 'default_chains_by_kind': {'bad': ['codex']}}),
+            ('nonempty list', {**base, 'default_chains_by_kind': {'review': []}}),
+            ('must not repeat', {**base, 'default_chains_by_kind': {'review': ['codex', 'codex']}}),
+            ('unknown backends', {**base, 'default_chains_by_kind': {'review': ['nowhere']}}),
+        ]
+        for msg, doc in cases:
+            self.write_manifest(doc)
+            with self.assertRaisesRegex(ValueError, msg):
+                load_default_chains_by_kind(self.manifest)
+
 
 if __name__ == '__main__':
     unittest.main()

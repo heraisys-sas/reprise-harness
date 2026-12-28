@@ -136,6 +136,10 @@ def load_default_chain(path=None):
     return expert_schemas.load_default_chain(EXPERTS_MANIFEST_PATH if path is None else path)
 
 
+def load_default_chains_by_kind(path=None):
+    return expert_schemas.load_default_chains_by_kind(EXPERTS_MANIFEST_PATH if path is None else path)
+
+
 def load_fallback_flag(path=None):
     return expert_schemas.load_fallback_flag(EXPERTS_MANIFEST_PATH if path is None else path)
 
@@ -335,6 +339,7 @@ class Bridge:
         # ou fichier absent = bridge refusé au démarrage.
         self.experts = load_experts_manifest()
         self.default_chain = load_default_chain()
+        self.default_chains_by_kind = load_default_chains_by_kind()
         # Flag automatic_fallback : kwarg explicite (True/False) gagne ; None
         # (sentinel, kwarg omis) → dérivation depuis le manifeste, re-dérivée
         # au rechargement sauf kwarg explicite (automatic_fallback_explicit).
@@ -397,6 +402,7 @@ class Bridge:
         du manifeste sauf kwarg explicite)."""
         self.experts = load_experts_manifest()
         self.default_chain = load_default_chain()
+        self.default_chains_by_kind = load_default_chains_by_kind()
         if not self.automatic_fallback_explicit:
             self.automatic_fallback_enabled = load_fallback_flag()
         return self.experts
@@ -863,9 +869,19 @@ class Bridge:
             if not isinstance(args, dict) or args.keys() - {'engine', 'refresh'} or not isinstance(args.get('refresh', False), bool):
                 raise ValueError('Invalid quota observation arguments')
             import quota_knowledge
+            import routing_events
             engine = args.get('engine', 'codex-server')
             settings = self.values if engine in ('codex-server', 'codex-parent') else self.desktop_values if engine == 'claude-desktop' else {}
-            return {'status': 'finished', 'automatic_fallback': False, 'quota_knowledge': quota_knowledge.status(self.db, engine, settings, refresh=args.get('refresh', False))}
+            qk = quota_knowledge.status(self.db, engine, settings, refresh=args.get('refresh', False))
+            if (engine in ('codex-cli', 'codex-server')
+                    and isinstance(qk, dict)
+                    and qk.get('freshness') == 'recent_read'
+                    and qk.get('observation_status') == 'observed'):
+                try:
+                    routing_events.populate_from_quota(self.db, qk)
+                except Exception:
+                    pass
+            return {'status': 'finished', 'automatic_fallback': False, 'quota_knowledge': qk}
         if name == 'wait_result':
             return self.wait_result(args)
         if name == 'reprise_stream':
@@ -1307,16 +1323,54 @@ class Bridge:
         mode = self.execution_mode(name, args)
         routing = {}
         backend = args.get('backend')
+        no_route_info = None
         if backend is None:
-            if name == 'reprise_delegate' and (self.caller_backend == 'codex' or 'codex' in self.call_chain):
-                import expert_router  # manquait : NameError pour un appelant codex sans backend (#682)
-                picked = expert_router.chain_candidates(self, self.default_chain)
-                if picked is not None:
-                    backend = picked
+            if name == 'reprise_delegate' and mode != 'implementation':
+                kind_for_route = args.get('kind')
+                kind_chains = getattr(self, 'default_chains_by_kind', None) or {}
+                selected_chain = kind_chains.get(kind_for_route) or self.default_chain
+                if selected_chain:
+                    import expert_router
+                    allow_async = kind_for_route in ('batch', 'review')
+                    picked = expert_router.chain_candidates(self, selected_chain, allow_async=allow_async)
+                    if picked == 'chatgpt' and len(args['question']) > 19000:
+                        picked = expert_router.chain_candidates(
+                            self, selected_chain, exclude=('chatgpt',), allow_async=allow_async)
+                    if picked is None:
+                        no_route_info = (kind_for_route, list(selected_chain))
+                    else:
+                        backend = picked
                 else:
                     backend = 'codex'
             else:
                 backend = 'codex'
+        if no_route_info is not None:
+            kind_for_route, selected_chain = no_route_info
+            if kind_for_route not in MODES or args.get('level', 'standard') not in ('standard', 'deep'):
+                raise ValueError('Invalid delegation kind or level')
+            if 'allow_non_private' in args and type(args['allow_non_private']) is not bool:
+                raise ValueError('allow_non_private must be a boolean')
+            if 'issue' in args and (type(args['issue']) is not int or args['issue'] < 1):
+                raise ValueError('issue (positive integer): required for claude-code implementation, optional for '
+                                 'expertise (worktree under review), not valid otherwise')
+            if 'model' in args:
+                raise ValueError('Explicit backend required when passing model')
+            if args.keys() & {'chatId', 'filePaths'}:
+                raise ValueError('chatId and filePaths are only valid with backend claude-desktop')
+            if 'dsh_route' in args:
+                raise ValueError('dsh_route is only valid with backend dsh')
+            if 'autoclaw_route' in args:
+                raise ValueError('autoclaw_route is only valid with backend autoclaw')
+            if 'machine' in args:
+                raise ValueError('machine is only valid with backend remote-ssh')
+            if 'bundle' in args:
+                raise ValueError('bundle is only valid with reprise_delegate backend metaai')
+            return self._annotate_eligible(
+                {'status': 'no_admissible_route', 'automatic_fallback': False, 'dispatched': False,
+                 'selected_chain': selected_chain,
+                 'reason': (f'Aucune route automatique admissible pour kind={kind_for_route} '
+                            f'(chaîne : {", ".join(selected_chain)}).')},
+                None, False)
         if name in ('reprise_delegate', 'reprise_followup', 'codex_review', 'codex_followup'):
             cycle_refusal = self._delegation_guard(backend)
             if cycle_refusal is not None:
