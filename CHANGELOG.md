@@ -1,3 +1,7 @@
+## Non publié
+
+- Jauges Claude : Reprise fait relever le quota par Claude Code toutes les 9 minutes environ (données de `/usage`, sans tour de modèle ni coût), au lieu d'attendre qu'une app Claude le fasse. Un relevé plus ancien reste en jauge, atténuée et datée (#612). À confirmer sur le Mac, depuis le service planifié.
+
 ## 0.4.0 — durcissements sécurité, analyseurs CI, sessions MCP et délégation multi-canaux
 
 *Release couvrant les fusions dans `dev` du 23 au 28/12/2026 ; faits saillants :*
