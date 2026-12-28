@@ -6,7 +6,7 @@ import FoundationModels
 // projet, une donnée récente ou une action passe à ASI1. En cas d'erreur ou de doute, on passe aussi.
 // Il ne calcule pas de tête : il pose l'opération, la calculatrice de Reprise la fait (demande opérateur 28/12).
 
-/// Le modèle classe d'abord la demande : lui demander si sa réponse « suffit » lui faisait refuser une simple
+/// Le modèle trie d'abord la demande : lui demander si sa réponse « suffit » lui faisait refuser une simple
 /// reformulation (essais du 28/12). Seul `rien` reste sur le Mac.
 @Generable enum LocalNeed: String {
     case rien, projet, actualite, action, analyse
@@ -23,9 +23,7 @@ import FoundationModels
 }
 
 @Generable struct LocalReply {
-    @Guide(description: "Ce que la demande exige en plus du texte fourni et de connaissances générales")
-    var besoin: LocalNeed
-    @Guide(description: "Réponse complète et courte, en français ; vide si besoin n'est pas « rien »")
+    @Guide(description: "La réponse à la demande, prête à lire, sans préambule")
     var reponse: String
 }
 
@@ -66,59 +64,80 @@ struct CalculatorTool: Tool {
 }
 
 actor LocalResponder {
+    /// Premier appel : une catégorie, sans outil ni réponse, pour passer la main vite.
+    static let triage = """
+    Tu tries les demandes adressées à un assistant qui ne voit ni fichier, ni dépôt, ni ticket, ni site web. \
+    Ne réponds jamais à la demande : donne seulement sa catégorie. \
+    « rien » : la demande contient tout ce qu'il faut ou relève de connaissances générales. Salutation, remerciement, texte donné à \
+    corriger, reformuler, traduire ou résumer, idée de nom ou de titre, calcul dont les nombres sont donnés, définition ou comparaison \
+    de notions connues, informatique comprise. Un texte donné à transformer reste « rien » même s'il parle d'un projet. \
+    « projet » : il faudrait voir le projet de l'utilisateur ou Reprise : état, code, fichiers, issues, PR, tickets, agents, connexions, \
+    changements, risques, auteurs, ou ce que Reprise fait. \
+    « action » : il faudrait agir sur le projet ou l'application : corriger un bug, créer, modifier, lancer, résoudre. \
+    « actualite » : prix, version, météo, nouvelle ou autre fait qui change. « analyse » : audit, plan ou avis d'expert. \
+    Exemples. « résume ce texte : … » : rien. « trouve un nom pour une fonction de tri » : rien. \
+    « qu'est-ce qu'un commit ? » : rien. « combien de tickets sont ouverts ? » : projet. \
+    « que sait faire Reprise ? » : projet. « lesquels sont bloqués ? » : projet. « répare l'affichage » : action. \
+    « quelle est la dernière version de Python ? » : actualite. « audite la sécurité du code » : analyse. \
+    En cas de doute, ne choisis pas « rien ».
+    """
+
+    /// Second appel, ou le seul quand les règles de Reprise ont reconnu une demande simple.
     static let instructions = """
-    Tu es l'assistant de conversation de Reprise, une application qui suit des projets logiciels. \
-    Tu n'as accès à aucun fichier, dépôt, ticket, journal ni site web, et ton seul outil est la calculatrice. \
-    Ne calcule jamais de tête : pour tout calcul, appelle la calculatrice, puis réponds avec le résultat qu'elle a rendu. \
+    Tu es un assistant de conversation. Tu ne vois ni fichier, ni dépôt, ni ticket, ni site web. \
+    Réponds en français, sauf traduction demandée, en peu de mots et sans préambule. \
+    Pour corriger, reformuler, traduire ou résumer, garde exactement le sens, négations comprises, et n'ajoute rien. \
+    La calculatrice sert seulement aux calculs. Ne calcule jamais de tête : appelle-la, puis donne le résultat qu'elle a rendu. \
     Pour retrouver un montant avant une taxe ou une remise de t %, divise au lieu de retrancher : un prix hors taxes est \
     TTC / (1 + t / 100), un prix avant remise est le prix remisé / (1 - t / 100). \
-    Choisis « besoin » d'après la demande seule. \
-    « rien » : une salutation, un remerciement, une reformulation, une correction, une traduction, le résumé d'un texte fourni, \
-    une idée de nom ou de titre, une question sur les échanges fournis, un calcul, ou une notion générale et stable, informatique comprise. \
-    « projet » : l'état du projet suivi, son code, ses fichiers, ses tickets, ses agents, ses changements, ses risques, ou Reprise elle-même. \
-    « actualite » : une information récente ou un prix. « action » : quelque chose à faire, modifier, lancer ou résoudre. \
-    « analyse » : un travail long ou un avis d'expert. En cas de doute sur un fait, ne choisis pas « rien ». \
-    N'invente jamais un fait.
+    N'invente jamais un fait. Si la réponse dépend d'une information que tu n'as pas, réponds seulement : PASSE.
     """
 
     /// Contexte joint : au-delà, le petit modèle ralentit et confond les anciens échanges avec la demande.
-    static let contextLimit = 2000
-    private static let options = GenerationOptions(samplingMode: .greedy, maximumResponseTokens: 600)
+    static let contextLimit = 1000
+    private static let triageOptions = GenerationOptions(samplingMode: .greedy, maximumResponseTokens: 40)
+    private static let options = GenerationOptions(samplingMode: .greedy, maximumResponseTokens: 500)
+    private static let again = "Refais ce calcul en appelant la calculatrice, puis réponds à la demande."
 
     /// La réponse locale, ou la raison de passer à ASI1. Délai borné à 20 s.
-    /// `text` : la demande et ses échanges précédents ; `request` : la demande seule.
-    func reply(to text: String, request: String) async -> LocalOutcome {
+    /// `text` : la demande et ses échanges précédents ; `request` : la demande seule ; `simple` : rien à trier.
+    func reply(to text: String, request: String, simple: Bool) async -> LocalOutcome {
         guard case .ready = RequestStructurer.modelState else { return .passed("indisponible sur ce Mac") }
-        let log = CalculationLog()
-        let answer: LocalReply?
         do {
-            answer = try await withThrowingTaskGroup(of: LocalReply?.self) { group in
-                group.addTask {
-                    let session = LanguageModelSession(tools: [CalculatorTool(log: log)], instructions: Self.instructions)
-                    let reply = try await session.respond(to: text, generating: LocalReply.self, options: Self.options).content
-                    let calculations = await log.entries
-                    guard reply.besoin == .rien,
-                          !PilotageCalculator.supports(reply.reponse, to: request, given: text, calculations: calculations) else { return reply }
-                    // Calcul fait de tête : une seule seconde chance, bien plus courte qu'un passage par ASI1.
-                    return try await session.respond(to: "Refais ce calcul en appelant la calculatrice, puis réponds à la demande.",
-                                                     generating: LocalReply.self, options: Self.options).content
-                }
+            let outcome = try await withThrowingTaskGroup(of: LocalOutcome?.self) { group in
+                group.addTask { try await Self.answer(simple ? request : text, request: request, simple: simple) }
                 group.addTask { try await Task.sleep(for: .seconds(20)); return nil }
                 let first = try await group.next() ?? nil
                 group.cancelAll()
                 return first
             }
+            return outcome ?? .passed("trop lent")
         } catch { return .passed("il n'a pas abouti") }
-        guard let answer else { return .passed("trop lent") }
-        let clean = answer.reponse.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func answer(_ text: String, request: String, simple: Bool) async throws -> LocalOutcome {
+        if !simple {
+            let need = try await LanguageModelSession(instructions: triage)
+                .respond(to: text, generating: LocalNeed.self, options: triageOptions).content
+            guard need == .rien else { return .passed(need.reason) }
+        }
+        let log = CalculationLog()
+        let session = LanguageModelSession(tools: [CalculatorTool(log: log)], instructions: instructions)
+        var clean = try await say(text, in: session)
+        if !PilotageCalculator.supports(clean, to: request, given: text, calculations: await log.entries) {
+            // Calcul fait de tête : une seule seconde chance, bien plus courte qu'un passage par ASI1.
+            clean = try await say(again, in: session)
+        }
         let calculations = await log.entries
-        // Une réponse qui donne le résultat de la calculatrice suffit, même si le modèle en doute.
-        guard answer.besoin == .rien || calculations.last.map({ PilotageCalculator.states(clean, $0) }) == true, !clean.isEmpty else {
-            return .passed(answer.besoin.reason)
-        }
-        guard PilotageCalculator.supports(clean, to: request, given: text, calculations: calculations) else {
-            return .passed("calcul non vérifié")
-        }
+        guard !clean.isEmpty, !clean.contains("PASSE") else { return .passed("il lui manque une information") }
+        // Appel d'outil raté, rendu comme du texte par le modèle : jamais affiché.
+        guard !clean.contains("<ctrl"), !clean.contains("expression:") else { return .passed("réponse illisible") }
+        guard PilotageCalculator.supports(clean, to: request, given: text, calculations: calculations) else { return .passed("calcul non vérifié") }
         return .answered(LocalAnswer(text: clean, calculations: calculations))
+    }
+
+    private static func say(_ text: String, in session: LanguageModelSession) async throws -> String {
+        try await session.respond(to: text, generating: LocalReply.self, options: options).content.reponse
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

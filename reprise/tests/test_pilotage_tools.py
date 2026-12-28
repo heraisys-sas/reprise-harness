@@ -146,6 +146,22 @@ class ChooseTests(unittest.TestCase):
                 self.assertIsNone(pt.choose(question))
 
 
+class LocalTests(unittest.TestCase):
+    def test_requests_that_need_nothing_else(self):
+        for question in ('bonjour', "merci, c'est clair", 'Salut, ça va ?', 'reformule : le test est pas passé', 'corrige : les fichier son modifié',
+                         'traduis en anglais : la branche est prête', '3 licences à 49 € avec 20 % de remise, ça fait combien ?',
+                         '240 € TTC, combien HT à 20 % ?', 'Résume ce texte : un\ndeux\ntrois'):
+            with self.subTest(question):
+                self.assertTrue(pt.local(question))
+
+    def test_project_questions_are_never_forced_local(self):
+        for question in ('conbien vois tu de PR?', "combien d'issue y-a-til en cours?", 'où en est ACP?', 'corrige le bug du bouton Arrêter',
+                         'resous tout ce qui est en attente', 'à quoi sert Reprise ?', 'Résume le projet', 'combien de tests sur 2 ou 3 fichiers ?',
+                         'La PR 811 et la 813 font combien de lignes ?', 'merci, lance les tests', "c'est quoi un worktree git ?", ''):
+            with self.subTest(question):
+                self.assertFalse(pt.local(question))
+
+
 class RecipientTests(unittest.TestCase):
     def test_named_agent_receives_the_request(self):
         for question, backend in (

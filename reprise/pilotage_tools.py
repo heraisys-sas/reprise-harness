@@ -130,6 +130,23 @@ def resumes(request):
     return bool(_RESUME.match(_normal(request)))
 
 
+# Demandes que le modèle local traite sans rien consulter. Ses propres tris en refusaient la moitié (essais du 28/12).
+_SOCIAL = re.compile(r"^(?:(?:bonjour|bonsoir|salut|coucou|hello|merci|ok|d'accord|parfait|super|au revoir|bonne (?:nuit|soiree|journee)|"
+                     r"beaucoup|bien|ca va|c'est (?:clair|bon|parfait|note)|tout le monde|a demain|a toi)[ ,!.?]*)+$")
+_GIVEN_TEXT = re.compile(_LEAD + r"(?:reformule|corrige|traduis|resume|raccourcis|simplifie)(?:r|z)?\b[^:«\"]{0,60}[:«\"] ?\S+(?: \S+)", re.S)
+_SUM = re.compile(r"\b(?:combien|total|calcule|fait|font|reste|moyenne|pourcentage)\b|%")
+_PROJECT = re.compile(r"\b(?:issues?|prs?|pull requests?|tickets?|commits?|branches?|depot|projet|reprise|tests?|agents?|routes?|quotas?|versions?|lignes?|fichiers?)\b|#\d|@")
+
+
+def local(request):
+    """Vrai si la demande contient tout ce qu'il faut : politesse, texte fourni à transformer, calcul posé en phrase."""
+    text = _normal(request)
+    if _SOCIAL.match(text) or _GIVEN_TEXT.match(text):
+        return True
+    return (len(text) <= MAX_REQUEST and len(re.findall(r'\d+(?:[.,]\d+)?', text)) >= 2
+            and _SUM.search(text) is not None and _PROJECT.search(marked(request)) is None)
+
+
 def choose(request):
     """Outil qui répond à toute la demande, ou None. Une demande longue ou un travail à faire part au modèle."""
     text = _normal(request)
