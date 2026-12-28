@@ -37,6 +37,7 @@ import sqlite_wal_kit
 
 DEFAULT_REVIEWS_PATH = reprise_gh_state.DEFAULT_STATE_PATH
 VERDICTS = ('approve', 'request_changes')
+VERIFIED_DELEGATE_ACTOR = 'reprise-verified-delegate'
 MERGE_METHODS = ('merge', 'squash', 'rebase')
 MIN_OVERRIDE_REASON = 10
 CI_LABEL = 'ci:red'
@@ -80,6 +81,11 @@ SCHEMA = (
         task_id TEXT PRIMARY KEY, repo TEXT NOT NULL, number INTEGER NOT NULL,
         head_sha TEXT NOT NULL, harness TEXT NOT NULL, requested_by TEXT NOT NULL,
         status TEXT NOT NULL, ts REAL NOT NULL)""",
+    # #804 : empreinte des revues croisees issues de reprise_delegate enregistrees par l'operateur.
+    """CREATE TABLE IF NOT EXISTS gh_recorded_delegations (
+        request_key TEXT PRIMARY KEY, repo TEXT NOT NULL, number INTEGER NOT NULL,
+        head_sha TEXT NOT NULL, result_sha256 TEXT NOT NULL, reviewer_harness TEXT NOT NULL,
+        verdict TEXT NOT NULL, recorded_by TEXT NOT NULL, ts REAL NOT NULL)""",
 )
 
 
@@ -182,6 +188,22 @@ class ReviewStore(object):
 
     def set_review_request(self, task_id, status):
         self.db.execute('UPDATE gh_review_requests SET status=? WHERE task_id=?', (status, task_id))
+
+    def recorded_delegation(self, request_key):
+        row = self.db.execute(
+            'SELECT repo, number, head_sha, result_sha256, reviewer_harness, verdict, recorded_by, ts '
+            'FROM gh_recorded_delegations WHERE request_key=?',
+            (request_key,)).fetchone()
+        if not row:
+            return None
+        return dict(zip(('repo', 'number', 'head_sha', 'result_sha256', 'reviewer_harness',
+                         'verdict', 'recorded_by', 'ts'), row))
+
+    def record_delegation(self, request_key, repo, number, head_sha, result_sha256,
+                          reviewer_harness, verdict, recorded_by, now=None):
+        self.db.execute('INSERT INTO gh_recorded_delegations VALUES (?,?,?,?,?,?,?,?,?)',
+                        (request_key, repo, number, head_sha, result_sha256, reviewer_harness,
+                         verdict, recorded_by, time.time() if now is None else now))
 
     def auto_review_cycles(self, repo, number):
         """Nombre de head_sha distincts ayant recu request_changes par revue auto Reprise."""
@@ -415,9 +437,147 @@ def _refusal_message(number, head_sha, verdict, auto_skipped=None):
         if verdict['approved_harnesses']:
             parts.append('deja comptes : %s' % ', '.join(verdict['approved_harnesses']))
     parts.append('Faire relire par un autre harness, qui enregistre lui-meme son verdict avec '
-                 'reprise_gh_review (acces gh « write » requis). Une revue par reprise_delegate '
-                 'n\'est pas enregistree et ne compte pas.')
+                 'reprise_gh_review (acces gh « write » requis), ou enregistrer un recu verifie '
+                 'via `reprise gh record-review --number %d --request-key <cle>` (operateur, #804).' % number)
     return ' '.join(parts)
+
+
+def _read_delegation_receipt(state_dir, request_key, project_root=None):
+    """Lit en lecture seule (mode=ro) un recu durable dans expert.sqlite (#804)."""
+    import hashlib
+    from pathlib import Path
+    from urllib.parse import quote
+    db_path = Path(state_dir).expanduser().resolve() / 'expert.sqlite'
+    if not db_path.is_file():
+        raise reprise_gh.GhError('Base des delegations introuvable : %s' % db_path)
+    uri = 'file:%s?mode=ro' % quote(str(db_path))
+    conn = sqlite3.connect(uri, uri=True, timeout=5)
+    try:
+        cols = {row[1] for row in conn.execute('PRAGMA table_info(delegation_requests)')}
+        if not {'request_key', 'state', 'result'}.issubset(cols):
+            raise reprise_gh.GhError('Schema delegation_requests incomplet dans %s' % db_path)
+        has_scope = 'scope' in cols
+        has_sha = 'result_sha256' in cols
+        select_cols = ['state', 'result']
+        if has_scope:
+            select_cols.append('scope')
+        if has_sha:
+            select_cols.append('result_sha256')
+        if project_root and has_scope:
+            scope_root = str(Path(project_root).expanduser().resolve())
+            rows = conn.execute(
+                'SELECT %s FROM delegation_requests WHERE request_key=? AND (scope=? OR scope LIKE ?)'
+                % ', '.join(select_cols),
+                (request_key, scope_root, scope_root + ':%')).fetchall()
+        else:
+            rows = conn.execute(
+                'SELECT %s FROM delegation_requests WHERE request_key=?' % ', '.join(select_cols),
+                (request_key,)).fetchall()
+    except sqlite3.Error as exc:
+        raise reprise_gh.GhError('Lecture expert.sqlite impossible : %s' % type(exc).__name__) from None
+    finally:
+        conn.close()
+    if not rows:
+        raise reprise_gh.GhError('Recu introuvable pour request_key=%s' % request_key)
+    if len(rows) > 1:
+        raise reprise_gh.GhError('request_key ambigu (%d scopes) ; preciser --project-root.' % len(rows))
+    row = dict(zip(select_cols, rows[0]))
+    if row['state'] != 'recorded':
+        raise reprise_gh.GhError('Recu %s non terminal (state=%s) ; seul recorded est admis.'
+                                 % (request_key, row['state']))
+    raw_result = row.get('result')
+    if not isinstance(raw_result, str) or not raw_result.strip():
+        raise reprise_gh.GhError('Recu %s sans resultat persisté.' % request_key)
+    try:
+        result = json.loads(raw_result)
+    except ValueError:
+        raise reprise_gh.GhError('Recu %s : JSON de resultat invalide.' % request_key) from None
+    if not isinstance(result, dict):
+        raise reprise_gh.GhError('Recu %s : objet de resultat attendu.' % request_key)
+    canonical = json.dumps(result, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode('utf-8')
+    digest = hashlib.sha256(canonical).hexdigest()
+    stored_sha = row.get('result_sha256')
+    if isinstance(stored_sha, str) and stored_sha and stored_sha.lower() != digest:
+        raise reprise_gh.GhError('Empreinte SHA-256 incoherente pour request_key=%s.' % request_key)
+    return result, digest
+
+
+def record_delegated_review(who, store, repo, number, request_key, *, state_dir,
+                            requester_harness=None, project_root=None, **kwargs):
+    """Enregistre dans gh_reviews une revue croisee verifiee depuis expert.sqlite (#804).
+
+    Operateur uniquement (tty ou presence macOS). N'envoie aucun sensitive_path a Meta AI.
+    Exige un recu `recorded`/`finished`, `result_sha256` verifie, commit exact (review_source.head
+    et/ou ligne Commit >= 12 hex), verdict fail-closed et relecteur distinct de l'auteur et du demandeur.
+    """
+    import reprise_gh_autoreview
+    import reprise_gh_metaai
+    repo = reprise_gh.repo_slug(repo)
+    number = _number(number)
+    if who['actor'] != reprise_gh.OPERATOR or who['auth'] not in ('tty', 'presence'):
+        raise reprise_gh.GhError('Enregistrement de recu verifie : operateur (terminal ou presence) seulement')
+    if not isinstance(request_key, str) or not request_key.strip() or len(request_key) > 128:
+        raise reprise_gh.GhError('request_key : chaine non vide (<= 128 car.) attendue')
+    request_key = request_key.strip()
+    result, digest = _read_delegation_receipt(state_dir, request_key, project_root=project_root)
+    if result.get('status') != 'finished':
+        raise reprise_gh.GhError('Recu %s : status=%s (finished requis).'
+                                 % (request_key, result.get('status')))
+    reviewer_harness = str(result.get('backend') or '').strip().lower()
+    if not reviewer_harness:
+        raise reprise_gh.GhError('Recu %s : backend relecteur absent.' % request_key)
+    response = result.get('response')
+    if not isinstance(response, str) or not response.strip():
+        raise reprise_gh.GhError('Recu %s : reponse vide.' % request_key)
+    head_sha, pull = _open_pull(who, repo, number, **kwargs)
+    key = canonical_repo(repo, pull)
+    prior = store.recorded_delegation(request_key)
+    if prior is not None:
+        if prior['repo'] == key and prior['number'] == number and prior['head_sha'] == head_sha:
+            return {'status': 200, 'already_recorded': True, 'head_sha': head_sha,
+                    'verdict': prior['verdict'], 'harness': prior['reviewer_harness'],
+                    'request_key': request_key, 'result_sha256': prior['result_sha256']}
+        raise reprise_gh.GhError('request_key=%s deja enregistre pour %s#%d (%s).'
+                                 % (request_key, prior['repo'], prior['number'], prior['head_sha'][:12]))
+    author = store.pull_author(key, number)
+    if author and reviewer_harness == str(author['harness']).strip().lower():
+        raise reprise_gh.GhError('Relecteur (%s) identique au harness auteur de #%d.'
+                                 % (reviewer_harness, number))
+    if requester_harness and reviewer_harness == requester_harness.strip().lower():
+        raise reprise_gh.GhError('Relecteur (%s) identique au harness demandeur.' % reviewer_harness)
+    review_source = result.get('review_source') if isinstance(result.get('review_source'), dict) else {}
+    source_head = review_source.get('head')
+    commit_matches = [v.lower() for v in reprise_gh_metaai._COMMIT_LINE_RE.findall(response)]
+    if not source_head and not commit_matches:
+        raise reprise_gh.GhError(
+            'Recu %s sans engagement de commit (ni review_source.head ni ligne Commit : <sha>).'
+            % request_key)
+    if isinstance(source_head, str) and source_head and source_head.lower() != head_sha.lower():
+        raise reprise_gh.GhError(
+            'review_source.head (%s) different du head_sha actuel (%s) de #%d.'
+            % (source_head[:12], head_sha[:12], number))
+    if any(len(v) < reprise_gh_metaai.MIN_COMMIT_CHARS or not head_sha.lower().startswith(v)
+           for v in commit_matches):
+        raise reprise_gh.GhError(
+            'Ligne Commit du verdict incoherente avec head_sha %s de #%d.' % (head_sha[:12], number))
+    verdict, detail = reprise_gh_autoreview.parse_verdict(response)
+    if verdict is None:
+        raise reprise_gh.GhError('Verdict inexploitable (%s) pour request_key=%s.' % (detail, request_key))
+    body = reprise_gh_autoreview._sanitize_comment_body(detail[:50000])
+    marker = '<!-- reprise-review: %s %s %s %s -->' % (
+        VERIFIED_DELEGATE_ACTOR, reviewer_harness, verdict, head_sha)
+    text = ('%s\n\n**Revue croisee verifiee par Reprise** (recu `%s`, backend `%s`, empreinte `%s`) : '
+            '`%s` sur `%s`.\n\n%s'
+            % (marker, request_key, reviewer_harness, digest[:12], verdict, head_sha[:12], body))
+    status, payload = _request(who, 'POST', '/repos/%s/issues/%d/comments' % (repo, number),
+                               {'body': text}, op='pull.review', repo=repo, **kwargs)
+    with store.db:
+        store.record_review(key, number, head_sha, VERIFIED_DELEGATE_ACTOR, reviewer_harness, None, verdict)
+        store.record_delegation(request_key, key, number, head_sha, digest, reviewer_harness,
+                                verdict, who['actor'])
+    return {'status': status, 'already_recorded': False, 'head_sha': head_sha, 'verdict': verdict,
+            'harness': reviewer_harness, 'request_key': request_key, 'result_sha256': digest,
+            'html_url': payload.get('html_url') if isinstance(payload, dict) else None}
 
 
 def merge(who, store, repo, number, method='merge', override_reason=None,
