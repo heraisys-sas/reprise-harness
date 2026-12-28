@@ -1,0 +1,19 @@
+name: Rendu temporaire
+on:
+  push:
+    branches: ['claude/*-rendu']
+permissions:
+  contents: read
+jobs:
+  rendu:
+    runs-on: xcode-27
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: |
+          sudo xcode-select -s /Applications/Xcode_27.2.app
+          { echo 'import SwiftUI'; sed -n '/^enum Layout {/,/^}/p;/^enum StatusTone {/,/^}/p' reprise/swift/Dashboard.swift; } > tools/render-tmp/Stubs.swift
+          swiftc -target arm64-apple-macos26.0 tools/render-tmp/main.swift tools/render-tmp/Stubs.swift reprise/swift/AgentMap.swift reprise/swift/BrandMark.swift -o rendu
+          ./rendu
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: rendu, path: '*.png', retention-days: 1 }
