@@ -38,7 +38,7 @@ struct CalculatorTool: Tool {
         guard let calculation = PilotageCalculator.evaluate(arguments.expression) else {
             return "Expression refusée : seulement des nombres, + - * / ^ % et des parenthèses, sans division par zéro."
         }
-        await log.add(calculation)
+        if calculation.operands.count > 1 { await log.add(calculation) }  // « 1 » seul n'est pas un calcul à montrer
         return calculation.text
     }
 }
@@ -79,10 +79,11 @@ actor LocalResponder {
             group.cancelAll()
             return first
         }
-        guard let answer, answer.suffisant else { return nil }
+        guard let answer else { return nil }
         let clean = answer.reponse.trimmingCharacters(in: .whitespacesAndNewlines)
         let calculations = await log.entries
-        guard !clean.isEmpty,
+        // Une réponse qui donne le résultat de la calculatrice suffit, même si le modèle en doute.
+        guard answer.suffisant || calculations.last.map({ PilotageCalculator.states(clean, $0) }) == true, !clean.isEmpty,
               PilotageCalculator.supports(clean, to: request, given: text, calculations: calculations) else { return nil }
         return LocalAnswer(text: clean, calculations: calculations)
     }
