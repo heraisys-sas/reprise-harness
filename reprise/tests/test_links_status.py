@@ -48,9 +48,40 @@ class LinksStatusTests(unittest.TestCase):
         self.assertTrue(all(n['depends_on'] == ['reprise-mcp'] for n in nodes))
 
     def test_every_route_of_setup_check_has_a_name(self):
+        import ast
         import setup_check
         names = {ident for ident, _ in setup_check.ROUTES}
+        tree = ast.parse((Path(__file__).parents[1] / 'setup_check.py').read_text(encoding='utf-8'))
+        for call in ast.walk(tree):
+            if (isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == 'item'
+                    and len(call.args) >= 2 and isinstance(call.args[1], ast.Constant)
+                    and call.args[1].value == 'route' and isinstance(call.args[0], ast.Constant)):
+                names.add(call.args[0].value)
+        self.assertIn('claude-code-worker', names)
         self.assertEqual(names - set(links_status.ROUTES), set())
+
+    def test_clients_without_route_and_multiple_dsh_profiles_preserved(self):
+        nodes = links_status.build([row('dsh:desktop', 'client', 'ok'), row('dsh:reprise-dsh', 'client', 'todo'),
+                                    row('claude-desktop', 'client', 'ok')], relays(), [])
+        ids = [n['id'] for n in nodes]
+        self.assertEqual(ids, ['client:dsh:desktop', 'client:dsh:reprise-dsh', 'client:claude-desktop'])
+        self.assertEqual(nodes[0]['name'], 'DeepSeek Harness · profil desktop')
+        self.assertEqual(nodes[1]['name'], 'DeepSeek Harness · profil reprise-dsh')
+
+    def test_fm_serve_states_mapped_faithfully_without_fake_config(self):
+        expected = {
+            'running': ('ready', 'Joignable'),
+            'pcc_unavailable': ('todo', 'Sans PCC'),
+            'wedged': ('problem', 'Bloqué ?'),
+            'stopped': ('problem', 'Arrêté'),
+            'absent': ('absent', 'Absent'),
+        }
+        for state, (level, label) in expected.items():
+            with self.subTest(state=state):
+                services = links_status.service_nodes(tcp_health=lambda port: 'running',
+                                                      relay=lambda s=state: {'state': s})
+                fm = next(n for n in services if n['id'] == 'fm-serve')
+                self.assertEqual((fm['level'], fm['label'], fm['config']), (level, label, None))
 
     def test_relay_probe_on_demand_relay_is_not_a_failure(self):
         ctx = {'home': '/nonexistent', 'codex_socket': '/nonexistent/codexd.sock', 'quick_socket': '/nonexistent/q.sock'}
