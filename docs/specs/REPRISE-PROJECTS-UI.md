@@ -109,6 +109,8 @@ Le contrat #118 s'applique : État → 1 à 3 actions → « Avancé ▸ ». Les
 - Déplacement : glisser-déposer **ou** menu « Déplacer vers… » au clavier. Dans les deux cas, cela crée une proposition, appliquée par `reprise_gh` avec audit.
 
 ### 6.3 Pilotage (Q4)
+> Conception du 11/12. Le chat livré fonctionne autrement (#725) : voir [Chat Pilotage](../contracts/DELEGATION-CHANNELS.md#chat-pilotage-725).
+
 1. Demande, saisie au clavier ou dictée (panneau « Parler à Reprise », #314).
 2. **Règles** `request_rules.py` : opérateur, refus ou aucune règle. **Modèle** : rôle proposé. Accord ou désaccord affiché, sans pourcentage (#314 D3).
 3. **Itinéraire proposé** : phase, étape, persona, route. Les alternatives et la possibilité de forcer une route viennent de l'écran O3 de #268.
@@ -119,6 +121,8 @@ Le contrat #118 s'applique : État → 1 à 3 actions → « Avancé ▸ ». Les
 - La portée (projet, travail, checkpoint) est choisie par l'hôte, jamais par le modèle (APPLE-PILOT-CONTRACT ; décision opérateur 10/12, #411 [Q4](https://github.com/heraisys-sas/reprise-harness/issues/411#issuecomment-7602921622))
 
 ## 7. Correspondance avec l'existant
+> État au 11/12, avant réalisation ; pour l'état actuel, voir le statut en tête et [ARCHITECTURE](../contracts/ARCHITECTURE.md).
+
 | Élément | Module ou source | État |
 |---|---|---|
 | Liste des projets | `project_registry.py` | partiel : pas de réassociation |

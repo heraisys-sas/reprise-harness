@@ -40,6 +40,8 @@ BACKEND_BUDGETS = {
     'autoclaw': ('wait_seconds', 'execution_seconds'),
     'antigravity-app': ('wait_seconds', 'execution_seconds'),
     'antigravity-cli': ('wait_seconds', 'execution_seconds'),
+    'remote-ssh': ('wait_seconds', 'execution_seconds'),
+    'autoclaw-app': ('wait_seconds',),
 }
 
 
@@ -228,12 +230,19 @@ def load_experts_manifest(path=None):
             raise ValueError(f'invalid manifest entry for backend {backend!r}')
         if not backend_registry.known(backend):
             raise ValueError(f'backend {backend!r} unknown to backend_registry')
-        unknown = entry.keys() - {'enabled', 'capacity', 'resumable', 'session'}
+        unknown = entry.keys() - {'enabled', 'capacity', 'resumable', 'session', 'queue_depth', 'queue_wait_seconds'}
         if unknown:
             raise ValueError(f'unknown manifest fields for {backend}: {sorted(unknown)}')
         capacity = entry.get('capacity', 1)
         if isinstance(capacity, bool) or not isinstance(capacity, int) or capacity < 1:
             raise ValueError(f'capacity must be a positive integer for {backend}')
+        queue_depth = entry.get('queue_depth', 0)
+        if isinstance(queue_depth, bool) or not isinstance(queue_depth, int) or queue_depth < 0:
+            raise ValueError(f'queue_depth must be a non-negative integer for {backend}')
+        queue_wait_seconds = entry.get('queue_wait_seconds', 30.0)
+        if (isinstance(queue_wait_seconds, bool) or not isinstance(queue_wait_seconds, (int, float))
+                or not (0 < queue_wait_seconds <= 300)):
+            raise ValueError(f'queue_wait_seconds must be in (0, 300] for {backend}')
         session = entry.get('session')
         if session not in EXPERTS_SESSION_MODES:
             raise ValueError(f'session must be one of {EXPERTS_SESSION_MODES} for {backend}')
@@ -242,6 +251,8 @@ def load_experts_manifest(path=None):
             'capacity': capacity,
             'resumable': bool(entry.get('resumable', False)),
             'session': session,
+            'queue_depth': queue_depth,
+            'queue_wait_seconds': float(queue_wait_seconds),
         }
     return validated
 
@@ -312,9 +323,10 @@ POLICY_PROPERTIES = {
                          'description': 'Authorize turn/interrupt when execution_seconds is reached.'},
 }
 PATHS_SCHEMA = {'type': 'array', 'maxItems': 30, 'items': {'type': 'string'},
-                'description': 'Files whose full content is given to the expert: relative to project_root '
-                               '(reprise_backends), or to the issue worktree when issue is set. Most experts '
-                               'see no other file.'}
+                'description': 'Files or folders whose content is given to the expert: relative to project_root '
+                               '(reprise_backends), or to the issue worktree when issue is set. A folder means its '
+                               'git-tracked files, within the expert budget; review_source names what was left out. '
+                               'Most experts see no other file.'}
 RECONCILE_SCHEMA = {
     'type': 'object', 'properties': {
         'request_key': {'type': 'string', 'minLength': 1, 'maxLength': 128, 'pattern': r'\S'},
@@ -324,15 +336,26 @@ RECONCILE_SCHEMA = {
 SCHEMA = {'type': 'object', 'properties': {
     'return_mode': RETURN_MODES,
     'question': {'type': 'string', 'maxLength': QUESTION_MAX_CHARS},
-    'request_key': {'type': 'string', 'maxLength': 128},
+    'request_key': {'type': 'string', 'maxLength': 128,
+                    'description': 'Recommended: your own unique key, saved before the call, so that a lost reply can be '
+                                   'recovered without a duplicate. Omitted: generated and returned '
+                                   '(request_key_generated: true); after a lost reply, look it up with '
+                                   'reprise_requests before resending.'},
     'parent_request_key': {'type': 'string', 'maxLength': 128}},
-    'required': ['question', 'request_key'], 'additionalProperties': False}
+    'required': ['question'], 'additionalProperties': False}
 TOOLS = [
-    {'name': 'wait_result', 'description': 'Observe an existing delegated response (claude-desktop, chatgpt, metaai; dsh, autoclaw, claude-code expertise with return_mode=receipt) or a reprise_verify verdict without dispatch. Blocking call for a background job; timeout requires same-key reconciliation, not native Codex reconciliation.',
+    {'name': 'wait_result', 'description': 'Observe an existing delegated response (claude-desktop, chatgpt, metaai; dsh, autoclaw, claude-code with return_mode=receipt) or a reprise_verify verdict without dispatch. Blocking call for a background job; timeout requires same-key reconciliation, not native Codex reconciliation.',
      'inputSchema': {'type': 'object', 'properties': {
          'request_key': {'type': 'string', 'minLength': 1, 'maxLength': 128, 'pattern': r'\S'},
          'wait_seconds': {'type': 'number', 'exclusiveMinimum': 0, 'maximum': 600, 'default': 150,
                           'description': 'Default 150 s to stay under 180 s MCP client timeouts; chain wait_result if still pending.'}},
+         'required': ['request_key'], 'additionalProperties': False}},
+    {'name': 'reprise_stream', 'description': 'Read incremental, redacted live output chunks for a running or finished delegation by cursor (after_seq), with optional bounded long-polling. Read-only; never dispatches inference or consumes a slot.',
+     'inputSchema': {'type': 'object', 'properties': {
+         'request_key': {'type': 'string', 'minLength': 1, 'maxLength': 128, 'pattern': r'\S'},
+         'after_seq': {'type': 'integer', 'minimum': 0, 'default': 0},
+         'limit': {'type': 'integer', 'minimum': 1, 'maximum': 100, 'default': 50},
+         'wait_seconds': {'type': 'number', 'minimum': 0, 'maximum': 30, 'default': 0}},
          'required': ['request_key'], 'additionalProperties': False}},
     {'name': 'reprise_quotas', 'description': 'Observe quota knowledge by explicit engine/route, account and pool. Cached by default; refresh reads native metadata only. Unknown is not zero. Never resumes/routes inference.',
      'inputSchema': {'type': 'object', 'properties': {'engine': {'type': 'string', 'enum': ['codex-cli', 'codex-server', 'codex-parent', 'claude-code', 'claude-desktop', 'harness-cli']}, 'refresh': {'type': 'boolean'}}, 'additionalProperties': False}},
@@ -340,7 +363,7 @@ TOOLS = [
      'inputSchema': LOOKUP_SCHEMA},
     {'name': 'reprise_reconcile', 'description': 'Reconcile a persisted request with its native turn: observe active, finished, interrupted, awaiting approval or unavailable owner, and capture a late result. Never starts a new turn. action="stop" is the only interruption path and requires an explicit authorized reason.',
      'inputSchema': RECONCILE_SCHEMA},
-    {'name': 'reprise_delegate', 'description': 'Delegate expertise, review or a bounded batch. Codex mode implementation applies project edits only when the integration grants workspace writes. Default Codex: standard Sol, deep Astra, standard batch Luna. Explicit claude-code when configured: Sonnet/medium or Opus/high (deep); expertise has no tools. For any backend, give files with paths and a branch under review with issue; implementation (operator grant, issue required) works in the issue worktree taken by Reprise and records through reprise_issue_save. Returns text/patches to verify. Never silently switches backend or billing. Continue via reprise_followup.',
+    {'name': 'reprise_delegate', 'description': 'Delegate expertise, review or a bounded batch. Codex mode implementation applies project edits only when the integration grants workspace writes. Default Codex: standard Sol, deep Astra, standard batch Luna. Explicit claude-code when configured: Sonnet/medium or Opus/high (deep); expertise has no tools. For any backend, give files with paths and a branch under review with issue; implementation (operator grant, issue required) works in the issue worktree taken by Reprise and records through reprise_issue_save; it can last 20 to 45 min, so pass return_mode=receipt and chain wait_result. A dsh turn can last 15 min: same advice; if cut (timed_out, resumable), continue its thread_id with reprise_followup. Returns text/patches to verify. Never silently switches backend or billing. Continue via reprise_followup.',
      'inputSchema': SCHEMA | {'properties': SCHEMA['properties'] | POLICY_PROPERTIES | {
          'return_mode': {'type': 'string', 'enum': ['full', 'receipt'], 'default': 'full'},
          'verify': {'type': 'string', 'enum': list(reprise_verify.LEVELS),
@@ -348,18 +371,22 @@ TOOLS = [
                                    'attach verify/verify_request_key; read an admitted verdict with wait_result. '
                                    'Omitted: no verification. Not part of the request identity: ignored on replay.'},
          'mode': MODE_SCHEMA,
-         'kind': {'type': 'string', 'enum': ['expertise', 'review', 'batch']},
+         'kind': {'type': 'string', 'enum': ['expertise', 'review', 'batch', 'chat']},
          'level': {'type': 'string', 'enum': ['standard', 'deep']},
          'model': MODEL_SCHEMA,
          'backend': {'type': 'string', 'enum': ['codex', 'ironclaw', 'claude-code', 'claude-desktop', 'foundation-models', 'chatgpt', 'metaai', 'dsh']},
          'dsh_route': DSH_ROUTE_SCHEMA,
+         'machine': {'type': 'string', 'maxLength': 64,
+                     'description': 'backend remote-ssh only (#770): name of the operator machine sheet; may be '
+                                    'omitted when a single machine is configured. Names: reprise_backends.'},
          'paths': PATHS_SCHEMA,
          'chatId': {'type': 'string'},
          'issue': {'type': 'integer', 'minimum': 1,
                    'description': 'Expertise/review, any backend: Reprise attaches the diff of the worktree '
                                   '<workspace>/issues/<n> (uncommitted changes included) and reads paths there; do not '
                                   'paste the diff. review_source in the result names the version reviewed and anything '
-                                  'left out. claude-code implementation (required): issue taken by Reprise for the worker.'},
+                                  'left out. No worktree yet (framing review): Reprise creates it, or reviews the '
+                                  'question alone; never create it yourself. claude-code implementation (required): issue taken by Reprise for the worker.'},
          'filePaths': {'type': 'array', 'maxItems': 10, 'items': {'type': 'string'},
                        'description': 'claude-desktop attachments: project files only (relative to the project root, or absolute under it).'},
          'bundle': {'type': 'object', 'additionalProperties': False, 'required': ['commit', 'paths'],
@@ -367,11 +394,11 @@ TOOLS = [
                     'properties': {'commit': {'type': 'string', 'pattern': '^(?:[0-9a-f]{40}|[0-9a-f]{64})$'},
                                    'paths': {'type': 'array', 'minItems': 1, 'maxItems': metaai_bundle.MAX_PATHS,
                                              'items': {'type': 'string', 'minLength': 1, 'maxLength': 1024}}}}},
-         'required': ['question', 'kind', 'request_key']}},
-    {'name': 'reprise_verify', 'description': 'Run the project-declared test command (registry; never a model-supplied command) on a project worktree, sandboxed (sandbox-exec, no external network), bounded and cached by tree hash. level targeted (default; tests selected from changed files, escalates to full when unsure) or full (before merge). Returns a cached verdict or admitted + request_key: read the compact verdict with wait_result.',
+         'required': ['question', 'kind']}},
+    {'name': 'reprise_verify', 'description': 'Run the project-declared test command (registry; never a model-supplied command) on a project worktree, sandboxed (sandbox-exec, no external network), bounded and cached by tree hash. level targeted (default; tests selected from changed files, escalates to full when unsure) or full (before merge). Returns a cached verdict or admitted + request_key: read the compact verdict with wait_result. status known_failures: every failing test already fails on the base branch, no regression; failed: read regressions first. Prefer this over running the test suite yourself; if it is refused or unavailable, run the tests yourself and say so.',
      'inputSchema': {'type': 'object', 'properties': {
          'project': {'type': 'string', 'minLength': 1, 'maxLength': 200, 'description': 'Registry project name or id; default: the project of this bridge root.'},
-         'worktree': {'type': 'string', 'minLength': 1, 'maxLength': 4096, 'description': 'Absolute path: project root/workspace or <workspace>/issues/<n>.'},
+         'worktree': {'type': 'string', 'minLength': 1, 'maxLength': 4096, 'description': 'Absolute path of the Git worktree to test: project root/workspace, <workspace>/issues/<n>, or any worktree linked to the project repository.'},
          'issue': {'type': 'integer', 'minimum': 1, 'description': 'Issue worktree <workspace>/issues/<n> of this bridge.'},
          'level': {'type': 'string', 'enum': list(reprise_verify.LEVELS), 'default': 'targeted'}},
          'additionalProperties': False}},
@@ -392,13 +419,13 @@ TOOLS = [
     {'name': 'codex_review', 'description': 'Ask Codex for a read-only project review. Uses ChatGPT quota. No automatic retries or approval. Returns its answer and session ID.',
      'inputSchema': SCHEMA | {'properties': SCHEMA['properties'] | POLICY_PROPERTIES | {'paths': PATHS_SCHEMA}}},
     {'name': 'codex_followup', 'description': 'Continue a review created by this project bridge; preserves its Codex conversation.',
-     'inputSchema': SCHEMA | {'properties': SCHEMA['properties'] | POLICY_PROPERTIES | {'thread_id': {'type': 'string'}}, 'required': ['question', 'thread_id', 'request_key']}},
+     'inputSchema': SCHEMA | {'properties': SCHEMA['properties'] | POLICY_PROPERTIES | {'thread_id': {'type': 'string'}}, 'required': ['question', 'thread_id']}},
     {'name': 'reprise_followup', 'description': 'Continue an owned project session and inherit its execution mode. Omitted model preserves the thread route; explicit model overrides it, preserving effort. No fallback.',
      'inputSchema': SCHEMA | {'properties': SCHEMA['properties'] | POLICY_PROPERTIES | {
          'model': MODEL_SCHEMA, 'mode': MODE_SCHEMA,
          'thread_id': {'type': 'string'}, 'backend': {'type': 'string', 'enum': ['codex', 'ironclaw', 'claude-code', 'claude-desktop', 'foundation-models', 'chatgpt', 'metaai', 'dsh']},
          'dsh_route': DSH_ROUTE_SCHEMA},
-         'required': ['question', 'thread_id', 'backend', 'request_key']}},
+         'required': ['question', 'thread_id', 'backend']}},
     {'name': 'reprise_resume', 'description': 'List interrupted tasks reconstructed from local logs that can be retried (quota, guard or missing dispatch). Read-only; no automatic retry.',
      'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False}},
     {'name': 'reprise_health', 'description': 'Post-update health: versions, whether supervised servers need relaunch, whether watched log signatures are still present, human-required actions, plus an on-device Foundation Models explanation. Read-only.',
@@ -414,8 +441,15 @@ TOOLS = [
     *memory_mcp.TOOLS,
 ]
 for _tool in TOOLS:
+    if _tool['name'] in INFERENCE_TOOLS:
+        _tool['inputSchema']['properties']['stream'] = {
+            'type': 'boolean', 'default': False,
+            'description': 'Opt-in MCP notifications/message push for live redacted chunks (#781); chunks are always stored for reprise_stream.',
+        }
     if _tool['name'] in ('reprise_delegate', 'reprise_followup'):
         _tool['inputSchema']['properties']['backend']['enum'].extend(['autoclaw', 'antigravity-app', 'antigravity-cli'])
+        if _tool['name'] == 'reprise_delegate':  # #770, #779 : pas de suite de conversation
+            _tool['inputSchema']['properties']['backend']['enum'].extend(['remote-ssh', 'autoclaw-app'])
         _tool['inputSchema']['properties']['autoclaw_route'] = AUTOCLAW_ROUTE_SCHEMA
         _tool['inputSchema']['properties']['fresh_context'] = FRESH_CONTEXT_SCHEMA
     if _tool['name'] == 'reprise_delegate':
@@ -425,13 +459,16 @@ for _tool in TOOLS:
         }
 
 MODES = {
-    'expertise': 'Analyze the conceptual problem. Return the algorithm, invariants, tradeoffs and a compact implementation contract. Distinguish evidence from assumptions.',
+    'chat': "Réponds directement à la demande, sans élargir le sujet. Commence par la réponse et reste bref, sauf si un développement est demandé. Vérifie l'état actuel (Git, GitHub) avant de citer un ancien commentaire ; dis ce que tu n'as pas vérifié.",
+    'expertise': 'Answer the request as asked, in its language. Distinguish what you verified from what you assume.',
     'review': 'Review for correctness, security and maintainability. Return only actionable findings with severity, file references, evidence and verification steps; say when no finding is established.',
     'batch': 'Produce the requested bounded batch of code, tests or transformations as text or unified patches. Do not apply changes. Preserve existing contracts; include deterministic validation commands and report any unfinished items.',
 }
+# Meta AI : pas de « unified patches » dans la consigne, que son contrat de retour interdit (#194).
+META_AI_BATCH = MODES['batch'].replace('as text or unified patches', 'as text')
 META_AI_RETURN_CONTRACT = (
-    'CONTRAT DE RETOUR (obligatoire) : pour tout changement de fichier, réponds '
-    'uniquement par blocs\n'
+    'CONTRAT DE RETOUR : si ta réponse ne propose aucun changement de fichier, ignore ce '
+    'contrat et réponds normalement. Sinon, donne chaque changement uniquement par blocs\n'
     'FICHIER: <chemin relatif du dépôt>\n'
     'CHERCHER (ligne exacte, unique dans le fichier):\n'
     '<copie exacte des lignes actuelles à remplacer>\n'
@@ -500,6 +537,8 @@ def project_file_paths(root, names):
             raise ValueError('filePaths : fichier introuvable dans le projet')
         if not target.is_relative_to(root):
             raise ValueError(refusal)
+        if target.is_dir():
+            raise ValueError('filePaths : un dossier ne se joint pas ; listez ses fichiers.')
         resolved.append(str(target))
     return resolved
 

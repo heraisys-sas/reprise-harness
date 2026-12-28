@@ -24,12 +24,16 @@ CASES = {
     # #299 L2.
     'issue.label': (('POST', '/repos/o/r/issues/3/labels'), ('POST', '/repos/o/r/issues/0/labels')),
     'issue.branch': (('POST', '/graphql'), ('POST', '/repos/o/r/issues/3/labels')),
+    # #764.
+    'ci.rerun_failed': (('POST', '/repos/o/r/actions/runs/3/rerun-failed-jobs'),
+                        ('POST', '/repos/o/r/actions/runs/3/rerun')),
 }
 # Corps admis par les gardes propres a l'operation (_label_refusal, _graphql_refusal).
 BODIES = {
     'issue.close': {'state': 'closed', 'state_reason': 'completed'},
     'issue.label': {'labels': ['agent:x']},
     'issue.branch': {'query': reprise_gh.GRAPHQL_LINKED_BRANCHES, 'variables': {}},
+    'ci.rerun_failed': None,
 }
 
 
@@ -42,7 +46,7 @@ class _Response(object):
     def __exit__(self, *exc):
         return False
 
-    def read(self):
+    def read(self, size=-1):
         return b'{}'
 
 

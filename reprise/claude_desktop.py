@@ -354,7 +354,7 @@ def review(root, question, *, kind='expertise', level='standard', paths=None,
     root = Path(root).resolve(strict=True)
     if not root.is_dir() or not isinstance(question, str) or not question.strip():
         raise ValueError('Project directory and bounded question required')
-    if kind not in ('expertise', 'review', 'batch') or level not in ('standard', 'deep'):
+    if kind not in ('expertise', 'review', 'batch', 'chat') or level not in ('standard', 'deep'):
         raise ValueError('Invalid delegation kind or level')
     # Issue #269 : en orchestré la question voyage par l'admission durable
     # (get_task), pas par le composeur ; la limite QUESTION_MAX_CHARS ne

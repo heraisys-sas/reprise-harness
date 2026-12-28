@@ -127,7 +127,8 @@ def stop_turn(client, thread_id, turn_id, reason):
 
 def review(program, values, project_root, question, paths=None, timeout=None, thread_id=None,
            model=None, effort=None, wait_timeout=30.0, execution_deadline=None, inactivity=None,
-           stop_on_deadline=False, on_turn=None, clock=None, implementation=False, evidence=''):
+           stop_on_deadline=False, on_turn=None, clock=None, implementation=False, evidence='',
+           session_pool=None, on_stream=None):
     """Run one bounded turn.
 
     Budgets are separate: `wait_timeout` bounds this client's wait only, `execution_deadline` is
@@ -166,7 +167,7 @@ def review(program, values, project_root, question, paths=None, timeout=None, th
     if thread_id:
         thread_id = str(uuid.UUID(thread_id))
     following = bool(thread_id)
-    result = {'status': 'needs_review', 'phase': 'starting', 'work_completed': False,
+    result = {'status': 'needs_review', 'phase': 'starting', 'turn_completed': False,
               'thread_id': thread_id, 'turn_id': None, 'response': '', 'events': []}
     result['resumable'] = False
     result['mode'] = 'implementation' if implementation else 'expertise'
@@ -174,11 +175,20 @@ def review(program, values, project_root, question, paths=None, timeout=None, th
     policy = ({'type': 'workspaceWrite', 'writableRoots': [str(root)], 'networkAccess': False}
               if implementation else {'type': 'readOnly', 'networkAccess': False})
     client, created, submitted = None, False, False
+    pool_key, reused, keep_client = None, False, False
     try:
-        client = Client(program, values, start_daemon=True)   # #545 : sollicitation
-        client.call('initialize', {'clientInfo': {'name': 'reprise-expert', 'version': VERSION},
-                                   'capabilities': {'experimentalApi': True}})
-        client.send({'method': 'initialized'})
+        if session_pool is not None:
+            pool_key, client, reused = session_pool.acquire(
+                program, values, root, factory=Client, start_daemon=True)
+            result['reused_session'] = bool(reused)
+        else:
+            client = Client(program, values, start_daemon=True)   # #545 : sollicitation
+        if not (reused and session_pool is not None and session_pool.is_initialized(client)):
+            client.call('initialize', {'clientInfo': {'name': 'reprise-expert', 'version': VERSION},
+                                       'capabilities': {'experimentalApi': True}})
+            client.send({'method': 'initialized'})
+            if session_pool is not None:
+                session_pool.mark_initialized(client)
         account = client.call('account/read', {'refreshToken': False}).get('account') or {}
         if account.get('type') != 'chatgpt':
             raise Unavailable('blocked_auth', 'ChatGPT subscription sign-in required; no API fallback.')
@@ -271,7 +281,7 @@ def review(program, values, project_root, question, paths=None, timeout=None, th
                          'last_event': 'stop_requested:execution_deadline'})
             journal = stop_turn(client, thread_id, result['turn_id'], 'execution_deadline')
             result.update(status='interrupted' if journal['confirmed'] else 'needs_review',
-                          phase='interrupted' if journal['confirmed'] else 'unknown', work_completed=False,
+                          phase='interrupted' if journal['confirmed'] else 'unknown', turn_completed=False,
                           interrupt=journal, interrupted_at=time.time(),
                           terminal_evidence='native:interrupted' if journal['confirmed'] else None,
                           next_action='collect' if journal['confirmed'] else 'reconcile',
@@ -323,6 +333,16 @@ def review(program, values, project_root, question, paths=None, timeout=None, th
             method = message.get('method', '')
             if len(result['events']) < 40 and method in ('item/started', 'item/completed', 'turn/completed'):
                 result['events'].append({'type': method, 'item_type': (params.get('item') or {}).get('type')})
+            if on_stream is not None:
+                try:
+                    if method == 'item/agentMessage/delta' and isinstance(params.get('delta'), str) and params['delta']:
+                        on_stream('delta', params['delta'])
+                    elif method == 'item/started':
+                        item_type = (params.get('item') or {}).get('type')
+                        if isinstance(item_type, str) and item_type:
+                            on_stream('activity', item_type)
+                except Exception:
+                    pass
             if 'id' in message and method:
                 # Native approvals route to the client connection that owns the thread: the
                 # request dies with this connection unless the operator answers it from a
@@ -359,18 +379,21 @@ def review(program, values, project_root, question, paths=None, timeout=None, th
             if method == 'turn/completed':
                 native = params['turn'].get('status')
                 if native == 'completed' and result['response'].strip() and not result.get('output_truncated'):
-                    result.update(status='finished', phase='finished', work_completed=True,
+                    result.update(status='finished', phase='finished', turn_completed=True,
                                   terminal_evidence='native:completed', next_action='collect')
+                    keep_client = True
                 elif native == 'interrupted':
-                    result.update(status='interrupted', phase='interrupted', work_completed=False,
+                    result.update(status='interrupted', phase='interrupted', turn_completed=False,
                                   terminal_evidence='native:interrupted', next_action='collect')
+                    keep_client = False
                 else:
-                    result.update(status='needs_review', phase='finished', work_completed=False,
+                    result.update(status='needs_review', phase='finished', turn_completed=False,
                                   terminal_evidence='native:' + str(native), next_action='reconcile')
                 return result
     except Unavailable as error:
         result.update(status='needs_review' if submitted else error.state,
                       failure_status=error.state, reason=error.reason)
+        keep_client = not submitted
     except TimeoutError:
         result.update(status='needs_review',
                       reason='Connection or protocol timeout after submission; result uncertain, no automatic retry.')
@@ -390,9 +413,12 @@ def review(program, values, project_root, question, paths=None, timeout=None, th
                         client.call('thread/delete', {'threadId': thread_id})
                         result.update(thread_id=None, empty_thread_removed=True)
                 except (OSError, ValueError, TimeoutError, Unavailable):
+                    keep_client = False
+            if session_pool is not None:
+                session_pool.release(pool_key, client, reusable=keep_client)
+            else:
+                try:
+                    client.close()
+                except OSError:
                     pass
-            try:
-                client.close()
-            except OSError:
-                pass
     return result

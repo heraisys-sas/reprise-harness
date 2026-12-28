@@ -228,13 +228,17 @@ def _route_claude_code(ctx, clients):
                          'claude auth status (opérateur)' if configured else
                          _plan(ctx, ' --claude-program %s --claude-included-quota-confirmed' % ctx['claude_program'])))
         writers = _installed(clients, 'claude_workspace_write')
-        if not writers:
+        # Le plugin Antigravity porte le même droit et lit le même jeton worker.
+        antigravity = antigravity_integration.metadata(antigravity_integration.paths(ctx['home'])['managed']) or {}
+        by_antigravity = bool(antigravity.get('status') == 'installed' and antigravity.get('claude_program')
+                              and antigravity.get('claude_workspace_write'))
+        if not writers and not by_antigravity:
             rows.append(item('claude-code-worker', 'route', 'todo', 'Écriture (mode implementation) non accordée.',
                              _plan(ctx, ' --claude-program %s --claude-included-quota-confirmed '
                                         '--claude-code-workspace-write' % ctx['claude_program'])))
         else:
-            gh_dir = Path(clients[writers[0]][0]['state']).absolute().parent
-            token = gh_integration.token_path(gh_dir, WORKER_ACTOR)
+            token = (gh_integration.token_path(Path(clients[writers[0]][0]['state']).absolute().parent, WORKER_ACTOR)
+                     if writers else antigravity_integration.worker_token_path(ctx['home']))
             present = token.is_file()  # présence seulement, jamais lu
             rows.append(item('claude-code-worker', 'route', 'ok' if present else 'todo',
                              'Jeton worker présent.' if present else 'Jeton worker absent : implementation refusée.',
@@ -294,7 +298,7 @@ def _route_dsh(ctx, clients):
         elif not checked['ok']:
             state = 'todo' if checked.get('next_action') else 'blocked'
             reason = checked['reason']
-            if checked.get('status') in ('missing-block', 'drift'):
+            if checked.get('status') in ('missing-block', 'drift') and 'llm-pi-ai' in reason:
                 reason += ' Sans llm-pi-ai conforme, seules les routes deepseek-official sont connues (voir %s).' % RUNBOOK
             rows.append(item('dsh', 'route', state, reason, checked.get('next_action')))
         elif not _installed(clients, 'dsh_program'):
@@ -336,6 +340,23 @@ def _route_ironclaw(ctx, clients):
     return rows
 
 
+def _route_autoclaw_app(ctx, clients):
+    import autoclaw_app
+    visit = autoclaw_app.last_visit()
+    return [item('autoclaw-app', 'route', 'ok' if visit else 'absent',
+                 "Dernier passage de l'app AutoClaw : %s." % visit if visit
+                 else "App AutoClaw non branchée (facultatif, utilise son crédit).",
+                 None if visit else 'reprise autoclaw-app setup')]
+
+
+def _route_remote_ssh(ctx, clients):
+    import remote_agent
+    names = remote_agent.machines()
+    return [item('remote-ssh', 'route', 'ok' if names else 'absent',
+                 'Machines configurées : %s ; connexion non vérifiée.' % ', '.join(names) if names
+                 else 'Aucune machine distante configurée (facultatif).', None)]
+
+
 def _route_foundation_models(ctx, clients):
     rows = []
     fm = ctx['fm_configured']()
@@ -369,7 +390,7 @@ def _route_antigravity_cli(ctx, clients):
 
 ROUTES = (('codex', _route_codex), ('claude-desktop', _route_claude_desktop), ('claude-code', _route_claude_code),
           ('chatgpt', _route_chatgpt), ('metaai', _route_metaai), ('dsh', _route_dsh), ('autoclaw', _route_autoclaw),
-          ('ironclaw', _route_ironclaw), ('foundation-models', _route_foundation_models),
+          ('ironclaw', _route_ironclaw), ('remote-ssh', _route_remote_ssh), ('autoclaw-app', _route_autoclaw_app), ('foundation-models', _route_foundation_models),
           ('antigravity-app', _route_antigravity_app), ('antigravity-cli', _route_antigravity_cli))
 
 

@@ -1,0 +1,7 @@
+# Image des missions DSH en micro-VM (#313). Construction : docs/runbooks/PREREQUISITES.md.
+# L'etiquette suit le contenu de ce dossier : IMAGE dans reprise/dsh_vm.py.
+FROM docker.io/library/node@sha256:94e2ee3f505eff24c7ce2b866a6df9285f9652c42c9beefd1070ec3effc13e1f
+RUN npm install -g @deepseek-ai/dsh@0.3.0-rc.4 && dsh --version && git --version && python3 --version
+RUN mkdir -p /work /dshhome /opt/reprise
+COPY entry.js /opt/reprise/entry.js
+ENTRYPOINT ["node", "/opt/reprise/entry.js"]

@@ -24,6 +24,19 @@ CHEMIN = 'reprise/demo_synth.py'
 
 COMPACTION_INSTRUCTION = ('You are now acting as a compaction engine for this AI coding assistant. '
                           'Condense the conversation ABOVE into a structured checkpoint.')
+# Instruction de DSH 0.3 (dsh-compaction-basic 0.3.0-rc.5, summarizer.ts), reprise telle quelle.
+COMPACTION_INSTRUCTION_03 = '\n'.join([
+    'You are performing a CONTEXT CHECKPOINT COMPACTION. Create a handoff summary for another LLM '
+    'that will resume the task.', '',
+    'Include:',
+    '- Current progress and key decisions made',
+    '- Important context, constraints, or user preferences',
+    '- What remains to be done (clear next steps)',
+    '- Any critical data, examples, or references needed to continue', '',
+    'Be concise, structured, and focused on helping the next LLM seamlessly continue the work.', '',
+    '- Output only the checkpoint text: do not call any tool.',
+    '- If the conversation contains an earlier <compacted-summary> block, preserve facts that are still '
+    'true and merge newer information into this summary instead of copying it forward.', ''])
 SYSTEM_PROMPT = 'You are a coding agent. Never push to main. (prompt système DSH, pas un tour)'
 
 
@@ -200,6 +213,42 @@ class ServeurTest(unittest.TestCase):
         self.assertNotIn('compaction engine', content)
         self.assertNotIn(cc.CHECKPOINT_PREAMBLE, content)
         self.assertNotIn('<compacted-summary>', content)
+
+    def test_dsh_03_trigger_gives_same_checkpoint(self):
+        """Seule la formulation de l'instruction change : le checkpoint doit être identique."""
+        content = self.content_of(ROUND1[:-1] + [user(COMPACTION_INSTRUCTION_03)])
+        self.assertEqual(content, self.content_of(ROUND1))
+        self.assertNotIn('CONTEXT CHECKPOINT COMPACTION', content)
+
+    def test_recorded_triggers_removed_from_previous_checkpoint(self):
+        """Un checkpoint déjà pollué se nettoie à la compaction suivante, sans autre changement."""
+        def checkpoint(*extra):
+            return hc.build([{'seq': 1, 'role': 'operator', 'text': 'corrige %s' % CHEMIN, 'origin': cc.PROVENANCE},
+                             *extra,
+                             {'seq': 9, 'role': 'operator', 'text': 'documente #42', 'origin': cc.PROVENANCE}],
+                            source=cc.PROVENANCE, assistant_facts=['[3] fait: 3 tests OK.'])
+        polluted = checkpoint(*({'seq': n, 'role': 'operator', 'text': COMPACTION_INSTRUCTION_03,
+                                 'origin': cc.PROVENANCE} for n in (4, 7)))
+        self.assertEqual(polluted.count('CONTEXT CHECKPOINT COMPACTION'), 2)
+        tail = [user('tour neuf'), user(COMPACTION_INSTRUCTION_03)]
+        self.assertEqual(self.content_of([framing(polluted), *tail]),
+                         self.content_of([framing(checkpoint()), *tail]))
+
+    def test_turn_quoting_trigger_is_kept(self):
+        quote = 'Pourquoi ce texte ? « %s »' % COMPACTION_INSTRUCTION_03
+        first = self.content_of([user(quote), user(COMPACTION_INSTRUCTION_03)])
+        second = self.content_of([framing(first), user(COMPACTION_INSTRUCTION_03)])
+        for content in (first, second):
+            self.assertEqual([t['text'] for t in hc.parse(content)['requester']], [quote])
+
+    def test_unknown_trigger_wording_kept_and_reported(self):
+        import io
+        buf = io.StringIO()
+        with mock.patch.object(cc.sys, 'stderr', buf):
+            content = self.content_of([user('tour un'), user('Formulation future de la consigne.')])
+        self.assertIn('Formulation future', content)
+        self.assertIn('"compaction_trigger": "non reconnu"', buf.getvalue())
+        self.assertNotIn('Formulation future', buf.getvalue())
 
     def test_openai_response_shape(self):
         response, payload = self.compact(ROUND1)

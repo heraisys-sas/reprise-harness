@@ -33,7 +33,7 @@ class ReconcileTests(unittest.TestCase):
             bridge.requests.attach('key', {'phase': phase, 'thread_id': THREAD, 'turn_id': turn,
                                            'started_at': 1000.0, 'deadline_at': deadline_at,
                                            'owner': owner, 'context': {'scope': bridge.scope, 'backend': 'codex'}})
-        bridge.requests.finish('key', {'status': status, 'phase': 'active', 'work_completed': False,
+        bridge.requests.finish('key', {'status': status, 'phase': 'active', 'turn_completed': False,
                                        'thread_id': THREAD, 'turn_id': TURN, 'next_action': 'reconcile'})
 
     def factory(self, *, status='inProgress', items=None, thread_status='idle', turns=None):
@@ -61,7 +61,7 @@ class ReconcileTests(unittest.TestCase):
         factory = self.factory(status='completed',
                                items=[{'type': 'agentMessage', 'phase': 'final_answer', 'text': 'Late deliverable'}])
         result = self.reconcile(bridge, factory)
-        self.assertEqual((result['status'], result['work_completed'], result['response']),
+        self.assertEqual((result['status'], result['turn_completed'], result['response']),
                          ('finished', True, 'Late deliverable'))
         self.assertNotIn('turn/start', factory.last.methods())
         manifest = self.manifest(bridge)
@@ -89,12 +89,12 @@ class ReconcileTests(unittest.TestCase):
         self.prepare(bridge)
         factory = self.factory()
         result = self.reconcile(bridge, factory, action='stop', reason='user_stop')
-        self.assertEqual((result['status'], result['work_completed'], result['interrupt']['confirmed']),
+        self.assertEqual((result['status'], result['turn_completed'], result['interrupt']['confirmed']),
                          ('interrupted', False, True))
         self.assertEqual(factory.last.methods().count('turn/interrupt'), 1)
         self.assertNotIn('turn/start', factory.last.methods())
         manifest = self.manifest(bridge)
-        self.assertEqual((manifest['state'], manifest['phase'], manifest['work_completed']),
+        self.assertEqual((manifest['state'], manifest['phase'], manifest['turn_completed']),
                          ('recorded', 'interrupted', False))
         self.assertEqual(manifest['next_action'], 'collect')
 
@@ -104,7 +104,7 @@ class ReconcileTests(unittest.TestCase):
         factory = self.factory(status='completed',
                                items=[{'type': 'agentMessage', 'phase': 'final_answer', 'text': 'Done'}])
         result = self.reconcile(bridge, factory, action='stop', reason='user_stop')
-        self.assertEqual((result['status'], result['work_completed']), ('finished', True))
+        self.assertEqual((result['status'], result['turn_completed']), ('finished', True))
         self.assertNotIn('turn/interrupt', factory.last.methods())
         self.assertEqual(self.manifest(bridge)['state'], 'recorded')
 

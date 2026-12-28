@@ -217,7 +217,7 @@ def review(program, values, root, question, *, kind='expertise', level='standard
     root = Path(root).resolve(strict=True)
     if not root.is_dir() or not isinstance(question, str) or not question.strip() or len(question) > QUESTION_MAX_CHARS:
         raise ValueError('Project directory and bounded question required')
-    if kind not in ('expertise', 'review', 'batch') or level not in ('standard', 'deep'):
+    if kind not in ('expertise', 'review', 'batch', 'chat') or level not in ('standard', 'deep'):
         raise ValueError('Invalid delegation kind or level')
     from claude_desktop import context_files
     # La borne QUESTION_MAX_CHARS porte sur la question ; le contexte est un budget séparé

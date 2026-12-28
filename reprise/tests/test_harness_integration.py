@@ -441,6 +441,23 @@ class HarnessIntegrationTests(unittest.TestCase):
         integration.apply(self.root, proposed)
         return proposed
 
+    def test_run_code_label_plugin_is_added_on_update_and_verified(self):
+        with patch.object(integration, 'RUN_CODE_PLUGIN', 'absent.cjs'):
+            self.install()
+        self.assertNotIn('reprise-run-code-description', self.config.read_text())
+        self.install()
+        manifest = json.loads((self.managed / 'managed.json').read_text())
+        self.assertIs(manifest['run_code_description'], True)
+        base, block = integration.split_block(self.config.read_text())
+        entry = next(row for row in integration.block_entries(block) if row['id'] == 'reprise-run-code-description')
+        self.assertTrue(Path(entry['name']).is_file())
+        # Bloc reformaté par DSH : toujours reconnu à la mise à jour suivante.
+        entries = json.dumps(integration.block_entries(block), indent=1)
+        self.config.write_text(base + integration.START + '\n- insert: ' + entries.replace('\n', ' ')
+                               + '\n' + integration.END + '\n')
+        self.install()
+        self.assertEqual(self.config.read_text().count('"reprise-run-code-description"'), 1)
+
     def snapshot(self, root=None):
         return integration.tree_files(root or self.base)
 

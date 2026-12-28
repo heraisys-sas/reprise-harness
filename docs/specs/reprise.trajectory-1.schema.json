@@ -1,0 +1,537 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "reprise.trajectory/1",
+ "title": "Reprise shadow trajectory record",
+ "description": "Proposition, rien n'est implémenté. Une ligne JSON par enregistrement : decision avant l'envoi, completion après, label plus tard. Aucun contenu. Voir OPENTELEMETRY.md.",
+ "oneOf": [
+  {
+   "$ref": "#/$defs/decision"
+  },
+  {
+   "$ref": "#/$defs/completion"
+  },
+  {
+   "$ref": "#/$defs/label"
+  }
+ ],
+ "$defs": {
+  "uuid": {
+   "type": "string",
+   "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+  },
+  "token": {
+   "type": "string",
+   "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/+-]{0,63}$"
+  },
+  "probability": {
+   "description": "Bornée pour que la surprise reste finie (10 bits au plus).",
+   "type": "number",
+   "minimum": 0.001,
+   "maximum": 0.999
+  },
+  "outcome": {
+   "enum": [
+    "returned",
+    "failed",
+    "timed_out",
+    "interrupted",
+    "needs_review",
+    "quota_blocked",
+    "refused",
+    "uncertain"
+   ]
+  },
+  "state": {
+   "description": "Ce qui est commun à tous les candidats au moment du choix.",
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "action",
+    "kind",
+    "mode",
+    "level",
+    "question_bucket",
+    "paths_bucket",
+    "depth",
+    "previous_outcome"
+   ],
+   "properties": {
+    "action": {
+     "enum": [
+      "delegate",
+      "continue"
+     ]
+    },
+    "kind": {
+     "enum": [
+      "expertise",
+      "review",
+      "batch",
+      "unknown"
+     ]
+    },
+    "mode": {
+     "enum": [
+      "expertise",
+      "implementation"
+     ]
+    },
+    "level": {
+     "enum": [
+      "standard",
+      "deep",
+      "unknown"
+     ]
+    },
+    "question_bucket": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 3,
+     "description": "Caractères : 0 = 500 au plus, 1 = 2000 au plus, 2 = 8000 au plus, 3 = davantage."
+    },
+    "paths_bucket": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 3,
+     "description": "Chemins joints : 0 = aucun, 1 = un, 2 = deux à cinq, 3 = six ou plus."
+    },
+    "depth": {
+     "type": "integer",
+     "minimum": 0,
+     "description": "Rang dans la chaîne de délégations."
+    },
+    "previous_outcome": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/outcome"
+      },
+      {
+       "const": "none"
+      }
+     ]
+    }
+   }
+  },
+  "prediction": {
+   "description": "Prédiction du modèle candidat pour cette route.",
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "p",
+    "low",
+    "high",
+    "p50_s",
+    "p90_s"
+   ],
+   "properties": {
+    "p": {
+     "$ref": "#/$defs/probability"
+    },
+    "low": {
+     "$ref": "#/$defs/probability"
+    },
+    "high": {
+     "$ref": "#/$defs/probability"
+    },
+    "p50_s": {
+     "anyOf": [
+      {
+       "type": "integer",
+       "minimum": 0
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "p90_s": {
+     "anyOf": [
+      {
+       "type": "integer",
+       "minimum": 0
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   }
+  },
+  "candidate": {
+   "description": "Une route possible, avec tout ce qui la distingue des autres.",
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "route",
+    "model_requested",
+    "harness_version",
+    "allowed",
+    "blocked_reason",
+    "quota_status",
+    "active_turns",
+    "deadline_s",
+    "observations",
+    "consecutive_failures",
+    "prediction",
+    "baseline_p"
+   ],
+   "properties": {
+    "route": {
+     "$ref": "#/$defs/token"
+    },
+    "model_requested": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/token"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "harness_version": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/token"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "allowed": {
+     "type": "boolean"
+    },
+    "blocked_reason": {
+     "anyOf": [
+      {
+       "enum": [
+        "quota",
+        "billing",
+        "privacy",
+        "capability",
+        "unavailable",
+        "other"
+       ]
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "quota_status": {
+     "enum": [
+      "ok",
+      "low",
+      "exhausted",
+      "not_exposed",
+      "unknown"
+     ]
+    },
+    "active_turns": {
+     "anyOf": [
+      {
+       "type": "integer",
+       "minimum": 0
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "deadline_s": {
+     "anyOf": [
+      {
+       "type": "integer",
+       "minimum": 1
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "observations": {
+     "type": "integer",
+     "minimum": 0,
+     "description": "Issues passées utilisables pour cette route."
+    },
+    "consecutive_failures": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "prediction": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/prediction"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "baseline_p": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/probability",
+       "description": "Prédiction de la référence nommée dans versions.baseline."
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "if": {
+    "properties": {
+     "allowed": {
+      "const": true
+     }
+    }
+   },
+   "then": {
+    "properties": {
+     "blocked_reason": {
+      "type": "null"
+     }
+    }
+   },
+   "else": {
+    "properties": {
+     "blocked_reason": {
+      "type": "string"
+     }
+    }
+   }
+  },
+  "decision": {
+   "description": "Écrit avant l'envoi.",
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "record_version",
+    "record_type",
+    "transition_id",
+    "recorded_at",
+    "task_id",
+    "attempt_id",
+    "step_index",
+    "mode",
+    "source",
+    "versions",
+    "state",
+    "candidates",
+    "chosen_route",
+    "selected_by"
+   ],
+   "properties": {
+    "record_version": {
+     "const": "reprise.trajectory/1"
+    },
+    "record_type": {
+     "const": "decision"
+    },
+    "transition_id": {
+     "$ref": "#/$defs/uuid"
+    },
+    "recorded_at": {
+     "type": "string",
+     "format": "date-time",
+     "pattern": "Z$"
+    },
+    "task_id": {
+     "$ref": "#/$defs/uuid",
+     "description": "attempt_id de la demande racine."
+    },
+    "attempt_id": {
+     "$ref": "#/$defs/uuid",
+     "description": "Identifiant aléatoire déjà tenu par delegation_requests."
+    },
+    "step_index": {
+     "type": "integer",
+     "minimum": 0,
+     "description": "0, puis 1 et suivants pour chaque substitution dans la même demande."
+    },
+    "mode": {
+     "const": "shadow"
+    },
+    "source": {
+     "enum": [
+      "live",
+      "replay"
+     ]
+    },
+    "versions": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "reprise",
+      "predictor",
+      "baseline"
+     ],
+     "properties": {
+      "reprise": {
+       "$ref": "#/$defs/token"
+      },
+      "predictor": {
+       "$ref": "#/$defs/token"
+      },
+      "baseline": {
+       "$ref": "#/$defs/token"
+      }
+     }
+    },
+    "state": {
+     "$ref": "#/$defs/state"
+    },
+    "candidates": {
+     "type": "array",
+     "minItems": 1,
+     "maxItems": 16,
+     "items": {
+      "$ref": "#/$defs/candidate"
+     }
+    },
+    "chosen_route": {
+     "$ref": "#/$defs/token"
+    },
+    "selected_by": {
+     "enum": [
+      "caller",
+      "default_chain",
+      "substitution"
+     ]
+    }
+   }
+  },
+  "completion": {
+   "description": "Écrit après, une seule fois.",
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "record_version",
+    "record_type",
+    "transition_id",
+    "recorded_at",
+    "outcome",
+    "duration_s",
+    "model_used",
+    "model_source",
+    "tests"
+   ],
+   "properties": {
+    "record_version": {
+     "const": "reprise.trajectory/1"
+    },
+    "record_type": {
+     "const": "completion"
+    },
+    "transition_id": {
+     "$ref": "#/$defs/uuid"
+    },
+    "recorded_at": {
+     "type": "string",
+     "format": "date-time",
+     "pattern": "Z$"
+    },
+    "outcome": {
+     "$ref": "#/$defs/outcome"
+    },
+    "duration_s": {
+     "anyOf": [
+      {
+       "type": "integer",
+       "minimum": 0
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "model_used": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/token"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "model_source": {
+     "enum": [
+      "provider",
+      "agent",
+      "none"
+     ]
+    },
+    "tests": {
+     "enum": [
+      "pass",
+      "fail",
+      "not_run",
+      "not_applicable"
+     ]
+    }
+   },
+   "if": {
+    "properties": {
+     "model_source": {
+      "const": "none"
+     }
+    }
+   },
+   "then": {
+    "properties": {
+     "model_used": {
+      "type": "null"
+     }
+    }
+   },
+   "else": {
+    "properties": {
+     "model_used": {
+      "type": "string"
+     }
+    }
+   }
+  },
+  "label": {
+   "description": "Facultatif, écrit plus tard quand un humain ou une fusion tranche.",
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "record_version",
+    "record_type",
+    "transition_id",
+    "recorded_at",
+    "accepted",
+    "label_source"
+   ],
+   "properties": {
+    "record_version": {
+     "const": "reprise.trajectory/1"
+    },
+    "record_type": {
+     "const": "label"
+    },
+    "transition_id": {
+     "$ref": "#/$defs/uuid"
+    },
+    "recorded_at": {
+     "type": "string",
+     "format": "date-time",
+     "pattern": "Z$"
+    },
+    "accepted": {
+     "type": "boolean"
+    },
+    "label_source": {
+     "enum": [
+      "operator",
+      "merge"
+     ]
+    }
+   }
+  }
+ }
+}

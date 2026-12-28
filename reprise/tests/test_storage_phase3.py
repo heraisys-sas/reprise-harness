@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -64,6 +65,21 @@ class StoragePhase3Tests(unittest.TestCase):
                 sqlite_wal_kit.ensure_schema_migrations(future, 'sample', 1)
         finally:
             future.close()
+
+    def test_unreadable_file_closes_its_connection(self):
+        # #706 : un fichier illisible lève DatabaseError, pas OperationalError ; la connexion
+        # restait ouverte et son avertissement tombait au hasard dans un autre test.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'illisible.sqlite'
+            path.write_bytes(b'illisible' * 200)
+            opened, real = [], sqlite3.connect
+            with patch.object(sqlite_wal_kit.sqlite3, 'connect',
+                              side_effect=lambda *a, **k: opened.append(real(*a, **k)) or opened[-1]):
+                with self.assertRaises(sqlite3.DatabaseError):
+                    sqlite_wal_kit.open_ro_wal_safe(path)
+            self.assertEqual(len(opened), 1)
+            with self.assertRaises(sqlite3.ProgrammingError):  # déjà fermée
+                opened[0].execute('SELECT 1')
 
     def test_gh_state_consolidates_reviews_and_work_and_migrates_legacy(self):
         gh_dir = self.base / 'gh-state'

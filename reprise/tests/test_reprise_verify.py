@@ -8,6 +8,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -86,6 +87,8 @@ class FakeProject(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix='rvt-', dir=rv._tmp_root())).resolve()
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        # Instantanés des jobs admis mais jamais lancés par un test.
+        self.addCleanup(lambda: rv.sweep_snapshots(self.state, set(), time.time() + 2 * rv.SNAPSHOT_ORPHAN_S))
         self.repo = self.tmp / 'repo'
         self.state = self.tmp / 'state'
         (self.repo / 'pkg').mkdir(parents=True)
@@ -239,6 +242,8 @@ class VerifyRunTests(FakeProject):
         self.assertFalse(content['isError'])
         with rv.VerifyStore(self.state) as store:
             self.assertEqual(store.db.execute('SELECT harness FROM verify_observations').fetchone()[0], 'dsh')
+        bridge.caller_backend = 'dsh'
+        self.assertEqual(bridge._verify_source(), rv.DSH_TURN)
         listed = bridge.dispatch({'method': 'tools/list'})
         self.assertEqual(sorted(t['name'] for t in listed['tools']), ['reprise_verify', 'wait_result'])
 
@@ -270,6 +275,12 @@ class VerifyRefusalTests(FakeProject):
         link.symlink_to(self.wt)
         with self.assertRaisesRegex(rv.VerifyRefused, 'symbolique'):
             self.submit('full', worktree=str(link))
+
+    def test_linked_worktree_anywhere_is_accepted(self):
+        linked = self.tmp / 'ailleurs' / 'source'
+        git(self.repo, 'worktree', 'add', '-q', '-b', 'sujet', str(linked), 'dev')
+        result = rv.submit(self.state, self.repo, {'worktree': str(linked), 'level': 'full'}, spawn=lambda *a: None)
+        self.assertEqual(result['status'], 'admitted')
 
     def test_sandbox_unavailable_is_explicit_error(self):
         with mock.patch.object(rv, 'sandbox_available', return_value=False):
@@ -312,6 +323,107 @@ class VerifyRefusalTests(FakeProject):
             store.started(result['request_key'], runner_pid=2 ** 22 + 12345)
         waited = rv.wait(self.state, result['request_key'], 5)
         self.assertEqual((waited['verdict']['status'], waited['verdict']['reason']), ('error', 'runner_lost'))
+
+
+class VerifyQueueTests(FakeProject):
+    """File d'attente, temps d'attente et base. Hors de VerifyRefusalTests, rejouée dans le bac à sable."""
+
+    def queue(self, count, source=None):
+        keys = []
+        for index in range(count):
+            (self.wt / 'pkg/mod_a.py').write_text(MOD_A + '# %d\n' % index)
+            result = rv.submit(self.state, self.repo, {'worktree': str(self.wt), 'level': 'full'},
+                               harness_source=source, spawn=lambda *a: None)
+            keys.append(result.get('request_key') or result['status'])
+        return keys
+
+    def test_third_job_waits_for_its_turn_then_runs(self):
+        first, _, third = self.queue(3)
+        done = []
+        with mock.patch.object(rv, 'execute', side_effect=lambda *a, **k: done.append(1) or {
+                'status': None, 'exit_code': 0, 'output': '', 'duration_s': 0, 'isolation': {}}):
+            runner = threading.Thread(target=rv.run_job, args=(self.state, third))
+            runner.start()
+            time.sleep(1.2)
+            with rv.VerifyStore(self.state) as store:
+                job = store.job(third)
+                self.assertEqual((job['status'], job['runner_pid'], done), ('queued', os.getpid(), []))
+                store.finish(first, {'status': 'passed'})
+            runner.join(20)
+        with rv.VerifyStore(self.state) as store:
+            job = store.job(third)
+        self.assertEqual(job['status'], 'passed')
+        self.assertLess(job['deadline'], time.time() + 60 * 3 + 121)  # l'attente ne compte pas dans la borne
+
+    def run_with_base(self, base_output, failing=None):
+        failing = failing or '\n'.join(['=' * 70, 'FAIL: test_x (test_a.A.test_x) (i=1)', '-' * 70, 'AssertionError', '',
+                             '-' * 70, 'Ran 1 test in 0.1s', '', 'FAILED (failures=1)'])
+        runs = []
+
+        def execute(argv, cwd, tree, timeout, **kw):
+            runs.append(tree)
+            output = base_output if 'rv-base-' in str(tree) else failing
+            return {'status': None, 'exit_code': 1, 'output': output or failing, 'duration_s': 0, 'isolation': {}}
+        verdicts = []
+        with mock.patch.object(rv, 'execute', side_effect=execute):
+            for index in range(2):
+                (self.wt / 'pkg/mod_a.py').write_text(MOD_A + '# %d\n' % index)
+                verdicts.append(self.verdict('full'))
+        return verdicts, sum('rv-base-' in str(tree) for tree in runs)
+
+    def test_base_is_tested_once_and_shared_failures_are_not_imputed(self):
+        verdicts, base_runs = self.run_with_base(None)
+        self.assertEqual([(v['status'], v['imputation'], v['regressions'], v['preexisting_failures'])
+                          for v in verdicts], [('known_failures', 'preexisting', [], 1)] * 2)
+        self.assertEqual(verdicts[0]['failures'][0]['test'], 'test_a.A.test_x')  # signalés, pas masqués
+        self.assertEqual((verdicts[0]['failed_tests'], base_runs), (['test_a.A.test_x'], 1))
+
+    def test_base_that_crashes_before_any_test_is_unknown(self):
+        verdicts, _ = self.run_with_base('Traceback\nPermissionError')
+        self.assertEqual([(v['status'], v['imputation']) for v in verdicts], [('failed', 'base_unknown')] * 2)
+
+    @staticmethod
+    def output(tests):
+        blocks = [line for test in tests for line in
+                  ('=' * 70, 'FAIL: %s (%s)' % (test.rsplit('.', 1)[-1], test), '-' * 70, 'AssertionError', '')]
+        return '\n'.join(blocks + ['-' * 70, 'Ran 20 tests in 0.1s', '', 'FAILED (failures=%d)' % len(tests)])
+
+    def test_regression_is_shown_before_known_failures(self):
+        known = ['test_a.A.test_%02d' % index for index in range(rv.MAX_FAILURES + 2)]
+        verdicts, _ = self.run_with_base(self.output(known), self.output(known + ['test_z.Z.test_new']))
+        verdict = verdicts[0]
+        self.assertEqual((verdict['status'], verdict['imputation'], verdict['regressions'],
+                          verdict['preexisting_failures']),
+                         ('failed', 'regression', ['test_z.Z.test_new'], len(known)))
+        self.assertEqual(verdict['failures'][0]['test'], 'test_z.Z.test_new')
+
+    def test_failure_without_a_test_name_is_never_called_known(self):
+        base = self.output(['test_a.A.test_x'])
+        for failing in (self.output(['test_a.A.test_x', 'lot-3']),
+                        base.replace('failures=1', 'failures=2')):  # échec compté mais absent de la sortie
+            with self.subTest(failing=failing[-20:]):
+                verdict = self.run_with_base(base, failing)[0][0]
+                self.assertEqual((verdict['status'], verdict['imputation'], verdict['regressions']),
+                                 ('failed', 'base_unknown', None))
+                with rv.VerifyStore(self.state) as store:
+                    store.db.execute('DELETE FROM verify_jobs')
+                    store.db.commit()
+
+    def test_full_queue_is_busy(self):
+        self.assertEqual(self.queue(rv.MAX_ACTIVE + 1)[-1], 'busy')
+
+    def test_turn_wait_counts_overlapping_jobs_once(self):
+        self.assertEqual(rv.turn_wait_seconds(self.state / 'absent', 0), 0)
+        since = time.time()
+        first, second = self.queue(2, source=rv.DSH_TURN)
+        self.queue(3)
+        with rv.VerifyStore(self.state) as store:
+            for key, start, end in ((first, 10, 60), (second, 20, None)):
+                store.db.execute('UPDATE verify_jobs SET created_at=?, finished_at=? WHERE request_key=?',
+                                 (since + start, end and since + end, key))
+            store.db.commit()
+        self.assertAlmostEqual(rv.turn_wait_seconds(self.state, since, now=since + 100), 90, delta=.01)
+        self.assertEqual(rv.turn_wait_seconds(self.state, since + 50, now=since + 100), 0)  # demandés avant le tour
 
 
 @unittest.skipUnless(SANDBOX, 'sandbox-exec indisponible')
@@ -469,6 +581,18 @@ class RequireVerifyTests(finish_tests.FinishBase):
             self.assertEqual(rv.wait(self.state, key, 5)['verdict']['status'], 'passed')
             result = self.finish(verify_state=self.state)
         self.assertEqual((result['review_requested'], result['verify']), (True, 'passed'))
+
+    def test_finish_passes_with_failures_already_on_the_base(self):
+        self.saved()
+        self.declare(['/usr/bin/true'])
+        verdict = {'imputation': 'preexisting', 'failed_tests': ['test_a.A.test_x']}
+        with mock.patch.object(rv, 'submit', return_value={'status': 'finished', 'verdict': verdict}):
+            for status in ('known_failures', 'failed'):  # failed : verdict en cache plus ancien
+                verdict['status'] = status
+                self.assertEqual(finish_mod.verify_gate(self.wt, self.state), 'preexisting_failures')
+            verdict['imputation'] = 'regression'
+            with self.assertRaises(finish_mod.VerifyFailed):
+                finish_mod.verify_gate(self.wt, self.state)
 
     @unittest.skipUnless(SANDBOX, 'sandbox-exec indisponible')
     def test_finish_refuses_failed_verdict_without_relaunch(self):
@@ -775,6 +899,23 @@ class SnapshotTests(FakeProject):
         self.assertTrue(other.is_dir())
 
 
+    def test_sweep_orphans_removes_only_marked_folders_of_dead_processes(self):
+        dead = subprocess.Popen(['true'])
+        dead.wait()
+        old = time.time() - rv.SNAPSHOT_LOST_S - 60
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(rv, '_tmp_root', return_value=tmp):
+            cases = {'rv-dead': (dead.pid, time.time()), 'rv-base-dead': (dead.pid, time.time()),
+                     'rvsnap-dead-old': (dead.pid, old), 'rvsnap-dead-recent': (dead.pid, time.time()),
+                     'rv-alive': (os.getpid(), old), 'rv-unmarked': None, 'other-dead': (dead.pid, old)}
+            for name, owner in cases.items():
+                (Path(tmp) / name / 'tree').mkdir(parents=True)
+                if owner:
+                    (Path(tmp) / name / rv.SNAPSHOT_MARKER).write_text(json.dumps({'pid': owner[0], 'at': owner[1]}))
+            rv.sweep_orphans()
+            # Instantané récent : son runner détaché peut survivre au processus qui l'a pris.
+            self.assertEqual(sorted(os.listdir(tmp)), ['other-dead', 'rv-alive', 'rv-unmarked', 'rvsnap-dead-recent'])
+
+
 @unittest.skipUnless(SANDBOX, 'sandbox-exec indisponible')
 class SnapshotRunTests(FakeProject):
     def test_job_runs_in_snapshot_names_mode_and_removes_it(self):
@@ -806,6 +947,73 @@ class SnapshotRunTests(FakeProject):
         self.assertEqual(verdict['status'], 'error')
         self.assertEqual(verdict['reason'], 'snapshot_without_deps: .venv')
         self.assertEqual(SnapshotTests.snapshots_of_state(self), [])
+
+    def test_safe_tar_members_refuses_absolute_and_escaping_symlinks(self):
+        import io
+        import tarfile
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode='w') as tar:
+            esc = tarfile.TarInfo('sub/escape')
+            esc.type = tarfile.SYMTYPE
+            esc.linkname = '../../outside'
+            tar.addfile(esc)
+        buf.seek(0)
+        with tempfile.TemporaryDirectory() as target, tarfile.open(fileobj=buf, mode='r') as tar:
+            with self.assertRaises(rv.VerifyRefused):
+                rv._safe_tar_members(tar, Path(target), allow_symlinks=True)
+        buf2 = io.BytesIO()
+        with tarfile.open(fileobj=buf2, mode='w') as tar:
+            ab = tarfile.TarInfo('abs')
+            ab.type = tarfile.SYMTYPE
+            ab.linkname = '/etc/passwd'
+            tar.addfile(ab)
+        buf2.seek(0)
+        with tempfile.TemporaryDirectory() as target, tarfile.open(fileobj=buf2, mode='r') as tar:
+            with self.assertRaises(rv.VerifyRefused):
+                rv._safe_tar_members(tar, Path(target), allow_symlinks=True)
+        # Chaine de liens symboliques : d/s -> .. puis e -> d/s/.. sort de target.
+        with tempfile.TemporaryDirectory() as target:
+            d = Path(target) / 'd'
+            d.mkdir()
+            (d / 's').symlink_to('..')
+            (Path(target) / 'e').symlink_to('d/s/..')
+            with self.assertRaises(rv.VerifyRefused):
+                rv._verify_extracted_symlinks(target)
+        # Membre traversant un lien symbolique (casse differente, protection sans data_filter).
+        buf3 = io.BytesIO()
+        with tarfile.open(fileobj=buf3, mode='w') as tar:
+            ln = tarfile.TarInfo('A')
+            ln.type = tarfile.SYMTYPE
+            ln.linkname = 'B/s/..'
+            tar.addfile(ln)
+            f = tarfile.TarInfo('a/x')
+            f.size = 2
+            tar.addfile(f, io.BytesIO(b'hi'))
+        buf3.seek(0)
+        with tempfile.TemporaryDirectory() as target, tarfile.open(fileobj=buf3, mode='r') as tar:
+            with self.assertRaises(rv.VerifyRefused):
+                rv._safe_tar_members(tar, Path(target), allow_symlinks=True)
+        # Lien valide sous un chemin cible passant par un alias symbolique (ex. /var -> /private/var).
+        with tempfile.TemporaryDirectory() as base:
+            real_dir = Path(base) / 'real'
+            real_dir.mkdir()
+            (real_dir / 'file.txt').write_text('ok', encoding='utf-8')
+            (real_dir / 'link').symlink_to('file.txt')
+            alias = Path(base) / 'alias'
+            alias.symlink_to(real_dir)
+            rv._verify_extracted_symlinks(alias)
+        # Collisions de liens symboliques apres normalisation.
+        buf4 = io.BytesIO()
+        with tarfile.open(fileobj=buf4, mode='w') as tar:
+            for nm in ('Dup', 'dup'):
+                m = tarfile.TarInfo(nm)
+                m.type = tarfile.SYMTYPE
+                m.linkname = 'ok'
+                tar.addfile(m)
+        buf4.seek(0)
+        with tempfile.TemporaryDirectory() as target, tarfile.open(fileobj=buf4, mode='r') as tar:
+            with self.assertRaises(rv.VerifyRefused):
+                rv._safe_tar_members(tar, Path(target), allow_symlinks=True)
 
 
 if __name__ == '__main__':

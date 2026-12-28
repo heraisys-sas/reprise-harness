@@ -1,0 +1,13 @@
+---
+# Desktop Commander en micro-VM pour Claude Desktop, après l'installation de Reprise (#313).
+# Un prérequis absent n'arrête pas le déploiement : l'étape est ignorée avec sa raison.
+- name: Installer le connecteur Desktop Commander en micro-VM
+  reprise_desktop_commander:
+    source_dir: "{{ reprise_source_dir }}"
+    workspace: "{{ reprise_desktop_commander_workspace }}"
+    replace: "{{ reprise_desktop_commander_replace }}"
+  register: desktop_commander
+
+- name: Restituer le résultat du connecteur Desktop Commander
+  ansible.builtin.debug:
+    msg: "{{ desktop_commander.status }} : {{ desktop_commander.message }}"

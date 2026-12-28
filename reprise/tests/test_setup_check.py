@@ -16,6 +16,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
+from support_tmp import short_tmp  # noqa: E402
 import setup_check
 
 SOURCE = Path(__file__).parents[1]
@@ -28,7 +29,7 @@ def tree(root):
 class SetupCheckTests(unittest.TestCase):
     def setUp(self):
         # Chemin court : un socket AF_UNIX est limité à 104 octets sur macOS.
-        self.root = Path(tempfile.mkdtemp(prefix='rsc', dir='/tmp')).resolve()
+        self.root = Path(tempfile.mkdtemp(prefix='rsc', dir=short_tmp())).resolve()
         self.addCleanup(lambda: subprocess.run(['rm', '-rf', str(self.root)], check=False))
         self.home = self.root / 'h'
         self.home.mkdir()
@@ -214,6 +215,23 @@ class SetupCheckTests(unittest.TestCase):
         token.chmod(0)  # illisible : la présence suffit, le contenu n'est jamais lu
         self.addCleanup(token.chmod, 0o600)
         self.assertEqual(self.rows()[('claude-code-worker', 'route')]['state'], 'ok')
+
+    def test_claude_worker_granted_by_antigravity_alone(self):
+        self.ctx['claude_program'] = self.executable(self.root / 'bin/claude')
+        managed = self.home / 'Library/Application Support/Reprise/antigravity-integration'
+        managed.mkdir(parents=True)
+        manifest = {'format': 2, 'status': 'installed', 'scope': 'global', 'claude_program': '/opt/claude',
+                    'claude_workspace_write': True}
+        (managed / 'managed.json').write_text(json.dumps(manifest))
+        row = self.rows()[('claude-code-worker', 'route')]
+        token = self.home / 'Library/Application Support/Reprise/gh-tokens/claude-code-worker.token'
+        self.assertEqual(row['state'], 'todo')
+        self.assertIn('--out %s' % token, row['next_action'])
+        token.parent.mkdir(parents=True)
+        token.write_text('rgh_secret')
+        self.assertEqual(self.rows()[('claude-code-worker', 'route')]['state'], 'ok')
+        (managed / 'managed.json').write_text(json.dumps(dict(manifest, claude_workspace_write=False)))
+        self.assertIn('non accordée', self.rows()[('claude-code-worker', 'route')]['reason'])
 
     def test_quick_apply_socket_live_versus_orphan(self):
         self.ctx['claude_app'] = self.root / 'Claude.app'

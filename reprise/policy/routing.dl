@@ -129,6 +129,8 @@ decided :- final(_, _).
 [R13] remote_unproven(ironclaw).
 % R03 (verrouillée) : jamais élu automatiquement — règle opérateur (ironclaw + routes non privées).
 [R03] auto_excluded(ironclaw).
+[R03] auto_excluded(remote-ssh).
+[R03] auto_excluded(autoclaw-app).
 [R03] auto_excluded(B) :- non_private(B).
 % R02 : backends dont la facturation se lit au niveau de la route (routed_backend/1,
 % fait du registre émis par policy_facts.registry_facts).

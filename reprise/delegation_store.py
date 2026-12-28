@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import sqlite3
+import subprocess
 import time
 import uuid
 from pathlib import Path
@@ -81,6 +82,36 @@ def _root_git_context(root):
         return None
 
 
+def folder_files(folder):
+    """#682 : fichiers réguliers suivis par git sous ce dossier, chemins relatifs à lui, triés."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+    try:
+        listed = subprocess.run(['git', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null',
+                                 'ls-files', '-z'], cwd=str(folder), env=env, stdin=subprocess.DEVNULL,
+                                capture_output=True, timeout=60, check=True).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    folder = Path(folder).resolve()
+    names = sorted(set(filter(None, os.fsdecode(listed).split('\0'))))
+    return [name for name in names if not (folder / name).is_symlink() and (folder / name).is_file()
+            and (folder / name).resolve().is_relative_to(folder)]
+
+
+def _folder_sha256(folder):
+    """Une empreinte par dossier : la liste d'entrées reste bornée, tout changement d'un fichier suivi se voit."""
+    names = folder_files(folder)
+    if not names:
+        raise ValueError("Folder without any git-tracked file in paths: list its files instead")
+    total = hashlib.sha256()
+    for name in names:
+        content = hashlib.sha256()
+        with (folder / name).open("rb") as source:
+            for chunk in iter(lambda: source.read(65536), b""):
+                content.update(chunk)
+        total.update(os.fsencode(name) + b"\0" + content.digest())
+    return total.hexdigest()
+
+
 def file_evidence(root, paths=None, file_paths=None):
     evidence = []
     root = Path(root).resolve(strict=True)
@@ -88,7 +119,7 @@ def file_evidence(root, paths=None, file_paths=None):
         if not isinstance(names, list) or len(names) > 30:
             raise ValueError("Bounded file path list required")
         for name in names:
-            if not isinstance(name, str):
+            if not isinstance(name, str) or not name:
                 raise ValueError("File path required")
             if project_relative and Path(name).is_absolute():
                 raise ValueError("Project-relative path required")
@@ -113,8 +144,13 @@ def file_evidence(root, paths=None, file_paths=None):
                 path = path.resolve(strict=True)
             if project_relative and not path.is_relative_to(root):
                 raise ValueError("Project-relative path required")
-            if not path.is_file() or path.stat().st_size > 31457280:
-                raise ValueError("Regular file at most 30 MB required")
+            if path.is_dir():
+                evidence.append({"path": str(path), "sha256": _folder_sha256(path)})
+                continue
+            if not path.is_file():
+                raise ValueError("Regular file or folder required")
+            if path.stat().st_size > 31457280:
+                raise ValueError("File larger than 30 MB: %s" % path.name)
             fingerprint = hashlib.sha256()
             with path.open("rb") as source:
                 remaining = 31457281
@@ -271,13 +307,19 @@ def next_action(state, phase):
     return NEXT_ACTIONS.get(phase, 'reconcile')
 
 
+def resumable_cut(result):
+    """Tour dsh arrêté au délai dont la session peut être poursuivie."""
+    return (result.get('status') == 'timed_out' and result.get('backend') == 'dsh'
+            and result.get('resumable') is True and bool(result.get('thread_id')))
+
+
 def receipt_view(receipt):
     result = receipt.get('result')
     text = None if result is None else json.dumps(
         result, sort_keys=True, separators=(',', ':'), ensure_ascii=False)
     manifest = {name: receipt.get(name) for name in
                 ('status', 'request_key', 'state', 'attempt_id', 'phase', 'next_action',
-                 'work_completed', 'terminal_evidence', 'thread_id', 'turn_id')}
+                 'turn_completed', 'terminal_evidence', 'thread_id', 'turn_id')}
     manifest.update(
         acknowledged=bool(receipt.get('acknowledged', False)),
         available=text is not None, format=RECEIPT_FORMAT,
@@ -417,7 +459,7 @@ class Store:
         if native:
             receipt.update(phase=native['phase'], native=native,
                            thread_id=native['thread_id'], turn_id=native['turn_id'],
-                           work_completed=native['work_completed'],
+                           turn_completed=native['turn_completed'],
                            terminal_evidence=native['terminal_evidence'],
                            next_action=next_action(receipt['state'], native['phase']))
         else:
@@ -454,7 +496,8 @@ class Store:
         if not row:
             return None
         native = dict(zip(TURN_FIELDS, row))
-        native['work_completed'] = bool(native['work_completed'])
+        # La colonne garde son ancien nom ; la valeur dit que le tour est terminé, pas que le travail est livré.
+        native['turn_completed'] = bool(native.pop('work_completed'))
         native['context'] = json.loads(native.get('context') or '{}')
         return native
 
@@ -493,7 +536,7 @@ class Store:
                      updated_at=excluded.updated_at,
                      context=COALESCE(delegation_turns.context,excluded.context)''',
                 (self.scope, key, row[0], event.get('thread_id'), event.get('turn_id'),
-                 event['phase'], int(bool(event.get('work_completed'))),
+                 event['phase'], int(bool(event.get('turn_completed'))),
                  event.get('terminal_evidence'), event.get('pending_method'),
                  event.get('owner'), event.get('started_at'), event.get('deadline_at'),
                  stamp, event.get('last_event') or event['phase'], count,
@@ -515,10 +558,13 @@ class Store:
                                    (self.scope, key)).fetchone():
                 raise ValueError('No native turn is persisted for this request')
             assignments, values = ['phase=?', 'updated_at=?'], [phase, stamp]
-            for name in ('work_completed', 'terminal_evidence', 'pending_method', 'owner', 'deadline_at'):
+            if 'turn_completed' in fields:
+                assignments.append('work_completed=?')
+                values.append(int(bool(fields['turn_completed'])))
+            for name in ('terminal_evidence', 'pending_method', 'owner', 'deadline_at'):
                 if name in fields:
                     assignments.append(name + '=?')
-                    values.append(int(bool(fields[name])) if name == 'work_completed' else fields[name])
+                    values.append(fields[name])
             last_event = fields.get('last_event', 'reconciled:' + phase)
             events = (self._events(key) + [{'phase': phase, 'last_event': last_event, 'at': stamp}])[-20:]
             count = self._count(key) + 1
@@ -612,7 +658,7 @@ class Store:
             else:
                 raise ValueError('Legacy admission without owner or pre-dispatch refusal evidence')
             result = {'status': 'not_dispatched', 'request_key': key, 'attempt_id': row[1],
-                      'work_completed': False, 'proof': proof, 'evidence': evidence,
+                      'turn_completed': False, 'proof': proof, 'evidence': evidence,
                       'reason': 'No native turn was ever started; the admission is released, '
                                 'an equivalent request may be admitted again.'}
             self.db.execute("UPDATE delegation_requests SET state='recorded',result=? WHERE scope=? AND request_key=?",
@@ -647,7 +693,7 @@ class Store:
             native = self.phase(key)
             if native:
                 stored = dict(stored, phase=native['phase'], native=native,
-                              work_completed=native['work_completed'],
+                              turn_completed=native['turn_completed'],
                               terminal_evidence=native['terminal_evidence'])
             return stored
         root, depth, ancestor = key, 0, parent
@@ -871,6 +917,9 @@ class Store:
               and result.get('process_reaped') is True):
             # Only a reaped tool-free local process is terminal; inference may have run.
             state = 'recorded'
+        elif resumable_cut(result):
+            # Groupe tué et session connue : l'issue est certaine, reprise_followup peut continuer.
+            state = 'recorded'
         elif result.get('status') in RUNNING_STATUSES:
             state = 'running'
         elif result.get('status') == 'blocked_permission':
@@ -888,9 +937,9 @@ class Store:
                 if phase not in PHASES:
                     phase = existing['phase']
                 assignments, values = ['phase=?', 'updated_at=?'], [phase, float(self.now())]
-                if 'work_completed' in result:
+                if 'turn_completed' in result:
                     assignments.append('work_completed=?')
-                    values.append(int(bool(result['work_completed'])))
+                    values.append(int(bool(result['turn_completed'])))
                 if result.get('terminal_evidence') is not None:
                     assignments.append('terminal_evidence=?')
                     values.append(result['terminal_evidence'])
@@ -936,7 +985,7 @@ class Store:
                 receipt_revision=RECEIPT_FORMAT,
                 result_sha256=result_sha256,
                 terminal_evidence=result.get('terminal_evidence'),
-                work_completed=result.get('work_completed'),
+                turn_completed=result.get('turn_completed'),
                 receipt_ref=f'delegation_requests:{self.scope}:{key}')
 
 

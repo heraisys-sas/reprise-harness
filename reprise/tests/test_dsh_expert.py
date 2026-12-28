@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import time
@@ -93,16 +94,55 @@ class Overlay(unittest.TestCase):
             '/proj', 'desktop', Path('/managed'))
         self.assertNotIn('--caller-backend', other[0]['config']['args'])
 
-    def test_overlay_form_has_route_and_credentials_only(self):
+    def test_overlay_form_has_route_credentials_and_ptc_only(self):
         text = dsh_expert.overlay_text('morph', 'morph-dsv41flash-1017')
         self.assertNotIn('!!js', text)
         self.assertEqual(text.splitlines()[1:], [
             '- id: agent-default-model', '  config:',
             '    provider: "morph"', '    model: "morph-dsv41flash-1017"',
-            '- id: credentials', '  disabled: false'])
+            '- id: credentials', '  disabled: false',
+            '- id: tool-registry-native', '  disabled: true',
+            '- id: tool-registry-ptc', '  disabled: false',
+            '- id: ptc-runtime', '  config:', '    timeoutMs: 300000',
+            '- insert:', '    - id: dsh-run-code-description',
+            '      name: ' + json.dumps(str(dsh_expert.RUN_CODE_PLUGIN))])
+        self.assertNotIn('ptc', dsh_expert.overlay_text('morph', 'morph-dsv41flash-1017', ptc=False))
         self.assertNotIn('authorization', text)
         self.assertNotIn('deepseek-account', text)
         self.assertIn('    reasoningEffort: "high"', dsh_expert.overlay_text('asi-cloud', 'asi1', 'high'))
+
+    def test_asi1_overlay_compacts_at_80_percent_before_pruning(self):
+        text = dsh_expert.overlay_text('asi-cloud', 'asi1', checkpoint=True)
+        self.assertIn('        thresholdRatio: 0.8\n        headroomTokens: 0\n        retainTail: true\n        retainTokens: 30000\n', text)
+        self.assertIn('        summarizationProvider: "reprise-checkpoint"\n', text)
+        self.assertIn('        maxTokens: 27000\n', text)
+        self.assertIn('      name: ' + json.dumps(str(dsh_expert.COMPACTION_PLUGIN)), text)
+        self.assertTrue(dsh_expert.COMPACTION_PLUGIN.is_file())
+        self.assertNotIn('!!js', text)
+        fallback = dsh_expert.overlay_text('asi-cloud', 'asi1')
+        self.assertNotIn('summarizationProvider', fallback)
+        self.assertIn('        thresholdRatio: 0.8\n', fallback)
+        # headroomTokens 0 exige un maxTokens explicite (compaction-basic).
+        self.assertIn('        maxTokens: 8192\n', fallback)
+        self.assertNotIn('compaction-basic', dsh_expert.overlay_text('asi-cloud', 'asi1-mini'))
+        with patch('dsh_expert.COMPACTION_PLUGIN', Path('/absent.cjs')):
+            self.assertNotIn('asi1-prune-last-resort', dsh_expert.overlay_text('asi-cloud', 'asi1'))
+
+    def test_checkpoint_ready_needs_provider_token_and_server(self):
+        import socket
+        import checkpoint_completions
+        with tempfile.TemporaryDirectory() as home, socket.create_server(('127.0.0.1', 0)) as server:
+            port = server.getsockname()[1]
+            target = Path(home) / 'profiles' / 'reprise-dsh' / 'cordis.patch.yml'
+            with patch.dict(os.environ, {checkpoint_completions.TOKEN_ENV: 'jeton'}):
+                self.assertFalse(dsh_expert.checkpoint_ready('reprise-dsh', home, port))
+                target.parent.mkdir(parents=True)
+                target.write_text('- id: llm-pi-ai\n')
+                self.assertFalse(dsh_expert.checkpoint_ready('reprise-dsh', home, port))
+                target.write_text('    providers:\n      reprise-checkpoint:\n')
+                self.assertTrue(dsh_expert.checkpoint_ready('reprise-dsh', home, port))
+                server.close()
+                self.assertFalse(dsh_expert.checkpoint_ready('reprise-dsh', home, port))
 
     def test_injection_and_missing_route_refused(self):
         for route in ({'provider': 'morph'}, {'model': 'm'}, {'provider': '!!js x', 'model': 'm'},
@@ -159,7 +199,7 @@ class Review(Fixture):
         self.assertEqual(len(result['response']), 7 + 9000)  # final.text intégral
         self.assertEqual(result['usage'], {'inputTokens': 15, 'outputTokens': 5, 'reasoningTokens': 2,
                                            'steps_with_usage': 2})
-        self.assertEqual((result['route'], result['billing'], result['quota_remaining']), (FLASH, 'included', None))
+        self.assertEqual((result['route'], result['billing'], result['quota_remaining']), (FLASH, 'unknown', None))
         self.assertIs(result['effective_model_verified'], False)
         overlay = next((self.state / 'dsh-overlays').glob('route-*.yml'))
         self.assertEqual(hashlib.sha256(overlay.read_bytes()).hexdigest(), result['overlay_digest'])
@@ -192,6 +232,22 @@ class Review(Fixture):
         self.assertEqual(result['status'], 'quota_blocked')
         self.assertIn('429', result['error'])
 
+    def test_provider_without_credit_is_named_and_not_a_failure(self):
+        self.scenario('credit')
+        result = self.review()
+        self.assertEqual((result['status'], result['credit_exhausted']), ('quota_blocked', True))
+        self.assertIn('Provider morph', result['reason'])
+        self.assertIn('402', result['error'])
+
+    def test_402_without_credit_cause_or_only_in_stderr_stays_failed(self):
+        for message, stderr in (('upstream error 402', ''), ('request 14025 failed: billing', ''),
+                                ('request failed', '402 no credits')):
+            events = [{'type': 'session', 'sessionId': 's'},
+                      {'type': 'final', 'sessionId': 's', 'reason': {'kind': 'error', 'error': {'message': message}}}]
+            result = dsh_expert.outcome(1, events, 0, None, stderr)
+            self.assertEqual(result['status'], 'failed', message)
+            self.assertNotIn('credit_exhausted', result)
+
     def test_error_without_final(self):
         self.scenario('error_no_final')
         result = self.review()
@@ -214,6 +270,79 @@ class Review(Fixture):
             time.sleep(.1)
         else:
             self.fail('descendant survived the process-group kill')
+        # La session et les textes déjà validés survivent à la coupure ; jamais présentés comme réponse.
+        self.assertTrue(result['resumable'])
+        self.assertIn('reprise_followup', result['reason'])
+        self.assertEqual(result['partial_response'], 'CONSTAT PARTIEL')
+        self.assertNotIn('response', result)
+        self.scenario('completed')
+        again = self.review(thread_id=result['thread_id'])
+        self.assertEqual((again['status'], again['thread_id']), ('finished', result['thread_id']))
+
+    def test_time_spent_in_reprise_tests_extends_the_deadline(self):
+        code = 'import time; time.sleep(1.5); print("fini")'
+        run = lambda extra: dsh_expert.run([sys.executable, '-c', code], '.', dict(os.environ), '', .7, extra_time=extra)
+        self.assertEqual(run(lambda: 20)[1].strip(), 'fini')
+        with self.assertRaises(dsh_expert.TurnTimeout):
+            run(lambda: 0)
+
+    def test_test_tool_is_given_only_when_the_project_declares_its_tests(self):
+        from project_registry import ProjectRegistry
+        self.assertFalse(dsh_expert.verify_declared(self.state, self.project))  # aucun registre
+        subprocess.run(['git', 'init', '-q', str(self.project)], check=True)
+        with ProjectRegistry(self.state) as registry:
+            project = registry.create('P', self.project, self.project)
+            self.assertFalse(dsh_expert.verify_declared(self.state, self.project))
+            registry.set_verify(project['id'], {'full': ['{python}', '-V']})
+        self.assertEqual(self.review()['status'], 'finished')
+        overlay = next((self.state / 'dsh-overlays').glob('route-*.yml')).read_text()
+        entry = json.loads(overlay.splitlines()[-1].removeprefix('    - '))
+        args = entry['config']['args']
+        self.assertEqual(set(args[args.index('--tools') + 1].split(',')), {'reprise_verify', 'wait_result'})
+        self.assertEqual(args[args.index('--caller-backend') + 1], 'dsh')
+        self.assertFalse(entry['config']['failOnStartupError'])
+
+    def test_finished_turn_does_not_wait_for_a_lingering_descendant(self):
+        # Muet, puis bavard : aucun des deux ne retient ni ne fait perdre une réponse complète (#701).
+        for child in ('sleep 60', 'while :; do echo bruit; done'):
+            with self.subTest(child=child):
+                answer = 'REPONSE ' + 'x' * 200000
+                self.scenario('lingering', text=answer, child=child)
+                started = time.monotonic()
+                result = self.review(timeout=20)
+                self.assertLess(time.monotonic() - started, 10)
+                self.assertEqual((result['status'], result['response']), ('finished', answer))
+                pid = int((self.bin / 'child.pid').read_text())
+                for _ in range(50):
+                    try:
+                        os.kill(pid, 0)
+                    except ProcessLookupError:
+                        break
+                    time.sleep(.1)
+                else:
+                    self.fail('descendant survived the end of the turn')
+
+    def test_unicode_line_separators_and_invalid_bytes_keep_the_answer(self):
+        answer = 'a\u2028b\u2029c\u0085d'
+        self.scenario('raw', text=answer)
+        result = self.review()
+        self.assertEqual((result['status'], result['response']), ('finished', answer))
+        self.scenario('raw', text=answer, noise='ff0a')
+        result = self.review()
+        self.assertEqual((result['status'], result['response'], result['invalid_lines']), ('finished', answer, 1))
+
+    def test_cut_short_keeps_only_a_coherent_session(self):
+        opened = json.dumps({'type': 'session', 'sessionId': 'session-a'}) + '\n'
+        self.assertEqual(dsh_expert.cut_short('', None), {'usage': None})
+        self.assertEqual(dsh_expert.cut_short('', 'session-a')['thread_id'], 'session-a')
+        self.assertNotIn('resumable', dsh_expert.cut_short('', 'session-a'))
+        self.assertNotIn('resumable', dsh_expert.cut_short(opened, 'session-b'))
+        self.assertTrue(dsh_expert.cut_short(opened + '{"type":"te', 'session-a')['resumable'])  # ligne coupée
+        long = json.dumps({'type': 'text', 'text': 'x' * dsh_expert.MAX_PARTIAL_CHARS + 'FIN'})
+        kept = dsh_expert.cut_short(opened + long, None)
+        self.assertTrue(kept['partial_truncated'])
+        self.assertTrue(kept['partial_response'].endswith('FIN'))
+        self.assertEqual(len(kept['partial_response']), dsh_expert.MAX_PARTIAL_CHARS)
 
     def test_followup_from_another_cwd_refused_by_dsh(self):
         first = self.review()
@@ -272,6 +401,17 @@ class BridgeRoute(Fixture):
         with self.assertRaises(ThreadNotOwned):
             bridge.call('reprise_followup', {'question': 'Next', 'thread_id': 'session-unknown', 'backend': 'dsh',
                                              'request_key': 'k-13'})
+
+    def test_followup_after_a_synchronous_cut(self):
+        bridge = self.bridge()
+        self.scenario('hang')
+        cut = self.delegate(bridge, 'k-15', dsh_route=FLASH, execution_seconds=2)
+        self.assertEqual((cut['status'], cut['resumable']), ('timed_out', True))
+        self.scenario('completed')
+        follow = bridge.call('reprise_followup', {'question': 'Continue', 'thread_id': cut['thread_id'],
+                                                  'backend': 'dsh', 'request_key': 'k-16'})
+        self.assertEqual(follow['status'], 'finished', follow)
+        self.assertEqual(follow['thread_id'], cut['thread_id'])
 
     def test_followup_from_other_project_not_owned(self):
         first = self.delegate(self.bridge(), 'k-20', dsh_route=FLASH)
@@ -399,7 +539,7 @@ class BridgeRoute(Fixture):
         for route, billing in (({'provider': 'deepseek-official', 'model': 'deepseek-v4-pro'}, 'paid'),
                                ({'provider': 'xiaomi', 'model': 'mimo-v2.6-pro'}, 'unknown'),
                                ({'provider': 'xiaomi-token-plan-ams', 'model': 'mimo-v2.6-pro'}, 'included'),
-                               ({'provider': 'morph', 'model': 'morph-glm53-744b'}, 'included')):
+                               ({'provider': 'morph', 'model': 'morph-glm53-744b'}, 'unknown')):
             result = self.delegate(bridge, 'k-paid-' + route['provider'], dsh_route=route)
             self.assertEqual(result['status'], 'finished', result)
             self.assertEqual((result['billing'], result['billing_class'], result['automatic_fallback']),
@@ -420,6 +560,21 @@ class BridgeRoute(Fixture):
         self.assertEqual(result['requested_route_detail'], route | {'billing': 'paid'})
         self.assertNotIn('served_route_detail', result)
 
+    def test_provider_without_credit_warns_and_does_not_veto_asi1(self):
+        import routing_events
+        self.scenario('credit')
+        bridge = self._priced_bridge([('codex-model', 'codex')])
+        with patch.object(expert_mcp, 'review', return_value={'status': 'finished', 'response': 'ok'}), \
+             patch('apple_expert.configured', return_value=False):
+            result = self.delegate(bridge, 'k-credit', dsh_route=FLASH)
+        self.assertEqual((result['served_route'], result['substitution_reason']), ('codex', 'refusal:quota_blocked'))
+        self.assertIn('Provider morph', result['substitution_warning'])
+        self.assertNotIn('refus-recent', routing_events.vetos(bridge.db, 'dsh'))
+        # Même refus sur la route automatique elle-même : le canal est bien mis en attente.
+        bridge._record_observed_refusal('dsh', {'status': 'quota_blocked', 'credit_exhausted': True,
+                                                'route': {'provider': 'asi-cloud', 'model': 'asi1'}})
+        self.assertIn('refus-recent', routing_events.vetos(bridge.db, 'dsh'))
+
     def test_backends_and_experts_list(self):
         bridge = self.bridge()
         backends = {row['id']: row for row in bridge.call('reprise_backends', {})['backends']}
@@ -438,6 +593,73 @@ class BridgeRoute(Fixture):
         row = next(r for r in bridge.call('reprise_backends', {})['backends'] if r['id'] == 'dsh')
         self.assertFalse(row['configured'])
         self.assertIn('absolu', row['reason'])
+
+
+class ConfigurationWarnings(Fixture):
+    """DSH ignore en silence une entrée inconnue : le reçu le dit, la délégation a lieu."""
+
+    def overlay(self):
+        argv = self.calls()[-1]['argv']
+        return Path(argv[argv.index('--patch') + 1]).read_text()
+
+    def test_known_entries_give_no_warning(self):
+        result = self.review()
+        self.assertEqual(result['status'], 'finished')
+        self.assertNotIn('configuration_warnings', result)
+        self.assertIn('- id: tool-registry-ptc\n  disabled: false\n', self.overlay())
+
+    def test_renamed_profile_entry_is_reported_without_path_and_ptc_kept(self):
+        self.scenario('completed', ignored=[['/Users/x/.dsh/profiles/reprise-dsh/cordis.patch.yml', 'tool-executor']])
+        result = self.review()
+        self.assertEqual(result['status'], 'finished')
+        self.assertEqual(len(result['configuration_warnings']), 1)
+        self.assertIn('« tool-executor » du profil (cordis.patch.yml)', result['configuration_warnings'][0])
+        self.assertNotIn('/Users', result['configuration_warnings'][0])
+        self.assertIn('tool-registry-ptc', self.overlay())
+
+    def test_renamed_ptc_entry_falls_back_to_classic_tools(self):
+        self.scenario('completed', ignored=[['overlay', 'tool-registry-ptc']])
+        result = self.review()
+        self.assertEqual(result['status'], 'finished')
+        self.assertIn('Mode PTC non demandé', result['configuration_warnings'][-1])
+        self.assertNotIn('tool-registry', self.overlay())
+        self.assertEqual(result['overlay_digest'], hashlib.sha256(self.overlay().encode()).hexdigest())
+
+    def test_failed_check_never_blocks_the_turn(self):
+        self.scenario('completed', dump_code=1, ignored=[['overlay', 'tool-registry-ptc']])
+        result = self.review()
+        self.assertEqual(result['status'], 'finished')
+        self.assertNotIn('configuration_warnings', result)
+
+
+class ActivityTests(unittest.TestCase):
+    """Avancement affiché par le chat Pilotage pendant le tour (#725)."""
+
+    def test_labels_never_show_command_nor_secret(self):
+        call = {'type': 'tool_call', 'tool': 'bash', 'input': {'command': 'cat .env', 'description': 'Lit la branche'}}
+        self.assertEqual(dsh_expert.activity(call), 'exécute une commande : Lit la branche')
+        call['input']['description'] = 'jeton ghp_' + 'a' * 24
+        self.assertEqual(dsh_expert.activity(call), 'exécute une commande')
+        self.assertEqual(dsh_expert.activity({'type': 'tool_call', 'tool': 'autre', 'input': 'x'}), "utilise l'outil autre")
+        program = {'type': 'tool_call', 'tool': 'run_code', 'input': {'code': 'x', 'description': 'Compte les tests'}}
+        self.assertEqual(dsh_expert.activity(program), 'exécute un programme : Compte les tests')
+        self.assertEqual(dsh_expert.activity({'type': 'status', 'phase': 'step_start'}), 'réfléchit')
+        self.assertIsNone(dsh_expert.activity({'type': 'text', 'text': 'réponse'}))
+
+    def test_reported_during_the_turn_and_output_unchanged(self):
+        code = ('import json,sys,time\n'
+                'print(json.dumps({"type":"tool_call","tool":"read"})[:12],end="",flush=True); time.sleep(.3)\n'
+                'print(json.dumps({"type":"tool_call","tool":"read"})[12:],flush=True); time.sleep(.6)\n'
+                'print("illisible"); print("[]"); print(json.dumps({"type":"tool_call","tool":"grep"}))')
+        seen = []
+        def show(text):
+            seen.append((text, time.monotonic()))
+            raise RuntimeError('affichage en panne')
+        with patch.object(dsh_expert, 'on_activity', show):
+            status, output, _ = dsh_expert.run([sys.executable, '-c', code], '.', dict(os.environ), '', 20)
+        self.assertEqual([text for text, _ in seen], ['lit un fichier', 'cherche dans le projet'])
+        self.assertGreater(seen[1][1] - seen[0][1], .3)
+        self.assertEqual((status, len(output.splitlines())), (0, 4))
 
 
 class HardeningTests(Fixture):

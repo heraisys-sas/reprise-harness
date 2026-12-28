@@ -341,6 +341,85 @@ class TakeTest(TakeBase):
             self.take(fake)
         self.assertEqual(os.listdir(outside), [])
 
+    def test_dossier_de_revue_intact_remplace_par_la_prise(self):
+        path, created, fetched = take_mod.review_worktree(self.ws, N, 'dev')
+        self.assertEqual((created, fetched, take_mod.delegation_mark(path)), (True, True, self.dev_sha))
+        fake = LinkedFake(self.bare)
+        result = self.take(fake)
+        self.assertEqual((result['status'], result['workdir']), ('taken', path))
+        self.assertTrue(git(path, 'symbolic-ref', 'HEAD').startswith('refs/heads/'))
+        self.assertIsNone(take_mod.delegation_mark(path))
+        mark = json.loads(Path(take_mod.worktree_git_dir(path)[0], take_mod.MARK_NAME).read_text())
+        self.assertEqual((set(mark), mark['issue']), ({'at', 'issue'}, N))
+        with self.assertRaises(take_mod.WorktreeRefused):  # dossier de l'agent : jamais touche
+            take_mod.review_worktree(self.ws, N, 'dev')
+        self.assertFalse(take_mod.release_review_worktree(path))
+
+    def test_fichier_ignore_garde_le_dossier_de_revue_sans_bloquer_la_prise(self):
+        path = take_mod.review_worktree(self.ws, N, 'dev')[0]
+        Path(self.ws, '.git', 'info', 'exclude').write_text('*.local\n__pycache__/\nissues/\n')
+        note = Path(path, 'essai.local')
+        note.write_text('travail\n')
+        self.assertFalse(take_mod.release_review_worktree(path))
+        self.assertEqual(note.read_text(), 'travail\n')
+        self.assertEqual(self.take(LinkedFake(self.bare))['status'], 'taken')
+        self.assertEqual(note.read_text(), 'travail\n')  # bascule sur la branche, sans recreer le dossier
+        self.assertTrue(git(path, 'symbolic-ref', 'HEAD').startswith('refs/heads/'))
+        self.assertIsNone(take_mod.delegation_mark(path))
+
+    def test_nouvelle_tete_de_revue_garde_les_fichiers_ignores(self):
+        path = take_mod.review_worktree(self.ws, N, 'dev')[0]
+        Path(self.ws, '.git', 'info', 'exclude').write_text('*.local\nissues/\n')
+        note = Path(path, 'essai.local')
+        note.write_text('travail\n')
+        seed = os.path.join(self.root, 'seed')
+        Path(seed, 'neuf').write_text('n\n')
+        git(seed, 'add', 'neuf')
+        git(seed, 'commit', '-q', '-m', 'travail')
+        git(seed, 'push', '-q', self.bare, 'HEAD:refs/heads/codex/%d-essai' % N)
+        self.assertEqual(take_mod.review_worktree(self.ws, N, 'dev')[:2], (path, False))
+        self.assertTrue(os.path.isfile(os.path.join(path, 'neuf')))
+        self.assertEqual(take_mod.delegation_mark(path), git(path, 'rev-parse', 'HEAD'))
+        self.assertEqual(note.read_text(), 'travail\n')
+
+    def test_fichier_ignore_que_la_branche_suit_n_est_pas_ecrase(self):
+        path = take_mod.review_worktree(self.ws, N, 'dev')[0]
+        Path(self.ws, '.git', 'info', 'exclude').write_text('*.local\nissues/\n')
+        note = Path(path, 'essai.local')
+        note.write_text('travail\n')
+        seed = os.path.join(self.root, 'seed')
+        Path(seed, 'essai.local').write_text('suivi\n')
+        git(seed, 'add', '-f', 'essai.local')
+        git(seed, 'commit', '-q', '-m', 'travail')
+        git(seed, 'push', '-q', self.bare, 'HEAD:refs/heads/codex/%d-essai' % N)
+        with self.assertRaises(take_mod.WorktreeRefused):
+            take_mod.review_worktree(self.ws, N, 'dev')
+        self.assertEqual(note.read_text(), 'travail\n')
+
+    def test_cache_ignore_ne_garde_pas_le_dossier_de_revue(self):
+        path = take_mod.review_worktree(self.ws, N, 'dev')[0]
+        Path(self.ws, '.git', 'info', 'exclude').write_text('__pycache__/\nissues/\n')
+        Path(path, '__pycache__').mkdir()
+        Path(path, '__pycache__', 'a.pyc').write_text('x')
+        self.assertTrue(take_mod.release_review_worktree(path))
+        self.assertFalse(os.path.exists(path))
+
+    def test_dossier_de_revue_modifie_refuse_la_prise(self):
+        path = take_mod.review_worktree(self.ws, N, 'dev')[0]
+        Path(path, 'README').write_text('modifie\n')
+        with self.assertRaises(take_mod.WorktreeRefused):
+            self.take(LinkedFake(self.bare))
+        self.assertEqual(Path(path, 'README').read_text(), 'modifie\n')
+
+    def test_revue_d_une_branche_poussee_depuis_un_autre_clone(self):
+        seed = os.path.join(self.root, 'seed')
+        Path(seed, 'neuf').write_text('n\n')
+        git(seed, 'add', 'neuf')
+        git(seed, 'commit', '-q', '-m', 'travail')
+        git(seed, 'push', '-q', self.bare, 'HEAD:refs/heads/codex/%d-essai' % N)
+        path = take_mod.review_worktree(self.ws, N, 'dev')[0]
+        self.assertTrue(os.path.isfile(os.path.join(path, 'neuf')))
+
     def test_dossier_occupe_refuse(self):
         os.makedirs(os.path.join(self.ws, 'issues', str(N)))
         fake = LinkedFake(self.bare)

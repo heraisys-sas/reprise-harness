@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import shlex
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -373,6 +374,34 @@ class ManagedGhTests(unittest.TestCase):
                 self.dsh_plan(gh_access='write')
         finally:
             self.gh.chmod(0o700)
+
+    def test_claude_gh_workspace_exposes_issue_tools_and_is_kept(self):
+        """#299 : avec un workspace, Claude Desktop reçoit prendre / enregistrer / terminer."""
+        work = self.base / 'work'
+        subprocess.run(['git', 'init', '-q', str(work)], check=True)
+        with self.assertRaises(ValueError):
+            self.claude_plan(gh_access='write', gh_workspace=str(self.repo))  # pas un dépôt git
+        code, planned = self.run_main(claude, ['claude-integration-plan', '--home', str(self.claude_home), '--project',
+            str(self.repo), '--gh-access', 'write', '--gh-workspace', str(work)])
+        self.assertEqual(code, 0)
+        self.assertEqual(planned['plan']['gh_workspace'], {'path': str(work), 'requested': str(work), 'active': True})
+        self.assertEqual(self.run_main(claude, ['claude-integration-apply'], json.dumps(planned))[0], 0)
+        args = self.claude_entry()['args']
+        self.assertEqual(args[args.index('--workspace') + 1], str(work))
+        probe = claude.verify(self.root, self.claude_home, project=self.repo)['gh']
+        self.assertEqual(probe['tools'], sorted(WRITE_TOOLS + list(gh_integration.ISSUE_TOOLS)))
+        # Option omise : choix conservé, aucun changement.
+        self.assertEqual(self.claude_plan()['changes'], [])
+        # En lecture seule, le workspace reste noté mais n'ouvre aucun outil d'issue.
+        plan = self.claude_plan(gh_access='read')
+        self.assertFalse(plan['gh_workspace']['active'])
+        claude.apply(self.root, plan)
+        self.assertNotIn('--workspace', self.claude_entry()['args'])
+        self.assertEqual(claude.verify(self.root, self.claude_home)['gh']['tools'], ['reprise_gh_read'])
+        # Retrait : le choix est oublié.
+        claude.apply(self.root, self.claude_plan(action='remove'))
+        self.assertNotIn('gh_workspace', json.loads((self.claude_managed / 'managed.json').read_text()))
+        self.assertNotIn('gh_workspace', self.claude_plan())
 
     def test_plans_without_gh_option_are_unchanged(self):
         plan = self.dsh_plan()

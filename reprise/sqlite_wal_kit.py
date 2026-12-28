@@ -163,7 +163,7 @@ def open_ro_wal_safe(path, timeout=2.0, autocommit=False):
             conn.execute('PRAGMA query_only=ON')
             conn.execute('SELECT 1 FROM sqlite_master LIMIT 1').fetchall()
             return conn, None
-        except sqlite3.OperationalError:
+        except BaseException:  # y compris DatabaseError d'un fichier illisible (#706)
             conn.close()
             raise
     except sqlite3.OperationalError as exc:

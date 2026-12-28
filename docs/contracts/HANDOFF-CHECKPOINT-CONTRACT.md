@@ -78,8 +78,8 @@ Une liste d'événements normalisés `{seq, role, text, tool?, ts?, origin?, via
 ```
 
 Règles du format :
-- **Entrées à longueur préfixée.** `len` compte les caractères Python du corps. Un tour peut citer `</turn>` ou `<reprise-checkpoint` sans casser la relecture, et le texte reste cherchable tel quel. Toute édition du corps invalide le bloc, qui n'est alors plus reconnu.
-- **`h`** : les 12 premiers caractères hexadécimaux du SHA-256 du texte masqué complet. Il ne change pas quand le tour est réduit.
+- **Entrées à longueur préfixée.** `len` compte les caractères Python du corps. Un tour peut citer `</turn>` ou `<reprise-checkpoint` sans casser la relecture, et le texte reste cherchable tel quel. Une édition du corps qui change sa longueur invalide le bloc, qui n'est alors plus reconnu ; une édition de même longueur n'est pas détectée.
+- **`h`** : les 12 premiers caractères hexadécimaux du SHA-256 du texte masqué complet. Il ne change pas quand le tour est réduit. Il sert à dédupliquer : il n'est pas recalculé à la relecture et ne prouve pas l'intégrité du texte. La protection vient de la source : seul un événement `operator` (ou `previous`) peut réinjecter un checkpoint, jamais une sortie d'outil.
 - **Ordre canonique.** Tours et reçus sont triés par ordre d'apparition de la source, puis par `seq`. Les identifiants sont triés par type, puis par `seq` de première apparition, puis par valeur. La sérialisation est canonique : `render(parse(x)) == x`.
 - **`<assistant-facts>`** est vide au lot 1 ; le lot 4 le remplira par PCC ou AFM.
 - **`<open-items>`** est dérivé sans modèle : ce sont les `request_key` dont le dernier statut connu n'est pas terminal (`TERMINAL_STATUSES`). Il est recalculé à chaque fusion.
@@ -304,17 +304,17 @@ Garanties du serveur :
 - écoute loopback seulement (127.0.0.1, ::1) ou socket Unix privé sous `~/.reprise/run/` (dossier 0700, socket 0600) ; tout autre hôte est refusé au démarrage ;
 - jeton local exigé sur chaque requête (`Authorization: Bearer`, comparaison à temps constant) ; généré et imprimé au démarrage si ni `--token`, `--token-file` ni l'environnement ne le fournissent ;
 - refus de tout autre modèle que `reprise-checkpoint` (404 `model_not_found`), corps JSON illisible (400), `Content-Length` absent (411), corps de plus de 64 Mo (413) ;
-- zéro inférence, zéro réseau sortant, zéro écriture disque ; stdlib seulement.
+- sans option, aucune inférence ni réseau sortant ; stdlib seulement. Le checkpoint est aussi copié dans la mémoire commune `memory.sqlite` (D07) ; `--memory-state none` le désactive.
 
 Conversion wire → événements :
 
 - messages `system`/`developer` ignorés : le prompt d'agent est rétabli par DSH au resume ;
 - **tout message `user` du fil est une consigne du demandeur** (`origin: harness:dsh`, rang 2) : gardée sans autorité d'interdit ni de décision, plafonnée à 4000 caractères. Le rang 1 opérateur reste réservé au lecteur du journal natif (lot 2) et aux arbitrages Reprise — un message user hétérologue (résultat de sous-agent, texte collé, rappel système) ne devient jamais une décision de l'opérateur (anti « Compaction Laundering ») ;
 - `assistant` → tour assistant (ignoré par la bibliothèque jusqu'au lot 4) ; appels d'outils et résultats → rôle tool : seuls les reçus `mcp__reprise_*` sont tenus (préfiltre #328) ;
-- l'instruction de compaction de DSH (dernier message user) est un déclencheur, pas un tour ; le préambule de framing et les balises `<compacted-summary>` ne sont pas des tours ;
+- l'instruction de compaction de DSH (dernier message user) est un déclencheur, pas un tour ; ses formulations connues, avant et depuis DSH 0.3, sont dans `TRIGGER_MARKERS`. Une formulation inconnue reste un tour et produit la ligne stderr `{"compaction_trigger": "non reconnu"}`. Les instructions déjà enregistrées comme tours dans un checkpoint réinjecté sont retirées à la compaction suivante (choix d'agent, à valider, #335) ; le préambule de framing et les balises `<compacted-summary>` ne sont pas des tours ;
 - un checkpoint réinjecté (framing du tour précédent) est reconnu dans le texte du message et fusionné ; les nouveaux tours sont numérotés après son dernier seq (trois compactions successives : sortie identique, identifiants verbatim).
 
-En service, Reprise.app lance ce serveur comme processus enfant (`reprise service-run checkpoint-completions`, décision opérateur 16/12, #564) ; la commande suivante sert aux essais manuels. CLI : `reprise checkpoint-completions-serve [--port N | --socket CHEMIN] [--token | --token-file] [--max-chars N] [--assistant-facts none|system|pcc|auto] [--facts-cache DOSSIER] [--turn-rank none|system]`. Ligne de profil DSH : `docs/integrations/harness/REPRISE-CHECKPOINT-COMPACTION.md`.
+En service, Reprise.app lance ce serveur comme processus enfant (`reprise service-run checkpoint-completions`, décision opérateur 16/12, #564) ; la commande suivante sert aux essais manuels. CLI : `reprise checkpoint-completions-serve [--port N | --socket CHEMIN] [--token | --token-file] [--max-chars N] [--assistant-facts none|system|pcc|auto] [--facts-cache DOSSIER] [--memory-state DOSSIER|none] [--turn-rank none|system]`. Ligne de profil DSH : `docs/integrations/harness/REPRISE-CHECKPOINT-COMPACTION.md`.
 
 ## Faits côté assistant (lot 4)
 
@@ -363,7 +363,7 @@ Cette section dit ce qui est **branché**. Elle se vérifie dans `reprise/servic
 1. `Reprise.app` lance `checkpoint_completions.py` comme enfant (`reprise service-run checkpoint-completions`, #564) sur `127.0.0.1:8778`, avec un jeton dans `~/.reprise/run/checkpoint-completions.token`. Il est actif sauf si `service_supervisor_enabled` vaut `false`. Options passées :
    - `--assistant-facts auto --turn-rank system` (lot 4, #385) ;
    - `--prefilter hybrid --fact-ranker density_quartiles --instant-prefilter --fallback-facts --model-profile asi1` (#405–#407, #452), activées par décision opérateur 13/12 (#335).
-2. DSH n'y passe que si son profil pointe le `summarizationProvider` sur `reprise-checkpoint`. Le profil de référence `harness/profile/cordis.patch.yml` le fait pour `asi-cloud/asi1` et `asi-cloud/asi1-mini` dans le préréglage `asi1-orchestrator`, avec `maxTokens` 27000 ([guide opérateur](../integrations/harness/REPRISE-CHECKPOINT-COMPACTION.md)).
+2. DSH n'y passe que si son profil pointe le `summarizationProvider` sur `reprise-checkpoint`. Le profil de référence `harness/profile/cordis.patch.yml` le fait pour `asi-cloud/asi1` et `asi-cloud/asi1-mini` dans le préréglage `asi1-orchestrator`, avec `maxTokens` 27000 et, pour asi1, `retainTokens` 30000 (décision opérateur 26/12, #335) ([guide opérateur](../integrations/harness/REPRISE-CHECKPOINT-COMPACTION.md)).
 3. Pour chaque compaction, le serveur appelle `build_checkpoint` avec ces options :
    - checkpoint déterministe (lots 1 et 1b) ; budget du profil `asi1` (81 000 caractères), dont la part des faits varie de 20 à 45 % selon la redondance des messages (#407) ;
    - faits côté assistant (lot 4) : PCC si `fm serve` (#600) répond, sinon AFM local en morceaux de 2 000 caractères, au plus 2 appels simultanés (#405). Sur l'AFM local seulement, les morceaux sont ordonnés par le pré-filtre hybride (#406) et les faits triés par densité dans chaque tranche (#452) ; PCC garde l'ordre et le tri `spread` ;

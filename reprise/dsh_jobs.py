@@ -1,4 +1,4 @@
-"""#646 : tour détaché (dsh, autoclaw, claude-code en expertise) pour return_mode="receipt".
+"""#646 : tour détaché (dsh, autoclaw, claude-code) pour return_mode="receipt".
 
 Le pont admet puis lance ce module en runner (session propre, payload 0600 lu puis
 supprimé, aucun prompt sur argv). Le runner exécute la revue du backend, écrit
@@ -22,9 +22,8 @@ import filesystem_guards
 import reprise_verify
 
 DISPATCH = 'async_subprocess'
-DETACHABLE = ('dsh', 'autoclaw', 'claude-code')
+DETACHABLE = ('dsh', 'autoclaw', 'claude-code', 'remote-ssh')
 JOB_DIR = 'dsh-jobs'
-DEFAULT_TIMEOUT = 300  # borne haute du tour dsh, comme le chemin synchrone
 # Marge au-delà du délai du tour (contexte, empreintes, écritures) : passé ce point
 # le runner est tenu pour perdu même si son PID répond (réutilisation de PID).
 GRACE_SECONDS = 120
@@ -50,6 +49,8 @@ def setup(db):
         except sqlite3.OperationalError:
             if 'backend' not in _columns(db):  # sinon posée par un pont concurrent
                 raise
+    import delegation_stream
+    delegation_stream.install(db)
 
 
 def _connect(db_path):
@@ -101,10 +102,11 @@ def attach_verify(result, state, root, level, *, allowed=True, issue=None, harne
         verdict = answer.get('verdict')
         if verdict:  # résumé borné : le verdict complet se lit par wait_result
             compact = {name: verdict[name] for name in
-                       ('status', 'level', 'partial', 'cached', 'imputation', 'reason')
+                       ('status', 'level', 'partial', 'cached', 'imputation', 'preexisting_failures', 'reason')
                        if verdict.get(name) is not None}
-            if verdict.get('failed_tests'):
-                compact['failed_tests'] = [str(test)[:160] for test in verdict['failed_tests'][:5]]
+            for name in ('regressions', 'failed_tests'):
+                if verdict.get(name):
+                    compact[name] = [str(test)[:160] for test in verdict[name][:5]]
             verify['verdict'] = compact
         else:
             verify['next_call'] = {'tool': 'wait_result', 'request_key': key}
@@ -134,11 +136,15 @@ def spawn(db, state, payload):
     path = folder / (uuid.uuid4().hex + '.json')
     scope, key, now = payload['root'], payload['request_key'], time.time()
     filesystem_guards.atomic_write_0600(path, json.dumps(payload, ensure_ascii=False).encode('utf-8'))
+    extra = 0
+    if payload.get('backend', 'dsh') == 'dsh':
+        import dsh_expert
+        extra = dsh_expert.MAX_VERIFY_WAIT  # attente des tests, hors délai du tour
     try:
         with db:
             db.execute('INSERT OR REPLACE INTO dsh_jobs(scope,request_key,status,started_at,deadline_at,'
                        'thread_id,event_id,expert_scope,backend) VALUES (?,?,?,?,?,?,?,?,?)',
-                       (scope, key, 'running', now, now + payload['timeout'] + GRACE_SECONDS,
+                       (scope, key, 'running', now, now + payload['timeout'] + extra + GRACE_SECONDS,
                         payload['thread_id'], payload['event_id'], payload['expert_scope'],
                         payload.get('backend', 'dsh')))
         process = subprocess.Popen(
@@ -206,6 +212,11 @@ def settle(db_path, scope, key):
                     'resumable': False, 'dispatch': DISPATCH, 'runner_lost': True,
                     'reason': 'Runner %s disparu sans résultat terminal ; le tour a pu être exécuté. '
                               'Aucune relance automatique.' % backend}
+            source = ((_receipt(db, scope, key) or (None, None))[1] or {}).get('review_source') or {}
+            if 'worktree_created' in source:
+                import review_worktree
+                review_worktree.release(source)
+                lost['review_source'] = source
             with db:  # compare-and-set : un résultat écrit entre-temps gagne
                 db.execute("UPDATE dsh_jobs SET status='lost',result_json=?,finished_at=?"
                            " WHERE scope=? AND request_key=? AND status='running'",
@@ -236,6 +247,16 @@ def _review(db, payload):
     root, question, thread_id = payload['root'], payload['question'], payload['thread_id']
     program, route = payload['program'], payload['route']
     extra = {'evidence': payload['review']['text']} if payload.get('review') else {}
+    if payload.get('worker'):  # #315 : implémentation ; le runner tient le verrou du worktree
+        import claude_worker
+        return claude_worker.delegate(db, payload['expert_scope'], program, root, question, route=route,
+                                      token_file=payload['token_file'],
+                                      subscription_only=payload['subscription_only'], **payload['worker'])
+    writer = None
+    if db is not None and payload.get('request_key'):
+        import delegation_stream
+        writer = delegation_stream.StreamWriter(db, root, payload['request_key'])
+    on_stream = writer.append if writer is not None else None
     if backend == 'claude-code':
         import claude_expert
         result = claude_expert.review(program, root, question, paths=payload['paths'], thread_id=thread_id,
@@ -245,15 +266,25 @@ def _review(db, payload):
         import autoclaw_expert
         result = autoclaw_expert.review(program, root, question, route=route, home=payload['home'],
                                         state=payload['state'], thread_id=thread_id,
-                                        paths_=payload['paths'], timeout=payload['timeout'], **extra)
+                                        paths_=payload['paths'], timeout=payload['timeout'],
+                                        on_stream=on_stream, **extra)
+    elif backend == 'remote-ssh':
+        import remote_agent
+        result = remote_agent.review(route['machine'], root, question, state=payload['state'],
+                                     paths=payload['paths'], timeout=payload['timeout'], **extra)
     elif backend == 'dsh':
         import dsh_expert
         result = dsh_expert.review(program, root, question, route=route, profile=payload['profile'],
                                    state=payload['state'], thread_id=thread_id, paths=payload['paths'],
-                                   timeout=payload['timeout'], call_chain=payload.get('call_chain'), **extra)
+                                   timeout=payload['timeout'], call_chain=payload.get('call_chain'),
+                                   tools=payload.get('tools'), on_stream=on_stream, **extra)
     else:
         raise ValueError('Backend non détachable')
-    if result.get('status') == 'finished' and result.get('resumable') is True and result.get('thread_id'):
+    if writer is not None:
+        writer.finish(result.get('status') or 'finished')
+    # Un tour dsh coupé au délai garde sa session : sa route est mémorisée pour reprise_followup.
+    kept = ('finished', 'timed_out') if backend == 'dsh' else ('finished',)
+    if result.get('status') in kept and result.get('resumable') is True and result.get('thread_id'):
         owner = (payload['expert_scope'], result['thread_id'], program)
         if backend == 'claude-code':
             table, row = 'claude_expert_routes', owner + (result['model'], route['effort'])
@@ -274,7 +305,7 @@ def _execute(db, payload):
     import patch_check
     root, review = payload['root'], payload.get('review')
     result = _review(db, payload)
-    if review:  # #675 : la réponse vaut pour la version relue, nommée dans review_source
+    if review and 'issue' in review['source']:  # #675 : la réponse vaut pour la version relue, nommée dans review_source
         import review_worktree
         source = review['source']
         if review_worktree.changed(review, payload['state'], root, review['paths']):
@@ -282,9 +313,11 @@ def _execute(db, payload):
         result, root, changed = dict(result, review_source=source), review['worktree'], False
     else:
         try:
-            changed = payload['evidence'] != file_evidence(root, payload['paths'])
+            changed = payload['evidence'] != file_evidence(root, review['paths'] if review else payload['paths'])
         except (ValueError, OSError):
             changed = True
+        if review:  # #682 : dossiers de `paths`, sans issue
+            result = dict(result, review_source=review['source'])
     if changed and payload['mode'] == 'implementation':
         result = dict(result, project_files_changed=True)
     elif changed:
@@ -332,13 +365,19 @@ def main(argv):
             result = {'status': 'needs_review', 'resumable': False,
                       'reason': 'Runner %s interrompu (%s) ; aucune relance automatique.'
                                 % (backend, type(error).__name__)}
+        source = (payload.get('review') or {}).get('source') or {}
+        if result.get('status') != 'finished' and 'issue' in source:
+            import review_worktree
+            result.setdefault('review_source', dict(source))
+            review_worktree.release(result['review_source'])
         result = dict(result, backend=backend, automatic_fallback=False, dispatch=DISPATCH, request_key=key)
         level = payload.get('verify')
         if level and result.get('status') == 'finished':
             # Le tour payé est d'abord persisté : une vérification interrompue ne le perd pas.
             _store_result(db, scope, key, unavailable(result, level, 'Runner interrompu pendant la vérification.'))
             result = attach_verify(result, payload['state'], scope, level, allowed=payload['verify_allowed'],
-                                   issue=((payload.get('review') or {}).get('source') or {}).get('issue'),
+                                   issue=(payload.get('worker') or
+                                          (payload.get('review') or {}).get('source') or {}).get('issue'),
                                    harness=payload.get('harness'), harness_source=payload.get('harness_source'))
         _store_result(db, scope, key, result)
         # Le pont écrit le reçu « admitted » après le lancement : le laisser passer

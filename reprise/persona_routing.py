@@ -79,6 +79,10 @@ def persona_routes(db, persona):
                 db, [(r['channel'], r['route'].get('model')) for r in rows], automatic=True,
                 task_class=task_class)
             automatic['evaluated'] = True
+            if task_class == 'exigeant' and automatic['choice']:
+                model = next(r['route'].get('model') for r in rows if r['channel'] == automatic['choice'])
+                automatic['warning'] = external_rankings.quality_warning(
+                    db, external_rankings.route_metrics(db, automatic['choice'], model))
         except sqlite3.Error as error:
             automatic['error'] = type(error).__name__
     if task_class and not automatic['evaluated']:

@@ -1,3 +1,64 @@
+## 0.4.0 — durcissements sécurité, analyseurs CI, sessions MCP et délégation multi-canaux
+
+*Release couvrant les fusions dans `dev` du 23 au 28/12/2026 ; faits saillants :*
+
+### Sécurité et CI
+- CI sécurité `.github/workflows/security.yml` : 8 analyseurs (`gitleaks`, `ruff`, `bandit`, `mypy`, `semgrep`, `trivy`, `shellcheck`, `actionlint`) avec empreintes SHA-256 épinglées et artefacts expurgés (#792 / #793).
+- Durcissements des modules Python critiques (`reprise_gh_pulls`, `artificial_analysis_adapter`, `reprise_verify`, `reprise_gh_autoreview`, `dsh_relay`, `perimetre_guard`, `reprise_gh`, `websocket_transport`, `openrouter_adapter`, `external_rankings`, `reprise_gh_actors`) (#794 / #796).
+- `test_autoclaw_expert.py` : répertoire d'état `0700` et nettoyage `addCleanup` sous `xcode-27` (#800 / #801).
+
+### Application
+- Pilotage : le modèle Apple local répond d'abord, puis ASI1 si besoin ; conversations gardées sur le Mac, mise en forme, bouton Arrêter (#725 / #726, #727).
+- Pilotage : les « Instructions données au modèle » d'un persona sont enfin envoyées, une fois par fil (#741).
+- Page Sessions : sessions Claude Code lancées hors Reprise signalées (#690 / #691).
+- Le service Apple `container` démarre à l'ouverture de Reprise (#719).
+
+### Compaction DSH
+- asi1 compacté par Reprise à 80 % de la fenêtre, élagage de DSH en dernier recours (#694 / #695), avec 30 000 tokens de messages récents gardés (#335 / #732). Le profil DSH déjà en place se modifie à la main ([guide](docs/integrations/harness/REPRISE-CHECKPOINT-COMPACTION.md)).
+- La consigne de compaction de DSH 0.3 n'entre plus dans le checkpoint (#335 / #731).
+
+### Délégation
+- Pool de sessions Codex gardées ouvertes derrière MCP, file FIFO bornée et réponses au fil de l'eau (`reprise_stream`) (#781 / #782) ; métriques associées dans `reprise delegation-report` (#783 / #784).
+- Déblocage des sélections multi-issues (`number` optionnel dans `reprise_issue_save`/`finish`, `reprise work list` / `release`) (#774 / #778).
+- Backend `autoclaw-app` : l'app AutoClaw vient chercher les demandes de Reprise avec sa tâche planifiée et rend la réponse, sur son propre crédit. `reprise autoclaw-app setup` affiche ce qu'il faut ajouter dans l'app ([contrat](docs/contracts/AUTOCLAW-APP.md)) (#779). À confirmer sur le Mac.
+- Backend `remote-ssh` : confier une demande à un agent installé sur une autre machine, par SSH, avec une fiche par machine. `reprise remote-agent container` prépare un container local avec DSH et ASI1 ; la clé du modèle reste sur le Mac ([contrat](docs/contracts/REMOTE-SSH.md)). Ce container est joint sans port ni réseau local (#770). À confirmer sur le Mac.
+- DSH 0.4 : profil de référence sans les plugins `workflow`, supprimés par DSH, et `retainTail` ajouté pour garder les messages récents au compactage (profil de référence et délégations). Le profil déjà en place se modifie à la main ([guide](docs/integrations/harness/REPRISE-CHECKPOINT-COMPACTION.md)).
+- Les sessions DSH lancées par Reprise (Pilotage, `reprise_delegate`) reçoivent les outils Reprise du demandeur ; GitHub en lecture seule pour l'opérateur (#754). Elles peuvent aussi ouvrir une autre session DSH : trois sauts et trois sessions DSH au plus (#767).
+- La limite de sessions simultanées par agent est tenue : un pont qui démarre n'efface plus le créneau d'un tour en cours (#767).
+- Antigravity CLI : un délai dépassé dit si les serveurs gratuits de Google sont saturés (503) ou si le quota est atteint, au lieu d'un simple délai (#767).
+- AutoClaw : la commande de connexion crée d'abord le secret privé (fichier 0600) dont AutoClaw2 2.9.1 a besoin pour chiffrer l'identification, faute d'accès au Trousseau (#767). À confirmer sur le Mac.
+- DSH : un appel `run_code` sans `description` (oubli fréquent d'ASI1) n'échoue plus ; Reprise remplit ce libellé, dans l'app DSH et dans les délégations.
+- DSH : mode PTC rétabli dans les délégations (le modèle groupe ses outils dans un programme) ; DSH 0.3 avait renommé le réglage et l'ignorait. Le reçu signale désormais une entrée de configuration ignorée.
+- Dossiers acceptés dans `paths`, `request_key` générée si elle manque (#682 / #684).
+- Revue d'une issue sans worktree : Reprise crée le dossier, envoie aussi une revue de cadrage sans code, et retire le dossier si l'expert ne répond pas et n'y a rien laissé (#740).
+- DSH : 900 s par tour et session conservée après une coupure (#696 / #697) ; réponse terminée rendue sans attendre (#701 / #702) ; crédit épuisé signalé et Morph exclu (#706 / #707) ; commande en cours arrêtée avec le tour (#711 / #718).
+- `antigravity-cli` : modèle fixé à chaque délégation (#698 / #699). Antigravity peut confier une implémentation à Claude Code (#692 / #693).
+- Reçus : `work_completed` devient `turn_completed`. Le champ dit que le tour est terminé, pas que le travail demandé est livré (#797).
+- Classe « exigeant » : avertir au lieu d'écarter les routes (#728 / #729).
+- Photos Git des dossiers d'issue avant et après chaque tour de Claude Code, reprise par un autre agent (`reprise work restore`) et ménage horaire des dossiers créés par Reprise devenus inutiles (#299, [spec](docs/specs/PHOTOS-ISSUE.md)). Le ménage, le retrait après un tour sans réponse et `reprise work gc` gardent un dossier qui contient des fichiers ignorés par Git, hors caches (#746, #740). À confirmer sur le Mac.
+- `reprise delegation-report` : devenir des délégations (#700 / #703, #705), processus restés après un tour (#711 / #715), livraisons à vérifier (#723 / #724).
+- Les tests qui échouaient seulement dans le bac à sable de `reprise_verify` y passent, ou y sont sautés avec leur raison (Trousseau, `ps`, fichier des conversations du Pilotage) (#431).
+- `reprise_verify` : statut `known_failures` quand tous les échecs existent déjà sur la base ; `failed` montre les régressions en premier (#431).
+
+### GitHub et revue croisée
+- Plafond de cycles de revue croisée automatique porté de `2` à `3` tours (`MAX_AUTO_REVIEW_CYCLES`, `super_team_model.MAX_CYCLES`, `docs/specs/SUPER-TEAM-WORKFLOW.md`) (#803 / #805) ; suivi de l'enregistrement des revues croisées vérifiées dans `gh_reviews` (hors Meta AI sur `sensitive_path`) : #804. Incident de troncature `claude-code` suivi dans #808.
+- Opération CI typée et bornée `reprise_gh_rerun_failed` (#764 / #775).
+- Revues de PR par Meta AI enregistrées par Reprise : `reprise gh request-review` (#663 / #734).
+- Le message de blocage d'une fusion ne conseille plus `reprise_delegate` (#270 / #733).
+- Outils d'issue de Reprise pour Claude Desktop : `--gh-workspace` (#299 / #717).
+
+### Isolation (#313)
+- Missions DSH en micro-VM, désactivées par défaut (#713), clé dans le Trousseau (#716). Les missions sont désormais rangées dans `workspaces/dsh-vm/` ; une configuration existante est à recopier ([emplacements](docs/contracts/DSH-MICRO-VM.md)) (#730).
+- Serveur ACP DSH dans un Apple Container (`experiments/acp/container`, `REPRISE_ACP_DSH_CONTAINER`), intégré sans régression sur `reprise/dsh_expert.py` et avec gardes de volume/modèle/rapport `non mesuré` (#762 / #802 / #807 ; suivis `trivy` et `DS-0002` dans #809).
+- Tests du worker Claude Code dans une image avec `git` (#704) ; connecteur Desktop Commander en micro-VM (#720).
+
+### Installation et documentation
+- Playbooks et rôles Ansible réécrits avec défauts opérationnels (#788 / #789).
+- `OPENTELEMETRY.md` v0.9.1 et 4 transpositions non neuronales inspirées de LLM-JEPA (#790 / #791) ; `README.md` d'orientation par répertoire (#786 / #787).
+- `deploy/installer` accepte une première installation sur un Mac neuf (#722) ; prérequis réécrits (#721).
+- Le bouton « Régénérer » des copies d'app fonctionne de nouveau (#681).
+
+
 ## 0.3.2 — délégation asynchrone, revue par issue et page Jetons & accès
 
 *Release couvrant les fusions dans `dev` du 21 au 23/12/2026 ; faits saillants :*
@@ -34,7 +95,7 @@
 - Mémoire Phase 1/2 : `memory.sqlite` unifiée (Option A) avec shadow write, outils MCP `reprise_memory_*` et rappel unifié ; plafond 8 Ko de `_redact_obj` levé sur `record_checkpoint_mirror`.
 
 ### Revue croisée automatique (#633, #648, #628–#631)
-- Revue croisée automatique par Reprise sur `pull.merge`, activée via MCP ; `skip_reason` exposé ; politique fail-closed sans `gh-policy.json`.
+- Revue croisée automatique par Reprise sur `pull.merge`, activée via MCP ; `skip_reason` exposé ; sans `gh-policy.json`, la politique par défaut s'applique (`default_policy()`), et une politique présente mais illisible reste un refus.
 - Durcissements sur les constats des revues Claude Code : `WRITE_TOOLS`, pagination, TOCTOU `head_sha`, nonce/verdict, `issue.close` (API, CLI, MCP `reprise_gh_close_issue`), `run_root` 0700.
 
 ### Quota et backends (#575)
@@ -194,7 +255,7 @@ Historique des versions, consolidé depuis les notes de release et les notes pro
 - **Client `reprise/terminal_relay.py`** : `health()` (`running`, `busy`, `stopped`, `absent`), `call()` avec erreurs typées et `respond()`, seule voie `fm` : modèle local par défaut, PCC par le relais quand il répond. CLI `reprise terminal-relay {status|call|start}`. `start` ouvre un fichier `.command` (`open -a Terminal`) ; rien n'est installé à l'ouverture de session.
 - **Branchement** : l'extraction PCC de `experiments/metta-memory/extract.py` (#328) passe par `respond()`.
 - **Sondes du lot 1**, à exécuter par l'opérateur : `zsh reprise/relay/probe-pcc-contexts.zsh`.
-- **Tests** : `reprise/tests/test_terminal_relay.py`, vrai relais zsh et faux `fm`. Runbook : [TERMINAL-RELAY](docs/runbooks/TERMINAL-RELAY.md).
+- **Tests** : `reprise/tests/test_terminal_relay.py`, vrai relais zsh et faux `fm`. Runbook : [TERMINAL-RELAY](archive/terminal-relay/TERMINAL-RELAY.md).
 
 ## 0.1.29 — checkpoints de passage, audit de provenance, PCC autorisé, reprise_verify, routeur et politique en mode ombre
 
@@ -352,7 +413,7 @@ Historique des versions, consolidé depuis les notes de release et les notes pro
 - **Source unique** : `reprise/runtime_paths.py` fournit les constantes et `ensure_run_dir()`. Le dossier est créé en 0700 puis contrôlé par `lstat` (propriétaire, pas de lien, pas de permissions ouvertes) ; les sockets sont créés sous umask 0o077 en 0600, avec une limite `sun_path` explicite. Le JS injecté dans ReClaude est généré depuis la constante, la dylib ReMetaAI reçoit le chemin à la compilation, et Swift utilise `RuntimePaths`.
 - **Patch ReClaude `REPRISE-TRIGGER v2 (#323)`** : un asar portant le marqueur v1 est signalé périmé et `patch()` refuse de l'empiler (restore puis patch). L'outil `tools/claude_quickentry_patch.py` passe à `repriseQE-v2`.
 - **Dérive signalée** : `reprise setup check` signale l'ancien socket (orphelin ou encore tenu), le patch ReClaude périmé, la copie ReMetaAI compilée avec l'ancien chemin, `metaai.json` avec un `ui_socket` périmé et les manifestes DSH/Claude Code qui pointent l'ancien socket. `metaai-integration-inspect` ajoute le contrôle `socket_current`.
-- Procédure opérateur : [RUN-SOCKETS-MIGRATION](docs/runbooks/RUN-SOCKETS-MIGRATION.md). Les entrées ci-dessous gardent les chemins de leur époque.
+- Procédure opérateur : [RUN-SOCKETS-MIGRATION](archive/docs-20261220/docs/runbooks/RUN-SOCKETS-MIGRATION.md). Les entrées ci-dessous gardent les chemins de leur époque.
 
 ## 0.1.27 — service gh dans chaque harness, registre unique des backends, retours ChatGPT/Meta AI fiables
 

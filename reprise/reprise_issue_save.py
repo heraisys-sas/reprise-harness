@@ -81,6 +81,8 @@ SENSITIVE_NAMES = re.compile(
     r'\.netrc|_netrc|\.pgpass|\.pypirc|\.npmrc|credentials(\.json)?|.*\.ovpn|gh-actors\.sqlite)$',
     re.IGNORECASE)
 SENSITIVE_ALLOWED = re.compile(r'^\.env\.(example|sample|template|dist)$', re.IGNORECASE)
+# Regenerables sans perte : ne gardent pas un dossier (#746). Tout autre fichier ignore le garde.
+CACHES = frozenset(('__pycache__', '.pytest_cache', '.DS_Store'))
 # Motifs de contenu (lignes ajoutees, message de commit).
 # #335 : source unique secret_patterns (sans borne de mot à gauche : un secret collé reste détecté).
 SECRET_PATTERNS = secret_patterns.NAMED
@@ -96,6 +98,23 @@ class NoIssueTaken(work.WorkError):
 class SeveralIssuesTaken(work.WorkError):
     message = ("plusieurs issues prises : termine ou libere les autres avant d'enregistrer "
                "(reprise_issue_save agit sur l'unique issue prise)")
+
+
+MAX_ISSUE_NUMBER = (1 << 31) - 1
+
+
+def check_number(number):
+    """Numero d'issue optionnel (#774) : entier positif strict borne pour SQLite (bool refuse)."""
+    if number is not None and (type(number) is not int or number < 1 or number > MAX_ISSUE_NUMBER):
+        raise work.WorkError("Numero d'issue invalide : entier positif attendu.")
+    return number
+
+
+def several_issues_error(exc_cls, rows, tool_name):
+    """Refus SeveralIssuesTaken actionnable : liste les issues actives (#n et branche, sans chemin prive)."""
+    listed = ', '.join('#%d (%s)' % (row['number'], row.get('branch') or 'sans branche') for row in rows)
+    return exc_cls("plusieurs issues prises : %s — précise number=<n> ou termine/libère les autres (%s)"
+                   % (listed, tool_name))
 
 
 class MessageRefused(work.WorkError):
@@ -296,6 +315,18 @@ def sensitive_name(path):
     return bool(SENSITIVE_NAMES.match(base)) and not SENSITIVE_ALLOWED.match(base)
 
 
+def ignored_data(worktree):
+    """Raison de garder un dossier a cause de fichiers ignores par Git, absents des photos et des commits,
+    que `git worktree remove` efface meme sans --force ; None sinon.
+    Sans --directory : Git liste chaque fichier, donc ni dossier vide, ni 'a/' pour un simple a/__pycache__/."""
+    names = _z(worktree, 'ls-files', '--others', '--ignored', '--exclude-standard', '-z')
+    secrets = [name for name in names if sensitive_name(name)]
+    if secrets:
+        return 'fichier sensible hors photo : %s' % ', '.join(secrets[:5])
+    ignored = [name for name in names if CACHES.isdisjoint(name.split('/'))]
+    return 'fichiers ignores hors photo : %s' % ', '.join(ignored[:5]) if ignored else None
+
+
 def _diff_target(target):
     """Chemin de la ligne « +++ b/<chemin> » (guillemets C de git retires, sans decodage)."""
     if target == '/dev/null':
@@ -469,14 +500,38 @@ def check_index(worktree, known, expected, secrets=(), warnings=None):
 
 # ------------------------------------------------------------------ enregistrement
 
-def active_issue(store, actor, repo):
+def active_issue(store, actor, repo, number=None):
+    check_number(number)
+    if number is not None:
+        rows = store.db.execute(
+            'SELECT %s FROM work_issues WHERE LOWER(repo)=? AND number=? AND state IN (?, ?) '
+            'ORDER BY CASE WHEN actor=? THEN 0 ELSE 1 END, repo'
+            % ', '.join(work._ISSUE_COLUMNS),
+            (repo.lower(), number, work.TAKEN, work.SAVE_PENDING, actor)).fetchall()
+        if not rows:
+            other = store.db.execute(
+                'SELECT actor, state FROM work_issues WHERE LOWER(repo)=? AND number=? AND state IN (?, ?, ?, ?) '
+                'ORDER BY CASE WHEN actor=? THEN 0 ELSE 1 END, repo',
+                (repo.lower(), number, work.CLAIM_PENDING, work.TAKEN,
+                 work.SAVE_PENDING, work.FINISH_PENDING, actor)).fetchone()
+            if other is not None and other[0] != actor:
+                raise work.NotOwner()
+            if other is not None and other[1] == work.FINISH_PENDING:
+                raise work.WorkError('Finition déjà en cours pour #%d : relance reprise_issue_finish.' % number)
+            if other is not None and other[1] == work.CLAIM_PENDING:
+                raise work.WorkError('Prise déjà en cours pour #%d : réessaie dans un instant.' % number)
+            raise NoIssueTaken()
+        found = work._row_dict(rows[0])
+        if found['actor'] != actor:
+            raise work.NotOwner()
+        return found
     rows = store.db.execute(
         'SELECT %s FROM work_issues WHERE actor=? AND LOWER(repo)=? AND state IN (?, ?) ORDER BY number'
         % ', '.join(work._ISSUE_COLUMNS), (actor, repo.lower(), work.TAKEN, work.SAVE_PENDING)).fetchall()
     if not rows:
         raise NoIssueTaken()
     if len(rows) > 1:
-        raise SeveralIssuesTaken()
+        raise several_issues_error(SeveralIssuesTaken, [work._row_dict(r) for r in rows], 'reprise_issue_save')
     return work._row_dict(rows[0])
 
 
@@ -496,8 +551,11 @@ def _detail(exc):
 
 def save(actor, message, token, workspace, idempotency_key=None, repo=None, store=None,
          registry_path=None, remote='origin', perimeter=None, now=None, require_verify=False,
-         verify_state=None, **gh_kwargs):
+         verify_state=None, number=None, **gh_kwargs):
     """Enregistre (commit + push) le travail de l'issue prise par l'acteur du jeton.
+
+    number (#774, decision operateur 27/12) : facultatif si une seule issue est active ;
+    requis pour lever l'ambiguite quand l'acteur en detient plusieurs.
 
     require_verify (#327, desactive par defaut) : refuse avant tout commit si le dernier verdict
     reprise_verify de l'arbre courant n'est pas passed ; un refus ne consomme pas la cle d'idempotence.
@@ -507,6 +565,7 @@ def save(actor, message, token, workspace, idempotency_key=None, repo=None, stor
     de format inconnu (etage 2, entropie) ; enregistre quand meme, la valeur n'est jamais rendue.
     gh_kwargs : audit_path, token_provider, audit_extra (policy_path ignore).
     """
+    check_number(number)
     message = check_message(message)
     if idempotency_key is not None and (not isinstance(idempotency_key, str) or not idempotency_key
                                         or len(idempotency_key) > 200):
@@ -523,7 +582,11 @@ def save(actor, message, token, workspace, idempotency_key=None, repo=None, stor
     path = '/repos/%s/issues' % repo
     try:
         with work.operation_lock(common_dir):
-            row = active_issue(store, actor, repo)  # relue sous le verrou (head_sha a jour)
+            replay = _replay(store, actor, repo, message, idempotency_key, now, number=number)
+            if replay is not None:
+                _audit(gh_kwargs, actor, path, 'ok', save='replay', commit=(replay or {}).get('commit'))
+                return replay
+            row = active_issue(store, actor, repo, number=number)  # relue sous le verrou (head_sha a jour)
             path = '/repos/%s/issues/%d' % (repo, row['number'])
             if require_verify:
                 _require_verify_before_save(store, actor, idempotency_key, workspace, row, verify_state)
@@ -535,6 +598,22 @@ def save(actor, message, token, workspace, idempotency_key=None, repo=None, stor
     finally:
         if own_store:
             store.close()
+
+
+def _replay(store, actor, repo, message, idempotency_key, now, number=None):
+    """Rejeu d'une cle explicite deja reussie avant active_issue (#774), comme finish._replay."""
+    if idempotency_key is None:
+        return None
+    key = '%s:%s' % (OP, hashlib.sha256(idempotency_key.encode('utf-8')).hexdigest())
+    recorded = store.op(actor, key)
+    if not recorded or recorded['op'] != OP or recorded['state'] != 'succeeded':
+        return None
+    target = recorded['number'] if number is None else number
+    arg_repo = (recorded['repo'] if isinstance(recorded['repo'], str)
+                and recorded['repo'].lower() == repo.lower() else repo)
+    again = store.begin_op(actor, key, OP, {'repo': arg_repo, 'number': target, 'message': message},
+                           recorded['repo'], target, now=now)
+    return again['result']
 
 
 def _require_verify_before_save(store, actor, idempotency_key, workspace, row, verify_state):

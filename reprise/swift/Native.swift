@@ -163,6 +163,8 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var antigravityQuota: [String: Any] = [:]
     // #538 : liaisons entre applications (reprise links-status) et cible de configuration.
     @Published var links: [String: Any] = [:]
+    // #690 : sessions Claude Code absentes du registre de délégations (signalement seul).
+    @Published var claudeDirect: [String: Any] = [:]
     @Published var integrationFocus: String? = nil
     @Published var quotaBusy = false
     /// #612 : relectures rapprochées quand codexd n'est pas encore prêt (démarrage de l'app).
@@ -243,6 +245,8 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var desktopBusy = false
     @Published var desktopStartup = StartupPreferences.startupFlag("DesktopLinkedStartup")
     @Published var quickApplyStartupResult: [String: Any] = [:]
+    @Published var containerStartupResult: [String: Any] = [:]
+    @Published var containerStarting = false
     @Published var quickApplyStartupEnabled = StartupPreferences.startupFlag(StartupPreferences.quickApplyStartupKey)
     @Published var codexdStartupEnabled = StartupPreferences.startupFlag(StartupPreferences.codexdStartupKey)
     @Published var codexdStatus = ""
@@ -414,7 +418,8 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     }
     func execute(_ args: [String]) -> [String: Any]? {
         guard runtimeError == nil, stateReady || ["state-status", "state-plan", "state-apply"].contains(args.first ?? "") else { return nil }
-        let timeout: TimeInterval = (args.first == "vault-authorize" || args.first == "rechatgpt-launch") ? 100
+        let timeout: TimeInterval = args.first == "container-service-startup" ? 300   // noyau installé au premier démarrage
+            : (args.first == "vault-authorize" || args.first == "rechatgpt-launch") ? 100
             : (["snapshot", "analyze", "search", "codex-threads", "doc-provenance", "doc-provenance-decide", "health-task"].contains(args.first ?? "") ? 45 : 15)
         return RepriseProcess.runJSON(
             python: python,
@@ -481,6 +486,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
             let quotaKnowledge = snap?["quota_knowledge"] as? [String: Any]
             let antigravityQuota = snap?["antigravity_quota"] as? [String: Any]
             let links = snap?["links"] as? [String: Any]
+            let claudeDirect = snap?["claude_direct"] as? [String: Any]
             DispatchQueue.main.async {
                 self.busy = false
                 if restoreObserver {
@@ -500,6 +506,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
                 self.quotaKnowledge = quotaKnowledge ?? [:]
                 self.antigravityQuota = antigravityQuota ?? [:]
                 self.links = links ?? [:]
+                self.claudeDirect = claudeDirect ?? [:]
                 if !self.connectionLoaded, let connection {
                     self.socketPath = (connection["candidates"] as? [[String: Any]])?.first?["path"] as? String ?? ""
                     self.connectionLoaded = true
@@ -911,6 +918,20 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
             }
         }
     }
+    /// #313 : service Apple container, tenu par launchd et partagé avec Claude Desktop. Reprise le démarre
+    /// s'il est arrêté et ne l'arrête jamais ; à part des autres services, un échec n'est qu'un avertissement.
+    func startContainerService() {
+        guard !containerStarting else { return }
+        containerStarting = true
+        DispatchQueue.global(qos: .utility).async {
+            let result = self.execute(["container-service-startup"])
+                ?? ["status": "failed", "message": "Démarrage non confirmé. Dans Terminal : container system start."]
+            DispatchQueue.main.async {
+                self.containerStarting = false
+                self.containerStartupResult = result
+            }
+        }
+    }
     func startManagedServices() {
         let schedulerEnabled = schedulerServiceStartupEnabled
         let quickApplyEnabled = quickApplyStartupEnabled
@@ -921,6 +942,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
         if runtimeError == nil { childServiceAction("checkpoint-completions", "start") }
         // #564 lot 2 : holder ChatGPT (et sa copie ReChatGPT) lancé par Reprise, plus jamais à la demande d'un client.
         if runtimeError == nil { childServiceAction("chatgpt-holder", "start") }
+        startContainerService()
         DispatchQueue.global(qos: .utility).async {
             let scheduler = schedulerEnabled
                 ? (self.execute(["scheduler-service-startup"]) ?? ["status": "unavailable", "message": "État du planificateur indisponible."])

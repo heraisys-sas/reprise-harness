@@ -1,0 +1,39 @@
+# Profil acp du conteneur (#762) — surcouche ASI:Cloud pré-appliquée à la construction.
+# Même contenu que ~/.dsh/profiles/reprise-acp/cordis.patch.yml : la surcharge du plugin
+# acp écrase la config en dur du bundle dsh-acp-app (deepseek-official) — divergence
+# Mac/conteneur impossible par construction.
+- id: agent-default-model
+  config:
+    provider: asi-cloud
+    model: asi1
+- id: llm-pi-ai
+  config:
+    providers:
+      asi-cloud:
+        displayName: ASI:Cloud
+        api: openai-completions
+        baseURL: https://inference.asicloud.cudos.org/v1
+        apiKeyEnv: ASI_API_KEY
+        models:
+          - id: asi1
+            contextWindow: 108000
+            maxTokens: 16384
+            reasoningEfforts:
+              low: low
+              medium: medium
+              high: high
+        retryPolicy:
+          mode: normal
+          maxRetries: 3
+          backoff:
+            initialDelayMs: 60000
+            maxDelayMs: 60000
+            jitterRatio: 0
+        compat:
+          supportsUsageInStreaming: true
+          supportsStore: false
+          supportsReasoningEffort: true
+- id: acp
+  config:
+    provider: asi-cloud
+    model: asi1

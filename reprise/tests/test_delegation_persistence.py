@@ -324,10 +324,13 @@ class DurableTests(unittest.TestCase):
             future = pool.submit(worker)
             try:
                 self.assertTrue(entered.wait(5))
-                # Capacité codex = 2 slots : l'expertise active tient '0',
-                # on occupe '1' pour éprouver le refus d'admission pré-dispatch.
+                # Capacité codex = 3 slots : l'expertise active tient '0',
+                # on occupe '1' et '2' (queue_depth=0) pour éprouver le refus d'admission pré-dispatch.
+                bridge.experts['codex']['queue_depth'] = 0
                 with bridge.db:
                     bridge.db.execute("INSERT INTO expert_active_turns VALUES ('codex','1',NULL,'held-two',?,?)",
+                                      (time.time(), time.time()))
+                    bridge.db.execute("INSERT INTO expert_active_turns VALUES ('codex','2',NULL,'held-three',?,?)",
                                       (time.time(), time.time()))
                 self.assertEqual(bridge.call('reprise_requests', {'request_key': 'one'})['state'], 'indeterminate')
                 self.assertEqual(bridge.call('reprise_delegate', self.args('two'))['status'], 'busy')
@@ -558,11 +561,20 @@ class DurableTests(unittest.TestCase):
         self.assertEqual(recovery.call('get_result', {'request_key': 'request'})['analysis'], 'late answer')
         self.assertEqual(recovery.attachment, 'original')
 
-    def test_missing_identity_never_dispatches(self):
-        with patch('expert_mcp.review') as run:
-            with self.assertRaises(ValueError):
-                self.bridge().call('reprise_delegate', {'question': 'Review', 'kind': 'review'})
+    def test_missing_identity_is_generated_and_durable(self):
+        # #682 (décision opérateur 23/12) : clé absente générée et rendue ; clé invalide refusée.
+        with patch('expert_mcp.review', return_value={'status': 'finished'}) as run:
+            bridge = self.bridge()
+            for invalid in (7, 'k' * 129):
+                with self.assertRaises(ValueError):
+                    bridge.call('reprise_delegate', {'question': 'Review', 'kind': 'review', 'request_key': invalid})
             run.assert_not_called()
+            result = bridge.call('reprise_delegate', {'question': 'Review', 'kind': 'review'})
+            self.assertTrue(result['request_key_generated'])
+            replay = bridge.call('reprise_delegate', {'question': 'Review', 'kind': 'review',
+                                                      'request_key': result['request_key']})
+            self.assertEqual(replay['request_key'], result['request_key'])
+            run.assert_called_once()
 
     def test_changed_file_conflicts_with_key_and_allows_distinct_child(self):
         source = self.root/'source.txt'
@@ -612,7 +624,7 @@ class DurableTests(unittest.TestCase):
         def fake(*args, **kwargs):
             kwargs['on_turn']({'phase': phase, 'thread_id': ID, 'turn_id': 'turn-1',
                                'started_at': 1.0, 'deadline_at': None})
-            return {'status': status, 'phase': phase, 'work_completed': False,
+            return {'status': status, 'phase': phase, 'turn_completed': False,
                     'thread_id': ID, 'turn_id': 'turn-1', 'next_action': 'reconcile'}
         return fake
 
@@ -624,7 +636,7 @@ class DurableTests(unittest.TestCase):
             self.assertEqual(bridge.call('reprise_requests', {'request_key': 'one'})['state'], 'running')
             manifest = bridge.call('reprise_requests', {'request_key': 'one', 'view': 'receipt'})
             self.assertEqual((manifest['state'], manifest['phase'], manifest['next_action'],
-                              manifest['work_completed']),
+                              manifest['turn_completed']),
                              ('running', 'active', 'reconcile', False))
             self.assertFalse(manifest['acknowledged'])
             with self.assertRaises(ValueError):

@@ -55,6 +55,9 @@ import urllib.request
 import urllib.parse
 
 import reprise_gh_actors
+import filesystem_guards
+import secret_patterns
+import stat
 
 DEFAULT_STATE_DIR = os.path.join(
     os.path.expanduser('~'), 'Library', 'Application Support', 'Reprise'
@@ -67,6 +70,7 @@ READ_METHODS = ('GET', 'HEAD')
 WRITE_METHODS = ('POST', 'PUT', 'PATCH', 'DELETE')
 USER_AGENT = 'reprise-gh'
 API_VERSION = '2022-11-28'
+MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 
 
 class GhError(Exception):
@@ -116,7 +120,7 @@ def _run_credential_fill(host):
 
 OPERATOR = reprise_gh_actors.OPERATOR
 OPERATIONS = ('read', 'issue.comment', 'issue.create', 'issue.close', 'issue.claim', 'issue.label', 'issue.branch',
-              'pull.create', 'pull.review', 'pull.merge', 'ci.sweep', 'api.raw')
+              'pull.create', 'pull.review', 'pull.merge', 'ci.sweep', 'ci.rerun_failed', 'api.raw')
 CLOSE_REASONS = ('completed', 'not_planned')
 DECISIONS = ('allow', 'review_required', 'deny')
 _OP_PATTERNS = set(OPERATIONS) | {'issue.*', 'pull.*', 'ci.*', 'api.*', '*'}
@@ -134,6 +138,8 @@ DEFAULT_RULES = (
     {'id': 'default-pull-merge', 'op': 'pull.merge', 'decision': 'review_required',
      'review': dict(DEFAULT_REVIEW), 'bases': list(DEFAULT_MERGE_BASES)},
     {'id': 'default-ci-sweep', 'op': 'ci.sweep', 'decision': 'allow'},
+    # #764 (decision operateur 27/12) : relance des jobs en echec, bornee par reprise_gh_pulls.
+    {'id': 'default-ci-rerun-failed', 'op': 'ci.rerun_failed', 'decision': 'allow'},
     {'id': 'default-api-raw', 'op': 'api.raw', 'decision': 'allow', 'actors': [OPERATOR]},
 )
 _V1_WARNED = []
@@ -237,10 +243,18 @@ def validate_policy(policy):
 def load_policy(path=None, registry_path=None):
     del registry_path  # signature conservee ; defaut operationnel (decision operateur 20/12)
     path = path or DEFAULT_POLICY_PATH
-    if not os.path.exists(path):
+    if not os.path.lexists(path):
         return default_policy()
     try:
-        with open(path, 'r', encoding='utf-8') as handle:
+        fd = os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
+    except OSError:
+        raise GhError('Politique illisible (%s) : refus de tout appel' % path) from None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or (info.st_mode & 0o022):
+            os.close(fd)
+            raise GhError('Politique invalide (%s) : fichier regulier proprietaire non modifiable par tiers requis' % path)
+        with os.fdopen(fd, 'r', encoding='utf-8') as handle:
             policy = json.load(handle)
     except (OSError, ValueError):
         raise GhError('Politique illisible (%s) : refus de tout appel' % path) from None
@@ -251,11 +265,8 @@ def save_policy(policy, path=None):
     """Ecriture de politique pour l'operateur et les tests ; aucune CLI ne l'appelle."""
     path = path or DEFAULT_POLICY_PATH
     os.makedirs(os.path.dirname(path) or '.', mode=0o700, exist_ok=True)
-    tmp = path + '.tmp'
-    with open(tmp, 'w', encoding='utf-8') as handle:
-        json.dump(policy, handle, ensure_ascii=False, indent=2)
-        handle.write('\n')
-    os.replace(tmp, path)
+    data = (json.dumps(policy, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+    filesystem_guards.atomic_write_0600(path, data)
 
 
 def _op_matches(pattern, op):
@@ -337,12 +348,13 @@ def audit(audit_path, actor, method, path, status, error=None, extra=None):
         'status': status,
     }
     if error:
-        entry['error'] = error[:200]
+        entry['error'] = secret_patterns.redact(error)[:200]
     if extra:
         # Les champs du coeur (acteur, statut...) priment sur les extras.
         entry.update({k: v for k, v in extra.items() if k not in entry})
     os.makedirs(os.path.dirname(audit_path) or '.', mode=0o700, exist_ok=True)
-    with open(audit_path, 'a', encoding='utf-8') as handle:
+    fd = os.open(audit_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+    with os.fdopen(fd, 'a', encoding='utf-8') as handle:
         handle.write(json.dumps(entry, ensure_ascii=False) + '\n')
 
 
@@ -408,6 +420,9 @@ OP_PATHS = {
     # ci.sweep ne fait aucun appel REST sous son nom (decide seul ; l'issue
     # CI passe par issue.create) : aucun chemin autorise.
     'ci.sweep': (),
+    # #764 : jobs en echec d'un run seulement ; ni rerun complet ni workflow_dispatch.
+    'ci.rerun_failed': (('POST', re.compile(r'^/repos/%s/actions/runs/[1-9]\d*/rerun-failed-jobs$'
+                                            % _REPO_GROUP)),),
     # #299 L2 : labels agent:/work: d'une issue (ajout, retrait nominatif) ;
     # _label_refusal borne en plus le corps et les noms.
     'issue.label': (('POST', re.compile(r'^/repos/%s/issues/[1-9]\d*/labels$' % _REPO_GROUP)),
@@ -526,6 +541,9 @@ def request(
         if close_reason:
             extra.update({'decision': 'deny', 'reason': close_reason, 'rule': None})
             raise GhError('Fermeture d\'issue refusee : seul state=closed (+ state_reason) est admis')
+        if op == 'ci.rerun_failed' and body is not None:
+            extra.update({'decision': 'deny', 'reason': 'rerun_body', 'rule': None})
+            raise GhError('Relance CI refusee : aucun corps ni input admis')
         graphql_reason = _graphql_refusal(op, method, path, body)
         if graphql_reason:
             extra.update({'decision': 'deny', 'reason': graphql_reason, 'rule': None})
@@ -577,7 +595,10 @@ def request(
     try:
         with _urlopen(req, timeout) as resp:
             status = resp.status
-            raw = resp.read()
+            raw = resp.read(MAX_RESPONSE_BYTES + 1)
+            if len(raw) > MAX_RESPONSE_BYTES:
+                audit(audit_path, actor, method, path, status, error='response_too_large', extra=extra)
+                raise GhError('Reponse GitHub trop volumineuse sur %s %s' % (method, path))
     except urllib.error.HTTPError as exc:
         if 300 <= exc.code < 400:
             audit(audit_path, actor, method, path, exc.code, error='redirect_refused', extra=extra)
@@ -585,7 +606,7 @@ def request(
             raise GhError('Redirection HTTP %s refusee sur %s %s : le jeton ne suit aucune redirection%s'
                           % (exc.code, method, path, hint))
         try:
-            detail = (exc.read() or b'').decode('utf-8', 'replace')[:200] if exc.fp else ''
+            detail = secret_patterns.redact((exc.read() or b'').decode('utf-8', 'replace'))[:200] if exc.fp else ''
         except (OSError, http.client.HTTPException):
             detail = ''
         audit(audit_path, actor, method, path, exc.code, error=detail, extra=extra)
@@ -1041,6 +1062,13 @@ def _cmd_merge(args):
     return 0
 
 
+def _cmd_request_review(args):
+    import reprise_gh_metaai
+    _emit_json(_pulls_call(args, lambda pulls, who, store: reprise_gh_metaai.request_review(
+        who, store, _resolve_repo(args.repo), args.number, audit_extra=CLI_AUDIT, registry_path=args.registry)))
+    return 0
+
+
 def _cmd_ci_sweep(args):
     results = _pulls_call(args, lambda pulls, who, store: pulls.ci_sweep(
         who, store, args.repo, audit_extra=CLI_AUDIT, registry_path=args.registry))
@@ -1257,6 +1285,10 @@ def build_parser():
                          help='contournement operateur (terminal, --reason, trace et commente)')
     p_merge.add_argument('--reason', help='motif du contournement (10 caracteres au moins)')
     p_merge.set_defaults(func=_cmd_merge)
+    p_request = sub.add_parser('request-review', help='demander ou relever la revue de Meta AI sur une PR')
+    p_request.add_argument('--repo', default=None)
+    p_request.add_argument('--number', type=int, required=True)
+    p_request.set_defaults(func=_cmd_request_review)
     p_sweep = sub.add_parser('ci-sweep', help='relire la CI des fusions pending (issue si rouge)')
     p_sweep.add_argument('--repo')
     p_sweep.set_defaults(func=_cmd_ci_sweep)

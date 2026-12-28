@@ -203,6 +203,7 @@ class TemplateTests(unittest.TestCase):
         return {step['id']: step for step in stm.DOMAIN_TEMPLATES[domain]['steps']}
 
     def test_four_domains_are_consistent(self):
+        self.assertEqual(stm.MAX_CYCLES, 3)
         domains = {'logiciel', 'creation_graphique', 'admin_compta', 'hybride'}
         self.assertEqual(set(stm.DOMAIN_TEMPLATES), domains)
         self.assertEqual(set(stm.DOMAIN_ROLES), domains)

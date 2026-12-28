@@ -31,9 +31,9 @@ db.exec("CREATE TABLE scheduler_meta(key TEXT PRIMARY KEY,value TEXT); INSERT IN
 const tick = () => new Promise(resolve => setImmediate(resolve));
 function setup(name, extra={}) {
   const handlers = new Map();
-  const session = {id:name,header:{cwd:root,origin:'user'}, events:[], snapshotEvents(){return this.events.slice();}};
+  const session = {id:name,header:{cwd:root,delegationDepth:0}, events:[], snapshotEvents(){return this.events.slice();}};
   const agent = {session,status:'idle', inbox:{hasPending:false,nextStep:[],nextTurn:[]}, sent:[], followup(message){this.sent.push(message);}};
-  const ctx = {agents:{get(id){return id===session.id?agent:undefined;},roots(){return [agent];}},sessions:{},workspaceRegistry:{archivedSessionIds:[]},on(name,fn){handlers.set(name,fn);},effect(fn){this.cleanup=fn();}};
+  const ctx = {agents:{get(id){return id===session.id?agent:undefined;},list(){return [agent];}},sessions:{},workspaceRegistry:{archivedSessionIds:[]},on(name,fn){handlers.set(name,fn);},effect(fn){this.cleanup=fn();}};
   plugin.apply(ctx,{enabled:true,stateDirectory:path.join(root,'harness-output-resume'),projectRoot:root,...extra});
   const emit = (kind='max-tokens') => {
     const event = {type:'turn/end',seq:session.events.length,data:{reason:{kind}}};
@@ -50,9 +50,10 @@ function setup(name, extra={}) {
   s=setup('active');s.agent.status='running';s.emit();await tick();assert.equal(s.agent.sent.length,0);s.agent.status='idle';s.handlers.get('agent/status')({agent:s.agent,status:'idle'});await tick();assert.equal(s.agent.sent.length,1);
   s=setup('manual');s.emit();const user={type:'user/message',seq:1,data:{source:{kind:'user'}}};s.session.events.push(user);s.handlers.get('session/event')(s.session,user);await tick();assert.equal(s.agent.sent.length,0);
   for(const kind of ['stop','aborted','quota','auth','completed']) {s=setup(kind);s.emit(kind);await tick();assert.equal(s.agent.sent.length,0);}
-  for(const mode of ['inbox','subagent','archive','ask']) {
+  for(const mode of ['inbox','subagent','depth','archive','ask']) {
     s=setup(mode);if(mode==='inbox')s.agent.inbox.hasPending=true;
     if(mode==='subagent')s.session.header.origin='subagent';
+    if(mode==='depth')s.session.header.delegationDepth=1;
     if(mode==='archive')s.ctx.workspaceRegistry.archivedSessionIds.push(mode);
     if(mode==='ask')s.session.events.push({type:'tool/call',seq:0,data:{callId:'pending',name:'ask_user'}});
     s.emit();await tick();assert.equal(s.agent.sent.length,0);
@@ -64,6 +65,13 @@ function setup(name, extra={}) {
   // Issue #35: absent auto_enabled row (fresh state) must be treated as enabled.
   db.exec("DELETE FROM scheduler_meta WHERE key='auto_enabled'");s=setup('absent');s.emit();await tick();assert.equal(s.agent.sent.length,1);
   db.exec("INSERT INTO scheduler_meta VALUES('auto_enabled','false')");s=setup('absent-paused');s.emit();await tick();assert.equal(s.agent.sent.length,0);
+  db.exec("DELETE FROM scheduler_meta");
+  // Hôte DSH incompatible : avertissement et reprise désactivée, jamais d'exception fatale.
+  const warnings=[];const warn=console.warn;console.warn=(...args)=>warnings.push(args.join(' '));
+  s=setup('incompatible');const get=s.ctx.agents.get;delete s.ctx.agents.get;s.emit();await tick();
+  assert.equal(s.agent.sent.length,0);assert.equal(warnings.length,1);assert.match(warnings[0],/disabled until restart/);
+  s.ctx.agents.get=get;s.emit();await tick();assert.equal(s.agent.sent.length,0);assert.equal(warnings.length,1);
+  console.warn=warn;
   s=setup('claimfail');fs.rmSync(path.join(root,'harness-output-resume'),{recursive:true});fs.writeFileSync(path.join(root,'harness-output-resume'),'blocked');s.emit();await tick();assert.equal(s.agent.sent.length,0);
   db.close();
 })().catch(e=>{console.error(e);process.exitCode=1;});

@@ -13,7 +13,8 @@ politique, operation read) et `git worktree list --porcelain`, puis liste :
    de <workspace>/issues/<n>/ et `git branch -D` de la branche locale, retrait
    des labels agent:<harness> et work:*, enfin merged -> released. Refus avant
    toute ecriture (signale, rien supprime) si le worktree a des changements
-   (`git status --porcelain`, fichiers non suivis compris) ou si la pointe locale
+   (`git status --porcelain`, fichiers non suivis compris), des fichiers ignores
+   par Git hors caches (`ignored_data`, #740) ou si la pointe locale
    differe du head.sha de la PR (commit non enregistre). La branche distante
    n'est JAMAIS supprimee (GitHub ou l'operateur s'en chargent). Rejouable :
    chaque etape deja faite est sautee.
@@ -39,15 +40,18 @@ Ecritures GitHub : acteur operator, terminal interactif exige (politique v2).
 Convention du depot : compatible Python 3.9, zero dependance.
 """
 import argparse
+import hashlib
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import time
 
 import reprise_gh
 import reprise_issue_finish as finish_mod
+import reprise_issue_save as save_mod
 import reprise_issue_take as take_mod
 import reprise_issue_work as work
 
@@ -55,9 +59,15 @@ ACTOR = reprise_gh.OPERATOR
 BASE = 'dev'
 EXPIRED_REASON = 'bail expiré'
 WORK_AVAILABLE = finish_mod.WORK_AVAILABLE
+WORK_BLOCKED = 'work:blocked'
+RELEASE_STATES = ('available', 'blocked')
+RELEASE_REASON = 'libération opérateur'
+_PRIVATE_PATH_RE = re.compile(r'(?i)(?:/(?:Users|home|private/var|Volumes)/|~/\S)')
+MAX_COMMENT_PAGES = 10
 # Worktrees de sessions d'agents (scratchpads) : listes, jamais supprimes.
 SCRATCH_RE = re.compile(r'(^|/)scratchpad(/|$)')
 CLI_AUDIT = {'channel': 'cli', 'command': 'work.gc'}
+RELEASE_AUDIT = {'channel': 'cli', 'command': 'work.release'}
 
 
 class GcRefused(work.WorkError):
@@ -132,6 +142,9 @@ def _worktree_problems(workspace, row, expected_sha, worktrees):
         try:
             if _git(target, 'status', '--porcelain', '--untracked-files=all'):
                 problems.append('changements_non_enregistres')
+            ignored = save_mod.ignored_data(target)
+            if ignored:
+                problems.append(ignored)
             tip = _git(target, 'rev-parse', 'HEAD')
         except subprocess.CalledProcessError:
             return problems + ['worktree_illisible']
@@ -155,9 +168,18 @@ def read_pull(actor, repo, number, gh_kwargs):
 
 
 def _comments(actor, repo, number, gh_kwargs):
-    _status, items = reprise_gh.request(actor, 'GET', '/repos/%s/issues/%d/comments?per_page=100' % (repo, number),
-                                        op='read', repo=repo, **_gh(gh_kwargs))
-    return [c.get('body') or '' for c in items if isinstance(c, dict)] if isinstance(items, list) else []
+    bodies = []
+    for page in range(1, MAX_COMMENT_PAGES + 1):
+        query = 'per_page=100' if page == 1 else 'per_page=100&page=%d' % page
+        _status, items = reprise_gh.request(
+            actor, 'GET', '/repos/%s/issues/%d/comments?%s' % (repo, number, query),
+            op='read', repo=repo, **_gh(gh_kwargs))
+        if not isinstance(items, list):
+            break
+        bodies.extend(c.get('body') or '' for c in items if isinstance(c, dict))
+        if len(items) < 100:
+            break
+    return bodies
 
 
 def _generation(row):
@@ -202,8 +224,8 @@ def plan(store, workspace, repo, actor=ACTOR, now=None, scratch_re=SCRATCH_RE, *
               'orphans': _orphans(workspace, rows, worktrees, scratch_re)}
     for row in rows:
         state, expired = row['state'], row['lease_until'] < now
-        base = {'number': row['number'], 'branch': row['branch'], 'harness': row['harness'], 'state': state,
-                'pull': row['pull'], 'worktree': row['worktree']}
+        base = {'repo': row['repo'], 'number': row['number'], 'branch': row['branch'], 'harness': row['harness'],
+                'state': state, 'pull': row['pull'], 'worktree': row['worktree']}
         if state == work.RELEASED:
             continue
         if state in (work.FINISHED, work.MERGED) and row['pull']:
@@ -245,7 +267,7 @@ def _strip_labels(actor, repo, number, harness, gh_kwargs, add_available=False):
     for name in current:
         if not isinstance(name, str):
             continue
-        if name == 'agent:%s' % harness or (name.startswith('work:') and not (add_available and name == WORK_AVAILABLE)):
+        if name.startswith('agent:') or (name.startswith('work:') and not (add_available and name == WORK_AVAILABLE)):
             done[name] = reprise_gh.remove_label(actor, repo, number, name, **kw)
     if add_available:
         added = reprise_gh.add_labels(actor, repo, number, [WORK_AVAILABLE], current=current, **kw)
@@ -255,7 +277,8 @@ def _strip_labels(actor, repo, number, harness, gh_kwargs, add_available=False):
 
 def _clean_merged(store, workspace, common_dir, repo, item, actor, now, gh_kwargs):
     number, branch = item['number'], item['branch']
-    row = store.issue(repo, number)
+    store_repo = item.get('repo') or repo
+    row = store.issue(store_repo, number)
     if row is None or row['state'] not in (work.FINISHED, work.MERGED):
         return 'ignoree (etat change)'
     with work.operation_lock(common_dir):
@@ -264,20 +287,21 @@ def _clean_merged(store, workspace, common_dir, repo, item, actor, now, gh_kwarg
             item['problems'] = problems
             return 'bloquee'
         if row['state'] == work.FINISHED:
-            row = store.mark_merged(repo, number, pull=row['pull'], now=now)
+            row = store.mark_merged(store_repo, number, pull=row['pull'], now=now)
         target = _issue_dir(workspace, number)
         if os.path.isdir(target):
             _git(workspace, 'worktree', 'remove', target)
         if branch and _local_tip(workspace, branch):
             _git(workspace, 'branch', '-D', branch)
     item['labels'] = _strip_labels(actor, repo, number, row['harness'], gh_kwargs)
-    store.release(repo, number, now=now)
+    store.release(store_repo, number, now=now)
     return 'nettoyee'
 
 
 def _release_expired(store, repo, item, actor, now, gh_kwargs):
     number = item['number']
-    row = store.issue(repo, number)
+    store_repo = item.get('repo') or repo
+    row = store.issue(store_repo, number)
     if row is None or row['state'] == work.RELEASED or not row['lease_until'] < now:
         return 'ignoree (bail renouvele)'
     if row['state'] != work.HANDOFF:
@@ -291,7 +315,7 @@ def _release_expired(store, repo, item, actor, now, gh_kwargs):
                        row['state'], row['branch'] or '-'))
             reprise_gh.comment(actor, number, repo, text, **_gh(gh_kwargs))
         item['labels'] = _strip_labels(actor, repo, number, row['harness'], gh_kwargs, add_available=True)
-    if store.release_expired(repo, number, now=now) is None:
+    if store.release_expired(store_repo, number, now=now) is None:
         return 'ignoree (bail renouvele)'
     return 'liberee'
 
@@ -345,16 +369,19 @@ class _ReadOnlyWorkStore(object):
             raise FileNotFoundError(resolved)
 
     def rows(self):
-        import sqlite3
         try:
             present = [r[1] for r in self.db.execute('PRAGMA table_info(work_issues)')]
+            if not present:
+                return []
+            cols = [c for c in work._ISSUE_COLUMNS if c in present]
+            if not cols:
+                return []
+            raw_rows = self.db.execute(
+                'SELECT %s FROM work_issues ORDER BY repo, number' % ', '.join(cols)).fetchall()
         except sqlite3.Error:
-            return []
-        if not present:
-            return []
-        cols = [c for c in work._ISSUE_COLUMNS if c in present]
+            raise work.StoreError('Registre de travail illisible.') from None
         result = []
-        for raw in self.db.execute('SELECT %s FROM work_issues ORDER BY repo, number' % ', '.join(cols)).fetchall():
+        for raw in raw_rows:
             row = dict(zip(cols, raw))
             for missing in work._ISSUE_COLUMNS:
                 row.setdefault(missing, None)
@@ -365,6 +392,212 @@ class _ReadOnlyWorkStore(object):
         import sqlite_wal_kit
         sqlite_wal_kit.close_ro_wal_safe(self.db, self._tmpdir)
         self._tmpdir = None
+
+
+def _open_read_only(work_path):
+    import reprise_gh_state
+    path = reprise_gh_state.resolve_existing_read_path(
+        explicit_path=work_path, state_path=work.DEFAULT_WORK_PATH,
+        legacy_filename=reprise_gh_state.LEGACY_WORK_FILENAME, required_table='work_issues')
+    return _ReadOnlyWorkStore(path) if os.path.isfile(path) and not os.path.islink(path) else None
+
+
+def list_active(workspace, repo=None, work_path=None, now=None):
+    """Liste en lecture seule toutes les reservations actives (state != released, #774)."""
+    now = _now(now)
+    workspace, _common = take_mod.check_workspace(workspace)
+    repo_slug = reprise_gh.repo_slug(repo) if repo else None
+    store = _open_read_only(work_path)
+    try:
+        rows = store.rows() if store is not None else []
+    finally:
+        if store is not None:
+            store.close()
+    items = []
+    for row in rows:
+        if row['state'] == work.RELEASED:
+            continue
+        if repo_slug and not _same_repo(row['repo'], repo_slug):
+            continue
+        items.append({
+            'repo': row['repo'], 'number': row['number'], 'actor': row['actor'],
+            'harness': row['harness'], 'state': row['state'], 'branch': row['branch'],
+            'worktree': row['worktree'], 'pull': row['pull'], 'head_sha': row['head_sha'],
+            'lease_until': row['lease_until'],
+            'expired': bool(row['lease_until'] is not None and row['lease_until'] < now),
+        })
+    return {'repo': repo_slug, 'items': items}
+
+
+def _check_reason(reason):
+    if reason is None:
+        return None
+    if not isinstance(reason, str) or len(reason) > 400:
+        raise work.WorkError('Motif invalide : texte de 400 caracteres au plus.')
+    if save_mod._CONTROL_RE.search(reason):
+        raise work.WorkError('Motif invalide : une ligne sans caractère de contrôle attendue.')
+    hit = save_mod.scan_line(reason)
+    if hit:
+        raise work.WorkError('Motif refusé : motif de secret détecté (%s).' % hit)
+    if _PRIVATE_PATH_RE.search(reason):
+        raise work.WorkError('Motif refusé : chemin privé local détecté.')
+    return reason
+
+
+def _release_marker_key(row, target_label, reason):
+    token = repr(float(row['created_at'])) if row is not None and row.get('created_at') is not None else 'sans-registre'
+    digest = hashlib.sha256(
+        json.dumps([token, target_label, reason], ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    ).hexdigest()
+    return '<!-- reprise-release-key: %s -->' % digest
+
+
+def _worktree_info(workspace, number, row):
+    """Diagnostic non bloquant du worktree d'une issue avant liberation (#774)."""
+    target = _issue_dir(workspace, number)
+    recorded = row.get('worktree') if row else None
+    if recorded and (target is None or os.path.realpath(recorded) != os.path.realpath(target)):
+        return {'path': None, 'exists': False, 'dirty': False, 'ignored': None, 'unpushed': False,
+                'readable': True, 'mismatch': True}
+    if target is None:
+        return {'path': None, 'exists': False, 'dirty': False, 'ignored': None, 'unpushed': False,
+                'readable': True, 'mismatch': False}
+    if not os.path.isdir(target):
+        return {'path': target, 'exists': False, 'dirty': False, 'ignored': None, 'unpushed': False,
+                'readable': True, 'mismatch': False}
+    dirty, ignored, unpushed, readable = False, None, False, True
+    try:
+        dirty = bool(_git(target, 'status', '--porcelain', '--untracked-files=all'))
+        ignored = save_mod.ignored_data(target)
+        tip = _git(target, 'rev-parse', 'HEAD')
+        expected = row.get('head_sha') if row else None
+        if tip and (not expected or tip != expected):
+            unpushed = True
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, work.WorkError, OSError, UnicodeDecodeError):
+        dirty = True
+        readable = False
+    return {'path': target, 'exists': True, 'dirty': dirty, 'ignored': ignored, 'unpushed': unpushed,
+            'readable': readable, 'mismatch': False}
+
+
+def _find_row(store, repo, number):
+    if store is None:
+        return None
+    for row in store.rows():
+        if _same_repo(row['repo'], repo) and row['number'] == number:
+            return row
+    return None
+
+
+def _release_plan(store, workspace, repo, number, target_state, reason, actor, gh_kwargs):
+    row = _find_row(store, repo, number)
+    target_label = WORK_AVAILABLE if target_state == 'available' else WORK_BLOCKED
+    kw = _gh(dict(gh_kwargs, audit_extra=gh_kwargs.get('audit_extra') or RELEASE_AUDIT))
+    current = reprise_gh._label_names(reprise_gh.get_issue(actor, repo, number, **kw))
+    to_remove = []
+    for name in current:
+        if not isinstance(name, str):
+            continue
+        if name.startswith('agent:'):
+            to_remove.append(name)
+        elif name.startswith('work:') and name != target_label:
+            to_remove.append(name)
+    to_remove = sorted(set(to_remove))
+    info = _worktree_info(workspace, number, row)
+    active_row = row is not None and row['state'] != work.RELEASED
+    return {
+        'repo': repo, 'number': number, 'target_state': target_state, 'target_label': target_label,
+        'reason': (reason or '').strip() or RELEASE_REASON,
+        'row': ({k: row[k] for k in ('repo', 'number', 'actor', 'harness', 'state', 'branch', 'head_sha',
+                                     'lease_until', 'created_at')} if row else None),
+        'active_row': active_row, 'labels_current': sorted(x for x in current if isinstance(x, str)),
+        'labels_to_remove': to_remove, 'add_label': target_label not in current,
+        'worktree_info': info,
+    }
+
+
+def release_issue(workspace, number, repo=None, apply_changes=False, target_state='available',
+                  reason=None, work_path=None, actor=ACTOR, now=None, **gh_kwargs):
+    """Libere proprement une issue active ou ses labels residuels (#774) : operateur, worktree preserve."""
+    save_mod.check_number(number)
+    if target_state not in RELEASE_STATES:
+        raise work.WorkError("Etat cible invalide : 'available' ou 'blocked' attendu.")
+    reason = _check_reason(reason)
+    now = _now(now)
+    workspace, common_dir = take_mod.check_workspace(workspace)
+    repo = reprise_gh.repo_slug(repo or take_mod.repo_from_workspace(workspace) or '')
+    if apply_changes and not (actor == ACTOR and gh_kwargs.get('auth') == 'tty'):
+        raise GcRefused("Libération refusée : --apply exige l'opérateur dans un terminal interactif.")
+    gh_kwargs = dict(gh_kwargs, audit_extra=gh_kwargs.get('audit_extra') or RELEASE_AUDIT)
+    if not apply_changes:
+        store = _open_read_only(work_path)
+        try:
+            plan_data = _release_plan(store, workspace, repo, number, target_state, reason, actor, gh_kwargs)
+            plan_data['mode'] = 'dry-run'
+            return plan_data
+        finally:
+            if store is not None:
+                store.close()
+    path = os.path.abspath(work_path or work.DEFAULT_WORK_PATH)
+    store = work.WorkStore(path)
+    try:
+        with work.operation_lock(common_dir):
+            data = _release_plan(store, workspace, repo, number, target_state, reason, actor, gh_kwargs)
+            data['mode'] = 'apply'
+            row = data['row']
+            if data['active_row'] and data['worktree_info'].get('mismatch'):
+                raise GcRefused(
+                    'Libération refusée : cette issue est enregistrée dans un autre workspace ; '
+                    'relance depuis le bon --workspace.')
+            needs_action = data['active_row'] or data['labels_to_remove'] or data['add_label']
+            if not needs_action:
+                data['outcome'] = 'deja_liberee'
+                return data
+            kw = _gh(gh_kwargs)
+            bodies = _comments(actor, repo, number, gh_kwargs)
+            tag = _generation(row) if row else 'sans-registre'
+            release_key = _release_marker_key(row, data['target_label'], data['reason'])
+            if not any(release_key in b for b in bodies):
+                notes = []
+                if not data['worktree_info'].get('readable', True):
+                    notes.append('worktree illisible (conservé)')
+                elif data['worktree_info']['dirty']:
+                    notes.append('changements non enregistrés présents (worktree conservé)')
+                if data['worktree_info']['unpushed']:
+                    notes.append('commits locaux hors head_sha (worktree conservé)')
+                if data['worktree_info']['ignored']:
+                    notes.append('fichiers ignorés présents (worktree conservé)')
+                note_line = ('\n- Attention : %s.' % ' ; '.join(notes)) if notes else ''
+                branch = (row or {}).get('branch') or '-'
+                head_sha = (row or {}).get('head_sha') or '-'
+                who = (row or {}).get('harness') or 'inconnu'
+                text = ('%s\n%s\n**Libération par Reprise** — motif : %s (réservation de %s, %s).\n\n'
+                        '- Branche : `%s`\n- head_sha : `%s`\n- État cible : `%s`%s\n'
+                        '- Worktree et branche locale conservés.'
+                        % (finish_mod.release_marker('reprise', now), release_key, data['reason'], who, tag,
+                           branch, head_sha, data['target_label'], note_line))
+                reprise_gh.comment(actor, number, repo, text, **kw)
+                data['comment_posted'] = True
+            else:
+                data['comment_posted'] = False
+            removed = {}
+            for name in data['labels_to_remove']:
+                removed[name] = reprise_gh.remove_label(actor, repo, number, name, **kw)
+            added = reprise_gh.add_labels(actor, repo, number, [data['target_label']],
+                                          current=data['labels_current'], **kw)
+            data['labels_removed'] = removed
+            data['label_added'] = 'added' if added['added'] else reprise_gh.ALREADY
+            if data['active_row']:
+                store.release(row['repo'], number, now=now)
+            data['outcome'] = 'liberee'
+            reprise_gh.audit(gh_kwargs.get('audit_path') or reprise_gh.DEFAULT_AUDIT_PATH, actor,
+                             'RELEASE', '/repos/%s/issues/%d' % (repo, number), 'ok',
+                             extra=dict(RELEASE_AUDIT, op='work.release', number=number,
+                                        had_active_row=data['active_row'], target=data['target_label'],
+                                        dirty=data['worktree_info']['dirty']))
+            return data
+    finally:
+        store.close()
 
 
 def run(workspace, repo=None, apply_changes=False, work_path=None, actor=ACTOR, now=None,
@@ -378,11 +611,7 @@ def run(workspace, repo=None, apply_changes=False, work_path=None, actor=ACTOR, 
         path = os.path.abspath(work_path or work.DEFAULT_WORK_PATH)
         store = work.WorkStore(path)
     else:
-        import reprise_gh_state
-        path = reprise_gh_state.resolve_existing_read_path(
-            explicit_path=work_path, state_path=work.DEFAULT_WORK_PATH,
-            legacy_filename=reprise_gh_state.LEGACY_WORK_FILENAME, required_table='work_issues')
-        store = _ReadOnlyWorkStore(path) if os.path.isfile(path) and not os.path.islink(path) else None
+        store = _open_read_only(work_path)
     try:
         inventory = plan(store, workspace, repo, actor=actor, now=now, scratch_re=scratch_re, **gh_kwargs)
         inventory['mode'] = 'apply' if apply_changes else 'dry-run'
@@ -433,8 +662,61 @@ def render(inventory):
     return '\n'.join(lines)
 
 
+def render_list(data):
+    header = 'reprise work list — %s' % (data['repo'] or 'tous dépôts')
+    if not data['items']:
+        return header + '\nAucune issue active.'
+    lines = [header + ' (%d active(s))' % len(data['items'])]
+    for item in data['items']:
+        flag = ' [bail expiré]' if item['expired'] else ''
+        lines.append('  %s#%d %s (%s, %s) branche %s%s' % (
+            item['repo'], item['number'], item['actor'], item['harness'], item['state'],
+            item['branch'] or '-', flag))
+    return '\n'.join(lines)
+
+
+def render_release(data):
+    dry = data['mode'] == 'dry-run'
+    lines = ['reprise work release (%s) — %s#%d' % (data['mode'], data['repo'], data['number'])]
+    row = data['row']
+    if row:
+        lines.append('Registre : %s (%s, %s) branche %s' % (row['actor'], row['harness'], row['state'],
+                                                           row.get('branch') or '-'))
+    else:
+        lines.append('Registre : aucune ligne enregistrée')
+    lines.append('Labels actuels : %s' % (', '.join(data['labels_current']) or '-'))
+    lines.append('Labels à retirer : %s ; à poser : %s' % (
+        ', '.join(data['labels_to_remove']) or '-', data['target_label']))
+    info = data['worktree_info']
+    if info.get('mismatch'):
+        lines.append('Worktree : enregistré dans un autre workspace (--apply refusé ici)')
+    elif info['exists']:
+        if not info.get('readable', True):
+            flags = ['illisible']
+        else:
+            flags = [k for k in ('dirty', 'unpushed') if info[k]]
+            if info['ignored']:
+                flags.append(info['ignored'])
+        lines.append('Worktree conservé : %s (%s)' % (info['path'], ', '.join(flags) if flags else 'propre'))
+    if dry:
+        lines.append("Dry-run : rien n'a été modifié (--apply pour agir).")
+    else:
+        lines.append('Résultat : %s' % data.get('outcome'))
+    return '\n'.join(lines)
+
+
+def _positive_int(value):
+    try:
+        num = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError('entier positif attendu')
+    if num < 1 or num > save_mod.MAX_ISSUE_NUMBER or str(num) != value.strip():
+        raise argparse.ArgumentTypeError('entier positif attendu')
+    return num
+
+
 def build_parser():
-    parser = argparse.ArgumentParser(prog='reprise work', description='Travail sur issue (#299) : nettoyage opérateur.')
+    parser = argparse.ArgumentParser(prog='reprise work', description='Travail sur issue (#299, #774) : nettoyage et libération opérateur.')
     sub = parser.add_subparsers(dest='cmd')
     sub.required = True
     gc = sub.add_parser('gc', help='issues fusionnées, baux expirés, worktrees orphelins')
@@ -447,6 +729,27 @@ def build_parser():
     gc.add_argument('--policy', default=None, help='politique gh-policy.json')
     gc.add_argument('--audit', default=None, help='journal gh-audit.jsonl')
     gc.add_argument('--json', action='store_true', help='sortie JSON')
+
+    lst = sub.add_parser('list', help='lister les issues actives du registre (lecture seule)')
+    lst.add_argument('--workspace', default=None, help='workspace git absolu (défaut : dossier courant)')
+    lst.add_argument('--repo', default=None, help='filtrer sur OWNER/REPO')
+    lst.add_argument('--work-db', default=None, help='registre gh-state.sqlite (ou gh-work.sqlite herite)')
+    lst.add_argument('--json', action='store_true', help='sortie JSON')
+
+    rel = sub.add_parser('release', help='libérer proprement une issue active ou ses labels résiduels')
+    rel.add_argument('--issue', required=True, type=_positive_int, help='numéro d’issue')
+    rmode = rel.add_mutually_exclusive_group()
+    rmode.add_argument('--dry-run', action='store_true', help='prévisualiser seulement (défaut)')
+    rmode.add_argument('--apply', action='store_true', help='agir (opérateur, terminal interactif)')
+    rel.add_argument('--state', choices=RELEASE_STATES, default='available',
+                     help='label cible : available (défaut) ou blocked')
+    rel.add_argument('--reason', default=None, help='motif court pour le commentaire agent-release')
+    rel.add_argument('--workspace', default=None, help='workspace git absolu (défaut : dossier courant)')
+    rel.add_argument('--repo', default=None, help='OWNER/REPO (défaut : remote origin du workspace)')
+    rel.add_argument('--work-db', default=None, help='registre gh-state.sqlite (ou gh-work.sqlite herite)')
+    rel.add_argument('--policy', default=None, help='politique gh-policy.json')
+    rel.add_argument('--audit', default=None, help='journal gh-audit.jsonl')
+    rel.add_argument('--json', action='store_true', help='sortie JSON')
     return parser
 
 
@@ -456,11 +759,30 @@ def main(argv=None):
     if not os.path.isabs(workspace):
         print('Erreur : --workspace doit être un chemin absolu.', file=sys.stderr)
         return 2
+    if args.cmd == 'list':
+        try:
+            data = list_active(workspace, repo=args.repo, work_path=args.work_db)
+        except (work.WorkError, reprise_gh.GhError, sqlite3.Error, OSError) as exc:
+            print('Erreur : %s' % _detail(exc), file=sys.stderr)
+            return 1
+        print(json.dumps(data, ensure_ascii=False, indent=2) if args.json else render_list(data))
+        return 0
     auth = 'tty' if reprise_gh._isatty() else 'no_tty'
+    if args.cmd == 'release':
+        try:
+            data = release_issue(workspace, args.issue, repo=args.repo, apply_changes=args.apply,
+                                 target_state=args.state, reason=args.reason, work_path=args.work_db,
+                                 policy_path=args.policy, audit_path=args.audit, auth=auth,
+                                 audit_extra=RELEASE_AUDIT)
+        except (work.WorkError, reprise_gh.GhError, subprocess.CalledProcessError, sqlite3.Error, OSError) as exc:
+            print('Erreur : %s' % _detail(exc), file=sys.stderr)
+            return 1
+        print(json.dumps(data, ensure_ascii=False, indent=2) if args.json else render_release(data))
+        return 0
     try:
         inventory = run(workspace, repo=args.repo, apply_changes=args.apply, work_path=args.work_db,
                         policy_path=args.policy, audit_path=args.audit, auth=auth, audit_extra=CLI_AUDIT)
-    except (work.WorkError, reprise_gh.GhError, subprocess.CalledProcessError, OSError) as exc:
+    except (work.WorkError, reprise_gh.GhError, subprocess.CalledProcessError, sqlite3.Error, OSError) as exc:
         print('Erreur : %s' % _detail(exc), file=sys.stderr)
         return 1
     print(json.dumps(inventory, ensure_ascii=False, indent=2) if args.json else render(inventory))

@@ -95,7 +95,11 @@ KEEPALIVE_S = 20                   # DSH coupe un flux muet 300 s (« stream idl
                                    # delta vide pendant la construction (#335, 08/12)
 TOKEN_ENV = 'REPRISE_CHECKPOINT_TOKEN'
 DEFAULT_RUN_ROOT = '~/.reprise/run'
-TRIGGER_MARKER = 'acting as a compaction engine'
+# Débuts connus de l'instruction de compaction de DSH (dsh-compaction-basic, summarizer.ts).
+TRIGGER_MARKERS = (
+    'You are now acting as a compaction engine',               # avant DSH 0.3
+    'You are performing a CONTEXT CHECKPOINT COMPACTION',      # DSH 0.3
+)
 LEGACY_CHECKPOINT_PREAMBLE = ("This is an automatically generated checkpoint condensing an earlier "
                               "span of the conversation to free up context. Treat the captured context "
                               "as established background and build on it without restating it. Continue "
@@ -140,7 +144,22 @@ def _text_of(content):
 
 def is_compaction_trigger(text):
     """Vrai pour l'instruction de compaction de DSH (dernier message user du résumé)."""
-    return TRIGGER_MARKER in text
+    return any(marker in text for marker in TRIGGER_MARKERS)
+
+
+def _drop_recorded_triggers(text):
+    """Retire d'un checkpoint réinjecté les tours qui ne sont que l'instruction de compaction de
+    DSH, enregistrés tant que sa formulation 0.3 n'était pas reconnue (#335). Le reste du
+    checkpoint est inchangé ; un tour qui cite l'instruction sans commencer par elle est gardé."""
+    out, pos = [], 0
+    for state, start, end in hc.find_checkpoints(text):
+        kept = [t for t in state['requester'] if not t['text'].lstrip().startswith(TRIGGER_MARKERS)]
+        if len(kept) == len(state['requester']):
+            continue
+        state['requester'] = kept
+        out += [text[pos:start], hc.render(state)]
+        pos = end
+    return ''.join(out) + text[pos:]
 
 
 _TAGS = re.compile(r'</?[\w-]+(?:\s[^<>]*)?>')
@@ -248,6 +267,12 @@ def messages_to_events(messages):
             text = _strip_preambles(_sanitize(_text_of(msg.get('content'))))
             if index == last_user and is_compaction_trigger(text):
                 continue                       # déclencheur DSH : pas un tour de session
+            if index == len(messages) - 1:
+                # DSH termine toujours par son instruction : une formulation inconnue est gardée
+                # comme tour (rien n'est perdu), mais signalée pour compléter TRIGGER_MARKERS.
+                print(json.dumps({'compaction_trigger': 'non reconnu', 'chars': len(text)},
+                                 ensure_ascii=False), file=sys.stderr, flush=True)
+            text = _drop_recorded_triggers(text)
             cleaned = _strip_injected(text)
             embedded = hc.find_checkpoints(text)
             if not _framing_residue(cleaned).strip():

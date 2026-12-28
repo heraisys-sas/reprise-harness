@@ -19,7 +19,7 @@ aucun changement de preuve d'admission ou de reçu métier.
 
 ## Contrat utilisable
 
-Avant chaque appel d’inférence (`reprise_delegate`, `reprise_followup`, `codex_review`, `codex_followup`), le demandeur doit **persister une `request_key` non vide, de 128 caractères maximum**. Même clé + mêmes arguments, parent et empreintes des fichiers = même reçu, sans nouvelle exécution. Même clé + contenu différent = refus. Les empreintes des fichiers font partie de l’identité : rejouer une clé après modification ou suppression d’un fichier de `paths`/`filePaths` est refusé (`request_key already bound…`) au lieu de rendre le reçu. Ce refus est voulu (décision opérateur du 28/11, #298) : aucun double envoi ni fausse équivalence ; le reçu reste lisible par `reprise_requests({"request_key":"…"})`, qui ne recalcule pas les empreintes. Les anciens clients sans clé doivent être adaptés ; aucune clé aléatoire créée côté serveur ne masque un accusé perdu.
+Avant chaque appel d’inférence (`reprise_delegate`, `reprise_followup`, `codex_review`, `codex_followup`), le demandeur devrait **persister une `request_key` de 128 caractères maximum**. Si elle est absente ou vide, Reprise en génère une (`auto-…`) et la rend avec `request_key_generated: true` (décision opérateur 23/12, #682). Même clé + mêmes arguments, parent et empreintes des fichiers = même reçu, sans nouvelle exécution. Même clé + contenu différent = refus. En `mode: "expertise"`, les empreintes des fichiers font partie de l’identité : rejouer une clé après modification ou suppression d’un fichier de `paths`/`filePaths` est refusé (`request_key already bound…`) au lieu de rendre le reçu. Ce refus est voulu (décision opérateur du 28/11, #298) : aucun double envoi ni fausse équivalence ; le reçu reste lisible par `reprise_requests({"request_key":"…"})`, qui ne recalcule pas les empreintes. Limite de la clé générée : si le reçu se perd, le demandeur ne connaît pas la clé ; il doit la retrouver par `reprise_requests` sans clé avant tout renvoi, sinon un doublon est possible une fois la première demande terminée. Risque accepté (décision opérateur 23/12, #682).
 
 `reprise_requests({"request_key":"…"})` récupère l’état et le retour enregistré. Sans clé, l’outil liste les 100 demandes les plus récentes du projet configuré, avec leur état et acquittement. Les demandes plus anciennes restent accessibles par leur clé. `acknowledge:true` acquitte la consommation d’un reçu enregistré, de manière répétable ; ce n’est pas une validation métier. Les lectures ne prennent aucun slot de tour actif. Les tours actifs sont sérialisés par slots par backend dans `expert_active_turns` (capacité du manifeste) ; `expert.lock` n'est plus pris que pendant `_reconcile`.
 
@@ -27,7 +27,7 @@ Le registre `delegation_requests` réside dans `expert.sqlite` ; son périmètre
 
 Avant tout appel externe, une transaction courte enregistre une tentative `indeterminate` avec son identifiant stable. Une exception, un arrêt du processus, `timed_out`, `needs_review`, un refus de permission sans preuve d’arrêt ou un statut inconnu conservent cette barrière. Une nouvelle clé équivalente ne permet pas de contourner une tentative incertaine. Les refus établis avant exécution (quota, authentification, facturation, moteur absent, occupation) et les retours terminés peuvent être enregistrés. Aucun acquittement ne lève une incertitude ; aucune retransmission automatique n’est ajoutée. Une panne avant l’envoi peut donc nécessiter une réconciliation manuelle : prudence assumée, pas garantie d’exécution exactement une fois chez le fournisseur.
 
-L’identité couvre les arguments et les SHA-256 des fichiers explicites, bornés à 30 Mo par fichier pour le calcul. Les limites plus strictes des adaptateurs restent applicables. Le pont revérifie les fichiers au retour : changement/suppression = résultat à réconcilier (`needs_review`). Exception : avec `issue`, l'identité couvre aussi l'empreinte du diff et la réponse reste valable pour la version nommée dans `review_source` ; un changement pendant le tour y est signalé (`changed_during_review`) sans passer en `needs_review` (décision opérateur 22/12, #675). Ce contrôle ne fige pas le dépôt consultable par les outils Codex, et ne prouve pas l’exhaustivité du contexte lu. Le prototype UX, lui, conserve son texte et sa pièce jointe dans le manifeste SQLite.
+En `mode: "expertise"`, l’identité couvre les arguments et les SHA-256 des fichiers explicites, bornés à 30 Mo par fichier pour le calcul ; un dossier de `paths` compte pour une seule empreinte, calculée sur ses fichiers suivis par git (#682). En `mode: "implementation"`, les empreintes des fichiers n’entrent pas dans l’identité, car le tour peut modifier ces fichiers : rejouer la même clé après une modification rend le même reçu, sans nouvelle exécution, et un changement pendant le tour est signalé par `project_files_changed`. Les limites plus strictes des adaptateurs restent applicables. Le pont revérifie les fichiers au retour : changement/suppression = résultat à réconcilier (`needs_review`). Exception : avec `issue`, l'identité couvre aussi l'empreinte du diff et la réponse reste valable pour la version nommée dans `review_source` ; un changement pendant le tour y est signalé (`changed_during_review`) sans passer en `needs_review` (décision opérateur 22/12, #675). Ce contrôle ne fige pas le dépôt consultable par les outils Codex, et ne prouve pas l’exhaustivité du contexte lu. Le prototype UX, lui, conserve son texte et sa pièce jointe dans le manifeste SQLite.
 
 ## Lignée et concurrence
 
@@ -110,16 +110,20 @@ conserve `attempt`, `thread_id`, `turn_id`, `owner`, `started_at`, `deadline_at`
 attente et avant la réponse MCP.
 
 Phases de réconciliation, exposées par `reprise_requests view="receipt"`
-(`phase`, `work_completed`, `terminal_evidence`, `next_action`) :
+(`phase`, `turn_completed`, `terminal_evidence`, `next_action`) :
 
-| phase | sens | `work_completed` | action |
+| phase | sens | `turn_completed` | action |
 |---|---|---|---|
 | `starting` | fil créé, tour non confirmé | non | `reprise_reconcile` |
 | `active` | tour natif en cours | non | `reprise_reconcile` |
 | `awaiting_approval` | approbation humaine demandée (`pending_method`) | non | approbation humaine ou `action="stop"` |
-| `finished` | tour terminé et livrable capté | oui | `delegation_collect.py` |
+| `finished` | tour terminé et réponse captée | oui | `delegation_collect.py` |
 | `interrupted` | arrêt confirmé, travail non achevé | non | aucune relance implicite |
 | `owner_unavailable` | natif ou texte final non restituable | non | `next_action="collect"`, incertitude conservée |
+
+`turn_completed` dit que le tour est terminé et sa réponse captée, pas que le travail demandé est livré :
+lire la réponse (et le patch) pour le savoir. Le champ s'appelait `work_completed`, nom gardé par la
+colonne SQLite et par les reçus déjà écrits (décision opérateur 28/12, #797).
 
 `reprise_reconcile(request_key, action="observe"|"stop")` ne fait jamais de `turn/start`.
 Il lit le tour (`thread/read includeTurns`, avec `thread/resume` sans tour uniquement pour
@@ -190,7 +194,9 @@ Canal de soumission validé (#122) : l'overlay **Quick Entry natif** soumet vers
 
 `wait_result(request_key, wait_seconds=600)` sur `reprise_experts` observe une tâche
 Desktop existante du projet. Durée finie strictement positive, maximum 600 s ;
-booléens, clés vides ou dépassant 128 caractères et paramètres supplémentaires refusés.
+booléens, clés vides ou dépassant 128 caractères refusés. Un paramètre supplémentaire est ignoré et nommé
+dans `ignored_arguments` ; sans `request_key`, le refus nomme les arguments attendus et reçus
+(décision opérateur 23/12, #682).
 Un registre absent, illisible, verrouillé ou incompatible produit une erreur
 `desktop_registry_unavailable`, distincte d'une clé absente. Aucune création ni migration
 par l'observateur. L'initialisation habituelle du pont reste inchangée.
@@ -286,7 +292,7 @@ Une admission reste `indeterminate` quand le pont meurt entre l'`INSERT`
 d'admission et le premier tour natif ; sa signature bloquait alors toute
 délégation équivalente sans issue documentée. `reprise_reconcile` accepte
 désormais `action="release_undispatched"` qui passe la ligne à `recorded`
-(`status: not_dispatched`, `work_completed: false`) **uniquement sur preuve** :
+(`status: not_dispatched`, `turn_completed: false`) **uniquement sur preuve** :
 
 1. route Codex (dernier `routing_events` de la clé sur le canal `codex`) :
    Codex persiste son tour (`on_turn` « starting ») **avant** `turn/start`,
@@ -308,3 +314,38 @@ Module `reprise/delegation_resume.py`, appelé par le pont `reprise/expert_mcp.p
 - **Moteur de reprise `run_due`.** Il ne relance aucun tour (décision opérateur 20/11, #239) : son seul effet natif est `delegation_reconcile.reconcile(..., action='observe')`, qui peut recueillir un résultat déjà terminé. À chaque appel admis du pont, il traite au plus 2 jobs dus, dans un budget de 2 s, sans jamais lever d'exception. Un reçu terminal clôt le job ; `owner_unavailable` ou un état inconnu le replanifie avec un délai exponentiel (60 s, doublé, plafonné à 1 h), puis l'abandonne au bout de 8 essais avec une seule notification `attention_required`. Les jobs `claude-desktop` attendent la fin d'une pause de quota enregistrée. Interrupteur : clé `delegation_resume_enabled` (actif si absente).
 - **Aucun job n'est planifié en production.** `delegation_resume.schedule()` n'est appelée que par les tests : le moteur tourne mais trouve une table vide. Brancher la planification (quel reçu, quelle échéance) reste à concevoir, avec la garantie « au plus une fois » de #239.
 - **Sonde de départ paresseux.** Quand le canal de retour Claude Desktop manque, le refus `return_channel_unavailable` porte le résultat d'un `connect()` borné à 2 s sur le socket du daemon (`lazy_start_attempted`, `lazy_start`). Elle est active par défaut depuis le 13/12, selon le principe de #252 (décision opérateur 13/12, #335) ; clé `delegation_lazy_start=False` pour la couper. Elle **ne démarre aucun processus** : le lancement du daemon n'est pas implémenté, et un refus reste un refus, sans repli.
+
+## Rapport sur les délégations passées (#700)
+
+`reprise delegation-report [--json] [--days N]` dit ce que sont devenues les délégations, en lecture seule `(décision opérateur 24/12, #700)`. Il n'affiche que des nombres : ni `request_key`, ni question, ni réponse, ni chemin.
+
+- `routing_events.terminal_state` peut n'être qu'une admission (`dispatched`, `running`…). L'issue finale est alors lue dans le reçu de même `request_key`, si ce reçu vient de la même route.
+- Un reçu `finished` sans réponse de Meta AI, Claude Desktop ou ChatGPT prouve l'envoi, pas la réponse : il est compté « admission seule ». Leur réponse vit dans la base du connecteur, que le rapport ne lit pas.
+- Une substitution écrit deux lignes pour un seul envoi : l'envoi, puis sa trace `routing_substituted`, qui reste `dispatched`. La trace est comptée à part.
+- `needs_review` n'est pas un échec avéré : la réponse est incomplète, perdue à la capture, ou reste à relire. Il ne dit rien de sa qualité.
+- Les références (taux constant, `route_confidence`, mémoire de 30 jours) sont rejouées dans l'ordre du temps, sans utiliser une issue avant l'heure de sa fin.
+- Un refus de crédit (`PI_AI_ERROR 402`, aucun token) que DSH a noté `failed` est compté « sans travail effectué ».
+- Un échec dû à un défaut connu de Reprise (`KNOWN_DEFECTS`) reste affiché, avec sa cause, l'issue et le correctif. Il n'entre ni dans les références, ni dans les durées, ni dans le seuil `(décision opérateur 24/12, #700)`. S'il revient après le correctif, le rapport avertit.
+- Le prédicteur de [OPENTELEMETRY](../specs/OPENTELEMETRY.md) reste en pause sous 20 échecs avérés, hors défauts connus, sur deux routes `(décision opérateur 24/12, #700)`.
+- « Processus restés après un tour » compte les tours de DSH et du worker Claude Code qui ont laissé des processus (`processes_left`). Un avertissement seulement `(décision opérateur 24/12, #711)` ; détail et limites dans [ETAT-SYSTEME](../specs/ETAT-SYSTEME.md).
+
+### Livraisons à vérifier (#723)
+
+`reprise delegation-report --deliveries [--repo OWNER/REPO]` ajoute deux listes lues sur GitHub `(décision opérateur 25/12, #723 : le rapport seulement)`. Sans cette option, le rapport ne fait aucun appel réseau.
+
+- **PR fusionnées puis corrigées** : sous 7 jours, une PR titrée comme un correctif traite la même issue ou la cite, et touche un même fichier de code ; ou l'issue est rouverte. La quantité de code réécrit n'est pas utilisée : elle signale surtout des restructurations prévues.
+- **Issues reprises par un autre agent** moins de 24 h après sa réservation, sans libération ni fermeture entre les deux.
+- Ces cas sont **à vérifier**, jamais des échecs avérés : un transfert demandé par l'opérateur y figure aussi, car le marqueur ne le dit pas. Ils ne changent ni le seuil du prédicteur, ni ses références, et ne bloquent rien.
+- Quand plusieurs agents ont réservé l'issue, aucun n'est désigné comme auteur, même après une libération : le second a pu continuer le travail du premier. Une réservation posée plus de 24 h avant la période (`--days`) n'est pas lue ; l'agent est alors « inconnu ».
+- Seules les PR vers `dev` sont lues.
+- Limites : un correctif sans lien écrit, ou intégré sans PR, échappe à la liste ; un travail commencé sans réservation aussi. Une livraison n'est presque jamais rattachable à une délégation précise.
+- GitHub illisible : la cause est affichée et le reste du rapport est rendu.
+
+## Sessions Claude Code hors registre (#690)
+
+`reprise claude-direct-sessions` (et la page Sessions de l'app) liste les sessions `claude -p` des 7 derniers jours absentes de `expert.sqlite`. C'est un signalement en lecture seule, sans blocage `(décision opérateur 24/12, #690)`.
+
+- Seule une session **ouverte** avec `entrypoint: sdk-cli` est comparée : terminal, éditeur et application Claude ne sont jamais signalés.
+- Le journal ne dit pas qui a lancé la commande : un `claude -p` manuel apparaît aussi.
+- Une délégation Reprise est reconnue par `thread_id` ou `session_id`. Ce dernier est désormais inscrit dans tout reçu d'expertise `claude-code`, même expirée ; une expertise synchrone expirée avant #690 peut donc apparaître.
+- Registre absent ou illisible : `sessions: null` et un motif, jamais une liste vide.

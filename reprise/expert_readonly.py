@@ -11,7 +11,7 @@ import autoclaw_expert
 import backend_registry
 import chatgpt_quick
 import delegation_notifications
-from delegation_store import receipt_view, validate_key, validate_lookup
+from delegation_store import receipt_view, resumable_cut, validate_key, validate_lookup
 from desktop_task_store import TaskStore
 import dsh_expert
 import dsh_jobs
@@ -25,12 +25,35 @@ from expert_schemas import (
     tool_content,
     workspace_writes,
 )
+import autoclaw_app
+import remote_agent
 import reprise_verify
 import review_worktree
 
-MAX_RESULT_WAITS = 8
+MAX_RESULT_WAITS = 16
 DEFAULT_WAIT_SECONDS = 150  # reste sous les timeouts clients MCP de 180 s
 MAX_RESULT_SECONDS = 600
+
+
+def stream_arguments(args):
+    import delegation_stream
+    if not isinstance(args, dict):
+        raise ValueError('reprise_stream expects an object: request_key (required)')
+    unknown = args.keys() - {'request_key', 'after_seq', 'limit', 'wait_seconds'}
+    if unknown:
+        raise ValueError('Unknown reprise_stream arguments: ' + ', '.join(sorted(unknown)))
+    validate_key(args.get('request_key'))
+    after_seq = args.get('after_seq', 0)
+    limit = args.get('limit', delegation_stream.DEFAULT_READ_LIMIT)
+    wait_seconds = args.get('wait_seconds', 0.0)
+    if type(after_seq) is not int or after_seq < 0:
+        raise ValueError('after_seq must be a non-negative integer')
+    if type(limit) is not int or not (1 <= limit <= delegation_stream.MAX_READ_LIMIT):
+        raise ValueError('limit must be an integer in [1, %d]' % delegation_stream.MAX_READ_LIMIT)
+    if (isinstance(wait_seconds, bool) or not isinstance(wait_seconds, (int, float))
+            or not (0.0 <= wait_seconds <= delegation_stream.MAX_WAIT_SECONDS)):
+        raise ValueError('wait_seconds must be a finite number in [0, %d]' % int(delegation_stream.MAX_WAIT_SECONDS))
+    return args['request_key'], after_seq, limit, float(wait_seconds)
 
 
 def _close_bridge_databases(desktop_tasks, db, chatgpt_tasks=None, metaai_tasks=None):
@@ -47,9 +70,21 @@ def _close_bridge_databases(desktop_tasks, db, chatgpt_tasks=None, metaai_tasks=
     TaskStore._safe_close(db)
 
 
+WAIT_ARGUMENTS = ('request_key', 'wait_seconds')
+
+
+def ignored_wait_arguments(args):
+    """#682 : noms (bornés, jamais les valeurs) des arguments que wait_result n'utilise pas."""
+    return [str(name)[:40] for name in sorted(args.keys() - set(WAIT_ARGUMENTS))[:10]]
+
+
 def wait_arguments(args):
-    if not isinstance(args, dict) or args.keys() - {'request_key', 'wait_seconds'}:
-        raise ValueError('Exact wait_result arguments required')
+    if not isinstance(args, dict):
+        raise ValueError('wait_result expects an object: request_key (required), wait_seconds (optional)')
+    if 'request_key' not in args:
+        raise ValueError('wait_result requires request_key; wait_seconds is optional. Received: '
+                         + (', '.join(ignored_wait_arguments(args) + [k for k in args if k in WAIT_ARGUMENTS])
+                            or 'no argument'))
     validate_key(args.get('request_key'))
     seconds = args.get('wait_seconds', DEFAULT_WAIT_SECONDS)
     if (isinstance(seconds, bool) or not isinstance(seconds, (int, float))
@@ -165,7 +200,23 @@ def wait_content(result, ident):
     return content
 
 
-def metaai_wait_result(bridge, args, cancel=None):
+def _deferred_task(bridge, backend, task_id):
+    """Tâche d'une file à réponse différée ; None si absente, False si le canal est indisponible."""
+    try:
+        if backend == autoclaw_app.BACKEND:
+            tasks = autoclaw_app.store()
+            try:
+                return tasks.get(task_id)
+            finally:
+                tasks.close()
+        if bridge.metaai_tasks is None and not bridge._retry_task_store('metaai'):
+            return False
+        return bridge.metaai_tasks.get(task_id)
+    except (sqlite3.Error, OSError):
+        return None
+
+
+def metaai_wait_result(bridge, args, cancel=None, backend='metaai'):
     key = args.get('request_key')
     validate_key(key)
     _, seconds = wait_arguments(args)
@@ -174,18 +225,15 @@ def metaai_wait_result(bridge, args, cancel=None):
     task_id = admission.get('task_id')
     baseline = admission.get('patch_baseline')
     if not isinstance(task_id, str) or not task_id:
-        return wait_status(key, 'not_found', backend='metaai')
+        return wait_status(key, 'not_found', backend=backend)
     started = time.monotonic()
     deadline = started + seconds
     delay = 0.25
     while not cancel.is_set():
-        if bridge.metaai_tasks is None and not bridge._retry_task_store('metaai'):
-            return wait_status(key, 'timeout', backend='metaai', state='channel_unavailable',
+        task = _deferred_task(bridge, backend, task_id)
+        if task is False:
+            return wait_status(key, 'timeout', backend=backend, state='channel_unavailable',
                                waited_seconds=time.monotonic() - started)
-        try:
-            task = bridge.metaai_tasks.get(task_id)
-        except sqlite3.Error:
-            task = None
         if task is not None and task.get('status') in ('answered', 'failed'):
             try:
                 result = json.loads(task['result']) if task.get('result') else {}
@@ -197,7 +245,7 @@ def metaai_wait_result(bridge, args, cancel=None):
             out_status = 'finished' if task_status == 'answered' else 'failed'
             out_state = 'recorded' if task_status == 'answered' else 'failed'
             payload = bridge._with_patch_check(
-                wait_status(key, out_status, backend='metaai', state=out_state,
+                wait_status(key, out_status, backend=backend, state=out_state,
                             result_sha256=digest, task_id=task_id,
                             task_status=task_status, result=result),
                 result, baseline)
@@ -205,15 +253,17 @@ def metaai_wait_result(bridge, args, cancel=None):
             if len(json.dumps(envelope, ensure_ascii=False)) <= TRANSPORT_LIMIT:
                 return payload
             return wait_status(
-                key, out_status, backend='metaai', state=out_state,
+                key, out_status, backend=backend, state=out_state,
                 result_sha256=digest, task_id=task_id, task_status=task_status,
                 total_length=len(text), truncated=True, next_action='reprise_requests',
                 return_mode_effective='receipt',
                 reason='Result exceeds transport limit; read with reprise_requests view=page or view=full.')
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            return wait_status(key, 'timeout', backend='metaai', state='pending',
-                               waited_seconds=time.monotonic() - started)
+            return wait_status(key, 'timeout', backend=backend, state='pending',
+                               waited_seconds=time.monotonic() - started,
+                               **({'task_status': task['status'], 'last_visit': autoclaw_app.last_visit()}
+                                  if task and backend == autoclaw_app.BACKEND else {}))
         cancel.wait(min(delay, remaining))
         delay = min(1.0, delay * 2)
     return None
@@ -284,31 +334,35 @@ def dsh_wait_result(bridge, args, cancel=None):
 def _dsh_terminal(key, result):
     manifest, text = receipt_view({'result': result})
     status, backend = result.get('status'), result.get('backend') or 'dsh'
-    state = 'indeterminate' if status in ('indeterminate', 'failed', 'timed_out', 'needs_review') else 'recorded'
+    cut = resumable_cut(result)
+    state = ('indeterminate' if status in ('indeterminate', 'failed', 'timed_out', 'needs_review') and not cut
+             else 'recorded')
+    following = {'next_action': 'reprise_followup' if cut else 'reprise_requests'}
     common = {'result_sha256': manifest['result_sha256'], 'thread_id': result.get('thread_id'), 'state': state}
     common.update({k: result[k] for k in ('verify', 'verify_request_key') if k in result})
-    extra = {k: result[k] for k in ('response', 'resumable', 'reason', 'error', 'patch_check', 'review_source') if k in result}
-    payload = wait_status(key, status, backend=backend, **common, **extra) | {'next_action': 'reprise_requests'}
+    if cut:
+        common['resumable'] = True
+    extra = {k: result[k] for k in ('response', 'partial_response', 'partial_truncated', 'resumable', 'reason',
+                                    'error', 'patch_check', 'review_source') if k in result}
+    if result.get('mode') == 'implementation':  # ce que l'appelant doit relire : worktree, fichiers, tests
+        extra.update({k: result[k] for k in ('mode', 'issue', 'workdir', 'files', 'unsaved', 'tests', 'untrusted')
+                      if k in result})
+    payload = wait_status(key, status, backend=backend, **(common | extra)) | following
     envelope = {'jsonrpc': '2.0', 'id': 'x' * 254, 'result': tool_content(payload)}
     if len(json.dumps(envelope, ensure_ascii=False)) <= TRANSPORT_LIMIT:
         return payload
-    return wait_status(key, status, backend=backend, **common) | {
-        'next_action': 'reprise_requests', 'total_length': len(text), 'truncated': True,
+    return wait_status(key, status, backend=backend, **common) | following | {
+        'total_length': len(text), 'truncated': True,
         'return_mode_effective': 'receipt',
         'reason': 'Result exceeds transport limit; read with reprise_requests view=page or view=full.'}
 
 
-def metaai_snapshot(bridge, key, previous):
+def metaai_snapshot(bridge, key, previous, backend='metaai'):
     task_id = previous.get('task_id')
     if not isinstance(task_id, str) or not task_id:
         return None
-    if bridge.metaai_tasks is None and not bridge._retry_task_store('metaai'):
-        return None
-    try:
-        task = bridge.metaai_tasks.get(task_id)
-    except sqlite3.Error:
-        return None
-    if task is None or task.get('status') not in ('answered', 'failed'):
+    task = _deferred_task(bridge, backend, task_id)
+    if not task or task.get('status') not in ('answered', 'failed'):
         return None
     try:
         result_obj = json.loads(task['result']) if task.get('result') else {}
@@ -343,14 +397,17 @@ def lookup_requests(bridge, args):
                                                'next_call': {'tool': 'wait_result', 'request_key': key}}
     previous = historic.get('result') or {}
     backend = previous.get('backend')
-    if backend not in ('claude-desktop', 'chatgpt', 'metaai') or not previous.get('admission_only'):
+    if backend not in ('claude-desktop', 'chatgpt', 'metaai', autoclaw_app.BACKEND) or not previous.get('admission_only'):
         return bridge.requests.lookup(args)
-    if backend == 'metaai':
-        snapshot = bridge._metaai_snapshot(key, previous)
+    if backend in ('metaai', autoclaw_app.BACKEND):
+        snapshot = bridge._metaai_snapshot(key, previous, backend)
         if snapshot is None:
             if args.get('acknowledge', False):
                 raise ValueError('cannot_acknowledge: state=running, permitted=wait_result')
-            return bridge.requests.lookup(args)
+            found = bridge.requests.lookup(args)
+            if view == 'receipt' and previous.get('status') == 'admitted':  # #682
+                found.update(next_action='wait_result', next_call={'tool': 'wait_result', 'request_key': key})
+            return found
         if args.get('acknowledge', False):
             if snapshot['state'] != 'recorded':
                 raise ValueError(f"cannot_acknowledge: state={snapshot['state']}, permitted=none")
@@ -359,7 +416,7 @@ def lookup_requests(bridge, args):
         result_obj = snapshot['result']
         response = result_obj.get('reponse') if isinstance(result_obj, dict) else None
         patch_source = response if isinstance(response, str) else result_obj
-        source = 'metaai_tasks'
+        source = 'metaai_tasks' if backend == 'metaai' else 'autoclaw_app_tasks'
     else:
         snapshot = bridge._task_snapshot(key, backend)
         if snapshot is None or not snapshot['completed']:
@@ -374,7 +431,7 @@ def lookup_requests(bridge, args):
     extra = {'backend': backend, 'source': source,
              'delegation_receipt': provenance, 'completed': True,
              'next_action': 'get_result'}
-    if backend == 'metaai':
+    if backend in ('metaai', autoclaw_app.BACKEND):
         extra.update(task_id=snapshot['task_id'], task_status=snapshot['task_status'])
     if view in ('full', 'receipt'):
         extra = bridge._with_patch_check(extra, patch_source, previous.get('patch_baseline'))
@@ -458,6 +515,9 @@ def backends_payload(bridge, apple_mod):
             'receipt': True, 'pagination': True, 'followup_receipt': True,
             'format': 'receipt-json-v1', 'transport_limit': TRANSPORT_LIMIT,
             'full_result_limit': FULL_RESULT_LIMIT},
+        'streaming': _streaming_metadata(),
+        'session_pool': bridge.session_pool.stats() if getattr(bridge, 'session_pool', None) is not None else None,
+        'queues': _queue_metadata(bridge),
         'backends': [
             codex_entry,
             {'id': 'foundation-models', 'configured': apple_mod.configured(),
@@ -494,6 +554,25 @@ def backends_payload(bridge, apple_mod):
              'kinds': list(MODES), 'levels': ['standard', 'deep'],
              'writes': workspace_writes('ironclaw'),
              'context': 'Experimental CLI retained for audit; use explicit durable ironclaw-submit/poll/result commands.'},
+            {'id': 'remote-ssh', 'configured': bool(remote_agent.machines()), 'models': [],
+             'machines': remote_agent.machines(),
+             'reason': None if remote_agent.machines() else 'Aucune machine configurée. '
+             + remote_agent.HELP % remote_agent.CONFIG_ROOT,
+             'billing': 'Class declared per machine sheet, returned as billing_class; explicit calls only',
+             'auto_route': False, 'kinds': list(MODES), 'levels': ['standard', 'deep'],
+             'writes': workspace_writes('remote-ssh'),
+             'context': 'Agent of another machine over SSH: question, `paths` and diff on stdin, no project access, '
+                        'no followup. `machine` names the sheet; the remote command comes from the sheet only.'},
+            {'id': 'autoclaw-app', 'configured': autoclaw_app.last_visit() is not None, 'models': [],
+             'reason': None if autoclaw_app.last_visit() else autoclaw_app.SETUP,
+             'last_visit': autoclaw_app.last_visit(),
+             'billing': 'Credit of the AutoClaw app account; not reported; explicit calls only',
+             'auto_route': False, 'kinds': list(MODES), 'levels': ['standard', 'deep'],
+             'writes': workspace_writes('autoclaw-app'), 'task_return_supported': True,
+             'dispatch': 'queue read by the AutoClaw app itself, from its scheduled task',
+             'return_channel': 'reprise_submit_answer, then wait_result',
+             'context': 'Deferred answer: question, `paths` and diff wait for the next visit of the app. No project '
+                        'access, no followup.'},
             {'id': 'chatgpt', 'configured': bridge.chatgpt_tasks is not None, 'models': [],
              'billing': 'Compte ChatGPT existant ; pas de fallback API payante',
              'kinds': ['expertise', 'review'], 'levels': ['standard', 'deep'],
@@ -580,6 +659,8 @@ def experts_list_payload(bridge, apple_mod, manifest_path):
     measured = {
         'codex': bool(bridge.program),
         'ironclaw': bridge._ironclaw_configured(),
+        'remote-ssh': bool(remote_agent.machines()),
+        'autoclaw-app': autoclaw_app.last_visit() is not None,
         'claude-code': bool(bridge.claude_program),
         'claude-desktop': bool(bridge.desktop_values),
         'foundation-models': apple_mod.configured(),
@@ -592,6 +673,8 @@ def experts_list_payload(bridge, apple_mod, manifest_path):
     }
     listed = [{
         'id': backend, 'enabled': entry['enabled'], 'capacity': entry['capacity'],
+        'queue_depth': entry.get('queue_depth', 0),
+        'queue_wait_seconds': entry.get('queue_wait_seconds', 30.0),
         'resumable': entry['resumable'], 'session': entry['session'],
         'handler': backend in backend_registry.HANDLER_BACKENDS,
         'safety': backend_registry.safety(backend),
@@ -603,3 +686,19 @@ def experts_list_payload(bridge, apple_mod, manifest_path):
         'manifest_path': str(manifest_path),
         'manifest_loaded': bool(bridge.experts), 'backends': listed,
     }
+
+
+def _streaming_metadata():
+    import delegation_stream
+    return {
+        'tool': 'reprise_stream',
+        'notifications': True,
+        'max_chunk_chars': delegation_stream.MAX_CHUNK_CHARS,
+        'max_stream_chunks': delegation_stream.MAX_STREAM_CHUNKS,
+        'max_wait_seconds': int(delegation_stream.MAX_WAIT_SECONDS),
+    }
+
+
+def _queue_metadata(bridge):
+    import expert_queue
+    return expert_queue.snapshot(bridge.db, bridge.experts)

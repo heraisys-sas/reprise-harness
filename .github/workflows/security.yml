@@ -1,0 +1,384 @@
+name: Security checks
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    # Passe hebdomadaire sur la branche par défaut pour les nouvelles CVE et règles.
+    - cron: '23 3 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUFF_VERSION: '0.17.8'
+  BANDIT_VERSION: '1.9.4'
+  MYPY_VERSION: '2.5.0'
+  SEMGREP_VERSION: '1.190.0'
+  GITLEAKS_VERSION: '8.30.1'
+  GITLEAKS_SHA256: '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb'
+  TRIVY_VERSION: '0.77.0'
+  TRIVY_SHA256: 'c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6'
+  ACTIONLINT_VERSION: '1.7.12'
+  ACTIONLINT_SHA256: '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8'
+  SEMGREP_SEND_METRICS: 'off'
+
+jobs:
+  scanners:
+    # Baseline (#792) : exécute les 8 analyseurs sans upload de code vers un
+    # service tiers. Les constats sont non bloquants pendant le tri initial,
+    # mais toute erreur outil / rapport absent / JSON illisible fait échouer le job.
+    # Les artefacts ne contiennent que des métadonnées assainies (jamais de code
+    # source brut, de stderr brut ni de valeur de secret).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Préparer les répertoires de rapports et d'outils
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/sec-raw" "$RUNNER_TEMP/security-reports" "$RUNNER_TEMP/sec-bin"
+          : > "$RUNNER_TEMP/sec-raw/status.tsv"
+          echo "$RUNNER_TEMP/sec-bin" >> "$GITHUB_PATH"
+
+      - name: Installer les analyseurs Python (ruff, bandit, mypy, semgrep)
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/sec-venv"
+          "$RUNNER_TEMP/sec-venv/bin/pip" install --quiet --disable-pip-version-check \
+            "ruff==${RUFF_VERSION}" \
+            "bandit==${BANDIT_VERSION}" \
+            "mypy==${MYPY_VERSION}" \
+            "semgrep==${SEMGREP_VERSION}"
+          echo "$RUNNER_TEMP/sec-venv/bin" >> "$GITHUB_PATH"
+
+      - name: Installer gitleaks, trivy, actionlint (SHA-256 épinglés) et ShellCheck
+        run: |
+          set -euo pipefail
+          DL="$RUNNER_TEMP/sec-dl"
+          BIN="$RUNNER_TEMP/sec-bin"
+          mkdir -p "$DL"
+
+          # gitleaks
+          curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" -o "$DL/gitleaks.tar.gz"
+          printf '%s  %s\n' "$GITLEAKS_SHA256" "$DL/gitleaks.tar.gz" | sha256sum --check -
+          tar -xzf "$DL/gitleaks.tar.gz" -C "$BIN" gitleaks
+
+          # trivy
+          curl -fsSL "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" -o "$DL/trivy.tar.gz"
+          printf '%s  %s\n' "$TRIVY_SHA256" "$DL/trivy.tar.gz" | sha256sum --check -
+          tar -xzf "$DL/trivy.tar.gz" -C "$BIN" trivy
+
+          # actionlint
+          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" -o "$DL/actionlint.tar.gz"
+          printf '%s  %s\n' "$ACTIONLINT_SHA256" "$DL/actionlint.tar.gz" | sha256sum --check -
+          tar -xzf "$DL/actionlint.tar.gz" -C "$BIN" actionlint
+
+          # Outil ShellCheck (préinstallé sur ubuntu-24.04 sinon apt)
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends shellcheck
+          fi
+          rm -rf "$DL"
+
+      - name: Gitleaks (secrets sur HEAD, redact 100 %)
+        run: |
+          set +e -uo pipefail
+          RAW="$RUNNER_TEMP/sec-raw"
+          gitleaks dir --no-banner --redact=100 \
+            --report-format json --report-path "$RAW/gitleaks.json" . \
+            > "$RAW/gitleaks.stderr.log" 2>&1
+          rc=$?
+          printf 'gitleaks\t%s\t%d\tgitleaks.json\n' "$GITLEAKS_VERSION" "$rc" >> "$RAW/status.tsv"
+          exit 0
+
+      - name: Ruff (qualité et règles Python)
+        run: |
+          set +e -uo pipefail
+          RAW="$RUNNER_TEMP/sec-raw"
+          ruff check --output-format json --output-file "$RAW/ruff.json" \
+            --exclude 'reprise/vendor,archive' \
+            reprise tools deploy/ansible \
+            > "$RAW/ruff.stderr.log" 2>&1
+          rc=$?
+          printf 'ruff\t%s\t%d\truff.json\n' "$RUFF_VERSION" "$rc" >> "$RAW/status.tsv"
+          exit 0
+
+      - name: Bandit (SAST Python hors tests/vendor)
+        run: |
+          set +e -uo pipefail
+          RAW="$RUNNER_TEMP/sec-raw"
+          bandit -q -r reprise tools deploy/ansible \
+            -x reprise/tests,tools/tests,reprise/vendor \
+            -f json -o "$RAW/bandit.json" \
+            > "$RAW/bandit.stderr.log" 2>&1
+          rc=$?
+          printf 'bandit\t%s\t%d\tbandit.json\n' "$BANDIT_VERSION" "$rc" >> "$RAW/status.tsv"
+          exit 0
+
+      - name: Mypy (typage Python)
+        run: |
+          set +e -uo pipefail
+          RAW="$RUNNER_TEMP/sec-raw"
+          # Exclusion étroite ancrée pour les modules homonymes (solution.py / run.py) ;
+          # tools/eval/search-eval est contrôlé dans une seconde passe dédiée.
+          mypy --ignore-missing-imports --follow-imports=silent \
+            --explicit-package-bases --no-color-output \
+            --exclude '^(reprise/vendor|archive|tools/eval/routing-eval/cases|tools/eval/search-eval)/' \
+            reprise tools deploy/ansible \
+            > "$RAW/mypy.txt" 2> "$RAW/mypy.stderr.log"
+          rc1=$?
+          mypy --ignore-missing-imports --follow-imports=silent \
+            --explicit-package-bases --no-color-output \
+            tools/eval/search-eval \
+            >> "$RAW/mypy.txt" 2>> "$RAW/mypy.stderr.log"
+          rc2=$?
+          if [ "$rc1" -ge 2 ] || [ "$rc2" -ge 2 ]; then
+            rc=2
+          elif [ "$rc1" -eq 1 ] || [ "$rc2" -eq 1 ]; then
+            rc=1
+          else
+            rc=0
+          fi
+          printf 'mypy\t%s\t%d\tmypy.txt\n' "$MYPY_VERSION" "$rc" >> "$RAW/status.tsv"
+          exit 0
+
+      - name: Semgrep OSS (règles publiques flottantes p/python + p/github-actions, sans upload ni métriques)
+        run: |
+          set +e -uo pipefail
+          RAW="$RUNNER_TEMP/sec-raw"
+          # Les templates Jinja2 Ansible sont validés par ansible-lint (ansible-deploy.yml).
+          semgrep scan --config p/python --config p/github-actions \
+            --error --metrics=off \
+            --exclude reprise/vendor --exclude archive \
+            --exclude deploy/ansible/roles/reprise_metaai/tasks/main.yml \
+            --exclude deploy/ansible/roles/reprise_update/tasks/main.yml \
+            --exclude deploy/ansible/roles/reprise_update/tasks/verify.yml \
+            --json --output "$RAW/semgrep.json" \
+            reprise tools deploy .github/workflows \
+            > "$RAW/semgrep.stderr.log" 2>&1
+          rc=$?
+          printf 'semgrep\t%s\t%d\tsemgrep.json\n' "$SEMGREP_VERSION" "$rc" >> "$RAW/status.tsv"
+          exit 0
+
+      - name: Trivy (vulnérabilités et misconfigurations, hors secrets)
+        run: |
+          set +e -uo pipefail
+          RAW="$RUNNER_TEMP/sec-raw"
+          trivy fs --scanners vuln,misconfig --severity HIGH,CRITICAL \
+            --exit-code 1 \
+            --skip-dirs reprise/vendor --skip-dirs archive \
+            --format json --output "$RAW/trivy.json" . \
+            > "$RAW/trivy.stderr.log" 2>&1
+          rc=$?
+          printf 'trivy\t%s\t%d\ttrivy.json\n' "$TRIVY_VERSION" "$rc" >> "$RAW/status.tsv"
+          exit 0
+
+      - name: ShellCheck (scripts shell suivis)
+        run: |
+          set -euo pipefail
+          RAW="$RUNNER_TEMP/sec-raw"
+          python3 - "$RAW/shell-files.z" <<'PY'
+          import pathlib, subprocess, sys
+          out = []
+          for raw_path in subprocess.check_output(['git', 'ls-files', '-z']).split(b'\0'):
+              if not raw_path:
+                  continue
+              rel = raw_path.decode('utf-8', 'surrogateescape')
+              if rel.startswith(('reprise/vendor/', 'archive/')):
+                  continue
+              p = pathlib.Path(rel)
+              if not p.is_file():
+                  continue
+              if p.suffix in ('.sh', '.bash'):
+                  out.append(raw_path)
+                  continue
+              try:
+                  head = p.read_bytes()[:80].splitlines()[0]
+              except (OSError, IndexError):
+                  continue
+              if head.startswith(b'#!') and any(k in head for k in (b'/sh', b'/bash', b'/dash', b'env sh', b'env bash')):
+                  out.append(raw_path)
+          pathlib.Path(sys.argv[1]).write_bytes(b'\0'.join(out) + (b'\0' if out else b''))
+          PY
+          mapfile -d '' -t SHELL_FILES < "$RAW/shell-files.z"
+          set +e
+          if [ "${#SHELL_FILES[@]}" -eq 0 ]; then
+            printf '[]\n' > "$RAW/shellcheck.json"
+            rc=0
+          else
+            shellcheck -f json -- "${SHELL_FILES[@]}" > "$RAW/shellcheck.json" 2> "$RAW/shellcheck.stderr.log"
+            rc=$?
+          fi
+          set -e
+          printf 'shellcheck\tsystem\t%d\tshellcheck.json\n' "$rc" >> "$RAW/status.tsv"
+
+      - name: actionlint (workflows GitHub Actions)
+        run: |
+          set +e -uo pipefail
+          RAW="$RUNNER_TEMP/sec-raw"
+          actionlint -format '{{json .}}' .github/workflows/*.yml \
+            > "$RAW/actionlint.json" 2> "$RAW/actionlint.stderr.log"
+          rc=$?
+          printf 'actionlint\t%s\t%d\tactionlint.json\n' "$ACTIONLINT_VERSION" "$rc" >> "$RAW/status.tsv"
+          exit 0
+
+      - name: Résumer, assainir et contrôler la santé des 8 analyseurs
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, pathlib, sys
+
+          raw = pathlib.Path(os.environ['RUNNER_TEMP']) / 'sec-raw'
+          pub = pathlib.Path(os.environ['RUNNER_TEMP']) / 'security-reports'
+          summary_path = pathlib.Path(os.environ['GITHUB_STEP_SUMMARY'])
+          pub.mkdir(parents=True, exist_ok=True)
+
+          # Codes de sortie attendus (0 = aucun constat, 1 = constats détectés).
+          EXPECTED_CODES = {
+              'gitleaks': (0, 1),
+              'ruff': (0, 1),
+              'bandit': (0, 1),
+              'mypy': (0, 1),
+              'semgrep': (0, 1),
+              'trivy': (0, 1),
+              'shellcheck': (0, 1),
+              'actionlint': (0, 1),
+          }
+
+          def sanitize(tool, report_file):
+              path = raw / report_file
+              if not path.is_file():
+                  return None, 0, 0, 'rapport absent'
+              text = path.read_text(encoding='utf-8', errors='replace').strip()
+              if not text:
+                  return None, 0, 0, 'rapport vide'
+              if tool == 'mypy':
+                  findings = []
+                  for line in text.splitlines():
+                      if ': error:' in line:
+                          parts = line.split(':', 3)
+                          findings.append({
+                              'file': parts[0],
+                              'line': parts[1] if len(parts) > 1 and parts[1].strip().isdigit() else None,
+                              'rule': 'mypy',
+                          })
+                  (pub / 'mypy.sanitized.json').write_text(json.dumps(findings, indent=2), encoding='utf-8')
+                  return len(findings), 0, 0, None
+              try:
+                  data = json.loads(text)
+              except ValueError:
+                  return None, 0, 0, 'JSON illisible'
+              findings = []
+              fatal_errors = 0
+              partial_errors = 0
+              if tool == 'gitleaks' and isinstance(data, list):
+                  for it in data:
+                      findings.append({'rule': it.get('RuleID'), 'file': it.get('File'), 'line': it.get('StartLine')})
+              elif tool == 'ruff' and isinstance(data, list):
+                  for it in data:
+                      loc = it.get('location') or {}
+                      findings.append({'rule': it.get('code'), 'file': it.get('filename'), 'line': loc.get('row')})
+              elif tool == 'shellcheck' and isinstance(data, list):
+                  for it in data:
+                      findings.append({'rule': f"SC{it.get('code')}", 'severity': it.get('level'),
+                                       'file': it.get('file'), 'line': it.get('line')})
+              elif tool == 'actionlint' and isinstance(data, list):
+                  for it in data:
+                      findings.append({'rule': it.get('kind'), 'file': it.get('filepath'), 'line': it.get('line')})
+              elif tool == 'bandit' and isinstance(data, dict):
+                  fatal_errors = len(data.get('errors') or [])
+                  for it in data.get('results') or []:
+                      findings.append({'rule': it.get('test_id'), 'severity': it.get('issue_severity'),
+                                       'file': it.get('filename'), 'line': it.get('line_number')})
+              elif tool == 'semgrep' and isinstance(data, dict):
+                  for e in data.get('errors') or []:
+                      etype = e.get('type')
+                      if isinstance(etype, list) and etype and etype[0] == 'PartialParsing':
+                          partial_errors += 1
+                      else:
+                          fatal_errors += 1
+                  for it in data.get('results') or []:
+                      start = it.get('start') or {}
+                      findings.append({'rule': it.get('check_id'),
+                                       'severity': (it.get('extra') or {}).get('severity'),
+                                       'file': it.get('path'), 'line': start.get('line')})
+              elif tool == 'trivy' and isinstance(data, dict):
+                  for res in data.get('Results') or []:
+                      target = res.get('Target')
+                      for v in res.get('Vulnerabilities') or []:
+                          findings.append({'kind': 'vuln', 'rule': v.get('VulnerabilityID'),
+                                           'severity': v.get('Severity'), 'file': target})
+                      for m in res.get('Misconfigurations') or []:
+                          findings.append({'kind': 'misconfig', 'rule': m.get('ID'),
+                                           'severity': m.get('Severity'), 'file': target})
+              else:
+                  return None, 0, 0, 'format inattendu'
+              (pub / f'{tool}.sanitized.json').write_text(json.dumps(findings, indent=2), encoding='utf-8')
+              return len(findings), fatal_errors, partial_errors, None
+
+          lines = [
+              '## Résumé des analyseurs de sécurité (#792 — baseline non bloquante sur les constats)',
+              '',
+              '| Outil | Version | Code sortie | Constats | Erreurs outil | Partiels | Statut |',
+              '| --- | --- | ---: | ---: | ---: | ---: | --- |',
+          ]
+          broken = []
+          seen_tools = set()
+          for row in (raw / 'status.tsv').read_text(encoding='utf-8').splitlines():
+              tool, version, rc_str, report = row.split('\t')
+              seen_tools.add(tool)
+              rc = int(rc_str)
+              count, fatal_errors, partial_errors, err = sanitize(tool, report)
+              if rc not in EXPECTED_CODES.get(tool, (0,)):
+                  status = f'ÉCHEC SCANNER (code {rc})'
+                  broken.append(tool)
+              elif err is not None:
+                  status = f'ÉCHEC RAPPORT ({err})'
+                  broken.append(tool)
+              elif fatal_errors > 0:
+                  status = f'ÉCHEC PARTIEL ({fatal_errors} fichier(s) non analysé(s))'
+                  broken.append(tool)
+              elif rc == 1 and count == 0 and fatal_errors == 0:
+                  status = 'ÉCHEC SCANNER (code 1 sans constat)'
+                  broken.append(tool)
+              elif rc == 0 and count == 0 and partial_errors == 0:
+                  status = 'OK (0 constat)'
+              elif partial_errors > 0:
+                  status = f'Constats à trier ({partial_errors} parsing partiel)'
+              else:
+                  status = 'Constats à trier'
+              lines.append(f'| `{tool}` | `{version}` | `{rc}` | `{count if count is not None else "n/a"}` | `{fatal_errors}` | `{partial_errors}` | {status} |')
+
+          missing = sorted(set(EXPECTED_CODES) - seen_tools)
+          if missing:
+              broken.extend(missing)
+              lines.append('')
+              lines.append(f'**Outils manquants dans `status.tsv` :** {", ".join(missing)}')
+
+          lines.append('')
+          lines.append('Artefacts assainis uniquement (règle, sévérité, fichier, ligne — sans code source, sans `stderr` ni valeur de secret), `retention-days: 7`.')
+          with summary_path.open('a', encoding='utf-8') as handle:
+              handle.write('\n'.join(lines) + '\n')
+
+          if broken:
+              print(f'Analyseurs en erreur ou incomplets : {", ".join(sorted(set(broken)))}', file=sys.stderr)
+              sys.exit(1)
+          PY
+
+      - name: Publier les rapports assainis
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: security-reports-${{ github.sha }}
+          path: ${{ runner.temp }}/security-reports/
+          retention-days: 7
+          if-no-files-found: warn

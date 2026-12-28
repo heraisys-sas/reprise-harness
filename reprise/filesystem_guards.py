@@ -18,6 +18,7 @@ Comportements stricts conservés (ne pas factoriser au-delà) :
 """
 import os
 from pathlib import Path
+import stat
 import tempfile
 
 
@@ -100,3 +101,17 @@ def refuse_symlink_chain(path, stop_at):
         if candidate == stop_at:
             return
     raise FilesystemGuardError(f'Chemin hors du dossier attendu : {path}.')
+
+
+def open_private_lock(path):
+    fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            raise ValueError(f'Verrou non régulier ou propriétaire invalide : {path}')
+        if info.st_mode & 0o077:
+            os.fchmod(fd, 0o600)
+        return os.fdopen(fd, 'a')
+    except BaseException:
+        os.close(fd)
+        raise

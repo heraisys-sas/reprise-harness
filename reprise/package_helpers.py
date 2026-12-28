@@ -8,7 +8,7 @@ import tempfile
 from package_runtime import metadata, metadata_from_manifest
 from yaml_contract import YAML_FILES, yaml_hashes
 
-ASSETS = ('apple_expert.py', 'apple_pilot.py', 'apple_pilot_service.py', 'apple_pilot_transport.py', 'orchestrator_memory.py', 'orchestrator_memory_service.py', 'project_registry.py', 'project_commands.py', 'project_workflow.py', 'project_kanban.py', 'persona_routing.py', 'rankings_commands.py', 'project_recall.py', 'pilotage.py', 'claude_session_store.py', 'claude_session_observer.py', 'websocket_transport.py', 'cdp_targets.py', 'cdp_targets.json', 'delegation_limits.py', 'claude_desktop_apply.py', 'claude_quota_log.py', 'claude_quota_banner.py', 'claude_cdp_pipe.py', 'managed_update.py', 'VERSION', 'ironclaw.py', 'install-ux-review.py', 'ironclaw_ssh.py', 'ironclaw_tasks.py', 'ironclaw_connection.py', 'scheduler_service.py', 'harness_integration.py', 'asi1-orchestrator-effort.cjs', 'app_paths.py', 'state_install.py', 'state_setup.py', 'ux_review_setup.py', 'claude_desktop.py', 'claude_desktop_cli.py', 'claude_desktop_quick.py', 'claude_desktop_rpc.py', 'claude_inbox.py', 'claude_expert.py', 'claude_worker.py', 'dsh_expert.py', 'claude_quota.py', 'claude_code_quota.py', 'claude_mcp.py', 'desktop_task_store.py', 'metaai_taskstore.py', 'claude_integration.py', 'claude_code_integration.py', 'codex_expert.py', 'expert_mcp.py', 'patch_check.py', 'codex_rpc.py', 'connection.py', 'backend_registry.py', 'routing_events.py', 'external_rankings.py', 'openrouter_adapter.py', 'artificial_analysis_adapter.py', 'dashboard.html', 'dashboard.py', 'delegation_store.py', 'delegation_notifications.py', 'delegation_collect.py', 'delegation_reconcile.py', 'desktop_app_probe.py', 'desktop_job_probe.py', 'desktop_mode.py', 'detect.py', 'engine_events.py', 'engines.py', 'harness-events.cjs', 'harness-output-resume.cjs', 'install-expertise.py', 'install-quick-entry.py', 'local_analysis.py', 'owner_route.py', 'presentation.py', 'private_search.py', 'thread_subject.py', 'prompt.example.txt', 'quota.py', 'quota_knowledge.py', 'reprise_health.py', 'reprise_logs.py', 'reprise', 'run_status.py', 'runtime.py', 'scheduler.py', 'task_archive.py', 'ux_review_probe.py', 'vault.py', 'verdict-schema.json')
+ASSETS = ('apple_expert.py', 'apple_pilot.py', 'apple_pilot_service.py', 'apple_pilot_transport.py', 'orchestrator_memory.py', 'orchestrator_memory_service.py', 'project_registry.py', 'project_commands.py', 'project_workflow.py', 'project_kanban.py', 'persona_routing.py', 'rankings_commands.py', 'project_recall.py', 'pilotage.py', 'claude_session_store.py', 'claude_session_observer.py', 'websocket_transport.py', 'cdp_targets.py', 'cdp_targets.json', 'delegation_limits.py', 'claude_desktop_apply.py', 'claude_quota_log.py', 'claude_quota_banner.py', 'claude_cdp_pipe.py', 'managed_update.py', 'VERSION', 'ironclaw.py', 'install-ux-review.py', 'ironclaw_ssh.py', 'ironclaw_tasks.py', 'ironclaw_connection.py', 'scheduler_service.py', 'harness_integration.py', 'asi1-orchestrator-effort.cjs', 'asi1-prune-last-resort.cjs', 'app_paths.py', 'state_install.py', 'state_setup.py', 'ux_review_setup.py', 'claude_desktop.py', 'claude_desktop_cli.py', 'claude_desktop_quick.py', 'claude_desktop_rpc.py', 'claude_inbox.py', 'claude_expert.py', 'claude_worker.py', 'dsh_expert.py', 'dsh_tools.py', 'claude_quota.py', 'claude_code_quota.py', 'claude_mcp.py', 'desktop_task_store.py', 'metaai_taskstore.py', 'claude_integration.py', 'claude_code_integration.py', 'codex_expert.py', 'expert_mcp.py', 'patch_check.py', 'codex_rpc.py', 'connection.py', 'backend_registry.py', 'routing_events.py', 'external_rankings.py', 'openrouter_adapter.py', 'artificial_analysis_adapter.py', 'dashboard.html', 'dashboard.py', 'delegation_store.py', 'delegation_notifications.py', 'delegation_collect.py', 'delegation_reconcile.py', 'desktop_app_probe.py', 'desktop_job_probe.py', 'desktop_mode.py', 'detect.py', 'engine_events.py', 'engines.py', 'harness-events.cjs', 'harness-output-resume.cjs', 'install-expertise.py', 'install-quick-entry.py', 'local_analysis.py', 'owner_route.py', 'presentation.py', 'private_search.py', 'thread_subject.py', 'prompt.example.txt', 'quota.py', 'quota_knowledge.py', 'reprise_health.py', 'reprise_logs.py', 'reprise', 'run_status.py', 'runtime.py', 'scheduler.py', 'task_archive.py', 'ux_review_probe.py', 'vault.py', 'verdict-schema.json')
 
 ASSETS += ('yaml_contract.py', 'codex_config_update.py',)
 ASSETS += ('identifiers.py',)  # Validation partagée des UUID canoniques.
@@ -17,6 +17,11 @@ ASSETS += ('autoclaw_expert.py',)  # #321 : route Reprise → AutoClaw v2 (zcode
 ASSETS += ('runtime_paths.py',)  # #323 : chemins des sockets des démons (~/.reprise/run), source unique.
 ASSETS += ('desktop_patch.py',)  # #323 : importé par setup_check (patch ReClaude périmé) ; repatch depuis le bundle.
 ASSETS += ('dsh_profile.py',)  # #380 : reprise dsh-profile-plan/apply/verify, importé par setup_check.
+ASSETS += ('dsh-run-code-description.cjs',)  # Libellé run_code oublié par ASI1.
+ASSETS += ('dsh_vm.py', 'dsh_relay.py')  # #313 : reprise dsh-vm, mission DSH en micro-VM.
+ASSETS += ('autoclaw_app.py',)  # #779 : file de demandes lue par l'app AutoClaw.
+ASSETS += ('remote_agent.py',)  # #770 : agent d'une autre machine, joint par SSH.
+ASSETS += ('container_service.py',)  # #313 : service container démarré à l'ouverture de Reprise.
 ASSETS += ('setup_check.py',)  # #322 : `reprise setup check`, état de premier déploiement en lecture seule.
 ASSETS += ('siri_inbox_acl.py', 'siri_inbox_model.py', 'siri_inbox_store.py', 'siri_inbox_cli.py')
 ASSETS += ('intent_status.py',)  # #314 L2 : résumés en lecture pour les App Intents.
@@ -61,8 +66,13 @@ ASSETS += ('operator_delegate.py',)  # #441 : voie opérateur de reprise_delegat
 ASSETS += ('reprise_verify.py',)  # #327 : vérification déterministe, importée par expert_mcp et reprise_issue_save/finish.
 ASSETS += ('antigravity_integration.py', 'antigravity_expert.py', 'antigravity_quota.py', 'agy_session.py', 'agy_continuation.py')  # #598 lot 2 : relance agy -r ; #341 : intégration gérée, routes et quotas Antigravity ↔ Reprise ; #552 : clé et réglages agy.
 ASSETS += ('claude_code_continuation.py', 'next_wake.py')  # #575 : relance claude --resume (opt-in) et STATE/next-wake.json.
+ASSETS += ('claude_direct_sessions.py',)  # #690 : sessions Claude Code hors Reprise (lecture seule)
+ASSETS += ('release_cleanup.py',)  # Anciennes releases d'intégration, importé par managed_update et le tick.
+ASSETS += ('leftovers.py',)  # #711 : processus restés après un tour, importé par dsh_expert et claude_worker.
+ASSETS += ('delegation_report.py', 'delivery_signals.py')  # #700 : rapport sur les délégations passées ; #723 : livraisons à vérifier (lecture seule)
+ASSETS += ('codex_session_pool.py', 'expert_queue.py', 'delegation_stream.py')  # #781 : pool Codex, file FIFO bornée, streaming incrémental rédigé
 ASSETS += ('links_status.py',)  # #538 : liaisons entre applications (lecture seule)
-ASSETS += ('reprise_gh.py', 'reprise_gh_mcp.py', 'reprise_gh_actors.py', 'reprise_gh_pulls.py', 'reprise_gh_autoreview.py', 'gh_integration.py', 'reprise_issue_work.py', 'reprise_issue_take.py', 'reprise_issue_save.py', 'reprise_issue_finish.py', 'reprise_issue_gc.py', 'perimetre_guard.py')  # #299 L6 : nettoyage operateur (reprise work gc) ; L1 : registre de travail sur issue ; L3 : prise d'issue (worktree) ; L4 : enregistrement (garde de perimetre) ; L5 : fin (PR vers dev, passation) ; #270 : service gh audité, pont MCP stdio, jetons d'acteur (lot 2), PR/revue/fusion/CI (lot 3) ; #633 : revue croisée auto.
+ASSETS += ('reprise_gh.py', 'reprise_gh_mcp.py', 'reprise_gh_actors.py', 'reprise_gh_pulls.py', 'reprise_gh_autoreview.py', 'reprise_gh_metaai.py', 'gh_integration.py', 'reprise_issue_work.py', 'reprise_issue_take.py', 'reprise_issue_save.py', 'reprise_issue_finish.py', 'reprise_issue_gc.py', 'reprise_issue_photo.py', 'reprise_issue_sweep.py', 'perimetre_guard.py')  # #299 L6 : nettoyage operateur (reprise work gc) ; L1 : registre de travail sur issue ; L3 : prise d'issue (worktree) ; L4 : enregistrement (garde de perimetre) ; L5 : fin (PR vers dev, passation) ; #270 : service gh audité, pont MCP stdio, jetons d'acteur (lot 2), PR/revue/fusion/CI (lot 3) ; #633 : revue croisée auto.
 # Documentation durable embarquée dans le payload ; résolue depuis la racine du dépôt.
 DOCS = (
     'docs/integrations/claude/CLAUDE-DESKTOP-APPLY.md',
@@ -81,6 +91,8 @@ DOCS = (
     'docs/integrations/claude/CLAUDE-CONNECTOR.md',
     'docs/integrations/claude/CLAUDE-INTEGRATION.md',
     'docs/integrations/ironclaw/IRONCLAW-SSH.md',
+    'docs/contracts/REMOTE-SSH.md',
+    'docs/contracts/AUTOCLAW-APP.md',
     'docs/contracts/DELEGATION-PERSISTENCE.md',
     'docs/contracts/QUOTA-KNOWLEDGE.md',
     'docs/contracts/QUOTA-CONTINUATION-CONTRACT.md',

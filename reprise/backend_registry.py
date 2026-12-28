@@ -85,6 +85,22 @@ BACKENDS = {
         'handler': True, 'session': 'push_only', 'auto_route': False, 'async_result': False,
         'safety': 'abliterated', 'light': False, 'privacy': 'standard',
     },
+    # remote-ssh (#770) : agent d'une autre machine, une fiche par machine (remote_agent) ; la classe de
+    # facturation est celle de la fiche, donc unknown ici. Appel nommé uniquement.
+    'remote-ssh': {
+        'billing': 'unknown', 'modes': ('expertise',), 'workspace_write_default': False,
+        'write_capable': False, 'consent': False, 'memory_snapshot': False,
+        'handler': True, 'session': 'push_only', 'auto_route': False, 'async_result': False,
+        'safety': 'standard', 'light': False, 'privacy': 'standard',
+    },
+    # autoclaw-app (#779) : file lue par l'app AutoClaw (autoclaw_app) ; crédit du compte de l'app, non mesuré.
+    # Appel nommé uniquement ; retour asynchrone (admission puis wait_result).
+    'autoclaw-app': {
+        'billing': 'unknown', 'modes': ('expertise',), 'workspace_write_default': False,
+        'write_capable': False, 'consent': False, 'memory_snapshot': False,
+        'handler': True, 'session': 'durable_taskstore', 'auto_route': False, 'async_result': True,
+        'safety': 'standard', 'light': False, 'privacy': 'standard',
+    },
     # Canaux de chat connus du routage local (commentaire du 25/11/2026,
     # Olivier : chatgpt reste ouvert et gratuit même quand la jauge codex est
     # épuisée ; asi1/asi1-mini, route CUDOS, toujours gratuites). Hors
@@ -111,7 +127,8 @@ BACKENDS = {
     # claude-code : abonnement Claude, crédits payants à désactiver par
     # l'opérateur (porte billing_unverified) : facturation non déclarée.
     # #315 : worker agentique (implementation) dans le worktree d'issue, sous
-    # grant opérateur explicite (--claude-code-workspace-write), jamais par défaut.
+    # grant de l'intégration (--claude-code-workspace-write) et jeton worker émis par
+    # l'opérateur ; explicite pour DSH, accordé avec la route pour Antigravity (24/12).
     'claude-code': {
         'billing': 'unknown', 'modes': ('expertise', 'implementation'), 'workspace_write_default': False,
         'write_capable': True, 'consent': False, 'memory_snapshot': False,
@@ -141,7 +158,7 @@ BACKENDS = {
     # (ROUTE_BILLING) ; billing='unknown' ici = aucune classe au niveau du
     # backend. Élection automatique (#310, 30/11) seulement via sa route
     # automatique déclarée (AUTO_ROUTES) si elle est free/included ; mode
-    # workspace-write (décision opérateur 12/12 : profil dédié, PTC activé).
+    # workspace-write (décision opérateur 12/12 : profil dédié, PTC porté par l'overlay de dsh_expert).
     'dsh': {
         'billing': 'unknown', 'modes': ('expertise',), 'workspace_write_default': False,
         'write_capable': True, 'consent': False, 'memory_snapshot': False,
@@ -204,9 +221,10 @@ NEVER_AUTO_BACKENDS = tuple(name for name, item in BACKENDS.items() if not item[
 # casse ignorée) ; une entrée à modèle exact prime sur l'entrée provider.
 ROUTED_BACKENDS = ('dsh', 'autoclaw')
 ROUTE_BILLING = (
-    # dsh · Morph (api.morphllm.com, ex. morph-dsv41flash-1017,
-    # morph-glm53-744b) : plan à coût fixe déclaré par l'opérateur.
-    ('dsh', 'morph', None, 'included', 'opérateur 30/11 (#310) : dsh · Morph = included'),
+    # dsh · Morph : exclu (décision opérateur 24/12, #706 ; remplace « included »
+    # du 30/11). Non déclaré, donc unknown :
+    # ni proposé ni choisi, servi seulement si nommé. Pour réactiver, rétablir la ligne :
+    # ('dsh', 'morph', None, 'included', 'opérateur JJ/MM : dsh · Morph = included'),
     # dsh · MiMo : seul le Token Plan (provider xiaomi-token-plan-ams) est un
     # plan ; le provider « xiaomi » (MiMo API, clé MIMO_API_KEY) est une API
     # distincte (CACHE-POLICY : comptes API et Token Plan séparés) — non

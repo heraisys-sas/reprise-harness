@@ -44,18 +44,19 @@ avant purge manuelle : 30 sauvegardes ≈ 2,5 Go. (choix d'agent, à valider)
 ### Ordre : une seule passe suffit (décision opérateur 20/12)
 
 Depuis le 20/12, `--desktop-socket` pointe toujours vers le chemin standard `~/.reprise/run/quick-entry.sock` même si `claude-desktopd` est arrêté pendant le plan ; la contrainte de double passe de #456 est levée.
-Si le socket ne répond pas, démarrer `claude-desktopd` (Reprise › Intégrations › Quick Apply ;
-processus enfant de Reprise (décision opérateur 16/12, #564)) avant ce plan, jamais après (décision opérateur 11/12, #456).
+`claude-desktopd`, processus enfant de Reprise (décision opérateur 16/12, #564), peut donc démarrer après le plan ;
+il doit tourner au moment d'une délégation.
 Composants recommandés pour une version d'app : `app,scheduler` ensemble (décision opérateur 16/12, #564).
 Contrôle : `reprise delegate-profiles` doit donner `desktop_socket: true` (décision opérateur 11/12, #456).
-Une mise à jour sans `app` (bundle inchangé) peut garder une seule passe,
-pourvu que le socket réponde au moment du plan (décision opérateur 11/12, #456).
 
 Sans `--components`, seul le bundle est installé. `--home`, `--app` et `--state`
 permettent de choisir explicitement une installation ; ils ne déplacent ni
 n’initialisent ses données. Les intégrations DSH et Claude sélectionnées doivent
-déjà être gérées. Pour une première installation, poser le bundle seul puis
-préparer les états et les intégrations par les parcours d’onboarding existants.
+déjà être gérées, sinon le plan est refusé. Avec `--managed-only`, les composants pas
+encore en place sont écartés et listés avec leur raison dans `skipped`, à côté du plan ;
+sans registre préparé, seul `app` est gardé. `deploy/installer` l’utilise toujours, donc
+aussi pour une première installation ; préparer ensuite l’état puis les intégrations dans
+l’app. Un manifeste illisible reste un refus. (décision opérateur 25/12, #679)
 Le code est aussi embarqué : utiliser le Python du paquet avec `-E -s -B`
 et le chemin `Contents/Resources/helpers/managed_update.py`.
 
@@ -114,8 +115,8 @@ avant de sortir (décision opérateur 17/12, #564).
 - **Connecteurs MCP à réappliquer pour le holder ChatGPT** : `send()` (dispatch ChatGPT) s'exécute
   dans les ponts `expert_mcp`/`claude_mcp`, servis depuis `integration-releases/<id>`. Tant qu'un
   client garde un pont d'avant le lot 2, ce pont peut encore lancer un holder détaché (ppid 1)
-  quand Reprise est fermée : réappliquer les intégrations Claude, Claude Code, Codex et DSH (passe
-  `harness` séparée, #456), recharger les clients, puis vérifier qu'aucun
+  quand Reprise est fermée : réappliquer les intégrations Claude, Claude Code, Codex et DSH,
+  recharger les clients, puis vérifier qu'aucun
   `chatgpt_desktop_pipe.py serve` de père `launchd` ne subsiste (choix d'agent, à valider, #564).
 - **`app` et `scheduler` dans le même plan** : tant que le scheduler est un LaunchAgent
   (lot 4 de #564), un tick d'une release antérieure à #564 relancerait checkpoint-completions
@@ -161,8 +162,7 @@ python3 -B reprise/reprise harness-integration-apply < /chemin/prive/harness-pla
 python3 -B reprise/reprise harness-integration-verify --home ~/.dsh --profile desktop
 ```
 
-Ce plan suit la même règle d'ordre (#456) : socket Quick Apply vivant avant
-`harness-integration-plan`. Après application, recharger manuellement Harness et confirmer dans le
+Après application, recharger manuellement Harness et confirmer dans le
 client `reprise_delegate`, `reprise_followup`, `reprise_reconcile`.
 Le probe des outils ne prouve pas que le profil ouvert les a chargés ;
 seul un aller-retour métier `get_task/submit_result` accepté le prouve.
@@ -187,10 +187,32 @@ ne contourne pas les contrôles de propriété des adaptateurs. Aucun téléchar
 transféré, nouvelle permission de modèle ou appel payant n’est ajouté.
 
 Les sauvegardes personnalisées après création, chemins symboliques et chemins
-hors de l’opération sont refusés au nettoyage. Les anciens releases, registres,
+hors de l’opération sont refusés au nettoyage. Les registres,
 reçus, sauvegardes d’autres opérations et clones de développement ne sont jamais
 purgés par cette commande. Après `cleanup`, le retour arrière correspondant
 n’est plus disponible ; le reçu et les preuves de vérification sont conservés.
+
+## Anciennes releases d'intégration
+
+Reprise ne garde que la dernière copie de `integration-releases/` (décision opérateur 26/12).
+Le nettoyage passe à la fin d'un `apply` réussi, puis au plus une fois par heure avec le tick.
+Une ancienne release reste en place, et sera supprimée plus tard, tant que :
+
+- une configuration ou un manifeste d'intégration la cite (cas d'une installation interrompue) ;
+- un processus l'exécute ;
+- DSH, Claude, Codex, ChatGPT ou Antigravity est ouvert depuis avant qu'elle ait cessé d'être
+  citée : l'app peut encore relancer un pont avec l'ancienne configuration ;
+- elle est inutilisée depuis moins d'une heure (choix d'agent, à valider).
+
+Si une configuration est illisible ou si la liste des processus manque, rien n'est supprimé.
+Les suppressions sont notées dans `maintenance/release-cleanup/state.json`.
+Restaurer à la main une ancienne configuration sauvegardée demande donc de réappliquer
+l'intégration : la release qu'elle cite peut avoir disparu.
+
+```sh
+reprise release-cleanup           # aperçu : gardées, avec la raison, et supprimables
+reprise release-cleanup --apply   # passage immédiat, mêmes conditions
+```
 
 
 ## Variante app seule sans sauvegarde (irréversible)

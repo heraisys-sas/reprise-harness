@@ -21,6 +21,7 @@ Targeted tests run only in an Apple container (#313): no network, read-only
 worktree mount, tmpfs /tmp, bounded CPU, memory and time; no token, keychain or
 host fallback (`tests: not_run` when the container service is unavailable).
 """
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -35,8 +36,13 @@ import time
 import uuid
 
 import claude_expert
+import filesystem_guards
+import leftovers
+import reprise_gh_actors
+import reprise_issue_photo
 import reprise_issue_save as save_mod
 import reprise_issue_take as take_mod
+from expert_schemas import ThreadNotOwned
 from reprise_issue_work import WorkError
 
 ACTOR = 'claude-code-worker'
@@ -65,9 +71,15 @@ MAX_LINE = 4 * 1024 * 1024
 MAX_TESTS = 5
 # Image epinglee par digest (index OCI du 24/11/2026), jamais tiree implicitement.
 TEST_IMAGE = 'docker.io/library/python@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7'
+# Meme image avec git, construite sur ce Mac depuis deploy/worker-tests/Containerfile (#313) ;
+# l'etiquette est le debut du SHA-256 de la recette.
+TEST_IMAGE_GIT = 'reprise-worker-tests:97a30f18a56e'
 UNTRUSTED = ['response', 'tests.results[].tail']
 TEST_LIMITS = ('--cpus', '2', '--memory', '2G')
 TEST_TIMEOUT = 300
+# Racine en lecture seule : dossier personnel dans le /tmp du conteneur. Pas de REPRISE_STATE,
+# que ci_test.py retire aussi : des tests verifient l'etat par defaut.
+TEST_ENV = ('--env', 'HOME=/tmp')
 
 
 def gate(init, cwd, model):
@@ -89,16 +101,20 @@ def gate(init, cwd, model):
     return next((reason for failed, reason in failures if failed), None)
 
 
-def stream(command, cwd, env, prompt, deadline, on_event):
+def stream(command, cwd, env, prompt, deadline, on_event, receipt=None):
     """Feed stdout JSON lines to on_event until it returns False (None for an oversized line);
-    bounded lines and wall time; the process group is always killed on the way out."""
+    bounded lines and wall time; the process group is always killed on the way out.
+
+    `receipt` (dict) gets the number of processes left after that kill (#711)."""
     with tempfile.TemporaryFile() as source:
         source.write(prompt.encode('utf-8'))
         source.seek(0)
         with subprocess.Popen(command, cwd=cwd, env=env, stdin=source, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, start_new_session=True) as process:
-            pending, skip = b'', False
+            pending, skip, watch = b'', False, None
             try:
+                if receipt is not None:
+                    watch = leftovers.Watch(process.pid)
                 with selectors.DefaultSelector() as streams:
                     streams.register(process.stdout, selectors.EVENT_READ)
                     while True:
@@ -131,11 +147,17 @@ def stream(command, cwd, env, prompt, deadline, on_event):
             except subprocess.TimeoutExpired:
                 raise TimeoutError from None
             finally:
-                try:  # Even after a normal exit: no descendant outlives the turn.
-                    os.killpg(process.pid, signal.SIGKILL)
-                except (ProcessLookupError, PermissionError):
-                    pass
-                process.wait()
+                try:
+                    if watch:
+                        watch.stop()
+                finally:
+                    try:  # Even after a normal exit. A descendant in its own session escapes this (#711).
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except (ProcessLookupError, PermissionError):
+                        pass
+                    process.wait()
+                if watch:
+                    receipt.update(watch.result())
 
 
 def outcome(seen, code, ident, model):
@@ -187,28 +209,38 @@ def container_program(env):
     return program if done.returncode == 0 and re.search(r'^status\s+running\s*$', done.stdout, re.M) else None
 
 
+def local_test_image(program, env):
+    """First test image already local, git included if possible; never an implicit pull or build."""
+    for image in (TEST_IMAGE_GIT, TEST_IMAGE):
+        try:
+            if subprocess.run([program, 'image', 'inspect', image], env=env, capture_output=True,
+                              timeout=30).returncode == 0:
+                return image
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return None
+
+
 def tests(root, files):
     """Targeted tests of worker-written code, confined to a network-less container."""
     selected = targeted_tests(root, files)
     if not selected:
         return {'status': 'none', 'reason': 'No targeted test beside the changed files.'}
     env = {key: os.environ[key] for key in ('HOME', 'PATH', 'TMPDIR', 'LANG') if key in os.environ}
-    program = None if ',' in str(root) else container_program(env)
+    import container_service  # importe ce module
+    program = None if ',' in str(root) else container_service.ready_program(env)
     if not program:
         return {'status': 'not_run', 'reason': 'Apple container service unavailable or stopped; tests never run on the host.'}
-    try:  # The pinned image must already be local: no implicit pull.
-        present = subprocess.run([program, 'image', 'inspect', TEST_IMAGE], env=env, capture_output=True,
-                                 timeout=30).returncode == 0
-    except (OSError, subprocess.SubprocessError):
-        present = False
-    if not present:
-        return {'status': 'not_run', 'reason': 'Pinned test image absent locally; the operator pulls it explicitly.'}
+    image = local_test_image(program, env)
+    if not image:
+        return {'status': 'not_run', 'reason': 'Test image absent locally; the operator builds or pulls it explicitly.'}
     results = []
     for test in selected:
         name = 'reprise-test-' + uuid.uuid4().hex[:12]
-        command = [program, 'run', '--rm', '--name', name, '--network', 'none', '--progress', 'none', *TEST_LIMITS,
+        command = [program, 'run', '--rm', '--init', '--name', name, '--network', 'none', '--progress', 'none',
+                   *TEST_LIMITS, *TEST_ENV, '--user', '%d:%d' % (os.getuid(), os.getgid()),
                    '--read-only', '--tmpfs', '/tmp', '--mount', 'type=bind,source=%s,target=/work,readonly' % root,
-                   '-w', '/work', TEST_IMAGE, 'python', '-I', '-B', '-m', 'unittest', 'discover',
+                   '-w', '/work', '--entrypoint', 'python', image, '-I', '-B', '-m', 'unittest', 'discover',
                    '-s', str(test.parent), '-p', test.name, '-q']
         try:
             done = subprocess.run(command, env=env, capture_output=True, text=True, timeout=TEST_TIMEOUT)
@@ -219,8 +251,12 @@ def tests(root, files):
             except (OSError, subprocess.SubprocessError):
                 pass
             results.append({'test': str(test), 'exit': None, 'tail': 'timed out after %d s' % TEST_TIMEOUT})
-    return {'status': 'ran', 'isolation': 'Apple container: no network, read-only worktree', 'image': TEST_IMAGE,
-            'results': results}
+    receipt = {'status': 'ran', 'isolation': 'Apple container: no network, read-only worktree', 'image': image,
+               'results': results}
+    if image == TEST_IMAGE:
+        receipt['note'] = ('Image without git: tests that need git fail. '
+                           'Build %s from deploy/worker-tests/Containerfile.' % TEST_IMAGE_GIT)
+    return receipt
 
 
 def work(program, worktree, question, *, issue, model, effort, level, mcp_args, thread_id=None,
@@ -269,7 +305,8 @@ def work(program, worktree, question, *, issue, model, effort, level, mcp_args, 
                    '--append-system-prompt', BRIEF % issue,
                    '--print', '--verbose', '--output-format', 'stream-json', '--model', model, '--effort', effort,
                    '--resume' if resume else '--session-id', ident]
-        result |= outcome(seen, stream(command, root, env, question, deadline, on_event), ident, model)
+        code = stream(command, root, env, question, deadline, on_event, receipt=result)
+        result |= outcome(seen, code, ident, model)
     except TimeoutError:
         result |= {'status': 'timed_out', 'resumable': 'init' in seen and not seen.get('refusal'),
                    'reason': 'Deadline reached; quota may be consumed. No automatic retry.'}
@@ -311,3 +348,94 @@ def exposure_refusal(root):
     except (WorkError, OSError, subprocess.SubprocessError):
         return take_mod.WorktreeTampered.message
     return ('Worktree exposes files the CLI could load or follow: %s' % ', '.join(found)) if found else None
+
+
+def turn_timeout(level):
+    """Borne haute d'un tour complet : contrôles et prise d'issue, budget du modèle, puis tests ciblés."""
+    return 300 + BUDGETS[level][1] + MAX_TESTS * (TEST_TIMEOUT + 60)
+
+
+def refusal(program, root, token_file):
+    """Contrôles gratuits avant toute écriture GitHub : jeton de l'acteur, drapeaux, login natif (G1)."""
+    try:
+        token = reprise_gh_actors.read_token_file(token_file or '')
+    except reprise_gh_actors.ActorError:
+        token = None
+    if not token:
+        return {'status': 'blocked_auth', 'reason': "Jeton de l'acteur claude-code-worker absent ou invalide : "
+                "l'opérateur l'émet (reprise gh actors issue --actor claude-code-worker)."}
+    try:
+        return claude_expert.preflight(program, root, claude_expert.child_environment(),
+                                       time.monotonic() + 60, REQUIRED)
+    except (OSError, TimeoutError, OverflowError, ValueError, AttributeError):
+        return {'status': 'engine_unavailable', 'reason': 'Claude CLI preflight failed; no issue taken.'}
+
+
+def delegate(db, scope, program, root, question, *, token_file, subscription_only, route, issue, level,
+             worktree, previous_model, thread_id, resume, on_turn=None):
+    """Un tour complet : contrôles, prise de l'issue, verrou du worktree, session Claude.
+
+    Exécuté par le pont (synchrone) ou par le runner détaché, qui tient alors lui-même le verrou."""
+    refused = {'mode': 'implementation', 'issue': issue, 'automatic_fallback': False}
+    if issue is None:
+        return refused | {'status': 'refused', 'reason': "Numero d'issue invalide : entier positif attendu."}
+    try:
+        save_mod.check_number(issue)
+    except WorkError as error:
+        return refused | {'status': 'refused', 'reason': str(error)}
+    blocked = refusal(program, root, token_file)
+    if blocked:
+        return refused | blocked
+    folder = Path(root).resolve() / take_mod.ISSUES_DIR / str(issue)
+    existed = os.path.lexists(folder) and take_mod.delegation_mark(str(folder)) is None
+    try:
+        taken = take_mod.take(ACTOR, issue, reprise_gh_actors.read_token_file(token_file), str(root))
+    except WorkError as error:
+        return refused | {'status': 'refused', 'reason': str(error)}
+    if worktree and taken['workdir'] != worktree:
+        raise ThreadNotOwned('claude-code', thread_id)
+    # Verrou dans le git-dir du worktree : il tient entre deux ponts (profils DSH distincts).
+    try:  # Dossier d'administration prouvé (jamais lu dans un .git réécrit par le worker).
+        git_dir = take_mod.safe_git_env(taken['workdir'], require_pin=True)['GIT_DIR']
+    except WorkError as error:
+        return refused | {'status': 'blocked_worktree', 'reason': str(error)}
+    with filesystem_guards.open_private_lock(Path(git_dir) / 'reprise-worker.lock') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return refused | {'status': 'busy', 'reason': 'Un worker claude-code travaille déjà dans ce worktree.'}
+
+        def admitted(session, effective):
+            with db:
+                db.execute('INSERT OR REPLACE INTO claude_worker_routes VALUES (?,?,?,?,?,?,?,?,?)',
+                           (scope, session, program, route['model'], route['effort'],
+                            issue, level, taken['workdir'], effective))
+                db.execute('INSERT OR IGNORE INTO expert_thread_modes VALUES (?,?,?)',
+                           (scope, session, 'implementation'))
+            if on_turn:
+                on_turn({'phase': 'active', 'thread_id': session})
+        gh = ['-E', '-s', '-B', str(Path(__file__).resolve().parent / 'reprise_gh_mcp.py'),
+              '--actor', ACTOR, '--token-file', token_file,
+              '--allow-write', '--workspace', str(root), '--issue', str(issue), '--tools', ','.join(GH_NAMES)]
+        if on_turn:
+            on_turn({'phase': 'starting', 'thread_id': thread_id})
+        # Photos (docs/specs/PHOTOS-ISSUE.md) : un tour tué laisse son état à la photo de début suivante.
+        shot = {'actor': ACTOR, 'delegation': thread_id}
+        photos = [reprise_issue_photo.capture(taken['workdir'], issue, 'debut', **shot)]
+        start = None if existed else take_mod._git(taken['workdir'], 'rev-parse', 'HEAD')
+        result = work(program, taken['workdir'], question, issue=issue, level=level,
+                      mcp_args=gh, thread_id=thread_id, resume=resume, preflighted=True,
+                      previous_model=previous_model, subscription_only=subscription_only,
+                      on_init=admitted, **route)
+        shot['delegation'] = result.get('thread_id') or thread_id
+        photos.append(reprise_issue_photo.capture(taken['workdir'], issue, 'fin', **shot))  # avant tout retrait
+        result['photos'] = photos
+        if start is not None and result.get('status') != 'finished':
+            # Sans réponse ni travail, le dossier créé pour ce tour est retiré ; la prise suivante
+            # (ou reprise_followup) le reconstruit sur la même branche (décision opérateur 26/12, #740).
+            try:
+                removed = take_mod.remove_untouched(str(Path(root).resolve()), taken['workdir'], start)
+            except (WorkError, OSError, subprocess.SubprocessError):
+                removed = False
+            result['worktree_removed' if removed else 'worktree_kept'] = taken['workdir']
+        return result

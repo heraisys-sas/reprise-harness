@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python
 """Module Ansible : diagnostic lecture seule de l'installation Reprise.
 
 But : donner à un opérateur humain un état complet, sans rien modifier,
@@ -41,10 +41,7 @@ def probe_scheduler(home, label, uid, runtime_python, helpers, project):
             timeout=40,
         )
         section["inspect_rc"] = rc
-        try:
-            section["inspect"] = out if rc == 0 else (err or out)[-600:]
-        except Exception:
-            section["inspect"] = out[-600:]
+        section["inspect"] = out if rc == 0 else (err or out)[-600:]
     return section
 
 
@@ -99,7 +96,7 @@ def probe_metaai(home, support, config_path, taskstore_path):
     import os
     import pathlib
     section = {}
-    rc, out, err = run(["/bin/launchctl", "print", "gui/%s/app.reprise.metaaid" % os.getuid()])
+    rc, _, _ = run(["/bin/launchctl", "print", "gui/%s/app.reprise.metaaid" % os.getuid()])
     section["daemon_charge"] = rc == 0
     bridge_root = "~/Library/Application Support/Reprise/metaaid-bridge"
     config = support / config_path
@@ -163,6 +160,19 @@ def probe_integrations(runtime_python, helpers, project, harness_project, harnes
         "    out['harness'] = hv(h / '.dsh', sys.argv[4], root=sys.argv[2], project=sys.argv[5])['status']\n"
         "except Exception as e:\n"
         "    out['harness'] = 'erreur: %s' % e\n"
+        "try:\n"
+        "    from claude_code_integration import metadata as cm, paths as cp, verify as cv2\n"
+        "    _, ccm = cp(h)\n"
+        "    cco = cm(ccm) or {}\n"
+        "    out['claude-code'] = cv2(sys.argv[2], h, workspace=cco.get('workspace') or sys.argv[3])['status']\n"
+        "except Exception as e:\n"
+        "    out['claude-code'] = 'erreur: %s' % e\n"
+        "try:\n"
+        "    from antigravity_integration import metadata as am, paths as ap, verify as av\n"
+        "    ago = am(ap(h)['managed']) or {}\n"
+        "    out['antigravity'] = av(sys.argv[2], h, project_root=ago.get('project_root') or sys.argv[3])['status']\n"
+        "except Exception as e:\n"
+        "    out['antigravity'] = 'erreur: %s' % e\n"
         "print(json.dumps(out))\n"
     )
     rc, out, err = run(
@@ -199,7 +209,6 @@ def write_report(path, sections):
     import time
 
     lines = ["# Diagnostic Reprise — " + time.strftime("%Y-%m-%d %H:%M:%S"), ""]
-    icons = {}
     for name, data in sections.items():
         lines.append("## " + name)
         if isinstance(data, dict):

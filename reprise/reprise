@@ -29,6 +29,11 @@ if len(sys.argv) > 1 and sys.argv[1] == 'service-run':
     import managed_services
     sys.exit(managed_services.main(sys.argv[2:]))
 
+if len(sys.argv) > 1 and sys.argv[1] == 'container-service-startup':
+    # #313 : démarre le service Apple container s'il est arrêté ; sans base d'état.
+    import container_service
+    sys.exit(container_service.main())
+
 if len(sys.argv) > 1 and sys.argv[1] == 'checkpoint-completions-serve':
     # Issue #335 lot 3 : pseudo-modèle OpenAI local pour la compaction DSH (zéro inférence).
     import checkpoint_completions
@@ -53,6 +58,14 @@ if len(sys.argv) > 1 and sys.argv[1] in ('approval-delegation-grant', 'approval-
     import approval_delegation
     operation = sys.argv[1].removeprefix('approval-delegation-')
     sys.exit(approval_delegation.main(Path(__file__).resolve().parent, [operation, *sys.argv[2:]]))
+
+if len(sys.argv) > 1 and sys.argv[1] == 'autoclaw-app':
+    import autoclaw_app  # #779 : file de demandes lue par l'app AutoClaw, sans base d'état
+    sys.exit(autoclaw_app.main(sys.argv[2:]))
+
+if len(sys.argv) > 1 and sys.argv[1] == 'remote-agent':
+    import remote_agent  # #770 : agents joints par SSH ; fiches privées, sans base d'état
+    sys.exit(remote_agent.main(sys.argv[2:]))
 
 if len(sys.argv) > 1 and sys.argv[1] in ('ironclaw-inspect', 'ironclaw-configure', 'ironclaw-probe', 'ironclaw-submit', 'ironclaw-poll', 'ironclaw-result', 'ironclaw-requests', 'ironclaw-reconcile', 'ironclaw-followup', 'ironclaw-fail'):
     import ironclaw_connection
@@ -136,6 +149,11 @@ if len(sys.argv) > 1 and sys.argv[1].startswith('codex-integration-'):
     import managed_update
     sys.exit(managed_update.codex_cli(Path(__file__).resolve().parent, sys.argv[1:]))
 
+if len(sys.argv) > 1 and sys.argv[1] == 'release-cleanup':
+    import release_cleanup  # Anciennes releases d'intégration : aperçu, ou suppression avec --apply.
+    from app_paths import state_directory
+    sys.exit(release_cleanup.main(state_directory(Path(__file__).resolve().parent), sys.argv[2:]))
+
 if len(sys.argv) > 1 and sys.argv[1].startswith('metaai-integration-'):
     import metaai_reprise_build
     sys.exit(metaai_reprise_build.metaai_cli(Path(__file__).resolve().parent, sys.argv[1:]))
@@ -143,6 +161,10 @@ if len(sys.argv) > 1 and sys.argv[1].startswith('metaai-integration-'):
 if len(sys.argv) > 1 and sys.argv[1] in ('dsh-profile-plan', 'dsh-profile-apply', 'dsh-profile-verify'):
     import dsh_profile  # #380 : profil reprise-dsh (route Reprise → DSH), plan → apply → verify.
     sys.exit(dsh_profile.main(Path(__file__).resolve().parent, sys.argv[1:]))
+
+if len(sys.argv) > 1 and sys.argv[1] == 'dsh-vm':
+    import dsh_vm  # #313 : mission DSH en micro-VM, désactivée par défaut.
+    sys.exit(dsh_vm.main(Path(__file__).resolve().parent, sys.argv[2:]))
 
 if len(sys.argv) > 1 and sys.argv[1].startswith('claude-code-integration-'):
     import claude_code_integration
@@ -226,6 +248,14 @@ if len(sys.argv) > 1 and sys.argv[1] == 'gh':
 
 if len(sys.argv) > 1 and sys.argv[1] == 'work':
     # Nettoyage du travail sur issue (#299 L6) : commande operateur, dry-run par defaut.
+    # Photos des dossiers d'issue (photo, photos, restore) : docs/specs/PHOTOS-ISSUE.md.
+    import reprise_issue_photo
+    if sys.argv[2:3] and sys.argv[2] in reprise_issue_photo.COMMANDS:
+        sys.exit(reprise_issue_photo.main(sys.argv[2:]))
+    if sys.argv[2:3] == ['sweep']:
+        import reprise_issue_sweep
+        from app_paths import state_directory
+        sys.exit(reprise_issue_sweep.main(sys.argv[3:], state_directory(Path(__file__).resolve().parent)))
     import reprise_issue_gc
     sys.exit(reprise_issue_gc.main(sys.argv[2:]))
 
@@ -238,6 +268,11 @@ if len(sys.argv) > 1 and sys.argv[1] == 'policy':
     # #325 : moteur de politique en mode ombre (rapport, propositions) ; aucune décision.
     import rule_proposals
     sys.exit(rule_proposals.main(Path(__file__).resolve().parent, sys.argv[2:]))
+
+if len(sys.argv) > 1 and sys.argv[1] == 'delegation-report':
+    # #700 : que sont devenues les délégations ; lecture seule, des nombres seulement.
+    import delegation_report
+    sys.exit(delegation_report.main(Path(__file__).resolve().parent, sys.argv[2:]))
 
 if len(sys.argv) > 1 and sys.argv[1] == 'ux-review-config':
     import ux_review_setup
@@ -259,12 +294,14 @@ def share_files():
     from yaml_contract import YAML_FILES
     # Sources de l'app native et scripts de build : exportés, jamais embarqués.
     extra = ('README.md', 'Native.swift', 'Dashboard.swift', 'FoundationExplain.swift', 'Embedding.swift', 'Vault.swift',
-             'Presence.swift', 'native-install', 'restart-chain')
+             'Presence.swift', 'RelayKey.swift', 'native-install', 'restart-chain')
     build = ('package_helpers.py', 'native_contract.py', 'package_runtime.py', 'RepriseProcess.swift', 'StateSetup.swift',
              'Integrations.swift', 'SchedulerService.swift', 'IronClawConnection.swift',
              'EcosystemStatus.swift', 'AgentMap.swift', 'CodexDaemon.swift', 'ChildService.swift', 'Intents.swift', 'ProjectsUI.swift', 'ProjectsEditors.swift', 'PilotageChat.swift', 'ClonedApps.swift', 'ServicesPage.swift', 'TokensPage.swift', 'ConnectorCard.swift', 'BrandMark.swift', 'app_intents_build.py', 'native_build_cache.py',
              'Composer/ComposerCore.swift', 'Composer/ComposerModel.swift', 'Composer/ComposerPanel.swift',
-             'Composer/ComposerView.swift', 'Composer/DictationEngine.swift', 'Composer/RequestStructurer.swift',
+             'Composer/ComposerView.swift', 'Composer/DictationEngine.swift', 'Composer/RequestStructurer.swift', 'Composer/LocalResponder.swift',
+             'Pilotage/PilotageConversation.swift', 'Pilotage/PilotageMarkdown.swift', 'Pilotage/PilotageMarkdownView.swift', 'Pilotage/PilotageMessageView.swift',
+             'Pilotage/PilotageModel.swift', 'Pilotage/PilotageComposerView.swift', 'Pilotage/PilotageRequestCard.swift',
              'release_build.py', 'relaunch',
              'python-runtime.lock.json', 'PYTHON-THIRD-PARTY-NOTICES.txt')
     yaml = tuple('vendor/yaml/' + name for name in YAML_FILES)
@@ -442,6 +479,7 @@ def main():
     claude_auto.add_argument('--transport', choices=('quick-apply', 'cdp'))
     claude_auto.add_argument('--enabled', choices=('true', 'false'), required=True)
     sub.add_parser('links-status', help='Liaisons entre applications : graphe de dépendances, lecture seule (#538)')
+    sub.add_parser('claude-direct-sessions', help='Sessions `claude -p` absentes du registre de délégations, lecture seule (#690)')
     ag_quota = sub.add_parser('antigravity-quota-status')
     ag_quota.add_argument('--refresh', action='store_true',
                           help='Read local Antigravity.app GetUserStatus and agy/AI Studio surface; no inference')
@@ -509,6 +547,7 @@ def main():
             _exe = codex_executable()
         return _exe
     if args.action == 'snapshot':
+        import claude_direct_sessions
         import links_status
         import quota_knowledge
         import reprise_health
@@ -545,9 +584,14 @@ def main():
             'quota_knowledge': section('quota_knowledge', _quota),
             'antigravity_quota': section('antigravity_quota', lambda: quota_knowledge.antigravity_overview(sdb, refresh=False)),
             'links': section('links', lambda: links_status.status(ROOT, STATE)),
+            'claude_direct': section('claude_direct', lambda: claude_direct_sessions.scan(STATE)),
             'errors': errors,
         }
         print(json.dumps(out, ensure_ascii=False))
+        return
+    if args.action == 'claude-direct-sessions':
+        import claude_direct_sessions
+        print(json.dumps(claude_direct_sessions.scan(STATE), ensure_ascii=False))
         return
     if args.action == 'links-status':
         import links_status
@@ -937,6 +981,22 @@ def main():
             cleanup(STATE)
         except (ValueError, OSError, sqlite3.Error):
             pass
+        # Ménage horaire (docs/specs/PHOTOS-ISSUE.md) : dossiers d'issue créés par Reprise et devenus
+        # inutiles, photos expirées, copies de tests restées après un plantage. Trace 'issue_sweep'.
+        try:
+            import reprise_issue_sweep
+            import reprise_verify
+            now = dt.datetime.now().timestamp()
+            if now - ((scheduler.get(db, 'issue_sweep') or {}).get('checked_at') or 0) >= reprise_issue_sweep.EVERY_SECONDS:
+                with db:
+                    scheduler.put(db, 'issue_sweep', {'status': 'running', 'checked_at': now})
+                reprise_verify.sweep_orphans()
+                summary = reprise_issue_sweep.run(STATE, apply_changes=True)
+                with db:
+                    scheduler.put(db, 'issue_sweep', dict(summary, status='done', checked_at=now))
+        except Exception as error:
+            with db:
+                scheduler.put(db, 'issue_sweep', {'status': 'error', 'checked_at': dt.datetime.now().timestamp(), 'error': type(error).__name__ + ': ' + str(error)[:200]})
         try:
             import reprise_health
             reprise_health.watch(db, ROOT)
@@ -960,6 +1020,16 @@ def main():
             with db:
                 scheduler.put(db, 'last_error', message)
             print(message, file=sys.stderr)
+        # Anciennes releases d'intégration : seule la dernière est gardée (décision opérateur 26/12),
+        # les autres dès qu'elles ne servent plus ; au plus un passage par heure, non bloquant.
+        try:
+            import release_cleanup
+            summary = release_cleanup.run(STATE, every=release_cleanup.INTERVAL)
+            if summary['status'] not in ('waiting', 'absent'):
+                with db:
+                    scheduler.put(db, 'release_cleanup', dict(summary, checked_at=dt.datetime.now().timestamp()))
+        except Exception as error:
+            print('Nettoyage des anciennes releases indisponible : ' + type(error).__name__, file=sys.stderr)
         # Prochaine échéance de relance pour le harness (#575) : STATE/next-wake.json, non bloquant.
         try:
             import next_wake

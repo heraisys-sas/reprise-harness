@@ -55,7 +55,7 @@ def record_event(db, scope, key, kind, now=None, **fields):
         'receipt_revision': fields.get('receipt_revision'),
         'result_sha256': fields.get('result_sha256'),
         'terminal_evidence': fields.get('terminal_evidence'),
-        'work_completed': fields.get('work_completed'),
+        'turn_completed': fields.get('turn_completed'),
         'receipt_ref': fields.get('receipt_ref'),
     }
     db.execute('''INSERT OR IGNORE INTO notification_events(
@@ -65,7 +65,7 @@ def record_event(db, scope, key, kind, now=None, **fields):
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)''',
         (fields['event_id'], scope, key, row['attempt_id'], row['thread_id'],
          row['turn_id'], kind, row['receipt_revision'], row['result_sha256'],
-         row['terminal_evidence'], row['work_completed'], row['receipt_ref'],
+         row['terminal_evidence'], row['turn_completed'], row['receipt_ref'],
          float(now if now is not None else time.time())))
 
 
@@ -169,6 +169,6 @@ def _row_event(row):
         'event_id': row[0], 'request_key': row[1], 'attempt_id': row[2],
         'thread_id': row[3], 'turn_id': row[4], 'kind': row[5],
         'receipt_revision': row[6], 'result_sha256': row[7],
-        'terminal_evidence': row[8], 'work_completed': bool(row[9]) if row[9] is not None else None,
+        'terminal_evidence': row[8], 'turn_completed': bool(row[9]) if row[9] is not None else None,
         'receipt_ref': row[10], 'created_at': row[11],
     }

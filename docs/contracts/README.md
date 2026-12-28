@@ -28,11 +28,14 @@ réelles ou simulées avec preuve), **partiel** (une partie livrée, le reste tr
 | [ASI1-ORCHESTRATION-CONTRACT](ASI1-ORCHESTRATION-CONTRACT.md) | Effort raisonnement asi1 orchestré | Livré |
 | [QUICK-ENTRY-CONTRACT](QUICK-ENTRY-CONTRACT.md) | Contrat Quick Entry natif (QTi) — déclenchement Desktop patché | Livré (patch #124) |
 | [DELEGATION-CHANNELS](DELEGATION-CHANNELS.md) | Canaux de délégation et faits établis (détail de la table d'AGENTS.md) | Référence courante |
+| [DSH-MICRO-VM](DSH-MICRO-VM.md) | Mission DSH isolée en micro-VM, relais du modèle et de GitHub (#313) | Prototype, désactivé par défaut |
 | [APP-CLONES-CONTRACT](APP-CLONES-CONTRACT.md) | Clones d'app à identité propre (ReChatGPT, ReClaude) | Référence courante |
 | [APPROVALS-CONTRACT](APPROVALS-CONTRACT.md) | Approbations Codex déléguées (#117) | Référence courante |
 | [CODEX-SESSION-OWNERSHIP](CODEX-SESSION-OWNERSHIP.md) | Propriétaires des sessions Codex (#170) | Partiel (inventaire livré) |
 | [ROUTEUR-DELEGATION-CONTRACT](ROUTEUR-DELEGATION-CONTRACT.md) | Routeur : vetos, seuils, `quality_index` | Livré (lot ①) |
 | [POLICY-ENGINE-CONTRACT](POLICY-ENGINE-CONTRACT.md) | Moteur de politique Datalog en mode ombre, faits incertains, propositions de règles (#325) | Livré en ombre (aucune décision) |
+| [AUTOCLAW-APP](AUTOCLAW-APP.md) | Demandes confiées à l'application AutoClaw (#779) | Livré (PR #780) |
+| [REMOTE-SSH](REMOTE-SSH.md) | Délégation explicite à un agent distant sur SSH (#770) | Livré (PR #777) |
 
 Procédure pour les agents disposant de droits locaux : [QUOTA-LOCAL-ACCEPTANCE](../runbooks/QUOTA-LOCAL-ACCEPTANCE.md) (tests, preuves, commits et passation).
 

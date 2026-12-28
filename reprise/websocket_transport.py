@@ -44,7 +44,8 @@ class WebSocketTransport:
         headers = {name.lower(): value.strip() for name, value in
                    (line.split(':', 1) for line in lines[1:])}
         expected = base64.b64encode(hashlib.sha1(
-            (key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()
+            (key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode(),
+            usedforsecurity=False).digest()).decode()
         status = lines[0].split()
         if (len(status) < 2 or status[1] != '101' or headers.get('sec-websocket-accept') != expected
                 or headers.get('upgrade', '').lower() != 'websocket'

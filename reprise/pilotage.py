@@ -12,6 +12,7 @@ choisi, l'expéditeur refuse en le nommant.
 """
 import hashlib
 import json
+import re
 
 import request_rules
 try:
@@ -19,6 +20,9 @@ try:
 except ImportError:  # pile L5/L6 avant fusion de #434 : même valeur (décision opérateur 11/12, #411 R2)
     QUESTION_MAX_CHARS = 24000
 
+# Mode « Automatique » du chat : le modèle local de l'app répond s'il suffit, sinon la demande
+# part à ASI1 (demande opérateur 26/12). « @ » est exclu des identifiants d'étape : pas de collision.
+AUTO_STEP = '@auto'
 SCOPES = ('projet', 'travail', 'checkpoint')
 UNAVAILABLE = {'status': 'refused', 'code': 'envoi_operateur_indisponible', 'backend': None,
                'message': "Aucune voie opérateur pour reprise_delegate : l'envoi depuis l'app attend #441. "
@@ -31,12 +35,46 @@ def _digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
 
 
-def itinerary(show, personas, text, step, scope='projet', phase=None):
-    """Itinéraire pur, testable : show = project_workflow.show(...), personas = catalogue."""
+def _rules(text, request):
+    """Règles appliquées à la nouvelle demande seule : les échanges joints comme contexte peuvent citer
+    « main », « payant » ou « supprimer » sans rien demander. Un secret bloque partout (G2)."""
+    if request is None:
+        return request_rules.route(text)
+    verdict = request_rules.route(request)
+    if not (verdict or {}).get('secret') and request_rules.contains_secret(text):
+        return dict(request_rules.route(text), context=True,
+                    reason='Un échange précédent contient un secret : ouvrez une nouvelle conversation.')
+    return verdict
+
+
+def persona_instructions(personas, persona_id):
+    """Champ « Instructions données au modèle » du persona, prêt à précéder la demande ; None s'il est vide."""
+    body = (personas.get(persona_id) or {}).get('body') or {}
+    written = (body.get('instructions') or '').strip()
+    return f"Consignes permanentes de votre rôle « {body.get('name') or persona_id} » :\n{written}\n\n" if written else None
+
+
+def with_instructions(personas, persona_id, text):
+    """Premier message d'un fil : consignes du persona, puis la demande. Une suite native ne les répète pas."""
+    prefix = persona_instructions(personas, persona_id)
+    if prefix is None:
+        return text
+    full = f'{prefix}Demande :\n{text}'
+    if len(full) > QUESTION_MAX_CHARS:
+        raise ValueError(f'Demande trop longue avec les instructions du persona : {len(full)} caractères, '
+                         f'maximum {QUESTION_MAX_CHARS}')
+    return full
+
+
+def itinerary(show, personas, text, step, scope='projet', phase=None, request=None):
+    """Itinéraire pur, testable : show = project_workflow.show(...), personas = catalogue.
+    request = la nouvelle demande quand text contient aussi des échanges précédents ; elle doit y figurer."""
     if not isinstance(text, str) or not text.strip():
         raise ValueError('Demande vide')
     if len(text) > QUESTION_MAX_CHARS:
         raise ValueError(f'Demande trop longue : {len(text)} caractères, maximum {QUESTION_MAX_CHARS}')
+    if request is not None and (not isinstance(request, str) or not request.strip() or request not in text):
+        raise ValueError('La nouvelle demande doit figurer dans le texte envoyé')
     if scope not in SCOPES:
         raise ValueError('Portée inconnue : ' + ', '.join(SCOPES))
     workflow = show.get('workflow') or {}
@@ -44,33 +82,45 @@ def itinerary(show, personas, text, step, scope='projet', phase=None):
     view = (show.get('effective') or {}).get(phase)
     if view is None:
         raise ValueError('Phase inconnue pour ce projet')
-    rules = request_rules.route(text)
+    rules = _rules(text, request)
     steps = view.get('steps') or {}
     persona_id = route = None
     routes = []
-    if step is not None:
+    if step == AUTO_STEP:
+        import backend_registry
+        persona_id = (view.get('orchestrator') or {}).get('persona')
+        route = {'harness': 'dsh', **backend_registry.auto_route('dsh')}
+    elif step is not None:
         if step not in steps:
             raise ValueError('Étape inconnue dans cette phase')
         persona_id = steps[step].get('persona')
         body = (personas.get(persona_id) or {}).get('body') or {}
         routes = list(body.get('routes') or [])
         route = routes[0] if routes else None
+    instructions = persona_instructions(personas, persona_id)
     if rules and rules.get('role') == 'refus':
         blocked = {'code': 'regle_refus', 'message': rules.get('reason')}
     elif rules and rules.get('role') == 'operateur':
         blocked = {'code': 'regle_operateur', 'message': rules.get('reason')}
     elif step is None:
         blocked = {'code': 'etape_a_choisir', 'message': "Choisissez l'étape du cycle concernée."}
-    elif persona_id is None or persona_id.startswith('@'):
+    elif step != AUTO_STEP and (persona_id is None or persona_id.startswith('@')):
         blocked = {'code': 'etape_sans_delegation', 'message': "Cette étape n'est pas tenue par un persona délégable."}
     elif route is None:
         blocked = {'code': 'persona_sans_route', 'message': "Ce persona n'a aucune route déclarée."}
+    elif instructions and request_rules.contains_secret(instructions):
+        blocked = {'code': 'instructions_secret',
+                   'message': f"Les instructions du persona « {persona_id} » contiennent un secret : "
+                              "retirez-le dans « Modèles », puis réessayez."}
     else:
         blocked = None
     proposal = {
         'project_id': show.get('project_id'), 'phase': phase, 'step': step, 'scope': scope,
-        'persona': persona_id, 'route': route, 'alternatives': routes[1:],
-        'rules': None if rules is None else {k: rules.get(k) for k in ('rule', 'role', 'reason', 'version')},
+        'persona': persona_id,
+        # Par empreinte seulement : les modifier périme la confirmation et ouvre un nouveau fil.
+        'instructions_sha256': hashlib.sha256(instructions.encode()).hexdigest() if instructions else None,
+        'route': route, 'alternatives': routes[1:],
+        'rules': None if rules is None else {k: rules[k] for k in ('rule', 'role', 'reason', 'version', 'secret', 'context') if k in rules},
         'model': MODEL_PROPOSAL, 'blocked': blocked, 'production_qualified': False,
         'text_sha256': hashlib.sha256(text.encode()).hexdigest(), 'text_chars': len(text),
         'workflow_sha256': show.get('sha256'),
@@ -107,31 +157,48 @@ SENT_STATUSES = ('finished', 'admitted', 'running', 'needs_review')
 WAIT_BACKENDS = {'codex': 600}
 
 
-def request_key(proposal, attempt=1):
+def request_key(proposal, attempt=1, message_id=None):
     """Clé stable par proposition ; « Renvoyer » (décision de l'opérateur) incrémente la tentative,
-    sinon le registre rejouerait le refus déjà enregistré pour la même clé."""
+    sinon le registre rejouerait le refus déjà enregistré pour la même clé. message_id (chat) :
+    poser deux fois la même question est légitime, chaque message a donc sa propre demande."""
     import operator_delegate
     key = operator_delegate.request_key_for(_digest(proposal))
     if not isinstance(attempt, int) or attempt < 1 or attempt > 99:
         raise ValueError('Tentative entre 1 et 99')
+    if message_id is not None:
+        if not isinstance(message_id, str) or not re.fullmatch(r'[0-9A-Za-z-]{1,64}', message_id):
+            raise ValueError('Identifiant de message invalide')
+        key = f'{key}-{message_id}'
     return key if attempt == 1 else f'{key}-{attempt}'
 
 
-def delegate_sender(project_root, grant, delegate=None, attempt=1):
-    """Expéditeur réel (#441) : un appel operator_delegate.delegate, clé stable par proposition et tentative."""
+def delegate_sender(project_root, grant, delegate=None, attempt=1, message_id=None, answer=None,
+                    thread_id=None, followup=None):
+    """Expéditeur réel (#441) : un appel operator_delegate.delegate, clé stable par proposition et tentative.
+    thread_id : poursuit la conversation du backend (operator_delegate.followup) au lieu d'en ouvrir une."""
     import operator_delegate as od
     call = delegate or od.delegate
+    read = answer or od.answer
 
     def sender(proposal, text):
         route = proposal.get('route') or {}
         backend = route.get('harness')
         try:
-            args = od.route_args(route, text, request_key(proposal, attempt))
+            args = od.route_args(route, text, request_key(proposal, attempt, message_id), kind='chat')
             if backend in WAIT_BACKENDS:
                 args['wait_seconds'] = WAIT_BACKENDS[backend]
-            result = call(project_root, grant, args)
+            if thread_id is None:
+                result = call(project_root, grant, args)
+            else:
+                args = {k: v for k, v in args.items() if k != 'kind'} | {'thread_id': thread_id}
+                result = (followup or od.followup)(project_root, grant, args)
         except od.Refused as refused:
             return {'status': 'refused', 'code': refused.code, 'message': refused.message, 'backend': backend}
+        except ValueError as error:
+            if thread_id is None:
+                raise
+            return {'status': 'refused', 'code': 'suite_impossible', 'backend': backend,
+                    'message': f'Cette conversation ne peut pas être poursuivie ({error}).'}
         backend = result.get('backend') or backend
         state = result.get('status')
         if state in SENT_STATUSES:
@@ -139,6 +206,9 @@ def delegate_sender(project_root, grant, delegate=None, attempt=1):
                     'receipt': {'request_key': args['request_key'], 'state': state,
                                 'available': result.get('available'), 'total_length': result.get('total_length'),
                                 'requested_by': result.get('requested_by')}}
+        message = result.get('reason') or result.get('message')
+        if not message and result.get('available'):  # le reçu compact ne porte pas la cause : la lire au registre
+            message = read(project_root, grant, args['request_key']).get('message')
         return {'status': 'refused', 'backend': backend, 'code': result.get('reason_code') or state or 'refus_backend',
-                'message': result.get('reason') or result.get('message') or f'Statut du backend : {state}'}
+                'message': message or f'Statut du backend : {state}'}
     return sender

@@ -118,6 +118,16 @@ def credentials_path(home):
     return Path(home) / '.zcode' / 'v2' / 'credentials.json'
 
 
+def secret_command(home):
+    """Commande shell qui crée le secret chiffrant la connexion, sans jamais remplacer un secret existant.
+
+    AutoClaw2 lit ce fichier (0600) à côté des identifiants quand il n'atteint pas le Trousseau ; l'app 2.9.1
+    ne livre pas la bibliothèque du Trousseau, et `login` échoue sans lui (#767)."""
+    secret = shlex.quote(str(credentials_path(home).with_name('credential-secret')))
+    return ('(umask 077 && mkdir -p %s && { [ -s %s ] || /usr/bin/openssl rand -hex 32 > %s; })'
+            % (shlex.quote(str(credentials_path(home).parent)), secret, secret))
+
+
 def child_paths(home):
     home = Path(home)
     return {'HOME': str(home), 'ZCODE_DATA_BASE_DIR': str(home),
@@ -129,8 +139,8 @@ def operator_command(program=DEFAULT_PROGRAM, home=None):
     home = Path(home or default_home())
     found = paths(program)
     env = ' '.join('%s=%s' % (key, shlex.quote(value)) for key, value in child_paths(home).items())
-    return ('mkdir -p -m 700 %s && cd %s && env %s %s %s login zai'
-            % (shlex.quote(str(home)), shlex.quote(str(home)), env,
+    return ('mkdir -p -m 700 %s && cd %s && %s && env %s %s %s login zai'
+            % (shlex.quote(str(home)), shlex.quote(str(home)), secret_command(home), env,
                shlex.quote(str(found['node'])), shlex.quote(str(found['zcode']))))
 
 
@@ -384,11 +394,20 @@ def command(program, root, prompt, thread_id=None):
             *(['--resume=' + thread_id] if thread_id else [])]
 
 
-def run(argv, cwd, env, timeout):
+def _report_stream(line, on_stream):
+    try:
+        import delegation_stream
+        for kind, text in delegation_stream.parse_jsonl_stream_event(line, 'autoclaw'):
+            on_stream(kind, text)
+    except Exception:
+        pass
+
+
+def run(argv, cwd, env, timeout, on_stream=None):
     """Sortie bornée, délai mural ; le groupe est tué en fin de tour (aucun descendant ne survit)."""
     with subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, start_new_session=True) as process:
-        output, errors = bytearray(), bytearray()
+        output, errors, told = bytearray(), bytearray(), 0
         deadline = time.monotonic() + timeout
         try:
             with selectors.DefaultSelector() as streams:
@@ -404,6 +423,10 @@ def run(argv, cwd, env, timeout):
                             streams.unregister(key.fileobj)
                         else:
                             key.data.extend(chunk)
+                            if on_stream and key.data is output and (end := output.rfind(b'\n', told)) >= 0:
+                                for line in output[told:end].split(b'\n'):
+                                    _report_stream(line, on_stream)
+                                told = end + 1
                             if len(output) + len(errors) > MAX_OUTPUT:
                                 raise OverflowError('zcode output exceeds limit')
             try:
@@ -472,7 +495,7 @@ def outcome(code, stdout, stderr, requested):
 
 
 def review(program, root, question, *, route, home, state, thread_id=None, paths_=None, timeout=300,
-           evidence=''):
+           evidence='', on_stream=None):
     """Un tour headless en lecture seule ; reçu {status, thread_id, response, usage, route, billing, config_digest}."""
     root = Path(root).resolve(strict=True)
     if not root.is_dir() or not isinstance(question, str) or not question.strip() or len(question) > QUESTION_MAX_CHARS:
@@ -516,8 +539,9 @@ def review(program, root, question, *, route, home, state, thread_id=None, paths
     try:
         config, digest, digests = write_config(state, program, provider, model)
         result |= {'config_digest': digest, **digests}
+        extra_run = {'on_stream': on_stream} if on_stream is not None else {}
         code, stdout, stderr = run(command(program, root, prompt, thread_id), str(root),
-                                   child_environment(home, config), timeout)
+                                   child_environment(home, config), timeout, **extra_run)
         result |= outcome(code, stdout, stderr, thread_id)
         # Déconnexion : credentials.json subsiste (jetons effacés) ; le refus
         # d'authentification porte alors la commande de connexion opérateur.

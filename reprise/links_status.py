@@ -36,6 +36,8 @@ ROUTES = {
     'antigravity-app': ('Antigravity.app · agentapi', 'connector:antigravity', None),
     'antigravity-cli': ('CLI agy · Google AI Studio', 'connector:antigravity', None),
     'foundation-models': ('Foundation Models · sur ce Mac', None, None),
+    'autoclaw-app': ('AutoClaw · app', 'connectors', None),
+    'remote-ssh': ('Agent distant · SSH', 'connectors', None),
     'ironclaw': ('IronClaw · SSH distant', 'connection:ironclaw', None),
 }
 CLIENTS = {

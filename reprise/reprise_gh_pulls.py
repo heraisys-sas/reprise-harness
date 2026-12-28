@@ -45,6 +45,9 @@ NONE_SWEEP_SECONDS = 7 * 24 * 3600   # CI `none` rebalayee 7 jours apres la fusi
 REPORT_STALE_SECONDS = 10 * 60      # reservation failure_reporting reprise apres 10 min
 _EXTRA_MERGE_COLUMNS = (('merged_at', 'REAL'), ('ci_reserved_at', 'REAL'), ('override_note', 'TEXT'))
 _FAILED = ('failure', 'error', 'cancelled', 'timed_out')
+_RERUNNABLE = ('cancelled', 'failure', 'timed_out')
+# Codes HTTP ou GitHub n'a pas accepte la relance : la reservation est liberee.
+_RERUN_REJECTED = (400, 401, 403, 404, 409, 422, 429)
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS gh_pulls (
@@ -67,6 +70,16 @@ SCHEMA = (
         status TEXT NOT NULL, ts REAL NOT NULL, resolved_at REAL,
         resolved_by TEXT, merge_sha TEXT,
         PRIMARY KEY (repo, number, head_sha))""",
+    # #764 : table additive ; la cle primaire porte le plafond d'une relance.
+    """CREATE TABLE IF NOT EXISTS gh_ci_reruns (
+        repo TEXT NOT NULL, head_sha TEXT NOT NULL, run_id INTEGER NOT NULL,
+        number INTEGER NOT NULL, actor TEXT NOT NULL, token_id TEXT,
+        state TEXT NOT NULL, http_status INTEGER, ts REAL NOT NULL,
+        PRIMARY KEY (repo, head_sha, run_id))""",
+    """CREATE TABLE IF NOT EXISTS gh_review_requests (
+        task_id TEXT PRIMARY KEY, repo TEXT NOT NULL, number INTEGER NOT NULL,
+        head_sha TEXT NOT NULL, harness TEXT NOT NULL, requested_by TEXT NOT NULL,
+        status TEXT NOT NULL, ts REAL NOT NULL)""",
 )
 
 
@@ -105,8 +118,11 @@ class ReviewStore(object):
         except reprise_gh_actors.ActorError as exc:
             raise reprise_gh.GhError(str(exc)) from None
         descriptor = os.open(self.path, os.O_RDWR | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0), 0o600)
-        os.close(descriptor)
-        if stat.S_IMODE(os.stat(self.path).st_mode) & 0o077:
+        try:
+            mode = stat.S_IMODE(os.fstat(descriptor).st_mode)
+        finally:
+            os.close(descriptor)
+        if mode & 0o077:
             raise reprise_gh.GhError('Le registre des revues gh doit etre prive (0600)')
         self.db = sqlite3.connect(self.path, timeout=5, isolation_level=None)
         sqlite_wal_kit.check_component_version(self.db, 'gh_reviews', 1)
@@ -152,6 +168,21 @@ class ReviewStore(object):
                                (repo, number, head_sha)).fetchall()
         return [{'actor': r[0], 'harness': r[1], 'verdict': r[2]} for r in rows]
 
+    def record_review_request(self, repo, number, head_sha, harness, task_id, requested_by, now=None):
+        """Revue confiee a un harness sans client MCP (#663) ; statut sent."""
+        self.db.execute('INSERT INTO gh_review_requests VALUES (?,?,?,?,?,?,?,?)',
+                        (task_id, repo, number, head_sha, harness, requested_by, 'sent',
+                         time.time() if now is None else now))
+
+    def review_requests(self, repo, number, head_sha, status):
+        rows = self.db.execute('SELECT task_id, ts FROM gh_review_requests WHERE repo=? AND number=? '
+                               'AND head_sha=? AND status=? ORDER BY ts',
+                               (repo, number, head_sha, status)).fetchall()
+        return [{'task_id': r[0], 'ts': r[1]} for r in rows]
+
+    def set_review_request(self, task_id, status):
+        self.db.execute('UPDATE gh_review_requests SET status=? WHERE task_id=?', (status, task_id))
+
     def auto_review_cycles(self, repo, number):
         """Nombre de head_sha distincts ayant recu request_changes par revue auto Reprise."""
         row = self.db.execute(
@@ -190,6 +221,26 @@ class ReviewStore(object):
             "AND (COALESCE(ci_state, '') != 'failure_reporting' OR ci_reserved_at IS NULL "
             "OR ci_reserved_at < ?)", (now, repo, merge_sha, now - REPORT_STALE_SECONDS))
         return cursor.rowcount == 1
+
+    def reserve_rerun(self, repo, head_sha, run_id, number, actor, token_id, now=None):
+        """Reservation atomique avant le POST (#764) ; False si la relance est deja consommee."""
+        try:
+            self.db.execute('INSERT INTO gh_ci_reruns VALUES (?,?,?,?,?,?,?,?,?)',
+                            (repo, head_sha, run_id, number, actor, token_id, 'pending', None,
+                             time.time() if now is None else now))
+        except sqlite3.IntegrityError:
+            return False
+        return True
+
+    def set_rerun(self, repo, head_sha, run_id, state, http_status=None):
+        self.db.execute('UPDATE gh_ci_reruns SET state=?, http_status=? '
+                        'WHERE repo=? AND head_sha=? AND run_id=?',
+                        (state, http_status, repo, head_sha, run_id))
+
+    def release_rerun(self, repo, head_sha, run_id):
+        """Libere une reservation dont GitHub a refuse le POST (jamais une issue incertaine)."""
+        self.db.execute("DELETE FROM gh_ci_reruns WHERE repo=? AND head_sha=? AND run_id=? "
+                        "AND state='pending'", (repo, head_sha, run_id))
 
     def set_override_note(self, repo, merge_sha, note):
         self.db.execute('UPDATE gh_merges SET override_note=? WHERE repo=? AND merge_sha=?',
@@ -363,8 +414,9 @@ def _refusal_message(number, head_sha, verdict, auto_skipped=None):
             parts.append('harness exclus (auteur) : %s' % ', '.join(verdict['excluded_harnesses']))
         if verdict['approved_harnesses']:
             parts.append('deja comptes : %s' % ', '.join(verdict['approved_harnesses']))
-    parts.append('Faire relire par une autre route : reprise_gh_review depuis un autre harness, '
-                 'ou reprise_delegate en mode revue.')
+    parts.append('Faire relire par un autre harness, qui enregistre lui-meme son verdict avec '
+                 'reprise_gh_review (acces gh « write » requis). Une revue par reprise_delegate '
+                 'n\'est pas enregistree et ne compte pas.')
     return ' '.join(parts)
 
 
@@ -407,6 +459,8 @@ def merge(who, store, repo, number, method='merge', override_reason=None,
             'reste a l\'operateur (reprise gh merge --override-review --reason).' % (number, base, ', '.join(allowed)))
     grant, verdict, auto_result, ci_before = None, None, None, None
     if decision == 'review_required' and override_reason is None:
+        import reprise_gh_metaai
+        metaai = reprise_gh_metaai.collect_for_merge(who, store, repo, key, number, head_sha, **kwargs)
         verdict = evaluate(reprise_gh.review_params(policy, rule), store.pull_author(key, number),
                            store.reviews(key, number, head_sha))
         auto_skipped = None
@@ -438,7 +492,12 @@ def merge(who, store, repo, number, method='merge', override_reason=None,
                    reason='reviews_missing', rule=rule, head_sha=head_sha, missing=verdict['missing'],
                    blocking=verdict['blocking_harnesses'],
                    **({'auto_review_skipped': auto_skipped} if auto_skipped else {}))
-            raise reprise_gh.GhError(_refusal_message(number, head_sha, verdict, auto_skipped=auto_skipped))
+            refusal = _refusal_message(number, head_sha, verdict, auto_skipped=auto_skipped)
+            if metaai and metaai['status'] != 'recorded':
+                refusal += ' Revue demandee a Meta AI : %s.' % {
+                    'waiting': 'reponse en attente', 'unclear': 'reponse sans verdict exploitable',
+                }.get(metaai['status'], 'pont illisible (%s)' % metaai.get('reason'))
+            raise reprise_gh.GhError(refusal)
         grant = 'review_satisfied'
     elif decision == 'review_required':
         grant = 'operator_override'
@@ -533,10 +592,15 @@ def ci_state(who, repo, sha, **kwargs):
     failure, error, cancelled ou timed_out.
     """
     _s, combined = _request(who, 'GET', '/repos/%s/commits/%s/status' % (repo, sha), op='read', **kwargs)
-    _c, runs = _request(who, 'GET', '/repos/%s/commits/%s/check-runs?per_page=100' % (repo, sha),
-                        op='read', **kwargs)
+    check_runs = []
+    for page in range(1, 11):
+        _c, runs = _request(who, 'GET', '/repos/%s/commits/%s/check-runs?per_page=100&page=%d' % (repo, sha, page),
+                            op='read', **kwargs)
+        batch = (runs or {}).get('check_runs') or [] if isinstance(runs, dict) else []
+        check_runs.extend(batch)
+        if len(batch) < 100:
+            break
     statuses = (combined or {}).get('statuses') or [] if isinstance(combined, dict) else []
-    check_runs = (runs or {}).get('check_runs') or [] if isinstance(runs, dict) else []
     failed, pending = [], False
     for item in statuses:
         state = item.get('state')
@@ -611,6 +675,113 @@ def ci_check(who, store, repo, number, merge_sha, **kwargs):
     return 'failure', issue_number
 
 
+def _rerun_pull(who, repo, run, allowed, head_ref, **kwargs):
+    """(pr, None) pour la PR ouverte dont le head est celui du run, sinon (None, motif)."""
+    linked = run.get('pull_requests')
+    numbers = [p.get('number') for p in linked if isinstance(p, dict)] if isinstance(linked, list) else []
+    numbers = [n for n in numbers if type(n) is int and n > 0][:10]
+    why = 'run_without_pr'
+    for number in numbers:
+        _status, pull = _request(who, 'GET', '/repos/%s/pulls/%d' % (repo, number), op='read',
+                                 repo=repo, **kwargs)
+        if not isinstance(pull, dict) or pull.get('state') != 'open' or pull.get('merged'):
+            why = 'pr_not_open'
+            continue
+        head, base = pull.get('head') or {}, pull.get('base') or {}
+        if head.get('sha') != run['head_sha']:
+            why = 'stale_head_sha'
+        elif canonical_repo(repo, pull) != repo.lower():
+            why = 'pr_other_repo'
+        elif base.get('ref') not in allowed:
+            why = 'base_not_allowed'
+        elif head_ref is not None and (
+                head.get('ref') != head_ref
+                or str((head.get('repo') or {}).get('full_name')).lower() != repo.lower()):
+            why = 'pr_not_taken_issue'
+        else:
+            return dict(pull, number=number), None
+    return None, why
+
+
+def _has_failed_job(who, repo, run_id, **kwargs):
+    """Au moins un job cancelled / failure / timed_out sur la derniere tentative (10 pages au plus)."""
+    for page in range(1, 11):
+        _status, data = _request(
+            who, 'GET', '/repos/%s/actions/runs/%d/jobs?filter=latest&per_page=100&page=%d' % (repo, run_id, page),
+            op='read', repo=repo, **kwargs)
+        jobs = data.get('jobs') if isinstance(data, dict) else None
+        if not isinstance(jobs, list):
+            raise reprise_gh.GhError('Run %d : liste des jobs illisible' % run_id)
+        if any(isinstance(j, dict) and j.get('conclusion') in _RERUNNABLE for j in jobs):
+            return True
+        if len(jobs) < 100:
+            break
+    return False
+
+
+def rerun_failed(who, store, repo, run_id, head_ref=None, **kwargs):
+    """Relance les jobs en echec d'un run de PR ouverte (op ci.rerun_failed, #764).
+
+    Une seule relance par (repo, head_sha, run_id). La reservation precede le
+    POST ; elle n'est liberee que si GitHub a refuse l'appel. Reponse perdue,
+    5xx ou interruption : la relance reste consommee (fail-closed).
+    head_ref : branche imposee a la PR (acteur confine a son issue).
+    """
+    repo = reprise_gh.repo_slug(repo)
+    if type(run_id) is not int or run_id < 1:
+        raise reprise_gh.GhError('run_id : entier positif attendu')
+    run_path = '/repos/%s/actions/runs/%d' % (repo, run_id)
+    path = run_path + '/rerun-failed-jobs'
+    policy = reprise_gh.load_policy(kwargs.get('policy_path'), registry_path=kwargs.get('registry_path'))
+    decision, reason, rule = reprise_gh.decide(policy, who['actor'], 'ci.rerun_failed', repo, who['auth'])
+
+    def refuse(why, message, **fields):
+        _audit(who, 'POST', path, 'refused', error=message, kwargs=kwargs, op='ci.rerun_failed',
+               decision='deny', reason=why, rule=rule, run_id=run_id, **fields)
+        raise reprise_gh.GhError('Relance du run %d refusee (%s) : %s.' % (run_id, why, message))
+
+    if decision != 'allow':
+        refuse(reason if decision == 'deny' else 'review_required',
+               'politique %s pour « %s »' % (decision, who['actor']))
+    _status, run = _request(who, 'GET', run_path, op='read', repo=repo, **kwargs)
+    head_sha = run.get('head_sha') if isinstance(run, dict) else None
+    if not isinstance(head_sha, str) or not _SHA_RE.match(head_sha) or run.get('id') != run_id:
+        refuse('run_unreadable', 'reponse GitHub inattendue')
+    if run.get('status') != 'completed':
+        refuse('run_active', 'run non termine (%s)' % str(run.get('status'))[:40], head_sha=head_sha)
+    if run.get('conclusion') == 'success':
+        refuse('run_green', 'run deja vert', head_sha=head_sha)
+    merge_rule = reprise_gh.decide(policy, who['actor'], 'pull.merge', repo, who['auth'])[2]
+    allowed = reprise_gh.merge_bases(policy, merge_rule)
+    pull, why = _rerun_pull(who, repo, run, allowed, head_ref, **kwargs)
+    if pull is None:
+        refuse(why, 'aucune PR ouverte admissible pour le head %s (bases : %s)'
+               % (head_sha[:12], ', '.join(allowed)), head_sha=head_sha)
+    number = pull['number']
+    if not _has_failed_job(who, repo, run_id, **kwargs):
+        refuse('no_failed_job', 'aucun job relancable', head_sha=head_sha, pull=number)
+    # Token resolu avant la reservation : un trousseau indisponible ne consomme rien.
+    token = (kwargs.get('token_provider') or reprise_gh.resolve_token)()
+    key = canonical_repo(repo, pull)
+    if not store.reserve_rerun(key, head_sha, run_id, number, who['actor'], who['token_id']):
+        refuse('rerun_limit', 'relance deja tentee pour ce head (1 au plus)', head_sha=head_sha, pull=number)
+    post_kwargs = dict(kwargs, token_provider=lambda: token)
+    post_kwargs['audit_extra'] = dict(kwargs.get('audit_extra') or {}, run_id=run_id, head_sha=head_sha,
+                                      pull=number)
+    try:
+        status, _payload = _request(who, 'POST', path, op='ci.rerun_failed', repo=repo, **post_kwargs)
+    except reprise_gh.GhError as exc:
+        if exc.status in _RERUN_REJECTED:
+            store.release_rerun(key, head_sha, run_id)
+            raise
+        store.set_rerun(key, head_sha, run_id, 'unknown', exc.status)
+        raise reprise_gh.GhError(
+            'Relance du run %d au resultat incertain : elle reste comptee, aucune nouvelle tentative. %s'
+            % (run_id, exc), status=exc.status) from None
+    store.set_rerun(key, head_sha, run_id, 'accepted', status)
+    return {'status': status, 'run_id': run_id, 'head_sha': head_sha, 'number': number}
+
+
 def merge_request_digest(repo, number, head_sha):
     import hashlib
     return hashlib.sha256(('%s#%d@%s' % (repo.lower(), int(number), head_sha)).encode('utf-8')).hexdigest()
@@ -634,21 +805,26 @@ def merge_request(who, store, repo, number, reason, **kwargs):
                reason='blocking_reviews', head_sha=head_sha, blocking=verdict['blocking_harnesses'])
         raise reprise_gh.GhError('Demande de fusion de #%d refusee (request_changes) : %s' % (
             number, ', '.join(verdict['blocking_harnesses'])))
-    ci = ci_state(who, repo, head_sha, **kwargs)
+    ci_val, _ci_failed = ci_state(who, repo, head_sha, **kwargs)
     store.record_merge_request(
         key, number, head_sha, who['actor'], who['harness'], who.get('token_id'),
-        reason_text[:500], ci.get('state'), reviews,
+        reason_text[:500], ci_val, reviews,
     )
     _audit(who, 'POST', path, 'requested', kwargs=kwargs, op='pull.merge_request',
-           decision=decision, reason=deny_reason, head_sha=head_sha, ci_state=ci.get('state'))
+           decision=decision, reason=deny_reason, head_sha=head_sha, ci_state=ci_val)
     return {
         'status': 'requested', 'repo': key, 'number': number, 'head_sha': head_sha,
-        'ci_state': ci.get('state'), 'reviews_satisfied': verdict['satisfied'],
+        'ci_state': ci_val, 'reviews_satisfied': verdict['satisfied'],
         'digest': merge_request_digest(key, number, head_sha),
     }
 
 
 def confirm_merge_request(who, store, repo, number, head_sha, method='merge', confirm_fn=None, **kwargs):
+    """Confirme par presence operateur une demande de fusion (#596 ; CI 'none' admise pour PR sans CI).
+
+    Refuse toujours failure, pending, unknown, base hors politique et request_changes ;
+    re-verifie head, base, revues et CI juste apres la confirmation.
+    """
     repo = reprise_gh.repo_slug(repo)
     number = _number(number)
     if method not in MERGE_METHODS:
@@ -668,30 +844,100 @@ def confirm_merge_request(who, store, repo, number, head_sha, method='merge', co
         raise reprise_gh.GhError('Aucune demande de fusion en attente pour %s#%d@%s.' % (
             key, number, head_sha[:12]))
     policy = reprise_gh.load_policy(kwargs.get('policy_path'), registry_path=kwargs.get('registry_path'))
-    _, _, rule = reprise_gh.decide(policy, who['actor'], 'pull.merge', repo, who['auth'])
-    verdict = evaluate(reprise_gh.review_params(policy, rule), store.pull_author(key, number),
-                       store.reviews(key, number, head_sha))
-    if verdict['blocking_harnesses']:
+    decision, deny_reason, rule = reprise_gh.decide(policy, who['actor'], 'pull.merge', repo, who['auth'])
+    if decision == 'deny':
         _audit(who, 'PUT', path, 'refused', kwargs=kwargs, op='pull.merge_request.confirm',
-               reason='blocking_reviews', head_sha=head_sha, blocking=verdict['blocking_harnesses'])
-        raise reprise_gh.GhError('Fusion de #%d refusee (request_changes) : %s' % (
-            number, ', '.join(verdict['blocking_harnesses'])))
+               decision=decision, reason=deny_reason, rule=rule, head_sha=head_sha)
+        raise reprise_gh.GhError('Fusion de #%d refusee pour « %s » (%s)' % (number, who['actor'], deny_reason))
+    allowed = reprise_gh.merge_bases(policy, rule)
+
+    def _check_confirm_state(target_pull, stage):
+        current_base = (target_pull.get('base') or {}).get('ref')
+        if current_base not in allowed:
+            _audit(who, 'PUT', path, 'refused', kwargs=kwargs, op='pull.merge_request.confirm',
+                   reason='base_not_allowed', rule=rule, head_sha=head_sha, base=current_base,
+                   allowed_bases=allowed, stage=stage)
+            raise reprise_gh.GhError('Fusion de #%d refusee (base_not_allowed) : base « %s » hors de %s.'
+                                     % (number, current_base, ', '.join(allowed)))
+        current_verdict = evaluate(reprise_gh.review_params(policy, rule), store.pull_author(key, number),
+                                   store.reviews(key, number, head_sha))
+        if current_verdict['blocking_harnesses']:
+            _audit(who, 'PUT', path, 'refused', kwargs=kwargs, op='pull.merge_request.confirm',
+                   reason='blocking_reviews', head_sha=head_sha,
+                   blocking=current_verdict['blocking_harnesses'], stage=stage)
+            raise reprise_gh.GhError('Fusion de #%d refusee (request_changes) : %s' % (
+                number, ', '.join(current_verdict['blocking_harnesses'])))
+        try:
+            state, failed = ci_state(who, repo, head_sha, **kwargs)
+        except Exception as exc:
+            err = (str(exc) if isinstance(exc, reprise_gh.GhError) else type(exc).__name__)[:200]
+            _audit(who, 'PUT', path, 'refused', error=err, kwargs=kwargs, op='pull.merge_request.confirm',
+                   reason='ci_not_green', rule=rule, head_sha=head_sha, ci_state='unknown', stage=stage)
+            raise reprise_gh.GhError('Fusion de #%d refusee (ci_not_green) : CI illisible (%s).' % (number, err))
+        if state not in ('success', 'none'):
+            _audit(who, 'PUT', path, 'refused', kwargs=kwargs, op='pull.merge_request.confirm',
+                   reason='ci_not_green', rule=rule, head_sha=head_sha, ci_state=state,
+                   ci_failed=[f.get('name') for f in failed], stage=stage)
+            raise reprise_gh.GhError('Fusion de #%d refusee (ci_not_green) sur le head %s : %s.'
+                                     % (number, head_sha[:12], state))
+        return current_base, current_verdict, state
+
+    base, verdict, ci_before = _check_confirm_state(pull, 'before_confirm')
     digest = merge_request_digest(key, number, head_sha)
     if confirm_fn is None:
         import operator_presence
         confirm_fn = operator_presence.confirm
+    import secret_patterns
+    import unicodedata
+    safe_reason = ''.join(' ' if ch in '\r\n\t' else ch for ch in req['reason'][:120]
+                          if ch in '\r\n\t' or unicodedata.category(ch)[0] != 'C').strip()
+    prompt = 'Fusionner %s#%d (%s, base=%s, CI=%s) : %s' % (
+        key, number, head_sha[:12], base, ci_before, safe_reason)
     try:
-        confirm_fn(digest, 'Fusionner %s#%d (%s)' % (key, number, head_sha[:12]))
+        confirm_fn(digest, prompt)
     except Exception as err:
         _audit(who, 'PUT', path, 'refused', kwargs=kwargs, op='pull.merge_request.confirm',
                reason='presence_refused', head_sha=head_sha)
         raise reprise_gh.GhError('Fusion de #%d refusee (presence_refused) : %s' % (number, err))
+    # Relecture juste avant le PUT : bloque un retargeting de base ou une CI passee rouge.
+    rechecked_head, rechecked_pull = _open_pull(who, repo, number, **kwargs)
+    if rechecked_head != head_sha:
+        _audit(who, 'PUT', path, 'refused', kwargs=kwargs, op='pull.merge_request.confirm',
+               reason='head_changed', expected_head=head_sha, current_head=rechecked_head, stage='after_confirm')
+        raise reprise_gh.GhError('Fusion de #%d refusee : le head a bouge (%s -> %s).' % (
+            number, head_sha[:12], rechecked_head[:12]))
+    base, verdict, ci_before = _check_confirm_state(rechecked_pull, 'after_confirm')
+    is_override = (decision == 'review_required' and not verdict['satisfied']) or ci_before != 'success'
+    override_reason = secret_patterns.redact(req['reason']) if is_override else None
     payload = {'merge_method': method, 'sha': head_sha}
-    status, data = _request(who, 'PUT', path, body=payload, op='pull.merge', repo=repo, **kwargs)
+    grant = None
+    if decision == 'review_required':
+        grant = 'operator_override' if is_override else 'review_satisfied'
+    status, data = _request(who, 'PUT', path, body=payload, op='pull.merge', repo=repo,
+                            review_grant=grant, **kwargs)
     merge_sha = data.get('sha') if isinstance(data, dict) else None
+    if isinstance(merge_sha, str) and _SHA_RE.match(merge_sha):
+        store.record_merge(key, number, merge_sha, head_sha, who['actor'], who['harness'], override_reason)
+        if override_reason is not None:
+            note = ('<!-- reprise-override: %s %s %s -->\n\n**Fusion confirmee par presence operateur** '
+                    'sur `%s` (base `%s`, CI `%s`).\n\nMotif : %s'
+                    % (who['actor'], head_sha, method, head_sha[:12], base, ci_before, override_reason))
+            try:
+                _request(who, 'POST', '/repos/%s/issues/%d/comments' % (repo, number), {'body': note},
+                         op='pull.merge', repo=repo, review_grant=grant, **kwargs)
+                store.set_override_note(key, merge_sha, 'posted')
+            except Exception as exc:
+                message = str(exc) if isinstance(exc, reprise_gh.GhError) else type(exc).__name__
+                store.set_override_note(key, merge_sha, 'failed: %s' % message[:200])
+                _audit(who, 'POST', '/repos/%s/issues/%d/comments' % (repo, number), 'override_comment_failed',
+                       error=message, kwargs=kwargs, op='pull.merge', merge_sha=merge_sha)
     store.resolve_merge_request(key, number, head_sha, 'merged', who['actor'], merge_sha=merge_sha)
-    return {'status': status, 'merged': True, 'repo': key, 'number': number,
-            'head_sha': head_sha, 'merge_sha': merge_sha}
+    result = {'status': status, 'merged': True, 'repo': key, 'number': number,
+              'head_sha': head_sha, 'merge_sha': merge_sha, 'base': base, 'ci_before': ci_before,
+              'override': is_override}
+    if isinstance(merge_sha, str) and _SHA_RE.match(merge_sha):
+        result.update(_safe_ci(who, store, key, number, merge_sha, **kwargs))
+    return result
 
 
 def ci_sweep(who, store, repo=None, **kwargs):

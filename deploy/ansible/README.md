@@ -19,6 +19,12 @@ Elle ne pose pas de question : l'ancienne app est sauvegardée et le reçu est i
 Rouvrir ensuite DSH, Claude et Codex. À lancer depuis Terminal, pas depuis DSH : le build
 Swift y échoue (constaté le 21/12/2026). (décision opérateur 23/12, #679)
 
+**Mac neuf** : même commande. Ce qui n'est pas encore en place (planificateur, DSH, Claude, Claude Code,
+Codex, Antigravity) est laissé de côté et annoncé ; l'app seule est posée si le registre Reprise n'existe
+pas encore. Ensuite : créer ou importer l'état dans la fenêtre de Reprise, la quitter puis la rouvrir (elle
+installe son planificateur), et brancher les outils voulus depuis l'onglet Intégrations. Les passages
+suivants de `deploy/installer` mettent à jour tout ce qui a été branché. (décision opérateur 25/12, #679)
+
 Pour refaire seulement la vérification finale, sans rien réinstaller : `deploy/verifier`.
 
 L'archive Python épinglée est téléchargée une fois puis gardée dans `~/Library/Caches/Reprise`.
@@ -45,6 +51,7 @@ daemon Quick Apply `claude-desktopd` (socket, lsof, père : enfant de Reprise ou
 | Le planificateur ne tick plus | `--tags services` | repointe le plist scheduler + kickstart | [SCHEDULER-SERVICE](../../docs/runbooks/SCHEDULER-SERVICE.md) |
 | Quick Apply ne répond plus (socket orphelin) | `--tags services` | Reprise quitte proprement puis est rouverte : elle relance ses enfants (claude-desktopd, checkpoint-completions, codexd) ; contrôle que le daemon est son enfant (#564) | [MANAGED-UPDATE](../../docs/runbooks/MANAGED-UPDATE.md#services-enfants-de-reprise-après-apply) |
 | Intégration claude/harness déréglée | `--tags integrations` | plan → apply → verify par API module | — |
+| Le connecteur Desktop Commander manque dans Claude Desktop | `--tags desktop_commander` | vérifie qu’il démarre en micro-VM, sauvegarde la configuration, ajoute l’entrée | [CLAUDE-CONNECTOR](../../docs/integrations/claude/CLAUDE-CONNECTOR.md) |
 | Le pont Meta AI ne répond plus | `--tags metaai` | répare modules/plist metaaid, recycle le daemon, vérifie qu'il tourne (pont fichiers, #277) | [METAI-INTEGRATION](../../docs/integrations/metaai/METAI-INTEGRATION.md) |
 | Copie Meta AI patchée périmée après update de l'app | `--tags metaai-copy -e reprise_metaai_redeploy=true` | plan lu + confirmé à la volée, apply, verify | [METAI-QUICKINVOKE](../../docs/integrations/metaai/METAI-QUICKINVOKE.md) |
 | Installer une nouvelle version | `deploy/installer` | build autonome puis managed_update, sans question | [RUNTIME-PACKAGING](../../docs/runbooks/RUNTIME-PACKAGING.md), [MANAGED-UPDATE](../../docs/runbooks/MANAGED-UPDATE.md) |
@@ -62,7 +69,8 @@ les seules sauvegardes supprimables).
 | `build` | `reprise_build` | construit le bundle via `release_build.py`, sans l'ouvrir |
 | `update` | `reprise_update` | `managed_update` plan/pause/apply/verify (reçu horodaté) ; ferme Reprise avant l'apply |
 | `services` | `reprise_services` | repointe le LaunchAgent scheduler, ouvre ou relance Reprise.app (père de ses services, #564) |
-| `integrations` | `reprise_integrations` | réapplique claude + harness + antigravity via les outils propriétaires |
+| `integrations` | `reprise_integrations` | réapplique `claude`, `harness`, `claude-code` et `antigravity` via les outils propriétaires (supporte `--check`) |
+| `desktop_commander` | `reprise_desktop_commander` | ajoute à Claude Desktop le connecteur Desktop Commander en micro-VM, après Reprise ([CLAUDE-CONNECTOR](../../docs/integrations/claude/CLAUDE-CONNECTOR.md)) |
 | `metaai` | `reprise_metaai` | répare/recycle le pont Meta AI (modules, plist, `metaaid`) |
 | `metaai-copy` | `reprise_metaai` | redéploie la copie patchée (consentement double) |
 | `verify` | `reprise_verify` | preuve par `lsof` (daemon enfant de Reprise, runtime de l'app) + vérification API module des intégrations |
@@ -93,7 +101,7 @@ ansible-playbook deploy.yml                             # tout (build + update i
 
 ## Limites connues
 
-- `reprise_release_sha` vide → dernier build (pas de pilotage par SHA).
+- `reprise_release_sha` vide → dernier build ; renseigné → sélectionne `builds/<sha>/Reprise.app` (échec explicite si absent).
 - Le rôle `services` relance Reprise, donc aussi `codexd`, son enfant (#545) : les tours Codex en cours sont interrompus. Mettre `reprise_restart_app_services=false` pour seulement ouvrir Reprise si elle est fermée.
 - Le pont Meta AI (`metaaid`) reste un LaunchAgent jusqu'au lot 3 de #564 ; le scheduler reste volontairement un LaunchAgent hors de Reprise.app, afin de pouvoir la réveiller (décision opérateur 20/12, #604).
 - Pas encore de `check_mode` fin (`--check` partiellement supporté ; `diag` l'est).

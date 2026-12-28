@@ -78,6 +78,9 @@ permissions ; il n’utilise ni CLI concurrent, ni clic dans l’interface, ni r
 vers une API payante. Une limite de sortie n’est pas un quota de compte : aucun
 reset fournisseur n’est attendu pour ce cas.
 
+Si une fonction attendue manque dans la version de DSH installée, le plugin écrit un
+avertissement et désactive la continuation jusqu’au redémarrage ; DSH continue de tourner.
+
 L’automatisation globale de Reprise en pause bloque la continuation. Deux reprises
 consécutives automatiques maximum protègent contre une succession sans fin ; un
 message opérateur réarme une nouvelle séquence. Les reçus privés sont conservés
@@ -93,6 +96,16 @@ chargement. Coordonner ce rechargement après le travail actif et vérifier les
 reçus de continuation. Retirer l’option du plan retire le plugin de la configuration
 sans effacer les reçus. Les journaux Zstandard peuvent contenir plusieurs trames :
 le lecteur Reprise les parcourt toutes et refuse une trame corrompue ou tronquée.
+
+## Libellé oublié de `run_code` (27 décembre 2026)
+
+En mode PTC, DSH exige `description`, un libellé d’affichage, à chaque appel de
+`run_code`. ASI1 l’oublie souvent : DSH répond `missing required property
+"description"` sans lancer le programme. Le plugin
+`dsh-run-code-description.cjs` remplit alors ce libellé avec la première ligne
+du programme. Il ne modifie ni le code, ni les autorisations, ni les autres
+erreurs d’arguments. L’installation gérée l’ajoute au profil, et Reprise l’ajoute
+à ses délégations DSH en mode PTC (choix d’agent, à valider).
 
 ## Effort bas du mode `asi1-orchestrator` (25 octobre 2026)
 
@@ -131,9 +144,9 @@ le fichier du plugin et les blocs marqués, puis rapporte
 `asi1_effort.configured` avec `client_loaded: unknown`. Aucun appel d’inférence
 n’est effectué.
 
-## Connecteur mémoire partagé — retiré (#324)
+## Ancien connecteur mémoire séparé — retiré (#324)
 
-Depuis la décision #324 du 30/11/2026, la mémoire de Reprise sert Reprise lui-même et n'est plus partagée entre harness. `harness-integration-plan` n'accepte plus `--memory-access`, `--memory-project-id` ni `--memory-scope-id`. Le bloc géré ne contient plus d'entrée `reprise-memory` (`serverName: reprise_memory`), et le skill installé ne mentionne plus d'outils `reprise_memory_*`.
+**État actuel.** Les harness partagent une mémoire commune, `memory.sqlite`, par les outils `reprise_memory_search`, `_get`, `_put`, `_link` et `_checkpoint` du pont principal (décision opérateur 20/12, D07). Une nouvelle installation les reçoit tous ; la mise à jour d'une installation Codex existante n'ajoute que `search` et `get`. La suite de cette section concerne seulement l'ancien connecteur séparé `reprise-memory`, retiré le 30/11/2026. `harness-integration-plan` n'accepte plus `--memory-access`, `--memory-project-id` ni `--memory-scope-id`. Le bloc géré ne contient plus d'entrée `reprise-memory` (`serverName: reprise_memory`), et le skill installé ne mentionne plus d'outils `reprise_memory_*`.
 
 Une installation antérieure qui contient encore ce connecteur est traitée comme une dérive :
 - `harness-integration-inspect` renvoie `memory_connector_legacy` (accès antérieur, action `remove`) ;
@@ -160,7 +173,7 @@ géré : sans option, le plan reprend le réglage réel du profil, conserve une 
 
 Le backend `claude-code` est auto-détecté aux emplacements standards (`PATH`, `~/.local/bin/claude`, Homebrew)
 et vérifié nativement via `claude auth status --json` (décision opérateur 20/12).
-`--claude-program PATH` surcharge ; `--claude-included-quota-confirmed` est un no-op rétrocompatible. Le plan les reporte dans l’entrée du pont, après
+`--claude-program PATH` surcharge ; `--claude-included-quota-confirmed` est sans effet sur le pont, mais le plan l'exige avec `--claude-program`. Le plan les reporte dans l’entrée du pont, après
 `--chatgpt-state` : le chemin tel que donné (un lien symbolique est conservé), puis
 la confirmation. Le manifeste enregistre `claude_program` et
 `harness-integration-inspect` l’expose. Le plan expose `claude_code` (`program`,
@@ -201,8 +214,9 @@ réseau) devant le service `reprise_gh.py`. L'intégration le lance avec
 `--actor <harness> --token-file <absolu>` ; `--registry`, `--policy` et `--audit`
 remplacent au besoin les chemins par défaut (`gh-actors.sqlite`, `gh-policy.json`,
 `gh-audit.jsonl`). Il expose `reprise_gh_read` (GET/HEAD sur `api.github.com`) et,
-seulement avec `--allow-write` **et** un jeton d'acteur valide, `reprise_gh_comment`
-et `reprise_gh_create_issue`. Aucun outil ne prend d'argument `actor` : une clé
+seulement avec `--allow-write` **et** un jeton d'acteur valide, `reprise_gh_comment`,
+`reprise_gh_create_issue`, `reprise_gh_close_issue` et les outils de PR et d'issue décrits
+plus bas. Aucun outil ne prend d'argument `actor` : une clé
 inconnue est refusée. Il n'existe ni verbe d'écriture générique, ni `init`, ni
 écriture de politique par ce canal.
 
@@ -245,12 +259,14 @@ Politique v2 (`gh-policy.json`, écrite directement par l'opérateur) :
                        "distinct_from_author": true},
             "bases": ["dev"]},
            {"id": "default-ci-sweep", "op": "ci.sweep", "decision": "allow"},
+           {"id": "default-ci-rerun-failed", "op": "ci.rerun_failed", "decision": "allow"},
            {"id": "default-api-raw", "op": "api.raw", "decision": "allow", "actors": ["operator"]}]}
 ```
 
 C'est aussi la politique appliquée en l'absence de fichier. Les opérations forment
-une liste fermée : `read`, `issue.comment`, `issue.create`, `pull.create`,
-`pull.review`, `pull.merge`, `ci.sweep`, `api.raw` (motifs `issue.*`, `pull.*`, `ci.*`,
+une liste fermée : `read`, `issue.comment`, `issue.create`, `issue.close`,
+`issue.claim`, `issue.label`, `issue.branch`, `pull.create`,
+`pull.review`, `pull.merge`, `ci.sweep`, `ci.rerun_failed`, `api.raw` (motifs `issue.*`, `pull.*`, `ci.*`,
 `api.*`, `*`). Le filtre
 `actors` est facultatif ; `deny_actors` pose un veto nominatif. La priorité est
 deny > review_required > allow ; une opération inconnue ou un `default` absent
@@ -266,16 +282,37 @@ authentifié avec `--allow-write` et passent par la politique v2 :
   son harness ;
 - `reprise_gh_review` {repo, number, verdict, body} lit le head courant, poste un
   commentaire balisé `<!-- reprise-review: … -->` et enregistre la revue ;
-- `reprise_gh_merge` {repo, number, method}.
+- `reprise_gh_request_review` {repo, number} demande la revue du head courant à Meta AI
+  (décision opérateur 26/12, #663) ; en CLI : `reprise gh request-review --number N`.
+  Meta AI n'a pas de client MCP : Reprise dépose elle-même le diff masqué dans son pont
+  (`inbox/<task_id>/` et `inbox/<task_id>.json`), puis lit `outbox/<task_id>.txt`. La
+  question est fixe. Le verdict n'est enregistré, sous le harness `metaai`, que si
+  `reponse` porte une ligne `Verdict : APPROVE|REQUEST_CHANGES` et une ligne
+  `Commit : <sha>` du head demandé. L'échange est asynchrone : un nouvel appel, ou
+  `reprise_gh_merge`, relève la réponse. Mêmes limites de diff que la revue
+  automatique (#633), sans son plafond de cycles ; comme elle, une PR qui touche un fichier
+  sensible est refusée ;
+- `reprise_gh_merge` {repo, number, method} ;
+- `reprise_gh_rerun_failed` {repo, run_id} (#764) relance les seuls jobs en échec d'un run
+  terminé, rattaché à une PR ouverte vers une base admise et portant son head actuel. Une
+  relance au plus par (dépôt, head, run) ; un résultat incertain (réseau, 5xx) la consomme.
 
 Issues prises par Reprise (#299), même pont (jeton valide, `--allow-write`,
-`--workspace`) : `reprise_issue_take` {number}, `reprise_issue_save` {message},
-`reprise_issue_finish` {summary, outcome} (PR vers `dev`, jamais de fusion) ;
-ménage par `reprise work gc` (dry-run par défaut). Détail : [CHANGELOG](../../../CHANGELOG.md).
+`--workspace`) : `reprise_issue_take` {number}, `reprise_issue_save` {message, number?},
+`reprise_issue_finish` {summary, outcome, number?} (PR vers `dev`, jamais de fusion).
+Un worker autonome (`claude_worker.py`) reçoit `--issue <n>` figé au lancement et
+reste confiné à cette issue (`number` masqué et refusé s'il diffère) ; hors `--issue`,
+`number` est facultatif tant qu'une seule issue est active, sinon le refus liste les
+issues actives (décision opérateur 27/12, #774).
+Ménage et libération opérateur (sans outil MCP) : `reprise work gc` (dry-run par
+défaut), `reprise work list` (lecture seule) et `reprise work release --issue N
+[--state available|blocked] [--reason …]` (dry-run par défaut, `--apply` en terminal
+interactif, worktree et branche conservés ; décision opérateur 27/12, #774).
+Détail : [CHANGELOG](../../../CHANGELOG.md).
 
 Le harness vient toujours du registre des jetons. Aucun outil n'accepte d'acteur,
-d'auteur, de harness ni de sha. Les registres `gh_pulls`, `gh_reviews` et
-`gh_merges` vivent dans `gh-state.sqlite` (0600, dossier 0700, WAL ; ancien `gh-reviews.sqlite` importé puis conservé), à côté de
+d'auteur, de harness ni de sha. Les registres `gh_pulls`, `gh_reviews`,
+`gh_review_requests` et `gh_merges` vivent dans `gh-state.sqlite` (0600, dossier 0700, WAL ; ancien `gh-reviews.sqlite` importé puis conservé), à côté de
 `gh-actors.sqlite`. Le pont et la CLI appliquent la même règle de chemin :
 `--reviews`, sinon le fichier voisin de `--registry`, sinon le chemin par défaut.
 La clé de dépôt est le `full_name` renvoyé par GitHub (`base.repo`), en minuscules,
@@ -296,7 +333,8 @@ Règle de fusion :
   `ci_not_green` (#309) ;
 - la fusion envoie `sha=<head revu>` à GitHub, qui refuse si le head a bougé ;
 - le refus indique les revues manquantes, les harness exclus et la marche à suivre
-  (`reprise_gh_review` depuis une autre route, ou `reprise_delegate` en revue).
+  (`reprise_gh_review` depuis un autre harness en accès `write`). Un avis rendu par
+  `reprise_delegate` n'est pas enregistré et ne compte pas.
 
 Contournement, CLI seulement :
 `reprise gh merge --repo R --number N [--method M] --override-review --reason "…"`.

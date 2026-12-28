@@ -492,6 +492,100 @@ def _exclude_issues(common_dir):
         pass
 
 
+# Marque {at, issue} dans le dossier d'administration d'un worktree reellement cree par Reprise ;
+# absente = dossier preexistant, jamais supprime. Un worktree de revue deleguee (#740) porte en
+# plus review_head, son commit de depart : HEAD y est detache, donc aucune branche n'est occupee.
+MARK_NAME = 'reprise-created.json'
+
+
+def _mark_created(worktree, number, **extra):
+    with open(os.path.join(worktree_git_dir(worktree)[0], MARK_NAME), 'w', encoding='utf-8') as handle:
+        json.dump(dict(extra, at=time.time(), issue=number), handle, sort_keys=True)
+
+
+def delegation_mark(worktree):
+    """Commit de depart d'un worktree de revue cree par Reprise ; None pour tout autre dossier."""
+    try:
+        with open(os.path.join(worktree_git_dir(worktree)[0], MARK_NAME), encoding='utf-8') as handle:
+            return json.load(handle)['review_head']
+    except (WorktreeTampered, OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _untouched(worktree, head):
+    return _git(worktree, 'rev-parse', 'HEAD') == head and not _git(worktree, 'status', '--porcelain')
+
+
+def remove_untouched(workspace, worktree, head):
+    """Retire le worktree s'il est reste sur head sans changement ni fichier ignore par Git (hors caches) ;
+    True si retire. Jamais de --force."""
+    import reprise_issue_save  # import tardif : reprise_issue_save importe ce module
+    if not _untouched(worktree, head) or reprise_issue_save.ignored_data(worktree):
+        return False
+    _git(workspace, 'worktree', 'remove', worktree)
+    _PINNED.discard(os.path.realpath(worktree))
+    return True
+
+
+def _checkout(workspace, target, in_place, start, *options):
+    """Cree le worktree ; in_place : bascule celui qui existe, dont les fichiers ignores restent (#740)."""
+    if not in_place:
+        _git(workspace, 'worktree', 'add', *(options + (target, start)))
+        return
+    try:
+        _git(target, 'checkout', '--no-overwrite-ignore', *(options + (start, '--')))
+    except subprocess.CalledProcessError:  # un fichier ignore serait ecrase
+        raise WorktreeRefused()
+
+
+def _issue_ref(workspace, number, base, remote):
+    """Branche <agent>/<n>-... au commit le plus recent (distante ou locale), sinon la branche de base."""
+    pattern = re.compile(r'^refs/(?:heads|remotes/%s)/[^/]+/%d(-|$)' % (re.escape(remote), number))
+    for ref in _git(workspace, 'for-each-ref', '--sort=-committerdate', '--format=%(refname)',
+                    'refs/remotes/%s' % remote, 'refs/heads').splitlines():
+        if pattern.match(ref):
+            return ref
+    for ref in ('refs/remotes/%s/%s' % (remote, base), 'refs/heads/%s' % base):
+        if _git_ok(workspace, 'show-ref', '--verify', '--quiet', ref):
+            return ref
+    return 'HEAD'
+
+
+def review_worktree(workspace, number, base, remote='origin'):
+    """Worktree <workspace>/issues/<n> d'une revue : (chemin, cree, fetch reussi).
+
+    Aucune reservation ni branche creee. Un dossier existant est rendu tel quel ; seul un
+    worktree marque et reste intact est ramene au dernier commit de la branche."""
+    workspace, common_dir = check_workspace(workspace)
+    target = worktree_path(workspace, number)
+    with work.operation_lock(common_dir):
+        _exclude_issues(common_dir)
+        try:
+            fetched = _git_ok(workspace, 'fetch', '--no-tags', remote)
+        except subprocess.TimeoutExpired:
+            fetched = False
+        _git(workspace, 'worktree', 'prune')
+        head = _git(workspace, 'rev-parse', '%s^{commit}' % _issue_ref(workspace, number, base, remote))
+        existed = os.path.lexists(target)
+        if existed:
+            mark = delegation_mark(target)
+            if mark is None:
+                raise WorktreeRefused()
+            if mark == head or not (remove_untouched(workspace, target, mark) or _untouched(target, mark)):
+                return target, False, fetched
+        _checkout(workspace, target, os.path.lexists(target), head, '--detach')
+        _mark_created(target, number, review_head=head)
+    return target, not existed, fetched
+
+
+def release_review_worktree(worktree):
+    """Retire un worktree de revue reste intact ; True si retire, False s'il est garde."""
+    workspace, common_dir = check_workspace(os.path.dirname(os.path.dirname(worktree)))
+    with work.operation_lock(common_dir):
+        mark = delegation_mark(worktree)
+        return mark is not None and remove_untouched(workspace, worktree, mark)
+
+
 def prepare_worktree(workspace, common_dir, number, branch, base, remote='origin'):
     """fetch puis worktree <workspace>/issues/<n> sur la branche (locale ou distante
     reutilisee), sinon creee depuis <remote>/<base>. Retour (chemin, base_sha)."""
@@ -507,17 +601,23 @@ def prepare_worktree(workspace, common_dir, number, branch, base, remote='origin
             busy = BranchBusy()
             busy.holders = holders
             raise busy
-        if os.path.lexists(target):
+        mark = delegation_mark(target)
+        # worktree de revue intact : remplace par celui de la branche, ou bascule s'il a des fichiers ignores
+        in_place = mark is not None and not remove_untouched(workspace, target, mark) and _untouched(target, mark)
+        existed = os.path.lexists(target) and not in_place
+        if existed:
             if listed.get(os.path.realpath(target)) != ref:
                 raise WorktreeRefused()
         elif _git_ok(workspace, 'show-ref', '--verify', '--quiet', ref):
-            _git(workspace, 'worktree', 'add', target, branch)
+            _checkout(workspace, target, in_place, branch)
         elif _git_ok(workspace, 'show-ref', '--verify', '--quiet', 'refs/remotes/%s/%s' % (remote, branch)):
-            _git(workspace, 'worktree', 'add', '--track', '-b', branch, target, '%s/%s' % (remote, branch))
+            _checkout(workspace, target, in_place, '%s/%s' % (remote, branch), '--track', '-b', branch)
         else:
-            _git(workspace, 'worktree', 'add', '--no-track', '-b', branch, target, '%s/%s' % (remote, base))
+            _checkout(workspace, target, in_place, '%s/%s' % (remote, base), '--no-track', '-b', branch)
         if os.path.islink(target) or os.path.dirname(os.path.realpath(target)) != os.path.dirname(target):
             raise WorktreeRefused()
+        if not existed:
+            _mark_created(target, number)
         base_sha = _git(target, 'merge-base', 'HEAD', '%s/%s' % (remote, base))
     return target, base_sha
 

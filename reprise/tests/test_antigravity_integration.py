@@ -508,6 +508,50 @@ class AntigravityIntegrationTests(unittest.TestCase):
             self.assertTrue(integration.verify(self.root, self.home)['ok'])
         self.assertEqual(integration._carried(manifest)['claude_program'], str(claude_bin))
 
+    def test_claude_write_granted_with_the_route_and_refusal_is_kept(self):
+        def args():
+            mcp = json.loads((self.where['plugin_dir'] / 'mcp_config.json').read_text())
+            return mcp['mcpServers']['reprise-harness']['args']
+        resolve = patch.object(integration.claude_code_integration, 'resolve_program')
+        with resolve as program:
+            program.return_value = '/opt/claude'
+            self.assertIs(self._plan()['claude_workspace_write'], True)
+            self._install()
+            granted = args()
+            self.assertIn('--claude-code-workspace-write', granted)
+            token = granted[granted.index('--claude-worker-token-file') + 1]
+            self.assertEqual(token, str(self.support / 'gh-tokens/claude-code-worker.token'))
+            inspected = integration.inspect(self.root, self.home)
+            self.assertIs(inspected['claude_workspace_write'], True)
+            self.assertIs(inspected['claude_worker_token_present'], False)
+            self.assertFalse(self._plan()['changed'])
+
+            self.assertTrue(self._install(claude_workspace_write=False)['changed'])
+            self.assertNotIn('--claude-code-workspace-write', args())
+            self.assertIn('--claude-program', args())
+            self.assertFalse(self._plan()['changed'])  # choix conservé par les plans suivants
+            self.assertTrue(integration.verify(self.root, self.home)['ok'])
+            self.assertIs(self._plan(claude_workspace_write=True)['claude_workspace_write'], True)
+
+            program.side_effect = ValueError('absent')  # route perdue : le refus reste mémorisé
+            self._install()
+            self.assertNotIn('--claude-program', args())
+            with self.assertRaisesRegex(ValueError, 'claude'):
+                self._plan(claude_workspace_write=True)
+            program.side_effect = None
+            self.assertIs(self._plan()['claude_workspace_write'], False)
+
+    def test_claude_write_cli_flags(self):
+        for flag, expected in ((None, True), ('--claude-code-workspace-write', True),
+                               ('--no-claude-code-workspace-write', False)):
+            with self.subTest(flag=flag), patch.object(integration.claude_code_integration, 'resolve_program',
+                                                       return_value='/opt/claude'), \
+                    patch('sys.stdout', new_callable=StringIO) as out:
+                code = integration.main(self.root, ['antigravity-integration-plan', '--home', str(self.home),
+                                                    '--project-root', str(self.project), *([flag] if flag else [])])
+                self.assertEqual(code, 0, out.getvalue())
+                self.assertIs(json.loads(out.getvalue())['plan']['claude_workspace_write'], expected)
+
     def test_plans_match_allows_only_release_present_false_to_true_issue_580(self):
         from integration_kit import plans_match
         base = {'release_identity': 'id1', 'release_present': False, 'changed': True,

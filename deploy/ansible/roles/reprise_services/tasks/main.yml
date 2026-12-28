@@ -7,6 +7,7 @@
 - name: Localiser le bundle courant
   reprise_bundle:
     builds_dir: "{{ reprise_build_app_path }}"
+    release_sha: "{{ reprise_release_sha }}"
   register: bundle
 
 - name: Repointer le LaunchAgent scheduler vers le release courant

@@ -99,9 +99,10 @@ class PureWaitTests(unittest.TestCase):
     def test_invalid_arguments_and_default_ceiling(self):
         self.assertEqual(mcp.wait_arguments({'request_key': 'k'}), ('k', 150))
         self.assertEqual(mcp.wait_arguments({'request_key': 'k', 'wait_seconds': 600}), ('k', 600))
+        # #682 : un argument inconnu est signalé par Bridge.wait_result, plus refusé.
+        self.assertEqual(mcp.wait_arguments({'request_key': 'k', 'claim_key': 'c'}), ('k', 150))
         cases = [None, {}, {'request_key': ''}, {'request_key': ' '},
-                 {'request_key': 'k' * 129}, {'request_key': 1},
-                 {'request_key': 'k', 'claim_key': 'c'}]
+                 {'request_key': 'k' * 129}, {'request_key': 1}, {'claim_key': 'c'}]
         cases += [{'request_key': 'k', 'wait_seconds': value} for value in
                   (None, True, False, 0, -1, 600.001, float('nan'), float('inf'), '1')]
         with patch.object(TaskStore, 'open_reader') as opener:
@@ -390,10 +391,10 @@ class TransportTests(unittest.TestCase):
         server.start()
         self.addCleanup(server.join, 3)
         self.addCleanup(source.items.put, b'')
-        for i in range(8):
+        for i in range(mcp.MAX_RESULT_WAITS):
             source.put(call(i, request_key='k'))
             entered.get(timeout=2)
-        source.put(call(8, request_key='k'))
+        source.put(call(mcp.MAX_RESULT_WAITS, request_key='k'))
         busy = output.items.get(timeout=2)
         self.assertEqual(decode(busy['result'])['status'], 'busy')
         self.assertFalse(busy['result']['isError'])
@@ -408,7 +409,7 @@ class TransportTests(unittest.TestCase):
         source.items.put(b'')
         server.join(2)
         self.assertFalse(server.is_alive())
-        for _ in range(7):
+        for _ in range(mcp.MAX_RESULT_WAITS - 1):
             left.get(timeout=2)
         self.assertTrue(output.items.empty())
 

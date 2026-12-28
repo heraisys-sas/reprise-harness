@@ -28,7 +28,7 @@ Start with `mcp__reprise_experts__reprise_backends`. Read its returned `project_
 
 ## Bound the investment
 
-Use `mcp__reprise_experts__reprise_delegate` only when it is exposed by the selected integration and the task benefits from another expert. Choose `kind` from `expertise` (reasoning, invariants or implementation contract), `review` (actionable findings with evidence), or `batch` (one coherent bounded generation task). Start with `level: "standard"` when sufficient; `deep` is for a concrete reasoning difficulty, sensitive review or documented unsuccessful approach. A missing fact is not, by itself, a reason to spend a more capable model's inference budget.
+Use `mcp__reprise_experts__reprise_delegate` only when it is exposed by the selected integration and the task benefits from another expert. Choose `kind` from `expertise` (a question or an analysis; Reprise adds no format, so ask for an algorithm, invariants or a contract when you need them), `review` (actionable findings with evidence), or `batch` (one coherent bounded generation task). Start with `level: "standard"` when sufficient; `deep` is for a concrete reasoning difficulty, sensitive review or documented unsuccessful approach. A missing fact is not, by itself, a reason to spend a more capable model's inference budget.
 
 Give the objective, acceptance criteria, established facts, remaining uncertainties, project-relative paths and the smallest useful context. State explicit permissions and constraints, including whether changes or external calls are authorized. Do not forward secrets, full chat history, credentials or permissions from another harness. Break a large job into bounded lots; do not start parallel delegation cascades. Returned text or patches still require the requester to apply and verify them with deterministic tools. An expert's claim is not proof that a patch applies or tests pass.
 
@@ -42,7 +42,7 @@ There is currently no automatic durable clarification protocol. In manual mode, 
 
 ## Recover receipts before continuing
 
-Persist a unique `request_key` locally before every inference call, including follow-ups and aliases; retain it after a lost reply. Supply `parent_request_key` for child delegations. Use `reprise_requests` to list recent project requests or retrieve one by key, and acknowledge a received receipt explicitly. Replaying a key does not start a new attempt. After a timeout, lost response or uncertain parent, inspect the durable receipt before any resend; do not choose a new key to bypass an uncertain-attempt barrier. See [DELEGATION-PERSISTENCE.md](../../contracts/DELEGATION-PERSISTENCE.md).
+Persist a unique `request_key` locally before every inference call, including follow-ups and aliases; retain it after a lost reply. If you omit it, Reprise generates one and returns it with `request_key_generated: true`: save it at once, and after a lost reply find it with `reprise_requests` before resending (décision opérateur 23/12, #682). Supply `parent_request_key` for child delegations. Use `reprise_requests` to list recent project requests or retrieve one by key, and acknowledge a received receipt explicitly. Replaying a key does not start a new attempt. After a timeout, lost response or uncertain parent, inspect the durable receipt before any resend; do not choose a new key to bypass an uncertain-attempt barrier. See [DELEGATION-PERSISTENCE.md](../../contracts/DELEGATION-PERSISTENCE.md).
 
 ### Non-blocking execution via subagents (recommended)
 
@@ -70,7 +70,7 @@ modes never starts a second inference. Existing admission and uncertainty
 barriers remain in force.
 
 1. Read `reprise_requests(request_key=key, view="receipt")`. The manifest contains
-   `status, request_key, state, attempt_id, phase, work_completed,
+   `status, request_key, state, attempt_id, phase, turn_completed,
    terminal_evidence, next_action, acknowledged, available, format,
    total_length, result_sha256`, without result content.
 2. If available, retain the fingerprint and request `view="page", offset=0,
@@ -86,8 +86,9 @@ A result with `status` `blocked_owner` or `blocked_session` is `recorded`: no tu
 submitted, so an equivalent delegation may be requested again under a new `request_key`.
 `running`, `awaiting_approval`, `needs_review`, `blocked_permission` and any exception
 keep the attempt unacknowledged and block an equivalent redispatch; reconcile it without
-redispatching. `interrupted` is terminal but `work_completed` stays false: a confirmed stop
-is not a finished deliverable.
+redispatching. `interrupted` is terminal but `turn_completed` stays false: a confirmed stop
+is not a finished deliverable. `turn_completed: true` only means the turn ended and its answer
+was captured; read the answer to know whether the requested work was delivered.
 
 ### Detached turns and reconciliation
 
@@ -117,7 +118,7 @@ When the native history or its final text is not restitutable, the result stays
 manual SQLite edit. Approval requests are recorded as `awaiting_approval` with
 `pending_request`; the bridge never approves on a human's behalf and never kills that turn
 implicitly. `delegation_collect.py --observe` prints the same read-only manifest, and
-`reprise_requests view="receipt"` carries `phase`, `work_completed`, `terminal_evidence`
+`reprise_requests view="receipt"` carries `phase`, `turn_completed`, `terminal_evidence`
 and `next_action`. There is no polling loop: reconcile is an explicit call.
 
 `format="receipt-json-v1"` describes JSON of the entire persisted `result`
@@ -159,7 +160,7 @@ Respect `quota_blocked`, `budget_blocked`, `busy`, `running`, `awaiting_approval
 
 ## Backend and quota limits
 
-Codex is the default backend. Explicit `claude-code` is auto-detected at standard paths (`PATH`, `~/.local/bin/claude`, Homebrew) and verified natively via `claude auth status --json` (env allowlist strips API keys, never auto-routed — Golden Rule 20/12). It has no tools: only the question and the evidence attached by Reprise are supplied. For any backend, pass `issue` to review the branch of `<workspace>/issues/<n>` (Reprise attaches its diff, uncommitted changes included) and `paths` for full files; do not paste a diff in the question. Read `review_source` in the result for the version reviewed and anything left out (décision opérateur 22/12, #675). Its remaining quota is unknown. AutoClaw v2 (`zcode` headless, #321) and DSH (`reprise-dsh`, #320) are active backends; omitting `dsh_route`/`autoclaw_route` selects `AUTO_ROUTES` (`asi-cloud/asi1` free, `GLM-5.3` included) by default (operator decision 20/12). Offer another engine only after inspecting configured capabilities and billing; never claim a fallback occurred when no alternate adapter ran.
+Codex is the default backend. Explicit `claude-code` is auto-detected at standard paths (`PATH`, `~/.local/bin/claude`, Homebrew) and verified natively via `claude auth status --json` (env allowlist strips API keys, never auto-routed — Golden Rule 20/12). In expertise it has no tools: only the question and the evidence attached by Reprise are supplied. When `reprise_backends` lists `implementation` for `claude-code`, delegate code changes with `backend: "claude-code"`, `mode: "implementation"`, `issue: <n>` and `return_mode: "receipt"`, then chain `wait_result`: a turn can last 20 min (`standard`) or 45 min (`deep`), beyond the MCP client timeout. The worker edits files in the issue worktree and commits through Reprise; it has no shell. Prefer this route to launching `claude -p` yourself (choix d'agent, à valider). For any backend, pass `issue` to review the branch of `<workspace>/issues/<n>` (Reprise attaches its diff, uncommitted changes included) and `paths` for full files; do not paste a diff in the question. If that worktree does not exist (framing review, no code yet), Reprise creates it: never create it yourself, and never in another agent's workspace (décision opérateur 26/12, #740). Read `review_source` in the result for the version reviewed and anything left out (décision opérateur 22/12, #675). Its remaining quota is unknown. AutoClaw v2 (`zcode` headless, #321) and DSH (`reprise-dsh`, #320) are active backends; omitting `dsh_route`/`autoclaw_route` selects `AUTO_ROUTES` (`asi-cloud/asi1` free, `GLM-5.3` included) by default (operator decision 20/12). Offer another engine only after inspecting configured capabilities and billing; never claim a fallback occurred when no alternate adapter ran.
 
 Explicit `backend: "claude-desktop"` uses the structured Quick Apply submission contract: bounded prompt, optional images/files (each under 30 MB) and optional UUID `chatId`; omission lets Desktop choose the active conversation. It dispatches a full turn (`dispatchOnQuickEntrySubmit`). Native overlay submission requires separately granted macOS permissions and a supervised driver; the bridge does not open or automate the UI. Persist `request_key` before submission; do not retry or fall back automatically.
 
@@ -175,7 +176,7 @@ Requester circuit, versioned (issue #277): every Claude Desktop receipt carries 
 
 ### Deliverable and timeout discipline
 
-Give the expert the exact baseline, scope, acceptance checks and enough reads to resolve uncertainty. Request a Git-generated diff checked against a clean baseline, and require an explicit statement of checks actually run. After two failed applications, return diagnostics to the same expert conversation or change implementation method; do not repeatedly regenerate hunk headers. An expired client wait is not a stop: read the receipt, call `reprise_reconcile` and collect a late result instead of rewriting a database state. Only an explicitly authorized stop interrupts the native turn, and it records `work_completed=false`. Preserve request identity and uncertainty until that reconciliation is evidenced.
+Give the expert the exact baseline, scope, acceptance checks and enough reads to resolve uncertainty. Request a Git-generated diff checked against a clean baseline, and require an explicit statement of checks actually run. After two failed applications, return diagnostics to the same expert conversation or change implementation method; do not repeatedly regenerate hunk headers. An expired client wait is not a stop: read the receipt, call `reprise_reconcile` and collect a late result instead of rewriting a database state. Only an explicitly authorized stop interrupts the native turn, and it records `turn_completed=false`. Preserve request identity and uncertainty until that reconciliation is evidenced.
 
 
 ### Deterministic local collection
@@ -237,6 +238,9 @@ background job owned by the supervisor. Keep the key before starting the job;
 do not spend a model turn waiting or repeatedly polling. Default and maximum
 are 600 seconds; positive finite fractional seconds are accepted.
 
+Only `request_key` and `wait_seconds` are used; any other argument is ignored and
+named in `ignored_arguments` (décision opérateur 23/12, #682).
+
 Results carry `backend="claude-desktop"`, `request_key`, `status` and `next_action`:
 `finished` means a committed response (`state=recorded, completed=true, idle=false`,
 canonical `result_sha256`, next action `get_result` on the Desktop connector);
@@ -270,10 +274,30 @@ long-lived background call independently; source/schema checks do not prove it.
 - `reprise_requests` sans `request_key` liste les 100 dernières demandes avec
   `thread_id` (tour natif, sinon résultat persisté) et `backend` : l'appelant
   choisit la session à poursuivre via `reprise_followup` sans autre lecture.
-- `timed_out` ou une réponse perdue laissent la demande `indeterminate` ; la
+- Un tour `dsh` dure au plus 900 s (`execution_seconds` le réduit). Coupé, il rend
+  `timed_out` avec `resumable: true`, `thread_id` et, s'il y en a, `partial_response` :
+  poursuivre par `reprise_followup` avec ce `thread_id`, sans réconciliation
+  (choix d'agent, à valider). Préférer `return_mode="receipt"` puis `wait_result` : en
+  mode `full`, le pont reste occupé jusqu'à la fin du tour et le client MCP peut couper avant.
+- Hors ce cas, `timed_out` ou une réponse perdue laissent la demande `indeterminate` ; la
   barrière d'ancêtre et de signature de `begin()` refuse alors toute demande
   équivalente jusqu'à réconciliation (`reprise_reconcile`, voir aussi
   `release_undispatched`, #265). C'est voulu : jamais de double exécution.
 - Tactique validée le 23/10 : déléguer en **tranches bornées** (diff d'abord,
   aucune commande de vérification dans le même tour). Un lot complet a produit
   `timed_out` à réponse vide là où la même charge en tranches a abouti.
+
+## Outils Reprise dans une session DSH lancée par Reprise (issue #754)
+
+- À chaque tour, l'overlay `--patch` déclare le pont Reprise (`reprise_experts`) : DSH le lance hors du bac à
+  sable de `bash`, et l'agent n'ouvre jamais l'état de Reprise. Le profil `reprise-dsh` n'est pas modifié ; s'il
+  porte déjà l'intégration installée, rien n'est ajouté (choix d'agent, à valider).
+- L'agent reçoit les outils et les backends du demandeur, pas davantage. Les tests déclarés du projet
+  (`reprise_verify`) lui sont toujours ouverts. Une demande de l'opérateur ouvre tous les groupes du profil
+  `desktop`, et GitHub en lecture seule (`reprise_gh`) si ce service est utilisé (choix d'agent, à valider).
+- L'agent peut appeler toutes les routes du demandeur, y compris une autre session DSH (`backend="dsh"`). Chaque
+  délégation compte pour un saut, trois au plus, et trois sessions DSH au plus tournent en même temps. Le choix
+  automatique n'élit jamais un backend déjà dans la chaîne (décision opérateur 27/12, #767). La chaîne passe par
+  `--call-chain`, au cas où le client MCP ne transmettrait pas l'environnement.
+- En mode PTC, ces outils s'appellent depuis `run_code` (`tools.mcp__reprise_experts__…`), dont chaque programme
+  est borné (300 s, voir `PTC_TIMEOUT_MS`). Pour une délégation longue : `return_mode="receipt"`, puis `wait_result`.

@@ -27,6 +27,7 @@ from codex_rpc import Client
 import claude_expert
 from claude_expert import review as claude_review
 import dsh_expert
+import dsh_tools
 import dsh_jobs  # #646 : tour détaché (return_mode=receipt)
 import review_worktree  # #675 : diff et fichiers joints à une revue
 import autoclaw_expert  # #321 : route Reprise → AutoClaw v2 (zcode headless)
@@ -38,6 +39,8 @@ import metaai_bundle
 import apple_expert
 import backend_registry
 import ironclaw
+import autoclaw_app
+import remote_agent
 import reprise_logs
 import reprise_health
 import patch_check
@@ -72,6 +75,7 @@ from expert_schemas import (
     FULL_RESULT_LIMIT,
     INFERENCE_TOOLS,
     METAAI_RETIRED_KEYS,
+    META_AI_BATCH,
     META_AI_RETURN_CONTRACT,
     MODES,
     MODE_SCHEMA,
@@ -102,6 +106,9 @@ from expert_schemas import (
     workspace_writes,
 )
 import expert_slots
+import expert_queue
+import codex_session_pool
+import delegation_stream
 import expert_readonly
 from expert_readonly import (
     MAX_RESULT_SECONDS,
@@ -110,6 +117,7 @@ from expert_readonly import (
     _ledger_backend,
     _ledger_result,
     _ledger_review,
+    stream_arguments,
     wait_arguments,
     wait_content,
     wait_status,
@@ -150,20 +158,6 @@ def _ensure_private_file(path):
         os.close(fd)
 
 
-def _open_private_lock(path):
-    fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
-            raise ValueError(f'Verrou non régulier ou propriétaire invalide : {path}')
-        if info.st_mode & 0o077:
-            os.fchmod(fd, 0o600)
-        return os.fdopen(fd, 'a')
-    except BaseException:
-        os.close(fd)
-        raise
-
-
 def _read_private_json(path_str):
     fd = os.open(path_str, os.O_RDONLY | os.O_NOFOLLOW)
     try:
@@ -183,11 +177,11 @@ MAX_DELEGATION_DEPTH = 3
 
 
 def parse_call_chain(raw):
-    """Parse une chaîne de backends appelants (comma-separated, ordre préservé, dédupliquée)."""
+    """Parse une chaîne de backends appelants (séparés par des virgules ; ordre et répétitions gardés)."""
     if not raw:
         return ()
     items = raw.split(',') if isinstance(raw, str) else list(raw)
-    return tuple(dict.fromkeys(s.strip() for s in items if isinstance(s, str) and s.strip()))
+    return tuple(s.strip() for s in items if isinstance(s, str) and s.strip())
 
 
 class Bridge:
@@ -319,6 +313,13 @@ class Bridge:
         self.db.execute('''CREATE TABLE IF NOT EXISTS expert_active_turns(
             backend TEXT, slot TEXT, thread_id TEXT, request_key TEXT,
             started_at REAL, heartbeat_at REAL, PRIMARY KEY(backend, slot))''')
+        expert_queue.install(self.db)
+        delegation_stream.install(self.db)
+        self.session_pool = codex_session_pool.SessionPool()
+        self._stream_emitter = None
+        self._queue_cancel_lock = threading.Lock()
+        self._queue_waiters = set()
+        self._call_cancel = threading.local()
         import routing_events
         routing_events.setup(self.db)
         routing_events.seed_local(self.db)
@@ -401,6 +402,9 @@ class Bridge:
         return self.experts
 
     def close(self):
+        pool = getattr(self, 'session_pool', None)
+        if pool is not None:
+            pool.close_all()
         self.desktop_tasks, tasks = None, self.desktop_tasks
         self.chatgpt_tasks, chatgpt = None, self.chatgpt_tasks
         self.metaai_tasks, metaai = None, self.metaai_tasks
@@ -669,6 +673,12 @@ class Bridge:
                 raise ValueError('claude-code implementation needs the operator grant --claude-code-workspace-write.')
         return mode
 
+    def cancel_queue_waiters(self):
+        with self._queue_cancel_lock:
+            waiters = list(self._queue_waiters)
+        for event in waiters:
+            event.set()
+
     def _acquire_slot(self, name, args):
         return expert_slots.acquire_slot(self.db, self.experts, name, args)
 
@@ -688,6 +698,12 @@ class Bridge:
             import routing_events
             if expert_router.is_trigger(result):
                 resolved = backend or result.get('backend') or 'codex'
+                if result.get('credit_exhausted'):
+                    # Crédit d'un seul fournisseur (#706) : son refus n'écarte pas asi1,
+                    # route automatique gratuite du même canal.
+                    automatic = backend_registry.auto_route(resolved)
+                    if automatic and automatic['provider'] != (result.get('route') or {}).get('provider'):
+                        return
                 routing_events.record_refusal(self.db, resolved, str(result.get('status')))
         except Exception:
             pass
@@ -801,6 +817,9 @@ class Bridge:
             requested_route=requested_detail, served_route=served_detail)
         import external_rankings
         import routing_events
+        # Une machine nommée (#770) n'a pas d'équivalent : dire que la réponse vient d'ailleurs, et pourquoi.
+        if (result.get('credit_exhausted') or failed == 'remote-ssh') and isinstance(served_result, dict):
+            served_result = dict(served_result, substitution_warning=result.get('reason'))
         return expert_router.annotate(
             served_result, failed, served, requested_detail, served_detail,
             reason='refusal:%s' % result.get('status'),
@@ -832,6 +851,11 @@ class Bridge:
         return {'provider': route.get('provider'), 'model': route.get('model'),
                 'billing': backend_registry.route_billing_of(backend, route)}
 
+    def _verify_source(self):
+        if self.caller_backend == 'dsh':  # tour lancé par Reprise : le temps de ces tests ne compte pas dans son délai
+            return reprise_verify.DSH_TURN
+        return self.client_source or ('clientInfo' if self.client_name else None)
+
     def call(self, name, args):
         if name not in self.allowed_tools:
             raise ToolNotEnabled(name)
@@ -844,11 +868,13 @@ class Bridge:
             return {'status': 'finished', 'automatic_fallback': False, 'quota_knowledge': quota_knowledge.status(self.db, engine, settings, refresh=args.get('refresh', False))}
         if name == 'wait_result':
             return self.wait_result(args)
+        if name == 'reprise_stream':
+            return self.read_stream(args)
         if name == 'reprise_verify':
             # #327 : hors slot d'inférence, hors registre de délégation (aucun jeton de modèle).
             return reprise_verify.submit(self.db_path.parent, self.root, args,
                                          harness=getattr(self, 'client_name', None),
-                                         harness_source=getattr(self, 'client_source', None) or ('clientInfo' if getattr(self, 'client_name', None) else None))
+                                         harness_source=self._verify_source())
         if name == handoff_service.TOOL:
             # #335 lot 2 : lecture locale du journal, hors slot d'inférence et hors registre de délégation.
             return handoff_service.call(self.db_path.parent, self.root, args,
@@ -876,6 +902,12 @@ class Bridge:
         if not isinstance(args, dict):
             raise ValueError('Object arguments required')
         args = enforce_fresh_context(name, args)  # #653 : avant tout créneau ou reçu
+        if name in INFERENCE_TOOLS and (
+                args.get('request_key') is None or isinstance(args['request_key'], str) and not args['request_key'].strip()):
+            # #682 (décision opérateur 23/12) : une clé oubliée est générée et rendue, pas refusée.
+            generated = 'auto-' + uuid.uuid4().hex
+            result = self.call(name, dict(args, request_key=generated))
+            return (dict(result, request_key_generated=True) if result.get('request_key') == generated else result)
         # #646 : verify reste hors de l'identité de la requête : le basculer ne doit pas
         # permettre de relancer une demande encore incertaine.
         verify = None
@@ -884,6 +916,12 @@ class Bridge:
                 raise ValueError('verify: targeted or full, reprise_delegate only')
             verify = args['verify']
             args = {k: v for k, v in args.items() if k != 'verify'}
+        stream_push = False
+        if 'stream' in args:
+            if name not in INFERENCE_TOOLS or type(args['stream']) is not bool:
+                raise ValueError('stream: boolean, inference tools only')
+            stream_push = args['stream']
+            args = {k: v for k, v in args.items() if k != 'stream'}
         if name == 'reprise_delegate' and 'filePaths' in args:
             args = dict(args, filePaths=project_file_paths(self.root, args['filePaths']))
         return_mode = args.get('return_mode', 'full')
@@ -900,9 +938,36 @@ class Bridge:
             busy = (name == 'reprise_followup' and isinstance(args.get('thread_id'), str)
                     and dsh_jobs.running_on_thread(self.db, str(self.root), args['thread_id'],
                                                    args.get('request_key')))
-        slot = None if busy else self._acquire_slot(name, args)
-        if slot is None and detached is not None:
-            slot = (args['backend'], '', '')  # rejeu d'une clé connue : begin() rend le reçu, rien n'est lancé
+        slot = None
+        queue_wait_ms = None
+        if not busy and detached is not None:
+            # Rejeu d'une clé détachée déjà admise : ne prend aucun slot réel devant la file.
+            slot = (args['backend'], '', '')
+        elif not busy:
+            waiter_cancel = getattr(self._call_cancel, 'event', None) or threading.Event()
+            with self._queue_cancel_lock:
+                self._queue_waiters.add(waiter_cancel)
+            try:
+                queued = expert_queue.enqueue_or_wait(
+                    self.db, self.experts, name, args, owner=self.owner,
+                    cancel=waiter_cancel, acquire_fn=self._acquire_slot)
+            finally:
+                with self._queue_cancel_lock:
+                    self._queue_waiters.discard(waiter_cancel)
+            if queued['status'] == 'acquired':
+                slot = queued['slot']
+                queue_wait_ms = int(round(float(queued.get('waited_seconds', 0.0)) * 1000))
+            elif queued['status'] != 'busy':
+                code = queued.get('reason_code') or queued['status']
+                reasons = {
+                    'queue_full': 'Backend queue is full; bounded backpressure refused admission without dispatch.',
+                    'queue_timeout': 'Waited in bounded FIFO queue until deadline; no slot freed, no dispatch.',
+                    'cancelled': 'Queue wait cancelled before slot acquisition; no dispatch.',
+                }
+                return {'status': queued['status'], 'reason_code': code,
+                        'backend': queued.get('backend'), 'automatic_retry': False, 'dispatched': False,
+                        'waited_seconds': queued.get('waited_seconds', 0.0),
+                        'reason': reasons.get(queued['status'], 'Backend busy; no automatic retry.')}
         if slot is None:
             return {'status': 'busy', 'reason_code': 'bridge_busy',
                     'automatic_retry': False, 'dispatched': False,
@@ -915,6 +980,7 @@ class Bridge:
             delegation_resume.run_due(self.db)
         except Exception:
             pass
+        unanswered = None  # source d'une revue : son worktree créé est retiré si l'expert ne répond pas
         try:
             clean = {k: v for k, v in args.items() if k not in ('request_key', 'parent_request_key', 'return_mode')}
             mode = self.execution_mode(name, clean)
@@ -939,6 +1005,7 @@ class Bridge:
             payload = {'tool': name, **clean}
             matter = self._review_matter(clean, clean.get('backend'), mode)  # #675 : lue une fois
             by_issue = matter is not None and 'issue' in clean
+            unanswered = matter['source'] if by_issue else None
             payload['file_evidence'] = (matter['evidence'] if by_issue else
                                         file_evidence(self.root, args.get('paths'), args.get('filePaths'))
                                         if mode == 'expertise' else [])
@@ -986,20 +1053,27 @@ class Bridge:
             # (PilotageChat.swift) ; elle reste synchrone.
             verify_options = {'allowed': 'reprise_verify' in self.allowed_tools, 'harness': self.client_name,
                               'harness_source': self.client_source or ('clientInfo' if self.client_name else None)}
-            # claude-code en implémentation reste synchrone (verrou de worktree #315).
             if (return_mode == 'receipt' and clean.get('backend') in dsh_jobs.DETACHABLE
-                    and not (clean['backend'] == 'claude-code' and mode != 'expertise')
                     and self.client_source != 'cli'):
                 detach = {'evidence': before_evidence, 'baseline': baseline, 'mode': mode, 'verify': verify,
                           'verify_allowed': verify_options['allowed'], 'harness': verify_options['harness'],
                           'harness_source': verify_options['harness_source']}
+            if queue_wait_ms is not None:
+                expert_queue.record_wait(self.db, self.requests.scope, key, queue_wait_ms)
+            self._chain_matter = None
+            emitter = (self._stream_emitter if stream_push else None)
+            stream_writer = delegation_stream.StreamWriter(self.db, self.requests.scope, key, on_emit=emitter)
             try:
-                result = self._call(name, clean, on_turn=attach, **({'detach': detach} if detach else {}),
+                result = self._call(name, clean, on_turn=attach, on_stream=stream_writer.append,
+                                    **({'detach': detach} if detach else {}),
                                     **({'matter': matter} if matter else {}))
                 self._record_observed_refusal(clean.get('backend'), result)
                 result = self.attempt_substitution(name, clean, mode, attach, result, key, matter)
             finally:
                 self.requests.release(key, self.owner)
+            if result.get('dispatch') != dsh_jobs.DISPATCH or result.get('status') != 'admitted':
+                stream_writer.finish(result.get('status') or 'finished')
+            matter = matter or self._chain_matter
             if matter:
                 result = dict(result, review_source=dict(matter['source']))
             if by_issue:  # la réponse vaut pour la version relue, nommée dans review_source
@@ -1011,7 +1085,13 @@ class Bridge:
                     changed = before_evidence != file_evidence(self.root, args.get('paths'), args.get('filePaths'))
                 except (ValueError, OSError):
                     changed = True
-            if result.get('dispatch') == dsh_jobs.DISPATCH and result.get('status') == 'admitted':
+            running = result.get('dispatch') == dsh_jobs.DISPATCH and result.get('status') == 'admitted'
+            if unanswered is not None:
+                # Tour détaché : le runner tranche à la fin. Réponse différée : l'expert a déjà toute la matière.
+                if not running and (result.get('status') != 'finished' or result.get('response') is None):
+                    review_worktree.release(result['review_source'])
+                unanswered = None
+            if running:
                 # #646 : entrées et patch sont vérifiés par le runner au terminal.
                 slot = (result['backend'], '', '')
                 result = self.requests.finish(key, dict(result, admission_only=True))
@@ -1028,7 +1108,7 @@ class Bridge:
                 result = dict(result, status='needs_review', original_status=result.get('status'),
                               original_reason=result.get('reason'),
                               reason='Input files changed during delegation; result requires reconciliation.', input_changed=True)
-            if (result.get('backend') or clean.get('backend')) in ('claude-desktop', 'chatgpt', 'metaai') \
+            if (result.get('backend') or clean.get('backend')) in ('claude-desktop', 'chatgpt', 'metaai', autoclaw_app.BACKEND) \
                     and result.get('status') in ('finished', 'admitted') \
                     and result.get('response') is None:
                 # A desktop submission is only admitted: the MCP round-trip (submit_result) completes it.
@@ -1053,6 +1133,8 @@ class Bridge:
                 return self._tag(self.requests.lookup({'request_key': key, 'view': 'receipt'}), result)
             return self._bounded_full(key, result)
         finally:
+            if unanswered is not None:  # rejeu d'une clé connue, ou échec avant tout résultat
+                review_worktree.release(unanswered)
             self._release_slot(slot)
 
     @staticmethod
@@ -1064,9 +1146,13 @@ class Bridge:
         return manifest
 
     def _review_matter(self, args, backend, mode='expertise'):
-        """#675 : diff d'un worktree d'issue, et `paths` pour les adaptateurs qui n'en envoient pas le contenu."""
-        issue = args.get('issue')
-        if mode != 'expertise' or (issue is None and not (args.get('paths') and backend in review_worktree.NO_CONTENT)):
+        """#675 : diff d'un worktree d'issue, et `paths` pour les adaptateurs qui n'en envoient pas le contenu.
+
+        #682 : un dossier de `paths` passe aussi par ici, sauf pour codex qui l'ouvre lui-même."""
+        issue, paths = args.get('issue'), args.get('paths')
+        if mode != 'expertise' or (issue is None and not (paths and (
+                backend in review_worktree.NO_CONTENT
+                or backend not in (None, 'codex') and review_worktree.has_folder(self.root, paths)))):
             return None
         return review_worktree.collect(self.db_path.parent, self.root, issue, args.get('paths'))
 
@@ -1081,6 +1167,13 @@ class Bridge:
     def wait_result(self, args, cancel=None):
         if 'wait_result' not in self.allowed_tools:
             raise ToolNotEnabled('wait_result')
+        wait_arguments(args)
+        ignored = expert_readonly.ignored_wait_arguments(args)
+        result = self._wait_result({k: v for k, v in args.items() if k in expert_readonly.WAIT_ARGUMENTS}, cancel)
+        # #682 : un argument inconnu ne change pas une lecture ; il est signalé, pas refusé.
+        return dict(result, ignored_arguments=ignored) if ignored and result is not None else result
+
+    def _wait_result(self, args, cancel=None):
         key = args.get('request_key')
         backend = None
         if reprise_verify.is_key(key):
@@ -1094,21 +1187,18 @@ class Bridge:
             previous = _ledger_backend(self.db_path, str(self.root), key)
             if previous in dsh_jobs.DETACHABLE or expert_readonly.has_dsh_job(self.db_path, str(self.root), key):
                 return expert_readonly.dsh_wait_result(self, args, cancel=cancel)
-            if previous == 'metaai':
-                return self._metaai_wait_result(args, cancel)
+            if previous in ('metaai', autoclaw_app.BACKEND):
+                return expert_readonly.metaai_wait_result(self, args, cancel=cancel, backend=previous)
             backend = 'chatgpt' if previous == 'chatgpt' else 'claude-desktop'
         state = self.chatgpt_state if backend == 'chatgpt' else self.desktop_state
         return wait_for_result(state, self.root, args, cancel, backend=backend or 'claude-desktop',
                                ledger=(self.db_path, str(self.root)))
 
-    def _metaai_wait_result(self, args, cancel=None):
-        return expert_readonly.metaai_wait_result(self, args, cancel=cancel)
-
     def _task_snapshot(self, key, backend='claude-desktop'):
         return expert_readonly.task_snapshot(self, key, backend=backend, task_store_cls=TaskStore)
 
-    def _metaai_snapshot(self, key, previous):
-        return expert_readonly.metaai_snapshot(self, key, previous)
+    def _metaai_snapshot(self, key, previous, backend='metaai'):
+        return expert_readonly.metaai_snapshot(self, key, previous, backend)
 
     def _lookup_requests(self, args):
         return expert_readonly.lookup_requests(self, args)
@@ -1121,6 +1211,9 @@ class Bridge:
     def _tag(manifest, result):
         """A receipt manifest reports the delegation status, not the lookup status."""
         manifest['status'] = result['status']
+        if result['status'] == 'admitted' and (result.get('next_call') or {}).get('tool') == 'wait_result':
+            # #682 : une admission n'est pas une réponse à collecter.
+            manifest.update(next_action='wait_result', next_call=result['next_call'])
         manifest.update({k: result[k] for k in ('verify', 'verify_request_key') if k in result})
         return manifest
 
@@ -1144,37 +1237,34 @@ class Bridge:
                     reason='Result exceeds the full-mode delivery limit; read it with reprise_requests view=page or view=full (or delegation_collect.py).')
 
     def _effective_call_chain(self):
-        items = list(self.call_chain)
-        if self.caller_backend and self.caller_backend not in items:
-            items.append(self.caller_backend)
-        return tuple(items)
+        """Sauts déjà faits, appelant compris ; un même backend peut y figurer plusieurs fois."""
+        if self.caller_backend and self.call_chain[-1:] != (self.caller_backend,):
+            return self.call_chain + (self.caller_backend,)
+        return self.call_chain
 
     def _next_call_chain(self, target):
-        return tuple(dict.fromkeys(list(self._effective_call_chain()) + [target]))
+        return self._effective_call_chain() + (target,)
 
     def _delegation_guard(self, backend):
-        """Garde anti-auto-délégation, anti-cycle et profondeur max 3 sauts (#661)."""
-        if self.caller_backend and backend == self.caller_backend:
-            return {'status': 'refused', 'reason_code': 'self_delegation_refused',
-                    'backend': backend, 'caller_backend': self.caller_backend,
-                    'automatic_fallback': False, 'dispatched': False,
-                    'reason': 'Auto-délégation refusée : %s ne peut pas se réadresser une demande.' % backend}
-        if backend in self.call_chain:
-            return {'status': 'refused', 'reason_code': 'delegation_cycle_refused',
-                    'backend': backend, 'call_chain': list(self._effective_call_chain()),
-                    'automatic_fallback': False, 'dispatched': False,
-                    'reason': 'Cycle de délégation refusé : %s figure déjà dans la chaîne (%s).' % (
-                        backend, ' → '.join(self._effective_call_chain()))}
+        """Trois sauts au plus (#661). Un agent peut se redemander un travail à lui-même : chaque saut
+        compte, donc la chaîne s'arrête toujours (décision opérateur 27/12, #767)."""
         effective = self._effective_call_chain()
         if len(effective) >= MAX_DELEGATION_DEPTH:
             return {'status': 'refused', 'reason_code': 'delegation_depth_exceeded',
                     'backend': backend, 'depth': len(effective), 'max_depth': MAX_DELEGATION_DEPTH,
                     'call_chain': list(effective), 'automatic_fallback': False, 'dispatched': False,
-                    'reason': 'Profondeur maximale de délégation atteinte (%d sauts) : %s refusé.' % (
-                        MAX_DELEGATION_DEPTH, backend)}
+                    'reason': 'Profondeur maximale de délégation atteinte (%d sauts : %s) : %s refusé. '
+                              'Faire ce travail dans ce tour.' % (
+                                  MAX_DELEGATION_DEPTH, ' → '.join(effective), backend)}
         return None
 
-    def _call(self, name, args, *, preflight=False, on_turn=None, detach=None, matter=None):
+    def read_stream(self, args, cancel=None):
+        key, after_seq, limit, wait_seconds = stream_arguments(args)
+        return delegation_stream.wait_chunks(
+            self.db_path, self.requests.scope, key,
+            after_seq=after_seq, limit=limit, wait_seconds=wait_seconds, cancel=cancel)
+
+    def _call(self, name, args, *, preflight=False, on_turn=None, on_stream=None, detach=None, matter=None):
         if name not in ('reprise_backends', 'reprise_experts_list', 'reprise_delegate', 'reprise_followup', 'codex_review', 'codex_followup', 'reprise_resume', 'reprise_history', 'reprise_health') or not isinstance(args, dict):
             raise ValueError('Unknown tool or invalid arguments')
         if name == 'reprise_health':
@@ -1208,6 +1298,7 @@ class Bridge:
         if name == 'reprise_delegate':
             allowed |= {'kind', 'level', 'backend', 'model', 'chatId', 'filePaths', 'mode', 'issue', 'bundle', 'dsh_route'}
             allowed |= {'autoclaw_route'}  # #321
+            allowed |= {'machine'}  # #770
             allowed |= {'allow_non_private'}  # #341 lot 4 : opt-in route non privée (Google AI Studio)
         allowed |= set(POLICY_PROPERTIES)
         if (args.keys()-allowed or not isinstance(args.get('question'), str)
@@ -1218,6 +1309,7 @@ class Bridge:
         backend = args.get('backend')
         if backend is None:
             if name == 'reprise_delegate' and (self.caller_backend == 'codex' or 'codex' in self.call_chain):
+                import expert_router  # manquait : NameError pour un appelant codex sans backend (#682)
                 picked = expert_router.chain_candidates(self, self.default_chain)
                 if picked is not None:
                     backend = picked
@@ -1281,6 +1373,10 @@ class Bridge:
                 provider, model = autoclaw_expert.validate_route(args['autoclaw_route'])
                 if self.autoclaw_program:
                     autoclaw_expert.check_route(self.autoclaw_program, provider, model)
+        if 'machine' in args and backend != 'remote-ssh':
+            raise ValueError('machine is only valid with backend remote-ssh')
+        if name == 'reprise_followup' and backend in ('remote-ssh', autoclaw_app.BACKEND):
+            raise ValueError(f'Pas de suite de conversation avec {backend} ; nouvelle demande par reprise_delegate.')
         if 'bundle' in args:
             # #318 : paquet de revue réservé au pont fichiers Meta AI ; forme
             # validée ici, contenu (git archive, secrets) au dispatch.
@@ -1309,12 +1405,16 @@ class Bridge:
             elif backend == 'dsh':
                 provider, model, effort = dsh_expert.validate_route(args['dsh_route'])
                 routing = {'provider': provider, 'model': model} | ({'effort': effort} if effort else {})
+            elif backend == 'remote-ssh' and 'machine' in args:
+                routing = {'machine': remote_agent.choose(args['machine'])}
             elif backend == 'autoclaw':
                 routing = dict(zip(('provider', 'model'), autoclaw_expert.validate_route(args['autoclaw_route'])))
             if not worker:  # #315 : le brief du worker porte son propre contrat (pas de shell).
                 question = (('Implement the bounded task; apply project changes and run appropriate local checks.'
-                             if mode == 'implementation' else MODES[kind]) + '\n\n' + question)
-            if backend == 'metaai':
+                             if mode == 'implementation' else
+                             META_AI_BATCH if backend == 'metaai' and kind == 'batch' else MODES[kind])
+                            + '\n\n' + question)
+            if backend == 'metaai' and kind != 'chat':
                 # Contrat de retour v2 par ancres (#194) : jamais de diff unifié
                 # sur le canal clé/valeur Meta AI (compteurs de hunk faux 2/2).
                 question = META_AI_RETURN_CONTRACT + '\n\n' + question
@@ -1447,6 +1547,16 @@ class Bridge:
                 return {'status': 'engine_unavailable', 'backend': backend,
                         'reason': f'Configuration IronClaw requise (host, port, user, key) : {exc}',
                         'automatic_fallback': False}
+        if backend == 'remote-ssh' and not routing:
+            try:  # machine omise : la seule configurée
+                routing = {'machine': remote_agent.choose()}
+            except ValueError as exc:
+                return {'status': 'engine_unavailable', 'backend': backend, 'reason': str(exc),
+                        'automatic_fallback': False}
+        if backend == autoclaw_app.BACKEND and autoclaw_app.last_visit() is None:
+            # Aucun passage de l'app : une demande mise en attente ne serait jamais lue.
+            return {'status': 'engine_unavailable', 'backend': backend, 'reason': autoclaw_app.SETUP,
+                    'automatic_fallback': False}
         if backend == 'claude-desktop' and not self.desktop_values:
             return {'status': 'engine_unavailable', 'backend': backend,
                     'reason': 'Quick Apply non configuré sur ce pont ; relancez-le avec --desktop-socket.', 'automatic_fallback': False}
@@ -1496,6 +1606,9 @@ class Bridge:
             return
         # #675 : la matière remplace la lecture de `paths` par l'adaptateur.
         paths, extra = args.get('paths'), {}
+        if matter is None and args.get('backend') is None and backend != 'codex':
+            # #682 : expert choisi par la chaîne par défaut, inconnu à l'admission.
+            matter = self._chain_matter = self._review_matter(args, backend, mode)
         if matter:
             paths, extra = None, {'evidence': review_worktree.render(matter, backend, question)}
         detached = {'review': {'text': extra['evidence'], 'source': matter['source'], 'worktree': matter['worktree'],
@@ -1514,7 +1627,7 @@ class Bridge:
             # Décision opérateur 20/12 : un appel explicite vaut consentement pour la route
             # gratuite non privée (auto_route reste False dans backend_registry).
         if backend not in ('claude-desktop', 'foundation-models', 'chatgpt', 'metaai', 'autoclaw',
-                           'antigravity-app', 'antigravity-cli') and not (self.ironclaw_program if backend == 'ironclaw'
+                           'antigravity-app', 'antigravity-cli', 'remote-ssh', autoclaw_app.BACKEND) and not (self.ironclaw_program if backend == 'ironclaw'
                                                 else self.dsh_program if backend == 'dsh'
                                                 else (self.program if backend == 'codex' else self.claude_program)):
             return {'status': 'engine_unavailable', 'backend': backend, 'reason': 'Requested executable not configured', 'automatic_fallback': False}
@@ -1552,7 +1665,7 @@ class Bridge:
             requested = dict(routing)
         elif name == 'reprise_followup' and backend == 'claude-code' and routing:
             requested = dict(routing)
-        elif backend == 'dsh' and routing:
+        elif backend in ('dsh', 'remote-ssh') and routing:
             requested = dict(routing)
         elif ident and backend == 'codex' and self.db.execute(
                 'SELECT model,effort FROM expert_routes WHERE scope=? AND id=?', (self.scope, ident)).fetchone():
@@ -1660,18 +1773,20 @@ class Bridge:
             return result | {'backend': backend, 'automatic_fallback': False}
         if backend == 'dsh':
             thread = ident if name == 'reprise_followup' else None
-            timeout = min(policy.get('execution_deadline', dsh_jobs.DEFAULT_TIMEOUT), dsh_jobs.DEFAULT_TIMEOUT)
+            timeout = min(policy.get('execution_deadline', dsh_expert.DEFAULT_TIMEOUT), dsh_expert.DEFAULT_TIMEOUT)
             # #646 : un refus de preflight reste immédiat (chemin synchrone, rien n'est lancé).
             if detach is not None and dsh_expert.preflight(self.dsh_program, self.dsh_profile) is None:
                 claude_expert.context(self.root, paths)  # entrée refusée avant lancement
                 return self._spawn_detached(backend, detach, event_id, program=self.dsh_program,
                                             profile=self.dsh_profile, route=routing, question=question,
-                                            thread_id=thread, paths=paths, timeout=timeout, **detached)
+                                            thread_id=thread, paths=paths, timeout=timeout,
+                                            tools=dsh_tools.grant(self), **detached)
             result = dsh_expert.review(self.dsh_program, self.root, question, route=routing,
                                        profile=self.dsh_profile, state=self.db_path.parent,
                                        thread_id=thread, paths=paths, timeout=timeout,
-                                       call_chain=self._next_call_chain(backend), **extra)
-            if result.get('status') == 'finished' and result.get('resumable') is True and result.get('thread_id'):
+                                       call_chain=self._next_call_chain(backend),
+                                       tools=dsh_tools.grant(self), on_stream=on_stream, **extra)
+            if result.get('status') in ('finished', 'timed_out') and result.get('resumable') is True and result.get('thread_id'):
                 with self.db:
                     self.db.execute('INSERT OR REPLACE INTO dsh_expert_routes VALUES (?,?,?,?,?,?,?,?)',
                                     (self.scope, result['thread_id'], self.dsh_program, self.dsh_profile,
@@ -1679,6 +1794,25 @@ class Bridge:
                                      result.get('overlay_digest')))
             routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
             return result | {'backend': backend, 'automatic_fallback': False}
+        if backend == 'remote-ssh':
+            timeout = min(policy.get('execution_deadline', remote_agent.DEFAULT_TIMEOUT), remote_agent.DEFAULT_TIMEOUT)
+            if detach is not None:
+                claude_expert.context(self.root, paths)  # entrée refusée avant lancement
+                return self._spawn_detached(backend, detach, event_id, program=remote_agent.SSH, route=routing,
+                                            question=question, thread_id=None, paths=paths, timeout=timeout, **detached)
+            result = remote_agent.review(routing['machine'], self.root, question, state=self.db_path.parent,
+                                         paths=paths, timeout=timeout, **extra)
+            routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
+            return result
+        if backend == autoclaw_app.BACKEND:
+            task_id = autoclaw_app.enqueue(question + extra.get('evidence', '') + claude_expert.context(self.root, paths),
+                                           self.requests.active_key)
+            routing_events.finalize(self.db, event_id, 'dispatched')
+            return {'status': 'admitted', 'response': None, 'task_id': task_id, 'backend': backend,
+                    'dispatch': 'autoclaw_app_queue', 'last_visit': autoclaw_app.last_visit(),
+                    'next_call': {'tool': 'wait_result', 'request_key': self.requests.active_key},
+                    'wait': "Réponse au prochain passage de l'app AutoClaw ; rappeler wait_result avec la même clé.",
+                    'automatic_fallback': False}
         if backend == 'autoclaw':
             thread = ident if name == 'reprise_followup' else None
             timeout = min(policy.get('execution_deadline', autoclaw_expert.DEFAULT_TIMEOUT),
@@ -1690,7 +1824,8 @@ class Bridge:
                                             thread_id=thread, paths=paths, timeout=timeout, **detached)
             result = autoclaw_expert.review(self.autoclaw_program, self.root, question, route=routing,
                                             home=self.autoclaw_home, state=self.db_path.parent,
-                                            thread_id=thread, paths_=paths, timeout=timeout, **extra)
+                                            thread_id=thread, paths_=paths, timeout=timeout,
+                                            on_stream=on_stream, **extra)
             if result.get('status') == 'finished' and result.get('resumable') is True and result.get('thread_id'):
                 with self.db:
                     self.db.execute('INSERT OR REPLACE INTO autoclaw_expert_routes VALUES (?,?,?,?,?,?,?,?)',
@@ -1707,6 +1842,7 @@ class Bridge:
                 paths=paths,
                 timeout=min(policy.get('execution_deadline', antigravity_expert.DEFAULT_TIMEOUT),
                             antigravity_expert.MAX_TIMEOUT),
+                on_stream=on_stream,
                 **extra,
             )
             if result.get('status') == 'finished' and result.get('resumable') is True and result.get('thread_id'):
@@ -1729,6 +1865,7 @@ class Bridge:
                 paths=paths,
                 timeout=min(policy.get('execution_deadline', antigravity_expert.DEFAULT_TIMEOUT),
                             antigravity_expert.MAX_TIMEOUT),
+                on_stream=on_stream,
                 **extra,
             )
             if result.get('status') == 'finished' and result.get('resumable') is True and result.get('thread_id'):
@@ -1738,6 +1875,19 @@ class Bridge:
                                      '', str(self.root)))
             routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
             return result | {'backend': backend, 'automatic_fallback': False}
+        if worker and detach is not None and self.claude_subscription_only:
+            import claude_worker
+            turn = self._claude_turn(name, args, ident, routing)
+            refused = claude_worker.refusal(self.claude_program, self.root, self.claude_worker_token_file)
+            if refused:  # immédiat : aucun runner, aucune issue prise
+                result = refused | {'mode': 'implementation', 'issue': turn['issue'], 'backend': backend,
+                                    'automatic_fallback': False}
+                routing_events.finalize(self.db, event_id, str(result['status']))
+                return result
+            return self._spawn_detached(backend, detach, event_id, program=self.claude_program, route=routing,
+                                        question=question, thread_id=turn['thread_id'], paths=None,
+                                        timeout=claude_worker.turn_timeout(turn['level']),
+                                        subscription_only=True, token_file=self.claude_worker_token_file, worker=turn)
         if worker:
             result = self._claude_work(name, args, question, ident, routing, on_turn)
             routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
@@ -1787,7 +1937,8 @@ class Bridge:
                 except (OSError, ValueError, sqlite3.Error):
                     pass
         result = review(self.program, self.values, self.root, question, paths=paths, thread_id=ident,
-                        on_turn=persist_turn, **policy,
+                        on_turn=persist_turn, session_pool=self.session_pool, on_stream=on_stream,
+                        **policy,
                         **({'implementation': True} if mode == 'implementation' else {}), **extra, **routing)
         result['mode'] = mode
         result.update(backend=backend, automatic_fallback=False)
@@ -1841,13 +1992,9 @@ class Bridge:
         except (OSError, TimeoutError, OverflowError, ValueError, TypeError, AttributeError):
             return {'status': 'engine_unavailable', 'reason': 'Claude CLI preflight failed; nothing dispatched.'}
 
-    def _claude_work(self, name, args, question, ident, routing, on_turn):
-        """#315 : worker agentique dans le worktree de l'issue, prise par Reprise pour l'acteur dédié."""
-        import claude_expert
+    def _claude_turn(self, name, args, ident, routing):
+        """#315 : paramètres validés d'un tour worker, avant toute prise d'issue ou lancement."""
         import claude_worker
-        import reprise_gh_actors
-        import reprise_issue_take
-        import reprise_issue_work
         if name == 'reprise_followup':
             issue, level, worktree, previous_model = self.db.execute(
                 'SELECT issue,level,worktree,effective_model FROM claude_worker_routes WHERE scope=? AND id=?',
@@ -1859,57 +2006,16 @@ class Bridge:
             raise ValueError('Invalid claude-code implementation level')
         if routing['model'] == 'opus' and level != 'deep':
             raise ValueError('Opus is reserved to level deep for claude-code implementation.')
-        refused = {'mode': 'implementation', 'issue': issue, 'automatic_fallback': False}
-        # La vérification native claude.ai + firstParty est exécutée par preflight() ci-dessous (G1).
-        try:
-            token = reprise_gh_actors.read_token_file(self.claude_worker_token_file or '')
-        except reprise_gh_actors.ActorError:
-            token = None
-        if not token:
-            return refused | {'status': 'blocked_auth', 'reason': "Jeton de l'acteur claude-code-worker absent ou invalide : "
-                              "l'opérateur l'émet (reprise gh actors issue --actor claude-code-worker)."}
-        try:  # Vérification gratuite (drapeaux, login natif) avant toute écriture GitHub de la prise.
-            blocked = claude_expert.preflight(self.claude_program, self.root, claude_expert.child_environment(),
-                                              time.monotonic() + 60, claude_worker.REQUIRED)
-        except (OSError, TimeoutError, OverflowError, ValueError, AttributeError):
-            blocked = {'status': 'engine_unavailable', 'reason': 'Claude CLI preflight failed; no issue taken.'}
-        if blocked:
-            return refused | blocked
-        try:
-            taken = reprise_issue_take.take(claude_worker.ACTOR, issue, token, str(self.root))
-        except reprise_issue_work.WorkError as error:
-            return refused | {'status': 'refused', 'reason': str(error)}
-        if worktree and taken['workdir'] != worktree:
-            raise ThreadNotOwned('claude-code', ident)
-        # Verrou dans le git-dir du worktree : il tient entre deux ponts (profils DSH distincts).
-        try:  # Dossier d'administration prouvé (jamais lu dans un .git réécrit par le worker).
-            git_dir = reprise_issue_take.safe_git_env(taken['workdir'], require_pin=True)['GIT_DIR']
-        except reprise_issue_work.WorkError as error:
-            return refused | {'status': 'blocked_worktree', 'reason': str(error)}
-        with _open_private_lock(Path(git_dir) / 'reprise-worker.lock') as lock:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                return refused | {'status': 'busy', 'reason': 'Un worker claude-code travaille déjà dans ce worktree.'}
+        return {'issue': issue, 'level': level, 'worktree': worktree, 'previous_model': previous_model,
+                'thread_id': ident, 'resume': name == 'reprise_followup'}
 
-            def admitted(session, effective):
-                with self.db:
-                    self.db.execute('INSERT OR REPLACE INTO claude_worker_routes VALUES (?,?,?,?,?,?,?,?,?)',
-                                    (self.scope, session, self.claude_program, routing['model'], routing['effort'],
-                                     issue, level, taken['workdir'], effective))
-                    self.db.execute('INSERT OR IGNORE INTO expert_thread_modes VALUES (?,?,?)',
-                                    (self.scope, session, 'implementation'))
-                if on_turn:
-                    on_turn({'phase': 'active', 'thread_id': session})
-            gh = ['-E', '-s', '-B', str(Path(__file__).resolve().parent / 'reprise_gh_mcp.py'),
-                  '--actor', claude_worker.ACTOR, '--token-file', self.claude_worker_token_file,
-                  '--allow-write', '--workspace', str(self.root), '--tools', ','.join(claude_worker.GH_NAMES)]
-            if on_turn:
-                on_turn({'phase': 'starting', 'thread_id': ident})
-            return claude_worker.work(self.claude_program, taken['workdir'], question, issue=issue, level=level,
-                                      mcp_args=gh, thread_id=ident, resume=name == 'reprise_followup', preflighted=True,
-                                      previous_model=previous_model, subscription_only=self.claude_subscription_only,
-                                      on_init=admitted, **routing)
+    def _claude_work(self, name, args, question, ident, routing, on_turn):
+        """#315 : worker agentique dans le worktree de l'issue, prise par Reprise pour l'acteur dédié."""
+        import claude_worker
+        return claude_worker.delegate(
+            self.db, self.scope, self.claude_program, self.root, question,
+            token_file=self.claude_worker_token_file, subscription_only=self.claude_subscription_only,
+            on_turn=on_turn, route=routing, **self._claude_turn(name, args, ident, routing))
 
     def _claude_auth_verified(self):
         if not self.claude_program:
@@ -1966,7 +2072,7 @@ class Bridge:
             raise ValueError('Explicit authorized stop reason required')
         if action == 'stop' and args.get('reason') not in STOP_REASONS:
             raise ValueError('Explicit authorized stop reason required')
-        with _open_private_lock(self.lock_path) as lock:
+        with filesystem_guards.open_private_lock(self.lock_path) as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
@@ -2013,7 +2119,7 @@ class Bridge:
             client = (params.get('clientInfo') or {}) if isinstance(params, dict) else {}
             name = client.get('name') if isinstance(client, dict) else None
             self.client_name = name[:80] if isinstance(name, str) and name.strip() else None
-            return {'protocolVersion': '2024-11-05', 'capabilities': {'tools': {}},
+            return {'protocolVersion': '2024-11-05', 'capabilities': {'tools': {}, 'logging': {}},
                     'serverInfo': {'name': 'reprise-codex-expert', 'version': VERSION,
                                    'source_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}}
         if method == 'ping':
@@ -2046,6 +2152,9 @@ class ExpertStdioHandler(StdioHandler):
         self.active_lock = threading.Lock()
 
     def _cancel_all(self):
+        cancel_fn = getattr(self.bridge, 'cancel_queue_waiters', None)
+        if cancel_fn is not None:
+            cancel_fn()
         with self.active_lock:
             for cancel, _ in self.active.values():
                 cancel.set()
@@ -2085,6 +2194,33 @@ class ExpertStdioHandler(StdioHandler):
         params = message.get('params') or {}
         if not isinstance(params, dict):
             raise ValueError('Object params required')
+        if message.get('method') == 'tools/call' and params.get('name') == 'reprise_stream':
+            if 'reprise_stream' not in self.bridge.allowed_tools:
+                raise ToolNotEnabled('reprise_stream')
+            arguments = params.get('arguments', {})
+            request_key, _, _, _ = stream_arguments(arguments)
+            cancel = threading.Event()
+            thread = threading.Thread(
+                target=self._stream_worker, args=(ident, key, arguments, cancel, connection), daemon=True)
+            with self.active_lock:
+                workers = {item for item in self.workers if item.is_alive()}
+                full = len(self.active) >= MAX_RESULT_WAITS
+                if not full:
+                    self.active[key] = (cancel, thread)
+                    workers.add(thread)
+                    self.workers = workers
+            if full:
+                connection.send({'jsonrpc': '2.0', 'id': ident, 'result': tool_content(
+                    {'status': 'busy', 'request_key': request_key, 'chunks': [], 'done': False})})
+            else:
+                try:
+                    thread.start()
+                except RuntimeError:
+                    with self.active_lock:
+                        self.active.pop(key, None)
+                        self.workers.discard(thread)
+                    raise
+            return
         if message.get('method') == 'tools/call' and params.get('name') == 'wait_result':
             if 'wait_result' not in self.bridge.allowed_tools:
                 raise ToolNotEnabled('wait_result')
@@ -2145,12 +2281,33 @@ class ExpertStdioHandler(StdioHandler):
                 if self.active.get(key, (None,))[0] is cancel:
                     self.active.pop(key, None)
 
+    def _stream_worker(self, ident, key, arguments, cancel, connection):
+        try:
+            result = self.bridge.read_stream(arguments, cancel)
+            if result is not None and not cancel.is_set():
+                content = tool_content(result)
+                content['isError'] = result.get('status') not in ('ok', 'not_found')
+                connection.send({'jsonrpc': '2.0', 'id': ident, 'result': content})
+        except Exception as exc:
+            if not cancel.is_set():
+                try:
+                    connection.send({'jsonrpc': '2.0', 'id': ident, 'error': error_payload(exc)})
+                except OSError:
+                    pass
+        finally:
+            with self.active_lock:
+                if self.active.get(key, (None,))[0] is cancel:
+                    self.active.pop(key, None)
+
     def shutdown(self, connection):
         self._cancel_all()
         deadline = time.monotonic() + 1.0
         for thread in self.workers:
             if thread.ident is not None:
                 thread.join(max(0.0, deadline - time.monotonic()))
+        pool = getattr(self.bridge, 'session_pool', None)
+        if pool is not None:
+            pool.close_all()
 
 
 def serve(bridge, source, output):
@@ -2162,8 +2319,23 @@ def serve(bridge, source, output):
 
     handler = ExpertStdioHandler(bridge)
     connection = mcp_transport.Connection(write, on_failure=handler._cancel_all)
-    mcp_transport.run_stdio_loop(source, connection, handler,
-                                 max_line_bytes=mcp_transport.CODEX_MAX_LINE_BYTES)
+
+    def emit_stream(event):
+        try:
+            connection.send({
+                'jsonrpc': '2.0',
+                'method': 'notifications/message',
+                'params': {'level': 'info', 'logger': 'reprise.stream', 'data': event},
+            })
+        except OSError:
+            pass
+
+    bridge._stream_emitter = emit_stream
+    try:
+        mcp_transport.run_stdio_loop(source, connection, handler,
+                                     max_line_bytes=mcp_transport.CODEX_MAX_LINE_BYTES)
+    finally:
+        bridge._stream_emitter = None
 
 
 def metaai_connection(explicit=None):
@@ -2196,6 +2368,9 @@ def metaai_connection(explicit=None):
 
 def close_bridge(bridge):
     """Ferme les connexions SQLite du pont (main() et voie opérateur #441)."""
+    pool = getattr(bridge, 'session_pool', None)
+    if pool is not None:
+        pool.close_all()
     bridge.db.close()
     if bridge.desktop_tasks is not None:
         bridge.desktop_tasks.close()
@@ -2232,6 +2407,8 @@ def main():
                         help='Dedicated headless DSH profile prepared by the operator (never desktop)')
     parser.add_argument('--caller-backend', default=None,
                         help='Backend identity of the MCP caller to block self-delegation and cycles (#661)')
+    parser.add_argument('--call-chain', default=None,
+                        help='Comma-separated backends already in the delegation chain (default: $REPRISE_CALL_CHAIN)')
     parser.add_argument('--autoclaw-program', help='Override AutoClaw2.app path (default: /Applications/AutoClaw2.app)')
     parser.add_argument('--autoclaw-home', help='Reprise-owned zcode home (operator login once); default ~/.reprise/autoclaw-zcode')
     parser.add_argument('--antigravity-app', help='Override Antigravity.app path (default: auto-detected)')
@@ -2249,7 +2426,7 @@ def main():
             raise SystemExit('--ironclaw-config doit être un JSON 0600 lisible')
     detected = default_backend_paths()
     metaai_values = metaai_connection(args.metaai_config)
-    chatgpt_state = args.chatgpt_state or detected['chatgpt_state']
+    chatgpt_state = args.chatgpt_state if args.chatgpt_state is not None else detected['chatgpt_state']
     claude_program = args.claude_program if args.claude_program is not None else detected['claude_program']
     desktop_socket = args.desktop_socket if args.desktop_socket is not None else detected['desktop_socket']
     dsh_program = args.dsh_program if args.dsh_program is not None else detected['dsh_program']
@@ -2261,10 +2438,10 @@ def main():
                     claude_workspace_write=args.claude_code_workspace_write, claude_worker_token_file=args.claude_worker_token_file,
                     desktop_socket=desktop_socket or None, allowed_tools=args.tools.split(',') if args.tools is not None else None,
                     ironclaw_values=ironclaw_values,
-                    chatgpt_state=chatgpt_state,
+                    chatgpt_state=chatgpt_state or None,
                     chatgpt_dispatch=args.chatgpt_dispatch, metaai_values=metaai_values,
                     dsh_program=dsh_program or None, dsh_profile=args.dsh_profile,
-                    caller_backend=args.caller_backend,
+                    caller_backend=args.caller_backend, call_chain=args.call_chain,
                     autoclaw_program=autoclaw_program or None, autoclaw_home=args.autoclaw_home,
                     antigravity_app=antigravity_app or None, antigravity_cli_program=agy_program or None,
                     antigravity_cli_home=args.antigravity_cli_home,

@@ -7,7 +7,8 @@ n'accepte d'argument `actor` (cle inconnue = refus). `--actor` est un controle d
 coherence avec l'acteur du registre ; `operator` est refuse. Lecture :
 `reprise_gh_read` (GET/HEAD). Ecriture (`reprise_gh_comment`,
 `reprise_gh_create_issue`, et depuis le lot 3 `reprise_gh_create_pull`,
-`reprise_gh_review`, `reprise_gh_merge` sans contournement) exposee seulement
+`reprise_gh_review`, `reprise_gh_request_review` (Meta AI, #663), `reprise_gh_merge` sans contournement,
+`reprise_gh_rerun_failed` (#764)) exposee seulement
 avec `--allow-write` ET un jeton valide ; a chaque ecriture, le jeton est reverifie (revocation sans redemarrage)
 et la politique v2 relue. Jeton absent, invalide, revoque ou d'un autre acteur :
 lecture seule, cause (`auth`) dans initialize.instructions et dans l'audit — les
@@ -199,6 +200,21 @@ _REVIEW_TOOL = {
         'additionalProperties': False,
     },
 }
+_REQUEST_REVIEW_TOOL = {
+    'name': 'reprise_gh_request_review',
+    'description': ("Demander a Meta AI la revue du head actuel d'une PR (op pull.review). Reprise envoie "
+                    "elle-meme le diff et enregistre le verdict, qui compte dans la regle de fusion. "
+                    "Asynchrone : rappeler le meme outil releve la reponse (sent, waiting, unclear, recorded)."),
+    'inputSchema': {
+        'type': 'object',
+        'properties': {
+            'repo': {'type': 'string', 'description': 'OWNER/REPO'},
+            'number': {'type': 'integer', 'minimum': 1},
+        },
+        'required': ['repo', 'number'],
+        'additionalProperties': False,
+    },
+}
 _MERGE_TOOL = {
     'name': 'reprise_gh_merge',
     'description': ("Fusionner une PR (op pull.merge) si la regle de revue croisee est satisfaite "
@@ -212,6 +228,21 @@ _MERGE_TOOL = {
             'method': {'type': 'string', 'enum': list(reprise_gh_pulls.MERGE_METHODS), 'default': 'merge'},
         },
         'required': ['repo', 'number'],
+        'additionalProperties': False,
+    },
+}
+_RERUN_FAILED_TOOL = {
+    'name': 'reprise_gh_rerun_failed',
+    'description': ("Relancer les jobs en echec d'un run GitHub Actions (op ci.rerun_failed) : run termine "
+                    "d'une PR ouverte vers une base admise, sur son head actuel. Une seule relance par "
+                    "head et par run ; ni rerun complet ni workflow_dispatch."),
+    'inputSchema': {
+        'type': 'object',
+        'properties': {
+            'repo': {'type': 'string', 'description': 'OWNER/REPO'},
+            'run_id': {'type': 'integer', 'minimum': 1},
+        },
+        'required': ['repo', 'run_id'],
         'additionalProperties': False,
     },
 }
@@ -369,11 +400,13 @@ class GhServer(object):
     def __init__(self, actor, allow_write=False, policy_path=None, audit_path=None,
                  token_provider=None, token=None, registry_path=None, reviews_path=None,
                  workspace=None, repo=None, work_path=None, tools=None, verify_state=None,
-                 save_require_verify=False, finish_require_verify=True):
+                 save_require_verify=False, finish_require_verify=True, issue=None):
         if not isinstance(actor, str) or not ACTOR_RE.match(actor):
             raise ValueError('Acteur invalide')
         if actor == reprise_gh.OPERATOR:
             raise ValueError("Acteur reserve « operator » refuse par le pont")
+        if issue is not None and (type(issue) is not int or issue < 1 or issue > reprise_issue_save.MAX_ISSUE_NUMBER):
+            raise ValueError('Issue invalide : entier positif attendu')
         self.actor = actor
         self._token = token
         self._registry_path = registry_path
@@ -382,6 +415,8 @@ class GhServer(object):
         self._workspace = workspace
         self._repo = repo
         self._work_path = work_path
+        # #774 : issue optionnelle figee au lancement (workers autonomes confines).
+        self._issue = issue
         # #327 : verdicts reprise_verify (lecture seule). save : exigence par appel ou integration ;
         # finish done : exigee par defaut (full), desactivable seulement par l'operateur.
         self._verify_state = verify_state
@@ -399,6 +434,8 @@ class GhServer(object):
         self._read_cache_chars = 0
         extra = dict(AUDIT_EXTRA, auth=self.auth, token_id=self.token_id,
                      writes=self.allow_write, allow_write_flag=bool(allow_write))
+        if self._issue is not None:
+            extra['issue'] = self._issue
         reprise_gh.audit(audit_path or reprise_gh.DEFAULT_AUDIT_PATH, actor, 'START', 'mcp',
                          'started', extra=extra)
 
@@ -418,12 +455,24 @@ class GhServer(object):
     def tools(self):
         tools = [_READ_TOOL]
         if self.allow_write:
-            tools += [_COMMENT_TOOL, _CREATE_ISSUE_TOOL, _CLOSE_ISSUE_TOOL, _CREATE_PULL_TOOL, _REVIEW_TOOL, _MERGE_TOOL]
+            tools += [_COMMENT_TOOL, _CREATE_ISSUE_TOOL, _CLOSE_ISSUE_TOOL, _CREATE_PULL_TOOL, _REVIEW_TOOL,
+                      _REQUEST_REVIEW_TOOL, _MERGE_TOOL, _RERUN_FAILED_TOOL]
         if self.allow_take:
             tools += [_TAKE_TOOL, _SAVE_TOOL, _FINISH_TOOL]
         if self._allowed is not None:
             tools = [tool for tool in tools if tool['name'] in self._allowed]
-        return json.loads(json.dumps(tools))
+        rendered = json.loads(json.dumps(tools))
+        if self._issue is not None:
+            blocked = {'reprise_gh_create_issue', 'reprise_gh_create_pull', 'reprise_gh_review',
+                       'reprise_gh_request_review', 'reprise_gh_merge'}
+            rendered = [tool for tool in rendered if tool['name'] not in blocked]
+        else:
+            for tool in rendered:
+                if tool['name'] in ('reprise_issue_save', 'reprise_issue_finish'):
+                    tool['inputSchema']['properties']['number'] = {
+                        'type': 'integer', 'minimum': 1, 'maximum': reprise_issue_save.MAX_ISSUE_NUMBER,
+                        'description': "Issue cible (#774) ; facultatif si une seule issue est active."}
+        return rendered
 
     def _confined_repo(self):
         repo = self._repo or (reprise_issue_take.repo_from_workspace(self._workspace) if self._workspace else None)
@@ -432,7 +481,7 @@ class GhServer(object):
         return repo.lower()
 
     def _confine_read(self, path):
-        if not self.confined:
+        if not self.confined and self._issue is None:
             return
         prefix = '/repos/%s' % self._confined_repo()
         plain = urllib.parse.unquote(path.split('?', 1)[0])
@@ -442,17 +491,44 @@ class GhServer(object):
                 normal == prefix or normal.startswith(prefix + '/')) or not path.lower().startswith(prefix):
             raise ToolRefused('Lecture limitée au dépôt de l’issue prise (%s/…).' % prefix)
 
-    def _confine_comment(self, repo, number):
-        if not self.confined:
-            return
+    def _confined_row(self, repo, action='Action', number=None):
+        """Ligne active de l'issue confinee (#315, #774) : centralise --issue pour tous les garde-fous."""
         confined_repo = self._confined_repo()
+        if not isinstance(repo, str) or repo.lower() != confined_repo:
+            raise ToolRefused('%s limitée au dépôt de l’issue prise (%s).' % (action, confined_repo))
+        target = self._issue if self._issue is not None else number
         store = reprise_issue_work.WorkStore(self._work_path)
         try:
-            row = reprise_issue_save.active_issue(store, self.actor, confined_repo)
+            return reprise_issue_save.active_issue(store, self.actor, confined_repo, number=target)
         finally:
             store.close()
-        if not isinstance(repo, str) or repo.lower() != confined_repo or number != row['number']:
-            raise ToolRefused('Commentaire limité à l’issue prise (#%d).' % row['number'])
+
+    def _confine_comment(self, repo, number, action='Commentaire'):
+        if not self.confined and self._issue is None:
+            return
+        if self._issue is not None and number != self._issue:
+            raise ToolRefused('%s limitée à l’issue prise (#%d).' % (action, self._issue))
+        row = self._confined_row(repo, action, number=number)
+        if number != row['number']:
+            raise ToolRefused('%s limitée à l’issue prise (#%d).' % (action, row['number']))
+
+    def _refuse_if_issue_fixed(self, action):
+        if self._issue is not None:
+            raise ToolRefused('%s refusée en session confinée (--issue #%d).' % (action, self._issue))
+
+    def _confined_branch(self, repo):
+        """Branche de l'issue prise d'un acteur confine (#764, #774) ; None pour les autres acteurs."""
+        if not self.confined and self._issue is None:
+            return None
+        try:
+            row = self._confined_row(repo, 'Relance')
+        except reprise_issue_save.SeveralIssuesTaken:
+            raise ToolRefused(
+                'Plusieurs issues actives : la relance CI exige une session confinée (--issue <n>) '
+                'ou une seule issue active.') from None
+        if not row.get('branch'):
+            raise ToolRefused('Issue prise sans branche enregistrée : relance refusée.')
+        return row['branch']
 
     def _write_kwargs(self):
         # Revocation sans redemarrage : le registre est relu a chaque ecriture.
@@ -474,6 +550,7 @@ class GhServer(object):
             store.close()
 
     def _create_pull(self, arguments):
+        self._refuse_if_issue_fixed('Création de PR')
         args = _arguments(arguments, ('repo', 'head', 'base', 'title', 'body'))
         for key in ('head', 'base'):
             if not isinstance(args[key], str) or not _BRANCH_RE.match(args[key]):
@@ -486,8 +563,9 @@ class GhServer(object):
             registry_path=self._registry_path, **self._kwargs))
 
     def _review(self, arguments):
+        self._refuse_if_issue_fixed('Revue')
         args = _arguments(arguments, ('repo', 'number', 'verdict', 'body'))
-        if type(args['number']) is not int or args['number'] < 1:
+        if type(args['number']) is not int or not (1 <= args['number'] <= reprise_issue_save.MAX_ISSUE_NUMBER):
             raise ToolRefused('number : entier positif attendu')
         if args['verdict'] not in reprise_gh_pulls.VERDICTS:
             raise ToolRefused('verdict : approve ou request_changes')
@@ -497,9 +575,20 @@ class GhServer(object):
             who, store, args['repo'], args['number'], args['verdict'], body,
             registry_path=self._registry_path, **self._kwargs))
 
+    def _request_review(self, arguments):
+        import reprise_gh_metaai
+        self._refuse_if_issue_fixed('Demande de revue')
+        args = _arguments(arguments, ('repo', 'number'))
+        if type(args['number']) is not int or not (1 <= args['number'] <= reprise_issue_save.MAX_ISSUE_NUMBER):
+            raise ToolRefused('number : entier positif attendu')
+        who = self._who()
+        return self._with_store(lambda store: reprise_gh_metaai.request_review(
+            who, store, args['repo'], args['number'], registry_path=self._registry_path, **self._kwargs))
+
     def _merge(self, arguments):
+        self._refuse_if_issue_fixed('Fusion')
         args = _arguments(arguments, ('repo', 'number'), ('method',))
-        if type(args['number']) is not int or args['number'] < 1:
+        if type(args['number']) is not int or not (1 <= args['number'] <= reprise_issue_save.MAX_ISSUE_NUMBER):
             raise ToolRefused('number : entier positif attendu')
         method = args.get('method', 'merge')
         if method not in reprise_gh_pulls.MERGE_METHODS:
@@ -510,10 +599,22 @@ class GhServer(object):
             who, store, args['repo'], args['number'], method,
             registry_path=self._registry_path, **self._kwargs))
 
+    def _rerun_failed(self, arguments):
+        args = _arguments(arguments, ('repo', 'run_id'))
+        if type(args['run_id']) is not int or not (1 <= args['run_id'] <= (1 << 63) - 1):
+            raise ToolRefused('run_id : entier positif attendu')
+        head_ref = self._confined_branch(args['repo'])
+        who = self._who()
+        return self._with_store(lambda store: reprise_gh_pulls.rerun_failed(
+            who, store, args['repo'], args['run_id'], head_ref=head_ref,
+            registry_path=self._registry_path, **self._kwargs))
+
     def _take(self, arguments):
         args = _arguments(arguments, ('number',))
-        if type(args['number']) is not int or args['number'] < 1:
+        if type(args['number']) is not int or not (1 <= args['number'] <= reprise_issue_save.MAX_ISSUE_NUMBER):
             raise ToolRefused('number : entier positif attendu')
+        if self._issue is not None and args['number'] != self._issue:
+            raise ToolRefused('Prise limitée à l’issue fixée au lancement (#%d).' % self._issue)
         # Jeton reverifie a chaque appel par take() (revocation sans redemarrage) ;
         # harness lu dans le registre des jetons.
         store = reprise_issue_work.WorkStore(self._work_path)
@@ -525,9 +626,16 @@ class GhServer(object):
             store.close()
 
     def _save(self, arguments):
-        args = _arguments(arguments, ('message',), ('idempotency_key', 'require_verify'))
+        optional = ('idempotency_key', 'require_verify') if self._issue is not None else (
+            'idempotency_key', 'require_verify', 'number')
+        args = _arguments(arguments, ('message',), optional)
         if not isinstance(args.get('require_verify', False), bool):
             raise ToolRefused('require_verify : booleen attendu')
+        number = self._issue
+        if self._issue is None and 'number' in args:
+            number = args['number']
+            if type(number) is not int or not (1 <= number <= reprise_issue_save.MAX_ISSUE_NUMBER):
+                raise ToolRefused('number : entier positif attendu')
         message = _text(args['message'], 'message', reprise_issue_save.MAX_MESSAGE_CHARS)
         key = args.get('idempotency_key')
         if key is not None:
@@ -539,12 +647,18 @@ class GhServer(object):
                                            idempotency_key=key, repo=self._repo, store=store,
                                            registry_path=self._registry_path,
                                            require_verify=self._save_require_verify or args.get('require_verify', False),
-                                           verify_state=self._verify_state, **self._kwargs)
+                                           verify_state=self._verify_state, number=number, **self._kwargs)
         finally:
             store.close()
 
     def _finish(self, arguments):
-        args = _arguments(arguments, ('summary', 'outcome'), ('idempotency_key',))
+        optional = ('idempotency_key',) if self._issue is not None else ('idempotency_key', 'number')
+        args = _arguments(arguments, ('summary', 'outcome'), optional)
+        number = self._issue
+        if self._issue is None and 'number' in args:
+            number = args['number']
+            if type(number) is not int or not (1 <= number <= reprise_issue_save.MAX_ISSUE_NUMBER):
+                raise ToolRefused('number : entier positif attendu')
         summary = _text(args['summary'], 'summary', reprise_issue_finish.MAX_SUMMARY_CHARS)
         if args['outcome'] not in reprise_issue_finish.OUTCOMES:
             raise ToolRefused("outcome : 'done' ou 'handoff'")
@@ -559,7 +673,7 @@ class GhServer(object):
                                                registry_path=self._registry_path,
                                                reviews_path=self._reviews_path,
                                                require_verify=None if self._finish_require_verify else False,
-                                               verify_state=self._verify_state, **self._kwargs)
+                                               verify_state=self._verify_state, number=number, **self._kwargs)
         finally:
             store.close()
 
@@ -651,7 +765,7 @@ class GhServer(object):
     def _comment(self, arguments):
         args = _arguments(arguments, ('repo', 'number', 'body'))
         number = args['number']
-        if type(number) is not int or number < 1:
+        if type(number) is not int or not (1 <= number <= reprise_issue_save.MAX_ISSUE_NUMBER):
             raise ToolRefused('number : entier positif attendu')
         body = _text(args['body'], 'body', MAX_BODY_CHARS)
         self._confine_comment(args['repo'], number)
@@ -662,7 +776,7 @@ class GhServer(object):
     def _close_issue(self, arguments):
         args = _arguments(arguments, ('repo', 'number'), ('state_reason', 'comment'))
         number = args['number']
-        if type(number) is not int or number < 1:
+        if type(number) is not int or not (1 <= number <= reprise_issue_save.MAX_ISSUE_NUMBER):
             raise ToolRefused('number : entier positif attendu')
         state_reason = args.get('state_reason', 'completed')
         if state_reason not in reprise_gh.CLOSE_REASONS:
@@ -670,13 +784,14 @@ class GhServer(object):
         comment_body = args.get('comment')
         if comment_body is not None:
             comment_body = _text(comment_body, 'comment', MAX_BODY_CHARS)
-        self._confine_comment(args['repo'], number)
+        self._confine_comment(args['repo'], number, action='Fermeture')
         status, payload = reprise_gh.close_issue(self.actor, number, args['repo'],
                                                  state_reason=state_reason, comment_body=comment_body,
                                                  **self._write_kwargs())
         return _written(status, payload)
 
     def _create_issue(self, arguments):
+        self._refuse_if_issue_fixed('Création d’issue')
         args = _arguments(arguments, ('repo', 'title', 'body'), ('labels',))
         title = _text(args['title'], 'title', MAX_TITLE_CHARS)
         body = _text(args['body'], 'body', MAX_BODY_CHARS, allow_empty=True)
@@ -696,7 +811,9 @@ class GhServer(object):
                              'reprise_gh_close_issue': self._close_issue,
                              'reprise_gh_create_pull': self._create_pull,
                              'reprise_gh_review': self._review,
-                             'reprise_gh_merge': self._merge})
+                             'reprise_gh_request_review': self._request_review,
+                             'reprise_gh_merge': self._merge,
+                             'reprise_gh_rerun_failed': self._rerun_failed})
         if self.allow_take:
             handlers['reprise_issue_take'] = self._take
             handlers['reprise_issue_save'] = self._save
@@ -807,6 +924,16 @@ def _actor(value):
     return value
 
 
+def _positive_int(value):
+    try:
+        num = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError('entier positif attendu')
+    if num < 1 or num > reprise_issue_save.MAX_ISSUE_NUMBER or str(num) != value.strip():
+        raise argparse.ArgumentTypeError('entier positif attendu')
+    return num
+
+
 def build_parser():
     parser = argparse.ArgumentParser(description='Pont MCP stdio du service gh Reprise (#270)')
     parser.add_argument('--actor', required=True, type=_actor,
@@ -820,6 +947,8 @@ def build_parser():
     parser.add_argument('--audit', help='chemin du journal gh-audit.jsonl (defaut : reprise_gh)')
     parser.add_argument('--workspace', help="workspace git absolu de l'entree (expose reprise_issue_take)")
     parser.add_argument('--repo', help='OWNER/REPO des issues prises (defaut : remote origin du workspace)')
+    parser.add_argument('--issue', type=_positive_int, default=None,
+                        help="issue fixe au lancement (confinement worker, #774)")
     parser.add_argument('--work-db', help='registre gh-state.sqlite (defaut : reprise_issue_work)')
     parser.add_argument('--tools', help='allowlist des outils exposes, separes par des virgules (#315)')
     parser.add_argument('--verify-state', help="etat Reprise contenant verify.sqlite (#327 ; defaut : etat standard)")
@@ -850,6 +979,7 @@ def main(argv=None):
                       work_path=args.work_db, verify_state=args.verify_state,
                       save_require_verify=args.save_require_verify,
                       finish_require_verify=not args.no_finish_verify,
+                      issue=args.issue,
                       tools=[name.strip() for name in args.tools.split(',') if name.strip()]
                       if args.tools is not None else None)
     serve(server, sys.stdin.buffer, sys.stdout.buffer)

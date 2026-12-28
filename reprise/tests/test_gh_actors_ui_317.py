@@ -1,5 +1,6 @@
 """#317 : état des acteurs/jetons gh, émission/révocation Touch ID et lot 5 harness-integration-apply."""
 from contextlib import redirect_stderr, redirect_stdout
+import gc
 import io
 import json
 import os
@@ -38,6 +39,7 @@ class ActorsUiTests(unittest.TestCase):
         if confirm is not None:
             patches.append(mock.patch.object(operator_presence, 'confirm', side_effect=confirm))
         full = ['--registry', self.registry] + argv
+        gc.collect()  # connexions oubliées par d'autres modules du shard : leur alerte irait dans err
         for p in patches:
             p.start()
         try:

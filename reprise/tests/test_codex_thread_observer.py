@@ -156,7 +156,8 @@ class CodexThreadObserverTests(unittest.TestCase):
     def test_cli_parses_options_and_serializes_json(self):
         home = Path(self.tmp.name) / 'cli-home'
         fixture(home / '.codex' / 'state_5.sqlite', [self.row(A, 'CLI subject', 30)])
-        environment = dict(os.environ, HOME=str(home), PYTHONDONTWRITEBYTECODE='1')
+        environment = dict(os.environ, HOME=str(home), PYTHONDONTWRITEBYTECODE='1',
+                           REPRISE_STATE=str(Path(self.tmp.name) / 'state'))
         completed = subprocess.run([sys.executable, '-B', str(SCRIPT), 'codex-threads', '--max', '1', '--no-proofs'],
                                    cwd=SCRIPT.parent, env=environment, capture_output=True, text=True, timeout=10)
         self.assertEqual(completed.returncode, 0, completed.stderr)

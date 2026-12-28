@@ -10,14 +10,16 @@ conflit, la règle la plus stricte gagne.
 | --- | --- | --- |
 | `reprise/` | L'application macOS : modules Python à plat, `swift/`, points d'entrée, assets runtime, `tests/`, `vendor/` | documents durables, artefacts de session |
 | `docs/contracts/` | Invariants, limites, garanties encore vraies | procédures, notes datées |
-| `docs/integrations/<canal>/` | Un canal par dossier : `codex/`, `claude/`, `harness/`, `apple/`, `ironclaw/`, `metaai/` | invariants généraux |
+| `docs/integrations/<canal>/` | Un canal par dossier : `antigravity/`, `apple/`, `claude/`, `codex/`, `harness/`, `ironclaw/`, `metaai/` | invariants généraux |
 | `docs/runbooks/` | Opérations reproductibles (build, packaging, update, scheduler) | contrats |
+| `docs/specs/`, `docs/design/`, `docs/decisions/` | Spécifications et maquettes datées, décisions de l'opérateur | — |
 | `docs/templates/` | Gabarits réutilisables | autre chose |
+| `deploy/` | Installation et images de conteneur (`installer`, `verifier`, `ansible/`, `dsh-vm/`, `worker-tests/`) | — |
 | `experiments/` | Expériences reproductibles : code, jeux d'entrée, schémas, `REPORT.md` | résultats générés (`results/`, ignorés) |
 | `tools/` | Outils d'usage local (`eval/`, `probes/`, `examples/`) | code de l'application |
 | `harness/` | Profil Harness (`profile/`) et skills portables (`skills/`) | secrets |
-| `archive/` | Code retraité mais réutilisable (`asi1-planner-proxy/`, `routing-plugins/`) | documents de session, reçus |
-| racine | neuf fichiers : README, MAINTENANCE, AGENTS, CLAUDE (import d'AGENTS), ROADMAP, CHANGELOG, USAGE ; `.ignore` et `.claude/settings.json` (exclusions de lecture des agents, #272) | tout le reste |
+| `archive/` | Composants retirés ou instantanés de référence (`asi1-planner-proxy/`, `docs-20261220/`, `os-state-metaai-20261224/`, `routing-plugins/`, `terminal-relay/`) | documents de session courants, reçus |
+| racine | README, MAINTENANCE, AGENTS, ORCHESTRATEUR, WORKER, CLAUDE (import d'AGENTS), ROADMAP, CHANGELOG, USAGE ; `.github/` (workflows CI), `.ignore` et `.claude/settings.json` (exclusions de lecture des agents, #272) | tout le reste |
 
 ## Placement d'un nouveau fichier
 

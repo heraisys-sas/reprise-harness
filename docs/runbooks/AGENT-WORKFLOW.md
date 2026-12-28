@@ -30,7 +30,7 @@ Le clone `source/` racine est le seul qui alimente le déploiement opérateur ; 
 
 ## Commandes
 
-- Tests : `python3 -m unittest discover -s reprise/tests -q`, puis `python3 -m unittest discover -s tools/tests -q` ; ne pas figer le nombre de tests, documenter les résultats exacts de la branche.
+- Tests : demander la suite complète à Reprise avec `reprise_verify` (`level: full`, `worktree` : chemin absolu), puis lire le verdict avec `wait_result`, par attentes de 240 s au plus ; Reprise met les demandes en file et ne relance pas un contenu déjà testé (décision opérateur 26/12, #431). Verdict `known_failures` : ces tests échouent déjà sur la base, le changement n'ajoute pas d'échec ; les signaler sans les corriger. Verdict `failed` : lire d'abord `regressions` (choix d'agent, à valider, #431). Si l'outil est absent ou refuse, lancer soi-même `python3 reprise/ci_test.py --parallel 8`, une seule fois, et le signaler. Puis `python3 -m unittest discover -s tools/tests -q` (décision opérateur 11/12) ; ne pas figer le nombre de tests, documenter les résultats exacts de la branche.
 - CLI : l'entrée utilisateur est `reprise/reprise` (l'ancien wrapper `reprise/resume` est retiré, #99).
 - Compile Swift (sans relancer l'app) : `sh reprise/native-install` ; `--open` pour lancer l'app.
 - Check syntaxe Swift : `swiftc -parse -module-cache-path /private/tmp/reprise-swift-cache swift/*.swift` (dans `reprise/`).
@@ -65,7 +65,7 @@ Le succès se mesure au lot validé et au coût total, pas au nombre de déléga
 Appliquée par défaut à toute demande technique de l'opérateur, avec traçabilité complète dans le dépôt :
 
 1. **Cadrage** : le coordinateur reformule le résultat attendu, fixe la baseline (SHA), les fichiers autorisés et les critères d'acceptation ; il ne fait pas l'exploration lui-même.
-2. **Planification déléguée** : premier tour en lecture seule à un expert — sous-agent Flash pour un lot court ou cadré, Reprise (Codex, niveau adapté) pour un lot complexe. Le plan attendu : conception, fichiers à modifier, tests, risques et questions ouvertes.
+2. **Planification déléguée** : premier tour en lecture seule à un expert (avec `issue: <n>`, Reprise crée au besoin le worktree ; ne pas le créer soi-même, décision opérateur 26/12, #740) — sous-agent Flash pour un lot court ou cadré, Reprise (Codex, niveau adapté) pour un lot complexe. Le plan attendu : conception, fichiers à modifier, tests, risques et questions ouvertes.
 3. **Discussion jusqu'à accord** : le coordinateur relit le plan, tranche les arbitrages de son ressort, pose ses questions, et poursuit avec le même expert dans le même fil (`send_message` pour un sous-agent, `reprise_followup` sur le même `thread_id` pour Reprise) jusqu'à un accord explicite. Désaccords et décisions sont consignés, pas seulement échangés.
 4. **Resoumission par le bon canal d'écriture** : après accord, le même expert implémente — sous-agent (écriture dans la sandbox du workspace, sans commit), ou Reprise pour un diff produit par Git et vérifié (`git apply --check`) avant application locale. Le coordinateur garde Git : réservation d'issue (label `agent:*` + branche liée + `agent-claim`), commit, push vers `dev`.
 5. **Vérification et traçabilité** : tests ciblés puis suite requise avant publication ; chaque étape (plan retenu, arbitrages, accord, implémentation, contrôles) est tracée dans le dépôt — commentaires de l'issue, fichier md de travail ou message de commit — jamais uniquement dans la conversation de travail.

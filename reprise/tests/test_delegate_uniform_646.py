@@ -148,17 +148,6 @@ class Uniform(FakeAutoClaw):
         spawn.assert_not_called()
         self.assertEqual(receipt['status'], 'finished', receipt)
 
-    def test_claude_implementation_is_never_detached(self):
-        bridge = self.make_bridge(claude_workspace_write=True)
-        answer = {'status': 'blocked_auth', 'mode': 'implementation', 'issue': 7}
-        with patch.object(bridge, '_claude_work', return_value=answer) as work, \
-                patch.object(dsh_jobs, 'spawn') as spawn:
-            bridge.call('reprise_delegate', {
-                'question': 'Q', 'kind': 'batch', 'backend': 'claude-code', 'mode': 'implementation',
-                'issue': 7, 'request_key': 'w-1', 'return_mode': 'receipt', 'wait_seconds': 30})
-        work.assert_called_once()
-        spawn.assert_not_called()
-
     def test_claude_worker_verify_targets_the_issue_worktree(self):
         bridge = self.make_bridge(claude_workspace_write=True)
         with patch.object(bridge, '_claude_work', return_value={'status': 'finished', 'response': 'ok'}), \

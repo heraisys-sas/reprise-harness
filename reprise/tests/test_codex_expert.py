@@ -282,7 +282,8 @@ class ExpertTests(unittest.TestCase):
         with patch('codex_expert.Client', factory):
             result = expert.review('codex', {}, self.temp.name, 'Review', clock=clock,
                                    wait_timeout=600, execution_deadline=5, stop_on_deadline=True)
-        self.assertEqual((result['status'], result['phase'], result['work_completed']),
+        self.assertNotIn("work_completed", result)
+        self.assertEqual((result['status'], result['phase'], result['turn_completed']),
                          ('needs_review', 'unknown', False))
         self.assertFalse(result['interrupt']['confirmed'])
         self.assertEqual(result['interrupt']['reason'], 'execution_deadline')
@@ -337,5 +338,25 @@ class ExpertTests(unittest.TestCase):
     def test_scope_cannot_escape(self):
         for paths in [['../'], ['/etc/passwd']]:
             with self.assertRaises(ValueError): self.run_review(paths=paths)
+
+    def test_on_stream_filters_foreign_thread_and_turn_deltas(self):
+        streamed = []
+        orig_call = Fake.call
+
+        def call_with_foreign(self, method, params=None):
+            res = orig_call(self, method, params)
+            if method == 'turn/start':
+                self.notifications.appendleft({'method': 'item/agentMessage/delta', 'params': {
+                    'threadId': ID, 'turnId': 'stale-turn', 'delta': 'STALE-TURN'}})
+                self.notifications.appendleft({'method': 'item/agentMessage/delta', 'params': {
+                    'threadId': 'other-thread', 'turnId': 'own', 'delta': 'OTHER-THREAD'}})
+                self.notifications.appendleft({'method': 'item/agentMessage/delta', 'params': {
+                    'threadId': ID, 'turnId': 'own', 'delta': 'OWN-DELTA'}})
+            return res
+
+        with patch.object(Fake, 'call', call_with_foreign):
+            result = self.run_review(on_stream=lambda kind, text: streamed.append((kind, text)))
+        self.assertEqual(result['status'], 'finished')
+        self.assertEqual(streamed, [('delta', 'OWN-DELTA')])
 
 if __name__ == '__main__': unittest.main()

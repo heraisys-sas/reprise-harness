@@ -54,6 +54,7 @@ def compute_key(root, info_plist, target, sdk_version, swift_sources):
         root / 'swift/FoundationExplain.swift',
         root / 'swift/Vault.swift',
         root / 'swift/Presence.swift',
+        root / 'swift/RelayKey.swift',
     ]
     for path in all_paths:
         p = Path(path)

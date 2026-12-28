@@ -26,7 +26,7 @@ import routing_events
 from expert_mcp import BACKEND_MODELS, Bridge, load_experts_manifest
 
 # Littéraux d'origine (avant #292), pour prouver que la dérivation est exacte.
-LEGACY_HANDLED = {'codex', 'ironclaw', 'claude-code', 'claude-desktop',
+LEGACY_HANDLED = {'codex', 'remote-ssh', 'autoclaw-app', 'ironclaw', 'claude-code', 'claude-desktop',
                   'foundation-models', 'chatgpt', 'metaai',
                   'dsh'}  # #320 : route Reprise → DSH (élue en auto via sa route automatique, #310)
 LEGACY_HANDLED |= {'autoclaw'}  # #321 : route Reprise → AutoClaw v2 (élue en auto via sa route automatique, #310)
@@ -52,9 +52,9 @@ class Derivations(unittest.TestCase):
         self.assertEqual(expert_mcp.EXPERTS_HANDLED_BACKENDS, registry.HANDLER_BACKENDS)
         self.assertEqual(set(expert_mcp.WORKSPACE_WRITE_BACKENDS), LEGACY_WRITES)
         self.assertIs(expert_mcp.WORKSPACE_WRITE_BACKENDS, registry.WRITE_CAPABLE_BACKENDS)
-        self.assertEqual(set(expert_router.NEVER_AUTO_BACKENDS), {'ironclaw', 'antigravity-cli'})  # #310 + #341 : ironclaw et CLI non privé
+        self.assertEqual(set(expert_router.NEVER_AUTO_BACKENDS), {'ironclaw', 'antigravity-cli', 'remote-ssh', 'autoclaw-app'})  # #310, #341, #770, #779
         self.assertIs(expert_router.NEVER_AUTO_BACKENDS, registry.NEVER_AUTO_BACKENDS)
-        self.assertEqual(set(expert_router.ASYNC_RESULT_BACKENDS), {'claude-desktop', 'metaai'})
+        self.assertEqual(set(expert_router.ASYNC_RESULT_BACKENDS), {'claude-desktop', 'metaai', 'autoclaw-app'})
         self.assertEqual(routing_events.LOCAL_BILLING, registry.DECLARED_BILLING)
         self.assertEqual(registry.LOCAL_BILLING, {name: item['billing'] for name, item
                                                   in registry.BACKENDS.items()
@@ -327,8 +327,8 @@ class RouteBilling(unittest.TestCase):
 
     def test_declared_route_classes(self):
         cases = [
-            (('dsh', 'morph', 'morph-dsv41flash-1017'), 'included'),
-            (('dsh', 'morph', 'morph-glm53-744b'), 'included'),
+            (('dsh', 'morph', 'morph-dsv41flash-1017'), 'unknown'),  # exclu (opérateur 24/12, #706)
+            (('dsh', 'morph', 'morph-glm53-744b'), 'unknown'),
             (('dsh', 'xiaomi-token-plan-ams', 'mimo-v2.6-pro'), 'included'),
             (('dsh', 'xiaomi', 'mimo-v2.6-pro'), 'unknown'),  # MiMo API : non déclarée
             (('dsh', 'deepseek-official', 'deepseek-v4-pro'), 'paid'),
@@ -360,6 +360,10 @@ class RouteBilling(unittest.TestCase):
         with patch.dict(registry.AUTO_ROUTES, {'dsh': {'provider': 'deepseek-official', 'model': 'x'}}):
             self.assertIsNone(registry.auto_route('dsh'))
             self.assertFalse(registry.auto_declared('dsh'))
+        # Morph exclu (#706) : absent des routes annoncées, refusé comme route automatique.
+        self.assertNotIn('morph', [row['provider'] for row in registry.route_billing_table('dsh')])
+        with patch.dict(registry.AUTO_ROUTES, {'dsh': {'provider': 'morph', 'model': 'morph-dsv41flash-1017'}}):
+            self.assertIsNone(registry.auto_route('dsh'))
         with patch.dict(registry.AUTO_ROUTES, {}, clear=True):
             self.assertFalse(registry.auto_declared('autoclaw'))
 

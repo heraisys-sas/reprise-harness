@@ -662,7 +662,7 @@ class AutomaticSchedulerTests(unittest.TestCase):
             script = str(Path(__file__).parents[1] / 'reprise')
             result = subprocess.run(
                 [script, 'claude-quota-config', '--transport', 'cdp', '--enabled', 'true'],
-                env=dict(os.environ, HOME=folder),
+                env=dict(os.environ, HOME=folder, REPRISE_STATE=folder + '/state'),
                 cwd=folder, text=True, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             data = json.loads(result.stdout)

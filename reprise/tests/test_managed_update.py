@@ -1,4 +1,6 @@
 """Disposable app/profile fixtures; never starts a client, service or model."""
+from contextlib import redirect_stdout
+import io
 import json
 import os
 from pathlib import Path
@@ -107,6 +109,72 @@ class ManagedUpdateTests(unittest.TestCase):
         self.assertTrue(any('composant scheduler' in a for a in value['manual_actions']))
         self.scheduler_plist(releases / identity)
         self.assertNotIn('scheduler_drift', self.plan())
+
+    ALL = 'app,scheduler,harness,claude,codex,claude-code,antigravity'
+
+    def cli_plan(self, *extra):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = update.main(['plan', '--bundle', str(self.source), '--app', str(self.target), '--home', str(self.home),
+                                '--state', str(self.state), '--components', self.ALL, '--profile', 'desktop',
+                                '--codex-entry', 'reprise-harness', '--activate-scheduler', *extra])
+        return code, json.loads(out.getvalue())
+
+    def test_managed_only_installs_the_app_alone_on_a_new_mac(self):
+        # Mac neuf (#679) : ni app, ni état, ni harness, ni dossier Reprise.
+        shutil.rmtree(self.target)
+        shutil.rmtree(self.state.parent)
+        code, refused = self.cli_plan()
+        self.assertEqual((1, 'refused'), (code, refused['status']))
+        before = integration.tree_files(self.home)
+        code, result = self.cli_plan('--managed-only')
+        self.assertEqual(0, code, result)
+        self.assertEqual(integration.tree_files(self.home), before)
+        self.assertEqual(['app'], result['plan']['components'])
+        self.assertEqual(self.ALL.split(',')[1:], [s['component'] for s in result['skipped']])
+        applied = update.apply(result['plan'])
+        self.assertEqual('applied', applied['status'])
+        self.assertTrue(update.verify(applied['receipt'])['ok'])
+        self.assertFalse(self.state.exists())  # L'état reste à créer ou importer dans l'app.
+
+    def prepared_state(self):
+        (self.state / '.reprise-state.json').write_text('{"format": 1, "status": "ready"}')
+        (self.state / 'tasks.sqlite').touch()
+
+    def managed(self, folder, status='installed'):
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / 'managed.json').write_text(json.dumps({'format': 1, 'status': status}))
+
+    def managed_only(self):
+        return update.managed_only(self.home, self.state, self.ALL.split(','), ['desktop'], ['reprise-harness'])
+
+    def test_managed_only_keeps_everything_already_in_place(self):
+        self.prepared_state()
+        support = self.home / 'Library/Application Support/Reprise'
+        for name in ('claude-integration', 'claude-code-integration', 'antigravity-integration'):
+            self.managed(support / name)
+        for name in ('desktop', 'autre', 'libre'):
+            profile = self.home / '.dsh/profiles' / name
+            profile.mkdir(parents=True);(profile / 'cordis.patch.yml').write_text('[]\n')
+            if name != 'libre':
+                self.managed(profile / '.reprise')
+        (self.home / '.codex').mkdir()
+        (self.home / '.codex/config.toml').write_text('[mcp_servers.reprise-harness]\ncommand = "x"\n')
+        with patch.object(update.engines, 'executable', return_value='/bin/codex'):
+            self.assertEqual((self.ALL.split(','), ['desktop'], ['reprise-harness'], []), self.managed_only())
+        with patch.object(update.engines, 'executable', return_value=None):
+            self.assertEqual(['codex'], [s['component'] for s in self.managed_only()[3]])
+
+    def test_managed_only_skips_absent_or_removed_but_not_broken_integrations(self):
+        self.prepared_state()
+        claude = self.home / 'Library/Application Support/Reprise/claude-integration'
+        self.managed(claude, 'removed')
+        kept, profiles, entries, skipped = self.managed_only()
+        self.assertEqual((['app', 'scheduler'], [], []), (kept, profiles, entries))
+        self.assertEqual(['harness', 'claude', 'codex', 'claude-code', 'antigravity'], [s['component'] for s in skipped])
+        (claude / 'managed.json').write_text('{"format": 99}')
+        with self.assertRaisesRegex(ValueError, 'Manifeste Claude incompatible'):
+            self.managed_only()
 
     def test_invalid_or_tampered_bundle_rejected_before_replacement(self):
         before = integration.tree_files(self.target)
@@ -594,8 +662,6 @@ class ManagedUpdateTests(unittest.TestCase):
         for bad in (-1, 301, True, '5'):
             with self.assertRaisesRegex(ValueError, '--wait-tick'):
                 update.verify(applied['receipt'], wait_tick=bad)
-        import io
-        from contextlib import redirect_stdout
         with redirect_stdout(io.StringIO()):
             rc = update.main(['verify', '--receipt', applied['receipt'], '--wait-tick', '5'])
         self.assertEqual(rc, 0)
