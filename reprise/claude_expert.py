@@ -14,9 +14,10 @@ import uuid
 SAFE = ['--safe-mode', '--restricted', '--strict-mcp-config', '--mcp-config',
         '{"mcpServers":{}}', '--tools', '', '--permission-mode', 'dontAsk',
         '--permission-prompts', 'none', '--disable-slash-commands', '--no-chrome']
-MAX_OUTPUT = 1024 * 1024
+MAX_OUTPUT = 4 * 1024 * 1024
 REQUIRED = ('--safe-mode', '--restricted', '--strict-mcp-config', '--permission-prompts',
-            '--tools', '--disable-slash-commands', '--no-chrome', '--session-id', '--effort')
+            '--tools', '--disable-slash-commands', '--no-chrome', '--session-id', '--effort',
+            '--verbose')
 
 
 def child_environment():
@@ -30,7 +31,60 @@ def child_environment():
         'CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK': '1',
         'CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL': '1',
         'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC': '1', 'CLAUDE_CODE_DISABLE_TERMINAL_TITLE': '1',
-        'CLAUDE_CODE_MAX_TURNS': '1', 'CLAUDE_CODE_MAX_OUTPUT_TOKENS': '8192'}
+        'CLAUDE_CODE_MAX_TURNS': '1', 'CLAUDE_CODE_MAX_OUTPUT_TOKENS': '32000'}
+
+
+def _parse_output(output):
+    """Parse Claude CLI `--output-format stream-json` (or single JSON `result`).
+
+    When Claude CLI auto-continues after `stop_reason == 'max_tokens'`, the final
+    `result` event carries only the last segment and silently drops earlier text.
+    Reconstruct the complete assistant text from ordered `assistant` events (#808).
+    """
+    stripped = output.strip()
+    if not stripped:
+        raise ValueError('Empty Claude output')
+    events = [json.loads(line) for line in stripped.splitlines() if line.strip()]
+    if not events:
+        raise ValueError('Empty Claude output')
+    terminal = None
+    segments = []  # (text, stop_reason)
+    seen = set()
+    saw_max_tokens = False
+    for event in events:
+        if not isinstance(event, dict):
+            raise ValueError('Invalid Claude stream event')
+        etype = event.get('type')
+        if etype == 'result':
+            terminal = event
+        elif etype == 'assistant':
+            msg = event.get('message')
+            if not isinstance(msg, dict):
+                continue
+            stop = msg.get('stop_reason')
+            if stop == 'max_tokens':
+                saw_max_tokens = True
+            content = msg.get('content')
+            if isinstance(content, list):
+                text = ''.join(
+                    block.get('text', '')
+                    for block in content
+                    if isinstance(block, dict) and block.get('type') == 'text'
+                    and isinstance(block.get('text'), str)
+                )
+            elif isinstance(content, str):
+                text = content
+            else:
+                text = ''
+            if text:
+                msg_id = msg.get('id')
+                key = (msg_id, text) if isinstance(msg_id, str) and msg_id else None
+                if key is not None and key in seen:
+                    continue
+                if key is not None:
+                    seen.add(key)
+                segments.append((text, stop))
+    return terminal, segments, saw_max_tokens
 
 
 def run(command, root, env, prompt='', timeout=20):
@@ -189,10 +243,10 @@ def review(program, root, question, *, model, effort='medium', paths=None, evide
         refused = preflight(program, root, env, deadline)
         if refused:
             return result | refused
-        command = [program, *SAFE, '--print', '--output-format', 'json', '--model', model,
-                   '--effort', effort, '--resume' if thread_id else '--session-id', ident]
+        command = [program, *SAFE, '--print', '--verbose', '--output-format', 'stream-json',
+                   '--model', model, '--effort', effort, '--resume' if thread_id else '--session-id', ident]
         code, output, _ = run(command, root, env, prompt, deadline-time.monotonic())
-        terminal = json.loads(output)
+        terminal, segments, saw_max_tokens = _parse_output(output)
         if not isinstance(terminal, dict) or terminal.get('type') != 'result' or terminal.get('session_id') != ident:
             return result | {'reason': 'Unrecognized terminal result or session identity.'}
         # A zero exit code alone is never evidence of success or remaining quota.
@@ -200,7 +254,26 @@ def review(program, root, question, *, model, effort='medium', paths=None, evide
             return result | {'status': 'blocked_permission', 'reason': 'Claude denied a permission request.'}
         if code or terminal.get('is_error') is not False or terminal.get('subtype') != 'success':
             return result | {'reason': 'Claude did not report a successful terminal result; no retry.'}
-        answer, models = terminal.get('result'), terminal.get('modelUsage')
+        terminal_answer, models = terminal.get('result'), terminal.get('modelUsage')
+        if segments:
+            pieces = []
+            for idx, (text, _) in enumerate(segments):
+                if idx > 0:
+                    prev_stop = segments[idx - 1][1]
+                    pieces.append('' if prev_stop == 'max_tokens' else '\n\n')
+                pieces.append(text)
+            answer = ''.join(pieces)
+            if segments[-1][1] == 'max_tokens':
+                return result | {'truncated': True, 'partial_response': answer,
+                                 'reason': 'Claude response ended at max_tokens (truncated).'}
+            if isinstance(terminal_answer, str) and terminal_answer.strip() and terminal_answer.strip() not in answer:
+                return result | {'partial_response': answer,
+                                 'reason': 'Assistant stream diverges from terminal result; possible truncation.'}
+        else:
+            num_turns = terminal.get('num_turns')
+            if isinstance(num_turns, int) and not isinstance(num_turns, bool) and num_turns > 1:
+                return result | {'reason': 'Multi-turn Claude output missing assistant stream events; possible head truncation.'}
+            answer = terminal_answer
         if not isinstance(answer, str) or not answer.strip() or not isinstance(models, dict) or len(models) != 1:
             return result | {'reason': 'Missing answer or unambiguous effective model evidence.'}
         effective = next(iter(models))
@@ -209,8 +282,11 @@ def review(program, root, question, *, model, effort='medium', paths=None, evide
         if ((model.startswith('claude-') and effective != model)
                 or (model in ('sonnet', 'opus') and not effective.startswith('claude-' + model + '-'))):
             return result | {'reason': 'Effective model differs from the pinned route.'}
+        extra = ({'continued_after_max_tokens': True, 'assistant_segments': len(segments)}
+                 if saw_max_tokens else {})
         return result | {'status': 'finished', 'thread_id': ident, 'resumable': True,
-                         'model': effective, 'response': answer, 'billing': 'Claude subscription; extra usage disabled by operator'}
+                         'model': effective, 'response': answer,
+                         'billing': 'Claude subscription; extra usage disabled by operator'} | extra
     except TimeoutError:
         return result | {'status': 'timed_out', 'reason': 'Deadline reached; quota may be consumed. No automatic retry or resume.'}
     except (OSError, OverflowError, UnicodeError, ValueError, TypeError, AttributeError):
