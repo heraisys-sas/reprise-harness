@@ -421,7 +421,7 @@ class BridgeTests(RequestCalls, unittest.TestCase):
         # Mimic CLI preflight, then a long inference with an observable side effect.
         program.write_text('#!' + sys.executable + '\n' +
             'import sys,json,time\nfrom pathlib import Path\n' +
-            'if "--help" in sys.argv: print("--safe-mode --restricted --strict-mcp-config --permission-prompts --tools --disable-slash-commands --no-chrome --session-id --effort")\n' +
+            'if "--help" in sys.argv: print("--safe-mode --restricted --strict-mcp-config --permission-prompts --tools --disable-slash-commands --no-chrome --session-id --effort --verbose")\n' +
             'elif "auth" in sys.argv: print(json.dumps({"loggedIn":True,"authMethod":"claude.ai","apiProvider":"firstParty"}))\n' +
             'else:\n Path(' + repr(str(ready)) + ').touch()\n time.sleep(.8)\n Path(' + repr(str(completed)) + ').touch()\n')
         program.chmod(0o700)
