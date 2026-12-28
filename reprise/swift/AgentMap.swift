@@ -122,19 +122,24 @@ struct AgentMap: View {
         let orphanClients = presentClients.filter { !matchedFamilies.contains(Self.clientFamily($0["id"] as? String ?? "")) }
         let height = CGFloat(max(routes.count, 3)) * rowHeight + 16
         return VStack(alignment: .leading, spacing: 14) {
-            Group {
-                if availableWidth < 600 {
-                    compactLayout(routes: routes, byID: byID, clientsByKey: clientsByKey)
-                } else {
-                    wideGraph(width: availableWidth, height: height, routes: routes, byID: byID, clientsByKey: clientsByKey)
-                        .frame(width: availableWidth, height: height)
+            VStack(alignment: .leading, spacing: 0) {
+                // Sonde découplée : mesurer la largeur proposée sans dépendre de wideGraph (#821).
+                Color.clear
+                    .frame(height: 0)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { newWidth in
+                        if newWidth > 0 && abs(newWidth - availableWidth) > 0.5 {
+                            availableWidth = newWidth
+                        }
+                    }
+                Group {
+                    if availableWidth < 600 {
+                        compactLayout(routes: routes, byID: byID, clientsByKey: clientsByKey)
+                    } else {
+                        wideGraph(width: availableWidth, height: height, routes: routes, byID: byID, clientsByKey: clientsByKey)
+                    }
                 }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { newWidth in
-                if newWidth > 0 && abs(newWidth - availableWidth) > 0.5 {
-                    availableWidth = newWidth
-                }
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                .clipped()
             }
             if !orphanClients.isEmpty {
                 orphanClientsRow(orphanClients)
@@ -177,7 +182,8 @@ struct AgentMap: View {
                     .frame(width: nodeWidth).position(x: rightX, y: y)
             }
         }
-        .frame(width: width, height: height)
+        .frame(minWidth: 0, maxWidth: .infinity)
+        .frame(height: height)
     }
 
     private func compactLayout(routes: [[String: Any]], byID: [String: [String: Any]],
