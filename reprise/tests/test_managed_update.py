@@ -715,8 +715,8 @@ class ManagedUpdateTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'en cours'):
                 update.cleanup(old_receipt_path)
         self.assertTrue(old_backup.exists())
-        # Sans processus actif -> nettoyé et tracé avec superseded_by.
-        with patch.object(update, 'verify', return_value={'ok': False, 'status': 'applied'}), \
+        # Sans processus actif, même si verify() lève FileNotFoundError (release déjà purgée) -> nettoyé.
+        with patch.object(update, 'verify', side_effect=FileNotFoundError('purged release')), \
              patch.object(update.release_cleanup, 'processes', return_value=[]):
             res = update.cleanup(old_receipt_path)
         self.assertEqual((res['status'], res['superseded_by']), ('cleaned', newer_id))

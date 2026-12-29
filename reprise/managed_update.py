@@ -1172,10 +1172,14 @@ def cleanup(file):
         raise ValueError('Reçu hors de son opération.')
     with harness.locked(folder.parent):
         # Verification and removal share the global updater lock.
-        result = verify(file, _already_locked=True)
+        try:
+            result = verify(file, _already_locked=True)
+            verify_ok = bool(result['ok'])
+        except FileNotFoundError:
+            verify_ok = False
         receipt = json.loads(file.read_text())
         superseded = None
-        if not result['ok']:
+        if not verify_ok:
             superseded = _superseded_by(file, receipt, folder)
             if superseded is None:
                 raise ValueError('Vérification ou logs non concluants ; sauvegardes conservées.')
