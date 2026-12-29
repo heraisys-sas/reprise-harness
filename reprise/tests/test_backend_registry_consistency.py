@@ -32,7 +32,8 @@ LEGACY_HANDLED = {'codex', 'remote-ssh', 'autoclaw-app', 'ironclaw', 'claude-cod
 LEGACY_HANDLED |= {'autoclaw'}  # #321 : route Reprise → AutoClaw v2 (élue en auto via sa route automatique, #310)
 LEGACY_HANDLED |= {'antigravity-app', 'antigravity-cli'}  # #341 lot 4 : OAuth app et CLI Google AI Studio non privé
 # #315 : claude-code déclaré capable d'écrire (worker agentique, grant explicite).
-LEGACY_WRITES = {'codex', 'chatgpt', 'claude-desktop', 'metaai', 'claude-code', 'dsh'}
+# antigravity-cli : écrit dans le dossier du projet (décision opérateur 28/12).
+LEGACY_WRITES = {'codex', 'chatgpt', 'claude-desktop', 'metaai', 'claude-code', 'dsh', 'antigravity-cli'}
 
 
 class Derivations(unittest.TestCase):
@@ -204,9 +205,10 @@ class EligibleBackends(unittest.TestCase):
         return bridge.call('reprise_delegate', args)
 
     def test_no_backend_quota_blocked_lists_eligible_with_flag_off(self):
-        # #288.1 : délégation sans backend → codex (chaîne) quota_blocked ;
-        # drapeau off : aucun dispatch, refus d'origine + eligible_backends.
+        # #288.1 / #827 : codex admissible (included) → choisi par la chaîne,
+        # quota_blocked ; drapeau off : aucun dispatch, refus d'origine + eligible_backends.
         bridge = self.bridge(False)
+        routing_events.declare(bridge.db, 'codex', 'included')
         with patch.object(expert_mcp, 'review',
                           return_value={'status': 'quota_blocked', 'reason': 'quota exhausted'}), \
              patch.object(apple_expert, 'configured', return_value=True), \
@@ -269,8 +271,11 @@ class EligibleBackends(unittest.TestCase):
             chained = self.delegate(bridge, request_key='probe-paid-2')
         claude.assert_not_called()
         iron.assert_not_called()
+        self.assertEqual(explicit['status'], 'quota_blocked')
+        # #827 : après le refus de codex, chain_candidates() saute codex (refus-recent)
+        # et claude-code (paid) : refus explicite no_admissible_route, jamais de repli payant.
+        self.assertEqual(chained['status'], 'no_admissible_route')
         for result in (explicit, chained):
-            self.assertEqual(result['status'], 'quota_blocked')
             self.assertNotIn('served_route', result)
             reasons = {row['backend']: row['auto_excluded_reason'] for row in result['eligible_backends']}
             self.assertEqual(reasons['claude-code'], 'veto:paid')

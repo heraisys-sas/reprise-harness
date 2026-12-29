@@ -420,7 +420,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
         guard runtimeError == nil, stateReady || ["state-status", "state-plan", "state-apply"].contains(args.first ?? "") else { return nil }
         let timeout: TimeInterval = args.first == "container-service-startup" ? 300   // noyau installé au premier démarrage
             : (args.first == "vault-authorize" || args.first == "rechatgpt-launch") ? 100
-            : (["snapshot", "analyze", "search", "codex-threads", "doc-provenance", "doc-provenance-decide", "health-task"].contains(args.first ?? "") ? 45 : 15)
+            : (["snapshot", "analyze", "search", "codex-threads", "doc-provenance", "doc-provenance-decide", "health-task", "delegation-report", "claude-code-integration-plan"].contains(args.first ?? "") ? 45 : 15)
         return RepriseProcess.runJSON(
             python: python,
             script: root.appendingPathComponent("reprise"),
@@ -639,16 +639,19 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
             DispatchQueue.main.async { self.integrationFocus = target.hasPrefix("connector:") ? "cfg-" + target.replacingOccurrences(of: ":", with: "-") : "cfg-" + target }
         }
     }
-    func refreshQuotas() {
+    /// `claude` : demande aussi à Claude Code un relevé immédiat (#612) ; sinon le tick s'en charge.
+    func refreshQuotas(claude: Bool = false) {
         guard !quotaBusy else { return }
         quotaBusy = true
         DispatchQueue.global(qos: .utility).async {
             let result = self.execute(["quota-status", "--refresh"])
             let agResult = self.execute(["antigravity-quota-status", "--refresh"])
+            let claudeState = claude ? self.execute(["claude-quota-status", "--refresh"])?["state"] as? [String: Any] : nil
             DispatchQueue.main.async {
                 self.quotaBusy = false
                 self.quotaKnowledge = result ?? [:]
                 self.antigravityQuota = agResult ?? [:]
+                if let claudeState { self.scheduler["claude_quota_state"] = claudeState }
                 // #612 : au lancement, codexd démarre après la première lecture ; sans relecture,
                 // la jauge Codex resterait « indisponible » jusqu'au minuteur de 240 s.
                 if result?["failure"] as? String == "source_unavailable", self.quotaRetries < 3 {
@@ -1057,7 +1060,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
         verifyEverythingBusy = true
         verifyEverythingSummary = "Vérification en cours…"
         refresh()
-        refreshQuotas()
+        refreshQuotas(claude: true)
         testConnection()
         testDesktopConnection()
         checkVaultAvailability()

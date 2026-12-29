@@ -8,7 +8,7 @@ sonde est un connect() suivi de close(), sans octet envoyé ; rien n'est démarr
 Un nœud : {id, group, name, level, label, detail, depends_on, config}.
 - group : clients (appellent Reprise par le pont MCP), relays (relais tenus par
   Reprise ou par l'application), routes (Reprise délègue à), services (de Reprise).
-- level : ready (sonde réussie), configured (présent, non testé), todo (action
+- level : ready (sonde réussie), configured (présent et configuré), todo (action
   attendue), problem (relais requis arrêté), blocked (en aval d'un relais arrêté),
   absent.
 - config : cible de navigation de l'interface (onglet ou carte de configuration).
@@ -21,7 +21,7 @@ import setup_check
 import fm_serve
 
 LEVEL_OF_STATE = {'ok': 'configured', 'todo': 'todo', 'blocked': 'problem', 'absent': 'absent'}
-LABELS = {'ready': 'Joignable', 'configured': 'Configuré · non testé', 'todo': 'À faire',
+LABELS = {'ready': 'Joignable', 'configured': 'Configuré', 'todo': 'À faire',
           'problem': 'Arrêté', 'blocked': 'Bloqué en amont', 'absent': 'Absent'}
 
 # Nom affiché et cible de configuration par identifiant de setup_check (rôle, id).
@@ -31,6 +31,7 @@ ROUTES = {
     'chatgpt': ('ChatGPT (ReChatGPT)', 'services', 'chatgpt-holder'),
     'metaai': ('Meta AI (ReMetaAI)', 'services', 'metaai-trigger'),
     'claude-code': ('Claude Code · CLI', 'connectors', None),
+    'claude-code-worker': ('Claude Code · worker', 'connectors', None),
     'dsh': ('DeepSeek Harness · CLI headless', 'connector:harness', None),
     'autoclaw': ('AutoClaw · zcode headless', 'connectors', None),
     'antigravity-app': ('Antigravity.app · agentapi', 'connector:antigravity', None),
@@ -89,6 +90,8 @@ def relay_nodes(ctx, alive=setup_check.alive):
 def service_nodes(tcp_health=service_supervisor._tcp_health, relay=fm_serve.health):
     checkpoint = tcp_health(service_supervisor.PORT_CHECKPOINT)
     relay_state = (relay() or {}).get('state', 'absent')
+    fm_level = {'running': 'ready', 'pcc_unavailable': 'todo',
+                'wedged': 'problem', 'stopped': 'problem', 'absent': 'absent'}.get(relay_state, 'absent')
     return [
         node('reprise-checkpoint', 'services', 'reprise-checkpoint · compaction',
              'ready' if checkpoint == 'running' else 'todo',
@@ -97,7 +100,7 @@ def service_nodes(tcp_health=service_supervisor._tcp_health, relay=fm_serve.heal
                                             .get(checkpoint, checkpoint)),
              config='services', label={'running': 'Joignable', 'stopped': 'Arrêté'}.get(checkpoint, 'Non vérifié')),
         node('fm-serve', 'services', 'fm serve · PCC (Terminal.app)',
-             'ready' if relay_state == 'running' else 'todo',
+             fm_level,
              'Socket de fm serve : %s.' % {'running': 'joignable, PCC disponible',
                                            'pcc_unavailable': 'joignable, PCC refusé (serveur hors de Terminal.app)',
                                            'wedged': 'joignable, délai dépassé récemment (modèle local en attendant)',

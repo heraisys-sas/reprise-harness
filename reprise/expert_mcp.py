@@ -13,6 +13,7 @@ import signal
 import sqlite3
 import sqlite_wal_kit
 import stat
+import subprocess
 import sys
 import threading
 import time
@@ -134,6 +135,10 @@ def load_experts_manifest(path=None):
 
 def load_default_chain(path=None):
     return expert_schemas.load_default_chain(EXPERTS_MANIFEST_PATH if path is None else path)
+
+
+def load_default_chains_by_kind(path=None):
+    return expert_schemas.load_default_chains_by_kind(EXPERTS_MANIFEST_PATH if path is None else path)
 
 
 def load_fallback_flag(path=None):
@@ -335,6 +340,7 @@ class Bridge:
         # ou fichier absent = bridge refusé au démarrage.
         self.experts = load_experts_manifest()
         self.default_chain = load_default_chain()
+        self.default_chains_by_kind = load_default_chains_by_kind()
         # Flag automatic_fallback : kwarg explicite (True/False) gagne ; None
         # (sentinel, kwarg omis) → dérivation depuis le manifeste, re-dérivée
         # au rechargement sauf kwarg explicite (automatic_fallback_explicit).
@@ -397,6 +403,7 @@ class Bridge:
         du manifeste sauf kwarg explicite)."""
         self.experts = load_experts_manifest()
         self.default_chain = load_default_chain()
+        self.default_chains_by_kind = load_default_chains_by_kind()
         if not self.automatic_fallback_explicit:
             self.automatic_fallback_enabled = load_fallback_flag()
         return self.experts
@@ -863,9 +870,19 @@ class Bridge:
             if not isinstance(args, dict) or args.keys() - {'engine', 'refresh'} or not isinstance(args.get('refresh', False), bool):
                 raise ValueError('Invalid quota observation arguments')
             import quota_knowledge
+            import routing_events
             engine = args.get('engine', 'codex-server')
             settings = self.values if engine in ('codex-server', 'codex-parent') else self.desktop_values if engine == 'claude-desktop' else {}
-            return {'status': 'finished', 'automatic_fallback': False, 'quota_knowledge': quota_knowledge.status(self.db, engine, settings, refresh=args.get('refresh', False))}
+            qk = quota_knowledge.status(self.db, engine, settings, refresh=args.get('refresh', False))
+            if (engine in ('codex-cli', 'codex-server')
+                    and isinstance(qk, dict)
+                    and qk.get('freshness') == 'recent_read'
+                    and qk.get('observation_status') == 'observed'):
+                try:
+                    routing_events.populate_from_quota(self.db, qk)
+                except Exception:
+                    pass
+            return {'status': 'finished', 'automatic_fallback': False, 'quota_knowledge': qk}
         if name == 'wait_result':
             return self.wait_result(args)
         if name == 'reprise_stream':
@@ -1189,6 +1206,8 @@ class Bridge:
                 return expert_readonly.dsh_wait_result(self, args, cancel=cancel)
             if previous in ('metaai', autoclaw_app.BACKEND):
                 return expert_readonly.metaai_wait_result(self, args, cancel=cancel, backend=previous)
+            if previous and previous not in ('claude-desktop', 'chatgpt'):
+                return expert_readonly.ledger_wait_result(self, args, backend=previous)
             backend = 'chatgpt' if previous == 'chatgpt' else 'claude-desktop'
         state = self.chatgpt_state if backend == 'chatgpt' else self.desktop_state
         return wait_for_result(state, self.root, args, cancel, backend=backend or 'claude-desktop',
@@ -1307,16 +1326,54 @@ class Bridge:
         mode = self.execution_mode(name, args)
         routing = {}
         backend = args.get('backend')
+        no_route_info = None
         if backend is None:
-            if name == 'reprise_delegate' and (self.caller_backend == 'codex' or 'codex' in self.call_chain):
-                import expert_router  # manquait : NameError pour un appelant codex sans backend (#682)
-                picked = expert_router.chain_candidates(self, self.default_chain)
-                if picked is not None:
-                    backend = picked
+            if name == 'reprise_delegate' and mode != 'implementation':
+                kind_for_route = args.get('kind')
+                kind_chains = getattr(self, 'default_chains_by_kind', None) or {}
+                selected_chain = kind_chains.get(kind_for_route) or self.default_chain
+                if selected_chain:
+                    import expert_router
+                    allow_async = kind_for_route in ('batch', 'review')
+                    picked = expert_router.chain_candidates(self, selected_chain, allow_async=allow_async)
+                    if picked == 'chatgpt' and len(args['question']) > 19000:
+                        picked = expert_router.chain_candidates(
+                            self, selected_chain, exclude=('chatgpt',), allow_async=allow_async)
+                    if picked is None:
+                        no_route_info = (kind_for_route, list(selected_chain))
+                    else:
+                        backend = picked
                 else:
                     backend = 'codex'
             else:
                 backend = 'codex'
+        if no_route_info is not None:
+            kind_for_route, selected_chain = no_route_info
+            if kind_for_route not in MODES or args.get('level', 'standard') not in ('standard', 'deep'):
+                raise ValueError('Invalid delegation kind or level')
+            if 'allow_non_private' in args and type(args['allow_non_private']) is not bool:
+                raise ValueError('allow_non_private must be a boolean')
+            if 'issue' in args and (type(args['issue']) is not int or args['issue'] < 1):
+                raise ValueError('issue (positive integer): required for claude-code implementation, optional for '
+                                 'expertise (worktree under review), not valid otherwise')
+            if 'model' in args:
+                raise ValueError('Explicit backend required when passing model')
+            if args.keys() & {'chatId', 'filePaths'}:
+                raise ValueError('chatId and filePaths are only valid with backend claude-desktop')
+            if 'dsh_route' in args:
+                raise ValueError('dsh_route is only valid with backend dsh')
+            if 'autoclaw_route' in args:
+                raise ValueError('autoclaw_route is only valid with backend autoclaw')
+            if 'machine' in args:
+                raise ValueError('machine is only valid with backend remote-ssh')
+            if 'bundle' in args:
+                raise ValueError('bundle is only valid with reprise_delegate backend metaai')
+            return self._annotate_eligible(
+                {'status': 'no_admissible_route', 'automatic_fallback': False, 'dispatched': False,
+                 'selected_chain': selected_chain,
+                 'reason': (f'Aucune route automatique admissible pour kind={kind_for_route} '
+                            f'(chaîne : {", ".join(selected_chain)}).')},
+                None, False)
         if name in ('reprise_delegate', 'reprise_followup', 'codex_review', 'codex_followup'):
             cycle_refusal = self._delegation_guard(backend)
             if cycle_refusal is not None:
@@ -1609,9 +1666,20 @@ class Bridge:
         if matter is None and args.get('backend') is None and backend != 'codex':
             # #682 : expert choisi par la chaîne par défaut, inconnu à l'admission.
             matter = self._chain_matter = self._review_matter(args, backend, mode)
+        review_wt = (matter['worktree']
+                     if name == 'reprise_delegate' and mode == 'expertise' and matter
+                     and 'issue' in matter['source'] and 'merge_base' in matter['source']
+                     and matter['source'].get('files', 0) > 0 and Path(matter['worktree']).is_dir()
+                     else None)
+        evidence_out, evidence_in = None, None
         if matter:
-            paths, extra = None, {'evidence': review_worktree.render(matter, backend, question)}
-        detached = {'review': {'text': extra['evidence'], 'source': matter['source'], 'worktree': matter['worktree'],
+            evidence_out = review_worktree.render(matter, backend, question, in_worktree=False)
+            evidence_in = (review_worktree.render(matter, backend, question, in_worktree=True)
+                           if review_wt and backend in ('codex', 'autoclaw', 'dsh', 'claude-code') else None)
+            paths, extra = None, {'evidence': evidence_out}
+        detached = {'review': {'text': extra['evidence'],
+                               **({'text_in_worktree': evidence_in} if evidence_in is not None else {}),
+                               'source': matter['source'], 'worktree': matter['worktree'],
                                'evidence': matter['evidence'],
                                'paths': args.get('paths')}} if matter else {}
         if backend == 'autoclaw' and not self.autoclaw_program:  # #321
@@ -1781,11 +1849,30 @@ class Bridge:
                                             profile=self.dsh_profile, route=routing, question=question,
                                             thread_id=thread, paths=paths, timeout=timeout,
                                             tools=dsh_tools.grant(self), **detached)
-            result = dsh_expert.review(self.dsh_program, self.root, question, route=routing,
-                                       profile=self.dsh_profile, state=self.db_path.parent,
-                                       thread_id=thread, paths=paths, timeout=timeout,
-                                       call_chain=self._next_call_chain(backend),
-                                       tools=dsh_tools.grant(self), on_stream=on_stream, **extra)
+            snap, snap_note = None, None
+            if review_wt and thread is None:
+                import reprise_verify
+                import review_snapshot
+                try:
+                    snap = review_snapshot.create(self.db_path.parent, review_wt)
+                except (reprise_verify.VerifyRefused, OSError, subprocess.SubprocessError) as error:
+                    snap_note = {'mode': 'none', 'fallback_reason': str(error)
+                                 if isinstance(error, reprise_verify.VerifyRefused) else type(error).__name__}
+            try:
+                call_extra = ({'evidence': evidence_in} if (snap is not None and evidence_in is not None) else extra)
+                result = dsh_expert.review(self.dsh_program, self.root, question, route=routing,
+                                           profile=self.dsh_profile, state=self.db_path.parent,
+                                           thread_id=thread, paths=paths, timeout=timeout,
+                                           call_chain=self._next_call_chain(backend),
+                                           tools=dsh_tools.grant(self), on_stream=on_stream,
+                                           workdir=snap['tree'] if snap is not None else None, **call_extra)
+            finally:
+                if snap is not None:
+                    review_snapshot.cleanup(snap)
+            if snap is not None:
+                result['snapshot'] = review_snapshot.summary(snap)
+            elif snap_note is not None:
+                result['snapshot'] = snap_note
             if result.get('status') in ('finished', 'timed_out') and result.get('resumable') is True and result.get('thread_id'):
                 with self.db:
                     self.db.execute('INSERT OR REPLACE INTO dsh_expert_routes VALUES (?,?,?,?,?,?,?,?)',
@@ -1822,10 +1909,13 @@ class Bridge:
                 return self._spawn_detached(backend, detach, event_id, program=self.autoclaw_program,
                                             home=self.autoclaw_home, route=routing, question=question,
                                             thread_id=thread, paths=paths, timeout=timeout, **detached)
+            ac_wt = review_wt if thread is None else None
+            call_extra = ({'evidence': evidence_in} if (ac_wt and evidence_in is not None) else extra)
             result = autoclaw_expert.review(self.autoclaw_program, self.root, question, route=routing,
                                             home=self.autoclaw_home, state=self.db_path.parent,
                                             thread_id=thread, paths_=paths, timeout=timeout,
-                                            on_stream=on_stream, **extra)
+                                            on_stream=on_stream,
+                                            workdir=ac_wt, **call_extra)
             if result.get('status') == 'finished' and result.get('resumable') is True and result.get('thread_id'):
                 with self.db:
                     self.db.execute('INSERT OR REPLACE INTO autoclaw_expert_routes VALUES (?,?,?,?,?,?,?,?)',
@@ -1902,9 +1992,28 @@ class Bridge:
                                         route=routing, question=question, thread_id=ident,
                                         paths=paths, timeout=300, subscription_only=True, **detached)
         if backend == 'claude-code':
-            result = claude_review(self.claude_program, self.root, question, paths=paths,
-                                   thread_id=ident, subscription_only=self.claude_subscription_only,
-                                   **extra, **routing)
+            snap, snap_note = None, None
+            if review_wt and ident is None:
+                import reprise_verify
+                import review_snapshot
+                try:
+                    snap = review_snapshot.create(self.db_path.parent, review_wt)
+                except (reprise_verify.VerifyRefused, OSError, subprocess.SubprocessError) as error:
+                    snap_note = {'mode': 'none', 'fallback_reason': str(error)
+                                 if isinstance(error, reprise_verify.VerifyRefused) else type(error).__name__}
+            try:
+                call_extra = ({'evidence': evidence_in} if (snap is not None and evidence_in is not None) else extra)
+                result = claude_review(self.claude_program, self.root, question, paths=paths,
+                                       thread_id=ident, subscription_only=self.claude_subscription_only,
+                                       read_only_root=snap['tree'] if snap is not None else None,
+                                       **call_extra, **routing)
+            finally:
+                if snap is not None:
+                    review_snapshot.cleanup(snap)
+            if snap is not None:
+                result['snapshot'] = review_snapshot.summary(snap)
+            elif snap_note is not None:
+                result['snapshot'] = snap_note
             if result.get('status') == 'finished' and result.get('resumable') is True:
                 with self.db:
                     self.db.execute('INSERT OR REPLACE INTO claude_expert_routes VALUES (?,?,?,?,?)',
@@ -1936,10 +2045,12 @@ class Bridge:
                             sandbox=approval.get('sandbox'))
                 except (OSError, ValueError, sqlite3.Error):
                     pass
-        result = review(self.program, self.values, self.root, question, paths=paths, thread_id=ident,
+        codex_wt = review_wt if ident is None else None
+        call_extra = ({'evidence': evidence_in} if (codex_wt and evidence_in is not None) else extra)
+        result = review(self.program, self.values, codex_wt or self.root, question, paths=paths, thread_id=ident,
                         on_turn=persist_turn, session_pool=self.session_pool, on_stream=on_stream,
                         **policy,
-                        **({'implementation': True} if mode == 'implementation' else {}), **extra, **routing)
+                        **({'implementation': True} if mode == 'implementation' else {}), **call_extra, **routing)
         result['mode'] = mode
         result.update(backend=backend, automatic_fallback=False)
         resumable = result.get('status') in ('finished', 'interrupted', 'blocked_permission',
