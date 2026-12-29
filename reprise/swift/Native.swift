@@ -340,6 +340,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
         for copy in NSRunningApplication.runningApplications(withBundleIdentifier: "com.anthropic.claudefordesktop.reprise") { copy.terminate() }
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if BackupGuard.redirectOrWarnIfRunningFromBackup() { return }
         installChildObservers()   // #564 : crée les superviseurs sur la file principale, avant tout accès concurrent
         if let identifier = Bundle.main.bundleIdentifier {
             for other in NSRunningApplication.runningApplications(withBundleIdentifier: identifier) where other.processIdentifier != ProcessInfo.processInfo.processIdentifier { other.terminate() }
@@ -1181,6 +1182,44 @@ struct RepriseMain {
         let delegate = App()
         application.delegate = delegate
         withExtendedLifetime(delegate) { application.run() }
+    }
+}
+
+enum BackupGuard {
+    static func isBackupPath(_ path: String) -> Bool {
+        path.contains("/maintenance/updates/") || path.hasSuffix("/app-before.app")
+    }
+
+    static func redirectOrWarnIfRunningFromBackup() -> Bool {
+        let currentPath = Bundle.main.bundleURL.standardizedFileURL.path
+        guard isBackupPath(currentPath) else { return false }
+        let installed = URL(fileURLWithPath: "/Applications/Reprise.app")
+        let hasInstalled = FileManager.default.fileExists(atPath: installed.path) && installed.standardizedFileURL.path != currentPath
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Reprise ouvert depuis une sauvegarde"
+        alert.informativeText = "Cette copie provient d’une ancienne sauvegarde (\(currentPath)) — probablement ouverte via Spotlight ou le Dock."
+        if hasInstalled { alert.addButton(withTitle: "Ouvrir /Applications/Reprise.app") }
+        alert.addButton(withTitle: "Continuer cette sauvegarde")
+        let choice = alert.runModal()
+        if hasInstalled && choice == .alertFirstButtonReturn {
+            let config = NSWorkspace.OpenConfiguration()
+            NSWorkspace.shared.openApplication(at: installed, configuration: config) { _, error in
+                DispatchQueue.main.async {
+                    if let error {
+                        let fail = NSAlert()
+                        fail.alertStyle = .critical
+                        fail.messageText = "Impossible d’ouvrir /Applications/Reprise.app"
+                        fail.informativeText = error.localizedDescription
+                        fail.runModal()
+                    } else {
+                        NSApp.terminate(nil)
+                    }
+                }
+            }
+            return true
+        }
+        return false
     }
 }
 
