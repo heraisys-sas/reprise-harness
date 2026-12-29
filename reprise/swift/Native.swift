@@ -1212,9 +1212,8 @@ enum BackupGuard {
                         fail.messageText = "Impossible d’ouvrir /Applications/Reprise.app"
                         fail.informativeText = error.localizedDescription
                         fail.runModal()
-                    } else {
-                        NSApp.terminate(nil)
                     }
+                    NSApp.terminate(nil)
                 }
             }
             return true

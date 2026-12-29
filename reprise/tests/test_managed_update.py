@@ -697,6 +697,10 @@ class ManagedUpdateTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'non concluants'):
                 update.cleanup(old_receipt_path)
         self.assertTrue(old_backup.exists())
+        # Un reçu frère au format invalide (plan non-dict) est ignoré sans AttributeError.
+        corrupt_dir = old_folder.parent / '00000000-corrupt'
+        corrupt_dir.mkdir(parents=True)
+        (corrupt_dir / 'receipt.json').write_text(json.dumps({'status': 'verified', 'plan': 'invalid', 'verification': []}))
         # Ajoute un reçu plus récent vérifié correspondant au bundle installé.
         old_data = json.loads(old_receipt_path.read_text())
         newer_id = str(uuid.uuid4())
@@ -719,7 +723,9 @@ class ManagedUpdateTests(unittest.TestCase):
         with patch.object(update, 'verify', side_effect=FileNotFoundError('purged release')), \
              patch.object(update.release_cleanup, 'processes', return_value=[]):
             res = update.cleanup(old_receipt_path)
+            again = update.cleanup(old_receipt_path)
         self.assertEqual((res['status'], res['superseded_by']), ('cleaned', newer_id))
+        self.assertEqual(again, {'status': 'cleaned', 'removed': []})
         self.assertFalse(old_backup.exists())
         saved = json.loads(old_receipt_path.read_text())
         self.assertEqual((saved['status'], saved['superseded_by']), ('cleaned', newer_id))

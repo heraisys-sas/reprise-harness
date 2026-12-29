@@ -50,9 +50,11 @@ def _hide_backup_from_macos(folder, backup):
 
 def _superseded_by(file, receipt, folder):
     """Retourne l'ID d'un reçu plus récent vérifié et réellement installé à destination, ou None (#672)."""
-    if receipt.get('status') not in ('applied', 'verified'):
+    if not isinstance(receipt, dict) or receipt.get('status') not in ('applied', 'verified'):
         return None
-    plan = receipt.get('plan') or {}
+    plan = receipt.get('plan')
+    if not isinstance(plan, dict):
+        return None
     dest = plan.get('destination')
     started = receipt.get('started_at')
     if not dest or not isinstance(started, (int, float)):
@@ -69,12 +71,15 @@ def _superseded_by(file, receipt, folder):
             continue
         if not isinstance(other, dict):
             continue
-        other_plan = other.get('plan') or {}
+        other_plan = other.get('plan')
+        verification = other.get('verification')
+        if not isinstance(other_plan, dict) or not isinstance(verification, dict):
+            continue
         other_started = other.get('started_at')
         if (other_plan.get('destination') == dest
                 and isinstance(other_started, (int, float)) and other_started > started
                 and other.get('status') == 'verified'
-                and (other.get('verification') or {}).get('ok') is True
+                and verification.get('ok') is True
                 and other_plan.get('bundle') == installed):
             return other_plan.get('id') or candidate.parent.name
     return None
@@ -1172,6 +1177,9 @@ def cleanup(file):
         raise ValueError('Reçu hors de son opération.')
     with harness.locked(folder.parent):
         # Verification and removal share the global updater lock.
+        receipt = json.loads(file.read_text())
+        if receipt.get('status') == 'cleaned':
+            return {'status': 'cleaned', 'removed': []}
         try:
             result = verify(file, _already_locked=True)
             verify_ok = bool(result['ok'])
