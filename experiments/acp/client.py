@@ -26,6 +26,10 @@ class AgentGone(Exception):
     """L'agent s'est arrêté avant de répondre : issue incertaine, aucun rejeu."""
 
 
+class AgentTimeout(Exception):
+    """L'agent tourne encore mais n'a pas répondu à temps : à ne pas confondre avec un arrêt."""
+
+
 class AgentError(Exception):
     """L'agent a répondu par une erreur ; seul son code est gardé."""
 
@@ -43,6 +47,8 @@ AGENT_ALLOWED_AUTH = {
 
 
 class Agent:
+    turn_timeout = 300  # secondes par tour
+
     def __init__(self, name, command, env, cwd, journal, work_id, decide):
         """decide(action) -> bool : autorise ou refuse une action soumise par l'agent."""
         self.name, self.decide, self.work_id = name, decide, work_id
@@ -79,9 +85,9 @@ class Agent:
         self._write({'id': ident, 'method': method, 'params': params})
         with self.wake:
             self.wake.wait_for(lambda: ident in self.replies or self.gone, timeout)
-            reply = self.replies.pop(ident, None)
+            reply, gone = self.replies.pop(ident, None), self.gone
         if reply is None:
-            raise AgentGone(method)
+            raise AgentGone(method) if gone else AgentTimeout(f'{method} : sans réponse après {timeout} s')
         if 'error' in reply:
             raise AgentError(f'{method} : code {reply["error"].get("code")}')
         return reply.get('result') or {}
@@ -216,11 +222,11 @@ class Agent:
         if self.auth not in allowed:
             raise PermissionError(f'{self.name} : connexion « {self.auth or "inconnue"} », abonnement attendu (G1).')
 
-    def prompt(self, text, timeout=300):
+    def prompt(self, text, timeout=None):
         """Un tour ; rend la raison d'arrêt."""
         self.stopping, self.text = False, ''
         return self.request('session/prompt', {'sessionId': self.session, 'prompt': [{'type': 'text', 'text': text}]},
-                            timeout).get('stopReason')
+                            timeout or self.turn_timeout).get('stopReason')
 
     def cancel(self):
         self.stopping = True

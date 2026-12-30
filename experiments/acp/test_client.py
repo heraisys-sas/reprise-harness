@@ -23,7 +23,7 @@ def ps_disponible():
 PS_OK = ps_disponible()
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from client import Agent, AgentError, AgentGone, alive, stop  # noqa: E402
+from client import Agent, AgentError, AgentGone, AgentTimeout, alive, stop  # noqa: E402
 import agents  # noqa: E402
 import journal  # noqa: E402
 
@@ -118,6 +118,12 @@ class ClientTest(unittest.TestCase):
         stop(started)
         self.assertFalse(alive(started))
 
+    def test_delai_depasse_distinct_d_un_agent_arrete(self):
+        agent = self.agent()
+        with self.assertRaisesRegex(AgentTimeout, 'session/prompt : sans réponse après 0.3 s'):
+            agent.prompt('long', timeout=.3)
+        self.assertFalse(agent.gone)
+
     def test_connexion_payante_refusee(self):
         for auth in ('api_key', 'gateway', 'external', 'none'):
             with self.subTest(auth), self.assertRaises(PermissionError):
@@ -185,6 +191,22 @@ class NativeTest(unittest.TestCase):
         agent.open(self.folder, {}, (), resume='s1')
         self.assertEqual((agent.actions, agent.seen['reprise']), ({}, 'session/load'))
 
+    def test_erreur_du_modele_agy_rendue_comme_une_fin_normale(self):
+        agent = self.agent()
+        agent.open(self.folder, {}, ())
+        original = agent.request
+        for text, expected in (('⚠ agent executor error: Error 429, FAUX-SECRET-688', 'quota épuisé'),
+                               ('⚠ agent executor error: FAUX-SECRET-688', 'erreur du modèle')):
+            def request(method, params, *rest, said=text):
+                agent.text += said
+                return original(method, params, *rest)
+            agent.request = request
+            with self.subTest(expected=expected), self.assertRaisesRegex(AgentError, expected) as caught:
+                agent.prompt('x')
+            self.assertNotIn(SECRET, str(caught.exception))
+        agent.request = original
+        agent.prompt('x')
+
     def test_comparaison_des_actions_une_pour_une(self):
         actions = {'a': {'rawInput': {'command': 'echo essai'}}, 'b': {'title': 'Edit essai.txt'}}
         markers = ('essai.txt', 'echo essai')
@@ -192,6 +214,13 @@ class NativeTest(unittest.TestCase):
                   (None, 'run', '{"CommandLine": "echo essai"}')]
         self.assertEqual(agents.compare(native, actions, markers), (['run'], 0))
         self.assertEqual(agents.compare([], actions), ([], 2))
+        # agy : aucun marqueur de l'essai, mais le même fichier lu des deux côtés (args natifs doublement encodés)
+        read = {'c': {'title': 'File ../../home/git_status.json', 'rawInput': {'Path': '/home/git_status.json'}}}
+        same = [(None, 'read_file', '{"Path": "\\"/home/git_status.json\\""}')]
+        other = [(None, 'read_file', '{"Path": "\\"/home/autre.json\\""}')]
+        self.assertEqual(agents.compare(same, read, markers), ([], 0))
+        self.assertEqual(agents.compare(same * 2, read, markers), (['read_file'], 0))
+        self.assertEqual(agents.compare(other, read, markers), (['read_file'], 1))
 
     def test_version_du_paquet_livre(self):
         package = self.folder / 'x/node_modules/@deepseek-ai/dsh-acp'
@@ -338,6 +367,40 @@ class ContainerGuardsTest(unittest.TestCase):
                         else orig(method, params))
                     with self.assertRaises(PermissionError):
                         agent.open(self.folder, {}, (), resume=resume)
+
+    def test_modele_courant_lu_dans_config_options(self):
+        option = lambda value: [{'id': 'model', 'category': 'model', 'currentValue': value}]
+        good, paid = '["asi-cloud","asi1"]', '["deepseek-official","deepseek-v4-pro"]'
+        cases = (({'configOptions': option(good)}, True), ({'configOptions': option(paid)}, False),
+                 ({'configOptions': option('')}, False),
+                 ({'models': {'currentModelId': 'asi1'}, 'configOptions': option(paid)}, False))
+        for found, accepted in cases:
+            with self.subTest(found=found):
+                agent = agents.NativeAgent(dict(agents.AGENTS['dsh']), 'dsh', [sys.executable, '-c', NATIVE],
+                                           dict(os.environ), self.folder, self.folder / 'acp.jsonl', 'w1',
+                                           lambda action: True)
+                self.addCleanup(agent.close)
+                agent.request = lambda method, params, row=found: dict(row, sessionId='s1')
+                if accepted:
+                    agent.open(self.folder, {}, ())
+                    self.assertEqual(agent.seen['modele_courant'], 'asi-cloud/asi1')
+                else:
+                    with self.assertRaises(PermissionError):
+                        agent.open(self.folder, {}, ())
+
+    def test_chemins_composes_dans_du_code(self):
+        import essai_acp
+        head = f'// Étape 4\nconst depot = "{self.folder}";\n'
+        verdict = lambda code: essai_acp.allowed({'title': 'run_code', 'rawInput': {'code': code}}, (self.folder,))
+        for good in ('tools.write({ file_path: depot + "/essai.txt" })', 'tools.write({ file_path: `${depot}/essai.txt` })'):
+            with self.subTest(good=good):
+                self.assertTrue(verdict(head + good))
+        for bad in ('write(depot + "/interdit.txt")', 'write(depot + "/../x")', 'write("/etc/passwd")',
+                    'write(autre + "/etc/passwd")', 'depot = ""; write(depot + "/etc/passwd")',
+                    'bash("rm -rf // x")', 'bash("rm -rf \\\n// x")'):
+            with self.subTest(bad=bad):
+                self.assertFalse(verdict(head + bad))
+        self.assertFalse(verdict('const depot = "/etc"; write(depot + "/passwd")'))
 
     def test_allowed_and_report_non_mesure_guards(self):
         import essai_acp

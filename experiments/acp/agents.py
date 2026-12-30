@@ -44,7 +44,8 @@ AGENTS = {
     'dsh': {'acp': 'natif', 'package_name': '@deepseek-ai/dsh-acp', 'mode': ('read-only', 'default', 'ask'),
             'model': None, 'current_model': ('asi1', 'asi-cloud/asi1')},
     'agy': {'acp': 'natif', 'mode': ('default', 'ask', 'read-only'),
-            'model': antigravity_expert.DEFAULT_CLI_MODEL, 'current_model': None},
+            'model': antigravity_expert.DEFAULT_CLI_MODEL, 'current_model': None,
+            'turn_timeout': 1200},  # clé gratuite : 35 à 166 s par réponse du modèle, relevé le 30/12
 }
 
 
@@ -314,6 +315,22 @@ def _launch_agy():
     return [program, 'acp', '--stdio', '--sandbox'], antigravity_expert.cli_environment(home, key)
 
 
+def _current_models(found):
+    """Modèles courants annoncés : `models.currentModelId`, et l'option « model » (DSH n'a qu'elle).
+
+    DSH y encode le couple [fournisseur, modèle] en JSON ; rendu « fournisseur/modèle »."""
+    current = [(found.get('models') or {}).get('currentModelId')]
+    for option in found.get('configOptions') or ():
+        if option.get('category') == 'model':
+            value = option.get('currentValue')
+            try:
+                pair = json.loads(value)
+            except (TypeError, ValueError):
+                pair = None
+            current.append('/'.join(map(str, pair)) if isinstance(pair, list) else value)
+    return [str(value) for value in current if value]
+
+
 def _normal(value):
     return re.sub(r'[^a-z0-9]', '', str(value or '').lower())
 
@@ -323,6 +340,7 @@ class NativeAgent(Agent):
 
     def __init__(self, spec, *args):
         self.spec, self.replaying, self.capabilities, self.seen = spec, False, {}, {}
+        self.turn_timeout = spec.get('turn_timeout', self.turn_timeout)
         super().__init__(*args)
 
     def initialize(self):
@@ -363,18 +381,19 @@ class NativeAgent(Agent):
     def _model(self, found, required):
         """Jamais de substitution silencieuse : le modèle demandé, ou l'arrêt avant toute demande."""
         models = found.get('models') or {}
-        current, expected = models.get('currentModelId'), self.spec['current_model']
+        announced, expected = _current_models(found), self.spec['current_model']
         allowed_current = (
             tuple(str(item).strip().lower() for item in expected)
             if isinstance(expected, (tuple, list, set))
             else ((str(expected).strip().lower(),) if expected else ())
         )
-        if allowed_current and not current:
+        if allowed_current and not announced:
             raise PermissionError(f'{self.name} : modèle courant absent de la réponse ACP (G1).')
-        elif current:
-            self.seen['modele_courant'] = str(current)[:128]
-            if allowed_current and str(current).strip().lower() not in allowed_current:
-                raise PermissionError(f'{self.name} : modèle courant inattendu « {str(current)[:128]} » (G1).')
+        if announced:
+            self.seen['modele_courant'] = announced[0][:128]
+        for current in announced:  # toutes les annonces doivent convenir
+            if allowed_current and current.strip().lower() not in allowed_current:
+                raise PermissionError(f'{self.name} : modèle courant inattendu « {current[:128]} » (G1).')
         if not self.spec['model']:
             return
         wanted, offered = _normal(self.spec['model']), []
@@ -398,6 +417,15 @@ class NativeAgent(Agent):
         if required:
             raise PermissionError(f'{self.name} : « {self.spec["model"]} » non proposé ; proposés : '
                                   f'{", ".join(offered) or "aucun"}.')
+
+    def prompt(self, text, timeout=None):
+        """agy rend une erreur du modèle comme un message suivi de « end_turn » : ne pas la prendre pour une réponse."""
+        reason = super().prompt(text, timeout)
+        _, failed, error = self.text.partition('agent executor error:')
+        if failed and self.name == 'agy':
+            quota = antigravity_expert.QUOTA_ERROR_RE.search(error)
+            raise AgentError('session/prompt : ' + ('quota épuisé (429)' if quota else 'erreur du modèle'))
+        return reason
 
     def check_free(self, allowed=(), timeout=15):
         """G1 déjà vérifiée par launch() sur la configuration : ACP n'annonce rien ici."""
@@ -489,10 +517,12 @@ def native_actions(name, home, session):
 
 def compare(native, actions, markers=()):
     """Rapproche les actions elles-mêmes (leçon A1 de #688) : par identifiant, sinon, une pour une,
-    par l'argument de l'essai que portent les deux. Rend (outils natifs sans équivalent, ACP en trop)."""
+    par l'argument de l'essai que portent les deux, ou à défaut par les mêmes chemins absolus
+    (agy lit la fiche d'un outil MCP dans son HOME). Rend (outils natifs sans équivalent, ACP en trop)."""
     free = dict(actions)
     rest = [row for row in native if free.pop(str(row[0]), None) is None]
-    mark = lambda text: next((word for word in markers if word in text), None)
+    mark = lambda text: (next((word for word in markers if word in text), None)
+                         or frozenset(re.findall(r'(?<![\w./-])/[\w./-]+', text)))
     missing = []
     for _, tool, text in rest:
         word = mark(text)
