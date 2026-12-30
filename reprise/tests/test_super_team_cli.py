@@ -8,9 +8,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 SOURCE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SOURCE))
+import handoff_envelope
+import operator_presence
 import package_helpers
 import super_team_cli
 
@@ -161,17 +164,62 @@ class SuperTeamCliTests(unittest.TestCase):
             })
             self.assertEqual((code, denied['status']), (1, 'refused'))
 
-            code, signed = run_cli(['signoff-record'], {
+            # G3 : refus sans TTY ni confirmation de présence, même avec authority_rank='operator'.
+            code, no_tty = run_cli(['signoff-record'], {
                 'request': req, 'decision': 'approved', 'actor': 'olivier',
                 'authority_rank': 'operator', 'signed_at': '2026-12-30T18:30:00Z',
             })
+            self.assertEqual((code, no_tty['status']), (1, 'refused'))
+            self.assertIn('présence', no_tty['error'])
+
+            # Confirmation refusée / absente : refus JSON (exit 1).
+            with patch.object(operator_presence, 'confirm',
+                              side_effect=operator_presence.PresenceRefused('cancelled', 'annulé')):
+                code, cancelled = run_cli(['signoff-record', '--confirm-presence'], {
+                    'request': req, 'decision': 'approved', 'actor': 'olivier',
+                    'authority_rank': 'operator', 'signed_at': '2026-12-30T18:30:00Z',
+                })
+            self.assertEqual((code, cancelled['status']), (1, 'refused'))
+
+            # Requête malformée mais scellée : refus JSON (exit 1) AVANT tout appel Presence.
+            malformed = {'adapter': 'operator_signoff'}
+            malformed['request_sha256'] = handoff_envelope.canonical_sha256(malformed)
+            with patch.object(operator_presence, 'confirm', side_effect=AssertionError('ne doit pas demander Presence')):
+                code, bad_req = run_cli(['signoff-record', '--confirm-presence'], {
+                    'request': malformed, 'decision': 'approved', 'actor': 'olivier',
+                    'authority_rank': 'operator',
+                })
+            self.assertEqual((code, bad_req['status']), (1, 'refused'))
+
+            # Avec confirmation de présence liée au request_sha256 : signé.
+            seen_sha = []
+            def fake_confirm(sha, reason):
+                seen_sha.append(sha)
+                return True
+            with patch.object(operator_presence, 'confirm', side_effect=fake_confirm):
+                code, signed = run_cli(['signoff-record', '--confirm-presence'], {
+                    'request': req, 'decision': 'approved', 'actor': 'olivier',
+                    'authority_rank': 'operator', 'signed_at': '2026-12-30T18:30:00Z',
+                })
             self.assertEqual((code, signed['approved']), (0, True))
+            self.assertEqual(seen_sha, [req['request_sha256']])
 
             code, verified = run_cli(['signoff-verify', '--expected-sha256', exported['archive_sha256']], signed)
             self.assertEqual((code, verified['ok']), (0, True))
 
             code, wrong = run_cli(['signoff-verify', '--expected-sha256', '0' * 64], signed)
             self.assertEqual((code, wrong['ok']), (1, False))
+
+            # JSON strict : NaN / Infinity refusés à l'entrée (y compris metadata d'archive).
+            bad_meta = base / 'bad-meta.json'
+            for bad_token in ('NaN', 'Infinity', '-Infinity'):
+                bad_meta.write_text('{"x": %s}' % bad_token, encoding='utf-8')
+                code, err = run_cli([
+                    'archive', '--source-dir', str(src), '--output', str(base / ('bad-%s.zip' % bad_token)),
+                    '--metadata-file', str(bad_meta),
+                ])
+                self.assertEqual((code, err['status']), (1, 'refused'))
+                self.assertIn('non standard', err['error'])
 
     def test_entrypoint_dispatch_python39_and_packaging(self):
         proc = subprocess.run(

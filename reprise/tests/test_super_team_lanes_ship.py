@@ -239,6 +239,12 @@ class OperatorSignoffTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'request_sha256'):
             ship.record_operator_signoff(tampered, decision='approved', actor='olivier', authority_rank='operator')
 
+        # Une requête malformée mais scellée lève ValueError (jamais KeyError).
+        malformed = {'adapter': 'operator_signoff'}
+        malformed['request_sha256'] = handoff_envelope.canonical_sha256(malformed)
+        with self.assertRaises(ValueError):
+            ship.record_operator_signoff(malformed, decision='approved', actor='olivier', authority_rank='operator')
+
         # Rejet explicite : non approuvé.
         rejected = ship.record_operator_signoff(
             req, decision='rejected', actor='olivier', authority_rank='operator', reason='à revoir')

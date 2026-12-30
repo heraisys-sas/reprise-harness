@@ -20,11 +20,16 @@ import json
 from pathlib import Path
 import sys
 
+import operator_presence
 import secret_patterns
 import super_team_lanes
 import super_team_model
 import super_team_runner
 import super_team_ship
+
+
+def _reject_json_constant(token):
+    raise ValueError('JSON invalide : constante non standard refusée (%s)' % token)
 
 
 def _read_json(source):
@@ -33,7 +38,7 @@ def _read_json(source):
     else:
         raw = Path(source).read_text(encoding='utf-8')
     try:
-        return json.loads(raw)
+        return json.loads(raw, parse_constant=_reject_json_constant)
     except json.JSONDecodeError as exc:
         raise ValueError('JSON invalide (%s)' % exc.msg) from None
 
@@ -45,7 +50,7 @@ def _require_object(payload, label='input'):
 
 
 def _emit(payload, exit_code=0):
-    print(json.dumps(payload, ensure_ascii=False))
+    print(json.dumps(payload, ensure_ascii=False, allow_nan=False))
     return exit_code
 
 
@@ -104,6 +109,8 @@ def _build_parser():
 
     rec = sub.add_parser('signoff-record', help='enregistrer une décision operator_signoff explicite (G3)')
     rec.add_argument('--input', default='-')
+    rec.add_argument('--confirm-presence', action='store_true',
+                     help='hors terminal : confirmer par Touch ID / mot de passe macOS (#438)')
 
     sv = sub.add_parser('signoff-verify', help='vérifier un operator_signoff contre expected-sha256 (exit 1 si invalide)')
     sv.add_argument('--input', default='-')
@@ -232,6 +239,22 @@ def _dispatch(args):
         for required_key in ('request', 'decision', 'actor', 'authority_rank'):
             if required_key not in data:
                 raise ValueError('signoff-record: champ obligatoire manquant (%s)' % required_key)
+        # Valider forme, scellement et rang AVANT toute demande Touch ID / mot de passe (#438).
+        req_sha = super_team_ship.validate_signoff_request(data['request'])
+        if data['authority_rank'] != 'operator':
+            raise PermissionError('operator_signoff: authority_rank "operator" required')
+        if not isinstance(data['decision'], str) or data['decision'] not in ('approved', 'rejected'):
+            raise ValueError('decision: must be "approved" or "rejected"')
+        auth = operator_presence.write_auth(
+            req_sha,
+            'Reprise : signer operator_signoff (%s) pour %s' % (data['decision'], data['request']['action']),
+            args.confirm_presence,
+            lambda: args.input != '-' and sys.stdin.isatty(),
+            confirmer=operator_presence.confirm,
+        )
+        if auth not in ('tty', operator_presence.AUTH):
+            raise PermissionError(
+                'operator_signoff: présence opérateur ou terminal interactif requis (--confirm-presence)')
         return _emit(super_team_ship.record_operator_signoff(
             data['request'],
             decision=data['decision'],
