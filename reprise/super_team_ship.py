@@ -135,7 +135,8 @@ def build_export_archive(source_dir, output_zip, *, verdicts=(), metadata=None):
         'redacted_count': redacted_count,
     }
     sealed_manifest = _seal(manifest_body, 'manifest_sha256')
-    manifest_bytes = (json.dumps(sealed_manifest, sort_keys=True, indent=2, ensure_ascii=False) + '\n').encode('utf-8')
+    manifest_bytes = (json.dumps(sealed_manifest, sort_keys=True, indent=2, ensure_ascii=False,
+                                 allow_nan=False) + '\n').encode('utf-8')
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_name = None
@@ -226,22 +227,38 @@ def create_signoff_request(target_sha256, *, scope, action, deliverables=(),
     return _seal(request, 'request_sha256')
 
 
-def record_operator_signoff(request, *, decision, actor, authority_rank,
-                            reason=None, signed_at=None):
-    """Enregistre une décision humaine explicite (seul rang « operator » admis, G3)."""
+def validate_signoff_request(request):
+    """Valide la forme complète et le scellement d'une demande operator_signoff."""
     if not isinstance(request, dict) or request.get('adapter') != 'operator_signoff':
         raise ValueError('request: valid operator_signoff request required')
+    if type(request.get('schema_version')) is not int or request.get('schema_version') != SCHEMA_VERSION:
+        raise ValueError('request.schema_version: must be 1')
+    if request.get('stage') not in handoff_envelope.OPERATOR_STAGES:
+        raise ValueError('request.stage: must be an operator stage')
+    _require_sha256(request.get('target_sha256'), 'request.target_sha256')
+    _non_empty_str(request.get('scope'), 'request.scope')
+    _non_empty_str(request.get('action'), 'request.action')
+    redacted_count = request.get('redacted_count', 0)
+    if type(redacted_count) is not int or redacted_count < 0:
+        raise ValueError('request.redacted_count: non-negative integer required')
     expected_req_sha = _require_sha256(request.get('request_sha256'), 'request.request_sha256')
     recomputed = _seal(request, 'request_sha256')['request_sha256']
     if recomputed != expected_req_sha:
         raise ValueError('request: request_sha256 mismatch')
+    return expected_req_sha
+
+
+def record_operator_signoff(request, *, decision, actor, authority_rank,
+                            reason=None, signed_at=None):
+    """Enregistre une décision humaine explicite (seul rang « operator » admis, G3)."""
+    expected_req_sha = validate_signoff_request(request)
     if authority_rank != 'operator':
         raise PermissionError('operator_signoff: authority_rank "operator" required')
     if not isinstance(decision, str) or decision not in ('approved', 'rejected'):
         raise ValueError('decision: must be "approved" or "rejected"')
 
     actor_clean, r_actor = _redact_obj(_non_empty_str(actor, 'actor'))
-    redacted_count = r_actor + int(request.get('redacted_count', 0))
+    redacted_count = r_actor + request.get('redacted_count', 0)
     reason_clean = None
     if reason is not None:
         reason_clean, r_reason = _redact_obj(_non_empty_str(reason, 'reason'))
