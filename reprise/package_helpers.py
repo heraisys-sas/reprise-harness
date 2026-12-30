@@ -58,6 +58,7 @@ ASSETS += ('handoff_turn_rank.py', 'turn-class.schema.json')  # #385 : classemen
 ASSETS += ('handoff_envelope.py',)  # #653 lot 1 : enveloppe de verbatim handoff entre étapes.
 ASSETS += ('super_team_model.py',)  # #653 lot 2 : modèle multi-domaines, importé par project_workflow.
 ASSETS += ('super_team_runner.py',)  # #653 lot 3 : préflight G1, review_panel et council (blind_vote).
+ASSETS += ('super_team_lanes.py', 'super_team_ship.py')  # #653 lot 3 : couloirs parallèles et adaptateurs Ship.
 ASSETS += ('managed_services.py', 'parent_guard.py')  # #564 : services enfants de Reprise.app (reprise service-run) et garde-fou d'orphelin kqueue.
 ASSETS += ('service_supervisor.py', 'codex_daemon.py')  # #338 : supervision des services locaux (checkpoint-completions, relais), importé par reprise.
 ASSETS += ('doc_provenance.py',)  # #336 : audit de provenance des .md, tableau « À trancher ».
