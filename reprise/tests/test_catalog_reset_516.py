@@ -24,7 +24,7 @@ class ResetTests(WorkflowTestCase):
         self.assertEqual(proposal['action'], 'retour_au_defaut')
         pw.apply_reset(self.registry, 'persona', 'relecteur', proposal['sha256'])
         entry = pw.catalog(self.registry, 'persona')['relecteur']
-        self.assertEqual((entry['origin'], entry['body']['name']), ('défaut', 'Relecteur (ChatGPT)'))
+        self.assertEqual((entry['origin'], entry['body']['name']), ('défaut', 'Relecteur (Meta AI → ChatGPT)'))
 
     def test_added_persona_is_deleted_and_warns_when_still_assigned(self):
         self.apply('persona', 'testeur', dict(PERSONA))

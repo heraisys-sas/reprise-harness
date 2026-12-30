@@ -55,6 +55,32 @@ class DefaultsTests(WorkflowTestCase):
         cadrage = shown['effective']['cadrage']
         self.assertEqual(cadrage['steps']['planification']['persona'], 'orch-asi1')  # orchestrateur de la phase
         self.assertEqual(cadrage['steps']['verification']['persona'], pw.RUNNER)
+        by_id = {s['id']: s for s in shown['workflow']['cycle_template']['steps']}
+        self.assertEqual(by_id['specification']['execution_mode'], 'council')
+        self.assertEqual(by_id['execution']['execution_mode'], 'lanes')
+        self.assertEqual(by_id['revue']['execution_mode'], 'review_panel')
+        self.assertIs(by_id['revue']['fresh_context'], True)
+        self.assertEqual(by_id['revue']['max_cycles'], 3)
+        self.assertEqual(by_id['integration']['ship_policy'], 'all_approve')
+        self.assertEqual([r['harness'] for r in pw.DEFAULT_PERSONAS['relecteur']['routes']], ['metaai', 'chatgpt'])
+        self.assertEqual(pw.default_ship_policy('stabilisation', by_id['revue']), 'all_approve')
+        self.assertEqual(pw.default_ship_policy('mvp', by_id['revue']), 'no_blocker')
+        self.assertEqual(pw.default_ship_policy('mvp', by_id['integration']), 'all_approve')
+        self.assertEqual(pw.default_ship_policy('mvp', by_id['revue'], ('chemins_sensibles',)), 'all_approve')
+
+    def test_cycle_template_optional_super_team_fields_validated(self):
+        legacy = {'id': 'old', 'name': 'Ancien', 'steps': [{'id': 'dev', 'name': 'Dev', 'roles': ['worker']}]}
+        self.assertEqual(pw.validate_cycle_template('old', legacy)['steps'],
+                         [{'id': 'dev', 'name': 'Dev', 'roles': ['worker']}])
+        for bad in (
+            {'id': 'b', 'steps': [{'id': 'r', 'name': 'R', 'roles': ['relecteur'], 'execution_mode': 'invalid'}]},
+            {'id': 'b', 'steps': [{'id': 'r', 'name': 'R', 'roles': ['relecteur'], 'execution_mode': 'review_panel', 'fresh_context': False}]},
+            {'id': 'b', 'steps': [{'id': 'r', 'name': 'R', 'roles': ['relecteur'], 'ship_policy': 'yolo'}]},
+            {'id': 'b', 'steps': [{'id': 'r', 'name': 'R', 'roles': ['relecteur'], 'max_cycles': 4}]},
+            {'id': 'b', 'steps': [{'id': 'r', 'name': 'R', 'roles': ['relecteur'], 'max_cycles': True}]},
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                pw.validate_cycle_template('b', bad)
 
 
 class InheritanceTests(WorkflowTestCase):
@@ -88,7 +114,7 @@ class WarningTests(WorkflowTestCase):
         body['phases'] = {'mvp': {'orchestrator': None, 'steps': {'execution': 'relecteur', 'tracabilite': None}},
                           'stabilisation': {'steps': {'execution': 'orch-asi1'}}}
         body['phases']['prototype'] = {'steps': {'verification': 'masscode'}}  # l'auteur se vérifie lui-même
-        found, unchecked = self.codes(body, admissible=lambda route: route['harness'] != 'chatgpt')
+        found, unchecked = self.codes(body, admissible=lambda route: route['harness'] not in ('metaai', 'chatgpt'))
         got = {(item['code'], item.get('phase'), item.get('persona') or item.get('step')) for item in found}
         self.assertIn(('phase_sans_orchestrateur', 'mvp', None), got)
         self.assertIn(('etape_sans_persona', 'mvp', 'tracabilite'), got)
@@ -96,7 +122,7 @@ class WarningTests(WorkflowTestCase):
         self.assertIn(('sod_auteur_integrateur', 'stabilisation', 'orch-asi1'), got)
         self.assertIn(('sod_auteur_verificateur', 'prototype', 'masscode'), got)
         self.assertNotIn('cadrage', {phase for code, phase, _ in got if code.startswith('sod_')})
-        self.assertIn(('route_non_prouvee', None, 'relecteur'), got)  # seule route : chatgpt
+        self.assertIn(('route_non_prouvee', None, 'relecteur'), got)  # routes : metaai, chatgpt (#827)
         self.assertEqual(unchecked, [])
         self.assertTrue({item['code'] for item in found} <= set(pw.WARNING_CODES))
 
