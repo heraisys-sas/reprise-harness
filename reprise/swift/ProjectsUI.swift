@@ -302,7 +302,10 @@ struct PhasesView: View {
                                 let sid = step["id"] as? String ?? ""
                                 let assigned = (view["steps"] as? [String: Any])?[sid] as? [String: Any] ?? [:]
                                 GridRow {
-                                    Text(step["name"] as? String ?? sid)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(step["name"] as? String ?? sid)
+                                        stepMetaBadges(step)
+                                    }
                                     Text((step["roles"] as? [String] ?? []).map { schema?.role($0) ?? $0 }.joined(separator: ", ")).foregroundStyle(.secondary)
                                     HStack(spacing: 6) {
                                         Text(label((assigned["assigned"] as? String) == "@orchestrateur" ? "@orchestrateur" : assigned["persona"] as? String))
@@ -335,6 +338,29 @@ struct PhasesView: View {
             }
             if let unchecked = result["unchecked"] as? [String], !unchecked.isEmpty {
                 Text("Non évalué faute de source de disponibilité : " + unchecked.map { Self.warningText[$0] ?? $0 }.joined(separator: " ")).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder private func stepMetaBadges(_ step: [String: Any]) -> some View {
+        let mode = step["execution_mode"] as? String
+        let fresh = step["fresh_context"] as? Bool == true
+        let policy = step["ship_policy"] as? String
+        let maxCycles = step["max_cycles"] as? Int
+        if (mode != nil && mode != "single") || fresh || policy != nil || maxCycles != nil {
+            HStack(spacing: 4) {
+                if let mode, mode != "single" {
+                    StatusBadge(label: mode, tone: .neutral, showsSymbol: false)
+                }
+                if fresh {
+                    StatusBadge(label: "contexte vierge", tone: .ok, showsSymbol: false)
+                }
+                if let policy {
+                    StatusBadge(label: policy, tone: policy == "all_approve" ? .attention : .neutral, showsSymbol: false)
+                }
+                if let maxCycles {
+                    Text("max \(maxCycles) cycles").font(.caption2).foregroundStyle(.secondary)
+                }
             }
         }
     }
@@ -679,20 +705,24 @@ struct TemplatesPage: View {
                 Picker("Gabarit", selection: $kind) {
                     Text("Cycle de travail").tag("cycle_template")
                     Text("Phases de projet").tag("project_template")
+                    Text("Super Team").tag("super_team")
                 }
-                .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 360)
+                .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 460)
                 Spacer()
-                Button("Nouveau gabarit") {
-                    let empty: [String: Any] = kind == "cycle_template"
-                        ? ["name": "", "steps": [["id": "etape", "name": "Étape", "roles": ["worker"]]]]
-                        : ["name": "", "phases": [["id": "phase", "name": "Phase"]]]
-                    sheet = TemplateSheet(action: .create, key: "", body: empty)
+                if kind != "super_team" {
+                    Button("Nouveau gabarit") {
+                        let empty: [String: Any] = kind == "cycle_template"
+                            ? ["name": "", "steps": [["id": "etape", "name": "Étape", "roles": ["worker"]]]]
+                            : ["name": "", "phases": [["id": "phase", "name": "Phase"]]]
+                        sheet = TemplateSheet(action: .create, key: "", body: empty)
+                    }
                 }
             }
             switch state {
             case .idle, .loading: InlineStatus(busy: true, message: "Lecture du catalogue…")
             case .failed(let message): FailureNote(message: message, retry: load)
-            case .ready(let result): entries(result)
+            case .ready(let result):
+                if kind == "super_team" { superTeamEntries(result) } else { entries(result) }
             }
         }
         .task(id: kind) { load() }
@@ -751,11 +781,111 @@ struct TemplatesPage: View {
         }
     }
 
+    @ViewBuilder private func superTeamEntries(_ result: [String: Any]) -> some View {
+        let details = result["details"] as? [String: [String: Any]] ?? [:]
+        Text("Modèles multi-domaines en lecture seule (lus via `reprise super-team templates`). Politiques : `no_blocker` par défaut, `all_approve` sur les jalons critiques.")
+            .font(.caption).foregroundStyle(.secondary)
+        ForEach(details.keys.sorted(), id: \.self) { key in
+            let detail = details[key] ?? [:]
+            let template = detail["template"] as? [String: Any] ?? [:]
+            let rolesMap = detail["roles"] as? [String: Any] ?? [:]
+            let spaces = template["spaces"] as? [[String: Any]] ?? []
+            let steps = template["steps"] as? [[String: Any]] ?? []
+            let overrides = template["policy_overrides"] as? [String: Any] ?? [:]
+            let phaseOverrides = (overrides["phases"] as? [String: String] ?? [:]).keys.sorted()
+            let deliverableOverrides = (overrides["deliverables"] as? [String: String] ?? [:]).keys.sorted()
+            Surface {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text(template["name"] as? String ?? key).font(.headline)
+                        StatusBadge(label: template["ship_policy"] as? String ?? "no_blocker", tone: .neutral, showsSymbol: false)
+                        Spacer()
+                        HStack(spacing: 4) {
+                            ForEach(spaces.indices, id: \.self) { idx in
+                                let space = spaces[idx]
+                                let kindText = space["kind"] as? String ?? "?"
+                                let encrypted = space["encrypted"] as? Bool == true
+                                StatusBadge(label: "\(space["name"] as? String ?? kindText) (\(kindText)\(encrypted ? ", chiffré" : ""))",
+                                            tone: encrypted ? .attention : .neutral, showsSymbol: false)
+                            }
+                        }
+                    }
+                    ForEach(steps.indices, id: \.self) { index in
+                        let step = steps[index]
+                        let roleIDs = step["roles"] as? [String] ?? []
+                        let roleNames = roleIDs.map { ((rolesMap[$0] as? [String: Any])?["name"] as? String) ?? $0 }
+                        let mode = step["execution_mode"] as? String ?? "single"
+                        let adapters = step["ship_adapters"] as? [String] ?? []
+                        let verifiers = step["verifiers"] as? [[String: Any]] ?? []
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text("\(index + 1).").font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 22, alignment: .trailing)
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                    Text(step["name"] as? String ?? step["id"] as? String ?? "")
+                                    if !roleNames.isEmpty {
+                                        Text("· " + roleNames.joined(separator: ", ")).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }
+                                HStack(spacing: 4) {
+                                    StatusBadge(label: mode, tone: mode == "single" ? .neutral : .ok, showsSymbol: false)
+                                    if step["fresh_context"] as? Bool == true {
+                                        StatusBadge(label: "contexte vierge", tone: .ok, showsSymbol: false)
+                                    }
+                                    if let policy = step["ship_policy"] as? String {
+                                        StatusBadge(label: policy, tone: policy == "all_approve" ? .attention : .neutral, showsSymbol: false)
+                                    }
+                                    if let maxCycles = step["max_cycles"] as? Int {
+                                        Text("max \(maxCycles)").font(.caption2).foregroundStyle(.secondary)
+                                    }
+                                    if !adapters.isEmpty {
+                                        Text("Ship: " + adapters.joined(separator: ", ")).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    if !verifiers.isEmpty {
+                                        Text("· \(verifiers.count) vérif.").font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if !phaseOverrides.isEmpty || !deliverableOverrides.isEmpty {
+                        Text("`all_approve` sur : "
+                             + (phaseOverrides.isEmpty ? "" : "phases [\(phaseOverrides.joined(separator: ", "))]")
+                             + (!phaseOverrides.isEmpty && !deliverableOverrides.isEmpty ? " · " : "")
+                             + (deliverableOverrides.isEmpty ? "" : "livrables [\(deliverableOverrides.joined(separator: ", "))]"))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+    }
+
     private func load() {
+        let requestedKind = kind
         state = .loading
         Task {
+            if requestedKind == "super_team" {
+                let listing = await RepriseCLI.run(["super-team", "templates"])
+                guard kind == requestedKind else { return }
+                guard let domains = listing["domains"] as? [String: Any] else {
+                    state = .failed(failure(listing))
+                    return
+                }
+                var details: [String: [String: Any]] = [:]
+                for key in domains.keys.sorted() {
+                    let detail = await RepriseCLI.run(["super-team", "templates", "--domain", key])
+                    guard kind == requestedKind else { return }
+                    guard detail["template"] is [String: Any] else {
+                        state = .failed(failure(detail))
+                        return
+                    }
+                    details[key] = detail
+                }
+                state = .ready(["details": details])
+                return
+            }
             if schema == nil { schema = await EditorSchema.load() }
-            let result = await RepriseCLI.run(["catalog-list", "--kind", kind])
+            let result = await RepriseCLI.run(["catalog-list", "--kind", requestedKind])
+            guard kind == requestedKind else { return }
             state = result["status"] as? String == "ok" ? .ready(result) : .failed(failure(result))
         }
     }
