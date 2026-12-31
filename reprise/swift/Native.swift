@@ -265,7 +265,11 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
                                                 bundled: usesBundledRuntime, stopGrace: 6, absentStatus: "cli_absent",
                                                 killGroup: true, prepare: { CodexDaemon.removeStaleSocket() },
                                                 alive: { CodexDaemon.socketAlive() })
-    var childServices: [ChildService] { [codexdService, quickApplyService, checkpointService, chatgptHolderService] }
+    /// #564 lot 3 : pont fichiers Meta AI (metaaid) enfant de Reprise.app ; retourne 73 tant que
+    /// le LaunchAgent hérité app.reprise.metaaid tourne encore.
+    lazy var metaaidService = ChildService.python(name: "metaaid", service: "metaaid", python: python, root: root,
+                                                  bundled: usesBundledRuntime, stopGrace: 5, alive: { false })
+    var childServices: [ChildService] { [codexdService, quickApplyService, checkpointService, chatgptHolderService, metaaidService] }
     private var childObserversInstalled = false
     @Published var chainBusy = false
     @Published var chainNote = ""
@@ -340,6 +344,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
         for copy in NSRunningApplication.runningApplications(withBundleIdentifier: "com.anthropic.claudefordesktop.reprise") { copy.terminate() }
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if BackupGuard.redirectOrWarnIfRunningFromBackup() { return }
         installChildObservers()   // #564 : crée les superviseurs sur la file principale, avant tout accès concurrent
         if let identifier = Bundle.main.bundleIdentifier {
             for other in NSRunningApplication.runningApplications(withBundleIdentifier: identifier) where other.processIdentifier != ProcessInfo.processInfo.processIdentifier { other.terminate() }
@@ -945,6 +950,8 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
         if runtimeError == nil { childServiceAction("checkpoint-completions", "start") }
         // #564 lot 2 : holder ChatGPT (et sa copie ReChatGPT) lancé par Reprise, plus jamais à la demande d'un client.
         if runtimeError == nil { childServiceAction("chatgpt-holder", "start") }
+        // #564 lot 3 : pont fichiers Meta AI (metaaid) supervisé par Reprise.
+        if runtimeError == nil { childServiceAction("metaaid", "start") }
         startContainerService()
         DispatchQueue.global(qos: .utility).async {
             let scheduler = schedulerEnabled
@@ -1181,6 +1188,43 @@ struct RepriseMain {
         let delegate = App()
         application.delegate = delegate
         withExtendedLifetime(delegate) { application.run() }
+    }
+}
+
+enum BackupGuard {
+    static func isBackupPath(_ path: String) -> Bool {
+        path.contains("/maintenance/updates/") || path.hasSuffix("/app-before.app")
+    }
+
+    static func redirectOrWarnIfRunningFromBackup() -> Bool {
+        let currentPath = Bundle.main.bundleURL.standardizedFileURL.path
+        guard isBackupPath(currentPath) else { return false }
+        let installed = URL(fileURLWithPath: "/Applications/Reprise.app")
+        let hasInstalled = FileManager.default.fileExists(atPath: installed.path) && installed.standardizedFileURL.path != currentPath
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Reprise ouvert depuis une sauvegarde"
+        alert.informativeText = "Cette copie provient d’une ancienne sauvegarde (\(currentPath)) — probablement ouverte via Spotlight ou le Dock."
+        if hasInstalled { alert.addButton(withTitle: "Ouvrir /Applications/Reprise.app") }
+        alert.addButton(withTitle: "Continuer cette sauvegarde")
+        let choice = alert.runModal()
+        if hasInstalled && choice == .alertFirstButtonReturn {
+            let config = NSWorkspace.OpenConfiguration()
+            NSWorkspace.shared.openApplication(at: installed, configuration: config) { _, error in
+                DispatchQueue.main.async {
+                    if let error {
+                        let fail = NSAlert()
+                        fail.alertStyle = .critical
+                        fail.messageText = "Impossible d’ouvrir /Applications/Reprise.app"
+                        fail.informativeText = error.localizedDescription
+                        fail.runModal()
+                    }
+                    NSApp.terminate(nil)
+                }
+            }
+            return true
+        }
+        return false
     }
 }
 

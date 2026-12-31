@@ -40,6 +40,22 @@ enum ServiceStatusDisplay {
 }
 
 extension App {
+    /// Lit bridge_root depuis connections/metaai.json (ou défaut réel de metaaid.py si absent ; vide si illisible).
+    private static func metaaiBridgeRoot() -> String {
+        let cfgPath = NSString(string: "~/Library/Application Support/Reprise/connections/metaai.json").expandingTildeInPath
+        if !FileManager.default.fileExists(atPath: cfgPath) {
+            return NSString(string: "~/Library/Application Support/Reprise/metaaid-bridge").expandingTildeInPath
+        }
+        guard let data = FileManager.default.contents(atPath: cfgPath),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return ""
+        }
+        if let root = obj["bridge_root"] as? String, !root.isEmpty {
+            return NSString(string: root).expandingTildeInPath
+        }
+        return NSString(string: "~/Library/Application Support/Reprise/metaaid-bridge").expandingTildeInPath
+    }
+
     /// Lignes de la page Services, lues sur chaque ChildService (#576).
     var serviceRows: [ServiceRow] {
         let roles: [String: (String, String, String?, String)] = [
@@ -52,6 +68,9 @@ extension App {
             "chatgpt-holder": ("holder ChatGPT et copie ReChatGPT",
                                NSString(string: RuntimePaths.chatgptHolderSocket).expandingTildeInPath, nil,
                                "Ferme aussi ReChatGPT ; les délégations ChatGPT échoueront."),
+            "metaaid": ("pont fichiers Meta AI",
+                        Self.metaaiBridgeRoot(), nil,
+                        "Les délégations et revues Meta AI ne seront plus traitées."),
         ]
         return childServices.map { service in
             let name = service.spec.name
@@ -148,6 +167,8 @@ struct ServicesPage: View {
 
             if let row = selected { detail(row) }
             containerService
+            ClientReleasesCard(app: app)  // #865 : releases actives des clients MCP + rechargement propre
+                .padding(.top, 8)
             ClonedAppsCard(app: app)  // #581 : copies pilotées par ces services (déplacée d'Intégrations)
                 .padding(.top, 8)
             }
@@ -189,7 +210,7 @@ struct ServicesPage: View {
         } else if !status.isEmpty {
             HStack(spacing: 10) {
                 switch status {
-                case "started", "already_running": StatusBadge(label: "Actif à l’ouverture", tone: .ok, context: "container")
+                case "started", "already_running": StatusBadge(label: "Actif au dernier contrôle", tone: .ok, context: "container")
                 case "absent": StatusBadge(label: "Programme absent", tone: .neutral, context: "container")
                 default: StatusBadge(label: "Non démarré", tone: .attention, context: "container")
                 }
@@ -244,6 +265,316 @@ struct ServicesPage: View {
             NSWorkspace.shared.open([file], withApplicationAt: console, configuration: NSWorkspace.OpenConfiguration())
         } else {
             NSWorkspace.shared.open(file)
+        }
+    }
+}
+
+/// #865 : releases actives des clients MCP et rechargement propre (jamais de kill forcé).
+struct ClientReleasesCard: View {
+    @ObservedObject var app: App
+    @State private var loaded: Loaded<[String: Any]> = .idle
+    @State private var reloadTargets: [[String: Any]] = []
+    @State private var reloadOnlyStale = false
+    @State private var showConfirm = false
+    @State private var reloading = false
+    @State private var note: (String, StatusTone)?
+
+    private static let allowedApps: Set<String> = [
+        "DeepSeek Harness.app", "Antigravity.app", "ReClaude.app",
+        "Claude.app", "ReChatGPT.app", "ChatGPT.app",
+    ]
+    private static let allowedBundleIDs: [String: Set<String>] = [
+        "dsh": ["com.deepseek.dsh"],
+        "antigravity": ["com.google.antigravity"],
+        "claude-desktop": ["com.anthropic.claudefordesktop.reprise", "com.anthropic.claudefordesktop"],
+        "codex": ["com.reprise.rechatgpt", "com.openai.codex"],
+    ]
+    private static var allowedRoots: Set<String> {
+        [URL(fileURLWithPath: "/Applications").resolvingSymlinksInPath().path,
+         URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Applications").resolvingSymlinksInPath().path]
+    }
+
+    private var ready: Bool { app.stateReady && !app.setupBusy && app.runtimeError == nil }
+
+    var body: some View {
+        SettingsCard(title: "Clients MCP et releases",
+                     summary: "Version réellement chargée par chaque client ouvert (lecture seule, sans secret).",
+                     status: cardStatus.label, ok: cardStatus.ok) {
+            HStack(spacing: 10) {
+                Button { load() } label: { Label("Actualiser", systemImage: "arrow.clockwise") }
+                    .disabled(!ready || reloading)
+                if staleTargets.count > 0 {
+                    Button {
+                        reloadTargets = staleTargets
+                        reloadOnlyStale = true
+                        showConfirm = true
+                    } label: {
+                        Label("Recharger les clients périmés (\(staleTargets.count))…", systemImage: "arrow.triangle.2.circlepath")
+                    }
+                    .disabled(reloading)
+                }
+                if reloading { InlineStatus(busy: true, message: "Fermeture propre et relance en cours…") }
+                Spacer()
+                if case .ready(let report) = loaded, let latest = report["latest_short"] as? String {
+                    let full = report["latest_release"] as? String ?? latest
+                    let count = report["releases_on_disk"] as? Int ?? 0
+                    Text("Dernière : \(latest) · \(count) sur disque")
+                        .font(.caption.monospaced()).foregroundStyle(.secondary)
+                        .help(full)
+                }
+            }
+            if let note {
+                Label(note.0, systemImage: note.1.symbol)
+                    .font(.caption).foregroundStyle(note.1.color)
+            }
+            switch loaded {
+            case .idle, .loading:
+                InlineStatus(busy: true, message: "Lecture des clients MCP actifs…")
+            case .failed(let message):
+                FailureNote(message: message, retry: load)
+            case .ready(let report):
+                content(report)
+            }
+        }
+        .onAppear { if ready, case .idle = loaded { load() } }
+        .onChange(of: ready) { _, isReady in if isReady, case .idle = loaded { load() } }
+        .confirmationDialog(confirmTitle, isPresented: $showConfirm, titleVisibility: .visible) {
+            Button("Quitter et relancer", role: .destructive) {
+                let targets = reloadTargets
+                let onlyStale = reloadOnlyStale
+                reloadTargets = []
+                reloadOnlyStale = false
+                reloadClients(targets, onlyIfStale: onlyStale)
+            }
+            Button("Annuler", role: .cancel) { reloadTargets = []; reloadOnlyStale = false }
+        } message: {
+            Text(confirmMessage)
+        }
+    }
+
+    private var staleTargets: [[String: Any]] {
+        guard case .ready(let report) = loaded else { return [] }
+        return (report["clients"] as? [[String: Any]] ?? []).filter {
+            let status = $0["status"] as? String ?? ""
+            return (status == "stale" || status == "mixed") && ($0["reloadable"] as? Bool == true)
+        }
+    }
+
+    private var cardStatus: (label: String, ok: Bool) {
+        switch loaded {
+        case .ready(let report):
+            let stale = report["stale_count"] as? Int ?? 0
+            if stale > 0 { return ("\(stale) à recharger", false) }
+            let unknown = report["unknown_count"] as? Int ?? 0
+            if (report["latest_release"] as? String) == nil || unknown > 0 {
+                return ("État inconnu", false)
+            }
+            let clients = report["clients"] as? [[String: Any]] ?? []
+            if clients.isEmpty { return ("Aucun client MCP", true) }
+            return ("À jour", true)
+        case .failed:
+            return ("Erreur", false)
+        default:
+            return ("Lecture…", true)
+        }
+    }
+
+    private var confirmTitle: String {
+        if reloadTargets.count == 1, let name = reloadTargets[0]["name"] as? String {
+            return "Quitter et relancer \(name) ?"
+        }
+        return "Quitter et relancer \(reloadTargets.count) client(s) ?"
+    }
+
+    private var confirmMessage: String {
+        let details = reloadTargets.map { target -> String in
+            let name = target["name"] as? String ?? "?"
+            let path = target["app_path"] as? String ?? "—"
+            let bid = target["bundle_id"] as? String ?? "?"
+            return "\(name) (\(path), \(bid))"
+        }.joined(separator: " ; ")
+        let hasAgy = reloadTargets.contains { ($0["id"] as? String) == "antigravity" }
+        return "Demande proprement de quitter puis rouvre : \(details) (équivalent Cmd+Q, aucun arrêt forcé). Les échanges en cours seront interrompus."
+            + (hasAgy ? " Attention : relancer Antigravity interrompt aussi la conversation d’agent active." : "")
+    }
+
+    @ViewBuilder private func content(_ report: [String: Any]) -> some View {
+        let clients = report["clients"] as? [[String: Any]] ?? []
+        if clients.isEmpty {
+            Text("Aucun processus MCP (`claude_mcp`, `expert_mcp`, `reprise_gh_mcp`) détecté.")
+                .font(.callout).foregroundStyle(.secondary)
+        } else {
+            VStack(spacing: 0) {
+                ForEach(clients.indices, id: \.self) { index in
+                    if index > 0 { Divider() }
+                    clientRow(clients[index])
+                }
+            }
+        }
+        if let metaaid = report["metaaid"] as? [String: Any] {
+            Divider()
+            HStack(spacing: 10) {
+                StatusBadge(label: "LaunchAgent hérité", tone: .attention, context: "metaaid", showsSymbol: false)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("metaaid (ReMetaAI)").font(.callout.weight(.semibold))
+                    Text("PID \(metaaid["pid"] as? Int ?? 0) · hors Reprise.app · \(formatAge(metaaid["age_s"] as? Int ?? 0))")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+            .padding(.vertical, 6)
+        }
+    }
+
+    @ViewBuilder private func clientRow(_ client: [String: Any]) -> some View {
+        let name = client["name"] as? String ?? (client["id"] as? String ?? "?")
+        let status = client["status"] as? String ?? "unknown"
+        let shortReleases = (client["releases_short"] as? [String] ?? []).joined(separator: ", ")
+        let fullReleases = (client["releases"] as? [String] ?? []).joined(separator: "\n")
+        let count = client["process_count"] as? Int ?? 0
+        let age = client["oldest_age_s"] as? Int ?? 0
+        let reloadable = client["reloadable"] as? Bool == true
+        let scripts = (client["scripts"] as? [String] ?? []).joined(separator: ", ")
+        HStack(alignment: .center, spacing: 12) {
+            statusBadge(status, context: name)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name).font(.callout.weight(.semibold))
+                Text("\(count) proc. · release \(shortReleases.isEmpty ? "—" : shortReleases) · \(formatAge(age))")
+                    .font(.caption.monospaced()).foregroundStyle(.secondary)
+                    .help(fullReleases + (scripts.isEmpty ? "" : "\n" + scripts))
+                if !reloadable && (client["id"] as? String) == "claude-code" {
+                    Text("Sessions terminal : redémarrer les sessions claude.").font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            Spacer()
+            if reloadable {
+                Button("Quitter et relancer…") {
+                    reloadTargets = [client]
+                    reloadOnlyStale = false
+                    showConfirm = true
+                }
+                .buttonStyle(.bordered)
+                .disabled(reloading)
+            }
+        }
+        .padding(.vertical, 6)
+    }
+
+    @ViewBuilder private func statusBadge(_ status: String, context: String) -> some View {
+        switch status {
+        case "up_to_date": StatusBadge(label: "À jour", tone: .ok, context: context)
+        case "stale": StatusBadge(label: "Ancienne version", tone: .attention, context: context)
+        case "mixed": StatusBadge(label: "Versions mixtes", tone: .attention, context: context)
+        default: StatusBadge(label: "Inconnu", tone: .neutral, context: context)
+        }
+    }
+
+    private func formatAge(_ seconds: Int) -> String {
+        if seconds >= 86400 { return "\(seconds / 86400) j \((seconds % 86400) / 3600) h" }
+        if seconds >= 3600 { return "\(seconds / 3600) h \((seconds % 3600) / 60) min" }
+        if seconds >= 60 { return "\(seconds / 60) min" }
+        return "\(seconds) s"
+    }
+
+    private func load() {
+        guard ready else { return }
+        loaded = .loading
+        Task {
+            let result = await RepriseCLI.run(["client-releases"])
+            if result["status"] as? String == "ok" {
+                loaded = .ready(result)
+            } else {
+                let msg = (result["message"] as? String) ?? (result["error"] as? String) ?? "Lecture des clients impossible."
+                loaded = .failed(msg)
+            }
+        }
+    }
+
+    private func validatedBundle(clientID: String, path: String, expectedBundleID: String) -> URL? {
+        guard let allowedIDs = Self.allowedBundleIDs[clientID], allowedIDs.contains(expectedBundleID) else { return nil }
+        let raw = URL(fileURLWithPath: path)
+        guard Self.allowedApps.contains(raw.lastPathComponent),
+              (try? raw.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) != true,
+              FileManager.default.fileExists(atPath: raw.path) else { return nil }
+        let resolved = raw.resolvingSymlinksInPath().standardizedFileURL
+        guard Self.allowedApps.contains(resolved.lastPathComponent),
+              Self.allowedRoots.contains(resolved.deletingLastPathComponent().path),
+              Bundle(url: resolved)?.bundleIdentifier == expectedBundleID else { return nil }
+        return resolved
+    }
+
+    private func reloadClients(_ targets: [[String: Any]], onlyIfStale: Bool) {
+        guard !targets.isEmpty else { return }
+        reloading = true
+        note = nil
+        Task {
+            let fresh = await RepriseCLI.run(["client-releases"])
+            guard fresh["status"] as? String == "ok" else {
+                reloading = false
+                note = ("Réinspection impossible avant relance : aucune application fermée.", .problem)
+                return
+            }
+            let freshByID = Dictionary(
+                uniqueKeysWithValues: (fresh["clients"] as? [[String: Any]] ?? []).compactMap { row in
+                    (row["id"] as? String).map { ($0, row) }
+                }
+            )
+            var reloaded: [String] = []
+            var skipped: [String] = []
+            var closed: [String] = []
+            var pending: [String] = []
+            for target in targets {
+                guard let clientID = target["id"] as? String else { continue }
+                let name = target["name"] as? String ?? clientID
+                guard let current = freshByID[clientID],
+                      current["reloadable"] as? Bool == true,
+                      let path = current["app_path"] as? String,
+                      let bundleID = current["bundle_id"] as? String,
+                      path == (target["app_path"] as? String),
+                      bundleID == (target["bundle_id"] as? String),
+                      let url = validatedBundle(clientID: clientID, path: path, expectedBundleID: bundleID) else {
+                    skipped.append("\(name) (état modifié ou chemin refusé)")
+                    continue
+                }
+                let currentStatus = current["status"] as? String ?? "unknown"
+                if onlyIfStale && currentStatus != "stale" && currentStatus != "mixed" {
+                    skipped.append("\(name) (déjà à jour)")
+                    continue
+                }
+                let running = NSWorkspace.shared.runningApplications.filter {
+                    $0.bundleURL?.resolvingSymlinksInPath().standardizedFileURL.path == url.path
+                        && $0.bundleIdentifier == bundleID
+                        && $0.bundleIdentifier != Bundle.main.bundleIdentifier
+                }
+                guard !running.isEmpty else {
+                    closed.append(name)
+                    continue
+                }
+                for proc in running { _ = proc.terminate() }
+                let deadline = Date().addingTimeInterval(15)
+                while Date() < deadline {
+                    if running.allSatisfy({ $0.isTerminated }) { break }
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                }
+                let ok: Bool
+                if running.allSatisfy({ $0.isTerminated }) {
+                    let config = NSWorkspace.OpenConfiguration()
+                    ok = (try? await NSWorkspace.shared.openApplication(at: url, configuration: config)) != nil
+                } else {
+                    ok = false
+                }
+                if ok { reloaded.append(name) } else { pending.append(name) }
+            }
+            reloading = false
+            var parts: [String] = []
+            if !reloaded.isEmpty { parts.append("Relancé : " + reloaded.joined(separator: ", ")) }
+            if !closed.isEmpty { parts.append("Déjà fermée (non relancée) : " + closed.joined(separator: ", ")) }
+            if !skipped.isEmpty { parts.append("Ignoré : " + skipped.joined(separator: ", ")) }
+            if !pending.isEmpty { parts.append("Relance incomplète : " + pending.joined(separator: ", ")) }
+            let tone: StatusTone = pending.isEmpty ? (parts.isEmpty ? .neutral : .ok) : .attention
+            note = (parts.isEmpty ? "Aucune action effectuée." : parts.joined(separator: " · ") + ".", tone)
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            load()
         }
     }
 }

@@ -228,9 +228,10 @@ def tests(root, files):
         return {'status': 'none', 'reason': 'No targeted test beside the changed files.'}
     env = {key: os.environ[key] for key in ('HOME', 'PATH', 'TMPDIR', 'LANG') if key in os.environ}
     import container_service  # importe ce module
-    program = None if ',' in str(root) else container_service.ready_program(env)
+    program, cause = (None, 'Worktree path contains a comma.') if ',' in str(root) else container_service.ready(env)
     if not program:
-        return {'status': 'not_run', 'reason': 'Apple container service unavailable or stopped; tests never run on the host.'}
+        return {'status': 'not_run', 'reason': 'Apple container service unavailable or stopped; tests never run on the host. '
+                                               + cause}
     image = local_test_image(program, env)
     if not image:
         return {'status': 'not_run', 'reason': 'Test image absent locally; the operator builds or pulls it explicitly.'}

@@ -255,9 +255,9 @@ def container(program, *args, timeout=60, **options):
 
 
 def container_program():
-    program = container_service.ready_program(child_env())
+    program, cause = container_service.ready(child_env())
     if not program:
-        raise Refused('Service container arrêté ou absent : container system start.')
+        raise Refused('Service container arrêté ou absent. ' + cause)
     return program
 
 

@@ -217,10 +217,13 @@ class MissionTest(unittest.TestCase):
     def test_enabled_route_starts_a_stopped_service_before_the_mission(self):
         (self.state / dsh_vm.CONFIG_NAME).write_text(json.dumps({'enabled': True}))
         with patch.object(dsh_vm.claude_worker, 'container_program', return_value=None), \
-                patch.object(dsh_vm.container_service, 'startup', return_value={'status': 'failed'}) as started:
+                patch.object(dsh_vm.container_service, 'recent_failure', return_value=None), \
+                patch.object(dsh_vm.container_service, 'startup',
+                             return_value={'status': 'failed', 'message': 'boom'}) as started:
             result = dsh_vm.run(self.state, self.state / dsh_vm.CONFIG_NAME, self.project, 'mission')
         started.assert_called_once()
         self.assertEqual(result['status'], 'incomplete')
+        self.assertIn('boom', result['missing'][0])
 
     def test_configuration_errors_are_explained(self):
         for values in ({'inconnu': 1}, {'base_url': 'http://x.invalid/v1'}, {'base_url': 'https://u:p@x.invalid'},
@@ -490,6 +493,19 @@ class PackagingTest(unittest.TestCase):
         content = (recipe / 'Containerfile').read_bytes() + (recipe / 'entry.js').read_bytes()
         self.assertEqual(dsh_vm.IMAGE, 'reprise-dsh-vm:' + hashlib.sha256(content).hexdigest()[:12])
         self.assertLessEqual({'dsh_vm.py', 'dsh_relay.py'}, set(package_helpers.ASSETS))
+
+    def test_write_home_disables_paid_title_and_deepseek_search_rows(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            dsh_vm.write_home(home, {
+                'provider': 'asi-cloud', 'model': 'asi1',
+                'context_window': 128000, 'max_tokens': 8192,
+            })
+            patch_text = (home / 'profiles' / 'mission' / 'cordis.patch.yml').read_text(encoding='utf-8')
+        for row in ('tool-web', 'web-fetch-http', *dsh_expert.DEEPSEEK_SEARCH_ROWS,
+                    'plugin-manager', dsh_expert.TITLE_ROW):
+            with self.subTest(row=row):
+                self.assertIn(f'- id: {row}\n  disabled: true', patch_text)
 
 
 if __name__ == '__main__':

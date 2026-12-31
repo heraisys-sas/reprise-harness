@@ -228,7 +228,8 @@ class ManagedUpdateTests(unittest.TestCase):
         unrelated.mkdir(parents=True);(unrelated/'keep').write_text('keep')
         with patch.object(update.subprocess,'run') as run:
             update.apply(value);update.apply(value)
-        run.assert_not_called()
+        non_ls = [c.args[0] for c in run.call_args_list if not (c.args[0] and c.args[0][0] == update.LSREGISTER)]
+        self.assertEqual(non_ls, [])
         self.assertEqual((self.target/'Contents/marker').read_text(),'new')
         self.assertEqual((self.state/'valuable-result').read_text(),'preserve result and uncertainty barrier')
         self.assertTrue(update.verify(receipt)['ok'])
@@ -305,8 +306,8 @@ class ManagedUpdateTests(unittest.TestCase):
         value=self.plan(relaunch=True)
         with patch.object(update.subprocess,'run') as run:
             update.apply(value);update.apply(value)
-        self.assertEqual(run.call_count,1)
-        self.assertEqual(run.call_args.args[0],['/usr/bin/open','-a',str(self.target)])
+        launches = [c.args[0] for c in run.call_args_list if not (c.args[0] and c.args[0][0] == update.LSREGISTER)]
+        self.assertEqual(launches, [['/usr/bin/open', '-a', str(self.target)]])
 
     def test_target_changed_during_copy_is_preserved(self):
         value=self.plan();original=shutil.copytree
@@ -665,6 +666,69 @@ class ManagedUpdateTests(unittest.TestCase):
         with redirect_stdout(io.StringIO()):
             rc = update.main(['verify', '--receipt', applied['receipt'], '--wait-tick', '5'])
         self.assertEqual(rc, 0)
+
+    def test_install_app_hides_backup_from_spotlight_and_launchservices(self):
+        value = self.plan()
+        calls = []
+        fake_ls = self.base / 'lsregister'
+        fake_ls.write_text('')
+        with patch.object(update.sys, 'platform', 'darwin'), \
+             patch.object(update, 'LSREGISTER', str(fake_ls)), \
+             patch.object(update.subprocess, 'run', side_effect=lambda cmd, **kw: calls.append(cmd)):
+            applied = update.apply(value)
+        folder = update.operation(value)
+        backup = folder / 'app-before.app'
+        self.assertTrue(backup.exists())
+        self.assertTrue((folder.parent / '.metadata_never_index').is_file())
+        self.assertEqual(calls, [[str(fake_ls), '-u', str(backup)]])
+        self.assertEqual(applied['status'], 'applied')
+
+    def test_cleanup_handles_superseded_and_active_backup_safely(self):
+        import uuid
+        old_plan = self.plan()
+        applied = update.apply(old_plan)
+        old_receipt_path = Path(applied['receipt'])
+        old_folder = update.operation(old_plan)
+        old_backup = old_folder / 'app-before.app'
+        self.assertTrue(old_backup.exists())
+        # Non remplacé + verify faux -> toujours refusé.
+        with patch.object(update, 'verify', return_value={'ok': False, 'status': 'applied'}), \
+             patch.object(update.release_cleanup, 'processes', return_value=[]):
+            with self.assertRaisesRegex(ValueError, 'non concluants'):
+                update.cleanup(old_receipt_path)
+        self.assertTrue(old_backup.exists())
+        # Un reçu frère au format invalide (plan non-dict) est ignoré sans AttributeError.
+        corrupt_dir = old_folder.parent / '00000000-corrupt'
+        corrupt_dir.mkdir(parents=True)
+        (corrupt_dir / 'receipt.json').write_text(json.dumps({'status': 'verified', 'plan': 'invalid', 'verification': []}))
+        # Ajoute un reçu plus récent vérifié correspondant au bundle installé.
+        old_data = json.loads(old_receipt_path.read_text())
+        newer_id = str(uuid.uuid4())
+        newer_dir = old_folder.parent / newer_id
+        newer_dir.mkdir(parents=True)
+        newer_receipt = {
+            'format': 1, 'status': 'verified', 'started_at': old_data['started_at'] + 10,
+            'plan': dict(old_data['plan'], id=newer_id),
+            'verification': {'ok': True},
+        }
+        (newer_dir / 'receipt.json').write_text(json.dumps(newer_receipt))
+        # Si un processus tourne depuis app-before.app -> refusé.
+        with patch.object(update, 'verify', return_value={'ok': False, 'status': 'applied'}), \
+             patch.object(update.release_cleanup, 'processes',
+                          return_value=[(10, f'{old_backup}/Contents/MacOS/Reprise')]):
+            with self.assertRaisesRegex(ValueError, 'en cours'):
+                update.cleanup(old_receipt_path)
+        self.assertTrue(old_backup.exists())
+        # Sans processus actif, même si verify() lève FileNotFoundError (release déjà purgée) -> nettoyé.
+        with patch.object(update, 'verify', side_effect=FileNotFoundError('purged release')), \
+             patch.object(update.release_cleanup, 'processes', return_value=[]):
+            res = update.cleanup(old_receipt_path)
+            again = update.cleanup(old_receipt_path)
+        self.assertEqual((res['status'], res['superseded_by']), ('cleaned', newer_id))
+        self.assertEqual(again, {'status': 'cleaned', 'removed': []})
+        self.assertFalse(old_backup.exists())
+        saved = json.loads(old_receipt_path.read_text())
+        self.assertEqual((saved['status'], saved['superseded_by']), ('cleaned', newer_id))
 
 
 if __name__ == '__main__':

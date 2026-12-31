@@ -22,9 +22,9 @@ Rien à taper ensuite : le rapport s'affiche et s'enregistre dans `rapport-sessi
 python3 experiments/acp/essai_acp.py --agent dsh --agent agy
 ```
 
-État : **préparé, pas encore joué** ([rapport](REPORT-dsh-agy.md)). Ces deux agents ne sont essayés que sur demande, sans Node.js ni mode `--simulate`.
+État au 30/12/2026, sur Mac : **DSH réussit A1 à A7**, A8 partiel (ACP n'annonce pas la connexion). **agy reste à rejouer d'une traite** : A2 à A7 réussis lors d'un passage, A1 lors du suivant, interrompu par le quota. Ces deux agents ne sont essayés que sur demande, sans Node.js ni mode `--simulate`.
 
-- **agy** : `~/.local/bin/agy acp --stdio --sandbox`, HOME dédié `~/.reprise/antigravity-cli-gemini`, clé AI Studio gratuite gérée par Reprise (la variable `GEMINI_API_KEY` du shell n'est pas lue). L'essai s'arrête si la session ne propose pas « Gemini 4 Hydrogen (Medium) ».
+- **agy** : `~/.local/bin/agy acp --stdio --sandbox`, HOME dédié `~/.reprise/antigravity-cli-gemini`, clé AI Studio gratuite gérée par Reprise (la variable `GEMINI_API_KEY` du shell n'est pas lue). L'essai s'arrête si la session ne propose pas « Gemini 4 Hydrogen (Medium) ». La clé gratuite est limitée à 20 requêtes par jour pour ce modèle : compter un seul essai complet par jour. Quota vide, l'essai affiche « quota épuisé (429) ».
 - **DSH** : profil dédié `reprise-acp` (autre nom : `REPRISE_ACP_DSH_PROFILE`), surcouche `asi-cloud`/`asi1`. À préparer une fois, **seulement s'il est absent** :
   1. `"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" --profile reprise-acp --from-default-profile acp --help`
   2. recopier le bloc `- id: llm-pi-ai` de `~/.dsh/profiles/reprise-dsh/cordis.patch.yml` dans le `cordis.patch.yml` du nouveau profil.
