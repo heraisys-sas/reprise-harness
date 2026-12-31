@@ -120,6 +120,44 @@ def handle_task_visible(task: dict, path: Path) -> None:
 _SAFE_TID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
 
 
+def _emit_notification(tid: str, raw: str, state_dir=None) -> None:
+    """Émet un événement durable dans expert.sqlite pour une tâche pull_review (#832)."""
+    try:
+        if _TASKSTORE is None:
+            return
+        task = _TASKSTORE.get(tid)
+        if not isinstance(task, dict) or task.get("type") != "pull_review":
+            return
+        import hashlib
+        import sqlite3
+        import delegation_notifications
+        if state_dir is not None:
+            resolved_state = Path(state_dir)
+        else:
+            env_state = os.environ.get("REPRISE_STATE") or os.environ.get("AGENT_RESUME_STATE")
+            resolved_state = (Path(env_state).expanduser() if env_state
+                              else Path.home() / "Library" / "Application Support" / "Reprise" / "state")
+        db_path = resolved_state / "expert.sqlite"
+        if not db_path.is_file():
+            return
+        digest = hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()
+        conn = sqlite3.connect(str(db_path), timeout=5)
+        try:
+            delegation_notifications.install(conn)
+            with conn:
+                delegation_notifications.record_event(
+                    conn, "metaai", tid, "turn_terminal",
+                    event_id="metaai-pull-review:" + tid,
+                    result_sha256=digest,
+                    terminal_evidence="metaai_outbox",
+                    turn_completed=1,
+                )
+        finally:
+            conn.close()
+    except Exception as e:
+        log(f"⚠ notification pull_review non émise pour {tid}: {e}")
+
+
 def handle_result(result: dict, raw: str, path: Path) -> None:
     """HOOK REPRISE : consommer le résultat Meta AI (équivalent submit_result).
     Prototype : log seul. Brancher ici la validation + écriture SQLite."""
@@ -132,6 +170,8 @@ def handle_result(result: dict, raw: str, path: Path) -> None:
         try:
             status = _TASKSTORE.record_result(tid, result, raw, "metaai")
             log(f"TaskStore ← {tid} → {status}")
+            if status == "answered":
+                _emit_notification(tid, raw)
         except Exception as e:
             # Ne PAS archiver sur échec du store : le fichier reste en outbox et
             # sera retraité au prochain cycle (perte de résultat sinon définitive).
