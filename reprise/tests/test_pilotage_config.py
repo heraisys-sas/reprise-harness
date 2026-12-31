@@ -48,11 +48,11 @@ class RouteTests(unittest.TestCase):
         request = 'Mets Codex par défaut pour les revues'
         found = pc.propose(self.registry, 'p', request)
         self.assertEqual(found['kind'], 'route')
-        self.assertIn('Avant : ChatGPT', found['text'])
-        self.assertIn('Après : Codex, puis ChatGPT', found['text'])
-        self.assertEqual([r['harness'] for r in self.routes()], ['chatgpt'])
+        self.assertIn('Avant : Meta AI, puis ChatGPT', found['text'])
+        self.assertIn('Après : Codex, puis Meta AI, puis ChatGPT', found['text'])
+        self.assertEqual([r['harness'] for r in self.routes()], ['metaai', 'chatgpt'])
         self.assertIn('Codex est la première route', pc.apply(self.registry, 'p', request, found['sha256'])['text'])
-        self.assertEqual([r['harness'] for r in self.routes()], ['codex', 'chatgpt'])
+        self.assertEqual([r['harness'] for r in self.routes()], ['codex', 'metaai', 'chatgpt'])
         with self.assertRaisesRegex(ValueError, 'a changé'):
             pc.apply(self.registry, 'p', request, found['sha256'])
         self.assertIn('déjà la première', pc.propose(self.registry, 'p', request)['text'])
