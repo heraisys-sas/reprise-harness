@@ -255,6 +255,7 @@ struct ClientReleasesCard: View {
     @ObservedObject var app: App
     @State private var loaded: Loaded<[String: Any]> = .idle
     @State private var reloadTargets: [[String: Any]] = []
+    @State private var reloadOnlyStale = false
     @State private var showConfirm = false
     @State private var reloading = false
     @State private var note: (String, StatusTone)?
@@ -263,6 +264,16 @@ struct ClientReleasesCard: View {
         "DeepSeek Harness.app", "Antigravity.app", "ReClaude.app",
         "Claude.app", "ReChatGPT.app", "ChatGPT.app",
     ]
+    private static let allowedBundleIDs: [String: Set<String>] = [
+        "dsh": ["com.deepseek.dsh"],
+        "antigravity": ["com.google.antigravity"],
+        "claude-desktop": ["com.anthropic.claudefordesktop.reprise", "com.anthropic.claudefordesktop"],
+        "codex": ["com.reprise.rechatgpt", "com.openai.codex"],
+    ]
+    private static var allowedRoots: Set<String> {
+        [URL(fileURLWithPath: "/Applications").resolvingSymlinksInPath().path,
+         URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Applications").resolvingSymlinksInPath().path]
+    }
 
     private var ready: Bool { app.stateReady && !app.setupBusy && app.runtimeError == nil }
 
@@ -276,6 +287,7 @@ struct ClientReleasesCard: View {
                 if staleTargets.count > 0 {
                     Button {
                         reloadTargets = staleTargets
+                        reloadOnlyStale = true
                         showConfirm = true
                     } label: {
                         Label("Recharger les clients périmés (\(staleTargets.count))…", systemImage: "arrow.triangle.2.circlepath")
@@ -310,10 +322,12 @@ struct ClientReleasesCard: View {
         .confirmationDialog(confirmTitle, isPresented: $showConfirm, titleVisibility: .visible) {
             Button("Quitter et relancer", role: .destructive) {
                 let targets = reloadTargets
+                let onlyStale = reloadOnlyStale
                 reloadTargets = []
-                reloadClients(targets)
+                reloadOnlyStale = false
+                reloadClients(targets, onlyIfStale: onlyStale)
             }
-            Button("Annuler", role: .cancel) { reloadTargets = [] }
+            Button("Annuler", role: .cancel) { reloadTargets = []; reloadOnlyStale = false }
         } message: {
             Text(confirmMessage)
         }
@@ -332,6 +346,10 @@ struct ClientReleasesCard: View {
         case .ready(let report):
             let stale = report["stale_count"] as? Int ?? 0
             if stale > 0 { return ("\(stale) à recharger", false) }
+            let unknown = report["unknown_count"] as? Int ?? 0
+            if (report["latest_release"] as? String) == nil || unknown > 0 {
+                return ("État inconnu", false)
+            }
             let clients = report["clients"] as? [[String: Any]] ?? []
             if clients.isEmpty { return ("Aucun client MCP", true) }
             return ("À jour", true)
@@ -350,9 +368,14 @@ struct ClientReleasesCard: View {
     }
 
     private var confirmMessage: String {
-        let names = reloadTargets.compactMap { $0["name"] as? String }.joined(separator: ", ")
+        let details = reloadTargets.map { target -> String in
+            let name = target["name"] as? String ?? "?"
+            let path = target["app_path"] as? String ?? "—"
+            let bid = target["bundle_id"] as? String ?? "?"
+            return "\(name) (\(path), \(bid))"
+        }.joined(separator: " ; ")
         let hasAgy = reloadTargets.contains { ($0["id"] as? String) == "antigravity" }
-        return "Demande proprement à \(names) de quitter puis rouvre l’application (équivalent Cmd+Q, aucun arrêt forcé). Les échanges en cours seront interrompus."
+        return "Demande proprement de quitter puis rouvre : \(details) (équivalent Cmd+Q, aucun arrêt forcé). Les échanges en cours seront interrompus."
             + (hasAgy ? " Attention : relancer Antigravity interrompt aussi la conversation d’agent active." : "")
     }
 
@@ -408,6 +431,7 @@ struct ClientReleasesCard: View {
             if reloadable {
                 Button("Quitter et relancer…") {
                     reloadTargets = [client]
+                    reloadOnlyStale = false
                     showConfirm = true
                 }
                 .buttonStyle(.bordered)
@@ -447,25 +471,65 @@ struct ClientReleasesCard: View {
         }
     }
 
-    private func reloadClients(_ targets: [[String: Any]]) {
+    private func validatedBundle(clientID: String, path: String, expectedBundleID: String) -> URL? {
+        guard let allowedIDs = Self.allowedBundleIDs[clientID], allowedIDs.contains(expectedBundleID) else { return nil }
+        let raw = URL(fileURLWithPath: path)
+        guard Self.allowedApps.contains(raw.lastPathComponent),
+              (try? raw.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) != true,
+              FileManager.default.fileExists(atPath: raw.path) else { return nil }
+        let resolved = raw.resolvingSymlinksInPath().standardizedFileURL
+        guard Self.allowedApps.contains(resolved.lastPathComponent),
+              Self.allowedRoots.contains(resolved.deletingLastPathComponent().path),
+              Bundle(url: resolved)?.bundleIdentifier == expectedBundleID else { return nil }
+        return resolved
+    }
+
+    private func reloadClients(_ targets: [[String: Any]], onlyIfStale: Bool) {
         guard !targets.isEmpty else { return }
         reloading = true
         note = nil
         Task {
+            let fresh = await RepriseCLI.run(["client-releases"])
+            guard fresh["status"] as? String == "ok" else {
+                reloading = false
+                note = ("Réinspection impossible avant relance : aucune application fermée.", .problem)
+                return
+            }
+            let freshByID = Dictionary(
+                uniqueKeysWithValues: (fresh["clients"] as? [[String: Any]] ?? []).compactMap { row in
+                    (row["id"] as? String).map { ($0, row) }
+                }
+            )
             var reloaded: [String] = []
+            var skipped: [String] = []
+            var closed: [String] = []
             var pending: [String] = []
             for target in targets {
-                guard let path = target["app_path"] as? String else { continue }
-                let name = target["name"] as? String ?? path
-                let url = URL(fileURLWithPath: path).standardizedFileURL
-                guard Self.allowedApps.contains(url.lastPathComponent),
-                      FileManager.default.fileExists(atPath: url.path) else {
-                    pending.append("\(name) (chemin refusé)")
+                guard let clientID = target["id"] as? String else { continue }
+                let name = target["name"] as? String ?? clientID
+                guard let current = freshByID[clientID],
+                      current["reloadable"] as? Bool == true,
+                      let path = current["app_path"] as? String,
+                      let bundleID = current["bundle_id"] as? String,
+                      path == (target["app_path"] as? String),
+                      bundleID == (target["bundle_id"] as? String),
+                      let url = validatedBundle(clientID: clientID, path: path, expectedBundleID: bundleID) else {
+                    skipped.append("\(name) (état modifié ou chemin refusé)")
+                    continue
+                }
+                let currentStatus = current["status"] as? String ?? "unknown"
+                if onlyIfStale && currentStatus != "stale" && currentStatus != "mixed" {
+                    skipped.append("\(name) (déjà à jour)")
                     continue
                 }
                 let running = NSWorkspace.shared.runningApplications.filter {
-                    $0.bundleURL?.standardizedFileURL.path == url.path
+                    $0.bundleURL?.resolvingSymlinksInPath().standardizedFileURL.path == url.path
+                        && $0.bundleIdentifier == bundleID
                         && $0.bundleIdentifier != Bundle.main.bundleIdentifier
+                }
+                guard !running.isEmpty else {
+                    closed.append(name)
+                    continue
                 }
                 for proc in running { _ = proc.terminate() }
                 let deadline = Date().addingTimeInterval(15)
@@ -483,11 +547,13 @@ struct ClientReleasesCard: View {
                 if ok { reloaded.append(name) } else { pending.append(name) }
             }
             reloading = false
-            if pending.isEmpty {
-                note = ("Relancé : " + reloaded.joined(separator: ", ") + ".", .ok)
-            } else {
-                note = ("Relance incomplète (" + pending.joined(separator: ", ") + ") : fermeture annulée ou encore en cours.", .attention)
-            }
+            var parts: [String] = []
+            if !reloaded.isEmpty { parts.append("Relancé : " + reloaded.joined(separator: ", ")) }
+            if !closed.isEmpty { parts.append("Déjà fermée (non relancée) : " + closed.joined(separator: ", ")) }
+            if !skipped.isEmpty { parts.append("Ignoré : " + skipped.joined(separator: ", ")) }
+            if !pending.isEmpty { parts.append("Relance incomplète : " + pending.joined(separator: ", ")) }
+            let tone: StatusTone = pending.isEmpty ? (parts.isEmpty ? .neutral : .ok) : .attention
+            note = (parts.isEmpty ? "Aucune action effectuée." : parts.joined(separator: " · ") + ".", tone)
             try? await Task.sleep(nanoseconds: 2_000_000_000)
             load()
         }

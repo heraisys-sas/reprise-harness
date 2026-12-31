@@ -10,7 +10,9 @@ Compatible Python 3.9, stdlib uniquement hors `release_cleanup` et `app_paths`.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
+import plistlib
 import re
 import subprocess
 import sys
@@ -54,6 +56,13 @@ CLIENT_META = {
     'claude-code': ('Claude Code (CLI)', False),
     'codex': ('Codex / ReChatGPT', True),
     'unknown': ('Autre client MCP', False),
+}
+
+ALLOWED_BUNDLE_IDS = {
+    'dsh': frozenset(('com.deepseek.dsh',)),
+    'antigravity': frozenset(('com.google.antigravity',)),
+    'claude-desktop': frozenset(('com.anthropic.claudefordesktop.reprise', 'com.anthropic.claudefordesktop')),
+    'codex': frozenset(('com.reprise.rechatgpt', 'com.openai.codex')),
 }
 
 _APP_TO_CLIENT = (
@@ -115,7 +124,43 @@ def _client_from_command(command):
     return None
 
 
-def _resolve_client(pid, command, proc_map):
+def _default_app_roots():
+    return (Path('/Applications').resolve(), (Path.home() / 'Applications').resolve())
+
+
+def _read_bundle_id(app_path):
+    plist_path = Path(app_path) / 'Contents' / 'Info.plist'
+    try:
+        with plist_path.open('rb') as handle:
+            data = plistlib.load(handle)
+    except (OSError, plistlib.InvalidFileException, ValueError):
+        return None
+    bundle_id = data.get('CFBundleIdentifier') if isinstance(data, dict) else None
+    return bundle_id if isinstance(bundle_id, str) and bundle_id.strip() else None
+
+
+def _validate_app_bundle(client_id, candidate, *, allowed_roots=None, bundle_reader=_read_bundle_id):
+    """Valide qu'un bundle .app n'est pas un lien, vit sous /Applications ou ~/Applications et porte le bon CFBundleIdentifier."""
+    allowed_ids = ALLOWED_BUNDLE_IDS.get(client_id)
+    if not candidate or not allowed_ids:
+        return None, None
+    raw = Path(candidate)
+    if raw.name not in ALLOWED_APP_NAMES or raw.is_symlink() or not raw.is_dir():
+        return None, None
+    try:
+        resolved = raw.resolve(strict=True)
+    except OSError:
+        return None, None
+    roots = allowed_roots if allowed_roots is not None else _default_app_roots()
+    if resolved.parent not in roots or resolved.name not in ALLOWED_APP_NAMES:
+        return None, None
+    bundle_id = bundle_reader(resolved)
+    if bundle_id not in allowed_ids:
+        return None, None
+    return str(resolved), bundle_id
+
+
+def _resolve_client(pid, command, proc_map, *, allowed_roots=None, bundle_reader=_read_bundle_id):
     actor_match = _ACTOR_RE.search(command)
     caller_match = _CALLER_RE.search(command)
     explicit = None
@@ -127,7 +172,7 @@ def _resolve_client(pid, command, proc_map):
                 break
 
     inferred = None
-    app_path = None
+    app_candidate = None
     # Remonter à partir du parent (ppid) : les flags --dsh-program / --antigravity-app
     # dans la ligne de commande du serveur MCP désignent des backends, pas l'appelant.
     current = proc_map[pid][0] if pid in proc_map else 0
@@ -139,19 +184,20 @@ def _resolve_client(pid, command, proc_map):
         ppid, cmd = proc_map[current]
         if inferred is None:
             inferred = _client_from_command(cmd)
-        if app_path is None:
-            app_path = _outermost_allowed_app(cmd)
+        if app_candidate is None:
+            app_candidate = _outermost_allowed_app(cmd)
         if ppid <= 1 or ppid == current:
             break
         current = ppid
 
     client = explicit or inferred or 'unknown'
-    # N'associer un app_path que s'il correspond au client retenu (évite de relancer la mauvaise app).
-    if app_path is not None and _client_from_command(app_path + '/Contents/') != client:
-        app_path = None
+    app_path, bundle_id = None, None
+    if app_candidate is not None and _client_from_command(app_candidate + '/Contents/') == client:
+        app_path, bundle_id = _validate_app_bundle(
+            client, app_candidate, allowed_roots=allowed_roots, bundle_reader=bundle_reader)
     if not CLIENT_META.get(client, ('', False))[1]:
-        app_path = None
-    return client, app_path
+        app_path, bundle_id = None, None
+    return client, app_path, bundle_id
 
 
 def latest_release_info(support):
@@ -169,7 +215,8 @@ def latest_release_info(support):
     return latest, len(releases)
 
 
-def inspect(root, state=None, *, proc_runner=list_processes):
+def inspect(root, state=None, *, proc_runner=list_processes, allowed_roots=None,
+            bundle_reader=_read_bundle_id):
     """État lecture seule des clients MCP, services enfants et metaaid."""
     if state is None:
         state = state_directory(Path(root))
@@ -196,13 +243,15 @@ def inspect(root, state=None, *, proc_runner=list_processes):
         if not mcp_match:
             continue
         release_id, script = mcp_match.group(1), mcp_match.group(2) + '.py'
-        client_id, app_path = _resolve_client(pid, cmd, proc_map)
+        client_id, app_path, bundle_id = _resolve_client(
+            pid, cmd, proc_map, allowed_roots=allowed_roots, bundle_reader=bundle_reader)
         bucket = grouped.setdefault(client_id, {
             'releases': set(),
             'pids': [],
             'scripts': set(),
             'oldest_age_s': age,
             'app_path': None,
+            'bundle_id': None,
         })
         bucket['releases'].add(release_id)
         bucket['pids'].append(pid)
@@ -210,9 +259,11 @@ def inspect(root, state=None, *, proc_runner=list_processes):
         bucket['oldest_age_s'] = max(bucket['oldest_age_s'], age)
         if app_path and bucket['app_path'] is None:
             bucket['app_path'] = app_path
+            bucket['bundle_id'] = bundle_id
 
     clients = []
     stale_count = 0
+    unknown_count = 0
     for client_id in sorted(grouped):
         bucket = grouped[client_id]
         releases = sorted(bucket['releases'])
@@ -227,7 +278,10 @@ def inspect(root, state=None, *, proc_runner=list_processes):
             status = 'stale'
         if status in ('stale', 'mixed'):
             stale_count += 1
+        elif status == 'unknown':
+            unknown_count += 1
         app_path = bucket['app_path']
+        bundle_id = bucket['bundle_id']
         clients.append({
             'id': client_id,
             'name': name,
@@ -238,8 +292,9 @@ def inspect(root, state=None, *, proc_runner=list_processes):
             'pids': sorted(bucket['pids']),
             'scripts': sorted(bucket['scripts']),
             'oldest_age_s': bucket['oldest_age_s'],
-            'reloadable': bool(reloadable and app_path),
+            'reloadable': bool(reloadable and app_path and bundle_id),
             'app_path': app_path,
+            'bundle_id': bundle_id,
         })
 
     child_services.sort(key=lambda item: (item['name'], item['pid']))
@@ -250,6 +305,7 @@ def inspect(root, state=None, *, proc_runner=list_processes):
         'releases_on_disk': disk_count,
         'clients': clients,
         'stale_count': stale_count,
+        'unknown_count': unknown_count,
         'child_services': child_services,
         'metaaid': metaaid,
         'side_effects': 'none',

@@ -33,31 +33,45 @@ class ClientReleasesTests(unittest.TestCase):
 
     def test_groups_clients_detects_stale_mixed_and_strips_raw_commands(self):
         with tempfile.TemporaryDirectory() as td:
-            _, state = self._make_support(td, OLD, LATEST)
-            # S'assurer que LATEST a un ctime >= OLD (créé en second).
+            support, state = self._make_support(td, OLD, LATEST)
+            apps_dir = support / 'Applications'
+            apps_dir.mkdir()
+            bundle_ids = {
+                'DeepSeek Harness.app': 'com.deepseek.dsh',
+                'ReClaude.app': 'com.anthropic.claudefordesktop.reprise',
+                'Antigravity.app': 'com.google.antigravity',
+                'ReChatGPT.app': 'com.reprise.rechatgpt',
+            }
+            for app_name in bundle_ids:
+                (apps_dir / app_name).mkdir()
             fake_rows = [
-                (100, 1, 500, '/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness'),
+                (100, 1, 500, f'{apps_dir}/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness'),
                 (101, 100, 400, f'/x/integration-releases/{LATEST}/Contents/Resources/helpers/reprise_gh_mcp.py --actor dsh-desktop --token {SECRET}'),
                 (102, 100, 400, f'/x/integration-releases/{LATEST}/Contents/Resources/helpers/expert_mcp.py'),
-                (200, 1, 800, '/Users/u/Applications/ReClaude.app/Contents/MacOS/Claude'),
-                (201, 200, 700, f'/Users/u/Applications/ReClaude.app/Contents/Helpers/disclaimer --pgroup -- /x/integration-releases/{OLD}/Contents/Resources/helpers/claude_mcp.py'),
+                (200, 1, 800, f'{apps_dir}/ReClaude.app/Contents/MacOS/Claude'),
+                (201, 200, 700, f'{apps_dir}/ReClaude.app/Contents/Helpers/disclaimer --pgroup -- /x/integration-releases/{OLD}/Contents/Resources/helpers/claude_mcp.py'),
                 (202, 201, 700, f'/x/integration-releases/{OLD}/Contents/Resources/helpers/claude_mcp.py'),
-                (300, 1, 900, '/Applications/Antigravity.app/Contents/MacOS/Antigravity'),
-                (301, 300, 800, '/Applications/Antigravity.app/Contents/Resources/bin/language_server'),
+                (300, 1, 900, f'{apps_dir}/Antigravity.app/Contents/MacOS/Antigravity'),
+                (301, 300, 800, f'{apps_dir}/Antigravity.app/Contents/Resources/bin/language_server'),
                 (302, 301, 500, f'/x/integration-releases/{LATEST}/Contents/Resources/helpers/reprise_gh_mcp.py --actor antigravity'),
                 (303, 301, 300, f'/x/integration-releases/{OLD}/Contents/Resources/helpers/expert_mcp.py --dsh-program /Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'),
                 (400, 1, 200, '/Users/u/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude'),
                 (401, 400, 150, f'/x/integration-releases/{LATEST}/Contents/Resources/helpers/expert_mcp.py --caller-backend claude-code'),
-                (500, 1, 600, '/Users/u/Applications/ReChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex'),
+                (500, 1, 600, f'{apps_dir}/ReChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex'),
                 (501, 500, 500, f'/x/integration-releases/{LATEST}/Contents/Resources/helpers/claude_mcp.py'),
                 (600, 1, 100, '/Applications/Reprise.app/Contents/Resources/helpers/reprise service-run codexd'),
                 (700, 1, 9999, '/Library/Frameworks/Python/Python /Users/u/Library/Application Support/Reprise/metaaid/metaaid.py'),
             ]
-            report = cr.inspect(SOURCE, state=state, proc_runner=lambda: fake_rows)
+            report = cr.inspect(
+                SOURCE, state=state, proc_runner=lambda: fake_rows,
+                allowed_roots=(apps_dir.resolve(),),
+                bundle_reader=lambda path: bundle_ids.get(Path(path).name),
+            )
             self.assertEqual(report['status'], 'ok')
             self.assertEqual(report['latest_release'], LATEST)
             self.assertEqual(report['releases_on_disk'], 2)
             self.assertEqual(report['stale_count'], 2)  # claude-desktop (stale) + antigravity (mixed)
+            self.assertEqual(report['unknown_count'], 0)
             self.assertEqual(report['side_effects'], 'none')
             self.assertNotIn(SECRET, json.dumps(report))
             self.assertNotIn('--token', json.dumps(report))
@@ -65,12 +79,13 @@ class ClientReleasesTests(unittest.TestCase):
             by_id = {item['id']: item for item in report['clients']}
             self.assertEqual(by_id['dsh']['status'], 'up_to_date')
             self.assertEqual(by_id['dsh']['process_count'], 2)
-            self.assertEqual(by_id['dsh']['app_path'], '/Applications/DeepSeek Harness.app')
+            self.assertEqual(by_id['dsh']['app_path'], str((apps_dir / 'DeepSeek Harness.app').resolve()))
+            self.assertEqual(by_id['dsh']['bundle_id'], 'com.deepseek.dsh')
             self.assertTrue(by_id['dsh']['reloadable'])
 
             self.assertEqual(by_id['claude-desktop']['status'], 'stale')
             self.assertEqual(by_id['claude-desktop']['process_count'], 1)  # wrapper disclaimer exclu
-            self.assertEqual(by_id['claude-desktop']['app_path'], '/Users/u/Applications/ReClaude.app')
+            self.assertEqual(by_id['claude-desktop']['app_path'], str((apps_dir / 'ReClaude.app').resolve()))
 
             self.assertEqual(by_id['antigravity']['status'], 'mixed')
             self.assertEqual(by_id['antigravity']['releases_short'], [LATEST[:8], OLD[:8]])
@@ -80,10 +95,44 @@ class ClientReleasesTests(unittest.TestCase):
             self.assertIsNone(by_id['claude-code']['app_path'])
 
             self.assertEqual(by_id['codex']['status'], 'up_to_date')
-            self.assertEqual(by_id['codex']['app_path'], '/Users/u/Applications/ReChatGPT.app')
+            self.assertEqual(by_id['codex']['app_path'], str((apps_dir / 'ReChatGPT.app').resolve()))
 
             self.assertEqual(report['child_services'], [{'name': 'codexd', 'pid': 600, 'age_s': 100}])
             self.assertEqual(report['metaaid'], {'pid': 700, 'age_s': 9999, 'status': 'external'})
+
+    def test_refuses_fake_tmp_symlink_or_wrong_bundle_id(self):
+        with tempfile.TemporaryDirectory() as td:
+            support, state = self._make_support(td, OLD)
+            apps_dir = support / 'Applications'
+            tmp_dir = support / 'tmp'
+            apps_dir.mkdir()
+            tmp_dir.mkdir()
+            fake = tmp_dir / 'Claude.app'
+            fake.mkdir()
+            real = apps_dir / 'RealTarget.app'
+            real.mkdir()
+            sym = apps_dir / 'Claude.app'
+            sym.symlink_to(real, target_is_directory=True)
+            wrong = apps_dir / 'Antigravity.app'
+            wrong.mkdir()
+
+            rows = [
+                (10, 1, 50, f'{fake}/Contents/MacOS/Claude'),
+                (11, 10, 40, f'/x/integration-releases/{OLD}/Contents/Resources/helpers/claude_mcp.py'),
+                (20, 1, 50, f'{sym}/Contents/MacOS/Claude'),
+                (21, 20, 40, f'/x/integration-releases/{OLD}/Contents/Resources/helpers/claude_mcp.py'),
+                (30, 1, 50, f'{wrong}/Contents/MacOS/Antigravity'),
+                (31, 30, 40, f'/x/integration-releases/{OLD}/Contents/Resources/helpers/expert_mcp.py'),
+            ]
+            report = cr.inspect(
+                SOURCE, state=state, proc_runner=lambda: rows,
+                allowed_roots=(apps_dir.resolve(),),
+                bundle_reader=lambda path: 'com.evil.impostor',
+            )
+            for client in report['clients']:
+                self.assertFalse(client['reloadable'])
+                self.assertIsNone(client['app_path'])
+                self.assertIsNone(client['bundle_id'])
 
     def test_no_releases_dir_returns_unknown_status(self):
         with tempfile.TemporaryDirectory() as td:
@@ -95,6 +144,7 @@ class ClientReleasesTests(unittest.TestCase):
             self.assertEqual(report['clients'][0]['id'], 'unknown')
             self.assertEqual(report['clients'][0]['status'], 'unknown')
             self.assertEqual(report['stale_count'], 0)
+            self.assertEqual(report['unknown_count'], 1)
 
     def test_python39_syntax_and_packaging(self):
         for name in ('client_releases.py', 'tests/test_client_releases.py'):
