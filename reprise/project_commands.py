@@ -207,7 +207,8 @@ def main(root, argv):
                 fresh = pilotage.itinerary(project_workflow.show(registry, args.project_id), personas, text, args.step,
                                            args.scope, args.phase, body.get('request'))
                 if args.command == 'pilotage-propose':
-                    result = {'status': 'ok', **fresh}
+                    import pilotage_tools
+                    result = {'status': 'ok', **fresh, 'tool': pilotage_tools.choose(body.get('request') or text)}
                 else:
                     import operator_delegate
                     import dsh_expert

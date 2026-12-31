@@ -43,6 +43,7 @@ struct PilotageProject: Identifiable, Hashable {
         var step: String
         var project: PilotageProject
         var profile: String
+        var tool: String?  // outil de Reprise qui suffit à répondre, reconnu par ses règles
     }
 
     var projectID = UserDefaults.standard.string(forKey: "pilotageProject") ?? "" {
@@ -230,6 +231,8 @@ struct PilotageProject: Identifiable, Hashable {
         start(in: conversation, step: step) { [self] in
             if locally, calculate(question, in: conversation) { return }
             guard let delivery = await propose(question, in: conversation, step: step, project: project, profile: profile) else { return }
+            if locally, let tool = delivery.tool, await use(tool, for: delivery) { return }
+            guard !Task.isCancelled else { return }
             if locally, await answerLocally(question, in: conversation) { return }
             guard !Task.isCancelled else { return }
             if delivery.route.isCovered { await deliver(delivery) } else { paid = delivery; asksPaid = true }
@@ -274,7 +277,8 @@ struct PilotageProject: Identifiable, Hashable {
                 continue
             }
             return Delivery(conversation: id, question: question, text: text, request: request, thread: thread?.id, sha: sha,
-                            instructions: instructions, route: route, step: step, project: project, profile: profile)
+                            instructions: instructions, route: route, step: step, project: project, profile: profile,
+                            tool: result["tool"] as? String)
         }
     }
 
@@ -319,6 +323,40 @@ struct PilotageProject: Identifiable, Hashable {
             $0.pending = false
             $0.text = answer.text
             $0.calculations = answer.calculations.isEmpty ? nil : answer.calculations.map(\.text)
+            $0.local = true
+            $0.seconds = Self.elapsed($0)
+        }
+        return true
+    }
+
+    private static let toolActivities = [
+        "routes": "Reprise lit les routes…", "quotas": "Reprise lit les quotas…", "demandes": "Reprise lit les demandes…",
+        "diagnostic": "Reprise contrôle les liaisons…", "tests": "Reprise lance les tests du projet…",
+        "essai": "Reprise essaie la route…", "memoire": "Reprise cherche dans la mémoire du projet…",
+    ]
+
+    /// Outil de Reprise reconnu par ses règles (pilotage_tools.py). Un seul par question ; son résultat s'affiche
+    /// tel quel et n'en déclenche aucun autre. false : rien trouvé, la question continue vers les modèles.
+    private func use(_ tool: String, for delivery: Delivery) async -> Bool {
+        let id = delivery.conversation
+        let waiting = PilotageMessage(role: .assistant, text: Self.toolActivities[tool] ?? "Reprise cherche…", route: "Reprise",
+                                      step: Self.auto, pending: true, started: begun)
+        change(id) { $0.messages.append(waiting) }
+        var args = ["pilotage-tool", "--tool", tool, "--project-id", delivery.project.id]
+        if !delivery.profile.isEmpty { args += ["--profile", delivery.profile] }
+        let result = await RepriseCLI.run(args, timeout: 2000, input: ["request": delivery.request], handle: handle)
+        guard !Task.isCancelled else { return true }
+        if result["status"] as? String == "none" {
+            change(id) { $0.messages.removeAll { $0.id == waiting.id } }
+            return false
+        }
+        guard result["status"] as? String == "ok", let text = result["text"] as? String else {
+            fail(waiting.id, in: id, Self.failure(result))
+            return true
+        }
+        update(waiting.id, in: id) {
+            $0.pending = false
+            $0.text = text
             $0.local = true
             $0.seconds = Self.elapsed($0)
         }

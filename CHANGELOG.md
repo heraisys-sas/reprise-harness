@@ -1,6 +1,7 @@
 ## Non publié
 
 - Pilotage : les calculs sont faits par Reprise, pas par le modèle ; le calcul effectué s'affiche sous la réponse (#810).
+- Pilotage : routes, quotas, demandes, diagnostic, tests, essai d'une route et mémoire du projet, lus par Reprise sans passer par ASI1 (#812).
 
 ## 0.4.1 — routage par tâche, durcissement ACP, revues vérifiées et interface opérateur
 
