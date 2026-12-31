@@ -494,6 +494,19 @@ class PackagingTest(unittest.TestCase):
         self.assertEqual(dsh_vm.IMAGE, 'reprise-dsh-vm:' + hashlib.sha256(content).hexdigest()[:12])
         self.assertLessEqual({'dsh_vm.py', 'dsh_relay.py'}, set(package_helpers.ASSETS))
 
+    def test_write_home_disables_paid_title_and_deepseek_search_rows(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            dsh_vm.write_home(home, {
+                'provider': 'asi-cloud', 'model': 'asi1',
+                'context_window': 128000, 'max_tokens': 8192,
+            })
+            patch_text = (home / 'profiles' / 'mission' / 'cordis.patch.yml').read_text(encoding='utf-8')
+        for row in ('tool-web', 'web-fetch-http', *dsh_expert.DEEPSEEK_SEARCH_ROWS,
+                    'plugin-manager', dsh_expert.TITLE_ROW):
+            with self.subTest(row=row):
+                self.assertIn(f'- id: {row}\n  disabled: true', patch_text)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -6,6 +6,7 @@
 - Pilotage : relancer un service ou changer la première route d'un type de travail, avec avant, après et un bouton pour valider (#812).
 - Pilotage : calculatrice et outils dans tous les modes ; nouvelle conversation en Automatique ; le modèle local garde plus de demandes simples et le chat dit pourquoi il passe la main ; issues et PR ouvertes lues par Reprise (#812).
 - DSH lancé par Reprise ne demande plus de titre de conversation à une route facturée à l'usage (#843).
+- La recherche web de DSH ne passe plus par DeepSeek, facturé à l'usage, quand la demande suit une autre route (#863).
 
 ## 0.4.1 — routage par tâche, durcissement ACP, revues vérifiées et interface opérateur
 

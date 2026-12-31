@@ -85,6 +85,10 @@ OVERLAY_DIR = 'dsh-overlays'
 CREDENTIAL_ROWS = ('credentials',)
 # Titre de conversation : DSH le demandait à deepseek-flash, facturé à l'usage, hors de la route choisie (G1, #843).
 TITLE_ROW = 'session-title-llm'
+# Recherche web par défaut de DSH : facturée à l'usage par DeepSeek, quelle que soit la route choisie (G1, #863).
+# La lecture de pages (web_fetch) et tout autre fournisseur de recherche restent disponibles.
+DEEPSEEK_SEARCH_ROWS = ('web-search-deepseek', 'web-deepseek-api')
+DEEPSEEK_PROVIDERS = ('deepseek-official', 'deepseek-account')
 # Provider de compaction interne de DSH (checkpoint_completions) : jamais une route
 # de délégation (décision opérateur 07/12, #380).
 FORBIDDEN_ROUTE_PROVIDERS = ('reprise-checkpoint',)
@@ -229,7 +233,9 @@ def overlay_text(provider, model, effort=None, checkpoint=False, ptc=True, conne
         lines.append('    reasoningEffort: ' + json.dumps(effort))
     for row in CREDENTIAL_ROWS:
         lines += ['- id: ' + row, '  disabled: false']
-    lines += ['- id: ' + TITLE_ROW, '  disabled: true']
+    paid = () if provider in DEEPSEEK_PROVIDERS else DEEPSEEK_SEARCH_ROWS
+    for row in (TITLE_ROW,) + paid:
+        lines += ['- id: ' + row, '  disabled: true']
     if ptc:
         lines += ptc_lines()
     if (provider, model) in COMPACTION_ROUTES:
