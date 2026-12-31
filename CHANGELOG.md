@@ -1,12 +1,35 @@
-## Non publié
+## 0.5.0 — Super Team, Pilotage enrichi, Clients MCP et metaaid supervisé
 
-- Pilotage : les calculs sont faits par Reprise, pas par le modèle ; le calcul effectué s'affiche sous la réponse (#810).
-- Pilotage : routes, quotas, demandes, diagnostic, tests, essai d'une route et mémoire du projet, lus par Reprise sans passer par ASI1 (#812).
-- Pilotage : « fais relire ce projet par Codex » part à l'agent nommé, sans validation sauf route payante ; « reprends la tâche coupée » repose la question interrompue (#812).
-- Pilotage : relancer un service ou changer la première route d'un type de travail, avec avant, après et un bouton pour valider (#812).
-- Pilotage : calculatrice et outils dans tous les modes ; nouvelle conversation en Automatique ; le modèle local garde plus de demandes simples et le chat dit pourquoi il passe la main ; issues et PR ouvertes lues par Reprise (#812).
-- DSH lancé par Reprise ne demande plus de titre de conversation à une route facturée à l'usage (#843).
-- La recherche web de DSH ne passe plus par DeepSeek, facturé à l'usage, quand la demande suit une autre route (#863).
+*Release couvrant les fusions dans `dev` du 29 au 31/12/2026 (19 PR) ; faits saillants :*
+
+### Pilotage
+- Pilotage : les calculs sont faits par Reprise, pas par le modèle ; le calcul effectué s'affiche sous la réponse (#810 / #811).
+- Pilotage : routes, quotas, demandes, diagnostic, tests, essai d'une route et mémoire du projet, lus par Reprise sans passer par ASI1 (#812 / #813).
+- Pilotage : « fais relire ce projet par Codex » part à l'agent nommé, sans validation sauf route payante ; « reprends la tâche coupée » repose la question interrompue (#812 / #815).
+- Pilotage : relancer un service ou changer la première route d'un type de travail, avec avant, après et un bouton pour valider (#812 / #816).
+- Pilotage : calculatrice et outils dans tous les modes ; nouvelle conversation en Automatique ; le modèle local garde plus de demandes simples et le chat dit pourquoi il passe la main ; issues et PR ouvertes lues par Reprise (#812 / #841).
+- Pilotage : bandeau « Avancement des étapes » (`PilotageAvancement.swift`) affichant étape (`etape:`) et phase (`phase:`) des issues suivies, avec déplacement par le chemin audité du Kanban et confirmation Touch ID liée au `sha256` (#851 / #852). À confirmer visuellement dans `Reprise.app`.
+
+### Super Team (`#653`)
+- Lot A : alignement des gabarits et personas par défaut (`Relecteur (Meta AI → ChatGPT)`) sur Super Team et #827 (#856).
+- Lot B : `super_team_runner.py` (preflight G1 fail-closed, `run_review_panel` à contexte vierge, vote anonyme déterministe et `report_sha256`) (#858).
+- Lot C : `super_team_lanes.py` (voies disjointes, périmètre post-tour, détection de collisions) et `super_team_ship.py` (archive d'export déterministe `0o444` et signature opérateur G3) (#859).
+- Lot D : CLI `reprise super-team` avec garde de présence opérateur (`operator_presence`) sur `signoff-record`, validation de requête scellée et JSON strict (#860).
+- Lot E : badges `execution_mode` / contexte vierge / `ship_policy` / `max cycles` dans `PhasesView` et onglet `Super Team` en lecture seule dans `TemplatesPage` (#862).
+
+### Interface macOS, services et mises à jour
+- Carte « Clients MCP et releases » dans `ServicesPage` (`reprise/client_releases.py`, `reprise client-releases`) : détection des versions chargées par client, validation stricte des chemins/`CFBundleIdentifier` et rechargement propre (#865 / #866).
+- `metaaid` intégré comme 5e service enfant supervisé de `Reprise.app` (verrou commun, `legacy_launchagent_running()` fail-closed distinguant sortie propre `KeepAlive`, chemin `bridge_root` lu dans `connections/metaai.json`) (#564 lot 3 / #867).
+- `metaai_bridge_watch.py` : déduplication de `handle_task_visible()` et des erreurs JSON répétées dans `consume_inbox()` (`_SEEN_INBOX`), mettant fin à la croissance continue de `metaaid.log` (#868 / #869).
+- Service Apple `container` : cause d'échec mémorisée et purgée dès que le service est observé actif par `ready()` ; délai de réessai automatique ramené de 5 à 2 min (#823, #825 / #826).
+- Mises à jour : isolation de `app-before.app` de Spotlight/LaunchServices et nettoyage idempotent des reçus remplacés (#672 / #853).
+
+### Protection G1 et DSH
+- DSH lancé par Reprise ne demande plus de titre de conversation (`session-title-llm`) à une route facturée à l'usage (#843 / #844).
+- Recherche web DeepSeek (`web-search-deepseek`, `web-deepseek-api`) coupée hors route DeepSeek dans `dsh_expert.overlay_text()`, et désactivation des deux entrées (plus `session-title-llm`) dans `dsh_vm.write_home()` (#863 / #864).
+
+### Essai ACP natif
+- Corrections des faux échecs de `dsh` et `agy` dans `experiments/acp/` (`AgentTimeout` distinct de `AgentGone`, `turn_timeout` à 1200 s pour `agy`, détection `agent executor error:`, lecture de `configOptions` G1, `seen['over']`, rapprochement par chemins absolus et `_fold_code()` pour `run_code`) (#855 / #857). Critère réel `agy` restant à confirmer.
 
 ## 0.4.1 — routage par tâche, durcissement ACP, revues vérifiées et interface opérateur
 
