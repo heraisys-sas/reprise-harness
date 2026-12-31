@@ -27,7 +27,8 @@ PLIST_NAME = LABEL + '.plist'
 SOURCE = Path(__file__).resolve().parent
 MODULES = ('metaaid.py', 'metaai_taskstore.py', 'metaai_mcp_server.py', 'metaai_bridge_watch.py',
            'metaai_ui_dispatch.py', 'runtime_paths.py',  # runtime_paths : chemins des sockets (#323)
-           'sqlite_wal_kit.py', 'sqlite_store_kit.py', 'filesystem_guards.py')  # metaai_taskstore (D07)
+           'sqlite_wal_kit.py', 'sqlite_store_kit.py', 'filesystem_guards.py',  # metaai_taskstore (D07)
+           'delegation_notifications.py')  # #832 : notification durable (stdlib uniquement)
 DEFAULT_SERVICE_DIR = Path.home() / 'Library/Application Support/Reprise/metaaid'
 DEFAULT_CONFIG = Path.home() / 'Library/Application Support/Reprise/connections/metaai.json'
 LOG_DIR = Path.home() / 'Library/Logs/reprise'

@@ -31,6 +31,10 @@ MAX_AUTO_REVIEW_CYCLES = 3
 MAX_SLICE_CHARS = 32000
 MAX_SLICES = 6
 MAX_FILE_PAGES = 3
+MAX_CONTEXT_FETCHES = 8
+MAX_CONTEXT_FILE_CHARS = 24000
+CONTEXT_WINDOW_LINES = 25
+_HUNK_RE = re.compile(r'^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@', re.MULTILINE)
 # Only toolless isolated claude-code is admitted until DSH/AutoClaw expose a toolless mode.
 CANDIDATE_ORDER = ('claude-code',)
 FREE_OR_INCLUDED = ('free', 'included')
@@ -110,6 +114,55 @@ def _entry_matches_sha(entry, head_sha):
     return True
 
 
+def _hunk_context(who, repo, raw_name, head_sha, patch, **kwargs):
+    """Extrait +-CONTEXT_WINDOW_LINES autour des hunks depuis head_sha (best-effort, masque G2)."""
+    import base64
+    from urllib.parse import quote
+    import secret_patterns
+    ranges = []
+    for match in _HUNK_RE.finditer(patch or ''):
+        start = max(1, int(match.group(1)))
+        span = int(match.group(2)) if match.group(2) is not None else 1
+        lo = max(1, start - CONTEXT_WINDOW_LINES)
+        hi = start + max(span, 1) + CONTEXT_WINDOW_LINES
+        if ranges and lo <= ranges[-1][1] + 1:
+            ranges[-1] = (ranges[-1][0], max(ranges[-1][1], hi))
+        else:
+            ranges.append((lo, hi))
+    if not ranges:
+        return ''
+    encoded_path = quote(raw_name, safe='/')
+    path = '/repos/%s/contents/%s?ref=%s' % (repo, encoded_path, head_sha)
+    try:
+        _st, payload = reprise_gh.request(
+            who['actor'], 'GET', path, op='read', repo=repo,
+            auth=who['auth'], token_id=who['token_id'], **kwargs)
+    except (reprise_gh.GhError, OSError, ValueError):
+        return ''
+    if not isinstance(payload, dict) or payload.get('encoding') != 'base64':
+        return ''
+    content = payload.get('content')
+    if not isinstance(content, str):
+        return ''
+    try:
+        raw_bytes = base64.b64decode(content)
+    except ValueError:
+        return ''
+    if b'\x00' in raw_bytes or len(raw_bytes) > MAX_CONTEXT_FILE_CHARS:
+        return ''
+    lines = raw_bytes.decode('utf-8', 'replace').splitlines()
+    blocks = []
+    for lo, hi in ranges:
+        capped_hi = min(len(lines), hi)
+        if lo > capped_hi:
+            continue
+        numbered = '\n'.join('%d: %s' % (ln, lines[ln - 1]) for ln in range(lo, capped_hi + 1))
+        blocks.append('[L%d-L%d]\n%s' % (lo, capped_hi, secret_patterns.redact(numbered)))
+    if not blocks:
+        return ''
+    return '\n--- contexte (%s) ---\n%s' % (head_sha[:12], '\n...\n'.join(blocks))
+
+
 def fetch_pr_slices(who, repo, number, head_sha, **kwargs):
     """Recupere le diff epingle a head_sha (pagine), masque (G2) et decoupe sans troncature."""
     import secret_patterns
@@ -136,6 +189,7 @@ def fetch_pr_slices(who, repo, number, head_sha, **kwargs):
     if refreshed_sha != head_sha:
         raise AutoReviewUnavailable('head_sha_changed', 'head_sha de #%d modifie pendant la lecture.' % number)
     chunks = []
+    context_fetches = 0
     for entry in files:
         if not isinstance(entry, dict):
             continue
@@ -154,6 +208,11 @@ def fetch_pr_slices(who, repo, number, head_sha, **kwargs):
             body = '(sans patch : %s)' % status
         else:
             body = secret_patterns.redact(patch)
+            if status == 'modified' and context_fetches < MAX_CONTEXT_FETCHES and len(body) < MAX_SLICE_CHARS // 2:
+                extra_ctx = _hunk_context(who, repo, raw_name, head_sha, patch, **kwargs)
+                context_fetches += 1
+                if extra_ctx and len(body) + len(extra_ctx) < MAX_SLICE_CHARS:
+                    body += extra_ctx
         chunks.append('=== %s (%s) ===\n%s' % (filename, status, body))
     slices = []
     current = []
@@ -272,12 +331,37 @@ def invoke_claude_slice(program, repo, number, head_sha, slice_index, total_slic
         refused = claude_expert.preflight(program, root, env, deadline)
         if refused:
             raise AutoReviewUnavailable(refused.get('status') or 'reviewer_failed', refused.get('reason') or 'preflight')
-        cmd = [program, *claude_expert.SAFE, '-p', '--model', 'sonnet', '--effort', 'medium',
-               '--session-id', str(uuid.uuid4()), '--output-format', 'text']
+        ident = str(uuid.uuid4())
+        cmd = [program, *claude_expert.SAFE, '-p', '--verbose', '--output-format', 'stream-json',
+               '--model', 'sonnet', '--effort', 'medium', '--session-id', ident]
         code, stdout, _stderr = claude_expert.run(cmd, root, env, prompt, max(1.0, deadline - time.monotonic()))
     if code != 0:
         raise AutoReviewUnavailable('reviewer_failed', 'claude-code rc=%s' % code)
-    return stdout or ''
+    try:
+        terminal, segments, _saw_max = claude_expert._parse_output(stdout or '')
+    except ValueError:
+        raise AutoReviewUnavailable('stream_invalid', 'Sortie stream-json claude-code invalide.') from None
+    if not isinstance(terminal, dict) or terminal.get('type') != 'result' or terminal.get('session_id') != ident:
+        raise AutoReviewUnavailable('stream_invalid', 'Resultat terminal ou session_id incoherent.')
+    if terminal.get('is_error') is not False or terminal.get('subtype') != 'success':
+        raise AutoReviewUnavailable('reviewer_failed', 'claude-code n\'a pas confirme success.')
+    if segments:
+        if segments[-1][1] == 'max_tokens':
+            raise AutoReviewUnavailable('truncated', 'Revue claude-code tronquee sur max_tokens.')
+        pieces = []
+        for idx, (text, _) in enumerate(segments):
+            if idx > 0:
+                pieces.append('' if segments[idx - 1][1] == 'max_tokens' else '\n\n')
+            pieces.append(text)
+        reconstructed = ''.join(pieces)
+        end_text = terminal.get('result')
+        if isinstance(end_text, str) and end_text.strip() and end_text.strip() not in reconstructed:
+            raise AutoReviewUnavailable('truncated', 'Flux assistant divergent du resultat terminal.')
+        return reconstructed
+    num_turns = terminal.get('num_turns')
+    if isinstance(num_turns, int) and not isinstance(num_turns, bool) and num_turns > 1:
+        raise AutoReviewUnavailable('truncated', 'Revue multi-tours sans flux assistant.')
+    return str(terminal.get('result') or '')
 
 
 def _default_invoke(selected, repo, number, head_sha, slices):

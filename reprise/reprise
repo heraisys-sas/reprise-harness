@@ -269,6 +269,11 @@ if len(sys.argv) > 1 and sys.argv[1] == 'policy':
     import rule_proposals
     sys.exit(rule_proposals.main(Path(__file__).resolve().parent, sys.argv[2:]))
 
+if len(sys.argv) > 1 and sys.argv[1] == 'super-team':
+    # #653 : CLI Super Team (gabarits, préflight G1, panel, council, lanes, archive, signoff).
+    import super_team_cli
+    sys.exit(super_team_cli.main(sys.argv[2:]))
+
 if len(sys.argv) > 1 and sys.argv[1] == 'delegation-report':
     # #700 : que sont devenues les délégations ; lecture seule, des nombres seulement.
     import delegation_report
