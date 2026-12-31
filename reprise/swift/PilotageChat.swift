@@ -109,7 +109,7 @@ struct PilotageHeader: View {
             }
         }
         .fixedSize()
-        .help("Automatique : le modèle local répond s'il suffit, sinon ASI1. Un type de demande fixe le rôle qui répond et donc la route.")
+        .help("Calculs et outils de Reprise passent d'abord dans tous les modes. Automatique : le modèle local répond s'il suffit, sinon ASI1. Un type de demande fixe le rôle qui répond et donc la route.")
     }
 
     private var conversationMenu: some View {
