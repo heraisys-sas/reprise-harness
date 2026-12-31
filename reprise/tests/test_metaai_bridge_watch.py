@@ -5,6 +5,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from unittest import mock
+
 sys.path.insert(0, str(Path(__file__).parents[1]))
 import metaai_bridge_watch as watch
 
@@ -180,6 +182,73 @@ class ParseKvTests(unittest.TestCase):
             self.assertTrue(victim.exists())
             self.assertTrue(outside.exists())
             self.assertFalse((root / 'processed').exists())
+
+
+class ConsumeInboxDedupTests(unittest.TestCase):
+    def setUp(self):
+        self._prev_seen = dict(watch._SEEN_INBOX)
+        watch._SEEN_INBOX.clear()
+        self.addCleanup(self._restore_seen)
+
+    def _restore_seen(self):
+        watch._SEEN_INBOX.clear()
+        watch._SEEN_INBOX.update(self._prev_seen)
+
+    def test_consume_inbox_logs_once_until_removed_or_modified(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            inbox = Path(tmp) / 'inbox'
+            inbox.mkdir()
+            task_file = inbox / 'tache-001.json'
+            task_file.write_text('{"task_id": "tache-001"}', encoding='utf-8')
+            with mock.patch.object(watch, 'handle_task_visible') as spy:
+                watch.consume_inbox(inbox)
+                watch.consume_inbox(inbox)
+                self.assertEqual(spy.call_count, 1)
+
+                # Modifié sur place : journalisé à nouveau.
+                task_file.write_text('{"task_id": "tache-001", "v": 2}', encoding='utf-8')
+                watch.consume_inbox(inbox)
+                watch.consume_inbox(inbox)
+                self.assertEqual(spy.call_count, 2)
+
+                # Retiré puis réajouté avec le même contenu : l'entrée a été purgée.
+                task_file.unlink()
+                watch.consume_inbox(inbox)
+                self.assertEqual(watch._SEEN_INBOX, {})
+                task_file.write_text('{"task_id": "tache-001", "v": 2}', encoding='utf-8')
+                watch.consume_inbox(inbox)
+                self.assertEqual(spy.call_count, 3)
+
+    def test_consume_inbox_prunes_only_missing_directory_entries(self):
+        with tempfile.TemporaryDirectory() as tmp1, tempfile.TemporaryDirectory() as tmp2:
+            inbox1 = Path(tmp1) / 'inbox'
+            inbox2 = Path(tmp2) / 'inbox'
+            inbox1.mkdir()
+            inbox2.mkdir()
+            (inbox1 / 'a.json').write_text('{"task_id": "a"}', encoding='utf-8')
+            (inbox2 / 'b.json').write_text('{"task_id": "b"}', encoding='utf-8')
+            with mock.patch.object(watch, 'handle_task_visible') as spy:
+                watch.consume_inbox(inbox1)
+                watch.consume_inbox(inbox2)
+                self.assertEqual(spy.call_count, 2)
+
+                (inbox1 / 'a.json').unlink()
+                inbox1.rmdir()
+                watch.consume_inbox(inbox1)
+                watch.consume_inbox(inbox2)
+                self.assertEqual(spy.call_count, 2)
+                self.assertEqual(len(watch._SEEN_INBOX), 1)
+
+    def test_consume_inbox_dedups_repeated_invalid_json_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            inbox = Path(tmp) / 'inbox'
+            inbox.mkdir()
+            bad_file = inbox / 'bad.json'
+            bad_file.write_text('{invalid', encoding='utf-8')
+            with mock.patch.object(watch, 'log') as log_spy:
+                watch.consume_inbox(inbox)
+                watch.consume_inbox(inbox)
+                self.assertEqual(log_spy.call_count, 1)
 
 
 if __name__ == '__main__':

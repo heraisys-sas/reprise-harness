@@ -4,6 +4,8 @@ Composants SwiftUI de l'interface de chat Pilotage (hébergée par `reprise/swif
 
 ## Contenu
 - `PilotageModel.swift` : modèle d'état de la session de chat.
+- `PilotageCalculator.swift` : calculatrice exacte et contrôle des chiffres donnés par le modèle local.
+- Outils (routes, quotas, tests…) : `reprise/pilotage_tools.py` ; réglages : `reprise/pilotage_config.py`. Les deux sont appelés par `PilotageModel.swift`.
 - `PilotageConversation.swift` : représentation et gestion de l'historique local.
 - `PilotageComposerView.swift` : champ de saisie et envoi.
 - `PilotageMessageView.swift`, `PilotageMarkdown.swift`, `PilotageMarkdownView.swift` : affichage des messages et rendu Markdown.

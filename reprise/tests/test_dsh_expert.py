@@ -101,6 +101,7 @@ class Overlay(unittest.TestCase):
             '- id: agent-default-model', '  config:',
             '    provider: "morph"', '    model: "morph-dsv41flash-1017"',
             '- id: credentials', '  disabled: false',
+            '- id: session-title-llm', '  disabled: true',
             '- id: tool-registry-native', '  disabled: true',
             '- id: tool-registry-ptc', '  disabled: false',
             '- id: ptc-runtime', '  config:', '    timeoutMs: 300000',

@@ -52,6 +52,9 @@ struct PilotageReplyView: View {
                         .accessibilityLabel("Répondu en \(seconds) secondes")
                 }
             }
+            if let handoff = message.handoff {
+                Label(handoff, systemImage: "arrow.turn.down.right").font(.caption).foregroundStyle(.secondary)
+            }
             if message.pending {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     InlineStatus(busy: true, message: message.text).lineLimit(2)
@@ -70,6 +73,24 @@ struct PilotageReplyView: View {
                     .textSelection(.enabled)
             } else {
                 PilotageMarkdownView(message.text)
+                if let calculations = message.calculations {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(Array(calculations.enumerated()), id: \.offset) { _, calculation in
+                            Label(calculation, systemImage: "plus.forwardslash.minus").textSelection(.enabled)
+                        }
+                    }
+                    .font(.callout.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("Calcul effectué par Reprise : " + calculations.joined(separator: " ; "))
+                }
+            }
+            if isLast, !message.pending, let action = message.action {
+                HStack(spacing: 10) {
+                    Button(action.button) { model.apply(message.id) }.buttonStyle(.borderedProminent)
+                    Button("Ne rien changer") { model.decline(message.id) }
+                }
+                .disabled(model.busy)
             }
             if !message.pending { actions }
         }

@@ -179,5 +179,95 @@ class NoDetachedLaunchTests(unittest.TestCase):
         self.assertNotIn('"desktop-server-start"', native)
 
 
+class MetaaidSupervisedTests(unittest.TestCase):
+    def test_metaaid_registered_and_delegates_supervised(self):
+        self.assertIn('metaaid', managed_services.SERVICES)
+        self.assertIn('metaaid', managed_services.RUNNERS)
+        with mock.patch('metaaid.main', return_value=0) as entry:
+            self.assertEqual(managed_services._metaaid(), 0)
+            entry.assert_called_once_with(supervised=True)
+
+    def test_legacy_launchagent_returns_lock_held_exit(self):
+        import metaaid
+        with mock.patch('sys.stderr'), mock.patch.object(metaaid, 'acquire_lock') as lock, \
+             mock.patch.object(metaaid, 'load_config') as load_cfg:
+            code = metaaid.main(supervised=True, legacy_check=lambda: True)
+        self.assertEqual(code, managed_services.LOCK_HELD_EXIT)
+        lock.assert_not_called()
+        load_cfg.assert_not_called()
+
+    def test_existing_lock_returns_lock_held_exit_and_zero_when_unsupervised(self):
+        import fcntl
+        import metaaid
+        with tempfile.TemporaryDirectory(prefix='r564-m-', dir=short_tmp()) as tmp:
+            lock_path = Path(tmp) / 'metaaid.lock'
+            with lock_path.open('a') as held:
+                fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with mock.patch('sys.stderr'), mock.patch.object(metaaid, 'load_config') as load_cfg:
+                    code_sup = metaaid.main(supervised=True, lock_path=lock_path, legacy_check=lambda: False)
+                    code_unsup = metaaid.main(supervised=False, lock_path=lock_path)
+            self.assertEqual(code_sup, managed_services.LOCK_HELD_EXIT)
+            self.assertEqual(code_unsup, 0)
+            load_cfg.assert_not_called()
+
+    def test_legacy_launchagent_check_is_fail_closed(self):
+        import metaaid
+        import plistlib
+        with tempfile.TemporaryDirectory(prefix='r564-p-', dir=short_tmp()) as tmp:
+            cond_plist = Path(tmp) / 'cond.plist'
+            always_plist = Path(tmp) / 'always.plist'
+            cond_plist.write_bytes(plistlib.dumps({'KeepAlive': {'SuccessfulExit': False}}))
+            always_plist.write_bytes(plistlib.dumps({'KeepAlive': True}))
+            with mock.patch('sys.platform', 'darwin'):
+                def running(_cmd, **_kw):
+                    return mock.Mock(returncode=0, stdout='\tstate = running\n\tpid = 123\n', stderr='')
+                def waiting_clean(_cmd, **_kw):
+                    return mock.Mock(returncode=0, stdout='\tstate = not running\n\tlast exit code = 0\n', stderr='')
+                def waiting_crash(_cmd, **_kw):
+                    return mock.Mock(returncode=0, stdout='\tstate = waiting\n\tlast exit code = 1\n', stderr='')
+                def broken(_cmd, **_kw):
+                    raise OSError('launchctl indisponible')
+                def missing(_cmd, **_kw):
+                    return mock.Mock(returncode=113, stdout='', stderr='Could not find service "app.reprise.metaaid"')
+                self.assertTrue(metaaid.legacy_launchagent_running(runner=running, plist_path=cond_plist))
+                self.assertFalse(metaaid.legacy_launchagent_running(runner=waiting_clean, plist_path=cond_plist))
+                self.assertTrue(metaaid.legacy_launchagent_running(runner=waiting_clean, plist_path=always_plist))
+                self.assertTrue(metaaid.legacy_launchagent_running(runner=waiting_crash, plist_path=cond_plist))
+                self.assertTrue(metaaid.legacy_launchagent_running(runner=broken, plist_path=cond_plist))
+                self.assertFalse(metaaid.legacy_launchagent_running(runner=missing, plist_path=cond_plist))
+
+    def test_watcher_crash_exits_nonzero_for_restart(self):
+        import metaaid
+        with tempfile.TemporaryDirectory(prefix='r564-m-', dir=short_tmp()) as tmp:
+            lock_path = Path(tmp) / 'metaaid.lock'
+            bridge_root = Path(tmp) / 'bridge'
+            cfg = {'enabled': True, 'bridge_root': str(bridge_root), 'poll_s': 0.05,
+                   'taskstore': None, 'ui_bridge': False, 'purge_interval_s': 0}
+            with mock.patch.object(metaaid, 'load_config', return_value=cfg), \
+                 mock.patch.object(metaaid, 'log'), \
+                 mock.patch('metaai_bridge_watch.watch_loop', side_effect=RuntimeError('boom')):
+                code = metaaid.main(supervised=True, lock_path=lock_path, legacy_check=lambda: False)
+            self.assertEqual(code, 1)
+
+    def test_stop_event_exits_cleanly_and_releases_lock(self):
+        import metaaid
+        with tempfile.TemporaryDirectory(prefix='r564-m-', dir=short_tmp()) as tmp:
+            lock_path = Path(tmp) / 'metaaid.lock'
+            bridge_root = Path(tmp) / 'bridge'
+            stop = threading.Event()
+            stop.set()
+            cfg = {'enabled': True, 'bridge_root': str(bridge_root), 'poll_s': 2.0,
+                   'taskstore': None, 'ui_bridge': False, 'purge_interval_s': 0}
+            with mock.patch.object(metaaid, 'load_config', return_value=cfg), \
+                 mock.patch.object(metaaid, 'log'), \
+                 mock.patch('metaai_bridge_watch.watch_loop'):
+                code = metaaid.main(supervised=True, stop_event=stop,
+                                    lock_path=lock_path, legacy_check=lambda: False)
+            self.assertEqual(code, 0)
+            handle = metaaid.acquire_lock(lock_path)
+            self.assertIsNotNone(handle)
+            handle.close()
+
+
 if __name__ == '__main__':
     unittest.main()

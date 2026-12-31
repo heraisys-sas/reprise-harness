@@ -83,6 +83,8 @@ OVERLAY_DIR = 'dsh-overlays'
 # clés enregistrées ; authorization (sign-in guidé par un humain) et
 # deepseek-account (connexion navigateur DeepSeek Platform) restent désactivés.
 CREDENTIAL_ROWS = ('credentials',)
+# Titre de conversation : DSH le demandait à deepseek-flash, facturé à l'usage, hors de la route choisie (G1, #843).
+TITLE_ROW = 'session-title-llm'
 # Provider de compaction interne de DSH (checkpoint_completions) : jamais une route
 # de délégation (décision opérateur 07/12, #380).
 FORBIDDEN_ROUTE_PROVIDERS = ('reprise-checkpoint',)
@@ -227,6 +229,7 @@ def overlay_text(provider, model, effort=None, checkpoint=False, ptc=True, conne
         lines.append('    reasoningEffort: ' + json.dumps(effort))
     for row in CREDENTIAL_ROWS:
         lines += ['- id: ' + row, '  disabled: false']
+    lines += ['- id: ' + TITLE_ROW, '  disabled: true']
     if ptc:
         lines += ptc_lines()
     if (provider, model) in COMPACTION_ROUTES:

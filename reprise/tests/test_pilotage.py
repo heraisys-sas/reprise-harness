@@ -69,6 +69,24 @@ class ItineraryTests(unittest.TestCase):
             pilotage.itinerary(SHOW, PERSONAS, 'x' * (pilotage.QUESTION_MAX_CHARS + 1), 'execution')
 
 
+class RecipientRouteTests(unittest.TestCase):
+    def test_named_agent_receives_the_request_in_every_mode(self):
+        auto = pilotage.itinerary(SHOW, PERSONAS, 'Fais relire ce projet par Codex', pilotage.AUTO_STEP)['proposal']
+        self.assertEqual((auto['route'], auto['recipient'], auto['persona']), ({'harness': 'codex'}, 'codex', None))
+        self.assertEqual(pilotage.itinerary(SHOW, PERSONAS, 'Relis ce projet', pilotage.AUTO_STEP)['proposal']['route']['harness'], 'dsh')
+        chosen = pilotage.itinerary(SHOW, PERSONAS, 'Fais relire ce projet par Codex', 'execution')['proposal']
+        self.assertEqual((chosen['route'], chosen['recipient'], chosen['persona']), ({'harness': 'codex'}, 'codex', None))
+
+    def test_agent_already_holding_the_step_keeps_its_route(self):
+        personas = {'masscode': {'body': {'routes': [{'harness': 'codex', 'model': 'x'}]}}}
+        kept = pilotage.itinerary(SHOW, personas, 'Fais relire ce projet par Codex', 'execution')['proposal']
+        self.assertEqual((kept['route'], kept['recipient'], kept['persona']), ({'harness': 'codex', 'model': 'x'}, None, 'masscode'))
+
+    def test_only_the_new_request_names_the_agent(self):
+        text = 'Vous : envoie ça à Codex\n\nNouvelle demande :\nMerci, résume'
+        self.assertEqual(pilotage.itinerary(SHOW, PERSONAS, text, pilotage.AUTO_STEP, request='Merci, résume')['proposal']['route']['harness'], 'dsh')
+
+
 class PersonaInstructionsTests(unittest.TestCase):
     def personas(self, instructions):
         body = dict(PERSONAS['masscode']['body'], name='Exécution', instructions=instructions)
