@@ -40,15 +40,20 @@ enum ServiceStatusDisplay {
 }
 
 extension App {
-    /// Lit bridge_root depuis connections/metaai.json sans coder en dur le chemin par défaut.
+    /// Lit bridge_root depuis connections/metaai.json (ou défaut réel de metaaid.py si absent ; vide si illisible).
     private static func metaaiBridgeRoot() -> String {
         let cfgPath = NSString(string: "~/Library/Application Support/Reprise/connections/metaai.json").expandingTildeInPath
-        if let data = FileManager.default.contents(atPath: cfgPath),
-           let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-           let root = obj["bridge_root"] as? String, !root.isEmpty {
+        if !FileManager.default.fileExists(atPath: cfgPath) {
+            return NSString(string: "~/Library/Application Support/Reprise/metaaid-bridge").expandingTildeInPath
+        }
+        guard let data = FileManager.default.contents(atPath: cfgPath),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return ""
+        }
+        if let root = obj["bridge_root"] as? String, !root.isEmpty {
             return NSString(string: root).expandingTildeInPath
         }
-        return "config : connections/metaai.json (bridge_root)"
+        return NSString(string: "~/Library/Application Support/Reprise/metaaid-bridge").expandingTildeInPath
     }
 
     /// Lignes de la page Services, lues sur chaque ChildService (#576).

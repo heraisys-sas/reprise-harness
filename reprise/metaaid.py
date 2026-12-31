@@ -20,6 +20,8 @@
 import fcntl
 import json
 import os
+import plistlib
+import re
 import signal
 import subprocess
 import sys
@@ -146,8 +148,28 @@ def acquire_lock(path: Path | None = None):
     return handle
 
 
-def legacy_launchagent_running(runner=subprocess.run) -> bool:
-    """True si le LaunchAgent hérité app.reprise.metaaid est encore chargé (fail-closed, #564 lot 3)."""
+LEGACY_PLIST_PATH = Path.home() / "Library/LaunchAgents/app.reprise.metaaid.plist"
+
+
+def _legacy_plist_keepalive_always(plist_path: Path | None = None) -> bool:
+    """True si le plist hérité impose KeepAlive=true (ou est illisible -> fail-closed)."""
+    path = LEGACY_PLIST_PATH if plist_path is None else Path(plist_path)
+    if not path.is_file():
+        return False
+    try:
+        with path.open("rb") as handle:
+            data = plistlib.load(handle)
+    except (OSError, plistlib.InvalidFileException, ValueError):
+        return True
+    return isinstance(data, dict) and data.get("KeepAlive") is True
+
+
+def legacy_launchagent_running(runner=subprocess.run, plist_path: Path | None = None) -> bool:
+    """True si app.reprise.metaaid est actif, en redémarrage ou indéterminé (fail-closed, #564 lot 3).
+
+    Un job chargé sans PID, en attente après sortie propre (`last exit code = 0`) et sans
+    `KeepAlive=true` inconditionnel est considéré arrêté (reprise de main possible).
+    """
     if sys.platform != "darwin":
         return False
     try:
@@ -157,17 +179,28 @@ def legacy_launchagent_running(runner=subprocess.run) -> bool:
         )
     except (OSError, subprocess.SubprocessError):
         return True  # fail-closed : ne jamais lancer un second watcher sur erreur launchctl
-    if done.returncode == 0:
-        return True  # chargé (running, waiting ou en redémarrage KeepAlive)
-    combined = ((done.stdout or "") + (done.stderr or "")).lower()
-    return "could not find service" not in combined
+    if done.returncode != 0:
+        combined = ((done.stdout or "") + (done.stderr or "")).lower()
+        return "could not find service" not in combined
+    stdout = done.stdout or ""
+    if re.search(r"^\s*pid\s*=\s*\d+\b", stdout, re.M):
+        return True
+    state_match = re.search(r"^\s*state\s*=\s*(.+)$", stdout, re.M)
+    state = state_match.group(1).strip().lower() if state_match else ""
+    if state in ("running", "spawn scheduled", "active"):
+        return True
+    exit_match = re.search(r"^\s*last exit code\s*=\s*(\S+)", stdout, re.M)
+    exited_cleanly = bool(exit_match and exit_match.group(1) == "0")
+    if state in ("waiting", "not running") and exited_cleanly and not _legacy_plist_keepalive_always(plist_path):
+        return False
+    return True
 
 
 def main(*, supervised: bool = False, stop_event: threading.Event | None = None,
          lock_path: Path | None = None, legacy_check=legacy_launchagent_running) -> int:
     global CFG, BRIDGE_ROOT
     if supervised and legacy_check():
-        print(f"metaaid : LaunchAgent hérité {LAUNCHAGENT_LABEL} encore chargé ou indéterminé ; reprise en main à son arrêt (#564)",
+        print(f"metaaid : LaunchAgent hérité {LAUNCHAGENT_LABEL} encore actif ou indéterminé ; reprise en main à son arrêt (#564)",
               file=sys.stderr, flush=True)
         return LOCK_HELD_EXIT
     # Verrou acquis en mode supervisé ET non supervisé pour interdire deux watchers simultanés.
@@ -176,7 +209,17 @@ def main(*, supervised: bool = False, stop_event: threading.Event | None = None,
         msg = "metaaid : verrou déjà tenu par un autre processus (#564)"
         print(msg, file=sys.stderr, flush=True)
         return LOCK_HELD_EXIT if supervised else 0
+    stop = stop_event if stop_event is not None else threading.Event()
+    old_handlers = {}
     try:
+        # Installer les handlers AVANT de lancer les threads pour couvrir le démarrage.
+        if threading.current_thread() is threading.main_thread():
+            def _handle_stop(_signum, _frame):
+                stop.set()
+            for sig in (signal.SIGTERM, signal.SIGINT):
+                old_handlers[sig] = signal.getsignal(sig)
+                signal.signal(sig, _handle_stop)
+
         cfg = load_config()
         bridge_root = Path(cfg["bridge_root"])
         CFG = cfg
@@ -194,7 +237,6 @@ def main(*, supervised: bool = False, stop_event: threading.Event | None = None,
             log(f"pont UI actif — socket={ui_socket}")
         else:
             log("pont UI désactivé (ui_bridge=false) — transport fichiers seul")
-        stop = stop_event if stop_event is not None else threading.Event()
         watcher_failed = threading.Event()
 
         def _watch():
@@ -213,11 +255,6 @@ def main(*, supervised: bool = False, stop_event: threading.Event | None = None,
 
         watcher = threading.Thread(target=_watch, name="metaaid-watcher", daemon=True)
         watcher.start()
-        if threading.current_thread() is threading.main_thread():
-            def _handle_stop(_signum, _frame):
-                stop.set()
-            signal.signal(signal.SIGTERM, _handle_stop)
-            signal.signal(signal.SIGINT, _handle_stop)
         log(f"metaaid prêt ({'supervisé' if supervised else 'watcher'}, root={bridge_root})")
         # #558 (décision opérateur 18/12) : chien de garde supprimé. Relancer en
         # boucle une app qui meurt masquait le bug de résidence au lieu de le
@@ -232,6 +269,8 @@ def main(*, supervised: bool = False, stop_event: threading.Event | None = None,
             last_purge = maybe_purge(bridge_root, cfg, last_purge)
         return 1 if watcher_failed.is_set() else 0
     finally:
+        for sig, handler in old_handlers.items():
+            signal.signal(sig, handler)
         lock_handle.close()
 
 

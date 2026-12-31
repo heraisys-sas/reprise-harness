@@ -212,16 +212,29 @@ class MetaaidSupervisedTests(unittest.TestCase):
 
     def test_legacy_launchagent_check_is_fail_closed(self):
         import metaaid
-        with mock.patch('sys.platform', 'darwin'):
-            def waiting(_cmd, **_kw):
-                return mock.Mock(returncode=0, stdout='state = waiting', stderr='')
-            def broken(_cmd, **_kw):
-                raise OSError('launchctl indisponible')
-            def missing(_cmd, **_kw):
-                return mock.Mock(returncode=113, stdout='', stderr='Could not find service "app.reprise.metaaid"')
-            self.assertTrue(metaaid.legacy_launchagent_running(runner=waiting))
-            self.assertTrue(metaaid.legacy_launchagent_running(runner=broken))
-            self.assertFalse(metaaid.legacy_launchagent_running(runner=missing))
+        import plistlib
+        with tempfile.TemporaryDirectory(prefix='r564-p-', dir=short_tmp()) as tmp:
+            cond_plist = Path(tmp) / 'cond.plist'
+            always_plist = Path(tmp) / 'always.plist'
+            cond_plist.write_bytes(plistlib.dumps({'KeepAlive': {'SuccessfulExit': False}}))
+            always_plist.write_bytes(plistlib.dumps({'KeepAlive': True}))
+            with mock.patch('sys.platform', 'darwin'):
+                def running(_cmd, **_kw):
+                    return mock.Mock(returncode=0, stdout='\tstate = running\n\tpid = 123\n', stderr='')
+                def waiting_clean(_cmd, **_kw):
+                    return mock.Mock(returncode=0, stdout='\tstate = not running\n\tlast exit code = 0\n', stderr='')
+                def waiting_crash(_cmd, **_kw):
+                    return mock.Mock(returncode=0, stdout='\tstate = waiting\n\tlast exit code = 1\n', stderr='')
+                def broken(_cmd, **_kw):
+                    raise OSError('launchctl indisponible')
+                def missing(_cmd, **_kw):
+                    return mock.Mock(returncode=113, stdout='', stderr='Could not find service "app.reprise.metaaid"')
+                self.assertTrue(metaaid.legacy_launchagent_running(runner=running, plist_path=cond_plist))
+                self.assertFalse(metaaid.legacy_launchagent_running(runner=waiting_clean, plist_path=cond_plist))
+                self.assertTrue(metaaid.legacy_launchagent_running(runner=waiting_clean, plist_path=always_plist))
+                self.assertTrue(metaaid.legacy_launchagent_running(runner=waiting_crash, plist_path=cond_plist))
+                self.assertTrue(metaaid.legacy_launchagent_running(runner=broken, plist_path=cond_plist))
+                self.assertFalse(metaaid.legacy_launchagent_running(runner=missing, plist_path=cond_plist))
 
     def test_watcher_crash_exits_nonzero_for_restart(self):
         import metaaid
