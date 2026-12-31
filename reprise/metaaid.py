@@ -147,7 +147,7 @@ def acquire_lock(path: Path | None = None):
 
 
 def legacy_launchagent_running(runner=subprocess.run) -> bool:
-    """True si l'ancien LaunchAgent app.reprise.metaaid tourne encore (#564 lot 3)."""
+    """True si le LaunchAgent hérité app.reprise.metaaid est encore chargé (fail-closed, #564 lot 3)."""
     if sys.platform != "darwin":
         return False
     try:
@@ -156,23 +156,26 @@ def legacy_launchagent_running(runner=subprocess.run) -> bool:
             capture_output=True, text=True, timeout=5,
         )
     except (OSError, subprocess.SubprocessError):
-        return False
-    return done.returncode == 0 and "state = running" in done.stdout
+        return True  # fail-closed : ne jamais lancer un second watcher sur erreur launchctl
+    if done.returncode == 0:
+        return True  # chargé (running, waiting ou en redémarrage KeepAlive)
+    combined = ((done.stdout or "") + (done.stderr or "")).lower()
+    return "could not find service" not in combined
 
 
 def main(*, supervised: bool = False, stop_event: threading.Event | None = None,
          lock_path: Path | None = None, legacy_check=legacy_launchagent_running) -> int:
     global CFG, BRIDGE_ROOT
-    lock_handle = None
-    if supervised:
-        if legacy_check():
-            print(f"metaaid : LaunchAgent hérité {LAUNCHAGENT_LABEL} encore actif ; reprise en main à son arrêt (#564)",
-                  file=sys.stderr, flush=True)
-            return LOCK_HELD_EXIT
-        lock_handle = acquire_lock(lock_path)
-        if lock_handle is None:
-            print("metaaid : verrou déjà tenu par un autre processus (#564)", file=sys.stderr, flush=True)
-            return LOCK_HELD_EXIT
+    if supervised and legacy_check():
+        print(f"metaaid : LaunchAgent hérité {LAUNCHAGENT_LABEL} encore chargé ou indéterminé ; reprise en main à son arrêt (#564)",
+              file=sys.stderr, flush=True)
+        return LOCK_HELD_EXIT
+    # Verrou acquis en mode supervisé ET non supervisé pour interdire deux watchers simultanés.
+    lock_handle = acquire_lock(lock_path)
+    if lock_handle is None:
+        msg = "metaaid : verrou déjà tenu par un autre processus (#564)"
+        print(msg, file=sys.stderr, flush=True)
+        return LOCK_HELD_EXIT if supervised else 0
     try:
         cfg = load_config()
         bridge_root = Path(cfg["bridge_root"])
@@ -191,13 +194,25 @@ def main(*, supervised: bool = False, stop_event: threading.Event | None = None,
             log(f"pont UI actif — socket={ui_socket}")
         else:
             log("pont UI désactivé (ui_bridge=false) — transport fichiers seul")
-        threading.Thread(
-            target=bridge.watch_loop,
-            args=(bridge_root, float(cfg["poll_s"]), False, cfg.get("taskstore")),
-            kwargs={"ui": ui},
-            daemon=True,
-        ).start()
         stop = stop_event if stop_event is not None else threading.Event()
+        watcher_failed = threading.Event()
+
+        def _watch():
+            try:
+                bridge.watch_loop(bridge_root, float(cfg["poll_s"]), False, cfg.get("taskstore"), ui=ui)
+            except BaseException as exc:
+                log(f"⚠ watcher arrêté sur erreur ({type(exc).__name__}: {exc})")
+                if not stop.is_set():
+                    watcher_failed.set()
+                    stop.set()
+            else:
+                if not stop.is_set():
+                    log("⚠ watcher terminé de façon inattendue")
+                    watcher_failed.set()
+                    stop.set()
+
+        watcher = threading.Thread(target=_watch, name="metaaid-watcher", daemon=True)
+        watcher.start()
         if threading.current_thread() is threading.main_thread():
             def _handle_stop(_signum, _frame):
                 stop.set()
@@ -210,12 +225,14 @@ def main(*, supervised: bool = False, stop_event: threading.Event | None = None,
         # NSProcessInfo, cf. metaai_reprise.m) ; si elle meurt malgré tout,
         # dispatch_pending relance à la demande au moment du dispatch.
         last_purge = maybe_purge(bridge_root, cfg, None)
-        while not stop.wait(60):  # arrêt immédiat sur SIGTERM / stop_event
+        while not stop.wait(60):  # arrêt immédiat sur SIGTERM / stop_event / mort du watcher
+            if not watcher.is_alive():
+                watcher_failed.set()
+                break
             last_purge = maybe_purge(bridge_root, cfg, last_purge)
-        return 0
+        return 1 if watcher_failed.is_set() else 0
     finally:
-        if lock_handle is not None:
-            lock_handle.close()
+        lock_handle.close()
 
 
 if __name__ == "__main__":

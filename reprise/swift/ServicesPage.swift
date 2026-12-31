@@ -40,6 +40,17 @@ enum ServiceStatusDisplay {
 }
 
 extension App {
+    /// Lit bridge_root depuis connections/metaai.json sans coder en dur le chemin par défaut.
+    private static func metaaiBridgeRoot() -> String {
+        let cfgPath = NSString(string: "~/Library/Application Support/Reprise/connections/metaai.json").expandingTildeInPath
+        if let data = FileManager.default.contents(atPath: cfgPath),
+           let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+           let root = obj["bridge_root"] as? String, !root.isEmpty {
+            return NSString(string: root).expandingTildeInPath
+        }
+        return "config : connections/metaai.json (bridge_root)"
+    }
+
     /// Lignes de la page Services, lues sur chaque ChildService (#576).
     var serviceRows: [ServiceRow] {
         let roles: [String: (String, String, String?, String)] = [
@@ -53,7 +64,7 @@ extension App {
                                NSString(string: RuntimePaths.chatgptHolderSocket).expandingTildeInPath, nil,
                                "Ferme aussi ReChatGPT ; les délégations ChatGPT échoueront."),
             "metaaid": ("pont fichiers Meta AI",
-                        NSString(string: "~/Library/Application Support/Reprise/metaaid-bridge").expandingTildeInPath, nil,
+                        Self.metaaiBridgeRoot(), nil,
                         "Les délégations et revues Meta AI ne seront plus traitées."),
         ]
         return childServices.map { service in
