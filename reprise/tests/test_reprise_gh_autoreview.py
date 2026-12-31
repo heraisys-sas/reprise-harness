@@ -59,6 +59,8 @@ class _FakeGH(object):
                               'base': {'ref': self.base, 'repo': {'full_name': 'o/r'}}})
         if method == 'GET' and path == '/repos/o/r/pulls/5/files':
             return _Response(self.files)
+        if method == 'GET' and path.startswith('/repos/o/r/contents/'):
+            return _Response({'message': 'Not Found'}, 404)
         if method == 'GET' and path.endswith('/status'):
             return _Response({'state': self.ci_state, 'statuses': [{'context': 'ci', 'state': self.ci_state}]})
         if method == 'GET' and path.endswith('/check-runs'):

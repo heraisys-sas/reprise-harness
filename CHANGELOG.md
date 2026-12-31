@@ -1,11 +1,35 @@
 ## Non publié
 
-- Jauges Claude : Reprise fait relever le quota par Claude Code toutes les 7 minutes environ (données de `/usage`, sans tour de modèle ni coût), au lieu d'attendre qu'une app Claude le fasse. Un relevé plus ancien reste en jauge, atténuée et datée (#612). À confirmer sur le Mac, depuis le service planifié.
-- Antigravity CLI : une délégation peut écrire et lancer des commandes, dans le seul dossier du projet. Une action refusée n'arrête plus le tour sans réponse : Reprise relance une fois, puis nomme l'action. À confirmer sur le Mac.
 - Pilotage : les calculs sont faits par Reprise, pas par le modèle ; le calcul effectué s'affiche sous la réponse (#810).
 - Pilotage : routes, quotas, demandes, diagnostic, tests, essai d'une route et mémoire du projet, lus par Reprise sans passer par ASI1 (#812).
 - Pilotage : « fais relire ce projet par Codex » part à l'agent nommé, sans validation sauf route payante ; « reprends la tâche coupée » repose la question interrompue (#812).
 - Pilotage : relancer un service ou changer la première route d'un type de travail, avec avant, après et un bouton pour valider (#812).
+
+## 0.4.1 — routage par tâche, durcissement ACP, revues vérifiées et interface opérateur
+
+*Release couvrant les fusions dans `dev` du 28 au 29/12/2026 ; faits saillants :*
+
+### Routage et délégation
+- Routage automatique par type de tâche (`metaai → chatgpt` pour `batch`/`review`, `dsh` pour les actions) et `populate_from_quota` dans `reprise_quotas` (#827 / #828).
+- `claude-code` : correction de la troncature en tête sur `max_tokens` (`CLAUDE_CODE_MAX_OUTPUT_TOKENS=32000`, `stream-json` fail-closed) (#808 / #829).
+- Délégation de revue : worktree d'issue pour `dsh`/`autoclaw`/`codex` et snapshot APFS nettoyé en lecture seule pour `claude-code` (#830 lots A et C / #831).
+- `reprise_backends` expose `workspace_git` (dérive locale hors ligne vis-à-vis de `origin/dev`) et `wait_result` lit `expert.sqlite` pour les délégations non-Desktop (`codex`) (#820 / #846).
+- DSH PTC : limite des programmes portée à 300 s dans le profil de référence (#842).
+- Antigravity CLI : une délégation peut écrire et lancer des commandes, dans le seul dossier du projet. Une action refusée n'arrête plus le tour sans réponse : Reprise relance une fois, puis nomme l'action (#814). À confirmer sur le Mac.
+
+### Revues croisées et notifications
+- Enregistrement vérifié dans `gh_reviews` des revues croisées issues de `expert.sqlite` (`reprise gh record-review --presence`) (#804 / #835).
+- Revues Meta AI : `wait_seconds`, push MCP `notifications/message` et notification durable `delegation_notifications` (#832 / #836).
+- Auto-revue : contexte `±25` lignes autour des hunks et `stream-json` fail-closed (#830 lot B / #837).
+
+### Sécurité, ACP et CI
+- Conteneur `dsh-acp` durci : digest `node:22-slim@sha256:c88745c2…`, `USER node` (`/home/node/.dsh`), `/opt/*` en lecture seule, `safe.directory /essai-work`, 32 paquets Python vérifiés via `--require-hashes --only-binary=:all:` (`requirements-mcp.lock`), verrou `flock`, allowlist auth (`#13`), `_validate_agy_oauth()` (`#14`), filtre `essai_acp.py` durci (`DS-0002` éliminé sur `experiments/acp/container/Dockerfile`) (#809 / #845).
+- Audit PR #802 et état de protection de la branche `dev` documentés dans `docs/runbooks/BUILD-AND-CI.md` (#817 / #847).
+
+### Interface macOS et quotas
+- Jauges Claude : Reprise fait relever le quota par Claude Code toutes les 7 minutes environ (données de `/usage`, sans tour de modèle ni coût), au lieu d'attendre qu'une app Claude le fasse. Un relevé plus ancien reste en jauge, atténuée et datée (#612 / #834). À confirmer sur le Mac, depuis le service planifié.
+- « Réseau des agents » : alignement strict `StatusTone` et `setup_check` (#821 / #822), vue étroite lisible avec une boîte par harnais (#833 / #839), libellé « Configuré » neutre (`checkmark.circle`) distinct de « À faire » orange (#840 / #848).
+- Cartes `DeliverySignalsCard` et `OperatorActionsCard` (`OperatorControls.swift`) (#838).
 
 ## 0.4.0 — durcissements sécurité, analyseurs CI, sessions MCP et délégation multi-canaux
 
