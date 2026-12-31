@@ -1069,6 +1069,27 @@ def _cmd_request_review(args):
     return 0
 
 
+def _cmd_record_review(args):
+    import hashlib
+    from app_paths import state_directory
+    repo = _resolve_repo(args.repo)
+    state_dir = args.state or str(state_directory(Path(__file__).resolve().parent))
+    if args.presence:
+        import operator_presence
+        digest = hashlib.sha256(('%s#%d:%s' % (repo, args.number, args.request_key)).encode('utf-8')).hexdigest()[:16]
+        try:
+            operator_presence.confirm(digest, 'Enregistrer la revue verifiee %s sur #%d' % (args.request_key, args.number))
+        except operator_presence.PresenceRefused as exc:
+            raise GhError(str(exc)) from None
+        args.auth = 'presence'
+    result = _pulls_call(args, lambda pulls, who, store: pulls.record_delegated_review(
+        who, store, repo, args.number, args.request_key, state_dir=state_dir,
+        requester_harness=args.requester_harness, project_root=args.project_root,
+        audit_extra=CLI_AUDIT, registry_path=args.registry))
+    _emit_json(result)
+    return 0
+
+
 def _cmd_ci_sweep(args):
     results = _pulls_call(args, lambda pulls, who, store: pulls.ci_sweep(
         who, store, args.repo, audit_extra=CLI_AUDIT, registry_path=args.registry))
@@ -1289,6 +1310,16 @@ def build_parser():
     p_request.add_argument('--repo', default=None)
     p_request.add_argument('--number', type=int, required=True)
     p_request.set_defaults(func=_cmd_request_review)
+    p_record = sub.add_parser('record-review',
+                              help='enregistrer dans gh_reviews une revue croisee verifiee depuis expert.sqlite (#804)')
+    p_record.add_argument('--repo', default=None)
+    p_record.add_argument('--number', type=int, required=True)
+    p_record.add_argument('--request-key', required=True)
+    p_record.add_argument('--state', default=None, help="dossier d'etat contenant expert.sqlite")
+    p_record.add_argument('--requester-harness', default=None, help='harness demandeur a exclure')
+    p_record.add_argument('--project-root', default=None, help='desambiguiser si plusieurs scopes')
+    p_record.add_argument('--presence', action='store_true', help='confirmation Touch ID / mot de passe macOS')
+    p_record.set_defaults(func=_cmd_record_review)
     p_sweep = sub.add_parser('ci-sweep', help='relire la CI des fusions pending (issue si rouge)')
     p_sweep.add_argument('--repo')
     p_sweep.set_defaults(func=_cmd_ci_sweep)
