@@ -1,6 +1,6 @@
 """Compile la partie pure du chat Pilotage avec un main de test et la lance (#725).
 
-Contexte envoyé, fichier des conversations et blocs Markdown ; ni interface, ni modèle.
+Contexte envoyé, calculatrice, fichier des conversations et blocs Markdown ; ni interface, ni modèle.
 
 """
 from pathlib import Path
@@ -27,6 +27,7 @@ class PilotageCoreSwiftTests(unittest.TestCase):
         arch = subprocess.check_output(['uname', '-m'], text=True).strip()
         subprocess.run(['xcrun', 'swiftc', '-target', f'{arch}-apple-macosx26.0',
                         '-module-cache-path', str(cls.folder / 'cache'),
+                        str(ROOT / 'swift/Pilotage/PilotageCalculator.swift'),
                         str(ROOT / 'swift/Pilotage/PilotageConversation.swift'),
                         str(ROOT / 'swift/Pilotage/PilotageMarkdown.swift'),
                         str(main), '-o', str(cls.binary)],

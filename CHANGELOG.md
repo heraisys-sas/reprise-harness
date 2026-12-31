@@ -1,3 +1,7 @@
+## Non publié
+
+- Pilotage : les calculs sont faits par Reprise, pas par le modèle ; le calcul effectué s'affiche sous la réponse (#810).
+
 ## 0.4.1 — routage par tâche, durcissement ACP, revues vérifiées et interface opérateur
 
 *Release couvrant les fusions dans `dev` du 28 au 29/12/2026 ; faits saillants :*

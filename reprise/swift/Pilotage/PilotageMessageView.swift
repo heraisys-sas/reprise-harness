@@ -70,6 +70,17 @@ struct PilotageReplyView: View {
                     .textSelection(.enabled)
             } else {
                 PilotageMarkdownView(message.text)
+                if let calculations = message.calculations {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(Array(calculations.enumerated()), id: \.offset) { _, calculation in
+                            Label(calculation, systemImage: "plus.forwardslash.minus").textSelection(.enabled)
+                        }
+                    }
+                    .font(.callout.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("Calcul effectué par Reprise : " + calculations.joined(separator: " ; "))
+                }
             }
             if !message.pending { actions }
         }

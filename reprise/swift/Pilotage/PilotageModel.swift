@@ -228,6 +228,7 @@ struct PilotageProject: Identifiable, Hashable {
         guard let project = projects.first(where: { $0.id == projectID }) else { return }
         let profile = profile
         start(in: conversation, step: step) { [self] in
+            if locally, calculate(question, in: conversation) { return }
             guard let delivery = await propose(question, in: conversation, step: step, project: project, profile: profile) else { return }
             if locally, await answerLocally(question, in: conversation) { return }
             guard !Task.isCancelled else { return }
@@ -287,20 +288,40 @@ struct PilotageProject: Identifiable, Hashable {
         }
     }
 
+    /// Mode automatique : la question est un calcul, Reprise le fait sans modèle. Rien d'autre qu'une
+    /// opération n'est reconnu : la question ne peut pas contenir de secret et ne quitte pas l'app.
+    private func calculate(_ question: UUID, in id: UUID) -> Bool {
+        guard let request = conversations.first(where: { $0.id == id })?.messages.first(where: { $0.id == question })?.text,
+              let calculation = PilotageCalculator.direct(request) else { return false }
+        unchecked.remove(question)
+        change(id) {
+            $0.messages.append(PilotageMessage(role: .assistant, text: calculation.text, route: "Calculatrice de Reprise",
+                                               billing: "free", step: Self.auto, local: true))
+        }
+        return true
+    }
+
     /// Mode automatique : true si le modèle local a répondu ou si l'envoi est arrêté.
     private func answerLocally(_ question: UUID, in id: UUID) async -> Bool {
-        guard let text = conversations.first(where: { $0.id == id })?.text(asking: question) else { return false }
+        guard let conversation = conversations.first(where: { $0.id == id }),
+              let request = conversation.messages.first(where: { $0.id == question })?.text else { return false }
         let name = Self.harnessNames[Self.appleModel] ?? "Modèle local"
         let waiting = PilotageMessage(role: .assistant, text: "\(name) réfléchit…", route: name, billing: "free",
                                       harness: Self.appleModel, step: Self.auto, pending: true, started: begun)
         change(id) { $0.messages.append(waiting) }
-        let answer = await local.reply(to: text)
+        let answer = await local.reply(to: conversation.text(asking: question), request: request)
         guard !Task.isCancelled else { return true }
         guard let answer else {
             change(id) { $0.messages.removeAll { $0.id == waiting.id } }
             return false
         }
-        update(waiting.id, in: id) { $0.pending = false; $0.text = answer; $0.local = true; $0.seconds = Self.elapsed($0) }
+        update(waiting.id, in: id) {
+            $0.pending = false
+            $0.text = answer.text
+            $0.calculations = answer.calculations.isEmpty ? nil : answer.calculations.map(\.text)
+            $0.local = true
+            $0.seconds = Self.elapsed($0)
+        }
         return true
     }
 

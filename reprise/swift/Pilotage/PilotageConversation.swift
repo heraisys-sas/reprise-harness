@@ -20,6 +20,7 @@ struct PilotageMessage: Identifiable, Equatable, Codable {
     var seconds: Int?  // durée totale une fois la réponse affichée
     var instructions: String?  // empreinte des consignes du persona envoyées avec la question
     var local = false  // réponse du modèle local : « Demander à ASI1 » reste possible
+    var calculations: [String]?  // opérations faites par la calculatrice pour cette réponse
 
     /// Un échange réel, à joindre comme contexte : ni attente, ni erreur, ni réponse arrêtée.
     var isExchange: Bool { role != .notice && !pending && !problem && !stopped }
