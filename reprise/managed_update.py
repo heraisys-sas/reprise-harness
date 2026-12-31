@@ -28,6 +28,73 @@ import release_cleanup
 import scheduler_service as scheduler
 
 COMPONENTS = ('app', 'scheduler', 'harness', 'claude', 'codex', 'claude-code', 'antigravity')
+LSREGISTER = '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister'
+
+
+def _hide_backup_from_macos(folder, backup):
+    """Empêche Spotlight et LaunchServices d'indexer/relancer une sauvegarde app-before.app (#672)."""
+    marker = folder.parent / '.metadata_never_index'
+    try:
+        if not marker.is_symlink() and not marker.exists():
+            fd = os.open(marker, os.O_CREAT | os.O_WRONLY | getattr(os, 'O_NOFOLLOW', 0), 0o644)
+            os.close(fd)
+    except OSError:
+        pass
+    if sys.platform == 'darwin' and backup.exists() and Path(LSREGISTER).is_file():
+        try:
+            subprocess.run([LSREGISTER, '-u', str(backup)], capture_output=True,
+                           timeout=5, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+
+def _superseded_by(file, receipt, folder):
+    """Retourne l'ID d'un reçu plus récent vérifié et réellement installé à destination, ou None (#672)."""
+    if not isinstance(receipt, dict) or receipt.get('status') not in ('applied', 'verified'):
+        return None
+    plan = receipt.get('plan')
+    if not isinstance(plan, dict):
+        return None
+    dest = plan.get('destination')
+    started = receipt.get('started_at')
+    if not dest or not isinstance(started, (int, float)):
+        return None
+    installed = bundle_if_valid(safe(dest))
+    if installed is None:
+        return None
+    for candidate in sorted(folder.parent.glob('*/receipt.json')):
+        if candidate == file or candidate.is_symlink():
+            continue
+        try:
+            other = json.loads(candidate.read_text())
+        except (OSError, ValueError):
+            continue
+        if not isinstance(other, dict):
+            continue
+        other_plan = other.get('plan')
+        verification = other.get('verification')
+        if not isinstance(other_plan, dict) or not isinstance(verification, dict):
+            continue
+        other_started = other.get('started_at')
+        if (other_plan.get('destination') == dest
+                and isinstance(other_started, (int, float)) and other_started > started
+                and other.get('status') == 'verified'
+                and verification.get('ok') is True
+                and other_plan.get('bundle') == installed):
+            return other_plan.get('id') or candidate.parent.name
+    return None
+
+
+def _backup_in_use(backups):
+    """Refuse la suppression si un processus s'exécute depuis une sauvegarde (ou si `ps` échoue)."""
+    paths = [str(safe(entry['path'])) for entry in backups if Path(entry['path']).exists()]
+    if not paths:
+        return None
+    running = release_cleanup.processes()
+    for path in paths:
+        if any(path in cmd for _, cmd in running):
+            return path
+    return None
 
 
 def safe(value):
@@ -567,6 +634,8 @@ def install_app(value, folder, receipt):
     if renamed_backup and (cache := integration_kit._OP_CACHE.get()) is not None:
         cache['backup_inventory'][str(safe(backup))] = before
     remember_backup(receipt, backup)
+    if backup.exists():
+        _hide_backup_from_macos(folder, backup)
     save(folder, receipt)  # Backup ownership is durable before publication.
     stage.rename(target)
     if bundle(target) != desired:
@@ -1108,10 +1177,20 @@ def cleanup(file):
         raise ValueError('Reçu hors de son opération.')
     with harness.locked(folder.parent):
         # Verification and removal share the global updater lock.
-        result = verify(file, _already_locked=True)
-        if not result['ok']:
-            raise ValueError('Vérification ou logs non concluants ; sauvegardes conservées.')
         receipt = json.loads(file.read_text())
+        if receipt.get('status') == 'cleaned':
+            return {'status': 'cleaned', 'removed': []}
+        try:
+            result = verify(file, _already_locked=True)
+            verify_ok = bool(result['ok'])
+        except FileNotFoundError:
+            verify_ok = False
+        receipt = json.loads(file.read_text())
+        superseded = None
+        if not verify_ok:
+            superseded = _superseded_by(file, receipt, folder)
+            if superseded is None:
+                raise ValueError('Vérification ou logs non concluants ; sauvegardes conservées.')
         if receipt['status'] == 'cleaned':
             return {'status': 'cleaned', 'removed': []}
         removed = []
@@ -1131,13 +1210,22 @@ def cleanup(file):
                 raise ValueError('Sauvegarde hors périmètre de l’opération.')
             if path.exists() and fingerprint(inventory(path)) != entry['inventory']:
                 raise ValueError('Sauvegarde modifiée ; nettoyage refusé.')
+        active = _backup_in_use(receipt['backups'])
+        if active is not None:
+            raise ValueError('Sauvegarde en cours d’exécution ; nettoyage refusé : ' + active)
         for entry in receipt['backups']:
             path = safe(entry['path'])
             if path.exists():
                 shutil.rmtree(path) if path.is_dir() else path.unlink()
                 removed.append(str(path))
-        receipt['status'] = 'cleaned';receipt['removed_backups'] = removed;save(folder, receipt)
-    return {'status': 'cleaned', 'removed': removed, 'receipt': str(file)}
+        receipt['status'] = 'cleaned';receipt['removed_backups'] = removed
+        if superseded is not None:
+            receipt['superseded_by'] = superseded
+        save(folder, receipt)
+    out = {'status': 'cleaned', 'removed': removed, 'receipt': str(file)}
+    if superseded is not None:
+        out['superseded_by'] = superseded
+    return out
 
 
 def inspect(destination, home, state):

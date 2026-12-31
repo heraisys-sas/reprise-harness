@@ -42,15 +42,27 @@ DEFAULT_PROJECT_TEMPLATE = {
                {'id': 'maintenance', 'name': 'Maintenance'}]}
 DEFAULT_CYCLE_TEMPLATE = {
     'id': 'logiciel', 'name': 'Logiciel',
-    'steps': [{'id': 'veille', 'name': 'Veille et opportunité', 'roles': ['chercheur']},
-              {'id': 'cartographie', 'name': "Cartographie de l'existant", 'roles': ['chercheur']},
-              {'id': 'specification', 'name': 'Spécification et contrats', 'roles': ['architecte']},
-              {'id': 'planification', 'name': 'Planification', 'roles': ['orchestrateur']},
-              {'id': 'execution', 'name': 'Exécution', 'roles': ['worker']},
-              {'id': 'verification', 'name': 'Vérification', 'roles': ['deterministe']},
-              {'id': 'revue', 'name': 'Revue', 'roles': ['relecteur']},
-              {'id': 'integration', 'name': 'Intégration', 'roles': ['orchestrateur', 'integrateur']},
-              {'id': 'tracabilite', 'name': 'Traçabilité et documentation', 'roles': ['architecte']}]}
+    'steps': [
+        {'id': 'veille', 'name': 'Veille et opportunité', 'roles': ['chercheur'],
+         'execution_mode': 'single'},
+        {'id': 'cartographie', 'name': "Cartographie de l'existant", 'roles': ['chercheur'],
+         'execution_mode': 'single'},
+        {'id': 'specification', 'name': 'Spécification et contrats', 'roles': ['architecte'],
+         'execution_mode': 'council'},
+        {'id': 'planification', 'name': 'Planification', 'roles': ['orchestrateur'],
+         'execution_mode': 'single'},
+        {'id': 'execution', 'name': 'Exécution', 'roles': ['worker'],
+         'execution_mode': 'lanes'},
+        {'id': 'verification', 'name': 'Vérification', 'roles': ['deterministe'],
+         'execution_mode': 'single'},
+        {'id': 'revue', 'name': 'Revue', 'roles': ['relecteur'],
+         'execution_mode': 'review_panel', 'fresh_context': True,
+         'ship_policy': 'no_blocker', 'max_cycles': super_team_model.MAX_CYCLES},
+        {'id': 'integration', 'name': 'Intégration', 'roles': ['orchestrateur', 'integrateur'],
+         'execution_mode': 'single', 'ship_policy': 'all_approve'},
+        {'id': 'tracabilite', 'name': 'Traçabilité et documentation', 'roles': ['architecte'],
+         'execution_mode': 'single'},
+    ]}
 
 # #653 lot 2 : gabarits multi-domaines, à part de DEFAULTS (rôles ouverts, forme différente
 # de validate_cycle_template, dont ROLES reste fermé).
@@ -90,8 +102,9 @@ DEFAULT_PERSONAS = {
                  'task_class': 'rapide'},
     'codex-impl': {'name': 'Implémentation (Codex)', 'specialty': 'code complexe, conflits',
                    'routes': [_route('codex'), _route('claude-code')]},
-    'relecteur': {'name': 'Relecteur (ChatGPT)', 'specialty': 'revue indépendante (jamais une preuve)',
-                  'routes': [_route('chatgpt')], 'task_class': 'exigeant'},
+    'relecteur': {'name': 'Relecteur (Meta AI → ChatGPT)',
+                  'specialty': 'revue indépendante (jamais une preuve ; gratuit d’abord, #827)',
+                  'routes': [_route('metaai'), _route('chatgpt')], 'task_class': 'exigeant'},
 }
 DEFAULT_BASE = {'orchestrator': 'orch-asi1',
                 'steps': {'veille': 'chercheur', 'cartographie': 'cartographe', 'specification': 'architecte',
@@ -169,6 +182,16 @@ def validate_project_template(template_id, body):
     return {'id': template_id, 'name': _text(body.get('name', template_id), 'gabarit.name', 120), 'phases': clean}
 
 
+def default_ship_policy(phase_id=None, step=None, deliverables=()):
+    """Politique de sortie effective d'une étape (#653 §5) : surcharge critique phase/livrable, sinon étape/défaut."""
+    policy = super_team_model.ship_policy('logiciel', phase=phase_id, deliverables=deliverables)
+    if policy != super_team_model.DOMAIN_TEMPLATES['logiciel']['ship_policy']:
+        return policy
+    if isinstance(step, dict) and step.get('ship_policy') in super_team_model.SHIP_POLICIES:
+        return step['ship_policy']
+    return policy
+
+
 def validate_cycle_template(template_id, body):
     _ident(template_id, 'gabarit de cycle')
     steps = body.get('steps') if isinstance(body, dict) else None
@@ -183,7 +206,30 @@ def validate_cycle_template(template_id, body):
         roles = step.get('roles')
         if not isinstance(roles, list) or not roles or any(role not in ROLES for role in roles):
             raise ValueError(f'étape {sid} : rôles requis parmi {ROLES}')
-        clean.append({'id': sid, 'name': _text(step.get('name'), 'étape.name', 120), 'roles': list(dict.fromkeys(roles))})
+        entry = {'id': sid, 'name': _text(step.get('name'), 'étape.name', 120), 'roles': list(dict.fromkeys(roles))}
+        if 'execution_mode' in step and step['execution_mode'] is not None:
+            mode = step['execution_mode']
+            if mode not in super_team_model.EXECUTION_MODES:
+                raise ValueError(f'étape {sid} : execution_mode invalide {mode!r}')
+            entry['execution_mode'] = mode
+        if 'fresh_context' in step and step['fresh_context'] is not None:
+            fresh = step['fresh_context']
+            if type(fresh) is not bool:
+                raise ValueError(f'étape {sid} : fresh_context booléen attendu')
+            if entry.get('execution_mode') == 'review_panel' and fresh is not True:
+                raise ValueError(f'étape {sid} : review_panel exige fresh_context=True (#653)')
+            entry['fresh_context'] = fresh
+        if 'ship_policy' in step and step['ship_policy'] is not None:
+            policy = step['ship_policy']
+            if policy not in super_team_model.SHIP_POLICIES:
+                raise ValueError(f'étape {sid} : ship_policy invalide {policy!r}')
+            entry['ship_policy'] = policy
+        if 'max_cycles' in step and step['max_cycles'] is not None:
+            cycles = step['max_cycles']
+            if type(cycles) is not int or not (1 <= cycles <= super_team_model.MAX_CYCLES):
+                raise ValueError(f'étape {sid} : max_cycles entier 1..{super_team_model.MAX_CYCLES} attendu')
+            entry['max_cycles'] = cycles
+        clean.append(entry)
     return {'id': template_id, 'name': _text(body.get('name', template_id), 'gabarit.name', 120), 'steps': clean}
 
 
