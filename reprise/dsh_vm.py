@@ -342,8 +342,8 @@ def image_ready(program):
         return False
 
 
-def status(state, config_path):
-    """Lecture seule : ce qui manque pour lancer une mission."""
+def status(state, config_path, cause=''):
+    """Lecture seule : ce qui manque pour lancer une mission ; cause : échec de démarrage du service, s'il est connu."""
     config = load_config(config_path)
     program = claude_worker.container_program(child_env())
     missing = []
@@ -353,7 +353,7 @@ def status(state, config_path):
         if old != Path(config_path) and old.is_file() and not Path(config_path).exists():
             missing.append('%s n’est plus lu. Après relecture, le copier vers %s.' % (old, config_path))
     if not program:
-        missing.append('Service container arrêté ou absent : container system start.')
+        missing.append('Service container arrêté ou absent' + ('. ' + cause if cause else ' : container system start.'))
     elif not image_ready(program):
         missing.append('Image absente. Depuis la racine du dépôt : ' + BUILD)
     try:
@@ -372,9 +372,8 @@ def run(state, config_path, project, question, timeout=dsh_expert.DEFAULT_TIMEOU
         raise Refused('Mission requise sur stdin, %d caractères au plus.' % QUESTION_MAX_CHARS)
     if not 0 < timeout <= MAX_TIMEOUT:
         raise Refused('Délai : de 1 à %d secondes.' % MAX_TIMEOUT)
-    if load_config(config_path)['enabled'] is True:
-        container_service.ready_program(child_env())
-    ready = status(state, config_path)
+    cause = container_service.ready(child_env())[1] if load_config(config_path)['enabled'] is True else ''
+    ready = status(state, config_path, cause)
     if ready['status'] != 'ready':
         return ready
     config, program = load_config(config_path), claude_worker.container_program(child_env())

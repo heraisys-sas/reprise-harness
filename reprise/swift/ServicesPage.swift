@@ -210,7 +210,7 @@ struct ServicesPage: View {
         } else if !status.isEmpty {
             HStack(spacing: 10) {
                 switch status {
-                case "started", "already_running": StatusBadge(label: "Actif à l’ouverture", tone: .ok, context: "container")
+                case "started", "already_running": StatusBadge(label: "Actif au dernier contrôle", tone: .ok, context: "container")
                 case "absent": StatusBadge(label: "Programme absent", tone: .neutral, context: "container")
                 default: StatusBadge(label: "Non démarré", tone: .attention, context: "container")
                 }

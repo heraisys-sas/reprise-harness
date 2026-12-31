@@ -217,10 +217,13 @@ class MissionTest(unittest.TestCase):
     def test_enabled_route_starts_a_stopped_service_before_the_mission(self):
         (self.state / dsh_vm.CONFIG_NAME).write_text(json.dumps({'enabled': True}))
         with patch.object(dsh_vm.claude_worker, 'container_program', return_value=None), \
-                patch.object(dsh_vm.container_service, 'startup', return_value={'status': 'failed'}) as started:
+                patch.object(dsh_vm.container_service, 'recent_failure', return_value=None), \
+                patch.object(dsh_vm.container_service, 'startup',
+                             return_value={'status': 'failed', 'message': 'boom'}) as started:
             result = dsh_vm.run(self.state, self.state / dsh_vm.CONFIG_NAME, self.project, 'mission')
         started.assert_called_once()
         self.assertEqual(result['status'], 'incomplete')
+        self.assertIn('boom', result['missing'][0])
 
     def test_configuration_errors_are_explained(self):
         for values in ({'inconnu': 1}, {'base_url': 'http://x.invalid/v1'}, {'base_url': 'https://u:p@x.invalid'},
