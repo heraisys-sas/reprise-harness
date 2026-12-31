@@ -1,6 +1,7 @@
 ## Non publié
 
 - DSH lancé par Reprise ne demande plus de titre de conversation à une route facturée à l'usage (#843).
+- La recherche web de DSH ne passe plus par DeepSeek, facturé à l'usage, quand la demande suit une autre route (#863).
 
 ## 0.4.1 — routage par tâche, durcissement ACP, revues vérifiées et interface opérateur
 

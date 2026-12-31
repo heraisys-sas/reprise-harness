@@ -102,6 +102,8 @@ class Overlay(unittest.TestCase):
             '    provider: "morph"', '    model: "morph-dsv41flash-1017"',
             '- id: credentials', '  disabled: false',
             '- id: session-title-llm', '  disabled: true',
+            '- id: web-search-deepseek', '  disabled: true',
+            '- id: web-deepseek-api', '  disabled: true',
             '- id: tool-registry-native', '  disabled: true',
             '- id: tool-registry-ptc', '  disabled: false',
             '- id: ptc-runtime', '  config:', '    timeoutMs: 300000',
@@ -111,6 +113,14 @@ class Overlay(unittest.TestCase):
         self.assertNotIn('authorization', text)
         self.assertNotIn('deepseek-account', text)
         self.assertIn('    reasoningEffort: "high"', dsh_expert.overlay_text('asi-cloud', 'asi1', 'high'))
+
+    def test_deepseek_search_only_on_a_deepseek_route(self):
+        for route, cut in ((('asi-cloud', 'asi1'), True), (('deepseek-official', 'deepseek-flash'), False)):
+            text = dsh_expert.overlay_text(*route)
+            for row in dsh_expert.DEEPSEEK_SEARCH_ROWS:
+                self.assertEqual('- id: %s\n  disabled: true' % row in text, cut, (route, row))
+            self.assertNotIn('tool-web', text)
+            self.assertNotIn('web-fetch-http', text)
 
     def test_asi1_overlay_compacts_at_80_percent_before_pruning(self):
         text = dsh_expert.overlay_text('asi-cloud', 'asi1', checkpoint=True)
