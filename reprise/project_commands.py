@@ -154,6 +154,9 @@ def main(root, argv):
             sub.add_argument('--attempt', type=int, default=1, help='« Renvoyer » après un refus : tentative suivante')
             sub.add_argument('--message-id', help='identifiant du message du chat : une demande par message, même à texte égal')
             sub.add_argument('--thread-id', help='conversation du backend à poursuivre (thread_id rendu par delegate-receipt --view answer)')
+    config = commands.add_parser('pilotage-config-apply', help='applique un réglage proposé par pilotage-propose ; {"request"} sur stdin (#812)')
+    config.add_argument('--project-id', required=True)
+    config.add_argument('--sha256', required=True)
     routes = commands.add_parser('persona-routes', help='caractéristiques des routes et routage automatique (#417)')
     routes.add_argument('--persona', required=True)
     listing = commands.add_parser('catalog-list', help='personas et gabarits du catalogue Modèles')
@@ -207,7 +210,12 @@ def main(root, argv):
                 fresh = pilotage.itinerary(project_workflow.show(registry, args.project_id), personas, text, args.step,
                                            args.scope, args.phase, body.get('request'))
                 if args.command == 'pilotage-propose':
-                    result = {'status': 'ok', **fresh}
+                    import pilotage_config
+                    import pilotage_tools
+                    request = body.get('request') or text
+                    result = {'status': 'ok', **fresh, 'tool': pilotage_tools.choose(request),
+                              'resumes': pilotage_tools.resumes(request), 'kind': pilotage_tools.kind(request),
+                              'config': pilotage_config.propose(registry, args.project_id, request)}
                 else:
                     import operator_delegate
                     import dsh_expert
@@ -216,8 +224,15 @@ def main(root, argv):
                     # Le fil poursuivi a déjà reçu les consignes du persona.
                     question = text if args.thread_id else pilotage.with_instructions(
                         personas, fresh['proposal']['persona'], text)
+                    if fresh['proposal']['recipient']:
+                        import pilotage_tools
+                        question = pilotage_tools.RECIPIENT_NOTE + question
                     result = {'status': 'ok', 'send': pilotage.send(fresh, args.sha256, question,
                                                                     _pilotage_sender(registry, args))}
+            elif args.command == 'pilotage-config-apply':
+                import sys
+                import pilotage_config
+                result = {'status': 'ok', **pilotage_config.apply(registry, args.project_id, json.load(sys.stdin).get('request'), args.sha256)}
             elif args.command == 'persona-routes':
                 import persona_routing
                 personas = project_workflow.catalog(registry, 'persona')

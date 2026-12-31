@@ -117,9 +117,13 @@ if len(sys.argv) > 1 and sys.argv[1] == 'verify':
 if len(sys.argv) > 1 and sys.argv[1] in ('project-list', 'project-create', 'project-rename', 'project-associate', 'project-verify-set',
                                           'project-workflow-show', 'project-workflow-propose', 'project-workflow-apply',
                                           'catalog-list', 'catalog-propose', 'catalog-apply', 'catalog-reset-propose', 'catalog-reset-apply', 'catalog-schema', 'project-kanban', 'project-kanban-move', 'persona-routes',
-                                          'pilotage-propose', 'pilotage-send'):
+                                          'pilotage-propose', 'pilotage-send', 'pilotage-config-apply'):
     import project_commands
     sys.exit(project_commands.main(Path(__file__).resolve().parent, sys.argv[1:]))
+
+if len(sys.argv) > 1 and sys.argv[1] == 'pilotage-tool':
+    import pilotage_tools
+    sys.exit(pilotage_tools.main(sys.argv[1:]))
 
 if len(sys.argv) > 1 and sys.argv[1] == 'memory-recall':
     import project_recall  # #520 : « Déjà traité ? » du chat Pilotage, lecture seule
@@ -305,7 +309,7 @@ def share_files():
              'EcosystemStatus.swift', 'AgentMap.swift', 'CodexDaemon.swift', 'ChildService.swift', 'Intents.swift', 'ProjectsUI.swift', 'ProjectsEditors.swift', 'PilotageChat.swift', 'ClonedApps.swift', 'ServicesPage.swift', 'TokensPage.swift', 'OperatorControls.swift', 'ConnectorCard.swift', 'BrandMark.swift', 'app_intents_build.py', 'native_build_cache.py',
              'Composer/ComposerCore.swift', 'Composer/ComposerModel.swift', 'Composer/ComposerPanel.swift',
              'Composer/ComposerView.swift', 'Composer/DictationEngine.swift', 'Composer/RequestStructurer.swift', 'Composer/LocalResponder.swift',
-             'Pilotage/PilotageConversation.swift', 'Pilotage/PilotageMarkdown.swift', 'Pilotage/PilotageMarkdownView.swift', 'Pilotage/PilotageMessageView.swift',
+             'Pilotage/PilotageCalculator.swift', 'Pilotage/PilotageConversation.swift', 'Pilotage/PilotageMarkdown.swift', 'Pilotage/PilotageMarkdownView.swift', 'Pilotage/PilotageMessageView.swift',
              'Pilotage/PilotageModel.swift', 'Pilotage/PilotageComposerView.swift', 'Pilotage/PilotageRequestCard.swift',
              'release_build.py', 'relaunch',
              'python-runtime.lock.json', 'PYTHON-THIRD-PARTY-NOTICES.txt')
