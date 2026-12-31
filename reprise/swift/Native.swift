@@ -265,7 +265,11 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
                                                 bundled: usesBundledRuntime, stopGrace: 6, absentStatus: "cli_absent",
                                                 killGroup: true, prepare: { CodexDaemon.removeStaleSocket() },
                                                 alive: { CodexDaemon.socketAlive() })
-    var childServices: [ChildService] { [codexdService, quickApplyService, checkpointService, chatgptHolderService] }
+    /// #564 lot 3 : pont fichiers Meta AI (metaaid) enfant de Reprise.app ; retourne 73 tant que
+    /// le LaunchAgent hérité app.reprise.metaaid tourne encore.
+    lazy var metaaidService = ChildService.python(name: "metaaid", service: "metaaid", python: python, root: root,
+                                                  bundled: usesBundledRuntime, stopGrace: 5, alive: { false })
+    var childServices: [ChildService] { [codexdService, quickApplyService, checkpointService, chatgptHolderService, metaaidService] }
     private var childObserversInstalled = false
     @Published var chainBusy = false
     @Published var chainNote = ""
@@ -946,6 +950,8 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
         if runtimeError == nil { childServiceAction("checkpoint-completions", "start") }
         // #564 lot 2 : holder ChatGPT (et sa copie ReChatGPT) lancé par Reprise, plus jamais à la demande d'un client.
         if runtimeError == nil { childServiceAction("chatgpt-holder", "start") }
+        // #564 lot 3 : pont fichiers Meta AI (metaaid) supervisé par Reprise.
+        if runtimeError == nil { childServiceAction("metaaid", "start") }
         startContainerService()
         DispatchQueue.global(qos: .utility).async {
             let scheduler = schedulerEnabled

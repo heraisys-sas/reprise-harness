@@ -11,7 +11,7 @@ import sys
 
 import parent_guard
 
-SERVICES = ('quick-apply', 'checkpoint-completions', 'chatgpt-holder', 'codexd')
+SERVICES = ('quick-apply', 'checkpoint-completions', 'chatgpt-holder', 'codexd', 'metaaid')
 LOCK_HELD_EXIT = 73     # service déjà tenu par un autre processus (ChildService : running_external)
 UNAVAILABLE_EXIT = 78   # programme absent (ChildService : absent, sans relance)
 
@@ -54,6 +54,13 @@ def _codexd():
     return codex_daemon.serve_supervised()
 
 
+def _metaaid():
+    # #564 lot 3 : pont fichiers Meta AI supervisé par Reprise.app (verrou metaaid.lock ;
+    # retourne LOCK_HELD_EXIT si le LaunchAgent hérité app.reprise.metaaid tourne encore).
+    import metaaid
+    return metaaid.main(supervised=True)
+
+
 def _codexd_guard_exit():
     import codex_daemon
     codex_daemon.guard_exit()
@@ -65,7 +72,7 @@ def _holder_guard_exit():
 
 
 RUNNERS = {'quick-apply': _quick_apply, 'checkpoint-completions': _checkpoint,
-           'chatgpt-holder': _chatgpt_holder, 'codexd': _codexd}
+           'chatgpt-holder': _chatgpt_holder, 'codexd': _codexd, 'metaaid': _metaaid}
 # Sortie du garde-fou propre au service : le holder ferme d'abord sa copie ReChatGPT.
 GUARD_EXITS = {'chatgpt-holder': _holder_guard_exit, 'codexd': _codexd_guard_exit}
 

@@ -40,6 +40,22 @@ enum ServiceStatusDisplay {
 }
 
 extension App {
+    /// Lit bridge_root depuis connections/metaai.json (ou défaut réel de metaaid.py si absent ; vide si illisible).
+    private static func metaaiBridgeRoot() -> String {
+        let cfgPath = NSString(string: "~/Library/Application Support/Reprise/connections/metaai.json").expandingTildeInPath
+        if !FileManager.default.fileExists(atPath: cfgPath) {
+            return NSString(string: "~/Library/Application Support/Reprise/metaaid-bridge").expandingTildeInPath
+        }
+        guard let data = FileManager.default.contents(atPath: cfgPath),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return ""
+        }
+        if let root = obj["bridge_root"] as? String, !root.isEmpty {
+            return NSString(string: root).expandingTildeInPath
+        }
+        return NSString(string: "~/Library/Application Support/Reprise/metaaid-bridge").expandingTildeInPath
+    }
+
     /// Lignes de la page Services, lues sur chaque ChildService (#576).
     var serviceRows: [ServiceRow] {
         let roles: [String: (String, String, String?, String)] = [
@@ -52,6 +68,9 @@ extension App {
             "chatgpt-holder": ("holder ChatGPT et copie ReChatGPT",
                                NSString(string: RuntimePaths.chatgptHolderSocket).expandingTildeInPath, nil,
                                "Ferme aussi ReChatGPT ; les délégations ChatGPT échoueront."),
+            "metaaid": ("pont fichiers Meta AI",
+                        Self.metaaiBridgeRoot(), nil,
+                        "Les délégations et revues Meta AI ne seront plus traitées."),
         ]
         return childServices.map { service in
             let name = service.spec.name
@@ -395,10 +414,10 @@ struct ClientReleasesCard: View {
         if let metaaid = report["metaaid"] as? [String: Any] {
             Divider()
             HStack(spacing: 10) {
-                StatusBadge(label: "Indépendant", tone: .neutral, context: "metaaid", showsSymbol: false)
+                StatusBadge(label: "LaunchAgent hérité", tone: .attention, context: "metaaid", showsSymbol: false)
                 VStack(alignment: .leading, spacing: 1) {
                     Text("metaaid (ReMetaAI)").font(.callout.weight(.semibold))
-                    Text("PID \(metaaid["pid"] as? Int ?? 0) · hors integration-releases · \(formatAge(metaaid["age_s"] as? Int ?? 0))")
+                    Text("PID \(metaaid["pid"] as? Int ?? 0) · hors Reprise.app · \(formatAge(metaaid["age_s"] as? Int ?? 0))")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
