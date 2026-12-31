@@ -204,12 +204,13 @@ _REQUEST_REVIEW_TOOL = {
     'name': 'reprise_gh_request_review',
     'description': ("Demander a Meta AI la revue du head actuel d'une PR (op pull.review). Reprise envoie "
                     "elle-meme le diff et enregistre le verdict, qui compte dans la regle de fusion. "
-                    "Asynchrone : rappeler le meme outil releve la reponse (sent, waiting, unclear, recorded)."),
+                    "Asynchrone par defaut ; passer wait_seconds (0..600) pour revenir des la reponse (#832)."),
     'inputSchema': {
         'type': 'object',
         'properties': {
             'repo': {'type': 'string', 'description': 'OWNER/REPO'},
             'number': {'type': 'integer', 'minimum': 1},
+            'wait_seconds': {'type': 'number', 'minimum': 0, 'maximum': 600, 'default': 0},
         },
         'required': ['repo', 'number'],
         'additionalProperties': False,
@@ -578,12 +579,17 @@ class GhServer(object):
     def _request_review(self, arguments):
         import reprise_gh_metaai
         self._refuse_if_issue_fixed('Demande de revue')
-        args = _arguments(arguments, ('repo', 'number'))
+        args = _arguments(arguments, ('repo', 'number'), ('wait_seconds',))
         if type(args['number']) is not int or not (1 <= args['number'] <= reprise_issue_save.MAX_ISSUE_NUMBER):
             raise ToolRefused('number : entier positif attendu')
+        wait_seconds = args.get('wait_seconds', 0)
+        if isinstance(wait_seconds, bool) or not isinstance(wait_seconds, (int, float)) or not (0 <= wait_seconds <= 600):
+            raise ToolRefused('wait_seconds : nombre entre 0 et 600 attendu')
         who = self._who()
+        notify = getattr(self, '_review_notifier', None)
         return self._with_store(lambda store: reprise_gh_metaai.request_review(
-            who, store, args['repo'], args['number'], registry_path=self._registry_path, **self._kwargs))
+            who, store, args['repo'], args['number'], wait_seconds=wait_seconds,
+            on_notify=notify, registry_path=self._registry_path, **self._kwargs))
 
     def _merge(self, arguments):
         self._refuse_if_issue_fixed('Fusion')
@@ -886,36 +892,53 @@ def dispatch(server, message):
 
 def serve(server, input_stream, output_stream):
     """MCP stdio a trames bornees (motif de l'ancien reprise_memory_mcp, retiré par #324), sans payload en diagnostic."""
-    while True:
-        raw = input_stream.readline(MAX_INPUT_BYTES + 1)
-        if not raw:
-            return
-        # Ne jamais traiter un prefixe tronque, meme s'il est du JSON valide.
-        if len(raw) > MAX_INPUT_BYTES or not raw.endswith(b'\n'):
-            return
-        ident = None
-        try:
-            message = json.loads(raw, object_pairs_hook=_unique,
-                                 parse_constant=lambda value: (_ for _ in ()).throw(ValueError('Nonfinite JSON')))
-            if not isinstance(message, dict) or message.get('jsonrpc') != '2.0':
-                raise ValueError('Invalid frame')
-            if 'id' not in message:
-                continue
-            ident = message['id']
-            if type(ident) not in (str, int) or len(str(ident)) > 128:
-                ident = None
-                raise ValueError('Invalid id')
-            reply = {'jsonrpc': '2.0', 'id': ident, 'result': dispatch(server, message)}
-        except LookupError:
-            reply = {'jsonrpc': '2.0', 'id': ident, 'error': {'code': -32601, 'message': 'Unknown method'}}
-        except (ValueError, TypeError, KeyError, OSError, RecursionError):
-            reply = {'jsonrpc': '2.0', 'id': ident, 'error': {'code': -32602, 'message': 'Request refused or unavailable'}}
-        encoded = json.dumps(reply, ensure_ascii=False, allow_nan=False).encode('utf-8')
-        if len(encoded) > MAX_OUTPUT_BYTES:
-            encoded = json.dumps({'jsonrpc': '2.0', 'id': ident,
-                'error': {'code': -32000, 'message': 'Response exceeds transport budget'}}).encode()
-        output_stream.write(encoded + b'\n')
-        output_stream.flush()
+    def emit_review_notification(event):
+        frame = json.dumps({
+            'jsonrpc': '2.0',
+            'method': 'notifications/message',
+            'params': {'level': 'info', 'logger': 'reprise.review', 'data': event},
+        }, ensure_ascii=False, allow_nan=False).encode('utf-8') + b'\n'
+        if len(frame) <= MAX_OUTPUT_BYTES:
+            try:
+                output_stream.write(frame)
+                output_stream.flush()
+            except OSError:
+                pass
+
+    server._review_notifier = emit_review_notification
+    try:
+        while True:
+            raw = input_stream.readline(MAX_INPUT_BYTES + 1)
+            if not raw:
+                return
+            # Ne jamais traiter un prefixe tronque, meme s'il est du JSON valide.
+            if len(raw) > MAX_INPUT_BYTES or not raw.endswith(b'\n'):
+                return
+            ident = None
+            try:
+                message = json.loads(raw, object_pairs_hook=_unique,
+                                     parse_constant=lambda value: (_ for _ in ()).throw(ValueError('Nonfinite JSON')))
+                if not isinstance(message, dict) or message.get('jsonrpc') != '2.0':
+                    raise ValueError('Invalid frame')
+                if 'id' not in message:
+                    continue
+                ident = message['id']
+                if type(ident) not in (str, int) or len(str(ident)) > 128:
+                    ident = None
+                    raise ValueError('Invalid id')
+                reply = {'jsonrpc': '2.0', 'id': ident, 'result': dispatch(server, message)}
+            except LookupError:
+                reply = {'jsonrpc': '2.0', 'id': ident, 'error': {'code': -32601, 'message': 'Unknown method'}}
+            except (ValueError, TypeError, KeyError, OSError, RecursionError):
+                reply = {'jsonrpc': '2.0', 'id': ident, 'error': {'code': -32602, 'message': 'Request refused or unavailable'}}
+            encoded = json.dumps(reply, ensure_ascii=False, allow_nan=False).encode('utf-8')
+            if len(encoded) > MAX_OUTPUT_BYTES:
+                encoded = json.dumps({'jsonrpc': '2.0', 'id': ident,
+                    'error': {'code': -32000, 'message': 'Response exceeds transport budget'}}).encode()
+            output_stream.write(encoded + b'\n')
+            output_stream.flush()
+    finally:
+        server._review_notifier = None
 
 
 def _actor(value):

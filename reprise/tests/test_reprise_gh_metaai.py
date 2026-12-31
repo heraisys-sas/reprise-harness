@@ -27,6 +27,8 @@ class GitHubWithFiles(FakeGitHub):
     def __call__(self, req, timeout):
         if '/files?' in req.full_url:
             return _Response(self.files)
+        if '/contents/' in req.full_url:
+            return _Response({'message': 'Not Found'}, 404)
         return super().__call__(req, timeout)
 
 
