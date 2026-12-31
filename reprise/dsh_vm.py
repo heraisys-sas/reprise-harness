@@ -282,7 +282,7 @@ def write_home(home, config):
     quoted = json.dumps
     lines = ['- id: agent-default-model', '  config:', '    provider: ' + quoted(config['provider']),
              '    model: ' + quoted(config['model'])]
-    for row in ('tool-web', 'web-fetch-http', 'web-search-deepseek', 'plugin-manager',
+    for row in ('tool-web', 'web-fetch-http', *dsh_expert.DEEPSEEK_SEARCH_ROWS, 'plugin-manager',
                 dsh_expert.TITLE_ROW):
         lines += ['- id: ' + row, '  disabled: true']
     lines += ['- id: llm-pi-ai', '  config:', '    providers:', '      %s:' % quoted(config['provider']),
