@@ -217,17 +217,37 @@ def consume_outbox(directory: Path) -> None:
         except Exception as e:
             log(f"⚠ erreur outbox {f.name}: {e}")
 
+_SEEN_INBOX: dict[tuple[str, str], tuple[int, int, int]] = {}
+
+
 def consume_inbox(directory: Path) -> None:
-    """Observation seule (cf. handle_task_visible)."""
+    """Observation seule (cf. handle_task_visible), dédupliquée tant que le fichier est inchangé (#868)."""
+    dir_key = str(directory.resolve())
     if not directory.is_dir():
+        for key in [k for k in _SEEN_INBOX if k[0] == dir_key]:
+            del _SEEN_INBOX[key]
         return
+    present: set[tuple[str, str]] = set()
     for f in sorted(directory.iterdir()):
         if not f.is_file() or not is_meta_file(f):
             continue
+        key = (dir_key, f.name)
+        try:
+            st = f.stat()
+            sig = (st.st_ino, st.st_size, st.st_mtime_ns)
+        except OSError as e:
+            log(f"⚠ erreur inbox {f.name}: {e}")
+            continue
+        present.add(key)
+        if _SEEN_INBOX.get(key) == sig:
+            continue
+        _SEEN_INBOX[key] = sig
         try:
             handle_task_visible(json.loads(f.read_text(encoding="utf-8")), f)
         except Exception as e:
             log(f"⚠ erreur inbox {f.name}: {e}")
+    for key in [k for k in _SEEN_INBOX if k[0] == dir_key and k not in present]:
+        del _SEEN_INBOX[key]
 
 def watch_loop(root: Path, poll_s: float = POLL_S, once: bool = False, taskstore_path=None,
                ui=None) -> None:
