@@ -44,8 +44,10 @@ struct PilotageProject: Identifiable, Hashable {
         var project: PilotageProject
         var profile: String
         var tool: String?  // outil de Reprise qui suffit à répondre, reconnu par ses règles
+        var handoff: String?  // le modèle local a passé la main : pourquoi
         var named = false  // agent nommé dans la demande
         var resumes = false
+        var kind: String?  // nature reconnue par les règles : politesse, texte, calcul ou projet (pilotage_tools.kind)
         var config: PilotageMessage?  // réglage demandé : affiché avec son bouton, jamais envoyé
     }
 
@@ -54,11 +56,11 @@ struct PilotageProject: Identifiable, Hashable {
             guard projectID != oldValue else { return }
             UserDefaults.standard.set(projectID, forKey: "pilotageProject")
             currentID = recent.first?.id
+            step = current?.step ?? Self.auto
         }
     }
-    var step = UserDefaults.standard.string(forKey: "pilotageMode") ?? PilotageModel.auto {
-        didSet { UserDefaults.standard.set(step, forKey: "pilotageMode") }
-    }
+    /// Type de demande de la conversation affichée ; une nouvelle conversation commence en automatique.
+    var step = PilotageModel.auto
     var draft = ""
     var asksPaid = false
     private(set) var paid: Delivery?
@@ -81,7 +83,10 @@ struct PilotageProject: Identifiable, Hashable {
     @ObservationIgnored private var unchecked: Set<UUID> = []
     @ObservationIgnored private let local = LocalResponder()
 
-    private init() { currentID = recent.first?.id }
+    private init() {
+        currentID = recent.first?.id
+        step = current?.step ?? Self.auto
+    }
 
     // MARK: Conversations
 
@@ -95,11 +100,15 @@ struct PilotageProject: Identifiable, Hashable {
         busy ? conversations.first { $0.id != currentID && $0.messages.contains(where: \.pending) } : nil
     }
 
-    func startNew() { currentID = nil }
+    func startNew() {
+        currentID = nil
+        step = Self.auto
+    }
 
     func open(_ conversation: PilotageConversation) {
         if projectID != conversation.projectID { projectID = conversation.projectID }
         currentID = conversation.id
+        step = conversation.step ?? Self.auto
     }
 
     func deleteCurrent() {
@@ -147,9 +156,9 @@ struct PilotageProject: Identifiable, Hashable {
         guard let conversation = currentID else { return }
         let question = PilotageMessage(role: .user, text: text)
         unchecked.insert(question.id)
-        change(conversation) { $0.messages.append(question) }
+        change(conversation) { $0.messages.append(question); $0.step = step }
         draft = ""
-        ask(question.id, in: conversation, step: step, locally: step == Self.auto)
+        ask(question.id, in: conversation, step: step)
     }
 
     /// « Réessayer » : même question, même type de demande, seulement sur votre clic.
@@ -166,14 +175,14 @@ struct PilotageProject: Identifiable, Hashable {
         guard let question = current.question(before: id) else { return }
         change(current.id) { $0.messages.removeAll { $0.id == id } }
         let step = message.step.isEmpty ? self.step : message.step
-        ask(question.id, in: current.id, step: step, locally: step == Self.auto && message.harness != "dsh")
+        ask(question.id, in: current.id, step: step, first: message.harness != "dsh")
     }
 
     /// « Demander à ASI1 » sous une réponse locale : même question, sans repasser par le modèle local.
     func askASI1(_ reply: UUID) {
         guard !busy, let current, let question = current.question(before: reply) else { return }
         update(reply, in: current.id) { $0.local = false }
-        ask(question.id, in: current.id, step: Self.auto, locally: false)
+        ask(question.id, in: current.id, step: Self.auto, first: false)
     }
 
     func confirmPaid(_ delivery: Delivery) {
@@ -228,13 +237,15 @@ struct PilotageProject: Identifiable, Hashable {
         change(conversation) { $0.thread = nil }
     }
 
-    private func ask(_ question: UUID, in conversation: UUID, step: String, locally: Bool) {
+    /// `first` : la calculatrice, les outils et les réglages de Reprise passent avant tout modèle, quel que soit
+    /// le type de demande ; le modèle local n'essaie qu'en automatique. Faux : la question part directement.
+    private func ask(_ question: UUID, in conversation: UUID, step: String, first: Bool = true) {
         guard let project = projects.first(where: { $0.id == projectID }) else { return }
         let profile = profile
         start(in: conversation, step: step) { [self] in
-            if locally, calculate(question, in: conversation) { return }
-            guard let delivery = await propose(question, in: conversation, step: step, project: project, profile: profile) else { return }
-            if locally, let config = delivery.config {
+            if first, calculate(question, in: conversation, step: step) { return }
+            guard var delivery = await propose(question, in: conversation, step: step, project: project, profile: profile) else { return }
+            if first, let config = delivery.config {
                 change(conversation) { $0.messages.append(config) }
                 return
             }
@@ -243,11 +254,13 @@ struct PilotageProject: Identifiable, Hashable {
                 if let again = await propose(halted, in: conversation, step: step, project: project, profile: profile) { await dispatch(again) }
                 return
             }
-            if locally, !delivery.named {
+            if first, !delivery.named {
                 if let tool = delivery.tool, await use(tool, for: delivery) { return }
                 guard !Task.isCancelled else { return }
-                if await answerLocally(question, in: conversation) { return }
-                guard !Task.isCancelled else { return }
+                if step == Self.auto {
+                    guard let handoff = await answerLocally(question, in: conversation, kind: delivery.kind) else { return }
+                    delivery.handoff = handoff
+                }
             }
             await dispatch(delivery)
         }
@@ -255,13 +268,13 @@ struct PilotageProject: Identifiable, Hashable {
 
     // MARK: Configuration (un bouton, décision opérateur 28/12)
 
-    private static func configuration(_ found: [String: Any]?, request: String) -> PilotageMessage? {
+    private static func configuration(_ found: [String: Any]?, request: String, step: String) -> PilotageMessage? {
         guard let found, let text = found["text"] as? String else { return nil }
         let action = (found["button"] as? String).map {
             PilotageAction(button: $0, service: found["service"] as? String, operation: found["operation"] as? String,
                            sha: found["sha256"] as? String, request: request)
         }
-        return PilotageMessage(role: .assistant, text: text, route: "Reprise", step: auto, action: action)
+        return PilotageMessage(role: .assistant, text: text, route: "Reprise", step: step, action: action)
     }
 
     func decline(_ message: UUID) {
@@ -363,7 +376,8 @@ struct PilotageProject: Identifiable, Hashable {
             return Delivery(conversation: id, question: question, text: text, request: request, thread: thread?.id, sha: sha,
                             instructions: instructions, route: route, step: step, project: project, profile: profile,
                             tool: result["tool"] as? String, named: proposal["recipient"] is String, resumes: result["resumes"] as? Bool ?? false,
-                            config: Self.configuration(result["config"] as? [String: Any], request: request))
+                            kind: result["kind"] as? String,
+                            config: Self.configuration(result["config"] as? [String: Any], request: request, step: step))
         }
     }
 
@@ -377,32 +391,35 @@ struct PilotageProject: Identifiable, Hashable {
         }
     }
 
-    /// Mode automatique : la question est un calcul, Reprise le fait sans modèle. Rien d'autre qu'une
+    /// La question est un calcul, Reprise le fait sans modèle. Rien d'autre qu'une
     /// opération n'est reconnu : la question ne peut pas contenir de secret et ne quitte pas l'app.
-    private func calculate(_ question: UUID, in id: UUID) -> Bool {
+    private func calculate(_ question: UUID, in id: UUID, step: String) -> Bool {
         guard let request = conversations.first(where: { $0.id == id })?.messages.first(where: { $0.id == question })?.text,
               let calculation = PilotageCalculator.direct(request) else { return false }
         unchecked.remove(question)
         change(id) {
             $0.messages.append(PilotageMessage(role: .assistant, text: calculation.text, route: "Calculatrice de Reprise",
-                                               billing: "free", step: Self.auto, local: true))
+                                               billing: "free", step: step, local: true))
         }
         return true
     }
 
-    /// Mode automatique : true si le modèle local a répondu ou si l'envoi est arrêté.
-    private func answerLocally(_ question: UUID, in id: UUID) async -> Bool {
+    /// Mode automatique : nil si le modèle local a répondu ou si l'envoi est arrêté ; sinon, pourquoi il passe la main.
+    private func answerLocally(_ question: UUID, in id: UUID, kind: String?) async -> String? {
         guard let conversation = conversations.first(where: { $0.id == id }),
-              let request = conversation.messages.first(where: { $0.id == question })?.text else { return false }
+              let request = conversation.messages.first(where: { $0.id == question })?.text else { return nil }
+        if kind == "projet" { return "Question sur le projet, que le modèle local ne voit pas : directement à ASI1" }
         let name = Self.harnessNames[Self.appleModel] ?? "Modèle local"
         let waiting = PilotageMessage(role: .assistant, text: "\(name) réfléchit…", route: name, billing: "free",
                                       harness: Self.appleModel, step: Self.auto, pending: true, started: begun)
         change(id) { $0.messages.append(waiting) }
-        let answer = await local.reply(to: conversation.text(asking: question), request: request)
-        guard !Task.isCancelled else { return true }
-        guard let answer else {
+        let clock = Date.now
+        let outcome = await local.reply(to: conversation.text(asking: question, limit: LocalResponder.contextLimit), request: request, kind: kind)
+        guard !Task.isCancelled else { return nil }
+        guard case .answered(let answer) = outcome else {
             change(id) { $0.messages.removeAll { $0.id == waiting.id } }
-            return false
+            guard case .passed(let reason) = outcome else { return nil }
+            return "\(name) essayé pendant \(max(1, Int(Date.now.timeIntervalSince(clock).rounded()))) s, puis la main à ASI1 : \(reason)"
         }
         update(waiting.id, in: id) {
             $0.pending = false
@@ -411,13 +428,14 @@ struct PilotageProject: Identifiable, Hashable {
             $0.local = true
             $0.seconds = Self.elapsed($0)
         }
-        return true
+        return nil
     }
 
     private static let toolActivities = [
         "routes": "Reprise lit les routes…", "quotas": "Reprise lit les quotas…", "demandes": "Reprise lit les demandes…",
         "diagnostic": "Reprise contrôle les liaisons…", "tests": "Reprise lance les tests du projet…",
         "essai": "Reprise essaie la route…", "memoire": "Reprise cherche dans la mémoire du projet…",
+        "issues": "Reprise lit les issues sur GitHub…",
     ]
 
     /// Outil de Reprise reconnu par ses règles (pilotage_tools.py). Un seul par question ; son résultat s'affiche
@@ -425,7 +443,7 @@ struct PilotageProject: Identifiable, Hashable {
     private func use(_ tool: String, for delivery: Delivery) async -> Bool {
         let id = delivery.conversation
         let waiting = PilotageMessage(role: .assistant, text: Self.toolActivities[tool] ?? "Reprise cherche…", route: "Reprise",
-                                      step: Self.auto, pending: true, started: begun)
+                                      step: delivery.step, pending: true, started: begun)
         change(id) { $0.messages.append(waiting) }
         var args = ["pilotage-tool", "--tool", tool, "--project-id", delivery.project.id]
         if !delivery.profile.isEmpty { args += ["--profile", delivery.profile] }
@@ -452,7 +470,8 @@ struct PilotageProject: Identifiable, Hashable {
         let id = delivery.conversation
         let route = delivery.route
         let reply = PilotageMessage(role: .assistant, text: "\(route.label) répond…", route: route.label, billing: route.billing,
-                                    harness: route.harness, step: delivery.step, pending: true, started: begun, instructions: delivery.instructions)
+                                    harness: route.harness, step: delivery.step, pending: true, started: begun, instructions: delivery.instructions,
+                                    handoff: delivery.handoff)
         change(id) { $0.messages.append(reply) }
         save()
         var args = ["pilotage-send", "--project-id", delivery.project.id, "--scope", "projet", "--step", delivery.step,

@@ -96,16 +96,46 @@ class RenderTests(unittest.TestCase):
         self.assertIn('commande non déclarée', pt.run('tests', FakeContext('x', verify=ValueError('commande non déclarée')))['text'])
 
 
+class IssuesTests(unittest.TestCase):
+    def test_open_issues_and_pulls_are_counted_apart(self):
+        rows = [{'number': n, 'title': f't{n}', 'html_url': f'https://x/{n}'} for n in range(1, 13)]
+        rows[0]['labels'] = [{'name': 'agent:codex'}]
+        pulls = [{'number': 20, 'title': 'pr', 'html_url': 'https://x/20', 'head': {'ref': 'claude/1-x'}},
+                 {'number': 21, 'title': 'libre', 'html_url': 'https://x/21', 'head': {'ref': 'fix/y'}}]
+        rows.append({'number': 20, 'title': 'pr', 'html_url': 'https://x/20', 'pull_request': {}})
+        text = pt.issues(FakeContext('issues et PR ?', issues=('o/r', rows, pulls, False)))
+        self.assertIn('**Issues ouvertes : 12**\n- [#1](https://x/1) t1 (codex)', text)
+        self.assertIn('- et 2 autres', text)
+        self.assertIn('**PR ouvertes : 2**\n- [#20](https://x/20) pr (claude)', text)
+        free = pt.issues(FakeContext('lesquelles ne sont pas attribuées à un harness?', issues=('o/r', rows, pulls, False)))
+        self.assertIn('**Issues ouvertes sans agent : 11**', free)
+        self.assertIn('**PR ouvertes sans agent : 1**\n- [#21]', free)
+
+    def test_only_the_named_kind_is_listed(self):
+        rows = [{'number': 1, 'title': 'i', 'html_url': 'u'}]
+        pulls = [{'number': 2, 'title': 'p', 'html_url': 'u', 'head': {'ref': 'claude-desktop/9-x'}}]
+        text = pt.issues(FakeContext('conbien vois tu de PR?', issues=('o/r', rows, pulls, False)))
+        self.assertTrue(text.startswith('**PR ouvertes : 1**\n- [#2](u) p (claude-desktop)'))
+        self.assertNotIn('Issues ouvertes', text)
+
+    def test_github_refusal_is_a_named_answer(self):
+        import reprise_gh
+        found = pt.run('issues', FakeContext('x', issues=reprise_gh.GhError('aucun jeton')))
+        self.assertIn('aucun jeton', found['text'])
+
+
 class ChooseTests(unittest.TestCase):
     def test_questions_answered_by_a_tool(self):
         for tool, questions in {
             'routes': ('Quels agents sont disponibles ?', 'Qui peut répondre gratuitement ?', 'Liste les routes actives'),
             'quotas': ('Il me reste combien sur Codex ?', 'Combien me reste-t-il sur Claude ?', 'Quels sont mes quotas ?', 'Quota Codex'),
             'demandes': ('Où en est ma demande à ASI1 ?', 'Quelles demandes sont en cours ?'),
-            'diagnostic': ('Pourquoi DSH ne répond pas ?', 'ChatGPT ne marche plus', "Qu'est-ce qui est mal configuré ?"),
+            'diagnostic': ('Pourquoi DSH ne répond pas ?', 'ChatGPT ne marche plus', 'comment passer toutes les connexions vers le sagents au vert?', "Qu'est-ce qui est mal configuré ?"),
             'tests': ('Lance les tests du projet', 'Peux-tu relancer tous les tests ?', 'Exécute la suite complète de tests', 'lance les tests stp'),
             'essai': ('La route SSH marche ?', 'Essaie Codex', 'Teste la route ASI1', 'Est-ce que Claude Desktop répond ?', 'Vérifie si DSH fonctionne'),
             'memoire': ("Qu'avait-on décidé sur Morph ?", 'Qu’a-t-on choisi pour la compaction ?', 'Rappelle-moi la décision sur les quotas'),
+            'issues': ("Nombre d'issues en cours", "Combien y a-t-il d'issues ouvertes ?", 'Liste les PR ouvertes', 'Quelles sont les issues et PR en attente ?', 'issues',
+                       "combien d'issue y-a-til en cours?", 'conbien vois tu de PR?', 'lesquelles ne sont pas attribuées à un harness?'),
         }.items():
             for question in questions:
                 with self.subTest(question):
@@ -116,9 +146,27 @@ class ChooseTests(unittest.TestCase):
                          'Fais relire ce projet par Codex', 'Lance les tests et corrige les erreurs', 'Teste le correctif avec Codex',
                          'Analyse les risques de la PR 811', "Quel est l'état des issues du projet ?", 'Bonjour', 'Ajoute un quota par agent',
                          "J'ai 1 250 € et je dépense 37,50 € par semaine, combien me reste-t-il ?", 'Pourquoi le bouton ne marche pas ?',
+                         'Résume la PR 811', 'où en est ACP?', 'resous tout ce qui est en attente', 'crée une issue pour faire évoluer ces couleurs',
+                         'Liste les causes des issues bloquées', 'Crée une issue', 'Ferme les issues ouvertes',
                          'Ne lance pas les tests', 'Comment lancer les tests ?', 'Explique pourquoi DSH ne répond pas', 'Lance les tests ' + 'x' * 200, ''):
             with self.subTest(question):
                 self.assertIsNone(pt.choose(question))
+
+
+class KindTests(unittest.TestCase):
+    def test_kinds(self):
+        for kind, questions in {
+            'politesse': ('bonjour', "merci, c'est clair", 'Salut, ça va ?', 'bonne nuit, à demain'),
+            'texte': ('reformule : le test est pas passé', 'corrige : les fichier son modifié', 'traduis en anglais : la branche est prête',
+                      'reformule plus poliment : envoie-moi ça vite', 'Résume ce texte : un\ndeux\ntrois', 'Traduis : la PR du projet est prête'),
+            'calcul': ('3 licences à 49 € avec 20 % de remise, ça fait combien ?', '240 € TTC, combien HT à 20 % ?', 'Un repas à 84 € pour 6, ça fait combien chacun ?'),
+            'projet': ('conbien vois tu de PR?', 'à quoi sert Reprise ?', 'Résume le projet', 'La PR 811 et la 813 font combien de lignes ?'),
+            None: ('où en est ACP?', 'corrige le bug du bouton Arrêter', 'resous tout ce qui est en attente', 'combien de tests sur 2 ou 3 fichiers ?',
+                   'merci, lance les tests', "c'est quoi un worktree git ?", ''),
+        }.items():
+            for question in questions:
+                with self.subTest(question):
+                    self.assertEqual(pt.kind(question), kind)
 
 
 class RecipientTests(unittest.TestCase):

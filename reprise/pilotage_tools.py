@@ -8,6 +8,7 @@ période de dix minutes (« pas de test en boucle infinie », décision opérate
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import difflib
 import json
 import os
 from pathlib import Path
@@ -20,7 +21,7 @@ import unicodedata
 from app_paths import state_directory
 
 ROOT = Path(__file__).resolve().parent
-TOOLS = ('routes', 'quotas', 'demandes', 'diagnostic', 'tests', 'essai', 'memoire')
+TOOLS = ('routes', 'quotas', 'demandes', 'diagnostic', 'tests', 'essai', 'memoire', 'issues')
 TRIAL_WINDOW = 600
 TRIAL_LIMIT = 3
 VERIFY_WAIT = 1800  # au-delà, les tests continuent sans le chat
@@ -75,6 +76,12 @@ _RULES = tuple((tool, re.compile(pattern)) for tool, pattern in (
     ('routes', r"\b(?:quels?|quelles?|liste|lister|montre|affiche|voir)\b.*\b(?:agents?|routes?|modeles?|experts?)\b.*"
                r"\b(?:disponibles?|actifs?|actives?|configure(?:e?s?)|gratuite?s?|prete?s?)\b"),
     ('routes', r"^qui (?:peut|sait) (?:me |nous )?repondre(?: gratuitement| maintenant)?" + _END),
+    ('issues', _LEAD + r"(?:(?:combien|nombre|quel(?:le)?s?|liste|lister|montre|affiche|donne|voir|est|sont|y|a-t-il|il|le|la|les|des|de|du|moi|mes|nos|toutes?|tous|vois|tu|avons|nous)[ -]|d')*(?:issues?|tickets?|pull requests?|prs?)\b"
+               r"(?:,| (?:et|ou|d'|de|du|des|les?|ce|sur|dans|projet|depot|reprise|issues?|prs?|pull requests?|sont|sont-elles|y a-t-il|il y a|"
+               r"avons-nous|a-t-on|on a|ouverte?s?|en cours|en attente|restantes?|actuelles?))*" + _END),
+    ('issues', r"^(?:lesquel(?:le)?s|quel(?:le)?s (?:issues?|prs?|pull requests?|tickets?))\b.*\b(?:attribue|assigne|reserve|prise?)e?s?\b"),
+    ('issues', r"\b(?:issues?|prs?|pull requests?|tickets?) (?:sans (?:agent|harness)|(?:non|pas) (?:attribue|assigne|reserve)e?s?)" + _END),
+    ('diagnostic', r"\b(?:connexions?|liaisons?)\b.*\b(?:vert|verte?s|rouges?|oranges?)" + _END),
     ('memoire', r"\bqu'?(?:e |')?(?:avait-on|a-t-on|avons-nous|avions-nous|on avait|on a) (?:deja )?(?:decide|choisi|retenu|note)\b"),
     ('memoire', r"\b(?:quelle|quelles|rappelle|retrouve)\b.*\bdecisions?\b"),
 ))
@@ -91,8 +98,15 @@ _RECIPIENT = tuple(re.compile(pattern) for pattern in (
 RECIPIENT_NOTE = 'Cette demande vous est destinée : traitez-la vous-même, sans la déléguer.\n\n'
 
 
+# Fautes de frappe courantes (« conbien ») : seulement vers ces mots, à une lettre près.
+_SPELLING = ('combien', 'agents', 'connexions', 'issues', 'quotas')
+
+
 def _normal(request):
-    return ' '.join(_fold(request).replace('’', "'").split()).strip(' ?!.')
+    text = ' '.join(_fold(request).replace('’', "'").split()).strip(' ?!.')
+    text = re.sub(r'\by[ -]a[ -]?t?[ -]?il\b', 'y a-t-il', text)
+    return re.sub(r'\b[a-z]{6,}\b', lambda m: (difflib.get_close_matches(m[0], _SPELLING, 1, 0.85) or [m[0]])[0]
+                  if m[0] + 's' not in _SPELLING else m[0], text)
 
 
 def marked(request):
@@ -114,6 +128,32 @@ def recipient(request):
 def resumes(request):
     """« Reprends la tâche coupée » : l'app repose la dernière question restée sans réponse."""
     return bool(_RESUME.match(_normal(request)))
+
+
+# Nature d'une demande que des mots suffisent à reconnaître. Le petit modèle, seul, refusait la moitié des
+# demandes simples et inventait à quoi sert Reprise (essais du 28/12).
+_SOCIAL = re.compile(r"^(?:(?:bonjour|bonsoir|salut|coucou|hello|merci|ok|d'accord|parfait|super|au revoir|bonne (?:nuit|soiree|journee)|"
+                     r"beaucoup|bien|ca va|c'est (?:clair|bon|parfait|note)|tout le monde|a demain|a toi)[ ,!.?]*)+$")
+_GIVEN_TEXT = re.compile(_LEAD + r"(?:reformule|corrige|traduis|resume|raccourcis|simplifie)(?:r|z)?\b[^:]{0,60}: ?\S+ \S+")
+_SUM = re.compile(r"\b(?:combien|total|calcule|fait|font|reste|moyenne|pourcentage)\b|%")
+_COUNTED = re.compile(r"\b(?:tests?|agents?|routes?|quotas?|versions?|lignes?|fichiers?|commits?|branches?)\b|#\d|@")
+_PROJECT = re.compile(r"\b(?:reprise|issues?|prs?|pull requests?|tickets?|depot|(?:ce|le|du|mon) projet)\b")
+
+
+def kind(request):
+    """« texte » fourni à transformer, « politesse », « calcul » en phrase, « projet » (jamais au modèle local),
+    ou None : le modèle local trie lui-même."""
+    text = _normal(request)
+    if _GIVEN_TEXT.match(text):
+        return 'texte'
+    if _SOCIAL.match(text):
+        return 'politesse'
+    if _PROJECT.search(text):
+        return 'projet'
+    if (len(text) <= MAX_REQUEST and len(re.findall(r'\d+(?:[.,]\d+)?', text)) >= 2
+            and _SUM.search(text) and not _COUNTED.search(marked(request))):
+        return 'calcul'
+    return None
 
 
 def choose(request):
@@ -289,8 +329,38 @@ def memory(context):
     return '**Dans la mémoire du projet**\n' + '\n'.join(lines)
 
 
+_AGENT_BRANCH = re.compile(r'^(claude(?:-desktop|-code)?|codex|agy|antigravity|dsh|asi1|autoclaw|chatgpt|metaai)/')
+
+
+def _agent(row):
+    """Agent qui s'en occupe : label « agent:… », sinon préfixe de la branche de la PR ; None si personne."""
+    names = [label.get('name', '') for label in row.get('labels') or []]
+    label = next((name[6:] for name in names if name.startswith('agent:')), None)
+    branch = _AGENT_BRANCH.match((row.get('head') or {}).get('ref') or '')
+    return label or (branch and branch.group(1))
+
+
+def issues(context):
+    repo, rows, pulls, truncated = context.issues()
+    free = re.search(r'\b(?:sans|non|pas|aucune?|personne)\b', _fold(context.request)) is not None
+    def group(name, rows):
+        rows = [row for row in rows if not (free and _agent(row))]
+        lines = [f"- [#{row['number']}]({row['html_url']}) {row['title']}" + (f' ({_agent(row)})' if _agent(row) else '') for row in rows[:10]]
+        more = [f'- et {len(rows) - 10} autres'] if len(rows) > 10 else []
+        name += ' sans agent' if free else ''
+        return '\n'.join([f"**{name} : {len(rows)}{' ou plus' if truncated else ''}**", *lines, *more])
+    asked = _fold(context.request)
+    about_issues, about_pulls = (re.search(pattern, asked) is not None for pattern in (r'\b(?:issues?|tickets?)\b', r'\b(?:prs?|pull requests?)\b'))
+    parts = []
+    if about_issues or not about_pulls:
+        parts.append(group('Issues ouvertes', [row for row in rows if 'pull_request' not in row]))
+    if about_pulls or not about_issues:
+        parts.append(group('PR ouvertes', pulls))
+    return '\n\n'.join([*parts, f"Lu à l'instant sur GitHub ({repo})."])
+
+
 RUN = {'routes': routes, 'quotas': quotas, 'demandes': requests, 'diagnostic': diagnostic, 'tests': tests,
-       'essai': trial, 'memoire': memory}
+       'essai': trial, 'memoire': memory, 'issues': issues}
 
 
 class Context:
@@ -351,6 +421,17 @@ class Context:
             return {'status': 'ok'}, answer
         return {'status': 'refused', 'message': result.get('reason') or result.get('message') or answer.get('message')}, answer
 
+    def issues(self):
+        import project_kanban
+        import project_registry
+        import reprise_gh
+        repo = project_kanban.repo_from_origin(
+            project_registry._git_origin(self.project['source_repository'], 'Source repository'))
+        read = lambda path: reprise_gh.request('operator', 'GET', path, op='read', repo=repo)[1]
+        rows, more_issues = project_kanban._paged(read, f'/repos/{repo}/issues?state=open')
+        pulls, more_pulls = project_kanban._paged(read, f'/repos/{repo}/pulls?state=open')
+        return repo, rows, pulls, more_issues or more_pulls
+
     def memory(self):
         import project_recall
         return project_recall.find(ROOT, self.project['id'], self.request)
@@ -359,13 +440,14 @@ class Context:
 def run(tool, context):
     """{'status': 'ok', 'text'} ; une cause nommée est une réponse. 'none' : rien trouvé, la question continue vers les modèles."""
     import operator_delegate as od
+    import reprise_gh
     import reprise_verify
     try:
         text = RUN[tool](context)
         return {'status': 'ok', 'tool': tool, 'text': text} if text else {'status': 'none', 'tool': tool}
     except od.Refused as refused:
         return {'status': 'ok', 'tool': tool, 'text': refused.message}
-    except (reprise_verify.VerifyRefused, ValueError, OSError) as error:
+    except (reprise_verify.VerifyRefused, reprise_gh.GhError, ValueError, OSError) as error:
         return {'status': 'ok', 'tool': tool, 'text': f"Reprise n'a pas pu répondre : {str(error)[:300]}"}
 
 

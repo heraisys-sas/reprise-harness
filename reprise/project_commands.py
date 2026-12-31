@@ -214,7 +214,7 @@ def main(root, argv):
                     import pilotage_tools
                     request = body.get('request') or text
                     result = {'status': 'ok', **fresh, 'tool': pilotage_tools.choose(request),
-                              'resumes': pilotage_tools.resumes(request),
+                              'resumes': pilotage_tools.resumes(request), 'kind': pilotage_tools.kind(request),
                               'config': pilotage_config.propose(registry, args.project_id, request)}
                 else:
                     import operator_delegate
