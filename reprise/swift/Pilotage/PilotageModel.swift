@@ -46,6 +46,7 @@ struct PilotageProject: Identifiable, Hashable {
         var tool: String?  // outil de Reprise qui suffit à répondre, reconnu par ses règles
         var named = false  // agent nommé dans la demande
         var resumes = false
+        var config: PilotageMessage?  // réglage demandé : affiché avec son bouton, jamais envoyé
     }
 
     var projectID = UserDefaults.standard.string(forKey: "pilotageProject") ?? "" {
@@ -233,6 +234,10 @@ struct PilotageProject: Identifiable, Hashable {
         start(in: conversation, step: step) { [self] in
             if locally, calculate(question, in: conversation) { return }
             guard let delivery = await propose(question, in: conversation, step: step, project: project, profile: profile) else { return }
+            if locally, let config = delivery.config {
+                change(conversation) { $0.messages.append(config) }
+                return
+            }
             if delivery.resumes {
                 guard let halted = unanswered(before: question, in: conversation) else { _ = await use("demandes", for: delivery); return }
                 if let again = await propose(halted, in: conversation, step: step, project: project, profile: profile) { await dispatch(again) }
@@ -246,6 +251,62 @@ struct PilotageProject: Identifiable, Hashable {
             }
             await dispatch(delivery)
         }
+    }
+
+    // MARK: Configuration (un bouton, décision opérateur 28/12)
+
+    private static func configuration(_ found: [String: Any]?, request: String) -> PilotageMessage? {
+        guard let found, let text = found["text"] as? String else { return nil }
+        let action = (found["button"] as? String).map {
+            PilotageAction(button: $0, service: found["service"] as? String, operation: found["operation"] as? String,
+                           sha: found["sha256"] as? String, request: request)
+        }
+        return PilotageMessage(role: .assistant, text: text, route: "Reprise", step: auto, action: action)
+    }
+
+    func decline(_ message: UUID) {
+        guard !busy, let current else { return }
+        update(message, in: current.id) { $0.action = nil; $0.text += "\n\nRien n'a été changé." }
+        save()
+    }
+
+    /// Votre clic : applique le réglage affiché, une seule fois.
+    func apply(_ message: UUID) {
+        guard !busy, let current, let action = current.messages.first(where: { $0.id == message })?.action else { return }
+        let id = current.id, project = current.projectID
+        update(message, in: id) { $0.action = nil }
+        start(in: id, step: Self.auto) { [self] in
+            let outcome: String
+            if let service = action.service, let operation = action.operation {
+                outcome = await control(service, operation)
+            } else {
+                let result = await RepriseCLI.run(["pilotage-config-apply", "--project-id", project, "--sha256", action.sha ?? ""],
+                                                  input: ["request": action.request], handle: handle)
+                outcome = result["status"] as? String == "ok" ? result["text"] as? String ?? "Réglage appliqué." : Self.failure(result)
+                await load()
+            }
+            update(message, in: id) { $0.text += "\n\n" + outcome }
+        }
+    }
+
+    /// Même chemin que la page Services ; l'état affiché est relu, jamais supposé.
+    private func control(_ service: String, _ operation: String) async -> String {
+        guard let app = NSApp.delegate as? App, let before = app.serviceRows.first(where: { $0.id == service }) else {
+            return "Service introuvable : \(service)."
+        }
+        let operation = operation == "restart" && !ServiceStatusDisplay.canRestart(before.status) ? "start" : operation
+        let allowed = operation == "stop" ? ServiceStatusDisplay.canStop(before.status, service: service)
+            : operation == "start" ? ServiceStatusDisplay.canStart(before.status) : true
+        guard allowed else { return "\(service) : \(App.childStatusLabel(before.status)). Rien à faire." }
+        app.serviceAction(service, operation)
+        var status = before.status
+        for _ in 0..<20 {
+            try? await Task.sleep(for: .seconds(1))
+            guard let row = app.serviceRows.first(where: { $0.id == service }) else { break }
+            status = row.status
+            if operation == "stop" ? status == "stopped" : status == "running" && row.pid != before.pid { break }
+        }
+        return "\(service) : \(App.childStatusLabel(status))."
     }
 
     /// Part sans validation, sauf route payante ou agent d'une autre machine au coût inconnu.
@@ -301,7 +362,8 @@ struct PilotageProject: Identifiable, Hashable {
             }
             return Delivery(conversation: id, question: question, text: text, request: request, thread: thread?.id, sha: sha,
                             instructions: instructions, route: route, step: step, project: project, profile: profile,
-                            tool: result["tool"] as? String, named: proposal["recipient"] is String, resumes: result["resumes"] as? Bool ?? false)
+                            tool: result["tool"] as? String, named: proposal["recipient"] is String, resumes: result["resumes"] as? Bool ?? false,
+                            config: Self.configuration(result["config"] as? [String: Any], request: request))
         }
     }
 

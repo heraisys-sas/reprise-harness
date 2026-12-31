@@ -3,6 +3,15 @@ import Foundation
 // Conversations du chat Pilotage (#725) : données pures, gardées sur ce Mac. Testé seul par
 // tests/swift/pilotage_core_main.swift : ni interface, ni processus, ni modèle.
 
+/// Réglage proposé sous une réponse : rien ne change avant le clic sur `button`.
+struct PilotageAction: Equatable, Codable {
+    var button: String
+    var service: String?  // service de Reprise, avec `operation`
+    var operation: String?
+    var sha: String?  // sinon : réglage recalculé depuis `request`, refusé s'il a changé
+    var request: String
+}
+
 struct PilotageMessage: Identifiable, Equatable, Codable {
     enum Role: String, Codable { case user, assistant, notice }
     var id = UUID()
@@ -20,6 +29,7 @@ struct PilotageMessage: Identifiable, Equatable, Codable {
     var seconds: Int?  // durée totale une fois la réponse affichée
     var instructions: String?  // empreinte des consignes du persona envoyées avec la question
     var local = false  // réponse du modèle local : « Demander à ASI1 » reste possible
+    var action: PilotageAction?
     var calculations: [String]?  // opérations faites par la calculatrice pour cette réponse
 
     /// Un échange réel, à joindre comme contexte : ni attente, ni erreur, ni réponse arrêtée.

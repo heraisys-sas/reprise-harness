@@ -95,12 +95,18 @@ def _normal(request):
     return ' '.join(_fold(request).replace('’', "'").split()).strip(' ?!.')
 
 
-def recipient(request):
-    """Backend à qui la demande est confiée par son nom (« fais relire ce projet par Codex »), ou None.
-    Citer un agent ne suffit pas : « pourquoi Codex est lent ? » n'est pas une délégation."""
+def marked(request):
+    """Demande normalisée où chaque nom de route devient « @rang@ », rang dans NAMES."""
     text = _normal(request)
     for index, (name, _) in enumerate(NAMES):
         text = re.sub(r'(?<!@)\b%s\b(?!@)' % re.escape(name), f'@{index}@', text)
+    return text
+
+
+def recipient(request):
+    """Backend à qui la demande est confiée par son nom (« fais relire ce projet par Codex »), ou None.
+    Citer un agent ne suffit pas : « pourquoi Codex est lent ? » n'est pas une délégation."""
+    text = marked(request)
     found = next((match for pattern in _RECIPIENT if (match := pattern.search(text))), None)
     return NAMES[int(found.group(1))][1] if found else None
 
