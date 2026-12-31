@@ -121,6 +121,29 @@ class ChooseTests(unittest.TestCase):
                 self.assertIsNone(pt.choose(question))
 
 
+class RecipientTests(unittest.TestCase):
+    def test_named_agent_receives_the_request(self):
+        for question, backend in (
+                ('Fais relire ce projet par Codex', 'codex'), ('Envoie ça à Claude', 'claude-code'),
+                ('Demande à ChatGPT de relire ce texte', 'chatgpt'), ('Délègue la revue de sécurité à Claude Desktop', 'claude-desktop'),
+                ('Codex, relis ce module', 'codex'), ('Peux-tu demander à ASI1 pourquoi Codex est lent ?', 'dsh'),
+                ('Analyse ce dépôt avec Codex', 'codex'), ("Pose la question à l'agent distant", 'remote-ssh')):
+            with self.subTest(question):
+                self.assertEqual(pt.recipient(question), backend)
+
+    def test_a_mention_is_not_a_delegation(self):
+        for question in ('Pourquoi Codex est lent ?', "J'ai un problème avec Codex", 'Où en est ma demande à ASI1 ?', 'Essaie Codex',
+                         'Compare ASI1 et Codex', 'Bonjour', 'La réponse de Claude est fausse', 'Traduis ce message pour Claude'):
+            with self.subTest(question):
+                self.assertIsNone(pt.recipient(question))
+
+    def test_resume(self):
+        for question in ('Reprends la tâche coupée', 'relance la dernière demande interrompue', 'Continue la tâche stp'):
+            self.assertTrue(pt.resumes(question), question)
+        for question in ('Continue', 'Reprends le plan de la semaine', 'Relance le serveur ChatGPT'):
+            self.assertFalse(pt.resumes(question), question)
+
+
 class TrialTests(unittest.TestCase):
     """« Pas de test en boucle infinie » : un envoi par demande, relu s'il est récent, borné s'il échoue."""
 

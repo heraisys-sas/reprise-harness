@@ -208,7 +208,9 @@ def main(root, argv):
                                            args.scope, args.phase, body.get('request'))
                 if args.command == 'pilotage-propose':
                     import pilotage_tools
-                    result = {'status': 'ok', **fresh, 'tool': pilotage_tools.choose(body.get('request') or text)}
+                    request = body.get('request') or text
+                    result = {'status': 'ok', **fresh, 'tool': pilotage_tools.choose(request),
+                              'resumes': pilotage_tools.resumes(request)}
                 else:
                     import operator_delegate
                     import dsh_expert
@@ -217,6 +219,9 @@ def main(root, argv):
                     # Le fil poursuivi a déjà reçu les consignes du persona.
                     question = text if args.thread_id else pilotage.with_instructions(
                         personas, fresh['proposal']['persona'], text)
+                    if fresh['proposal']['recipient']:
+                        import pilotage_tools
+                        question = pilotage_tools.RECIPIENT_NOTE + question
                     result = {'status': 'ok', 'send': pilotage.send(fresh, args.sha256, question,
                                                                     _pilotage_sender(registry, args))}
             elif args.command == 'persona-routes':
