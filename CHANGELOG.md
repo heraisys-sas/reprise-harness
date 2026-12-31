@@ -1,6 +1,6 @@
 ## 0.5.0 — Super Team, Pilotage enrichi, Clients MCP et metaaid supervisé
 
-*Release couvrant les fusions dans `dev` du 29 au 31/12/2026 (19 PR) ; faits saillants :*
+*Release couvrant les fusions dans `dev` du 29 au 31/12/2026 (20 PR) ; faits saillants :*
 
 ### Pilotage
 - Pilotage : les calculs sont faits par Reprise, pas par le modèle ; le calcul effectué s'affiche sous la réponse (#810 / #811).
@@ -27,6 +27,9 @@
 ### Protection G1 et DSH
 - DSH lancé par Reprise ne demande plus de titre de conversation (`session-title-llm`) à une route facturée à l'usage (#843 / #844).
 - Recherche web DeepSeek (`web-search-deepseek`, `web-deepseek-api`) coupée hors route DeepSeek dans `dsh_expert.overlay_text()`, et désactivation des deux entrées (plus `session-title-llm`) dans `dsh_vm.write_home()` (#863 / #864).
+
+### Revues croisées
+- `reprise gh record-review --presence` transmet désormais le SHA-256 complet (64 caractères hexadécimaux) à `operator_presence.confirm()` au lieu d'une valeur tronquée à 16 caractères (#870 / #872). À confirmer avec Touch ID après déploiement.
 
 ### Essai ACP natif
 - Corrections des faux échecs de `dsh` et `agy` dans `experiments/acp/` (`AgentTimeout` distinct de `AgentGone`, `turn_timeout` à 1200 s pour `agy`, détection `agent executor error:`, lecture de `configOptions` G1, `seen['over']`, rapprochement par chemins absolus et `_fold_code()` pour `run_code`) (#855 / #857). Critère réel `agy` restant à confirmer.
