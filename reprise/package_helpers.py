@@ -41,7 +41,8 @@ ASSETS += ('delegation_resume.py',)  # Lot C #239 : moteur de reprise observe-on
 ASSETS += ('app_clones.py',)  # #255 : pilotage UI des clones d'app (clone-inspect/plan/apply/verify).
 ASSETS += ('codex_thread_observer.py',)  # #245 : observation lecture seule des conversations Codex récentes.
 ASSETS += ('metaai_reprise_build.py', 'metaai_reprise_client.py', 'metaai_ui_dispatch.py',
-           'metaai_patch_dylib_path.py', 'metaai_reprise.m', 'metaai_sec_shim.m')  # Redéploiement ReMetaAI via reprise metaai-integration-* (GUI) ; sources .m requises par compile_dylibs().
+           'metaai_patch_dylib_path.py', 'metaai_reprise.m', 'metaai_sec_shim.m',
+           'metaaid.py', 'metaai_bridge_watch.py')  # #564 lot 3 : metaaid supervisé par Reprise.app ; Redéploiement ReMetaAI via reprise metaai-integration-* (GUI) ; sources .m requises par compile_dylibs().
 ASSETS += ('metaai_bundle.py',)  # #318 : paquet de revue Meta AI, importé par expert_mcp.
 ASSETS += ('expert_schemas.py', 'expert_slots.py', 'expert_readonly.py', 'dsh_jobs.py')  # Modules extraits de expert_mcp.py.
 ASSETS += ('expert_router.py',)  # #271 : importé par expert_mcp après chaque délégation.

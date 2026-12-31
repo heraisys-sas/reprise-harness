@@ -179,5 +179,54 @@ class NoDetachedLaunchTests(unittest.TestCase):
         self.assertNotIn('"desktop-server-start"', native)
 
 
+class MetaaidSupervisedTests(unittest.TestCase):
+    def test_metaaid_registered_and_delegates_supervised(self):
+        self.assertIn('metaaid', managed_services.SERVICES)
+        self.assertIn('metaaid', managed_services.RUNNERS)
+        with mock.patch('metaaid.main', return_value=0) as entry:
+            self.assertEqual(managed_services._metaaid(), 0)
+            entry.assert_called_once_with(supervised=True)
+
+    def test_legacy_launchagent_returns_lock_held_exit(self):
+        import metaaid
+        with mock.patch('sys.stderr'), mock.patch.object(metaaid, 'acquire_lock') as lock, \
+             mock.patch.object(metaaid, 'load_config') as load_cfg:
+            code = metaaid.main(supervised=True, legacy_check=lambda: True)
+        self.assertEqual(code, managed_services.LOCK_HELD_EXIT)
+        lock.assert_not_called()
+        load_cfg.assert_not_called()
+
+    def test_existing_lock_returns_lock_held_exit(self):
+        import fcntl
+        import metaaid
+        with tempfile.TemporaryDirectory(prefix='r564-m-', dir=short_tmp()) as tmp:
+            lock_path = Path(tmp) / 'metaaid.lock'
+            with lock_path.open('a') as held:
+                fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with mock.patch('sys.stderr'), mock.patch.object(metaaid, 'load_config') as load_cfg:
+                    code = metaaid.main(supervised=True, lock_path=lock_path, legacy_check=lambda: False)
+            self.assertEqual(code, managed_services.LOCK_HELD_EXIT)
+            load_cfg.assert_not_called()
+
+    def test_stop_event_exits_cleanly_and_releases_lock(self):
+        import metaaid
+        with tempfile.TemporaryDirectory(prefix='r564-m-', dir=short_tmp()) as tmp:
+            lock_path = Path(tmp) / 'metaaid.lock'
+            bridge_root = Path(tmp) / 'bridge'
+            stop = threading.Event()
+            stop.set()
+            cfg = {'enabled': True, 'bridge_root': str(bridge_root), 'poll_s': 2.0,
+                   'taskstore': None, 'ui_bridge': False, 'purge_interval_s': 0}
+            with mock.patch.object(metaaid, 'load_config', return_value=cfg), \
+                 mock.patch.object(metaaid, 'log'), \
+                 mock.patch('metaai_bridge_watch.watch_loop'):
+                code = metaaid.main(supervised=True, stop_event=stop,
+                                    lock_path=lock_path, legacy_check=lambda: False)
+            self.assertEqual(code, 0)
+            handle = metaaid.acquire_lock(lock_path)
+            self.assertIsNotNone(handle)
+            handle.close()
+
+
 if __name__ == '__main__':
     unittest.main()

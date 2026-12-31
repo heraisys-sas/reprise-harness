@@ -52,6 +52,9 @@ extension App {
             "chatgpt-holder": ("holder ChatGPT et copie ReChatGPT",
                                NSString(string: RuntimePaths.chatgptHolderSocket).expandingTildeInPath, nil,
                                "Ferme aussi ReChatGPT ; les délégations ChatGPT échoueront."),
+            "metaaid": ("pont fichiers Meta AI",
+                        NSString(string: "~/Library/Application Support/Reprise/metaaid-bridge").expandingTildeInPath, nil,
+                        "Les délégations et revues Meta AI ne seront plus traitées."),
         ]
         return childServices.map { service in
             let name = service.spec.name
@@ -395,10 +398,10 @@ struct ClientReleasesCard: View {
         if let metaaid = report["metaaid"] as? [String: Any] {
             Divider()
             HStack(spacing: 10) {
-                StatusBadge(label: "Indépendant", tone: .neutral, context: "metaaid", showsSymbol: false)
+                StatusBadge(label: "LaunchAgent hérité", tone: .attention, context: "metaaid", showsSymbol: false)
                 VStack(alignment: .leading, spacing: 1) {
                     Text("metaaid (ReMetaAI)").font(.callout.weight(.semibold))
-                    Text("PID \(metaaid["pid"] as? Int ?? 0) · hors integration-releases · \(formatAge(metaaid["age_s"] as? Int ?? 0))")
+                    Text("PID \(metaaid["pid"] as? Int ?? 0) · hors Reprise.app · \(formatAge(metaaid["age_s"] as? Int ?? 0))")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
