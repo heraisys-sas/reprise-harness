@@ -118,6 +118,31 @@ class RecordDelegatedReviewTests(unittest.TestCase):
             self._call('k-run')
         self.assertEqual(self.gh_store.reviews('o/r', 42, HEAD), [])
 
+    def test_cmd_record_review_presence_passes_full_sha256(self):
+        import argparse
+        import operator_presence
+        seen = {}
+        expected = hashlib.sha256(b'o/r#42:k-ok').hexdigest()
+
+        def fake_confirm(sha256, reason):
+            seen['sha256'] = sha256
+            seen['reason'] = reason
+            self.assertRegex(sha256, r'^[0-9a-f]{64}$')
+            return True
+
+        args = argparse.Namespace(
+            repo='o/r', number=42, request_key='k-ok', state=str(self.state),
+            requester_harness='antigravity', project_root=None, presence=True,
+            auth='no_tty', registry=None, actor=reprise_gh.OPERATOR, token_id=None, harness_id='operator',
+        )
+        with patch.object(operator_presence, 'confirm', side_effect=fake_confirm), \
+                patch.object(reprise_gh, '_pulls_call', return_value={'status': 201}) as calls, \
+                patch.object(reprise_gh, '_emit_json'):
+            self.assertEqual(reprise_gh._cmd_record_review(args), 0)
+        self.assertEqual(seen['sha256'], expected)
+        self.assertEqual(args.auth, 'presence')
+        self.assertEqual(calls.call_count, 1)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -1076,7 +1076,7 @@ def _cmd_record_review(args):
     state_dir = args.state or str(state_directory(Path(__file__).resolve().parent))
     if args.presence:
         import operator_presence
-        digest = hashlib.sha256(('%s#%d:%s' % (repo, args.number, args.request_key)).encode('utf-8')).hexdigest()[:16]
+        digest = hashlib.sha256(('%s#%d:%s' % (repo, args.number, args.request_key)).encode('utf-8')).hexdigest()
         try:
             operator_presence.confirm(digest, 'Enregistrer la revue verifiee %s sur #%d' % (args.request_key, args.number))
         except operator_presence.PresenceRefused as exc:
