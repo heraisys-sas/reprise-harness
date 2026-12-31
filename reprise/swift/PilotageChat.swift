@@ -5,6 +5,9 @@ import SwiftUI
 // pilotage-propose ; l'envoi de pilotage-send (voie opérateur #441). Une route gratuite ou
 // incluse part sans boîte de dialogue ; une route payante ou de coût inconnu demande toujours
 // votre accord (#310). L'état vit dans PilotageModel : quitter la page n'arrête rien (#725).
+// Le bandeau « Avancement » (#851) affiche l'étape (etape:) et la phase (phase:) des issues
+// suivies ; un déplacement passe par le même chemin audité que le Kanban : proposition scellée
+// puis application avec Touch ID liée au sha256 (#439, #445).
 
 struct PilotageChatPage: View {
     @Bindable private var model = PilotageModel.shared
@@ -14,6 +17,7 @@ struct PilotageChatPage: View {
     var body: some View {
         VStack(spacing: 0) {
             PilotageHeader(model: model)
+            PilotageAvancementView(projectID: model.projectID).id(model.projectID)
             Divider()
             ScrollViewReader { proxy in
                 ScrollView {
