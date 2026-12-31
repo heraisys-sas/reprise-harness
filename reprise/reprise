@@ -278,6 +278,11 @@ if len(sys.argv) > 1 and sys.argv[1] == 'super-team':
     import super_team_cli
     sys.exit(super_team_cli.main(sys.argv[2:]))
 
+if len(sys.argv) > 1 and sys.argv[1] == 'client-releases':
+    # #865 : releases actives des clients MCP (lecture seule, zéro secret exposé).
+    import client_releases
+    sys.exit(client_releases.main(Path(__file__).resolve().parent, sys.argv[2:]))
+
 if len(sys.argv) > 1 and sys.argv[1] == 'delegation-report':
     # #700 : que sont devenues les délégations ; lecture seule, des nombres seulement.
     import delegation_report

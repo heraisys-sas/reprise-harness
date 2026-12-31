@@ -148,6 +148,8 @@ struct ServicesPage: View {
 
             if let row = selected { detail(row) }
             containerService
+            ClientReleasesCard(app: app)  // #865 : releases actives des clients MCP + rechargement propre
+                .padding(.top, 8)
             ClonedAppsCard(app: app)  // #581 : copies pilotées par ces services (déplacée d'Intégrations)
                 .padding(.top, 8)
             }
@@ -244,6 +246,250 @@ struct ServicesPage: View {
             NSWorkspace.shared.open([file], withApplicationAt: console, configuration: NSWorkspace.OpenConfiguration())
         } else {
             NSWorkspace.shared.open(file)
+        }
+    }
+}
+
+/// #865 : releases actives des clients MCP et rechargement propre (jamais de kill forcé).
+struct ClientReleasesCard: View {
+    @ObservedObject var app: App
+    @State private var loaded: Loaded<[String: Any]> = .idle
+    @State private var reloadTargets: [[String: Any]] = []
+    @State private var showConfirm = false
+    @State private var reloading = false
+    @State private var note: (String, StatusTone)?
+
+    private static let allowedApps: Set<String> = [
+        "DeepSeek Harness.app", "Antigravity.app", "ReClaude.app",
+        "Claude.app", "ReChatGPT.app", "ChatGPT.app",
+    ]
+
+    private var ready: Bool { app.stateReady && !app.setupBusy && app.runtimeError == nil }
+
+    var body: some View {
+        SettingsCard(title: "Clients MCP et releases",
+                     summary: "Version réellement chargée par chaque client ouvert (lecture seule, sans secret).",
+                     status: cardStatus.label, ok: cardStatus.ok) {
+            HStack(spacing: 10) {
+                Button { load() } label: { Label("Actualiser", systemImage: "arrow.clockwise") }
+                    .disabled(!ready || reloading)
+                if staleTargets.count > 0 {
+                    Button {
+                        reloadTargets = staleTargets
+                        showConfirm = true
+                    } label: {
+                        Label("Recharger les clients périmés (\(staleTargets.count))…", systemImage: "arrow.triangle.2.circlepath")
+                    }
+                    .disabled(reloading)
+                }
+                if reloading { InlineStatus(busy: true, message: "Fermeture propre et relance en cours…") }
+                Spacer()
+                if case .ready(let report) = loaded, let latest = report["latest_short"] as? String {
+                    let full = report["latest_release"] as? String ?? latest
+                    let count = report["releases_on_disk"] as? Int ?? 0
+                    Text("Dernière : \(latest) · \(count) sur disque")
+                        .font(.caption.monospaced()).foregroundStyle(.secondary)
+                        .help(full)
+                }
+            }
+            if let note {
+                Label(note.0, systemImage: note.1.symbol)
+                    .font(.caption).foregroundStyle(note.1.color)
+            }
+            switch loaded {
+            case .idle, .loading:
+                InlineStatus(busy: true, message: "Lecture des clients MCP actifs…")
+            case .failed(let message):
+                FailureNote(message: message, retry: load)
+            case .ready(let report):
+                content(report)
+            }
+        }
+        .onAppear { if ready, case .idle = loaded { load() } }
+        .onChange(of: ready) { _, isReady in if isReady, case .idle = loaded { load() } }
+        .confirmationDialog(confirmTitle, isPresented: $showConfirm, titleVisibility: .visible) {
+            Button("Quitter et relancer", role: .destructive) {
+                let targets = reloadTargets
+                reloadTargets = []
+                reloadClients(targets)
+            }
+            Button("Annuler", role: .cancel) { reloadTargets = [] }
+        } message: {
+            Text(confirmMessage)
+        }
+    }
+
+    private var staleTargets: [[String: Any]] {
+        guard case .ready(let report) = loaded else { return [] }
+        return (report["clients"] as? [[String: Any]] ?? []).filter {
+            let status = $0["status"] as? String ?? ""
+            return (status == "stale" || status == "mixed") && ($0["reloadable"] as? Bool == true)
+        }
+    }
+
+    private var cardStatus: (label: String, ok: Bool) {
+        switch loaded {
+        case .ready(let report):
+            let stale = report["stale_count"] as? Int ?? 0
+            if stale > 0 { return ("\(stale) à recharger", false) }
+            let clients = report["clients"] as? [[String: Any]] ?? []
+            if clients.isEmpty { return ("Aucun client MCP", true) }
+            return ("À jour", true)
+        case .failed:
+            return ("Erreur", false)
+        default:
+            return ("Lecture…", true)
+        }
+    }
+
+    private var confirmTitle: String {
+        if reloadTargets.count == 1, let name = reloadTargets[0]["name"] as? String {
+            return "Quitter et relancer \(name) ?"
+        }
+        return "Quitter et relancer \(reloadTargets.count) client(s) ?"
+    }
+
+    private var confirmMessage: String {
+        let names = reloadTargets.compactMap { $0["name"] as? String }.joined(separator: ", ")
+        let hasAgy = reloadTargets.contains { ($0["id"] as? String) == "antigravity" }
+        return "Demande proprement à \(names) de quitter puis rouvre l’application (équivalent Cmd+Q, aucun arrêt forcé). Les échanges en cours seront interrompus."
+            + (hasAgy ? " Attention : relancer Antigravity interrompt aussi la conversation d’agent active." : "")
+    }
+
+    @ViewBuilder private func content(_ report: [String: Any]) -> some View {
+        let clients = report["clients"] as? [[String: Any]] ?? []
+        if clients.isEmpty {
+            Text("Aucun processus MCP (`claude_mcp`, `expert_mcp`, `reprise_gh_mcp`) détecté.")
+                .font(.callout).foregroundStyle(.secondary)
+        } else {
+            VStack(spacing: 0) {
+                ForEach(clients.indices, id: \.self) { index in
+                    if index > 0 { Divider() }
+                    clientRow(clients[index])
+                }
+            }
+        }
+        if let metaaid = report["metaaid"] as? [String: Any] {
+            Divider()
+            HStack(spacing: 10) {
+                StatusBadge(label: "Indépendant", tone: .neutral, context: "metaaid", showsSymbol: false)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("metaaid (ReMetaAI)").font(.callout.weight(.semibold))
+                    Text("PID \(metaaid["pid"] as? Int ?? 0) · hors integration-releases · \(formatAge(metaaid["age_s"] as? Int ?? 0))")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+            .padding(.vertical, 6)
+        }
+    }
+
+    @ViewBuilder private func clientRow(_ client: [String: Any]) -> some View {
+        let name = client["name"] as? String ?? (client["id"] as? String ?? "?")
+        let status = client["status"] as? String ?? "unknown"
+        let shortReleases = (client["releases_short"] as? [String] ?? []).joined(separator: ", ")
+        let fullReleases = (client["releases"] as? [String] ?? []).joined(separator: "\n")
+        let count = client["process_count"] as? Int ?? 0
+        let age = client["oldest_age_s"] as? Int ?? 0
+        let reloadable = client["reloadable"] as? Bool == true
+        let scripts = (client["scripts"] as? [String] ?? []).joined(separator: ", ")
+        HStack(alignment: .center, spacing: 12) {
+            statusBadge(status, context: name)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name).font(.callout.weight(.semibold))
+                Text("\(count) proc. · release \(shortReleases.isEmpty ? "—" : shortReleases) · \(formatAge(age))")
+                    .font(.caption.monospaced()).foregroundStyle(.secondary)
+                    .help(fullReleases + (scripts.isEmpty ? "" : "\n" + scripts))
+                if !reloadable && (client["id"] as? String) == "claude-code" {
+                    Text("Sessions terminal : redémarrer les sessions claude.").font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            Spacer()
+            if reloadable {
+                Button("Quitter et relancer…") {
+                    reloadTargets = [client]
+                    showConfirm = true
+                }
+                .buttonStyle(.bordered)
+                .disabled(reloading)
+            }
+        }
+        .padding(.vertical, 6)
+    }
+
+    @ViewBuilder private func statusBadge(_ status: String, context: String) -> some View {
+        switch status {
+        case "up_to_date": StatusBadge(label: "À jour", tone: .ok, context: context)
+        case "stale": StatusBadge(label: "Ancienne version", tone: .attention, context: context)
+        case "mixed": StatusBadge(label: "Versions mixtes", tone: .attention, context: context)
+        default: StatusBadge(label: "Inconnu", tone: .neutral, context: context)
+        }
+    }
+
+    private func formatAge(_ seconds: Int) -> String {
+        if seconds >= 86400 { return "\(seconds / 86400) j \((seconds % 86400) / 3600) h" }
+        if seconds >= 3600 { return "\(seconds / 3600) h \((seconds % 3600) / 60) min" }
+        if seconds >= 60 { return "\(seconds / 60) min" }
+        return "\(seconds) s"
+    }
+
+    private func load() {
+        guard ready else { return }
+        loaded = .loading
+        Task {
+            let result = await RepriseCLI.run(["client-releases"])
+            if result["status"] as? String == "ok" {
+                loaded = .ready(result)
+            } else {
+                let msg = (result["message"] as? String) ?? (result["error"] as? String) ?? "Lecture des clients impossible."
+                loaded = .failed(msg)
+            }
+        }
+    }
+
+    private func reloadClients(_ targets: [[String: Any]]) {
+        guard !targets.isEmpty else { return }
+        reloading = true
+        note = nil
+        Task {
+            var reloaded: [String] = []
+            var pending: [String] = []
+            for target in targets {
+                guard let path = target["app_path"] as? String else { continue }
+                let name = target["name"] as? String ?? path
+                let url = URL(fileURLWithPath: path).standardizedFileURL
+                guard Self.allowedApps.contains(url.lastPathComponent),
+                      FileManager.default.fileExists(atPath: url.path) else {
+                    pending.append("\(name) (chemin refusé)")
+                    continue
+                }
+                let running = NSWorkspace.shared.runningApplications.filter {
+                    $0.bundleURL?.standardizedFileURL.path == url.path
+                        && $0.bundleIdentifier != Bundle.main.bundleIdentifier
+                }
+                for proc in running { _ = proc.terminate() }
+                let deadline = Date().addingTimeInterval(15)
+                while Date() < deadline {
+                    if running.allSatisfy({ $0.isTerminated }) { break }
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                }
+                let ok: Bool
+                if running.allSatisfy({ $0.isTerminated }) {
+                    let config = NSWorkspace.OpenConfiguration()
+                    ok = (try? await NSWorkspace.shared.openApplication(at: url, configuration: config)) != nil
+                } else {
+                    ok = false
+                }
+                if ok { reloaded.append(name) } else { pending.append(name) }
+            }
+            reloading = false
+            if pending.isEmpty {
+                note = ("Relancé : " + reloaded.joined(separator: ", ") + ".", .ok)
+            } else {
+                note = ("Relance incomplète (" + pending.joined(separator: ", ") + ") : fermeture annulée ou encore en cours.", .attention)
+            }
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            load()
         }
     }
 }
