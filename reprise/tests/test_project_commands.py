@@ -146,6 +146,37 @@ class ProjectCommandsTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(projects['defaults'], ['logiciel'])
 
+    def test_cli_associate_agy_stdin_json_and_persona_routes_all(self):
+        result, created = self.command('project-create', '--name', 'Atlas',
+                                       '--root', str(self.repo), '--source', str(self.repo))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        project_id = created['project']['id']
+        result, associated = self.command('project-associate', '--project-id', project_id,
+                                          '--harness', 'agy', '--workspace', str(self.repo))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(associated['project']['workspaces'], {'agy': str(self.repo)})
+
+        # --config-file - (stdin) évite le JSON en argv (G2).
+        cfg = json.dumps({'full': ['python3', '-m', 'unittest'], 'cwd': '.', 'timeouts': {'targeted': 300, 'full': 900}})
+        proc = subprocess.run([sys.executable, str(self.reprise), 'project-verify-set',
+                               '--project-id', project_id, '--config-file', '-'],
+                              input=cfg, cwd=self.base, env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(json.loads(proc.stdout)['project']['verify']['timeouts']['full'], 900)
+
+        # --body-file - (stdin) sur catalog-propose.
+        body = json.dumps({'name': 'Testeur', 'specialty': 'essais', 'routes': [{'harness': 'codex'}]})
+        proc = subprocess.run([sys.executable, str(self.reprise), 'catalog-propose',
+                               '--kind', 'persona', '--id', 'testeur', '--body-file', '-'],
+                              input=body, cwd=self.base, env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(json.loads(proc.stdout)['proposal']['id'], 'testeur')
+
+        result, all_routes = self.command('persona-routes', '--all')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('relecteur', all_routes['routes'])
+        self.assertIn('routes', all_routes['routes']['relecteur'])
+
     def test_cli_refuses_unknown_project_and_bad_harness_with_json(self):
         result, missing = self.command('project-rename', '--project-id', 'missing', '--name', 'Renamed')
         self.assertEqual(result.returncode, 1)

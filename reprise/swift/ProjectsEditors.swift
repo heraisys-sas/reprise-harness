@@ -392,9 +392,9 @@ struct PersonaEditor: View {
 
     private func run(apply sha: String?) async -> [String: Any] {
         var args = [sha == nil ? "catalog-propose" : "catalog-apply", "--kind", "persona", "--id", draft.id,
-                    "--body", jsonArgument(draft.json)]
+                    "--body-file", "-"]
         if let sha { args += ["--sha256", sha] }
-        return await RepriseCLI.run(args)
+        return await RepriseCLI.run(args, input: draft.json)
     }
 }
 
@@ -818,9 +818,9 @@ struct TemplateEditor: View {
 
     private func run(_ sha: String?) async -> [String: Any] {
         var args = [sha == nil ? "catalog-propose" : "catalog-apply", "--kind", kind, "--id", trimmedID,
-                    "--body", jsonArgument(composedBody())]
+                    "--body-file", "-"]
         if let sha { args += ["--sha256", sha] }
-        return await RepriseCLI.run(args)
+        return await RepriseCLI.run(args, input: composedBody())
     }
 }
 
@@ -854,11 +854,20 @@ struct WorkflowEditor: View {
             case .failed(let message): FailureNote(message: message, retry: load)
             case .ready: editor
             }
-            HStack { Spacer(); Button("Fermer", role: .cancel) { onDone(false) } }
+            HStack {
+                Spacer()
+                Button("Fermer", role: .cancel) { onDone(false) }
+                    .keyboardShortcut(.cancelAction)
+            }
         }
         .padding(Layout.cardPadding)
-        .frame(minWidth: 760, minHeight: 680)
+        .frame(minWidth: 740, idealWidth: 800, minHeight: 540, idealHeight: 680)
         .task { if case .idle = loaded { load() } }
+        .onChange(of: projectTemplateChoice) { _, _ in
+            let valid = Set(phases.compactMap { $0["id"] as? String })
+            if !editingPhase.isEmpty, !valid.contains(editingPhase) { editingPhase = "" }
+            if !valid.contains(currentPhase), let first = phases.first?["id"] as? String { currentPhase = first }
+        }
     }
 
     private var phases: [[String: Any]] {
@@ -873,60 +882,75 @@ struct WorkflowEditor: View {
         return template?["steps"] as? [[String: Any]] ?? []
     }
 
+    /// Personas du catalogue + identifiants encore affectés mais supprimés du catalogue (#880).
+    private var personaOptions: [(String, String)] {
+        var ids = Set(personas.keys)
+        if !baseOrchestrator.isEmpty { ids.insert(baseOrchestrator) }
+        for value in baseSteps.values where !value.isEmpty && !value.hasPrefix("@") { ids.insert(value) }
+        for table in overrides.values {
+            for value in table.values where !value.isEmpty && !value.hasPrefix("@") { ids.insert(value) }
+        }
+        return ids.sorted().map { id in (id, personas[id] ?? "\(id) (introuvable)") }
+    }
+
     @ViewBuilder private var editor: some View {
-        Form {
-            Section("Gabarits du projet") {
-                Picker("Phases", selection: $projectTemplateChoice) {
-                    Text("Copie actuelle du projet").tag("")
-                    ForEach(projectTemplates.keys.sorted(), id: \.self) { key in
-                        Text("Réappliquer « \(projectTemplates[key]?["name"] as? String ?? key) »").tag(key)
+        ScrollView {
+            Form {
+                Section("Gabarits du projet") {
+                    Picker("Phases", selection: $projectTemplateChoice) {
+                        Text("Copie actuelle du projet").tag("")
+                        ForEach(projectTemplates.keys.sorted(), id: \.self) { key in
+                            Text("Réappliquer « \(projectTemplates[key]?["name"] as? String ?? key) »").tag(key)
+                        }
+                    }
+                    Picker("Cycle", selection: $cycleTemplateChoice) {
+                        Text("Copie actuelle du projet").tag("")
+                        ForEach(cycleTemplates.keys.sorted(), id: \.self) { key in
+                            Text("Réappliquer « \(cycleTemplates[key]?["name"] as? String ?? key) »").tag(key)
+                        }
+                    }
+                    Picker("Phase en cours", selection: $currentPhase) {
+                        ForEach(Array(phases.enumerated()), id: \.offset) { _, phase in
+                            Text(phase["name"] as? String ?? "").tag(phase["id"] as? String ?? "")
+                        }
                     }
                 }
-                Picker("Cycle", selection: $cycleTemplateChoice) {
-                    Text("Copie actuelle du projet").tag("")
-                    ForEach(cycleTemplates.keys.sorted(), id: \.self) { key in
-                        Text("Réappliquer « \(cycleTemplates[key]?["name"] as? String ?? key) »").tag(key)
+                Section("Affectations") {
+                    Picker("Modifier", selection: $editingPhase) {
+                        Text("Base (toutes les phases)").tag("")
+                        ForEach(Array(phases.enumerated()), id: \.offset) { _, phase in
+                            Text("Phase « \(phase["name"] as? String ?? "") »").tag(phase["id"] as? String ?? "")
+                        }
                     }
-                }
-                Picker("Phase en cours", selection: $currentPhase) {
-                    ForEach(phases.indices, id: \.self) { index in
-                        Text(phases[index]["name"] as? String ?? "").tag(phases[index]["id"] as? String ?? "")
-                    }
-                }
-            }
-            Section("Affectations") {
-                Picker("Modifier", selection: $editingPhase) {
-                    Text("Base (toutes les phases)").tag("")
-                    ForEach(phases.indices, id: \.self) { index in
-                        Text("Phase « \(phases[index]["name"] as? String ?? "") »").tag(phases[index]["id"] as? String ?? "")
-                    }
-                }
-                Picker("Orchestrateur", selection: orchestratorBinding) {
-                    if !editingPhase.isEmpty { Text("Hérité de la base").tag(Self.inherit) }
-                    Text("Aucun").tag("")
-                    ForEach(personas.keys.sorted(), id: \.self) { key in Text(personas[key] ?? key).tag(key) }
-                }
-                ForEach(steps.indices, id: \.self) { index in
-                    let step = steps[index]
-                    let sid = step["id"] as? String ?? ""
-                    Picker(selection: stepBinding(sid)) {
+                    Picker("Orchestrateur", selection: orchestratorBinding) {
                         if !editingPhase.isEmpty { Text("Hérité de la base").tag(Self.inherit) }
-                        Text("Personne").tag("")
-                        Text("Orchestrateur de la phase").tag("@orchestrateur")
-                        Text("Vérification automatique (runner)").tag("@runner")
-                        ForEach(personas.keys.sorted(), id: \.self) { key in Text(personas[key] ?? key).tag(key) }
-                    } label: {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(step["name"] as? String ?? sid)
-                            Text("rôle : " + (step["roles"] as? [String] ?? []).map { schema?.role($0) ?? $0 }.joined(separator: ", "))
-                                .font(.caption).foregroundStyle(.secondary)
+                        Text("Aucun").tag("")
+                        ForEach(personaOptions, id: \.0) { key, name in Text(name).tag(key) }
+                    }
+                    ForEach(Array(steps.enumerated()), id: \.offset) { _, step in
+                        let sid = step["id"] as? String ?? ""
+                        Picker(selection: stepBinding(sid)) {
+                            if !editingPhase.isEmpty { Text("Hérité de la base").tag(Self.inherit) }
+                            Text("Personne").tag("")
+                            Text("Orchestrateur de la phase").tag("@orchestrateur")
+                            Text("Vérification automatique (runner)").tag("@runner")
+                            ForEach(personaOptions, id: \.0) { key, name in Text(name).tag(key) }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(step["name"] as? String ?? sid)
+                                Text("rôle : " + (step["roles"] as? [String] ?? []).map { schema?.role($0) ?? $0 }.joined(separator: ", "))
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
                         }
                     }
                 }
             }
+            .formStyle(.grouped)
         }
-        .formStyle(.grouped)
-        ProposeApplyBar(propose: { await run(nil) }, apply: { sha in await run(sha) }, onApplied: { onDone(true) })
+        ProposeApplyBar(invalidationKey: jsonArgument(composedBody()),
+                        propose: { await run(nil) },
+                        apply: { sha in await run(sha) },
+                        onApplied: { onDone(true) })
     }
 
     private var orchestratorBinding: Binding<String> {
@@ -988,9 +1012,9 @@ struct WorkflowEditor: View {
 
     private func run(_ sha: String?) async -> [String: Any] {
         var args = [sha == nil ? "project-workflow-propose" : "project-workflow-apply", "--project-id", projectID,
-                    "--body", jsonArgument(composedBody())]
+                    "--body-file", "-"]
         if let sha { args += ["--sha256", sha] }
-        return await RepriseCLI.run(args)
+        return await RepriseCLI.run(args, input: composedBody())
     }
 
     private func load() {
@@ -1107,12 +1131,29 @@ struct ProjectSettingsView: View {
     var onChanged: () -> Void
     @State private var name = ""
     @State private var harness = "codex"
+    @State private var customHarness = ""
     @State private var workspace = ""
     @State private var verify = ""
+    @State private var schema: EditorSchema?
     @State private var message: (String, StatusTone)?
     @State private var busy = false
+    @State private var confirmClearVerify = false
 
+    static let customSentinel = "__autre__"
     var id: String { project["id"] as? String ?? "" }
+    private var projectSignature: String { jsonArgument(project) }
+
+    private var harnessOptions: [String] {
+        let existing = (project["workspaces"] as? [String: Any] ?? [:]).keys
+        var union = Set(["agy", "claude", "codex", "harness"])
+        union.formUnion(existing)
+        if let backends = schema?.backends { union.formUnion(backends) }
+        return union.sorted()
+    }
+
+    private var effectiveHarness: String {
+        harness == Self.customSentinel ? customHarness.trimmingCharacters(in: .whitespaces) : harness
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -1123,46 +1164,122 @@ struct ProjectSettingsView: View {
                     row("Dépôt source", project["source_repository"] as? String)
                 }
             }
-            Form {
-                Section("Nom") {
-                    HStack {
-                        TextField("Nom du projet", text: $name)
-                        Button("Renommer") { act(["project-rename", "--project-id", id, "--name", name], done: "Projet renommé.") }
-                            .disabled(busy || name.isEmpty || name == project["name"] as? String)
-                    }
-                }
-                Section("Workspaces des harness") {
-                    let workspaces = project["workspaces"] as? [String: Any] ?? [:]
-                    if workspaces.isEmpty { Text("Aucun workspace associé.").foregroundStyle(.secondary) }
-                    ForEach(workspaces.keys.sorted(), id: \.self) { key in
-                        LabeledContent(key) { Text(workspaces[key] as? String ?? "").textSelection(.enabled) }
-                    }
-                    Picker("Harness", selection: $harness) {
-                        ForEach(["codex", "harness", "claude"], id: \.self) { Text($0).tag($0) }
-                    }
-                    FolderField(label: "Racine du worktree ou du clone", path: $workspace)
-                    Button("Associer") {
-                        act(["project-associate", "--project-id", id, "--harness", harness, "--workspace", workspace], done: "Workspace associé.")
-                    }
-                    .disabled(busy || workspace.isEmpty)
-                }
-                Section("Commande de vérification (CI locale)") {
-                    Text("JSON {full, cwd, base, targeted, timeouts} : argv en liste, jamais une chaîne shell ; chemins relatifs au dépôt.")
-                        .font(.caption).foregroundStyle(.secondary)
-                    TextEditor(text: $verify).font(.caption.monospaced()).frame(minHeight: 120)
-                    HStack {
-                        Button("Enregistrer") { saveVerify() }.disabled(busy || verify.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        Button("Retirer", role: .destructive) {
-                            act(["project-verify-set", "--project-id", id, "--clear"], done: "Commande de vérification retirée.")
+            Surface {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Nom").font(.headline)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 10) {
+                            TextField("Nom du projet", text: $name)
+                            Button("Renommer") { act(["project-rename", "--project-id", id, "--name", name], done: "Projet renommé.") }
+                                .disabled(busy || name.trimmingCharacters(in: .whitespaces).isEmpty || name == project["name"] as? String)
                         }
-                        .disabled(busy || project["verify"] == nil || project["verify"] is NSNull)
+                        VStack(alignment: .leading, spacing: 8) {
+                            TextField("Nom du projet", text: $name)
+                            Button("Renommer") { act(["project-rename", "--project-id", id, "--name", name], done: "Projet renommé.") }
+                                .disabled(busy || name.trimmingCharacters(in: .whitespaces).isEmpty || name == project["name"] as? String)
+                        }
                     }
                 }
             }
-            .formStyle(.grouped)
+            Surface {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Workspaces des harness").font(.headline)
+                    let workspaces = project["workspaces"] as? [String: Any] ?? [:]
+                    if workspaces.isEmpty {
+                        Text("Aucun workspace associé.").font(.callout).foregroundStyle(.secondary)
+                    } else {
+                        Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
+                            ForEach(workspaces.keys.sorted(), id: \.self) { key in
+                                GridRow {
+                                    Text(schema?.backend(key) ?? key).font(.callout.weight(.medium))
+                                    Text(workspaces[key] as? String ?? "").font(.callout).textSelection(.enabled)
+                                }
+                            }
+                        }
+                    }
+                    Divider()
+                    WrappingHStack(spacing: 10, lineSpacing: 8) {
+                        Picker("Harness", selection: $harness) {
+                            ForEach(harnessOptions, id: \.self) { key in
+                                Text(schema?.backend(key) ?? key).tag(key)
+                            }
+                            Divider()
+                            Text("Autre…").tag(Self.customSentinel)
+                        }
+                        .frame(maxWidth: 260)
+                        if harness == Self.customSentinel {
+                            TextField("Identifiant du harness", text: $customHarness)
+                                .frame(minWidth: 160, maxWidth: 240)
+                        }
+                    }
+                    FolderField(label: "Racine du worktree ou du clone", path: $workspace)
+                    Button("Associer") {
+                        act(["project-associate", "--project-id", id, "--harness", effectiveHarness, "--workspace", workspace],
+                            done: "Workspace associé.", clearWorkspace: true)
+                    }
+                    .disabled(busy || workspace.isEmpty || effectiveHarness.isEmpty)
+                }
+            }
+            Surface {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Commande de vérification (CI locale)").font(.headline)
+                    if let current = project["verify"] as? [String: Any] {
+                        verifySummary(current)
+                    } else {
+                        Text("Aucune commande de vérification enregistrée.").font(.callout).foregroundStyle(.secondary)
+                    }
+                    Text("JSON {full, cwd, base, targeted, timeouts, snapshot} : argv en liste, jamais une chaîne shell ; chemins relatifs au dépôt.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    TextEditor(text: $verify).font(.caption.monospaced()).frame(minHeight: 130)
+                        .padding(4)
+                        .background(.quaternary.opacity(0.25), in: RoundedRectangle(cornerRadius: 8))
+                    WrappingHStack(spacing: 8, lineSpacing: 6) {
+                        Button("Enregistrer") { saveVerify() }
+                            .disabled(busy || verify.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        Button("Retirer…", role: .destructive) { confirmClearVerify = true }
+                            .disabled(busy || project["verify"] == nil || project["verify"] is NSNull)
+                    }
+                }
+            }
             if let message { Label(message.0, systemImage: message.1.symbol).foregroundStyle(message.1.color).textSelection(.enabled) }
         }
         .onAppear(perform: reset)
+        .onChange(of: projectSignature) { _, _ in reset() }
+        .task { if schema == nil { schema = await EditorSchema.load() } }
+        .confirmationDialog("Retirer la commande de vérification ?",
+                            isPresented: $confirmClearVerify,
+                            titleVisibility: .visible) {
+            Button("Retirer", role: .destructive) {
+                act(["project-verify-set", "--project-id", id, "--clear"], done: "Commande de vérification retirée.")
+            }
+            Button("Annuler", role: .cancel) {}
+        } message: {
+            Text("Les tests ne pourront plus être lancés depuis l'onglet Tests tant qu'une nouvelle configuration ne sera pas enregistrée.")
+        }
+    }
+
+    @ViewBuilder private func verifySummary(_ cfg: [String: Any]) -> some View {
+        let timeouts = cfg["timeouts"] as? [String: Any] ?? [:]
+        WrappingHStack(spacing: 8, lineSpacing: 4) {
+            if let full = cfg["full"] as? [String], !full.isEmpty {
+                StatusBadge(label: "Suite complète : \(full.count) arg(s)", tone: .ok, context: "CI", showsSymbol: true)
+            }
+            if let targeted = cfg["targeted"] as? [String], !targeted.isEmpty {
+                StatusBadge(label: "Ciblé configuré", tone: .ok, context: "CI", showsSymbol: true)
+            }
+            if let cwd = cfg["cwd"] as? String, !cwd.isEmpty {
+                Text("cwd : \(cwd)").font(.caption).foregroundStyle(.secondary)
+            }
+            if let t = timeouts["targeted"] as? Int {
+                Text("max ciblé : \(t) s").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            if let f = timeouts["full"] as? Int {
+                Text("max complet : \(f) s").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            if cfg["snapshot"] != nil && !(cfg["snapshot"] is NSNull) {
+                StatusBadge(label: "snapshot configuré", tone: .neutral, context: "CI", showsSymbol: false)
+            }
+        }
     }
 
     private func reset() {
@@ -1182,16 +1299,21 @@ struct ProjectSettingsView: View {
         guard let data = verify.data(using: .utf8), let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             message = ("JSON illisible : un objet {…} est attendu.", .problem); return
         }
-        act(["project-verify-set", "--project-id", id, "--config", jsonArgument(object)], done: "Commande de vérification enregistrée.")
+        act(["project-verify-set", "--project-id", id, "--config-file", "-"], done: "Commande de vérification enregistrée.", input: object)
     }
 
-    private func act(_ args: [String], done: String) {
+    private func act(_ args: [String], done: String, input: [String: Any]? = nil, clearWorkspace: Bool = false) {
         busy = true; message = nil
         Task {
-            let result = await RepriseCLI.run(args)
+            let result = await RepriseCLI.run(args, input: input)
             busy = false
-            if result["status"] as? String == "ok" { message = (done, .ok); onChanged() }
-            else { message = (editorFailure(result), .problem) }
+            if result["status"] as? String == "ok" {
+                message = (done, .ok)
+                if clearWorkspace { workspace = ""; customHarness = "" }
+                onChanged()
+            } else {
+                message = (editorFailure(result), .problem)
+            }
         }
     }
 }

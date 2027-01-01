@@ -42,7 +42,16 @@ struct PilotageAvancementView: View {
             FailureNote(message: loadError, retry: load)
         } else if let board {
             if let applied { Label(applied, systemImage: "checkmark.circle").foregroundStyle(StatusTone.ok.color) }
-            if let move { proposalView(move) }
+            if let move {
+                KanbanMoveCard(
+                    move: move,
+                    applying: applying,
+                    copied: copied,
+                    onApply: { apply(move) },
+                    onCopy: { copy(move) },
+                    onCancel: { self.move = nil }
+                )
+            }
             if let moveError { FailureNote(message: moveError) }
             boardSummary(board)
         }
@@ -98,30 +107,6 @@ struct PilotageAvancementView: View {
             }
             .menuStyle(.borderlessButton).fixedSize().font(.caption)
             .accessibilityLabel("Faire avancer l'issue \(number) vers une autre étape")
-        }
-    }
-
-    @ViewBuilder private func proposalView(_ move: [String: Any]) -> some View {
-        let number = move["number"] as? Int ?? 0
-        let add = (move["add"] as? [String] ?? []).joined(separator: ", ")
-        let remove = (move["remove"] as? [String] ?? []).joined(separator: ", ")
-        Surface {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Déplacement proposé pour l'issue #\(number)").font(.headline)
-                if add.isEmpty && remove.isEmpty {
-                    Text("L'issue est déjà dans cette étape : rien à faire.").foregroundStyle(.secondary)
-                } else {
-                    Text("Label ajouté : " + (add.isEmpty ? "aucun" : add) + " · retiré : " + (remove.isEmpty ? "aucun" : remove))
-                    Text("« Appliquer » demande votre Touch ID ou votre mot de passe macOS : rien n'est écrit sans cette confirmation, et la proposition est refusée si l'issue a changé entre-temps. Sans Touch ID, copiez la commande et collez-la dans Terminal.")
-                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    HStack {
-                        Button(applying ? "Confirmation…" : "Appliquer (Touch ID)") { apply(move) }
-                            .buttonStyle(.borderedProminent).disabled(applying)
-                        Button(copied ? "Commande copiée" : "Copier la commande Terminal") { copy(move) }
-                        Button("Annuler") { self.move = nil }
-                    }
-                }
-            }
         }
     }
 

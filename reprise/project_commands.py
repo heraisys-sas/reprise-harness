@@ -19,6 +19,9 @@ WORKFLOW_COMMANDS = ('project-workflow-show', 'project-workflow-propose', 'proje
 def _body(args):
     if bool(args.body) == bool(args.body_file):
         raise ValueError('--body ou --body-file attendu')
+    if args.body_file == '-':
+        import sys
+        return json.loads(sys.stdin.read())
     return json.loads(Path(args.body_file).read_text(encoding='utf-8') if args.body_file else args.body)
 
 
@@ -29,22 +32,35 @@ def project_kanban_errors():
 
 def kanban_board(registry, project_id, phase=None, deep=False, actor='operator'):
     """Kanban lu via reprise_gh (op read, audité) ; dépôt = origin local du projet, colonnes = son gabarit."""
+    import contextlib
+    import io
+    import sys
     import project_registry
     import reprise_gh
     import reprise_gh_pulls
     project = registry.get(project_id)
     if project is None:
         raise ValueError('Unknown project')
+    workflow = project_workflow.show(registry, project_id)['workflow']
+    if phase is not None:
+        phase_ids = [item['id'] for item in workflow['project_template']['phases']]
+        if phase not in phase_ids:
+            raise ValueError(f'phase inconnue : {phase!r}')
     repo = project_kanban.repo_from_origin(
         project_registry._git_origin(project['source_repository'], 'Source repository'))
-    workflow = project_workflow.show(registry, project_id)['workflow']
     who = reprise_gh_pulls.identity(actor, None, None, None)
-    board = project_kanban.read_board(
-        lambda path: reprise_gh.request(actor, 'GET', path, op='read', repo=repo)[1],
-        repo, workflow['cycle_template']['steps'], workflow['project_template']['phases'], phase=phase, deep=deep,
-        ci_state=lambda sha: reprise_gh_pulls.ci_state(who, repo, sha)[0],
-        linked_branches=lambda node: reprise_gh.linked_branches(actor, repo, node))
-    return {'project_id': project_id, 'repo': repo, **board}
+    stderr_buf = io.StringIO()
+    with contextlib.redirect_stderr(stderr_buf):
+        board = project_kanban.read_board(
+            lambda path: reprise_gh.request(actor, 'GET', path, op='read', repo=repo)[1],
+            repo, workflow['cycle_template']['steps'], workflow['project_template']['phases'], phase=phase, deep=deep,
+            ci_state=lambda sha: reprise_gh_pulls.ci_state(who, repo, sha)[0],
+            linked_branches=lambda node: reprise_gh.linked_branches(actor, repo, node))
+    captured = stderr_buf.getvalue()
+    warnings = list(dict.fromkeys(line.strip() for line in captured.splitlines() if line.strip()))
+    if captured:
+        sys.stderr.write(captured)
+    return {'project_id': project_id, 'repo': repo, **board, **({'warnings': warnings} if warnings else {})}
 
 
 def kanban_move(registry, project_id, number, field, target, sha256=None, actor='operator', presence=False,
@@ -113,12 +129,14 @@ def main(root, argv):
     rename.add_argument('--name', required=True)
     associate = commands.add_parser('project-associate')
     associate.add_argument('--project-id', required=True)
-    associate.add_argument('--harness', choices=('codex', 'harness', 'claude'), required=True)
+    associate.add_argument('--harness', required=True)
     associate.add_argument('--workspace', required=True)
     verify = commands.add_parser('project-verify-set', help='déclarer la commande de vérification (#327)')
     verify.add_argument('--project-id', required=True)
-    verify.add_argument('--config', help='JSON {full, cwd, base, targeted, timeouts}')
-    verify.add_argument('--clear', action='store_true')
+    verify_group = verify.add_mutually_exclusive_group(required=True)
+    verify_group.add_argument('--config', help='JSON {full, cwd, base, targeted, timeouts}')
+    verify_group.add_argument('--config-file', help='fichier JSON ou - (stdin)')
+    verify_group.add_argument('--clear', action='store_true')
     # #416 : affectations par phase et catalogue (propositions scellées par sha256).
     show = commands.add_parser('project-workflow-show', help='phases, affectations effectives, avertissements')
     show.add_argument('--project-id', required=True)
@@ -158,7 +176,10 @@ def main(root, argv):
     config.add_argument('--project-id', required=True)
     config.add_argument('--sha256', required=True)
     routes = commands.add_parser('persona-routes', help='caractéristiques des routes et routage automatique (#417)')
-    routes.add_argument('--persona', required=True)
+    routes_group = routes.add_mutually_exclusive_group(required=True)
+    routes_group.add_argument('--persona')
+    routes_group.add_argument('--all', action='store_true',
+                              help='retourner la synthèse des routes de tous les personas en un seul appel')
     listing = commands.add_parser('catalog-list', help='personas et gabarits du catalogue Modèles')
     listing.add_argument('--kind', choices=project_workflow.KINDS, required=True)
     for name in ('catalog-propose', 'catalog-apply'):
@@ -186,9 +207,15 @@ def main(root, argv):
             elif args.command == 'project-create':
                 result = {'status': 'ok', 'project': registry.create(args.name, args.root, args.source)}
             elif args.command == 'project-verify-set':
-                if bool(args.clear) == bool(args.config):
-                    raise ValueError('--config ou --clear attendu')
-                config = None if args.clear else json.loads(args.config)
+                if args.clear:
+                    config = None
+                elif args.config_file == '-':
+                    import sys
+                    config = json.loads(sys.stdin.read())
+                elif args.config_file:
+                    config = json.loads(Path(args.config_file).read_text(encoding='utf-8'))
+                else:
+                    config = json.loads(args.config)
                 result = {'status': 'ok', 'project': registry.set_verify(args.project_id, config)}
             elif args.command == 'project-workflow-show':
                 result = {'status': 'ok', **project_workflow.show(registry, args.project_id)}
@@ -236,12 +263,17 @@ def main(root, argv):
             elif args.command == 'persona-routes':
                 import persona_routing
                 personas = project_workflow.catalog(registry, 'persona')
-                if args.persona not in personas:
-                    raise ValueError('Unknown persona')
                 db = persona_routing.connect_ro(state)
                 try:
-                    result = {'status': 'ok', 'persona': args.persona,
-                              **persona_routing.persona_routes(db, personas[args.persona]['body'])}
+                    if args.all:
+                        result = {'status': 'ok',
+                                  'routes': {pid: persona_routing.persona_routes(db, entry['body'])
+                                             for pid, entry in sorted(personas.items())}}
+                    else:
+                        if args.persona not in personas:
+                            raise ValueError('Unknown persona')
+                        result = {'status': 'ok', 'persona': args.persona,
+                                  **persona_routing.persona_routes(db, personas[args.persona]['body'])}
                 finally:
                     if db is not None:
                         db.close()
