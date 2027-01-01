@@ -357,6 +357,9 @@ struct Dashboard: View {
            } else if app.page == "tokens" {
             // #317 : la Table des acteurs/jetons gère son propre défilement.
             TokensPage(app: app)
+           } else if app.page == "projects" {
+            // #880 : Kanban gère le défilement vertical indépendant par colonne sur toute la largeur.
+            ProjectsPage(app: app)
            } else {
             ScrollViewReader { proxy in
             ScrollView {
@@ -388,8 +391,6 @@ struct Dashboard: View {
                         StopsPage(app: app)
                     case "personas":
                         PersonasPage(app: app)
-                    case "projects":
-                        ProjectsPage(app: app)
                     case "templates":
                         TemplatesPage(onOpenPersonas: { app.page = "personas" })
                     case "integrations":

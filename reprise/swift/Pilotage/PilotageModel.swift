@@ -111,6 +111,15 @@ struct PilotageProject: Identifiable, Hashable {
         step = conversation.step ?? Self.auto
     }
 
+    func openProject(_ id: String) {
+        guard !id.isEmpty else { return }
+        projectID = id
+        Task {
+            if projects.isEmpty || profile.isEmpty { await load() }
+            else { await loadProject() }
+        }
+    }
+
     func deleteCurrent() {
         guard !busy, let currentID else { return }
         conversations.removeAll { $0.id == currentID }

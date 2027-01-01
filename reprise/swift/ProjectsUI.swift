@@ -14,6 +14,7 @@ enum RepriseCLI {
     /// `input` (JSON) passe par stdin, jamais par argv : une demande peut contenir un secret.
     /// `onActivity` : avancement écrit ligne à ligne sur stderr (project_commands.ACTIVITY_PREFIX).
     static func run(_ args: [String], timeout: TimeInterval = 90, input: [String: Any]? = nil,
+                    timeoutMessage: String = "Délai dépassé : la lecture a été arrêtée.",
                     handle: RepriseProcess.StopHandle? = nil, onActivity: (@Sendable (String) -> Void)? = nil) async -> [String: Any] {
         let context = await MainActor.run { () -> (String, URL, Bool)? in
             guard let app = NSApp.delegate as? App, app.runtimeError == nil, app.stateReady else { return nil }
@@ -46,7 +47,7 @@ enum RepriseCLI {
                 return object
             }
             return ["status": "failed", "message": output.terminationReason == .uncaughtSignal
-                        ? "Délai dépassé : la lecture a été arrêtée."
+                        ? timeoutMessage
                         : "Réponse illisible de Reprise.", "diagnostic": String(diagnostic.suffix(1500))]
         }.value
     }
@@ -312,18 +313,26 @@ private func failure(_ result: [String: Any]) -> String {
 struct ProjectsPage: View {
     @ObservedObject var app: App
     @State private var projects: Loaded<[[String: Any]]> = .idle
+    @State private var loadDiagnostic: String?
     @State private var selected: String?
     @State private var adding = false
+    @State private var loadGeneration: UInt64 = 0
+    @State private var refreshTick = 0
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Layout.sectionSpacing) {
-            PageIntro(what: "Un projet = un dépôt Git suivi par Reprise. Choisissez-en un pour voir ses phases, qui fait quoi à chaque étape, et l'avancement de ses issues.",
-                      why: "Rien n'est modifié ici sans proposition puis confirmation.")
+        VStack(alignment: .leading, spacing: 14) {
+            headerBar
+                .padding(.horizontal, Layout.pagePadding)
+                .padding(.top, 20)
             switch projects {
             case .idle, .loading:
                 InlineStatus(busy: true, message: "Lecture des projets…")
+                    .padding(.horizontal, Layout.pagePadding)
+                Spacer(minLength: 0)
             case .failed(let message):
-                FailureNote(message: message, retry: load)
+                FailureNote(message: message, diagnostic: loadDiagnostic, retry: { refreshTick += 1 })
+                    .padding(.horizontal, Layout.pagePadding)
+                Spacer(minLength: 0)
             case .ready(let rows) where rows.isEmpty:
                 Surface {
                     VStack(alignment: .leading, spacing: 8) {
@@ -332,40 +341,97 @@ struct ProjectsPage: View {
                         Button("Ajouter un dépôt…") { adding = true }
                     }
                 }
+                .padding(.horizontal, Layout.pagePadding)
+                Spacer(minLength: 0)
             case .ready(let rows):
-                HStack {
-                    Picker("Projet", selection: $selected) {
-                        ForEach(rows.indices, id: \.self) { index in
-                            let row = rows[index]
-                            Text(row["name"] as? String ?? row["id"] as? String ?? "?").tag(row["id"] as? String)
-                        }
-                    }
-                    .pickerStyle(.menu)
-                    .frame(maxWidth: 360)
-                    Button("Ajouter un dépôt…") { adding = true }
-                }
                 if let id = selected, let project = rows.first(where: { $0["id"] as? String == id }) {
-                    ProjectSheet(app: app, project: project, onChanged: load).id(id)
+                    ProjectSheet(app: app, project: project, onChanged: { refreshTick += 1 }).id(id)
+                } else {
+                    Spacer(minLength: 0)
                 }
             }
         }
-        .task { if case .idle = projects { load() } }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .task(id: refreshTick) { await load() }
         .sheet(isPresented: $adding) {
             AddRepositorySheet { created in
                 adding = false
-                if let created { selected = created; load() }
+                if let created { selected = created; refreshTick += 1 }
             }
         }
     }
 
-    private func load() {
+    private var headerBar: some View {
+        let projectRows: [[String: Any]] = {
+            if case .ready(let rows) = projects { return rows }
+            return []
+        }()
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                Text("Projets").font(.title2.weight(.bold))
+                if !projectRows.isEmpty { projectPicker(projectRows) }
+                Spacer(minLength: 8)
+                projectHeaderButtons
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 12) {
+                    Text("Projets").font(.title2.weight(.bold))
+                    if !projectRows.isEmpty { projectPicker(projectRows) }
+                }
+                projectHeaderButtons
+            }
+        }
+    }
+
+    private func projectPicker(_ rows: [[String: Any]]) -> some View {
+        let ids = rows.compactMap { row -> (String, String)? in
+            guard let id = row["id"] as? String else { return nil }
+            return (id, row["name"] as? String ?? id)
+        }
+        return Picker("Projet", selection: $selected) {
+            ForEach(ids, id: \.0) { id, name in
+                Text(name).tag(Optional(id))
+            }
+        }
+        .labelsHidden()
+        .pickerStyle(.menu)
+        .frame(maxWidth: 280)
+        .accessibilityLabel("Projet sélectionné")
+    }
+
+    private var projectHeaderButtons: some View {
+        WrappingHStack(spacing: 8, lineSpacing: 6) {
+            Button { refreshTick += 1 } label: {
+                Label("Actualiser", systemImage: "arrow.clockwise")
+            }
+            .help("Recharger la liste des projets")
+            Button("Ajouter un dépôt…") { adding = true }
+            if let id = selected, !id.isEmpty {
+                Button("Demander dans Pilotage…") {
+                    PilotageModel.shared.openProject(id)
+                    app.page = "pilotage"
+                }
+                .help("Ouvrir ce projet dans Pilotage")
+            }
+        }
+    }
+
+    private func load() async {
+        loadGeneration &+= 1
+        let generation = loadGeneration
         projects = .loading
-        Task {
-            let result = await RepriseCLI.run(["project-list"])
-            if result["status"] as? String == "ok", let rows = result["projects"] as? [[String: Any]] {
-                projects = .ready(rows)
-                if selected == nil { selected = rows.first?["id"] as? String }
-            } else { projects = .failed(failure(result)) }
+        loadDiagnostic = nil
+        let result = await RepriseCLI.run(["project-list"])
+        guard !Task.isCancelled, generation == loadGeneration else { return }
+        if result["status"] as? String == "ok", let rows = result["projects"] as? [[String: Any]] {
+            projects = .ready(rows)
+            app.projects = rows
+            if selected == nil || !rows.contains(where: { $0["id"] as? String == selected }) {
+                selected = rows.first?["id"] as? String
+            }
+        } else {
+            loadDiagnostic = result["diagnostic"] as? String
+            projects = .failed(failure(result))
         }
     }
 }
@@ -378,31 +444,62 @@ struct ProjectSheet: View {
     var id: String { project["id"] as? String ?? "" }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack {
-                Picker("Vue", selection: $tab) {
-                    Text("Rôles").tag("roles")
-                    Text("Avancement").tag("kanban")
-                    Text("Tests").tag("ci")
-                    Text("Réglages").tag("settings")
+        VStack(alignment: .leading, spacing: 14) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    tabPicker
+                    Spacer(minLength: 8)
+                    Text(project["root_path"] as? String ?? "")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.middle)
+                        .help(project["root_path"] as? String ?? "")
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(maxWidth: 460)
-                Spacer()
-                // #466 (revue 12/12, point 3) : un seul « Pilotage », le chat ; le projet y est présélectionné.
-                Button("Demander quelque chose sur ce projet…") {
-                    UserDefaults.standard.set(id, forKey: "pilotageProject")
-                    app.page = "pilotage"
+                VStack(alignment: .leading, spacing: 6) {
+                    tabPicker
                 }
             }
+            .padding(.horizontal, Layout.pagePadding)
+
             switch tab {
-            case "kanban": KanbanView(projectID: id)
-            case "ci": CIView(project: project)
-            case "settings": ProjectSettingsView(project: project, onChanged: onChanged)
-            default: PhasesView(projectID: id)
+            case "kanban":
+                KanbanView(projectID: id)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            case "ci":
+                ScrollView {
+                    CIView(project: project)
+                        .padding(.horizontal, Layout.pagePadding)
+                        .padding(.bottom, Layout.pagePadding)
+                        .frame(maxWidth: 1100, alignment: .leading)
+                }
+            case "settings":
+                ScrollView {
+                    ProjectSettingsView(project: project, onChanged: onChanged)
+                        .padding(.horizontal, Layout.pagePadding)
+                        .padding(.bottom, Layout.pagePadding)
+                        .frame(maxWidth: 1100, alignment: .leading)
+                }
+            default:
+                ScrollView {
+                    PhasesView(projectID: id, onOpenPersonas: { app.page = "personas" })
+                        .padding(.horizontal, Layout.pagePadding)
+                        .padding(.bottom, Layout.pagePadding)
+                        .frame(maxWidth: 1100, alignment: .leading)
+                }
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private var tabPicker: some View {
+        Picker("Vue", selection: $tab) {
+            Text("Rôles").tag("roles")
+            Text("Avancement").tag("kanban")
+            Text("Tests").tag("ci")
+            Text("Réglages").tag("settings")
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .frame(minWidth: 260, maxWidth: 420)
     }
 }
 
@@ -410,11 +507,17 @@ struct ProjectSheet: View {
 
 struct PhasesView: View {
     var projectID: String
+    var onOpenPersonas: (() -> Void)? = nil
     @State private var state: Loaded<[String: Any]> = .idle
+    @State private var loadDiagnostic: String?
     @State private var phase: String?
     @State private var editing = false
     @State private var names: [String: String] = [:]  // persona → nom lisible
+    @State private var modifiedPersonas: Set<String> = []
+    @State private var routeSummaries: [String: [String: Any]] = [:]
     @State private var schema: EditorSchema?
+    @State private var loadGeneration: UInt64 = 0
+    @State private var refreshTick = 0
 
     /// Nom lisible d'une affectation : persona du catalogue, sentinelle (@runner…) ou « — ».
     private func label(_ id: String?) -> String {
@@ -432,20 +535,23 @@ struct PhasesView: View {
     ]
 
     var body: some View {
-        switch state {
-        case .idle, .loading:
-            InlineStatus(busy: true, message: "Lecture du modèle de travail du projet…").task { load() }
-        case .failed(let message):
-            FailureNote(message: message, retry: load)
-        case .ready(let result):
-            content(result)
-                .sheet(isPresented: $editing) {
-                    WorkflowEditor(projectID: projectID) { changed in
-                        editing = false
-                        if changed { load() }
+        Group {
+            switch state {
+            case .idle, .loading:
+                InlineStatus(busy: true, message: "Lecture du modèle de travail du projet…")
+            case .failed(let message):
+                FailureNote(message: message, diagnostic: loadDiagnostic, retry: { refreshTick += 1 })
+            case .ready(let result):
+                content(result)
+                    .sheet(isPresented: $editing) {
+                        WorkflowEditor(projectID: projectID) { changed in
+                            editing = false
+                            if changed { refreshTick += 1 }
+                        }
                     }
-                }
+            }
         }
+        .task(id: "\(projectID)#\(refreshTick)") { await load() }
     }
 
     @ViewBuilder private func content(_ result: [String: Any]) -> some View {
@@ -454,23 +560,31 @@ struct PhasesView: View {
         let steps = (workflow["cycle_template"] as? [String: Any])?["steps"] as? [[String: Any]] ?? []
         let effective = result["effective"] as? [String: Any] ?? [:]
         let current = phase ?? (workflow["current_phase"] as? String) ?? phases.first?["id"] as? String
-        VStack(alignment: .leading, spacing: 18) {
-            HStack(alignment: .top) {
-                PageIntro(what: "Un projet traverse des phases (cadrage, prototype…). À chaque phase, chaque étape du cycle est confiée à un persona : un rôle tenu par un modèle précis.",
-                          why: "Une phase reprend les choix de base, sauf ce qui est marqué « propre à cette phase ».")
-                Spacer()
-                Button("Modifier les affectations…") { editing = true }
+        VStack(alignment: .leading, spacing: 16) {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .top, spacing: 12) {
+                    Text("Une phase reprend les choix de base, sauf ce qui est marqué « propre à cette phase ».")
+                        .font(.callout).foregroundStyle(.secondary)
+                    Spacer(minLength: 8)
+                    rolesHeaderButtons
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Une phase reprend les choix de base, sauf ce qui est marqué « propre à cette phase ».")
+                        .font(.callout).foregroundStyle(.secondary)
+                    rolesHeaderButtons
+                }
             }
-            ScrollView(.horizontal, showsIndicators: false) {
+            ScrollView(.horizontal, showsIndicators: true) {
                 HStack(spacing: 8) {
-                    ForEach(phases.indices, id: \.self) { index in
-                        let item = phases[index]
+                    ForEach(Array(phases.enumerated()), id: \.offset) { index, item in
                         let pid = item["id"] as? String ?? ""
                         Button { phase = pid } label: {
                             HStack(spacing: 6) {
                                 Text("\(index + 1)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                                 Text(item["name"] as? String ?? pid)
-                                if pid == (workflow["current_phase"] as? String) { StatusBadge(label: "en cours", tone: .ok, showsSymbol: false) }
+                                if pid == (workflow["current_phase"] as? String) {
+                                    StatusBadge(label: "en cours", tone: .ok, context: "Phase", showsSymbol: true)
+                                }
                             }
                         }
                         .buttonStyle(.bordered)
@@ -478,41 +592,28 @@ struct PhasesView: View {
                         .accessibilityAddTraits(pid == current ? .isSelected : [])
                     }
                 }
+                .padding(.bottom, 4)
             }
             if let current {
                 let view = (effective[current] as? [String: Any]) ?? [:]
+                let orchID = ((view["orchestrator"] as? [String: Any])?["persona"] as? String) ?? (view["orchestrator"] as? String)
                 Surface {
                     VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            Text("Orchestrateur de la phase").font(.headline)
-                            Spacer()
-                            Text(label(((view["orchestrator"] as? [String: Any])?["persona"] as? String) ?? (view["orchestrator"] as? String)))
-                                .foregroundStyle(.secondary)
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 8) {
+                                Text("Orchestrateur de la phase").font(.headline)
+                                Spacer(minLength: 8)
+                                personaCell(id: orchID, display: label(orchID), phaseOwn: false)
+                            }
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("Orchestrateur de la phase").font(.headline)
+                                personaCell(id: orchID, display: label(orchID), phaseOwn: false)
+                            }
                         }
                         Divider()
-                        Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 8) {
-                            GridRow {
-                                Text("Étape").font(.caption.weight(.semibold))
-                                Text("Rôle requis").font(.caption.weight(.semibold))
-                                Text("Persona").font(.caption.weight(.semibold))
-                            }
-                            ForEach(steps.indices, id: \.self) { index in
-                                let step = steps[index]
-                                let sid = step["id"] as? String ?? ""
-                                let assigned = (view["steps"] as? [String: Any])?[sid] as? [String: Any] ?? [:]
-                                GridRow {
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(step["name"] as? String ?? sid)
-                                        stepMetaBadges(step)
-                                    }
-                                    Text((step["roles"] as? [String] ?? []).map { schema?.role($0) ?? $0 }.joined(separator: ", ")).foregroundStyle(.secondary)
-                                    HStack(spacing: 6) {
-                                        Text(label((assigned["assigned"] as? String) == "@orchestrateur" ? "@orchestrateur" : assigned["persona"] as? String))
-                                        // « Origine » n'apparaît que pour une valeur propre à la phase (#473, revue 12/12).
-                                        if (assigned["origin"] as? String) == "phase" { StatusBadge(label: "propre à cette phase", tone: .neutral, showsSymbol: false) }
-                                    }
-                                }
-                            }
+                        ViewThatFits(in: .horizontal) {
+                            stepsGrid(steps: steps, view: view, orchID: orchID)
+                            stepsStacked(steps: steps, view: view, orchID: orchID)
                         }
                     }
                 }
@@ -525,8 +626,7 @@ struct PhasesView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Avertissements (\(warnings.count))").font(.headline)
                         Text("Ils n'empêchent rien : ils signalent un risque, à vous de décider.").font(.caption).foregroundStyle(.secondary)
-                        ForEach(warnings.indices, id: \.self) { index in
-                            let warning = warnings[index]
+                        ForEach(Array(warnings.enumerated()), id: \.offset) { _, warning in
                             let code = warning["code"] as? String ?? ""
                             Label(Self.warningText[code] ?? (warning["message"] as? String ?? code), systemImage: StatusTone.attention.symbol)
                                 .foregroundStyle(StatusTone.attention.color)
@@ -541,154 +641,245 @@ struct PhasesView: View {
         }
     }
 
-    @ViewBuilder private func stepMetaBadges(_ step: [String: Any]) -> some View {
-        StepMetaBadges(step: step, showSingle: false)
+    private var rolesHeaderButtons: some View {
+        WrappingHStack(spacing: 8, lineSpacing: 6) {
+            if let onOpenPersonas {
+                Button("Voir les personas") { onOpenPersonas() }
+            }
+            Button("Modifier les affectations…") { editing = true }
+        }
     }
 
-    private func load() {
-        state = .loading
-        Task {
-            async let shown = RepriseCLI.run(["project-workflow-show", "--project-id", projectID])
-            async let catalog = RepriseCLI.run(["catalog-list", "--kind", "persona"])
-            let (result, people) = await (shown, catalog)
-            names = ((people["entries"] as? [String: Any]) ?? [:]).reduce(into: [:]) { partial, item in
-                partial[item.key] = ((item.value as? [String: Any])?["body"] as? [String: Any])?["name"] as? String ?? item.key
+    private func stepsGrid(steps: [[String: Any]], view: [String: Any], orchID: String?) -> some View {
+        Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 10) {
+            GridRow {
+                Text("Étape").font(.caption.weight(.semibold))
+                Text("Rôle requis").font(.caption.weight(.semibold))
+                Text("Persona & route (G1)").font(.caption.weight(.semibold))
             }
-            if schema == nil { schema = await EditorSchema.load() }
-            state = result["status"] as? String == "ok" ? .ready(result) : .failed(failure(result))
+            ForEach(Array(steps.enumerated()), id: \.offset) { _, step in
+                let sid = step["id"] as? String ?? ""
+                let assigned = (view["steps"] as? [String: Any])?[sid] as? [String: Any] ?? [:]
+                let rawAssigned = assigned["assigned"] as? String
+                let personaID = assigned["persona"] as? String
+                let display = label(rawAssigned == "@orchestrateur" ? "@orchestrateur" : personaID)
+                let routeTarget = rawAssigned == "@orchestrateur" ? orchID : personaID
+                GridRow {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(step["name"] as? String ?? sid)
+                        StepMetaBadges(step: step, showSingle: false)
+                    }
+                    Text((step["roles"] as? [String] ?? []).map { schema?.role($0) ?? $0 }.joined(separator: ", "))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    personaCell(id: routeTarget, display: display, phaseOwn: (assigned["origin"] as? String) == "phase")
+                }
+            }
+        }
+    }
+
+    private func stepsStacked(steps: [[String: Any]], view: [String: Any], orchID: String?) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(Array(steps.enumerated()), id: \.offset) { _, step in
+                let sid = step["id"] as? String ?? ""
+                let assigned = (view["steps"] as? [String: Any])?[sid] as? [String: Any] ?? [:]
+                let rawAssigned = assigned["assigned"] as? String
+                let personaID = assigned["persona"] as? String
+                let display = label(rawAssigned == "@orchestrateur" ? "@orchestrateur" : personaID)
+                let routeTarget = rawAssigned == "@orchestrateur" ? orchID : personaID
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(step["name"] as? String ?? sid).font(.callout.weight(.medium))
+                    Text((step["roles"] as? [String] ?? []).map { schema?.role($0) ?? $0 }.joined(separator: ", "))
+                        .font(.caption).foregroundStyle(.secondary)
+                    StepMetaBadges(step: step, showSingle: false)
+                    personaCell(id: routeTarget, display: display, phaseOwn: (assigned["origin"] as? String) == "phase")
+                }
+                Divider()
+            }
+        }
+    }
+
+    private func personaCell(id personaID: String?, display: String, phaseOwn: Bool) -> some View {
+        let info = personaID.flatMap { routeSummaries[$0] }
+        let badge = personaID.flatMap { _ in info.flatMap(Self.routeBadge) }
+        return WrappingHStack(spacing: 5, lineSpacing: 4) {
+            Text(display)
+            if let personaID, modifiedPersonas.contains(personaID) {
+                StatusBadge(label: "modifié", tone: .neutral, context: "Persona", showsSymbol: false)
+            }
+            if phaseOwn {
+                StatusBadge(label: "propre à cette phase", tone: .neutral, context: "Origine", showsSymbol: false)
+            }
+            if let badge {
+                StatusBadge(label: badge.label, tone: badge.tone, context: "Route G1", showsSymbol: badge.tone != .ok)
+                    .help(badge.help)
+            }
+        }
+    }
+
+    private static func routeBadge(_ summary: [String: Any]) -> (label: String, tone: StatusTone, help: String)? {
+        let rows = summary["routes"] as? [[String: Any]] ?? []
+        guard let first = rows.first else { return nil }
+        let billing = first["billing"] as? String ?? "unknown"
+        let billingLabel = PersonasPage.billingText[billing]?.0 ?? billing
+        let billingTone = PersonasPage.billingText[billing]?.1 ?? .neutral
+        let vetos = (first["vetos"] as? [String] ?? []).filter { $0 != "paid" && $0 != "unknown" }
+        let automatic = summary["automatic"] as? [String: Any] ?? [:]
+        if first["conflict"] as? Bool == true {
+            return ("\(billingLabel) · sources en désaccord", .attention, "Les classements externes divergent.")
+        }
+        if vetos.contains("refus-recent") {
+            return ("\(billingLabel) · refus récent", .problem, "Cette route a récemment été refusée.")
+        }
+        if let firstVeto = vetos.first {
+            let reason = PersonasPage.vetoText[firstVeto] ?? firstVeto
+            return ("\(billingLabel) · \(reason)", .attention, "Vérifiez cette route dans Personas.")
+        }
+        if let warning = automatic["warning"] as? String, !warning.isEmpty {
+            return ("\(billingLabel) · qualité à vérifier", .attention, warning)
+        }
+        if billing == "paid" {
+            return ("Payant", .attention, "Jamais choisie automatiquement (G1).")
+        }
+        if billing == "unknown" {
+            return ("Facturation inconnue", .attention, "Jamais choisie automatiquement (G1).")
+        }
+        return (billingLabel, billingTone == .ok ? .ok : .neutral, "Route principale admissible.")
+    }
+
+    private func load() async {
+        loadGeneration &+= 1
+        let generation = loadGeneration
+        state = .loading
+        loadDiagnostic = nil
+        async let shown = RepriseCLI.run(["project-workflow-show", "--project-id", projectID])
+        async let catalog = RepriseCLI.run(["catalog-list", "--kind", "persona"])
+        async let routes = RepriseCLI.run(["persona-routes", "--all"])
+        let (result, people, allRoutes) = await (shown, catalog, routes)
+        guard !Task.isCancelled, generation == loadGeneration else { return }
+        let entries = (people["entries"] as? [String: Any]) ?? [:]
+        names = entries.reduce(into: [:]) { partial, item in
+            partial[item.key] = ((item.value as? [String: Any])?["body"] as? [String: Any])?["name"] as? String ?? item.key
+        }
+        modifiedPersonas = Set(entries.compactMap { key, val in
+            ((val as? [String: Any])?["origin"] as? String) == "catalogue" ? key : nil
+        })
+        routeSummaries = (allRoutes["routes"] as? [String: [String: Any]]) ?? [:]
+        if schema == nil {
+            let loadedSchema = await EditorSchema.load()
+            guard !Task.isCancelled, generation == loadGeneration else { return }
+            schema = loadedSchema
+        }
+        if result["status"] as? String == "ok" {
+            state = .ready(result)
+        } else {
+            loadDiagnostic = result["diagnostic"] as? String
+            state = .failed(failure(result))
         }
     }
 }
 
 // MARK: Kanban
 
-struct KanbanView: View {
-    var projectID: String
-    @State private var state: Loaded<[String: Any]> = .idle
-    @State private var phase = ""
-    @State private var deep = false
-    @State private var move: [String: Any]?
-    @State private var moveError: String?
-    @State private var copied = false
-    @State private var applying = false
-    @State private var moved: String?
+struct KanbanPullDTO: Identifiable, Sendable {
+    let number: Int
+    let ci: String
+    var id: Int { number }
+}
+
+struct KanbanClaimDTO: Sendable {
+    let agent: String
+    let branch: String
+}
+
+struct KanbanCardDTO: Identifiable, Sendable {
+    let number: Int
+    let title: String
+    let url: String?
+    let agent: [String]
+    let work: [String]
+    let phase: String?
+    let pulls: [KanbanPullDTO]
+    let claim: KanbanClaimDTO?
+    let warnings: [String]
+    var id: Int { number }
+
+    func matches(_ query: String) -> Bool {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return true }
+        let bare = q.hasPrefix("#") ? String(q.dropFirst()) : q
+        if "#\(number)".contains(q) || String(number) == bare { return true }
+        if title.lowercased().contains(q) { return true }
+        if agent.contains(where: { "agent:\($0)".lowercased().contains(q) || $0.lowercased().contains(q) }) { return true }
+        if work.contains(where: { "work:\($0)".lowercased().contains(q) || $0.lowercased().contains(q) }) { return true }
+        if let phase, "phase:\(phase)".lowercased().contains(q) || phase.lowercased().contains(q) { return true }
+        return false
+    }
+}
+
+struct KanbanColumnDTO: Identifiable, Sendable {
+    let id: String
+    let name: String
+    let cards: [KanbanCardDTO]
+}
+
+struct KanbanBoardDTO: Sendable {
+    let repo: String
+    let columns: [KanbanColumnDTO]
+    let unread: [String]
+    let hiddenByPhase: Int
+    let truncated: Bool
+    let warnings: [String]
+
+    static func parse(_ raw: [String: Any]) -> KanbanBoardDTO {
+        let rawCols = raw["columns"] as? [[String: Any]] ?? []
+        let cols: [KanbanColumnDTO] = rawCols.map { col in
+            let id = col["id"] as? String ?? ""
+            let name = col["name"] as? String ?? id
+            let rawCards = col["cards"] as? [[String: Any]] ?? []
+            let cards = rawCards.map { card in
+                let pulls = (card["pulls"] as? [[String: Any]] ?? []).map {
+                    KanbanPullDTO(number: $0["number"] as? Int ?? 0, ci: $0["ci"] as? String ?? "non lu")
+                }
+                let claim: KanbanClaimDTO? = (card["claim"] as? [String: Any]).map {
+                    KanbanClaimDTO(agent: $0["agent"] as? String ?? "?", branch: $0["branch"] as? String ?? "")
+                }
+                let warnings = (card["warnings"] as? [[String: Any]] ?? []).compactMap { $0["message"] as? String }
+                return KanbanCardDTO(
+                    number: card["number"] as? Int ?? 0,
+                    title: card["title"] as? String ?? "",
+                    url: card["url"] as? String,
+                    agent: card["agent"] as? [String] ?? [],
+                    work: card["work"] as? [String] ?? [],
+                    phase: card["phase"] as? String,
+                    pulls: pulls,
+                    claim: claim,
+                    warnings: warnings
+                )
+            }
+            return KanbanColumnDTO(id: id, name: name, cards: cards)
+        }
+        return KanbanBoardDTO(
+            repo: raw["repo"] as? String ?? "",
+            columns: cols,
+            unread: raw["unread"] as? [String] ?? [],
+            hiddenByPhase: raw["hidden_by_phase"] as? Int ?? 0,
+            truncated: raw["truncated"] as? Bool == true,
+            warnings: raw["warnings"] as? [String] ?? []
+        )
+    }
+}
+
+/// Carte de proposition de déplacement d'issue, partagée entre KanbanView et PilotageAvancementView.
+struct KanbanMoveCard: View {
+    var move: [String: Any]
+    var applying: Bool
+    var copied: Bool
+    var onApply: () -> Void
+    var onCopy: () -> Void
+    var onCancel: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            PageIntro(what: "Les issues ouvertes du dépôt, rangées par étape du cycle (label etape:…). Filtrez par phase (label phase:…).",
-                      why: "Lecture seule ici. Une carte se déplace par proposition puis confirmation ; depuis l'app, la confirmation attend #438.")
-            HStack(spacing: 12) {
-                TextField("Phase (vide = toutes)", text: $phase).frame(maxWidth: 200)
-                Toggle("Lire aussi branches liées et réservations (plus lent)", isOn: $deep)
-                Button("Actualiser", action: load)
-            }
-            switch state {
-            case .idle, .loading:
-                InlineStatus(busy: true, message: "Lecture des issues sur GitHub (lecture auditée)…")
-            case .failed(let message):
-                FailureNote(message: message, retry: load)
-            case .ready(let board):
-                if let moved { Label(moved, systemImage: "checkmark.circle").foregroundStyle(StatusTone.ok.color) }
-                if let move { moveView(move) }
-                if let moveError { FailureNote(message: moveError) }
-                boardView(board)
-            }
-        }
-        .task { if case .idle = state { load() } }
-    }
-
-    @ViewBuilder private func boardView(_ board: [String: Any]) -> some View {
-        let raw = board["columns"] as? [[String: Any]] ?? []
-        // Les issues sans label etape: d'abord : sinon le tableau semble vide alors qu'elles sont hors écran.
-        let columns = raw.filter { $0["id"] as? String == "non-classe" && !($0["cards"] as? [Any] ?? []).isEmpty }
-            + raw.filter { !($0["id"] as? String == "non-classe" && !($0["cards"] as? [Any] ?? []).isEmpty) }
-        let unclassified = (raw.first { $0["id"] as? String == "non-classe" }?["cards"] as? [Any] ?? []).count
-        if unclassified > 0 {
-            Label("\(unclassified) issue(s) sans étape : ajoutez le label etape:<étape> (proposition puis confirmation : reprise project-kanban-move) pour les ranger.", systemImage: "tray.full")
-                .font(.callout)
-        }
-        if board["truncated"] as? Bool == true {
-            Label("Plus de 500 issues : la liste est tronquée.", systemImage: "scissors").foregroundStyle(.orange)
-        }
-        if let unread = board["unread"] as? [String], !unread.isEmpty {
-            Text("Non lu dans ce mode : " + unread.map { $0 == "claim" ? "réservations" : "branches liées" }.joined(separator: ", ") + ".")
-                .font(.caption).foregroundStyle(.secondary)
-        }
-        if let hidden = board["hidden_by_phase"] as? Int, hidden > 0 {
-            Text("\(hidden) issue(s) masquée(s) par le filtre de phase.").font(.caption).foregroundStyle(.secondary)
-        }
-        ScrollView(.horizontal) {
-            HStack(alignment: .top, spacing: 12) {
-                ForEach(columns.indices, id: \.self) { index in
-                    let column = columns[index]
-                    let cards = column["cards"] as? [[String: Any]] ?? []
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text(column["name"] as? String ?? "").font(.headline)
-                            Spacer()
-                            Text("\(cards.count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                        }
-                        if cards.isEmpty { Text("Vide").font(.caption).foregroundStyle(.tertiary) }
-                        ForEach(cards.indices, id: \.self) { cardIndex in card(cards[cardIndex]) }
-                    }
-                    .frame(width: 240, alignment: .topLeading)
-                    .padding(10)
-                    .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: Layout.insetRadius))
-                }
-            }
-        }
-    }
-
-    @ViewBuilder private func card(_ card: [String: Any]) -> some View {
-        let number = card["number"] as? Int ?? 0
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("#\(number)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                Text(card["title"] as? String ?? "").font(.callout).lineLimit(3)
-            }
-            HStack(spacing: 4) {
-                ForEach(card["agent"] as? [String] ?? [], id: \.self) { StatusBadge(label: "agent " + $0, tone: .neutral, showsSymbol: false) }
-                ForEach(card["work"] as? [String] ?? [], id: \.self) { StatusBadge(label: $0, tone: $0 == "active" ? .ok : .neutral, showsSymbol: false) }
-            }
-            ForEach((card["pulls"] as? [[String: Any]] ?? []).indices, id: \.self) { index in
-                let pull = (card["pulls"] as? [[String: Any]] ?? [])[index]
-                let ci = pull["ci"] as? String ?? "non lu"
-                HStack(spacing: 4) {
-                    Text("PR #\(pull["number"] as? Int ?? 0)").font(.caption)
-                    StatusBadge(label: "CI " + ciLabel(ci), tone: ci == "success" ? .ok : ci == "failure" ? .problem : ci == "pending" ? .attention : .neutral, context: "PR")
-                }
-            }
-            if let claim = card["claim"] as? [String: Any] {
-                Text("Réservée par \(claim["agent"] as? String ?? "?") · \(claim["branch"] as? String ?? "")").font(.caption).foregroundStyle(.secondary)
-            }
-            ForEach((card["warnings"] as? [[String: Any]] ?? []).indices, id: \.self) { index in
-                let warning = (card["warnings"] as? [[String: Any]] ?? [])[index]
-                Label(warning["message"] as? String ?? "", systemImage: StatusTone.attention.symbol).font(.caption).foregroundStyle(.orange)
-            }
-            HStack {
-                if let url = card["url"] as? String, let link = URL(string: url) {
-                    Link("Ouvrir sur GitHub", destination: link).font(.caption)
-                }
-                Spacer()
-                if case .ready(let board) = state {
-                    Menu("Déplacer vers…") {
-                        ForEach((board["columns"] as? [[String: Any]] ?? []).filter { $0["id"] as? String != "non-classe" }.indices, id: \.self) { index in
-                            let column = (board["columns"] as? [[String: Any]] ?? []).filter { $0["id"] as? String != "non-classe" }[index]
-                            Button(column["name"] as? String ?? "") { proposeMove(number, to: column["id"] as? String ?? "") }
-                        }
-                    }
-                    .menuStyle(.borderlessButton).fixedSize().font(.caption)
-                    .accessibilityLabel("Déplacer l'issue \(number) vers une autre étape")
-                }
-            }
-        }
-        .padding(8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.background, in: RoundedRectangle(cornerRadius: 8))
-        .accessibilityElement(children: .combine)
-    }
-
-    @ViewBuilder private func moveView(_ move: [String: Any]) -> some View {
         let number = move["number"] as? Int ?? 0
         let add = (move["add"] as? [String] ?? []).joined(separator: ", ")
         let remove = (move["remove"] as? [String] ?? []).joined(separator: ", ")
@@ -697,28 +888,367 @@ struct KanbanView: View {
                 Text("Déplacement proposé pour l'issue #\(number)").font(.headline)
                 if add.isEmpty && remove.isEmpty {
                     Text("L'issue est déjà dans cette étape : rien à faire.").foregroundStyle(.secondary)
+                    Button("Fermer", action: onCancel)
                 } else {
                     Text("Label ajouté : " + (add.isEmpty ? "aucun" : add) + " · retiré : " + (remove.isEmpty ? "aucun" : remove))
-                    Text("« Appliquer » demande votre Touch ID ou votre mot de passe macOS : la fenêtre système rappelle l'issue, le déplacement et son empreinte. Rien n'est écrit sans cette confirmation, et la proposition est refusée si l'issue a changé entre-temps. Sans Touch ID, copiez la commande et collez-la dans Terminal.")
+                    Text("« Appliquer » demande votre Touch ID ou votre mot de passe macOS : la fenêtre système rappelle l'issue, le déplacement et son empreinte. Rien n'est écrit sans cette confirmation, et la proposition est refusée si l'issue a changé entre-temps.")
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    HStack {
-                        Button(applying ? "Confirmation…" : "Appliquer (Touch ID)") { applyMove(move) }
+                    WrappingHStack(spacing: 8, lineSpacing: 6) {
+                        Button(applying ? "Confirmation…" : "Appliquer (Touch ID)", action: onApply)
                             .buttonStyle(.borderedProminent)
                             .disabled(applying)
-                        Button(copied ? "Commande copiée" : "Copier la commande Terminal") {
-                            let line = RepriseCLI.commandLine(["project-kanban-move", "--project-id", projectID, "--issue", String(number),
-                                                               "--field", move["field"] as? String ?? "etape", "--to", (move["target"] as? String) ?? "",
-                                                               "--sha256", move["sha256"] as? String ?? ""])
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(line, forType: .string)
-                            copied = true
-                        }
-                        Button("Annuler") { self.move = nil }
-                        Button("Actualiser après application", action: load)
+                        Button(copied ? "Commande copiée" : "Copier la commande Terminal", action: onCopy)
+                        Button("Annuler", action: onCancel)
                     }
                 }
             }
         }
+    }
+}
+
+struct KanbanView: View {
+    var projectID: String
+    @State private var state: Loaded<KanbanBoardDTO> = .idle
+    @State private var loadDiagnostic: String?
+    @State private var phase = ""
+    @State private var phaseOptions: [(String, String)] = []
+    @State private var deep = false
+    @State private var hideEmpty = true
+    @State private var layoutMode = "columns"  // columns | table
+    @State private var query = ""
+    @State private var move: [String: Any]?
+    @State private var moveError: String?
+    @State private var copied = false
+    @State private var applying = false
+    @State private var moved: String?
+    @State private var copiedIssue: Int?
+    @State private var loadGeneration: UInt64 = 0
+    @State private var refreshTick = 0
+    @FocusState private var searchFocused: Bool
+
+    private var requestKey: String { "\(projectID)#\(phase)#\(deep)#\(refreshTick)" }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            filterBar
+                .padding(.horizontal, Layout.pagePadding)
+            switch state {
+            case .idle, .loading:
+                InlineStatus(busy: true, message: "Lecture des issues sur GitHub (lecture auditée)…")
+                    .padding(.horizontal, Layout.pagePadding)
+                Spacer(minLength: 0)
+            case .failed(let message):
+                FailureNote(message: message, diagnostic: loadDiagnostic, retry: { refreshTick += 1 })
+                    .padding(.horizontal, Layout.pagePadding)
+                Spacer(minLength: 0)
+            case .ready(let board):
+                VStack(alignment: .leading, spacing: 8) {
+                    if let moved {
+                        Label(moved, systemImage: "checkmark.circle").foregroundStyle(StatusTone.ok.color)
+                    }
+                    if let move {
+                        KanbanMoveCard(
+                            move: move,
+                            applying: applying,
+                            copied: copied,
+                            onApply: { applyMove(move) },
+                            onCopy: { copyMove(move) },
+                            onCancel: { self.move = nil }
+                        )
+                    }
+                    if let moveError { FailureNote(message: moveError) }
+                    boardMetaBanner(board)
+                }
+                .padding(.horizontal, Layout.pagePadding)
+                boardContent(board)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background {
+            Button("") { searchFocused = true }
+                .keyboardShortcut("f", modifiers: [.command, .option])
+                .hidden()
+        }
+        .task(id: requestKey) { await load() }
+    }
+
+    private var filterBar: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    searchField
+                    phasePicker
+                    layoutPicker
+                    Spacer(minLength: 4)
+                    Button { refreshTick += 1 } label: {
+                        Label("Actualiser", systemImage: "arrow.clockwise")
+                    }
+                    .disabled({ if case .loading = state { return true }; return false }())
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    searchField
+                    WrappingHStack(spacing: 8, lineSpacing: 6) {
+                        phasePicker
+                        layoutPicker
+                        Button { refreshTick += 1 } label: {
+                            Label("Actualiser", systemImage: "arrow.clockwise")
+                        }
+                        .disabled({ if case .loading = state { return true }; return false }())
+                    }
+                }
+            }
+            WrappingHStack(spacing: 12, lineSpacing: 6) {
+                Toggle("Masquer les colonnes vides", isOn: $hideEmpty)
+                    .disabled(layoutMode != "columns")
+                Toggle("Branches liées & réservations (plus lent)", isOn: $deep)
+                Text("Lecture auditée · déplacer une carte demande Touch ID / mot de passe.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            .font(.caption)
+        }
+    }
+
+    private var searchField: some View {
+        TextField("Filtrer (#numéro, titre, agent:, phase:)", text: $query)
+            .textFieldStyle(.roundedBorder)
+            .focused($searchFocused)
+            .frame(minWidth: 200, maxWidth: 320)
+            .help("Filtrer localement les issues (⌥⌘F)")
+    }
+
+    private var phasePicker: some View {
+        Picker("Phase", selection: $phase) {
+            Text("Toutes").tag("")
+            ForEach(phaseOptions, id: \.0) { pid, name in
+                Text(name).tag(pid)
+            }
+        }
+        .frame(maxWidth: 210)
+    }
+
+    private var layoutPicker: some View {
+        Picker("Affichage", selection: $layoutMode) {
+            Text("Colonnes").tag("columns")
+            Text("Tableau").tag("table")
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .frame(width: 170)
+    }
+
+    @ViewBuilder private func boardMetaBanner(_ board: KanbanBoardDTO) -> some View {
+        let unclassified = board.columns.first(where: { $0.id == "non-classe" })?.cards.count ?? 0
+        let total = board.columns.reduce(0) { $0 + $1.cards.count }
+        let emptyCount = board.columns.filter { $0.cards.isEmpty }.count
+        WrappingHStack(spacing: 10, lineSpacing: 4) {
+            if !board.repo.isEmpty {
+                Text(board.repo).font(.caption.monospaced()).foregroundStyle(.secondary)
+            }
+            Text("\(total) issue(s) ouverte(s)").font(.caption).foregroundStyle(.secondary)
+            if unclassified > 0 {
+                Label("\(unclassified) sans étape (utilisez « Déplacer vers… »)", systemImage: "tray.full")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if layoutMode == "columns", hideEmpty, emptyCount > 0 {
+                Text("· \(emptyCount) colonne(s) vide(s) masquée(s)").font(.caption).foregroundStyle(.secondary)
+            }
+            if board.hiddenByPhase > 0 {
+                Text("· \(board.hiddenByPhase) masquée(s) par phase").font(.caption).foregroundStyle(.secondary)
+            }
+            if !board.unread.isEmpty {
+                Text("· non lu : " + board.unread.map { $0 == "claim" ? "réservations" : "branches liées" }.joined(separator: ", "))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        if board.truncated {
+            Label("Plus de 500 issues : la liste est tronquée.", systemImage: "scissors")
+                .font(.caption).foregroundStyle(StatusTone.attention.color)
+        }
+        if !board.warnings.isEmpty {
+            DisclosureGroup("Avertissements GitHub (\(board.warnings.count))") {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(board.warnings, id: \.self) { warning in
+                        Text(warning).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+                    }
+                }
+            }
+            .font(.caption)
+        }
+    }
+
+    @ViewBuilder private func boardContent(_ board: KanbanBoardDTO) -> some View {
+        let filteredColumns = board.columns.map { col in
+            KanbanColumnDTO(id: col.id, name: col.name, cards: col.cards.filter { $0.matches(query) })
+        }
+        let ordered = filteredColumns.filter { $0.id == "non-classe" && !$0.cards.isEmpty }
+            + filteredColumns.filter { !($0.id == "non-classe" && !$0.cards.isEmpty) }
+        if layoutMode == "table" {
+            let flat: [(KanbanColumnDTO, KanbanCardDTO)] = ordered.flatMap { col in col.cards.map { (col, $0) } }
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 6) {
+                    if flat.isEmpty {
+                        Surface {
+                            Text("Aucune issue ne correspond aux filtres actuels.").font(.callout).foregroundStyle(.secondary)
+                        }
+                    } else {
+                        ForEach(flat, id: \.1.id) { col, item in
+                            tableRow(item, column: col, allColumns: board.columns)
+                        }
+                    }
+                }
+                .padding(.horizontal, Layout.pagePadding)
+                .padding(.bottom, Layout.pagePadding)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            let visible = hideEmpty ? ordered.filter { !$0.cards.isEmpty } : ordered
+            if visible.isEmpty {
+                Surface {
+                    Text("Aucune issue ne correspond aux filtres actuels.").font(.callout).foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, Layout.pagePadding)
+                Spacer(minLength: 0)
+            } else {
+                ScrollView(.horizontal, showsIndicators: true) {
+                    HStack(alignment: .top, spacing: 12) {
+                        ForEach(visible) { column in
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack {
+                                    Text(column.name).font(.headline)
+                                    Spacer()
+                                    Text("\(column.cards.count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                }
+                                if column.cards.isEmpty {
+                                    Text("Vide").font(.caption).foregroundStyle(.tertiary)
+                                    Spacer(minLength: 0)
+                                } else {
+                                    ScrollView(.vertical, showsIndicators: true) {
+                                        LazyVStack(alignment: .leading, spacing: 8) {
+                                            ForEach(column.cards) { item in
+                                                cardView(item, columnID: column.id, allColumns: board.columns)
+                                            }
+                                        }
+                                        .padding(.trailing, 4)
+                                    }
+                                }
+                            }
+                            .frame(width: 264, alignment: .topLeading)
+                            .frame(maxHeight: .infinity, alignment: .top)
+                            .padding(10)
+                            .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: Layout.insetRadius))
+                        }
+                    }
+                    .padding(.horizontal, Layout.pagePadding)
+                    .padding(.bottom, 12)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+    }
+
+    private func tableRow(_ card: KanbanCardDTO, column: KanbanColumnDTO, allColumns: [KanbanColumnDTO]) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("#\(card.number)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    Text(card.title).font(.callout).lineLimit(2).help(card.title)
+                }
+                cardBadges(card, extraColumn: column.name)
+            }
+            .accessibilityElement(children: .combine)
+            Spacer(minLength: 8)
+            cardActions(card, columnID: column.id, allColumns: allColumns)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.background, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.primary.opacity(0.06)))
+    }
+
+    private func cardView(_ card: KanbanCardDTO, columnID: String, allColumns: [KanbanColumnDTO]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            // Seuls le texte et les badges sont combinés pour VoiceOver ; Link et Menu restent distincts (#880).
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("#\(card.number)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    Text(card.title).font(.callout).lineLimit(3).help(card.title)
+                }
+                cardBadges(card, extraColumn: nil)
+            }
+            .accessibilityElement(children: .combine)
+            cardActions(card, columnID: columnID, allColumns: allColumns)
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.background, in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    @ViewBuilder private func cardBadges(_ card: KanbanCardDTO, extraColumn: String?) -> some View {
+        WrappingHStack(spacing: 4, lineSpacing: 4) {
+            if let extraColumn {
+                StatusBadge(label: extraColumn, tone: .neutral, context: "Étape", showsSymbol: false)
+            }
+            if let cardPhase = card.phase {
+                StatusBadge(label: "phase " + cardPhase, tone: .neutral, context: "Phase", showsSymbol: false)
+            }
+            ForEach(card.agent, id: \.self) {
+                StatusBadge(label: "agent " + $0, tone: .neutral, context: "Responsable", showsSymbol: false)
+            }
+            ForEach(card.work, id: \.self) {
+                StatusBadge(label: $0, tone: $0 == "active" ? .ok : .neutral, context: "État", showsSymbol: $0 == "active")
+            }
+        }
+        ForEach(card.pulls) { pull in
+            HStack(spacing: 4) {
+                Text("PR #\(pull.number)").font(.caption)
+                StatusBadge(label: "CI " + ciLabel(pull.ci),
+                            tone: pull.ci == "success" ? .ok : pull.ci == "failure" ? .problem : pull.ci == "pending" ? .attention : .neutral,
+                            context: "PR")
+            }
+        }
+        if let claim = card.claim {
+            Text("Réservée par \(claim.agent) · \(claim.branch)").font(.caption).foregroundStyle(.secondary)
+        }
+        ForEach(card.warnings, id: \.self) { warning in
+            Label(warning, systemImage: StatusTone.attention.symbol)
+                .font(.caption).foregroundStyle(StatusTone.attention.color)
+        }
+    }
+
+    private func cardActions(_ card: KanbanCardDTO, columnID: String, allColumns: [KanbanColumnDTO]) -> some View {
+        let targets = allColumns.filter { $0.id != "non-classe" && $0.id != columnID }
+        return WrappingHStack(spacing: 8, lineSpacing: 4) {
+            if let url = card.url, let link = URL(string: url) {
+                Link("Ouvrir", destination: link)
+                    .font(.caption)
+                    .accessibilityLabel("Ouvrir l'issue \(card.number) sur GitHub")
+            }
+            Button(copiedIssue == card.number ? "Copié" : "Copier #\(card.number)") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString("#\(card.number)", forType: .string)
+                copiedIssue = card.number
+            }
+            .buttonStyle(.borderless)
+            .font(.caption)
+            .accessibilityLabel("Copier le numéro de l'issue \(card.number)")
+            Menu("Déplacer vers…") {
+                ForEach(targets) { column in
+                    Button(column.name) { proposeMove(card.number, to: column.id) }
+                }
+            }
+            .menuStyle(.borderlessButton).fixedSize().font(.caption)
+            .accessibilityLabel("Déplacer l'issue \(card.number) vers une autre étape")
+        }
+    }
+
+    private func copyMove(_ move: [String: Any]) {
+        let number = move["number"] as? Int ?? 0
+        let line = RepriseCLI.commandLine(["project-kanban-move", "--project-id", projectID, "--issue", String(number),
+                                           "--field", move["field"] as? String ?? "etape", "--to", (move["target"] as? String) ?? "",
+                                           "--sha256", move["sha256"] as? String ?? ""])
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(line, forType: .string)
+        copied = true
     }
 
     private func applyMove(_ move: [String: Any]) {
@@ -729,12 +1259,14 @@ struct KanbanView: View {
         Task {
             let result = await RepriseCLI.run(["project-kanban-move", "--project-id", projectID, "--issue", String(number),
                                                "--field", move["field"] as? String ?? "etape", "--to", target,
-                                               "--sha256", move["sha256"] as? String ?? "", "--confirm-presence"], timeout: 180)
+                                               "--sha256", move["sha256"] as? String ?? "", "--confirm-presence"],
+                                              timeout: 180,
+                                              timeoutMessage: "Délai dépassé : la confirmation du déplacement a été arrêtée.")
             applying = false
             if result["status"] as? String == "ok", result["applied"] as? Bool == true {
                 self.move = nil
                 moved = "Issue #\(number) déplacée vers « \(target) »."
-                load()
+                refreshTick += 1
             } else if result["code"] as? String == "cancelled" {
                 moveError = "Confirmation annulée : rien n'a été écrit."
             } else {
@@ -745,8 +1277,10 @@ struct KanbanView: View {
 
     private func proposeMove(_ number: Int, to target: String) {
         move = nil; moveError = nil; copied = false; moved = nil
+        let token = loadGeneration
         Task {
             let result = await RepriseCLI.run(["project-kanban-move", "--project-id", projectID, "--issue", String(number), "--field", "etape", "--to", target])
+            guard token == loadGeneration else { return }
             if result["status"] as? String == "ok" {
                 var proposal = result
                 proposal["target"] = target
@@ -765,15 +1299,32 @@ struct KanbanView: View {
         }
     }
 
-    private func load() {
+    private func load() async {
+        loadGeneration &+= 1
+        let generation = loadGeneration
         state = .loading
+        loadDiagnostic = nil
         var args = ["project-kanban", "--project-id", projectID]
-        let trimmed = phase.trimmingCharacters(in: .whitespaces)
-        if !trimmed.isEmpty { args += ["--phase", trimmed] }
+        if !phase.isEmpty { args += ["--phase", phase] }
         if deep { args.append("--deep") }
-        Task {
-            let result = await RepriseCLI.run(args, timeout: 180)
-            state = result["status"] as? String == "ok" ? .ready(result) : .failed(failure(result))
+        let requestArgs = args
+        let needPhases = phaseOptions.isEmpty
+        async let boardCall = RepriseCLI.run(requestArgs, timeout: 180)
+        let workflowResult: [String: Any]? = needPhases ? await RepriseCLI.run(["project-workflow-show", "--project-id", projectID]) : nil
+        let result = await boardCall
+        guard !Task.isCancelled, generation == loadGeneration else { return }
+        if let workflowResult,
+           let phases = ((workflowResult["workflow"] as? [String: Any])?["project_template"] as? [String: Any])?["phases"] as? [[String: Any]] {
+            phaseOptions = phases.compactMap { item in
+                guard let id = item["id"] as? String else { return nil }
+                return (id, item["name"] as? String ?? id)
+            }
+        }
+        if result["status"] as? String == "ok" {
+            state = .ready(KanbanBoardDTO.parse(result))
+        } else {
+            loadDiagnostic = result["diagnostic"] as? String
+            state = .failed(failure(result))
         }
     }
 }
@@ -783,23 +1334,51 @@ struct KanbanView: View {
 struct CIView: View {
     var project: [String: Any]
     @State private var state: Loaded<[String: Any]> = .idle
+    @State private var loadDiagnostic: String?
+    @State private var runningLevel = "targeted"
+    @State private var stopHandle = RepriseProcess.StopHandle()
+
+    private func configuredTimeout(for level: String) -> TimeInterval {
+        let timeouts = (project["verify"] as? [String: Any])?["timeouts"] as? [String: Any]
+        let raw = (timeouts?[level] as? Int).map(TimeInterval.init)
+            ?? (timeouts?[level] as? Double)
+            ?? (level == "full" ? 1800 : 600)
+        return max(60, raw)
+    }
+
+    private func formatDuration(_ seconds: Double) -> String {
+        if seconds >= 60 {
+            let mins = Int((seconds / 60).rounded())
+            return "\(mins) min"
+        }
+        return String(format: "%.1f s", seconds)
+    }
 
     var body: some View {
+        let targeted = configuredTimeout(for: "targeted")
+        let full = configuredTimeout(for: "full")
+        let isRunning: Bool = { if case .loading = state { return true }; return false }()
         VStack(alignment: .leading, spacing: 14) {
             PageIntro(what: "Reprise lance les tests déclarés par le projet (jamais une commande inventée), isolés du réseau, et garde le résultat par état exact du code.",
-                      why: "Ciblé = les tests liés aux fichiers modifiés ; Complet = toute la suite, avant une fusion.")
-            HStack {
+                      why: "Ciblé (max \(formatDuration(targeted))) = les tests liés aux fichiers modifiés ; Complet (max \(formatDuration(full))) = toute la suite, avant une fusion.")
+            WrappingHStack(spacing: 8, lineSpacing: 6) {
                 Button("Lancer les tests ciblés") { run("targeted") }
+                    .disabled(isRunning)
+                    .help("Délai configuré : \(formatDuration(targeted))")
                 Button("Lancer la suite complète") { run("full") }
+                    .disabled(isRunning)
+                    .help("Délai configuré : \(formatDuration(full))")
+                if isRunning {
+                    Button("Arrêter", role: .destructive) { stopHandle.stop() }
+                }
             }
-            .disabled({ if case .loading = state { return true }; return false }())
             switch state {
             case .idle:
                 Text("Aucun résultat dans cette session.").foregroundStyle(.secondary)
             case .loading:
-                InlineStatus(busy: true, message: "Tests en cours… (jusqu'à 10 minutes)")
+                InlineStatus(busy: true, message: "Tests en cours… (jusqu'à \(formatDuration(configuredTimeout(for: runningLevel))))")
             case .failed(let message):
-                FailureNote(message: message)
+                FailureNote(message: message, diagnostic: loadDiagnostic)
             case .ready(let verdict):
                 verdictView(verdict)
             }
@@ -808,20 +1387,57 @@ struct CIView: View {
 
     @ViewBuilder private func verdictView(_ verdict: [String: Any]) -> some View {
         let status = verdict["status"] as? String ?? "inconnu"
-        let counts = verdict["counts"] as? [String: Any] ?? [:]
+        let counts = verdict["counts"] as? [String: Any]
+        let failures = verdict["failures"] as? [[String: Any]] ?? []
+        let omitted = verdict["failures_omitted"] as? Int ?? 0
+        let unnamed = verdict["unnamed_failures"] as? Bool == true
+        let duration = (verdict["duration_s"] as? Double) ?? (verdict["duration_s"] as? Int).map(Double.init)
+        let exitCode = verdict["exit_code"] as? Int
+        let isolation = verdict["isolation"] as? [String: Any]
+        let reason = verdict["reason"] as? String
         Surface {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text("Verdict").font(.headline)
                     Spacer()
-                    StatusBadge(label: statusLabel(status), tone: status == "passed" ? .ok : ["flaky", "known_failures"].contains(status) ? .attention : .problem, context: "Tests")
+                    StatusBadge(label: statusLabel(status),
+                                tone: status == "passed" ? .ok : ["flaky", "known_failures"].contains(status) ? .attention : .problem,
+                                context: "Tests")
                 }
-                Text("\(counts["tests"] as? Int ?? 0) tests · \(counts["failures"] as? Int ?? 0) échecs · \(counts["errors"] as? Int ?? 0) erreurs · \(counts["skipped"] as? Int ?? 0) ignorés")
-                    .font(.callout.monospacedDigit())
-                if verdict["cached"] as? Bool == true { Text("Résultat repris du cache : même état exact du code.").font(.caption).foregroundStyle(.secondary) }
-                ForEach((verdict["failures"] as? [[String: Any]] ?? []).indices, id: \.self) { index in
-                    let item = (verdict["failures"] as? [[String: Any]] ?? [])[index]
-                    DisclosureGroup(item["test"] as? String ?? "test") {
+                if let counts {
+                    Text("\(counts["tests"] as? Int ?? 0) tests · \(counts["failures"] as? Int ?? 0) échecs · \(counts["errors"] as? Int ?? 0) erreurs · \(counts["skipped"] as? Int ?? 0) ignorés")
+                        .font(.callout.monospacedDigit())
+                } else {
+                    Text("Compteurs non mesurés.").font(.callout).foregroundStyle(.secondary)
+                }
+                WrappingHStack(spacing: 8, lineSpacing: 4) {
+                    if let duration {
+                        Text("Durée : \(formatDuration(duration))").font(.caption).foregroundStyle(.secondary)
+                    }
+                    if let exitCode {
+                        Text("Code : \(exitCode)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                    if let kind = isolation?["kind"] as? String {
+                        let net = isolation?["network"] as? String
+                        Text("Isolation : \(kind)" + (net.map { " (\($0))" } ?? "")).font(.caption).foregroundStyle(.secondary)
+                    }
+                    if let reason, !reason.isEmpty {
+                        Text("Motif : \(reason)").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                if verdict["cached"] as? Bool == true {
+                    Text("Résultat repris du cache : même état exact du code.").font(.caption).foregroundStyle(.secondary)
+                }
+                if unnamed {
+                    Label("Certains échecs n'ont pas pu être nommés (sortie interrompue ou tronquée).", systemImage: StatusTone.attention.symbol)
+                        .font(.caption).foregroundStyle(StatusTone.attention.color)
+                }
+                if omitted > 0 {
+                    Text("\(omitted) échec(s) supplémentaire(s) non affiché(s).").font(.caption).foregroundStyle(.secondary)
+                }
+                ForEach(Array(failures.enumerated()), id: \.offset) { index, item in
+                    let title = (item["test"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Échec \(index + 1)"
+                    DisclosureGroup(title) {
                         Text(item["excerpt"] as? String ?? "").font(.caption.monospaced()).textSelection(.enabled)
                     }
                 }
@@ -846,14 +1462,23 @@ struct CIView: View {
             state = .failed("Ce projet n'a pas de dossier enregistré.")
             return
         }
+        runningLevel = level
+        stopHandle = RepriseProcess.StopHandle()
+        loadDiagnostic = nil
         state = .loading
+        let budget = configuredTimeout(for: level) + 60
+        let currentHandle = stopHandle
         Task {
-            let result = await RepriseCLI.run(["verify", "--project-root", root, "--level", level], timeout: 660)
+            let result = await RepriseCLI.run(["verify", "--project-root", root, "--level", level],
+                                              timeout: budget,
+                                              timeoutMessage: "Délai dépassé ou arrêt demandé : la vérification a été arrêtée.",
+                                              handle: currentHandle)
             if let status = result["status"] as? String, ["passed", "known_failures", "failed", "flaky", "timeout", "error"].contains(status) {
                 state = .ready(result)
             } else if let verdict = result["verdict"] as? [String: Any] {
                 state = .ready(verdict)
             } else {
+                loadDiagnostic = result["diagnostic"] as? String
                 state = .failed(failure(result))
             }
         }

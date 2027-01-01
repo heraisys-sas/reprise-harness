@@ -172,6 +172,34 @@ class CliTests(unittest.TestCase):
             self.assertEqual((board['repo'], board['columns'][6]['cards'][0]['number']), ('o/r', 5))
             self.assertTrue(seen and all(item == ('operator', 'GET', 'read', 'o/r') for item in seen))
 
+    def test_project_kanban_rejects_unknown_phase_before_github_and_captures_warnings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory).resolve()
+            repo = base / 'repo'
+            subprocess.run(['git', 'init', '-q', str(repo)], check=True)
+            subprocess.run(['git', '-C', str(repo), 'remote', 'add', 'origin', 'https://github.com/o/r.git'], check=True)
+            seen = []
+
+            def fake_request(actor, method, path, body=None, op=None, repo=None, **kwargs):
+                seen.append(path)
+                sys.stderr.write('reprise gh : politique v1 detectee\n')
+                return 200, []
+
+            out = io.StringIO()
+            err = io.StringIO()
+            with patch.dict('os.environ', {'REPRISE_STATE': str(base / 'state')}), \
+                    patch('reprise_gh.request', side_effect=fake_request), \
+                    redirect_stdout(out), patch('sys.stderr', err):
+                self.assertEqual(project_commands.main(base, ['project-create', '--name', 'A', '--root', str(repo),
+                                                               '--source', str(repo)]), 0)
+                project = json.loads(out.getvalue().splitlines()[-1])['project']['id']
+                self.assertEqual(project_commands.main(base, ['project-kanban', '--project-id', project,
+                                                               '--phase', 'inexistante']), 1)
+                self.assertEqual(seen, [])
+                self.assertEqual(project_commands.main(base, ['project-kanban', '--project-id', project]), 0)
+            board = json.loads(out.getvalue().splitlines()[-1])
+            self.assertEqual(board['warnings'], ['reprise gh : politique v1 detectee'])
+
 
 if __name__ == '__main__':
     unittest.main()
