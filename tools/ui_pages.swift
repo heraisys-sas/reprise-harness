@@ -4,7 +4,7 @@
 import AppKit
 import Foundation
 
-let pages = ["overview", "sessions", "stops", "pilotage", "personas", "projects", "templates", "integrations", "tokens", "services"]
+let pages = ["overview", "sessions", "history", "stops", "pilotage", "personas", "projects", "templates", "integrations", "tokens", "services"]
 let notification = Notification.Name("local.reprise.native.showPage")
 
 func goto(_ page: String) {
