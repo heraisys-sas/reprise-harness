@@ -62,7 +62,10 @@ def _build_parser():
     sub = parser.add_subparsers(dest='command', required=True)
 
     tpl = sub.add_parser('templates', help='lister les gabarits multi-domaines livrés')
-    tpl.add_argument('--domain', choices=tuple(super_team_model.DOMAIN_TEMPLATES))
+    tpl_group = tpl.add_mutually_exclusive_group()
+    tpl_group.add_argument('--domain', choices=tuple(super_team_model.DOMAIN_TEMPLATES))
+    tpl_group.add_argument('--all', action='store_true',
+                           help='retourner le résumé et le détail complet de tous les domaines en un seul appel')
 
     pol = sub.add_parser('policy', help='calculer la politique de sortie effective (no_blocker / all_approve)')
     pol.add_argument('--domain', required=True, choices=tuple(super_team_model.DOMAIN_TEMPLATES))
@@ -128,17 +131,28 @@ def _dispatch(args):
                 'template': copy.deepcopy(super_team_model.DOMAIN_TEMPLATES[args.domain]),
                 'roles': copy.deepcopy(super_team_model.DOMAIN_ROLES[args.domain]),
             })
-        return _emit({
-            'domains': {
-                name: {
-                    'name': tpl['name'],
-                    'ship_policy': tpl['ship_policy'],
-                    'spaces': [s['name'] for s in tpl['spaces']],
-                    'steps': [s['id'] for s in tpl['steps']],
-                }
-                for name, tpl in super_team_model.DOMAIN_TEMPLATES.items()
-            },
-        })
+        domains = {
+            name: {
+                'name': tpl['name'],
+                'ship_policy': tpl['ship_policy'],
+                'spaces': [s['name'] for s in tpl['spaces']],
+                'steps': [s['id'] for s in tpl['steps']],
+            }
+            for name, tpl in super_team_model.DOMAIN_TEMPLATES.items()
+        }
+        if args.all:
+            return _emit({
+                'domains': domains,
+                'details': {
+                    name: {
+                        'domain': name,
+                        'template': copy.deepcopy(tpl),
+                        'roles': copy.deepcopy(super_team_model.DOMAIN_ROLES[name]),
+                    }
+                    for name, tpl in super_team_model.DOMAIN_TEMPLATES.items()
+                },
+            })
+        return _emit({'domains': domains})
 
     if cmd == 'policy':
         return _emit({

@@ -138,6 +138,14 @@ class ProjectCommandsTests(unittest.TestCase):
         result, listed = self.command('project-list')
         self.assertEqual(listed['projects'][0]['workspaces'], success['project']['workspaces'])
 
+    def test_cli_catalog_list_exposes_defaults(self):
+        result, cycles = self.command('catalog-list', '--kind', 'cycle_template')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(cycles['defaults'], ['logiciel'])
+        result, projects = self.command('catalog-list', '--kind', 'project_template')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(projects['defaults'], ['logiciel'])
+
     def test_cli_refuses_unknown_project_and_bad_harness_with_json(self):
         result, missing = self.command('project-rename', '--project-id', 'missing', '--name', 'Renamed')
         self.assertEqual(result.returncode, 1)

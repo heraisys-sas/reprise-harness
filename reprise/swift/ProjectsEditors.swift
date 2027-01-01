@@ -63,23 +63,77 @@ struct EditorSchema {
 
 // MARK: - Proposition puis confirmation
 
-/// Affiche une proposition du moteur : action, avertissements (jamais bloquants), avant/après.
+/// Affiche une proposition du moteur : action, avertissements (jamais bloquants), résumé et avant/après.
 struct ProposalSummary: View {
     var proposal: [String: Any]
+
+    private var semanticBullets: [String] {
+        guard let after = proposal["after"] as? [String: Any] else { return [] }
+        let before = proposal["before"] as? [String: Any]
+        var bullets: [String] = []
+        if let before {
+            let oldName = before["name"] as? String ?? ""
+            let newName = after["name"] as? String ?? ""
+            if oldName != newName, !newName.isEmpty {
+                bullets.append("Nom : « \(oldName) » → « \(newName) »")
+            }
+        } else if let name = after["name"] as? String, !name.isEmpty {
+            bullets.append("Création de « \(name) »")
+        }
+        for (listKey, singular) in [("steps", "Étape"), ("phases", "Phase")] {
+            guard let afterList = after[listKey] as? [[String: Any]] else { continue }
+            let beforeList = before?[listKey] as? [[String: Any]] ?? []
+            let beforeMap = Dictionary(uniqueKeysWithValues: beforeList.compactMap { item -> (String, [String: Any])? in
+                guard let id = item["id"] as? String else { return nil }
+                return (id, item)
+            })
+            let afterIDs = Set(afterList.compactMap { $0["id"] as? String })
+            if before == nil {
+                bullets.append("\(afterList.count) \(singular.lowercased())(s)")
+                continue
+            }
+            for item in afterList {
+                guard let id = item["id"] as? String else { continue }
+                let label = item["name"] as? String ?? id
+                guard let old = beforeMap[id] else {
+                    bullets.append("\(singular) ajoutée : « \(label) » (\(id))")
+                    continue
+                }
+                let tracked = ["name", "roles", "execution_mode", "fresh_context", "ship_policy", "max_cycles"]
+                let changed = tracked.filter { jsonText(old[$0]) != jsonText(item[$0]) }
+                if !changed.isEmpty {
+                    bullets.append("\(singular) modifiée : « \(label) » (\(changed.joined(separator: ", ")))")
+                }
+            }
+            for item in beforeList {
+                if let id = item["id"] as? String, !afterIDs.contains(id) {
+                    bullets.append("\(singular) retirée : « \(item["name"] as? String ?? id) » (\(id))")
+                }
+            }
+        }
+        return bullets
+    }
 
     var body: some View {
         let warnings = proposal["warnings"] as? [[String: Any]] ?? []
         let unchecked = proposal["unchecked"] as? [String] ?? []
+        let bullets = semanticBullets
         VStack(alignment: .leading, spacing: 8) {
             if let action = proposal["action"] as? String {
                 Text(action == "suppression" ? "L'entrée sera supprimée." : "L'entrée reviendra à sa version livrée.")
                     .font(.callout.weight(.medium))
             }
+            if !bullets.isEmpty {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(Array(bullets.enumerated()), id: \.offset) { _, line in
+                        Text("• " + line).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
             if warnings.isEmpty {
                 Label("Aucun avertissement.", systemImage: "checkmark.circle").foregroundStyle(.secondary)
             } else {
-                ForEach(warnings.indices, id: \.self) { index in
-                    let warning = warnings[index]
+                ForEach(Array(warnings.enumerated()), id: \.offset) { _, warning in
                     let projects = (warning["projects"] as? [String] ?? []).joined(separator: ", ")
                     Label((warning["message"] as? String ?? warning["code"] as? String ?? "avertissement")
                           + (projects.isEmpty ? "" : " (" + projects + ")"),
@@ -94,18 +148,27 @@ struct ProposalSummary: View {
             }
             DisclosureGroup("Avant / après") {
                 HStack(alignment: .top, spacing: 12) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Avant").font(.caption.weight(.semibold))
-                        ScrollView { Text(jsonText(proposal["before"])).font(.caption.monospaced()).textSelection(.enabled) }
-                    }
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Après").font(.caption.weight(.semibold))
-                        ScrollView { Text(jsonText(proposal["after"])).font(.caption.monospaced()).textSelection(.enabled) }
-                    }
+                    diffColumn("Avant", value: proposal["before"])
+                    diffColumn("Après", value: proposal["after"])
                 }
                 .frame(maxHeight: 220)
             }
         }
+    }
+
+    private func diffColumn(_ title: String, value: Any?) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.caption.weight(.semibold))
+            ScrollView {
+                Text(jsonText(value))
+                    .font(.caption.monospaced())
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(8)
+            .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -113,6 +176,10 @@ struct ProposalSummary: View {
 /// propose renvoie le JSON du moteur ; apply reçoit le sha256 de la proposition affichée.
 struct ProposeApplyBar: View {
     var proposeLabel = "Vérifier la modification"
+    var confirmLabel = "Confirmer"
+    var applyRole: ButtonRole? = nil
+    var canPropose = true
+    var invalidationKey = ""
     var propose: () async -> [String: Any]
     var apply: (String) async -> [String: Any]
     var onApplied: () -> Void
@@ -133,15 +200,26 @@ struct ProposeApplyBar: View {
                 Spacer()
                 if proposal != nil {
                     Button("Modifier encore") { proposal = nil }
-                    Button("Confirmer") { confirm() }.keyboardShortcut(.defaultAction).disabled(busy)
+                    Button(confirmLabel, role: applyRole) { confirm() }
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(busy)
                 } else {
-                    Button(proposeLabel) { check() }.keyboardShortcut(.defaultAction).disabled(busy)
+                    Button(proposeLabel) { check() }
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(busy || !canPropose)
                 }
+            }
+        }
+        .onChange(of: invalidationKey) { _, _ in
+            if proposal != nil || error != nil {
+                proposal = nil
+                error = nil
             }
         }
     }
 
     private func check() {
+        guard !busy, canPropose else { return }
         busy = true; error = nil
         Task {
             let result = await propose()
@@ -153,6 +231,7 @@ struct ProposeApplyBar: View {
     }
 
     private func confirm() {
+        guard !busy else { return }
         guard let sha = proposal?["sha256"] as? String else { error = "Proposition sans empreinte : relancer la vérification."; return }
         busy = true; error = nil
         Task {
@@ -354,90 +433,368 @@ struct CatalogResetSheet: View {
     var kind: String
     var id: String
     var label: String
+    var isDefault = true
+    var users: [String] = []
     var onDone: (Bool) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            EditorHeader(title: "Retirer les modifications de « \(label) »",
-                         subtitle: "Une entrée livrée reprend sa version d'origine ; une entrée ajoutée est supprimée.")
-            ProposeApplyBar(proposeLabel: "Voir l'effet",
-                            propose: { await RepriseCLI.run(["catalog-reset-propose", "--kind", kind, "--id", id]) },
-                            apply: { sha in await RepriseCLI.run(["catalog-reset-apply", "--kind", kind, "--id", id, "--sha256", sha]) },
-                            onApplied: { onDone(true) })
-            HStack { Spacer(); Button("Fermer", role: .cancel) { onDone(false) } }
+            EditorHeader(
+                title: isDefault ? "Rétablir « \(label) » à sa version d’origine" : "Supprimer « \(label) »",
+                subtitle: isDefault
+                    ? "Vos modifications locales seront retirées et le modèle fourni par Reprise reprendra sa place."
+                    : "Ce gabarit ajouté sera retiré du catalogue. Les projets existants conservent leur copie indépendante."
+            )
+            if !users.isEmpty {
+                Label("Projets utilisant actuellement « \(label) » : " + users.joined(separator: ", "),
+                      systemImage: StatusTone.attention.symbol)
+                    .font(.caption)
+                    .foregroundStyle(StatusTone.attention.color)
+            }
+            ProposeApplyBar(
+                proposeLabel: "Voir l'effet",
+                confirmLabel: isDefault ? "Rétablir le modèle d’origine" : "Supprimer",
+                applyRole: isDefault ? nil : .destructive,
+                propose: { await RepriseCLI.run(["catalog-reset-propose", "--kind", kind, "--id", id]) },
+                apply: { sha in await RepriseCLI.run(["catalog-reset-apply", "--kind", kind, "--id", id, "--sha256", sha]) },
+                onApplied: { onDone(true) }
+            )
+            HStack {
+                Spacer()
+                Button("Fermer", role: .cancel) { onDone(false) }
+                    .keyboardShortcut(.cancelAction)
+            }
         }
         .padding(Layout.cardPadding)
-        .frame(minWidth: 560, minHeight: 300)
+        .frame(minWidth: 560, minHeight: 320)
     }
 }
 
 // MARK: - Gabarits (phases de projet, étapes du cycle)
 
 struct TemplateItemDraft: Identifiable {
+    static let managedKeys: Set<String> = ["id", "name", "roles", "execution_mode", "fresh_context", "ship_policy", "max_cycles"]
+
     let id = UUID()
     var key: String
     var name: String
     var roles: [String]
+    var executionMode: String?
+    var freshContext: Bool
+    var shipPolicy: String?
+    var maxCycles: Int?
+    var extraFields: [String: Any]
+
+    init(key: String, name: String, roles: [String], executionMode: String? = nil,
+         freshContext: Bool = false, shipPolicy: String? = nil, maxCycles: Int? = nil,
+         extraFields: [String: Any] = [:]) {
+        self.key = key
+        self.name = name
+        self.roles = roles
+        self.executionMode = executionMode
+        self.freshContext = freshContext
+        self.shipPolicy = shipPolicy
+        self.maxCycles = maxCycles
+        self.extraFields = extraFields
+    }
+
+    init(raw: [String: Any]) {
+        let extra = raw.filter { !Self.managedKeys.contains($0.key) }
+        let mode = raw["execution_mode"] as? String
+        let fresh = (raw["fresh_context"] as? Bool == true) || mode == "review_panel"
+        self.init(
+            key: raw["id"] as? String ?? "",
+            name: raw["name"] as? String ?? "",
+            roles: raw["roles"] as? [String] ?? [],
+            executionMode: mode,
+            freshContext: fresh,
+            shipPolicy: raw["ship_policy"] as? String,
+            maxCycles: raw["max_cycles"] as? Int,
+            extraFields: extra
+        )
+    }
+
+    func toJSON(isCycle: Bool) -> [String: Any] {
+        var obj = extraFields
+        obj["id"] = key.trimmingCharacters(in: .whitespaces)
+        obj["name"] = name.trimmingCharacters(in: .whitespaces)
+        if isCycle {
+            obj["roles"] = roles
+            if let executionMode, !executionMode.isEmpty {
+                obj["execution_mode"] = executionMode
+            }
+            if freshContext || executionMode == "review_panel" {
+                obj["fresh_context"] = true
+            }
+            if let shipPolicy, !shipPolicy.isEmpty {
+                obj["ship_policy"] = shipPolicy
+            }
+            if let maxCycles {
+                obj["max_cycles"] = maxCycles
+            }
+        }
+        return obj
+    }
 }
 
 struct TemplateEditor: View {
     var kind: String  // project_template | cycle_template
     var isNew: Bool
+    var existingKeys: Set<String>
     var onDone: (Bool) -> Void
     @State private var templateID: String
     @State private var name: String
     @State private var items: [TemplateItemDraft]
     @State private var schema: EditorSchema?
+    @State private var confirmOverwrite = false
+    @State private var confirmDiscard = false
+    private let initialSignature: String
 
-    init(kind: String, id: String, body: [String: Any], isNew: Bool, onDone: @escaping (Bool) -> Void) {
-        self.kind = kind; self.isNew = isNew; self.onDone = onDone
+    private static let idRegex = try! NSRegularExpression(pattern: #"^[a-z0-9][a-z0-9_-]{0,63}$"#)
+
+    private static func isValidID(_ raw: String) -> Bool {
+        let range = NSRange(raw.startIndex..<raw.endIndex, in: raw)
+        return idRegex.firstMatch(in: raw, range: range) != nil
+    }
+
+    init(kind: String, id: String, body: [String: Any], isNew: Bool,
+         existingKeys: Set<String> = [], onDone: @escaping (Bool) -> Void) {
+        self.kind = kind
+        self.isNew = isNew
+        self.existingKeys = existingKeys
+        self.onDone = onDone
         let raw = (body["steps"] as? [[String: Any]]) ?? (body["phases"] as? [[String: Any]]) ?? []
+        let draftItems = raw.map(TemplateItemDraft.init(raw:))
+        let initialName = body["name"] as? String ?? id
         _templateID = State(initialValue: id)
-        _name = State(initialValue: body["name"] as? String ?? id)
-        _items = State(initialValue: raw.map {
-            TemplateItemDraft(key: $0["id"] as? String ?? "", name: $0["name"] as? String ?? "", roles: $0["roles"] as? [String] ?? [])
-        })
+        _name = State(initialValue: initialName)
+        _items = State(initialValue: draftItems)
+        let isCycle = kind == "cycle_template"
+        let initialBody: [String: Any] = [
+            "name": initialName.trimmingCharacters(in: .whitespaces),
+            (isCycle ? "steps" : "phases"): draftItems.map { $0.toJSON(isCycle: isCycle) },
+        ]
+        self.initialSignature = jsonArgument(["id": id.trimmingCharacters(in: .whitespaces), "body": initialBody])
     }
 
     var isCycle: Bool { kind == "cycle_template" }
 
+    private var trimmedID: String { templateID.trimmingCharacters(in: .whitespaces) }
+    private var trimmedName: String { name.trimmingCharacters(in: .whitespaces) }
+    private var willOverwrite: Bool { isNew && !trimmedID.isEmpty && existingKeys.contains(trimmedID) }
+
+    private func composedBody() -> [String: Any] {
+        [
+            "name": trimmedName,
+            (isCycle ? "steps" : "phases"): items.map { $0.toJSON(isCycle: isCycle) },
+        ]
+    }
+
+    private var currentSignature: String {
+        jsonArgument(["id": trimmedID, "body": composedBody()])
+    }
+
+    private var isDirty: Bool { currentSignature != initialSignature }
+
+    private var validationErrors: [String] {
+        var errors: [String] = []
+        if !Self.isValidID(trimmedID) {
+            errors.append("Identifiant du gabarit invalide : utilisez 1 à 64 caractères [a-z0-9_-] commençant par une lettre minuscule ou un chiffre.")
+        }
+        if trimmedName.isEmpty {
+            errors.append("Le nom du gabarit est obligatoire.")
+        }
+        if willOverwrite && !confirmOverwrite {
+            errors.append("Un gabarit « \(trimmedID) » existe déjà : choisissez un autre identifiant ou confirmez le remplacement.")
+        }
+        var seen: Set<String> = []
+        for (index, item) in items.enumerated() {
+            let label = isCycle ? "L’étape \(index + 1)" : "La phase \(index + 1)"
+            let key = item.key.trimmingCharacters(in: .whitespaces)
+            if !Self.isValidID(key) {
+                errors.append("\(label) a un identifiant invalide (\(key.isEmpty ? "vide" : key)).")
+            } else if seen.contains(key) {
+                errors.append("\(label) duplique l’identifiant « \(key) ».")
+            } else {
+                seen.insert(key)
+            }
+            if item.name.trimmingCharacters(in: .whitespaces).isEmpty {
+                errors.append("\(label) doit avoir un nom.")
+            }
+            if isCycle && item.roles.isEmpty {
+                errors.append("\(label) doit avoir au moins un rôle.")
+            }
+            if let maxCycles = item.maxCycles, !(1...3).contains(maxCycles) {
+                errors.append("\(label) : max cycles doit être compris entre 1 et 3.")
+            }
+        }
+        return errors
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             EditorHeader(title: isNew ? "Nouveau gabarit" : "Modifier « \(name) »",
-                         subtitle: isCycle ? "Les étapes du cycle de travail, dans l'ordre, avec le rôle requis à chacune."
+                         subtitle: isCycle ? "Les étapes du cycle de travail, dans l'ordre, avec le rôle requis et les règles d'exécution."
                                            : "Les phases successives d'un projet.")
-            Text("Un projet garde sa propre copie : modifier un gabarit ne change pas les projets existants, sauf si vous le leur réappliquez depuis « Modifier les affectations ».")
+            Text("Un projet garde sa propre copie : modifier un gabarit ne change pas les projets existants, sauf si vous le leur réappliquez depuis Projets › Rôles › Modifier les affectations.")
                 .font(.caption).foregroundStyle(.secondary)
-            Form {
-                Section("Gabarit") {
-                    TextField("Identifiant", text: $templateID).disabled(!isNew)
-                    TextField("Nom", text: $name)
-                }
-                Section(isCycle ? "Étapes" : "Phases") {
-                    ForEach($items) { $item in
-                        HStack(spacing: 8) {
-                            TextField("Identifiant", text: $item.key).frame(width: 140)
-                            TextField("Nom", text: $item.name)
-                            if isCycle { rolesMenu($item) }
-                            Button { move(item.id, -1) } label: { Image(systemName: "arrow.up") }.disabled(items.first?.id == item.id)
-                            Button { move(item.id, 1) } label: { Image(systemName: "arrow.down") }.disabled(items.last?.id == item.id)
-                            Button(role: .destructive) { items.removeAll { $0.id == item.id } } label: { Image(systemName: "trash") }
-                                .disabled(items.count <= 1)
+            ScrollView {
+                Form {
+                    Section("Gabarit") {
+                        VStack(alignment: .leading, spacing: 4) {
+                            TextField("Identifiant (a-z, 0-9, - et _)", text: $templateID).disabled(!isNew)
+                            Text("Format attendu : lettres minuscules, chiffres, « - » ou « _ », commençant par une lettre ou un chiffre.")
+                                .font(.caption2).foregroundStyle(.secondary)
                         }
-                        .buttonStyle(.borderless)
+                        TextField("Nom", text: $name)
+                        if willOverwrite {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Label("Un gabarit « \(trimmedID) » existe déjà et sera remplacé.", systemImage: StatusTone.attention.symbol)
+                                    .foregroundStyle(StatusTone.attention.color)
+                                    .font(.caption)
+                                Toggle("Je confirme vouloir remplacer « \(trimmedID) »", isOn: $confirmOverwrite)
+                                    .font(.caption)
+                            }
+                        }
                     }
-                    Button(isCycle ? "Ajouter une étape" : "Ajouter une phase") {
-                        items.append(TemplateItemDraft(key: "", name: "", roles: isCycle ? [schema?.roles.first ?? "worker"] : []))
+                    Section(isCycle ? "Étapes" : "Phases") {
+                        ForEach($items) { $item in
+                            itemRow($item)
+                        }
+                        Button(isCycle ? "Ajouter une étape" : "Ajouter une phase") {
+                            items.append(TemplateItemDraft(key: "", name: "", roles: isCycle ? [schema?.roles.first ?? "worker"] : []))
+                        }
+                        Text("Chaque \(isCycle ? "étape" : "phase") porte un identifiant unique [a-z0-9_-]. Les paramètres avancés sont conservés.")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+                .formStyle(.grouped)
+            }
+            if !validationErrors.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(Array(validationErrors.enumerated()), id: \.offset) { _, message in
+                        Label(message, systemImage: StatusTone.attention.symbol)
+                            .font(.caption)
+                            .foregroundStyle(StatusTone.attention.color)
                     }
                 }
             }
-            .formStyle(.grouped)
-            ProposeApplyBar(propose: { await run(nil) }, apply: { sha in await run(sha) }, onApplied: { onDone(true) })
-            HStack { Spacer(); Button("Fermer", role: .cancel) { onDone(false) } }
+            ProposeApplyBar(
+                canPropose: validationErrors.isEmpty,
+                invalidationKey: currentSignature,
+                propose: { await run(nil) },
+                apply: { sha in await run(sha) },
+                onApplied: { onDone(true) }
+            )
+            HStack {
+                Spacer()
+                Button("Fermer", role: .cancel) {
+                    if isDirty { confirmDiscard = true } else { onDone(false) }
+                }
+                .keyboardShortcut(.cancelAction)
+            }
         }
         .padding(Layout.cardPadding)
-        .frame(minWidth: 720, minHeight: 600)
+        .frame(minWidth: 760, idealWidth: 820, minHeight: 680)
         .task { if schema == nil { schema = await EditorSchema.load() } }
+        .onChange(of: templateID) { _, _ in confirmOverwrite = false }
+        .confirmationDialog("Abandonner les modifications non enregistrées ?",
+                            isPresented: $confirmDiscard,
+                            titleVisibility: .visible) {
+            Button("Abandonner", role: .destructive) { onDone(false) }
+            Button("Continuer l'édition", role: .cancel) {}
+        }
+    }
+
+    @ViewBuilder private func itemRow(_ item: Binding<TemplateItemDraft>) -> some View {
+        let label = item.wrappedValue.name.trimmingCharacters(in: .whitespaces).isEmpty
+            ? (item.wrappedValue.key.isEmpty ? (isCycle ? "l’étape" : "la phase") : item.wrappedValue.key)
+            : "« \(item.wrappedValue.name) »"
+        let id = item.wrappedValue.id
+        VStack(alignment: .leading, spacing: 6) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    TextField("Identifiant", text: item.key).frame(width: 140)
+                    TextField("Nom", text: item.name)
+                    if isCycle { rolesMenu(item) }
+                    itemActions(id: id, label: label)
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        TextField("Identifiant", text: item.key).frame(maxWidth: 160)
+                        TextField("Nom", text: item.name)
+                        itemActions(id: id, label: label)
+                    }
+                    if isCycle { rolesMenu(item) }
+                }
+            }
+            if isCycle {
+                WrappingHStack(spacing: 10, lineSpacing: 6) {
+                    Picker("Mode", selection: Binding(
+                        get: { item.wrappedValue.executionMode ?? "" },
+                        set: { value in
+                            item.wrappedValue.executionMode = value.isEmpty ? nil : value
+                            if value == "review_panel" { item.wrappedValue.freshContext = true }
+                        }
+                    )) {
+                        Text("Non défini").tag("")
+                        ForEach(StepMetaLabels.executionModes, id: \.self) { mode in
+                            Text(StepMetaLabels.executionMode(mode)).tag(mode)
+                        }
+                    }
+                    .frame(width: 210)
+                    Toggle("Contexte vierge", isOn: Binding(
+                        get: { item.wrappedValue.executionMode == "review_panel" ? true : item.wrappedValue.freshContext },
+                        set: { item.wrappedValue.freshContext = $0 }
+                    ))
+                    .disabled(item.wrappedValue.executionMode == "review_panel")
+                    .help(item.wrappedValue.executionMode == "review_panel"
+                          ? "Exigé pour un panel de revue (#653)."
+                          : "Chaque exécution repart d'un contexte sans historique.")
+                    Picker("Sortie", selection: Binding(
+                        get: { item.wrappedValue.shipPolicy ?? "" },
+                        set: { item.wrappedValue.shipPolicy = $0.isEmpty ? nil : $0 }
+                    )) {
+                        Text("Par défaut").tag("")
+                        ForEach(StepMetaLabels.shipPolicies, id: \.self) { policy in
+                            Text(StepMetaLabels.shipPolicy(policy)).tag(policy)
+                        }
+                    }
+                    .frame(width: 220)
+                    Picker("Cycles max", selection: Binding(
+                        get: { item.wrappedValue.maxCycles ?? 0 },
+                        set: { item.wrappedValue.maxCycles = $0 == 0 ? nil : $0 }
+                    )) {
+                        Text("Par défaut").tag(0)
+                        ForEach(1...3, id: \.self) { count in
+                            Text("\(count)").tag(count)
+                        }
+                    }
+                    .frame(width: 170)
+                }
+                .font(.caption)
+            }
+        }
+        .padding(.vertical, 3)
+    }
+
+    private func itemActions(id: UUID, label: String) -> some View {
+        let noun = isCycle ? "l’étape" : "la phase"
+        return HStack(spacing: 4) {
+            Button { move(id, -1) } label: { Image(systemName: "arrow.up") }
+                .disabled(items.first?.id == id)
+                .help("Monter \(noun) \(label)")
+                .accessibilityLabel("Monter \(noun) \(label)")
+            Button { move(id, 1) } label: { Image(systemName: "arrow.down") }
+                .disabled(items.last?.id == id)
+                .help("Descendre \(noun) \(label)")
+                .accessibilityLabel("Descendre \(noun) \(label)")
+            Button(role: .destructive) { items.removeAll { $0.id == id } } label: { Image(systemName: "trash") }
+                .disabled(items.count <= 1)
+                .help("Supprimer \(noun) \(label)")
+                .accessibilityLabel("Supprimer \(noun) \(label)")
+        }
+        .buttonStyle(.borderless)
     }
 
     private func rolesMenu(_ item: Binding<TemplateItemDraft>) -> some View {
@@ -460,11 +817,8 @@ struct TemplateEditor: View {
     }
 
     private func run(_ sha: String?) async -> [String: Any] {
-        let list: [[String: Any]] = items.map { item in
-            isCycle ? ["id": item.key, "name": item.name, "roles": item.roles] : ["id": item.key, "name": item.name]
-        }
-        let body: [String: Any] = ["id": templateID, "name": name, (isCycle ? "steps" : "phases"): list]
-        var args = [sha == nil ? "catalog-propose" : "catalog-apply", "--kind", kind, "--id", templateID, "--body", jsonArgument(body)]
+        var args = [sha == nil ? "catalog-propose" : "catalog-apply", "--kind", kind, "--id", trimmedID,
+                    "--body", jsonArgument(composedBody())]
         if let sha { args += ["--sha256", sha] }
         return await RepriseCLI.run(args)
     }
