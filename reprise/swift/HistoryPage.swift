@@ -1,33 +1,148 @@
 import AppKit
 import SwiftUI
 
-/// #874 : page « Historique » (titre « Délégations et revues »), 100 % locale et lecture seule.
-/// Décisions opérateur du 01/01/2027 : `request_changes` en orange, ouverture par défaut sur « Tout »,
-/// liens probables (`inferred`) dans un groupe replié et comptés séparément.
-struct HistoryRow: Identifiable {
+/// #874 / #877 : page « Historique » (titre « Délégations et revues »), 100 % locale et lecture seule.
+/// Intègre les améliorations P0/P1/P2 : `reloadSeq`/`detailSeq` anti-course, une seule barre de filtres,
+/// `wideLayout >= 1060`, `Sendable`, debounce recherche + `Cmd+F`/`Esc`, `contextMenu`, tri `Table`,
+/// popover amélioré (`req.`/`sub.`, auto-dépliage inféré, coche active, `repo=__none__`), détail en français
+/// (`LabeledContent`, `Métadonnées techniques` repliées, chaîne DFS cliquable), VoiceOver `Announcement`.
+struct HistoryRow: Identifiable, Hashable, Sendable {
     let id: String
-    let raw: [String: Any]
-    var kind: String { raw["kind"] as? String ?? "" }
-    var ts: Double? { raw["ts"] as? Double }
-    var repo: String? { raw["repo"] as? String }
-    var number: Int? { raw["number"] as? Int }
-    var issue: Int? { raw["issue"] as? Int }
-    var from: String? { raw["from"] as? String }
-    var to: String? { raw["to"] as? String }
-    var state: String { raw["state"] as? String ?? "" }
-    var linkSource: String { raw["link_source"] as? String ?? "none" }
-    var linkBasis: String { raw["link_basis"] as? String ?? "none" }
+    let kind: String
+    let ts: Double?
+    let repo: String?
+    let number: Int?
+    let issue: Int?
+    let subjectKind: String?
+    let from: String?
+    let to: String?
+    let parentTo: String?
+    let state: String
+    let linkSource: String
+    let linkBasis: String
+    let requestKey: String?
+
+    var isSelfReview: Bool { kind == "review" && from != nil && from == to }
+
+    var sortDate: Double { ts ?? -1 }
+    var sortState: String { HistoryDisplay.stateInfo(state, kind: kind).label }
+    var sortKind: String { HistoryDisplay.kindLabel(kind) }
 
     var subjectLabel: String {
         guard let number else { return "—" }
-        let prefix = (raw["subject_kind"] as? String == "issue") ? "issue" : "PR"
-        let base = repo.map { "\($0)#\(number)" } ?? "\(prefix) #\(number)"
-        if let issue, issue != number { return "\(base) (issue #\(issue))" }
+        guard let repo, !repo.isEmpty else {
+            let prefix = subjectKind == "issue" ? "issue" : "PR"
+            return "\(prefix) #\(number)"
+        }
+        let shortRepo = repo.split(separator: "/").last.map(String.init) ?? repo
+        let base = "\(shortRepo)#\(number)"
+        if let issue, issue != number { return "\(base) (i#\(issue))" }
+        return base
+    }
+
+    var fullSubjectLabel: String {
+        guard let number else { return "—" }
+        let base = repo.map { "\($0)#\(number)" } ?? "issue #\(number) (dépôt non précisé)"
+        if let issue, issue != number { return "\(base) · issue #\(issue)" }
         return base
     }
 
     var relationLabel: String {
-        "\(HistoryDisplay.harnessLabel(from)) → \(HistoryDisplay.harnessLabel(to))"
+        let src = (kind == "delegation" && parentTo != nil && from == nil) ? parentTo : from
+        let srcKind = (kind == "delegation" && parentTo != nil && from == nil) ? "chains" : kind
+        return "\(HistoryDisplay.harnessLabel(src, role: "from", kind: srcKind)) → \(HistoryDisplay.harnessLabel(to, role: "to", kind: kind))"
+    }
+
+    static func parse(_ dict: [String: Any]) -> HistoryRow? {
+        guard let id = dict["id"] as? String else { return nil }
+        return HistoryRow(
+            id: id,
+            kind: dict["kind"] as? String ?? "",
+            ts: dict["ts"] as? Double,
+            repo: dict["repo"] as? String,
+            number: dict["number"] as? Int,
+            issue: dict["issue"] as? Int,
+            subjectKind: dict["subject_kind"] as? String,
+            from: dict["from"] as? String,
+            to: dict["to"] as? String,
+            parentTo: dict["parent_to"] as? String,
+            state: dict["state"] as? String ?? "",
+            linkSource: dict["link_source"] as? String ?? "none",
+            linkBasis: dict["link_basis"] as? String ?? "none",
+            requestKey: dict["request_key"] as? String
+        )
+    }
+}
+
+struct HistoryDetail: Sendable {
+    let id: String
+    let kind: String
+    let state: String
+    let from: String?
+    let to: String?
+    let rawFrom: String?
+    let rawTo: String?
+    let repo: String?
+    let number: Int?
+    let subjectKind: String?
+    let linkSource: String
+    let linkBasis: String
+    let authorBasis: String?
+    let ts: Double?
+    let tsSource: String
+    let requestKey: String?
+    let threadID: String?
+    let headSHA: String?
+    let mergeSHA: String?
+    let mergeCIState: String?
+    let mergedHeadMatch: Bool?
+    let turnCompleted: Bool?
+    let terminalEvidence: String?
+    let durationS: Double?
+    let resultSHA256: String?
+    let requestedRoute: String?
+    let servedRoute: String?
+    let reason: String?
+    let overrideReason: String?
+    let chain: [HistoryChainNode]
+
+    var isSelfReview: Bool { kind == "review" && from != nil && from == to }
+
+    static func parse(_ dict: [String: Any]) -> HistoryDetail? {
+        guard let id = dict["id"] as? String else { return nil }
+        let rawChain = dict["chain"] as? [[String: Any]] ?? []
+        return HistoryDetail(
+            id: id,
+            kind: dict["kind"] as? String ?? "",
+            state: dict["state"] as? String ?? "",
+            from: dict["from"] as? String,
+            to: dict["to"] as? String,
+            rawFrom: dict["raw_from"] as? String,
+            rawTo: dict["raw_to"] as? String,
+            repo: dict["repo"] as? String,
+            number: dict["number"] as? Int,
+            subjectKind: dict["subject_kind"] as? String,
+            linkSource: dict["link_source"] as? String ?? "none",
+            linkBasis: dict["link_basis"] as? String ?? "none",
+            authorBasis: dict["author_basis"] as? String,
+            ts: dict["ts"] as? Double,
+            tsSource: dict["ts_source"] as? String ?? "none",
+            requestKey: dict["request_key"] as? String,
+            threadID: dict["thread_id"] as? String,
+            headSHA: dict["head_sha"] as? String,
+            mergeSHA: dict["merge_sha"] as? String,
+            mergeCIState: dict["merge_ci_state"] as? String,
+            mergedHeadMatch: dict["merged_head_match"] as? Bool,
+            turnCompleted: dict["turn_completed"] as? Bool,
+            terminalEvidence: dict["terminal_evidence"] as? String,
+            durationS: dict["duration_s"] as? Double,
+            resultSHA256: dict["result_sha256"] as? String,
+            requestedRoute: dict["requested_route"] as? String,
+            servedRoute: dict["served_route"] as? String,
+            reason: dict["reason"] as? String,
+            overrideReason: dict["override_reason"] as? String,
+            chain: rawChain.compactMap(HistoryChainNode.parse)
+        )
     }
 }
 
@@ -35,115 +150,95 @@ struct HistoryPage: View {
     @ObservedObject var app: App
 
     @State private var kind = "all"
+    @State private var previousKindBeforeEdge: String?
     @State private var layer = "reviews"
     @State private var days = 0
     @State private var searchText = ""
+    @State private var searchDebounce: Task<Void, Never>?
+    @FocusState private var searchFocused: Bool
+
     @State private var linkFilter = "all"
     @State private var selectedSubject: (repo: String?, number: Int)?
     @State private var selectedEdge: (from: String, to: String)?
     @State private var selectedNode: (side: String, key: String)?
-    @State private var suppressKindReset = false
     @State private var showSubjectPopover = false
     @State private var subjectQuery = ""
     @State private var showInferredSubjects = false
+    @State private var showRelations = true
+    @State private var showTechnicalMeta = false
+    @State private var showChain = false
 
     @State private var busy = false
+    @State private var reloadSeq = 0
+    @State private var detailSeq = 0
     @State private var loadError: String?
     @State private var status = "ok"
-    @State private var sources: [[String: Any]] = []
-    @State private var totals: [String: Int] = [:]
-    @State private var subjects: [[String: Any]] = []
-    @State private var edges: [[String: Any]] = []
+    @State private var cursorExpired = false
+    @State private var sources: [HistorySourceStatus] = []
+    @State private var totalsFiltered: [String: Int] = [:]
+    @State private var totalsGlobal: [String: Int] = [:]
+    @State private var subjects: [HistorySubject] = []
+    @State private var edges: [HistoryEdge] = []
     @State private var items: [HistoryRow] = []
     @State private var nextCursor: String?
+    @State private var sortOrder: [KeyPathComparator<HistoryRow>] = [
+        .init(\.sortDate, order: .reverse)
+    ]
 
     @State private var selectedID: HistoryRow.ID?
-    @State private var detailItem: [String: Any]?
+    @State private var detailItem: HistoryDetail?
     @State private var detailBusy = false
     @State private var showDetailSheet = false
-    @State private var pageWidth: CGFloat = 1000
+    @State private var pageSize: CGSize = CGSize(width: 1200, height: 850)
     @State private var copiedKey: String?
+    @State private var copyResetTask: Task<Void, Never>?
 
-    private var wideLayout: Bool { pageWidth >= 900 }
+    private var wideLayout: Bool { pageSize.width >= 1060 }
+    private var compactBar: Bool { pageSize.width < 760 }
+    private var shortWindow: Bool { pageSize.height < 760 }
+
+    private var sortedItems: [HistoryRow] {
+        items.sorted(using: sortOrder)
+    }
+
+    private var hasActiveFilters: Bool {
+        selectedSubject != nil || linkFilter != "all" || !searchText.isEmpty
+            || selectedEdge != nil || selectedNode != nil || days > 0 || kind != "all"
+    }
 
     private var subjectButtonLabel: String {
         if let s = selectedSubject {
-            return s.repo.map { "\($0.split(separator: "/").last.map(String.init) ?? $0)#\(s.number)" } ?? "#\(s.number)"
+            if let r = s.repo, !r.isEmpty {
+                let short = r.split(separator: "/").last.map(String.init) ?? r
+                return "\(short)#\(s.number)"
+            }
+            return "issue #\(s.number)"
         }
         if linkFilter == "none" { return "Non liées" }
         return "Tous les sujets"
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            topHeader
-            if !sources.isEmpty && status != "ok" {
-                let bad = sources.filter { ($0["status"] as? String) != "ok" }
-                    .map { "\($0["id"] as? String ?? "?") : \($0["status"] as? String ?? "erreur")" }
-                    .joined(separator: ", ")
-                FailureNote(message: "Lecture partielle (\(bad)). Les autres sources restent affichées.", retry: { reload(append: false) })
-            }
-            if let loadError {
-                FailureNote(message: loadError, retry: { reload(append: false) })
-            }
-            filterBar
-            summaryLine
-            HistoryRelationsCard(
-                layer: layer,
-                edges: edges,
-                selectedEdge: selectedEdge,
-                selectedNode: selectedNode,
-                onSelectLayer: { newLayer in
-                    layer = newLayer
-                    selectedEdge = nil
-                    selectedNode = nil
-                    reload(append: false)
-                },
-                onSelectEdge: { from, to in
-                    if selectedEdge?.from == from && selectedEdge?.to == to {
-                        selectedEdge = nil
-                    } else {
-                        selectedEdge = (from, to)
-                        selectedNode = nil
-                        if kind != layer {
-                            suppressKindReset = true
-                            kind = layer
-                        }
-                    }
-                    reload(append: false)
-                },
-                onSelectNode: { side, key in
-                    if selectedNode?.side == side && selectedNode?.key == key {
-                        selectedNode = nil
-                    } else {
-                        selectedNode = (side, key)
-                        selectedEdge = nil
-                        if kind != layer {
-                            suppressKindReset = true
-                            kind = layer
-                        }
-                    }
-                    reload(append: false)
-                },
-                onClearSelection: {
-                    selectedEdge = nil
-                    selectedNode = nil
-                    if kind != "all" {
-                        suppressKindReset = true
-                        kind = "all"
-                    }
-                    reload(append: false)
+        Group {
+            if shortWindow {
+                ScrollView(.vertical, showsIndicators: true) {
+                    pageBody
                 }
-            )
-            tableAndDetail
+            } else {
+                pageBody
+            }
         }
-        .padding(Layout.pagePadding)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(GeometryReader { geo in
+        .background(
             Color.clear
-                .onAppear { pageWidth = geo.size.width }
-                .onChange(of: geo.size.width) { _, newValue in pageWidth = newValue }
-        })
+                .frame(height: 0)
+                .onGeometryChange(for: CGSize.self, of: { $0.size }) { newSize in
+                    if abs(newSize.width - pageSize.width) > 0.5 || abs(newSize.height - pageSize.height) > 0.5 {
+                        pageSize = newSize
+                    }
+                }
+        )
+        .id("cfg-history")
         .onAppear {
             if items.isEmpty && !busy { reload(append: false) }
         }
@@ -152,17 +247,140 @@ struct HistoryPage: View {
             loadDetail(newID)
             if !wideLayout { showDetailSheet = true }
         }
+        .onChange(of: searchText) { _, _ in
+            searchDebounce?.cancel()
+            searchDebounce = Task {
+                try? await Task.sleep(for: .milliseconds(220))
+                if !Task.isCancelled {
+                    reload(append: false)
+                }
+            }
+        }
+        .onChange(of: kind) { _, newKind in
+            if ["reviews", "requests", "chains", "substitutions"].contains(newKind) {
+                layer = newKind
+            }
+            showChain = (newKind == "chains")
+            if previousKindBeforeEdge == nil {
+                selectedEdge = nil
+                selectedNode = nil
+            }
+            reload(append: false)
+        }
+        .onChange(of: days) { _, _ in reload(append: false) }
         .sheet(isPresented: $showDetailSheet) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     Text("Détail").font(.headline)
                     Spacer()
                     Button("Fermer") { showDetailSheet = false }
+                        .keyboardShortcut(.cancelAction)
                 }
-                detailContent
+                ScrollView {
+                    detailContent
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
             .padding(20)
             .frame(minWidth: 420, minHeight: 380)
+        }
+    }
+
+    private var pageBody: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            topHeader
+            if status == "unavailable" || (status == "error" && sources.isEmpty) {
+                FailureNote(message: "Bases locales d’historique indisponibles.", retry: { reload(append: false) })
+            } else if !sources.isEmpty && status != "ok" && status != "not_found" {
+                let bad = sources.filter { $0.status != "ok" }
+                    .map { "\($0.id) : \($0.status)" }
+                    .joined(separator: ", ")
+                FailureNote(message: "Lecture partielle (\(bad)). Les autres sources restent affichées.", retry: { reload(append: false) })
+            }
+            if cursorExpired {
+                InlineStatus(busy: false, message: "La liste a changé : actualisez pour reprendre la pagination.")
+            }
+            if let loadError {
+                FailureNote(message: loadError, retry: { reload(append: false) })
+            }
+            filterBar
+            summaryLine
+            HistoryRelationsCard(
+                layer: layer,
+                activeKind: kind,
+                edges: edges,
+                selectedEdge: selectedEdge,
+                selectedNode: selectedNode,
+                isExpanded: $showRelations,
+                onSelectLayer: { newLayer in
+                    layer = newLayer
+                    selectedEdge = nil
+                    selectedNode = nil
+                    previousKindBeforeEdge = nil
+                    reload(append: false)
+                },
+                onSelectEdge: { from, to in
+                    if selectedEdge?.from == from && selectedEdge?.to == to {
+                        clearEdgeSelection()
+                    } else {
+                        if previousKindBeforeEdge == nil { previousKindBeforeEdge = kind }
+                        selectedEdge = (from, to)
+                        selectedNode = nil
+                        if kind != layer {
+                            kind = layer
+                        } else {
+                            reload(append: false)
+                        }
+                    }
+                },
+                onSelectNode: { side, key in
+                    if selectedNode?.side == side && selectedNode?.key == key {
+                        clearEdgeSelection()
+                    } else {
+                        if previousKindBeforeEdge == nil { previousKindBeforeEdge = kind }
+                        selectedNode = (side, key)
+                        selectedEdge = nil
+                        if kind != layer {
+                            kind = layer
+                        } else {
+                            reload(append: false)
+                        }
+                    }
+                },
+                onClearSelection: clearEdgeSelection
+            )
+            tableAndDetail
+        }
+        .padding(Layout.pagePadding)
+        .frame(maxWidth: .infinity, maxHeight: shortWindow ? nil : .infinity, alignment: .topLeading)
+    }
+
+    private func clearEdgeSelection() {
+        selectedEdge = nil
+        selectedNode = nil
+        if let prev = previousKindBeforeEdge {
+            previousKindBeforeEdge = nil
+            if kind != prev {
+                kind = prev
+                return
+            }
+        }
+        reload(append: false)
+    }
+
+    private func resetAllFilters() {
+        previousKindBeforeEdge = nil
+        selectedSubject = nil
+        subjectQuery = ""
+        linkFilter = "all"
+        searchText = ""
+        selectedEdge = nil
+        selectedNode = nil
+        days = 0
+        if kind != "all" {
+            kind = "all"
+        } else {
+            reload(append: false)
         }
     }
 
@@ -175,112 +393,174 @@ struct HistoryPage: View {
             }
             Spacer()
             if busy { ProgressView().controlSize(.small) }
-            Button("Actualiser") { reload(append: false) }
-                .disabled(busy || !app.stateReady)
+            Button {
+                reload(append: false)
+            } label: {
+                Label("Actualiser", systemImage: "arrow.clockwise")
+            }
+            .disabled(!app.stateReady)
+            .keyboardShortcut("r", modifiers: .command)
         }
     }
 
     private var filterBar: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
-                Picker("Type", selection: $kind) {
-                    Text("Tout").tag("all")
-                    Text("Revues").tag("reviews")
-                    Text("Délégations").tag("delegations")
-                    Text("Demandes").tag("requests")
-                    Text("Chaînes").tag("chains")
-                    Text("Substitutions").tag("substitutions")
-                }
-                .pickerStyle(.segmented)
-                .onChange(of: kind) { _, newKind in
-                    if suppressKindReset {
-                        suppressKindReset = false
-                        return
+        Group {
+            if compactBar {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        kindPicker
+                        subjectButton
+                        periodPicker
                     }
-                    if ["reviews", "requests", "chains", "substitutions"].contains(newKind) {
-                        layer = newKind
-                    }
-                    selectedEdge = nil
-                    selectedNode = nil
-                    reload(append: false)
+                    searchFieldRow
                 }
-                .accessibilityLabel("Filtrer par type d'événement")
-
-                Spacer(minLength: 8)
-
-                Button {
-                    showSubjectPopover.toggle()
-                } label: {
-                    Label(subjectButtonLabel, systemImage: "line.3.horizontal.decrease.circle")
-                }
-                .popover(isPresented: $showSubjectPopover, arrowEdge: .bottom) {
-                    subjectPopover
-                }
-                .accessibilityLabel("Filtrer par issue ou PR")
-
-                Picker("Période", selection: $days) {
-                    Text("Tout").tag(0)
-                    Text("7 j").tag(7)
-                    Text("30 j").tag(30)
-                    Text("90 j").tag(90)
-                }
-                .frame(width: 112)
-                .onChange(of: days) { _, _ in reload(append: false) }
-                .accessibilityLabel("Filtrer par période")
-            }
-
-            HStack(spacing: 8) {
-                TextField("Rechercher (numéro, request_key, harness, motif)…", text: $searchText)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit { reload(append: false) }
-                Button("Filtrer") { reload(append: false) }
-                    .disabled(busy)
-                if selectedSubject != nil || linkFilter != "all" || !searchText.isEmpty || selectedEdge != nil || selectedNode != nil {
-                    Button("Réinitialiser") {
-                        selectedSubject = nil
-                        linkFilter = "all"
-                        searchText = ""
-                        selectedEdge = nil
-                        selectedNode = nil
-                        kind = "all"
-                        reload(append: false)
-                    }
-                    .buttonStyle(.borderless)
-                    .font(.caption)
+            } else {
+                HStack(spacing: 8) {
+                    kindPicker
+                    subjectButton
+                    periodPicker
+                    searchFieldRow
                 }
             }
         }
     }
 
+    private var kindPicker: some View {
+        Picker("Type", selection: $kind) {
+            Text("Tout (\(totalsGlobal["all"] ?? 0))").tag("all")
+            Text("Revues (\(totalsGlobal["reviews"] ?? 0))").tag("reviews")
+            Text("Délégations (\(totalsGlobal["delegations"] ?? 0))").tag("delegations")
+            Text("Demandes (\(totalsGlobal["requests"] ?? 0))").tag("requests")
+            Text("Chaînes (\(totalsGlobal["chains"] ?? 0))").tag("chains")
+            Text("Substitutions (\(totalsGlobal["substitutions"] ?? 0))").tag("substitutions")
+        }
+        .pickerStyle(.menu)
+        .labelsHidden()
+        .frame(minWidth: 145, maxWidth: 175)
+        .accessibilityLabel("Filtrer par type d’événement")
+    }
+
+    private var subjectButton: some View {
+        Button {
+            showSubjectPopover.toggle()
+        } label: {
+            Label(subjectButtonLabel, systemImage: "line.3.horizontal.decrease.circle")
+                .lineLimit(1)
+        }
+        .popover(isPresented: $showSubjectPopover, arrowEdge: .bottom) {
+            subjectPopover
+        }
+        .accessibilityLabel("Filtrer par issue ou PR")
+    }
+
+    private var periodPicker: some View {
+        Picker("Période", selection: $days) {
+            Text("Tout").tag(0)
+            Text("7 j").tag(7)
+            Text("30 j").tag(30)
+            Text("90 j").tag(90)
+        }
+        .pickerStyle(.menu)
+        .labelsHidden()
+        .frame(width: 82)
+        .accessibilityLabel("Filtrer par période")
+    }
+
+    private var searchFieldRow: some View {
+        HStack(spacing: 6) {
+            HStack(spacing: 4) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary).font(.caption)
+                TextField("Rechercher (numéro, clé, fr/en, sha, fil)…", text: $searchText)
+                    .textFieldStyle(.plain)
+                    .focused($searchFocused)
+                    .onSubmit {
+                        searchDebounce?.cancel()
+                        reload(append: false)
+                    }
+                    .onKeyPress(.escape) {
+                        if !searchText.isEmpty {
+                            searchText = ""
+                            return .handled
+                        }
+                        if selectedEdge != nil || selectedNode != nil {
+                            clearEdgeSelection()
+                            return .handled
+                        }
+                        if selectedID != nil {
+                            selectedID = nil
+                            return .handled
+                        }
+                        return .ignored
+                    }
+                if !searchText.isEmpty {
+                    Button {
+                        searchText = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Effacer la recherche")
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.secondary.opacity(0.3)))
+            .frame(minWidth: 160, maxWidth: .infinity)
+
+            if hasActiveFilters {
+                Button("Réinitialiser", action: resetAllFilters)
+                    .buttonStyle(.borderless)
+                    .font(.caption)
+            }
+            Button("") { searchFocused = true }
+                .keyboardShortcut("f", modifiers: [.command, .option])
+                .frame(width: 0, height: 0)
+                .opacity(0)
+                .accessibilityHidden(true)
+        }
+    }
+
     private var summaryLine: some View {
-        let matched = totals["matched"] ?? 0
-        let reviews = totals["reviews"] ?? 0
-        let delegations = totals["delegations"] ?? 0
-        let undated = totals["undated"] ?? 0
-        let unknownAuth = totals["unknown_author_reviews"] ?? 0
-        let inferred = totals["inferred"] ?? 0
-        return HStack(spacing: 12) {
-            Text("\(matched) affichés").fontWeight(.semibold)
-            Text("· \(reviews) revues")
-            Text("· \(delegations) délégations")
-            if inferred > 0 { Text("· +\(inferred) probables").foregroundStyle(.secondary) }
-            if undated > 0 { Text("· \(undated) sans date").foregroundStyle(.secondary) }
-            if unknownAuth > 0 { Text("· \(unknownAuth) revues sans auteur connu").foregroundStyle(.secondary) }
+        let matched = totalsFiltered["matched"] ?? 0
+        let undated = totalsFiltered["undated"] ?? 0
+        let undatedExcluded = totalsFiltered["undated_excluded"] ?? 0
+        let inferred = totalsFiltered["inferred"] ?? 0
+        let revG = totalsGlobal["reviews"] ?? 0
+        let reqG = totalsGlobal["requests"] ?? 0
+        let delG = totalsGlobal["delegations"] ?? 0
+        let subG = totalsGlobal["substitutions"] ?? 0
+        let unknownAuth = totalsGlobal["unknown_author_reviews"] ?? 0
+        return HStack(spacing: 10) {
+            Text("\(items.count)/\(matched) correspondants").fontWeight(.semibold)
+            if inferred > 0 { Text("· +\(inferred) probables") }
+            if undatedExcluded > 0 {
+                Text("· \(undatedExcluded) sans date exclues").foregroundStyle(StatusTone.attention.color)
+            } else if undated > 0 {
+                Text("· \(undated) sans date")
+            }
+            Text("—")
+            Text("\(revG) rev. · \(reqG) dem. · \(delG) dél. · \(subG) sub.")
+            if kind == "reviews" && unknownAuth > 0 {
+                Text("· \(unknownAuth) sans auteur connu")
+            }
             Spacer()
         }
         .font(.caption.monospacedDigit())
         .foregroundStyle(.secondary)
+        .lineLimit(1)
     }
 
     private var subjectPopover: some View {
         let q = subjectQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let filtered = subjects.filter { s in
             guard !q.isEmpty else { return true }
-            let hay = "\(s["repo"] as? String ?? "") #\(s["number"] as? Int ?? 0) #\(s["issue"] as? Int ?? 0)".lowercased()
+            let hay = "\(s.repo ?? "") #\(s.number) #\(s.issue ?? 0) \(s.displayLabel)".lowercased()
             return hay.contains(q)
         }
-        let exact = filtered.filter { ($0["link_source"] as? String) == "exact" }
-        let inferred = filtered.filter { ($0["link_source"] as? String) == "inferred" }
+        let exact = filtered.filter { $0.linkSource == "exact" }
+        let inferred = filtered.filter { $0.linkSource == "inferred" }
+        let autoExpandInferred = showInferredSubjects || (!q.isEmpty && exact.isEmpty && !inferred.isEmpty)
         return VStack(alignment: .leading, spacing: 10) {
             TextField("Rechercher un numéro ou un dépôt…", text: $subjectQuery)
                 .textFieldStyle(.roundedBorder)
@@ -295,22 +575,31 @@ struct HistoryPage: View {
                         HStack {
                             Text("Tous les sujets").fontWeight(selectedSubject == nil && linkFilter == "all" ? .semibold : .regular)
                             Spacer()
+                            if selectedSubject == nil && linkFilter == "all" {
+                                Image(systemName: "checkmark").foregroundStyle(Color.accentColor)
+                            }
                         }
-                    }.buttonStyle(.plain)
+                    }
+                    .buttonStyle(.plain)
 
                     Divider()
                     Text("LIEN EXACT (\(exact.count))").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-                    ForEach(exact.indices, id: \.self) { idx in
-                        subjectRow(exact[idx], probable: false)
+                    ForEach(exact) { subject in
+                        subjectRow(subject, probable: false)
                     }
 
                     if !inferred.isEmpty {
                         Divider()
-                        // Décision opérateur 3 : liens probables repliés et comptés à part.
-                        DisclosureGroup("Lien probable (\(inferred.count))", isExpanded: $showInferredSubjects) {
+                        DisclosureGroup(
+                            "Lien probable (\(inferred.count))",
+                            isExpanded: Binding(
+                                get: { autoExpandInferred },
+                                set: { showInferredSubjects = $0 }
+                            )
+                        ) {
                             VStack(alignment: .leading, spacing: 4) {
-                                ForEach(inferred.indices, id: \.self) { idx in
-                                    subjectRow(inferred[idx], probable: true)
+                                ForEach(inferred) { subject in
+                                    subjectRow(subject, probable: true)
                                 }
                             }
                             .padding(.top, 4)
@@ -328,40 +617,39 @@ struct HistoryPage: View {
                         HStack {
                             Text("Non liées").foregroundStyle(.secondary)
                             Spacer()
-                            Text("\(totals["unlinked"] ?? 0)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            Text("\(totalsGlobal["unlinked"] ?? 0)")
+                                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            if linkFilter == "none" {
+                                Image(systemName: "checkmark").foregroundStyle(Color.accentColor)
+                            }
                         }
-                    }.buttonStyle(.plain)
+                    }
+                    .buttonStyle(.plain)
                 }
             }
             .frame(maxHeight: 320)
         }
         .padding(14)
-        .frame(width: 340)
+        .frame(width: 360)
     }
 
-    private func subjectRow(_ s: [String: Any], probable: Bool) -> some View {
-        let repo = s["repo"] as? String
-        let number = s["number"] as? Int ?? 0
-        let issue = s["issue"] as? Int
-        let counts = s["counts"] as? [String: Int] ?? [:]
-        let rev = counts["reviews"] ?? 0
-        let exDel = counts["exact_delegations"] ?? 0
-        let infDel = counts["inferred_delegations"] ?? 0
-        let shortRepo = repo?.split(separator: "/").last.map(String.init) ?? "dépôt non précisé"
+    private func subjectRow(_ s: HistorySubject, probable: Bool) -> some View {
+        let isActive = selectedSubject?.number == s.number && (selectedSubject?.repo ?? "") == (s.repo ?? "")
         return Button {
-            selectedSubject = (repo, number)
+            selectedSubject = (s.repo, s.number)
             linkFilter = "all"
             showSubjectPopover = false
             reload(append: false)
         } label: {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("\(shortRepo)#\(number)" + (issue.map { $0 != number ? " · issue #\($0)" : "" } ?? ""))
-                        .font(.callout)
+                    Text(s.displayLabel).font(.callout).lineLimit(1)
                     HStack(spacing: 6) {
-                        if rev > 0 { Text("\(rev) rev.") }
-                        if exDel > 0 { Text("\(exDel) dél.") }
-                        if infDel > 0 { Text("+\(infDel) prob.") }
+                        if s.reviews > 0 { Text("\(s.reviews) rev.") }
+                        if s.requests > 0 { Text("\(s.requests) dem.") }
+                        if s.exactDelegations > 0 { Text("\(s.exactDelegations) dél.") }
+                        if s.inferredDelegations > 0 { Text("+\(s.inferredDelegations) prob.") }
+                        if s.substitutions > 0 { Text("\(s.substitutions) sub.") }
                     }
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.secondary)
@@ -369,6 +657,9 @@ struct HistoryPage: View {
                 Spacer()
                 if probable {
                     StatusBadge(label: "probable", tone: .neutral, showsSymbol: false)
+                }
+                if isActive {
+                    Image(systemName: "checkmark").foregroundStyle(Color.accentColor)
                 }
             }
             .padding(.vertical, 2)
@@ -386,34 +677,50 @@ struct HistoryPage: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 } else {
-                    Table(items, selection: $selectedID) {
-                        TableColumn("Date") { row in
+                    Table(sortedItems, selection: $selectedID, sortOrder: $sortOrder) {
+                        TableColumn("Date", value: \.sortDate) { row in
                             Text(HistoryDisplay.formatDate(row.ts))
                                 .font(.caption.monospacedDigit())
                                 .foregroundStyle(row.ts == nil ? .secondary : .primary)
+                                .lineLimit(1)
                         }
-                        .width(min: 112, ideal: 126)
+                        .width(min: 128, ideal: 140)
 
-                        TableColumn("Type") { row in
-                            Text(HistoryDisplay.kindLabel(row.kind)).font(.caption)
+                        TableColumn("Type", value: \.sortKind) { row in
+                            Text(HistoryDisplay.kindLabel(row.kind)).font(.caption).lineLimit(1)
                         }
-                        .width(min: 74, ideal: 88)
+                        .width(min: 88, ideal: 96)
 
                         TableColumn("Sujet") { row in
-                            Text(row.subjectLabel).font(.caption.monospacedDigit()).lineLimit(1)
+                            Text(row.subjectLabel)
+                                .font(.caption.monospacedDigit())
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .help(row.fullSubjectLabel)
                         }
-                        .width(min: 100, ideal: 160)
+                        .width(min: 120, ideal: 175)
 
                         TableColumn("Relation") { row in
-                            Text(row.relationLabel).font(.caption).lineLimit(1)
+                            HStack(spacing: 4) {
+                                Text(row.relationLabel).font(.caption).lineLimit(1)
+                                if row.isSelfReview {
+                                    Text("auto")
+                                        .font(.system(size: 9, weight: .semibold))
+                                        .padding(.horizontal, 4)
+                                        .padding(.vertical, 1)
+                                        .background(Capsule().fill(StatusTone.attention.color.opacity(0.18)))
+                                        .foregroundStyle(StatusTone.attention.color)
+                                        .help("Auto-revue : auteur et relecteur appartiennent au même harness")
+                                }
+                            }
                         }
-                        .width(min: 130, ideal: 190)
+                        .width(min: 140, ideal: 210)
 
-                        TableColumn("État") { row in
+                        TableColumn("État", value: \.sortState) { row in
                             let info = HistoryDisplay.stateInfo(row.state, kind: row.kind)
                             StatusBadge(label: info.label, tone: info.tone)
                         }
-                        .width(min: 116, ideal: 136)
+                        .width(min: 144, ideal: 154)
 
                         TableColumn("Lien") { row in
                             let info = HistoryDisplay.linkLabel(row.linkSource)
@@ -421,16 +728,34 @@ struct HistoryPage: View {
                                 .font(.caption)
                                 .foregroundStyle(info.tone == .ok ? StatusTone.ok.color : .secondary)
                         }
-                        .width(min: 64, ideal: 76)
+                        .width(min: 62, ideal: 72)
                     }
-                    .frame(minHeight: 240, maxHeight: .infinity)
+                    .contextMenu(forSelectionType: HistoryRow.ID.self) { ids in
+                        if let first = ids.first, let row = items.first(where: { $0.id == first }) {
+                            if let rk = row.requestKey {
+                                Button("Copier la clé") { copyValue(rk, label: "Clé") }
+                            }
+                            if let num = row.number {
+                                Button("Filtrer sur \(row.subjectLabel)") {
+                                    selectedSubject = (row.repo, num)
+                                    linkFilter = "all"
+                                    reload(append: false)
+                                }
+                            }
+                            Button("Ouvrir le détail") {
+                                selectedID = first
+                                if !wideLayout { showDetailSheet = true }
+                            }
+                        }
+                    }
+                    .frame(minHeight: 180, maxHeight: shortWindow ? 360 : .infinity)
                 }
 
                 HStack {
-                    Text("\(items.count) / \(totals["matched"] ?? items.count)")
+                    Text("\(items.count) / \(totalsFiltered["matched"] ?? items.count) chargés")
                         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                     Spacer()
-                    if nextCursor != nil {
+                    if nextCursor != nil && !cursorExpired {
                         Button("Charger la suite") { reload(append: true) }
                             .disabled(busy)
                     }
@@ -443,98 +768,166 @@ struct HistoryPage: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
-                .frame(width: 330)
+                .frame(width: 310)
             }
         }
-        .frame(maxHeight: .infinity)
+        .frame(maxHeight: shortWindow ? nil : .infinity)
     }
 
     @ViewBuilder private var detailContent: some View {
         if detailBusy {
             InlineStatus(busy: true, message: "Lecture du détail…")
         } else if let item = detailItem {
-            let kindVal = item["kind"] as? String ?? ""
-            let stateVal = item["state"] as? String ?? ""
-            let stateInfo = HistoryDisplay.stateInfo(stateVal, kind: kindVal)
-            let linkInfo = HistoryDisplay.linkLabel(item["link_source"] as? String ?? "none")
+            let stateInfo = HistoryDisplay.stateInfo(item.state, kind: item.kind)
+            let linkInfo = HistoryDisplay.linkLabel(item.linkSource)
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
-                    Text(HistoryDisplay.kindLabel(kindVal)).font(.headline)
+                    Text(HistoryDisplay.kindLabel(item.kind)).font(.headline)
+                    if item.isSelfReview {
+                        StatusBadge(label: "auto-revue", tone: .attention, showsSymbol: false)
+                    }
                     Spacer()
                     StatusBadge(label: stateInfo.label, tone: stateInfo.tone)
                 }
-                detailField("Relation", "\(HistoryDisplay.harnessLabel(item["from"] as? String)) → \(HistoryDisplay.harnessLabel(item["to"] as? String))")
-                if let num = item["number"] as? Int {
-                    let repo = item["repo"] as? String ?? "dépôt non précisé"
-                    detailField("Sujet", "\(repo)#\(num)")
+                if let ov = item.overrideReason, !ov.isEmpty {
+                    StatusBadge(label: "Fusion avec contournement", tone: .attention)
+                    Text(ov).font(.caption).foregroundStyle(.secondary)
                 }
-                detailField("Lien", "\(linkInfo.label) (\(item["link_basis"] as? String ?? "none"))")
-                detailField("Date", "\(HistoryDisplay.formatDate(item["ts"] as? Double)) · \(item["ts_source"] as? String ?? "none")")
-                if let rk = item["request_key"] as? String, !rk.isEmpty {
-                    copyableField("Clé", value: rk)
+                LabeledContent("Relation") {
+                    Text("\(HistoryDisplay.harnessLabel(item.from, role: "from", kind: item.kind)) → \(HistoryDisplay.harnessLabel(item.to, role: "to", kind: item.kind))")
+                        .font(.caption)
                 }
-                if let tid = item["thread_id"] as? String, !tid.isEmpty {
-                    copyableField("Fil", value: tid)
+                if let num = item.number {
+                    let repo = item.repo ?? "dépôt non précisé"
+                    let prefix = item.subjectKind == "issue" ? "issue" : "PR"
+                    LabeledContent("Sujet") {
+                        Text(item.repo != nil ? "\(repo)#\(num)" : "\(prefix) #\(num) (\(repo))")
+                            .font(.caption.monospacedDigit())
+                            .textSelection(.enabled)
+                    }
                 }
-                if let sha = item["head_sha"] as? String, !sha.isEmpty {
-                    copyableField("Commit relu", value: sha)
+                LabeledContent("Lien") {
+                    Text("\(linkInfo.label) · \(HistoryDisplay.linkBasisFrench(item.linkBasis))")
+                        .font(.caption)
                 }
-                if let match = item["merged_head_match"] as? Bool {
-                    detailField("Fusion", match ? "Commit fusionné relu" : "Autre commit relu")
+                LabeledContent("Date") {
+                    Text(HistoryDisplay.formatDate(item.ts))
+                        .font(.caption.monospacedDigit())
                 }
-                if let completed = item["turn_completed"] as? Bool {
-                    detailField("Tour terminé", completed ? "Oui (prouvé)" : "Non")
-                } else if kindVal == "delegation" {
-                    detailField("Tour terminé", "Non prouvé")
+                if let req = item.requestedRoute, let srv = item.servedRoute, req != srv {
+                    LabeledContent("Routage") {
+                        Text("\(req) → \(srv)").font(.caption)
+                    }
+                } else if let srv = item.servedRoute ?? item.rawTo {
+                    LabeledContent("Modèle / route") {
+                        Text(srv).font(.caption)
+                    }
                 }
-                if let dur = item["duration_s"] as? Double {
-                    detailField("Durée", String(format: "%.1f s", dur))
+                if let match = item.mergedHeadMatch {
+                    LabeledContent("Fusion") {
+                        Text(match ? "Commit fusionné relu" : "Commit différent du commit fusionné")
+                            .font(.caption)
+                            .foregroundStyle(match ? StatusTone.ok.color : StatusTone.attention.color)
+                    }
                 }
-                if let sha = item["result_sha256"] as? String, !sha.isEmpty {
-                    copyableField("Empreinte résultat", value: sha)
-                    Text("SHA-256 du résultat stocké (pas un reçu signé).")
-                        .font(.caption2).foregroundStyle(.secondary)
+                if let completed = item.turnCompleted {
+                    LabeledContent("Tour terminé") {
+                        Text(completed ? "Oui (prouvé)" : "Non").font(.caption)
+                    }
+                } else if item.kind == "delegation" {
+                    LabeledContent("Tour terminé") {
+                        Text("Non prouvé").font(.caption).foregroundStyle(.secondary)
+                    }
                 }
-                if let reason = item["reason"] as? String, !reason.isEmpty {
-                    detailField("Motif", reason)
+                if let dur = item.durationS {
+                    LabeledContent("Durée") {
+                        Text(String(format: "%.1f s", dur)).font(.caption.monospacedDigit())
+                    }
                 }
-                if let ov = item["override_reason"] as? String, !ov.isEmpty {
-                    detailField("Contournement", ov)
+                if let reason = item.reason, !reason.isEmpty {
+                    LabeledContent("Motif") {
+                        Text(reason).font(.caption).textSelection(.enabled)
+                    }
                 }
-                if let chain = item["chain"] as? [[String: Any]], !chain.isEmpty {
+
+                Divider()
+                DisclosureGroup("Métadonnées techniques", isExpanded: $showTechnicalMeta) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if let rk = item.requestKey, !rk.isEmpty {
+                            copyableField("Clé", value: rk)
+                        }
+                        if let tid = item.threadID, !tid.isEmpty {
+                            copyableField("Fil", value: tid)
+                        }
+                        if let sha = item.headSHA, !sha.isEmpty {
+                            copyableField("Commit relu", value: sha)
+                        }
+                        if let msha = item.mergeSHA, !msha.isEmpty {
+                            copyableField("Commit fusion", value: msha)
+                        }
+                        if let ci = item.mergeCIState, !ci.isEmpty {
+                            LabeledContent("CI fusion") { Text(ci).font(.caption) }
+                        }
+                        if let ab = item.authorBasis {
+                            LabeledContent("Auteur") { Text(HistoryDisplay.authorBasisFrench(ab)).font(.caption) }
+                        }
+                        LabeledContent("Source date") {
+                            Text(HistoryDisplay.tsSourceFrench(item.tsSource)).font(.caption)
+                        }
+                        if let sha = item.resultSHA256, !sha.isEmpty {
+                            copyableField("Empreinte résultat", value: sha)
+                            Text("SHA-256 du résultat stocké (pas un reçu signé).")
+                                .font(.caption2).foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.top, 4)
+                }
+                .font(.caption.weight(.semibold))
+
+                if !item.chain.isEmpty {
                     Divider()
-                    DisclosureGroup("Chaîne parent → enfant (\(chain.count))") {
+                    DisclosureGroup("Chaîne parent → enfant (\(item.chain.count))", isExpanded: $showChain) {
                         VStack(alignment: .leading, spacing: 5) {
-                            ForEach(chain.indices, id: \.self) { idx in
-                                let node = chain[idx]
-                                let depth = node["depth"] as? Int ?? 0
-                                let absent = node["absent"] as? Bool == true
-                                let selected = node["selected"] as? Bool == true
-                                let indent = String(repeating: "  ", count: min(depth, 5)) + (depth > 0 ? "└ " : "")
-                                let nInfo = HistoryDisplay.stateInfo(node["state"] as? String ?? "")
-                                HStack(spacing: 4) {
-                                    Text("\(indent)\(HistoryDisplay.harnessLabel(node["to"] as? String)) · \(absent ? "parent absent du registre" : nInfo.label)")
-                                        .font(.caption.weight(selected ? .semibold : .regular))
-                                        .foregroundStyle(absent ? .secondary : .primary)
-                                    if selected { Text("←").font(.caption2).foregroundStyle(.secondary) }
+                            ForEach(item.chain) { node in
+                                let nInfo = HistoryDisplay.stateInfo(node.state)
+                                let rowContent = HStack(spacing: 5) {
+                                    if node.depth > 0 {
+                                        Rectangle()
+                                            .fill(Color.secondary.opacity(0.35))
+                                            .frame(width: 1.5, height: 14)
+                                            .padding(.leading, CGFloat(node.depth) * 10)
+                                    }
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text("\(HistoryDisplay.harnessLabel(node.to, role: "to", kind: "delegation")) · \(node.absent ? "parent absent du registre" : nInfo.label)")
+                                            .font(.caption.weight(node.selected ? .semibold : .regular))
+                                            .foregroundStyle(node.absent ? .secondary : .primary)
+                                        Text(HistoryDisplay.shortSHA(node.requestKey, length: 22))
+                                            .font(.caption2.monospaced())
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    if node.selected { Text("←").font(.caption2).foregroundStyle(.secondary) }
+                                }
+                                if let targetID = node.nodeID, !node.absent, !node.selected {
+                                    Button {
+                                        selectedID = targetID
+                                    } label: {
+                                        rowContent
+                                    }
+                                    .buttonStyle(.plain)
+                                } else {
+                                    rowContent
                                 }
                             }
                         }
                         .padding(.top, 4)
                     }
-                    .font(.callout)
+                    .font(.caption.weight(.semibold))
                 }
             }
         } else {
             Text("Sélectionnez une ligne pour afficher ses métadonnées et sa chaîne parent → enfant.")
                 .font(.callout).foregroundStyle(.secondary)
-        }
-    }
-
-    private func detailField(_ label: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(label).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-            Text(value).font(.caption).textSelection(.enabled)
         }
     }
 
@@ -547,24 +940,42 @@ struct HistoryPage: View {
                     .lineLimit(1)
                 Spacer()
                 Button(copiedKey == label ? "Copié" : "Copier") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(value, forType: .string)
-                    copiedKey = label
+                    copyValue(value, label: label)
                 }
                 .controlSize(.mini)
             }
         }
     }
 
+    private func copyValue(_ value: String, label: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(value, forType: .string)
+        copiedKey = label
+        AccessibilityNotification.Announcement("\(label) copié dans le presse-papiers").post()
+        copyResetTask?.cancel()
+        copyResetTask = Task {
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled && copiedKey == label {
+                copiedKey = nil
+            }
+        }
+    }
+
     private func reload(append: Bool) {
-        guard app.stateReady, !busy else { return }
+        guard app.stateReady else { return }
+        if append && nextCursor == nil { return }
+        reloadSeq += 1
+        let mySeq = reloadSeq
         busy = true
         loadError = nil
+        if !append { cursorExpired = false }
+
         var args = ["delegation-history", "--json", "--kind", kind, "--layer", layer, "--limit", "50"]
+        if append { args += ["--no-facets"] }
         if days > 0 { args += ["--days", String(days)] }
         if linkFilter != "all" { args += ["--link", linkFilter] }
         if let s = selectedSubject {
-            if let r = s.repo, !r.isEmpty { args += ["--repo", r] }
+            args += ["--repo", (s.repo?.isEmpty == false ? s.repo! : HistoryDisplay.noRepoKey)]
             args += ["--number", String(s.number)]
         }
         if let e = selectedEdge {
@@ -581,28 +992,57 @@ struct HistoryPage: View {
         let bundled = app.usesBundledRuntime
         DispatchQueue.global(qos: .userInitiated).async {
             let result = RepriseProcess.runJSON(python: python, script: script, bundled: bundled, args: args, timeout: 45)
+            let parsedStatus = result?["status"] as? String ?? "error"
+            let parsedExpired = result?["cursor_expired"] as? Bool == true
+            let parsedSources = (result?["sources"] as? [[String: Any]] ?? []).compactMap { dict -> HistorySourceStatus? in
+                guard let id = dict["id"] as? String else { return nil }
+                return HistorySourceStatus(id: id, status: dict["status"] as? String ?? "error")
+            }
+            let parsedFiltered = result?["totals_filtered"] as? [String: Int] ?? result?["totals"] as? [String: Int] ?? [:]
+            let parsedGlobal = result?["totals_global"] as? [String: Int] ?? result?["totals"] as? [String: Int] ?? [:]
+            let parsedSubjects = (result?["subjects"] as? [[String: Any]] ?? []).compactMap(HistorySubject.parse)
+            let parsedEdges = (result?["edges"] as? [[String: Any]] ?? []).compactMap(HistoryEdge.parse)
+            let parsedRows = (result?["items"] as? [[String: Any]] ?? []).compactMap(HistoryRow.parse)
+            let parsedCursor = result?["next_cursor"] as? String
+
             DispatchQueue.main.async {
+                guard mySeq == reloadSeq else { return }
                 busy = false
-                guard let result else {
+                guard result != nil else {
                     loadError = "Impossible de lire l’historique local."
                     return
                 }
-                status = result["status"] as? String ?? "error"
-                sources = result["sources"] as? [[String: Any]] ?? []
-                totals = result["totals"] as? [String: Int] ?? [:]
-                subjects = result["subjects"] as? [[String: Any]] ?? []
-                edges = result["edges"] as? [[String: Any]] ?? []
-                let rows = (result["items"] as? [[String: Any]] ?? []).compactMap { dict -> HistoryRow? in
-                    guard let id = dict["id"] as? String else { return nil }
-                    return HistoryRow(id: id, raw: dict)
+                status = parsedStatus
+                cursorExpired = parsedExpired
+                sources = parsedSources
+                totalsFiltered = parsedFiltered
+                totalsGlobal = parsedGlobal
+                if !append {
+                    subjects = parsedSubjects
+                    edges = parsedEdges
                 }
-                items = append ? items + rows : rows
-                nextCursor = result["next_cursor"] as? String
+                if parsedExpired {
+                    nextCursor = nil
+                } else if append {
+                    var seen = Set(items.map(\.id))
+                    let uniqueNew = parsedRows.filter { seen.insert($0.id).inserted }
+                    items.append(contentsOf: uniqueNew)
+                    nextCursor = parsedCursor
+                } else {
+                    items = parsedRows
+                    nextCursor = parsedCursor
+                    if let cur = selectedID, !items.contains(where: { $0.id == cur }) {
+                        selectedID = nil
+                        detailItem = nil
+                    }
+                }
             }
         }
     }
 
     private func loadDetail(_ id: String) {
+        detailSeq += 1
+        let mySeq = detailSeq
         detailBusy = true
         copiedKey = nil
         let python = app.python
@@ -616,9 +1056,11 @@ struct HistoryPage: View {
                 args: ["delegation-history", "--json", "--detail", id],
                 timeout: 30
             )
+            let parsed = (result?["item"] as? [String: Any]).flatMap(HistoryDetail.parse)
             DispatchQueue.main.async {
+                guard mySeq == detailSeq else { return }
                 detailBusy = false
-                detailItem = result?["item"] as? [String: Any]
+                detailItem = parsed
             }
         }
     }
