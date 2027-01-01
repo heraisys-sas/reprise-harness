@@ -247,6 +247,7 @@ def main(root, argv):
                         db.close()
             elif args.command == 'catalog-list':
                 result = {'status': 'ok', 'kind': args.kind, 'entries': project_workflow.catalog(registry, args.kind),
+                          'defaults': sorted(project_workflow.DEFAULTS[args.kind]),
                           'usage': project_workflow.usage(registry, args.kind)}
             elif args.command == 'catalog-propose':
                 result = {'status': 'ok', 'proposal': project_workflow.propose_catalog(registry, args.kind, args.id, _body(args))}

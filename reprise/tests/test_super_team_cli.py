@@ -43,6 +43,16 @@ class SuperTeamCliTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn('securite', detail['roles'])
 
+        code, full = run_cli(['templates', '--all'])
+        self.assertEqual(code, 0)
+        self.assertEqual(set(full['domains']), set(listing['domains']))
+        self.assertEqual(full['details']['logiciel'], detail)
+        self.assertEqual(len(full['details']['hybride']['template']['phases']), 3)
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as conflict:
+                super_team_cli.main(['templates', '--all', '--domain', 'logiciel'])
+        self.assertEqual(conflict.exception.code, 2)
+
         code, pol = run_cli(['policy', '--domain', 'logiciel', '--phase', 'stabilisation'])
         self.assertEqual((code, pol['ship_policy']), (0, 'all_approve'))
 

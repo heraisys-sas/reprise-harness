@@ -34,7 +34,18 @@ enum StatusTone {
     var color: Color {
         switch self {
         case .ok: Color.green
-        case .attention: Color.orange
+        case .attention:
+            Color(nsColor: NSColor(name: nil) { appearance in
+                let match = appearance.bestMatch(from: [.darkAqua, .aqua, .vibrantDark, .vibrantLight,
+                                                        .accessibilityHighContrastDarkAqua, .accessibilityHighContrastAqua])
+                switch match {
+                case .darkAqua, .vibrantDark, .accessibilityHighContrastDarkAqua:
+                    return .systemOrange
+                default:
+                    // Ambre assombri en mode clair pour préserver le contraste sur fond vitré.
+                    return NSColor(srgbRed: 0.698, green: 0.369, blue: 0.0, alpha: 1.0)
+                }
+            })
         case .problem: Color.red
         case .neutral: Color.secondary
         }
@@ -380,7 +391,7 @@ struct Dashboard: View {
                     case "projects":
                         ProjectsPage(app: app)
                     case "templates":
-                        TemplatesPage()
+                        TemplatesPage(onOpenPersonas: { app.page = "personas" })
                     case "integrations":
                         VStack(alignment: .leading, spacing: Layout.sectionSpacing) {
                             Integrations(app: app)
