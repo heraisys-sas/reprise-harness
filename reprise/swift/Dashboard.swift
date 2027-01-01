@@ -245,7 +245,7 @@ struct Dashboard: View {
     // les fils Codex vivent dans Sessions ; la Recherche devient une feuille).
     // #420 (décision opérateur 11/12, #411) : trois fonctions principales — Hypervision des
     // harness, Routage des requêtes, Pilotage des projets et des dépôts — puis les réglages du Mac.
-    let allSections = [("overview", "Accueil", "house"), ("sessions", "Sessions", "tray"), ("stops", "Arrêts (quota, saturation)", "pause.circle"),
+    let allSections = [("overview", "Accueil", "house"), ("sessions", "Sessions", "tray"), ("history", "Historique", "clock.arrow.circlepath"), ("stops", "Arrêts (quota, saturation)", "pause.circle"),
                        ("pilotage", "Pilotage", "bubble.left.and.text.bubble.right"), ("personas", "Personas", "person.2"),
                        ("projects", "Projets", "folder"), ("templates", "Gabarits", "list.number"),
                        ("integrations", "Intégrations", "puzzlepiece.extension"), ("tokens", "Jetons & accès", "key.horizontal"), ("services", "Services et clones", "gearshape.2")]
@@ -265,7 +265,10 @@ struct Dashboard: View {
         .contentShape(Rectangle())
         .tag(entry.0)
     }
-    var title: String { sections.first { $0.0 == app.page }?.1 ?? "Reprise" }
+    var title: String {
+        if app.page == "history" { return "Délégations et revues" }
+        return sections.first { $0.0 == app.page }?.1 ?? "Reprise"
+    }
     func sectionIntro(_ title: String, _ detail: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title).font(.title3.weight(.semibold))
@@ -315,7 +318,7 @@ struct Dashboard: View {
                 RepriseWordmark(size: 20).foregroundStyle(.primary).padding(20) // #462 : « Re » + marque
                 List(selection: Binding<String?>(get: { app.page }, set: { app.page = $0 ?? "overview" })) {
                     Section("Hypervision des harness") {
-                        ForEach(sections.filter { ["overview", "sessions", "stops"].contains($0.0) }, id: \.0) { sidebarEntry($0) }
+                        ForEach(sections.filter { ["overview", "sessions", "history", "stops"].contains($0.0) }, id: \.0) { sidebarEntry($0) }
                     }
                     Section("Routage des requêtes") {
                         ForEach(sections.filter { ["pilotage", "personas"].contains($0.0) }, id: \.0) { sidebarEntry($0) }
@@ -334,6 +337,9 @@ struct Dashboard: View {
            // #469 : le chat gère son propre défilement ; la saisie reste en bas.
            if app.page == "pilotage" {
             PilotageChatPage()
+           } else if app.page == "history" {
+            // #874 : la Table des délégations et revues gère son propre défilement.
+            HistoryPage(app: app)
            } else if app.page == "services" {
             // #576 : la Table gère son propre défilement.
             ServicesPage(app: app)
@@ -441,6 +447,7 @@ struct Dashboard: View {
     var subtitle: String {
         switch app.page {
         case "sessions": return "Interruptions, arrêts et historique."
+        case "history": return "Historique local en lecture seule des délégations, revues et relations entre harness."
         case "pilotage": return "Posez votre demande : Reprise l’envoie au bon rôle et affiche la réponse ici."
         case "stops": return "Sessions arrêtées par un quota épuisé ou un serveur saturé, et quand elles pourront reprendre."
         case "personas": return "Qui tient chaque rôle, avec quels modèles, et comment la route est choisie."

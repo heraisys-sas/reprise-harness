@@ -185,7 +185,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
     @Published var page = App.initialPage()
     // #463 : pages navigables de l'extérieur (revue en captures, captures avant/après des PR).
     // Doit rester aligné sur Dashboard.allSections (test_ui_pages).
-    static let navigablePages: Set<String> = ["overview", "sessions", "stops", "pilotage", "personas", "projects", "templates", "integrations", "tokens", "services"]
+    static let navigablePages: Set<String> = ["overview", "sessions", "history", "stops", "pilotage", "personas", "projects", "templates", "integrations", "tokens", "services"]
     static let showPageNotification = Notification.Name("local.reprise.native.showPage")
     static func initialPage() -> String {
         let requested = ProcessInfo.processInfo.environment["REPRISE_PAGE"] ?? ""
@@ -425,7 +425,7 @@ final class App: NSObject, NSApplicationDelegate, ObservableObject {
         guard runtimeError == nil, stateReady || ["state-status", "state-plan", "state-apply"].contains(args.first ?? "") else { return nil }
         let timeout: TimeInterval = args.first == "container-service-startup" ? 300   // noyau installé au premier démarrage
             : (args.first == "vault-authorize" || args.first == "rechatgpt-launch") ? 100
-            : (["snapshot", "analyze", "search", "codex-threads", "doc-provenance", "doc-provenance-decide", "health-task", "delegation-report", "claude-code-integration-plan"].contains(args.first ?? "") ? 45 : 15)
+            : (["snapshot", "analyze", "search", "codex-threads", "doc-provenance", "doc-provenance-decide", "health-task", "delegation-report", "delegation-history", "claude-code-integration-plan"].contains(args.first ?? "") ? 45 : 15)
         return RepriseProcess.runJSON(
             python: python,
             script: root.appendingPathComponent("reprise"),
