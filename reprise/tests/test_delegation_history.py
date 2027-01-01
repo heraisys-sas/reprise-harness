@@ -188,6 +188,66 @@ class DelegationHistoryTests(unittest.TestCase):
         self.assertEqual((j_item['from'], j_item['raw_from'], j_item['to'], j_item['raw_to']),
                          ('antigravity', 'antigravity-cli (gemini-4)', 'chatgpt', 'chatgpt'))
 
+    def test_p0_chains_edge_filter_uses_parent_to(self):
+        # agy-100-codex (codex) -> agy-200-follow (antigravity-cli -> antigravity)
+        res = dh.query_history(self.state, self.gh_path, kind='chains', layer='chains',
+                               from_h='codex', to_h='antigravity', now=self.now)
+        self.assertEqual(res['totals_filtered']['matched'], 1)
+        self.assertEqual(res['items'][0]['request_key'], 'agy-200-follow')
+        self.assertEqual(res['items'][0]['parent_to'], 'codex')
+
+    def test_p0_parse_route_fallback_never_leaks_raw_json(self):
+        self.assertEqual(dh._parse_route('{"model": "mimo-v2.6-pro", "provider": "xiaomi-token-plan-ams"}'),
+                         ('xiaomi-token-plan-ams', 'xiaomi-token-plan-ams (mimo-v2.6-pro)'))
+        self.assertEqual(dh._parse_route('{"effort": "high", "model": "gpt-5.6-terra"}'),
+                         ('gpt-5.6-terra', 'gpt-5.6-terra (high)'))
+        self.assertNotIn('{', dh._parse_route('{not json')[1])
+
+    def test_p0_stale_cursor_and_totals_split_and_lazy_sha(self):
+        stale = dh.query_history(self.state, self.gh_path, kind='all', cursor='review:999999', now=self.now)
+        self.assertTrue(stale['cursor_expired'])
+        self.assertEqual(stale['items'], [])
+        self.assertIsNone(stale['next_cursor'])
+
+        # Filtre days=1 sur délégations : totals_global garde unlinked total, undated_excluded > 0
+        rev = dh.query_history(self.state, self.gh_path, kind='reviews', days=1, now=self.now)
+        self.assertEqual(rev['totals_filtered']['unlinked'], 0)
+        self.assertGreater(rev['totals_global']['unlinked'], 0)
+
+        # no_facets + sha256 paresseux
+        page = dh.query_history(self.state, self.gh_path, kind='delegations', no_facets=True, now=self.now)
+        self.assertEqual(page['subjects'], [])
+        self.assertEqual(page['edges'], [])
+        target = next(i for i in page['items'] if i['request_key'] == 'agy-100-codex')
+        self.assertIsNone(target['result_sha256'])
+        det = dh.query_history(self.state, self.gh_path, detail_id=target['id'], now=self.now)
+        self.assertRegex(det['item']['result_sha256'], r'^[0-9a-f]{64}$')
+        self.assertNotIn('_raw_result', json.dumps(det))
+
+    def test_p1_no_repo_filter_french_search_and_dfs_chain(self):
+        no_repo = dh.query_history(self.state, self.gh_path, kind='delegations', repo='__none__', number=77, now=self.now)
+        self.assertEqual([i['number'] for i in no_repo['items']], [77])
+
+        self.assertEqual(dh.query_history(self.state, self.gh_path, kind='reviews', search='approuvée', now=self.now)['totals_filtered']['matched'], 3)
+        self.assertEqual(dh.query_history(self.state, self.gh_path, kind='reviews', search='modifs', now=self.now)['totals_filtered']['matched'], 1)
+        self.assertEqual(dh.query_history(self.state, self.gh_path, kind='reviews', search='auto-revue', now=self.now)['totals_filtered']['matched'], 1)
+        self.assertEqual(dh.query_history(self.state, self.gh_path, kind='reviews', search='bbb222', now=self.now)['totals_filtered']['matched'], 1)
+        self.assertEqual(dh.query_history(self.state, self.gh_path, kind='delegations', search='thr-1', now=self.now)['totals_filtered']['matched'], 1)
+
+        # Chaîne DFS multi-branches : agy-100-codex -> (b1 -> b1a), b2
+        ex = sqlite3.connect(self.ex_path)
+        ex.execute("INSERT INTO delegation_requests VALUES ('/proj', 'b1', 'agy-100-codex', 'agy-100-codex', 1, 'recorded', ?, 0)", (json.dumps({'backend': 'codex'}),))
+        ex.execute("INSERT INTO delegation_requests VALUES ('/proj', 'b1a', 'b1', 'agy-100-codex', 2, 'recorded', ?, 0)", (json.dumps({'backend': 'codex'}),))
+        ex.execute("INSERT INTO delegation_requests VALUES ('/proj', 'b2', 'agy-100-codex', 'agy-100-codex', 1, 'recorded', ?, 0)", (json.dumps({'backend': 'codex'}),))
+        ex.commit()
+        ex.close()
+        all_del = dh.query_history(self.state, self.gh_path, kind='delegations', limit=200, now=self.now)
+        root_id = next(i['id'] for i in all_del['items'] if i['request_key'] == 'agy-100-codex')
+        det = dh.query_history(self.state, self.gh_path, detail_id=root_id, now=self.now)
+        order = [n['request_key'] for n in det['item']['chain']]
+        self.assertLess(order.index('b1'), order.index('b1a'))
+        self.assertLess(order.index('b1a'), order.index('b2'))
+
 
 if __name__ == '__main__':
     unittest.main()

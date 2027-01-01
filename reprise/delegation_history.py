@@ -30,6 +30,36 @@ VALID_KINDS = ('all', 'reviews', 'delegations', 'requests', 'chains', 'substitut
 VALID_LAYERS = ('reviews', 'requests', 'chains', 'substitutions')
 VALID_LINKS = ('all', 'exact', 'inferred', 'none')
 UNKNOWN_FILTER = '__unknown__'
+NO_REPO_FILTER = '__none__'
+
+_STATE_SEARCH_FR = {
+    'approve': 'approuvee approuvée ok',
+    'request_changes': 'modifs modifications demandees demandées orange',
+    'recorded': 'terminee terminée enregistree enregistrée',
+    'dispatched': 'terminee terminée envoyee envoyée',
+    'finished': 'terminee terminée',
+    'sent': 'envoyee envoyée',
+    'indeterminate': 'incertaine',
+    'running': 'en cours',
+    'active': 'en cours active',
+    'awaiting_human': 'en attente',
+    'awaiting_approval': 'en attente',
+    'substituted': 'substituee substituée substitution',
+    'failed': 'echec échec erreur',
+    'interrupted': 'interrompue arret arrêt',
+    'owner_unavailable': 'proprietaire absent',
+}
+_LINK_SEARCH_FR = {
+    'exact': 'exact certifie certifié',
+    'inferred': 'probable infere inféré',
+    'none': 'non liee liée sans lien',
+}
+_HARNESS_SEARCH_FR = {
+    'metaai': 'meta ai metaai',
+    'claude-code': 'claude code claude-code',
+    'claude-desktop': 'claude desktop claude-desktop',
+    'antigravity': 'antigravity agy',
+}
 
 # Aligné sur AgentMap.routeClientMap : regroupe les variantes sans perdre le détail.
 HARNESS_FAMILY = {
@@ -68,11 +98,22 @@ def _parse_route(value):
         return None, None
     if cleaned.startswith('{'):
         obj = _safe_json_obj(cleaned)
-        if obj and isinstance(obj.get('backend'), str):
-            backend = obj['backend'].strip()
+        if obj:
+            backend = obj.get('backend')
+            provider = obj.get('provider')
             model = obj.get('model')
-            label = f"{backend} ({model})" if isinstance(model, str) and model.strip() else backend
-            return backend or None, label
+            effort = obj.get('effort')
+            b_s = backend.strip() if isinstance(backend, str) and backend.strip() else None
+            p_s = provider.strip() if isinstance(provider, str) and provider.strip() else None
+            m_s = model.strip() if isinstance(model, str) and model.strip() else None
+            e_s = effort.strip() if isinstance(effort, str) and effort.strip() else None
+            base = b_s or p_s or m_s
+            if base:
+                extra = m_s if (m_s and m_s != base) else (e_s if (not b_s and not p_s) else None)
+                label = f"{base} ({extra})" if extra else base
+                return base, label
+        # Jamais exposer un objet JSON brut dans l'interface.
+        return 'route-inconnue', 'Route non reconnue'
     return cleaned, cleaned
 
 
@@ -389,10 +430,6 @@ def _load_expert(conn, gh_data):
             scope_s = scope or ''
             rk_s = str(rk or '')
             res_obj = _safe_json_obj(raw_result)
-            # Empreinte du résultat stocké (pas un reçu signé).
-            stored_sha = None
-            if isinstance(raw_result, str) and raw_result:
-                stored_sha = hashlib.sha256(raw_result.encode('utf-8', errors='replace')).hexdigest()
             turn = turns.get((scope_s, rk_s))
             route = routing_by_key.get(rk_s)
 
@@ -401,6 +438,9 @@ def _load_expert(conn, gh_data):
                 backend = res_obj.get('backend') or res_obj.get('channel')
             if not backend and route:
                 backend = route.get('served_route') or route.get('channel')
+            _, raw_backend_label = _parse_route(backend)
+            _, raw_req_label = _parse_route((route or {}).get('requested_route'))
+            _, raw_srv_label = _parse_route((route or {}).get('served_route'))
             caller = res_obj.get('caller_backend') if res_obj else None
             thread_id = (turn or {}).get('thread_id') or (res_obj or {}).get('thread_id')
             phase = (turn or {}).get('phase') or (res_obj or {}).get('phase')
@@ -483,7 +523,9 @@ def _load_expert(conn, gh_data):
                 'from': _family(caller),
                 'raw_from': caller or None,
                 'to': _family(backend),
-                'raw_to': backend or None,
+                'raw_to': raw_backend_label,
+                'parent_to': None,
+                'raw_parent_to': None,
                 'state': status_val,
                 'acknowledged': bool(acked),
                 'request_key': rk_s,
@@ -496,9 +538,10 @@ def _load_expert(conn, gh_data):
                 'turn_completed': turn_completed,
                 'terminal_evidence': term_ev,
                 'duration_s': round(duration_s, 1) if duration_s is not None else None,
-                'result_sha256': stored_sha,
-                'requested_route': (route or {}).get('requested_route'),
-                'served_route': (route or {}).get('served_route'),
+                'result_sha256': None,
+                '_raw_result': raw_result if isinstance(raw_result, str) and raw_result else None,
+                'requested_route': raw_req_label,
+                'served_route': raw_srv_label,
                 'reason': reason_val,
                 'link_source': link_source,
                 'link_basis': link_basis,
@@ -506,8 +549,13 @@ def _load_expert(conn, gh_data):
             delegations.append(item)
             by_scope_key[(scope_s, rk_s)] = item
 
-        # Second passage : héritage de lien probable via parent direct (jamais exact).
+        # Second passage : renseigner parent_to (pour filtrer les arêtes Chaînes) et l'héritage de lien.
         for item in delegations:
+            if item['parent']:
+                direct_parent = by_scope_key.get((item['scope'], item['parent']))
+                if direct_parent:
+                    item['parent_to'] = direct_parent.get('to')
+                    item['raw_parent_to'] = direct_parent.get('raw_to')
             if item['link_source'] != 'none' or not item['parent']:
                 continue
             visited = {item['request_key']}
@@ -566,8 +614,11 @@ def _chain_edges(delegations, by_scope_key):
 
 
 def _matches(item, *, repo=None, number=None, link='all', days=0, now=None,
-             search='', from_h=None, to_h=None, check_edge=True):
-    if repo and (item.get('repo') or '') != repo:
+             search='', from_h=None, to_h=None, check_edge=True, edge_from_field='from'):
+    if repo == NO_REPO_FILTER:
+        if item.get('repo') is not None:
+            return False
+    elif repo and (item.get('repo') or '') != repo:
         return False
     if number is not None and item.get('number') != number and item.get('issue') != number:
         return False
@@ -579,10 +630,11 @@ def _matches(item, *, repo=None, number=None, link='all', days=0, now=None,
         if ts is None or ts < cutoff:
             return False
     if check_edge and from_h is not None:
+        src_val = item.get(edge_from_field)
         if from_h == UNKNOWN_FILTER:
-            if item.get('from') is not None:
+            if src_val is not None:
                 return False
-        elif item.get('from') != from_h:
+        elif src_val != from_h:
             return False
     if check_edge and to_h is not None:
         if to_h == UNKNOWN_FILTER:
@@ -592,11 +644,21 @@ def _matches(item, *, repo=None, number=None, link='all', days=0, now=None,
             return False
     if search:
         needle = search.lower()
+        state_val = str(item.get('state') or '').lower()
+        link_val = str(item.get('link_source') or '').lower()
+        from_val = str(item.get(edge_from_field) or item.get('from') or '').lower()
+        to_val = str(item.get('to') or '').lower()
         hay = ' '.join(str(x or '') for x in (
             item.get('repo'), item.get('number'), item.get('issue'),
-            item.get('request_key'), item.get('from'), item.get('to'),
-            item.get('state'), item.get('reason'), item.get('link_basis'),
+            item.get('request_key'), item.get('thread_id'), item.get('head_sha'),
+            item.get('from'), item.get('raw_from'), item.get('parent_to'),
+            item.get('to'), item.get('raw_to'), item.get('requested_route'), item.get('served_route'),
+            item.get('state'), _STATE_SEARCH_FR.get(state_val, ''),
+            item.get('link_source'), _LINK_SEARCH_FR.get(link_val, ''),
+            _HARNESS_SEARCH_FR.get(from_val, ''), _HARNESS_SEARCH_FR.get(to_val, ''),
+            item.get('reason'), item.get('link_basis'),
             item.get('search_text'),
+            'auto-revue auto revue' if (item.get('kind') == 'review' and item.get('from') and item.get('from') == item.get('to')) else '',
         )).lower()
         if needle not in hay:
             return False
@@ -682,22 +744,49 @@ def _sort_key(item):
     return (0 if ts is not None else 1, -(ts or 0.0), item.get('id') or '')
 
 
+def _materialize_item(item, compute_sha=False):
+    out = {k: v for k, v in item.items() if k != '_raw_result'}
+    if compute_sha:
+        raw = item.get('_raw_result')
+        if raw:
+            out['result_sha256'] = hashlib.sha256(raw.encode('utf-8', errors='replace')).hexdigest()
+    return out
+
+
 def _build_chain(target, by_scope_key):
     scope = target['scope']
     root_key = target.get('root') or target['request_key']
-    members = [d for (sc, _), d in by_scope_key.items() if sc == scope and (d.get('root') or d['request_key']) == root_key]
-    parent_missing = bool(target.get('parent') and (scope, target['parent']) not in by_scope_key)
+    members = {
+        d['request_key']: d for (sc, _), d in by_scope_key.items()
+        if sc == scope and (d.get('root') or d['request_key']) == root_key
+    }
+    children = defaultdict(list)
+    roots = []
+    for rk, node in members.items():
+        parent_rk = node.get('parent')
+        if parent_rk and parent_rk in members and parent_rk != rk:
+            children[parent_rk].append(rk)
+        else:
+            roots.append(rk)
+    sort_rk = lambda r: (members[r].get('ts') or 0.0, r)
+    roots.sort(key=sort_rk)
+    for rk in children:
+        children[rk].sort(key=sort_rk)
+
     seen = set()
     ordered = []
-    for node in sorted(members, key=lambda n: (n.get('depth', 0), n.get('ts') or 0.0, n['request_key'])):
-        if node['request_key'] in seen:
-            continue
-        seen.add(node['request_key'])
+
+    def _visit(rk, dfs_depth):
+        if rk in seen:
+            return
+        seen.add(rk)
+        node = members[rk]
         ordered.append({
             'id': node['id'],
             'request_key': node['request_key'],
             'parent': node.get('parent'),
-            'depth': node.get('depth', 0),
+            'depth': dfs_depth,
+            'recorded_depth': node.get('depth', 0),
             'to': node.get('to'),
             'raw_to': node.get('raw_to'),
             'state': node.get('state'),
@@ -705,12 +794,23 @@ def _build_chain(target, by_scope_key):
             'selected': node['id'] == target['id'],
             'absent': False,
         })
+        for child_rk in children.get(rk, []):
+            _visit(child_rk, dfs_depth + 1)
+
+    for rk in roots:
+        _visit(rk, 0)
+    # Cycles éventuels sans racine : ajouter tous les membres restants.
+    for rk in sorted(members.keys(), key=sort_rk):
+        _visit(rk, 0)
+
+    parent_missing = bool(target.get('parent') and (scope, target['parent']) not in by_scope_key)
     if parent_missing:
         ordered.insert(0, {
             'id': None,
             'request_key': target['parent'],
             'parent': None,
             'depth': max(0, target.get('depth', 1) - 1),
+            'recorded_depth': max(0, target.get('depth', 1) - 1),
             'to': None,
             'raw_to': None,
             'state': 'absent',
@@ -765,7 +865,7 @@ def load_all(state_dir, gh_state_path):
 def query_history(state_dir, gh_state_path, *, kind='all', layer='reviews',
                   repo=None, number=None, link='all', days=0, search='',
                   from_h=None, to_h=None, limit=DEFAULT_LIMIT, cursor=None,
-                  detail_id=None, now=None):
+                  detail_id=None, no_facets=False, now=None):
     status, sources, gh_data, ex_data = load_all(state_dir, gh_state_path)
     all_items = (
         gh_data['reviews'] + gh_data['requests']
@@ -775,7 +875,7 @@ def query_history(state_dir, gh_state_path, *, kind='all', layer='reviews',
     if detail_id:
         for item in all_items:
             if item['id'] == detail_id:
-                payload = dict(item)
+                payload = _materialize_item(item, compute_sha=True)
                 if item['kind'] == 'delegation':
                     payload['chain'] = _build_chain(item, ex_data['by_scope_key'])
                 return {
@@ -793,25 +893,29 @@ def query_history(state_dir, gh_state_path, *, kind='all', layer='reviews',
             'item': None,
         }
 
-    # Sujets disponibles indépendamment du filtre de sujet courant (pour alimenter le popover).
-    subjects = _build_subjects(all_items)
+    # Sujets disponibles indépendamment du filtre de sujet courant (sauf --no-facets).
+    subjects = [] if no_facets else _build_subjects(all_items)
 
     # Ensemble de la couche sélectionnée pour le graphe/matrice (toujours 1 seule couche sémantique).
     chain_rows = _chain_edges(ex_data['delegations'], ex_data['by_scope_key'])
-    layer_sources = {
-        'reviews': gh_data['reviews'],
-        'requests': gh_data['requests'],
-        'chains': chain_rows,
-        'substitutions': ex_data['substitutions'],
-    }
-    base_layer_rows = [
-        r for r in layer_sources.get(layer, [])
-        if _matches(r, repo=repo, number=number, link=link, days=days, now=now,
-                    search=search, check_edge=False)
-    ]
-    edges = _aggregate_edges(layer, base_layer_rows)
+    if no_facets:
+        edges = []
+    else:
+        layer_sources = {
+            'reviews': gh_data['reviews'],
+            'requests': gh_data['requests'],
+            'chains': chain_rows,
+            'substitutions': ex_data['substitutions'],
+        }
+        base_layer_rows = [
+            r for r in layer_sources.get(layer, [])
+            if _matches(r, repo=repo, number=number, link=link, days=days, now=now,
+                        search=search, check_edge=False)
+        ]
+        edges = _aggregate_edges(layer, base_layer_rows)
 
     # Table filtrée selon l'onglet kind + filtre de couche/arête éventuel.
+    edge_from_field = 'from'
     if kind == 'reviews':
         pool = gh_data['reviews']
     elif kind == 'requests':
@@ -820,6 +924,7 @@ def query_history(state_dir, gh_state_path, *, kind='all', layer='reviews',
         pool = ex_data['delegations']
     elif kind == 'chains':
         pool = [d for d in ex_data['delegations'] if d.get('parent')]
+        edge_from_field = 'parent_to'
     elif kind == 'substitutions':
         pool = ex_data['substitutions']
     else:
@@ -830,31 +935,70 @@ def query_history(state_dir, gh_state_path, *, kind='all', layer='reviews',
         1 for r in pool
         if r.get('ts') is None and _matches(
             r, repo=repo, number=number, link=link, days=0, now=now,
-            search=search, from_h=from_h, to_h=to_h,
+            search=search, from_h=from_h, to_h=to_h, edge_from_field=edge_from_field,
         )
     )
     matched = [
         r for r in pool
         if _matches(r, repo=repo, number=number, link=link, days=days, now=now,
-                    search=search, from_h=from_h, to_h=to_h)
+                    search=search, from_h=from_h, to_h=to_h, edge_from_field=edge_from_field)
     ]
     matched.sort(key=_sort_key)
 
-    # Pagination stable par curseur opaque (index+id tolérant aux dates identiques).
+    # Pagination stable par curseur opaque (curseur périmé -> cursor_expired: True, items: []).
     start = 0
+    cursor_expired = False
     if cursor:
+        found_idx = None
         for idx, item in enumerate(matched):
             if item['id'] == cursor:
-                start = idx + 1
+                found_idx = idx
                 break
+        if found_idx is None:
+            cursor_expired = True
+        else:
+            start = found_idx + 1
     bounded_limit = max(1, min(MAX_LIMIT, int(limit)))
-    page = matched[start:start + bounded_limit]
-    next_cursor = page[-1]['id'] if (start + bounded_limit) < len(matched) and page else None
+    if cursor_expired:
+        page = []
+        next_cursor = None
+    else:
+        raw_page = matched[start:start + bounded_limit]
+        page = [_materialize_item(item, compute_sha=False) for item in raw_page]
+        next_cursor = page[-1]['id'] if (start + bounded_limit) < len(matched) and page else None
 
     unlinked_count = sum(1 for r in matched if r.get('link_source') == 'none')
     inferred_count = sum(1 for r in matched if r.get('link_source') == 'inferred')
     exact_count = sum(1 for r in matched if r.get('link_source') == 'exact')
     unknown_author = sum(1 for r in gh_data['reviews'] if r.get('from') is None)
+    global_unlinked = sum(1 for r in all_items if r.get('link_source') == 'none')
+    global_exact = sum(1 for r in all_items if r.get('link_source') == 'exact')
+    global_inferred = sum(1 for r in all_items if r.get('link_source') == 'inferred')
+    undated_excluded = undated_total if (days and days > 0) else 0
+
+    totals_filtered = {
+        'matched': len(matched),
+        'exact': exact_count,
+        'inferred': inferred_count,
+        'unlinked': unlinked_count,
+        'undated': undated_total,
+        'undated_excluded': undated_excluded,
+    }
+    totals_global = {
+        'all': len(all_items),
+        'reviews': len(gh_data['reviews']),
+        'requests': len(gh_data['requests']),
+        'delegations': len(ex_data['delegations']),
+        'chains': len(chain_rows),
+        'substitutions': len(ex_data['substitutions']),
+        'exact': global_exact,
+        'inferred': global_inferred,
+        'unlinked': global_unlinked,
+        'unknown_author_reviews': unknown_author,
+    }
+    # Conserve `totals` pour compatibilité ascendante.
+    totals = dict(totals_filtered)
+    totals.update({k: totals_global[k] for k in ('reviews', 'requests', 'delegations', 'chains', 'substitutions', 'unknown_author_reviews')})
 
     return {
         'schema_version': SCHEMA_VERSION,
@@ -863,19 +1007,10 @@ def query_history(state_dir, gh_state_path, *, kind='all', layer='reviews',
         'sources': sources,
         'kind': kind,
         'layer': layer,
-        'totals': {
-            'matched': len(matched),
-            'exact': exact_count,
-            'inferred': inferred_count,
-            'unlinked': unlinked_count,
-            'undated': undated_total,
-            'unknown_author_reviews': unknown_author,
-            'reviews': len(gh_data['reviews']),
-            'requests': len(gh_data['requests']),
-            'delegations': len(ex_data['delegations']),
-            'chains': len(chain_rows),
-            'substitutions': len(ex_data['substitutions']),
-        },
+        'cursor_expired': cursor_expired,
+        'totals': totals,
+        'totals_filtered': totals_filtered,
+        'totals_global': totals_global,
         'subjects': subjects,
         'edges': edges,
         'items': page,
@@ -902,6 +1037,7 @@ def main(root, argv=None):
     parser.add_argument('--limit', type=int, default=DEFAULT_LIMIT)
     parser.add_argument('--cursor', default=None)
     parser.add_argument('--detail', default=None)
+    parser.add_argument('--no-facets', action='store_true')
     parser.add_argument('--json', action='store_true')
     args = parser.parse_args(argv)
 
@@ -914,6 +1050,7 @@ def main(root, argv=None):
         days=args.days, search=args.search,
         from_h=args.from_h, to_h=args.to_h,
         limit=args.limit, cursor=args.cursor, detail_id=args.detail,
+        no_facets=args.no_facets,
     )
     json.dump(result, sys.stdout, ensure_ascii=False, indent=None if args.json else 2)
     sys.stdout.write('\n')
