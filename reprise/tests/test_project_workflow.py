@@ -197,6 +197,38 @@ class CatalogTests(WorkflowTestCase):
         entry = pw.catalog(self.registry, 'persona')['chercheur']
         self.assertEqual((entry['origin'], entry['body']['routes'][0]['harness']), ('catalogue', 'foundation-models'))
 
+    def test_super_team_to_workflow_maps_all_domains_and_applies(self):
+        import super_team_model
+        for domain, roles in super_team_model.DOMAIN_ROLES.items():
+            for rid in roles:
+                self.assertIn(rid, pw.DOMAIN_ROLE_MAP, f'{domain}:{rid}')
+                self.assertIn(pw.DOMAIN_ROLE_MAP[rid], pw.ROLES)
+            exported = pw.super_team_to_workflow(domain)
+            cycle = exported['cycle_template']
+            self.assertTrue(cycle['id'].startswith('st-'))
+            self.assertTrue(all(step.get('domain_roles') for step in cycle['steps']))
+            prop = pw.propose_catalog(self.registry, 'cycle_template', cycle['id'], cycle)
+            pw.apply_catalog(self.registry, 'cycle_template', cycle['id'], cycle, prop['sha256'])
+            body = self.body()
+            body['cycle_template'] = cycle
+            body['base']['steps'] = {}
+            body['phases'] = {}
+            if exported['project_template'] is not None:
+                body['project_template'] = exported['project_template']
+                body['current_phase'] = exported['project_template']['phases'][0]['id']
+            wf_prop = pw.propose_workflow(self.registry, self.project, body)
+            pw.apply_workflow(self.registry, self.project, body, wf_prop['sha256'])
+            stored = pw.show(self.registry, self.project)['workflow']
+            self.assertEqual(stored['cycle_template']['id'], cycle['id'])
+        hybride = pw.super_team_to_workflow('hybride')
+        self.assertEqual([p['id'] for p in hybride['project_template']['phases']],
+                         ['produit', 'identite', 'administratif_facturation'])
+        self.assertEqual(hybride['cycle_template']['steps'][0]['execution_mode'], 'review_panel')
+        self.assertIs(hybride['cycle_template']['steps'][0]['fresh_context'], True)
+        with self.assertRaises(ValueError):
+            pw.validate_cycle_template('bad', {'id': 'bad', 'steps': [
+                {'id': 'a', 'name': 'A', 'roles': ['worker'], 'domain_roles': ['']}]})
+
 
 class StorageTests(unittest.TestCase):
     def test_migration_keeps_rows_and_read_only_before_migration_shows_defaults(self):

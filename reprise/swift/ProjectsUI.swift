@@ -1494,19 +1494,23 @@ struct TemplatesPage: View {
     @State private var loadDiagnostic: String?
     @State private var schema: EditorSchema?
     @State private var sheet: TemplateSheet?
+    @State private var availableProjects: [(String, String)] = []
+    @State private var existingCycleKeys: Set<String> = []
+    @State private var actionError: String?
     @State private var loadGeneration: UInt64 = 0
     @State private var refreshTick = 0
 
-    /// Feuille d'édition ouverte (#516).
+    /// Feuille d'édition ouverte (#516 / #883).
     struct TemplateSheet: Identifiable {
-        enum Action { case create, edit, duplicate, reset }
+        enum Action { case create, edit, duplicate, reset, importSuperTeam, applySuperTeam }
         var action: Action
         var key: String
         var body: [String: Any]
         var isDefault: Bool = true
         var users: [String] = []
         var existingKeys: Set<String> = []
-        var id: String { "\(action)-\(key)" }
+        var targetProjectID: String = ""
+        var id: String { "\(action)-\(key)-\(targetProjectID)" }
     }
 
     private struct IdentifiableDict: Identifiable {
@@ -1545,6 +1549,9 @@ struct TemplatesPage: View {
                 .font(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             toolbar
+            if let actionError {
+                FailureNote(message: actionError)
+            }
             switch state {
             case .idle, .loading:
                 InlineStatus(busy: true, message: "Lecture du catalogue…")
@@ -1567,6 +1574,20 @@ struct TemplatesPage: View {
                 let dupKey = Self.freeDuplicateKey(from: item.key, existing: item.existingKeys)
                 TemplateEditor(kind: kind, id: dupKey, body: duplicateBody(for: item), isNew: true,
                                existingKeys: item.existingKeys) { changed in
+                    sheet = nil
+                    if changed { refreshTick += 1 }
+                }
+            case .importSuperTeam:
+                let importedKey = item.existingKeys.contains(item.key)
+                    ? Self.freeDuplicateKey(from: item.key, existing: item.existingKeys)
+                    : item.key
+                TemplateEditor(kind: "cycle_template", id: importedKey, body: item.body, isNew: true,
+                               existingKeys: item.existingKeys) { changed in
+                    sheet = nil
+                    if changed { kind = "cycle_template"; refreshTick += 1 }
+                }
+            case .applySuperTeam:
+                WorkflowEditor(projectID: item.targetProjectID, initialSuperTeamDomain: item.key) { changed in
                     sheet = nil
                     if changed { refreshTick += 1 }
                 }
@@ -1729,11 +1750,11 @@ struct TemplatesPage: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Image(systemName: "info.circle").foregroundStyle(.secondary)
-                    Text("Aperçu déclaratif (#653) — lecture seule, non encore sélectionnable dans Projets (projets actuellement limités à Git et aux 9 rôles classiques).")
+                    Text("Modèles Super Team sélectionnables dans Projets › Rôles › Modifier les affectations, ou copiables dans Cycle de travail (#883).")
                         .font(.callout)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                Text("Le cycle détaillé (onglet « Cycle de travail ») comporte 9 étapes ; ces patrons Super Team présentent une vue condensée par domaine. Politique par défaut : Sans bloquant · Jalons critiques : Accord unanime.")
+                Text("Les rôles métier sont traduits explicitement vers les 9 rôles Reprise (#307). Les modes conseil, couloirs et panel sont conservés ; leur exécution parallèle automatique reste suivie sur #653. Politique par défaut : Sans bloquant · Jalons critiques : Accord unanime.")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 if let onOpenPersonas {
@@ -1849,6 +1870,8 @@ struct TemplatesPage: View {
                             superTeamTechnicalDetails(rolesMap: rolesMap, steps: steps)
                         }
                         .font(.caption)
+                        Divider()
+                        superTeamActions(domain: key)
                     }
                 }
             }
@@ -1948,14 +1971,69 @@ struct TemplatesPage: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    private func superTeamActions(domain: String) -> some View {
+        WrappingHStack(spacing: 8, lineSpacing: 6) {
+            Button("Copier dans le catalogue…") {
+                Task { await openSuperTeamImport(domain: domain) }
+            }
+            .help("Convertir ce modèle vers les 9 rôles Reprise et l'ouvrir dans l'éditeur de cycle")
+            if availableProjects.count == 1, let only = availableProjects.first {
+                Button("Appliquer à « \(only.1) »…") {
+                    actionError = nil
+                    sheet = TemplateSheet(action: .applySuperTeam, key: domain, body: [:], targetProjectID: only.0)
+                }
+                .buttonStyle(.borderedProminent)
+            } else if availableProjects.count > 1 {
+                Menu("Appliquer à un projet…") {
+                    ForEach(availableProjects, id: \.0) { pid, name in
+                        Button(name) {
+                            actionError = nil
+                            sheet = TemplateSheet(action: .applySuperTeam, key: domain, body: [:], targetProjectID: pid)
+                        }
+                    }
+                }
+                .fixedSize()
+            } else {
+                Button("Appliquer à un projet…") {}
+                    .disabled(true)
+                    .help("Ajoutez d'abord un dépôt dans Projets.")
+            }
+        }
+    }
+
+    private func openSuperTeamImport(domain: String) async {
+        actionError = nil
+        let result = await RepriseCLI.run(["super-team", "export-workflow", "--domain", domain])
+        guard result["status"] as? String == "ok",
+              let cycle = result["cycle_template"] as? [String: Any],
+              let cycleID = cycle["id"] as? String else {
+            actionError = failure(result)
+            return
+        }
+        sheet = TemplateSheet(action: .importSuperTeam, key: cycleID, body: cycle, existingKeys: existingCycleKeys)
+    }
+
     private func load(requestedKind: String) async {
         loadGeneration &+= 1
         let generation = loadGeneration
         state = .loading
         loadDiagnostic = nil
+        actionError = nil
         if requestedKind == "super_team" {
-            let result = await RepriseCLI.run(["super-team", "templates", "--all"])
+            async let templatesCall = RepriseCLI.run(["super-team", "templates", "--all"])
+            async let projectsCall = RepriseCLI.run(["project-list"])
+            async let cyclesCall = RepriseCLI.run(["catalog-list", "--kind", "cycle_template"])
+            let (result, projectsRes, cyclesRes) = await (templatesCall, projectsCall, cyclesCall)
             guard !Task.isCancelled, generation == loadGeneration, kind == requestedKind else { return }
+            if let rows = projectsRes["projects"] as? [[String: Any]] {
+                availableProjects = rows.compactMap { row in
+                    guard let id = row["id"] as? String else { return nil }
+                    return (id, row["name"] as? String ?? id)
+                }
+            }
+            if let entries = cyclesRes["entries"] as? [String: Any] {
+                existingCycleKeys = Set(entries.keys)
+            }
             if let details = result["details"] as? [String: [String: Any]] {
                 state = .ready(["details": details])
             } else {
