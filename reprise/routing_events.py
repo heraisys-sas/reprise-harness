@@ -401,6 +401,16 @@ def finalize(db, event_id, terminal_state):
         db.execute('UPDATE routing_events SET terminal_state=? WHERE id=?', (terminal_state, event_id))
 
 
+def exception_state(backend, error):
+    """État terminal d'un tour dont l'adaptateur a levé. `error` compte comme échec de la route
+    (route_confidence) ; une entrée refusée ou un backend indisponible n'en est pas un."""
+    if not isinstance(error, ValueError) or isinstance(error, (json.JSONDecodeError, UnicodeError)):
+        return 'error'
+    # Codex : « dispatch_refused » vaudrait preuve d'absence d'envoi (expert_slots.release_undispatched),
+    # ce qu'une exception ne prouve pas.
+    return 'unknown' if backend == 'codex' else 'dispatch_refused'
+
+
 def recent(db, limit=100):
     cursor = db.execute('SELECT * FROM routing_events ORDER BY id DESC LIMIT ?', (limit,))
     columns = [c[0] for c in cursor.description]
