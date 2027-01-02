@@ -239,6 +239,9 @@ ROUTE_BILLING = (
     ('dsh', 'asi-cloud', 'asi1-mini', 'free', 'opérateur 30/11 : ASI1 gratuit sur CUDOS (asi-cloud/asi1-mini)'),
     # dsh · DeepSeek officiel : payant à l'usage, jamais automatique.
     ('dsh', 'deepseek-official', None, 'paid', 'opérateur 30/11 (#310) : dsh · DeepSeek officiel = paid'),
+    # dsh · NearAI : payant à l'usage (opérateur 30/12, #861) ; sert seulement
+    # la route dsh-vm (mission micro-VM, #313), jamais élue automatiquement.
+    ('dsh', 'near-ai', None, 'paid', 'opérateur 30/12 (#861) : dsh · NearAI = paid'),
     # autoclaw · Z.ai Coding Plan individuel. Les autres plans du builtin
     # (team, start, offpeak, highspeed, bigmodel-*) restent unknown.
     ('autoclaw', 'account:zai-individual-coding-plan', None, 'included',

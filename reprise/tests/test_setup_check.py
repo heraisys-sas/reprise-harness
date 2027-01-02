@@ -375,6 +375,36 @@ class SetupCheckTests(unittest.TestCase):
         self.assertIn('[todo   ] base   reprise-state', text)
         self.assertIn('docs/runbooks/FIRST-DEPLOYMENT.md', text)
 
+    def test_dsh_vm_route_maps_status_readonly(self):
+        """#861 : sonde lecture seule ; états disabled/incomplete/ready mappés sans mission ni build."""
+        import dsh_vm
+        calls = []
+        fake = {'status': 'disabled', 'route': {'provider': 'near-ai', 'model': 'deepseek-ai/DeepSeek-V4.1-Flash-1214-abliterated'},
+                'billing': 'paid', 'repos': [], 'image': 'i', 'missing': ['Route désactivée.']}
+        def recorded(state, config_path, cause=''):
+            calls.append((state, config_path))
+            return dict(fake)
+        with patch.object(dsh_vm, 'status', recorded), \
+                patch.object(dsh_vm, 'resolve_paths', lambda route=None, root=None, config_root=None: (self.root / 'state-vm', self.root / 'vm.json')):
+            row = self.rows()[('dsh-vm', 'route')]
+        self.assertEqual(row['state'], 'absent')
+        self.assertIn('near-ai', row['reason'])
+        self.assertIn('paid', row['reason'])
+        self.assertIn('hors routage automatique', row['reason'])
+        self.assertEqual(calls, [(self.root / 'state-vm', self.root / 'vm.json')])  # lecture seule, pas de mission
+        fake.update(status='incomplete', missing=['Image absente.'])
+        with patch.object(dsh_vm, 'status', recorded), \
+                patch.object(dsh_vm, 'resolve_paths', lambda route=None, root=None, config_root=None: (self.root / 'state-vm', self.root / 'vm.json')):
+            row = self.rows()[('dsh-vm', 'route')]
+        self.assertEqual(row['state'], 'todo')
+        self.assertIn('Image absente', row['reason'])
+        fake.update(status='ready', missing=[])
+        with patch.object(dsh_vm, 'status', recorded), \
+                patch.object(dsh_vm, 'resolve_paths', lambda route=None, root=None, config_root=None: (self.root / 'state-vm', self.root / 'vm.json')):
+            row = self.rows()[('dsh-vm', 'route')]
+        self.assertEqual(row['state'], 'ok')
+        self.assertIn('Route micro-VM prête', row['reason'])
+
     def test_dispatcher_runs_before_state_and_database(self):
         env = {k: v for k, v in os.environ.items() if not k.startswith(('PYTHON', 'DSH_'))}
         env.update(HOME=str(self.home), REPRISE_STATE=str(self.state))

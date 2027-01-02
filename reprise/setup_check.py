@@ -33,6 +33,7 @@ import codex_config_update
 import desktop_patch
 import dsh_expert
 import dsh_profile
+import dsh_vm
 import engines
 import gh_integration
 import harness_integration
@@ -309,6 +310,26 @@ def _route_dsh(ctx, clients):
     return rows
 
 
+def _route_dsh_vm(ctx, clients):
+    """#861 : lecture seule (dsh_vm.status), sans mission ni build ; états mappés fidèlement."""
+    # Chemins derives du home observe (comme les autres sondes) ; jamais la vraie config du test.
+    config_root = Path(ctx['home']) / 'Library/Application Support/Reprise/dsh-vm'
+    try:
+        state, config_path = dsh_vm.resolve_paths(config_root=config_root)
+    except SystemExit as error:
+        return [item('dsh-vm', 'route', 'todo', str(error), None)]
+    result = dsh_vm.status(state, config_path)
+    provider = result['route']['provider']
+    model = result['route']['model']
+    detail = '%s · %s (facturation %s) ; route opérateur uniquement, hors routage automatique.' % (provider, model, result['billing'])
+    if result['status'] == 'ready':
+        return [item('dsh-vm', 'route', 'ok', 'Route micro-VM prête : %s' % detail, None)]
+    if result['status'] == 'incomplete':
+        return [item('dsh-vm', 'route', 'todo', 'Micro-VM incomplète : %s' % ' '.join(result['missing']),
+                     result['missing'][0] if result['missing'] else None)]
+    return [item('dsh-vm', 'route', 'absent', 'Route micro-VM désactivée (%s). Activer par {"enabled": true}.' % detail,
+                 str(config_path))]
+
 def _route_autoclaw(ctx, clients):
     rows = []
     # AutoClaw v2 (#321) : zcode headless, connexion opérateur unique.
@@ -390,6 +411,7 @@ def _route_antigravity_cli(ctx, clients):
 
 ROUTES = (('codex', _route_codex), ('claude-desktop', _route_claude_desktop), ('claude-code', _route_claude_code),
           ('chatgpt', _route_chatgpt), ('metaai', _route_metaai), ('dsh', _route_dsh), ('autoclaw', _route_autoclaw),
+          ('dsh-vm', _route_dsh_vm),
           ('ironclaw', _route_ironclaw), ('remote-ssh', _route_remote_ssh), ('autoclaw-app', _route_autoclaw_app), ('foundation-models', _route_foundation_models),
           ('antigravity-app', _route_antigravity_app), ('antigravity-cli', _route_antigravity_cli))
 
