@@ -2,7 +2,7 @@
 
 Contrat testé :
 - un job horodaté déclenche exclusivement delegation_reconcile.reconcile(action='observe') ;
-- AUCUN chemin de re-dispatch (codex_expert.review, claude_review, chatgpt_quick.review) ;
+- AUCUN chemin de re-dispatch (codex_expert.review, claude_expert.review, chatgpt_quick.review) ;
 - backoff exponentiel, abandon MAX_ATTEMPTS avec notification attention_required idempotente ;
 - quota : cause + échéance persistées, attente sans incrément d'attempts ;
 - claim atomique, budget, limite, kill-switch ; expert_active_turns jamais touchée.
@@ -128,7 +128,7 @@ class DelegationResumeEngineTests(unittest.TestCase):
                 imported.update(alias.name for alias in node.names)
             elif isinstance(node, ast.ImportFrom):
                 imported.add(node.module)
-        self.assertFalse(imported & {'codex_expert', 'claude_review',
+        self.assertFalse(imported & {'codex_expert', 'claude_expert',
                                      'chatgpt_quick', 'claude_desktop'})
         # Preuve comportementale : pendant run_due sur plusieurs jobs dus,
         # aucun symbol de dispatch n'est appelé ; reconcile n'observe que.
@@ -136,7 +136,7 @@ class DelegationResumeEngineTests(unittest.TestCase):
         for key in keys:
             schedule_due(self.db, key, self.root)
         with patch('codex_expert.review') as codex_review, \
-                patch('expert_mcp.claude_review') as claude, \
+                patch('claude_expert.review') as claude, \
                 patch('chatgpt_quick.review') as chatgpt, \
                 patch('claude_desktop.review') as desktop, \
                 patch('delegation_reconcile.reconcile',

@@ -110,6 +110,18 @@ class Uniform(FakeAutoClaw):
                 self.assertEqual(self.wait('f-' + backend)['status'], 'finished')
         self.assertIn('"api_key": false', (self.bin / 'calls').read_text().splitlines()[0])  # G1
 
+    def test_awaited_and_detached_turns_are_the_same_turn(self):
+        """#275 : le pont et le runner exécutent le même tour par dsh_jobs.run_turn."""
+        for backend in ('claude-code', 'autoclaw'):
+            with self.subTest(backend=backend), patch.object(dsh_jobs, 'spawn', return_value=1) as spawn, \
+                    patch.object(dsh_jobs, 'run_turn', return_value={'status': 'finished', 'response': 'ok'}) as run:
+                self.delegate('s-' + backend, backend)
+                self.delegate('t-' + backend, backend, mode='full', question='Autre')
+                detached, awaited = spawn.call_args.args[2], dict(run.call_args.args[1])
+                awaited['call_chain'] = list(awaited['call_chain'])
+                awaited['question'] = detached['question']
+                self.assertEqual({key: detached[key] for key in awaited}, awaited)
+
     def test_runner_keeps_call_chain_and_no_api_key_or_prompt_on_argv(self):
         spawned = []
         real = dsh_jobs.subprocess.Popen
@@ -150,7 +162,7 @@ class Uniform(FakeAutoClaw):
 
     def test_claude_worker_verify_targets_the_issue_worktree(self):
         bridge = self.make_bridge(claude_workspace_write=True)
-        with patch.object(bridge, '_claude_work', return_value={'status': 'finished', 'response': 'ok'}), \
+        with patch('claude_worker.delegate', return_value={'status': 'finished', 'response': 'ok'}), \
                 patch.object(reprise_verify, 'submit',
                              return_value={'status': 'admitted', 'request_key': 'rv-1'}) as submit:
             result = bridge.call('reprise_delegate', {

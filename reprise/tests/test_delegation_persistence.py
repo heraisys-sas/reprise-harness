@@ -732,7 +732,7 @@ class DurableTests(unittest.TestCase):
         bridge.claude_subscription_only = True
         bridge.db.execute('INSERT INTO expert_calls VALUES (?,?,?)', (bridge.scope, 0, 999999))
         bridge.db.commit()
-        with patch('expert_mcp.claude_review', return_value={'status': 'finished'}) as run:
+        with patch('claude_expert.review', return_value={'status': 'finished'}) as run:
             for i in range(10):
                 result = bridge.call('reprise_delegate', self.args(str(i), backend='claude-code'))
                 self.assertEqual(result['status'], 'finished')

@@ -714,8 +714,10 @@ class BridgeWorkerTests(unittest.TestCase):
     def test_subscription_checked_inside_worker_before_take(self):
         token, preflight, take_patch = self.patched()
         with token, patch('claude_expert.preflight', return_value={'status': 'blocked_auth', 'reason': 'login required'}) as checked, take_patch as take:
-            result = self.bridge._claude_work('reprise_delegate', {'issue': 7}, 'Fix', None,
-                                              {'model': 'sonnet', 'effort': 'medium'}, lambda event: None)
+            turn = self.bridge._detachable_turn('reprise_delegate', {'issue': 7}, 'claude-code', 'Fix', None,
+                                                {'model': 'sonnet', 'effort': 'medium'}, {}, None, True)
+            result = dsh_jobs.run_turn(self.bridge.db, turn | {
+                'backend': 'claude-code', 'root': str(self.bridge.root), 'expert_scope': self.bridge.scope})
         self.assertEqual(result['status'], 'blocked_auth', result)
         take.assert_not_called()
         checked.assert_called_once()

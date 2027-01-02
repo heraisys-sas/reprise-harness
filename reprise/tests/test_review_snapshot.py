@@ -288,7 +288,7 @@ class WorktreeRoutingTests(unittest.TestCase):
         with patch.object(review_worktree, 'collect', return_value=matter), \
              patch.object(review_worktree, 'changed', return_value=False), \
              patch.object(review_snapshot, 'create', side_effect=spy_create), \
-             patch.object(expert_mcp, 'claude_review', side_effect=RuntimeError('boom')):
+             patch.object(expert_mcp.claude_expert, 'review', side_effect=RuntimeError('boom')):
             with self.assertRaises(RuntimeError):
                 bridge.call('reprise_delegate', {'question': 'Check', 'kind': 'review',
                                                  'backend': 'claude-code', 'issue': 99, 'request_key': 'k-wt-claude'})
@@ -299,7 +299,7 @@ class WorktreeRoutingTests(unittest.TestCase):
         with patch.object(review_worktree, 'collect', return_value=matter), \
              patch.object(review_worktree, 'changed', return_value=False), \
              patch.object(review_snapshot, 'create', side_effect=rv.VerifyRefused('no snap')), \
-             patch.object(expert_mcp, 'claude_review', return_value={'status': 'finished', 'response': 'ok'}) as run_claude:
+             patch.object(expert_mcp.claude_expert, 'review', return_value={'status': 'finished', 'response': 'ok'}) as run_claude:
             fallback_res = bridge.call('reprise_delegate', {'question': 'Check fallback', 'kind': 'review',
                                                             'backend': 'claude-code', 'issue': 99,
                                                             'request_key': 'k-wt-claude-fallback'})

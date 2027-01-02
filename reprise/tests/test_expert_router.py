@@ -367,7 +367,7 @@ class ExpertRouterTests(unittest.TestCase):
              patch.object(apple_expert, 'review',
                           return_value={'status': 'engine_unavailable',
                                         'reason': 'fm unavailable for test'}), \
-             patch.object(expert_mcp, 'claude_review',
+             patch.object(expert_mcp.claude_expert, 'review',
                           return_value={'status': 'finished', 'response': 'ok'}):
             result = self.delegate(bridge, backend='foundation-models',
                                    request_key='probe-ranking')
@@ -433,7 +433,7 @@ class ExpertRouterTests(unittest.TestCase):
         self.codex_admissible(bridge)
         seed_ranking(bridge.db, 'codex', 'openai_gpt-6.1-sol-pro', 2.0)
         external_rankings.populate_model_map(bridge.db)
-        with patch.object(expert_mcp, 'claude_review',
+        with patch.object(expert_mcp.claude_expert, 'review',
                           return_value={'status': 'billing_unverified',
                                         'reason': 'billing_unverified for test'}), \
              patch.object(expert_mcp, 'review',
