@@ -183,7 +183,7 @@ def run_due(db, *, budget_seconds=DEFAULT_BUDGET_SECONDS, limit=MAX_LIMIT, now=N
       MAX_ATTEMPTS with exactly one attention_required notification (idempotent);
     - claude-desktop jobs wait behind the persisted quota banner (quota_gate);
     - the shared wall-clock budget bounds the whole call;
-    - no path to codex_expert.review / claude_review / chatgpt_quick:
+    - no path to codex_expert.review / claude_expert.review / chatgpt_quick:
       delegation_reconcile is called with action='observe' only.
     """
     now = time.time() if now is None else float(now)

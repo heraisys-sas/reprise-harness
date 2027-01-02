@@ -26,7 +26,6 @@ from delegation_reconcile import reconcile as reconcile_turn
 from codex_expert import STOP_REASONS, positive, review, review_config
 from codex_rpc import Client
 import claude_expert
-from claude_expert import review as claude_review
 import dsh_expert
 import dsh_tools
 import dsh_jobs  # #646 : tour détaché (return_mode=receipt)
@@ -177,6 +176,8 @@ def _read_private_json(path_str):
             os.close(fd)
 
 
+# Tours dont la réponse vient plus tard : pont fichiers Meta AI, file de l'app AutoClaw, runner détaché.
+DEFERRED_DISPATCH = ('files_inbox', 'autoclaw_app_queue', dsh_jobs.DISPATCH)
 CALL_CHAIN_ENV = 'REPRISE_CALL_CHAIN'
 MAX_DELEGATION_DEPTH = 3
 
@@ -1751,15 +1752,37 @@ class Bridge:
                                          thread_id=ident,
                                          account_key=self._account_key(backend),
                                          admissibility='granted')
+        return self._journaled(event_id, backend, lambda: self._dispatch_turn(
+            name, args, backend, question=question, ident=ident, mode=mode, routing=routing, policy=policy,
+            paths=paths, extra=extra, worker=worker, review_wt=review_wt, evidence_in=evidence_in,
+            detach=detach, detached=detached, event_id=event_id, on_turn=on_turn, on_stream=on_stream))
+
+    def _journaled(self, event_id, backend, dispatch):
+        """Seul endroit qui clôt l'événement de routage d'un tour lancé par le pont, exception comprise."""
+        import routing_events
+        try:
+            result = dispatch()
+        except Exception as error:  # arrêt du pont (BaseException) : issue incertaine, l'événement reste ouvert
+            try:
+                routing_events.finalize(self.db, event_id, routing_events.exception_state(backend, error))
+            except sqlite3.Error:
+                pass  # l'erreur du tour prime sur celle du journal
+            raise
+        # Réponse différée : le runner détaché clôt lui-même ; une file d'attente n'a pas encore d'issue.
+        if result.get('status') != 'admitted' or result.get('dispatch') not in DEFERRED_DISPATCH:
+            routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
+        return result
+
+    def _dispatch_turn(self, name, args, backend, *, question, ident, mode, routing, policy, paths, extra, worker,
+                       review_wt, evidence_in, detach, detached, event_id, on_turn, on_stream):
+        """Lance le tour admis sur son backend et mémorise sa session ; le journal est tenu par _journaled."""
         if backend == 'foundation-models':
             result = apple_expert.review(self.root, question, paths=paths, **extra)
-            routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
             return result
         if backend == 'ironclaw':
             result = ironclaw.review(self.ironclaw_program, self.ironclaw_values, self.root, question,
                                      kind=args.get('kind', 'expertise'), level=args.get('level', 'standard'),
                                      paths=paths, timeout=300, **extra)
-            routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
             return result | {'backend': backend, 'automatic_fallback': False}
         if backend == 'claude-desktop':
             max_wait = min(max(policy.get('wait_timeout', 0), 0), 600) if policy else 0
@@ -1769,7 +1792,6 @@ class Bridge:
                                           program=self.desktop_program, values=self.desktop_values,
                                           request_key=self.requests.active_key, tasks=self.desktop_tasks,
                                           max_wait=max_wait, **extra)
-            routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
             return result | {'backend': backend, 'automatic_fallback': False}
         if backend == 'chatgpt':
             result = chatgpt_quick.review(self.root, question, kind=args.get('kind', 'expertise'),
@@ -1782,7 +1804,6 @@ class Bridge:
                 result = chatgpt_quick.finish_with_holder_dispatch(
                     self.root, self.chatgpt_state, result,
                     continue_of=ident if name == 'reprise_followup' else None)
-            routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
             return result | {'backend': backend, 'automatic_fallback': False}
         if backend == 'metaai':
             # #258 lot 3 + #277 : admission asynchrone — enqueue + matérialisation
@@ -1802,20 +1823,14 @@ class Bridge:
                 # l'enfilement et inbox/<task_id>.json ; tout refus survient
                 # avant qu'une tâche n'existe.
                 if self.metaai_inbox is None:
-                    routing_events.finalize(self.db, event_id, 'dispatch_refused')
                     raise ValueError("Répertoire inbox Meta AI non résolu (bridge_root) ; corrigez la connexion Reprise metaai.json avant de redéléguer.")
                 task_id = metaai_taskstore.new_task_id()
-                try:
-                    bundle = metaai_bundle.publish(self.root, args['bundle'], self.metaai_inbox, task_id)
-                except Exception:
-                    routing_events.finalize(self.db, event_id, 'dispatch_refused')
-                    raise
+                bundle = metaai_bundle.publish(self.root, args['bundle'], self.metaai_inbox, task_id)
                 payload['bundle'] = {key: bundle[key] for key in ('commit', 'dir', 'manifest', 'files', 'bytes', 'over_recommended_budget')}
                 payload['bundle_sha256'] = bundle['sha256']
             task_id = self.metaai_tasks.enqueue('expert_delegate', payload, task_id=task_id)
             task = self.metaai_tasks.claim_next(task_id)
             if task is None:
-                routing_events.finalize(self.db, event_id, 'dispatch_refused')
                 if bundle is not None:
                     metaai_bundle.discard(self.metaai_inbox, task_id)
                 raise ValueError('Meta AI task ' + task_id + ' already claimed by another bridge process')
@@ -1823,7 +1838,6 @@ class Bridge:
                 # Garde défensive : ne jamais arriver à dispatch_write_inbox
                 # avec une inbox non résolue (Path(None) levait un TypeError
                 # générique, issue #267).
-                routing_events.finalize(self.db, event_id, 'dispatch_refused')
                 raise ValueError("Répertoire inbox Meta AI non résolu (bridge_root) ; corrigez la connexion Reprise metaai.json avant de redéléguer.")
             inbox_file = self.metaai_tasks.dispatch_write_inbox(task, self.metaai_inbox)
             # #288 : une admission asynchrone n'est pas un tour terminé —
@@ -1837,92 +1851,24 @@ class Bridge:
             if bundle is not None:
                 result['bundle_sha256'] = bundle['sha256']
                 result['bundle'] = payload['bundle']
-            routing_events.finalize(self.db, event_id, 'dispatched')
             return result | {'backend': backend, 'automatic_fallback': False}
-        if backend == 'dsh':
-            thread = ident if name == 'reprise_followup' else None
-            timeout = min(policy.get('execution_deadline', dsh_expert.DEFAULT_TIMEOUT), dsh_expert.DEFAULT_TIMEOUT)
-            # #646 : un refus de preflight reste immédiat (chemin synchrone, rien n'est lancé).
-            if detach is not None and dsh_expert.preflight(self.dsh_program, self.dsh_profile) is None:
-                claude_expert.context(self.root, paths)  # entrée refusée avant lancement
-                return self._spawn_detached(backend, detach, event_id, program=self.dsh_program,
-                                            profile=self.dsh_profile, route=routing, question=question,
-                                            thread_id=thread, paths=paths, timeout=timeout,
-                                            tools=dsh_tools.grant(self), **detached)
-            snap, snap_note = None, None
-            if review_wt and thread is None:
-                import reprise_verify
-                import review_snapshot
-                try:
-                    snap = review_snapshot.create(self.db_path.parent, review_wt)
-                except (reprise_verify.VerifyRefused, OSError, subprocess.SubprocessError) as error:
-                    snap_note = {'mode': 'none', 'fallback_reason': str(error)
-                                 if isinstance(error, reprise_verify.VerifyRefused) else type(error).__name__}
-            try:
-                call_extra = ({'evidence': evidence_in} if (snap is not None and evidence_in is not None) else extra)
-                result = dsh_expert.review(self.dsh_program, self.root, question, route=routing,
-                                           profile=self.dsh_profile, state=self.db_path.parent,
-                                           thread_id=thread, paths=paths, timeout=timeout,
-                                           call_chain=self._next_call_chain(backend),
-                                           tools=dsh_tools.grant(self), on_stream=on_stream,
-                                           workdir=snap['tree'] if snap is not None else None, **call_extra)
-            finally:
-                if snap is not None:
-                    review_snapshot.cleanup(snap)
-            if snap is not None:
-                result['snapshot'] = review_snapshot.summary(snap)
-            elif snap_note is not None:
-                result['snapshot'] = snap_note
-            if result.get('status') in ('finished', 'timed_out') and result.get('resumable') is True and result.get('thread_id'):
-                with self.db:
-                    self.db.execute('INSERT OR REPLACE INTO dsh_expert_routes VALUES (?,?,?,?,?,?,?,?)',
-                                    (self.scope, result['thread_id'], self.dsh_program, self.dsh_profile,
-                                     routing['provider'], routing['model'], routing.get('effort'),
-                                     result.get('overlay_digest')))
-            routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
+        if backend in dsh_jobs.DETACHABLE:
+            turn = self._detachable_turn(name, args, backend, question, ident, routing, policy, paths, worker)
+            receipt = (self._detach(backend, turn, detach, event_id, detached) if detach is not None else None)
+            if receipt is not None:
+                return receipt
+            result = dsh_jobs.run_turn(self.db, dict(
+                turn, **detached, backend=backend, root=str(self.root), state=str(self.db_path.parent.resolve()),
+                expert_scope=self.scope, call_chain=self._next_call_chain(backend)), on_stream=on_stream, on_turn=on_turn)
             return result | {'backend': backend, 'automatic_fallback': False}
-        if backend == 'remote-ssh':
-            timeout = min(policy.get('execution_deadline', remote_agent.DEFAULT_TIMEOUT), remote_agent.DEFAULT_TIMEOUT)
-            if detach is not None:
-                claude_expert.context(self.root, paths)  # entrée refusée avant lancement
-                return self._spawn_detached(backend, detach, event_id, program=remote_agent.SSH, route=routing,
-                                            question=question, thread_id=None, paths=paths, timeout=timeout, **detached)
-            result = remote_agent.review(routing['machine'], self.root, question, state=self.db_path.parent,
-                                         paths=paths, timeout=timeout, **extra)
-            routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
-            return result
         if backend == autoclaw_app.BACKEND:
             task_id = autoclaw_app.enqueue(question + extra.get('evidence', '') + claude_expert.context(self.root, paths),
                                            self.requests.active_key)
-            routing_events.finalize(self.db, event_id, 'dispatched')
             return {'status': 'admitted', 'response': None, 'task_id': task_id, 'backend': backend,
                     'dispatch': 'autoclaw_app_queue', 'last_visit': autoclaw_app.last_visit(),
                     'next_call': {'tool': 'wait_result', 'request_key': self.requests.active_key},
                     'wait': "Réponse au prochain passage de l'app AutoClaw ; rappeler wait_result avec la même clé.",
                     'automatic_fallback': False}
-        if backend == 'autoclaw':
-            thread = ident if name == 'reprise_followup' else None
-            timeout = min(policy.get('execution_deadline', autoclaw_expert.DEFAULT_TIMEOUT),
-                          autoclaw_expert.MAX_TIMEOUT)
-            if detach is not None and self._autoclaw_ready(routing):
-                claude_expert.context(self.root, paths)  # entrée refusée avant lancement
-                return self._spawn_detached(backend, detach, event_id, program=self.autoclaw_program,
-                                            home=self.autoclaw_home, route=routing, question=question,
-                                            thread_id=thread, paths=paths, timeout=timeout, **detached)
-            ac_wt = review_wt if thread is None else None
-            call_extra = ({'evidence': evidence_in} if (ac_wt and evidence_in is not None) else extra)
-            result = autoclaw_expert.review(self.autoclaw_program, self.root, question, route=routing,
-                                            home=self.autoclaw_home, state=self.db_path.parent,
-                                            thread_id=thread, paths_=paths, timeout=timeout,
-                                            on_stream=on_stream,
-                                            workdir=ac_wt, **call_extra)
-            if result.get('status') == 'finished' and result.get('resumable') is True and result.get('thread_id'):
-                with self.db:
-                    self.db.execute('INSERT OR REPLACE INTO autoclaw_expert_routes VALUES (?,?,?,?,?,?,?,?)',
-                                    (self.scope, result['thread_id'], self.autoclaw_program, self.autoclaw_home,
-                                     str(self.root), routing['provider'], routing['model'], result.get('config_digest')))
-            routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
-            return result | {'backend': backend, 'automatic_fallback': False}
         if backend == 'antigravity-cli':
             result = antigravity_expert.review_cli(
                 self.antigravity_cli_program, self.root, question,
@@ -1946,7 +1892,6 @@ class Bridge:
                     retry_after_seconds=result.get('retry_after_seconds'),
                     observed_at=time.time(),
                 )
-            routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
             return result | {'backend': backend, 'automatic_fallback': False}
         if backend == 'antigravity-app':
             result = antigravity_expert.review_app(
@@ -1963,62 +1908,6 @@ class Bridge:
                     self.db.execute('INSERT OR REPLACE INTO antigravity_expert_routes VALUES (?,?,?,?,?,?)',
                                     (self.scope, result['thread_id'], backend, self.antigravity_app,
                                      '', str(self.root)))
-            routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
-            return result | {'backend': backend, 'automatic_fallback': False}
-        if worker and detach is not None and self.claude_subscription_only:
-            import claude_worker
-            turn = self._claude_turn(name, args, ident, routing)
-            refused = claude_worker.refusal(self.claude_program, self.root, self.claude_worker_token_file)
-            if refused:  # immédiat : aucun runner, aucune issue prise
-                result = refused | {'mode': 'implementation', 'issue': turn['issue'], 'backend': backend,
-                                    'automatic_fallback': False}
-                routing_events.finalize(self.db, event_id, str(result['status']))
-                return result
-            return self._spawn_detached(backend, detach, event_id, program=self.claude_program, route=routing,
-                                        question=question, thread_id=turn['thread_id'], paths=None,
-                                        timeout=claude_worker.turn_timeout(turn['level']),
-                                        subscription_only=True, token_file=self.claude_worker_token_file, worker=turn)
-        if worker:
-            result = self._claude_work(name, args, question, ident, routing, on_turn)
-            routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
-            return result | {'backend': backend, 'automatic_fallback': False}
-        if backend == 'claude-code' and detach is not None and self.claude_subscription_only:
-            claude_expert.context(self.root, paths, max_bytes=200000)
-            refused = self._claude_preflight()
-            if refused:  # immédiat : aucun runner, aucun second préflight
-                routing_events.finalize(self.db, event_id, str(refused.get('status') or 'unknown'))
-                return refused | {'backend': backend, 'automatic_fallback': False, 'resumable': False}
-            return self._spawn_detached(backend, detach, event_id, program=self.claude_program,
-                                        route=routing, question=question, thread_id=ident,
-                                        paths=paths, timeout=300, subscription_only=True, **detached)
-        if backend == 'claude-code':
-            snap, snap_note = None, None
-            if review_wt and ident is None:
-                import reprise_verify
-                import review_snapshot
-                try:
-                    snap = review_snapshot.create(self.db_path.parent, review_wt)
-                except (reprise_verify.VerifyRefused, OSError, subprocess.SubprocessError) as error:
-                    snap_note = {'mode': 'none', 'fallback_reason': str(error)
-                                 if isinstance(error, reprise_verify.VerifyRefused) else type(error).__name__}
-            try:
-                call_extra = ({'evidence': evidence_in} if (snap is not None and evidence_in is not None) else extra)
-                result = claude_review(self.claude_program, self.root, question, paths=paths,
-                                       thread_id=ident, subscription_only=self.claude_subscription_only,
-                                       read_only_root=snap['tree'] if snap is not None else None,
-                                       **call_extra, **routing)
-            finally:
-                if snap is not None:
-                    review_snapshot.cleanup(snap)
-            if snap is not None:
-                result['snapshot'] = review_snapshot.summary(snap)
-            elif snap_note is not None:
-                result['snapshot'] = snap_note
-            if result.get('status') == 'finished' and result.get('resumable') is True:
-                with self.db:
-                    self.db.execute('INSERT OR REPLACE INTO claude_expert_routes VALUES (?,?,?,?,?)',
-                                    (self.scope, result['thread_id'], self.claude_program, result['model'], routing['effort']))
-            routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
             return result | {'backend': backend, 'automatic_fallback': False}
         def persist_turn(event):
             if on_turn:
@@ -2064,12 +1953,58 @@ class Bridge:
                 if routing:
                     self.db.execute('INSERT OR REPLACE INTO expert_routes VALUES (?,?,?,?)',
                                     (self.scope, result['thread_id'], routing['model'], routing['effort']))
-        routing_events.finalize(self.db, event_id, str(result.get('status') or 'unknown'))
         return result
+
+    def _detachable_turn(self, name, args, backend, question, ident, routing, policy, paths, worker):
+        """Le tour tel que dsh_jobs.run_turn l'exécute, ici ou dans le runner détaché."""
+        turn = {'route': routing, 'question': question, 'paths': paths,
+                'thread_id': ident if name == 'reprise_followup' else None}
+        if backend == 'dsh':
+            return turn | {
+                'program': self.dsh_program, 'profile': self.dsh_profile, 'tools': dsh_tools.grant(self),
+                'timeout': min(policy.get('execution_deadline', dsh_expert.DEFAULT_TIMEOUT), dsh_expert.DEFAULT_TIMEOUT)}
+        if backend == 'autoclaw':
+            return turn | {
+                'program': self.autoclaw_program, 'home': self.autoclaw_home,
+                'timeout': min(policy.get('execution_deadline', autoclaw_expert.DEFAULT_TIMEOUT),
+                               autoclaw_expert.MAX_TIMEOUT)}
+        if backend == 'remote-ssh':
+            return turn | {
+                'program': remote_agent.SSH,
+                'timeout': min(policy.get('execution_deadline', remote_agent.DEFAULT_TIMEOUT),
+                               remote_agent.DEFAULT_TIMEOUT)}
+        turn |= {'program': self.claude_program, 'subscription_only': self.claude_subscription_only, 'timeout': 300}
+        if not worker:
+            return turn
+        import claude_worker
+        work = self._claude_turn(name, args, ident, routing)
+        return turn | {'thread_id': work['thread_id'], 'paths': None, 'worker': work,
+                       'timeout': claude_worker.turn_timeout(work['level']),
+                       'token_file': self.claude_worker_token_file}
+
+    def _detach(self, backend, turn, detach, event_id, detached):
+        """Reçu « admitted » du runner lancé, ou refus immédiat (aucun runner, aucune issue prise).
+        None : tour non détachable, le chemin attendu le rend ou rend son refus."""
+        if (backend == 'dsh' and dsh_expert.preflight(self.dsh_program, self.dsh_profile) is not None
+                or backend == 'autoclaw' and not self._autoclaw_ready(turn['route'])
+                or backend == 'claude-code' and not self.claude_subscription_only):
+            return None
+        if 'worker' in turn:
+            import claude_worker
+            refused = claude_worker.refusal(self.claude_program, self.root, self.claude_worker_token_file)
+            if refused:
+                return refused | {'mode': 'implementation', 'issue': turn['worker']['issue'], 'backend': backend,
+                                  'automatic_fallback': False}
+            return self._spawn_detached(backend, detach, event_id, **turn)
+        # Entrée refusée avant lancement.
+        claude_expert.context(self.root, turn['paths'], **({'max_bytes': 200000} if backend == 'claude-code' else {}))
+        refused = self._claude_preflight() if backend == 'claude-code' else None
+        if refused:
+            return refused | {'backend': backend, 'automatic_fallback': False, 'resumable': False}
+        return self._spawn_detached(backend, detach, event_id, **turn, **detached)
 
     def _spawn_detached(self, backend, detach, event_id, **turn):
         """#646 : lance le runner d'un tour admis et rend son reçu « admitted »."""
-        import routing_events
         key = self.requests.active_key
         try:
             pid = dsh_jobs.spawn(self.db, self.db_path.parent, dict(
@@ -2078,7 +2013,6 @@ class Bridge:
                 expert_scope=self.scope, event_id=event_id, parent_pid=os.getpid(),
                 call_chain=list(self._next_call_chain(backend))))
         except OSError as error:
-            routing_events.finalize(self.db, event_id, 'engine_unavailable')
             return {'status': 'engine_unavailable', 'backend': backend, 'automatic_fallback': False,
                     'reason': 'Runner %s non lancé : %s.' % (backend, type(error).__name__)}
         return {'status': 'admitted', 'response': None, 'request_key': key,
@@ -2119,14 +2053,6 @@ class Bridge:
             raise ValueError('Opus is reserved to level deep for claude-code implementation.')
         return {'issue': issue, 'level': level, 'worktree': worktree, 'previous_model': previous_model,
                 'thread_id': ident, 'resume': name == 'reprise_followup'}
-
-    def _claude_work(self, name, args, question, ident, routing, on_turn):
-        """#315 : worker agentique dans le worktree de l'issue, prise par Reprise pour l'acteur dédié."""
-        import claude_worker
-        return claude_worker.delegate(
-            self.db, self.scope, self.claude_program, self.root, question,
-            token_file=self.claude_worker_token_file, subscription_only=self.claude_subscription_only,
-            on_turn=on_turn, route=routing, **self._claude_turn(name, args, ident, routing))
 
     def _claude_auth_verified(self):
         if not self.claude_program:

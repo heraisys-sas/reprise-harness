@@ -218,7 +218,7 @@ class BridgeTests(RequestCalls, unittest.TestCase):
     def test_followup_refuses_claude_desktop_with_owned_thread(self):
         self.bridge.db.execute('INSERT INTO expert_threads VALUES (?,?)', (self.bridge.scope, ID))
         self.bridge.db.commit()
-        with patch('expert_mcp.review') as codex, patch('expert_mcp.claude_review') as claude:
+        with patch('expert_mcp.review') as codex, patch('claude_expert.review') as claude:
             with self.assertRaises(ValueError) as ctx:
                 self.call('reprise_followup', {'backend': 'claude-desktop', 'thread_id': ID, 'question': 'continue'})
             self.assertIn('Quick Apply', str(ctx.exception))
@@ -404,7 +404,7 @@ class BridgeTests(RequestCalls, unittest.TestCase):
     def test_padded_oversized_followup_rejected_before_budget(self):
         self.bridge.db.execute('INSERT INTO expert_threads VALUES (?,?)', (self.bridge.scope, ID))
         self.bridge.db.commit()
-        with patch('expert_mcp.review') as codex, patch('expert_mcp.claude_review') as claude:
+        with patch('expert_mcp.review') as codex, patch('claude_expert.review') as claude:
             for name, extra in [('codex_followup', {}), ('reprise_followup', {'backend':'codex'}),
                                 ('reprise_followup', {'backend':'claude-code'})]:
                 for question in (' '*24000+'x', 'x'+' '*24000):
@@ -462,11 +462,11 @@ class BridgeTests(RequestCalls, unittest.TestCase):
         self.bridge.claude_program = '/claude'
         self.bridge.claude_subscription_only = True
         for backend, models, target in [
-                ('codex', CODEX_TEST_MODELS, 'review'),
-                ('claude-code', ('sonnet', 'opus'), 'claude_review')]:
+                ('codex', CODEX_TEST_MODELS, 'expert_mcp.review'),
+                ('claude-code', ('sonnet', 'opus'), 'claude_expert.review')]:
             for model in models:
                 with self.subTest(backend=backend, model=model), patch(
-                        'expert_mcp.' + target, return_value={'status':'finished'}) as review:
+                        target, return_value={'status':'finished'}) as review:
                     result = self.call('reprise_delegate', {
                         'backend':backend, 'kind':'review', 'question':'Review', 'model':model})
                     self.assertEqual(review.call_args.kwargs['model'], model)
@@ -487,7 +487,7 @@ class BridgeTests(RequestCalls, unittest.TestCase):
         cases = [('codex', value) for value in ('unknown', 'sonnet', '', None, [], 1)]
         cases += [('claude-code', 'gpt-6.1-sol'), ('ironclaw', 'gpt-6.1-sol'),
                   ('claude-desktop', 'sonnet')]
-        with patch('expert_mcp.review') as codex, patch('expert_mcp.claude_review') as claude:
+        with patch('expert_mcp.review') as codex, patch('claude_expert.review') as claude:
             for backend, model in cases:
                 with self.subTest(backend=backend, model=model), self.assertRaisesRegex(
                         ValueError, 'Unknown or unsupported model'):
@@ -551,7 +551,7 @@ class BridgeTests(RequestCalls, unittest.TestCase):
                 self.assertFalse(rows['claude-code']['executable_configured'])
                 self.assertEqual(rows['claude-code']['reason'], bridge.claude_program_error)
                 self.assertTrue(rows['codex']['configured'])
-                with patch('expert_mcp.claude_review') as claude:
+                with patch('claude_expert.review') as claude:
                     refused = bridge.call('reprise_delegate', {'request_key': str(uuid.uuid4()), 'backend': 'claude-code',
                                                                'kind': 'expertise', 'question': 'Review'})
                 claude.assert_not_called()
@@ -565,9 +565,9 @@ class BridgeTests(RequestCalls, unittest.TestCase):
         def result(*args, **kwargs):
             return {'status':'finished', 'resumable':True, 'thread_id':ID, 'model':kwargs['model']}
         for backend, target, first, second in [
-                ('codex', 'review', 'gpt-6-astra', 'gpt-6.1-sol'),
-                ('claude-code', 'claude_review', 'opus', 'sonnet')]:
-            with self.subTest(backend=backend), patch('expert_mcp.' + target, side_effect=result) as review:
+                ('codex', 'expert_mcp.review', 'gpt-6-astra', 'gpt-6.1-sol'),
+                ('claude-code', 'claude_expert.review', 'opus', 'sonnet')]:
+            with self.subTest(backend=backend), patch(target, side_effect=result) as review:
                 self.call('reprise_delegate', {
                     'backend':backend, 'kind':'review', 'level':'deep', 'question':'Review'})
                 followup = {'backend':backend, 'thread_id':ID, 'question':'Continue'}
@@ -830,7 +830,7 @@ class BridgeTests(RequestCalls, unittest.TestCase):
     def test_claude_explicit_route_followup_and_backend_isolation(self):
         self.bridge.claude_program = '/claude'
         self.bridge.claude_subscription_only = True
-        with patch('expert_mcp.claude_review', return_value={
+        with patch('claude_expert.review', return_value={
                 'status':'finished','resumable':True,'thread_id':ID,'model':'claude-sonnet-test'}) as review:
             self.call('reprise_delegate', {'backend':'claude-code','kind':'expertise','question':'Review'})
             self.assertEqual(review.call_args.kwargs['model'], 'sonnet')
@@ -843,7 +843,7 @@ class BridgeTests(RequestCalls, unittest.TestCase):
                 self.call('reprise_followup', {'backend':'claude-code','thread_id':ID,'question':'Continue'})
 
     def test_claude_disabled_never_falls_back_or_consumes_budget(self):
-        with patch('expert_mcp.review') as codex, patch('expert_mcp.claude_review') as claude:
+        with patch('expert_mcp.review') as codex, patch('claude_expert.review') as claude:
             result = self.call('reprise_delegate', {'backend':'claude-code','kind':'expertise','question':'Review'})
             self.assertEqual(result['status'],'engine_unavailable')
             codex.assert_not_called()
@@ -855,7 +855,7 @@ class BridgeTests(RequestCalls, unittest.TestCase):
         self.bridge.claude_subscription_only = True
         with patch('expert_mcp.review', return_value={'status':'quota_blocked'}):
             self.call('codex_review', {'question':'Review'})
-        with patch('expert_mcp.claude_review', return_value={'status':'finished','resumable':False}) as review:
+        with patch('claude_expert.review', return_value={'status':'finished','resumable':False}) as review:
             self.call('reprise_delegate', {'backend':'claude-code','kind':'review','question':'Review'})
             self.call('reprise_delegate', {'backend':'claude-code','kind':'review','question':'Review'})
             self.assertEqual(self.call('reprise_delegate', {'backend':'claude-code','kind':'review','question':'Review'})['status'],'finished')
@@ -1188,7 +1188,7 @@ class CompactReceiptTests(unittest.TestCase):
         self.bridge.claude_program = '/claude'
         self.bridge.claude_subscription_only = True
         self.bridge.client_source = 'cli'  # #646 : reçu compact d'un tour synchrone (le détaché est couvert à part)
-        with patch('expert_mcp.claude_review', return_value={
+        with patch('claude_expert.review', return_value={
                 'status': 'finished', 'response': 'é😀' * 30000,
                 'thread_id': ID, 'model': 'sonnet', 'resumable': True}) as run:
             first = self.dispatch('reprise_delegate', {

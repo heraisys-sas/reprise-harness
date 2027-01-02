@@ -241,8 +241,9 @@ def settle_all(db_path):
         settle(db_path, scope, key)
 
 
-def _review(db, payload):
-    """La revue du backend et la mémorisation de sa session, comme le chemin synchrone."""
+def run_turn(db, payload, *, on_stream=None, on_turn=None):
+    """Exécute le tour et mémorise sa session : seul chemin des backends DETACHABLE, que le pont
+    attende la réponse ou que le runner détaché la publie."""
     backend = payload.get('backend', 'dsh')
     root, question, thread_id = payload['root'], payload['question'], payload['thread_id']
     program, route = payload['program'], payload['route']
@@ -251,12 +252,8 @@ def _review(db, payload):
         import claude_worker
         return claude_worker.delegate(db, payload['expert_scope'], program, root, question, route=route,
                                       token_file=payload['token_file'],
-                                      subscription_only=payload['subscription_only'], **payload['worker'])
-    writer = None
-    if db is not None and payload.get('request_key'):
-        import delegation_stream
-        writer = delegation_stream.StreamWriter(db, root, payload['request_key'])
-    on_stream = writer.append if writer is not None else None
+                                      subscription_only=payload['subscription_only'], on_turn=on_turn,
+                                      **payload['worker'])
     review_info = payload.get('review') or {}
     snap, snap_note = None, None
     review_src = review_info.get('source') or {}
@@ -315,8 +312,6 @@ def _review(db, payload):
         result['snapshot'] = review_snapshot.summary(snap)
     elif snap_note is not None:
         result['snapshot'] = snap_note
-    if writer is not None:
-        writer.finish(result.get('status') or 'finished')
     # Un tour dsh coupé au délai garde sa session : sa route est mémorisée pour reprise_followup.
     kept = ('finished', 'timed_out') if backend == 'dsh' else ('finished',)
     if result.get('status') in kept and result.get('resumable') is True and result.get('thread_id'):
@@ -339,7 +334,13 @@ def _execute(db, payload):
     """Le tour, avec les garanties du chemin synchrone (route possédée, entrées, patch)."""
     import patch_check
     root, review = payload['root'], payload.get('review')
-    result = _review(db, payload)
+    writer = None
+    if not payload.get('worker'):
+        import delegation_stream
+        writer = delegation_stream.StreamWriter(db, root, payload['request_key'])
+    result = run_turn(db, payload, on_stream=writer.append if writer else None)
+    if writer:
+        writer.finish(result.get('status') or 'finished')
     if review and 'issue' in review['source']:  # #675 : la réponse vaut pour la version relue, nommée dans review_source
         import review_worktree
         source = review['source']

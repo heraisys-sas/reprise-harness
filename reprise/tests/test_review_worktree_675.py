@@ -112,13 +112,13 @@ class ReviewWorktree(unittest.TestCase):
         self.assertEqual(verify.call_args.kwargs['issue'], 7)
 
     def test_change_during_the_turn_is_reported_without_voiding_the_answer(self):
-        real = expert_mcp.claude_review
+        real = expert_mcp.claude_expert.review
 
         def edit(*args, **kwargs):
             result = real(*args, **kwargs)
             (self.tree / 'a.py').write_text('changee = 4\n')
             return result
-        with patch.object(expert_mcp, 'claude_review', side_effect=edit):
+        with patch.object(expert_mcp.claude_expert, 'review', side_effect=edit):
             result = self.delegate()
         self.assertEqual((result['status'], result['response']), ('finished', 'Revue Claude.'))
         self.assertTrue(result['review_source']['changed_during_review'])
@@ -188,7 +188,7 @@ class ReviewWorktree(unittest.TestCase):
 
     def test_every_backend_receives_the_diff(self):
         """Frontière de chaque adaptateur : la matière lui est transmise, quel que soit l'expert."""
-        targets = {'codex': (expert_mcp, 'review'), 'claude-code': (expert_mcp, 'claude_review'),
+        targets = {'codex': (expert_mcp, 'review'), 'claude-code': (expert_mcp.claude_expert, 'review'),
                    'claude-desktop': (expert_mcp.claude_desktop, 'review'),
                    'chatgpt': (expert_mcp.chatgpt_quick, 'review'), 'ironclaw': (expert_mcp.ironclaw, 'review'),
                    'foundation-models': (expert_mcp.apple_expert, 'review'), 'dsh': (expert_mcp.dsh_expert, 'review'),
@@ -241,7 +241,7 @@ class ReviewWorktree(unittest.TestCase):
         return self.root / 'issues' / str(issue)
 
     def unanswered(self, **extra):
-        with patch.object(expert_mcp, 'claude_review', return_value={'status': 'timed_out', 'response': None}):
+        with patch.object(expert_mcp.claude_expert, 'review', return_value={'status': 'timed_out', 'response': None}):
             return self.delegate(issue=8, **extra)
 
     def test_framing_review_creates_the_missing_worktree_and_is_sent(self):
@@ -269,7 +269,7 @@ class ReviewWorktree(unittest.TestCase):
         source = self.unanswered()['review_source']
         self.assertEqual(source['worktree_removed'], str(self.created()))
         self.assertFalse(self.created().exists())
-        with patch.object(expert_mcp, 'claude_review', return_value={'status': 'timed_out', 'response': None}):
+        with patch.object(expert_mcp.claude_expert, 'review', return_value={'status': 'timed_out', 'response': None}):
             self.delegate('k2', question='k2')  # issue 7 : préexistant
         self.assertTrue(self.tree.is_dir())
         self.delegate('k3', issue=8, question='k3')
@@ -285,7 +285,7 @@ class ReviewWorktree(unittest.TestCase):
                 return {'status': 'failed', 'response': None}
             return run
         for commit in (False, True):
-            with self.subTest(commit=commit), patch.object(expert_mcp, 'claude_review', side_effect=work(commit)):
+            with self.subTest(commit=commit), patch.object(expert_mcp.claude_expert, 'review', side_effect=work(commit)):
                 source = self.delegate('k%d' % commit, issue=8, question='k%d' % commit)['review_source']
                 self.assertEqual(source['worktree_kept'], str(self.created()))
                 self.assertEqual((self.created() / 'a.py').read_text(), 'travail = 1\n')
@@ -295,7 +295,7 @@ class ReviewWorktree(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.delegate(issue=8, paths=['absent.py'])
         self.assertFalse(self.created().exists())
-        with patch.object(expert_mcp, 'claude_review', side_effect=RuntimeError), self.assertRaises(RuntimeError):
+        with patch.object(expert_mcp.claude_expert, 'review', side_effect=RuntimeError), self.assertRaises(RuntimeError):
             self.delegate('k2', issue=8, question='k2')
         self.assertFalse(self.created().exists())
 

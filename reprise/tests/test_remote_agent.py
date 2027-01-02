@@ -173,7 +173,7 @@ class RemoteAgentTest(Base):
 
     def test_detached_turn_uses_the_same_sheet(self):
         self.sheet()
-        result = dsh_jobs._review(None, {'backend': 'remote-ssh', 'root': str(self.root), 'question': 'Bonjour',
+        result = dsh_jobs.run_turn(None, {'backend': 'remote-ssh', 'root': str(self.root), 'question': 'Bonjour',
                                          'thread_id': None, 'program': 'ssh', 'route': {'machine': 'box'},
                                          'state': str(self.state), 'paths': None, 'timeout': 20, 'expert_scope': 's'})
         self.assertEqual((result['status'], result['response']), ('finished', 'OK'))

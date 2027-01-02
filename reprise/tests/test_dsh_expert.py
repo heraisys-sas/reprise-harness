@@ -439,7 +439,7 @@ class BridgeRoute(Fixture):
             result = self.delegate(bare, 'k-30', dsh_route=FLASH)
         self.assertEqual(result['status'], 'engine_unavailable')
         bridge = self.bridge(automatic_fallback_enabled=True)
-        with patch.object(expert_mcp, 'review') as codex, patch.object(expert_mcp, 'claude_review') as claude, \
+        with patch.object(expert_mcp, 'review') as codex, patch.object(expert_mcp.claude_expert, 'review') as claude, \
                 patch('apple_expert.configured', return_value=False):
             result = self.delegate(bridge, 'k-31', dsh_route=FLASH)
             self.profile('reprise-dsh', ['@deepseek-ai/dsh-base'])

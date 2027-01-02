@@ -264,7 +264,7 @@ class EligibleBackends(unittest.TestCase):
         seed_price(bridge.db, 'ironclaw', 'ironclaw-model', 0.01)
         with patch.object(expert_mcp, 'review',
                           return_value={'status': 'quota_blocked', 'reason': 'quota exhausted'}), \
-             patch.object(expert_mcp, 'claude_review') as claude, \
+             patch.object(expert_mcp.claude_expert, 'review') as claude, \
              patch.object(expert_mcp.ironclaw, 'review') as iron, \
              patch.object(apple_expert, 'configured', return_value=False):
             explicit = self.delegate(bridge, backend='codex', request_key='probe-paid-1')
