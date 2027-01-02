@@ -304,7 +304,8 @@ static BOOL composerSend(void) {
 
 static BOOL composerAttach(NSArray *rawPaths, NSString **methodOut,
                            CGFloat *heightBeforeOut, CGFloat *heightAfterOut,
-                           NSString **errorOut) {
+                           NSString **stageOut, NSString **errorOut) {
+    if (stageOut) *stageOut = @"validation";
     if (![rawPaths isKindOfClass:[NSArray class]] || rawPaths.count == 0 || rawPaths.count > 10) {
         if (errorOut) *errorOut = @"paths : 1 à 10 chemins d'image requis";
         return NO;
@@ -336,6 +337,7 @@ static BOOL composerAttach(NSArray *rawPaths, NSString **methodOut,
         return NO;
     }
     BOOL attached = NO;
+    BOOL attemptedDrop = NO;
     NSString *usedMethod = nil;
     for (NSWindow *win in windows) {
         if (!win.contentView) continue;
@@ -386,6 +388,7 @@ static BOOL composerAttach(NSArray *rawPaths, NSString **methodOut,
                 continue;
             }
             CGFloat hBefore = dv.frame.size.height;
+            attemptedDrop = YES;
             BOOL done = [dv performDragOperation:info];
             if (done) {
                 if ([dv respondsToSelector:@selector(concludeDragOperation:)]) {
@@ -408,8 +411,10 @@ static BOOL composerAttach(NSArray *rawPaths, NSString **methodOut,
     }
     [pb releaseGlobally];
     if (!attached) {
+        if (stageOut) *stageOut = attemptedDrop ? @"drop" : @"validation";
         if (errorOut) *errorOut = @"aucune zone de dépôt n'a accepté les images";
-        mlog(@"attach: refus (%lu images)", (unsigned long)urls.count);
+        mlog(@"attach: refus (%lu images, stage=%@)", (unsigned long)urls.count,
+             attemptedDrop ? @"drop" : @"validation");
         return NO;
     }
     if (methodOut) *methodOut = usedMethod;
@@ -432,9 +437,10 @@ static void handlePayload(NSDictionary *payload, NSFileHandle *client) {
             raw = @[payload[@"path"]];
         }
         NSString *method = nil;
+        NSString *stage = nil;
         NSString *err = nil;
         CGFloat hBefore = 0.0, hAfter = 0.0;
-        BOOL ok = composerAttach(raw, &method, &hBefore, &hAfter, &err);
+        BOOL ok = composerAttach(raw, &method, &hBefore, &hAfter, &stage, &err);
         if (ok) {
             NSUInteger count = [raw isKindOfClass:[NSArray class]] ? ((NSArray *)raw).count : 0;
             // Remarque : AppKit ne permet pas de lire le tableau privé de pièces jointes SwiftUI ;
@@ -448,7 +454,7 @@ static void handlePayload(NSDictionary *payload, NSFileHandle *client) {
                 @"height_after": @(hAfter),
             });
         } else {
-            reply = jsonReply(@{@"ok": @NO, @"note": err ?: @"attach échoué"});
+            reply = jsonReply(@{@"ok": @NO, @"stage": stage ?: @"drop", @"note": err ?: @"attach échoué"});
         }
     } else if ([cmd isEqualToString:@"send"]) {
         BOOL ok = composerSend();

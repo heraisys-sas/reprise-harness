@@ -29,7 +29,8 @@ _SAFE_TASK_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}\Z")
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 MAX_TOTAL_IMAGE_BYTES = 20 * 1024 * 1024
-_DIRTY_BLOCKED: dict = {}
+QUARANTINE_FILE = ".dirty-quarantine.json"
+_LOGGED_QUARANTINE: dict = {}
 
 # #489 : relance de la copie quand une tâche attend et que la socket est
 # muette (ReMetaAI peut s'arrêter seul). Au plus une tentative par fenêtre,
@@ -70,6 +71,10 @@ class PreDispatchRefusal(UiDispatchError):
     """Refus survenu avant tout effet de bord dans le composer UI (#892)."""
 
 
+class SocketUnavailableError(UiDispatchError):
+    """Socket absente ou connexion impossible avant tout envoi de commande (#892)."""
+
+
 def log(msg: str) -> None:
     from datetime import datetime
     print(f"[ui-dispatch {datetime.now().strftime('%H:%M:%S')}] {msg}", flush=True)
@@ -80,11 +85,14 @@ def send_command(socket_path: Path, payload: dict, timeout_s: float = 10.0) -> d
     import socket as _socket
     path = Path(socket_path)
     if not path.exists():
-        raise UiDispatchError(f"socket absente: {path}")
+        raise SocketUnavailableError(f"socket absente: {path}")
     sock = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
     sock.settimeout(timeout_s)
     try:
-        sock.connect(str(path))
+        try:
+            sock.connect(str(path))
+        except OSError as exc:
+            raise SocketUnavailableError(f"socket inaccessible: {path} ({exc})") from exc
         sock.sendall((json.dumps(payload) + "\n").encode())
         buf = b""
         while b"\n" not in buf:
@@ -109,12 +117,10 @@ def ping(socket_path: Path, timeout_s: float = 5.0) -> bool:
 
 def _resolve_image_paths(bridge_root, task_id: str, payload) -> list:
     """Résout, confine et vérifie taille/SHA-256 de payload['images'] sous inbox/<task_id>/images/ (#319)."""
-    if not isinstance(payload, dict):
+    if not isinstance(payload, dict) or "images" not in payload or payload["images"] is None:
         return []
-    images = payload.get("images")
-    if not images:
-        return []
-    if not isinstance(images, list) or len(images) > 10:
+    images = payload["images"]
+    if not isinstance(images, list) or not images or len(images) > 10:
         raise PreDispatchRefusal("images invalides dans le payload (1 à 10 attendues)")
     if not bridge_root:
         raise PreDispatchRefusal("bridge_root requis pour joindre des images")
@@ -201,7 +207,9 @@ def inject_task(socket_path: Path, task_id: str, template=None, payload=None,
     if image_paths:
         att = send_command(socket_path, {"cmd": "attach", "paths": image_paths})
         if not att.get("ok"):
-            raise PreDispatchRefusal(f"attach refusé: {att}")
+            if att.get("stage") == "validation":
+                raise PreDispatchRefusal(f"attach refusé (validation): {att}")
+            raise UiDispatchError(f"attach refusé (état composer incertain): {att}")
         attached_count = att.get("attached")
         if attached_count != len(image_paths):
             # Effet de bord partiel possible : ne pas continuer vers la tâche suivante.
@@ -278,6 +286,47 @@ def relaunch_if_mute(socket_path: Path, app_binary, now=None) -> bool:
     return True
 
 
+def _quarantine_path(bridge_root: Path) -> Path:
+    return Path(bridge_root) / ".ui-state" / QUARANTINE_FILE
+
+
+def read_quarantine(bridge_root: Path):
+    """Retourne l'état de quarantaine persisté (dict) ou None."""
+    path = _quarantine_path(bridge_root)
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {"raw": True}
+    except Exception:
+        return {"unreadable": True}
+
+
+def write_quarantine(bridge_root: Path, task_id: str, reason: str) -> Path:
+    """Persiste la quarantaine UI (écriture atomique 0600) tant que non nettoyée (#892)."""
+    path = _quarantine_path(bridge_root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    payload = {"task_id": task_id, "reason": str(reason)[:500], "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+    finally:
+        os.close(fd)
+    os.replace(str(tmp), str(path))
+    return path
+
+
+def clear_quarantine(bridge_root: Path) -> bool:
+    """Lève explicitement la quarantaine UI après nettoyage manuel du composer."""
+    path = _quarantine_path(bridge_root)
+    _LOGGED_QUARANTINE.pop(str(path), None)
+    if path.exists():
+        path.unlink()
+        return True
+    return False
+
+
 def dispatch_pending(bridge_root: Path, socket_path: Path, template=None, app_binary=None) -> int:
     """Injecte toutes les inbox non marquées ; pose le marker .ui-state/<id>."""
     root = Path(bridge_root)
@@ -286,17 +335,21 @@ def dispatch_pending(bridge_root: Path, socket_path: Path, template=None, app_bi
     if not inbox.is_dir():
         return 0
     state.mkdir(parents=True, exist_ok=True)
-    sock_key = str(socket_path)
-    if sock_key in _DIRTY_BLOCKED:
-        try:
-            st = send_command(socket_path, {"cmd": "len"}, timeout_s=2.0)
-            if st.get("len") == 0:
-                log(f"composer de nouveau vide — reprise du dispatch UI après {_DIRTY_BLOCKED[sock_key]}")
-                del _DIRTY_BLOCKED[sock_key]
-            else:
-                return 0
-        except Exception:
-            return 0
+    qpath = _quarantine_path(root)
+    quarantine = read_quarantine(root)
+    if quarantine is not None:
+        qkey = str(qpath)
+        if _LOGGED_QUARANTINE.get(qkey) != quarantine:
+            _LOGGED_QUARANTINE[qkey] = quarantine
+            log(
+                f"⚠ dispatch UI en quarantaine après {quarantine.get('task_id')!r} "
+                f"({quarantine.get('reason')}) — vérifier/vider texte et pièces jointes "
+                f"dans ReMetaAI puis supprimer {qpath.name} (ou clear_quarantine)."
+            )
+        if app_binary and not ping(socket_path, timeout_s=1.0):
+            relaunch_if_mute(socket_path, app_binary)
+        return 0
+    _LOGGED_QUARANTINE.pop(str(qpath), None)
     count = 0
     for f in sorted(inbox.glob("*.json")):
         if f.name.startswith("._") or f.name.startswith("~"):
@@ -320,14 +373,17 @@ def dispatch_pending(bridge_root: Path, socket_path: Path, template=None, app_bi
             # Aucun effet de bord UI : les tâches suivantes peuvent être traitées.
             log(f"⚠ refus avant injection UI pour {task_id}: {e}")
             continue
-        except Exception as e:
+        except SocketUnavailableError as e:
             log(f"⚠ injection UI impossible pour {task_id}: {e}")
-            if not ping(socket_path, timeout_s=1.0):
-                if app_binary:
-                    relaunch_if_mute(socket_path, app_binary)
-            else:
-                # Effet de bord partiel ou composer non vidé : bloquer ce socket
-                # tant que len != 0 pour éviter tout mélange ou doublon (#892).
-                _DIRTY_BLOCKED[sock_key] = task_id
+            if app_binary:
+                relaunch_if_mute(socket_path, app_binary)
+            break  # socket muette : aucun effet de bord envoyé, pas de quarantaine
+        except Exception as e:
+            # Effet de bord partiel ou composer non vidé : quarantaine persistante
+            # (jamais levée sur le seul len==0, qui ignore les pièces jointes, #892).
+            log(f"⚠ injection UI interrompue pour {task_id} (quarantaine persistée): {e}")
+            write_quarantine(root, task_id, str(e))
+            if app_binary and not ping(socket_path, timeout_s=1.0):
+                relaunch_if_mute(socket_path, app_binary)
             break
     return count

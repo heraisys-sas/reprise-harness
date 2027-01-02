@@ -23,6 +23,7 @@ class FakeMetaAI:
         self.sent = 0
         self.clear_after_sends = 1
         self.reject_attach = False
+        self.reject_stage = "validation"
         self.attached_override = None
         srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         srv.bind(str(path))
@@ -53,7 +54,7 @@ class FakeMetaAI:
         cmd = payload.get("cmd")
         if cmd == "attach":
             if self.reject_attach:
-                reply = {"ok": False, "note": "attach refusé simulé"}
+                reply = {"ok": False, "stage": self.reject_stage, "note": "attach refusé simulé"}
             else:
                 paths = payload.get("paths") or []
                 self.attached.append(paths)
@@ -81,7 +82,7 @@ class FakeMetaAI:
 
 class UiDispatchTests(unittest.TestCase):
     def setUp(self):
-        uid._DIRTY_BLOCKED.clear()
+        uid._LOGGED_QUARANTINE.clear()
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         (self.root / "inbox").mkdir()
@@ -215,6 +216,20 @@ class UiDispatchTests(unittest.TestCase):
         self.assertEqual(uid.dispatch_pending(self.root, self.sock_path), 0)
         self.assertEqual(self.fake.attached, [])
 
+    def test_dispatch_refuses_empty_images_list(self):
+        (self.root / "inbox" / "tache-empty.json").write_text(
+            json.dumps({"task_id": "tache-empty", "images": []}),
+            encoding="utf-8",
+        )
+        (self.root / "inbox" / "tache-next.json").write_text(
+            json.dumps({"task_id": "tache-next", "question": "ok"}),
+            encoding="utf-8",
+        )
+        self.assertEqual(uid.dispatch_pending(self.root, self.sock_path), 1)
+        self.assertFalse((self.root / ".ui-state" / "tache-empty.json").exists())
+        self.assertTrue((self.root / ".ui-state" / "tache-next.json").exists())
+        self.assertIsNone(uid.read_quarantine(self.root))
+
     def test_attach_failure_leaves_no_marker(self):
         _img, entry = self._img_entry("tache-fail")
         (self.root / "inbox" / "tache-fail.json").write_text(
@@ -222,11 +237,30 @@ class UiDispatchTests(unittest.TestCase):
             encoding="utf-8",
         )
         self.fake.reject_attach = True
+        self.fake.reject_stage = "validation"
         self.assertEqual(uid.dispatch_pending(self.root, self.sock_path), 0)
         self.assertFalse((self.root / ".ui-state" / "tache-fail.json").exists())
+        self.assertIsNone(uid.read_quarantine(self.root))
         self.assertEqual(self.fake.sent, 0)
 
-    def test_partial_attach_halts_cycle_and_blocks_dirty_socket(self):
+    def test_attach_drop_failure_persists_quarantine(self):
+        _img, entry = self._img_entry("tache-drop")
+        (self.root / "inbox" / "tache-drop.json").write_text(
+            json.dumps({"task_id": "tache-drop", "images": [entry]}),
+            encoding="utf-8",
+        )
+        (self.root / "inbox" / "tache-next.json").write_text(
+            json.dumps({"task_id": "tache-next", "question": "apres"}),
+            encoding="utf-8",
+        )
+        self.fake.reject_attach = True
+        self.fake.reject_stage = "drop"
+        self.assertEqual(uid.dispatch_pending(self.root, self.sock_path), 0)
+        self.assertFalse((self.root / ".ui-state" / "tache-drop.json").exists())
+        self.assertFalse((self.root / ".ui-state" / "tache-next.json").exists())
+        self.assertEqual(uid.read_quarantine(self.root)["task_id"], "tache-drop")
+
+    def test_partial_attach_halts_cycle_and_persists_quarantine(self):
         _img, entry = self._img_entry("tache-1part")
         (self.root / "inbox" / "tache-1part.json").write_text(
             json.dumps({"task_id": "tache-1part", "images": [entry]}),
@@ -240,10 +274,11 @@ class UiDispatchTests(unittest.TestCase):
         self.assertEqual(uid.dispatch_pending(self.root, self.sock_path), 0)
         self.assertFalse((self.root / ".ui-state" / "tache-1part.json").exists())
         self.assertFalse((self.root / ".ui-state" / "tache-2next.json").exists())
-        self.assertIn(str(self.sock_path), uid._DIRTY_BLOCKED)
+        self.assertEqual(uid.read_quarantine(self.root)["task_id"], "tache-1part")
         self.assertEqual(self.fake.sent, 0)
 
-    def test_uncleared_composer_leaves_no_marker_and_stops_cycle(self):
+    def test_uncleared_composer_quarantine_persists_even_when_len_zero(self):
+        from unittest import mock
         _img, entry = self._img_entry("tache-1dirty")
         (self.root / "inbox" / "tache-1dirty.json").write_text(
             json.dumps({"task_id": "tache-1dirty", "images": [entry]}),
@@ -258,10 +293,19 @@ class UiDispatchTests(unittest.TestCase):
         self.assertEqual(self.fake.sent, 2)
         self.assertFalse((self.root / ".ui-state" / "tache-1dirty.json").exists())
         self.assertFalse((self.root / ".ui-state" / "tache-2next.json").exists())
-        self.assertIn(str(self.sock_path), uid._DIRTY_BLOCKED)
-        # Tant que len != 0, un cycle suivant ne réinjecte rien.
+        self.assertEqual(uid.read_quarantine(self.root)["task_id"], "tache-1dirty")
+        # Même si len retombe à 0 (pièces jointes invisibles à len), la quarantaine persiste.
+        self.fake.clear_after_sends = 0
         self.assertEqual(uid.dispatch_pending(self.root, self.sock_path), 0)
         self.assertEqual(self.fake.sent, 2)
+        # Quarantaine + socket muette : relance toujours tentée.
+        mute = self.root / "muette.sock"
+        with mock.patch.object(uid, "relaunch_if_mute") as relaunch:
+            self.assertEqual(uid.dispatch_pending(self.root, mute, app_binary="/x/ReMetaAI"), 0)
+            relaunch.assert_called_once_with(mute, "/x/ReMetaAI")
+        # Déblocage explicite uniquement.
+        self.assertTrue(uid.clear_quarantine(self.root))
+        self.assertIsNone(uid.read_quarantine(self.root))
 
     def test_attach_retries_send_once_when_composer_not_cleared(self):
         _img, entry = self._img_entry("tache-retry")
